@@ -449,13 +449,13 @@ fn the_no_peers_hint_comes_after_ten_seconds_alone_and_goes_with_a_peer() {
         r.app.set_link_enabled(true, &r.ctx);
         r.step();
         let tip = |r: &Rig| r.app.link_view().tooltip.unwrap();
-        assert!(!tip(&r).contains("firewall"));
+        assert!(!tip(&r).contains("UDP port"));
         r.app.ui_time += 10.5;
         r.step();
-        assert!(tip(&r).contains("firewall"));
+        assert!(tip(&r).contains("UDP port"));
         r.fake.peer_joins(120.0);
         r.step();
         r.step();
-        assert!(!tip(&r).contains("firewall"));
+        assert!(!tip(&r).contains("UDP port"));
     });
 }

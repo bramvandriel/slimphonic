@@ -52,10 +52,8 @@ impl SamplesChoice {
     /// The pill's hover.
     pub fn hover(self) -> &'static str {
         match self {
-            SamplesChoice::Collect => "Copies every sample into the project.",
-            SamplesChoice::Reference => {
-                "Smaller; opens fully only on this computer and cannot be worked on together."
-            }
+            SamplesChoice::Collect => crate::texts::text("top_menu.samples_collect"),
+            SamplesChoice::Reference => crate::texts::text("top_menu.samples_reference"),
         }
     }
 }

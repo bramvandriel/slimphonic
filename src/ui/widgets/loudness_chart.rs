@@ -61,18 +61,9 @@ impl LoudnessMode {
 
     fn hover(self) -> &'static str {
         match self {
-            Self::Lufs => {
-                "Short-term loudness (LUFS): K-weighted, averaged over 3 seconds, slow and steady. \
-                 Click for the peak level (dB), then the A-weighted level (dB(A)); the curve restarts."
-            }
-            Self::Db => {
-                "Peak level (dB): the loudest sample, reading the newest moment. \
-                 Click for the A-weighted level (dB(A)), then LUFS; the curve restarts."
-            }
-            Self::DbA => {
-                "A-weighted level (dB(A)): ear-weighted RMS over 400 ms. \
-                 Click for loudness (LUFS), then the peak level (dB); the curve restarts."
-            }
+            Self::Lufs => crate::texts::text("loudness.lufs"),
+            Self::Db => crate::texts::text("loudness.peak"),
+            Self::DbA => crate::texts::text("loudness.dba"),
         }
     }
 

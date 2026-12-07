@@ -2,20 +2,14 @@
 //! it, the record Strength and Latch. A read-only view in, an action out; the state is
 //! `app_state::PlayHelpers`.
 
+use crate::texts;
 use crate::ui::widgets::{
     knob_ui_face, pill_toggle, widget_state_scope_why, KnobFace, KnobFormat, KnobSize, WidgetState,
 };
 use crate::SlimphonicApp;
 use eframe::egui;
 
-const GRID_ASSIST_HOVER: &str = "Keys played just before a grid line or its centre wait for \
-                                 it; keys played just after sound at once. Follows the grid \
-                                 in the Top menu";
-const STRENGTH_HOVER: &str =
-    "How far a recorded note moves to the grid line it was played for (0% = as played)";
-const STRENGTH_INACTIVE: &str = "Strength works with Grid assist on";
 const LATCH_LABEL: &str = "Latch";
-const LATCH_HOVER: &str = "Notes stay held after you let go, until you play the next ones";
 
 const STRENGTH_KNOB: KnobSize = KnobSize::M;
 const STRENGTH_FORMAT: KnobFormat = KnobFormat::Percent {
@@ -87,7 +81,7 @@ pub(crate) fn draw_play_helpers(
     ui.strong("Play helpers");
     line(ui, |ui| {
         if pill_toggle(ui, "Grid assist", view.grid_assist)
-            .on_hover_text(GRID_ASSIST_HOVER)
+            .on_hover_text(texts::text("play_helpers.grid_assist"))
             .clicked()
         {
             action = Some(PlayHelpersAction::GridAssist(!view.grid_assist));
@@ -96,12 +90,14 @@ pub(crate) fn draw_play_helpers(
             "Grid {}",
             crate::grid_option_label(view.grid_division)
         ))
-        .on_hover_text("The grid set in the Top menu");
+        .on_hover_text(texts::text("play_helpers.grid"));
     });
     let state = WidgetState::active_if(view.grid_assist);
-    widget_state_scope_why(ui, state, STRENGTH_INACTIVE, |ui| {
+    let inactive = texts::text("play_helpers.strength_inactive");
+    widget_state_scope_why(ui, state, inactive, |ui| {
         line(ui, |ui| {
-            ui.label("Strength").on_hover_text(STRENGTH_HOVER);
+            ui.label("Strength")
+                .on_hover_text(texts::text("play_helpers.strength"));
             let mut strength = view.strength;
             let face = KnobFace {
                 ring_accent: Some(crate::theme::palette().daw_accent),
@@ -134,7 +130,7 @@ pub(crate) fn draw_play_helpers(
     });
     line(ui, |ui| {
         if pill_toggle(ui, LATCH_LABEL, view.latch)
-            .on_hover_text(LATCH_HOVER)
+            .on_hover_text(texts::text("play_helpers.latch"))
             .clicked()
         {
             action = Some(PlayHelpersAction::Latch(!view.latch));

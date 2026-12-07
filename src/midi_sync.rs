@@ -22,6 +22,7 @@ mod tempo;
 use eframe::egui;
 
 use crate::midi::{DeviceId, Direction};
+use crate::texts;
 
 pub(crate) use clock_out::PPQN;
 pub(crate) use follow::{FollowCommand, FollowShared};
@@ -106,16 +107,10 @@ const SIXTEENTHS_PER_QUARTER: f32 = 4.0;
 pub(crate) fn offset_field_text(mode: SyncMode) -> Option<(&'static str, &'static str)> {
     match mode {
         SyncMode::Internal => None,
-        SyncMode::SendClock => Some((
-            "Send offset",
-            "Send the clock earlier (-) or later (+) so the receiving device sounds in time. \
-             Earlier reaches only as far as the output latency plus the block: a message is \
-             made when the audio callback runs.",
-        )),
-        SyncMode::FollowClock => Some((
-            "Follow offset",
-            "Play earlier (-) or later (+) against the incoming clock.",
-        )),
+        SyncMode::SendClock => Some(("Send offset", texts::text("top_menu.tempo.send_offset"))),
+        SyncMode::FollowClock => {
+            Some(("Follow offset", texts::text("top_menu.tempo.follow_offset")))
+        }
     }
 }
 
@@ -205,30 +200,28 @@ pub(crate) fn bpm_field_view(
             editable: true,
             external: false,
             clock_missing: false,
-            tooltip: "Tempo. Right-click for MIDI clock sync.".to_string(),
+            tooltip: texts::text("top_menu.tempo.internal").to_string(),
         },
-        SyncMode::SendClock => {
-            BpmFieldView {
-                editable: true,
-                external: false,
-                clock_missing: false,
-                tooltip: if connected {
-                    format!("Tempo, sent as MIDI clock to {port}. Right-click to change sync.")
-                } else {
-                    format!("Tempo. MIDI clock output {port} is not available. Right-click to change sync.")
-                },
-            }
-        }
+        SyncMode::SendClock => BpmFieldView {
+            editable: true,
+            external: false,
+            clock_missing: false,
+            tooltip: if connected {
+                texts::fill("top_menu.tempo.sending", &[("port", &port)])
+            } else {
+                texts::fill("top_menu.tempo.send_unavailable", &[("port", &port)])
+            },
+        },
         SyncMode::FollowClock => BpmFieldView {
             editable: false,
             external: true,
             clock_missing: !(connected && receiving),
             tooltip: if !connected {
-                format!("Following MIDI clock from {port}, which is not available. Right-click to change sync.")
+                texts::fill("top_menu.tempo.follow_unavailable", &[("port", &port)])
             } else if receiving {
-                format!("Tempo measured from the MIDI clock on {port}. Right-click to change sync.")
+                texts::fill("top_menu.tempo.following", &[("port", &port)])
             } else {
-                format!("Following MIDI clock from {port}: no clock arriving. Right-click to change sync.")
+                texts::fill("top_menu.tempo.follow_silent", &[("port", &port)])
             },
         },
     }

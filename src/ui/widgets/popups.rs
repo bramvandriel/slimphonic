@@ -594,8 +594,7 @@ pub(crate) fn scale_keyboard_picker_button(
     layout: &mut crate::computer_keyboard::KeyboardLayout,
 ) -> egui::Response {
     let response = scale_keyboard_icon(ui, layout.root, layout.scale);
-    let response =
-        response.on_hover_text("Computer keyboard root note and scale -- click to change");
+    let response = response.on_hover_text(crate::texts::text("top_menu.keyboard_layout"));
     let open_id = response.id.with("scale_keyboard_popup_open");
     let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
     if response.clicked() {
@@ -625,7 +624,7 @@ pub(crate) fn scale_keyboard_picker_button(
                 {
                     if ui
                         .selectable_label(layout.low_octave == octave, octave.to_string())
-                        .on_hover_text("The Z row starts at this octave (C4 = MIDI 60)")
+                        .on_hover_text(crate::texts::text("top_menu.keyboard_octave"))
                         .clicked()
                     {
                         layout.set_low_octave(octave);
@@ -640,15 +639,13 @@ pub(crate) fn scale_keyboard_picker_button(
                 ui.label("Note names:");
                 let width = pill_width_for(ui, &["Default", "By key"]);
                 if button_pill(ui, "Default", layout.spelling == NoteSpelling::Plain, width)
-                    .on_hover_text("The usual names: C, C#, D, D#, ...")
+                    .on_hover_text(crate::texts::text("top_menu.keyboard_names_plain"))
                     .clicked()
                 {
                     layout.spelling = NoteSpelling::Plain;
                 }
                 if button_pill(ui, "By key", layout.spelling == NoteSpelling::ByKey, width)
-                    .on_hover_text(
-                        "Spell notes by the root and scale: in C# minor the C row reads B#3",
-                    )
+                    .on_hover_text(crate::texts::text("top_menu.keyboard_names_by_key"))
                     .clicked()
                 {
                     layout.spelling = NoteSpelling::ByKey;

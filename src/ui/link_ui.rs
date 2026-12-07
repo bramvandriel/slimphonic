@@ -1,14 +1,13 @@
 //! Ableton Link's texts in the Top menu: the sync menu's entry, the BPM field's peer marker
 //! and tooltip. A pure view, so the strings are tested without drawing.
 
+use crate::texts;
+
 #[cfg(test)]
 mod tests;
 
 /// Enabled and alone this long, the tooltip says where to look.
 pub(crate) const NO_PEERS_HINT_AFTER_SECS: f64 = 10.0;
-
-const NO_PEERS_HINT: &str = "No peers found. Other Ableton Link apps must be on the same \
-     network, and a firewall must allow UDP port 20808.";
 
 /// What the Top menu shows of Ableton Link.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,10 +40,10 @@ pub(crate) fn link_view(on: bool, peers: usize, alone_secs: f64) -> LinkView {
             tooltip: None,
         };
     }
-    let mut tooltip = format!("Ableton Link: Enabled, {}", peers_text(peers));
+    let mut tooltip = texts::fill("top_menu.link.tooltip", &[("peers", &peers_text(peers))]);
     if peers == 0 && alone_secs >= NO_PEERS_HINT_AFTER_SECS {
         tooltip.push('\n');
-        tooltip.push_str(NO_PEERS_HINT);
+        tooltip.push_str(texts::text("top_menu.link.no_peers"));
     }
     LinkView {
         menu_label: format!("Ableton Link: Enabled ({})", peers_text(peers)),

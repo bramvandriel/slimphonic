@@ -125,18 +125,10 @@ impl Reading {
 
     pub fn hover(self) -> &'static str {
         match self {
-            Reading::Gaps => "The audio device ran dry (xruns): you heard a click or a gap.",
-            Reading::Late => {
-                "A block took longer than its time to render (overrun_blocks); often heard as a gap."
-            }
-            Reading::OtherAudio => {
-                "A block or a plugin's output was lost another way: a crash caught in a block, a \
-                 busy plugin, a stream error, or recorded or monitored input that was lost."
-            }
-            Reading::Midi => {
-                "Notes or controller events that were dropped on the way to a plugin, a recording \
-                 or a MIDI port."
-            }
+            Reading::Gaps => crate::texts::text("cpu.dropouts.gaps"),
+            Reading::Late => crate::texts::text("cpu.dropouts.overruns"),
+            Reading::OtherAudio => crate::texts::text("cpu.dropouts.other"),
+            Reading::Midi => crate::texts::text("cpu.dropouts.midi"),
         }
     }
 }

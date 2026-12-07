@@ -52,7 +52,27 @@
     "reassign": "Move this device's claims to a connected device",
     "save_folder": "A folder of files, saved in place",
     "save_package": "One file any zip tool opens; the app works in a folder beside it",
-    "pick_port": "Pick a port from the submenu"
+    "pick_port": "Pick a port from the submenu",
+    "tempo": {
+      "internal": "Tempo. Right-click for MIDI clock sync.",
+      "sending": "Tempo, sent as MIDI clock to {port}. Right-click to change sync.",
+      "send_unavailable": "Tempo. MIDI clock output {port} is not available. Right-click to change sync.",
+      "follow_unavailable": "Following MIDI clock from {port}, which is not available. Right-click to change sync.",
+      "following": "Tempo measured from the MIDI clock on {port}. Right-click to change sync.",
+      "follow_silent": "Following MIDI clock from {port}: no clock arriving. Right-click to change sync.",
+      "send_offset": "Sends the clock earlier (-) or later (+) so the other device lands in time.",
+      "follow_offset": "Play earlier (-) or later (+) against the incoming clock."
+    },
+    "link": {
+      "tooltip": "Ableton Link: Enabled, {peers}",
+      "no_peers": "No peers: other Ableton Link apps must share this network, and UDP port 20808 must be open."
+    },
+    "samples_collect": "Copies every sample into the project.",
+    "samples_reference": "Smaller; opens fully only on this computer and cannot be worked on together.",
+    "keyboard_layout": "Computer keyboard root note and scale -- click to change",
+    "keyboard_octave": "The Z row starts at this octave (C4 = MIDI 60)",
+    "keyboard_names_plain": "The usual names: C, C#, D, D#, ...",
+    "keyboard_names_by_key": "Spell notes by the root and scale: in C# minor the C row reads B#3"
   },
   "audio": {
     "settings": "Sample rate and buffer size",
@@ -79,6 +99,50 @@
     "total": "The engine's whole load, its mean over the last second",
     "sleeping": "Silent and not processed until a note, input or a change wakes it",
     "memory": "Memory Slimphonic uses now.",
-    "frames": "Frames per second and the longest gap; the busiest frame took {ms} ms."
+    "frames": "Frames per second and the longest gap; the busiest frame took {ms} ms.",
+    "dropouts": {
+      "gaps": "The audio device ran dry (xruns): you heard a click or a gap.",
+      "overruns": "A block rendered too slowly: often heard as a gap.",
+      "other": "Audio lost another way: a plugin crash or stall, a stream error, or lost input.",
+      "midi": "Notes or controller messages that never reached a plugin, a recording or a MIDI port."
+    }
+  },
+  "controls": {
+    "button": "Mouse gestures: the modifiers, right-click and rename",
+    "custom": "Any row changed by hand",
+    "right_click": "Which right-click deletes a clip, note or point; the other opens its menu. Drag it to erase.",
+    "rename": "F2 and Ctrl+R rename in every scheme, as does an item's menu",
+    "rename_shift": "Shift selects; rename by double-click",
+    "double_click_note": "In the piano roll only: what a double-click on a note does",
+    "copy": "Hold it when a drag starts on a clip or note to drag a copy; on an edge it slips",
+    "selection_modifier": "Hold to toggle one item; with Shift, select a range; at a box's start, add to the selection.",
+    "precision": "Hold it while dragging to ignore the grid, or for finer knob moves",
+    "paint_follow": "Hold while painting: each new note follows the pointer's row.",
+    "paint_long": "Hold at the press in Paint mode to draw one long note instead of a row.",
+    "cut_repeat": "Hold on a click in Cut mode to cut the note on every grid line after it. Can't share the precision key.",
+    "alt_reserved": "Your desktop may claim Alt + mouse: tick \"Alt with the mouse works on this desktop\" if yours does not.",
+    "alt_works": "Tick once your desktop no longer grabs Alt + mouse (Cinnamon: System Settings > Windows > Behavior).",
+    "value_drag": "Drag a note with these keys: up and down set velocity, left and right set pan.",
+    "velocity_wheel": "Scroll over a note or lit step with this key to set its velocity.",
+    "preset_alt_replaced": "{description}. Here Alt + mouse becomes {key}: tick \"{alt_works}\" to keep Alt.",
+    "preset": {
+      "slimphonic": "Shift = precision, Ctrl = copy and select, right-click deletes, Shift+click renames",
+      "ableton": "Live: Alt = grid off, Ctrl-drag copies, right-click opens menus, double-click renames or deletes a note.",
+      "fl_studio": "FL: Alt = snap off, Shift-drag clones, right-click deletes, double-click renames.",
+      "bitwig": "Bitwig: Shift inverts snap, Ctrl-drag copies, right-click opens menus, double-click renames.",
+      "cubase": "Cubase: Ctrl = snap off, Alt-drag copies, right-click opens menus, double-click renames."
+    }
+  },
+  "play_helpers": {
+    "grid_assist": "Keys played just early wait for the grid line; late ones sound at once. Uses the Top menu's grid.",
+    "grid": "The grid set in the Top menu",
+    "strength": "How far a recorded note moves to the grid line it was played for (0% = as played)",
+    "strength_inactive": "Strength works with Grid assist on",
+    "latch": "Notes stay held after you let go, until you play the next ones"
+  },
+  "loudness": {
+    "lufs": "Short-term loudness over 3 s. Click for peak dB, then dB(A).",
+    "peak": "Peak level, right now. Click for dB(A), then LUFS.",
+    "dba": "Ear-weighted level over 400 ms. Click for LUFS, then peak dB."
   }
 }

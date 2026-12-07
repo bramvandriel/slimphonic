@@ -11,6 +11,7 @@ use crate::controls::{
     RmbAction, ALT_MOUSE_RESERVED_HERE,
 };
 use crate::settings::StoredId;
+use crate::texts;
 use crate::ui::widgets::{
     button_pill, checkbox_ui, dialog_popup_with, pill_width_tight, popup_title, widget_state_scope,
     WidgetState,
@@ -19,10 +20,6 @@ use crate::SlimphonicApp;
 use eframe::egui;
 
 pub(crate) const CONTROLS_POPUP: &str = "controls_popup";
-
-/// The hover on an Alt pill that cannot be picked.
-const ALT_RESERVED_HINT: &str = "Linux desktops reserve Alt with the mouse for moving windows; \
-tick \"Alt with the mouse works on this desktop\" below if yours does not";
 
 const ALT_WORKS_LABEL: &str = "Alt with the mouse works on this desktop";
 
@@ -43,7 +40,7 @@ impl SlimphonicApp {
             crate::theme::palette().daw_accent,
             true,
         )
-        .on_hover_text("Mouse gestures: the modifiers, right-click and rename");
+        .on_hover_text(texts::text("controls.button"));
         if button.clicked() {
             self.dialogs.controls_popup_open = !self.dialogs.controls_popup_open;
         }
@@ -94,7 +91,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
         // Custom only shows: it is what any edited row makes.
         widget_state_scope(ui, WidgetState::Inactive, |ui| {
             button_pill(ui, Preset::Custom.label(), current == Preset::Custom, width)
-                .on_hover_text("Any row changed by hand");
+                .on_hover_text(texts::text("controls.custom"));
         });
     });
     ui.add_space(6.0);
@@ -105,10 +102,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
             ui.label("Delete clips, notes and automation quickly")
-                .on_hover_text(
-                    "Which right-click deletes a placed clip, a note or an automation point; \
-                     the other opens its menu. Where it deletes, a right-drag is an eraser",
-                );
+                .on_hover_text(texts::text("controls.right_click"));
             ui.horizontal(|ui| {
                 let lit = match scheme.rmb() {
                     RmbAction::Delete => 0,
@@ -127,7 +121,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
             ui.end_row();
 
             ui.label("Rename")
-                .on_hover_text("F2 and Ctrl+R rename in every scheme, as does an item's menu");
+                .on_hover_text(texts::text("controls.rename"));
             ui.horizontal(|ui| {
                 let shift_ok = scheme.rename_shift_click_available();
                 widget_state_scope(ui, WidgetState::active_if(shift_ok), |ui| {
@@ -140,7 +134,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                     let pill = if shift_ok {
                         pill
                     } else {
-                        pill.on_hover_text("Shift selects; rename by double-click")
+                        pill.on_hover_text(texts::text("controls.rename_shift"))
                     };
                     if pill.clicked() {
                         scheme.set_rename(RenameGesture::ShiftClick);
@@ -160,7 +154,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
             ui.end_row();
 
             ui.label("Double-click a note")
-                .on_hover_text("In the piano roll only: what a double-click on a note does");
+                .on_hover_text(texts::text("controls.double_click_note"));
             ui.horizontal(|ui| {
                 for (label, action) in [
                     ("Delete", NoteDoubleClick::Delete),
@@ -184,7 +178,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 ui,
                 scheme,
                 "Drag-to-copy modifier",
-                "Hold it when a drag starts on a clip or note to drag a copy; on an edge it slips",
+                texts::text("controls.copy"),
                 option_width,
                 |s| s.copy(),
                 |s, m| s.set_copy(m),
@@ -193,8 +187,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 ui,
                 scheme,
                 "Selection modifier (add or remove one item)",
-                "Hold it on a click to toggle one track, clip or note; with Shift it selects a \
-                 range; held when a box starts on empty space, the box adds to the selection",
+                texts::text("controls.selection_modifier"),
                 option_width,
                 |s| s.select(),
                 |s, m| s.set_select(m),
@@ -203,7 +196,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 ui,
                 scheme,
                 "Precision modifier (bypass snap, fine knobs)",
-                "Hold it while dragging to ignore the grid, or for finer knob moves",
+                texts::text("controls.precision"),
                 option_width,
                 |s| s.precision(),
                 |s, m| s.set_precision(m),
@@ -212,8 +205,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 ui,
                 scheme,
                 PAINT_FOLLOW_LABEL,
-                "In the piano roll's Paint mode: hold it while dragging and each new note lands \
-                 on the row under the pointer instead of the row the drag began on",
+                texts::text("controls.paint_follow"),
                 option_width,
                 |s| s.paint_follow(),
                 |s, m| s.set_paint_follow(m),
@@ -222,8 +214,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 ui,
                 scheme,
                 PAINT_LONG_LABEL,
-                "Held at the press in Paint mode: the drag sets one note's length instead of \
-                 painting a row of notes",
+                texts::text("controls.paint_long"),
                 option_width,
                 |s| s.paint_long(),
                 |s, m| s.set_paint_long(m),
@@ -232,9 +223,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 ui,
                 scheme,
                 CUT_REPEAT_LABEL,
-                "In the piano roll's Cut mode: hold it on a click and the note is cut on every \
-                 grid line from the click to its end. Never the precision modifier: picking \
-                 its key swaps the two",
+                texts::text("controls.cut_repeat"),
                 option_width,
                 |s| s.cut_repeat(),
                 |s, m| s.set_cut_repeat(m),
@@ -244,11 +233,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
     if ALT_MOUSE_RESERVED_HERE {
         let mut ok = scheme.alt_mouse_ok();
         if checkbox_ui(ui, &mut ok, ALT_WORKS_LABEL)
-            .on_hover_text(
-                "Linux desktops reserve Alt with the mouse for moving windows, so Alt+click \
-                 and Alt+drag never reach the app (Cinnamon: System Settings > Windows > \
-                 Behavior). Tick this once you changed that setting",
-            )
+            .on_hover_text(texts::text("controls.alt_works"))
             .changed()
         {
             scheme.set_alt_mouse_ok(ok);
@@ -256,15 +241,9 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
     }
     ui.add_space(4.0);
     ui.weak(format!("Velocity / pan drag: {}", scheme.value_keys()))
-        .on_hover_text(
-            "Drag a note with these keys held: up and down set its velocity, left and right its \
-             pan. Not a setting: it is the one key precision and copy leave over",
-        );
+        .on_hover_text(texts::text("controls.value_drag"));
     ui.weak(format!("Velocity wheel: {}", scheme.velocity_wheel_key()))
-        .on_hover_text(
-            "Scroll over a note or a lit step with this key held to set its velocity. Shift \
-             where Alt stays with the desktop; then there is no fine step",
-        );
+        .on_hover_text(texts::text("controls.velocity_wheel"));
     ui.weak(format!(
         "{} does the other right-click action. {} erases what it crosses.",
         capitalized(&scheme.describe(Intention::ItemMenu)),
@@ -311,7 +290,7 @@ fn modifier_row(
                 // The inactive cover swallows the pill's own hover, so the
                 // reason hangs on a hover-only widget above it.
                 ui.interact(rect, ui.id().with((label, m.label())), egui::Sense::hover())
-                    .on_hover_text(ALT_RESERVED_HINT);
+                    .on_hover_text(texts::text("controls.alt_reserved"));
             }
         }
     });
@@ -322,10 +301,13 @@ fn modifier_row(
 fn preset_hint(scheme: &Controls, preset: Preset) -> String {
     let description = preset_description(preset);
     match scheme.alt_replacement(preset) {
-        Some(m) => format!(
-            "{description}. On this desktop Alt with the mouse is replaced by {}: tick \
-             \"{ALT_WORKS_LABEL}\" to keep it",
-            m.label()
+        Some(m) => texts::fill(
+            "controls.preset_alt_replaced",
+            &[
+                ("description", &description),
+                ("key", &m.label()),
+                ("alt_works", &ALT_WORKS_LABEL),
+            ],
         ),
         None => description.to_string(),
     }
@@ -333,25 +315,11 @@ fn preset_hint(scheme: &Controls, preset: Preset) -> String {
 
 fn preset_description(preset: Preset) -> &'static str {
     match preset {
-        Preset::Slimphonic | Preset::Custom => {
-            "Shift = precision, Ctrl = copy and select, right-click deletes, Shift+click renames"
-        }
-        Preset::Ableton => {
-            "Live: Alt = grid off, Ctrl-drag copies, Ctrl+click toggles, right-click is the menu, \
-             double-click renames, double-click on a note deletes it"
-        }
-        Preset::FlStudio => {
-            "FL: Alt = snap off, Shift-drag clones, Ctrl+click selects, right-click deletes, \
-             double-click renames"
-        }
-        Preset::Bitwig => {
-            "Bitwig: Shift inverts snap, Ctrl-drag copies, Ctrl+click toggles, right-click is \
-             the menu, double-click renames"
-        }
-        Preset::Cubase => {
-            "Cubase: Ctrl disables snap, Alt-drag copies, Shift+click adds, right-click is the \
-             menu, double-click renames"
-        }
+        Preset::Slimphonic | Preset::Custom => texts::text("controls.preset.slimphonic"),
+        Preset::Ableton => texts::text("controls.preset.ableton"),
+        Preset::FlStudio => texts::text("controls.preset.fl_studio"),
+        Preset::Bitwig => texts::text("controls.preset.bitwig"),
+        Preset::Cubase => texts::text("controls.preset.cubase"),
     }
 }
 
@@ -512,13 +480,13 @@ mod tests {
         let reserved = Controls::preset(Preset::Ableton);
         let hint = preset_hint(&reserved, Preset::Ableton);
         assert_eq!(
-            hint.contains("replaced by Shift"),
+            hint.contains("becomes Shift"),
             ALT_MOUSE_RESERVED_HERE,
             "{hint}"
         );
-        assert!(!preset_hint(&reserved, Preset::Bitwig).contains("replaced"));
+        assert!(!preset_hint(&reserved, Preset::Bitwig).contains("becomes"));
         let ok = Controls::preset_with(Preset::Ableton, true);
-        assert!(!preset_hint(&ok, Preset::Ableton).contains("replaced"));
+        assert!(!preset_hint(&ok, Preset::Ableton).contains("becomes"));
     }
 
     /// With Shift as the selection modifier the Shift+click rename pill is
@@ -694,7 +662,9 @@ mod tests {
                 drawn = frame(&ctx, &mut scheme, Vec::new());
             }
             assert!(
-                drawn.iter().any(|(t, _)| t == ALT_RESERVED_HINT),
+                drawn
+                    .iter()
+                    .any(|(t, _)| t == texts::text("controls.alt_reserved")),
                 "{alt:?} {drawn:?}"
             );
         }
