@@ -131,10 +131,9 @@ impl SlimphonicApp {
                             // A library's name is its display name, as in
                             // the Manage dialog; the folder keeps its own.
                             if let Some(header) = header {
-                                let header = header.on_hover_text(format!(
-                                    "{}\n\n{} or right-click: rename this library.",
-                                    root.display(),
-                                    rename_hint()
+                                let header = header.on_hover_text(texts::fill(
+                                    "browser.sample_library",
+                                    &[("path", &root.display()), ("rename", &rename_hint())],
                                 ));
                                 header.context_menu_until_closed(|ui| {
                                     // not a pill: menu entry
@@ -147,7 +146,7 @@ impl SlimphonicApp {
                                     // not a pill: menu entry
                                     if ui
                                         .button("Rescan")
-                                        .on_hover_text("Read this library's folders again")
+                                        .on_hover_text(texts::text("browser.sample_library_rescan"))
                                         .clicked()
                                     {
                                         self.sample_dir_cache.rescan(&root);
@@ -296,7 +295,7 @@ impl SlimphonicApp {
         if response.drag_stopped() {
             self.save_preview_gain();
         }
-        response.on_hover_text("Preview gain");
+        response.on_hover_text(texts::text("browser.preview_gain"));
     }
 
     /// Back to -6 dB (the knob's reset), kept like any change.
@@ -332,7 +331,7 @@ impl SlimphonicApp {
         ui.ctx()
             .data_mut(|d| d.insert_temp(clean_up_pill_id(), clean_up.rect));
         if clean_up
-            .on_hover_text("Clean up this project's unused WAVs (undo with Ctrl+Z)")
+            .on_hover_text(texts::text("browser.clean_up"))
             .clicked()
         {
             self.run_busy(|app, _| app.clean_up_reporting());
@@ -364,13 +363,8 @@ impl SlimphonicApp {
                 // Selected and previewed on a click, as a library file is.
                 let is_selected = self.browser_selection.sample.as_deref() == Some(path.as_path());
                 let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                    truncating_label(ui, &name, egui::Sense::click_and_drag()).on_hover_text(
-                        format!(
-                            "Click: select and preview. Drag onto a track: place it. \
-                             Right-click: change color, rename, delete. {}: rename.",
-                            rename_hint()
-                        ),
-                    )
+                    truncating_label(ui, &name, egui::Sense::click_and_drag())
+                        .on_hover_text(texts::text("browser.sample_row"))
                 });
                 if row_drag_started(&response) {
                     self.dragging = Some(DragPayload::Wav(path.clone()));

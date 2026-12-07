@@ -17,14 +17,13 @@ use super::web_tab::{
 use super::widgets::dialog_viewport;
 use crate::app_web_catalog::{EntryStatus, WebCatalog};
 use crate::plugin_key::PluginKey;
+use crate::texts;
 use crate::web_catalog::manifest::PluginKind;
 use crate::{AnyPluginInfo, HostedKind, SlimphonicApp};
 
 /// The tabs' button that opens the dialog.
 pub(crate) const MANAGE_PLUGINS_BUTTON: &str = "Manage plugins";
 const TITLE: &str = "Plugins";
-/// The footer Rescan pill's hover: the way to load a library again that crashed a scan.
-const RESCAN_HOVER: &str = "Look through every plugin folder again, including plugins skipped after they crashed Slimphonic";
 const SIZE: egui::Vec2 = egui::vec2(780.0, 540.0);
 const TREE_WIDTH: f32 = 270.0;
 
@@ -495,7 +494,7 @@ impl SlimphonicApp {
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         rescan = super::widgets::pill_button(ui, "Rescan")
-                            .on_hover_text(RESCAN_HOVER)
+                            .on_hover_text(texts::text("plugin_manager.rescan"))
                             .clicked();
                         if let Detail::Entry {
                             entry,
@@ -523,7 +522,7 @@ impl SlimphonicApp {
                             - ui.spacing().item_spacing.x;
                         super::widgets::filter_field(ui, &mut manager.filter, "Filter…", field);
                         if super::widgets::pill_toggle(ui, star, manager.picks_only)
-                            .on_hover_text("Editor's picks only")
+                            .on_hover_text(texts::text("plugin_manager.picks_only"))
                             .clicked()
                         {
                             manager.picks_only = !manager.picks_only;

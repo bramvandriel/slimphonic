@@ -13,6 +13,7 @@ use super::web_tab::{
 use super::widgets::dialog_viewport;
 use super::window_placement::EditorWindow;
 use crate::app_web_catalog::{EntryStatus, GitHubView, JobState, RefreshState};
+use crate::texts;
 use crate::theme;
 use crate::ui::icons;
 use crate::web_catalog::manifest::{Archive, Entry, PluginKind};
@@ -384,9 +385,12 @@ pub(super) fn draw_content(
 pub(super) fn ago_text(ago: std::time::Duration) -> String {
     let minutes = ago.as_secs() / 60;
     match minutes {
-        0 => "refreshed just now".into(),
-        1..=59 => format!("refreshed {minutes} min ago"),
-        _ => format!("refreshed {} h ago", minutes / 60),
+        0 => texts::text("plugin_manager.refreshed_now").into(),
+        1..=59 => texts::fill("plugin_manager.refreshed_minutes", &[("minutes", &minutes)]),
+        _ => texts::fill(
+            "plugin_manager.refreshed_hours",
+            &[("hours", &(minutes / 60))],
+        ),
     }
 }
 
@@ -395,13 +399,13 @@ pub(super) fn ago_text(ago: std::time::Duration) -> String {
 fn refresh_button(ui: &mut egui::Ui, state: RefreshState) -> bool {
     let disabled_hover = match state {
         RefreshState::Ready => None,
-        RefreshState::Fetching => Some("Asking GitHub...".to_string()),
+        RefreshState::Fetching => Some(texts::text("plugin_manager.refresh_fetching").to_string()),
         RefreshState::Refreshed(ago) => Some(ago_text(ago)),
     };
     let response = super::widgets::pill_button_enabled(ui, "Refresh", disabled_hover.is_none());
     match disabled_hover {
         None => response
-            .on_hover_text("Ask GitHub for the current numbers")
+            .on_hover_text(texts::text("plugin_manager.refresh"))
             .clicked(),
         Some(text) => {
             response.on_disabled_hover_text(text);

@@ -9,6 +9,7 @@
 use super::file_browser::{begin_plugin_drag, open_url, selectable_row};
 use super::list_click::list_click;
 use crate::app_web_catalog::{draggable_plugins, EntryStatus, InstallAsk, JobState};
+use crate::texts;
 use crate::theme;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -89,20 +90,18 @@ pub(crate) fn state_label(status: &EntryStatus) -> (String, Option<String>) {
                 Some(v) => format!("{} {v}", icons::DONE),
                 None => format!("{} installed", icons::DONE),
             },
-            Some(format!("installed by you: {}", path.display())),
+            Some(texts::fill(
+                "plugin_manager.installed_by_you",
+                &[("path", &path.display())],
+            )),
         ),
         EntryStatus::NeedsTool(tool) => (format!("needs {tool}"), None),
         EntryStatus::RestartToLoad(_) => plain("restart to load"),
         EntryStatus::Quarantined(why) => (
             format!("{} crashed last time", icons::WARNING),
             Some(match why {
-                Some(why) => format!(
-                    "Crashed while loading last time and was not loaded; checked again, it {why}. \
-                     Right-click it to try again"
-                ),
-                None => "Crashed while loading last time and was not loaded; right-click it to \
-                         try again"
-                    .to_string(),
+                Some(why) => texts::fill("plugin_manager.quarantined_checked", &[("why", why)]),
+                None => texts::text("plugin_manager.quarantined").to_string(),
             }),
         ),
         EntryStatus::Busy(job) => match job {
@@ -519,7 +518,7 @@ pub(in crate::ui) fn draw_one(
                 // Dragged out, so the pill also senses drags.
                 let response = super::widgets::pill_button(ui, plugin.name())
                     .interact(egui::Sense::click_and_drag())
-                    .on_hover_text("Drag onto a track");
+                    .on_hover_text(texts::text("plugin_manager.drag_to_track"));
                 begin_plugin_drag(&response, plugin, drag);
             }
         });
@@ -687,9 +686,13 @@ mod tests {
     #[test]
     fn every_state_has_its_label() {
         let r = record("1.3.4");
-        let cases: Vec<(EntryStatus, String, Option<&str>)> = vec![
+        let cases: Vec<(EntryStatus, String, Option<String>)> = vec![
             (EntryStatus::NotInstalled, "Not installed".to_string(), None),
-            (EntryStatus::Installed(&r), format!("{} 1.3.4", icons::DONE), None),
+            (
+                EntryStatus::Installed(&r),
+                format!("{} 1.3.4", icons::DONE),
+                None,
+            ),
             (
                 EntryStatus::UpdateAvailable {
                     installed: &r,
@@ -701,7 +704,7 @@ mod tests {
             (
                 EntryStatus::InstalledBySystem(PathBuf::from("/usr/lib/clap/x.clap")),
                 "system-installed".to_string(),
-                Some("/usr/lib/clap/x.clap"),
+                Some("/usr/lib/clap/x.clap".into()),
             ),
             (EntryStatus::LinkOnly("https://x"), "link".to_string(), None),
             (
@@ -710,7 +713,10 @@ mod tests {
                     version: Some("1.5.5".into()),
                 },
                 format!("{} 1.5.5", icons::DONE),
-                Some("installed by you: /home/me/.clap/Vital.clap"),
+                Some(texts::fill(
+                    "plugin_manager.installed_by_you",
+                    &[("path", &"/home/me/.clap/Vital.clap")],
+                )),
             ),
             (
                 EntryStatus::InstalledByUser {
@@ -718,24 +724,29 @@ mod tests {
                     version: None,
                 },
                 format!("{} installed", icons::DONE),
-                Some("installed by you: "),
+                Some(texts::fill(
+                    "plugin_manager.installed_by_you",
+                    &[("path", &"")],
+                )),
             ),
-            (EntryStatus::NeedsTool(Tool::SevenZ), "needs 7z".to_string(), None),
-            (EntryStatus::RestartToLoad(&r), "restart to load".to_string(), None),
+            (
+                EntryStatus::NeedsTool(Tool::SevenZ),
+                "needs 7z".to_string(),
+                None,
+            ),
+            (
+                EntryStatus::RestartToLoad(&r),
+                "restart to load".to_string(),
+                None,
+            ),
             (
                 EntryStatus::Quarantined(None),
                 format!("{} crashed last time", icons::WARNING),
-                Some(
-                    "Crashed while loading last time and was not loaded; right-click it to try again",
-                ),
+                Some(texts::text("plugin_manager.quarantined").to_string()),
             ),
         ];
         for (status, label, hover) in cases {
-            assert_eq!(
-                state_label(&status),
-                (label.clone(), hover.map(str::to_string)),
-                "{status:?}"
-            );
+            assert_eq!(state_label(&status), (label.clone(), hover), "{status:?}");
         }
     }
 

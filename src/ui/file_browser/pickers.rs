@@ -76,7 +76,7 @@ pub(crate) fn draw_sample_picker(
 pub(super) fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
     ui.horizontal(|ui| {
         if super::super::widgets::pill_button(ui, icons::UP_DIR)
-            .on_hover_text("Up one directory")
+            .on_hover_text(texts::text("browser.up_one_directory"))
             .clicked()
         {
             if let Some(parent) = dir.parent() {
@@ -323,7 +323,7 @@ pub(crate) fn draw_folder_browser(
     let mut result = FolderPick::None;
     ui.horizontal(|ui| {
         if super::super::widgets::pill_button(ui, icons::UP_DIR)
-            .on_hover_text("Up one directory")
+            .on_hover_text(texts::text("browser.up_one_directory"))
             .clicked()
         {
             if let Some(parent) = dir.parent() {

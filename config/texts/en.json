@@ -205,5 +205,45 @@
   },
   "piano_roll": {
     "snap": "Snap edits to the grid ({shortcut}); hold Alt to bypass it for one drag."
+  },
+  "browser": {
+    "sort": "Sort these by name, once (undo with Ctrl+Z)",
+    "open_folder": "Show this folder in your file manager",
+    "open_folder_missing": "This folder does not exist (yet).",
+    "up_one_directory": "Up one directory",
+    "instrument_row": "Click: new track. Drag onto a track: swap its instrument.",
+    "effect_row": "Drag onto a track or Master's chain.",
+    "midi_effect_row": "Double-click: add to the selected track's MIDI effects. Drag onto the MIDI block.",
+    "uninstall_default": "Removes the files its download placed",
+    "midi_file": "Click to import and open in the piano roll; drag onto an Instrument or Group lane to place it.",
+    "clips": {
+      "midi_row": "Double-click to edit, drag onto a track to place. {rename}: rename; right-click for more.",
+      "automation_row": "Double-click to edit, drag onto an Automation track (tempo: the Tempo row). {rename}: rename.",
+      "template_row": "Drag onto an Instrument lane: a new {kind} clip is made where you drop it."
+    },
+    "sample_folder": "{name}: click to open or close; {rename} or right-click to rename.",
+    "sample_file": {
+      "select": "Click: select and preview. Enter: add an instrument track with this sample.",
+      "drag": "Drag onto a track: load into its sampler. {rename} or right-click: rename."
+    },
+    "sample_library": "{path}: {rename} or right-click to rename this library.",
+    "sample_library_rescan": "Read this library's folders again",
+    "preview_gain": "Preview gain",
+    "clean_up": "Clean up this project's unused WAVs (undo with Ctrl+Z)",
+    "sample_row": "Click to preview, drag onto a track to place. Right-click for colour, rename, delete."
+  },
+  "plugin_manager": {
+    "rescan": "Scan every plugin folder again, crashed plugins included.",
+    "picks_only": "Editor's picks only",
+    "uninstall": "Removes the plugin and its downloaded files from {dir}; your presets there stay.",
+    "quarantined": "Crashed while loading last time and was not loaded; right-click it to try again",
+    "quarantined_checked": "Crashed while loading last time and was not loaded; checked again, it {why}. Right-click it to try again",
+    "installed_by_you": "installed by you: {path}",
+    "drag_to_track": "Drag onto a track",
+    "refresh": "Ask GitHub for the current numbers",
+    "refresh_fetching": "Asking GitHub...",
+    "refreshed_now": "refreshed just now",
+    "refreshed_minutes": "refreshed {minutes} min ago",
+    "refreshed_hours": "refreshed {hours} h ago"
   }
 }

@@ -346,10 +346,7 @@ fn a_discovered_midi_effect_is_listed_under_discovered_midi_first() {
         assert_eq!(kind, crate::HostedKind::MidiEffect);
         let hover = plugin_row_hover(&arp, kind, None);
         assert!(
-            hover.contains(
-                "Double-click: add to the selected track's MIDI effects. \
-                 Drag onto the MIDI block."
-            ),
+            hover.contains(texts::text("browser.midi_effect_row")),
             "{hover}"
         );
 

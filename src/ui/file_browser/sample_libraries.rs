@@ -371,9 +371,9 @@ impl SlimphonicApp {
                         &name,
                         egui::Sense::click(),
                     )
-                    .on_hover_text(format!(
-                        "{name}\n\nClick: open or close. {hint} or right-click: rename.",
-                        hint = rename_hint()
+                    .on_hover_text(texts::fill(
+                        "browser.sample_folder",
+                        &[("name", &name), ("rename", &rename_hint())],
                     ))
                 });
                 if rename_click(ui, ListClick::of(&response), &response) {
@@ -424,8 +424,9 @@ impl SlimphonicApp {
                 .to_string_lossy()
                 .to_string();
             let hover = format!(
-                "{name}\n\nClick: select and preview. Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. {hint} or right-click: rename.",
-                hint = rename_hint()
+                "{name}\n\n{} {}",
+                texts::text("browser.sample_file.select"),
+                texts::fill("browser.sample_file.drag", &[("rename", &rename_hint())])
             );
             order.push(wav.clone());
             self.draw_sample_file_row(ui, wav, indent, &name, &hover, scroll_to_selection);

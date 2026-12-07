@@ -72,14 +72,9 @@ pub(super) fn record_in_use(record: &crate::settings::Record, in_use: &[PathBuf]
 /// What a row listed as `kind` does on a click and a drag.
 fn action_hint(kind: HostedKind) -> &'static str {
     match kind {
-        HostedKind::Instrument => {
-            "Click: add as a new track. Drag onto a track: change its instrument. \
-             Drag onto the + slot: add a new track."
-        }
-        HostedKind::Effect => "Drag onto a track or Master's chain.",
-        HostedKind::MidiEffect => {
-            "Double-click: add to the selected track's MIDI effects. Drag onto the MIDI block."
-        }
+        HostedKind::Instrument => texts::text("browser.instrument_row"),
+        HostedKind::Effect => texts::text("browser.effect_row"),
+        HostedKind::MidiEffect => texts::text("browser.midi_effect_row"),
     }
 }
 
@@ -188,7 +183,7 @@ pub(super) fn plugin_row_ui(
                     .on_hover_text(
                         env.catalog
                             .uninstall_note(&record.catalog_id)
-                            .unwrap_or_else(|| "Removes the files its download placed".into()),
+                            .unwrap_or_else(|| texts::text("browser.uninstall_default").into()),
                     )
                     .clicked()
             {

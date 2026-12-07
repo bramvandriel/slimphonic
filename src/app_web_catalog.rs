@@ -20,6 +20,7 @@ use crate::plugin_key::PluginKey;
 use crate::plugin_library::{QUARANTINED_REASON, QUARANTINED_USER_REASON};
 use crate::plugin_prefs::PluginPrefs;
 use crate::settings::WriteKind;
+use crate::texts;
 use crate::web_catalog::data_folder::data_root;
 use crate::web_catalog::editor_marks::{self, EditorMarks};
 use crate::web_catalog::github::refresh_allowed;
@@ -588,13 +589,8 @@ impl WebCatalog {
     pub(crate) fn uninstall_note(&self, catalog_id: &str) -> Option<String> {
         let record = self.records.iter().find(|r| r.catalog_id == catalog_id)?;
         let dirs: Vec<String> = record.data_dirs.iter().map(|d| tilde(d)).collect();
-        (!dirs.is_empty()).then(|| {
-            format!(
-                "Removes the plugin and the files its download placed in {}; your own \
-                 presets and settings there are kept",
-                dirs.join(", ")
-            )
-        })
+        (!dirs.is_empty())
+            .then(|| texts::fill("plugin_manager.uninstall", &[("dir", &dirs.join(", "))]))
     }
 
     /// Remembers where each plugin of the latest scan lives (`rescan_plugins` calls it).

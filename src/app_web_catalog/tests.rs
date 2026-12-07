@@ -130,7 +130,7 @@ fn a_saved_record_takes_over_from_the_data_folder_marker() {
         assert!(app
             .web_catalog
             .uninstall_note("fake")
-            .is_some_and(|n| n.contains("presets and settings there are kept")));
+            .is_some_and(|n| n.contains("presets there stay")));
     });
 }
 

@@ -2,6 +2,7 @@
 //! directory-browsing state and plugin-discovery helpers it's built on.
 
 use crate::file_kind::FileKind;
+use crate::texts;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
 use std::path::{Path, PathBuf};
@@ -98,7 +99,7 @@ fn heading_with_sort(
         ui.strong(title);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let sort = super::widgets::pill_button(ui, "Sort")
-                .on_hover_text("Sort these by name, once (undo with Ctrl+Z)")
+                .on_hover_text(texts::text("browser.sort"))
                 .clicked();
             before_sort(ui);
             sort
@@ -517,8 +518,8 @@ pub(in crate::ui) fn open_folder_entry(
     // not a pill: menu entry
     let entry = ui
         .add_enabled(dir.is_dir(), egui::Button::new(OPEN_FOLDER_ENTRY))
-        .on_hover_text("Show this folder in your file manager")
-        .on_disabled_hover_text("This folder does not exist (yet).");
+        .on_hover_text(texts::text("browser.open_folder"))
+        .on_disabled_hover_text(texts::text("browser.open_folder_missing"));
     if entry.clicked() {
         if let Err(e) = crate::web_catalog::tools::show_folder(dir) {
             status.error(format!("Could not open {}: {e}.", dir.display()));

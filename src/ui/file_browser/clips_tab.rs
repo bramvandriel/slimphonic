@@ -111,8 +111,11 @@ impl SlimphonicApp {
         }
 
         ui.horizontal(|ui| {
-            let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            let dot_color = placed_clip_color(ui, &self.tracks, |t| t.midi_instances.iter().any(|i| i.midi_id == midi_id));
+            let (dot_rect, _) =
+                ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            let dot_color = placed_clip_color(ui, &self.tracks, |t| {
+                t.midi_instances.iter().any(|i| i.midi_id == midi_id)
+            });
             // A generator clip's dot is the ▦ glyph in the same colour, in the dot's own
             // slot, so every row's name starts at the same x.
             if generated {
@@ -123,8 +126,9 @@ impl SlimphonicApp {
             let label = name.clone();
             let is_selected = self.browser_selection.midi_clip == Some(midi_id);
             let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                truncating_label(ui, label, egui::Sense::click_and_drag())
-                    .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its editor. Drag onto a track: place an instance. {}: rename. Right-click: rename/clone/delete.", rename_hint()))
+                truncating_label(ui, label, egui::Sense::click_and_drag()).on_hover_text(
+                    texts::fill("browser.clips.midi_row", &[("rename", &rename_hint())]),
+                )
             });
 
             if row_drag_started(&response) {
@@ -162,7 +166,6 @@ impl SlimphonicApp {
                     ui.close();
                 }
             });
-
         });
     }
 
@@ -177,10 +180,7 @@ impl SlimphonicApp {
             let is_selected = self.browser_selection.generator_template == Some(kind);
             let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                 truncating_label(ui, kind.label(), egui::Sense::click_and_drag()).on_hover_text(
-                    format!(
-                        "{TEMPLATE_HINT}: a new {} clip is made where you drop it.",
-                        kind.name()
-                    ),
+                    texts::fill("browser.clips.template_row", &[("kind", &kind.name())]),
                 )
             });
             if row_drag_started(&response) {
@@ -327,7 +327,8 @@ impl SlimphonicApp {
             }
 
             ui.horizontal(|ui| {
-                let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 let dot_color =
                     automation_clip_color(ui, &self.tracks, &self.tempo_row.instances, clip_id);
                 // A generated clip's dot is the ▦ glyph, as a generated MIDI clip's.
@@ -339,18 +340,31 @@ impl SlimphonicApp {
 
                 let is_selected = self.browser_selection.automation_clip == Some(clip_id);
                 let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                    let adjustment = self.automation_library.iter().any(|c| {
-                        c.id == clip_id && c.is_adjustment()
-                    });
-                    let shown = if adjustment { format!("{name} (adj)") } else { name.clone() };
-                    truncating_label(ui, &shown, egui::Sense::click_and_drag())
-                        .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its curve editor. Drag onto an Automation track (a tempo clip: onto the Tempo row): place an instance. Right-click: rename, delete. {}: rename.", rename_hint()))
+                    let adjustment = self
+                        .automation_library
+                        .iter()
+                        .any(|c| c.id == clip_id && c.is_adjustment());
+                    let shown = if adjustment {
+                        format!("{name} (adj)")
+                    } else {
+                        name.clone()
+                    };
+                    truncating_label(ui, &shown, egui::Sense::click_and_drag()).on_hover_text(
+                        texts::fill(
+                            "browser.clips.automation_row",
+                            &[("rename", &rename_hint())],
+                        ),
+                    )
                 });
 
                 if row_drag_started(&response) {
                     self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
                 }
-                let click = list_click(ui, egui::Id::new(("automation_clip_row", clip_id)), &response);
+                let click = list_click(
+                    ui,
+                    egui::Id::new(("automation_clip_row", clip_id)),
+                    &response,
+                );
                 if click.is_single() {
                     self.browser_selection.clicked_clip = Some(ClipRef::Automation(clip_id));
                 }
@@ -377,7 +391,6 @@ impl SlimphonicApp {
                         ui.close();
                     }
                 });
-
             });
         }
 
