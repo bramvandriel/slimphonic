@@ -21,6 +21,7 @@ use super::widgets::{
 use crate::midi::{DeviceId, Direction};
 use crate::midi_sync::{self, SyncChoice, SyncMode};
 use crate::settings::StoredId;
+use crate::texts;
 use crate::{
     audio, metering, name_color, theme, DragPayload, InstrumentSlot, SlimphonicApp,
     BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS,
@@ -147,12 +148,6 @@ const EXPORT_STOPPING: &str = "An export is still stopping; try again in a momen
 /// The Audio Settings popup's area id.
 const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
 
-const THREADS_HOVER: &str = "Auto: tracks that don't depend on each other render on several \
-    cores when one core wouldn't keep up. The output is identical; at least one core stays free.";
-
-/// The Audio popup's Output row: what "Reconnect audio" does per backend.
-const RECONNECT_HOVER: &str = "Sound stopped reaching the speakers (after a suspend or an output device change)? Under JACK this links Slimphonic's outputs to the playback device again; it also does that by itself within a second of noticing. On ALSA it reopens the output.";
-
 /// Why the Audio popup's Buffer and Sample Rate can't change now: a rebuild of the stream
 /// would break the take that records through it. A change the server takes itself (JACK's
 /// buffer request) rebuilds nothing and is never blocked.
@@ -192,8 +187,6 @@ struct RowState {
     /// `SLIMPHONIC_BACKEND` decides: a label, no dropdown.
     read_only: bool,
 }
-
-const BACKEND_HOVER: &str = "The audio API. Applied at once and kept for the next start; SLIMPHONIC_BACKEND=auto|jack|cpal overrides the saved choice. ALSA is the cpal path (PipeWire's ALSA layer on a modern desktop).";
 
 /// The Backend row's dropdown showing `label`; the option clicked, if it is not `current`.
 fn backend_dropdown(
@@ -268,9 +261,6 @@ fn workers_text(real_time: usize, wanted: usize) -> (String, bool) {
         real_time < wanted,
     )
 }
-
-const WORKERS_SHORT_HOVER: &str = "RealtimeKit refused some workers. The mixer renders only on \
-    real-time workers, so fewer cores share the work and a heavy song overruns sooner.";
 
 /// One width for the Top menu's dialog buttons (Audio, Controls, MIDI, Links): the widest of
 /// their labels, so they line up and the MIDI button's note readout never shifts the row.
@@ -370,11 +360,7 @@ impl SlimphonicApp {
                         icons::PaintedIcon::Stop,
                         off_fill,
                     )
-                    .on_hover_text(
-                        "Stop: back to the start position (a second Stop: to the \
-                             song start) and silences every instrument and effect \
-                             (all notes off)",
-                    )
+                    .on_hover_text(texts::text("transport.stop"))
                     .clicked()
                     {
                         self.stop_all();
@@ -386,9 +372,7 @@ impl SlimphonicApp {
                         icons::PaintedIcon::Record,
                         theme::palette().record_active,
                     )
-                    .on_hover_text(
-                        "Record on armed tracks (Arm with DAW) whenever the transport plays",
-                    )
+                    .on_hover_text(texts::text("transport.record"))
                     .clicked()
                     {
                         self.toggle_record_button();
@@ -399,7 +383,7 @@ impl SlimphonicApp {
                         !self.takes.active_takes.is_empty(),
                     ) {
                         ui.weak("Overdub")
-                            .on_hover_text("Each loop pass adds to the same clip");
+                            .on_hover_text(texts::text("transport.overdub"));
                     }
                     // Lit with the DAW accent (Snap's colour), not Record's red.
                     let metronome = daw_toggle_button_painted(
@@ -421,7 +405,7 @@ impl SlimphonicApp {
                         },
                     );
                     if metronome
-                        .on_hover_text("Metronome click while the transport plays")
+                        .on_hover_text(texts::text("transport.metronome"))
                         .clicked()
                     {
                         self.metronome_enabled = !self.metronome_enabled;
@@ -470,9 +454,9 @@ impl SlimphonicApp {
                         self.snap_enabled = !self.snap_enabled;
                         crate::edit_history::note_view_change();
                     }
-                    snap.on_hover_text(format!(
-                        "Snap new clips to the grid ({})",
-                        super::timeline::SNAP_SHORTCUT_LABEL
+                    snap.on_hover_text(texts::fill(
+                        "top_menu.snap",
+                        &[("shortcut", &super::timeline::SNAP_SHORTCUT_LABEL)],
                     ));
 
                     ui.separator();
@@ -519,10 +503,7 @@ impl SlimphonicApp {
                         self.computer_keys.keyboard_as_midi_enabled =
                             !self.computer_keys.keyboard_as_midi_enabled;
                     }
-                    keys.on_hover_text(
-                        "Play the selected track from the computer keyboard \
-                             (QWERTYUIOP / ASDFGHJKL / ZXCVBNM, one octave per row)",
-                    );
+                    keys.on_hover_text(texts::text("top_menu.computer_keys"));
                     let mut layout = self.keyboard_layout();
                     scale_keyboard_picker_button(ui, &mut layout);
                     self.set_keyboard_layout(layout);
@@ -805,7 +786,7 @@ impl SlimphonicApp {
                 .on_hover_text(if saved {
                     crate::project::SamplesChoice::Collect.hover()
                 } else {
-                    "Save the project first"
+                    texts::text("top_menu.collect_unsaved")
                 });
             if collect.clicked() {
                 self.run_busy(|app, _| app.collect_samples());
@@ -816,7 +797,7 @@ impl SlimphonicApp {
             let export_item = egui::Button::new("Export…");
             let export = ui
                 .add_enabled(blocked.is_none(), export_item)
-                .on_hover_text("Render the song to audio files (Ctrl+Shift+E)");
+                .on_hover_text(texts::text("top_menu.export"));
             let export = match blocked {
                 Some(reason) => export.on_disabled_hover_text(reason),
                 None => export,
@@ -832,7 +813,7 @@ impl SlimphonicApp {
             let revert = if has_versions {
                 revert
             } else {
-                revert.on_disabled_hover_text("No versions yet")
+                revert.on_disabled_hover_text(texts::text("top_menu.revert_none"))
             };
             if revert.clicked() {
                 self.dialogs.revert_open = true;
@@ -1046,10 +1027,7 @@ impl SlimphonicApp {
         let before = self.song_settings();
         let response = ui
             .checkbox(&mut self.declick_clip_edges, "Declick clip edges") // not a pill: Play menu entry
-            .on_hover_text(
-                "A 3 ms fade at every sample clip's edge, so a cut never clicks. \
-                 Turn off for drum slices that start on a transient.",
-            );
+            .on_hover_text(texts::text("audio.declick"));
         if response.changed() {
             self.push_song_step(GestureEdge::Instant, before);
         }
@@ -1143,9 +1121,8 @@ impl SlimphonicApp {
                 self.midi_sync.save_settings();
             }
             let percent = midi_sync::offset_percent_of_sixteenth(ms, self.played_bpm());
-            ui.weak(format!("{percent:+.0} % of a 16th")).on_hover_text(
-                "The same amount as a share of a sixteenth note at the current tempo.",
-            );
+            ui.weak(format!("{percent:+.0} % of a 16th"))
+                .on_hover_text(texts::text("top_menu.offset_percent"));
         });
     }
 
@@ -1171,11 +1148,9 @@ impl SlimphonicApp {
             true,
         )
         .on_hover_text(if full {
-            "Link the last tweaked parameter to the hardware knob (Ctrl+L), \
-             and manage every link"
+            texts::text("top_menu.links_full")
         } else {
-            "Manage controller links; move a parameter and a hardware knob \
-             to link them (Ctrl+L)"
+            texts::text("top_menu.links_empty")
         });
         if button.clicked() {
             self.dialogs.links_popup_open = !self.dialogs.links_popup_open;
@@ -1202,9 +1177,9 @@ impl SlimphonicApp {
             true,
         )
         .on_hover_text(if any_present {
-            "MIDI input devices"
+            texts::text("top_menu.midi_devices")
         } else {
-            "MIDI: no devices"
+            texts::text("top_menu.midi_none")
         });
         if button.clicked() {
             self.dialogs.midi_devices_popup_open = !self.dialogs.midi_devices_popup_open;
@@ -1239,9 +1214,7 @@ impl SlimphonicApp {
                         toggled = Some((index, !enabled));
                     }
                     if super::widgets::pill_toggle(ui, "MPE", mpe)
-                        .on_hover_text(
-                            "Per-note pitch bend, pressure and slide from an MPE controller",
-                        )
+                        .on_hover_text(texts::text("top_menu.mpe"))
                         .clicked()
                     {
                         mpe_toggled = Some((index, !mpe));
@@ -1274,7 +1247,7 @@ impl SlimphonicApp {
                         ui.add_space(24.0);
                         let button = ui
                             .selectable_label(open, "Reassign…")
-                            .on_hover_text("Move this device's claims to a connected device");
+                            .on_hover_text(texts::text("top_menu.reassign"));
                         if button.clicked() {
                             ui.data_mut(|d| {
                                 if open {
@@ -1347,7 +1320,7 @@ impl SlimphonicApp {
             theme::palette().daw_accent,
             true,
         )
-        .on_hover_text("Sample rate and buffer size");
+        .on_hover_text(texts::text("audio.settings"));
         if button.clicked() {
             self.dialogs.audio_settings_popup_open = !self.dialogs.audio_settings_popup_open;
         }
@@ -1364,12 +1337,12 @@ impl SlimphonicApp {
             egui::Grid::new("audio_settings_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 // The rate is auto-picked at startup (see
                 // `pick_target_sample_rate`); this is the one user override.
-                ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
+                ui.label("Sample Rate").on_hover_text(texts::text("audio.sample_rate"));
                 let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
                 let take_running = self.takes.take_running();
                 let stream_change_blocked = stream_change_blocked_reason(take_running, true);
                 if self.audio.as_ref().is_some_and(|a| a.sample_rate_is_fixed()) {
-                    ui.label(sr_label).on_hover_text("The audio server sets the rate");
+                    ui.label(sr_label).on_hover_text(texts::text("audio.sample_rate_fixed"));
                 } else {
                 crate::ui::widgets::dropdown(ui, "settings_sample_rate_combo", crate::ui::widgets::DropdownOpts::new(sr_label).width(90.0), |ui| {
                     let (current, options): (Option<u32>, Vec<u32>) = match &self.audio {
@@ -1394,7 +1367,7 @@ impl SlimphonicApp {
 
                 // Headroom per callback; the backend rebuilds the stream but every
                 // Arc carries over.
-                ui.label("Buffer").on_hover_text("Audio callback size — raise this if plugins cause crackling/underruns. Under JACK a choice is a request to the server: it sets PipeWire's quantum for every app while Slimphonic runs.");
+                ui.label("Buffer").on_hover_text(texts::text("audio.buffer"));
                 // "Default" shows the size it resolved to.
                 let running = self.audio.as_ref().and_then(|a| a.observed_buffer_frames());
                 let buffer_label = buffer_label(self.buffer_size_frames, running);
@@ -1435,27 +1408,33 @@ impl SlimphonicApp {
                     let policy = audio.backend_policy();
                     let forced = report.forced_by_env.is_some();
                     let state = backend_row_state(policy, &report.backend, forced, &report.preferred);
-                    let mut hover = BACKEND_HOVER.to_string();
+                    let mut hover = texts::text("audio.backend").to_string();
                     if let Some(forced) = &report.forced_by_env {
-                        hover.push_str(&format!("\n\nSLIMPHONIC_BACKEND={forced}"));
+                        hover.push_str(&format!("\n\n{}", texts::fill("audio.backend_forced", &[("value", forced)])));
                     }
                     for (name, error) in &report.attempts {
-                        hover.push_str(&format!("\n\n{name} failed to open: {error}"));
+                        hover.push_str(&format!(
+                            "\n\n{}",
+                            texts::fill("audio.backend_failed", &[("name", name), ("error", error)])
+                        ));
                     }
                     if audio.fallback_count() > 0 {
-                        hover.push_str(&format!("\n\nFallbacks this session: {}", audio.fallback_count()));
+                        hover.push_str(&format!(
+                            "\n\n{}",
+                            texts::fill("audio.backend_fallbacks", &[("count", &audio.fallback_count())])
+                        ));
                     }
                     ui.label("Backend").on_hover_text(hover.as_str());
                     ui.horizontal(|ui| {
                         if state.read_only {
-                            ui.label(state.label.as_str()).on_hover_text("Set by SLIMPHONIC_BACKEND");
+                            ui.label(state.label.as_str()).on_hover_text(texts::text("audio.backend_env"));
                         } else {
                             let current = crate::settings::BackendSetting::from_policy(policy);
                             backend_choice = backend_dropdown(ui, &state.label, current);
                         }
                         if state.retry_shown
                             && crate::ui::widgets::pill_button(ui, "Retry")
-                                .on_hover_text("Try the preferred audio backend again")
+                                .on_hover_text(texts::text("audio.backend_retry"))
                                 .clicked()
                         {
                             backend_retry = true;
@@ -1465,7 +1444,7 @@ impl SlimphonicApp {
                 } else {
                     // No engine started: the row still offers a way out of the failure, and the
                     // reason sits under it.
-                    ui.label("Backend").on_hover_text(BACKEND_HOVER);
+                    ui.label("Backend").on_hover_text(texts::text("audio.backend"));
                     if std::env::var("SLIMPHONIC_BACKEND").is_ok() {
                         ui.label("set by SLIMPHONIC_BACKEND");
                     } else {
@@ -1517,9 +1496,9 @@ impl SlimphonicApp {
                 }
 
                 if self.audio.is_some() {
-                    ui.label("Output").on_hover_text(RECONNECT_HOVER);
+                    ui.label("Output").on_hover_text(texts::text("audio.reconnect"));
                     if crate::ui::widgets::pill_button(ui, "Reconnect audio")
-                        .on_hover_text(RECONNECT_HOVER)
+                        .on_hover_text(texts::text("audio.reconnect"))
                         .clicked()
                     {
                         // Under JACK a relink, which never breaks a take; elsewhere a rebuild.
@@ -1535,9 +1514,12 @@ impl SlimphonicApp {
                 }
 
                 let rt = crate::rt_priority::rt_status();
-                let mut rt_hover = "Whether the audio threads got real-time scheduling. If not, either add your user to the `audio` group with an rtprio limit (e.g. a file in /etc/security/limits.d with `@audio - rtprio 95`, then log in again), or make sure `rtkit-daemon` is running.\n\nPipeWire's own audio thread (\"pipewire\") is raised by this app when PipeWire's portal request fails. To fix it for every app: copy /usr/share/pipewire/client-rt.conf to ~/.config/pipewire/ and add `rtportal.enabled = false` to the libpipewire-module-rt args.".to_string();
+                let mut rt_hover = texts::text("audio.realtime").to_string();
                 if let Some(crate::platform::rt::RtOutcome::Normal { reason }) = &rt.audio_callback {
-                    rt_hover.push_str(&format!("\n\nAudio thread: {reason}"));
+                    rt_hover.push_str(&format!(
+                        "\n\n{}",
+                        texts::fill("audio.realtime_reason", &[("reason", reason)])
+                    ));
                 }
                 ui.label("Real-time priority").on_hover_text(rt_hover.as_str());
                 // No wrapping: the row reads as one line and sizes the popup.
@@ -1546,11 +1528,7 @@ impl SlimphonicApp {
 
                 let clocks = self.input_clocks();
                 if !clocks.is_empty() {
-                    let hover = "How far each recording input's clock runs from the output's. \
-                        \"in sync\": locked to it (PipeWire usually does this). An input that \
-                        drifts is followed: its monitoring keeps pace, and its takes are \
-                        resampled onto the song's clock after Stop, so takes from different \
-                        interfaces stay aligned however long they run.";
+                    let hover = texts::text("audio.input_clocks");
                     let summary = clocks
                         .iter()
                         .map(|(name, drift)| {
@@ -1575,12 +1553,13 @@ impl SlimphonicApp {
     pub(crate) fn draw_threads_rows(&mut self, ui: &mut egui::Ui) {
         let mut threads = self.threads;
         ui.horizontal(|ui| {
-            ui.strong("Threads").on_hover_text(THREADS_HOVER);
+            ui.strong("Threads")
+                .on_hover_text(texts::text("audio.threads"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for option in crate::settings::Threads::ALL.iter().copied().rev() {
                     if ui
                         .selectable_label(threads == option, option.label())
-                        .on_hover_text(THREADS_HOVER)
+                        .on_hover_text(texts::text("audio.threads"))
                         .clicked()
                     {
                         threads = option;
@@ -1597,11 +1576,12 @@ impl SlimphonicApp {
         }
         if self.threads == crate::settings::Threads::Auto {
             let (cores_text, workers_text, short) = self.threads_readout();
-            ui.label(cores_text).on_hover_text(THREADS_HOVER);
+            ui.label(cores_text)
+                .on_hover_text(texts::text("audio.threads"));
             if short {
                 let warn = ui.visuals().warn_fg_color;
                 ui.colored_label(warn, workers_text)
-                    .on_hover_text(WORKERS_SHORT_HOVER);
+                    .on_hover_text(texts::text("audio.workers_short"));
             } else {
                 ui.label(workers_text);
             }
@@ -1759,8 +1739,8 @@ impl SlimphonicApp {
 
         // The dropout counters live in the popup only: they are debug
         // detail, not something the button itself should alarm users with.
-        let button = crate::ui::widgets::pill_button(ui, "CPU")
-            .on_hover_text("Click to break this down by plugin and see audio dropouts");
+        let button =
+            crate::ui::widgets::pill_button(ui, "CPU").on_hover_text(texts::text("cpu.button"));
         if button.clicked() {
             let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
             egui::Popup::toggle_id(ui.ctx(), popup_id);
@@ -1779,7 +1759,10 @@ impl SlimphonicApp {
             cpu_fill,
             cpu_overloaded,
         )
-        .on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
+        .on_hover_text(texts::fill(
+            "cpu.load",
+            &[("percent", &format!("{held_cpu_load:.0}"))],
+        ));
 
         let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         if !is_open {
@@ -1797,9 +1780,8 @@ impl SlimphonicApp {
                 ui.horizontal(|ui| {
                     ui.strong("CPU Load");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.strong(format!("{total:.1}%")).on_hover_text(
-                            "The engine's whole load, its mean over the last second",
-                        );
+                        ui.strong(format!("{total:.1}%"))
+                            .on_hover_text(texts::text("cpu.total"));
                     });
                 });
                 ui.separator();
@@ -1820,10 +1802,8 @@ impl SlimphonicApp {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         if asleep {
-                                            ui.weak("sleeping").on_hover_text(
-                                                "Silent and not processed until a note, \
-                                                 input or a change wakes it",
-                                            );
+                                            ui.weak("sleeping")
+                                                .on_hover_text(texts::text("cpu.sleeping"));
                                         } else {
                                             ui.label(format!("{percent:.1}%"));
                                         }
@@ -1841,7 +1821,7 @@ impl SlimphonicApp {
                             Some(mb) => ui.label(format!("{mb:.0} MB")),
                             None => ui.weak("unknown"),
                         }
-                        .on_hover_text("Resident memory of this process");
+                        .on_hover_text(texts::text("cpu.memory"));
                     });
                 });
                 ui.separator();
@@ -1864,10 +1844,9 @@ impl SlimphonicApp {
                 match self.perf.frame_times.report() {
                     Some(r) => ui
                         .label(format!("{:.0} fps, worst {:.0} ms", r.fps, r.worst_gap_ms))
-                        .on_hover_text(format!(
-                            "Frames drawn per second and the longest gap between two frames, \
-                             over the last second; the busiest frame took {:.1} ms of work",
-                            r.worst_cpu_ms
+                        .on_hover_text(texts::fill(
+                            "cpu.frames",
+                            &[("ms", &format!("{:.1}", r.worst_cpu_ms))],
                         )),
                     None => ui.weak("measuring"),
                 };
@@ -2105,12 +2084,12 @@ fn draw_format_row(ui: &mut egui::Ui, format: &mut crate::app_state::SaveFormat)
             (
                 SaveFormat::Folder,
                 "Folder",
-                "A folder of files, saved in place",
+                texts::text("top_menu.save_folder"),
             ),
             (
                 SaveFormat::Package,
                 "Package",
-                "One file any zip tool opens; the app works in a folder beside it",
+                texts::text("top_menu.save_package"),
             ),
         ] {
             if crate::ui::widgets::pill_toggle(ui, label, *format == option)
@@ -2208,9 +2187,9 @@ fn claim_texts(tracks: &[crate::Track], device: &crate::midi::DeviceId) -> Vec<S
 
 fn play_button_face(playing: bool) -> (icons::PaintedIcon, &'static str) {
     if playing {
-        (icons::PaintedIcon::Pause, "Pause (Space)")
+        (icons::PaintedIcon::Pause, texts::text("transport.pause"))
     } else {
-        (icons::PaintedIcon::Play, "Play (Space)")
+        (icons::PaintedIcon::Play, texts::text("transport.play"))
     }
 }
 
@@ -2260,9 +2239,9 @@ fn sync_port_row(
                 egui::RadioButton::new(active, ""),
             )
             .on_hover_text(
-                remembered_port.map_or("Pick a port from the submenu", DeviceId::short_label),
+                remembered_port.map_or(texts::text("top_menu.pick_port"), DeviceId::short_label),
             )
-            .on_disabled_hover_text("Pick a port from the submenu");
+            .on_disabled_hover_text(texts::text("top_menu.pick_port"));
         if radio.clicked() {
             if let Some(port) = remembered_port {
                 *choice = Some(make_choice(port.clone()));
@@ -2434,10 +2413,9 @@ impl SlimphonicApp {
         if let Some(swing) = self.swing.with_amount(amount) {
             self.swing = swing;
         }
-        response.on_hover_text(format!(
-            "Swing {:.0} %: the second sixteenth of each pair plays this far into it \
-             (50 % straight, 66 % triplet, 75 % dotted). MIDI only; notes stay as written",
-            self.swing.amount
+        response.on_hover_text(texts::fill(
+            "top_menu.swing",
+            &[("percent", &format!("{:.0}", self.swing.amount))],
         ));
     }
 

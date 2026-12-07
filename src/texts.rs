@@ -50,15 +50,9 @@ pub(crate) fn text(key: &str) -> &str {
 }
 
 /// The text of `key` with each `{name}` replaced by its value; the caller formats numbers.
-// No text with a live value yet: the first caller arrives with the next panels.
-#[allow(dead_code)]
 pub(crate) fn fill(key: &str, args: &[(&str, &dyn Display)]) -> String {
-    replace_placeholders(text(key), args)
-}
-
-fn replace_placeholders(template: &str, args: &[(&str, &dyn Display)]) -> String {
     args.iter()
-        .fold(template.to_string(), |out, (name, value)| {
+        .fold(text(key).to_string(), |out, (name, value)| {
             out.replace(&format!("{{{name}}}"), &value.to_string())
         })
 }

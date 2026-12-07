@@ -65,6 +65,27 @@ fn literals(line: &str) -> Vec<String> {
     out
 }
 
+/// The text up to the closing parenthesis of the call whose opening one precedes `s`.
+fn call_args(s: &str) -> &str {
+    let (mut depth, mut quoted, mut escaped) = (1, false, false);
+    for (i, c) in s.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '(' | '[' if !quoted => depth += 1,
+            ')' | ']' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return &s[..i];
+                }
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
 /// What the production code says about texts: every key a `text(..)`/`fill(..)` call names,
 /// every literal that is a key, and each `fill` call's key with the argument names it passes.
 struct Uses {
@@ -100,14 +121,17 @@ fn scan(files: &[(String, String)], known: &HashMap<String, String>) -> Uses {
                 };
                 let key = rest.split('"').next().unwrap_or("").to_string();
                 if call.starts_with("texts::fill") {
-                    let args = rest.split_once(");").map_or(rest, |(args, _)| args);
+                    let args = call_args(&code[at + call.len()..]);
                     let args: String = args.split_whitespace().collect();
                     let names = args
                         .split("(\"")
                         .skip(1)
                         .filter_map(|part| part.split_once("\","))
                         .map(|(name, _)| name)
-                        .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+                        .filter(|name| {
+                            name.chars()
+                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                        })
                         .map(str::to_string)
                         .collect();
                     uses.fills.push((key.clone(), names));
@@ -154,22 +178,25 @@ fn a_fill_call_passes_exactly_the_placeholders_of_its_text() {
 }
 
 #[test]
-fn fill_replaces_every_occurrence_of_each_named_placeholder() {
-    let out = replace_placeholders("{a} then {b}, {a}", &[("a", &1.5), ("b", &"x")]);
-    assert_eq!(out, "1.5 then x, 1.5");
+fn fill_replaces_the_named_placeholder() {
+    let out = fill("top_menu.snap", &[("shortcut", &"S")]);
+    assert_eq!(out, "Snap new clips to the grid (S)");
 }
 
 #[test]
 fn the_scan_reads_a_format_value_and_a_call_broken_over_lines() {
     let source = "fn f() {\n    texts::fill(\"k\", &[(\"beats\", &format!(\"{:.2}\", b))]);\n    \
-        texts::fill(\n        \"j\",\n        &[(\"bars\", &1)],\n    );\n}\n";
+        texts::fill(\n        \"j\",\n        &[(\"bars\", &1)],\n    );\n    \
+        match x {\n        A => texts::fill(\"m\", &[(\"a1\", &1)]),\n        B => texts::fill(\"n\", &[(\"b\", &2)]),\n    };\n}\n";
     let known = HashMap::new();
     let uses = scan(&[("x.rs".to_string(), source.to_string())], &known);
     assert_eq!(
         uses.fills,
         [
             ("k".to_string(), vec!["beats".to_string()]),
-            ("j".to_string(), vec!["bars".to_string()])
+            ("j".to_string(), vec!["bars".to_string()]),
+            ("m".to_string(), vec!["a1".to_string()]),
+            ("n".to_string(), vec!["b".to_string()])
         ]
     );
 }

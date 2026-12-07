@@ -27,5 +27,58 @@
     "mono_loss": "How much quieter the worst frequency gets in mono, from Time and Shadow. Time 0 is safe.",
     "correlation": "Correlation: +1 is mono, 0 is wide, below 0 cancels in mono",
     "scope": "Vectorscope: vertical is mono, a wide cloud is stereo, horizontal cancels in mono."
+  },
+  "transport": {
+    "play": "Play (Space)",
+    "pause": "Pause (Space)",
+    "stop": "Stop: back to the start position (twice: song start) and all notes off.",
+    "record": "Record on armed tracks (Arm with DAW) whenever the transport plays",
+    "overdub": "Each loop pass adds to the same clip",
+    "metronome": "Metronome click while the transport plays"
+  },
+  "top_menu": {
+    "snap": "Snap new clips to the grid ({shortcut})",
+    "computer_keys": "Play the selected track from the computer keyboard, one octave per row.",
+    "swing": "Swing {percent} %: 50 straight, 66 triplet, 75 dotted. MIDI only; notes stay as written.",
+    "collect_unsaved": "Save the project first",
+    "export": "Render the song to audio files (Ctrl+Shift+E)",
+    "revert_none": "No versions yet",
+    "offset_percent": "The same amount as a share of a sixteenth note at the current tempo.",
+    "links_full": "Link the last tweaked parameter to the hardware knob (Ctrl+L), and manage every link",
+    "links_empty": "Manage controller links; move a parameter and a hardware knob to link them (Ctrl+L)",
+    "midi_devices": "MIDI input devices",
+    "midi_none": "MIDI: no devices",
+    "mpe": "Per-note pitch bend, pressure and slide from an MPE controller",
+    "reassign": "Move this device's claims to a connected device",
+    "save_folder": "A folder of files, saved in place",
+    "save_package": "One file any zip tool opens; the app works in a folder beside it",
+    "pick_port": "Pick a port from the submenu"
+  },
+  "audio": {
+    "settings": "Sample rate and buffer size",
+    "sample_rate": "Output sample rate — changing this rebuilds the audio stream",
+    "sample_rate_fixed": "The audio server sets the rate",
+    "buffer": "Raise it if plugins crackle. Under JACK it sets the buffer for every app while Slimphonic runs.",
+    "backend": "The audio system; applies now and at next start. SLIMPHONIC_BACKEND overrides it.",
+    "backend_forced": "SLIMPHONIC_BACKEND={value}",
+    "backend_failed": "{name} failed to open: {error}",
+    "backend_fallbacks": "Fallbacks this session: {count}",
+    "backend_env": "Set by SLIMPHONIC_BACKEND",
+    "backend_retry": "Try the preferred audio backend again",
+    "reconnect": "Sound gone after a suspend or device change? This reconnects the output.",
+    "realtime": "Did the audio threads get real-time priority? If not: join the audio group with rtprio, or start rtkit-daemon.",
+    "realtime_reason": "Audio thread: {reason}",
+    "input_clocks": "How far each input's clock drifts from the output. Drifting inputs are followed, so takes stay aligned.",
+    "threads": "Auto: spreads independent tracks over cores when one can't keep up. Same output; one core stays free.",
+    "workers_short": "Some workers didn't get real-time priority: fewer cores help, so heavy songs drop out sooner.",
+    "declick": "Fades every sample clip's edges by 3 ms so cuts never click. Turn off for drum slices."
+  },
+  "cpu": {
+    "button": "Click to break this down by plugin and see audio dropouts",
+    "load": "CPU load: {percent}%",
+    "total": "The engine's whole load, its mean over the last second",
+    "sleeping": "Silent and not processed until a note, input or a change wakes it",
+    "memory": "Memory Slimphonic uses now.",
+    "frames": "Frames per second and the longest gap; the busiest frame took {ms} ms."
   }
 }
