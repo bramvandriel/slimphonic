@@ -59,7 +59,7 @@ pub(crate) struct AutosaveState {
     /// had and removed, never a piece it did not load.
     pub(crate) live: std::collections::HashSet<crate::project::pieces::PieceName>,
     /// The `order` keys those pieces hold: a track or clip that did not move keeps its key.
-    pub(crate) order_keys: crate::project::pieces::OrderKeys,
+    pub(crate) order_keys: std::collections::HashMap<u64, String>,
     /// The session's first write has already kept the project as it was opened.
     pub(crate) versioned_open: bool,
     /// Seconds of editing since the last version, counted as the cap counts: a change adds the
@@ -74,7 +74,7 @@ pub(crate) struct KnownFiles {
     state_paths: StatePaths,
     written: super::WrittenFiles,
     live: std::collections::HashSet<crate::project::pieces::PieceName>,
-    order_keys: crate::project::pieces::OrderKeys,
+    order_keys: std::collections::HashMap<u64, String>,
     failed: Option<String>,
 }
 

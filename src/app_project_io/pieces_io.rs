@@ -29,7 +29,7 @@ impl SaveWriter<'_> {
             self.write_piece(&path, &bytes)?;
         }
         let mut autosave = self.autosave.borrow_mut();
-        (autosave.live, autosave.order_keys) = (now, pieces::OrderKeys::of(pieces));
+        (autosave.live, autosave.order_keys) = (now, pieces::order_of(pieces));
         drop(autosave);
         self.write_machine(dir, pieces);
         Ok(())

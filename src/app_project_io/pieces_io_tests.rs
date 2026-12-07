@@ -1387,24 +1387,23 @@ fn pieces_built_alone(app: &SlimphonicApp, dir: &Path) -> Vec<(String, Vec<u8>)>
     let mut notes = std::collections::HashMap::new();
     let mut clips = Vec::new();
     for index in 0..app.midi_library.len() {
-        let (clip, bytes, _) = app.build_midi_clip(index, &keys.midi);
+        let (clip, bytes, _) = app.build_midi_clip(index, &keys);
         notes.insert(app.midi_library[index].id, pieces::sha256_hex(&bytes));
         clips.push(clip);
     }
-    clips
-        .extend((0..app.sample_library.len()).map(|i| app.build_sample_clip(i, dir, &keys.sample)));
+    clips.extend((0..app.sample_library.len()).map(|i| app.build_sample_clip(i, dir, &keys)));
     clips.extend(
         app.automation_indices(false)
-            .map(|i| app.build_automation_clip(i, &keys.automation)),
+            .map(|i| app.build_automation_clip(i, &keys)),
     );
     let (mut sounds, mut lanes) = (Vec::new(), Vec::new());
     for index in 0..app.tracks.len() {
-        let (sound, lane, _) = app.build_track(index, dir, paths, &keys.tracks);
+        let (sound, lane, _) = app.build_track(index, dir, paths, &keys);
         sounds.push(sound);
         lanes.push(lane);
     }
     let built = pieces::Pieces {
-        song: app.build_song(&keys.automation),
+        song: app.build_song(&keys),
         master: app.build_master(paths),
         sounds,
         lanes,

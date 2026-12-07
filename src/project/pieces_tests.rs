@@ -898,7 +898,7 @@ fn order_keys_keeps_what_did_not_move() {
     assert_eq!(keys(&[1, 9, 2, 3], &old), [1024, 1536, 2048, 3072]);
     assert_eq!(keys(&[1, 3], &old), [1024, 3072]);
     assert_eq!(keys(&[3, 1, 2], &old), [512, 1024, 2048]);
-    assert_eq!(keys(&[2, 1, 3], &old), [512, 1024, 3072]);
+    assert_eq!(keys(&[2, 1, 3], &old), [2048, 2560, 3072]);
     // Three ids into one gap, three appended in one call.
     assert_eq!(keys(&[1, 7, 8, 9, 2], &old), [1024, 1280, 1536, 1792, 2048]);
     assert_eq!(

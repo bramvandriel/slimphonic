@@ -12,9 +12,7 @@ use crate::lock::LockIgnorePoison;
 use crate::midi_performance::Performance;
 use crate::missing_plugin::MissingPlugin;
 use crate::plugin_source::{PluginSource, SavedPluginState};
-use crate::project::pieces::{
-    order_keys, Clip, ClipBody, Lane, Master, OrderKeys, Song, Sound, TrackMachine,
-};
+use crate::project::pieces::{order_keys, Clip, ClipBody, Lane, Master, Song, Sound, TrackMachine};
 use crate::{
     automation, midi_clip, midi_file, name_color, project, InstrumentHandle, InstrumentSlot,
     RouteEdge, RouteTarget, SlimphonicApp, Track,
@@ -150,20 +148,21 @@ fn effect_chain_data(chain: &EffectChain, paths: &StatePaths) -> Vec<project::Ef
 
 impl SlimphonicApp {
     /// The `order` keys of this save: what did not move keeps the key the files hold.
-    pub(super) fn order_keys_for_save(&self, old: &OrderKeys) -> OrderKeys {
-        let ids = |ids: Vec<u64>, old| order_keys(&ids, old);
-        OrderKeys {
-            tracks: ids(self.tracks.iter().map(|t| t.id).collect(), &old.tracks),
-            midi: ids(self.midi_library.iter().map(|c| c.id).collect(), &old.midi),
-            sample: ids(
-                self.sample_library.iter().map(|c| c.id).collect(),
-                &old.sample,
-            ),
-            automation: ids(
-                self.automation_library.iter().map(|c| c.id).collect(),
-                &old.automation,
-            ),
+    pub(super) fn order_keys_for_save(&self, old: &HashMap<u64, String>) -> HashMap<u64, String> {
+        let mut keys = HashMap::new();
+        let lists = [
+            self.tracks.iter().map(|t| t.id).collect(),
+            self.midi_library.iter().map(|c| c.id).collect(),
+            self.sample_library.iter().map(|c| c.id).collect(),
+            self.automation_library
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+        ];
+        for ids in lists {
+            keys.extend(order_keys(&ids, old));
         }
+        keys
     }
 
     /// The `index`th library MIDI clip, the bytes of the `.mid` its manifest names, and what
