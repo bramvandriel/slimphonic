@@ -70,8 +70,9 @@ pub(crate) struct StatusLine {
     notice: Option<Notice>,
     /// Notices of a state, one per source key, in pin order.
     pinned: Vec<(&'static str, Notice)>,
-    /// The pinned notice the user clicked away: pinned again only with other text.
-    dismissed: Option<(&'static str, String)>,
+    /// The pinned notices the user clicked away, one per key: pinned again only with other
+    /// text.
+    dismissed: Vec<(&'static str, String)>,
     /// For `post_limited`: per source key, when and at what severity it last posted.
     limited: Vec<(&'static str, f64, Severity)>,
 }
@@ -175,11 +176,9 @@ impl StatusLine {
         text: String,
         action: Option<StatusAction>,
     ) {
-        if self
-            .dismissed
-            .as_ref()
-            .is_some_and(|(k, t)| *k == key && *t == text)
-        {
+        if self.dismissed.iter().any(|(k, t)| *k == key && *t == text) {
+            // The state is back at the dismissed text: what showed meanwhile is out of date.
+            self.pinned.retain(|(k, _)| *k != key);
             return;
         }
         let notice = Notice {
@@ -198,7 +197,7 @@ impl StatusLine {
     /// The state behind `key` ended: its notice goes, and no dismissal is remembered.
     pub(crate) fn unpin(&mut self, key: &'static str) {
         self.pinned.retain(|(k, _)| *k != key);
-        self.dismissed.take_if(|(k, _)| *k == key);
+        self.dismissed.retain(|(k, _)| *k != key);
     }
 
     /// The user clicked `key`'s notice away: it goes and stays away while its text is unchanged.
@@ -209,7 +208,7 @@ impl StatusLine {
             .find(|(k, _)| *k == key)
             .map(|(_, n)| n.text.clone());
         self.unpin(key);
-        self.dismissed = text.map(|text| (key, text));
+        self.dismissed.extend(text.map(|text| (key, text)));
     }
 
     pub(crate) fn pinned(&self) -> impl Iterator<Item = (&'static str, &Notice)> {

@@ -2165,7 +2165,11 @@ fn draw_status_notice(
     let text = egui::RichText::new(&notice.text).color(color.gamma_multiply(opacity));
     // not a pill: status text
     let dismissed = ui
-        .add(egui::Label::new(text).sense(egui::Sense::click()))
+        .add(
+            egui::Label::new(text)
+                .truncate()
+                .sense(egui::Sense::click()),
+        )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
     if let Some(action) = notice.action {

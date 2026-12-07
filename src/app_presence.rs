@@ -7,12 +7,13 @@
 
 use crate::app_state::{session_marker, ProjectHome, Severity, StatusAction};
 
-/// The pinned Status notice of a read-only song: a state, so it stays until the state ends.
-const READ_ONLY_NOTICE: &str = "presence";
 use crate::load_safety::LoadWarnings;
 use crate::project::presence::{self, Seen};
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
+
+/// The pinned Status notice of a read-only song: a state, so it stays until the state ends.
+const READ_ONLY_NOTICE: &str = "presence";
 
 impl SlimphonicApp {
     /// Once per frame, before the autosave tick: follows the project home, looks at the folder

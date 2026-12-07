@@ -160,4 +160,12 @@ fn a_dismissed_pinned_notice_returns_only_with_other_text() {
     assert_eq!(line.pinned().count(), 0);
     line.pin("a", Severity::Info, "read-only elsewhere".into(), None);
     assert_eq!(line.pinned().count(), 1);
+    // Back at the dismissed text: the newer one is out of date and goes too.
+    line.pin("a", Severity::Info, "read-only".into(), None);
+    assert_eq!(line.pinned().count(), 0);
+    // Another key's dismissal does not bring this one back.
+    line.pin("b", Severity::Info, "held".into(), None);
+    line.dismiss("b");
+    line.pin("a", Severity::Info, "read-only".into(), None);
+    assert_eq!(line.pinned().count(), 0);
 }
