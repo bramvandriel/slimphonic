@@ -57,7 +57,7 @@ const BASIC_KNOBS: [KnobSpec; 2] = [
         "0 % is mono, 100 % unchanged, 200 % doubles the side signal.",
     ),
     (
-        "Pan",
+        "Balance pan",
         PAN_FORMAT,
         "Moves the whole image; at full pan a centred sound is up to 6 dB louder on one side.",
     ),
@@ -116,7 +116,7 @@ const MONO_HELP: &str = "How much quieter the worst frequency gets when this mix
 /// "Mono: safe", or the worst dip Time and Shadow cause in a mono sum and where it falls;
 /// `value` reads a knob by name in its own units (percent).
 fn mono_line(value: impl Fn(&str) -> f32) -> String {
-    let pan = value("Pan") / 100.0;
+    let pan = value("Position pan") / 100.0;
     let at = |name| stereo::moved_position(pan, value(name) / 100.0);
     let dip = stereo::head::mono_dip(
         at("Pan L"),
@@ -357,27 +357,28 @@ fn draw_advanced_pane(
 /// for `measure_panel_size` and the tests (`the_probe_matches_the_bundled_plugin` checks it).
 fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
+        ("Mode", 0.0, 2.0, 0.0),
         ("Width", 0.0, 200.0, 100.0),
-        ("Pan", -100.0, 100.0, 0.0),
-        ("Swap L/R", 0.0, 1.0, 0.0),
-        ("\u{d8} L", 0.0, 1.0, 0.0),
-        ("\u{d8} R", 0.0, 1.0, 0.0),
+        ("Balance pan", -100.0, 100.0, 0.0),
         ("Mid gain", -24.0, 12.0, 0.0),
         ("Side gain", -24.0, 12.0, 0.0),
-        ("Listen", 0.0, 4.0, 0.0),
-        ("Pan L", -100.0, 100.0, -100.0),
-        ("Pan R", -100.0, 100.0, 100.0),
-        ("Time", 0.0, 100.0, 0.0),
-        ("Shadow", 0.0, 100.0, 0.0),
+        ("Stereoize", 0.0, 100.0, 0.0),
         ("Low width", 0.0, 200.0, 100.0),
         ("Mid width", 0.0, 200.0, 100.0),
         ("High width", 0.0, 200.0, 100.0),
         ("Low split", 40.0, 800.0, 120.0),
         ("High split", 1000.0, 12000.0, 3000.0),
-        ("Stereoize", 0.0, 100.0, 0.0),
-        ("Output", -24.0, 12.0, 0.0),
-        ("Mode", 0.0, 2.0, 0.0),
+        ("Swap L/R", 0.0, 1.0, 0.0),
+        ("Pan L", -100.0, 100.0, -100.0),
+        ("Pan R", -100.0, 100.0, 100.0),
+        ("\u{d8} L", 0.0, 1.0, 0.0),
+        ("\u{d8} R", 0.0, 1.0, 0.0),
+        ("Position pan", -100.0, 100.0, 0.0),
         ("Spread", 0.0, 90.0, 60.0),
+        ("Time", 0.0, 100.0, 0.0),
+        ("Shadow", 0.0, 100.0, 0.0),
+        ("Output", -24.0, 12.0, 0.0),
+        ("Listen", 0.0, 4.0, 0.0),
     ])
 }
 

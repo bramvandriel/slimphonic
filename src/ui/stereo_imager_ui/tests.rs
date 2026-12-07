@@ -183,7 +183,7 @@ impl Rig {
 
 const ALL_KNOBS: [&str; 15] = [
     "Width",
-    "Pan",
+    "Balance pan",
     "Mid gain",
     "Side gain",
     "Output",
@@ -202,7 +202,7 @@ const ALL_KNOBS: [&str; 15] = [
 #[test]
 fn every_parameter_has_a_control_and_a_drag_or_click_is_one_undo_step() {
     let mut rig = Rig::new();
-    assert_eq!(rig.controls.len(), 21);
+    assert_eq!(rig.controls.len(), 22);
     let mut seen = 0;
     for name in ALL_KNOBS.into_iter() {
         let before = rig.value(name);
@@ -275,7 +275,7 @@ fn each_rows_elements_share_one_vertical_centre() {
     let knob_centres = |names: &[&str]| -> Vec<f32> {
         names.iter().map(|n| rig.knob_under(n).center().y).collect()
     };
-    same(knob_centres(&["Width", "Pan"]), "large knob faces");
+    same(knob_centres(&["Width", "Balance pan"]), "large knob faces");
     same(
         knob_centres(&["Mid gain", "Side gain", "Output"]),
         "row 1 faces",
@@ -295,7 +295,7 @@ fn each_rows_elements_share_one_vertical_centre() {
         ]),
         "row 3 faces",
     );
-    same(centres(&["Width", "Pan"]), "large knobs");
+    same(centres(&["Width", "Balance pan"]), "large knobs");
     same(centres(&["Mid gain", "Side gain", "Output"]), "row 1");
     same(centres(&["Pan L", "Pan R", "Time", "Shadow"]), "row 2");
     same(
@@ -362,10 +362,12 @@ fn the_value_texts_read_as_specified() {
 #[test]
 fn the_pan_arc_grows_from_the_middle_and_pan_l_and_r_follow() {
     let mut rig = Rig::new();
-    assert!(!rig.arc_on("Pan"), "Pan is empty at rest");
-    rig.control("Pan").value.set(rig.control("Pan").max() / 2.0);
+    assert!(!rig.arc_on("Balance pan"), "Balance pan is empty at rest");
+    rig.control("Balance pan")
+        .value
+        .set(rig.control("Balance pan").max() / 2.0);
     rig.frame(vec![]);
-    assert!(rig.arc_on("Pan"), "Pan grows when turned");
+    assert!(rig.arc_on("Balance pan"), "Balance pan grows when turned");
     for name in ["Pan L", "Pan R"] {
         rig.control(name).value.set(0.0);
         rig.frame(vec![]);
@@ -481,7 +483,7 @@ fn the_two_splits_use_a_log_taper() {
 }
 
 #[test]
-fn the_probe_matches_the_bundled_plugin_and_names_all_21_parameters() {
+fn the_probe_matches_the_bundled_plugin_and_names_all_22_parameters() {
     let probe = probe_controls();
     crate::ui::panel_probe::assert_probe_matches_bundled_plugin("Slim Stereo Imager", &probe);
     let info = crate::clap_host::scan_plugins()
@@ -489,7 +491,7 @@ fn the_probe_matches_the_bundled_plugin_and_names_all_21_parameters() {
         .find(|p| p.name == "Slim Stereo Imager")
         .expect("the scan finds the bundled plugin");
     let (_effect, real) = crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
-    assert_eq!(real.len(), 21);
+    assert_eq!(real.len(), 22);
     for r in &real {
         assert!(
             find(&probe, &r.name()).is_some(),
@@ -806,7 +808,7 @@ fn the_mono_line_names_the_dip_and_its_frequency() {
 fn the_mono_line_follows_pan() {
     let at = |pan| {
         line_for(&[
-            ("Pan", pan),
+            ("Position pan", pan),
             ("Pan L", -50.0),
             ("Pan R", 50.0),
             ("Time", 100.0),

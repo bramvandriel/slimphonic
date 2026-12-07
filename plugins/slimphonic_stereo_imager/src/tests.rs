@@ -61,15 +61,15 @@ mod parameter_text_tests {
     fn parameters_read_in_the_users_terms() {
         let text = |id, v| Shared::value_to_text(id, v).unwrap();
         assert_eq!(text(PARAM_WIDTH, 100.0), "100 %");
-        assert_eq!(text(PARAM_PAN, -50.0), "L50");
-        assert_eq!(text(PARAM_PAN, 0.0), "C");
-        assert_eq!(text(PARAM_PAN, 100.0), "R100");
+        assert_eq!(text(PARAM_BALANCE_PAN, -50.0), "L50");
+        assert_eq!(text(PARAM_BALANCE_PAN, 0.0), "C");
+        assert_eq!(text(PARAM_BALANCE_PAN, 100.0), "R100");
         assert_eq!(text(PARAM_HIGH_SPLIT, 3000.0), "3.00 kHz");
         assert_eq!(text(PARAM_OUTPUT, -6.0), "-6.0 dB");
         assert_eq!(text(PARAM_TIME, 50.0), "50 %");
         assert_eq!(text(PARAM_SHADOW, 100.0), "100 %");
         assert_eq!(text(PARAM_LISTEN, 2.0), "Side");
-        assert_eq!(Shared::text_to_value(PARAM_PAN, "l50"), Some(-50.0));
+        assert_eq!(Shared::text_to_value(PARAM_BALANCE_PAN, "l50"), Some(-50.0));
         assert_eq!(
             Shared::text_to_value(PARAM_HIGH_SPLIT, "3.5 kHz"),
             Some(3500.0)
@@ -80,7 +80,7 @@ mod parameter_text_tests {
 clap_test_host::standard_plugin_tests! {
     entry: &clap_entry, id: PLUGIN_ID, instrument: false,
     shared: Shared,
-    step: (PARAM_PAN, 60.0),
+    step: (PARAM_BALANCE_PAN, 60.0),
 }
 
 mod timing_tests {
@@ -170,7 +170,7 @@ mod timing_tests {
             TimedEvent::Param(500, PARAM_WIDTH, 150.0),
             TimedEvent::Param(1200, PARAM_SWAP, 1.0),
             TimedEvent::Param(2000, PARAM_POLARITY_L, 1.0),
-            TimedEvent::Param(2600, PARAM_PAN, 40.0),
+            TimedEvent::Param(2600, PARAM_BALANCE_PAN, 40.0),
             TimedEvent::Param(3300, PARAM_SWAP, 0.0),
             TimedEvent::Param(3700, PARAM_WIDTH, 30.0),
         ];
@@ -188,7 +188,7 @@ mod timing_tests {
         events.extend([
             TimedEvent::Param(500, PARAM_WIDTH, 150.0),
             TimedEvent::Param(1200, PARAM_SWAP, 1.0),
-            TimedEvent::Param(2600, PARAM_PAN, 40.0),
+            TimedEvent::Param(2600, PARAM_BALANCE_PAN, 40.0),
             // Position (Spread moving inside it) and back.
             TimedEvent::Param(3500, PARAM_MODE, 2.0),
             TimedEvent::Param(3800, PARAM_SPREAD, 30.0),
@@ -234,7 +234,7 @@ mod chain_tests {
         let (l, r) = (noise(16_000, 8), noise(16_000, 9));
         let events = [
             set(PARAM_WIDTH, 0.0),
-            set(PARAM_PAN, 37.0),
+            set(PARAM_BALANCE_PAN, 37.0),
             set(PARAM_SWAP, 1.0),
             // Neither adds anything once the side is gone.
             set(PARAM_STEREOIZE, 70.0),
@@ -264,7 +264,12 @@ mod chain_tests {
     fn pan_moves_a_hard_left_signal_to_the_right_without_silence() {
         let l = noise(16_000, 10);
         let silent = vec![0.0f32; l.len()];
-        let (out_l, out_r) = render(&plugin(), (&l, &silent), &[set(PARAM_PAN, 100.0)], 480);
+        let (out_l, out_r) = render(
+            &plugin(),
+            (&l, &silent),
+            &[set(PARAM_BALANCE_PAN, 100.0)],
+            480,
+        );
         assert!(settled_peak(&out_l) < 1e-6, "nothing stays on the left");
         for i in 8000..16_000 {
             assert!(
@@ -278,7 +283,12 @@ mod chain_tests {
     #[test]
     fn a_centred_signal_at_full_pan_peaks_6_db_up_on_one_side() {
         let sine: Vec<f32> = (0..16_000).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect();
-        let (out_l, out_r) = render(&plugin(), (&sine, &sine), &[set(PARAM_PAN, 100.0)], 480);
+        let (out_l, out_r) = render(
+            &plugin(),
+            (&sine, &sine),
+            &[set(PARAM_BALANCE_PAN, 100.0)],
+            480,
+        );
         assert!(settled_peak(&out_l) < 1e-6);
         let peak = settled_peak(&out_r);
         assert!(

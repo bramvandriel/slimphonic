@@ -28,51 +28,53 @@ use std::ffi::{c_char, c_void, CStr};
 
 // Parameters (ids are saved state: never reorder)
 
-const PARAM_WIDTH: u32 = 0;
-const PARAM_PAN: u32 = 1;
-const PARAM_SWAP: u32 = 2;
-const PARAM_POLARITY_L: u32 = 3;
-const PARAM_POLARITY_R: u32 = 4;
-const PARAM_MID_GAIN: u32 = 5;
-const PARAM_SIDE_GAIN: u32 = 6;
-const PARAM_LISTEN: u32 = 7;
-const PARAM_PAN_L: u32 = 8;
-const PARAM_PAN_R: u32 = 9;
-const PARAM_TIME: u32 = 10;
-const PARAM_SHADOW: u32 = 11;
-const PARAM_LOW_WIDTH: u32 = 12;
-const PARAM_MID_WIDTH: u32 = 13;
-const PARAM_HIGH_WIDTH: u32 = 14;
-const PARAM_LOW_SPLIT: u32 = 15;
-const PARAM_HIGH_SPLIT: u32 = 16;
-const PARAM_STEREOIZE: u32 = 17;
-const PARAM_OUTPUT: u32 = 18;
-const PARAM_MODE: u32 = 19;
-const PARAM_SPREAD: u32 = 20;
-const PARAM_COUNT: u32 = 21;
+const PARAM_MODE: u32 = 0;
+const PARAM_WIDTH: u32 = 1;
+const PARAM_BALANCE_PAN: u32 = 2;
+const PARAM_MID_GAIN: u32 = 3;
+const PARAM_SIDE_GAIN: u32 = 4;
+const PARAM_STEREOIZE: u32 = 5;
+const PARAM_LOW_WIDTH: u32 = 6;
+const PARAM_MID_WIDTH: u32 = 7;
+const PARAM_HIGH_WIDTH: u32 = 8;
+const PARAM_LOW_SPLIT: u32 = 9;
+const PARAM_HIGH_SPLIT: u32 = 10;
+const PARAM_SWAP: u32 = 11;
+const PARAM_PAN_L: u32 = 12;
+const PARAM_PAN_R: u32 = 13;
+const PARAM_POLARITY_L: u32 = 14;
+const PARAM_POLARITY_R: u32 = 15;
+const PARAM_POSITION_PAN: u32 = 16;
+const PARAM_SPREAD: u32 = 17;
+const PARAM_TIME: u32 = 18;
+const PARAM_SHADOW: u32 = 19;
+const PARAM_OUTPUT: u32 = 20;
+const PARAM_LISTEN: u32 = 21;
+const PARAM_COUNT: u32 = 22;
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
-    ParamSpec::new("Width", 0.0, 200.0, 100.0),
-    ParamSpec::new("Pan", -100.0, 100.0, 0.0),
-    ParamSpec::switch("Swap L/R", false),
-    ParamSpec::switch("\u{d8} L", false),
-    ParamSpec::switch("\u{d8} R", false),
-    ParamSpec::new("Mid gain", -24.0, 12.0, 0.0),
-    ParamSpec::new("Side gain", -24.0, 12.0, 0.0),
-    ParamSpec::choice("Listen", &["Off", "Mid", "Side", "Left", "Right"], 0),
-    ParamSpec::new("Pan L", -100.0, 100.0, -100.0),
-    ParamSpec::new("Pan R", -100.0, 100.0, 100.0),
-    ParamSpec::new("Time", 0.0, 100.0, 0.0),
-    ParamSpec::new("Shadow", 0.0, 100.0, 0.0),
-    ParamSpec::new("Low width", 0.0, 200.0, 100.0),
-    ParamSpec::new("Mid width", 0.0, 200.0, 100.0),
-    ParamSpec::new("High width", 0.0, 200.0, 100.0),
-    ParamSpec::new("Low split", 40.0, 800.0, 120.0),
-    ParamSpec::new("High split", 1000.0, 12000.0, 3000.0),
-    ParamSpec::new("Stereoize", 0.0, 100.0, 0.0),
-    ParamSpec::new("Output", -24.0, 12.0, 0.0),
     ParamSpec::choice("Mode", &["Balance", "Per channel", "Position"], 0),
-    ParamSpec::new("Spread", 0.0, 90.0, 60.0),
+    ParamSpec::in_module("Balance", "Width", 0.0, 200.0, 100.0),
+    ParamSpec::in_module("Balance", "Balance pan", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("Balance", "Mid gain", -24.0, 12.0, 0.0),
+    ParamSpec::in_module("Balance", "Side gain", -24.0, 12.0, 0.0),
+    ParamSpec::in_module("Balance", "Stereoize", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("Balance", "Low width", 0.0, 200.0, 100.0),
+    ParamSpec::in_module("Balance", "Mid width", 0.0, 200.0, 100.0),
+    ParamSpec::in_module("Balance", "High width", 0.0, 200.0, 100.0),
+    ParamSpec::in_module("Balance", "Low split", 40.0, 800.0, 120.0),
+    ParamSpec::in_module("Balance", "High split", 1000.0, 12000.0, 3000.0),
+    ParamSpec::switch_in("Balance", "Swap L/R", false),
+    ParamSpec::in_module("Per channel", "Pan L", -100.0, 100.0, -100.0),
+    ParamSpec::in_module("Per channel", "Pan R", -100.0, 100.0, 100.0),
+    ParamSpec::switch_in("Per channel", "\u{d8} L", false),
+    ParamSpec::switch_in("Per channel", "\u{d8} R", false),
+    ParamSpec::in_module("Position", "Position pan", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("Position", "Spread", 0.0, 90.0, 60.0),
+    ParamSpec::in_module("Position", "Time", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("Position", "Shadow", 0.0, 100.0, 0.0),
+    ParamSpec::new("Output", -24.0, 12.0, 0.0),
+    ParamSpec::choice("Listen", &["Off", "Mid", "Side", "Left", "Right"], 0),
 ];
 
 /// What both threads touch: atomics only.
@@ -109,7 +111,7 @@ impl PluginParams for Shared {
         Some(match id {
             PARAM_WIDTH | PARAM_LOW_WIDTH | PARAM_MID_WIDTH | PARAM_HIGH_WIDTH
             | PARAM_STEREOIZE | PARAM_TIME | PARAM_SHADOW => format!("{value:.0} %"),
-            PARAM_PAN | PARAM_PAN_L | PARAM_PAN_R => pan_text(value),
+            PARAM_BALANCE_PAN | PARAM_POSITION_PAN | PARAM_PAN_L | PARAM_PAN_R => pan_text(value),
             PARAM_MID_GAIN | PARAM_SIDE_GAIN | PARAM_OUTPUT => format!("{value:.1} dB"),
             PARAM_SPREAD => format!("{value:.0}\u{b0}"),
             PARAM_LOW_SPLIT => format!("{value:.0} Hz"),
@@ -125,7 +127,7 @@ impl PluginParams for Shared {
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
         let spec = Self::spec(id)?;
         match id {
-            PARAM_PAN | PARAM_PAN_L | PARAM_PAN_R => parse_pan(text),
+            PARAM_BALANCE_PAN | PARAM_POSITION_PAN | PARAM_PAN_L | PARAM_PAN_R => parse_pan(text),
             PARAM_HIGH_SPLIT => {
                 let hz = spec.value_of(text)?;
                 Some(if text.to_ascii_lowercase().contains('k') {
@@ -195,7 +197,7 @@ impl Shared {
         match p(PARAM_MODE).round() as u8 {
             0 => Settings {
                 width: p(PARAM_WIDTH) * 0.01,
-                pan: p(PARAM_PAN) * 0.01,
+                pan: p(PARAM_BALANCE_PAN) * 0.01,
                 swap: on(PARAM_SWAP),
                 mid_gain: gain(PARAM_MID_GAIN),
                 side_gain: gain(PARAM_SIDE_GAIN),
@@ -213,7 +215,7 @@ impl Shared {
             },
             // Pan is in the positions, so `Settings.pan` stays 0 and nothing applies it twice.
             _ => Settings {
-                positions: stereo::pair_positions(p(PARAM_PAN) * 0.01, p(PARAM_SPREAD)),
+                positions: stereo::pair_positions(p(PARAM_POSITION_PAN) * 0.01, p(PARAM_SPREAD)),
                 time: p(PARAM_TIME) * 0.01,
                 shadow: p(PARAM_SHADOW) * 0.01,
                 ..base

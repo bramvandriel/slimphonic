@@ -208,22 +208,16 @@ fn measure_sized(
 /// An effect in a one-slot chain, fed `noise`; `moving` wiggles every
 /// control each block. `preset` sets named controls once, up front.
 fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
-    effect_subject_for(path, moving, preset, true)
-}
-
-/// `strict` is false for a baseline `.clap`, which may predate a preset control.
-fn effect_subject_for(
-    path: &Path,
-    moving: bool,
-    preset: &[(&str, f32)],
-    strict: bool,
-) -> Subject<'static> {
     let info = plugin_info(path);
     let (mut effect, controls) = instantiate(&info, 48_000, FRAMES).expect("effect loads");
     for &(name, value) in preset {
         match controls.iter().find(|c| c.has_name(name)) {
             Some(c) => c.value.set(value),
-            None => assert!(!strict, "preset control {name} exists"),
+            // A baseline `.clap` may predate a preset control.
+            None => assert!(
+                std::env::var_os("SLIMPHONIC_BENCH_BASELINE").is_some_and(|b| path.starts_with(b)),
+                "preset control {name} exists"
+            ),
         }
     }
     if preset.iter().any(|(name, _)| *name == "Mode") {
@@ -801,7 +795,7 @@ fn bench_clap_host() {
             0.0,
             &[
                 ("Width", 150.0),
-                ("Pan", 30.0),
+                ("Balance pan", 30.0),
                 ("Swap L/R", 1.0),
                 ("Mid gain", -3.0),
                 ("Side gain", 3.0),
@@ -820,7 +814,7 @@ fn bench_clap_host() {
             2.0,
             &[
                 ("Spread", 60.0),
-                ("Pan", 30.0),
+                ("Position pan", 30.0),
                 ("Time", 60.0),
                 ("Shadow", 70.0),
             ][..],
@@ -828,8 +822,7 @@ fn bench_clap_host() {
     ] {
         let m = pair("slimphonic_stereo_imager", "stereo_imager.clap", &|p| {
             let params = [&[("Mode", mode)][..], values].concat();
-            let current = plugin_path("slimphonic_stereo_imager", "stereo_imager.clap", None);
-            effect_subject_for(p, false, &params, current.as_deref() == Some(p))
+            effect_subject(p, false, &params)
         });
         report("stereo_imager", label, &m);
     }

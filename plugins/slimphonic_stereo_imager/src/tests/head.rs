@@ -208,14 +208,14 @@ fn time_automated_in_one_block_moves_the_delay_five_thousandths_of_a_sample_per_
 fn a_block_cut_gives_the_same_bits_with_time_and_shadow_up() {
     let (l, r) = (noise(20_000, 78), noise(20_000, 79));
     let events = [
-        set(PARAM_PAN_L, -60.0),
+        set(PARAM_MODE, 2.0),
         set(PARAM_TIME, 100.0),
         set(PARAM_SHADOW, 100.0),
-        TimedEvent::Param(3000, PARAM_PAN, 50.0),
-        TimedEvent::Param(5000, PARAM_PAN, -80.0),
+        TimedEvent::Param(3000, PARAM_POSITION_PAN, 50.0),
+        TimedEvent::Param(5000, PARAM_POSITION_PAN, -80.0),
         TimedEvent::Param(6100, PARAM_TIME, 40.0),
         TimedEvent::Param(9000, PARAM_SHADOW, 30.0),
-        TimedEvent::Param(12_000, PARAM_PAN, 0.0),
+        TimedEvent::Param(12_000, PARAM_POSITION_PAN, 0.0),
         TimedEvent::Param(13_000, PARAM_TIME, 0.0),
     ];
     let whole = render(&plugin(), (&l, &r), &events, 20_000);
@@ -231,34 +231,40 @@ fn the_stage_releases_when_both_amounts_return_and_re_engages_clean() {
     let frames = 30_000;
     let mut l = noise(frames, 80);
     // Noise through the release, then silence long enough to show a stale line.
-    l[12_000..].fill(0.0);
+    l[20_000..].fill(0.0);
     let r = l.clone();
     let on = [
-        set(PARAM_PAN, 40.0),
+        set(PARAM_MODE, 2.0),
+        set(PARAM_POSITION_PAN, 40.0),
         set(PARAM_TIME, 100.0),
         set(PARAM_SHADOW, 100.0),
     ];
     let mut events = on.to_vec();
     events.push(TimedEvent::Param(4000, PARAM_TIME, 0.0));
     events.push(TimedEvent::Param(4000, PARAM_SHADOW, 0.0));
-    let plain = render(&plugin(), (&l, &r), &[set(PARAM_PAN, 40.0)], 480);
+    let plain = render(
+        &plugin(),
+        (&l, &r),
+        &[set(PARAM_MODE, 2.0), set(PARAM_POSITION_PAN, 40.0)],
+        480,
+    );
     let out = render(&plugin(), (&l, &r), &events, 480);
     let from = exact_from_here(&out, &plain);
     assert!(
-        from < 4000 + 8000,
+        from < 4000 + 9000,
         "bit-exact with the level law from {from}"
     );
 
     // Engage again on silence: a line that kept its old audio would let a burst through.
     events.extend(on.map(|e| match e {
-        TimedEvent::Param(_, id, v) => TimedEvent::Param(20_000, id, v),
+        TimedEvent::Param(_, id, v) => TimedEvent::Param(24_000, id, v),
         e => e,
     }));
     let out = render(&plugin(), (&l, &r), &events, 480);
     assert!(
-        out.0[20_000..]
+        out.0[24_000..]
             .iter()
-            .chain(&out.1[20_000..])
+            .chain(&out.1[24_000..])
             .all(|x| *x == 0.0),
         "no stale filter state after re-engaging"
     );

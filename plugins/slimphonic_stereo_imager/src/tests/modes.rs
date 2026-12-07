@@ -9,7 +9,7 @@ const SHOWN: [(f64, &[u32]); 3] = [
         0.0,
         &[
             PARAM_WIDTH,
-            PARAM_PAN,
+            PARAM_BALANCE_PAN,
             PARAM_SWAP,
             PARAM_MID_GAIN,
             PARAM_SIDE_GAIN,
@@ -25,7 +25,10 @@ const SHOWN: [(f64, &[u32]); 3] = [
         1.0,
         &[PARAM_PAN_L, PARAM_PAN_R, PARAM_POLARITY_L, PARAM_POLARITY_R],
     ),
-    (2.0, &[PARAM_PAN, PARAM_SPREAD, PARAM_TIME, PARAM_SHADOW]),
+    (
+        2.0,
+        &[PARAM_POSITION_PAN, PARAM_SPREAD, PARAM_TIME, PARAM_SHADOW],
+    ),
 ];
 
 fn sine(frames: usize, hz: f32) -> Vec<f32> {
@@ -44,7 +47,8 @@ fn each_mode_ignores_every_hidden_parameter() {
             set(PARAM_PAN_L, if mode == 1.0 { -40.0 } else { -100.0 }),
             set(PARAM_PAN_R, if mode == 1.0 { 50.0 } else { 100.0 }),
             // Off centre, so a Time or Shadow leaking into Balance or Position is heard.
-            set(PARAM_PAN, if mode == 1.0 { 0.0 } else { 30.0 }),
+            set(PARAM_BALANCE_PAN, if mode == 1.0 { 0.0 } else { 30.0 }),
+            set(PARAM_POSITION_PAN, if mode == 1.0 { 0.0 } else { 30.0 }),
         ];
         let reference = render(&plugin(), (&l, &r), &base, 480);
         for id in (0..PARAM_COUNT).filter(|id| {
@@ -93,7 +97,8 @@ fn a_mode_switch_has_no_step() {
     let natural = max_step(&l).max(max_step(&r));
     // Every hidden control away from neutral, so the switch has the most to change.
     let setup = [
-        set(PARAM_PAN, 30.0),
+        set(PARAM_BALANCE_PAN, 30.0),
+        set(PARAM_POSITION_PAN, 30.0),
         set(PARAM_PAN_L, 20.0),
         set(PARAM_PAN_R, 60.0),
         set(PARAM_TIME, 100.0),
