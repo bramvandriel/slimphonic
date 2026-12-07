@@ -146,6 +146,8 @@
     "dba": "Ear-weighted level over 400 ms. Click for LUFS, then peak dB."
   },
   "tracks": {
+    "frozen_wet": "Frozen with effects",
+    "frozen_dry": "Frozen (instrument)",
     "tool_select": "Select, move and trim clips (1)",
     "tool_repeat": "Drag on an empty lane to repeat the picked-up clip (2)",
     "tool_cut": "Click or drag a line to cut clips; right button also removes the shorter part (3)",
@@ -185,9 +187,11 @@
     "start_tempo": "Start tempo: drag up or down"
   },
   "track_menu": {
+    "add_automation_group": "A new automation track, the last track in this group",
+    "add_automation_linked": "A new automation track linked to this track, for its own parameters only",
     "clear_incoming": "Unbind every other track currently routed into this bus",
     "polyphony": "Polyphony: the patch uses up to {count} of {capacity} {voices}, as the plugin reports it, not a live count.",
-    "polyphony_capacity": "Polyphony: {capacity} {voices}, as the plugin reports it, not a live count.",
+    "polyphony_capacity": "Polyphony: {capacity} allocated {voices}, as the plugin reports it, not a live count.",
     "selection": "Change color, Rename, Delete, Group and Ungroup act on every selected track.",
     "refreeze": "Render again: a source changed since this track was frozen",
     "unfreeze": "Play the track's plugins again",

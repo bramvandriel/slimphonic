@@ -1,4 +1,4 @@
-//! Every hover text of the app, one built-in file (`config/texts/en.json`) looked up by key.
+//! Every hover text and hint of the app, one built-in file (`config/texts/en.json`) looked up by key.
 //! A key is the dotted path of the text in the file; a panel's tables hold keys and the call
 //! site asks `text`. A text with a live value holds a `{name}` placeholder that `fill` replaces.
 

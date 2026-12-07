@@ -771,12 +771,12 @@ fn a_frozen_track_shows_a_snowflake_before_its_name_and_names_the_tap() {
     assert!(has_flake(&painted_texts(&mut app, &ctx, Vec::new())));
     assert_eq!(
         app.tracks[0].freeze_hover().as_deref(),
-        Some("Frozen (instrument)")
+        Some(crate::texts::text("tracks.frozen_dry"))
     );
     app.tracks[0].frozen = Some(frozen_at(crate::audio::TapPoint::Wet));
     assert_eq!(
         app.tracks[0].freeze_hover().as_deref(),
-        Some("Frozen with effects")
+        Some(crate::texts::text("tracks.frozen_wet"))
     );
     app.tracks[0].frozen = None;
     assert!(!has_flake(&painted_texts(&mut app, &ctx, Vec::new())));

@@ -1220,8 +1220,8 @@ impl Track {
                 return app_freeze::stale_hover(&f.stale_why);
             }
             match f.tap {
-                audio::TapPoint::Wet => "Frozen with effects",
-                _ => "Frozen (instrument)",
+                audio::TapPoint::Wet => texts::text("tracks.frozen_wet"),
+                _ => texts::text("tracks.frozen_dry"),
             }
             .to_string()
         })

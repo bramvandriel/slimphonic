@@ -60,9 +60,9 @@ pub(crate) struct GroupMenu {
 /// `SlimphonicApp::add_automation_for` makes on it.
 pub(crate) fn add_automation_hover(kind: TrackKind) -> Option<&'static str> {
     if kind == TrackKind::Group {
-        Some("A new automation track, the last track in this group")
+        Some(crate::texts::text("track_menu.add_automation_group"))
     } else if kind.links_children() {
-        Some("A new automation track linked to this track, for its own parameters only")
+        Some(crate::texts::text("track_menu.add_automation_linked"))
     } else {
         None
     }

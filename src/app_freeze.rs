@@ -2695,10 +2695,6 @@ mod tests {
             .unwrap()
     }
 
-    fn stale_text(why: &str) -> String {
-        crate::texts::fill("tracks.freeze_stale_why", &[("why", &why)])
-    }
-
     /// A frozen rig that is not stale yet.
     fn frozen_rig(tap: TapPoint) -> Rig {
         let mut r = rig();
@@ -2713,7 +2709,7 @@ mod tests {
         let mut r = frozen_rig(TapPoint::Dry);
         r.app.tempo_bpm = 90.0;
         assert!(goes_stale(&mut r.app, r.id));
-        assert_eq!(why(&r.app, r.id), stale_text("the tempo changed"));
+        assert_eq!(why(&r.app, r.id), stale_hover("the tempo changed"));
     }
 
     #[test]
@@ -2733,7 +2729,7 @@ mod tests {
             0.0
         ));
         assert!(goes_stale(&mut r.app, r.id));
-        assert_eq!(why(&r.app, r.id), stale_text("the tempo changed"));
+        assert_eq!(why(&r.app, r.id), stale_hover("the tempo changed"));
     }
 
     #[test]
@@ -2741,7 +2737,7 @@ mod tests {
         let mut r = frozen_rig(TapPoint::Dry);
         r.app.swing = crate::swing::Swing::STRAIGHT.with_amount(66.0).unwrap();
         assert!(goes_stale(&mut r.app, r.id));
-        assert_eq!(why(&r.app, r.id), stale_text("the swing changed"));
+        assert_eq!(why(&r.app, r.id), stale_hover("the swing changed"));
     }
 
     #[test]
