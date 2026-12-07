@@ -1,10 +1,9 @@
 //! The pieces of a save, each built from the session alone: no file written, no plugin asked.
-//! A plugin's state file is named by the `StatePaths` the caller passes (the save's own, once
-//! it wrote them; or `autosave.state_paths`, the last Full or Manual write's), so one piece can
-//! be rebuilt alone and compared with what a save wrote.
+//! A plugin's state file is named by the `StatePaths` the caller passes (the save's own, or
+//! `autosave.state_paths`, the last Full or Manual write's).
 
 use super::{
-    audio_input_to_data, clip_fade_to_data, height_to_data, placement_to_data, plugin_data,
+    audio_input_to_data, clip_fade_to_data, height_to_data, placement_to_data, source_to_data,
     stretch_to_data,
 };
 use crate::app_state::{StateOwner, StatePaths};
@@ -13,9 +12,7 @@ use crate::lock::LockIgnorePoison;
 use crate::midi_performance::Performance;
 use crate::missing_plugin::MissingPlugin;
 use crate::plugin_source::{PluginSource, SavedPluginState};
-use crate::project::pieces::{
-    order_key, Clip, ClipBody, Lane, Machine, Master, Song, Sound, TempoRowView, TrackMachine,
-};
+use crate::project::pieces::{order_key, Clip, ClipBody, Lane, Master, Song, Sound, TrackMachine};
 use crate::{
     automation, midi_clip, midi_file, name_color, project, InstrumentHandle, InstrumentSlot,
     RouteEdge, RouteTarget, SlimphonicApp, Track,
@@ -23,12 +20,6 @@ use crate::{
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
-
-/// A MIDI clip's `.mid`: its bytes, and what the format could not hold (already worded).
-pub(super) struct NotesFile {
-    pub bytes: Vec<u8>,
-    pub lost: Option<String>,
-}
 
 /// A plugin the song holds, with the one lookup and fetch every caller shares.
 pub(super) enum Held<'a> {
@@ -85,12 +76,12 @@ impl Held<'_> {
             Held::Missing(_, plugin) => (&plugin.display_name, plugin.saved.params.clone()),
         };
         let source = self.source();
-        plugin_data(
-            source,
-            name,
+        project::PluginData {
+            source: source_to_data(source),
+            display_name: name.to_string(),
             params,
-            state_path(paths, self.owner(), source),
-        )
+            state_path: state_path(paths, self.owner(), source),
+        }
     }
 }
 
@@ -155,8 +146,9 @@ fn effect_chain_data(chain: &EffectChain, paths: &StatePaths) -> Vec<project::Ef
 }
 
 impl SlimphonicApp {
-    /// The `index`th library MIDI clip, and the `.mid` its manifest names.
-    pub(super) fn build_midi_clip(&self, index: usize) -> (Clip, NotesFile) {
+    /// The `index`th library MIDI clip, the bytes of the `.mid` its manifest names, and what
+    /// the format could not hold (already worded).
+    pub(super) fn build_midi_clip(&self, index: usize) -> (Clip, Vec<u8>, Option<String>) {
         let clip = &self.midi_library[index];
         let smf_notes: Vec<midi_file::SmfNote> =
             clip.notes.iter().map(midi_file::SmfNote::of).collect();
@@ -175,10 +167,7 @@ impl SlimphonicApp {
             (&smf_notes, clip.loop_region().map(|r| (r.start, r.end)))
         };
         let (bytes, lost) = midi_file::smf_bytes(written, loop_beats);
-        let notes = NotesFile {
-            bytes,
-            lost: lost.map(|lost| format!("{}: {lost}", clip.name)),
-        };
+        let lost = lost.map(|lost| format!("{}: {lost}", clip.name));
         let automation_lanes = clip
             .automation_lanes
             .iter()
@@ -219,7 +208,7 @@ impl SlimphonicApp {
                     .then(|| "scale".to_string()),
             }),
         );
-        (piece, notes)
+        (piece, bytes, lost)
     }
 
     pub(super) fn build_sample_clip(&self, index: usize, dir: &Path) -> Clip {
@@ -271,8 +260,7 @@ impl SlimphonicApp {
     }
 
     /// Every plugin the song holds with the folder of its state file: the master chain, then
-    /// each track's instrument, effects and MIDI effects. The one walk the save's state files
-    /// and the listing of the files a state names both take.
+    /// each track's instrument, effects and MIDI effects.
     pub(super) fn plugins_by_owner(&self) -> Vec<(String, Held<'_>)> {
         let mut held = Vec::new();
         if let Some(audio) = &self.audio {
@@ -463,44 +451,6 @@ impl SlimphonicApp {
                 .automation_indices(true)
                 .map(|i| self.build_automation_clip(i))
                 .collect(),
-        }
-    }
-
-    /// This machine's half of the song; `tracks` are the halves `build_track` returned.
-    pub(super) fn build_machine(&self, tracks: Vec<TrackMachine>) -> Machine {
-        let tempo_row =
-            (self.tempo_row.shown || !self.tempo_row.instances.is_empty()).then(|| TempoRowView {
-                shown: self.tempo_row.shown,
-                height: height_to_data(self.tempo_row.height),
-            });
-        Machine {
-            grid_division: self.grid_division,
-            snap_enabled: self.snap_enabled,
-            count_in: project::CountInData {
-                on_record: self.count_in.on_record,
-                on_play: self.count_in.on_play,
-                bars: self.count_in.bars,
-            },
-            follow: self.tracks_view.follow.to_key().to_string(),
-            loop_range: self.song_loop.range.map(|r| project::LoopRangeData {
-                start: r.start(),
-                end: r.end(),
-            }),
-            // A link whose target does not resolve now is saved by its identity all the same.
-            links: self
-                .links
-                .iter()
-                .map(|link| project::ControllerLinkData {
-                    device: link.device.as_str().to_string(),
-                    channel: link.channel,
-                    cc: link.cc,
-                    target: link.saved.clone(),
-                    mode: link.mode.id().to_string(),
-                    mode_overridden: link.mode_overridden,
-                })
-                .collect(),
-            tempo_row,
-            tracks,
         }
     }
 }

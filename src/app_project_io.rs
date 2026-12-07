@@ -12,7 +12,7 @@ use crate::platform::fs::Durability;
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{
-    Lane, Machine, Master, Pieces, Song, Sound, TrackMachine, TrackPieces,
+    Lane, Machine, Master, Pieces, Song, Sound, TempoRowView, TrackMachine, TrackPieces,
 };
 use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
@@ -513,20 +513,6 @@ pub(crate) fn read_project_dir(
             Ok(song)
         })
     })
-}
-
-fn plugin_data(
-    source: &PluginSource,
-    display_name: &str,
-    params: Vec<(String, f32)>,
-    state_path: Option<String>,
-) -> project::PluginData {
-    project::PluginData {
-        source: source_to_data(source),
-        display_name: display_name.to_string(),
-        params,
-        state_path,
-    }
 }
 
 /// Writes a plugin's saved state into `<project>/<folder>/` under its content name and returns
@@ -2842,10 +2828,9 @@ impl SlimphonicApp {
     }
 
     /// Writes every plugin's state to `<project>/<folder>/<hash>.<extension>` and notes the path
-    /// each got in `w.fresh_paths`; a failed write leaves none, like a plugin that keeps no
-    /// state, and the plugin reloads from its parameter values. The Model tier asks no plugin:
-    /// a running one keeps the file the last Full or Manual write made. A missing plugin's
-    /// state is written on every tier (it costs a hash, and no plugin is asked).
+    /// each got in `w.fresh_paths`; a failed write leaves none and the plugin reloads from its
+    /// parameter values. The Model tier asks no running plugin (it keeps its last path); a
+    /// missing plugin's state is written on every tier.
     fn write_plugin_states(&self, w: &SaveWriter) {
         // States wait for the callback to deliver pending param changes while it runs
         // (`TrackHandle::save_instrument_state`).
@@ -2879,15 +2864,15 @@ impl SlimphonicApp {
         // The hash of each `.mid` written, for its clip's manifest.
         let mut notes_hashes = std::collections::HashMap::new();
         for index in 0..self.midi_library.len() {
-            let (clip, notes) = self.build_midi_clip(index);
+            let (clip, notes, lost) = self.build_midi_clip(index);
             let id = self.midi_library[index].id;
             let path = dir.join(project::pieces::clip_notes_file(id));
-            w.write_if_changed(&path, &notes.bytes)
+            w.write_if_changed(&path, &notes)
                 .map_err(|e| e.to_string())?;
-            if let Some(lost) = notes.lost {
+            if let Some(lost) = lost {
                 crate::plugin_files::warn(lost);
             }
-            notes_hashes.insert(id, project::pieces::sha256_hex(&notes.bytes));
+            notes_hashes.insert(id, project::pieces::sha256_hex(&notes));
             clips.push(clip);
         }
         self.write_plugin_states(w);
@@ -2907,13 +2892,47 @@ impl SlimphonicApp {
             lanes.push(lane);
             machine_tracks.push(machine);
         }
+        let tempo_row =
+            (self.tempo_row.shown || !self.tempo_row.instances.is_empty()).then(|| TempoRowView {
+                shown: self.tempo_row.shown,
+                height: height_to_data(self.tempo_row.height),
+            });
+        let machine = Machine {
+            grid_division: self.grid_division,
+            snap_enabled: self.snap_enabled,
+            count_in: project::CountInData {
+                on_record: self.count_in.on_record,
+                on_play: self.count_in.on_play,
+                bars: self.count_in.bars,
+            },
+            follow: self.tracks_view.follow.to_key().to_string(),
+            loop_range: self.song_loop.range.map(|r| project::LoopRangeData {
+                start: r.start(),
+                end: r.end(),
+            }),
+            // A link whose target does not resolve now is saved by its identity all the same.
+            links: self
+                .links
+                .iter()
+                .map(|link| project::ControllerLinkData {
+                    device: link.device.as_str().to_string(),
+                    channel: link.channel,
+                    cc: link.cc,
+                    target: link.saved.clone(),
+                    mode: link.mode.id().to_string(),
+                    mode_overridden: link.mode_overridden,
+                })
+                .collect(),
+            tempo_row,
+            tracks: machine_tracks,
+        };
         let pieces = Pieces {
             song: self.build_song(),
             master: self.build_master(&paths),
             sounds,
             lanes,
             clips,
-            machine: self.build_machine(machine_tracks),
+            machine,
         };
         drop(paths);
         project::pieces::check_unique_ids(&pieces)?;
