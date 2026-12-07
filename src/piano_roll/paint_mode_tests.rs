@@ -346,7 +346,7 @@ fn each_mode_pill_paints_its_own_glyph_and_no_text() {
         .map(|m| {
             let pill = GEOMETRY.get(&h.ctx, &format!("mode_{m:?}"));
             let points = glyph_points(&h, pill);
-            assert!(points.len() >= 3, "{m:?} paints a glyph: {points:?}");
+            assert!(points.len() >= 4, "{m:?} paints a glyph: {points:?}");
             points
         })
         .collect();
@@ -441,6 +441,16 @@ fn in_listen_no_primary_press_selects_moves_or_places_a_note() {
     );
     click(&mut h, &mut clip, egui::pos2(700.0, 400.0));
     drag_down_from_upper_note(&mut h, &mut clip);
+    // A sweep up the value lane through the notes' column.
+    let lane = GEOMETRY.get(&h.ctx, "lane_grid");
+    let view = TimelineView::new(clip.visible_bars, clip.scroll_beats, 4.0);
+    let x = view.beat_to_x(lane, clip.notes[0].start_beat) + 1.0;
+    press_move_release(
+        &mut h,
+        &mut clip,
+        egui::pos2(x, lane.bottom() - 4.0),
+        egui::pos2(x, lane.top() + 2.0),
+    );
     assert_eq!(clip.notes, notes);
     assert_eq!(clip.selected_notes, selected);
 }

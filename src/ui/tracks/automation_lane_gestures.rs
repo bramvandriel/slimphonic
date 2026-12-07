@@ -87,6 +87,21 @@ pub(crate) enum LaneAction {
     },
 }
 
+impl LaneAction {
+    /// Under the Listen tool only the secondary button's actions stand: the eraser, the point
+    /// menu opening and the menu's own picks.
+    pub(crate) fn stands_under_listen(&self) -> bool {
+        matches!(
+            self,
+            LaneAction::Erase(_)
+                | LaneAction::PointMenuOpened
+                | LaneAction::Point(
+                    AutomationPointEdit::SetValue { .. } | AutomationPointEdit::Delete { .. }
+                )
+        )
+    }
+}
+
 /// What a drag on the lane grabbed at its press, remembered until the next press.
 #[derive(Clone, Copy)]
 enum Grab {

@@ -151,7 +151,7 @@
     "tool_select": "Select, move and trim clips (1)",
     "tool_repeat": "Drag on an empty lane to repeat the picked-up clip (2)",
     "tool_cut": "Click or drag a line to cut clips; right button also removes the shorter part (3)",
-    "tool_listen": "Listen (4): press and hold to hear from here; release to stop",
+    "tool_listen": "Press and hold on a lane to hear the song from there; release to stop (4)",
     "listen_refused": {
       "playing": "Listen works while the song is stopped",
       "recording": "Listen does not work while recording",

@@ -37,6 +37,9 @@ impl SlimphonicApp {
         if !self.start_engine_playing() {
             return;
         }
+        // Playing, as Play does, so a Space meanwhile stops once, not twice; the end puts the
+        // remembered start position back.
+        self.transport_start.play_or_pause();
         if let Some(audio) = &self.audio {
             audio.seek(beat);
         }
@@ -71,8 +74,7 @@ impl SlimphonicApp {
         let Some(listening) = self.tracks_view.listening else {
             return;
         };
-        let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
-        if !self.playing || self.recording || counting_in {
+        if !self.playing || self.recording {
             self.tracks_view.listening = None;
             return;
         }
@@ -89,7 +91,10 @@ impl SlimphonicApp {
             || self.tracks_view.tool != EditTool::Listen
             || crate::ui::window_placement::modal_dialog_showing(ctx);
         if over {
+            // A parked clip play would jump its editor's playhead; it is not ours to end.
+            let parked = self.clip_play_parked.take();
             self.stop_all_at(listening.playhead);
+            self.clip_play_parked = parked;
             self.transport_start = listening.transport_start;
             self.tracks_view.listening = None;
         }

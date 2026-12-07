@@ -72,15 +72,115 @@ fn under_listen_no_primary_press_selects_moves_or_stamps() {
     assert_eq!(super::central_panel_smoke_tests::placement_count(&app), 1);
 }
 
+/// An automation track with a three-point clip, its middle point's menu opened by a
+/// shift+right-click and "Delete" clicked: how many points the clip has left.
+fn points_left_after_a_menu_delete(app: &mut SlimphonicApp, ctx: &egui::Context) -> usize {
+    let track = app.add_automation_track();
+    let clip_id = app.create_automation_clip(4.0);
+    app.create_automation_instance(track, clip_id, 0.0);
+    let new_point = |id, time_beats, value| crate::automation::AutomationPoint {
+        id,
+        time_beats,
+        value,
+        tension: 0.0,
+    };
+    let clip = app
+        .automation_library
+        .iter_mut()
+        .find(|c| c.id == clip_id)
+        .unwrap();
+    clip.points = vec![
+        new_point(1, 0.0, 40.0),
+        new_point(2, 2.0, 60.0),
+        new_point(3, 4.0, 40.0),
+    ];
+    clip.next_point_id = 4;
+    layout_at(app, ctx, 1200.0);
+    let view = view_of(app);
+    let lane = crate::ui::tracks::TracksLayoutProbe::last(ctx).rows[track].1;
+    let mut time = ctx.input(|i| i.time) + 1.0;
+    let mut step = |app: &mut SlimphonicApp, mods, events| {
+        time += 0.05;
+        frame(app, ctx, time, mods, events)
+    };
+    let shift = egui::Modifiers::SHIFT;
+    let button = |pos, button, pressed, modifiers| egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers,
+    };
+    let x = point(view, ctx, track, 2.0).x;
+    // The menu's "Delete" entry shows once a shift+right-click has landed on the point.
+    let mut y = lane.top() + 2.0;
+    let delete = loop {
+        assert!(y < lane.bottom(), "no point menu opened");
+        let at = egui::pos2(x, y);
+        step(app, shift, vec![egui::Event::PointerMoved(at)]);
+        step(app, shift, vec![button(at, RIGHT, true, shift)]);
+        step(app, shift, vec![button(at, RIGHT, false, shift)]);
+        let out = step(app, NONE, Vec::new());
+        if let Some(rect) = crate::ui::panel_probe::find_text(&out.shapes, "Delete") {
+            break rect.center();
+        }
+        y += 3.0;
+    };
+    step(app, NONE, vec![egui::Event::PointerMoved(delete)]);
+    step(app, NONE, vec![button(delete, LEFT, true, NONE)]);
+    step(app, NONE, vec![button(delete, LEFT, false, NONE)]);
+    step(app, NONE, Vec::new());
+    app.automation_library
+        .iter()
+        .find(|c| c.id == clip_id)
+        .unwrap()
+        .points
+        .len()
+}
+
 #[test]
-fn a_right_click_on_a_clip_does_the_same_under_listen_as_under_edit() {
+fn a_right_click_on_a_clip_or_a_point_menu_pick_does_the_same_under_listen_as_under_edit() {
     let outcome = |tool| {
         let (mut app, ctx) = rig(tool, &[(0, 0.0)]);
         let at = point(view_of(&app), &ctx, 0, 1.0);
         press_at(&mut app, &ctx, at, RIGHT);
-        (sorted_starts(&app, 0), app.dialogs.clip_menu.is_some())
+        let clip = (sorted_starts(&app, 0), app.dialogs.clip_menu.is_some());
+        (clip, points_left_after_a_menu_delete(&mut app, &ctx))
     };
     let edit = outcome(EditTool::Edit);
-    assert_ne!(edit, (vec![0.0], false), "the right button does something");
+    assert_ne!(
+        edit.0,
+        (vec![0.0], false),
+        "the right button does something"
+    );
+    assert_eq!(edit.1, 2, "the menu's Delete removed the middle point");
     assert_eq!(outcome(EditTool::Listen), edit);
+}
+
+#[test]
+fn a_press_on_a_frozen_lane_plays_only_under_listen() {
+    for (tool, plays) in [(EditTool::Edit, false), (EditTool::Listen, true)] {
+        let (mut app, ctx) = rig(tool, &[(0, 0.0), (1, 0.0)]);
+        app.tracks[1].frozen = Some(crate::Frozen::stub());
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
+        app.audio = Some(crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap());
+        let at = point(view_of(&app), &ctx, 1, 1.0);
+        let t = ctx.input(|i| i.time) + 1.0;
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: LEFT,
+            pressed,
+            modifiers: NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            t,
+            NONE,
+            vec![egui::Event::PointerMoved(at), button(true)],
+        );
+        assert_eq!(app.tracks_view.listening.is_some(), plays, "{tool:?}");
+        driver.pump(256);
+        frame(&mut app, &ctx, t + 0.1, NONE, Vec::new());
+        assert_eq!(app.playing, plays, "{tool:?}");
+    }
 }

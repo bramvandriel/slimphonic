@@ -462,23 +462,22 @@ mod tests {
 
     #[test]
     fn snap_floor_takes_the_line_at_or_left_of_the_beat_unless_snapping_is_bypassed() {
-        let precision_held = crate::controls::current().snap(true, &egui::Modifiers::SHIFT);
-        for (beat, snapping, want) in [
-            (2.25, true, 2.25),
-            (2.4, true, 2.25),
-            (2.499, true, 2.25),
-            (2.249, true, 2.0),
-            (2.4, false, 2.4),
-            (2.4, precision_held, 2.4),
+        for (beat, grid, snapping, want) in [
+            (2.25, FOUR, true, 2.25),
+            (2.4, FOUR, true, 2.25),
+            (2.499, FOUR, true, 2.25),
+            (2.249, FOUR, true, 2.0),
+            (2.4, FOUR, false, 2.4),
+            // A bar line off the grid's steps still counts: 5/8 bars have 2.5-beat lines.
+            (2.6, grid(1, 5, 8), true, 2.5),
+            (2.7, grid(3, 4, 4), true, 2.0 + 2.0 / 3.0),
         ] {
             assert_eq!(
-                snap_floor(beat, FOUR, snapping),
+                snap_floor(beat, grid, snapping),
                 want,
                 "{beat} snapping {snapping}"
             );
         }
-        // A bar line off the grid's steps still counts: 5/8 bars have 2.5-beat lines.
-        assert_eq!(snap_floor(2.6, grid(1, 5, 8), true), 2.5);
     }
 
     #[test]

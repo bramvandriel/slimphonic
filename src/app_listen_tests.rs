@@ -56,7 +56,13 @@ fn button(pressed: bool) -> egui::Event {
 
 /// The press is down and the song plays from beat 4.
 fn listening() -> (SlimphonicApp, FakeDriver, egui::Context) {
+    listening_from(BEFORE)
+}
+
+/// `listening` with the start position `before` in force when the press began.
+fn listening_from(before: TransportStart) -> (SlimphonicApp, FakeDriver, egui::Context) {
     let (mut app, driver, ctx) = rig();
+    app.transport_start = before;
     frame(&mut app, &ctx, vec![button(true)]);
     app.start_listening(4.0);
     assert!(app.playing && app.tracks_view.listening.is_some());
@@ -68,27 +74,68 @@ fn listening() -> (SlimphonicApp, FakeDriver, egui::Context) {
 
 #[test]
 fn a_listen_press_plays_from_its_beat_and_its_end_puts_back_the_playhead_and_start_position() {
-    let (mut app, driver, ctx) = listening();
-    let engine_beat = app.audio.as_ref().unwrap().playhead_beats();
-    assert!(
-        (4.0..4.1).contains(&engine_beat),
-        "plays from 4, at {engine_beat}"
-    );
+    for at_start_position in [false, true] {
+        let before = TransportStart {
+            at_start_position,
+            ..BEFORE
+        };
+        let (mut app, driver, ctx) = listening_from(before);
+        let engine_beat = app.audio.as_ref().unwrap().playhead_beats();
+        assert!(
+            (4.0..4.1).contains(&engine_beat),
+            "plays from 4, at {engine_beat}"
+        );
+        assert_eq!(app.transport_start.start_beat, 2.0, "{at_start_position}");
+        frame(&mut app, &ctx, vec![button(false)]);
+        driver.pump(256);
+        assert!(!app.playing, "{at_start_position}");
+        assert_eq!(app.playhead_beats, 5.0, "{at_start_position}");
+        assert_eq!(app.transport_start, before);
+        app.stop_all();
+        app.stop_all();
+        assert_eq!(
+            app.playhead_beats, 0.0,
+            "Stop twice still lands on the song start"
+        );
+    }
+}
+
+#[test]
+fn space_during_a_listen_from_the_start_position_stops_once_like_a_stop_from_play() {
+    let (mut app, _driver, ctx) = listening_from(TransportStart {
+        at_start_position: true,
+        ..BEFORE
+    });
+    app.toggle_playback_by_space();
+    frame(&mut app, &ctx, Vec::new());
+    assert!(!app.playing && app.tracks_view.listening.is_none());
+    assert_eq!(app.playhead_beats, 2.0);
     assert_eq!(
-        app.transport_start, BEFORE,
-        "the start position is left alone while playing"
+        app.transport_start,
+        TransportStart {
+            start_beat: 2.0,
+            at_start_position: true,
+        }
     );
+}
+
+#[test]
+fn a_listen_ending_leaves_a_parked_clip_play_alone() {
+    let (mut app, _driver, ctx) = listening();
+    app.clip_play_parked = Some(7);
     frame(&mut app, &ctx, vec![button(false)]);
-    driver.pump(256);
     assert!(!app.playing);
-    assert_eq!(app.playhead_beats, 5.0);
-    assert_eq!(app.transport_start, BEFORE);
-    app.stop_all();
-    app.stop_all();
-    assert_eq!(
-        app.playhead_beats, 0.0,
-        "Stop twice still lands on the song start"
-    );
+    assert_eq!(app.clip_play_parked, Some(7));
+}
+
+#[test]
+fn a_track_armed_with_the_daw_does_not_start_a_take_under_a_listen() {
+    let (mut app, _driver, _ctx) = rig();
+    app.set_track_arm(app.tracks.len() - 1, ArmState::WithDaw);
+    app.start_listening(4.0);
+    assert!(app.playing && app.tracks_view.listening.is_some());
+    app.update_recording();
+    assert!(!app.takes.take_running());
 }
 
 #[test]

@@ -69,6 +69,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("{paint_long}", "In Paint: a drag draws one note whose length follows the pointer"),
             ("3", "Cut: a click on a note splits it at the pointer (every selected note there, when it is selected); a right-click also deletes the shorter part; a drag up or down draws a line that splits every note it crosses (the right button drops each shorter part)"),
             ("{cut_repeat}", "In Cut: split the note on every grid line from the click to its end"),
+            ("4", "Listen: no press on the grid edits a note or the lanes below it"),
         ],
     ),
     (
@@ -143,9 +144,9 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 }
 
 /// The piano roll window's inner size, whether or not the performance pane shows (it lies over
-/// the grid): 760 px for the grid and its key column (Bram, 2026-11-14), which the toolbar
-/// fits with its glyph mode pills; 664 px high so the performance pane's rows, foot and
-/// checkbox show without scrolling (a 1366 x 768 screen still holds it with its title bar).
+/// the grid): 800 px (760 for the grid and its key column, Bram, 2026-11-14, and 40 for the
+/// Listen pill), which the toolbar fits with its glyph mode pills; 664 px high so the performance pane's
+/// rows, foot and checkbox show without scrolling (a 1366 x 768 screen still holds it with its title bar).
 pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 664.0);
 
 /// The narrowest the window may be dragged: toolbar row 2 (the tabs, the modes, Grid and Snap,
@@ -2340,6 +2341,8 @@ struct LowerLaneCtx<'a> {
     meter: TimeSignature,
     /// How the notes play, for each bar's value mark; `None` marks the written value.
     played: Option<&'a crate::midi_performance::PlayedNotes>,
+    /// The pointer tool lets the lane edit; under Listen only the wheel and the right button do.
+    edits: bool,
 }
 
 /// The change one wheel frame makes to `lane`'s value: `VELOCITY_SCROLL_STEP` notches of the
@@ -2626,6 +2629,7 @@ fn draw_note_value_lane(
     view: TimelineView,
     lane_height: f32,
     played: Option<&crate::midi_performance::PlayedNotes>,
+    edits: bool,
 ) {
     let palette = crate::theme::palette();
     let (lo, hi) = lane_range(lane);
@@ -2748,7 +2752,7 @@ fn draw_note_value_lane(
         push_undo_once(pushed, notes, selected_notes, history);
     };
 
-    if let Some(pos) = pos.filter(|p| in_grid(*p)) {
+    if let Some(pos) = pos.filter(|p| edits && in_grid(*p)) {
         if lane_response.double_clicked() {
             let reset = reached_notes(
                 editable_notes(notes, axis),
@@ -2915,6 +2919,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         grid_bars,
         meter,
         played,
+        edits,
     } = ctx;
     // The lower lane: same horizontal mapping, a fixed strip outside the vertical scroll area.
     let (lane_rect, _) =
@@ -3083,6 +3088,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 view,
                 lane_height,
                 played,
+                edits,
             )
         }
         LowerLane::Automation(target) => {
@@ -3137,6 +3143,9 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 &geo,
                 eraser,
             );
+            result
+                .automation_actions
+                .retain(|a| edits || a.stands_under_listen());
         }
     }
 }
@@ -3619,6 +3628,7 @@ pub fn draw_panel(
                 grid_bars,
                 meter,
                 played,
+                edits: mode.edits(),
             },
         );
         ui.separator();

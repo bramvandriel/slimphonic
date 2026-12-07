@@ -73,6 +73,7 @@ impl Lane {
                     TimelineView::new(2.0, 0.0, 4.0),
                     64.0,
                     played.as_ref(),
+                    true,
                 );
             });
         });

@@ -112,6 +112,7 @@ Paths are relative to `src/`.
 | `app_link_sync_tests/lock.rs` | Test-only: the phase lock Link shares with Follow, on simulated clocks (`live_events::TEST_NOW_NS`) and a `FakeLink`: extreme tempos, drift, latency change, joining, loops, aligns, export. |
 | `app_link_sync_tests/lock/launch.rs` | Test-only: Play with peers on the same simulated clocks: the quantized launch (4/4, 7/8, 6/8), its wait and progress, cancel, count-in, a seek while playing, export busy. |
 | `app_link_sync_tests/lock/start_stop.rs` | Test-only: Start Stop Sync on the same simulated clocks: our Play and Stop announced, a peer's start launched and its stop followed, a session already playing ignored, the echo and an export. |
+| `app_listen.rs` | The Listen tool's song transport: a held press on a Tracks lane plays from the grid line at or left of it and the release stops and restores playhead and start position (`start_listening`, the refusals, `update_listening`'s per-frame end check); no take, no Link start. |
 | `app_midi_sync.rs` | External MIDI clock sync, session side: mode switching from the BPM menu and applying a followed clock. |
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, run-loop fds, the `clap.log` drain, track hints. |
 | `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |

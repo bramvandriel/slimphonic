@@ -102,7 +102,7 @@ fn power_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
 
 /// A drawn icon. The fonts have no Pause, Stop or Record glyph, so the transport faces are
 /// drawn (which also gives them one visual weight); `Plug`, `Link` and `Folder` are Bram's own
-/// drawings for rows of text ([`RowIcon`]); `Pen`, `Brush` and `Knife` face the piano roll's
+/// drawings for rows of text ([`RowIcon`]); `Pen`, `Brush`, `Knife` and `Speaker` face the piano roll's
 /// Edit, Paint and Cut pills.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PaintedIcon {
@@ -122,6 +122,8 @@ pub(crate) enum PaintedIcon {
     Brush,
     /// A kitchen knife, blade to the upper left, its handle filled: Cut mode.
     Knife,
+    /// A loudspeaker with two sound arcs: the Listen tool.
+    Speaker,
 }
 
 /// What leads a row of text: a font glyph, or a drawn icon laid out by `widgets::icon_label`.
@@ -187,7 +189,8 @@ fn icon_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec
         | PaintedIcon::Folder
         | PaintedIcon::Pen
         | PaintedIcon::Brush
-        | PaintedIcon::Knife => drawing_shapes(rect, icon, color),
+        | PaintedIcon::Knife
+        | PaintedIcon::Speaker => drawing_shapes(rect, icon, color),
     }
 }
 
@@ -351,6 +354,28 @@ fn knife_parts() -> (Vec<Part>, f32) {
     )
 }
 
+fn speaker_parts() -> (Vec<Part>, f32) {
+    use egui::pos2;
+    // The box and its cone as one outline, then two arcs of sound centred on the cone's mouth.
+    let body = [
+        (0.0, 0.36),
+        (0.22, 0.36),
+        (0.5, 0.1),
+        (0.5, 0.9),
+        (0.22, 0.64),
+        (0.0, 0.64),
+    ];
+    let mut parts = vec![Part::Outline(body.map(|(x, y)| pos2(x, y)).to_vec())];
+    for radius in [0.22_f32, 0.42] {
+        let arc = (0..=6).map(|i| {
+            let a = (i as f32 / 6.0 - 0.5) * 100f32.to_radians();
+            pos2(0.5 + radius * a.cos(), 0.5 + radius * a.sin())
+        });
+        parts.push(Part::Line(arc.collect()));
+    }
+    (parts, 0.0)
+}
+
 /// A drawing turned, then scaled to fill the largest square that fits `rect` less one stroke,
 /// and centred. The drawing's own units never leave this function.
 fn drawing_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec<egui::Shape> {
@@ -361,6 +386,7 @@ fn drawing_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> 
         PaintedIcon::Pen => pen_parts(),
         PaintedIcon::Brush => brush_parts(),
         PaintedIcon::Knife => knife_parts(),
+        PaintedIcon::Speaker => speaker_parts(),
         _ => folder_parts(),
     };
     let (sin, cos) = turn.sin_cos();
@@ -584,7 +610,7 @@ mod tests {
         ] {
             let rect = egui::Rect::from_min_size(egui::pos2(5.0, 7.0), size);
             for icon in [
-                Play, Pause, Stop, Record, Plug, Link, Folder, Pen, Brush, Knife,
+                Play, Pause, Stop, Record, Plug, Link, Folder, Pen, Brush, Knife, Speaker,
             ] {
                 let bounds = icon_shapes(rect, icon, egui::Color32::WHITE)
                     .iter()
@@ -595,7 +621,7 @@ mod tests {
                     rect.expand(0.01).contains_rect(bounds),
                     "{icon:?} {size:?}: {bounds:?}"
                 );
-                if matches!(icon, Plug | Link | Folder | Pen | Brush | Knife) {
+                if matches!(icon, Plug | Link | Folder | Pen | Brush | Knife | Speaker) {
                     let side = size.x.min(size.y);
                     assert!(
                         bounds.width().max(bounds.height()) > side * 0.9,

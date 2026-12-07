@@ -425,6 +425,9 @@ pub(super) fn lane_listen(
     lane_response: &egui::Response,
     row: &mut RowCtx<'_>,
 ) {
+    if row.tool.edits() {
+        return;
+    }
     let (down, press) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin()));
     let Some(press) = press.filter(|_| down && lane_response.is_pointer_button_down_on()) else {
         return;
@@ -462,20 +465,21 @@ pub(super) fn lane_clicks(
     let lane_kind = track.lane_clip_kind();
     let can_place_here = can_place_new_clip(track, row);
     let edits = row.tool.edits();
-    let click = automation_click.filter(|_| edits).unwrap_or_else(|| {
-        if !edits {
-            return ListClick::None;
-        }
-        lane_click(
-            ui,
-            ("tracks_lane", track.id),
-            lane_response,
-            row.view,
-            lane_rect,
-            row.grid_division,
-            |beat| row.libs.hit(track, lane_kind, beat).map(|(id, _)| id),
-        )
-    });
+    let click = if edits {
+        automation_click.unwrap_or_else(|| {
+            lane_click(
+                ui,
+                ("tracks_lane", track.id),
+                lane_response,
+                row.view,
+                lane_rect,
+                row.grid_division,
+                |beat| row.libs.hit(track, lane_kind, beat).map(|(id, _)| id),
+            )
+        })
+    } else {
+        ListClick::None
+    };
     if click.is_double() {
         if let Some(pos) = lane_response.interact_pointer_pos() {
             let beat = row.view.x_to_beat(lane_rect, pos.x);
@@ -960,10 +964,8 @@ pub(super) fn automation_lane(
     );
     let mut click = ListClick::None;
     for action in actions {
-        // Under Listen only the secondary button's actions stand.
-        if !row.tool.edits()
-            && !matches!(action, LaneAction::Erase(_) | LaneAction::PointMenuOpened)
-        {
+        // Under Listen only the secondary button's actions stand, the point menu's picks too.
+        if !row.tool.edits() && !action.stands_under_listen() {
             continue;
         }
         match action {

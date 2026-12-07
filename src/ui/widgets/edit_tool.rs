@@ -33,14 +33,14 @@ impl EditTool {
         self != EditTool::Listen
     }
 
-    /// The glyph on the pill (a pen, a brush, a knife, a play mark); the hover text names the
+    /// The glyph on the pill (a pen, a brush, a knife, a speaker); the hover text names the
     /// tool.
     pub(crate) fn icon(self) -> icons::PaintedIcon {
         match self {
             EditTool::Edit => icons::PaintedIcon::Pen,
             EditTool::Paint => icons::PaintedIcon::Brush,
             EditTool::Cut => icons::PaintedIcon::Knife,
-            EditTool::Listen => icons::PaintedIcon::Play,
+            EditTool::Listen => icons::PaintedIcon::Speaker,
         }
     }
 
