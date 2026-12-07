@@ -704,7 +704,7 @@ pub(crate) fn step_tools_menu(ui: &mut egui::Ui, can_paste: bool) -> Option<Step
         }
     })
     .response
-    .on_hover_text("Light every n-th step from the first; the rest go off");
+    .on_hover_text(crate::texts::text("step_row.fill"));
     ui.separator();
     entry(ui, "Nudge left", StepTool::Nudge(Nudge::Left), true);
     entry(ui, "Nudge right", StepTool::Nudge(Nudge::Right), true);

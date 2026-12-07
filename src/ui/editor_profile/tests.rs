@@ -178,9 +178,9 @@ fn each_profile_has_its_labels_grid_and_snap() {
 }
 
 #[test]
-fn the_multiply_view_says_it_scales_from_the_low_end() {
+fn the_multiply_view_says_it_scales_the_value() {
     let hover = EditorProfile::of(ClipDomain::Knob, ClipMode::Multiply).hover();
-    assert!(hover.contains("low end"), "{hover}");
+    assert!(hover.contains("scales"), "{hover}");
 }
 
 #[test]

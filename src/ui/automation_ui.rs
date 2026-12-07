@@ -24,7 +24,7 @@ use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
     grid_snap_controls, non_primary_button_held, TimelineView, OVERSCROLL_BARS,
 };
-use crate::{theme, SlimphonicApp};
+use crate::{texts, theme, SlimphonicApp};
 
 /// Pixel radius within which a press grabs an existing point.
 const POINT_HIT_RADIUS: f32 = 9.0;
@@ -286,10 +286,7 @@ pub(super) fn mode_dropdown(
             },
         ),
         None => {
-            draw(ui, &mut chosen).on_hover_text(
-                "How the curve combines with the knob: Absolute is the value itself, \
-                 Add shifts it, Multiply scales it",
-            );
+            draw(ui, &mut chosen).on_hover_text(texts::text("automation_editor.mode"));
         }
     }
     ((chosen != clip.mode).then_some(chosen), rect)

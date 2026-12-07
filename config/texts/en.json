@@ -400,5 +400,50 @@
       "range": "Range: spread of velocities around the average. 0 % all equal, 200 % twice the spread.",
       "offset": "Offset: added to every velocity after the Range"
     }
+  },
+  "arpeggiatore": {
+    "pane": "Hold a chord: steps follow the song's grid and swing; stopped, they start at your key press.",
+    "rate": "Steps per beat, in the grid's words",
+    "gate": "How long each step sounds, as a share of the step"
+  },
+  "automation_editor": {
+    "mode": "Absolute sets the knob, Add shifts it, Multiply scales it.",
+    "profile": {
+      "absolute": "The curve is this knob's travel, 0-100 %",
+      "add": "The curve is added to this knob's value, -50 to +50 % of its travel",
+      "multiply": "The curve scales this knob's value, ×0.5 to ×2.",
+      "tempo_multiply": "The curve scales the tempo under it, ×0.5 to ×2",
+      "tempo": "The curve is the tempo, 40-300 BPM"
+    }
+  },
+  "lfo": {
+    "bipolar": "The wave swings around the centre",
+    "unipolar_up": "The centre is the floor; the wave rises from it",
+    "unipolar_down": "The centre is the ceiling; the wave falls from it",
+    "sync": "A cycle is a note length of the song's tempo",
+    "free": "A cycle is a number of Hz, at the song's tempo",
+    "fade_length": "{label}: how long the depth takes",
+    "fade_bend": "{label} curve",
+    "fade_curve": "Double-click to add a point, right-click to remove it, drag the line to bend it."
+  },
+  "schrittmacher": {
+    "pulse": "Each step sounds for the first half of its duration",
+    "gate": "Each step sounds for its whole duration; a run of steps is one note",
+    "clip_start": "Step 1 sits at the start of the clip: moving it moves the pattern",
+    "song_bars": "Step 1 sits on the song's bar 1: a clip placed anywhere picks the running pattern up",
+    "clear_all": "Empty every row",
+    "randomize_all": "A new random pattern in every row",
+    "bake": "Turns the pattern into an ordinary MIDI clip you can edit in the piano roll.",
+    "rate": "One step's duration",
+    "len": "Steps in the row's loop. Rows of different lengths drift against each other.",
+    "row_menu": "Row functions"
+  },
+  "step_row": {
+    "velocity": "The row's level: every step scales with it. Drag a step to set its own.",
+    "offset": "Pushes the whole row early or late, by a share of one step.",
+    "fill": "Light every n-th step from the first; the rest go off"
+  },
+  "note_selector": {
+    "step": "Click to type a note, or drag or scroll to step through the notes"
   }
 }

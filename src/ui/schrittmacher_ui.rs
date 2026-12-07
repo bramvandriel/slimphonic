@@ -25,17 +25,13 @@ use crate::midi_generator::steps;
 use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, Phase};
 use crate::param_undo::StateAccess;
 use crate::project;
+use crate::texts;
 use crate::theme;
 
 const GAP: f32 = 6.0;
 /// Steps sit in groups of four: a row's rate is its own, so no meter beat fits them all.
 const STEP_GROUP: usize = 4;
 const TOGGLE_SIZE: egui::Vec2 = egui::vec2(22.0, 20.0);
-const VELOCITY_HELP: &str =
-    "The row's velocity: a normal step plays at it, louder and softer steps in \
-proportion, so turning it down makes the whole row quieter. Drag a step to set its own level.";
-const OFFSET_HELP: &str = "Timing offset: shifts every step of the row by a share of one step. \
-A negative offset on step 1 lands at the end of the row's cycle.";
 
 /// One frame of the editor.
 pub(super) fn draw_panel(
@@ -257,20 +253,12 @@ fn top_bars(
         ui.label("Mode");
         let pulse_width = pill_width_for(ui, &["Pulse", "Gate"]);
         for (mode, label, hover) in [
-            (
-                Mode::Pulse,
-                "Pulse",
-                "Each step sounds for the first half of its duration",
-            ),
-            (
-                Mode::Gate,
-                "Gate",
-                "Each step sounds for its whole duration; a run of steps is one note",
-            ),
+            (Mode::Pulse, "Pulse", "schrittmacher.pulse"),
+            (Mode::Gate, "Gate", "schrittmacher.gate"),
         ] {
             if button_pill(ui, label, ed.working.mode == mode, pulse_width)
-                .on_hover_text(hover)
-            .clicked()
+                .on_hover_text(texts::text(hover))
+                .clicked()
             {
                 ed.change(GestureEdge::Instant, |w| w.mode = mode);
             }
@@ -283,20 +271,12 @@ fn top_bars(
         ui.label("Pattern follows");
         let phase_width = pill_width_for(ui, &["clip start", "song bars"]);
         for (phase, label, hover) in [
-            (
-                Phase::ClipStart,
-                "clip start",
-                "Step 1 sits at the start of the clip: moving it moves the pattern",
-            ),
-            (
-                Phase::SongBars,
-                "song bars",
-                "Step 1 sits on the song's bar 1: a clip placed anywhere picks the running pattern up",
-            ),
+            (Phase::ClipStart, "clip start", "schrittmacher.clip_start"),
+            (Phase::SongBars, "song bars", "schrittmacher.song_bars"),
         ] {
             if button_pill(ui, label, ed.working.phase == phase, phase_width)
-                .on_hover_text(hover)
-            .clicked()
+                .on_hover_text(texts::text(hover))
+                .clicked()
             {
                 ed.change(GestureEdge::Instant, |w| w.phase = phase);
             }
@@ -311,13 +291,13 @@ fn top_bars(
         let width = pill_width_for(ui, &["Clear all", "Randomize all", "Bake MIDI"]);
         let button = |ui: &mut egui::Ui, text: &str, hover: &str| {
             button_pill(ui, text, false, width)
-                .on_hover_text(hover)
+                .on_hover_text(texts::text(hover))
                 .clicked()
         };
-        if button(ui, "Clear all", "Empty every row") {
+        if button(ui, "Clear all", "schrittmacher.clear_all") {
             ed.change(GestureEdge::Instant, |w| w.clear_all());
         }
-        if button(ui, "Randomize all", "A new random pattern in every row") {
+        if button(ui, "Randomize all", "schrittmacher.randomize_all") {
             let mut rng = next_rng(ui.ctx(), ed.clip_id);
             ed.change(GestureEdge::Instant, |w| w.randomize_all(&mut rng));
         }
@@ -337,11 +317,7 @@ fn top_bars(
             "bake",
             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, TOGGLE_SIZE.y)),
         );
-        if button(
-            ui,
-            "Bake MIDI",
-            "Keep the notes as an ordinary MIDI clip and drop the Schrittmacher; the notes stay editable in the piano roll",
-        ) {
+        if button(ui, "Bake MIDI", "schrittmacher.bake") {
             ed.bake();
         }
     });
@@ -456,7 +432,7 @@ fn draw_row(
             },
         )
         .response
-        .on_hover_text("One step's duration");
+        .on_hover_text(texts::text("schrittmacher.rate"));
         if rate != row.rate {
             ed.change_row(i, GestureEdge::Instant, |r| r.rate = rate);
         }
@@ -479,20 +455,20 @@ fn draw_row(
             STEPS as i32,
             STEPS as i32,
             "",
-            "Steps in the row's loop. Rows of different lengths drift against each other.",
+            texts::text("schrittmacher.len"),
         );
         if let Some((value, edge)) =
             labelled_knob(ui, &len, "Len", &metrics.len, i32::from(row.length))
         {
             ed.change_row(i, edge, |r| r.length = value as u8);
         }
-        let vel = knob("vel", 1, 127, 100, "", VELOCITY_HELP);
+        let vel = knob("vel", 1, 127, 100, "", texts::text("step_row.velocity"));
         if let Some((value, edge)) =
             labelled_knob(ui, &vel, "Vel", &metrics.vel, i32::from(row.velocity))
         {
             ed.change_row(i, edge, |r| r.velocity = value as u8);
         }
-        let off = knob("off", -100, 100, 0, "%", OFFSET_HELP);
+        let off = knob("off", -100, 100, 0, "%", texts::text("step_row.offset"));
         if let Some((value, edge)) =
             labelled_knob(ui, &off, "Off", &metrics.offset, i32::from(row.offset_pct))
         {
@@ -533,7 +509,9 @@ fn draw_row(
         let wrench = crate::ui::widgets::menu_button_until_closed(ui, icons::ROW_MENU, |ui| {
             step_tools_menu(ui, steps_clipboard(ui.ctx()).is_some())
         });
-        wrench.response.on_hover_text("Row functions");
+        wrench
+            .response
+            .on_hover_text(texts::text("schrittmacher.row_menu"));
         action = action.or(wrench.inner.flatten());
 
         if let Some(action) = action {

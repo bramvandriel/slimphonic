@@ -8,6 +8,7 @@ use crate::automation::tempo::{
     bpm_of_percent, factor_of_percent, percent_of_bpm, percent_of_factor,
 };
 use crate::automation::{ClipDomain, ClipMode};
+use crate::texts;
 use crate::ui::point_menu::ValueAxis;
 
 /// The top of every kind's axis, in percent.
@@ -130,20 +131,13 @@ impl EditorProfile {
 
     /// What the editor's target label says about the axis.
     pub(crate) fn hover(self) -> &'static str {
-        match (self.domain, self.mode) {
-            (ClipDomain::Knob, ClipMode::Absolute) => "The curve is this knob's travel, 0-100 %",
-            (ClipDomain::Knob, ClipMode::Add) => {
-                "The curve is added to this knob's value, -50 to +50 % of its travel"
-            }
-            (ClipDomain::Knob, ClipMode::Multiply) => {
-                "The curve scales this knob's value from its low end, \u{d7}0.5 to \u{d7}2 \
-                 (a Pan at its centre swings \u{d7}0.5 to 25 % and \u{d7}2 to 100 %)"
-            }
-            (ClipDomain::Tempo, ClipMode::Multiply) => {
-                "The curve scales the tempo under it, \u{d7}0.5 to \u{d7}2"
-            }
-            (ClipDomain::Tempo, _) => "The curve is the tempo, 40-300 BPM",
-        }
+        texts::text(match (self.domain, self.mode) {
+            (ClipDomain::Knob, ClipMode::Absolute) => "automation_editor.profile.absolute",
+            (ClipDomain::Knob, ClipMode::Add) => "automation_editor.profile.add",
+            (ClipDomain::Knob, ClipMode::Multiply) => "automation_editor.profile.multiply",
+            (ClipDomain::Tempo, ClipMode::Multiply) => "automation_editor.profile.tempo_multiply",
+            (ClipDomain::Tempo, _) => "automation_editor.profile.tempo",
+        })
     }
 }
 

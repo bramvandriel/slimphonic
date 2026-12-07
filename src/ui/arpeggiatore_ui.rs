@@ -18,19 +18,11 @@ use super::widgets::{
 use crate::effects;
 use crate::effects::find_control as find;
 use crate::parameters;
+use crate::texts;
 
 /// Range's and Gate's knob, the clip Arp's size: the line is as tall as it.
 const KNOB: KnobSize = KnobSize::L;
 const RANGE_FORMAT: KnobFormat = KnobFormat::Steps { suffix: "" };
-const PANE_HINT: &str =
-    "Hold a chord: the steps follow the song's grid and its swing. Stopped, they run from the \
-     key press.";
-const PATTERN_HOVER: &str = "Pattern: the order each chord's tones are played in, one per step \
-                             (Waltz plays the others together)";
-const RATE_HOVER: &str = "Steps per beat, in the grid's words";
-const RANGE_HOVER: &str = "Range: how many octaves the pattern climbs through";
-const GATE_HOVER: &str = "How long each step sounds, as a share of the step";
-
 /// The four columns, left to right: (param, label).
 const COLUMNS: [(&str, &str); 4] = [
     ("Pattern", "Pattern"),
@@ -75,7 +67,7 @@ fn draw_panel_contents(
             let line_bottom = draw_line(ui, c, salt, widths, controls);
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(PANE_HINT)
+                    egui::RichText::new(texts::text("arpeggiatore.pane"))
                         .font(crate::fonts::small_font())
                         .color(ui.visuals().weak_text_color()),
                 )
@@ -154,7 +146,7 @@ fn draw_line(
                         (salt, "arp_pattern"),
                         control_width,
                         pattern_names().map(str::to_string).collect(),
-                        PATTERN_HOVER,
+                        texts::text("arp.pattern"),
                     ),
                     1 => index_dropdown(
                         ui,
@@ -162,7 +154,7 @@ fn draw_line(
                         (salt, "arp_rate"),
                         control_width,
                         rate_labels().collect(),
-                        RATE_HOVER,
+                        texts::text("arpeggiatore.rate"),
                     ),
                     2 => knob_control_ui_value_in_centre(
                         ui,
@@ -171,7 +163,7 @@ fn draw_line(
                         KNOB,
                         RANGE_FORMAT,
                     )
-                    .on_hover_text(RANGE_HOVER),
+                    .on_hover_text(texts::text("performance.arp_range")),
                     _ => knob_control_ui_value_in_centre(
                         ui,
                         egui::Id::new((salt, "arp_gate")),
@@ -179,7 +171,7 @@ fn draw_line(
                         KNOB,
                         PERCENT_FORMAT,
                     )
-                    .on_hover_text(GATE_HOVER),
+                    .on_hover_text(texts::text("arpeggiatore.gate")),
                 });
             });
         }

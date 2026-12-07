@@ -27,6 +27,7 @@ use crate::automation::tempo::{factor_of_percent, percent_of_factor};
 use crate::automation::{AutomationLibraryClip, AutomationPoint, ClipMode};
 use crate::edit_history::UndoStep;
 use crate::edit_history::{GestureEdge, WorkingCopy};
+use crate::texts;
 use crate::theme;
 use crate::time_signature::GridLine;
 
@@ -514,11 +515,11 @@ fn level_pane(
             let labels: Vec<&str> = Polarity::ALL.iter().map(|p| p.label()).collect();
             let pill = pill_width_for(ui, &labels);
             for polarity in Polarity::ALL {
-                let hover = match polarity {
-                    Polarity::Bipolar => "The wave swings around the centre",
-                    Polarity::UnipolarUp => "The centre is the floor; the wave rises from it",
-                    Polarity::UnipolarDown => "The centre is the ceiling; the wave falls from it",
-                };
+                let hover = texts::text(match polarity {
+                    Polarity::Bipolar => "lfo.bipolar",
+                    Polarity::UnipolarUp => "lfo.unipolar_up",
+                    Polarity::UnipolarDown => "lfo.unipolar_down",
+                });
                 let response =
                     button_pill(ui, polarity.label(), ed.working.polarity == polarity, pill);
                 floor = response.rect.bottom();
@@ -1127,9 +1128,9 @@ fn rate_pane(
         let pill = pill_width_tight(ui, &["Sync", "Free"]);
         let mode_pill = |ui: &mut egui::Ui, ed: &mut Editor, to_synced: bool| {
             let (label, hover) = if to_synced {
-                ("Sync", "A cycle is a note length of the song's tempo")
+                ("Sync", texts::text("lfo.sync"))
             } else {
-                ("Free", "A cycle is a number of Hz, at the song's tempo")
+                ("Free", texts::text("lfo.free"))
             };
             if button_pill(ui, label, synced == to_synced, pill)
                 .on_hover_text(hover)
@@ -1308,8 +1309,8 @@ fn fade_row(
                 Fade::Out => l.fade_out_tension = bent,
             });
         }
-        length.on_hover_text(format!("{label}: how long the depth takes"));
-        curve.on_hover_text(format!("{label} curve"));
+        length.on_hover_text(texts::fill("lfo.fade_length", &[("label", &label)]));
+        curve.on_hover_text(texts::fill("lfo.fade_bend", &[("label", &label)]));
     });
 }
 
@@ -1383,9 +1384,7 @@ fn custom_curve(ui: &mut egui::Ui, ed: &mut Editor, size: egui::Vec2) {
     if let Some(edge) = drag_gesture_edge(ui, id.with("open"), dragging, changed) {
         ed.change(edge, |l| l.custom = points);
     }
-    result
-        .response
-        .on_hover_text("Double-click the line to add a point, right-click a point to remove it, drag the line to bend it");
+    result.response.on_hover_text(texts::text("lfo.fade_curve"));
 }
 
 // ------------------------------------------------------------------------------- the knobs
