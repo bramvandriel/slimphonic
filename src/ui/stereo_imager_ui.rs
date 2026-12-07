@@ -32,7 +32,7 @@ const SCOPE_GAP: f32 = 10.0;
 const COLUMN_PADDING: f32 = 8.0;
 
 const SOLO_LABELS: [&str; 5] = ["Off", "Mid", "Side", "Left", "Right"];
-const SOLO_HELP: &str = "Solo: listen to one part; ignored when exporting.";
+const SOLO_HELP: &str = "Listen: hear one part of the signal alone.";
 /// The Basic pane's pills: parameter (also the label) and hover.
 const BASIC_PILLS: [(&str, &str); 3] = [
     ("Swap L/R", "Exchanges the left and right channels."),
@@ -311,7 +311,7 @@ fn draw_controls(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -
                 .on_hover_text(MONO_HELP);
             }
         }
-        if let Some(solo) = find(c, "Solo") {
+        if let Some(solo) = find(c, "Listen") {
             let pill = (width - 4.0 * PILL_SPACING) / 5.0;
             let specs: Vec<PillSpec> = indexed_pills(&SOLO_LABELS)
                 .into_iter()
@@ -364,7 +364,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("\u{d8} R", 0.0, 1.0, 0.0),
         ("Mid gain", -24.0, 12.0, 0.0),
         ("Side gain", -24.0, 12.0, 0.0),
-        ("Solo", 0.0, 4.0, 0.0),
+        ("Listen", 0.0, 4.0, 0.0),
         ("Pan L", -100.0, 100.0, -100.0),
         ("Pan R", -100.0, 100.0, 100.0),
         ("Time", 0.0, 100.0, 0.0),
@@ -376,6 +376,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("High split", 1000.0, 12000.0, 3000.0),
         ("Stereoize", 0.0, 100.0, 0.0),
         ("Output", -24.0, 12.0, 0.0),
+        ("Mode", 0.0, 2.0, 0.0),
+        ("Spread", 0.0, 90.0, 60.0),
     ])
 }
 

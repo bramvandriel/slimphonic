@@ -143,12 +143,6 @@ impl Chain {
         self.idle &= self.defaults;
     }
 
-    /// An offline render never bounces a solo: it is off at once, not faded out.
-    pub fn drop_solo(&mut self) {
-        self.solo.set(0);
-        self.solo.snap();
-    }
-
     /// Everything stands at its target at once (reset, activation, a loaded state); filters
     /// and lines start clean.
     pub fn snap(&mut self) {

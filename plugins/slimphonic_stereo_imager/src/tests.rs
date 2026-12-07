@@ -68,7 +68,7 @@ mod parameter_text_tests {
         assert_eq!(text(PARAM_OUTPUT, -6.0), "-6.0 dB");
         assert_eq!(text(PARAM_TIME, 50.0), "50 %");
         assert_eq!(text(PARAM_SHADOW, 100.0), "100 %");
-        assert_eq!(text(PARAM_SOLO, 2.0), "Side");
+        assert_eq!(text(PARAM_LISTEN, 2.0), "Side");
         assert_eq!(Shared::text_to_value(PARAM_PAN, "l50"), Some(-50.0));
         assert_eq!(
             Shared::text_to_value(PARAM_HIGH_SPLIT, "3.5 kHz"),
@@ -88,15 +88,16 @@ mod timing_tests {
 
     /// The same check with different left and right (Width and Swap are silent on a mono
     /// input), on both channels.
-    fn step_lands_on_its_frame(id: u32, value: f64) {
+    fn step_lands_on_its_frame(mode: f64, id: u32, value: f64) {
         const AT: usize = 700;
         let (l, r) = (noise(1024, 2), noise(1024, 3));
         let run = |events: &[TimedEvent], split: bool| {
             let p = plugin();
+            let mode = [TimedEvent::Param(0, PARAM_MODE, mode)];
             if !split {
-                return render(&p, (&l, &r), events, 1024);
+                return render(&p, (&l, &r), &[&mode[..], events].concat(), 1024);
             }
-            let (mut a, mut b) = render(&p, (&l[..AT], &r[..AT]), &[], AT);
+            let (mut a, mut b) = render(&p, (&l[..AT], &r[..AT]), &mode, AT);
             let second = [TimedEvent::Param(0, id, value)];
             let (c, d) = render(&p, (&l[AT..], &r[AT..]), &second, 1024 - AT);
             a.extend(c);
@@ -121,13 +122,13 @@ mod timing_tests {
 
     #[test]
     fn width_steps_land_on_their_own_frame() {
-        step_lands_on_its_frame(PARAM_WIDTH, 0.0);
+        step_lands_on_its_frame(0.0, PARAM_WIDTH, 0.0);
     }
 
     #[test]
     fn a_switch_step_lands_on_its_own_frame() {
-        step_lands_on_its_frame(PARAM_SWAP, 1.0);
-        step_lands_on_its_frame(PARAM_POLARITY_L, 1.0);
+        step_lands_on_its_frame(0.0, PARAM_SWAP, 1.0);
+        step_lands_on_its_frame(1.0, PARAM_POLARITY_L, 1.0);
     }
 
     /// Every advanced control moved, the bands engaged and (48,000 frames later) released, a
@@ -147,8 +148,8 @@ mod timing_tests {
             (1300, PARAM_HIGH_SPLIT, 6000.0),
             (1400, PARAM_STEREOIZE, 60.0),
             (1500, PARAM_OUTPUT, -2.0),
-            (2000, PARAM_SOLO, 3.0),
-            (2400, PARAM_SOLO, 0.0),
+            (2000, PARAM_LISTEN, 3.0),
+            (2400, PARAM_LISTEN, 0.0),
             (2500, PARAM_SHADOW, 10.0),
             (3000, PARAM_LOW_WIDTH, 100.0),
             (3000, PARAM_HIGH_WIDTH, 100.0),
@@ -188,6 +189,10 @@ mod timing_tests {
             TimedEvent::Param(500, PARAM_WIDTH, 150.0),
             TimedEvent::Param(1200, PARAM_SWAP, 1.0),
             TimedEvent::Param(2600, PARAM_PAN, 40.0),
+            // Position (Spread moving inside it) and back.
+            TimedEvent::Param(3500, PARAM_MODE, 2.0),
+            TimedEvent::Param(3800, PARAM_SPREAD, 30.0),
+            TimedEvent::Param(5500, PARAM_MODE, 0.0),
         ]);
         let whole = render(&plugin(), (&l, &r), &events, 60_000);
         for block in [4096, 53, 1] {
@@ -200,6 +205,7 @@ mod timing_tests {
 
 mod advanced;
 mod head;
+mod modes;
 
 mod chain_tests {
     use super::*;
@@ -221,8 +227,8 @@ mod chain_tests {
         assert_eq!(plugin().latency(), Some(0));
     }
 
-    /// Width 0 with Pan, Swap and Polarity set: the side stage leaves one point, Pan places
-    /// it, so both channels are one signal (correlation +1) at the placement's ratio.
+    /// Width 0 with Pan and Swap set: the side stage leaves one point, Pan places it, so
+    /// both channels are one signal (correlation +1) at the placement's ratio.
     #[test]
     fn width_zero_is_mono_whatever_else() {
         let (l, r) = (noise(16_000, 8), noise(16_000, 9));
@@ -230,7 +236,6 @@ mod chain_tests {
             set(PARAM_WIDTH, 0.0),
             set(PARAM_PAN, 37.0),
             set(PARAM_SWAP, 1.0),
-            set(PARAM_POLARITY_L, 1.0),
             // Neither adds anything once the side is gone.
             set(PARAM_STEREOIZE, 70.0),
             set(PARAM_SIDE_GAIN, 6.0),
@@ -240,8 +245,7 @@ mod chain_tests {
         let (to_l, to_r) = (ll + rl, lr + rr);
         let (mut dot, mut pl, mut pr) = (0.0f64, 0.0f64, 0.0f64);
         for i in 8000..16_000 {
-            // Polarity on the left, then Swap: (R, -L); its mid is (R - L) / 2.
-            let mid = (r[i] - l[i]) * 0.5;
+            let mid = (r[i] + l[i]) * 0.5;
             assert!((out_l[i] - mid * to_l).abs() < 1e-5, "left at {i}");
             assert!((out_r[i] - mid * to_r).abs() < 1e-5, "right at {i}");
             let (a, b) = (out_l[i] as f64, out_r[i] as f64);
@@ -290,24 +294,32 @@ mod chain_tests {
             |hz: f32, i: usize| 0.8 * (i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin();
         let l: Vec<f32> = (0..12_000).map(|i| sine(1000.0, i)).collect();
         let r: Vec<f32> = (0..12_000).map(|i| sine(700.0, i)).collect();
-        let events = [
+        // Swap is Balance's, Polarity Per channel's.
+        let balance = [
             TimedEvent::Param(2000, PARAM_SWAP, 1.0),
-            TimedEvent::Param(4000, PARAM_POLARITY_L, 1.0),
-            TimedEvent::Param(6000, PARAM_POLARITY_R, 1.0),
             TimedEvent::Param(8000, PARAM_SWAP, 0.0),
         ];
-        let (out_l, out_r) = render(&plugin(), (&l, &r), &events, 480);
+        let per_channel = [
+            set(PARAM_MODE, 1.0),
+            TimedEvent::Param(4000, PARAM_POLARITY_L, 1.0),
+            TimedEvent::Param(6000, PARAM_POLARITY_R, 1.0),
+        ];
+        let swapped = render(&plugin(), (&l, &r), &balance, 480);
+        let inverted = render(&plugin(), (&l, &r), &per_channel, 480);
         // The sources alone step at most 0.8 * 2 pi * 1000 / 48000 = 0.105; a fade adds at
         // most 1.6 / 240 = 0.007. A hard flip would step by more than 1.
-        for out in [&out_l, &out_r] {
+        for out in [&swapped.0, &swapped.1, &inverted.0, &inverted.1] {
             let step = out
                 .windows(2)
                 .map(|w| (w[1] - w[0]).abs())
                 .fold(0.0, f32::max);
             assert!(step < 0.12, "largest step {step}");
         }
-        assert_eq!(out_l[2300], r[2300], "swapped once the fade has ended");
-        assert_eq!(out_r[4300], -l[4300], "inverted once the fade has ended");
+        assert_eq!(swapped.0[2300], r[2300], "swapped once the fade has ended");
+        assert_eq!(
+            inverted.0[4300], -l[4300],
+            "inverted once the fade has ended"
+        );
     }
 
     #[test]

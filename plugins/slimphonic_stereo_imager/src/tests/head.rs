@@ -153,25 +153,31 @@ fn a_pan_sweep_through_the_centre_has_no_step() {
         .windows(2)
         .map(|w| (w[1] - w[0]).abs())
         .fold(0.0, f32::max);
-    let mut chain = Chain::new(RATE, &head(-1.0, [0.0, 0.0], 1.0, 1.0));
-    let mut step = 0.0f32;
-    let mut last = (0.0, 0.0);
-    for (i, &v) in x.iter().enumerate() {
-        if i % 64 == 0 {
-            let pan = -1.0 + 2.0 * i as f32 / frames as f32;
-            chain.set_targets(&head(pan, [0.0, 0.0], 1.0, 1.0));
+    // The channels' own pan (Balance's law at Dual pan 0) and Position's pair at Spread 60.
+    let at: [fn(f32) -> Settings; 2] = [
+        |pan| head(pan, [0.0, 0.0], 1.0, 1.0),
+        |pan| head(0.0, stereo::pair_positions(pan, 60.0), 1.0, 1.0),
+    ];
+    for settings in at {
+        let mut chain = Chain::new(RATE, &settings(-1.0));
+        let mut step = 0.0f32;
+        let mut last = (0.0, 0.0);
+        for (i, &v) in x.iter().enumerate() {
+            if i % 64 == 0 {
+                chain.set_targets(&settings(-1.0 + 2.0 * i as f32 / frames as f32));
+            }
+            let out = chain.tick(v, v);
+            if i > 0 {
+                step = step.max((out.0 - last.0).abs()).max((out.1 - last.1).abs());
+            }
+            last = out;
         }
-        let out = chain.tick(v, v);
-        if i > 0 {
-            step = step.max((out.0 - last.0).abs()).max((out.1 - last.1).abs());
-        }
-        last = out;
+        let bound = 2.0 * std::f32::consts::SQRT_2 * natural;
+        assert!(
+            step < bound,
+            "step {step}, bound {bound} (the sine's own {natural})"
+        );
     }
-    let bound = 2.0 * std::f32::consts::SQRT_2 * natural;
-    assert!(
-        step < bound,
-        "step {step}, bound {bound} (the sine's own {natural})"
-    );
 }
 
 #[test]
@@ -293,7 +299,13 @@ fn the_mono_sum_dips_where_the_head_model_says() {
     let mut impulse = vec![0.0f32; 4000];
     impulse[0] = 1.0;
     let silent = vec![0.0f32; 4000];
-    let s = head(0.0, [0.5, 0.5], 1.0, 1.0);
+    for positions in [[0.5, 0.5], stereo::pair_positions(0.0, 60.0)] {
+        mono_sum_dips_where_the_model_says(positions, &impulse, &silent);
+    }
+}
+
+fn mono_sum_dips_where_the_model_says(positions: [f32; 2], impulse: &[f32], silent: &[f32]) {
+    let s = head(0.0, positions, 1.0, 1.0);
     let mut chain = Chain::new(RATE, &s);
     chain.set_targets(&s);
     for _ in 0..8000 {
@@ -301,13 +313,13 @@ fn the_mono_sum_dips_where_the_head_model_says() {
     }
     let sum: Vec<f32> = impulse
         .iter()
-        .zip(&silent)
+        .zip(silent)
         .map(|(&l, &r)| {
             let (a, b) = chain.tick(l, r);
             a + b
         })
         .collect();
-    let (gl, gr, ..) = image_gains(0.0, 0.5, 0.5);
+    let (gl, gr, ..) = image_gains(0.0, positions[0], positions[1]);
     let mut worst = (0.0f32, 0.0f32);
     for i in 0..96 {
         let hz = 100.0 * 100f32.powf(i as f32 / 95.0);
@@ -326,7 +338,8 @@ fn the_mono_sum_dips_where_the_head_model_says() {
             worst = (db, hz);
         }
     }
-    let (want_db, want_hz) = stereo::head::mono_dip(0.5, 0.5, 1.0, 1.0).expect("a dip");
+    let (want_db, want_hz) =
+        stereo::head::mono_dip(positions[0], positions[1], 1.0, 1.0).expect("a dip");
     assert!(
         (worst.0 - want_db).abs() < 1.5,
         "measured {worst:?}, model {want_db} dB at {want_hz} Hz"
@@ -338,13 +351,13 @@ fn the_mono_sum_dips_where_the_head_model_says() {
 }
 
 #[test]
-fn state_is_version_2_and_an_older_one_is_refused() {
+fn state_is_version_3_and_an_older_one_is_refused() {
     let source = plugin();
     let bytes = source.save().expect("the plugin saves state");
-    assert_eq!(bytes[4..8], 2u32.to_le_bytes());
+    assert_eq!(bytes[4..8], 3u32.to_le_bytes());
     assert!(plugin().load(&bytes));
     let mut old = bytes;
-    old[4..8].copy_from_slice(&1u32.to_le_bytes());
+    old[4..8].copy_from_slice(&2u32.to_le_bytes());
     assert!(!plugin().load(&old));
 }
 

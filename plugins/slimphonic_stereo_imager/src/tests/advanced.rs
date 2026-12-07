@@ -1,10 +1,9 @@
 //! The advanced stages: skipping at the defaults, the bands' engage / hold / release, Dual
-//! pan, Stereoize, Solo. The head (Time, Shadow) is in `head.rs`.
+//! pan, Stereoize, Listen. The head (Time, Shadow) is in `head.rs`.
 
 #![allow(clippy::needless_range_loop)]
 
 use super::*;
-use clap_abi::{ClapPluginRender, CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE};
 use stereo::{image_gains, mid_side};
 
 const RATE: usize = 48_000;
@@ -25,15 +24,15 @@ fn amplitude(x: &[f32], hz: f32) -> f64 {
     (re * re + im * im).sqrt() * 2.0 / x.len() as f64
 }
 
-fn max_step(x: &[f32]) -> f32 {
+pub(super) fn max_step(x: &[f32]) -> f32 {
     x.windows(2)
         .map(|w| (w[1] - w[0]).abs())
         .fold(0.0, f32::max)
 }
 
-/// Every advanced parameter away from its default.
+/// Every advanced parameter of the Balance mode (and the hidden ones) away from its default.
 fn moved_away(frame: u32) -> Vec<TimedEvent> {
-    (PARAM_MID_GAIN..PARAM_COUNT)
+    (PARAM_MID_GAIN..PARAM_MODE)
         .map(|id| {
             let spec = &PARAM_SPECS[id as usize];
             let v = spec.min + (spec.max - spec.min) * 0.7;
@@ -43,7 +42,7 @@ fn moved_away(frame: u32) -> Vec<TimedEvent> {
 }
 
 fn back_at_defaults(frame: u32) -> Vec<TimedEvent> {
-    (PARAM_MID_GAIN..PARAM_COUNT)
+    (PARAM_MID_GAIN..PARAM_MODE)
         .map(|id| TimedEvent::Param(frame, id, PARAM_SPECS[id as usize].default))
         .collect()
 }
@@ -244,14 +243,8 @@ fn width_zero_is_mono_with_every_other_stage_set() {
     let (l, r) = (noise(frames, 30), noise(frames, 31));
     let mut events = moved_away(0);
     events.push(set(PARAM_WIDTH, 0.0));
-    // Pan places the point image, so it stays out; so does Solo. Time and Shadow stay in: the
-    // mirrored positions hear the one signal alike.
-    events.extend([
-        set(PARAM_PAN, 0.0),
-        set(PARAM_PAN_L, -100.0),
-        set(PARAM_PAN_R, 100.0),
-        set(PARAM_SOLO, 0.0),
-    ]);
+    // Pan places the point image, so it stays out; so does Listen.
+    events.extend([set(PARAM_PAN, 0.0), set(PARAM_LISTEN, 0.0)]);
     let out = render(&plugin(), (&l, &r), &events, 480);
     // The width has glided to 0 after about 100 ms.
     assert_eq!(bits(&out.0[6000..]), bits(&out.1[6000..]), "left = right");
@@ -314,7 +307,11 @@ fn dual_pan_with_reversed_edges_equals_a_swap() {
     let out = render(
         &plugin(),
         (&l, &r),
-        &[set(PARAM_PAN_L, 100.0), set(PARAM_PAN_R, -100.0)],
+        &[
+            set(PARAM_MODE, 1.0),
+            set(PARAM_PAN_L, 100.0),
+            set(PARAM_PAN_R, -100.0),
+        ],
         480,
     );
     let swapped = render(&plugin(), (&l, &r), &[set(PARAM_SWAP, 1.0)], 480);
@@ -323,15 +320,15 @@ fn dual_pan_with_reversed_edges_equals_a_swap() {
 }
 
 #[test]
-fn pan_and_dual_pan_compose_as_the_formula_says() {
+fn per_channel_places_each_channel_as_the_formula_says() {
     let (l, r) = (noise(9600, 38), noise(9600, 39));
     let events = [
-        set(PARAM_PAN, 40.0),
+        set(PARAM_MODE, 1.0),
         set(PARAM_PAN_L, -50.0),
         set(PARAM_PAN_R, 80.0),
     ];
     let out = render(&plugin(), (&l, &r), &events, 480);
-    let (ll, lr, rl, rr) = image_gains(0.4, -0.5, 0.8);
+    let (ll, lr, rl, rr) = image_gains(0.0, -0.5, 0.8);
     for i in 6000..9600 {
         assert!(
             (out.0[i] - (l[i] * ll + r[i] * rl)).abs() < 1e-6,
@@ -454,7 +451,7 @@ fn stereoize_through_the_plugin_keeps_the_mono_sum() {
     assert!(side > 1.0, "a side was made: {side}");
 }
 
-mod solo_tests {
+mod listen_tests {
     use super::*;
 
     #[test]
@@ -469,7 +466,7 @@ mod solo_tests {
             (3.0, |l, _| l),
             (4.0, |_, r| r),
         ] {
-            let out = render(&plugin(), (&l, &r), &[set(PARAM_SOLO, mode)], 480);
+            let out = render(&plugin(), (&l, &r), &[set(PARAM_LISTEN, mode)], 480);
             for i in 1000..4000 {
                 let want = pick(l[i], r[i]).to_bits();
                 assert_eq!(
@@ -481,27 +478,20 @@ mod solo_tests {
         }
     }
 
+    /// A host that renders offline (an export) hears what Listen plays: nothing is dropped.
     #[test]
-    fn an_offline_render_ignores_solo() {
+    fn an_offline_render_plays_listen() {
         let (l, r) = (noise(4000, 45), noise(4000, 46));
         let p = plugin();
-        let render_ext =
-            unsafe { p.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }.expect("clap.render");
-        assert!(unsafe { (render_ext.set)(p.ptr(), CLAP_RENDER_OFFLINE) });
-        let out = render(&p, (&l, &r), &[set(PARAM_SOLO, 2.0)], 480);
-        assert_eq!((bits(&out.0), bits(&out.1)), (bits(&l), bits(&r)));
-    }
-
-    #[test]
-    fn switching_to_offline_with_the_solo_on_drops_it_at_once() {
-        let (l, r) = (noise(4000, 49), noise(4000, 50));
-        let p = plugin();
-        let _ = render(&p, (&l, &r), &[set(PARAM_SOLO, 2.0)], 480);
-        let render_ext =
-            unsafe { p.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }.expect("clap.render");
-        assert!(unsafe { (render_ext.set)(p.ptr(), CLAP_RENDER_OFFLINE) });
-        let out = render(&p, (&l, &r), &[], 480);
-        assert_eq!((bits(&out.0), bits(&out.1)), (bits(&l), bits(&r)));
+        assert!(
+            unsafe { p.extension::<clap_abi::ClapPluginRender>(clap_abi::CLAP_EXT_RENDER) }
+                .is_none()
+        );
+        let out = render(&p, (&l, &r), &[set(PARAM_LISTEN, 3.0)], 480);
+        assert_eq!(
+            (bits(&out.0[1000..]), bits(&out.1[1000..])),
+            (bits(&l[1000..]), bits(&l[1000..]))
+        );
     }
 
     #[test]
@@ -510,7 +500,7 @@ mod solo_tests {
         let out = render(
             &plugin(),
             (&l, &r),
-            &[TimedEvent::Param(2000, PARAM_SOLO, 3.0)],
+            &[TimedEvent::Param(2000, PARAM_LISTEN, 3.0)],
             480,
         );
         assert_eq!(out.1[1999], r[1999], "not before");

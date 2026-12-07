@@ -82,6 +82,17 @@ pub fn moved_position(pan: f32, pos: f32) -> f32 {
     }
 }
 
+/// Where the two sources of a pair stand, as positions (-1..=1) for [`image_gains`] and the
+/// head: the pair's centre is turned by `pan` (-1..=1) and its half-width is `spread_degrees`
+/// (0..=90) narrowed as the pan nears the edge, so the outer source never passes 90 degrees.
+pub fn pair_positions(pan: f32, spread_degrees: f32) -> [f32; 2] {
+    let pan = pan.clamp(-1.0, 1.0);
+    let d = spread_degrees.clamp(0.0, 90.0);
+    let centre = pan * (90.0 - d * 0.25);
+    let half = d * (1.0 - 0.75 * pan.abs());
+    [(centre - half) / 90.0, (centre + half) / 90.0]
+}
+
 /// The high-pass under the decorrelator: keeps the bass out of the side.
 const STEREOIZE_HIGHPASS_HZ: f32 = 220.0;
 /// The four Schroeder all-passes' delays, in ms (mutually unrelated so they do not reinforce).

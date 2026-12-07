@@ -1,7 +1,7 @@
-//! The bundled Slim Stereo Imager, a CLAP effect: Polarity, Swap L/R, Width and a stereo Pan
-//! as the basic controls, and the advanced ones (Mid and Side gain, Solo, Dual pan, Time and
-//! Shadow (the head), Width per band, Stereoize, Output), one chain (`chain.rs`, its blocks
-//! in `stages.rs`) whose every stage is skipped while its controls sit at their defaults.
+//! The bundled Slim Stereo Imager, a CLAP effect in three modes (Balance, Per channel,
+//! Position): only the chosen mode's controls are heard, the others are forced neutral in
+//! `Shared::settings`. One chain (`chain.rs`, its blocks in `stages.rs`) whose every stage is
+//! skipped while its controls sit at their neutral values. Output and Listen always work.
 //! Latency 0.
 //!
 //! Stereo in, stereo out. A host that hands a mono input port gets that channel on both
@@ -22,8 +22,7 @@ use chain::{Chain, Settings};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, port_channels, returns_true, AudioPort, Instance, LatencyCell,
-    ParamSpec, PluginAudioPorts, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
-    SegmentWalker,
+    ParamSpec, PluginAudioPorts, PluginInfo, PluginLatency, PluginParams, SegmentWalker,
 };
 use std::ffi::{c_char, c_void, CStr};
 
@@ -36,7 +35,7 @@ const PARAM_POLARITY_L: u32 = 3;
 const PARAM_POLARITY_R: u32 = 4;
 const PARAM_MID_GAIN: u32 = 5;
 const PARAM_SIDE_GAIN: u32 = 6;
-const PARAM_SOLO: u32 = 7;
+const PARAM_LISTEN: u32 = 7;
 const PARAM_PAN_L: u32 = 8;
 const PARAM_PAN_R: u32 = 9;
 const PARAM_TIME: u32 = 10;
@@ -48,7 +47,9 @@ const PARAM_LOW_SPLIT: u32 = 15;
 const PARAM_HIGH_SPLIT: u32 = 16;
 const PARAM_STEREOIZE: u32 = 17;
 const PARAM_OUTPUT: u32 = 18;
-const PARAM_COUNT: u32 = 19;
+const PARAM_MODE: u32 = 19;
+const PARAM_SPREAD: u32 = 20;
+const PARAM_COUNT: u32 = 21;
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Width", 0.0, 200.0, 100.0),
@@ -58,7 +59,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::switch("\u{d8} R", false),
     ParamSpec::new("Mid gain", -24.0, 12.0, 0.0),
     ParamSpec::new("Side gain", -24.0, 12.0, 0.0),
-    ParamSpec::choice("Solo", &["Off", "Mid", "Side", "Left", "Right"], 0),
+    ParamSpec::choice("Listen", &["Off", "Mid", "Side", "Left", "Right"], 0),
     ParamSpec::new("Pan L", -100.0, 100.0, -100.0),
     ParamSpec::new("Pan R", -100.0, 100.0, 100.0),
     ParamSpec::new("Time", 0.0, 100.0, 0.0),
@@ -70,6 +71,8 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("High split", 1000.0, 12000.0, 3000.0),
     ParamSpec::new("Stereoize", 0.0, 100.0, 0.0),
     ParamSpec::new("Output", -24.0, 12.0, 0.0),
+    ParamSpec::choice("Mode", &["Balance", "Per channel", "Position"], 0),
+    ParamSpec::new("Spread", 0.0, 90.0, 60.0),
 ];
 
 /// What both threads touch: atomics only.
@@ -77,19 +80,6 @@ struct Shared {
     params: [AtomicF32; PARAM_COUNT as usize],
     /// Always 0: nothing here looks ahead.
     latency: LatencyCell,
-    /// Solo is ignored while the host renders offline: an export never bounces a solo.
-    render: RenderMode,
-}
-
-impl PluginRender for Shared {
-    fn render_mode(&self) -> &RenderMode {
-        &self.render
-    }
-
-    /// The mode is read live (Solo), nothing is built differently.
-    fn render_mode_needs_restart(&self) -> bool {
-        false
-    }
 }
 
 impl PluginLatency for Shared {
@@ -121,10 +111,11 @@ impl PluginParams for Shared {
             | PARAM_STEREOIZE | PARAM_TIME | PARAM_SHADOW => format!("{value:.0} %"),
             PARAM_PAN | PARAM_PAN_L | PARAM_PAN_R => pan_text(value),
             PARAM_MID_GAIN | PARAM_SIDE_GAIN | PARAM_OUTPUT => format!("{value:.1} dB"),
+            PARAM_SPREAD => format!("{value:.0}\u{b0}"),
             PARAM_LOW_SPLIT => format!("{value:.0} Hz"),
             PARAM_HIGH_SPLIT => format!("{:.2} kHz", value / 1000.0),
-            // The switches and Solo show their words.
-            PARAM_SWAP | PARAM_POLARITY_L | PARAM_POLARITY_R | PARAM_SOLO => {
+            // The switches and choices show their words.
+            PARAM_SWAP | PARAM_POLARITY_L | PARAM_POLARITY_R | PARAM_LISTEN | PARAM_MODE => {
                 Self::spec(id)?.text(value)
             }
             _ => return None,
@@ -186,38 +177,47 @@ impl AudioState {
             shared.apply_value(id, value);
         }
         self.chain.set_targets(&shared.settings());
-        if shared.render.is_offline() {
-            self.chain.drop_solo();
-        }
     }
 }
 
 impl Shared {
+    /// What is heard: the chosen mode's controls on top of the neutral defaults, so the other
+    /// modes' parameters keep their values and stay silent.
     fn settings(&self) -> Settings {
         let p = |id: u32| self.params[id as usize].get();
         let on = |id: u32| p(id) >= 0.5;
         let gain = |id: u32| 10f32.powf(p(id) * 0.05);
-        Settings {
-            width: p(PARAM_WIDTH) * 0.01,
-            pan: p(PARAM_PAN) * 0.01,
-            swap: on(PARAM_SWAP),
-            polarity_l: on(PARAM_POLARITY_L),
-            polarity_r: on(PARAM_POLARITY_R),
-            mid_gain: gain(PARAM_MID_GAIN),
-            side_gain: gain(PARAM_SIDE_GAIN),
-            solo: if self.render.is_offline() {
-                0
-            } else {
-                p(PARAM_SOLO).round() as u8
-            },
-            positions: [p(PARAM_PAN_L) * 0.01, p(PARAM_PAN_R) * 0.01],
-            time: p(PARAM_TIME) * 0.01,
-            shadow: p(PARAM_SHADOW) * 0.01,
-            band_widths: [PARAM_LOW_WIDTH, PARAM_MID_WIDTH, PARAM_HIGH_WIDTH]
-                .map(|id| p(id) * 0.01),
-            splits_hz: [p(PARAM_LOW_SPLIT), p(PARAM_HIGH_SPLIT)],
-            stereoize: p(PARAM_STEREOIZE) * 0.01,
+        let base = Settings {
+            solo: p(PARAM_LISTEN).round() as u8,
             output: gain(PARAM_OUTPUT),
+            ..Settings::default()
+        };
+        match p(PARAM_MODE).round() as u8 {
+            0 => Settings {
+                width: p(PARAM_WIDTH) * 0.01,
+                pan: p(PARAM_PAN) * 0.01,
+                swap: on(PARAM_SWAP),
+                mid_gain: gain(PARAM_MID_GAIN),
+                side_gain: gain(PARAM_SIDE_GAIN),
+                band_widths: [PARAM_LOW_WIDTH, PARAM_MID_WIDTH, PARAM_HIGH_WIDTH]
+                    .map(|id| p(id) * 0.01),
+                splits_hz: [p(PARAM_LOW_SPLIT), p(PARAM_HIGH_SPLIT)],
+                stereoize: p(PARAM_STEREOIZE) * 0.01,
+                ..base
+            },
+            1 => Settings {
+                polarity_l: on(PARAM_POLARITY_L),
+                polarity_r: on(PARAM_POLARITY_R),
+                positions: [p(PARAM_PAN_L) * 0.01, p(PARAM_PAN_R) * 0.01],
+                ..base
+            },
+            // Pan is in the positions, so `Settings.pan` stays 0 and nothing applies it twice.
+            _ => Settings {
+                positions: stereo::pair_positions(p(PARAM_PAN) * 0.01, p(PARAM_SPREAD)),
+                time: p(PARAM_TIME) * 0.01,
+                shadow: p(PARAM_SHADOW) * 0.01,
+                ..base
+            },
         }
     }
 }
@@ -232,7 +232,6 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         Shared {
             params: std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32)),
             latency: LatencyCell::new(0),
-            render: RenderMode::default(),
         },
         AudioState {
             chain: Chain::new(48_000.0, &Settings::default()),
@@ -253,14 +252,7 @@ unsafe extern "C" fn plugin_activate(
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         inst.chain = Chain::new(sample_rate.max(1.0) as f32, &shared.settings());
-        shared.render.set_active(true);
         true
-    })
-}
-
-unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || {
-        Plugin::shared_of(plugin).render.set_active(false);
     })
 }
 
@@ -322,14 +314,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // clap.state
 
 const STATE_MAGIC: u32 = 0x5349_4d47; // "SIMG"
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
-// clap.latency: always 0, clap.render
+// clap.latency: always 0
 
 static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
-static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
@@ -342,7 +333,6 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
             (CLAP_EXT_STATE, ext(&STATE_EXT)),
             (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
-            (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
         ],
     )
 }
@@ -380,7 +370,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         init: returns_true,
         destroy: Plugin::destroy,
         activate: plugin_activate,
-        deactivate: plugin_deactivate,
+        deactivate: does_nothing,
         start_processing: returns_true,
         stop_processing: does_nothing,
         reset: plugin_reset,

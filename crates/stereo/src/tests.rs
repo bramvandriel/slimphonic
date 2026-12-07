@@ -273,3 +273,22 @@ fn stereoize_never_allocates() {
     assert!(acc.is_finite());
     assert_eq!(events(), before);
 }
+
+#[test]
+fn the_pair_stands_where_the_angle_law_says() {
+    // (pan, spread in degrees) -> the two sources' angles.
+    for (pan, spread, want) in [
+        (0.0, 60.0, [-60.0, 60.0]),
+        (0.0, 90.0, [-90.0, 90.0]),
+        (0.0, 30.0, [-30.0, 30.0]),
+        (0.0, 0.0, [0.0, 0.0]),
+        (-0.5, 60.0, [-75.0, 0.0]),
+        (-1.0, 60.0, [-90.0, -60.0]),
+        (-1.0, 0.0, [-90.0, -90.0]),
+    ] {
+        let got = pair_positions(pan, spread).map(|p| p * 90.0);
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-4, "pan {pan}, spread {spread}: {got:?}");
+        }
+    }
+}

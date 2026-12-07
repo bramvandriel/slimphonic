@@ -202,7 +202,7 @@ const ALL_KNOBS: [&str; 15] = [
 #[test]
 fn every_parameter_has_a_control_and_a_drag_or_click_is_one_undo_step() {
     let mut rig = Rig::new();
-    assert_eq!(rig.controls.len(), 19);
+    assert_eq!(rig.controls.len(), 21);
     let mut seen = 0;
     for name in ALL_KNOBS.into_iter() {
         let before = rig.value(name);
@@ -225,10 +225,11 @@ fn every_parameter_has_a_control_and_a_drag_or_click_is_one_undo_step() {
         seen += 1;
     }
     rig.click(rig.text("Side").center(), 1);
-    assert_eq!(rig.value("Solo"), 2.0);
+    assert_eq!(rig.value("Listen"), 2.0);
     assert!(rig.undo_once() && !rig.undo_once());
     seen += 1;
-    assert_eq!(seen, 19, "one control per parameter");
+    // Mode and Spread get their controls in the panel rework.
+    assert_eq!(seen, 19, "one control per other parameter");
 }
 
 #[test]
@@ -397,7 +398,7 @@ fn the_solo_pills_light_one_and_a_click_switches() {
     };
     assert_eq!(lit(&rig), vec![0], "Off is lit at first");
     rig.click(rig.text("Left").center(), 1);
-    assert_eq!(rig.value("Solo"), 3.0);
+    assert_eq!(rig.value("Listen"), 3.0);
     assert_eq!(lit(&rig), vec![3]);
     rig.click(rig.text("Off").center(), 1);
     assert_eq!(lit(&rig), vec![0]);
@@ -480,7 +481,7 @@ fn the_two_splits_use_a_log_taper() {
 }
 
 #[test]
-fn the_probe_matches_the_bundled_plugin_and_names_all_19_parameters() {
+fn the_probe_matches_the_bundled_plugin_and_names_all_21_parameters() {
     let probe = probe_controls();
     crate::ui::panel_probe::assert_probe_matches_bundled_plugin("Slim Stereo Imager", &probe);
     let info = crate::clap_host::scan_plugins()
@@ -488,7 +489,7 @@ fn the_probe_matches_the_bundled_plugin_and_names_all_19_parameters() {
         .find(|p| p.name == "Slim Stereo Imager")
         .expect("the scan finds the bundled plugin");
     let (_effect, real) = crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
-    assert_eq!(real.len(), 19);
+    assert_eq!(real.len(), 21);
     for r in &real {
         assert!(
             find(&probe, &r.name()).is_some(),

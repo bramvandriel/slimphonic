@@ -785,45 +785,44 @@ fn bench_clap_host() {
         &|p| effect_subject(p, false, &[("Ceiling", 1.0)]),
     );
     report("transient_shaper", "ceiling", &m);
-    // The Stereo Imager's basic stages all engaged (the rows above run its defaults, which
-    // skip every stage).
-    let m = pair("slimphonic_stereo_imager", "stereo_imager.clap", &|p| {
-        effect_subject(
-            p,
-            false,
+    // The Stereo Imager once per mode (the rows above run its defaults, which skip every stage).
+    for (label, mode, values) in [
+        (
+            "balance",
+            0.0,
             &[
                 ("Width", 150.0),
                 ("Pan", 30.0),
                 ("Swap L/R", 1.0),
-                ("\u{d8} L", 1.0),
-            ],
-        )
-    });
-    report("stereo_imager", "basic", &m);
-    // Everything on: the head (Time, Shadow), Stereoize, the gains, Dual pan and the bands.
-    let m = pair("slimphonic_stereo_imager", "stereo_imager.clap", &|p| {
-        effect_subject(
-            p,
-            false,
-            &[
-                ("Width", 150.0),
-                ("Pan", 30.0),
-                ("Swap L/R", 1.0),
-                ("\u{d8} L", 1.0),
                 ("Mid gain", -3.0),
                 ("Side gain", 3.0),
-                ("Pan L", -60.0),
-                ("Pan R", 80.0),
-                ("Time", 60.0),
-                ("Shadow", 70.0),
                 ("Low width", 40.0),
                 ("High width", 160.0),
                 ("Stereoize", 60.0),
-                ("Output", -2.0),
-            ],
-        )
-    });
-    report("stereo_imager", "everything", &m);
+            ][..],
+        ),
+        (
+            "per_channel",
+            1.0,
+            &[("Pan L", -60.0), ("Pan R", 80.0), ("\u{d8} L", 1.0)][..],
+        ),
+        (
+            "position",
+            2.0,
+            &[
+                ("Spread", 60.0),
+                ("Pan", 30.0),
+                ("Time", 60.0),
+                ("Shadow", 70.0),
+            ][..],
+        ),
+    ] {
+        let m = pair("slimphonic_stereo_imager", "stereo_imager.clap", &|p| {
+            let params = [&[("Mode", mode)][..], values].concat();
+            effect_subject(p, false, &params)
+        });
+        report("stereo_imager", label, &m);
+    }
     let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");
     for (label, moving) in [("still", false), ("moving", true)] {
         let m = pair(dir, file, &|p| synth_subject(p, moving, &[]));
