@@ -249,24 +249,11 @@ fn saved_app_with_a_change(dir: &std::path::Path) -> SlimphonicApp {
     app
 }
 
-/// The folder names in a song's `versions/`: what File > Revert to… lists.
-fn versions(dir: &std::path::Path) -> Vec<String> {
-    std::fs::read_dir(dir.join("versions"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 #[test]
 fn a_saved_project_with_changes_saves_and_quits_unasked() {
     crate::settings::with_temp_config_home(|| {
         let dir = folder("saved");
         let mut app = saved_app_with_a_change(&dir.0);
-        let before = versions(&dir.0);
         let ctx = egui::Context::default();
         assert!(cancels_close(&frame(&mut app, &ctx, true)));
         assert!(!app.dialogs.quit_dialog_open);
@@ -275,7 +262,10 @@ fn a_saved_project_with_changes_saves_and_quits_unasked() {
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.0.clone()).expect("open");
         assert_eq!(reopened.tracks.len(), 2);
-        assert_eq!(versions(&dir.0), before, "no Revert entry per quit");
+        assert!(
+            !app.list_versions().is_empty(),
+            "a real save writes a version"
+        );
     });
 }
 

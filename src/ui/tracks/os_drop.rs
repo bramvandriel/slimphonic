@@ -70,7 +70,7 @@ impl SlimphonicApp {
     }
 
     /// Opens the project a dropped folder or `project.json` names, through File > Open's own
-    /// path (`request_open_project`, which asks about unsaved work first), unless a dialog,
+    /// path (`request_open_project`, which asks about unsaved work first, or saves a saved song), unless a dialog,
     /// an export or a recording has the app: then nothing is opened. The other dropped files
     /// are named as ignored.
     fn open_dropped_project(&mut self, files: &[PathBuf], at: usize) {

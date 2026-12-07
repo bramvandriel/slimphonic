@@ -142,9 +142,9 @@ enum PickerAction {
 const OUTSIDE_NOTE: &str =
     "outside this project; it opens fully only on this computer and cannot be worked on together.";
 
-/// The Audio Settings popup's area id.
-const EXPORT_STOPPING: &str = "An export is still stopping; quit again in a moment.";
+const EXPORT_STOPPING: &str = "An export is still stopping; try again in a moment.";
 
+/// The Audio Settings popup's area id.
 const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
 
 const THREADS_HOVER: &str = "Auto: tracks that don't depend on each other render on several \
@@ -2513,8 +2513,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// Leaving a song saved to a folder asks nothing: what is unsaved is written first (a Full
-    /// save, so no Revert entry per leave), then `then` follows; a read-only song cannot write
+    /// Leaving a song saved to a folder asks nothing: what is unsaved is written first (the
+    /// same save as Ctrl+S), then `then` follows; a read-only song cannot write
     /// and just leaves. False for any other home, which asks (`leave_question`).
     fn leave_saved_song(&mut self, then: AfterSave) -> bool {
         if !matches!(self.save.home, ProjectHome::Saved(_)) {
@@ -2525,7 +2525,7 @@ impl SlimphonicApp {
         } else if self.save.read_only.is_some() {
             self.run_busy(move |app, ctx| app.finish_leaving(ctx, then));
         } else {
-            self.queue_busy_job(BusyJob::LeaveSave(then));
+            self.queue_busy_job(BusyJob::Save(then));
         }
         true
     }
@@ -2607,8 +2607,8 @@ impl SlimphonicApp {
         self.queue_busy_job(BusyJob::OpenProject(dir));
     }
 
-    /// File > New with unsaved work asks first (`leave_question`): Save and continue (a saved
-    /// project is written first; a never-saved one goes through Save As), Continue without
+    /// File > New with unsaved work asks first (`leave_question`): Save and continue (a never-saved
+    /// one goes through Save As), Continue without
     /// saving (drops the changes), or Cancel. The new project starts once a Save As saves. Once per frame from `update()`.
     pub(crate) fn draw_new_project_question(&mut self, ctx: &egui::Context) {
         if !self.dialogs.new_project_dialog_open {

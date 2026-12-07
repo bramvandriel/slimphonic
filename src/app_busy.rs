@@ -32,14 +32,9 @@ impl SlimphonicApp {
     }
 
     fn run_busy_job(&mut self, ctx: &egui::Context, job: BusyJob) {
-        let tier = if matches!(job, BusyJob::LeaveSave(_)) {
-            SaveTier::Full
-        } else {
-            SaveTier::Manual
-        };
         match job {
             BusyJob::OpenProject(dir) => self.open_project_reporting(dir),
-            BusyJob::Save(then) | BusyJob::LeaveSave(then) => match self.save_project(tier) {
+            BusyJob::Save(then) => match self.save_project(SaveTier::Manual) {
                 Ok(issues) if matches!(then, AfterSave::Nothing) => self.post_save_result(issues),
                 Ok(_) => self.finish_leaving(ctx, then),
                 Err(e) => self.status.error(format!("Save failed: {e}")),

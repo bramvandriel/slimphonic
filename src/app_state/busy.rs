@@ -14,11 +14,11 @@ use std::sync::{Arc, Mutex};
 /// What a queued save does once it has written.
 pub(crate) enum AfterSave {
     Nothing,
-    /// The quit dialog's "save, then quit".
+    /// Save, then quit (the dialog's button, or leaving a saved song).
     Quit,
-    /// The New question's "save, then start the new project".
+    /// Save, then start the new project.
     NewProject,
-    /// The Open question's "save, then open this folder".
+    /// Save, then open this folder.
     Open(PathBuf),
 }
 
@@ -30,8 +30,6 @@ pub(crate) enum BusyJob {
     OpenProject(PathBuf),
     /// A Manual save of the project's own folder.
     Save(AfterSave),
-    /// A Full save (the autosave's, no Revert entry) of a saved song that is being left.
-    LeaveSave(AfterSave),
     /// A Save As to the `<name>.slimphonic` path, as a folder or a package, under the song name
     /// as typed, with the Samples row's choice (kept only if it saves).
     SaveAs(

@@ -2214,7 +2214,7 @@ the existing main-thread path).
 
 Leaving the project asks `leave_question` (`draw_new_project_question` for New), with the same
 order everywhere and Cancel last (also Escape): a song saved to a folder asks nothing (`leave_saved_song`:
-a Full save, then the quit, New or Open; a read-only window just leaves; a failed save keeps the song open); a package has Save and Quit / Save and continue, then Quit without saving / Continue without
+the same save as Ctrl+S, then the quit, New or Open; a read-only window just leaves; a failed save keeps the song open); a package has Save and Quit / Save and continue, then Quit without saving / Continue without
 saving (drops the changes and the working folder); a never-saved one has the
 same three, its Save going through Save As, after which the app quits or starts the new project
 (`save.after_save_as`; a cancelled picker or a failed save drops it). Open asks the same, without
