@@ -243,7 +243,7 @@ impl SlimphonicApp {
         };
         let (bar, key) = (self.bar_beats(), self.key);
         let mut notes = crate::instance_performed_notes(inst, &self.midi_library, bar, key);
-        let map = crate::tempo_map::TempoMap::flat(f64::from(self.tempo_bpm));
+        let map = self.played_map();
         self.swing.apply(&mut notes, self.time_sig(), &map);
         crate::audio::cut_same_key_overlaps(&mut notes);
         let end = inst.start_beat + inst.effective_length(&self.midi_library, bar);
@@ -369,7 +369,7 @@ impl SlimphonicApp {
             self.midi_library.iter().find(|c| c.id == preview.clip_id),
             self.tracks.iter().any(|c| c.id == preview.track_id),
         ) else {
-            self.clip_preview = None;
+            release_all(&preview.handles, &mut preview.sounding);
             return;
         };
         if let Some(span) = preview.placed {

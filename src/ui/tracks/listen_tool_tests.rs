@@ -331,7 +331,7 @@ fn press_midi(rows: &[(usize, f32)], row: usize, beat: f32) -> (SlimphonicApp, e
 #[test]
 fn a_press_on_a_midi_clip_plays_its_notes_from_the_press_to_its_end_alone_and_the_release_ends_them(
 ) {
-    let (mut app, ctx) = press_midi(&[(0, 0.0)], 0, 1.0);
+    let (mut app, ctx) = press_midi(&[(0, 4.0)], 0, 5.0);
     let ctx_step = egui::Context::default();
     for dt in [0.1, 1.0, 1.0] {
         app.ui_time += dt;
@@ -346,7 +346,7 @@ fn a_press_on_a_midi_clip_plays_its_notes_from_the_press_to_its_end_alone_and_th
     let id = app.tracks[0].midi_instances[0].id;
     let clip = Some((0, crate::ClipKind::Midi, id));
     app.tracks_view.listening = None;
-    app.start_listening(ListenPress { beat: 1.0, clip });
+    app.start_listening(ListenPress { beat: 5.0, clip });
     app.ui_time += 0.1;
     app.step_clip_preview(&ctx_step);
     app.update_listening(&ctx);
