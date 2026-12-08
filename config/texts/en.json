@@ -446,6 +446,176 @@
     "len": "Steps in the row's loop. Rows of different lengths drift against each other.",
     "row_menu": "Row functions"
   },
+  "sampler": {
+    "slicer_automation_lag": "In Slicer mode its automation lands a moment late.",
+    "loop": {
+      "fwd_release": "Fwd + release: loops while held; on release, plays on to the end.",
+      "start_to_zero": "Move Loop Start to the nearest zero crossing",
+      "end_to_zero": "Move Loop End to the nearest zero crossing",
+      "switch": "Loop on or off; switching on plays the last loop mode used (Forward at first)"
+    },
+    "normalize": "Normalize: peaks to -0.1 dBFS.",
+    "swap_stereo": "Swap Stereo: the left and right channels trade places",
+    "remove_dc": "Remove DC Offset: centre the waveform on zero",
+    "keys_keep_tempo": "Every key plays at song tempo, at its own pitch (with Stretch on). Adds 64 ms latency live; 12 keys at most.",
+    "mode": {
+      "playback": "Playback: every key plays the sample, from Root",
+      "slicer": "Slicer: the sample cut into slices, each on its own key",
+      "slicer_inactive": "Slicer: load a sample first"
+    },
+    "browse": "Pick a sample file to load, the same as dropping it on the track",
+    "coarse": "Retune in semitones. With Stretch on the length is kept",
+    "fine": "Retune in cents. With Stretch on the length is kept",
+    "envelope": "Envelope on: the AHDSR knobs shape each note. Off: the whole sample plays at full level.",
+    "key_track": "Key track: each key transposes the sample from Root. Off: every key plays it at its own pitch.",
+    "detect": "Detect: estimate the sample's pitch and set Root and Fine so it plays in tune",
+    "reverse": "Play the sample backwards",
+    "root": "Root: the key that plays the sample at its own pitch. Double-click for C4.",
+    "grid": "Grid: markers and slice points snap to the beat, apart from the main Snap.",
+    "keep_onsets": "Keep drum hits sharp: each hit plays unstretched",
+    "stretch": "Stretch: fits the sample to the song tempo. Other keys speed up with pitch, unless Keys keep tempo.",
+    "length_inactive": "The play region is empty",
+    "length": "How many bars of the song the sample fills. Double-click for the automatic length.",
+    "marker": {
+      "play_start": "Play Start (drag)",
+      "play_end": "Play End (drag)",
+      "loop_start": "Loop Start (drag)",
+      "loop_end": "Loop End (drag)"
+    },
+    "slices_left_out": "Slicer: {count} slices past the {max} it plays were left out",
+    "slices_without_key": "Slicer: {count} slices lie above key 127 and have no key: lower the base key"
+  },
+  "slicer": {
+    "method": {
+      "divisions": "Divisions: the play region cut into equal parts",
+      "beats": "Beats: a slice on every grid line of the Sample Tempo, from Play Start",
+      "onsets": "Onsets: a slice on every hit found in the sample",
+      "manual": "Manual: only the points you place; the slices shown now become yours at your first edit"
+    },
+    "no_slices": "no slices yet",
+    "all_off": "every slice is switched off",
+    "line": "Slice {number}: drag to move ({snap_bypass} to place it freely). {delete} deletes it, {menu} opens its menu",
+    "count": "Count: how many equal slices",
+    "sensitivity": "Sensitivity: how many of the hits found become slices, strongest first",
+    "min_length": "Min length: of two hits closer than this, the weaker is no slice",
+    "grid_too_fine": "More than 64 slices for this sample",
+    "grid": "Grid: a slice on every line of this note value",
+    "select_a_slice": "Select a slice",
+    "reverse": "Reverse: this slice plays backwards, from its end to its start",
+    "active": "Off: no key plays this slice and the keys after it move down; the MIDI clip and Drum Kit skip it.",
+    "gain": "Gain: this slice's level",
+    "pitch": "Pitch: this slice transposed, in semitones",
+    "to_midi_clip": {
+      "stretch_on": "Create MIDI clip: plays the slices in order, at the playhead. With Stretch on, at any tempo.",
+      "stretch_off": "Create MIDI clip: plays the slices in order, at the playhead. With Stretch off, only at the sample's tempo."
+    },
+    "send_to_kit": "Send to Drum Kit: a new Drum Kit track, one pad per slice, plus a clip that plays them in order.",
+    "send_to_kit_busy": "Sending the slices to a Drum Kit...",
+    "one_shot": "One-shot: a slice plays to its end",
+    "gate": "Gate: a slice stops when its key is let go",
+    "mono": "Mono: a new slice fades out the one sounding",
+    "poly": "Poly: slices sound over each other",
+    "play_through": "Play through: a slice plays on to Play End",
+    "white_keys": "White keys only: the slices sit on the white keys from the base key",
+    "base": "Base: the key of the first slice. Drag or type a note; right-click resets."
+  },
+  "drumkit": {
+    "no_pads": "No pads loaded",
+    "choke": {
+      "none": "None",
+      "new": "New: {group}",
+      "needs_another": "{group} needs another pad in it before a new group can start"
+    },
+    "browse_pad": "Load a sample onto pad {pad}",
+    "clear_pad": "Empty pad {pad}: no sample, no name",
+    "mode": {
+      "run": "Run: the whole sample plays, whatever the key does, like a drum machine.",
+      "gate": "Gate: the sample stops cleanly when you let go. Choke a hi-hat by hand.",
+      "envelope": "Envelope: shape each hit with the knobs below; letting go fades over Release."
+    },
+    "pad": "Pad {pad}: {sample}. Click to select, {rename} to rename, drop a sample to load.",
+    "transients": "Transients: below 0 % softer hits, above it snappier and drier. 0 % is neutral."
+  },
+  "groovebox": {
+    "name": "The name of the clip Bake MIDI places. Empty, the clip takes the track's name.",
+    "length": "Note length in steps; a note ends at the row's next hit. Pads in Run ignore it.",
+    "length_inactive": "No effect on a Run pad: pick Gate or Env in Mode.",
+    "remove_row": "Remove the last row (pad {pad})",
+    "add_row": "Add a row: pad {pad}. Drop a sample here to load it onto that pad.",
+    "glue": "Glue: the kit bus's compressor, which holds the pads together",
+    "browse": "Browse for more kits: an .sfz or .idf imports its kit",
+    "pattern_length": "The pattern's length in sixteenths, for every row and slot",
+    "clear": "Empty every row of this slot",
+    "slot": "Slot {slot}",
+    "slot_empty": "Slot {slot}: empty",
+    "bake": "Places this slot's pattern on the track as a MIDI clip; the pattern stays here.",
+    "volume": "Volume",
+    "pan": "Pan",
+    "tune": "Tune",
+    "choke": "Choke group (–: none): a hit silences the other pads of its group",
+    "remove_this_row": "Remove this row and empty pad {pad}",
+    "mode": "What a note-off does to the pad; Env opens its envelope"
+  },
+  "triadic": {
+    "voice": {
+      "poly": "Poly: a voice per note; with glide, each note slides from the last one.",
+      "mono": "Mono: one voice; every note glides from the last and restarts the envelope.",
+      "legato": "Legato: overlapping notes glide without a new attack; detached notes start fresh."
+    },
+    "filter": {
+      "comb_all": "Comb on every harmonic: keeps the note, cleans what's in between. Click again for two, then off.",
+      "comb_odd": "Comb on the odd harmonics: hollow, like a clarinet. Click again for two, then off."
+    },
+    "mod_wheel": "Connect to mod wheel of midi keyboard",
+    "mod_amount": "Amount",
+    "filter_lfo": {
+      "rate": "Rate",
+      "pitch": "Pitch depth",
+      "filter": "Filter depth",
+      "amp": "Amp depth"
+    },
+    "cutoff": "Double-click: 20 kHz, again: C4 (261.6 Hz)",
+    "glide": "Glide: how long a note slides from the last one, the same at any distance. 0 is off.",
+    "max_voices": "How many notes sound at once (Poly). Past it, the quietest released note goes first.",
+    "fade_in_time": "fade in time",
+    "fade_out_time": "fade out time",
+    "fade_in_semitones": "fade in: how many semitones below (left) or above (right) the set cutoff it starts",
+    "fade_out_semitones": "fade out: how many semitones below (left) or above (right) the set cutoff it ends",
+    "lfo": {
+      "shape": {
+        "sine": "Sine",
+        "triangle": "Triangle",
+        "square": "Square",
+        "saw": "Saw: rises, then drops",
+        "random_held": "Random, held: a new random value each cycle",
+        "random_smooth": "Random, smooth: random values joined smoothly"
+      },
+      "target": {
+        "none": "Not modulated",
+        "chaos": "Moves the oscillator's Chaos (its Freedom on a chaos generator)",
+        "level": "Moves the oscillator's level, up to its whole range",
+        "pan": "Moves the oscillator right (or left) from where it sits",
+        "fine": "Bends the oscillator's pitch, up to 100 cents",
+        "mod_amt": "Moves the cross-mod amount this oscillator sends to the next",
+        "detune": "Moves the Unison Detune, up to its whole range",
+        "width": "Moves the Unison Width, up to its whole range",
+        "row": "Where the LFO goes on this oscillator"
+      },
+      "depth": "Depth: right raises the target from its setting, left lowers it",
+      "free": "The rate in Hz, whatever the song's tempo",
+      "sync": "The rate a note division of the song tempo",
+      "retrig": "On: each note starts the LFO from its beginning. Off: every note joins one running LFO",
+      "phase": "Phase: where in its cycle the LFO starts, up to half a cycle either way",
+      "jitter": "Jitter: gives each voice its own LFO, so a chord's notes move apart."
+    }
+  },
+  "piano": {
+    "sound": {
+      "grand": "Grand: Salamander Grand by Alexander Holm, remastered by Chisato Yamauchi. Licence: CC BY 3.0.",
+      "upright": "Upright: Meta Piano notes; Knight upright noises (VCSL, Simon Dalzell). Licence: CC0.",
+      "electric": "Electric: mda ePiano by Paul Kellett, JUCE version by M.I. Hollemans. Licence: MIT."
+    }
+  },
   "step_row": {
     "velocity": "The row's level: every step scales with it. Drag a step to set its own.",
     "offset": "Pushes the whole row early or late, by a share of one step.",

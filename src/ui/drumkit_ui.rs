@@ -11,6 +11,7 @@
 //! `dropped_files`, which reaches a plugin editor's separate viewport
 //! unlike the app's own `DragPayload`).
 
+use crate::texts;
 use crate::ui::icons;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -990,12 +991,17 @@ pub(crate) fn draw_panel(
             kit_dialog.toggle(ui);
         }
         let empty = track.note_names_cached().is_empty();
-        widget_state_scope_why(ui, WidgetState::active_if(!empty), "No pads loaded", |ui| {
-            if plain_pill_button(ui, "Export kit…", 0.0).clicked() {
-                export_dialog.toggle(ui);
-                ui.memory_mut(|m| m.data.remove_temp::<ExportState>(export_state_id(handle)));
-            }
-        });
+        widget_state_scope_why(
+            ui,
+            WidgetState::active_if(!empty),
+            texts::text("drumkit.no_pads"),
+            |ui| {
+                if plain_pill_button(ui, "Export kit…", 0.0).clicked() {
+                    export_dialog.toggle(ui);
+                    ui.memory_mut(|m| m.data.remove_temp::<ExportState>(export_state_id(handle)));
+                }
+            },
+        );
         window.problems_mark(ui);
     };
     super::preset_ui::preset_bar(ui, &target, salt, Some(&mut kit_button));
@@ -1218,7 +1224,7 @@ fn pad_settings_contents(
     let (shown, next) = choke_picker_groups(&used, choke_group);
     ui.horizontal_wrapped(|ui| {
         if choke_group_button(ui, name_color::choke_group_color(0), 'X', choke_group == 0)
-            .on_hover_text("None")
+            .on_hover_text(texts::text("drumkit.choke.none"))
             .clicked()
         {
             set_choke_group(handle, pad, 0.0);
@@ -1238,13 +1244,20 @@ fn pad_settings_contents(
         }
         if let Some(next) = next {
             let hover = if next_enabled {
-                format!("New: {}", name_color::choke_group_label(next))
+                texts::fill(
+                    "drumkit.choke.new",
+                    &[("group", &name_color::choke_group_label(next))],
+                )
             } else {
-                format!(
-                    "{} needs another pad in it before a new group can start",
-                    used.last()
-                        .map(|&g| name_color::choke_group_label(g))
-                        .unwrap_or_default()
+                texts::fill(
+                    "drumkit.choke.needs_another",
+                    &[(
+                        "group",
+                        &used
+                            .last()
+                            .map(|&g| name_color::choke_group_label(g))
+                            .unwrap_or_default(),
+                    )],
                 )
             };
             widget_state_scope(ui, WidgetState::active_if(next_enabled), |ui| {
@@ -1291,13 +1304,13 @@ fn pad_settings_contents(
     ui.separator();
     ui.horizontal(|ui| {
         if plain_pill_button(ui, "Browse", 0.0)
-            .on_hover_text(format!("Load a sample onto pad {}", pad + 1))
+            .on_hover_text(texts::fill("drumkit.browse_pad", &[("pad", &(pad + 1))]))
             .clicked()
         {
             sample_dialog.toggle(ui);
         }
         if plain_pill_button(ui, "Clear", 0.0)
-            .on_hover_text(format!("Empty pad {}: no sample, no name", pad + 1))
+            .on_hover_text(texts::fill("drumkit.clear_pad", &[("pad", &(pad + 1))]))
             .clicked()
         {
             let outcome = if clear_pad(track, pad) {
@@ -1310,14 +1323,11 @@ fn pad_settings_contents(
     });
 }
 
-/// What each Mode pill says on hover, in `MODE_NAMES` order.
+/// The text keys of what each Mode pill says on hover, in `MODE_NAMES` order.
 pub(crate) const MODE_HELP: [&str; 3] = [
-    "Run (default): the pad plays its whole sample, whatever the key does, like a drum \
-     machine's one-shot.",
-    "Gate: the sample stops when the key is released (a 3 ms fade, no click): a hi-hat or \
-     cymbal you choke by hand.",
-    "Envelope: the knobs below shape each hit, and releasing the key fades it over the \
-     Release (rel). They start at Gate's settings.",
+    "drumkit.mode.run",
+    "drumkit.mode.gate",
+    "drumkit.mode.envelope",
 ];
 
 /// The selected pad's Mode as three pills filling the pane's width: Run,
@@ -1330,7 +1340,7 @@ fn draw_mode_pills(ui: &mut egui::Ui, mode: &crate::effects::EffectControl) {
         .map(|(value, (&label, hover))| PillSpec {
             value,
             label,
-            hover: Some(hover),
+            hover: Some(texts::text(hover)),
         })
         .collect();
     let gaps = PILL_SPACING * (MODE_NAMES.len() - 1) as f32;
@@ -1803,10 +1813,16 @@ pub(crate) fn draw_pad(
         load_pad(track, pad, &path.display().to_string());
     }
     let sample_hint = pad_name(pad, names).unwrap_or("(empty)");
-    let response = response.on_hover_text(format!(
-        "Pad {} — {sample_hint}\nClick to select. {}: rename. Drag a sample file here to load it.",
-        pad + 1,
-        crate::controls::current().describe(crate::controls::Intention::Rename)
+    let response = response.on_hover_text(texts::fill(
+        "drumkit.pad",
+        &[
+            ("pad", &(pad + 1)),
+            ("sample", &sample_hint),
+            (
+                "rename",
+                &crate::controls::current().describe(crate::controls::Intention::Rename),
+            ),
+        ],
     ));
 
     if rename_click(ui, ListClick::of(&response), &response) {
@@ -1836,11 +1852,6 @@ const OPTIONS_PANE_WIDTH: f32 = 190.0;
 
 const OUTPUT_PANE_WIDTH: f32 = 110.0;
 
-/// What the Transients knob's hover text says it does.
-pub(crate) const TRANSIENTS_HELP: &str =
-    "Transients: below 0 % softer hits, above it snappier, drier, \
-     with ghost notes lifted; 0 % is neutral";
-
 /// Transients is stored 0..100 with 50 neutral, so it reads like a pan
 /// knob: -100 % .. +100 %, 0 % at the centre, the arc drawn from there.
 /// The kit bus's Transients knob, the Drum Kit panel's and the Groovebox header's: centred on its
@@ -1851,7 +1862,7 @@ pub(crate) fn transients_knob(
     control: &crate::effects::EffectControl,
 ) -> egui::Response {
     pan_knob_control_ui(ui, id, control, KnobSize::M, TRANSIENTS_FORMAT)
-        .on_hover_text(TRANSIENTS_HELP)
+        .on_hover_text(texts::text("drumkit.transients"))
 }
 
 pub(crate) const TRANSIENTS_FORMAT: KnobFormat = KnobFormat::Pan {
@@ -1880,13 +1891,18 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) {
                     hundred_percent_at: 100.0,
                 },
             );
-            label_and_right_knobs(ui, "transients", Some(TRANSIENTS_HELP), |ui| {
-                transients_knob(
-                    ui,
-                    egui::Id::new("drumkit_transients"),
-                    &handle.controls[TRANSIENTS_PARAM_ID],
-                );
-            });
+            label_and_right_knobs(
+                ui,
+                "transients",
+                Some(texts::text("drumkit.transients")),
+                |ui| {
+                    transients_knob(
+                        ui,
+                        egui::Id::new("drumkit_transients"),
+                        &handle.controls[TRANSIENTS_PARAM_ID],
+                    );
+                },
+            );
             warmth_knob(
                 ui,
                 "drumkit_warmth",

@@ -589,7 +589,7 @@ fn with_loop_off_the_mode_pills_are_inert() {
 fn each_loop_mode_pill_sets_its_mode() {
     let mut h = Harness::loaded();
     h.set("Loop Mode", LOOP_FORWARD);
-    for pill in LOOP_MODE_PILLS.iter().rev() {
+    for pill in loop_mode_pills().iter().rev() {
         click_text(&mut h, pill.label);
         assert_eq!(h.get("Loop Mode"), pill.value as f32, "{}", pill.label);
     }

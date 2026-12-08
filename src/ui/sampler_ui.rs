@@ -19,6 +19,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::effects::find_control;
+use crate::texts;
 
 mod slice_pane;
 
@@ -147,9 +148,6 @@ const MARKER_GRAB_HALF_WIDTH: f32 = 8.0;
 const ONSETS_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 /// Play Start, Play End and Sample Tempo in Slicer mode (B29): the plugin slices again on its
 /// main thread, so their automation lands a moment after the value.
-const SLICER_AUTOMATION_LAG: &str =
-    "In Slicer mode its automation takes effect a moment late: the slices follow on the \
-     plugin's next pass";
 /// How near (px) an onset must be for a dragged marker to take it.
 const ONSET_SNAP_PX: f32 = 6.0;
 /// The onset ticks drawn at the plot's top edge while a marker is dragged.
@@ -182,33 +180,20 @@ const EMPTY_TEXT: &str = "No sample \u{2014} browse or drop one on the track";
 const LOOP_OFF: f32 = 0.0;
 const LOOP_FORWARD: f32 = 1.0;
 /// The loop mode pills, in the order they stand (the values are the param's, 1..=3).
-const LOOP_MODE_PILLS: [PillSpec<'static>; 3] = [
-    PillSpec::new(1, "Forward"),
-    PillSpec::new(3, "Fwd + release").with_hover(
-        "Fwd + release: loop forward while the key is held; on release play on past the loop to \
-         the end",
-    ),
-    PillSpec::new(2, "Ping-Pong"),
-];
+fn loop_mode_pills() -> [PillSpec<'static>; 3] {
+    [
+        PillSpec::new(1, "Forward"),
+        PillSpec::new(3, "Fwd + release").with_hover(texts::text("sampler.loop.fwd_release")),
+        PillSpec::new(2, "Ping-Pong"),
+    ]
+}
 /// The space between a pane's columns (Loop's), on top of the item spacing.
 const COLUMN_GAP: f32 = 12.0;
-/// The Sample pane's toggles: (param, pill label, hover), one column.
+/// The Sample pane's toggles: (param, pill label, hover key), one column.
 const SAMPLE_TOGGLES: [(&str, &str, &str); 3] = [
-    (
-        "Normalize",
-        "Normalize",
-        "Peak-normalize to -0.1 dBFS (a stored RMS setting reads as on until toggled)",
-    ),
-    (
-        "Swap Stereo",
-        "Swap L/R",
-        "Swap Stereo: the left and right channels trade places",
-    ),
-    (
-        "Remove DC Offset",
-        "Remove DC",
-        "Remove DC Offset: centre the waveform on zero",
-    ),
+    ("Normalize", "Normalize", "sampler.normalize"),
+    ("Swap Stereo", "Swap L/R", "sampler.swap_stereo"),
+    ("Remove DC Offset", "Remove DC", "sampler.remove_dc"),
 ];
 const GRID_LABEL: &str = "Grid";
 const START_ZERO_LABEL: &str = "Start\u{2192}0";
@@ -225,10 +210,6 @@ const REPITCH_NOTE: &str = " \u{b7} other keys repitch";
 /// The latency is Keys keep tempo's whole cost: 3072 frames, 64 ms at 48 kHz; the cap is
 /// `resampling::KEEP_TEMPO_VOICES`.
 const KEYS_KEEP_TEMPO_LABEL: &str = "Keep tempo";
-const KEYS_KEEP_TEMPO_HINT: &str =
-    "Keys keep tempo: every key plays at the song tempo at its own pitch. Adds 64 ms of \
-     latency at 48 kHz (made up for clips, but felt when you play live) and holds at most 12 \
-     keys at once; a 13th takes the oldest. Works with Stretch on";
 const BROWSE_LABEL: &str = "Browse for Sample";
 
 /// The edit-control values that change the effective trace, so it's only
@@ -493,7 +474,7 @@ impl Panes<'_> {
     /// `hover`, with the Slicer's automation lag said in Slicer mode (B29).
     fn slicer_lag(&self, hover: &str) -> String {
         if self.slicer() {
-            format!("{hover}. {SLICER_AUTOMATION_LAG}")
+            format!("{hover}. {}", texts::text("sampler.slicer_automation_lag"))
         } else {
             hover.to_string()
         }
@@ -752,12 +733,17 @@ fn mode_toggle(ui: &mut egui::Ui, p: &Panes, grid: bool) -> bool {
             // Pills of one group, not panes.
             ui.spacing_mut().item_spacing.x = BLOCK_GAP;
             control_choice_pill(ui, mode, 0, "Playback", w)
-                .on_hover_text("Playback: every key plays the sample, from Root");
+                .on_hover_text(texts::text("sampler.mode.playback"));
             let state = WidgetState::active_if(p.has_sample || was_slicer);
-            widget_state_scope_why(ui, state, "Slicer: load a sample first", |ui| {
-                control_choice_pill(ui, mode, 1, "Slicer", w)
-                    .on_hover_text("Slicer: the sample cut into slices, each on its own key");
-            });
+            widget_state_scope_why(
+                ui,
+                state,
+                texts::text("sampler.mode.slicer_inactive"),
+                |ui| {
+                    control_choice_pill(ui, mode, 1, "Slicer", w)
+                        .on_hover_text(texts::text("sampler.mode.slicer"));
+                },
+            );
             if !was_slicer {
                 return false;
             }
@@ -789,16 +775,15 @@ fn slice_status(
     let said = std::mem::replace(&mut cache.said_slice_counts, counts);
     let mut lines = Vec::new();
     if counts.0 != said.0 && counts.0 > 0 {
-        lines.push(format!(
-            "Slicer: {} slices past the {} it plays were left out",
-            counts.0,
-            sample_asset::MAX_SLICES
+        lines.push(texts::fill(
+            "sampler.slices_left_out",
+            &[("count", &counts.0), ("max", &sample_asset::MAX_SLICES)],
         ));
     }
     if counts.1 != said.1 && counts.1 > 0 {
-        lines.push(format!(
-            "Slicer: {} slices lie above key 127 and have no key: lower the base key",
-            counts.1
+        lines.push(texts::fill(
+            "sampler.slices_without_key",
+            &[("count", &counts.1)],
         ));
     }
     (!lines.is_empty()).then(|| lines.join(". "))
@@ -914,7 +899,7 @@ fn browse_for_sample(
 ) -> Option<PathBuf> {
     let dialog = BrowseDialog::new(ui, "sampler_sample_browser");
     if super::drumkit_ui::plain_pill_button(ui, BROWSE_LABEL, 0.0)
-        .on_hover_text("Pick a sample file to load, the same as dropping it on the track")
+        .on_hover_text(texts::text("sampler.browse"))
         .clicked()
     {
         dialog.toggle(ui);
@@ -992,7 +977,7 @@ fn sample_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
         let w = pill_width_for(ui, &labels);
         for (name, label, hover) in SAMPLE_TOGGLES {
             if let Some(c) = p.control(name) {
-                toggle_pill(ui, c, label, w).on_hover_text(hover);
+                toggle_pill(ui, c, label, w).on_hover_text(texts::text(hover));
             }
         }
     })
@@ -1011,21 +996,15 @@ fn tune_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
                     "Step",
                     "coarse",
                     STEP_FORMAT,
-                    "Retune in semitones. With Stretch on the length is kept",
+                    "sampler.coarse",
                 ),
-                (
-                    "Fine Tune",
-                    "Fine",
-                    "fine",
-                    FINE_FORMAT,
-                    "Retune in cents. With Stretch on the length is kept",
-                ),
+                ("Fine Tune", "Fine", "fine", FINE_FORMAT, "sampler.fine"),
             ] {
                 if let Some(c) = p.control(name) {
                     // Bipolar: untouched reads as no arc at 0, the way Pan does.
                     label_knob_row_with(ui, label, (salt, key), c, size, format, w, true)
                         .1
-                        .on_hover_text(hover);
+                        .on_hover_text(texts::text(hover));
                 }
             }
         });
@@ -1062,12 +1041,7 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
             if switch.clicked() {
                 crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
             }
-            switch.on_hover_text(
-                "Enables AHDSR envelope shaping; off plays the entire sample at full level \
-                 regardless of the AHDSR knobs: a note-off never chokes it early, except that a \
-                 Forward or Ping-Pong loop fades out at note-off, and Until Release plays on \
-                 to Play End",
-            );
+            switch.on_hover_text(texts::text("sampler.envelope"));
             rect
         }
     }
@@ -1113,20 +1087,16 @@ fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
         ui.horizontal_top(|ui| {
             column(ui, col_w, 0.0, |ui| {
                 if let Some(c) = tracking_ctrl {
-                    toggle_pill(ui, c, "Key track", col_w).on_hover_text(
-                        "Keyboard Tracking: each key plays the sample transposed from Root; off, \
-                         every key plays it at its own pitch",
-                    );
+                    toggle_pill(ui, c, "Key track", col_w)
+                        .on_hover_text(texts::text("sampler.key_track"));
                 }
                 let Some(root) = root else {
                     return;
                 };
                 root_readout(ui, root, tracking);
                 widget_state_scope(ui, WidgetState::active_if(p.has_sample), |ui| {
-                    let response = button_pill(ui, DETECT_LABEL, p.detecting, col_w).on_hover_text(
-                        "Detect: estimate the sample's pitch and set Root and Fine so it \
-                             plays in tune",
-                    );
+                    let response = button_pill(ui, DETECT_LABEL, p.detecting, col_w)
+                        .on_hover_text(texts::text("sampler.detect"));
                     if response.clicked() && p.has_sample && !p.detecting {
                         p.detect_clicked.set(true);
                     }
@@ -1138,11 +1108,12 @@ fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
                     // Only a stretched sample has a tempo to keep.
                     widget_state_scope(ui, WidgetState::active_if(p.stretching()), |ui| {
                         toggle_pill(ui, keys, KEYS_KEEP_TEMPO_LABEL, col_w)
-                            .on_hover_text(KEYS_KEEP_TEMPO_HINT);
+                            .on_hover_text(texts::text("sampler.keys_keep_tempo"));
                     });
                 }
                 if let Some(c) = p.control("Reverse") {
-                    toggle_pill(ui, c, "Reverse", col_w).on_hover_text("Play the sample backwards");
+                    toggle_pill(ui, c, "Reverse", col_w)
+                        .on_hover_text(texts::text("sampler.reverse"));
                 }
             });
         });
@@ -1165,10 +1136,7 @@ fn root_readout(ui: &mut egui::Ui, root: &effects::EffectControl, active: bool) 
         response.surrender_focus();
         crate::parameters::apply_user_edit(root, ROOT_DEFAULT);
     }
-    response.on_hover_text(
-        "Root: the note that plays the sample at its own pitch (drag to change, \
-         double-click for C4)",
-    );
+    response.on_hover_text(texts::text("sampler.root"));
 }
 
 /// A note field's width: as wide for "C4" as for "G#-1", so dragging never widens its pane.
@@ -1263,10 +1231,10 @@ fn loop_pane(
         let floor = ui.available_height().max(0.0);
         ui.horizontal_top(|ui| {
             if let Some(mode) = p.control("Loop Mode") {
-                let labels = LOOP_MODE_PILLS.map(|pill| pill.label);
+                let labels = loop_mode_pills().map(|pill| pill.label);
                 let w = pill_width_for(ui, &labels);
                 column(ui, w, floor, |ui| {
-                    control_pills(ui, mode, &LOOP_MODE_PILLS, w)
+                    control_pills(ui, mode, &loop_mode_pills(), w)
                 });
                 ui.add_space(COLUMN_GAP);
             }
@@ -1275,10 +1243,10 @@ fn loop_pane(
                 clicks.grid = grid_pill(ui, snap_to_grid, w).clicked();
                 widget_state_scope(ui, snaps_on, |ui| {
                     clicks.start_to_zero = button_pill(ui, START_ZERO_LABEL, false, w)
-                        .on_hover_text("Move Loop Start to the nearest zero crossing")
+                        .on_hover_text(texts::text("sampler.loop.start_to_zero"))
                         .clicked();
                     clicks.end_to_zero = button_pill(ui, END_ZERO_LABEL, false, w)
-                        .on_hover_text("Move Loop End to the nearest zero crossing")
+                        .on_hover_text(texts::text("sampler.loop.end_to_zero"))
                         .clicked();
                 });
             });
@@ -1306,19 +1274,14 @@ fn loop_pane(
     let (rect, switch, mut clicks) =
         titled_pane_with_switch(ui, "Loop", p.loop_on(), height, width, content);
     clicks.switch = switch.clicked();
-    switch.on_hover_text(
-        "Loop on or off; switching on plays the last loop mode used (Forward at first)",
-    );
+    switch.on_hover_text(texts::text("sampler.loop.switch"));
     (rect, clicks)
 }
 
 /// The panel's Grid snap (`WaveformCache::snap_to_grid`), in Playback's Loop pane and beside
 /// the mode toggle in Slicer mode: one state, one pill.
 fn grid_pill(ui: &mut egui::Ui, on: bool, width: f32) -> egui::Response {
-    button_pill(ui, GRID_LABEL, on, width).on_hover_text(
-        "Grid: snap dragged markers and slice points to the nearest beat of the tempo grid \
-         (independent of the main window's Snap to Grid)",
-    )
+    button_pill(ui, GRID_LABEL, on, width).on_hover_text(texts::text("sampler.grid"))
 }
 
 /// A top-down column `width` wide and `height` tall (`0.0`: its content's height), for a
@@ -1356,7 +1319,7 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
                 "Keep onsets",
                 pill_width_for(ui, &["Keep onsets"]),
             )
-            .on_hover_text("Keep drum hits sharp: each hit plays unstretched");
+            .on_hover_text(texts::text("sampler.keep_onsets"));
         }
         if let Some(line) = p.file_tempo_line() {
             ui.scope(|ui| {
@@ -1380,10 +1343,7 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
     if switch.clicked() {
         crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
     }
-    switch.on_hover_text(
-        "Stretch fits the sample to the song tempo at the root key; other keys change speed \
-         with pitch, tape style, unless Keys keep tempo is on",
-    );
+    switch.on_hover_text(texts::text("sampler.stretch"));
     rect
 }
 
@@ -1433,7 +1393,7 @@ fn length_row(
     );
     let id = egui::Id::new((p.salt, salt));
     let state = WidgetState::active_if(live.is_some());
-    widget_state_scope_why(ui, state, "The play region is empty", |ui| {
+    widget_state_scope_why(ui, state, texts::text("sampler.length_inactive"), |ui| {
         let mut row = knob_row_ui(ui, width);
         row.label(LENGTH_LABEL);
         row.weak(bars.map_or("\u{2013}".to_string(), bars_text));
@@ -1454,8 +1414,7 @@ fn length_row(
                 decimals: 2,
                 suffix: " bars",
             },
-            hover: "How many bars of the song the sample fills. Double-click for the automatic \
-                    length.",
+            hover: texts::text("sampler.length"),
             accent: row.visuals().selection.bg_fill,
             size: LENGTH_KNOB,
             value_in_centre: false,
@@ -1891,7 +1850,7 @@ fn draw_display(
         play_start_id,
         set.play_start,
         play_color,
-        &p.slicer_lag("Play Start (drag)"),
+        &p.slicer_lag(texts::text("sampler.marker.play_start")),
         MarkerBand::Upper,
     ) {
         next.play_start = drag(play_start_id, set.play_start, dragged).min(set.play_end - gap);
@@ -1902,7 +1861,7 @@ fn draw_display(
         play_end_id,
         set.play_end,
         play_color,
-        &p.slicer_lag("Play End (drag)"),
+        &p.slicer_lag(texts::text("sampler.marker.play_end")),
         MarkerBand::Upper,
     ) {
         next.play_end = drag(play_end_id, set.play_end, dragged).max(set.play_start + gap);
@@ -1941,7 +1900,7 @@ fn draw_display(
                 start_id,
                 start,
                 marker_color,
-                "Loop Start (drag)",
+                texts::text("sampler.marker.loop_start"),
                 MarkerBand::Lower,
             ) {
                 next.loop_start = drag(start_id, start, dragged).min(end - gap);
@@ -1952,7 +1911,7 @@ fn draw_display(
                 end_id,
                 end,
                 marker_color,
-                "Loop End (drag)",
+                texts::text("sampler.marker.loop_end"),
                 MarkerBand::Lower,
             ) {
                 next.loop_end = drag(end_id, end, dragged).max(start + gap);

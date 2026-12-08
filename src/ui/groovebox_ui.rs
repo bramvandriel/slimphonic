@@ -9,6 +9,7 @@
 //! undo step (`SlimphonicApp::apply_groovebox_edit`).
 
 use crate::one_shot::{JobPoll, OneShot};
+use crate::texts;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -49,24 +50,11 @@ const HEADER_FONT_SIZE: f32 = 11.0;
 /// The preset bar's Init, Load, the arrows and Save: "Browse" follows it.
 const PRESET_BAR_WIDTH: f32 = 4.0 * BAR_CELL + 3.0 * BAR_GAP;
 // Each knob column is as wide as its header label (at least the knob).
-/// What the header's name is for: the clip Bake MIDI places.
-pub(super) const GROOVEBOX_NAME_HOVER: &str =
-    "The name of the clip Bake MIDI places. Empty, the clip takes the track's name.";
-
 const CONTROL_LABELS: [&str; 8] = ["Vol", "Pan", "Tune", "Choke", "Mode", "Len", "Offs", "Vel"];
 /// A Choke knob's positions: none (a dash, to fit inside the knob), then the groups' letters.
 const CHOKE_LABELS: [&str; 17] = [
     "\u{2013}", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
 ];
-const LEN_HELP: &str = "Note length, in steps of the row. A note stops at the row's next hit, \
-and a pad in Run plays its sample to the end whatever this says.";
-/// The hover of an inactive Len knob: its inactive cover swallows the knob's own hover and drag.
-const LEN_IN_RUN: &str = "Note length does nothing on a pad in Run, which plays its sample to the \
-end: pick Gate or Env in Mode to set it";
-const OFF_HELP: &str = "Timing offset: shifts every step of the row by a share of one step. \
-A negative offset on step 1 lands at the end of the pattern.";
-const VEL_HELP: &str = "The row's velocity: a normal step plays at it, louder and softer steps in \
-proportion, so turning it down makes the whole row quieter. Drag a step to set its own level.";
 
 /// What the panel did this frame, applied by the editor window after its loop.
 #[derive(Default)]
@@ -423,7 +411,7 @@ pub(crate) fn draw_panel(
                     .put(minus, |ui: &mut egui::Ui| {
                         button_pill(ui, "-", false, arrow)
                     })
-                    .on_hover_text(format!("Remove the last row (pad {rows})"));
+                    .on_hover_text(texts::fill("groovebox.remove_row", &[("pad", &rows)]));
                 if response.clicked() {
                     out.remove_row = true;
                 }
@@ -432,10 +420,7 @@ pub(crate) fn draw_panel(
                 .put(plus, |ui: &mut egui::Ui| {
                     button_pill(ui, "+", false, cols.pad)
                 })
-                .on_hover_text(format!(
-                    "Add a row: pad {}. Drop a sample here to load it onto that pad.",
-                    rows + 1
-                ));
+                .on_hover_text(texts::fill("groovebox.add_row", &[("pad", &(rows + 1))]));
             if response.clicked() {
                 out.add_row = true;
             }
@@ -492,7 +477,7 @@ fn header_row(
         ui.set_min_size(egui::vec2(width, height));
         let _label = ui
             .label(super::automation_ui::CLIP_NAME_LABEL)
-            .on_hover_text(GROOVEBOX_NAME_HOVER);
+            .on_hover_text(texts::text("groovebox.name"));
         let owner = crate::editor_window::EditorWindow::Instrument(ctx.track_id);
         let shown = groovebox.shown_name(ctx.track_name);
         renamed = super::widgets::name_field(ui, owner, shown, NAME_FIELD_WIDTH);
@@ -527,7 +512,7 @@ fn header_row(
                 hundred_percent_at: control.max(),
             };
             knob_control_ui(ui, id, control, KnobSize::M, format)
-                .on_hover_text("Glue: the kit bus's compressor, which holds the pads together")
+                .on_hover_text(texts::text("groovebox.glue"))
         });
         // The Drum Kit panel's own knob: neutral at 50 %, drawn from the centre.
         bus_knob(
@@ -539,7 +524,7 @@ fn header_row(
         bus_knob(ui, "warmth", WARMTH_PARAM_ID, &|ui, id, control| {
             let format = super::widgets::percent_of_control(control);
             knob_control_ui(ui, id, control, KnobSize::M, format)
-                .on_hover_text(crate::texts::text("warmth"))
+                .on_hover_text(texts::text("warmth"))
         });
     });
     // Held to the panel's width: a separator spans whatever the row offers.
@@ -590,7 +575,7 @@ fn top_bar(
                     #[cfg(test)]
                     GEOMETRY.note(ui.ctx(), "browse", browse.rect);
                     if browse
-                        .on_hover_text("Browse for more kits: an .sfz or .idf imports its kit")
+                        .on_hover_text(texts::text("groovebox.browse"))
                         .clicked()
                     {
                         kit_dialog.toggle(ui);
@@ -620,7 +605,7 @@ fn top_bar(
             },
         )
         .response
-        .on_hover_text("The pattern's length in sixteenths, for every row and slot");
+        .on_hover_text(texts::text("groovebox.pattern_length"));
         if length != ed.working.length {
             ed.change(GestureEdge::Instant, |g| g.length = length);
         }
@@ -635,7 +620,7 @@ fn top_bar(
         #[cfg(test)]
         GEOMETRY.note(ui.ctx(), "clear", clear.rect);
         if clear
-            .on_hover_text("Empty every row of this slot")
+            .on_hover_text(texts::text("groovebox.clear"))
             .clicked()
         {
             ed.change(GestureEdge::Instant, |g| {
@@ -656,11 +641,14 @@ fn top_bar(
                         .request_repaint_after(std::time::Duration::from_millis(150));
                 }
                 let selected = ed.working.selected == slot && (!waiting || blink);
-                let hover = if ed.working.slots[slot].is_empty() {
-                    format!("Slot {}: empty", name)
-                } else {
-                    format!("Slot {}", name)
-                };
+                let hover = texts::fill(
+                    if ed.working.slots[slot].is_empty() {
+                        "groovebox.slot_empty"
+                    } else {
+                        "groovebox.slot"
+                    },
+                    &[("slot", &name)],
+                );
                 let response = button_pill(ui, name, selected, cols.slot_pill);
                 #[cfg(test)]
                 GEOMETRY.note(ui.ctx(), format!("slot{slot}"), response.rect);
@@ -672,13 +660,7 @@ fn top_bar(
         let bake = button_pill(ui, "Bake MIDI", false, cols.top_pill);
         #[cfg(test)]
         GEOMETRY.note(ui.ctx(), "bake", bake.rect);
-        if bake
-            .on_hover_text(
-                "Place this slot's pattern on the track as a MIDI clip where it sits, \
-                 and move the playhead to its end; the pattern here stays as it is",
-            )
-            .clicked()
-        {
+        if bake.on_hover_text(texts::text("groovebox.bake")).clicked() {
             ed.bake = true;
         }
     });
@@ -830,7 +812,7 @@ fn draw_row(
                 KnobSize::M,
                 db_format(1),
             )
-            .on_hover_text("Volume");
+            .on_hover_text(texts::text("groovebox.volume"));
             #[cfg(test)]
             GEOMETRY.note(ui.ctx(), "ctl0", _r.rect);
         });
@@ -842,7 +824,7 @@ fn draw_row(
                 KnobSize::M,
                 crate::ui::BIPOLAR_PAN_FORMAT,
             )
-            .on_hover_text("Pan");
+            .on_hover_text(texts::text("groovebox.pan"));
             #[cfg(test)]
             GEOMETRY.note(ui.ctx(), "ctl1", _r.rect);
         });
@@ -853,7 +835,7 @@ fn draw_row(
             };
             let _r =
                 pan_knob_control_ui(ui, knob_id("tune"), control(SLOT_TUNE), KnobSize::M, format)
-                    .on_hover_text("Tune");
+                    .on_hover_text(texts::text("groovebox.tune"));
             #[cfg(test)]
             GEOMETRY.note(ui.ctx(), "ctl2", _r.rect);
         });
@@ -866,9 +848,7 @@ fn draw_row(
                 KnobSize::M,
                 format,
             )
-            .on_hover_text(
-                "Choke group (\u{2013}: none): a hit silences the other pads of its group",
-            );
+            .on_hover_text(texts::text("groovebox.choke"));
             #[cfg(test)]
             GEOMETRY.note(ui.ctx(), "ctl3", _r.rect);
         });
@@ -896,15 +876,39 @@ fn draw_row(
             };
         let timing = [
             (
-                knob("len", 1, MAX_STEPS as i32, 1, "", LEN_HELP, true),
+                knob(
+                    "len",
+                    1,
+                    MAX_STEPS as i32,
+                    1,
+                    "",
+                    texts::text("groovebox.length"),
+                    true,
+                ),
                 i32::from(current.note_length),
             ),
             (
-                knob("off", -100, 100, 0, "%", OFF_HELP, false),
+                knob(
+                    "off",
+                    -100,
+                    100,
+                    0,
+                    "%",
+                    texts::text("step_row.offset"),
+                    false,
+                ),
                 i32::from(current.offset_pct),
             ),
             (
-                knob("vel", 1, 127, 100, "", VEL_HELP, false),
+                knob(
+                    "vel",
+                    1,
+                    127,
+                    100,
+                    "",
+                    texts::text("step_row.velocity"),
+                    false,
+                ),
                 i32::from(current.velocity),
             ),
         ];
@@ -912,9 +916,12 @@ fn draw_row(
             // A pad in Run plays its sample to the end: its note length does nothing there.
             let active = k != 0 || super::drumkit_ui::pad_mode(handle, i) != 0;
             let (edit, _rect) = cell(ui, row_rect, controls[MODE_AT + 1 + k].0, cols.knob, |ui| {
-                widget_state_scope_why(ui, WidgetState::active_if(active), LEN_IN_RUN, |ui| {
-                    knob.show(ui, *value)
-                })
+                widget_state_scope_why(
+                    ui,
+                    WidgetState::active_if(active),
+                    texts::text("groovebox.length_inactive"),
+                    |ui| knob.show(ui, *value),
+                )
             });
             #[cfg(test)]
             {
@@ -997,7 +1004,10 @@ fn draw_row(
                             // not a pill: a row-menu entry
                             if ui
                                 .button("Remove row")
-                                .on_hover_text(format!("Remove this row and empty pad {}", i + 1))
+                                .on_hover_text(texts::fill(
+                                    "groovebox.remove_this_row",
+                                    &[("pad", &(i + 1))],
+                                ))
                                 .clicked()
                             {
                                 ui.close();
@@ -1011,7 +1021,8 @@ fn draw_row(
             })
             .inner
         });
-        menu.response.on_hover_text("Row functions");
+        menu.response
+            .on_hover_text(texts::text("schrittmacher.row_menu"));
         action = menu.inner.flatten();
     });
     #[cfg(test)]
@@ -1109,7 +1120,7 @@ fn mode_dropdown(
                 for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {
                     let item = ui
                         .selectable_label(current == value, label)
-                        .on_hover_text(hover);
+                        .on_hover_text(texts::text(hover));
                     #[cfg(test)]
                     GEOMETRY.note(ui.ctx(), format!("mode{pad}_{value}"), item.rect);
                     if item.clicked() {
@@ -1120,9 +1131,7 @@ fn mode_dropdown(
             })
         })
         .inner;
-    let response = combo
-        .response
-        .on_hover_text("What a note-off does to the pad; Env opens its envelope");
+    let response = combo.response.on_hover_text(texts::text("groovebox.mode"));
     #[cfg(test)]
     GEOMETRY.note(ui.ctx(), format!("mode{pad}"), response.rect);
     #[cfg(test)]

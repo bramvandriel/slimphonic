@@ -201,37 +201,27 @@ fn a_failed_set_load_replaces_the_knobs_with_one_line() {
 }
 
 #[test]
-fn the_credit_lines_and_the_three_tooltips_read_verbatim() {
-    assert_eq!(
-        Sound::Grand.credit_line(),
-        "Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0"
-    );
-    assert_eq!(
-        Sound::Electric.credit_line(),
-        "Samples: mda ePiano (P. Kellett), MIT"
-    );
-    assert_eq!(
-        Sound::Grand.tooltip(),
-        "Grand piano. Samples: Salamander Grand Piano by Alexander Holm, remastered as \
-         Accurate-Salamander 6.2e by Chisato Yamauchi; layers selected, trimmed, looped, re-encoded, \
-         levels voiced. Licence: CC BY 3.0, https://creativecommons.org/licenses/by/3.0/"
-    );
-    assert_eq!(
-        Sound::Upright.credit_line(),
-        "Notes: Meta Piano; noises: Knight upright (VCSL), CC0"
-    );
-    assert_eq!(
-        Sound::Upright.tooltip(),
-        "Upright piano. Notes: Meta Piano (Meta Open Sound); key-release and pedal noises: \
-         Upright Piano, Knight, Versilian Community Sample Library (VCSL), sampled by Simon \
-         Dalzell. Layers selected, thinned, trimmed, looped, re-encoded, levels voiced. \
-         Licence: CC0 1.0 (both)."
-    );
-    assert_eq!(
-        Sound::Electric.tooltip(),
-        "Electric piano. Samples: mda ePiano by Paul Kellett (2008), with the JUCE version by \
-         M.I. Hollemans. Licence: MIT."
-    );
+fn the_credit_lines_read_verbatim_and_the_tooltips_come_from_the_texts() {
+    for (sound, line, key) in [
+        (
+            Sound::Grand,
+            "Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0",
+            "piano.sound.grand",
+        ),
+        (
+            Sound::Upright,
+            "Notes: Meta Piano; noises: Knight upright (VCSL), CC0",
+            "piano.sound.upright",
+        ),
+        (
+            Sound::Electric,
+            "Samples: mda ePiano (P. Kellett), MIT",
+            "piano.sound.electric",
+        ),
+    ] {
+        assert_eq!(sound.credit_line(), line);
+        assert_eq!(sound.tooltip(), crate::texts::text(key));
+    }
 }
 
 fn press(at: egui::Pos2, pressed: bool) -> egui::Event {

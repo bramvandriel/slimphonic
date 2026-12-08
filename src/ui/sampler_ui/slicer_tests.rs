@@ -2057,10 +2057,14 @@ fn the_windows_ctrl_z_leaves_the_clip_to_the_main_window() {
 /// The hover says what Stretch means for the clip, in the state it is in.
 #[test]
 fn to_midi_clips_hover_says_what_stretch_means_for_the_clip() {
-    assert!(slice_pane::to_midi_clip_hover(true)
-        .ends_with("With Stretch on it plays the loop at any song tempo"));
-    assert!(slice_pane::to_midi_clip_hover(false)
-        .ends_with("With Stretch off it plays the loop only at the sample's own tempo"));
+    assert_eq!(
+        slice_pane::to_midi_clip_hover(true),
+        crate::texts::text("slicer.to_midi_clip.stretch_on")
+    );
+    assert_eq!(
+        slice_pane::to_midi_clip_hover(false),
+        crate::texts::text("slicer.to_midi_clip.stretch_off")
+    );
 }
 
 // --- Send to Drum Kit (K2b) -------------------------------------------------------------
@@ -2178,22 +2182,13 @@ fn send_to_drum_kit_lights_while_it_writes_and_makes_a_kit_under_the_sampler() {
 /// The hover says what a send makes, and while one writes, that it is under way.
 #[test]
 fn send_to_drum_kits_hover_says_what_it_makes_and_when_it_is_busy() {
-    let idle = slice_pane::send_to_kit_hover(false);
-    assert!(
-        idle.starts_with("Send to Drum Kit: a new track under this one"),
-        "{idle}"
-    );
-    assert!(
-        idle.contains("one pad per slice with its gain and pitch"),
-        "{idle}"
-    );
-    assert!(
-        idle.ends_with("written to the project's samples folder"),
-        "{idle}"
+    assert_eq!(
+        slice_pane::send_to_kit_hover(false),
+        crate::texts::text("slicer.send_to_kit")
     );
     assert_eq!(
         slice_pane::send_to_kit_hover(true),
-        "Sending the slices to a Drum Kit..."
+        crate::texts::text("slicer.send_to_kit_busy")
     );
 }
 

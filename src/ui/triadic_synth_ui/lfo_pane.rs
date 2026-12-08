@@ -17,43 +17,22 @@ use crate::ui::widgets::{
 /// The shape matrix, by the plugin's Shape values (`lfo::LfoShape::ALL`:
 /// Sine, Triangle, Saw, Square, sample & hold, smooth noise), in Bram's
 /// order.
-const SHAPE_ROWS: [[PillSpec<'static>; 3]; 2] = [
+fn shape_rows() -> [[PillSpec<'static>; 3]; 2] {
+    let pill = |value, label, key| PillSpec::new(value, label).with_hover(texts::text(key));
     [
-        PillSpec {
-            value: 0,
-            label: "SIN",
-            hover: Some("Sine"),
-        },
-        PillSpec {
-            value: 1,
-            label: "TRI",
-            hover: Some("Triangle"),
-        },
-        PillSpec {
-            value: 3,
-            label: "SQR",
-            hover: Some("Square"),
-        },
-    ],
-    [
-        PillSpec {
-            value: 2,
-            label: "SAW",
-            hover: Some("Saw: rises, then drops"),
-        },
-        PillSpec {
-            value: 4,
-            label: "RND1",
-            hover: Some("Random, held: a new random value each cycle"),
-        },
-        PillSpec {
-            value: 5,
-            label: "RND2",
-            hover: Some("Random, smooth: random values joined smoothly"),
-        },
-    ],
-];
-/// The Target params' entries with their hovers, by the plugin's values
+        [
+            pill(0, "SIN", "triadic.lfo.shape.sine"),
+            pill(1, "TRI", "triadic.lfo.shape.triangle"),
+            pill(3, "SQR", "triadic.lfo.shape.square"),
+        ],
+        [
+            pill(2, "SAW", "triadic.lfo.shape.saw"),
+            pill(4, "RND1", "triadic.lfo.shape.random_held"),
+            pill(5, "RND2", "triadic.lfo.shape.random_smooth"),
+        ],
+    ]
+}
+/// The Target params' entries with their hover keys, by the plugin's values
 /// (`lfo::OscTarget::MOD_ROW` for Osc 1 and 2, `UNISON_ROW` for Osc 3).
 pub(super) const MOD_ROW_TARGETS: [(&str, &str); 6] = [
     NO_TARGET,
@@ -61,10 +40,7 @@ pub(super) const MOD_ROW_TARGETS: [(&str, &str); 6] = [
     LEVEL_TARGET,
     PAN_TARGET,
     FINE_TARGET,
-    (
-        "Mod amt",
-        "Moves the cross-mod amount this oscillator sends to the next",
-    ),
+    ("Mod amt", "triadic.lfo.target.mod_amt"),
 ];
 pub(super) const UNISON_ROW_TARGETS: [(&str, &str); 7] = [
     NO_TARGET,
@@ -72,27 +48,14 @@ pub(super) const UNISON_ROW_TARGETS: [(&str, &str); 7] = [
     LEVEL_TARGET,
     PAN_TARGET,
     FINE_TARGET,
-    ("Detune", "Moves the Unison Detune, up to its whole range"),
-    ("Width", "Moves the Unison Width, up to its whole range"),
+    ("Detune", "triadic.lfo.target.detune"),
+    ("Width", "triadic.lfo.target.width"),
 ];
-const NO_TARGET: (&str, &str) = ("None", "Not modulated");
-/// The depth knob's hover: the LFO only moves a target to one side of
-/// its setting, the knob's side.
-pub(super) const DEPTH_HOVER: &str =
-    "Depth: right raises the target from its setting, left lowers it";
-const CHAOS_TARGET: (&str, &str) = (
-    "Chaos",
-    "Moves the oscillator's Chaos (its Freedom on a chaos generator)",
-);
-const LEVEL_TARGET: (&str, &str) = (
-    "Level",
-    "Moves the oscillator's level, up to its whole range",
-);
-const PAN_TARGET: (&str, &str) = (
-    "Pan",
-    "Moves the oscillator right (or left) from where it sits",
-);
-const FINE_TARGET: (&str, &str) = ("Fine", "Bends the oscillator's pitch, up to 100 cents");
+const NO_TARGET: (&str, &str) = ("None", "triadic.lfo.target.none");
+const CHAOS_TARGET: (&str, &str) = ("Chaos", "triadic.lfo.target.chaos");
+const LEVEL_TARGET: (&str, &str) = ("Level", "triadic.lfo.target.level");
+const PAN_TARGET: (&str, &str) = ("Pan", "triadic.lfo.target.pan");
+const FINE_TARGET: (&str, &str) = ("Fine", "triadic.lfo.target.fine");
 
 /// Oscillator `o`'s Target entries.
 pub(super) fn row_targets(o: usize) -> &'static [(&'static str, &'static str)] {
@@ -152,7 +115,7 @@ pub(super) fn lfo_pane(
 
 /// The shape matrix's cell: its widest label with the Mod pills' padding.
 fn shape_cell(ui: &egui::Ui) -> f32 {
-    let labels: Vec<&str> = SHAPE_ROWS.iter().flatten().map(|p| p.label).collect();
+    let labels: Vec<&str> = shape_rows().iter().flatten().map(|p| p.label).collect();
     pill_width_padded(
         ui,
         &labels,
@@ -215,7 +178,7 @@ fn shape_matrix(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     let cell = shape_cell(ui);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(MOD_GRID_GAP, MOD_GRID_GAP);
-        for row in &SHAPE_ROWS {
+        for row in &shape_rows() {
             ui.horizontal(|ui| {
                 for pill in row {
                     control_choice_pill(ui, shape, pill.value, pill.label, cell)
@@ -235,18 +198,16 @@ fn clock_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
         let pill = pill_width_padded(ui, &["Free", "Sync"], &font, 2.0 * MOD_PILL_PAD, 0.0).ceil();
         if let Some(sync) = find(c, "Osc LFO Sync") {
             control_choice_pill(ui, sync, 0, "Free", pill)
-                .on_hover_text("The rate in Hz, whatever the song's tempo");
+                .on_hover_text(texts::text("triadic.lfo.free"));
             control_choice_pill(ui, sync, 1, "Sync", pill)
-                .on_hover_text("The rate a note division of the song tempo");
+                .on_hover_text(texts::text("triadic.lfo.sync"));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(retrig) = find(c, "Osc LFO Retrig") {
                 let width =
                     pill_width_padded(ui, &["Retrig"], &font, 2.0 * MOD_PILL_PAD, 0.0).ceil();
-                toggle_pill(ui, retrig, "Retrig", width).on_hover_text(
-                    "On: each note starts the LFO from its beginning. Off: every note joins \
-                     one running LFO",
-                );
+                toggle_pill(ui, retrig, "Retrig", width)
+                    .on_hover_text(texts::text("triadic.lfo.retrig"));
             }
         });
     });
@@ -268,16 +229,15 @@ fn knob_rows(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, width
                     suffix: " %",
                 };
                 let id = egui::Id::new((salt, "lfo_phase"));
-                pan_knob_control_ui(ui, id, phase, KnobSize::M, format).on_hover_text(
-                    "Phase: where in its cycle the LFO starts, up to half a cycle either way",
-                );
+                pan_knob_control_ui(ui, id, phase, KnobSize::M, format)
+                    .on_hover_text(texts::text("triadic.lfo.phase"));
             });
         }
         if let Some(jitter) = find(c, "Osc LFO Jitter") {
             knob_column(ui, "jitter", column, |ui| {
                 let id = egui::Id::new((salt, "lfo_jitter"));
                 knob_control_ui(ui, id, jitter, KnobSize::M, percent_of_control(jitter))
-                    .on_hover_text(JITTER_HOVER);
+                    .on_hover_text(texts::text("triadic.lfo.jitter"));
             });
         }
     });
@@ -297,11 +257,6 @@ fn knob_rows(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, width
         }
     });
 }
-
-/// What Jitter does, on its knob's hover.
-const JITTER_HOVER: &str = "Jitter: sets each voice's LFO apart, so a chord's notes move \
-    differently. Up to 50 % each voice gets its own slight rate and phase; above that the \
-    voices spread evenly around the cycle, and toward 100 % their rates also wobble slowly";
 
 /// The rate knob, labelled above and without a value line: Hz while free,
 /// the division while synced, through the one `rate_control` the Delay and
@@ -418,7 +373,7 @@ fn target_row(
                 for (value, (label, hover)) in targets.iter().take(entries).enumerate() {
                     if ui
                         .selectable_label(current == value, *label)
-                        .on_hover_text(*hover)
+                        .on_hover_text(texts::text(hover))
                         .clicked()
                     {
                         parameters::apply_user_edit(target, value as f32);
@@ -426,7 +381,7 @@ fn target_row(
                 }
             })
             .response
-            .on_hover_text("Where the LFO goes on this oscillator")
+            .on_hover_text(texts::text("triadic.lfo.target.row"))
             .rect;
         });
         ui.add_space(gap);
@@ -434,7 +389,7 @@ fn target_row(
         cell(ui, KnobSize::M.px(), &mut |ui| {
             let id = egui::Id::new((salt, "lfo_row", o, "depth"));
             knob_rect = pan_knob_control_ui(ui, id, depth, KnobSize::M, percent_of_control(depth))
-                .on_hover_text(DEPTH_HOVER)
+                .on_hover_text(texts::text("triadic.lfo.depth"))
                 .rect;
         });
         #[cfg(test)]

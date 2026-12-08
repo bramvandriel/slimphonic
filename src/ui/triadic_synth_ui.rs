@@ -38,7 +38,7 @@ use super::widgets::{
     with_full_name, AdsrLabels, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PANEL_ROW_GAP,
     PILL_HEIGHT, PILL_SPACING, PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
 };
-use crate::{effects, parameters, InstrumentHandle};
+use crate::{effects, parameters, texts, InstrumentHandle};
 
 mod lfo_pane;
 mod scope;
@@ -48,23 +48,13 @@ use scope::{StaticTrace, STATIC_POINTS};
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 /// Voice Mode's pills, by the plugin's values (0 Poly, 1 Mono, 2 Legato).
-const VOICE_MODE_PILLS: [PillSpec<'static>; 3] = [
-    PillSpec {
-        value: 0,
-        label: "Poly",
-        hover: Some("A voice per note, up to max voices; with glide, each new note slides from the last one played"),
-    },
-    PillSpec {
-        value: 1,
-        label: "Mono",
-        hover: Some("One voice: every note slides from the last (with glide) and restarts the envelope from where it is"),
-    },
-    PillSpec {
-        value: 2,
-        label: "Legato",
-        hover: Some("One voice: a note played while another is held slides there and the envelope runs on; a detached note starts fresh"),
-    },
-];
+fn voice_mode_pills() -> [PillSpec<'static>; 3] {
+    [
+        PillSpec::new(0, "Poly").with_hover(texts::text("triadic.voice.poly")),
+        PillSpec::new(1, "Mono").with_hover(texts::text("triadic.voice.mono")),
+        PillSpec::new(2, "Legato").with_hover(texts::text("triadic.voice.legato")),
+    ]
+}
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
 /// The comb buttons after them, each cycling off, once, twice. Filter
 /// Type's values as the plugin's `params.rs` has them: 4 C1, 5 C1 twice,
@@ -77,9 +67,7 @@ const COMB_PILLS: [(&str, CycleValues, &str); 2] = [
             once: 4,
             twice: 5,
         },
-        "Comb on every harmonic of the note: keeps the note, cleans away what lies \
-         between its harmonics (res: how long it rings, and how clean). Click again for \
-         two in series, a third time for off",
+        "triadic.filter.comb_all",
     ),
     (
         "C2",
@@ -88,8 +76,7 @@ const COMB_PILLS: [(&str, CycleValues, &str); 2] = [
             once: 6,
             twice: 7,
         },
-        "Comb on the odd harmonics of the note: hollow, like a clarinet (res: how long it \
-         rings, and how clean). Click again for two in series, a third time for off",
+        "triadic.filter.comb_odd",
     ),
 ];
 /// Between the panel's three columns (LFO -> Osc, the Osc rows, Output):
@@ -754,7 +741,7 @@ fn mod_contents(
                             amount_col,
                             crate::fonts::SMALL_FONT_SIZE,
                         )
-                        .on_hover_text("Connect to mod wheel of midi keyboard")
+                        .on_hover_text(texts::text("triadic.mod_wheel"))
                         .clicked()
                         {
                             parameters::apply_user_edit(mod_wheel, if on { 0.0 } else { 1.0 });
@@ -773,7 +760,7 @@ fn mod_contents(
                             KnobSize::M,
                             percent_of_control(amount),
                         )
-                        .on_hover_text("Amount");
+                        .on_hover_text(texts::text("triadic.mod_amount"));
                     });
                 });
             });
@@ -931,10 +918,10 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         // The LFO last, set apart: it is not a filter setting.
         ui.separator();
         let lfo: Vec<RowKnob> = [
-            ("LFO Rate", "lrate", "Rate"),
-            ("LFO Pitch Depth", "lpit", "Pitch depth"),
-            ("LFO Filter Depth", "lflt", "Filter depth"),
-            ("LFO Amp Depth", "lamp", "Amp depth"),
+            ("LFO Rate", "lrate", "triadic.filter_lfo.rate"),
+            ("LFO Pitch Depth", "lpit", "triadic.filter_lfo.pitch"),
+            ("LFO Filter Depth", "lflt", "triadic.filter_lfo.filter"),
+            ("LFO Amp Depth", "lamp", "triadic.filter_lfo.amp"),
         ]
         .into_iter()
         .filter_map(|(name, tag, hover)| {
@@ -951,7 +938,7 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
                 tag,
                 control,
                 format,
-                hover: hover.to_string(),
+                hover: texts::text(hover),
                 centered: false,
             })
         })
@@ -975,7 +962,7 @@ fn filter_type_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
         ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
         control_pills(ui, ty, &indexed_pills(&FILTER_TYPE_LABELS), PILL_WIDTH);
         for (label, values, hover) in COMB_PILLS {
-            control_cycle_pill(ui, ty, label, values, PILL_WIDTH).on_hover_text(hover);
+            control_cycle_pill(ui, ty, label, values, PILL_WIDTH).on_hover_text(texts::text(hover));
         }
     });
 }
@@ -1003,7 +990,7 @@ fn cutoff_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, ctrl: &effects::Ef
             crate::parameters::apply_user_edit(ctrl, CUTOFF_C4_HZ);
         }
         let knob = with_full_name(knob, "cut");
-        knob.on_hover_text("Double-click: 20 kHz, again: C4 (261.6 Hz)");
+        knob.on_hover_text(texts::text("triadic.cutoff"));
     });
 }
 
@@ -1052,7 +1039,7 @@ fn voices_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
             let width = voice_mode_pill_width(ui);
-            control_pills(ui, mode, &VOICE_MODE_PILLS, width);
+            control_pills(ui, mode, &voice_mode_pills(), width);
         });
     }
     let one_voice = mode.is_some_and(|m| m.value.get().round() as i32 != 0);
@@ -1066,10 +1053,7 @@ fn voices_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
                 KnobSize::M,
                 KnobFormat::SecondsFromMs,
             )
-            .on_hover_text(
-                "Glide: how long a note takes to slide to its pitch from the last one, \
-                 whatever the distance (0: off)",
-            );
+            .on_hover_text(texts::text("triadic.glide"));
         }
         if let Some(control) = voices {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1085,10 +1069,7 @@ fn voices_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
                     KnobSize::M,
                     KnobFormat::Steps { suffix: "" },
                 )
-                .on_hover_text(
-                    "How many notes sound at once; a note past it takes over the \
-                     quietest released one, else the oldest held one (Poly only)",
-                );
+                .on_hover_text(texts::text("triadic.max_voices"));
                 ui.label("max voices");
             });
         }
@@ -1098,7 +1079,7 @@ fn voices_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
 /// One Voice Mode pill's width: the widest label plus `MOD_PILL_PAD` either
 /// side, like Mod's type pills, so the three share one size.
 fn voice_mode_pill_width(ui: &egui::Ui) -> f32 {
-    let labels = VOICE_MODE_PILLS.map(|p| p.label);
+    let labels = voice_mode_pills().map(|p| p.label);
     pill_width_padded(
         ui,
         &labels,
@@ -1115,7 +1096,7 @@ struct RowKnob<'a> {
     tag: &'static str,
     control: &'a effects::EffectControl,
     format: KnobFormat,
-    hover: String,
+    hover: &'static str,
     centered: bool,
 }
 
@@ -1130,7 +1111,7 @@ fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) 
             } else {
                 knob_control_ui(ui, id, knob.control, KnobSize::M, knob.format)
             };
-            response.on_hover_text(&knob.hover);
+            response.on_hover_text(knob.hover);
         }
     });
 }
@@ -1154,27 +1135,34 @@ fn fade_row(
     let (Some(time), Some(amount)) = (time, amount) else {
         return;
     };
-    let (time_tag, amount_tag) = if which == "In" {
-        ("fadet_in", "fadea_in")
+    let (time_tag, amount_tag, time_hover, amount_hover) = if which == "In" {
+        (
+            "fadet_in",
+            "fadea_in",
+            "triadic.fade_in_time",
+            "triadic.fade_in_semitones",
+        )
     } else {
-        ("fadet_out", "fadea_out")
+        (
+            "fadet_out",
+            "fadea_out",
+            "triadic.fade_out_time",
+            "triadic.fade_out_semitones",
+        )
     };
     let knobs = [
         RowKnob {
             tag: time_tag,
             control: time,
             format: KnobFormat::SecondsFromMs,
-            hover: format!("{label} time"),
+            hover: texts::text(time_hover),
             centered: false,
         },
         RowKnob {
             tag: amount_tag,
             control: amount,
             format: STEP_FORMAT,
-            hover: format!(
-                "{label}: how many semitones below (left) or above (right) the set cutoff it {}",
-                if which == "In" { "starts" } else { "ends" }
-            ),
+            hover: texts::text(amount_hover),
             centered: true,
         },
     ];

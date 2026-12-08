@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use crate::texts;
+
 use super::panel_probe::{probe_controls_from, probe_instrument_handle, PerScale};
 use super::widgets::{
     button_pill, callout, db_format, labeled_knob_control_sized, pill_width_for, CalloutKind,
@@ -78,24 +80,11 @@ impl Sound {
     }
 
     fn tooltip(self) -> &'static str {
-        match self {
-            Sound::Grand => {
-                "Grand piano. Samples: Salamander Grand Piano by Alexander Holm, remastered as \
-                 Accurate-Salamander 6.2e by Chisato Yamauchi; layers selected, trimmed, \
-                 looped, re-encoded, levels voiced. Licence: CC BY 3.0, \
-                 https://creativecommons.org/licenses/by/3.0/"
-            }
-            Sound::Upright => {
-                "Upright piano. Notes: Meta Piano (Meta Open Sound); key-release and pedal \
-                 noises: Upright Piano, Knight, Versilian Community Sample Library (VCSL), \
-                 sampled by Simon Dalzell. Layers selected, thinned, trimmed, looped, \
-                 re-encoded, levels voiced. Licence: CC0 1.0 (both)."
-            }
-            Sound::Electric => {
-                "Electric piano. Samples: mda ePiano by Paul Kellett (2008), with the JUCE \
-                 version by M.I. Hollemans. Licence: MIT."
-            }
-        }
+        texts::text(match self {
+            Sound::Grand => "piano.sound.grand",
+            Sound::Upright => "piano.sound.upright",
+            Sound::Electric => "piano.sound.electric",
+        })
     }
 }
 

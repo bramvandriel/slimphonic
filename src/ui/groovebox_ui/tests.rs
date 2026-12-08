@@ -1102,7 +1102,7 @@ fn the_clip_name_label_says_on_hover_it_names_the_baked_clip() {
     w.plain(vec![egui::Event::PointerMoved(at)]);
     let shown = (0..40).any(|_| {
         w.plain(Vec::new());
-        w.has_text(super::GROOVEBOX_NAME_HOVER)
+        w.has_text(crate::texts::text("groovebox.name"))
     });
     assert!(shown, "the hover: {:?}", w.text_at);
 }

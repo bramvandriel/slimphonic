@@ -10,28 +10,18 @@ use crate::edit_history::GestureEdge;
 use crate::ui::widgets::MenuUntilClosedExt;
 use sample_asset::{BeatGrid, SliceKnobs, SliceMethod, SliceTable};
 
-/// The method pills, in `SliceMethod::ALL` order: (label, hover).
+/// The method pills, in `SliceMethod::ALL` order: (label, hover key).
 const METHODS: [(&str, &str); 4] = [
-    (
-        "Divisions",
-        "Divisions: the play region cut into equal parts",
-    ),
-    (
-        "Beats",
-        "Beats: a slice on every grid line of the Sample Tempo, from Play Start",
-    ),
-    ("Onsets", "Onsets: a slice on every hit found in the sample"),
-    (
-        "Manual",
-        "Manual: only the points you place; the slices shown now become yours at your first edit",
-    ),
+    ("Divisions", "slicer.method.divisions"),
+    ("Beats", "slicer.method.beats"),
+    ("Onsets", "slicer.method.onsets"),
+    ("Manual", "slicer.method.manual"),
 ];
 /// The Beats grid's entries, in `BeatGrid::ALL` order.
 const GRID_LABELS: [&str; 6] = ["1 bar", "1/2", "1/4", "1/8", "1/16", "1/32"];
 const COUNT_LABEL: &str = "Count";
 const SENSITIVITY_LABEL: &str = "Sensitivity";
 const MIN_LENGTH_LABEL: &str = "Min length";
-const GRID_TOO_FINE: &str = "More than 64 slices for this sample";
 const SLICE_KNOB: KnobSize = KnobSize::M;
 const ONE_SHOT_LABEL: &str = "One-shot";
 const GATE_LABEL: &str = "Gate";
@@ -40,7 +30,6 @@ const POLY_LABEL: &str = "Poly";
 const PLAY_THROUGH_LABEL: &str = "Play through";
 const WHITE_KEYS_LABEL: &str = "White keys only";
 const BASE_LABEL: &str = "Base";
-const SELECT_A_SLICE: &str = "Select a slice";
 const REVERSE_LABEL: &str = "Reverse";
 const ACTIVE_LABEL: &str = "Active";
 const DEACTIVATE_LABEL: &str = "Deactivate slice";
@@ -359,9 +348,9 @@ impl SliceView {
     /// Why Create MIDI clip and Send to Drum Kit are inactive, if they are.
     fn nothing_to_hand_on(&self) -> Option<&'static str> {
         if self.shown().next().is_none() {
-            Some("no slices yet")
+            Some(texts::text("slicer.no_slices"))
         } else if self.active().next().is_none() {
-            Some("every slice is switched off")
+            Some(texts::text("slicer.all_off"))
         } else {
             None
         }
@@ -683,11 +672,17 @@ pub(super) fn edit_on_waveform(
 /// A slice line's hover: what moves it and what deletes it under the control scheme.
 pub(super) fn line_hover(number: usize, scheme: &crate::controls::Controls) -> String {
     use crate::controls::{capitalized, Intention};
-    format!(
-        "Slice {number}: drag to move ({} to place it freely). {} deletes it, {} opens its menu",
-        scheme.describe(Intention::SnapBypass),
-        capitalized(&scheme.describe(Intention::DeleteItem)),
-        scheme.describe(Intention::ItemMenu),
+    texts::fill(
+        "slicer.line",
+        &[
+            ("number", &number),
+            ("snap_bypass", &scheme.describe(Intention::SnapBypass)),
+            (
+                "delete",
+                &capitalized(&scheme.describe(Intention::DeleteItem)),
+            ),
+            ("menu", &scheme.describe(Intention::ItemMenu)),
+        ],
     )
 }
 
@@ -749,7 +744,7 @@ fn slicing_pane(
                 for (method, (label, hover)) in SliceMethod::ALL.into_iter().zip(METHODS) {
                     let lit = view.table.method() == method;
                     if button_pill(ui, label, lit, w)
-                        .on_hover_text(hover)
+                        .on_hover_text(texts::text(hover))
                         .clicked()
                         && !lit
                     {
@@ -797,7 +792,7 @@ fn method_controls(
                 default: i32::from(SliceKnobs::DEFAULT.count),
                 suffix: "",
                 signed: false,
-                hover: "Count: how many equal slices",
+                hover: texts::text("slicer.count"),
                 accent: ui.visuals().selection.bg_fill,
                 size: SLICE_KNOB,
                 value_in_centre: false,
@@ -824,7 +819,7 @@ fn method_controls(
                 slice_knob(
                     ui,
                     egui::Id::new((salt, "slice_sensitivity")),
-                    "Sensitivity: how many of the hits found become slices, strongest first",
+                    texts::text("slicer.sensitivity"),
                     (0.0, 1.0),
                     SliceKnobs::DEFAULT.sensitivity,
                     KnobFormat::Percent {
@@ -845,7 +840,7 @@ fn method_controls(
                 slice_knob(
                     ui,
                     egui::Id::new((salt, "slice_min_length")),
-                    "Min length: of two hits closer than this, the weaker is no slice",
+                    texts::text("slicer.min_length"),
                     (
                         *sample_asset::MIN_LENGTH_MS_RANGE.start(),
                         *sample_asset::MIN_LENGTH_MS_RANGE.end(),
@@ -919,7 +914,7 @@ fn grid_dropdown(ui: &mut egui::Ui, salt: usize, view: &SliceView, out: &Sink) {
             for (grid, label) in BeatGrid::ALL.into_iter().zip(GRID_LABELS) {
                 let too_fine = view.exceeds_max(SliceKnobs { grid, ..knobs });
                 let state = WidgetState::active_if(!too_fine);
-                widget_state_scope_why(ui, state, GRID_TOO_FINE, |ui| {
+                widget_state_scope_why(ui, state, texts::text("slicer.grid_too_fine"), |ui| {
                     // not a pill: a dropdown entry
                     if ui.selectable_label(grid == knobs.grid, label).clicked() {
                         picked = Some(grid);
@@ -929,7 +924,7 @@ fn grid_dropdown(ui: &mut egui::Ui, salt: usize, view: &SliceView, out: &Sink) {
         },
     )
     .response
-    .on_hover_text("Grid: a slice on every line of this note value");
+    .on_hover_text(texts::text("slicer.grid"));
     if let Some(grid) = picked.filter(|g| *g != knobs.grid) {
         push(
             out,
@@ -953,18 +948,17 @@ fn slice_pane(
         let selected = view.selected();
         match selected {
             Some((i, _)) => ui.label(format!("Slice {}", i + 1)),
-            None => ui.weak(SELECT_A_SLICE),
+            None => ui.weak(texts::text("slicer.select_a_slice")),
         };
         let slice = selected.map(|(_, s)| s.slice);
         let settings = slice.map_or(sample_asset::ManualPoint::at(0.0), |s| view.settings(&s));
         let (gain, pitch, reverse) = (settings.gain_db, settings.pitch, settings.reverse);
         let state = WidgetState::active_if(slice.is_some());
-        widget_state_scope_why(ui, state, SELECT_A_SLICE, |ui| {
+        widget_state_scope_why(ui, state, texts::text("slicer.select_a_slice"), |ui| {
             ui.horizontal(|ui| {
                 let w = pill_width_for(ui, &[REVERSE_LABEL]);
-                let response = button_pill(ui, REVERSE_LABEL, reverse, w).on_hover_text(
-                    "Reverse: this slice plays backwards, from its end to its start",
-                );
+                let response = button_pill(ui, REVERSE_LABEL, reverse, w)
+                    .on_hover_text(texts::text("slicer.reverse"));
                 if let Some(slice) = slice.filter(|_| response.clicked()) {
                     push(
                         out,
@@ -974,11 +968,8 @@ fn slice_pane(
                 }
                 let active = settings.active;
                 let w = pill_width_for(ui, &[ACTIVE_LABEL]);
-                let response = button_pill(ui, ACTIVE_LABEL, active, w).on_hover_text(
-                    "Active: this slice has a key and is sent on. Off, it keeps its place \
-                     but no key plays it, the keys after it move down, and Create MIDI clip and \
-                     Send to Drum Kit leave it out",
-                );
+                let response = button_pill(ui, ACTIVE_LABEL, active, w)
+                    .on_hover_text(texts::text("slicer.active"));
                 if let Some(slice) = slice.filter(|_| response.clicked()) {
                     push(out, SliceEdit::Active(slice, !active), GestureEdge::Instant);
                 }
@@ -987,7 +978,7 @@ fn slice_pane(
                 slice_knob(
                     ui,
                     egui::Id::new((p.salt, "slice_gain")),
-                    "Gain: this slice's level",
+                    texts::text("slicer.gain"),
                     (
                         *sample_asset::SLICE_GAIN_DB_RANGE.start(),
                         *sample_asset::SLICE_GAIN_DB_RANGE.end(),
@@ -1012,7 +1003,7 @@ fn slice_pane(
                 default: 0,
                 suffix: " st",
                 signed: true,
-                hover: "Pitch: this slice transposed, in semitones",
+                hover: texts::text("slicer.pitch"),
                 accent: ui.visuals().selection.bg_fill,
                 size: SLICE_KNOB,
                 value_in_centre: false,
@@ -1030,24 +1021,20 @@ fn slice_pane(
 
 /// "Create MIDI clip"'s hover: whether the clip keeps time at any song tempo, which Stretch decides.
 pub(super) fn to_midi_clip_hover(stretching: bool) -> &'static str {
-    if stretching {
-        "Create MIDI clip: a clip that plays the slices in order, placed on this track at the bar \
-         under the playhead. With Stretch on it plays the loop at any song tempo"
+    texts::text(if stretching {
+        "slicer.to_midi_clip.stretch_on"
     } else {
-        "Create MIDI clip: a clip that plays the slices in order, placed on this track at the bar \
-         under the playhead. With Stretch off it plays the loop only at the sample's own tempo"
-    }
+        "slicer.to_midi_clip.stretch_off"
+    })
 }
 
 /// "Send to Drum Kit"'s hover: what it makes, or that the last send is still writing.
 pub(super) fn send_to_kit_hover(sending: bool) -> &'static str {
-    if sending {
-        "Sending the slices to a Drum Kit..."
+    texts::text(if sending {
+        "slicer.send_to_kit_busy"
     } else {
-        "Send to Drum Kit: a new track under this one with a Drum Kit, one pad per slice with \
-         its gain and pitch, and a clip that plays them in order. Each slice is written to the \
-         project's samples folder"
-    }
+        "slicer.send_to_kit"
+    })
 }
 
 /// The Play pane's two buttons that hand the slices on, clicked this frame.
@@ -1076,19 +1063,15 @@ fn play_pane(
                 (
                     "Slice Trigger",
                     [
-                        (0, ONE_SHOT_LABEL, "One-shot: a slice plays to its end"),
-                        (1, GATE_LABEL, "Gate: a slice stops when its key is let go"),
+                        (0, ONE_SHOT_LABEL, "slicer.one_shot"),
+                        (1, GATE_LABEL, "slicer.gate"),
                     ],
                 ),
                 (
                     "Slice Voices",
                     [
-                        (
-                            1,
-                            MONO_LABEL,
-                            "Mono: a new slice fades out the one sounding",
-                        ),
-                        (0, POLY_LABEL, "Poly: slices sound over each other"),
+                        (1, MONO_LABEL, "slicer.mono"),
+                        (0, POLY_LABEL, "slicer.poly"),
                     ],
                 ),
             ];
@@ -1100,7 +1083,8 @@ fn play_pane(
                     };
                     ui.horizontal(|ui| {
                         for (value, label, hover) in pills {
-                            control_choice_pill(ui, ctrl, value, label, w).on_hover_text(hover);
+                            control_choice_pill(ui, ctrl, value, label, w)
+                                .on_hover_text(texts::text(hover));
                         }
                     });
                 }
@@ -1128,12 +1112,11 @@ fn play_pane(
             column(ui, w, 0.0, |ui| {
                 if let Some(c) = p.control("Play Through") {
                     toggle_pill(ui, c, PLAY_THROUGH_LABEL, w)
-                        .on_hover_text("Play through: a slice plays on to Play End");
+                        .on_hover_text(texts::text("slicer.play_through"));
                 }
                 let white = view.table.white_keys();
-                let response = button_pill(ui, WHITE_KEYS_LABEL, white, w).on_hover_text(
-                    "White keys only: the slices sit on the white keys from the base key",
-                );
+                let response = button_pill(ui, WHITE_KEYS_LABEL, white, w)
+                    .on_hover_text(texts::text("slicer.white_keys"));
                 if response.clicked() {
                     push(out, SliceEdit::WhiteKeys(!white), GestureEdge::Instant);
                 }
@@ -1168,9 +1151,6 @@ fn base_key_field(ui: &mut egui::Ui, p: &Panes, view: &SliceView, out: &Sink) {
         if p.has_sample && response.secondary_clicked() {
             push(out, SliceEdit::BaseKey(None), GestureEdge::Instant);
         }
-        response.on_hover_text(
-            "Base: the key of the first slice (drag or type a note; right-click: chosen \
-             again for this sample)",
-        );
+        response.on_hover_text(texts::text("slicer.base"));
     });
 }
