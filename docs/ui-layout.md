@@ -1101,13 +1101,13 @@ dropped on the pads fill from the selected pad up to pad 16.
 `ui/piano_ui.rs` (found by plugin id, `BundledInstrumentKind::Piano`): a read-only `PianoView` in
 (`piano_view`), one `PianoAction::SetSound` out (`apply_piano_action`); the knobs are the shared
 large knob and write their own controls. Top row: the **Grand | Upright | Electric** pills (the plugin's
-Sound parameter; each tooltip carries the set's credit, what was done to it and its licence)
+Sound parameter; each tooltip is the set's short credit and licence, `piano.sound.*` in the texts file)
 (the piano has no preset bar), then a permanent neutral (i) mark (`widgets::callout`, Info)
-holding the three credit lines, one per line (the owner, 2026-11-29: CC-BY 3.0 asks for the
+holding the three full credits, one per line: who made the samples, what was done to them and
+the licence, the Grand's with its CC BY 3.0 link (the owner, 2026-11-29: CC-BY 3.0 asks for the
 credit in a reasonable manner, and the mark in the window plus the README's credits is that;
-reading it does not remove it): ("Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0", "Notes: Meta Piano; noises:
-Knight upright (VCSL), CC0" or "Samples: mda ePiano (P. Kellett), MIT"); the Upright's tooltip names
-both sources and says CC0. Then two rows of knobs, all the large size: row one Tone, Dynamics, Resonance, Mechanics, Width
+reading it does not remove it; `Sound::credit_line`, in the code because the texts file takes
+short lines only). Then two rows of knobs, all the large size: row one Tone, Dynamics, Resonance, Mechanics, Width
 (0..130 %) and Level (dB) for every sound; row two, only while the sound is Electric, Tremolo,
 Chorus and Drive, each centred under a row-one column starting at the leftmost (on the Grand
 and the Upright row two is empty; Tune, Polyphony, Pedal and Tremolo rate are on the Generic tab).
