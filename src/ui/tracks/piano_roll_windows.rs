@@ -221,8 +221,7 @@ impl SlimphonicApp {
             crate::midi_clip::MidiAutomationTarget,
         )> = Vec::new();
         let snap_enabled = &mut self.snap_enabled;
-        let piano_keys_held = &mut self.piano_roll_windows.keys_held;
-        let listened_held = &mut self.piano_roll_windows.listened_held;
+        let notes_held = &mut self.piano_roll_windows.notes_held;
         let modes = &mut self.piano_roll_windows.modes;
         let window_placements = &mut self.window_placements;
         let mut drawn_ids: Vec<u64> = Vec::new();
@@ -329,49 +328,33 @@ impl SlimphonicApp {
                             }
                         },
                     );
-                    // A key-column press plays through the same instrument
-                    // as the edit previews.
-                    let velocity = clip.default_velocity;
+                    // A key-column press and a Listen press sound through the same instrument
+                    // as the edit previews, one held set per window.
                     let same_tracks = |a: &Vec<Arc<TrackHandle>>, b: &Vec<Arc<TrackHandle>>| {
                         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Arc::ptr_eq(x, y))
                     };
-                    let mut held = piano_keys_held.remove(&midi_id);
-                    crate::app_clip_preview::step_held_piano_key(
-                        &mut held,
-                        panel_result
-                            .held_piano_key
-                            .filter(|_| !preview_tracks.is_empty())
-                            .map(|pitch| (preview_tracks.clone(), pitch)),
-                        same_tracks,
-                        |ts, pitch| ts.iter().for_each(|t| t.note_on(pitch, velocity)),
-                        |ts, pitch| ts.iter().for_each(|t| t.note_off(pitch)),
-                    );
-                    if let Some(held) = held {
-                        piano_keys_held.insert(midi_id, held);
-                    }
-                    // A Listen press's notes, at their own velocities, on the same tracks.
-                    let (mut sounded_on, mut set) =
-                        listened_held.remove(&midi_id).unwrap_or_default();
                     let off_all = |tracks: &[Arc<TrackHandle>], p: u8| {
                         tracks.iter().for_each(|t| t.note_off(p))
                     };
+                    let (mut sounded_on, mut set) = notes_held.remove(&midi_id).unwrap_or_default();
                     if !same_tracks(&sounded_on, &preview_tracks) {
-                        crate::app_clip_preview::step_held_set(
-                            &mut set,
-                            Vec::new(),
-                            |_, _| {},
-                            |p| off_all(&sounded_on, p),
-                        );
+                        set.drain(..).for_each(|(p, _)| off_all(&sounded_on, p));
                         sounded_on = preview_tracks.clone();
                     }
+                    let mut wanted = panel_result.listened;
+                    wanted.extend(
+                        panel_result
+                            .held_piano_key
+                            .map(|p| (p, clip.default_velocity)),
+                    );
                     crate::app_clip_preview::step_held_set(
                         &mut set,
-                        panel_result.listened.clone(),
+                        wanted,
                         |p, v| sounded_on.iter().for_each(|t| t.note_on(p, v)),
                         |p| off_all(&sounded_on, p),
                     );
                     if !set.is_empty() {
-                        listened_held.insert(midi_id, (sounded_on, set));
+                        notes_held.insert(midi_id, (sounded_on, set));
                     }
                     if let Some(name) = name {
                         renames.push((midi_id, name));
@@ -415,17 +398,10 @@ impl SlimphonicApp {
             }
         }
         self.computer_keys.keyboard_feed.absorb(keys);
-        // A key held in a window that closed, or whose clip is gone, would
+        // A note held in a window that closed, or whose clip is gone, would
         // otherwise ring forever.
         let windows = &mut self.piano_roll_windows;
-        windows.keys_held.retain(|id, (tracks, pitch)| {
-            let keep = drawn_ids.contains(id) && !closed_ids.contains(id);
-            if !keep {
-                tracks.iter().for_each(|t| t.note_off(*pitch));
-            }
-            keep
-        });
-        windows.listened_held.retain(|id, (tracks, set)| {
+        windows.notes_held.retain(|id, (tracks, set)| {
             let keep = drawn_ids.contains(id) && !closed_ids.contains(id);
             if !keep {
                 set.iter()

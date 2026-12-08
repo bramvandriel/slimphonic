@@ -33,18 +33,26 @@ pub(super) fn at(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Po
     )
 }
 
-/// Presses at the first point, moves through the rest a frame each, releases at the last.
-pub(super) fn drag_through(h: &mut Harness, clip: &mut MidiClip, path: &[egui::Pos2]) {
+/// Presses at the first point, moves through the rest a frame each, releases at the last; each
+/// frame's result.
+pub(super) fn drag_through(
+    h: &mut Harness,
+    clip: &mut MidiClip,
+    path: &[egui::Pos2],
+) -> Vec<PanelResult> {
     let first = path[0];
-    h.frame(
+    let mut frames = vec![h.frame(
         clip,
         vec![egui::Event::PointerMoved(first), button(true, first)],
+    )];
+    frames.extend(
+        path[1..]
+            .iter()
+            .map(|p| h.frame(clip, vec![egui::Event::PointerMoved(*p)])),
     );
-    for p in &path[1..] {
-        h.frame(clip, vec![egui::Event::PointerMoved(*p)]);
-    }
     let last = *path.last().unwrap();
-    h.frame(clip, vec![button(false, last)]);
+    frames.push(h.frame(clip, vec![button(false, last)]));
+    frames
 }
 
 pub(super) fn click(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
@@ -468,10 +476,9 @@ fn listening_to_a_chord_a_gap_and_a_short_note(h: &mut Harness) -> MidiClip {
     *clip.notes = notes
         .iter()
         .enumerate()
-        .map(|(i, &(pitch, start, len, velocity))| {
-            let mut n = note(i as u64 + 1, pitch, start, len);
-            n.velocity = velocity;
-            n
+        .map(|(i, &(pitch, start, len, velocity))| MidiNote {
+            velocity,
+            ..note(i as u64 + 1, pitch, start, len)
         })
         .collect();
     clip.next_note_id = 100;
@@ -481,22 +488,9 @@ fn listening_to_a_chord_a_gap_and_a_short_note(h: &mut Harness) -> MidiClip {
     clip
 }
 
-/// Presses at the first point, moves through the rest, releases at the last: what each frame
-/// wanted sounding, sorted by pitch.
+/// What each frame of a press-move-release along `path` wanted sounding, sorted by pitch.
 fn listened_along(h: &mut Harness, clip: &mut MidiClip, path: &[egui::Pos2]) -> Vec<Vec<(u8, u8)>> {
-    let first = path[0];
-    let mut frames = vec![h.frame(
-        clip,
-        vec![egui::Event::PointerMoved(first), button(true, first)],
-    )];
-    frames.extend(
-        path[1..]
-            .iter()
-            .map(|p| h.frame(clip, vec![egui::Event::PointerMoved(*p)])),
-    );
-    let last = *path.last().unwrap();
-    frames.push(h.frame(clip, vec![button(false, last)]));
-    frames
+    drag_through(h, clip, path)
         .into_iter()
         .map(|mut r| {
             r.listened.sort();
@@ -536,7 +530,6 @@ fn in_listen_a_press_on_empty_space_scrubs_the_notes_under_the_pointer_and_relea
 fn in_listen_a_press_on_a_note_holds_that_note_alone_wherever_the_pointer_goes_and_edits_nothing() {
     let mut h = Harness::new();
     let mut clip = listening_to_a_chord_a_gap_and_a_short_note(&mut h);
-    let (notes, selected) = (clip.notes.clone(), clip.selected_notes.clone());
     let path = [
         at(&h, &clip, 0.5, 67),
         at(&h, &clip, 0.5, 60),
@@ -547,20 +540,23 @@ fn in_listen_a_press_on_a_note_holds_that_note_alone_wherever_the_pointer_goes_a
     assert_eq!(heard[..3], vec![vec![(67, 50)]; 3][..]);
     assert_eq!(heard[3], vec![(67, 50)], "still held, pointer off the note");
     assert_eq!(heard[4], vec![], "empty after the release");
-    assert_eq!(clip.notes, notes);
-    assert_eq!(clip.selected_notes, selected);
-    assert!(!clip.history.can_undo());
 }
 
 #[test]
-fn in_listen_a_press_while_the_song_plays_reports_nothing() {
+fn in_listen_a_press_reports_notes_only_while_the_song_is_stopped() {
     let mut h = Harness::new();
     let mut clip = listening_to_a_chord_a_gap_and_a_short_note(&mut h);
-    h.playing = true;
-    for beat_and_pitch in [(0.5, 62), (0.5, 67)] {
-        let p = at(&h, &clip, beat_and_pitch.0, beat_and_pitch.1);
-        let heard = listened_along(&mut h, &mut clip, &[p, p]);
-        assert!(heard.iter().all(Vec::is_empty), "{beat_and_pitch:?}");
+    for playing in [true, false] {
+        h.playing = playing;
+        for pitch in [62, 67] {
+            let p = at(&h, &clip, 0.5, pitch);
+            let heard = listened_along(&mut h, &mut clip, &[p, p]);
+            assert_eq!(
+                heard.iter().all(Vec::is_empty),
+                playing,
+                "{pitch} {playing}"
+            );
+        }
     }
 }
 

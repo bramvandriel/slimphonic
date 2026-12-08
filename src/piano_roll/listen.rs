@@ -8,20 +8,18 @@ use crate::ui::TimelineView;
 use eframe::egui;
 
 /// The `(pitch, velocity)` pairs a Listen press wants sounding this frame, empty when none is
-/// held on the grid or the song plays. `visible` is the part of `grid_rect` on screen;
-/// `note_rect` is where a note is drawn.
-#[allow(clippy::too_many_arguments)]
+/// held on the grid (the caller skips it while the song plays). `note_rect` is where a note is
+/// drawn.
 pub(super) fn wanted(
     ui: &egui::Ui,
     response: &egui::Response,
     painter: &egui::Painter,
     grid_rect: egui::Rect,
-    visible: egui::Rect,
     view: TimelineView,
     notes: &[MidiNote],
     note_rect: impl Fn(&MidiNote) -> egui::Rect,
-    transport_playing: bool,
 ) -> Vec<(u8, u8)> {
+    let visible = grid_rect.intersect(ui.clip_rect());
     let (down, origin, at) = ui.input(|i| {
         (
             i.focused && i.pointer.button_down(egui::PointerButton::Primary),
@@ -29,9 +27,9 @@ pub(super) fn wanted(
             i.pointer.latest_pos(),
         )
     });
-    let Some(origin) = origin.filter(|o| {
-        down && !transport_playing && response.is_pointer_button_down_on() && visible.contains(*o)
-    }) else {
+    let Some(origin) =
+        origin.filter(|o| down && response.is_pointer_button_down_on() && visible.contains(*o))
+    else {
         return Vec::new();
     };
     // reads every note: a locked off-scale note sounds like any other

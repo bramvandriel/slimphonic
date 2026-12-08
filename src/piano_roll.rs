@@ -1530,17 +1530,15 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         None => draw_playhead(&grid_painter, grid_rect, editor_playhead, view, false),
     }
 
-    let listened = if mode == EditTool::Listen {
+    let listened = if mode == EditTool::Listen && !transport_playing {
         listen::wanted(
             ui,
             &response,
             &grid_painter,
             grid_rect,
-            grid_rect.intersect(ui.clip_rect()),
             view,
             notes,
             note_rect,
-            transport_playing,
         )
     } else {
         Vec::new()
