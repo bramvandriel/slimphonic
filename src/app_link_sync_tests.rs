@@ -308,7 +308,8 @@ fn a_listen_tells_link_peers_nothing_and_takes_nothing_from_them() {
         r.step();
         let (commits, plays) = (r.fake.ticks().1, r.fake.play_commits());
         r.app.tracks_view.tool = crate::ui::widgets::EditTool::Listen;
-        r.app.start_listening(4.0);
+        r.app
+            .start_listening(crate::app_listen::ListenPress::song(4.0));
         assert!(r.app.tracks_view.listening.is_some());
         r.fake.peer_sets_tempo(141.0);
         r.fake.peer_sets_playing(true);

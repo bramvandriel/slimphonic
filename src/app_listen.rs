@@ -1,7 +1,8 @@
 //! The Listen tool's song transport: a primary press and hold on a Tracks lane plays the song
 //! from the grid line at or left of the pointer, and letting go stops it and puts the playhead
 //! and the start position back. It starts no take and sends no Link start, so it is refused
-//! wherever a plain Play would do more than play.
+//! wherever a plain Play would do more than play. A press on a sample clip plays that clip
+//! alone through the Browser's preview voice instead, and starts no transport.
 
 use eframe::egui;
 
@@ -14,12 +15,34 @@ use crate::{texts, SlimphonicApp};
 pub(crate) struct Listening {
     pub(crate) playhead: f32,
     pub(crate) transport_start: TransportStart,
+    /// A sample clip through the preview voice: the transport never ran.
+    pub(crate) clip: bool,
+}
+
+/// What a Listen press on a lane reports: the grid line it started from and the sample clip
+/// drawn on top there (track index, instance id), if any.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ListenPress {
+    pub(crate) beat: f32,
+    pub(crate) sample_clip: Option<(usize, u64)>,
+}
+
+impl ListenPress {
+    /// A press on the empty lane: the whole song from `beat`.
+    #[cfg(test)]
+    pub(crate) const fn song(beat: f32) -> Self {
+        Self {
+            beat,
+            sample_clip: None,
+        }
+    }
 }
 
 impl SlimphonicApp {
     /// A fresh Listen press on a lane, starting at `beat`: plays, or says in the Status bar
     /// why it does not.
-    pub(crate) fn start_listening(&mut self, beat: f32) {
+    pub(crate) fn start_listening(&mut self, press: ListenPress) {
+        let beat = press.beat;
         if self.tracks_view.listening.is_some() {
             return;
         }
@@ -30,9 +53,20 @@ impl SlimphonicApp {
         let remembered = Listening {
             playhead: self.playhead_beats,
             transport_start: self.transport_start,
+            clip: press.sample_clip.is_some(),
         };
         self.stop_clip_preview();
         self.stop_clip_play();
+        if let Some((track, id)) = press.sample_clip {
+            // A clip not rendered yet plays nothing; the press still ends on release.
+            if let Some((buffer, start, end, gain)) = self.listen_clip_span(track, id, beat) {
+                if let Some(audio) = &self.audio {
+                    audio.preview_play_span(buffer, start, end, gain);
+                }
+            }
+            self.tracks_view.listening = Some(remembered);
+            return;
+        }
         // Before the engine plays, so not even a first Start leaves.
         if let Some(audio) = &self.audio {
             audio.set_clock_out_shared(false);
@@ -49,6 +83,43 @@ impl SlimphonicApp {
         }
         self.playhead_beats = beat;
         self.tracks_view.listening = Some(remembered);
+    }
+
+    /// The pressed sample clip's cached buffer, the frames of it from the press beat to the
+    /// clip's trimmed end, and its linear gain; `None` until the buffer is rendered.
+    fn listen_clip_span(
+        &self,
+        track: usize,
+        id: u64,
+        beat: f32,
+    ) -> Option<(std::sync::Arc<crate::audio::AudioBuffer>, usize, usize, f32)> {
+        let rate = self.audio.as_ref()?.sample_rate;
+        let map = self.played_map();
+        let instances = &self.tracks.get(track)?.sample_instances;
+        let inst = instances.iter().find(|c| c.id == id)?;
+        let lib = self
+            .sample_library
+            .iter()
+            .find(|c| c.id == inst.sample_id)?;
+        let clip =
+            crate::clip_mix::resolve_track(instances, &self.sample_library, &map, rate, false)
+                .into_iter()
+                .find(|r| r.id == id)?;
+        let key = crate::app_clip_audio::ClipAudioKey::of(
+            inst.sample_id,
+            inst.stretch_ratio(lib.tempo_bpm, &map),
+        );
+        let buffer = self.clip_audio.cache.get(&key, rate)?.clone();
+        // The press may be left of the clip's start (the grid line): it plays from the start.
+        let clock = crate::tempo_map::SongClock::new(&map, f64::from(rate));
+        let into = crate::time::frame_at_seconds(
+            clock.seconds_at(f64::from(beat)) - clock.seconds_at(clip.anchor_beat),
+            f64::from(rate),
+        )
+        .clamp(0, clip.len_frames);
+        let start = (clip.source_offset_frames + into) as usize;
+        let end = (clip.source_offset_frames + clip.len_frames) as usize;
+        Some((buffer, start, end, clip.gain))
     }
 
     /// The texts key of why Listen cannot play now: only a stopped song with no take and no
@@ -76,9 +147,19 @@ impl SlimphonicApp {
         let Some(listening) = self.tracks_view.listening else {
             return;
         };
-        if !self.playing || self.recording {
+        // A clip listen never starts the transport: a transport command that did is the end.
+        let ended = if listening.clip {
+            self.playing || self.recording
+        } else {
+            !self.playing || self.recording
+        };
+        if ended {
             self.tracks_view.listening = None;
-            self.end_local_clock_out();
+            if listening.clip {
+                self.stop_clip_listen();
+            } else {
+                self.end_local_clock_out();
+            }
             return;
         }
         let (held, focused, escape) = ctx.input(|i| {
@@ -93,7 +174,10 @@ impl SlimphonicApp {
             || escape
             || self.tracks_view.tool != EditTool::Listen
             || crate::ui::window_placement::modal_dialog_showing(ctx);
-        if over {
+        if over && listening.clip {
+            self.tracks_view.listening = None;
+            self.stop_clip_listen();
+        } else if over {
             // A parked clip play would jump its editor's playhead; it is not ours to end.
             let parked = self.clip_play_parked.take();
             self.stop_all_at(listening.playhead);
@@ -107,8 +191,15 @@ impl SlimphonicApp {
     /// The offline render is running or a Listen plays: the song plays here only, with nothing
     /// sent to Link peers or as MIDI clock and no outside clock steering it.
     pub(crate) fn plays_locally(&self) -> bool {
-        self.tracks_view.listening.is_some()
+        self.tracks_view.listening.is_some_and(|l| !l.clip)
             || self.audio.as_ref().is_some_and(|a| a.is_rendering())
+    }
+
+    /// Ends the sample clip's preview voice.
+    fn stop_clip_listen(&self) {
+        if let Some(audio) = &self.audio {
+            audio.preview_stop();
+        }
     }
 
     /// After the stop: the MIDI clock out may send again; its generator keeps the first enabled

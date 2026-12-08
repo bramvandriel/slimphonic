@@ -417,10 +417,12 @@ pub(super) fn lane_add_probe_id(track_id: u64) -> egui::Id {
 }
 
 /// The Listen tool's press on a lane: while the primary button is down on it, reports the
-/// grid line at or left of where it went down (`TracksPaneActions::listen_press`) and draws
-/// the shared cut line there.
+/// grid line at or left of where it went down and the sample clip drawn on top there
+/// (`TracksPaneActions::listen_press`), and draws the shared cut line.
 pub(super) fn lane_listen(
     ui: &egui::Ui,
+    i: usize,
+    track: &Track,
     lane_rect: egui::Rect,
     lane_response: &egui::Response,
     row: &mut RowCtx<'_>,
@@ -432,12 +434,15 @@ pub(super) fn lane_listen(
     let Some(press) = press.filter(|_| down && lane_response.is_pointer_button_down_on()) else {
         return;
     };
-    let beat = crate::span_edit::snap_floor(
-        row.view.x_to_beat(lane_rect, press.x).max(0.0),
-        row.snap_grid(),
-        row.effective_snap,
-    );
-    row.actions.listen_press = Some(beat);
+    let pointer_beat = row.view.x_to_beat(lane_rect, press.x).max(0.0);
+    let beat = crate::span_edit::snap_floor(pointer_beat, row.snap_grid(), row.effective_snap);
+    // A frozen track's clips are locked: it plays the song, as the empty lane does.
+    let sample_clip = hit_test_body(&track.sample_instances, pointer_beat, |inst| {
+        inst.length_beats(row.libs.sample, &row.libs.map)
+    })
+    .filter(|_| !track.is_frozen())
+    .map(|id| (i, id));
+    row.actions.listen_press = Some(crate::app_listen::ListenPress { beat, sample_clip });
     let x = row.view.beat_to_x(lane_rect, beat);
     crate::ui::CutLine::paint(
         &ui.painter_at(lane_rect),

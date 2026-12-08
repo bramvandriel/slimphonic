@@ -184,3 +184,106 @@ fn a_press_on_a_frozen_lane_plays_only_under_listen() {
         assert_eq!(app.playing, plays, "{tool:?}");
     }
 }
+
+/// A Sample track (row 3) with a 4-beat clip from beat 2 trimmed by a beat at +6 dB, and its
+/// rendered audio cached; with `top`, a second clip over it from beat 3 at 0 dB.
+fn sample_rig(
+    top: bool,
+) -> (
+    SlimphonicApp,
+    egui::Context,
+    crate::audio_backend::fake::FakeDriver,
+) {
+    let (mut app, ctx) = rig(EditTool::Listen, &[(0, 0.0)]);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
+    app.audio = Some(crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap());
+    let idx = app.add_track(crate::InstrumentKind::Sample);
+    let wav =
+        crate::app_samples::sample_clip_instance_tests::temp_wav("listen_clip", 48_000, 480_000);
+    let sample_id = app.create_sample_instance(idx, &wav, 2.0).unwrap();
+    if top {
+        app.create_sample_instance(idx, &wav, 3.0);
+    }
+    let _ = std::fs::remove_file(&wav);
+    let laid = [(4.0, 6.0), (3.0, 0.0)];
+    for (inst, (length, gain_db)) in app.tracks[idx].sample_instances.iter_mut().zip(laid) {
+        inst.placement.length = crate::clip_placement::PlacementLength::Pinned(length);
+        inst.gain_db = gain_db;
+    }
+    app.tracks[idx].sample_instances[0].placement.trim_start = 1.0;
+    let key = crate::app_clip_audio::ClipAudioKey::of(sample_id, 1.0);
+    let buffer = std::sync::Arc::new(crate::audio::AudioBuffer {
+        samples: vec![0.1; 960_000],
+        frames: 480_000,
+    });
+    app.clip_audio.cache.insert(key, 48_000, buffer);
+    layout_at(&mut app, &ctx, 1200.0);
+    (app, ctx, driver)
+}
+
+/// Presses on `row` at `beat` and holds it a frame (`false` releases it); the preview's span.
+fn listen_span(
+    (app, ctx, driver): (
+        &mut SlimphonicApp,
+        &egui::Context,
+        &crate::audio_backend::fake::FakeDriver,
+    ),
+    row: usize,
+    beat: f32,
+    down: bool,
+) -> Option<(usize, usize, f32)> {
+    let at = point(view_of(app), ctx, row, beat);
+    let t = ctx.input(|i| i.time) + 1.0;
+    let button = egui::Event::PointerButton {
+        pos: at,
+        button: LEFT,
+        pressed: down,
+        modifiers: NONE,
+    };
+    let moved = egui::Event::PointerMoved(at);
+    frame(
+        app,
+        ctx,
+        t,
+        NONE,
+        if down {
+            vec![moved, button]
+        } else {
+            vec![button]
+        },
+    );
+    driver.pump(256);
+    frame(app, ctx, t + 0.1, NONE, Vec::new());
+    driver.pump(256);
+    app.audio.as_ref().unwrap().preview_span()
+}
+
+#[test]
+fn a_held_press_on_a_trimmed_sample_clip_plays_its_span_alone_from_the_press_and_the_release_stops_it(
+) {
+    let (mut app, ctx, driver) = sample_rig(false);
+    let rig = (&mut app, &ctx, &driver);
+    // 4.1 snaps to 4.0: two beats (48_000 frames at 120 bpm) into a clip trimmed by 24_000.
+    let span = listen_span(rig, 3, 4.1, true);
+    let gain = crate::clip_mix::gain_linear(6.0);
+    assert_eq!(span, Some((72_000, 120_000, gain)));
+    assert!(!app.playing && app.audio.as_ref().unwrap().playhead_beats() == 0.0);
+    assert!(app.tracks_view.listening.is_some());
+    assert_eq!(listen_span((&mut app, &ctx, &driver), 3, 4.1, false), None);
+}
+
+#[test]
+fn a_press_on_overlapping_sample_clips_plays_the_one_on_top_and_a_frozen_one_or_a_midi_clip_the_song(
+) {
+    let (mut app, ctx, driver) = sample_rig(true);
+    let span = listen_span((&mut app, &ctx, &driver), 3, 4.1, true);
+    assert_eq!(span, Some((24_000, 72_000, 1.0)), "the clip drawn on top");
+    listen_span((&mut app, &ctx, &driver), 3, 4.1, false);
+    let frozen = app.tracks.len() - 1;
+    app.tracks[frozen].frozen = Some(crate::Frozen::stub());
+    for row in [3, 0] {
+        let span = listen_span((&mut app, &ctx, &driver), row, 4.1, true);
+        assert!(span.is_none() && app.playing, "row {row} plays the song");
+        listen_span((&mut app, &ctx, &driver), row, 4.1, false);
+    }
+}

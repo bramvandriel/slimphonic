@@ -191,7 +191,7 @@ pub(super) struct TracksPaneActions {
     pub freeze_action: Option<(Vec<u64>, crate::app_freeze::FreezeAction)>,
     /// The Listen tool's primary press is down on a lane: the grid line it started from
     /// (`lane_listen`), reported every frame the button stays down.
-    pub listen_press: Option<f32>,
+    pub listen_press: Option<crate::app_listen::ListenPress>,
     /// A press on a frozen track's lane: the track index, for the Status bar.
     pub frozen_refused: Option<usize>,
     /// Exclusive solo needs every other track's state.
@@ -599,8 +599,8 @@ impl SlimphonicApp {
             self.refuse_if_frozen(idx);
         }
         // Only the press itself starts it: a held button that was refused stays refused.
-        if let Some(beat) = listen_press.filter(|_| ctx.input(|i| i.pointer.primary_pressed())) {
-            self.start_listening(beat);
+        if let Some(press) = listen_press.filter(|_| ctx.input(|i| i.pointer.primary_pressed())) {
+            self.start_listening(press);
         }
         if let Some((ids, action)) = freeze_action {
             self.apply_freeze_action(&ids, action);

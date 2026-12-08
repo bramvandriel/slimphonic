@@ -2,6 +2,7 @@
 //! transport gets back, on the fake audio backend.
 
 use crate::app_inputs::take_tests::{app_with_armed_track, FakeCapture};
+use crate::app_listen::ListenPress;
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
 use crate::loop_range::TransportStart;
 use crate::midi_sync::{MidiSync, MidiSyncSettings, SyncMode};
@@ -64,7 +65,7 @@ fn listening_from(before: TransportStart) -> (SlimphonicApp, FakeDriver, egui::C
     let (mut app, driver, ctx) = rig();
     app.transport_start = before;
     frame(&mut app, &ctx, vec![button(true)]);
-    app.start_listening(4.0);
+    app.start_listening(ListenPress::song(4.0));
     assert!(app.playing && app.tracks_view.listening.is_some());
     driver.pump(256);
     frame(&mut app, &ctx, Vec::new());
@@ -132,7 +133,7 @@ fn a_listen_ending_leaves_a_parked_clip_play_alone() {
 fn a_track_armed_with_the_daw_does_not_start_a_take_under_a_listen() {
     let (mut app, _driver, _ctx) = rig();
     app.set_track_arm(app.tracks.len() - 1, ArmState::WithDaw);
-    app.start_listening(4.0);
+    app.start_listening(ListenPress::song(4.0));
     assert!(app.playing && app.tracks_view.listening.is_some());
     app.update_recording();
     assert!(!app.takes.take_running());
@@ -162,7 +163,7 @@ fn a_press_while_the_song_plays_or_a_take_would_start_is_refused_with_a_status_l
         let (mut app, _driver, _ctx) = rig();
         change(&mut app);
         let was_playing = app.playing;
-        app.start_listening(4.0);
+        app.start_listening(ListenPress::song(4.0));
         assert!(app.tracks_view.listening.is_none(), "{name}");
         assert_eq!(app.playing, was_playing, "{name}");
         assert_eq!(app.status.text(), Some(says), "{name}");
@@ -237,7 +238,7 @@ fn a_listen_sends_no_midi_clock() {
     let audio = app.audio.as_ref().unwrap();
     audio.set_midi_clock_out_enabled(true);
     let queue = audio.midi_clock_out_queue();
-    app.start_listening(4.0);
+    app.start_listening(ListenPress::song(4.0));
     driver.pump_blocks(4, 1024);
     frame(&mut app, &ctx, Vec::new());
     assert!(app.tracks_view.listening.is_none(), "the press is over");
@@ -258,7 +259,7 @@ fn a_listen_ignores_a_followed_clock() {
         mode: SyncMode::FollowClock,
         ..Default::default()
     });
-    app.start_listening(4.0);
+    app.start_listening(ListenPress::song(4.0));
     assert!(app.tracks_view.listening.is_some(), "no refusal");
     let shared = crate::midi_sync::FollowShared::default();
     shared.commands.lock().unwrap().extend([

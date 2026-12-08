@@ -354,7 +354,7 @@ pub(super) fn draw_track_lane(
             ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
         // Nothing is painted: the row's own background shows across it.
         if !row.tool.edits() {
-            super::lane_gestures::lane_listen(ui, lane_rect, &lane_response, row);
+            super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
             return lane_rect;
         }
         if lane_response.clicked() {
@@ -388,7 +388,7 @@ pub(super) fn draw_track_lane(
             row.actions.frozen_refused = Some(i);
         }
         draw_lane_contents(ui, i, track, lane_rect, None, row);
-        super::lane_gestures::lane_listen(ui, lane_rect, &lane_response, row);
+        super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
         return lane_rect;
     }
     let ids = LaneIds::new(&lane_response);
@@ -422,7 +422,7 @@ pub(super) fn draw_track_lane(
     if edits {
         super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
     } else {
-        super::lane_gestures::lane_listen(ui, lane_rect, &lane_response, row);
+        super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
     }
     lane_rect
 }

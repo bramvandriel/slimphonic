@@ -492,7 +492,7 @@ render, stale marking, the `frozen/` files): `docs/session-model.md`,
 (`metering::LevelMeter`), the Browser's sample preview and the metronome (both after the meter
 point, so neither passes the Master chain, its delay or the readings, and neither plays in an
 export; the preview adds at `PreviewPlayer`'s Preview gain, -24..0 dB, default -6, a
-`smoothing::LinearRamp` across each block), the oversampled hard clip, then the knob VUs and the
+`smoothing::LinearRamp` across each block; a source plays `start..end` of its buffer times its own linear gain, the Listen tool's one sample clip, the Browser's the whole file), the oversampled hard clip, then the knob VUs and the
 smoke run's peak hold (both post-clip). The chart's three readings are taken at the meter
 point: peak dBFS before the clip (overs show above 0), and short-term LUFS (K-weighted,
 channels summed, the same as Export's `LoudnessMeter`, over the last 3 s: thirty 100 ms sub-blocks, silence
