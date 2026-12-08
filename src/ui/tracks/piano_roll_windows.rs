@@ -1,6 +1,8 @@
 //! The piano-roll pop-out windows and the ghost clips they show.
 
 use super::*;
+use crate::audio::TrackHandle;
+use std::sync::Arc;
 
 impl SlimphonicApp {
     /// For every open piano roll, the ghost notes of the clips playing in
@@ -220,6 +222,7 @@ impl SlimphonicApp {
         )> = Vec::new();
         let snap_enabled = &mut self.snap_enabled;
         let piano_keys_held = &mut self.piano_roll_windows.keys_held;
+        let listened_held = &mut self.piano_roll_windows.listened_held;
         let modes = &mut self.piano_roll_windows.modes;
         let window_placements = &mut self.window_placements;
         let mut drawn_ids: Vec<u64> = Vec::new();
@@ -329,6 +332,9 @@ impl SlimphonicApp {
                     // A key-column press plays through the same instrument
                     // as the edit previews.
                     let velocity = clip.default_velocity;
+                    let same_tracks = |a: &Vec<Arc<TrackHandle>>, b: &Vec<Arc<TrackHandle>>| {
+                        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Arc::ptr_eq(x, y))
+                    };
                     let mut held = piano_keys_held.remove(&midi_id);
                     crate::app_clip_preview::step_held_piano_key(
                         &mut held,
@@ -336,15 +342,36 @@ impl SlimphonicApp {
                             .held_piano_key
                             .filter(|_| !preview_tracks.is_empty())
                             .map(|pitch| (preview_tracks.clone(), pitch)),
-                        |a, b| {
-                            a.len() == b.len()
-                                && a.iter().zip(b).all(|(x, y)| std::sync::Arc::ptr_eq(x, y))
-                        },
+                        same_tracks,
                         |ts, pitch| ts.iter().for_each(|t| t.note_on(pitch, velocity)),
                         |ts, pitch| ts.iter().for_each(|t| t.note_off(pitch)),
                     );
                     if let Some(held) = held {
                         piano_keys_held.insert(midi_id, held);
+                    }
+                    // A Listen press's notes, at their own velocities, on the same tracks.
+                    let (mut sounded_on, mut set) =
+                        listened_held.remove(&midi_id).unwrap_or_default();
+                    let off_all = |tracks: &[Arc<TrackHandle>], p: u8| {
+                        tracks.iter().for_each(|t| t.note_off(p))
+                    };
+                    if !same_tracks(&sounded_on, &preview_tracks) {
+                        crate::app_clip_preview::step_held_set(
+                            &mut set,
+                            Vec::new(),
+                            |_, _| {},
+                            |p| off_all(&sounded_on, p),
+                        );
+                        sounded_on = preview_tracks.clone();
+                    }
+                    crate::app_clip_preview::step_held_set(
+                        &mut set,
+                        panel_result.listened.clone(),
+                        |p, v| sounded_on.iter().for_each(|t| t.note_on(p, v)),
+                        |p| off_all(&sounded_on, p),
+                    );
+                    if !set.is_empty() {
+                        listened_held.insert(midi_id, (sounded_on, set));
                     }
                     if let Some(name) = name {
                         renames.push((midi_id, name));
@@ -395,6 +422,14 @@ impl SlimphonicApp {
             let keep = drawn_ids.contains(id) && !closed_ids.contains(id);
             if !keep {
                 tracks.iter().for_each(|t| t.note_off(*pitch));
+            }
+            keep
+        });
+        windows.listened_held.retain(|id, (tracks, set)| {
+            let keep = drawn_ids.contains(id) && !closed_ids.contains(id);
+            if !keep {
+                set.iter()
+                    .for_each(|&(p, _)| tracks.iter().for_each(|t| t.note_off(p)));
             }
             keep
         });

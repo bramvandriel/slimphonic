@@ -421,6 +421,30 @@ pub(crate) fn step_held_piano_key<T>(
     }
 }
 
+/// Moves a Listen press's sounding notes from `held` to `wanted` (pitch, velocity): the
+/// note-offs of the pitches that left first, then the note-ons of the ones that joined. A kept
+/// pitch is untouched, whatever its velocity now.
+pub(crate) fn step_held_set(
+    held: &mut Vec<(u8, u8)>,
+    wanted: Vec<(u8, u8)>,
+    mut note_on: impl FnMut(u8, u8),
+    mut note_off: impl FnMut(u8),
+) {
+    held.retain(|&(pitch, _)| {
+        let keep = wanted.iter().any(|w| w.0 == pitch);
+        if !keep {
+            note_off(pitch);
+        }
+        keep
+    });
+    for (pitch, velocity) in wanted {
+        if !held.iter().any(|h| h.0 == pitch) {
+            note_on(pitch, velocity);
+            held.push((pitch, velocity));
+        }
+    }
+}
+
 /// Velocity of a Sampler piano strip key.
 pub(crate) const STRIP_KEY_VELOCITY: u8 = 100;
 
@@ -569,7 +593,7 @@ mod audition_overlap_tests {
 
 #[cfg(test)]
 mod held_piano_key_tests {
-    use super::step_held_piano_key;
+    use super::{step_held_piano_key, step_held_set};
 
     #[derive(Debug, PartialEq)]
     enum Call {
@@ -606,6 +630,40 @@ mod held_piano_key_tests {
         assert_eq!(step(&mut held, None), vec![Call::Off(1, 62)]);
         assert_eq!(held, None);
         assert_eq!(step(&mut held, None), vec![]);
+    }
+
+    #[test]
+    fn a_held_set_releases_the_leavers_before_the_joiners_sound_and_never_retriggers() {
+        let step = |held: &mut Vec<(u8, u8)>, wanted: &[(u8, u8)]| {
+            let calls = std::cell::RefCell::new(Vec::new());
+            step_held_set(
+                held,
+                wanted.to_vec(),
+                |p, v| calls.borrow_mut().push(Call::On(v as u32, p)),
+                |p| calls.borrow_mut().push(Call::Off(0, p)),
+            );
+            calls.into_inner()
+        };
+        let mut held = Vec::new();
+        assert_eq!(
+            step(&mut held, &[(60, 90), (64, 70)]),
+            vec![Call::On(90, 60), Call::On(70, 64)]
+        );
+        assert_eq!(
+            step(&mut held, &[(64, 70), (67, 50)]),
+            vec![Call::Off(0, 60), Call::On(50, 67)],
+            "the pitch that stays is untouched"
+        );
+        assert_eq!(
+            step(&mut held, &[(64, 99), (67, 50)]),
+            vec![],
+            "no retrigger"
+        );
+        assert_eq!(
+            step(&mut held, &[]),
+            vec![Call::Off(0, 64), Call::Off(0, 67)]
+        );
+        assert!(held.is_empty());
     }
 
     /// The note-off goes to the target that got the note-on, even when

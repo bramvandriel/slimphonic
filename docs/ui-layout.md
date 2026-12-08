@@ -409,7 +409,7 @@ conversation, not ad hoc descriptions like "the left panel":
   in either mode only clears the selection when there is one, with no undo step, so the note
   takes a second click; with nothing selected, or with the selection modifier held, it places one
   note in the same click. A press on a note, the right button, the wheel, a middle drag and the key
-  column behave the same in both modes. In **Cut** a click on a note splits it at the pointer's beat (nearest grid
+  column behave the same in both modes. In **Listen** (key **4**) a primary press held on a note sounds that note at its velocity while the button is down, and one held on empty space scrubs: a cut line follows the pointer and the notes under it sound at their velocities as it moves (`piano_roll/listen.rs`, `PanelResult::listened`, sent to the clip's preview tracks by the window); time does not run, release stops everything, nothing is selected, moved or placed, and nothing sounds while the song plays. In **Cut** a click on a note splits it at the pointer's beat (nearest grid
   line while snapping, unsnapped with the precision modifier) through `edit_ops::split_note`: the
   left part keeps the id, start, velocity and the curve points before the cut, with the default
   release velocity; the right part gets a new id, the note's release velocity and each curve opening

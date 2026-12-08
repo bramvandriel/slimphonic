@@ -39,6 +39,8 @@ pub(super) struct Harness {
     pub(super) note_names: Vec<crate::clap_host::ClapNoteNameEntry>,
     /// The cursor the last frame asked for.
     pub(super) cursor: egui::CursorIcon,
+    /// What the caller hands `draw_panel` as "the song or the clip audition is playing".
+    pub(super) playing: bool,
 }
 
 impl Harness {
@@ -69,6 +71,7 @@ impl Harness {
             name: None,
             note_names: Vec::new(),
             cursor: egui::CursorIcon::Default,
+            playing: false,
         }
     }
 
@@ -96,6 +99,10 @@ impl Harness {
         let ghosts = &self.ghosts;
         let (placements, name) = (&self.placements, &mut self.name);
         let note_names = &self.note_names;
+        let time = EditorTime {
+            transport_playing: self.playing,
+            ..EditorTime::default()
+        };
         let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -107,7 +114,7 @@ impl Harness {
                     TimeSignature::COMMON,
                     ghosts,
                     playhead,
-                    EditorTime::default(),
+                    time,
                     played,
                     120.0,
                     &[],

@@ -455,6 +455,115 @@ fn in_listen_no_primary_press_selects_moves_or_places_a_note() {
     assert_eq!(clip.selected_notes, selected);
 }
 
+/// A chord (60, 64, 67) over beats 0 to 2 with a second 64 at 1.0 to 1.5, a gap, then a short 72.
+fn listening_to_a_chord_a_gap_and_a_short_note(h: &mut Harness) -> MidiClip {
+    let mut clip = MidiClip::new(1, "Listen".to_string());
+    let notes = [
+        (60, 0.0, 2.0, 90),
+        (64, 0.0, 2.0, 70),
+        (67, 0.0, 2.0, 50),
+        (64, 1.0, 0.5, 110),
+        (72, 4.0, 0.5, 100),
+    ];
+    *clip.notes = notes
+        .iter()
+        .enumerate()
+        .map(|(i, &(pitch, start, len, velocity))| {
+            let mut n = note(i as u64 + 1, pitch, start, len);
+            n.velocity = velocity;
+            n
+        })
+        .collect();
+    clip.next_note_id = 100;
+    h.mode = EditTool::Listen;
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, Vec::new());
+    clip
+}
+
+/// Presses at the first point, moves through the rest, releases at the last: what each frame
+/// wanted sounding, sorted by pitch.
+fn listened_along(h: &mut Harness, clip: &mut MidiClip, path: &[egui::Pos2]) -> Vec<Vec<(u8, u8)>> {
+    let first = path[0];
+    let mut frames = vec![h.frame(
+        clip,
+        vec![egui::Event::PointerMoved(first), button(true, first)],
+    )];
+    frames.extend(
+        path[1..]
+            .iter()
+            .map(|p| h.frame(clip, vec![egui::Event::PointerMoved(*p)])),
+    );
+    let last = *path.last().unwrap();
+    frames.push(h.frame(clip, vec![button(false, last)]));
+    frames
+        .into_iter()
+        .map(|mut r| {
+            r.listened.sort();
+            r.listened
+        })
+        .collect()
+}
+
+#[test]
+fn in_listen_a_press_on_empty_space_scrubs_the_notes_under_the_pointer_and_release_stops() {
+    let mut h = Harness::new();
+    let mut clip = listening_to_a_chord_a_gap_and_a_short_note(&mut h);
+    let chord = vec![(60, 90), (64, 70), (67, 50)];
+    let table = [
+        (3.0, vec![]),
+        (0.5, chord.clone()),
+        (1.25, vec![(60, 90), (64, 110), (67, 50)]),
+        (1.9, chord),
+        (2.0, vec![]),
+        (4.25, vec![(72, 100)]),
+        (5.0, vec![]),
+    ];
+    let mut path: Vec<egui::Pos2> = table.iter().map(|(b, _)| at(&h, &clip, *b, 62)).collect();
+    path.push(*path.last().unwrap());
+    let heard = listened_along(&mut h, &mut clip, &path);
+    for (i, (beat, want)) in table.iter().enumerate() {
+        assert_eq!(&heard[i], want, "at beat {beat}");
+    }
+    assert_eq!(
+        heard.last().unwrap(),
+        &vec![],
+        "the release stops everything"
+    );
+}
+
+#[test]
+fn in_listen_a_press_on_a_note_holds_that_note_alone_wherever_the_pointer_goes_and_edits_nothing() {
+    let mut h = Harness::new();
+    let mut clip = listening_to_a_chord_a_gap_and_a_short_note(&mut h);
+    let (notes, selected) = (clip.notes.clone(), clip.selected_notes.clone());
+    let path = [
+        at(&h, &clip, 0.5, 67),
+        at(&h, &clip, 0.5, 60),
+        at(&h, &clip, 3.0, 62),
+        at(&h, &clip, 3.0, 62),
+    ];
+    let heard = listened_along(&mut h, &mut clip, &path);
+    assert_eq!(heard[..3], vec![vec![(67, 50)]; 3][..]);
+    assert_eq!(heard[3], vec![(67, 50)], "still held, pointer off the note");
+    assert_eq!(heard[4], vec![], "empty after the release");
+    assert_eq!(clip.notes, notes);
+    assert_eq!(clip.selected_notes, selected);
+    assert!(!clip.history.can_undo());
+}
+
+#[test]
+fn in_listen_a_press_while_the_song_plays_reports_nothing() {
+    let mut h = Harness::new();
+    let mut clip = listening_to_a_chord_a_gap_and_a_short_note(&mut h);
+    h.playing = true;
+    for beat_and_pitch in [(0.5, 62), (0.5, 67)] {
+        let p = at(&h, &clip, beat_and_pitch.0, beat_and_pitch.1);
+        let heard = listened_along(&mut h, &mut clip, &[p, p]);
+        assert!(heard.iter().all(Vec::is_empty), "{beat_and_pitch:?}");
+    }
+}
+
 #[test]
 fn in_paint_a_click_on_empty_space_places_one_note() {
     let mut h = Harness::new();

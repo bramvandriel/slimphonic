@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 mod edit_ops;
 mod key_rows;
+mod listen;
 mod lock;
 mod performance_pane;
 mod pitch_axis;
@@ -69,7 +70,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("{paint_long}", "In Paint: a drag draws one note whose length follows the pointer"),
             ("3", "Cut: a click on a note splits it at the pointer (every selected note there, when it is selected); a right-click also deletes the shorter part; a drag up or down draws a line that splits every note it crosses (the right button drops each shorter part)"),
             ("{cut_repeat}", "In Cut: split the note on every grid line from the click to its end"),
-            ("4", "Listen: no press on the grid edits a note or the lanes below it"),
+            ("4", "Listen: press a note to hear it; press empty space and move to scrub"),
         ],
     ),
     (
@@ -489,6 +490,10 @@ pub struct PanelResult {
     /// caller sounds it and releases whatever it held before, so a closed
     /// window or a changed instrument can't strand a note.
     pub held_piano_key: Option<u8>,
+    /// The `(pitch, velocity)` pairs a Listen press holds sounding (a held note, or the notes
+    /// under the scrub line); empty otherwise. The caller sends the difference to the
+    /// previous frame's set (`app_clip_preview::step_held_set`) and releases all when it ends.
+    pub listened: Vec<(u8, u8)>,
     /// The performance pane's Print was clicked: the caller writes the printed clip after its
     /// window loop (`print_midi_clip`), as it touches the library.
     pub print: bool,
@@ -1166,13 +1171,15 @@ struct NoteGridCtx<'a> {
     now: f64,
     sounding: &'a mut Vec<u8>,
     release_at: &'a mut f64,
+    transport_playing: bool,
 }
 
 /// The scrolling note grid: key column, row backgrounds, beat grid, loop
 /// bar, ghost notes, the notes themselves, the playhead, and every mouse
 /// gesture on them (add, select, box-select, move, resize, delete).
-/// Returns the key-column key the mouse holds (`held_key_pitch`).
-fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
+/// Returns the key-column key the mouse holds (`held_key_pitch`) and what a Listen press
+/// sounds (`listen::wanted`).
+fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(u8, u8)>) {
     let NoteGridCtx {
         axis,
         notes,
@@ -1207,6 +1214,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         now,
         sounding,
         release_at,
+        transport_playing,
     } = ctx;
     let content_height = axis.content_height();
     let (full_rect, _) = ui.allocate_exact_size(
@@ -1521,6 +1529,22 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         Some(beat) => draw_playhead(&grid_painter, grid_rect, beat, view, true),
         None => draw_playhead(&grid_painter, grid_rect, editor_playhead, view, false),
     }
+
+    let listened = if mode == EditTool::Listen {
+        listen::wanted(
+            ui,
+            &response,
+            &grid_painter,
+            grid_rect,
+            grid_rect.intersect(ui.clip_rect()),
+            view,
+            notes,
+            note_rect,
+            transport_playing,
+        )
+    } else {
+        Vec::new()
+    };
 
     // Resize cursor near an edge, hovering or mid-resize.
     let active_kind_is_resize = matches!(
@@ -2314,7 +2338,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             ui.data_mut(|d| d.remove::<(u64, egui::Pos2)>(menu_id));
         }
     }
-    held_key
+    (held_key, listened)
 }
 
 /// Everything the lower lane reads or writes; unpacks into the same names
@@ -3716,10 +3740,11 @@ pub fn draw_panel(
                         now,
                         sounding: &mut sounding,
                         release_at: &mut release_at,
+                        transport_playing: editor_time.transport_playing,
                     },
                 )
             });
-            result.held_piano_key = grid.inner;
+            (result.held_piano_key, result.listened) = grid.inner;
             #[cfg(test)]
             performance_pane::GEOMETRY.note(ui.ctx(), "grid_viewport", grid.inner_rect);
             let offset = grid.state.offset.y;
