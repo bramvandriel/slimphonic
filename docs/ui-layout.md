@@ -1357,7 +1357,7 @@ back at 20 dB/s and holds the peak 1.5 s, per shown track in egui memory under t
 asks for the next frame only while a bar or a hold line is still moving. `draw_meter_bridge` takes a closure that
 builds the list, run only while the row is open. Row 2 is Tonal balance (`meter_bridge_ui/tonal_pane.rs`). Row 3 is
 the Stereo (`stereo_pane.rs`) and Loudness (`loudness_pane.rs`) panes side by side, each half the width and
-the same height (`lower_pane_height`: the taller of the two panes measured with everything shown, 218 px; the Stereo
+the same height (`lower_pane_height`: the taller of the two panes measured with everything shown, 221 px; the Stereo
 pane keeps 6 px under its lowest Corr bar, the Loudness rows are 16 px apart); the row folds as one by either heading, because both panes keep their fold state
 under one key (`PaneOptions::fold_key`, "Stereo · Loudness"), and folded it is one heading reading "Stereo · Loudness"
 (`PaneOptions::folded_title`) as wide as the whole row. The Loudness pane spreads four columns over its inner width
@@ -1368,7 +1368,7 @@ rows) and the effect window passes it to `fit_window_on_change` with `PanelResiz
 minimum and maximum and takes the content width as the narrowest; closing the window forgets the size last sent
 (`forget_fitted_size`), so a reopened window is refitted to the rows as they are folded. The panes and the canvas
 stretch with the width. Content sizes (the window adds the wrapper bar and margins: 656 wide, 48 more tall): all open
-640 x 627 (window 656 x 675), Channels folded 640 x 520, Tonal balance folded 640 x 413, Stereo and Loudness folded
+640 x 630 (window 656 x 678), Channels folded 640 x 523, Tonal balance folded 640 x 416, Stereo and Loudness folded
 640 x 448.
 
 Tonal balance: the song's average spectrum in the selection colour (the accent) and the reference's in its track

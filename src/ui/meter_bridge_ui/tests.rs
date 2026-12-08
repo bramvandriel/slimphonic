@@ -71,6 +71,45 @@ fn curve_colours(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Color32> {
     colours
 }
 
+/// Every text (with its rect) and every filled rect one frame of the view draws, on a screen of
+/// `screen` (the default one when `None`).
+fn drawn(
+    view: &MeterBridgeView,
+    screen: Option<egui::Vec2>,
+) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
+    let ctx = crate::fonts::context();
+    let input = egui::RawInput {
+        screen_rect: screen.map(|size| egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        ..Default::default()
+    };
+    let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            draw_meter_bridge(ui, view, &Vec::new);
+        });
+    });
+    let (mut texts, mut fills) = (Vec::new(), Vec::new());
+    for s in &out.shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| match shape {
+            egui::Shape::Text(t) => texts.push((
+                t.galley.text().to_string(),
+                egui::Rect::from_min_size(t.pos, t.galley.size()),
+            )),
+            egui::Shape::Rect(r) => fills.push(r.rect),
+            _ => {}
+        });
+    }
+    (texts, fills)
+}
+
+/// The smallest filled rect around a point: the pill or pane drawn there.
+fn smallest_around(fills: &[egui::Rect], at: egui::Pos2) -> egui::Rect {
+    *fills
+        .iter()
+        .filter(|r| r.contains(at))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap()
+}
+
 fn draw(view: &MeterBridgeView) -> (Option<MeterBridgeAction>, Vec<egui::Color32>) {
     let ctx = crate::fonts::context();
     let mut action = None;
@@ -219,20 +258,7 @@ fn no_reference_shows_dashes_on_the_reference_side() {
     assert!(view.loudness.song.momentary.is_some());
     assert_eq!(view.sides().count(), 1);
     // Drawn, no number sits in the reference column: every value text is the song's or a dash.
-    let ctx = crate::fonts::context();
-    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            draw_meter_bridge(ui, &view, &Vec::new);
-        });
-    });
-    let mut texts = Vec::new();
-    for s in &out.shapes {
-        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
-            if let egui::Shape::Text(t) = shape {
-                texts.push(t.galley.text().to_string());
-            }
-        });
-    }
+    let texts: Vec<_> = drawn(&view, None).0.into_iter().map(|t| t.0).collect();
     let dashes = texts.iter().filter(|t| t.as_str() == "–").count();
     assert!(texts.iter().any(|t| t == "Ref"), "{texts:?}");
     let numbers = texts
@@ -249,30 +275,7 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     let slot = fed_slot(true);
     let mut view = view_of(&slot, true, TonalMode::default());
     view.reference.as_mut().unwrap().name = "A reference track with a very long name".repeat(4);
-    let ctx = crate::fonts::context();
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(800.0, 900.0),
-        )),
-        ..Default::default()
-    };
-    let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            draw_meter_bridge(ui, &view, &Vec::new);
-        });
-    });
-    let (mut texts, mut fills) = (Vec::new(), Vec::new());
-    for s in &out.shapes {
-        crate::ui::panel_probe::walk(&s.shape, &mut |shape| match shape {
-            egui::Shape::Text(t) => texts.push((
-                t.galley.text().to_string(),
-                egui::Rect::from_min_size(t.pos, t.galley.size()),
-            )),
-            egui::Shape::Rect(r) => fills.push(r.rect),
-            _ => {}
-        });
-    }
+    let (texts, fills) = drawn(&view, Some(egui::vec2(800.0, 900.0)));
     let rects = |name: &str| -> Vec<egui::Rect> {
         texts
             .iter()
@@ -304,14 +307,7 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     // space between its last control and Reset.
     let legend_song = rects("Song")[0];
     let legend_name = rects("A refer")[0];
-    let pill_around = |text: &str| {
-        let at = rects(text)[0].center();
-        *fills
-            .iter()
-            .filter(|r| r.contains(at))
-            .min_by(|a, b| a.area().total_cmp(&b.area()))
-            .unwrap()
-    };
+    let pill_around = |text: &str| smallest_around(&fills, rects(text)[0].center());
     let gap = (
         pill_around("Difference").right(),
         pill_around("Reset").left(),
@@ -323,15 +319,8 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     );
     assert!(legend_name.right() < gap.1, "the name never pushes Reset");
     // The Reset pill sits on top of the bars and ends the column at the pane's inner right edge.
-    let smallest_around = |at: egui::Pos2| {
-        *fills
-            .iter()
-            .filter(|r| r.contains(at))
-            .min_by(|a, b| a.area().total_cmp(&b.area()))
-            .unwrap()
-    };
-    let pill = smallest_around(rect("Reset").center());
-    let pane = smallest_around(rect("LOUDNESS").min + egui::vec2(2.0, 2.0));
+    let pill = smallest_around(&fills, rect("Reset").center());
+    let pane = smallest_around(&fills, rect("LOUDNESS").min + egui::vec2(2.0, 2.0));
     let bars: Vec<_> = fills
         .iter()
         .filter(|r| r.width() == 16.0 && r.height() > 100.0)
@@ -360,27 +349,10 @@ fn the_loudness_bars_reach_the_pane_floor_and_the_third_row_ends_on_one_line_in_
     let none = view_of(&slot, false, TonalMode::default());
     for (name, view, lines) in [("none", none, 0), ("one", one, 1), ("both", both, 2)] {
         assert_eq!(loudness_pane::difference_lines(&view.loudness).len(), lines);
-        let ctx = crate::fonts::context();
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_meter_bridge(ui, &view, &Vec::new);
-            });
-        });
-        let (mut fills, mut titles) = (Vec::new(), Vec::new());
-        for s in &out.shapes {
-            crate::ui::panel_probe::walk(&s.shape, &mut |shape| match shape {
-                egui::Shape::Text(t) => titles.push((t.galley.text().to_string(), t.pos)),
-                egui::Shape::Rect(r) => fills.push(r.rect),
-                _ => {}
-            });
-        }
+        let (titles, fills) = drawn(&view, None);
         let pane_at = |title: &str| {
-            let at = titles.iter().find(|t| t.0 == title).unwrap().1 + egui::vec2(2.0, 2.0);
-            *fills
-                .iter()
-                .filter(|r| r.contains(at))
-                .min_by(|a, b| a.area().total_cmp(&b.area()))
-                .unwrap()
+            let at = titles.iter().find(|t| t.0 == title).unwrap().1.min + egui::vec2(2.0, 2.0);
+            smallest_around(&fills, at)
         };
         let (loudness, stereo) = (pane_at("LOUDNESS"), pane_at("STEREO"));
         let floor = loudness.bottom() - crate::ui::widgets::PANE_MARGIN;
