@@ -15,7 +15,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_frame, PerScale, SafetyMargin};
-use super::widgets::{pane_is_open, titled_pane, titled_pane_with, PaneOptions};
+use super::widgets::{pane_is_open, titled_pane_with, PaneOptions};
 use crate::effects;
 use crate::meter_bridge::SideReadings;
 use crate::meter_bridge::{Curves, LoudnessReadings, Resolution, StereoReadings};
@@ -128,12 +128,15 @@ fn lower_pane_height() -> f32 {
         };
         probe_frame(|ui| {
             let half = (PANEL_WIDTH - ui.spacing().item_spacing.x) / 2.0;
-            let (stereo, _) = titled_pane(ui, "Stereo", 0.0, Some(half), |ui| {
-                stereo_pane::draw(ui, &view)
-            });
-            let (loudness, _) = titled_pane(ui, "Loudness", 0.0, Some(half), |ui| {
-                loudness_pane::draw(ui, &view)
-            });
+            let options = PaneOptions {
+                fixed_width: Some(half),
+                foldable: true,
+                ..Default::default()
+            };
+            let (stereo, ..) =
+                titled_pane_with(ui, "Stereo", options, |ui| stereo_pane::draw(ui, &view));
+            let (loudness, ..) =
+                titled_pane_with(ui, "Loudness", options, |ui| loudness_pane::draw(ui, &view));
             stereo.height().max(loudness.height())
         })
     })

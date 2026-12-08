@@ -332,12 +332,6 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     };
     let pill = smallest_around(rect("Reset").center());
     let pane = smallest_around(rect("LOUDNESS").min + egui::vec2(2.0, 2.0));
-    let stereo = smallest_around(rect("STEREO").min + egui::vec2(2.0, 2.0));
-    assert_eq!(
-        stereo.bottom(),
-        pane.bottom(),
-        "the third row's panes end on one line"
-    );
     let bars: Vec<_> = fills
         .iter()
         .filter(|r| r.width() == 16.0 && r.height() > 100.0)
@@ -346,18 +340,65 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     let bars_centre =
         (bars[0].left().min(bars[1].left()) + bars[0].right().max(bars[1].right())) / 2.0;
     assert!(reference.right() < bars[0].left().min(bars[1].left()));
-    // Reset on top, the bars under it down to the pane's inner floor.
+    // Reset on top, the bars under it.
     assert!(pill.bottom() < bars[0].top(), "{pill:?} {bars:?}");
-    let floor = pane.bottom() - crate::ui::widgets::PANE_MARGIN;
-    assert!(
-        (bars[0].bottom() - floor).abs() < 1.0,
-        "{:?} {floor}",
-        bars[0]
-    );
-    assert_eq!(bars[0].bottom(), bars[1].bottom());
     assert!(
         (pill.center().x - bars_centre).abs() < 1.0,
         "the bars are centred over Reset"
     );
     assert!(pane.right() - pill.right() < crate::ui::widgets::pane_horizontal_margins());
+}
+
+#[test]
+fn the_loudness_bars_reach_the_pane_floor_and_the_third_row_ends_on_one_line_in_every_view() {
+    let slot = fed_slot(true);
+    let mut both = view_of(&slot, true, TonalMode::default());
+    both.loudness.song.short_term = Some(-14.0);
+    both.loudness.reference.short_term = Some(-12.0);
+    let mut one = both.clone();
+    one.loudness.reference.integrated = None;
+    let none = view_of(&slot, false, TonalMode::default());
+    for (name, view, lines) in [("none", none, 0), ("one", one, 1), ("both", both, 2)] {
+        assert_eq!(loudness_pane::difference_lines(&view.loudness).len(), lines);
+        let ctx = crate::fonts::context();
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                draw_meter_bridge(ui, &view, &Vec::new);
+            });
+        });
+        let (mut fills, mut titles) = (Vec::new(), Vec::new());
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| match shape {
+                egui::Shape::Text(t) => titles.push((t.galley.text().to_string(), t.pos)),
+                egui::Shape::Rect(r) => fills.push(r.rect),
+                _ => {}
+            });
+        }
+        let pane_at = |title: &str| {
+            let at = titles.iter().find(|t| t.0 == title).unwrap().1 + egui::vec2(2.0, 2.0);
+            *fills
+                .iter()
+                .filter(|r| r.contains(at))
+                .min_by(|a, b| a.area().total_cmp(&b.area()))
+                .unwrap()
+        };
+        let (loudness, stereo) = (pane_at("LOUDNESS"), pane_at("STEREO"));
+        let floor = loudness.bottom() - crate::ui::widgets::PANE_MARGIN;
+        // Each bar is a track and its level fill, all ending on the floor.
+        let bars: Vec<_> = fills
+            .iter()
+            .filter(|r| r.width() == 16.0 && r.height() > 50.0)
+            .collect();
+        assert!(bars.len() >= 2, "{name}: {fills:?}");
+        for bar in bars {
+            assert!(
+                (bar.bottom() - floor).abs() < 1.0,
+                "{name}: {bar:?} {floor}"
+            );
+        }
+        assert!(
+            (stereo.bottom() - loudness.bottom()).abs() < 0.5,
+            "{name}: {stereo:?} {loudness:?}"
+        );
+    }
 }

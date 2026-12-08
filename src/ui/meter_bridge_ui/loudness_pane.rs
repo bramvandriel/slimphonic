@@ -97,6 +97,7 @@ impl Columns {
 
 pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBridgeAction> {
     let mut action = None;
+    let floor = ui.max_rect().bottom();
     let columns = Columns::new(ui, ui.available_width());
     let numbers_width = ui.available_width() - columns.meters - ui.spacing().item_spacing.x;
     ui.horizontal_top(|ui| {
@@ -119,15 +120,14 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBri
             if pill.inner.clicked() {
                 action = Some(MeterBridgeAction::Reset);
             }
-            // The bars run to the pane's floor; the height probe (no floor yet) gives them the
-            // room the numbers column takes with both difference lines.
+            // The bars run to the pane's floor; the height probe (floor above the cursor) gives
+            // them the room the numbers column takes with both difference lines.
             let gap = ui.spacing().item_spacing.y;
             let line = ui.text_style_height(&egui::TextStyle::Small);
             let reserved = ROW_HEIGHT * (ROWS.len() + 1) as f32 + 2.0 * (gap + line)
                 - pill.response.rect.height()
                 - gap;
-            let room = ui.available_height();
-            let bar_height = if room > 0.0 { room } else { reserved };
+            let bar_height = (floor - ui.cursor().top()).max(reserved);
             draw_bars(ui, view, columns.meters, bar_height);
         });
     });
