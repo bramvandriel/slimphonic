@@ -112,11 +112,10 @@ impl SlimphonicApp {
         let buffer = self.clip_audio.cache.get(&key, rate)?.clone();
         // The press may be left of the clip's start (the grid line): it plays from the start.
         let clock = crate::tempo_map::SongClock::new(&map, f64::from(rate));
-        let into = crate::time::frame_at_seconds(
-            clock.seconds_at(f64::from(beat)) - clock.seconds_at(clip.anchor_beat),
-            f64::from(rate),
-        )
-        .clamp(0, clip.len_frames);
+        let into =
+            (crate::time::frame_at_seconds(clock.seconds_at(f64::from(beat)), f64::from(rate))
+                - clip.start_frame)
+                .clamp(0, clip.len_frames);
         let start = (clip.source_offset_frames + into) as usize;
         let end = (clip.source_offset_frames + clip.len_frames) as usize;
         Some((buffer, start, end, clip.gain))
@@ -147,21 +146,8 @@ impl SlimphonicApp {
         let Some(listening) = self.tracks_view.listening else {
             return;
         };
-        // A clip listen never starts the transport: a transport command that did is the end.
-        let ended = if listening.clip {
-            self.playing || self.recording
-        } else {
-            !self.playing || self.recording
-        };
-        if ended {
-            self.tracks_view.listening = None;
-            if listening.clip {
-                self.stop_clip_listen();
-            } else {
-                self.end_local_clock_out();
-            }
-            return;
-        }
+        // A song listen ends when playing stopped, a clip listen when playing started.
+        let ended = self.playing == listening.clip || self.recording;
         let (held, focused, escape) = ctx.input(|i| {
             (
                 i.pointer.primary_down(),
@@ -174,10 +160,21 @@ impl SlimphonicApp {
             || escape
             || self.tracks_view.tool != EditTool::Listen
             || crate::ui::window_placement::modal_dialog_showing(ctx);
-        if over && listening.clip {
+        if listening.clip {
+            if ended || over {
+                self.tracks_view.listening = None;
+                if let Some(audio) = &self.audio {
+                    audio.preview_stop();
+                }
+            }
+            return;
+        }
+        if ended {
             self.tracks_view.listening = None;
-            self.stop_clip_listen();
-        } else if over {
+            self.end_local_clock_out();
+            return;
+        }
+        if over {
             // A parked clip play would jump its editor's playhead; it is not ours to end.
             let parked = self.clip_play_parked.take();
             self.stop_all_at(listening.playhead);
@@ -193,13 +190,6 @@ impl SlimphonicApp {
     pub(crate) fn plays_locally(&self) -> bool {
         self.tracks_view.listening.is_some_and(|l| !l.clip)
             || self.audio.as_ref().is_some_and(|a| a.is_rendering())
-    }
-
-    /// Ends the sample clip's preview voice.
-    fn stop_clip_listen(&self) {
-        if let Some(audio) = &self.audio {
-            audio.preview_stop();
-        }
     }
 
     /// After the stop: the MIDI clock out may send again; its generator keeps the first enabled

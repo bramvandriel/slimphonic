@@ -394,11 +394,13 @@ mod preview_player_tests {
                 played.extend(render(&player));
             }
             let end = end.min(200);
-            let frames = end - start;
-            assert_eq!(played[0], samples[start * 2] * gain, "{start}..{end}");
-            assert_eq!(played[1], samples[start * 2 + 1] * gain);
-            let last = (frames - 1) * 2;
-            assert_eq!(played[last], samples[(end - 1) * 2] * gain);
+            let n = (end - start) * 2;
+            let want: Vec<f32> = samples[start * 2..end * 2]
+                .iter()
+                .map(|s| s * gain)
+                .collect();
+            assert_eq!(played[..n], want[..], "{start}..{end}");
+            let last = n - 2;
             assert!(
                 played[last + 2..].iter().all(|&s| s == 0.0),
                 "ends at {end}"
