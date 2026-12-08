@@ -527,7 +527,7 @@ fn in_listen_a_press_on_empty_space_scrubs_the_notes_under_the_pointer_and_relea
 }
 
 #[test]
-fn in_listen_a_press_on_a_note_holds_that_note_alone_wherever_the_pointer_goes_and_edits_nothing() {
+fn in_listen_a_press_on_a_note_holds_that_note_alone_wherever_the_pointer_goes() {
     let mut h = Harness::new();
     let mut clip = listening_to_a_chord_a_gap_and_a_short_note(&mut h);
     let path = [

@@ -2240,14 +2240,16 @@ mod group_midi_tests {
         use crate::live_events::LiveEvent::{NoteOff, NoteOn};
         let (app, group, a, b, _clip) = grouped_pair();
         let handles = app.note_sink_handles(app.tracks[group].id);
-        let mut held = None;
-        crate::app_clip_preview::step_held_piano_key(
-            &mut held,
-            Some((handles.clone(), 64)),
-            |x, y| x.len() == y.len(),
-            |ts, p| ts.iter().for_each(|t| t.note_on(p, 90)),
-            |ts, p| ts.iter().for_each(|t| t.note_off(p)),
-        );
+        let mut held = Vec::new();
+        let step = |held: &mut Vec<(u8, u8)>, wanted| {
+            crate::app_clip_preview::step_held_set(
+                held,
+                wanted,
+                |p, v| handles.iter().for_each(|t| t.note_on(p, v)),
+                |p| handles.iter().for_each(|t| t.note_off(p)),
+            )
+        };
+        step(&mut held, vec![(64, 90)]);
         for idx in [a, b] {
             assert_eq!(
                 drain(&app, idx),
@@ -2258,13 +2260,7 @@ mod group_midi_tests {
                 }]
             );
         }
-        crate::app_clip_preview::step_held_piano_key(
-            &mut held,
-            None,
-            |x, y| x.len() == y.len(),
-            |ts, p| ts.iter().for_each(|t| t.note_on(p, 90)),
-            |ts, p| ts.iter().for_each(|t| t.note_off(p)),
-        );
+        step(&mut held, Vec::new());
         for idx in [a, b] {
             assert_eq!(
                 drain(&app, idx),

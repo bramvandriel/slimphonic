@@ -1034,7 +1034,7 @@ and none checks `TrackKind::Group` itself:
 - live input (the pool is the focus track's destination, so a Bus, Samples
   or Recording track gets no live notes; see "Live input" below),
 - the clip audition and the piano roll's keys (`ClipPreview::handles`,
-  `step_held_piano_key`) and the track dropdown's "Group X (n
+  `step_held_set`) and the track dropdown's "Group X (n
   instruments)" label (`preview_target_label`),
 - clip-bound CC and pitch bend (`resolve_midi_automation`),
 - the piano roll's note names (its first destination instrument's) and lit

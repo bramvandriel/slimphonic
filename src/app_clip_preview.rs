@@ -393,7 +393,7 @@ impl SlimphonicApp {
     }
 }
 
-/// Moves one piano roll's mouse-held key from `held` to `wanted` (a
+/// Moves one mouse-held key (the Sampler strip's) from `held` to `wanted` (a
 /// target and a pitch): nothing while both name the same key on the same
 /// target, else a note-off for the old key before the note-on for the new
 /// one. Generic over the target so tests can record the calls.
@@ -421,8 +421,9 @@ pub(crate) fn step_held_piano_key<T>(
     }
 }
 
-/// Moves a Listen press's sounding notes from `held` to `wanted` (pitch, velocity): the
-/// note-offs of the pitches that left first, then the note-ons of the ones that joined. A kept
+/// Moves a piano roll's sounding notes (a key-column key, a Listen press's notes) from `held`
+/// to `wanted` (pitch, velocity): the note-offs of the pitches that left first, then the
+/// note-ons of the ones that joined. A kept
 /// pitch is untouched, whatever its velocity now.
 pub(crate) fn step_held_set(
     held: &mut Vec<(u8, u8)>,
