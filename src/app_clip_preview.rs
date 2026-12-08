@@ -67,6 +67,14 @@ pub(crate) struct AloneWindow {
     pub(crate) first_pass: u32,
 }
 
+/// The stretch of the song a Listen press on a MIDI placement plays, in song beats: from the
+/// press to the placement's trimmed end, once.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlacedSpan {
+    pub(crate) from: f32,
+    pub(crate) end: f32,
+}
+
 /// A clip's notes as it plays alone, kept by clip play and the audition between frames:
 /// rebuilt only when `key` (everything they are built from) changes.
 #[derive(Default)]
@@ -220,10 +228,45 @@ impl SlimphonicApp {
     /// once on the same track (`toggle_playback` enforces the other
     /// direction).
     pub(crate) fn start_clip_preview(&mut self, clip_id: u64) {
+        let track_id = self.resolved_preview_track_id(clip_id);
+        self.begin_preview(clip_id, track_id, None);
+    }
+
+    /// The Listen tool's press on a MIDI placement (track index, instance id): the notes the
+    /// song plays for it, from `from` (a song beat) to its trimmed end, once, on that track.
+    pub(crate) fn start_placement_preview(&mut self, track: usize, instance: u64, from: f32) {
+        let Some(t) = self.tracks.get(track) else {
+            return;
+        };
+        let Some(inst) = t.midi_instances.iter().find(|i| i.id == instance) else {
+            return;
+        };
+        let (bar, key) = (self.bar_beats(), self.key);
+        let mut notes = crate::instance_performed_notes(inst, &self.midi_library, bar, key);
+        let map = crate::tempo_map::TempoMap::flat(f64::from(self.tempo_bpm));
+        self.swing.apply(&mut notes, self.time_sig(), &map);
+        crate::audio::cut_same_key_overlaps(&mut notes);
+        let end = inst.start_beat + inst.effective_length(&self.midi_library, bar);
+        let span = PlacedSpan {
+            from: from.clamp(inst.start_beat, end),
+            end,
+        };
+        let (clip_id, track_id) = (inst.midi_id, t.id);
+        self.begin_preview(clip_id, Some(track_id), Some((span, notes)));
+    }
+
+    /// Starts (or restarts) the preview on `track_id` (none: nothing plays); a placement's
+    /// span and notes make it play those once instead of the clip's own content.
+    fn begin_preview(
+        &mut self,
+        clip_id: u64,
+        track_id: Option<u64>,
+        placed: Option<(PlacedSpan, Vec<CurvedNote>)>,
+    ) {
         self.stop_clip_preview();
         self.stop_clip_play();
         self.stop_song_for_preview();
-        let Some(track_id) = self.resolved_preview_track_id(clip_id) else {
+        let Some(track_id) = track_id else {
             return;
         };
         let total = crate::track_hierarchy::midi_destination_uncapped(&self.tracks, track_id).len();
@@ -232,14 +275,23 @@ impl SlimphonicApp {
                 "Previewing the first {MAX_MIDI_DESTINATION} of {total} instruments in this Group."
             ));
         }
+        let mut notes = AloneNotes::default();
+        let (span, cursor_beat) = match placed {
+            Some((span, built)) => {
+                notes.notes = built;
+                (Some(span), span.from - 0.001)
+            }
+            None => (None, -0.001),
+        };
         self.clip_preview = Some(ClipPreview {
             clip_id,
             track_id,
             handles: self.note_sink_handles(track_id),
             loop_start_time: self.ui_time,
-            cursor_beat: -0.001,
+            cursor_beat,
             sounding: Vec::new(),
-            notes: AloneNotes::default(),
+            notes,
+            placed: span,
         });
     }
 
@@ -320,6 +372,29 @@ impl SlimphonicApp {
             self.clip_preview = None;
             return;
         };
+        if let Some(span) = preview.placed {
+            let beat = span.from
+                + crate::time::beat_at_seconds_f32(
+                    (self.ui_time - preview.loop_start_time) as f32,
+                    self.tempo_bpm.max(1.0),
+                );
+            let (from, upto) = (preview.cursor_beat, beat.min(span.end));
+            release_ended(&preview.handles, &mut preview.sounding, upto);
+            start_notes(
+                &preview.handles,
+                &mut preview.sounding,
+                &preview.notes.notes,
+                |start| start > from && start <= upto && start < span.end,
+            );
+            if beat >= span.end {
+                release_all(&preview.handles, &mut preview.sounding);
+                return;
+            }
+            preview.cursor_beat = beat;
+            self.clip_preview = Some(preview);
+            ctx.request_repaint();
+            return;
+        }
         let beats_per_bar = self.bar_beats();
         // Loop only with an explicit loop end; otherwise a single
         // play-through. A loop plays the intro before its start once,

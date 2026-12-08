@@ -2,39 +2,38 @@
 //! from the grid line at or left of the pointer, and letting go stops it and puts the playhead
 //! and the start position back. It starts no take and sends no Link start, so it is refused
 //! wherever a plain Play would do more than play. A press on a sample clip plays that clip
-//! alone through the Browser's preview voice instead, and starts no transport.
+//! alone through the Browser's preview voice instead, and one on a MIDI clip plays that placement
+//! alone on its own track through the clip preview (one tempo, so a tempo ramp inside it is not
+//! followed); neither starts a transport.
 
 use eframe::egui;
 
 use crate::loop_range::TransportStart;
 use crate::ui::widgets::EditTool;
-use crate::{texts, SlimphonicApp};
+use crate::{texts, ClipKind, SlimphonicApp};
 
 /// A Listen press in progress: what the transport gets back when it ends.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Listening {
     pub(crate) playhead: f32,
     pub(crate) transport_start: TransportStart,
-    /// A sample clip through the preview voice: the transport never ran.
+    /// A sample or MIDI clip played alone: the transport never ran.
     pub(crate) clip: bool,
 }
 
-/// What a Listen press on a lane reports: the grid line it started from and the sample clip
-/// drawn on top there (track index, instance id), if any.
+/// What a Listen press on a lane reports: the grid line it started from and the clip drawn on
+/// top there (track index, kind, instance id), if any.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ListenPress {
     pub(crate) beat: f32,
-    pub(crate) sample_clip: Option<(usize, u64)>,
+    pub(crate) clip: Option<(usize, ClipKind, u64)>,
 }
 
 impl ListenPress {
     /// A press on the empty lane: the whole song from `beat`.
     #[cfg(test)]
     pub(crate) const fn song(beat: f32) -> Self {
-        Self {
-            beat,
-            sample_clip: None,
-        }
+        Self { beat, clip: None }
     }
 }
 
@@ -53,11 +52,16 @@ impl SlimphonicApp {
         let remembered = Listening {
             playhead: self.playhead_beats,
             transport_start: self.transport_start,
-            clip: press.sample_clip.is_some(),
+            clip: press.clip.is_some(),
         };
         self.stop_clip_preview();
         self.stop_clip_play();
-        if let Some((track, id)) = press.sample_clip {
+        if let Some((track, ClipKind::Midi, id)) = press.clip {
+            self.start_placement_preview(track, id, beat);
+            self.tracks_view.listening = Some(remembered);
+            return;
+        }
+        if let Some((track, _, id)) = press.clip {
             // A clip not rendered yet plays nothing; the press still ends on release.
             if let Some((buffer, start, end, gain)) = self.listen_clip_span(track, id, beat) {
                 if let Some(audio) = &self.audio {
@@ -163,6 +167,7 @@ impl SlimphonicApp {
         if listening.clip {
             if ended || over {
                 self.tracks_view.listening = None;
+                self.stop_clip_preview();
                 if let Some(audio) = &self.audio {
                     audio.preview_stop();
                 }

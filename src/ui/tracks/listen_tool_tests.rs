@@ -4,6 +4,7 @@
 use super::central_panel_smoke_tests::{clips_on_three_tracks, layout_at, view_of};
 use super::cut_tool_tests::{frame, point, press_at, press_drag, sorted_starts, LEFT};
 use super::*;
+use crate::app_listen::ListenPress;
 use crate::audio_backend::fake::FakeBackend;
 use crate::ui::widgets::EditTool;
 
@@ -273,8 +274,7 @@ fn a_held_press_on_a_trimmed_sample_clip_plays_its_span_alone_from_the_press_and
 }
 
 #[test]
-fn a_press_on_overlapping_sample_clips_plays_the_one_on_top_and_a_frozen_one_or_a_midi_clip_the_song(
-) {
+fn a_press_on_overlapping_sample_clips_plays_the_one_on_top_and_a_frozen_one_the_song() {
     let (mut app, ctx, driver) = sample_rig(true);
     let span = listen_span((&mut app, &ctx, &driver), 3, 4.1, true);
     assert_eq!(span, Some((24_000, 72_000, 1.0)), "the clip drawn on top");
@@ -286,4 +286,83 @@ fn a_press_on_overlapping_sample_clips_plays_the_one_on_top_and_a_frozen_one_or_
         assert!(span.is_none() && app.playing, "row {row} plays the song");
         listen_span((&mut app, &ctx, &driver), row, 4.1, false);
     }
+}
+
+/// The note events track `row` was sent, as `(on, pitch)`.
+fn heard(app: &SlimphonicApp, row: usize) -> Vec<(bool, u8)> {
+    use crate::live_events::LiveEvent::{NoteOffVelocity, NoteOn};
+    std::iter::from_fn(|| app.tracks[row].track.pop_live_event())
+        .filter_map(|e| match e {
+            NoteOn { note, .. } => Some((true, note)),
+            NoteOffVelocity { note, .. } => Some((false, note)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Notes 60..=63 on beats 0, 1, 2, 3.5 of the clip placed at `rows`' starts, each placement
+/// trimmed to 3 beats; presses `row`'s at `beat`.
+fn press_midi(rows: &[(usize, f32)], row: usize, beat: f32) -> (SlimphonicApp, egui::Context) {
+    let (mut app, ctx) = rig(EditTool::Listen, rows);
+    for (n, at) in [0.0, 1.0, 2.0, 3.5].into_iter().enumerate() {
+        app.midi_library[0].notes.push(crate::midi_clip::MidiNote {
+            id: n as u64 + 1,
+            note: 60 + n as u8,
+            start_beat: at,
+            length_beats: 0.5,
+            velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
+        });
+    }
+    for t in &mut app.tracks {
+        for inst in &mut t.midi_instances {
+            inst.placement.length = crate::clip_placement::PlacementLength::Pinned(3.0);
+        }
+    }
+    let id = app.tracks[row].midi_instances[0].id;
+    app.start_listening(ListenPress {
+        beat,
+        clip: Some((row, crate::ClipKind::Midi, id)),
+    });
+    (app, ctx)
+}
+
+#[test]
+fn a_press_on_a_midi_clip_plays_its_notes_from_the_press_to_its_end_alone_and_the_release_ends_them(
+) {
+    let (mut app, ctx) = press_midi(&[(0, 0.0)], 0, 1.0);
+    let ctx_step = egui::Context::default();
+    for dt in [0.1, 1.0, 1.0] {
+        app.ui_time += dt;
+        app.step_clip_preview(&ctx_step);
+    }
+    assert_eq!(
+        heard(&app, 0),
+        [(true, 61), (false, 61), (true, 62), (false, 62)],
+        "from the press to the span's end, then silence while held"
+    );
+    assert!(!app.playing && app.playhead_beats == 0.0 && app.tracks_view.listening.is_some());
+    let id = app.tracks[0].midi_instances[0].id;
+    let clip = Some((0, crate::ClipKind::Midi, id));
+    app.tracks_view.listening = None;
+    app.start_listening(ListenPress { beat: 1.0, clip });
+    app.ui_time += 0.1;
+    app.step_clip_preview(&ctx_step);
+    app.update_listening(&ctx);
+    assert_eq!(
+        heard(&app, 0),
+        [(true, 61), (false, 61)],
+        "the release ends what sounds"
+    );
+    assert!(app.tracks_view.listening.is_none() && app.clip_preview.is_none());
+}
+
+#[test]
+fn a_midi_clip_pressed_on_its_second_track_sounds_there_and_not_on_the_first() {
+    let (mut app, _) = press_midi(&[(0, 0.0), (1, 0.0)], 1, 0.0);
+    app.ui_time += 0.1;
+    app.step_clip_preview(&egui::Context::default());
+    assert_eq!(heard(&app, 1), [(true, 60)]);
+    assert!(heard(&app, 0).is_empty());
 }

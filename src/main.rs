@@ -310,6 +310,9 @@ struct ClipPreview {
     sounding: Vec<app_clip_preview::SoundingNote>,
     /// The clip's performed, swung notes, on the preview's content axis.
     notes: app_clip_preview::AloneNotes,
+    /// A Listen press on a placement: `notes` are its song-beat notes and this the stretch
+    /// they play once; none for the audition's looping clip content.
+    placed: Option<app_clip_preview::PlacedSpan>,
 }
 
 /// One placement of a library MIDI clip on a track's lane. Its position
