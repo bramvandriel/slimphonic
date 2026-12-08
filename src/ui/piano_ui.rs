@@ -1,4 +1,4 @@
-//! The Slim Piano's editor panel: a Grand | Upright | Electric selector, one weak credit line, a
+//! The Slim Piano's editor panel: a Grand | Upright | Electric selector, the credits behind an (i) mark, a
 //! row of six knobs and, only while the sound is Electric, a second row of three, each under a
 //! column of the first. The window is one size for all three sounds. A failed set load replaces the knobs with
 //! one line. Its params (`plugins/slimphonic_piano/src/params.rs`'s `PARAM_SPECS`) are looked
