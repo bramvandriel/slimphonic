@@ -1362,7 +1362,7 @@ pane keeps 6 px under its lowest Corr bar, the Loudness rows are 16 px apart); t
 under one key (`PaneOptions::fold_key`, "Stereo · Loudness"), and folded it is one heading reading "Stereo · Loudness"
 (`PaneOptions::folded_title`) as wide as the whole row. The Loudness pane spreads four columns over its inner width
 with even gaps (widths measured from the text): the labels, Song, Ref (the reference's heading in its colour, grey while there is none; values right-aligned
-under their headings) and the meters: the Reset pill on top, centred in the column, and under it the two bars, ending level with the last row. The window resizes
+under their headings) and the meters: the Reset pill on top, centred in the column, and under it the two bars, down to the pane's floor. The window resizes
 in width only, from the 640 px design width: `draw_panel` returns the content size (640 wide, as tall as the open
 rows) and the effect window passes it to `fit_window_on_change` with `PanelResize::Width`, which pins the height by
 minimum and maximum and takes the content width as the narrowest; closing the window forgets the size last sent

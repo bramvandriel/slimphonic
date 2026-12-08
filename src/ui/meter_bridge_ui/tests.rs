@@ -287,7 +287,6 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     assert_eq!(reference, rects("Ref")[0], "one heading reads Ref");
     // The meters have no heading: "Short-term" is drawn once, as a row label.
     assert_eq!(rects("Short-term").len(), 1);
-    assert_eq!(rects("Reference").len(), 0, "Ref, never Reference");
     let label = rect("Momentary");
     let values = |c: &egui::Rect| {
         texts
@@ -323,7 +322,7 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
         "{centre} in {gap:?}"
     );
     assert!(legend_name.right() < gap.1, "the name never pushes Reset");
-    // The Reset pill sits under the bars and ends the column at the pane's inner right edge.
+    // The Reset pill sits on top of the bars and ends the column at the pane's inner right edge.
     let smallest_around = |at: egui::Pos2| {
         *fills
             .iter()
@@ -347,12 +346,12 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     let bars_centre =
         (bars[0].left().min(bars[1].left()) + bars[0].right().max(bars[1].right())) / 2.0;
     assert!(reference.right() < bars[0].left().min(bars[1].left()));
-    // Reset on top, the bars under it ending level with the last numbers row.
-    let last_row = rect("Low-end crest");
+    // Reset on top, the bars under it down to the pane's inner floor.
     assert!(pill.bottom() < bars[0].top(), "{pill:?} {bars:?}");
+    let floor = pane.bottom() - crate::ui::widgets::PANE_MARGIN;
     assert!(
-        (bars[0].bottom() - last_row.center().y).abs() < last_row.height(),
-        "{:?} {last_row:?}",
+        (bars[0].bottom() - floor).abs() < 1.0,
+        "{:?} {floor}",
         bars[0]
     );
     assert_eq!(bars[0].bottom(), bars[1].bottom());

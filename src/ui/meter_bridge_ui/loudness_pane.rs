@@ -1,7 +1,7 @@
 //! The Loudness and dynamics pane, four columns spread over the pane's inner width with even
 //! gaps: the labels, the song's numbers, the reference's numbers, and the meters
 //! (two vertical bars, -36 to 0 LUFS, moving with the short-term value, the integrated value
-//! as a tick) under the Reset pill. The line that says how much louder or quieter
+//! as a tick) under the Reset pill, down to the pane's floor. The line that says how much louder or quieter
 //! the reference is sits under the numbers.
 
 use eframe::egui;
@@ -119,10 +119,15 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBri
             if pill.inner.clicked() {
                 action = Some(MeterBridgeAction::Reset);
             }
-            // The bars end level with the numbers' last row.
-            let bar_height = ROW_HEIGHT * (ROWS.len() + 1) as f32
+            // The bars run to the pane's floor; the height probe (no floor yet) gives them the
+            // room the numbers column takes with both difference lines.
+            let gap = ui.spacing().item_spacing.y;
+            let line = ui.text_style_height(&egui::TextStyle::Small);
+            let reserved = ROW_HEIGHT * (ROWS.len() + 1) as f32 + 2.0 * (gap + line)
                 - pill.response.rect.height()
-                - ui.spacing().item_spacing.y;
+                - gap;
+            let room = ui.available_height();
+            let bar_height = if room > 0.0 { room } else { reserved };
             draw_bars(ui, view, columns.meters, bar_height);
         });
     });
