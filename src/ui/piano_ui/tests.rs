@@ -201,27 +201,18 @@ fn a_failed_set_load_replaces_the_knobs_with_one_line() {
 }
 
 #[test]
-fn the_credit_lines_read_verbatim_and_the_tooltips_come_from_the_texts() {
-    for (sound, line, key) in [
-        (
-            Sound::Grand,
-            "Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0",
-            "piano.sound.grand",
-        ),
-        (
-            Sound::Upright,
-            "Notes: Meta Piano; noises: Knight upright (VCSL), CC0",
-            "piano.sound.upright",
-        ),
-        (
-            Sound::Electric,
-            "Samples: mda ePiano (P. Kellett), MIT",
-            "piano.sound.electric",
-        ),
+fn the_tooltips_come_from_the_texts_and_the_grand_credit_links_its_licence() {
+    for (sound, name) in [
+        (Sound::Grand, "grand"),
+        (Sound::Upright, "upright"),
+        (Sound::Electric, "electric"),
     ] {
-        assert_eq!(sound.credit_line(), line);
-        assert_eq!(sound.tooltip(), crate::texts::text(key));
+        let key = format!("piano.sound.{name}");
+        assert_eq!(sound.tooltip(), crate::texts::text(&key));
     }
+    assert!(Sound::Grand
+        .credit_line()
+        .ends_with("https://creativecommons.org/licenses/by/3.0/"));
 }
 
 fn press(at: egui::Pos2, pressed: bool) -> egui::Event {

@@ -64,21 +64,36 @@ impl Sound {
         }
     }
 
-    /// One line of the (i) mark's text: what the samples are and their licence.
+    /// One set's part of the (i) mark's text: the full credit, what was done to the samples
+    /// and the licence with its link (CC BY asks for all three).
+    /// Too long for the texts file's one-short-line rule, and a credit, not a hover.
     fn credit_line(self) -> &'static str {
         match self {
-            Sound::Grand => "Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0",
-            Sound::Upright => "Notes: Meta Piano; noises: Knight upright (VCSL), CC0",
-            Sound::Electric => "Samples: mda ePiano (P. Kellett), MIT",
+            Sound::Grand => {
+                "Grand piano. Samples: Salamander Grand Piano by Alexander Holm, remastered as \
+                 Accurate-Salamander 6.2e by Chisato Yamauchi; layers selected, trimmed, \
+                 looped, re-encoded, levels voiced. Licence: CC BY 3.0, \
+                 https://creativecommons.org/licenses/by/3.0/"
+            }
+            Sound::Upright => {
+                "Upright piano. Notes: Meta Piano (Meta Open Sound); key-release and pedal \
+                 noises: Upright Piano, Knight, Versilian Community Sample Library (VCSL), \
+                 sampled by Simon Dalzell. Layers selected, thinned, trimmed, looped, \
+                 re-encoded, levels voiced. Licence: CC0 1.0 (both)."
+            }
+            Sound::Electric => {
+                "Electric piano. Samples: mda ePiano by Paul Kellett (2008), with the JUCE \
+                 version by M.I. Hollemans. Licence: MIT."
+            }
         }
     }
 
-    /// The selector pill's tooltip: the set's credit, what was done to it and its licence.
     /// Every set's credit, one per line: the text behind the header's (i) mark.
     fn all_credits() -> String {
         Self::ALL.map(Sound::credit_line).join("\n")
     }
 
+    /// The selector pill's tooltip: the set's short credit and licence.
     fn tooltip(self) -> &'static str {
         texts::text(match self {
             Sound::Grand => "piano.sound.grand",
