@@ -102,7 +102,7 @@ pub(crate) fn apply_meter_bridge_action(slot: &effects::EffectSlot, action: Mete
 }
 
 /// The third row's panes' common height: the taller of the two, each measured with everything
-/// it can show at once (the reference's column and both "louder / quieter" lines).
+/// it can show at once (the reference's column and the hover sentences).
 fn lower_pane_height() -> f32 {
     static MEASURED: PerScale<f32> = PerScale::new();
     MEASURED.get_or_make(|| {

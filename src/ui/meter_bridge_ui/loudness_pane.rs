@@ -1,8 +1,9 @@
-//! The Loudness and dynamics pane, four columns spread over the pane's inner width with even
-//! gaps: the labels, the song's numbers, the reference's numbers, and the meters
-//! (two vertical bars, -36 to 0 LUFS, moving with the short-term value, the integrated value
-//! as a tick) under the Reset pill, down to the pane's floor. The line that says how much louder or quieter
-//! the reference is sits under the numbers.
+//! The Loudness and dynamics pane: a label column (each row's unit in its label) and three
+//! equally wide columns, Song, Ref and the meters, with one even gap between the four. The meters
+//! column is the Reset pill, level with the headings, and under it two vertical bars (-36 to
+//! 0 LUFS, moving with the short-term value, the integrated value as a tick) down to the pane's
+//! floor. The pane ends under the last row: how much louder or quieter the reference is, and
+//! that the readings are incomplete, are hovers on the values.
 
 use eframe::egui;
 
@@ -12,44 +13,54 @@ use crate::texts;
 use crate::ui::widgets::{button_pill, level_bar, text_width_in_font, BarColour};
 
 const ROW_HEIGHT: f32 = 16.0;
-/// The widest a value is written, for the value columns' width.
-const WIDEST_VALUE: &str = "-100.0 LUFS";
+/// The widest a value is written, for the columns' width.
+const WIDEST_VALUE: &str = "-100.0";
 const BAR_WIDTH: f32 = 16.0;
 const BAR_RANGE_LUFS: (f32, f32) = (-36.0, 0.0);
-const PILL_WIDTH: f32 = 72.0;
+/// The pill's side padding around "Reset".
+const PILL_PADDING: f32 = 12.0;
 /// Under half a tenth of a LU the two read the same.
 const LEVEL_LU: f32 = 0.05;
-const INCOMPLETE: &str = "incomplete since Reset";
+/// The rows whose Ref value carries a difference sentence, with the name it ends in.
+const SHORT_TERM_ROW: usize = 1;
+const INTEGRATED_ROW: usize = 2;
 
-/// A row's name, its unit and the reading it takes from a side.
-type Row = (&'static str, &'static str, fn(&SideReadings) -> Option<f32>);
+/// A row's label (name and unit) and the reading it takes from a side.
+type Row = (&'static str, fn(&SideReadings) -> Option<f32>);
 
 const ROWS: [Row; 8] = [
-    ("Momentary", "LUFS", |s| s.momentary),
-    ("Short-term", "LUFS", |s| s.short_term),
-    ("Integrated", "LUFS", |s| s.integrated),
-    ("Range (LRA)", "LU", |s| s.lra),
-    ("True peak", "dBTP", |s| s.true_peak),
-    ("PLR", "dB", |s| s.plr),
-    ("PSR", "dB", |s| s.psr),
-    ("Low-end crest", "dB", |s| s.low_crest),
+    ("Momentary LUFS", |s| s.momentary),
+    ("Short-term LUFS", |s| s.short_term),
+    ("Integrated LUFS", |s| s.integrated),
+    ("Range (LRA) LU", |s| s.lra),
+    ("True peak dBTP", |s| s.true_peak),
+    ("PLR dB", |s| s.plr),
+    ("PSR dB", |s| s.psr),
+    ("Low-end crest dB", |s| s.low_crest),
 ];
 
-/// A reading as shown: one decimal and its unit, or a dash.
-pub(super) fn reading_text(value: Option<f32>, unit: &str) -> String {
-    value.map_or("–".to_string(), |v| format!("{v:.1} {unit}"))
+/// A reading as shown: one decimal, or a dash.
+pub(super) fn reading_text(value: Option<f32>) -> String {
+    value.map_or("–".to_string(), |v| format!("{v:.1}"))
 }
 
-/// The "reference is x.x LU louder / quieter" lines, short-term then integrated; a line is
-/// left out while either side lacks that reading.
-pub(super) fn difference_lines(loudness: &LoudnessReadings) -> Vec<String> {
+/// The "reference is x.x LU louder / quieter" sentences, short-term then integrated; one is
+/// `None` while either side lacks that reading.
+pub(super) fn differences(loudness: &LoudnessReadings) -> [Option<String>; 2] {
     let line = |song: Option<f32>, reference: Option<f32>, name: &str| {
         let diff = reference? - song?;
         Some(if diff.abs() < LEVEL_LU {
-            format!("reference is level with the song, 0.0 LU ({name})")
+            texts::fill("meter_bridge.level", &[("name", &name)])
         } else {
-            let how = if diff > 0.0 { "louder" } else { "quieter" };
-            format!("reference is {:.1} LU {how} ({name})", diff.abs())
+            let key = if diff > 0.0 {
+                "meter_bridge.louder"
+            } else {
+                "meter_bridge.quieter"
+            };
+            texts::fill(
+                key,
+                &[("amount", &format!("{:.1}", diff.abs())), ("name", &name)],
+            )
         })
     };
     let (song, reference) = (&loudness.song, &loudness.reference);
@@ -57,16 +68,26 @@ pub(super) fn difference_lines(loudness: &LoudnessReadings) -> Vec<String> {
         line(song.short_term, reference.short_term, "short-term"),
         line(song.integrated, reference.integrated, "integrated"),
     ]
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
-/// The columns' measured widths, and the gap that spreads them over `width`.
+/// What hovering the value of `row` on `side` (0 song, 1 reference) says, if anything.
+pub(super) fn value_hover(loudness: &LoudnessReadings, row: usize, side: usize) -> Option<String> {
+    let difference = match (row, side) {
+        (SHORT_TERM_ROW, 1) => differences(loudness)[0].clone(),
+        (INTEGRATED_ROW, 1) => differences(loudness)[1].clone(),
+        _ => None,
+    };
+    let incomplete = (row == INTEGRATED_ROW && loudness.incomplete)
+        .then(|| texts::text("meter_bridge.incomplete").to_string());
+    let lines: Vec<String> = difference.into_iter().chain(incomplete).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The columns' measured widths: the label column, then three of `column` with `gap` between
+/// each of the four.
 struct Columns {
     label: f32,
-    value: f32,
-    meters: f32,
+    column: f32,
     gap: f32,
 }
 
@@ -75,68 +96,65 @@ impl Columns {
         let font = egui::TextStyle::Small.resolve(ui.style());
         let text = |t: &str| text_width_in_font(ui, t, &font);
         let label = ROWS.iter().map(|r| text(r.0)).fold(0.0, f32::max);
-        let value = [WIDEST_VALUE, "Song", "Ref"]
+        let reset = text_width_in_font(
+            ui,
+            "Reset",
+            &egui::FontId::proportional(crate::UI_FONT_SIZE),
+        ) + PILL_PADDING;
+        let bars = 2.0 * BAR_WIDTH + ui.spacing().item_spacing.x;
+        let column = [WIDEST_VALUE, "Song", "Ref"]
             .into_iter()
             .map(text)
+            .chain([reset, bars])
             .fold(0.0, f32::max);
-        let bars = 2.0 * BAR_WIDTH + ui.spacing().item_spacing.x;
-        let meters = [PILL_WIDTH, bars].into_iter().fold(0.0, f32::max);
-        let gap = ((width - label - 2.0 * value - meters) / 3.0).max(ui.spacing().item_spacing.x);
-        Columns {
-            label,
-            value,
-            meters,
-            gap,
-        }
+        let gap = ((width - label - 3.0 * column) / 3.0).max(ui.spacing().item_spacing.x);
+        Columns { label, column, gap }
     }
 
-    /// The right edge of value column `c` (0 song, 1 reference), from the pane's left.
-    fn value_right(&self, c: usize) -> f32 {
-        self.label + (c + 1) as f32 * (self.gap + self.value)
+    /// The left edge of column `c` (0 song, 1 reference, 2 meters), from the pane's left.
+    fn left(&self, c: usize) -> f32 {
+        self.label + (c + 1) as f32 * self.gap + c as f32 * self.column
     }
 }
 
 pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBridgeAction> {
-    let mut action = None;
     let floor = ui.max_rect().bottom();
     let columns = Columns::new(ui, ui.available_width());
-    let numbers_width = ui.available_width() - columns.meters - ui.spacing().item_spacing.x;
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(numbers_width);
-            draw_numbers(ui, view, &columns, numbers_width);
-            for line in difference_lines(&view.loudness) {
-                ui.add(egui::Label::new(egui::RichText::new(line).small()).truncate());
-            }
-            if view.loudness.incomplete {
-                ui.label(egui::RichText::new(INCOMPLETE).small());
-            }
-        });
-        ui.vertical(|ui| {
-            ui.set_width(columns.meters);
-            let pill = ui.horizontal(|ui| {
-                ui.add_space((columns.meters - PILL_WIDTH) / 2.0);
-                button_pill(ui, "Reset", false, PILL_WIDTH)
-            });
-            if pill.inner.clicked() {
-                action = Some(MeterBridgeAction::Reset);
-            }
-            // The bars run to the pane's floor; the height probe (floor above the cursor) gives
-            // them the room the numbers column takes with both difference lines.
-            let gap = ui.spacing().item_spacing.y;
-            let line = ui.text_style_height(&egui::TextStyle::Small);
-            let reserved = ROW_HEIGHT * (ROWS.len() + 1) as f32 + 2.0 * (gap + line)
-                - pill.response.rect.height()
-                - gap;
-            let bar_height = (floor - ui.cursor().top()).max(reserved);
-            draw_bars(ui, view, columns.meters, bar_height);
-        });
-    });
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ROW_HEIGHT * (ROWS.len() + 1) as f32),
+        egui::Sense::hover(),
+    );
+    draw_numbers(ui, view, &columns, rect);
+    // The meters column: the Reset pill level with the headings, the bars under it.
+    let left = rect.left() + columns.left(2);
+    let heading_y = rect.top() + ROW_HEIGHT / 2.0;
+    let pill_height = crate::ui::widgets::PILL_HEIGHT;
+    let pill_rect = egui::Rect::from_center_size(
+        egui::pos2(left + columns.column / 2.0, heading_y),
+        egui::vec2(columns.column, pill_height),
+    );
+    let mut action = None;
+    if ui
+        .put(pill_rect, |ui: &mut egui::Ui| {
+            button_pill(ui, "Reset", false, columns.column)
+        })
+        .clicked()
+    {
+        action = Some(MeterBridgeAction::Reset);
+    }
+    // The bars end at the pane's floor; the height probe (floor above the rows) ends them at
+    // the last row.
+    let top = pill_rect.bottom() + ui.spacing().item_spacing.y;
+    let bars = egui::Rect::from_min_max(
+        egui::pos2(left, top),
+        egui::pos2(left + columns.column, floor.max(rect.bottom())),
+    );
+    draw_bars(ui, view, bars);
     action
 }
 
 /// The numbers' header line and rows, painted at the columns' offsets.
-fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, width: f32) {
+fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, rect: egui::Rect) {
     let reference = view.reference.as_ref();
     let sides = [
         (view.song_colour, "Song", &view.loudness.song),
@@ -146,15 +164,21 @@ fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, wi
             &view.loudness.reference,
         ),
     ];
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(width, ROW_HEIGHT * (ROWS.len() + 1) as f32),
-        egui::Sense::hover(),
-    );
-    let painter = ui.painter_at(rect);
+    let painter = ui.painter_at(rect.expand2(egui::vec2(0.0, 4.0)));
     let font = egui::TextStyle::Small.resolve(ui.style());
     let weak = ui.visuals().weak_text_color();
+    for (r, (name, _)) in ROWS.iter().enumerate() {
+        let y = rect.top() + (r as f32 + 1.5) * ROW_HEIGHT;
+        painter.text(
+            egui::pos2(rect.left(), y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            font.clone(),
+            weak,
+        );
+    }
     for (c, (colour, title, side)) in sides.iter().enumerate() {
-        let right = rect.left() + columns.value_right(c);
+        let right = rect.left() + columns.left(c) + columns.column;
         painter.text(
             egui::pos2(right, rect.top() + ROW_HEIGHT / 2.0),
             egui::Align2::RIGHT_CENTER,
@@ -164,59 +188,68 @@ fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, wi
         );
         // With no reference its column is dashes, whatever the second input carried.
         let shown = c == 0 || reference.is_some();
-        for (r, (name, unit, read)) in ROWS.iter().enumerate() {
+        for (r, (_, read)) in ROWS.iter().enumerate() {
             let y = rect.top() + (r as f32 + 1.5) * ROW_HEIGHT;
-            if c == 0 {
-                painter.text(
-                    egui::pos2(rect.left(), y),
-                    egui::Align2::LEFT_CENTER,
-                    name,
-                    font.clone(),
-                    weak,
-                );
-            }
             let value = if shown { read(side) } else { None };
-            painter.text(
+            let text = painter.text(
                 egui::pos2(right, y),
                 egui::Align2::RIGHT_CENTER,
-                reading_text(value, unit),
+                reading_text(value),
                 font.clone(),
                 ui.visuals().text_color(),
             );
+            let hover = shown.then(|| value_hover(&view.loudness, r, c)).flatten();
+            if let Some(hover) = hover {
+                let cell = egui::Rect::from_min_size(
+                    egui::pos2(right - columns.column, y - ROW_HEIGHT / 2.0),
+                    egui::vec2(columns.column, ROW_HEIGHT),
+                )
+                .union(text);
+                ui.interact(
+                    cell,
+                    ui.id().with(("loudness_value", r, c)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(hover);
+            }
         }
     }
 }
 
-/// The two bars, centred in the meters column.
-fn draw_bars(ui: &mut egui::Ui, view: &MeterBridgeView, width: f32, bar_height: f32) {
-    ui.horizontal(|ui| {
-        let bars_width = 2.0 * BAR_WIDTH + ui.spacing().item_spacing.x;
-        ui.add_space((width - bars_width) / 2.0);
-        let bars = [
-            (view.song_colour, &view.loudness.song, true),
-            (
-                view.reference
-                    .as_ref()
-                    .map_or(ui.visuals().weak_text_color(), |r| r.colour),
-                &view.loudness.reference,
-                view.reference.is_some(),
-            ),
-        ];
-        for (colour, side, shown) in bars {
-            let (value, tick) = if shown {
-                (side.short_term, side.integrated)
-            } else {
-                (None, None)
-            };
-            level_bar(
-                ui,
-                egui::vec2(BAR_WIDTH, bar_height),
-                BAR_RANGE_LUFS,
-                value,
-                tick,
-                BarColour::Solid(colour),
-            )
-            .on_hover_text(texts::text("meter_bridge.short_term"));
-        }
-    });
+/// The two bars side by side, centred in `rect`.
+fn draw_bars(ui: &mut egui::Ui, view: &MeterBridgeView, rect: egui::Rect) {
+    let mut bars_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Min)),
+    );
+    let ui = &mut bars_ui;
+    let bars_width = 2.0 * BAR_WIDTH + ui.spacing().item_spacing.x;
+    ui.add_space((rect.width() - bars_width) / 2.0);
+    let bars = [
+        (view.song_colour, &view.loudness.song, true),
+        (
+            view.reference
+                .as_ref()
+                .map_or(ui.visuals().weak_text_color(), |r| r.colour),
+            &view.loudness.reference,
+            view.reference.is_some(),
+        ),
+    ];
+    for (colour, side, shown) in bars {
+        let (value, tick) = if shown {
+            (side.short_term, side.integrated)
+        } else {
+            (None, None)
+        };
+        level_bar(
+            ui,
+            egui::vec2(BAR_WIDTH, rect.height()),
+            BAR_RANGE_LUFS,
+            value,
+            tick,
+            BarColour::Solid(colour),
+        )
+        .on_hover_text(texts::text("meter_bridge.short_term"));
+    }
 }

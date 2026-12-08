@@ -641,7 +641,11 @@
   "meter_bridge": {
     "width": "Width: 0 is mono; higher reads wider.",
     "correlation": "Correlation: +1 is mono, 0 is wide, below 0 cancels in mono",
-    "short_term": "Short-term loudness, -36 to 0 LUFS; the line is the integrated value"
+    "short_term": "Short-term loudness, -36 to 0 LUFS; the line is the integrated value",
+    "level": "reference is level with the song, 0.0 LU ({name})",
+    "louder": "reference is {amount} LU louder ({name})",
+    "quieter": "reference is {amount} LU quieter ({name})",
+    "incomplete": "incomplete since Reset"
   },
   "eq": {
     "channel": "Stereo: both sides. Mid: only the centre. Side: only the stereo difference.",
