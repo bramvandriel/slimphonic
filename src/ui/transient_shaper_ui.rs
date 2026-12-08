@@ -20,6 +20,7 @@ use super::widgets::{
 };
 use crate::effects;
 use crate::effects::find_control as find;
+use crate::texts;
 
 /// The scope strip's height.
 const SCOPE_HEIGHT: f32 = 90.0;
@@ -154,6 +155,7 @@ struct Row {
     format: KnobFormat,
     /// Drawn with the Pan knob's centre-origin arc.
     bipolar: bool,
+    /// The key of the row's hover text.
     hover: &'static str,
 }
 
@@ -164,25 +166,25 @@ const DETECT_ROWS: [Row; 4] = [
         name: "Transient length",
         format: TRANSIENT_LENGTH_FORMAT,
         bipolar: false,
-        hover: "Transient length: how long a rise still counts as a hit",
+        hover: "transient_shaper.transient_length",
     },
     Row {
         name: "Tail length",
         format: TAIL_LENGTH_FORMAT,
         bipolar: false,
-        hover: "Tail length: how long after a hit the sound counts as tail",
+        hover: "transient_shaper.tail_length",
     },
     Row {
         name: "Sensitivity",
         format: PERCENT_FORMAT,
         bipolar: false,
-        hover: "Sensitivity: treats quiet hits more like loud ones",
+        hover: "transient_shaper.sensitivity",
     },
     Row {
         name: "Low band freq",
         format: KnobFormat::Frequency,
         bipolar: false,
-        hover: "Low band freq: where the low band starts",
+        hover: "transient_shaper.low_band_freq",
     },
 ];
 
@@ -191,35 +193,31 @@ const SHAPE_ROWS: [Row; 5] = [
         name: "Transient gain",
         format: SIGNED_PERCENT,
         bipolar: true,
-        hover: "Transient gain: boost (+) or tame (-) the first hit of each sound. It follows \
-                the shape of the sound, not its level, so it works the same loud or quiet",
+        hover: "transient_shaper.transient_gain",
     },
     Row {
         name: "Tail gain",
         format: SIGNED_PERCENT,
         bipolar: true,
-        hover: "Tail gain: holds the decay up (+) or pushes it down (-)",
+        hover: "transient_shaper.tail_gain",
     },
     Row {
         name: "Bite \u{2194} Round",
         format: SIGNED_PERCENT,
         bipolar: true,
-        hover: "Bite (-) to Round (+): bends how the transient gain is applied, from sharp \
-                to soft",
+        hover: "transient_shaper.bite_round",
     },
     Row {
         name: "Drop \u{2194} Fade",
         format: SIGNED_PERCENT,
         bipolar: true,
-        hover: "Drop (-) to Fade (+): bends how the tail gain is applied, from abrupt to \
-                rounded",
+        hover: "transient_shaper.drop_fade",
     },
     Row {
         name: "Low band share",
         format: PERCENT_FORMAT,
         bipolar: false,
-        hover: "Low band share: how much of the shaping, up or down, reaches the low band. 0% \
-                untouched",
+        hover: "transient_shaper.low_band_share",
     },
 ];
 
@@ -228,20 +226,19 @@ const OUT_ROWS: [Row; 3] = [
         name: "Drive",
         format: PERCENT_FORMAT,
         bipolar: false,
-        hover: "Drive: warmth added to the shaped sound, level-matched so it never just \
-                gets louder",
+        hover: "transient_shaper.drive",
     },
     Row {
         name: "Mix",
         format: PERCENT_FORMAT,
         bipolar: false,
-        hover: "Mix: blends the shaped sound with the dry input (delayed to line up)",
+        hover: "transient_shaper.mix",
     },
     Row {
         name: "Output",
         format: SIGNED_DB,
         bipolar: true,
-        hover: "Output: the final level, -12 to +12 dB",
+        hover: "transient_shaper.output",
     },
 ];
 
@@ -294,7 +291,7 @@ fn draw_rows_pane(
                 width,
                 row.bipolar,
             );
-            response.on_hover_text(row.hover);
+            response.on_hover_text(texts::text(row.hover));
         }
         extra(ui);
     })
@@ -349,16 +346,12 @@ fn draw_out_pane(
     };
     draw_rows_pane(ui, c, salt, pane, min_height, |ui| {
         if let Some(auto_level) = find(c, "Auto level") {
-            toggle_pill(ui, auto_level, "Auto level", pill_width).on_hover_text(
-                "Auto level: keeps the overall loudness close to unchanged (over about \
-                 300 ms), so the gains change the shape without changing the level",
-            );
+            toggle_pill(ui, auto_level, "Auto level", pill_width)
+                .on_hover_text(texts::text("transient_shaper.auto_level"));
         }
         if let Some(ceiling) = find(c, "Ceiling") {
-            toggle_pill(ui, ceiling, "Ceiling", pill_width).on_hover_text(
-                "Ceiling: a soft ceiling at 0 dBFS starting at -6 dB. A safety net, \
-                 not a limiter",
-            );
+            toggle_pill(ui, ceiling, "Ceiling", pill_width)
+                .on_hover_text(texts::text("transient_shaper.ceiling"));
         }
     })
 }

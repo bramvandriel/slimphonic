@@ -25,6 +25,7 @@ use super::widgets::{
 };
 use crate::effects;
 use crate::effects::find_control as find;
+use crate::texts;
 use dynamics_core::{GainMode, GATE_HYSTERESIS_DB};
 
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(220.0, 150.0);
@@ -40,19 +41,11 @@ const PROBE_SALT: usize = 0x6a7e_c0de;
 /// Salt offset for the width-measuring probe, apart from the height one so
 /// the two never share widget ids.
 const WIDTHS_PROBE_SALT: usize = 0x6a7e_c0df;
-/// The Sidechain rows: (param, label).
+/// The Sidechain rows: (param, label, hover text key).
 /// They filter only what the gate listens to, hence the hover texts.
 const SIDECHAIN_ROWS: [(&str, &str, &str); 2] = [
-    (
-        "Sidechain HP",
-        "Low cut",
-        "Low cut: the gate's detector ignores everything below this frequency (e.g. bass bleed or rumble), so only higher sounds open it. The audio itself is not filtered.",
-    ),
-    (
-        "Sidechain LP",
-        "High cut",
-        "High cut: the detector ignores everything above this frequency (e.g. cymbal or hi-hat bleed), so only lower sounds open it. The audio itself is not filtered.",
-    ),
+    ("Sidechain HP", "Low cut", "gate.low_cut"),
+    ("Sidechain LP", "High cut", "gate.high_cut"),
 ];
 const SIDECHAIN_KNOB: KnobSize = KnobSize::M;
 
@@ -224,7 +217,7 @@ fn draw_sidechain_pane(
                             ui.id().with((salt, name, "hover")),
                             egui::Sense::hover(),
                         )
-                        .on_hover_text(hover);
+                        .on_hover_text(texts::text(hover));
                     }
                 }
             });
@@ -570,7 +563,7 @@ mod layout_tests {
         assert!(find_text(&out.shapes, "LP").is_none());
         for (_, label, hover) in SIDECHAIN_ROWS {
             assert!(find_text(&out.shapes, label).is_some(), "{label}");
-            assert!(hover.contains("The audio itself is not filtered."));
+            assert!(texts::text(hover).contains("Only the detector is filtered"));
         }
     }
 

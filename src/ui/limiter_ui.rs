@@ -19,6 +19,7 @@ use super::widgets::{
 };
 use crate::effects;
 use crate::effects::find_control as find;
+use crate::texts;
 use dynamics_core::GainMode;
 
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(190.0, 150.0);
@@ -131,9 +132,8 @@ fn draw_release_pane(
     let width = pill_width_for(ui, &[AUTO_LABEL]);
     titled_pane(ui, PANE_TITLES[1], height, None, |ui| {
         if let Some(ctrl) = find(c, "Auto Release") {
-            toggle_pill(ui, ctrl, AUTO_LABEL, width).on_hover_text(
-                "Program-dependent release, adapting to transient vs. sustained material",
-            );
+            toggle_pill(ui, ctrl, AUTO_LABEL, width)
+                .on_hover_text(texts::text("limiter.auto_release"));
         }
         on_floor(ui, salt, |ui, salt| {
             ui.horizontal(|ui| {
@@ -155,14 +155,12 @@ fn draw_detect_pane(
     titled_pane(ui, PANE_TITLES[2], height, None, |ui| {
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "True Peak") {
-                toggle_pill(ui, ctrl, TRUE_PEAK_LABEL, width).on_hover_text(
-                    "True Peak (inter-sample) detection: costs a little CPU, catches overs a \
-                     sample-peak reading would miss",
-                );
+                toggle_pill(ui, ctrl, TRUE_PEAK_LABEL, width)
+                    .on_hover_text(texts::text("limiter.true_peak"));
             }
             if let Some(ctrl) = find(c, "Delta Monitor") {
                 toggle_pill(ui, ctrl, DELTA_LABEL, width)
-                    .on_hover_text("Delta Monitor: listen to only what's being removed");
+                    .on_hover_text(texts::text("limiter.delta_monitor"));
             }
         });
         on_floor(ui, salt, |ui, salt| {
@@ -183,20 +181,14 @@ fn draw_gain_pane(
     let width = pill_width_for(ui, &[MATCH_LABEL]);
     titled_pane(ui, PANE_TITLES[3], height, None, |ui| {
         if let Some(ctrl) = find(c, "Match") {
-            toggle_pill(ui, ctrl, MATCH_LABEL, width).on_hover_text(
-                "Takes the Gain off again at the output, so you hear the limiting and not the \
-                 loudness.",
-            );
+            toggle_pill(ui, ctrl, MATCH_LABEL, width).on_hover_text(texts::text("limiter.match"));
         }
         on_floor(ui, salt, |ui, salt| {
             ui.horizontal(|ui| {
                 if let Some(response) =
                     dynamics_knob_sized(ui, c, salt, "Gain", "Gain", KnobSize::M, db_format(1), 2.2)
                 {
-                    response.on_hover_text(
-                        "Pushes the signal into the limiter. Louder and denser the further you \
-                         turn it.",
-                    );
+                    response.on_hover_text(texts::text("limiter.gain"));
                 }
             });
         });

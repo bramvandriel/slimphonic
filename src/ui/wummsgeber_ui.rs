@@ -28,6 +28,7 @@ use super::widgets::{
 };
 use crate::automation::AutomationPoint;
 use crate::span_edit::SnapGrid;
+use crate::texts;
 use crate::time_signature::{grid_lines, GridLine, TimeSignature};
 use crate::{effects, name_color, parameters, theme};
 
@@ -44,16 +45,10 @@ const PLOT_INSET: f32 = 6.0;
 /// The closest two points may be dragged together, as a fraction of the
 /// cycle.
 const MIN_POINT_GAP: f32 = 0.005;
-const SHAPE_HINT: &str = "Drag a point · double-click the line to add · right-click to remove · \
-                          drag the line to bend · hold Alt to place freely while Snap is on";
-const OFFSET_HINT: &str = "Offset: plays the curve, and moves the grid under it, later by \
-                           this part of the cycle";
 const OFFSET_FORMAT: KnobFormat = KnobFormat::Raw {
     decimals: 1,
     suffix: "%",
 };
-const SNAP_HINT: &str = "Snap points to the grid: the Tracks pane's grid over the cycle in Sync \
-                         mode, sixteenths of the cycle in Audio mode (hold Alt to place freely)";
 /// Audio mode's cycle starts on a hit, not on the song's grid, so its grid
 /// is the cycle's own: four beats of four steps.
 const AUDIO_MODE_GRID: CycleGrid = CycleGrid {
@@ -79,8 +74,19 @@ const RATE_PILL_WIDTH: f32 = 36.0;
 /// stands out.
 const BACKDROP_LIGHTEN: f32 = 0.08;
 const TRIGGER_LABELS: [&str; 2] = ["Sync", "Audio"];
-const SENSITIVITY_HINT: &str =
-    "Sensitivity: how loud a hit must be to trigger (the level it must cross)";
+/// The preset strip's hover text keys, in `PRESETS` order.
+const PRESET_KEYS: [&str; PRESETS.len()] = [
+    "wummsgeber.preset.classic",
+    "wummsgeber.preset.pump",
+    "wummsgeber.preset.comp",
+    "wummsgeber.preset.glue",
+    "wummsgeber.preset.tight",
+    "wummsgeber.preset.sub",
+    "wummsgeber.preset.roll",
+    "wummsgeber.preset.gate",
+    "wummsgeber.preset.swell",
+    "wummsgeber.preset.decay",
+];
 /// A preset thumbnail's curve box; its name sits below it.
 const PRESET_CURVE_HEIGHT: f32 = 30.0;
 /// The preset names' font size: "Classic", the widest name, measures
@@ -276,7 +282,7 @@ fn draw_preset_strip(ui: &mut egui::Ui, strip: egui::Rect, shape: &ShapeControls
                 egui::Id::new((salt, "preset", i)),
                 egui::Sense::click(),
             )
-            .on_hover_text(format!("{}: {}", preset.name, preset.description));
+            .on_hover_text(format!("{}: {}", preset.name, texts::text(PRESET_KEYS[i])));
         if response.clicked() {
             apply_preset(shape, preset);
         }
@@ -516,7 +522,7 @@ fn draw_shape_editor(
     let id = egui::Id::new((salt, "shape_editor"));
     let (response, points) = edit_param_curve(ui, id, rect, shape, &mapping, &rules);
     paint_wrapped_curve(ui.painter(), plot, &points, offset, &value_to_y);
-    response.on_hover_text(SHAPE_HINT);
+    response.on_hover_text(texts::text("wummsgeber.shape"));
 }
 
 /// `line` (x never decreasing) cut to `lo..=hi`, with points exactly on
@@ -699,23 +705,18 @@ fn draw_trigger_pane(
         ui.spacing_mut().item_spacing.y = PILL_SPACING;
         let audio_mode = find(c, "Trigger Mode").is_some_and(|m| m.value.get() >= 0.5);
         let mode = find(c, "Trigger Mode");
-        let pill = |ui: &mut egui::Ui, value: usize, hover: &'static str| {
+        let pill = |ui: &mut egui::Ui, value: usize, hover: &str| {
             if let Some(ctrl) = mode {
                 let spec = [PillSpec::new(value, TRIGGER_LABELS[value]).with_hover(hover)];
                 control_pills(ui, ctrl, &spec, width);
             }
         };
         ui.horizontal(|ui| {
-            pill(ui, 0, "Duck on every Rate period, locked to the song");
+            pill(ui, 0, texts::text("wummsgeber.trigger.sync"));
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = PILL_SPACING;
-            pill(
-                ui,
-                1,
-                "Duck on each hit in the Sidechain source picked in the bar above (or \
-                 this track's own input, if none is set)",
-            );
+            pill(ui, 1, texts::text("wummsgeber.trigger.audio"));
             if let Some(ctrl) = find(c, "Sensitivity") {
                 let knob = KnobSize::M.px();
                 let (rect, _) = ui.allocate_exact_size(
@@ -735,7 +736,7 @@ fn draw_trigger_pane(
                         KnobSize::M,
                         db_format(1),
                     )
-                    .on_hover_text(SENSITIVITY_HINT);
+                    .on_hover_text(texts::text("wummsgeber.sensitivity"));
                 }
             }
         });
@@ -787,7 +788,7 @@ fn draw_output_pane(
                     KnobSize::M,
                     MIX_FORMAT,
                 )
-                .on_hover_text("How deep the curve's lowest level ducks");
+                .on_hover_text(texts::text("wummsgeber.mix"));
             });
         }
     })
@@ -809,7 +810,13 @@ fn offset_hover(percent: f32, cycle_ms: Option<f32>) -> String {
         Some(ms) => format!("{percent:.1} % · {:.0} ms", percent / 100.0 * ms),
         None => format!("{percent:.1} %"),
     };
-    format!("{OFFSET_HINT}\n{value}")
+    texts::fill(
+        "wummsgeber.offset_value",
+        &[
+            ("offset_hint", &texts::text("wummsgeber.offset")),
+            ("value", &value),
+        ],
+    )
 }
 
 /// The curve's Offset knob (unlabelled; its value shows on hover and
@@ -845,7 +852,7 @@ fn draw_timing_pane(
             .rect;
         let on = snap_enabled(ui.ctx(), salt);
         if button_pill(ui, "Snap", on, row.width())
-            .on_hover_text(SNAP_HINT)
+            .on_hover_text(texts::text("wummsgeber.snap"))
             .clicked()
         {
             set_snap_enabled(ui.ctx(), salt, !on);
@@ -853,10 +860,6 @@ fn draw_timing_pane(
     })
     .0
 }
-
-const LOWS_HINT: &str = "Lows only: duck just the band below Freq, a classic sidechain on the \
-                         bass; the highs pass untouched";
-const LOWS_FREQ_HINT: &str = "Freq: where the low band ends";
 
 /// Lows only and its split frequency; the Freq knob is greyed while the
 /// toggle is off.
@@ -871,7 +874,8 @@ fn draw_lows_pane(
         let on = find(c, "Lows Only").is_some_and(|t| t.value.get() >= 0.5);
         if let Some(ctrl) = find(c, "Lows Only") {
             let width = pill_width_for(ui, &[LOWS_LABEL]);
-            toggle_pill(ui, ctrl, LOWS_LABEL, width).on_hover_text(LOWS_HINT);
+            toggle_pill(ui, ctrl, LOWS_LABEL, width)
+                .on_hover_text(texts::text("wummsgeber.lows_only"));
         }
         widget_state_scope(ui, WidgetState::active_if(on), |ui| {
             ui.horizontal(|ui| {
@@ -884,7 +888,7 @@ fn draw_lows_pane(
                         KnobSize::M,
                         KnobFormat::Frequency,
                     )
-                    .on_hover_text(LOWS_FREQ_HINT);
+                    .on_hover_text(texts::text("wummsgeber.lows_freq"));
                 }
             });
         });
@@ -1684,8 +1688,8 @@ mod shape_editor_tests {
     fn the_offset_hover_shows_percent_and_milliseconds() {
         let ms = cycle_ms(&probe_controls(), 120.0).unwrap();
         assert_eq!(ms, 500.0, "1/4 at 120 bpm");
-        assert!(offset_hover(12.5, Some(ms)).ends_with("12.5 % · 62 ms"));
-        assert!(offset_hover(12.5, None).ends_with("12.5 %"));
+        assert!(offset_hover(12.5, Some(ms)).contains("12.5 % · 62 ms"));
+        assert!(offset_hover(12.5, None).contains("12.5 %"));
         assert_eq!(cycle_ms(&probe_controls(), 0.0), None);
     }
 
@@ -1847,13 +1851,24 @@ mod shape_editor_tests {
         }
     }
 
-    /// `SHAPE_HINT`'s separator must be in egui's bundled font
+    /// The Offset hover's `·` separator must be in egui's bundled font
     /// (`StyleGuideAndTips.md` section 2).
     #[test]
     fn the_hint_separator_has_a_glyph() {
         let ctx = crate::fonts::context();
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
         assert!(ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::default(), '·')));
+    }
+
+    /// Each preset's hover text key is its name, and the crate's presets are all listed.
+    #[test]
+    fn every_preset_has_its_hover_text_under_its_name() {
+        for (preset, key) in PRESETS.iter().zip(PRESET_KEYS) {
+            assert_eq!(
+                key,
+                format!("wummsgeber.preset.{}", preset.name.to_lowercase())
+            );
+        }
     }
 }
 

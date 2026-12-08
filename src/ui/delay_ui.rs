@@ -29,6 +29,7 @@ use super::widgets::{
 };
 use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
+use crate::texts;
 
 /// Mirrors the plugin's `DIVISIONS` table (a cdylib can't be imported);
 /// never reorder without reordering it there too.
@@ -201,8 +202,6 @@ fn time_knob(
 fn ping_pong_pill_width(ui: &egui::Ui) -> f32 {
     2.0 * feedback_column_width() + ui.spacing().item_spacing.x
 }
-const PING_PONG_HOVER: &str =
-    "Echoes bounce left and right, starting on the side with more feedback";
 
 /// `min_height`: forced to the Time pane's height.
 fn draw_feedback_pane(
@@ -214,7 +213,7 @@ fn draw_feedback_pane(
     titled_pane(ui, "Feedback", min_height, None, |ui| {
         if let Some(ctrl) = find(c, "Ping-Pong") {
             toggle_pill(ui, ctrl, "Ping-Pong", ping_pong_pill_width(ui))
-                .on_hover_text(PING_PONG_HOVER);
+                .on_hover_text(texts::text("delay.ping_pong"));
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Feedback L") {

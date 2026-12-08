@@ -8,6 +8,7 @@ use eframe::egui;
 
 use super::{MeterBridgeAction, MeterBridgeView};
 use crate::meter_bridge::{LoudnessReadings, SideReadings};
+use crate::texts;
 use crate::ui::widgets::{button_pill, level_bar, text_width_in_font, BarColour};
 
 const ROW_HEIGHT: f32 = 16.0;
@@ -215,7 +216,7 @@ fn draw_bars(ui: &mut egui::Ui, view: &MeterBridgeView, width: f32, bar_height: 
                 tick,
                 BarColour::Solid(colour),
             )
-            .on_hover_text("Short-term loudness, -36 to 0 LUFS; the line is the integrated value");
+            .on_hover_text(texts::text("meter_bridge.short_term"));
         }
     });
 }

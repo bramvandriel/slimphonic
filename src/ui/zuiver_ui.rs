@@ -26,6 +26,7 @@ use super::widgets::{text_width, KNOB_SPACING};
 use crate::effects;
 use crate::effects::find_control as find;
 use crate::plugin_readouts::ZuiverReadout;
+use crate::texts;
 
 /// The keyboard: one octave from C4, so a key's pitch class is its note minus the first.
 const FIRST_KEY: u8 = 60;
@@ -303,16 +304,13 @@ fn draw_source_pills(ui: &mut egui::Ui, c: &[effects::EffectControl]) -> Option<
     let midi = find(c, "MIDI")?;
     let mut action = None;
     ui.vertical(|ui| {
-        let fixed = control_choice_pill(ui, midi, 0, FIXED_LABEL, width).on_hover_text(
-            "The keyboard's notes are the targets. Right-click: back to the song's key",
-        );
+        let fixed = control_choice_pill(ui, midi, 0, FIXED_LABEL, width)
+            .on_hover_text(texts::text("zuiver.fixed"));
         if fixed.secondary_clicked() {
             action = Some(ZuiverAction::FromSong);
         }
-        control_choice_pill(ui, midi, 1, FROM_MIDI_LABEL, width).on_hover_text(
-            "The notes played into this effect are the targets while they are held, and for \
-             the Linger time after. With nothing played, nothing is corrected",
-        );
+        control_choice_pill(ui, midi, 1, FROM_MIDI_LABEL, width)
+            .on_hover_text(texts::text("zuiver.from_midi"));
     });
     action
 }
@@ -324,13 +322,11 @@ fn draw_keyboard(ui: &mut egui::Ui, salt: usize, view: &ZuiverView) -> Vec<Zuive
     let target = ui.visuals().selection.bg_fill;
     let played = crate::theme::palette().midi_clip_fill;
     let tint = |note: u8| key_tint(view, note, target, played);
-    let hint = if view.midi_on {
-        "The keys lit are the notes played into this effect: held, lingering or latched. They \
-         are the targets; the keyboard cannot be clicked. Choose Fixed to set the notes"
+    let hint = texts::text(if view.midi_on {
+        "zuiver.keyboard.from_midi"
     } else {
-        "Click a key to turn its note on or off, right-click to take it out. Lit keys are the \
-         notes the voice is pulled to."
-    };
+        "zuiver.keyboard.fixed"
+    });
     let out = equal_column_piano(
         ui,
         egui::Id::new((salt, "zuiver_keyboard")),
@@ -406,13 +402,10 @@ fn draw_semitone_row(ui: &mut egui::Ui, view: &ZuiverView) {
         ui.id().with("zuiver_semitone_row"),
         egui::Sense::hover(),
     )
-    .on_hover_text(
-        "Twelve equal steps, one per note, all octaves folded. The grey triangle is the pitch \
-         heard; the bright one is where Zuiver holds the voice now",
-    );
+    .on_hover_text(texts::text("zuiver.scale_row"));
 }
 
-/// One knob of the panel for the param `name`, labelled `label`, with its hover text. A
+/// One knob of the panel for the param `name`, labelled `label`, with the hover text `hover` keys. A
 /// `bipolar` one is drawn from its centre, like Pan.
 fn knob(
     ui: &mut egui::Ui,
@@ -437,7 +430,7 @@ fn knob(
         dynamics_knob_sized(ui, c, salt, name, label, KNOB, format, column)
     };
     if let Some(response) = response {
-        response.on_hover_text(hover);
+        response.on_hover_text(texts::text(hover));
     }
 }
 
@@ -453,10 +446,7 @@ fn draw_notes_knobs(
         salt,
         ("Glide", "Glide"),
         GLIDE_FORMAT,
-        "Glide: the time the voice takes to reach the note, to cover 95% of the way: higher \
-         is slower. 0 is the hard-tune sound, which is Fast mode's: Precise smears changes \
-         shorter than about 21 ms and, from Glide 10 ms up, takes at least 83 ms for a semitone (at 0 \
-         it has no limit)",
+        "zuiver.glide",
         false,
     );
     knob(
@@ -465,13 +455,13 @@ fn draw_notes_knobs(
         salt,
         ("Amount", "Amount"),
         PERCENT_FORMAT,
-        "Amount: the share of the correction applied",
+        "zuiver.amount",
         false,
     );
     widget_state_scope_why(
         ui,
         WidgetState::active_if(view.midi_on),
-        "Linger only acts on played notes: choose From midi",
+        texts::text("zuiver.linger_inactive"),
         |ui| {
             knob(
                 ui,
@@ -479,8 +469,7 @@ fn draw_notes_knobs(
                 salt,
                 ("Linger", "Linger"),
                 LINGER_FORMAT,
-                "Linger: how long a released MIDI note stays a target, in milliseconds. At \
-                 the top, Latch: the last chord stays until the next note",
+                "zuiver.linger",
                 false,
             );
         },
@@ -503,9 +492,12 @@ fn draw_mode_pane(
     let outer = titled_pane_inner_width(ui, "Mode", content) + pane_horizontal_margins();
     titled_pane(ui, "Mode", slot.height, Some(outer), |ui| {
         if let Some(mode) = find(c, "Mode") {
-            let hover = format!(
-                "Fast: to sing through, about {FAST_LATENCY_MS} ms. Precise: for a recorded \
-                 vocal, about {PRECISE_LATENCY_MS} ms; note changes take at least about 83 ms from Glide 10 ms up (none below). A change restarts the plugin."
+            let hover = texts::fill(
+                "zuiver.mode",
+                &[
+                    ("fast_ms", &FAST_LATENCY_MS),
+                    ("precise_ms", &PRECISE_LATENCY_MS),
+                ],
             );
             ui.horizontal(|ui| {
                 control_choice_pill(ui, mode, 0, "Fast", width).on_hover_text(&hover);
@@ -530,23 +522,9 @@ fn draw_character_pane(
     slot: PaneSlot,
 ) -> egui::Rect {
     let rows: [(&str, &str); 3] = [
-        (
-            "Humanize",
-            "Humanize: on a note held past 150 ms, Glide slows down, up to four times slower \
-             at 100%",
-        ),
-        (
-            "Vibrato",
-            "Vibrato: how much of the sung vibrato is kept around the corrected centre. 0 %: the \
-             pitch is pulled fully to the note; raise it to keep your vibrato",
-        ),
-        (
-            "Hold",
-            "Hold: how firmly a note is kept before the next one takes over (up to 45 cents \
-             of hysteresis). A voice off its note by less than the dead zone (up to 25 \
-             cents) is left alone, one off by twice the zone or more is fully corrected, \
-             and in between it is corrected a little more the further off it is",
-        ),
+        ("Humanize", "zuiver.humanize"),
+        ("Vibrato", "zuiver.vibrato"),
+        ("Hold", "zuiver.hold"),
     ];
     let labels = rows.map(|(name, _)| name);
     let row_width = label_knob_row_width(ui, &labels, ROW_KNOB);
@@ -558,8 +536,7 @@ fn draw_character_pane(
                 salt,
                 ("Voice", "Voice"),
                 VOICE_FORMAT,
-                "Voice: the formant only, the pitch is unchanged. -3 deeper, +3 lighter, +5 \
-                 smaller (-6 to +6 semitones). The middle is the voice as sung",
+                "zuiver.voice",
                 true,
             );
             ui.add_space(VOICE_ROWS_GAP);
@@ -578,7 +555,7 @@ fn draw_character_pane(
                         row_width,
                         false,
                     );
-                    response.on_hover_text(hover);
+                    response.on_hover_text(texts::text(hover));
                 }
             });
         });

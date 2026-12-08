@@ -21,22 +21,17 @@ use super::widgets::{
     PILL_SPACING,
 };
 use crate::effects;
+use crate::texts;
 
 const TYPE_LABELS: [&str; 3] = ["Classic", "Ensemble", "Wide"];
-const TYPE_HELP: [&str; 3] = [
-    "Classic: a slow, Juno-style chorus.",
-    "Ensemble: three voices with a string-machine shimmer.",
-    "Wide: widens with little audible wobble.",
-];
-const RATE_HELP: &str =
-    "Rate: how fast the chorus sweeps; with Sync on, the length of one sweep in note values.";
-const DEPTH_HELP: &str = "Depth: how far the sweep bends the pitch.";
-const WIDTH_HELP: &str = "Width: stereo width of the chorused signal.";
-const LOW_CUT_HELP: &str = "Low cut: keeps the bass out of the chorus so it stays tight.";
-const HIGH_CUT_HELP: &str = "High cut: softens the top of the chorused signal.";
-const COLOUR_HELP: &str = "Colour: soft saturation and darkening of the chorused signal only.";
-const MIX_HELP: &str =
-    "Mix: 50 % is the full chorus; 100 % is the chorused signal alone, for a send.";
+const TYPE_HELP: [&str; 3] = ["chorus.classic", "chorus.ensemble", "chorus.wide"];
+const RATE_HELP: &str = "chorus.rate";
+const DEPTH_HELP: &str = "chorus.depth";
+const WIDTH_HELP: &str = "chorus.width";
+const LOW_CUT_HELP: &str = "chorus.low_cut";
+const HIGH_CUT_HELP: &str = "chorus.high_cut";
+const COLOUR_HELP: &str = "chorus.colour";
+const MIX_HELP: &str = "chorus.mix";
 
 const RATE_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 2,
@@ -117,7 +112,7 @@ fn percent_knob(
             PERCENT_FORMAT,
             L_KNOB_COLUMN_FACTOR,
         )
-        .on_hover_text(help);
+        .on_hover_text(texts::text(help));
     }
 }
 
@@ -138,7 +133,9 @@ fn draw_chorus_pane(
                 .iter()
                 .zip(TYPE_HELP)
                 .enumerate()
-                .map(|(value, (label, help))| PillSpec::new(value, label).with_hover(help))
+                .map(|(value, (label, help))| {
+                    PillSpec::new(value, label).with_hover(texts::text(help))
+                })
                 .collect();
             control_pill_row(ui, kind, &pills, width, PILL_SPACING);
         }
@@ -158,7 +155,7 @@ fn draw_chorus_pane(
                 column_width: l_knob_column_width(),
             };
             param_rate_control(ui, (salt, "rate"), "Rate", rate, division, synced, &look)
-                .on_hover_text(RATE_HELP);
+                .on_hover_text(texts::text(RATE_HELP));
             percent_knob(ui, c, ("Depth", (salt, "depth"), DEPTH_HELP));
             percent_knob(ui, c, ("Width", (salt, "width"), WIDTH_HELP));
         });
@@ -209,7 +206,7 @@ fn draw_tone_rows(
                     row,
                     false,
                 );
-                response.on_hover_text(help);
+                response.on_hover_text(texts::text(help));
                 Some(rect)
             })
             .collect()

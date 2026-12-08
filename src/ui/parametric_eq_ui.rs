@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 use crate::effects::{EffectControl, SpectrumTap, TapLayout};
-use crate::{name_color, theme};
+use crate::{name_color, texts, theme};
 use biquad::{FilterKind, FilterParams};
 
 use super::panel_probe::{probe_controls_from, PerScale};
@@ -1530,10 +1530,6 @@ fn band_label_column(ui: &mut egui::Ui, band: usize, kind: BandType) {
     );
 }
 
-const CHANNEL_HINT: &str = "Stereo: the band filters both sides alike. Mid: only what left and right share. Side: only their difference.";
-const MID_GAIN_HINT: &str = "Level of what left and right share.";
-const SIDE_GAIN_HINT: &str = "Level of the difference between left and right: the stereo width.";
-
 /// The selected band's control row: "Band N", a Type knob whose title
 /// is the current type, a Channel knob (Stereo, Mid, Side), a Slope knob (Low/High Pass only, its column
 /// kept so the row doesn't reflow) titled with the current slope, then
@@ -1586,7 +1582,7 @@ fn draw_band_readout(
                     KnobFormat::StepLabels(&CHANNEL_LABELS),
                 )
             })
-            .on_hover_text(CHANNEL_HINT);
+            .on_hover_text(texts::text("eq.channel"));
 
             let slope_control = band_control(controls, band, SLOT_SLOPE);
             let slope_label = SLOPE_LABELS[values.slope_stages.min(SLOPE_LABELS.len() - 1)];
@@ -1654,8 +1650,8 @@ fn draw_band_readout(
                 // Right to left: Out sits far right, Mid and Side before it.
                 for (label, index, hint) in [
                     ("Out", PARAM_OUTPUT_GAIN_INDEX, None),
-                    ("Side", PARAM_SIDE_GAIN_INDEX, Some(SIDE_GAIN_HINT)),
-                    ("Mid", PARAM_MID_GAIN_INDEX, Some(MID_GAIN_HINT)),
+                    ("Side", PARAM_SIDE_GAIN_INDEX, Some("eq.side_gain")),
+                    ("Mid", PARAM_MID_GAIN_INDEX, Some("eq.mid_gain")),
                 ] {
                     let knob = labeled_column(ui, label, BAND_KNOB_WIDTH_FACTOR, |ui| {
                         knob_control_ui(
@@ -1667,7 +1663,7 @@ fn draw_band_readout(
                         )
                     });
                     if let Some(hint) = hint {
-                        knob.on_hover_text(hint);
+                        knob.on_hover_text(texts::text(hint));
                     }
                 }
             });

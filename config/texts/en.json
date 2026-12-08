@@ -623,5 +623,109 @@
   },
   "note_selector": {
     "step": "Click to type a note, or drag or scroll to step through the notes"
+  },
+  "compressor": {
+    "ignore_bass": "Stops the bass and kick from pumping the rest of the mix."
+  },
+  "gate": {
+    "low_cut": "Low cut: the gate ignores bass bleed and rumble. Only the detector is filtered, not the sound.",
+    "high_cut": "High cut: the gate ignores cymbal and hi-hat bleed. Only the detector is filtered, not the sound."
+  },
+  "limiter": {
+    "auto_release": "Auto release: quick after hits, slower on held sounds.",
+    "true_peak": "True Peak: catches overs between samples, for a little CPU.",
+    "delta_monitor": "Delta Monitor: listen to only what's being removed",
+    "match": "Takes the Gain off again at the output, so you hear the limiting and not the loudness.",
+    "gain": "Pushes the signal into the limiter. Louder and denser the further you turn it."
+  },
+  "meter_bridge": {
+    "width": "Width: 0 is mono; higher reads wider.",
+    "correlation": "Correlation: +1 is mono, 0 is wide, below 0 cancels in mono",
+    "short_term": "Short-term loudness, -36 to 0 LUFS; the line is the integrated value"
+  },
+  "eq": {
+    "channel": "Stereo: both sides. Mid: only the centre. Side: only the stereo difference.",
+    "mid_gain": "Level of what left and right share.",
+    "side_gain": "Level of the difference between left and right: the stereo width."
+  },
+  "saturation": {
+    "custom_character": "A curve you draw yourself, in the view below",
+    "custom_curve": "Drag points, double-click to add, right-click to remove, drag the line to bend.",
+    "punish": "A fixed extra chunk of drive, for when Drive alone isn't enough"
+  },
+  "transient_shaper": {
+    "transient_length": "Transient length: how long a rise still counts as a hit",
+    "tail_length": "Tail length: how long after a hit the sound counts as tail",
+    "sensitivity": "Sensitivity: treats quiet hits more like loud ones",
+    "low_band_freq": "Low band freq: where the low band starts",
+    "transient_gain": "Transient gain: boost (+) or tame (-) each attack, the same at any level.",
+    "tail_gain": "Tail gain: holds the decay up (+) or pushes it down (-)",
+    "bite_round": "Bite (-) to Round (+): bends how the transient gain is applied, from sharp to soft",
+    "drop_fade": "Drop (-) to Fade (+): bends how the tail gain is applied, from abrupt to rounded",
+    "low_band_share": "Low band share: how much of the shaping, up or down, reaches the low band. 0% untouched",
+    "drive": "Drive: warmth added to the shaped sound, level-matched so it never just gets louder",
+    "mix": "Mix: blends the shaped sound with the dry input.",
+    "output": "Output: the final level, -12 to +12 dB",
+    "auto_level": "Auto level: keeps loudness steady, so the gains change the shape, not the level.",
+    "ceiling": "Ceiling: a soft ceiling at 0 dBFS starting at -6 dB. A safety net, not a limiter"
+  },
+  "wummsgeber": {
+    "shape": "Drag points, double-click to add, right-click to remove, drag the line to bend. Alt: off the grid.",
+    "snap": "Snap points to the grid: the song's grid in Sync, sixteenths of the cycle in Audio. Alt: free.",
+    "offset": "Offset: plays the curve, and moves the grid under it, later by this part of the cycle",
+    "offset_value": "{offset_hint} Now {value}.",
+    "trigger": {
+      "sync": "Duck on every Rate period, locked to the song",
+      "audio": "Duck on each hit of the Sidechain source (or this track's own input)."
+    },
+    "sensitivity": "Sensitivity: how loud a hit must be to trigger (the level it must cross)",
+    "mix": "How deep the curve's lowest level ducks",
+    "lows_only": "Lows only: duck just the bass below Freq; the highs pass untouched.",
+    "lows_freq": "Freq: where the low band ends",
+    "preset": {
+      "classic": "All-rounder: ducks hard on the beat, back up by 40 %.",
+      "pump": "The obvious EDM pump: full duck on the kick, back up just before the next one.",
+      "comp": "Natural, less obvious pumping, like a compressor's release.",
+      "glue": "Subtle breathing for pads, synth buses and reverb returns: never below 60 %.",
+      "tight": "Clears just the kick's attack: no audible pumping in a dense mix.",
+      "sub": "For sub bass: stays down through the kick's body, so the low end never clashes.",
+      "roll": "Trance rolling bass: a steady rise across the whole beat, swelling toward the next kick",
+      "gate": "On/off chop, open on the offbeat: trance gates, offbeat pads and hats. Mix up for a full cut.",
+      "swell": "Reverse 'suction': quiet after the beat, swelling into the next. Synths, noise, risers.",
+      "decay": "Keeps the hit, then fades it: trims kick and percussion tails."
+    }
+  },
+  "zuiver": {
+    "fixed": "The keyboard's notes are the targets. Right-click: back to the song's key",
+    "from_midi": "Notes you play into Zuiver are the targets, held plus Linger. Play nothing: no correction.",
+    "keyboard": {
+      "from_midi": "Lit keys are the notes played in: the targets. Choose Fixed to set notes by hand.",
+      "fixed": "Click keys to set the notes the voice is pulled to; right-click to remove one."
+    },
+    "scale_row": "Grey triangle: the pitch you sing. Bright: where Zuiver holds it now.",
+    "glide": "Glide: how fast the voice reaches the note. 0 is the hard-tune sound; higher is smoother.",
+    "amount": "Amount: the share of the correction applied",
+    "linger": "Linger: how long a released note stays a target. At the top, Latch holds the last chord.",
+    "linger_inactive": "Linger only acts on played notes: choose From midi",
+    "mode": "Fast: to sing through, about {fast_ms} ms. Precise: for recorded vocals, about {precise_ms} ms. Restarts the plugin.",
+    "humanize": "Humanize: on a note held past 150 ms, Glide slows down, up to four times slower at 100%",
+    "vibrato": "Vibrato: how much of your vibrato survives. 0 % pulls fully to the note.",
+    "hold": "Hold: how firmly a note sticks before the next takes over. Small drifts stay untouched.",
+    "voice": "Voice: formant only, pitch unchanged. -3 deeper, +3 lighter, +5 smaller. Middle: as sung."
+  },
+  "chorus": {
+    "classic": "Classic: a slow, Juno-style chorus.",
+    "ensemble": "Ensemble: three voices with a string-machine shimmer.",
+    "wide": "Wide: widens with little audible wobble.",
+    "rate": "Rate: how fast the chorus sweeps; with Sync on, the length of one sweep in note values.",
+    "depth": "Depth: how far the sweep bends the pitch.",
+    "width": "Width: stereo width of the chorused signal.",
+    "low_cut": "Low cut: keeps the bass out of the chorus so it stays tight.",
+    "high_cut": "High cut: softens the top of the chorused signal.",
+    "colour": "Colour: soft saturation and darkening of the chorused signal only.",
+    "mix": "Mix: 50 % is the full chorus; 100 % is the chorused signal alone, for a send."
+  },
+  "delay": {
+    "ping_pong": "Echoes bounce left and right, starting on the side with more feedback"
   }
 }

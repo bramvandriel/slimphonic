@@ -30,6 +30,7 @@ use super::widgets::{
 };
 use crate::effects;
 use crate::effects::find_control as find;
+use crate::texts;
 use dynamics_core::{amount_to_ratio, GainMode};
 
 /// The Compressor's own reasonable dB span for the transfer-curve
@@ -207,10 +208,8 @@ fn draw_sidechain_pane(
     titled_pane_in_state(ui, "Sidechain", state, height, None, |ui| {
         let ignore_bass = find(c, IGNORE_BASS_LABEL);
         if let Some(ctrl) = ignore_bass {
-            toggle_pill(ui, ctrl, IGNORE_BASS_LABEL, width).on_hover_text(
-                "Keep the detector from hearing below Bass freq, so a bass line or a \
-                 kick doesn't pump the rest of the mix",
-            );
+            toggle_pill(ui, ctrl, IGNORE_BASS_LABEL, width)
+                .on_hover_text(texts::text("compressor.ignore_bass"));
         }
         let on = ignore_bass.is_some_and(|ctrl| ctrl.value.get() >= 0.5);
         on_floor(ui, salt, |ui, salt| {

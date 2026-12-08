@@ -18,6 +18,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::effects::find_control as find;
+use crate::texts;
 use waveshaping::{Waveshaper, CUSTOM_CURVE_MAX_POINTS, CUSTOM_CURVE_MIN_POINTS};
 
 use super::automation_ui::{paint_curve, CurveEditRules, CurveMapping, EndPointTimes};
@@ -45,8 +46,6 @@ const MIN_WAVEFORM_WIDTH: f32 = 100.0;
 const PLOT_INSET: f32 = 6.0;
 /// The closest two Custom points may be dragged together, in input units.
 const MIN_POINT_GAP: f32 = 0.01;
-const CUSTOM_HINT: &str =
-    "Drag a point · double-click the line to add · right-click to remove · drag the line to bend";
 
 /// The Character band, in param-value order. "Custom" (47 px measured)
 /// is the widest label; `band_pill_width` must fit it.
@@ -160,7 +159,7 @@ fn draw_character_band(ui: &mut egui::Ui, ctrl: &effects::EffectControl, width: 
     let pill_width = band_pill_width(width, CHARACTER_LABELS.len());
     let mut pills = indexed_pills(&CHARACTER_LABELS);
     pills[CUSTOM_CHARACTER as usize] =
-        pills[CUSTOM_CHARACTER as usize].with_hover("A curve you draw yourself, in the view below");
+        pills[CUSTOM_CHARACTER as usize].with_hover(texts::text("saturation.custom_character"));
     ui.spacing_mut().item_spacing.x = PILL_SPACING;
     control_pills(ui, ctrl, &pills, pill_width);
 }
@@ -304,7 +303,7 @@ fn draw_custom_curve(
     };
     let (response, points) = edit_param_curve(ui, id, rect, curve, &mapping, &rules);
     paint_curve(ui.painter(), &points, &time_to_x, &value_to_y);
-    response.on_hover_text(CUSTOM_HINT);
+    response.on_hover_text(texts::text("saturation.custom_curve"));
 }
 
 /// The standard toggle pill for a 0/1 param, `width` wide but never
@@ -406,13 +405,7 @@ fn draw_character_pane(
             // As wide as the heading and the knobs above: the pane's
             // content width so far.
             let width = ui.min_rect().width();
-            toggle_pill(
-                ui,
-                ctrl,
-                "Punish",
-                "A fixed extra chunk of drive, for when Drive alone isn't enough",
-                width,
-            );
+            toggle_pill(ui, ctrl, "Punish", texts::text("saturation.punish"), width);
         }
     })
     .0

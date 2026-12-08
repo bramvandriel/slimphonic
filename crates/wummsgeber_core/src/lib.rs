@@ -27,8 +27,6 @@ pub const MIN_SHAPE_POINTS: usize = 2;
 #[derive(Clone, Copy, Debug)]
 pub struct ShapePreset {
     pub name: &'static str,
-    /// When to reach for it, one line, for the panel's hover text.
-    pub description: &'static str,
     pub points: &'static [(f32, f32, f32)],
 }
 
@@ -39,8 +37,6 @@ pub struct ShapePreset {
 pub const PRESETS: [ShapePreset; 10] = [
     ShapePreset {
         name: "Classic",
-        description: "All-rounder: ducks almost fully right after the beat, then an \
-                      S-shaped rise back to unity by 40 %",
         points: &[
             (0.00, 20.0, -0.3),
             (0.06, 2.0, 0.5),
@@ -52,8 +48,6 @@ pub const PRESETS: [ShapePreset; 10] = [
     },
     ShapePreset {
         name: "Pump",
-        description: "The obvious EDM pump: full duck on the kick, a slow-then-fast \
-                      rise, back at unity a sixteenth before the next kick",
         points: &[
             (0.00, 0.0, 0.0),
             (0.04, 0.0, 0.5),
@@ -64,8 +58,6 @@ pub const PRESETS: [ShapePreset; 10] = [
     },
     ShapePreset {
         name: "Comp",
-        description: "Like a compressor's release: fast out of the duck, easing into \
-                      unity. Natural, less obvious pumping",
         points: &[
             (0.00, 0.0, -0.6),
             (0.60, 100.0, 0.0),
@@ -75,8 +67,6 @@ pub const PRESETS: [ShapePreset; 10] = [
     },
     ShapePreset {
         name: "Glue",
-        description: "Subtle breathing for pads, synth buses and reverb returns: never \
-                      below 60 %, a few dB you feel rather than hear",
         points: &[
             (0.00, 60.0, -0.4),
             (0.35, 100.0, 0.0),
@@ -86,8 +76,6 @@ pub const PRESETS: [ShapePreset; 10] = [
     },
     ShapePreset {
         name: "Tight",
-        description: "Clears only the kick's transient, back by 18 %: bass and busy \
-                      parts in a dense mix, with no audible pumping",
         points: &[
             (0.00, 0.0, 0.0),
             (0.02, 0.0, -0.5),
@@ -98,8 +86,6 @@ pub const PRESETS: [ShapePreset; 10] = [
     },
     ShapePreset {
         name: "Sub",
-        description: "For sub bass: stays down through the kick's body, then a slow \
-                      S-shaped fade up, so the low end never clashes",
         points: &[
             (0.00, 0.0, 0.0),
             (0.12, 0.0, 0.5),
@@ -111,8 +97,6 @@ pub const PRESETS: [ShapePreset; 10] = [
     },
     ShapePreset {
         name: "Roll",
-        description: "Trance rolling bass: a steady rise across the whole beat, \
-                      swelling toward the next kick",
         points: &[
             (0.00, 0.0, 0.0),
             (0.02, 0.0, 0.0),
@@ -123,8 +107,6 @@ pub const PRESETS: [ShapePreset; 10] = [
     },
     ShapePreset {
         name: "Gate",
-        description: "On/off chop, shut on the beat and open on the offbeat: trance \
-                      gates, offbeat pads and hats (turn Mix up for a full cut)",
         points: &[
             (0.00, 0.0, 0.0),
             (0.48, 0.0, 0.0),
@@ -135,8 +117,6 @@ pub const PRESETS: [ShapePreset; 10] = [
     },
     ShapePreset {
         name: "Swell",
-        description: "Reverse sidechain 'suction': quiet after the beat, then swelling \
-                      hard into the next one. Synths, noise, risers",
         points: &[
             (0.00, 0.0, 0.0),
             (0.25, 0.0, 0.7),
@@ -146,8 +126,6 @@ pub const PRESETS: [ShapePreset; 10] = [
     },
     ShapePreset {
         name: "Decay",
-        description: "Keeps the hit, then fades it away: trims kick and percussion \
-                      tails, or gives an appear-and-decay reverse pump",
         points: &[
             (0.00, 100.0, 0.0),
             (0.10, 100.0, -0.5),
@@ -676,7 +654,6 @@ mod tests {
         let mut names = std::collections::HashSet::new();
         for preset in PRESETS {
             assert!(names.insert(preset.name), "duplicate {}", preset.name);
-            assert!(!preset.description.is_empty());
             let points = preset.points;
             assert!(
                 (MIN_SHAPE_POINTS..=MAX_SHAPE_POINTS).contains(&points.len()),
