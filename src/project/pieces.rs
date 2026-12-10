@@ -395,9 +395,6 @@ pub struct Machine {
     pub links: Vec<ControllerLinkData>,
     /// The tempo row's own view; `None` while the row is hidden and empty.
     pub tempo_row: Option<TempoRowView>,
-    /// Whether the sections lane is shown.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sections_shown: bool,
     pub tracks: Vec<TrackMachine>,
 }
 
@@ -444,7 +441,6 @@ impl Default for Machine {
             loop_range: None,
             links: Vec::new(),
             tempo_row: None,
-            sections_shown: false,
             tracks: Vec::new(),
         }
     }

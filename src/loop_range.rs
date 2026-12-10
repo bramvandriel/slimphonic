@@ -98,6 +98,9 @@ impl PlacedClip for LoopRange {
 pub(crate) struct SongLoop {
     pub range: Option<LoopRange>,
     pub enabled: bool,
+    /// The range as it was when the current range gesture began
+    /// (`begin_loop_range_edit`), `None` outside one.
+    pub edit_before: Option<Option<LoopRange>>,
 }
 
 impl Default for SongLoop {
@@ -105,6 +108,7 @@ impl Default for SongLoop {
         Self {
             range: None,
             enabled: true,
+            edit_before: None,
         }
     }
 }

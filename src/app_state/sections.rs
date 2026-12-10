@@ -1,5 +1,5 @@
 //! The song's sections (`sections.rs`) in the session: the list (saved, undone), the selected
-//! one and whether the lane is shown (saved with this machine's view, not an undo step).
+//! one.
 
 use crate::sections::Section;
 
@@ -8,7 +8,6 @@ pub(crate) struct Sections {
     /// Sorted by start, never overlapping.
     pub(crate) list: Vec<Section>,
     pub(crate) selected: Option<u64>,
-    pub(crate) shown: bool,
 }
 
 impl Sections {

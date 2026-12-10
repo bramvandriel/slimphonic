@@ -1488,9 +1488,6 @@ struct SlimphonicApp {
     /// Where Play starts and Stop returns (transport state: not saved,
     /// not undoable).
     transport_start: loop_range::TransportStart,
-    /// The range as it was when the current range gesture began
-    /// (`begin_loop_range_edit`), `None` outside one.
-    loop_range_edit_before: Option<Option<loop_range::LoopRange>>,
 
     tracks: Vec<Track>,
     /// The shared automation-clip library.
@@ -1648,7 +1645,7 @@ struct SlimphonicApp {
     tracks_view: app_state::TracksView,
     /// The tempo row: its clips, height and the compiled map (`app_tempo_row.rs`).
     tempo_row: app_state::TempoRowState,
-    /// The song's named sections, the selected one and the lane's flag (`app_sections.rs`).
+    /// The song's named sections, the selected one (`app_sections.rs`).
     sections: app_state::Sections,
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
@@ -1796,7 +1793,6 @@ impl SlimphonicApp {
             playhead_beats: 0.0,
             song_loop: loop_range::SongLoop::default(),
             transport_start: loop_range::TransportStart::default(),
-            loop_range_edit_before: None,
             tracks: Vec::new(),
             automation_library: Vec::new(),
             pending_track_removal: Vec::new(),

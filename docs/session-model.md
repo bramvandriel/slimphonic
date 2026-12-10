@@ -26,7 +26,7 @@ Paths are relative to `src/`.
 | `app_tempo_menu/tests.rs` | Test-only: the menu, Tap and the field through the real top bar. |
 | `app_tempo_row/tests.rs` | Test-only: the song map, the placement rule, undo, save and load and a bad file for the tempo row. |
 | `app_sections.rs` | The song's sections in the session: add at a beat, rename, set placement through the clamp, colour, remove, select; each one undo step. |
-| `app_sections/tests.rs` | Test-only: undo and redo of every action, the dangling selection, selecting against clips, save and reopen, a bad file. |
+| `app_sections/tests.rs` | Test-only: undo and redo of every action, the dangling selection, save and reopen, a bad file. |
 | `sections.rs` | Named song sections: spans on the shared placement, never overlapping; `section_at`, `create_span`, the neighbour clamp `clamp_edit`, the load rule `keep_usable`. |
 | `sections/tests.rs` | Test-only: the rules tables. |
 | `app_state.rs` | The `SlimphonicApp` state groups, one struct per concern, re-exported from `app_state/`. |
@@ -65,7 +65,7 @@ Paths are relative to `src/`.
 | `app_state/tracks_view.rs` | `TracksView`: the Tracks pane's scroll, zoom, follow mode (saved with the project), the shared row layout and the selected clip's rect. |
 | `app_state/link_state.rs` | `LinkState`: Ableton Link on or off, the session factory (a test hands in a `FakeLink`), and what the poll remembers between frames: block serial, dropped-stamp log, the align's reference pair (`AlignRefs`), the waiting `Launch` and its progress, Start Stop Sync's wanted and applied state, the echo guard (`announced`, `seen_playing`). |
 | `app_state/tempo_row.rs` | `TempoRowState`: the tempo row's instances and height (saved, in undo snapshots), `shown` (saved, not undone), `from_outside` and `external_bpm` (the tempo a MIDI clock or Ableton Link sets), the phase lock's trim and the compiled-map cache. |
-| `app_state/sections.rs` | `Sections`: the list (saved, in undo snapshots), the selected one, `shown` (saved with the machine, not undone). |
+| `app_state/sections.rs` | `Sections`: the list (saved, in undo snapshots), the selected one. |
 | `app_state/track_view.rs` | `TrackView`: one `Track`'s per-frame GUI state (editor window, embedded native GUI, wrapper tab, held test notes, waveform cache, meter peak holds); never saved, never in an undo snapshot; `Track.view` is its last field so the native GUI drops after the engine handle. |
 | `app_state/hardware_buses.rs` | `HardwareBuses`: the extra-output slots of the Audio Output Buses (never reused), a running `NoteSender` per MIDI Output Bus, the hardware last published and the cached MIDI port list. |
 | `app_bus_hardware.rs` | A Bus given hardware (`Track::hardware`: kind, signal, port) in the Bus window (`ui/bus_window.rs`): the types, `PortLists`, `apply_bus_action` (one undo step, in `TrackSnap`), the project record `Sound::hardware` (`BusHardwareData`, absent for a plain Bus; a record on a non-Bus or a port that cannot be right is dropped with a `LoadWarnings` line, a port the hardware no longer offers stays as saved with one line naming the Bus). It also publishes the Buses to the engine: `sync_hardware_buses` (each frame, on a change) gives the stream the Audio Output Buses' extra outputs and starts a `NoteSender` per MIDI Output Bus, and an Input Bus's pick becomes an `AudioInputBinding` (`port_pick_to_input_pick`, `Track::accepts_audio_input`); an Output Bus is refused effects. The Bus window's latency actions (`SetLatencyBase`, `SetLatencyTrim`, `MeasureLatency`) name the Input Bus of the pair: base and trim are written there (typing a base resets the trim; one undo step each, `publish_hardware` after), and the Mixer's rope drop is `connect_hardware_rope` / `disconnect_hardware_rope`. |
@@ -1767,13 +1767,12 @@ OS window, so its right-press never reaches the main window's eraser).
 ### Sections
 
 Named song sections (`sections.rs`, state in `SlimphonicApp::sections`, `app_state/sections.rs`:
-`list`, `selected`, `shown`; actions in `app_sections.rs`, each one undo step). A `Section` is a
+`list`, `selected`; actions in `app_sections.rs`, each one undo step). A `Section` is a
 span on the shared `Placement` (pinned length, no trim, `PlacedClip` without content bounds, as
 the loop range), sorted by start, never overlapping, gaps allowed; `clamp_edit` keeps a moved or
-resized one off its neighbours and beat 0, `create_span` gives a new one the room up to the next
-section or eight bars. Ids come from `new_id` and are not saved. Saved in the Song piece
+resized one off its neighbours and beat 0, `create_span` gives a new one the first free run of a span. Ids come from `new_id` and are not saved. Saved in the Song piece
 (`sections`, `SectionData`; load drops a bad or overlapping one with one warning, the earlier
-stays); `shown` in the Machine piece (`sections_shown`), not an undo step. In the undo snapshot;
+stays). In the undo snapshot;
 a restore drops a selection whose section is gone. File > New clears all of it. Selecting one
 clears the clip selection.
 

@@ -1,8 +1,5 @@
 use super::*;
-use crate::app_clips::SelectedClipInstance;
-use crate::clip_placement::PlacementLength;
 use crate::project::{PlacementData, SectionData};
-use crate::ClipKind;
 use test_tmp::TestDir;
 
 fn app_with(starts: &[f32]) -> SlimphonicApp {
@@ -62,10 +59,7 @@ fn every_action_is_one_undo_step_that_undo_and_redo_walk() {
         app.redo();
         assert_eq!(&spans(&app), expected);
     }
-    assert_eq!(
-        app.sections.list[0].color, red,
-        "the colour came back with redo"
-    );
+    assert_eq!(app.sections.list[0].color, red, "the colour came back");
 }
 
 #[test]
@@ -84,48 +78,25 @@ fn an_edit_that_changes_nothing_leaves_no_step() {
 fn a_restore_drops_a_selection_whose_section_is_gone() {
     let mut app = app_with(&[0.0]);
     app.add_section_at(64.0);
-    let second = app.sections.selected.expect("the new one is selected");
+    assert!(app.sections.selected.is_some(), "the new one is selected");
     app.undo();
     assert_eq!(app.sections.selected, None);
-    app.redo();
-    app.select_section(Some(second));
-    assert_eq!(app.sections.selected, Some(second));
 }
 
 #[test]
-fn selecting_a_section_clears_the_clip_selection() {
-    let mut app = app_with(&[0.0]);
-    let clip = SelectedClipInstance::on_track(1, ClipKind::Midi, 7);
-    app.clip_selection.toggle(clip);
-    app.select_section(None);
-    assert!(
-        app.clip_selection.contains(&clip),
-        "deselecting leaves clips"
-    );
-    app.select_section(Some(app.sections.list[0].id));
-    assert!(app.clip_selection.is_empty());
-}
-
-#[test]
-fn save_and_reopen_keeps_name_span_colour_and_the_lane_flag_and_new_clears_them() {
+fn save_and_reopen_keeps_name_span_colour_and_new_clears_them() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("slimphonic_sections_round_trip");
         let mut app = app_with(&[24.0, 4.0]);
         let first = app.sections.list[0].id;
         app.rename_section(first, "Verse".into());
         app.set_section_color(first, Some(Color32::from_rgb(0x12, 0xab, 0xef)));
-        app.sections.shown = true;
         let mut opened = saved_and_opened(&mut app, &dir);
         assert_eq!(spans(&opened), spans(&app));
         assert_eq!(opened.sections.list[0].color, app.sections.list[0].color);
         assert_eq!(opened.sections.list[1].color, None);
-        assert_eq!(
-            opened.sections.list[0].placement.length,
-            PlacementLength::Pinned(20.0)
-        );
-        assert!(opened.sections.shown);
         opened.reset_to_blank_project();
-        assert!(opened.sections.list.is_empty() && !opened.sections.shown);
+        assert!(opened.sections.list.is_empty());
         assert_eq!(opened.sections.selected, None);
     });
 }

@@ -8,24 +8,33 @@ use crate::sections::{self, Section};
 use crate::{span_edit, texts, SlimphonicApp};
 use eframe::egui::Color32;
 
+/// How long a new section made at a beat is at most, in bars.
+const DEFAULT_BARS: f32 = 8.0;
+
 impl SlimphonicApp {
     /// The shortest a section may be at the current grid.
     fn section_min_length(&self) -> f32 {
         span_edit::min_span(self.snap_grid(), self.snap_enabled)
     }
 
-    /// A new section from `beat` (already snapped by the caller) to the next one or eight bars,
-    /// named "Section n" and selected; `None` inside a section or without room.
+    /// A new section from `beat` (already snapped by the caller) over the free run of the next
+    /// eight bars; see `add_section_over`.
     pub(crate) fn add_section_at(&mut self, beat: f32) -> Option<u64> {
+        self.add_section_over(beat, beat + DEFAULT_BARS * self.bar_beats())
+    }
+
+    /// A new section over the first free run of `[start, end)`, named "Section n" and selected;
+    /// `None` when no run of the minimum length is free.
+    pub(crate) fn add_section_over(&mut self, start: f32, end: f32) -> Option<u64> {
         let min = self.section_min_length();
-        let length = sections::create_span(&self.sections.list, beat, self.bar_beats(), min)?;
+        let (beat, to) = sections::create_span(&self.sections.list, start, end, min)?;
         self.push_app_undo();
         let n = self.sections.list.len() + 1;
         let name = texts::fill("sections.default_name", &[("n", &n)]);
         let id = crate::app_state::new_id();
         sections::insert_sorted(
             &mut self.sections.list,
-            Section::new(id, beat, length, name),
+            Section::new(id, beat, to - beat, name),
         );
         self.select_section(Some(id));
         Some(id)

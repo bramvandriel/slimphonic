@@ -1199,7 +1199,6 @@ impl SlimphonicApp {
             loop_range,
             links,
             tempo_row: _,
-            sections_shown,
             tracks: _,
         } = machine;
         // One instance for the whole load, flushed once at the end into
@@ -1296,7 +1295,6 @@ impl SlimphonicApp {
             ..Default::default()
         };
         self.sections.list = sections_from_data(sections, &mut warnings);
-        self.sections.shown = sections_shown;
         self.reset_transport_for_project();
         self.master_volume = master_volume;
         self.master_pan = master_pan;
@@ -2935,7 +2933,6 @@ impl SlimphonicApp {
                 })
                 .collect(),
             tempo_row,
-            sections_shown: self.sections.shown,
             tracks: machine_tracks,
         };
         let pieces = Pieces {

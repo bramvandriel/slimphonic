@@ -1,20 +1,11 @@
-//! Named song sections: spans on the common timeline (intro, verse ...), never overlapping,
-//! gaps allowed.
-//!
-//! A section is a placed clip with no content behind it, as the loop range is: a [`Placement`]
-//! with a pinned length inside a [`Section`] that implements [`PlacedClip`], so the lane
-//! moves and trims it with the clips' own code (`InstanceDragState`, `resize_placement`,
-//! `snapped_start`) and hands the result to [`clamp_edit`], which keeps it off its neighbours.
-//! The list is kept sorted by start. Pure rules, no app types.
+//! Named song sections: spans on the common timeline, never overlapping, gaps allowed; a
+//! [`Placement`] with a pinned length, kept off its neighbours by [`clamp_edit`].
 // Nothing but the tests calls these until the lane (unit S1b) does; that unit deletes this line.
 #![cfg_attr(not(test), expect(dead_code))]
 
 use crate::clip_placement::{InstanceDragKind, PlacedClip, Placement, PlacementLength};
 use crate::span_edit::MIN_UNSNAPPED_SPAN;
 use eframe::egui::Color32;
-
-/// How long a new section is at most, in bars.
-const DEFAULT_BARS: f32 = 8.0;
 
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Section {
@@ -72,25 +63,32 @@ pub(crate) fn section_at(list: &[Section], beat: f32) -> Option<&Section> {
     list.iter().find(|s| s.placement.contains(beat, 0.0))
 }
 
-/// The length of a new section starting at `start`: up to the next section's start or
-/// eight bars, whichever is shorter. `None` inside a section or with less room than `min_len`.
+/// The first free run inside `[start, end)` at least `min_len` long, trimmed at the sections it
+/// meets; `None` when there is none.
 pub(crate) fn create_span(
     list: &[Section],
     start: f32,
-    bar_beats: f32,
+    end: f32,
     min_len: f32,
-) -> Option<f32> {
-    if section_at(list, start).is_some() {
-        return None;
+) -> Option<(f32, f32)> {
+    let mut from = start;
+    let free = |from: f32, to: f32| (to - from >= min_len).then_some((from, to));
+    for s in list.iter().filter(|s| s.end() > start) {
+        if s.start() >= end {
+            break;
+        }
+        if let Some(run) = free(from, s.start()) {
+            return Some(run);
+        }
+        from = from.max(s.end());
     }
-    let next = list.iter().map(Section::start).filter(|&s| s > start);
-    let length = (next.fold(f32::MAX, f32::min) - start).min(DEFAULT_BARS * bar_beats);
-    (length >= min_len).then_some(length)
+    free(from, end)
 }
 
 /// Section `id` as the lane's edit wants it (`wanted`: the result of a move or a resize
-/// applied to the section as it stands), kept between its neighbours and beat 0, at least
-/// `min_len` long. `grab` is the edge dragged, `None` for a move, which keeps the length.
+/// applied to the section as it stands), kept between its neighbours and beat 0, and at
+/// least `min_len` long when resized (a neighbour wins over the minimum). `grab` is the edge
+/// dragged, `None` for a move, which keeps the length.
 pub(crate) fn clamp_edit(
     list: &[Section],
     id: u64,
@@ -112,19 +110,23 @@ pub(crate) fn clamp_edit(
         .map(Section::start)
         .fold(f32::MAX, f32::min);
     let (start, end) = (wanted.start_beat, wanted.end_beat(0.0));
-    let length = (end - start).max(min_len);
+    let length = end - start;
     let (start, end) = match grab {
         None => {
             let start = start.min(ceiling - length).max(floor);
             (start, start + length)
         }
-        Some(InstanceDragKind::ResizeLeft) => (start.max(floor).min(end - min_len), end),
-        Some(InstanceDragKind::ResizeRight) => (start, end.min(ceiling).max(start + min_len)),
+        Some(InstanceDragKind::ResizeLeft) => (start.min(end - min_len).max(floor), end),
+        Some(InstanceDragKind::ResizeRight) => (start, end.max(start + min_len).min(ceiling)),
     };
     Placement {
         start_beat: start,
         trim_start: 0.0,
-        length: PlacementLength::Pinned(end - start),
+        length: if grab.is_none() {
+            wanted.length
+        } else {
+            PlacementLength::Pinned(end - start)
+        },
     }
 }
 

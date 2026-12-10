@@ -395,7 +395,6 @@ impl SlimphonicApp {
     pub(crate) fn reset_transport_for_project(&mut self) {
         self.stop_clip_preview();
         self.stop_clip_play();
-        self.loop_range_edit_before = None;
         self.transport_start = crate::loop_range::TransportStart::for_project(self.song_loop.range);
         self.stop_transport_at(self.transport_start.start_beat);
     }
@@ -470,7 +469,7 @@ impl SlimphonicApp {
     /// the gesture changed nothing (a click).
     pub(crate) fn begin_loop_range_edit(&mut self) {
         self.push_app_undo();
-        self.loop_range_edit_before = Some(self.song_loop.range);
+        self.song_loop.edit_before = Some(self.song_loop.range);
     }
 
     /// The range as the gesture has it this frame. The start position goes
@@ -492,7 +491,7 @@ impl SlimphonicApp {
     /// the gesture (the start position stays; a release there is a click,
     /// which sets it).
     pub(crate) fn revert_loop_range_edit(&mut self) {
-        if let Some(before) = self.loop_range_edit_before {
+        if let Some(before) = self.song_loop.edit_before {
             self.song_loop.range = before;
         }
     }
@@ -500,7 +499,7 @@ impl SlimphonicApp {
     /// The end of a range gesture: a gesture that left the range as it
     /// was takes its checkpoint back. Returns whether the range changed.
     pub(crate) fn end_loop_range_edit(&mut self) -> bool {
-        let Some(before) = self.loop_range_edit_before.take() else {
+        let Some(before) = self.song_loop.edit_before.take() else {
             return false;
         };
         let changed = before != self.song_loop.range;
