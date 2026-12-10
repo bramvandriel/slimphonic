@@ -231,10 +231,16 @@ impl SlimphonicApp {
                 }
             });
             if (copy || cut || paste) && !ctx.egui_wants_keyboard_input() && self.dragging.is_none() {
-                if copy {
-                    self.copy_selected_clips();
-                } else if cut {
-                    self.cut_selected_clips();
+                if copy || cut {
+                    let count = if copy {
+                        self.copy_selected_clips()
+                    } else {
+                        self.cut_selected_clips()
+                    };
+                    // egui-winit sends Paste only when the OS clipboard holds text.
+                    if count > 0 {
+                        ctx.copy_text("Slimphonic clips".to_owned());
+                    }
                 } else {
                     let (pasted, skipped) = self.paste_clips_at_playhead();
                     if skipped > 0 {

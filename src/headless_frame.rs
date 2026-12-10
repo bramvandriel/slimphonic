@@ -28,3 +28,45 @@ pub(crate) fn draw_viewports_in_the_frame(ctx: &egui::Context) {
         (viewport.viewport_ui_cb)(&mut ui);
     });
 }
+
+/// A frame's input with Ctrl held and `key` pressed and released. C, X and V become the
+/// Copy, Cut and Paste events egui-winit sends in their place (`ui::clipboard_events`).
+#[cfg(test)]
+pub(crate) fn ctrl_key_input(key: egui::Key) -> egui::RawInput {
+    let events = match key {
+        egui::Key::C => vec![egui::Event::Copy],
+        egui::Key::X => vec![egui::Event::Cut],
+        egui::Key::V => vec![egui::Event::Paste(String::new())],
+        _ => [true, false]
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            })
+            .to_vec(),
+    };
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 700.0),
+        )),
+        modifiers: egui::Modifiers::COMMAND,
+        events,
+        ..Default::default()
+    }
+}
+
+/// The texts a frame asked the OS clipboard to hold.
+#[cfg(test)]
+pub(crate) fn copied_texts(out: &egui::FullOutput) -> Vec<&str> {
+    out.platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
+}

@@ -377,34 +377,10 @@ fn dragging_the_start_tempo_triangle_sets_the_tempo_in_one_undo_step_and_asks_to
 // Selecting and editing the row's clips like any lane's.
 
 /// Ctrl held, `key` pressed and released in one frame.
-fn ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) {
-    // C, X and V reach the app as clipboard events (`ui::clipboard_events`).
-    let events = match key {
-        egui::Key::C => vec![egui::Event::Copy],
-        egui::Key::X => vec![egui::Event::Cut],
-        egui::Key::V => vec![egui::Event::Paste(String::new())],
-        _ => [true, false]
-            .map(|pressed| egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::COMMAND,
-            })
-            .to_vec(),
-    };
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1200.0, 700.0),
-        )),
-        modifiers: egui::Modifiers::COMMAND,
-        events,
-        ..Default::default()
-    };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+fn ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) -> egui::FullOutput {
+    crate::headless_frame::run_frame(ctx, crate::headless_frame::ctrl_key_input(key), |ui| {
         app.draw_central_panel(ui);
-    });
+    })
 }
 
 /// Off the flat curve, which a press on would bend instead.

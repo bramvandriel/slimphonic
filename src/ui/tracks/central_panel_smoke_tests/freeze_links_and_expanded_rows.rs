@@ -793,34 +793,14 @@ fn a_copy_drag_of_a_selected_set_moves_three_copies_and_selects_them() {
 }
 
 /// One frame with Ctrl held and `key` pressed.
-fn frame_ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) {
-    // C, X and V reach the app as clipboard events (`ui::clipboard_events`).
-    let events = match key {
-        egui::Key::C => vec![egui::Event::Copy],
-        egui::Key::X => vec![egui::Event::Cut],
-        egui::Key::V => vec![egui::Event::Paste(String::new())],
-        _ => [true, false]
-            .map(|pressed| egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::COMMAND,
-            })
-            .to_vec(),
-    };
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1200.0, 700.0),
-        )),
-        modifiers: egui::Modifiers::COMMAND,
-        events,
-        ..Default::default()
-    };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+fn frame_ctrl_key(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    key: egui::Key,
+) -> egui::FullOutput {
+    crate::headless_frame::run_frame(ctx, crate::headless_frame::ctrl_key_input(key), |ui| {
         app.draw_central_panel(ui);
-    });
+    })
 }
 
 /// Four Instrument tracks, clips at 2 (row 0) and 3 (row 1) selected.
@@ -829,6 +809,23 @@ fn two_clips_for_the_clipboard() -> (SlimphonicApp, egui::Context) {
     app.add_empty_instrument_track();
     app.clip_selection.extend(sels);
     (app, ctx)
+}
+
+#[test]
+fn a_clip_copy_or_cut_leaves_a_marker_on_the_os_clipboard_so_paste_arrives() {
+    use crate::headless_frame::copied_texts;
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx) = two_clips_for_the_clipboard();
+        let copy = frame_ctrl_key(&mut app, &ctx, egui::Key::C);
+        assert_eq!(copied_texts(&copy), ["Slimphonic clips"]);
+        let cut = frame_ctrl_key(&mut app, &ctx, egui::Key::X);
+        assert_eq!(copied_texts(&cut), ["Slimphonic clips"]);
+        let nothing = frame_ctrl_key(&mut app, &ctx, egui::Key::C);
+        assert!(
+            copied_texts(&nothing).is_empty(),
+            "nothing selected, nothing copied"
+        );
+    });
 }
 
 #[test]

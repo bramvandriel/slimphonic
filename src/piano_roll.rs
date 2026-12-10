@@ -805,6 +805,8 @@ fn handle_edit_shortcuts(
                 m.data
                     .insert_temp(egui::Id::new("piano_roll_clipboard"), copied)
             });
+            // egui-winit sends Paste only when the OS clipboard holds text.
+            ui.ctx().copy_text("Slimphonic notes".to_owned());
         }
         if cut_pressed && !selected_notes.is_empty() {
             push_undo(notes, selected_notes, history);
