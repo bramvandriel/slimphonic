@@ -303,6 +303,9 @@ pub(crate) struct RulerOutput {
     pub range: Option<RangeGesture>,
     /// A right-click on the range.
     pub remove_range: bool,
+    /// The scheme's rename gesture on the range, or the new-section button: the Tracks pane
+    /// opens the field that names the range into a section.
+    pub name_range: bool,
 }
 
 /// One frame of a range gesture (create, either edge, move), applied in
@@ -483,9 +486,20 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
             ui.memory_mut(|m| m.data.remove::<Option<(RulerDrag, f32)>>(drag_id));
         }
     } else if response.clicked() {
-        out.click_at = response
+        let beat = response
             .interact_pointer_pos()
             .map(|pos| view.x_to_beat(rect, pos.x));
+        // Naming the range is the Tracks pane's (a piano roll's ruler has no sections).
+        let on_range = max_beat.is_none()
+            && beat.is_some_and(|b| hit_test_body(&ranges, b, |r| r.length()).is_some());
+        let click = on_range.then(|| {
+            crate::ui::list_click::list_click(ui, response.id.with("range_click"), &response)
+        });
+        if click.is_some_and(|c| crate::ui::list_click::rename_click(ui, c, &response)) {
+            out.name_range = true;
+        } else {
+            out.click_at = beat;
+        }
     } else if response.secondary_clicked() {
         // On the range itself, as a clip's right-click is on its body.
         out.remove_range = response
@@ -572,8 +586,47 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
             paint_pinned_handle(ui.painter(), center, RANGE_HANDLE_RADIUS, colors.edge, off);
         }
     }
+    if max_beat.is_none() {
+        out.name_range |= new_section_button(ui, rect, view, loop_range);
+    }
     draw_playhead(&painter, rect, playhead_beats, view, playing);
     out
+}
+
+/// The "+" at the loop range's right end, shown when the range is wide enough for it: a click
+/// asks to name the range into a section. Whether it was clicked.
+fn new_section_button(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    view: TimelineView,
+    loop_range: Option<LoopRange>,
+) -> bool {
+    let Some(range) = loop_range else {
+        return false;
+    };
+    let side = rect.height() - 4.0;
+    let left = view.beat_to_x(rect, range.start()).max(rect.left());
+    let right = view.beat_to_x(rect, range.end()).min(rect.right());
+    if right - left < 2.0 * side + 2.0 * RANGE_HANDLE_RADIUS {
+        return false;
+    }
+    let button = egui::Rect::from_min_size(
+        egui::pos2(
+            right - side - 2.0 * RANGE_HANDLE_RADIUS,
+            rect.center().y - side / 2.0,
+        ),
+        egui::vec2(side, side),
+    );
+    let response = ui
+        .interact(button, ui.id().with("new_section"), egui::Sense::click())
+        .on_hover_text(crate::texts::text("sections.new"));
+    crate::ui::widgets::plus_square(
+        &ui.painter().with_clip_rect(rect),
+        ui.visuals(),
+        button,
+        response.hovered(),
+    );
+    response.clicked()
 }
 
 /// A thin hand-drawn horizontal scrollbar over `scroll`/`visible` in

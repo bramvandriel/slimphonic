@@ -27,7 +27,7 @@ Paths are relative to `src/`.
 | `app_tempo_row/tests.rs` | Test-only: the song map, the placement rule, undo, save and load and a bad file for the tempo row. |
 | `app_sections.rs` | The song's sections in the session: add at a beat, rename, set placement through the clamp, colour, remove, select; each one undo step. |
 | `app_sections/tests.rs` | Test-only: undo and redo of every action, the dangling selection, save and reopen, a bad file. |
-| `sections.rs` | Named song sections: spans on the shared placement, never overlapping; `section_at`, `create_span`, the neighbour clamp `clamp_edit`, the load rule `keep_usable`. |
+| `sections.rs` | Named song sections: spans on the shared placement, never overlapping; `create_span`, the neighbour clamp `clamp_edit`, the load rule `keep_usable`. |
 | `sections/tests.rs` | Test-only: the rules tables. |
 | `app_state.rs` | The `SlimphonicApp` state groups, one struct per concern, re-exported from `app_state/`. |
 | `app_state/takes.rs` | `Takes`: the recording-take state (audio, MIDI and automation takes, offsets, held-off tracks) and the queries over it (`take_running`, `midi_take_running`, `running_take_notes`, `finish_takes_for_exit`). |

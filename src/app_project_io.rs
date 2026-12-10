@@ -1034,6 +1034,7 @@ impl SlimphonicApp {
         self.renames.midi_rename = Default::default();
         self.renames.automation_rename = Default::default();
         self.renames.clip_rename = Default::default();
+        self.renames.section_name = Default::default();
         self.last_touched_parameter = None;
         self.recent_touches = Default::default();
         self.plugin_file_copies.clear();

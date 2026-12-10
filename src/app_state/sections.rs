@@ -3,6 +3,15 @@
 
 use crate::sections::Section;
 
+/// What the section name field is for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum SectionName {
+    /// Renames this section.
+    Section(u64),
+    /// Names the loop area into a new section.
+    LoopArea,
+}
+
 #[derive(Default)]
 pub(crate) struct Sections {
     /// Sorted by start, never overlapping.

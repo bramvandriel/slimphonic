@@ -94,6 +94,22 @@ pub fn color_for_name(name: &str) -> Color32 {
     oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue))
 }
 
+/// What `muted` keeps of a colour's OKLCH lightness and chroma: darker and greyer, so a
+/// light name stays legible on it and a section's bar does not outshine the clips.
+const MUTED_LIGHTNESS: f32 = 0.65;
+const MUTED_CHROMA: f32 = 0.55;
+
+/// The quiet version of `color` (a section's bar): the same hue, darker and less saturated.
+pub(crate) fn muted(color: Color32) -> Color32 {
+    let srgb = Srgb::new(color.r(), color.g(), color.b()).into_format::<f32>();
+    let oklch: Oklch = srgb.into_color();
+    oklch_to_color32(Oklch::new(
+        oklch.l * MUTED_LIGHTNESS,
+        oklch.chroma * MUTED_CHROMA,
+        oklch.hue,
+    ))
+}
+
 /// The "Change color" swatch grid's size: `SWATCH_ROWS` lightness steps
 /// by `SWATCH_COLUMNS` hues.
 pub(crate) const SWATCH_ROWS: usize = 8;
@@ -342,6 +358,20 @@ mod tests {
         // Compression must not reorder two hues relative to each other.
         assert!(restrict_to_warm_to_blue_range(10.0) < restrict_to_warm_to_blue_range(200.0));
         assert!(restrict_to_warm_to_blue_range(0.0) < restrict_to_warm_to_blue_range(359.0));
+    }
+
+    #[test]
+    fn a_muted_colour_is_darker_and_two_names_still_differ() {
+        let lightness = |c: Color32| {
+            let srgb = Srgb::new(c.r(), c.g(), c.b()).into_format::<f32>();
+            let oklch: Oklch = srgb.into_color();
+            oklch.l
+        };
+        let (a, b) = (color_for_name("Verse"), color_for_name("Chorus"));
+        for color in [a, b] {
+            assert!(lightness(muted(color)) < lightness(color) * 0.7);
+        }
+        assert_ne!(muted(a), muted(b));
     }
 
     #[test]

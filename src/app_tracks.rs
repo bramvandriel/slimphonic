@@ -551,6 +551,7 @@ impl SlimphonicApp {
     /// Ctrl+R and Delete act on, not a placement clicked before.
     pub(crate) fn click_track(&mut self, idx: usize, mods: crate::track_selection::ClickMods) {
         self.clip_selection.clear();
+        self.sections.selected = None;
         if let Some(track) = self.tracks.get(idx) {
             // A Shift range runs through one stack: the song's rows or the reference strip.
             let order: Vec<u64> = self

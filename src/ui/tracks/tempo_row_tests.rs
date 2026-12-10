@@ -185,8 +185,8 @@ fn the_rows_below_move_down_by_the_header_height_and_the_mixer_follows() {
     let spacing = app.tracks_view.track_layout_config.track_spacing;
     let tempo = probe.tempo_row.unwrap();
     let moved = probe.rows[0].0.top() - bare.rows[0].0.top();
-    let expected = timeline_header_height(Some(tempo.height()), spacing)
-        - timeline_header_height(None, spacing);
+    let expected = timeline_header_height(None, Some(tempo.height()), spacing)
+        - timeline_header_height(None, None, spacing);
     assert!((moved - expected).abs() < 0.01, "{moved} vs {expected}");
     assert!((probe.rows[0].0.top() - mixer[0].1.top()).abs() < 0.01);
 }

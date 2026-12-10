@@ -826,6 +826,7 @@ impl SlimphonicApp {
 
     /// A click on placement `sel` with the selection modifiers applied.
     pub(crate) fn click_clip(&mut self, sel: SelectedClipInstance, mods: ClickMods) {
+        self.sections.selected = None;
         self.prune_clip_selection();
         let mut selection = std::mem::take(&mut self.clip_selection);
         selection.click(sel, mods, |from, to| self.clip_range(from, to));
@@ -948,6 +949,7 @@ impl SlimphonicApp {
         hi: f32,
         adds: bool,
     ) {
+        self.sections.selected = None;
         self.prune_clip_selection();
         let hits = self.clips_in_beats(track_ids, with_row, lo, hi);
         if adds {

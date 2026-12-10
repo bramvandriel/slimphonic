@@ -16,22 +16,6 @@ fn span(start: f32, end: f32) -> Placement {
 }
 
 #[test]
-fn a_beat_is_in_the_section_that_starts_at_or_before_it_and_ends_after_it() {
-    let list = two();
-    let table = [
-        (3.99, None),
-        (4.0, Some(A)),
-        (7.99, Some(A)),
-        (8.0, None),
-        (12.0, Some(B)),
-        (16.0, None),
-    ];
-    for (beat, expected) in table {
-        assert_eq!(section_at(&list, beat).map(|s| s.id), expected, "{beat}");
-    }
-}
-
-#[test]
 fn a_new_section_takes_the_first_free_run_of_its_span() {
     let list = two();
     // (span start and end, the run it gets)

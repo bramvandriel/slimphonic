@@ -122,7 +122,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `time_audit.rs` | Test-only: `song_time_is_converted_only_in_time_rs`, no tempo arithmetic anywhere in `src/` outside `time.rs` (a float 60 counts outside the engine only next to tempo, bpm or beat) (marker `// not song time: <why>`), and `the_tempo_range_is_written_once_in_time_rs`, no second tempo range literal (marker `// not a tempo bound: <why>`). | `src/audio/CLAUDE.md` |
 | `lock_discipline_tests.rs` | Test-only: proves the GUI never takes an audio lock and structural edits hold one only for a pointer swap. | `src/audio/CLAUDE.md` |
 | `lock.rs` | Poison-tolerant `Mutex` access and `AudioMutex` (`try_lock_audio` / `lock_structural`). | `src/audio/CLAUDE.md` |
-| `sections.rs` | Named song sections: spans on the shared placement, never overlapping; `section_at`, the create span, the neighbour clamp `clamp_edit`, the load rule `keep_usable`. | `docs/session-model.md` |
+| `sections.rs` | Named song sections: spans on the shared placement, never overlapping; the create span, the neighbour clamp `clamp_edit`, the load rule `keep_usable`. | `docs/session-model.md` |
 | `sections/` | Tests for the section rules. | `docs/session-model.md` |
 | `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |
 | `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::ui` glue. | `docs/session-model.md` |

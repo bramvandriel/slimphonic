@@ -379,31 +379,11 @@ pub(super) fn lane_add_button(
             egui::Sense::click(),
         )
         .on_hover_text(crate::texts::text("tracks.lane_add"));
-    let visuals = ui.visuals();
-    let stroke = if response.hovered() {
-        visuals.widgets.hovered.bg_stroke
-    } else {
-        visuals.widgets.noninteractive.bg_stroke
-    };
-    let label_color = if response.hovered() {
-        visuals.strong_text_color()
-    } else {
-        visuals.weak_text_color()
-    };
-    let painter = ui.painter().with_clip_rect(visible);
-    painter.rect(
+    crate::ui::widgets::plus_square(
+        &ui.painter().with_clip_rect(visible),
+        ui.visuals(),
         rect,
-        visuals.widgets.noninteractive.corner_radius,
-        visuals.extreme_bg_color,
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "+",
-        crate::ui::widgets::pill_font(),
-        label_color,
+        response.hovered(),
     );
     if response.clicked() {
         start_new_clip_at(i, track, beat, row);

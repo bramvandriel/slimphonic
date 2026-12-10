@@ -66,7 +66,7 @@ pub(crate) use renames::Renames;
 pub(crate) use routing::resolves;
 pub(crate) use routing::RoutingView;
 pub(crate) use save_state::{ProjectHome, SaveFormat, SaveState};
-pub(crate) use sections::Sections;
+pub(crate) use sections::{SectionName, Sections};
 pub(crate) use session_marker::{SessionMarker, SessionMarkerState, Stage, TakeEntry};
 pub(crate) use status_line::{Notice, Severity, StatusAction, StatusLine};
 pub(crate) use takes::Takes;

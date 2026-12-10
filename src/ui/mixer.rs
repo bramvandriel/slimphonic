@@ -790,6 +790,7 @@ impl SlimphonicApp {
         let knob_steps: Vec<crate::app_undo::KnobStep> = Vec::new();
         let click_track_idx: Option<usize> = None;
         let tempo_height = self.tempo_row_height();
+        let sections_height = self.sections_row_height();
         let focus_track_idx: Option<usize> = None;
         let select_master = false;
         let eraser_stroke = self.eraser_stroke;
@@ -899,8 +900,9 @@ impl SlimphonicApp {
 
                                 // The same `row_frame` call as the ruler, so row 0
                                 // lines up exactly with the track list.
-                                // Ruler and tempo row in one band (`timeline_header_height`).
+                                // Ruler, sections row and tempo row in one band (`timeline_header_height`).
                                 let header_height = crate::track_layout::timeline_header_height(
+                                    sections_height,
                                     tempo_height,
                                     config.track_spacing,
                                 );

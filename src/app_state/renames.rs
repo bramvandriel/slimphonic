@@ -24,6 +24,10 @@ pub(crate) struct Renames {
     /// The screen rect of the placement `clip_rename` was opened on: the
     /// popup sits just above it. `None` opens it at its default spot.
     pub(crate) clip_rename_anchor: Option<egui::Rect>,
+    /// The section name field (a section's rename, or the loop area's new section), and the
+    /// screen rect it sits at: the section's bar or the loop area in the ruler.
+    pub(crate) section_name: ui::InlineRename<crate::app_state::SectionName>,
+    pub(crate) section_name_anchor: Option<egui::Rect>,
     /// The sample file or folder being renamed inline (confirming renames
     /// it on disk).
     pub(crate) sample_rename: ui::InlineRename<PathBuf>,
@@ -42,6 +46,8 @@ impl Renames {
             automation_rename: Default::default(),
             clip_rename: Default::default(),
             clip_rename_anchor: None,
+            section_name: Default::default(),
+            section_name_anchor: None,
             sample_rename: Default::default(),
             sample_library_rename: Default::default(),
             typed_names: ui::widgets::TypedNames::new(ctx),

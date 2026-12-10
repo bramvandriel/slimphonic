@@ -3608,4 +3608,7 @@ Shipped whole, plugin and panel.
 
 Named, coloured song spans on the shared `Placement`. Shipped so far (S1a): the headless model
 (`sections.rs`, `app_sections.rs`, the `Sections` state group), save in the Song piece, undo and
-New. Not yet: the lane (S1b), the line and tint across the pane (S2).
+New; the lane (S1b): the row under the ruler while a section exists, bar-snapped move and resize
+through the clips' hit test and resize code, the double-click, click, rename, right-button and
+Delete rules, and naming the loop area into a section (the ruler's "+", its rename gesture, F2). Not
+yet: the line and tint across the pane (S2).

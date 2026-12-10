@@ -667,6 +667,41 @@ pub(crate) fn power_toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
     response
 }
 
+/// The small "+" square of the effect pane's Add box: black, grey outline, the glyph strong on
+/// hover. The Tracks lane's new-clip button and the ruler's new-section button draw it.
+pub(crate) fn plus_square(
+    painter: &egui::Painter,
+    visuals: &egui::Visuals,
+    rect: egui::Rect,
+    hovered: bool,
+) {
+    let (stroke, label_color) = if hovered {
+        (
+            visuals.widgets.hovered.bg_stroke,
+            visuals.strong_text_color(),
+        )
+    } else {
+        (
+            visuals.widgets.noninteractive.bg_stroke,
+            visuals.weak_text_color(),
+        )
+    };
+    painter.rect(
+        rect,
+        visuals.widgets.noninteractive.corner_radius,
+        visuals.extreme_bg_color,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "+",
+        pill_font(),
+        label_color,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

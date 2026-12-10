@@ -1,0 +1,275 @@
+//! Test-only: the sections lane and the ways to name the loop area into a section, through real
+//! frames and pointer input.
+
+use super::central_panel_smoke_tests::{
+    both_panes, click, click_with, clips_on_three_tracks, drag_with, frame, key, layout_at, view_of,
+};
+use super::*;
+use crate::app_state::SectionName;
+use crate::loop_range::LoopRange;
+use crate::track_layout::timeline_header_height;
+
+/// One empty Instrument track, a bar grid, eight bars on screen, and a section over each of
+/// `spans` (in beats; four beats a bar).
+fn app_with(spans: &[(f32, f32)]) -> (SlimphonicApp, egui::Context) {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.add_empty_instrument_track();
+    app.selection = crate::Selection::None;
+    app.browser_active = false;
+    app.grid_division = 1;
+    app.snap_enabled = true;
+    app.tracks_view.tracks_visible_bars = 8.0;
+    app.tracks_view.tracks_scroll_beats = 0.0;
+    for &(start, end) in spans {
+        app.add_section_over(start, end, None).expect("room");
+    }
+    app.sections.selected = None;
+    (app, crate::fonts::context())
+}
+
+fn lane_of(probe: &TracksLayoutProbe) -> egui::Rect {
+    let row = probe.sections_row.expect("the lane shows");
+    egui::Rect::from_x_y_ranges(probe.split_x..=row.right(), row.y_range())
+}
+
+/// The point on the lane over `beat`, `dx` pixels right of it.
+fn at(app: &SlimphonicApp, probe: &TracksLayoutProbe, beat: f32, dx: f32) -> egui::Pos2 {
+    let lane = lane_of(probe);
+    egui::pos2(view_of(app).beat_to_x(lane, beat) + dx, lane.center().y)
+}
+
+fn spans(app: &SlimphonicApp) -> Vec<(f32, f32)> {
+    app.sections
+        .list
+        .iter()
+        .map(|s| (s.start(), s.end()))
+        .collect()
+}
+
+#[test]
+fn the_row_takes_height_only_while_a_section_exists_and_the_mixer_follows() {
+    let (mut app, ctx) = app_with(&[]);
+    let (bare, _) = both_panes(&mut app, &ctx);
+    assert!(bare.sections_row.is_none());
+    app.add_section_over(0.0, 8.0, None);
+    let (probe, mixer) = both_panes(&mut app, &ctx);
+    let row = probe.sections_row.expect("one row with one section");
+    assert_eq!(Some(row.height()), app.sections_row_height());
+    let spacing = app.tracks_view.track_layout_config.track_spacing;
+    let expected = timeline_header_height(app.sections_row_height(), None, spacing)
+        - timeline_header_height(None, None, spacing);
+    let moved = probe.rows[0].0.top() - bare.rows[0].0.top();
+    assert!((moved - expected).abs() < 0.01, "{moved} vs {expected}");
+    assert!((probe.rows[0].0.top() - mixer[0].1.top()).abs() < 0.01);
+}
+
+#[test]
+fn a_double_click_on_the_empty_lane_makes_a_section_at_its_bar_and_opens_its_name() {
+    let (mut app, ctx) = app_with(&[(0.0, 8.0)]);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let spot = at(&app, &probe, 13.0, 0.0);
+    click(&mut app, &ctx, spot);
+    click(&mut app, &ctx, spot);
+    assert_eq!(spans(&app)[1].0, 12.0, "the bar line before the click");
+    let id = app.sections.list[1].id;
+    assert!(app.renames.section_name.is(&SectionName::Section(id)));
+    *app.renames.section_name.buffer_mut() = "Verse".to_string();
+    frame(&mut app, &ctx, key(egui::Key::Enter));
+    assert_eq!(app.sections.list[1].name, "Verse");
+}
+
+#[test]
+fn a_drag_moves_or_resizes_a_section_and_stops_at_its_neighbour_in_one_undo_step() {
+    // (what, press beat and pixels inside, release beat, the section dragged, where it ends)
+    let cases = [
+        ("a move", 4.0, 0.0, 8.0, 0, (4.0, 12.0)),
+        ("a move into the neighbour", 4.0, 0.0, 24.0, 0, (8.0, 16.0)),
+        ("a right edge into it", 8.0, -2.0, 30.0, 0, (0.0, 16.0)),
+        ("a left edge into the first", 16.0, 2.0, 0.0, 1, (8.0, 24.0)),
+    ];
+    for (what, press, dx, release, which, expected) in cases {
+        let (mut app, ctx) = app_with(&[(0.0, 8.0), (16.0, 24.0)]);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let (from, to) = (at(&app, &probe, press, dx), at(&app, &probe, release, 0.0));
+        let steps = app.undo.undo_stack.len();
+        drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+        assert_eq!(spans(&app)[which], expected, "{what}");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "{what}");
+    }
+}
+
+#[test]
+fn escape_during_a_drag_leaves_the_section_and_the_undo_history_alone() {
+    let (mut app, ctx) = app_with(&[(0.0, 8.0)]);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let from = at(&app, &probe, 4.0, 0.0);
+    let steps = app.undo.undo_stack.len();
+    let button = |pressed, dx: f32| egui::Event::PointerButton {
+        pos: from + egui::vec2(dx, 0.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Frames a tenth of a second apart, as a real drag has.
+    let mut time = ctx.input(|i| i.time);
+    let mut step = |events: Vec<egui::Event>| {
+        time += 0.1;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            app.draw_central_panel(ui);
+        });
+    };
+    let moved = |dx: f32| egui::Event::PointerMoved(from + egui::vec2(dx, 0.0));
+    step(vec![moved(0.0), button(true, 0.0)]);
+    for dx in (1..=10).map(|n| n as f32 * 20.0) {
+        step(vec![moved(dx)]);
+    }
+    step(key(egui::Key::Escape));
+    step(vec![moved(300.0)]);
+    step(vec![button(false, 300.0)]);
+    assert_eq!(spans(&app), [(0.0, 8.0)]);
+    assert_eq!(app.undo.undo_stack.len(), steps);
+}
+
+#[test]
+fn the_right_button_removes_a_section_or_opens_its_menu_as_the_scheme_says() {
+    // (modifiers held, whether the section goes)
+    for (mods, removed) in [
+        (egui::Modifiers::NONE, true),
+        (egui::Modifiers::SHIFT, false),
+    ] {
+        let (mut app, ctx) = app_with(&[(0.0, 8.0)]);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let spot = at(&app, &probe, 4.0, 0.0);
+        click_with(&mut app, &ctx, spot, egui::PointerButton::Secondary, mods);
+        assert_eq!(app.sections.list.is_empty(), removed, "{mods:?}");
+        assert_eq!(egui::Popup::is_any_open(&ctx), !removed, "{mods:?}");
+    }
+}
+
+#[test]
+fn a_click_selects_the_section_clears_the_clip_selection_and_sets_the_start_position() {
+    let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 40.0)]);
+    app.tracks_view.tracks_visible_bars = 8.0;
+    app.add_section_over(16.0, 24.0, None);
+    app.sections.selected = None;
+    app.click_clip(sels[0], crate::track_selection::ClickMods::Plain);
+    assert!(app.clip_selection.focus().is_some());
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let spot = at(&app, &probe, 20.0, 0.0);
+    click(&mut app, &ctx, spot);
+    assert_eq!(app.sections.selected, Some(app.sections.list[0].id));
+    assert!(app.clip_selection.focus().is_none());
+    assert_eq!(app.transport_start.start_beat, 16.0);
+}
+
+#[test]
+fn clicking_a_clip_or_a_track_deselects_the_section() {
+    let (mut app, _ctx, sels) = clips_on_three_tracks(&[(0, 40.0)]);
+    let plain = crate::track_selection::ClickMods::Plain;
+    for track in [false, true] {
+        app.add_section_over(0.0, 8.0, None);
+        assert!(app.sections.selected.is_some());
+        if track {
+            app.click_track(1, plain);
+        } else {
+            app.click_clip(sels[0], plain);
+        }
+        assert_eq!(app.sections.selected, None, "track: {track}");
+        app.sections.list.clear();
+    }
+}
+
+#[test]
+fn delete_removes_the_selected_section_and_no_clip() {
+    let (mut app, ctx, _) = clips_on_three_tracks(&[(0, 40.0)]);
+    let id = app.add_section_over(0.0, 8.0, None).unwrap();
+    app.select_all_clips();
+    app.sections.selected = Some(id);
+    assert!(app.clip_selection.focus().is_some());
+    frame(&mut app, &ctx, key(egui::Key::Delete));
+    assert!(app.sections.list.is_empty());
+    assert_eq!(app.tracks[0].midi_instances.len(), 1);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Way {
+    PlusButton,
+    RenameGesture,
+    F2,
+}
+
+/// Opens the loop area's name field by `way`, over a loop area `range`.
+fn open_loop_name(app: &mut SlimphonicApp, ctx: &egui::Context, way: Way, range: (f32, f32)) {
+    app.song_loop.range = LoopRange::new(range.0, range.1);
+    let probe = layout_at(app, ctx, 1200.0);
+    let (ruler, view) = (probe.ruler, view_of(app));
+    let x = |beat| view.beat_to_x(ruler, beat);
+    match way {
+        Way::PlusButton => click(app, ctx, egui::pos2(x(range.1) - 16.0, ruler.center().y)),
+        Way::RenameGesture => click_with(
+            app,
+            ctx,
+            egui::pos2(x(range.0) + 40.0, ruler.center().y),
+            egui::PointerButton::Primary,
+            egui::Modifiers::SHIFT,
+        ),
+        Way::F2 => assert!(app.rename_selection()),
+    }
+    frame(app, ctx, Vec::new());
+}
+
+#[test]
+fn each_way_to_name_the_loop_area_opens_one_field_and_enter_makes_the_section() {
+    for way in [Way::PlusButton, Way::RenameGesture, Way::F2] {
+        let (mut app, ctx) = app_with(&[]);
+        open_loop_name(&mut app, &ctx, way, (4.0, 20.0));
+        assert!(
+            app.renames.section_name.is(&SectionName::LoopArea),
+            "{way:?}"
+        );
+        assert_eq!(app.renames.section_name.buffer(), "Section 1", "{way:?}");
+        *app.renames.section_name.buffer_mut() = "Chorus".to_string();
+        frame(&mut app, &ctx, key(egui::Key::Enter));
+        assert_eq!(spans(&app), [(4.0, 20.0)], "{way:?}");
+        assert_eq!(app.sections.list[0].name, "Chorus", "{way:?}");
+        assert!(app.renames.section_name.target().is_none(), "{way:?}");
+        assert_eq!(app.song_loop.range, LoopRange::new(4.0, 20.0), "{way:?}");
+    }
+}
+
+#[test]
+fn a_named_loop_area_is_trimmed_to_the_free_part_and_says_so_when_none_is_free() {
+    // (the loop area, the sections that exist, the spans after Enter)
+    let cases = [
+        ((0.0, 20.0), (8.0, 16.0), vec![(0.0, 8.0), (8.0, 16.0)]),
+        ((10.0, 14.0), (8.0, 16.0), vec![(8.0, 16.0)]),
+    ];
+    for (range, existing, expected) in cases {
+        let (mut app, ctx) = app_with(&[existing]);
+        open_loop_name(&mut app, &ctx, Way::F2, range);
+        frame(&mut app, &ctx, key(egui::Key::Enter));
+        assert_eq!(spans(&app), expected, "{range:?}");
+        let said = app.status.text() == Some("No room: the loop area is inside a section");
+        assert_eq!(said, expected.len() == 1, "{range:?}");
+    }
+}
+
+#[test]
+fn f2_with_a_clip_selected_renames_the_clip_not_the_loop_area() {
+    let (mut app, _ctx, sels) = clips_on_three_tracks(&[(0, 0.0)]);
+    app.song_loop.range = LoopRange::new(4.0, 20.0);
+    app.browser_active = false;
+    app.click_clip(sels[0], crate::track_selection::ClickMods::Plain);
+    assert!(app.rename_selection());
+    assert!(app.renames.clip_rename.target().is_some());
+    assert!(app.renames.section_name.target().is_none());
+}

@@ -1,7 +1,5 @@
 //! Named song sections: spans on the common timeline, never overlapping, gaps allowed; a
 //! [`Placement`] with a pinned length, kept off its neighbours by [`clamp_edit`].
-// Nothing but the tests calls these until the lane (unit S1b) does; that unit deletes this line.
-#![cfg_attr(not(test), expect(dead_code))]
 
 use crate::clip_placement::{InstanceDragKind, PlacedClip, Placement, PlacementLength};
 use crate::span_edit::MIN_UNSNAPPED_SPAN;
@@ -56,11 +54,6 @@ impl PlacedClip for Section {
     fn has_content_bounds(&self) -> bool {
         false
     }
-}
-
-/// The section holding `beat` (`[start, end)`).
-pub(crate) fn section_at(list: &[Section], beat: f32) -> Option<&Section> {
-    list.iter().find(|s| s.placement.contains(beat, 0.0))
 }
 
 /// The first free run inside `[start, end)` at least `min_len` long, trimmed at the sections it

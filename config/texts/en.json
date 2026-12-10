@@ -187,7 +187,9 @@
     "freeze_stale_why": "Out of date: {why}"
   },
   "sections": {
-    "default_name": "Section {n}"
+    "default_name": "Section {n}",
+    "new": "New section",
+    "no_room": "No room: the loop area is inside a section"
   },
   "tempo_row": {
     "external": "Tempo is locked while following MIDI clock or Ableton Link.",

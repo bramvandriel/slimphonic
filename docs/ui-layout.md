@@ -247,6 +247,25 @@ conversation, not ad hoc descriptions like "the left panel":
   while Snap is on, a readout names ratio, tempo and bars, and the drop is one
   undo step; the clip's edge still crops. The Play menu's "Declick clip edges" switch is the
   project option for the 3 ms edge ramp.
+  The **sections lane** (`ui/tracks/sections_lane.rs`, plan `20261210.Sections.md`) is one row between the
+  ruler and the tempo row, one ruler-height tall (`app_sections::ROW_HEIGHT`), drawn only while the song has a
+  section (no toggle; the last removal takes it away). Its height joins `track_layout::timeline_header_height`
+  (`sections_row_height`, beside the tempo row's) so the Mixer's rows stay aligned; the header column stays
+  empty. A section is a bar over its span in `name_color::muted` of its name's colour (`color_for_name`) or its
+  override, its name at the left, outlined 1 px when selected. A view goes in, `SectionAction`s come out
+  (`apply_section_actions`). A body drag moves and an edge drag resizes through the clips' own `classify_press`
+  and `resize_placement`, snapped to bars (the precision key: the grid; Snap off: free), drawn clamped by
+  `sections::clamp_edit` and committed once on release (one undo step); Escape ends the drag in egui and nothing
+  commits. A double-click on empty lane makes a section from that bar line (`add_section_at`) and opens its name
+  field; a click selects it (clearing the clip selection) and puts the start position at its start; the scheme's
+  rename gesture or F2 renames; the right button follows `Controls::rmb_on_item` (removes, or the menu: Rename,
+  Change color with its reset entry, Remove). Delete with a section selected removes only it; a click on a clip,
+  a box selection or a click on a track deselects it. The **loop area** becomes a section three ways, all
+  opening the one name field over it in the ruler (`SectionName::LoopArea`, a popup like a clip's rename,
+  default name "Section n"): the "+" at its right end (hover "New section"), the scheme's rename gesture on it,
+  and F2 when nothing else is selected (the last fallback of `rename_selection`). Enter makes the section over
+  the free part of the span (`add_section_over`); with none free the Status bar says "No room: the loop area is
+  inside a section"; Escape cancels; the loop area never changes.
   The **Tempo row** (`ui/tracks/tempo_row.rs`, plan `20261101.TempoEffects.md`) sits between the ruler
   and the first track, outside `tracks`: it shows only while `TempoRowState::shown` is set
   (the tempo menu's "Show tempo row"), empty or not; hidden, it is no drop target and takes part in

@@ -93,6 +93,8 @@ pub(super) struct TracksPaneActions {
     pub lane_menu: Option<LaneMenu>,
     /// The ruler's click, loop range gesture or range removal.
     pub ruler: crate::ui::timeline::RulerOutput,
+    /// The sections lane's gestures.
+    pub sections: Vec<super::SectionAction>,
     /// A drop released over a row: `(track_idx, lane rect)`.
     pub drop_target: Option<(usize, egui::Rect)>,
     /// A `.mid` file released over a row that takes no MIDI clips.
@@ -286,6 +288,9 @@ impl SlimphonicApp {
         if ruler.remove_range {
             self.remove_loop_range();
         }
+        if ruler.name_range {
+            self.start_loop_area_name();
+        }
     }
 
     /// The Cut tool's line: every clip the beat is inside on the spanned tracks, or on a click
@@ -347,6 +352,7 @@ impl SlimphonicApp {
             point_menu_opened: _,
             lane_menu,
             ruler,
+            sections,
             drop_target,
             refused_midi_file_drop,
             new_track_slot,
@@ -433,6 +439,7 @@ impl SlimphonicApp {
             self.push_knob_step(step);
         }
         self.apply_ruler_output(ruler, effective_snap);
+        self.apply_section_actions(sections);
         if let Some((idx, drop_lane_rect)) = drop_target {
             if let Some(DragPayload::EffectSlot { from, .. }) = &self.dragging {
                 // The same kind of chain on the row's track.

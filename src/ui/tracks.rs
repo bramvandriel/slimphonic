@@ -22,6 +22,7 @@ mod reorder;
 mod row;
 #[cfg(test)]
 mod ruler_tests;
+pub(crate) mod sections_lane;
 mod segment_rows;
 pub(crate) mod stretch_grips;
 mod tempo_row;
@@ -69,6 +70,8 @@ pub(crate) use hit_test::{
     track_holds_clip_kind, EdgeGrab, InstanceHit, PressAction, SelectOpen,
 };
 use row::RowCtx;
+pub(crate) use sections_lane::SectionAction;
+use sections_lane::{draw_sections_lane, SectionsView};
 pub(crate) use tempo_row::{draw_tempo_row, StartTempoDrag, TempoRowOutput, TempoRowView};
 pub(crate) use track_menus::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 
@@ -118,6 +121,8 @@ pub(crate) struct TracksLayoutProbe {
     pub reference_rows: Vec<(egui::Rect, egui::Rect)>,
     /// The tempo row's rect, while it shows.
     pub tempo_row: Option<egui::Rect>,
+    /// The sections row's rect, while the song has a section.
+    pub sections_row: Option<egui::Rect>,
     pub add_slot: egui::Rect,
     pub footer: egui::Rect,
     /// The Reference drop line, while it shows.
@@ -134,6 +139,7 @@ impl Default for TracksLayoutProbe {
             rows: Vec::new(),
             reference_rows: Vec::new(),
             tempo_row: None,
+            sections_row: None,
             add_slot: egui::Rect::NOTHING,
             footer: egui::Rect::NOTHING,
             drop_line: None,
@@ -200,7 +206,13 @@ impl SlimphonicApp {
                     && (i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
             });
             if delete_pressed && !ctx.egui_wants_keyboard_input() && self.dragging.is_none() {
-                self.delete_selected_clips();
+                // A selected section goes alone; clicking a clip or a track deselects it.
+                match self.sections.selected {
+                    Some(id) => self.remove_section(id),
+                    None => {
+                        self.delete_selected_clips();
+                    }
+                }
             }
             // Ctrl+D duplicates the selected placement right after itself
             // (a piano roll's own Ctrl+D acts on its notes in its window).
@@ -446,6 +458,8 @@ impl SlimphonicApp {
             let visuals = ui.visuals().clone();
             let secondary_band = self.open_play_range_band();
             let tempo_height = self.tempo_row_height();
+            let sections_height = self.sections_row_height();
+            let section_min_length = self.section_min_length();
             let tempo_state = self.tempo_row_state();
             let tempo_disabled = self.tempo_from_outside();
             let select_box = crate::ui::SelectBox::new(ui.id().with("tracks_select_box"));
@@ -649,6 +663,8 @@ impl SlimphonicApp {
             // Every drawn row, for the box to find the tracks it spans.
             let mut box_rows: Vec<(u64, egui::Rect)> = Vec::new();
             let mut box_tempo_row: Option<egui::Rect> = None;
+            // The ruler and sections lane, where the name field sits (set in the row loop).
+            let mut name_anchors: Option<(egui::Rect, Option<egui::Rect>)> = None;
             #[cfg(test)]
             let mut layout_probe = TracksLayoutProbe::default();
             let scroll_output =
@@ -689,7 +705,15 @@ impl SlimphonicApp {
                             );
                             ruler = ruler_rect;
                         });
-                        // The tempo row sits under the ruler; its height is the Mixer's too
+                        // The sections row sits under the ruler while the song has a section.
+                        let sections_rect = sections_height.map(|h| {
+                            ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), h),
+                                egui::Sense::hover(),
+                            )
+                            .0
+                        });
+                        // The tempo row sits under it; its height is the Mixer's too
                         // (`timeline_header_height`). Drawn after the rows so its "+" on a
                         // collapsed line wins the press over its neighbours.
                         let tempo_rect = tempo_height.map(|h| {
@@ -704,6 +728,29 @@ impl SlimphonicApp {
                             layout_probe.tempo_row = tempo_rect;
                         }
                         let split_x = ruler.left();
+                        let sections_lane = sections_rect.map(|rect| {
+                            egui::Rect::from_x_y_ranges(split_x..=rect.right(), rect.y_range())
+                        });
+                        if let Some(lane) = sections_lane {
+                            let sections_view = SectionsView {
+                                lane,
+                                view,
+                                sections: &self.sections.list,
+                                selected: self.sections.selected,
+                                bar_beats: beats_per_bar,
+                                grid: snap_grid,
+                                grid_division: row.grid_division,
+                                snap: self.snap_enabled,
+                                precision: snap_bypass_held,
+                                min_length: section_min_length,
+                            };
+                            row.actions.sections = draw_sections_lane(ui, &sections_view);
+                        }
+                        name_anchors = Some((ruler, sections_lane));
+                        #[cfg(test)]
+                        {
+                            layout_probe.sections_row = sections_rect;
+                        }
                         row.header_split_x = split_x;
                         header_split_x = Some(split_x);
                         self.tracks_view.lanes_left = Some(split_x);
@@ -1032,10 +1079,14 @@ impl SlimphonicApp {
                 }
             }
 
+            if let Some((ruler, lane)) = name_anchors {
+                self.anchor_section_name(ruler, lane, view);
+            }
             self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
         });
 
         self.draw_clip_rename_popup(ctx);
+        self.draw_section_name_popup(ctx);
         self.draw_feedback_confirm(ctx);
         self.draw_delete_confirm(ctx);
     }
@@ -1052,10 +1103,15 @@ impl SlimphonicApp {
     /// F2 / Ctrl+R in the main window renames what is selected there: the
     /// Browser's selected row while the Browser is active, otherwise the
     /// selected placement (its library clip), otherwise every selected
-    /// track. Returns whether a rename opened.
+    /// track, otherwise the loop area (named into a section). A selected section comes right
+    /// after the Browser. Returns whether a rename opened.
     pub(crate) fn rename_selection(&mut self) -> bool {
         if self.browser_active {
             return self.rename_browser_selection();
+        }
+        if let Some(id) = self.sections.selected {
+            self.start_section_name(crate::app_state::SectionName::Section(id));
+            return true;
         }
         // A tempo clip selected while the row is inert is not renamed by key either.
         let row_locked = self.tempo_from_outside()
@@ -1079,10 +1135,11 @@ impl SlimphonicApp {
             .filter(|id| ids.contains(id))
             .or_else(|| ids.first().copied())
         else {
-            return false;
+            // Nothing else to rename: the loop area, as a new section.
+            return self.start_loop_area_name();
         };
         let Some(track) = self.tracks.iter().find(|t| t.id == field_on) else {
-            return false;
+            return self.start_loop_area_name();
         };
         self.renames
             .track_rename
@@ -1210,6 +1267,9 @@ mod tracks_drop_zone_tests;
 
 #[cfg(test)]
 mod lane_click_tests;
+
+#[cfg(test)]
+mod sections_lane_tests;
 
 #[cfg(test)]
 mod name_pill_tests;
