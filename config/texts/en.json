@@ -216,7 +216,7 @@
       "edit": "Edit (1): a drag on empty space selects the notes it boxes",
       "paint": "Paint (2): drag on empty space to lay notes back to back, like the last note you touched.",
       "cut": "Cut (3): click to split a note; right-click also deletes the shorter part. Drag to cut every note crossed.",
-      "listen": "Listen (4): press a note to hear it, press empty space and move to hear what plays there"
+      "listen": "Listen (4): hold a note to hear it, or hold over empty space to hear chords"
     },
     "ghost_notes": "Ghost notes: see other tracks' clips that play alongside. Click or Alt+V: off, on, expanded.",
     "performance_toggle": "Performance: show or hide the pane (the sections play whether it shows or not)",

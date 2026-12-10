@@ -172,6 +172,19 @@ fn a_press_while_the_song_plays_or_a_take_would_start_is_refused_with_a_status_l
 }
 
 #[test]
+fn an_armed_track_refuses_a_song_press_but_not_a_clip_press_which_starts_no_transport() {
+    let (mut app, _driver, _ctx) = rig();
+    app.set_track_arm(app.tracks.len() - 1, ArmState::ArmedForPlay);
+    let clip = Some((0, crate::ClipKind::Sample, 0));
+    app.start_listening(ListenPress { beat: 4.0, clip });
+    assert!(app.tracks_view.listening.is_some() && app.status.text().is_none());
+    app.tracks_view.listening = None;
+    app.start_listening(ListenPress::song(4.0));
+    assert!(app.tracks_view.listening.is_none() && !app.playing);
+    assert!(app.status.text().unwrap().contains("armed"));
+}
+
+#[test]
 fn every_end_trigger_stops_and_restores_and_a_transport_command_only_drops_the_state() {
     type Change = fn(&mut SlimphonicApp);
     let key = |pressed| egui::Event::Key {

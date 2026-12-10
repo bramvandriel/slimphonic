@@ -1,6 +1,6 @@
 //! Groovebox Play (`plans/20261025.SlimGroovebox.md`, section 4.0, D1a/D3a/O1a): Space in
-//! a Groovebox window loops the song over one pattern from the bar under the playhead, and
-//! the pattern sounds there as temporary MIDI, an extra note source beside the track's
+//! a Groovebox window loops the song over one pattern from the bar under the playhead (heard
+//! here only: no Link peer or MIDI clock follows), and the pattern sounds there as temporary MIDI, an extra note source beside the track's
 //! placed clips, never a clip in the model. It sounds only while this play runs. The song's
 //! other tracks play that span too, through clip play's loop override (`push_song_loop`).
 //! A slot picked while playing waits for the pattern's end before it sounds.
@@ -68,6 +68,8 @@ impl SlimphonicApp {
         let Some(audio) = &self.audio else {
             return;
         };
+        // Before the engine plays, so not even a first Start leaves.
+        audio.set_clock_out_shared(false);
         self.push_song_loop(audio);
         audio.seek(anchor);
         self.playhead_beats = anchor;
@@ -76,7 +78,9 @@ impl SlimphonicApp {
 
     /// Ends Groovebox Play, if it runs; the transport is left to the caller (`stop_all`).
     pub(crate) fn stop_groovebox_play(&mut self) {
-        self.groovebox_play = None;
+        if self.groovebox_play.take().is_some() {
+            self.end_local_clock_out();
+        }
     }
 
     /// The song beats the engine loops while Groovebox Play runs.
@@ -278,9 +282,13 @@ mod tests {
         app.tracks[idx].view.show_editor = true;
         light(&mut app, idx, 0, 0);
         app.playhead_beats = 5.0;
+        let audio = app.audio.as_ref().unwrap();
+        audio.set_midi_clock_out_enabled(true);
+        let clock = audio.midi_clock_out_queue();
 
         app.toggle_groovebox_play(id);
         assert!(app.playing);
+        assert!(app.plays_locally(), "no Link peer or MIDI clock follows");
         assert_eq!(app.audio.as_ref().unwrap().loop_push(), ((4.0, 8.0), false));
         // 24000 frames are a beat at 120 BPM: five beats in, the song has wrapped once.
         for _ in 0..5 {
@@ -293,9 +301,13 @@ mod tests {
         );
         app.step_groovebox_play();
         assert!(app.groovebox_play.is_some());
+        assert!(clock.pop().is_none(), "no MIDI clock sent during the play");
 
         app.stop_all();
-        assert!(app.groovebox_play.is_none());
+        assert!(app.groovebox_play.is_none() && !app.plays_locally());
+        assert!(app.start_engine_playing());
+        driver.pump_blocks(2, 1024);
+        assert!(clock.pop().is_some(), "a normal Play sends its Start again");
         let audio = app.audio.as_ref().unwrap();
         app.push_song_loop(audio);
         assert_ne!(audio.loop_push().0, (4.0, 8.0), "the song's own loop again");

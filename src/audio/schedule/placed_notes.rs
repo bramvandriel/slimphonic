@@ -44,6 +44,24 @@ impl CurvedNote {
         }
         curved
     }
+
+    /// A note sounding at `from` (start < from < end) begins there instead, shorter by the
+    /// same amount; each curve keeps its value at `from` as its first point and the later
+    /// points keep their place in the song.
+    pub(crate) fn begin_at(&mut self, from: f32) {
+        let cut = from - self.note.start_beat;
+        self.note.start_beat = from;
+        self.note.length_beats -= cut;
+        for curve in &mut self.curves {
+            let Some(held) = curve.iter().rposition(|p| p.offset_beats <= cut) else {
+                continue;
+            };
+            curve.drain(..held);
+            for p in curve.iter_mut() {
+                p.offset_beats = (p.offset_beats - cut).max(0.0);
+            }
+        }
+    }
 }
 
 /// The newest note owns its key: per key, a note ends where the next note on that key starts,

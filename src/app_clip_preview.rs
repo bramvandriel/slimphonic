@@ -251,6 +251,13 @@ impl SlimphonicApp {
             from: from.clamp(inst.start_beat, end),
             end,
         };
+        // A note already held at the press sounds from it.
+        for n in &mut notes {
+            if n.note.start_beat < span.from && span.from < n.note.start_beat + n.note.length_beats
+            {
+                n.begin_at(span.from);
+            }
+        }
         let (clip_id, track_id) = (inst.midi_id, t.id);
         self.begin_preview(clip_id, Some(track_id), Some((span, notes)));
     }

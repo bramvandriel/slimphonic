@@ -868,13 +868,19 @@ impl AudioEngine {
     }
 
     /// See `PreviewPlayer::play_span`.
-    pub fn preview_play_span(&self, buffer: Arc<AudioBuffer>, start: usize, end: usize, gain: f32) {
+    pub fn preview_play_span(
+        &self,
+        buffer: Arc<AudioBuffer>,
+        start: usize,
+        end: usize,
+        gain: [f32; 2],
+    ) {
         self.shared.preview.play_span(buffer, start, end, gain);
     }
 
     /// The span and gain the preview plays now (tests).
     #[cfg(test)]
-    pub(crate) fn preview_span(&self) -> Option<(usize, usize, f32)> {
+    pub(crate) fn preview_span(&self) -> Option<(usize, usize, [f32; 2])> {
         self.shared.preview.playing_span()
     }
 

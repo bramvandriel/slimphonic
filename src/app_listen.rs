@@ -45,7 +45,7 @@ impl SlimphonicApp {
         if self.tracks_view.listening.is_some() {
             return;
         }
-        if let Some(why) = self.listen_refusal() {
+        if let Some(why) = self.listen_refusal(press.clip.is_some()) {
             self.status.warn(texts::text(why));
             return;
         }
@@ -90,16 +90,23 @@ impl SlimphonicApp {
     }
 
     /// The pressed sample clip's cached buffer, the frames of it from the press beat to the
-    /// clip's trimmed end, and its linear gain; `None` until the buffer is rendered.
+    /// clip's trimmed end, and its linear (left, right) gains: the clip's gain times the track's
+    /// fader and pan, no effects; `None` until the buffer is rendered.
     fn listen_clip_span(
         &self,
         track: usize,
         id: u64,
         beat: f32,
-    ) -> Option<(std::sync::Arc<crate::audio::AudioBuffer>, usize, usize, f32)> {
+    ) -> Option<(
+        std::sync::Arc<crate::audio::AudioBuffer>,
+        usize,
+        usize,
+        [f32; 2],
+    )> {
         let rate = self.audio.as_ref()?.sample_rate;
         let map = self.played_map();
-        let instances = &self.tracks.get(track)?.sample_instances;
+        let handle = &self.tracks.get(track)?.track;
+        let instances = &self.tracks[track].sample_instances;
         let inst = instances.iter().find(|c| c.id == id)?;
         let lib = self
             .sample_library
@@ -122,12 +129,15 @@ impl SlimphonicApp {
                 .clamp(0, clip.len_frames);
         let start = (clip.source_offset_frames + into) as usize;
         let end = (clip.source_offset_frames + clip.len_frames) as usize;
-        Some((buffer, start, end, clip.gain))
+        let fader = clip.gain * handle.output_gain() / 100.0;
+        let (pan_l, pan_r) = crate::audio::pan_law(handle.pan() / 100.0);
+        Some((buffer, start, end, [fader * pan_l, fader * pan_r]))
     }
 
     /// The texts key of why Listen cannot play now: only a stopped song with no take and no
-    /// export in the way is listened to.
-    fn listen_refusal(&self) -> Option<&'static str> {
+    /// export in the way is listened to. A clip press starts no transport, so an armed track
+    /// does not refuse it.
+    fn listen_refusal(&self, clip: bool) -> Option<&'static str> {
         let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
         if self.export_running() {
             Some("tracks.listen_refused.exporting")
@@ -135,7 +145,7 @@ impl SlimphonicApp {
             Some("tracks.listen_refused.playing")
         } else if self.recording || self.takes.take_running() {
             Some("tracks.listen_refused.recording")
-        } else if self.take_would_start(true) {
+        } else if !clip && self.take_would_start(true) {
             Some("tracks.listen_refused.armed")
         } else {
             None
@@ -190,16 +200,17 @@ impl SlimphonicApp {
         }
     }
 
-    /// The offline render is running or a Listen plays: the song plays here only, with nothing
+    /// The offline render is running, a Listen or a Groovebox Play plays: the song plays here only, with nothing
     /// sent to Link peers or as MIDI clock and no outside clock steering it.
     pub(crate) fn plays_locally(&self) -> bool {
         self.tracks_view.listening.is_some_and(|l| !l.clip)
+            || self.groovebox_play.is_some()
             || self.audio.as_ref().is_some_and(|a| a.is_rendering())
     }
 
     /// After the stop: the MIDI clock out may send again; its generator keeps the first enabled
     /// block silent, so the stop's own seek back is not sent.
-    fn end_local_clock_out(&self) {
+    pub(crate) fn end_local_clock_out(&self) {
         if let Some(audio) = &self.audio {
             audio.set_clock_out_shared(true);
         }

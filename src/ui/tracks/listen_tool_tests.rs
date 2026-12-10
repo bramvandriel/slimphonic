@@ -232,7 +232,7 @@ fn listen_span(
     row: usize,
     beat: f32,
     down: bool,
-) -> Option<(usize, usize, f32)> {
+) -> Option<(usize, usize, [f32; 2])> {
     let at = point(view_of(app), ctx, row, beat);
     let t = ctx.input(|i| i.time) + 1.0;
     let button = egui::Event::PointerButton {
@@ -263,11 +263,18 @@ fn listen_span(
 fn a_held_press_on_a_trimmed_sample_clip_plays_its_span_alone_from_the_press_and_the_release_stops_it(
 ) {
     let (mut app, ctx, driver) = sample_rig(false);
-    let rig = (&mut app, &ctx, &driver);
+    // The fader at half and the pan hard left: heard as the track, not as the Preview knob.
+    app.tracks[3].track.set_output_gain(50.0);
+    app.tracks[3].track.set_pan(0.0);
     // 4.1 snaps to 4.0: two beats (48_000 frames at 120 bpm) into a clip trimmed by 24_000.
-    let span = listen_span(rig, 3, 4.1, true);
-    let gain = crate::clip_mix::gain_linear(6.0);
-    assert_eq!(span, Some((72_000, 120_000, gain)));
+    let span = listen_span((&mut app, &ctx, &driver), 3, 4.1, true);
+    let (start, end, [left, right]) = span.expect("plays");
+    assert_eq!((start, end), (72_000, 120_000));
+    assert!(
+        (left - crate::clip_mix::gain_linear(6.0) * 0.5).abs() < 1e-6,
+        "{left}"
+    );
+    assert!(right.abs() < 1e-6, "hard left: {right}");
     assert!(!app.playing && app.audio.as_ref().unwrap().playhead_beats() == 0.0);
     assert!(app.tracks_view.listening.is_some());
     assert_eq!(listen_span((&mut app, &ctx, &driver), 3, 4.1, false), None);
@@ -277,7 +284,12 @@ fn a_held_press_on_a_trimmed_sample_clip_plays_its_span_alone_from_the_press_and
 fn a_press_on_overlapping_sample_clips_plays_the_one_on_top_and_a_frozen_one_the_song() {
     let (mut app, ctx, driver) = sample_rig(true);
     let span = listen_span((&mut app, &ctx, &driver), 3, 4.1, true);
-    assert_eq!(span, Some((24_000, 72_000, 1.0)), "the clip drawn on top");
+    let (center, _) = crate::audio::pan_law(0.5);
+    assert_eq!(
+        span,
+        Some((24_000, 72_000, [center; 2])),
+        "the clip drawn on top, at the centred track's level"
+    );
     listen_span((&mut app, &ctx, &driver), 3, 4.1, false);
     let frozen = app.tracks.len() - 1;
     app.tracks[frozen].frozen = Some(crate::Frozen::stub());
@@ -365,4 +377,34 @@ fn a_midi_clip_pressed_on_its_second_track_sounds_there_and_not_on_the_first() {
     app.step_clip_preview(&egui::Context::default());
     assert_eq!(heard(&app, 1), [(true, 60)]);
     assert!(heard(&app, 0).is_empty());
+}
+
+#[test]
+fn a_midi_note_held_at_the_press_sounds_from_it_to_its_own_end_and_one_that_ended_does_not() {
+    // The clip starts at beat 4: note 60 spans 4..4.5, 61 spans 5..6.5 (made longer), 62 6..6.5.
+    let (mut app, _) = press_midi(&[(0, 4.0)], 0, 4.0);
+    app.midi_library[0].notes[1].length_beats = 1.5;
+    app.tracks_view.listening = None;
+    let id = app.tracks[0].midi_instances[0].id;
+    app.start_listening(ListenPress {
+        beat: 5.25,
+        clip: Some((0, crate::ClipKind::Midi, id)),
+    });
+    let held = app.clip_preview.as_ref().unwrap().notes.notes.iter();
+    let held: Vec<_> = held
+        .map(|n| (n.note.note, n.note.start_beat, n.note.length_beats))
+        .collect();
+    assert!(held.contains(&(61, 5.25, 1.25)), "{held:?}");
+    let ctx = egui::Context::default();
+    for dt in [0.1, 1.0, 1.0] {
+        app.ui_time += dt;
+        app.step_clip_preview(&ctx);
+    }
+    let mut heard = heard(&app, 0);
+    heard.sort();
+    assert_eq!(
+        heard,
+        [(false, 61), (false, 62), (true, 61), (true, 62)],
+        "61 from the press and 60 never"
+    );
 }
