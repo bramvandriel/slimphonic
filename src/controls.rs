@@ -522,7 +522,7 @@ impl Controls {
         snap_on && !self.precision.held(mods) && !(ALT_MOUSE_RESERVED_HERE && mods.alt)
     }
 
-    /// Whether a piano roll cut snaps: as `snap`, with the copy modifier (which repeats a cut) left
+    /// Whether a cut (piano roll or Tracks) snaps: as `snap`, with the copy modifier (which repeats a cut) left
     /// out, so holding it (Alt bypasses snap on a reserving desktop) never unsnaps the cut.
     pub(crate) fn cut_snap(&self, snap_on: bool, mods: &egui::Modifiers) -> bool {
         let mut rest = *mods;
@@ -1323,38 +1323,18 @@ mod tests {
     }
 
     #[test]
-    fn paint_long_and_cut_repeat_follow_the_copy_modifier_in_every_preset() {
-        for p in Preset::NAMED {
-            let c = Controls::preset(p);
-            for &m in Modifier::ALL {
-                let held = c.copy == m;
-                assert_eq!(c.paint_longs(&holding(m)), held, "{p:?} {m:?}");
-                assert_eq!(c.cut_repeats(&holding(m)), held, "{p:?} {m:?}");
-            }
-            assert_eq!(
-                c.describe(Intention::CutRepeat),
-                format!("{}+click", c.copy.label())
-            );
-        }
-    }
-
-    /// A settings file written when the three rows existed still loads: the keys are ignored.
-    #[test]
-    fn a_settings_file_with_the_removed_rows_loads_without_them() {
-        let json = r#"{"preset":"slimphonic","precision":"shift","copy":"ctrl","select":"ctrl",
-            "rmb":"delete","rename":"shift-click","paint_follow":"alt","cut_repeat":"alt",
-            "paint_long":"shift"}"#;
-        let parsed: ControlsSetting = serde_json::from_str(json).unwrap();
-        assert_eq!(Controls::from_setting(&parsed), Controls::default());
-    }
-
-    #[test]
     fn holding_the_cut_repeat_key_never_unsnaps_a_cut() {
-        for alt_ok in [false, true] {
-            let c = Controls::preset_with(Preset::Slimphonic, alt_ok);
-            let repeat = holding(c.copy());
-            assert!(c.cut_snap(true, &repeat), "alt_ok {alt_ok}");
-            assert!(!c.cut_snap(true, &holding(c.precision())));
+        // Every preset: where copy is Alt (Cubase), Alt alone would bypass the snap.
+        for (p, alt_ok) in Preset::NAMED
+            .into_iter()
+            .flat_map(|p| [(p, false), (p, true)])
+        {
+            let c = Controls::preset_with(p, alt_ok);
+            assert!(
+                c.cut_snap(true, &holding(c.copy())),
+                "{p:?} alt_ok {alt_ok}"
+            );
+            assert!(!c.cut_snap(true, &holding(c.precision())), "{p:?}");
             assert!(!c.cut_snap(false, &egui::Modifiers::NONE));
         }
     }

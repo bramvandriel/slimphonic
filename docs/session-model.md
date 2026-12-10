@@ -1712,7 +1712,7 @@ habits of Slimphonic (the default: Shift, Ctrl, Ctrl, delete, Shift+click),
 Ableton, FL Studio, Bitwig and Cubase; any edited row is Custom. The setters
 keep the rules: precision and copy differ (picking a taken key swaps), Shift
 never both renames and toggles (Shift+click rename gives way to double-click
-while Shift selects), and on Linux Alt stays off all six
+while Shift selects), and on Linux Alt stays off all three
 modifier rows (precision, copy, select; a preset's Alt precision gets the
 permutation substitute) until the user ticks "Alt with the mouse works on this
 desktop", because the desktop's window-move grab eats Alt+press. The
