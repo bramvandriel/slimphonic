@@ -794,12 +794,20 @@ fn a_copy_drag_of_a_selected_set_moves_three_copies_and_selects_them() {
 
 /// One frame with Ctrl held and `key` pressed.
 fn frame_ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) {
-    let event = |pressed| egui::Event::Key {
-        key,
-        physical_key: Some(key),
-        pressed,
-        repeat: false,
-        modifiers: egui::Modifiers::COMMAND,
+    // C, X and V reach the app as clipboard events (`ui::clipboard_events`).
+    let events = match key {
+        egui::Key::C => vec![egui::Event::Copy],
+        egui::Key::X => vec![egui::Event::Cut],
+        egui::Key::V => vec![egui::Event::Paste(String::new())],
+        _ => [true, false]
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            })
+            .to_vec(),
     };
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -807,7 +815,7 @@ fn frame_ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) 
             egui::vec2(1200.0, 700.0),
         )),
         modifiers: egui::Modifiers::COMMAND,
-        events: vec![event(true), event(false)],
+        events,
         ..Default::default()
     };
     let _ = crate::headless_frame::run_frame(ctx, input, |ui| {

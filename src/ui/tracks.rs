@@ -211,14 +211,13 @@ impl SlimphonicApp {
             }
             // Ctrl+C / X / V: the clip clipboard, main window only (a piano
             // roll's own Ctrl+C/V act on its notes in its window).
-            let clipboard_key = |key| {
-                ctx.input(|i| i.focused && i.modifiers.command && i.key_pressed(key))
-            };
-            let (copy, cut, paste) = (
-                clipboard_key(egui::Key::C),
-                clipboard_key(egui::Key::X),
-                clipboard_key(egui::Key::V),
-            );
+            let (copy, cut, paste) = ctx.input(|i| {
+                if i.focused {
+                    super::clipboard_events(i)
+                } else {
+                    (false, false, false)
+                }
+            });
             if (copy || cut || paste) && !ctx.egui_wants_keyboard_input() && self.dragging.is_none() {
                 if copy {
                     self.copy_selected_clips();

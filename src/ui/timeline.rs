@@ -707,6 +707,18 @@ pub(crate) fn snap_shortcut_pressed(events: &[egui::Event]) -> bool {
     })
 }
 
+/// Whether this frame holds a Copy, Cut or Paste request, in that order. Ctrl+C/X/V never
+/// arrive as key presses: egui-winit turns them into these events and swallows the key. The
+/// paste payload is the OS text clipboard, ignored: the clip and note clipboards are our own.
+pub(crate) fn clipboard_events(i: &egui::InputState) -> (bool, bool, bool) {
+    let has = |wanted: fn(&egui::Event) -> bool| i.events.iter().any(wanted);
+    (
+        has(|e| matches!(e, egui::Event::Copy)),
+        has(|e| matches!(e, egui::Event::Cut)),
+        has(|e| matches!(e, egui::Event::Paste(_))),
+    )
+}
+
 /// Toggles `snap_enabled` when the focused window of `ctx` got the snap
 /// shortcut, unless a text field has the keyboard.
 pub(crate) fn apply_snap_shortcut(ctx: &egui::Context, snap_enabled: &mut bool) {

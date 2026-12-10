@@ -755,19 +755,8 @@ fn handle_edit_shortcuts(
         .input(|i| {
             let ctrl = i.modifiers.command;
             let alt = i.modifiers.alt;
-            // Ctrl+C/X/V never reach here as a plain `Key::C`/`X`/`V` press:
-            // egui-winit's own keyboard handler (`on_keyboard_input`)
-            // intercepts them at the OS-event layer and pushes `Event::
-            // Copy`/`Cut`/`Paste` instead, consuming the key event entirely
-            // -- so `ctrl && i.key_pressed(egui::Key::C)`-style checks can
-            // never fire, on any platform, regardless of focus. `Event::
-            // Paste`'s own payload is the OS text clipboard's contents,
-            // irrelevant here: this editor's clipboard is its own `Vec<
-            // MidiNote>` in `ui.ctx()` memory (below), so only the event's
-            // presence -- a paste was requested -- matters.
-            let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
-            let cut = i.events.iter().any(|e| matches!(e, egui::Event::Cut));
-            let paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+            // Ctrl+C/X/V are events, not key presses (`clipboard_events`).
+            let (copy, cut, paste) = crate::ui::clipboard_events(i);
             (
                 ctrl && i.key_pressed(egui::Key::A),
                 copy,
