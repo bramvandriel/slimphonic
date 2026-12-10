@@ -176,7 +176,7 @@ fn the_cut_repeat_modifier_cuts_on_every_grid_line_to_the_notes_end_with_either_
         let mut h = Harness::new();
         let mut clip = cutting(&mut h);
         let before = Vec::clone(&clip.notes);
-        h.modifiers = holding(crate::controls::current().cut_repeat());
+        h.modifiers = holding(crate::controls::current().copy());
         let p = at(&h, &clip, 1.05, 64);
         if right {
             right_click(&mut h, &mut clip, p);

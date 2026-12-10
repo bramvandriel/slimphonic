@@ -679,40 +679,6 @@ fn a_paint_drag_lays_notes_back_to_back_on_the_starting_row_with_the_last_clicke
 }
 
 #[test]
-fn with_the_paint_follow_modifier_held_new_notes_land_on_the_pointers_row() {
-    let mut h = Harness::new();
-    let mut clip = painting(&mut h);
-    let path = [
-        at(&h, &clip, 2.05, 66),
-        at(&h, &clip, 2.6, 66),
-        at(&h, &clip, 3.1, 69),
-        at(&h, &clip, 3.6, 71),
-    ];
-    let first = path[0];
-    h.frame(
-        &mut clip,
-        vec![egui::Event::PointerMoved(first), button(true, first)],
-    );
-    h.frame(&mut clip, vec![egui::Event::PointerMoved(path[1])]);
-    h.modifiers = egui::Modifiers {
-        shift: crate::controls::current().paint_follow() == crate::controls::Modifier::Shift,
-        ..Default::default()
-    };
-    for p in &path[2..] {
-        h.frame(&mut clip, vec![egui::Event::PointerMoved(*p)]);
-    }
-    h.frame(&mut clip, vec![button(false, path[3])]);
-    assert_eq!(starts(&clip, 66), vec![2.0, 2.5]);
-    assert_eq!(starts(&clip, 69), vec![3.0]);
-    assert_eq!(starts(&clip, 71), vec![3.5]);
-    let ons = h.ons.borrow();
-    assert!(
-        ons.contains(&69) && ons.contains(&71),
-        "each new pitch rings: {ons:?}"
-    );
-}
-
-#[test]
 fn a_paint_drag_to_the_left_lays_notes_leftwards() {
     let mut h = Harness::new();
     let mut clip = painting(&mut h);
@@ -889,9 +855,9 @@ fn a_paint_drag_held_still_writes_nothing_after_the_first_note() {
     assert_eq!(clip.notes.generation(), generation);
 }
 
-/// Modifiers holding the paint-long key of the scheme in force.
+/// Modifiers holding the copy key of the scheme in force.
 fn holding_paint_long() -> egui::Modifiers {
-    let m = crate::controls::current().paint_long();
+    let m = crate::controls::current().copy();
     egui::Modifiers {
         shift: m == crate::controls::Modifier::Shift,
         ctrl: m == crate::controls::Modifier::Ctrl,

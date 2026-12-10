@@ -312,7 +312,7 @@ fn right_drag_cut_drops_shorter() {
 fn cut_repeat_cuts_each_grid_line() {
     let (mut app, ctx, _) = rig(&[(0, 0.0)]);
     let view = view_of(&app);
-    let m = crate::controls::current().cut_repeat();
+    let m = crate::controls::current().copy();
     let mods = egui::Modifiers {
         shift: m == crate::controls::Modifier::Shift,
         ctrl: m == crate::controls::Modifier::Ctrl,

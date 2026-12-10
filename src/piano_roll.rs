@@ -66,7 +66,6 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("1", "Edit: a drag on empty space box-selects"),
             ("2", "Paint: a drag on empty space lays notes back to back, each with the length and velocity of the last clicked or edited note, on the row the drag began on; a note of that pitch in the way is skipped, never removed"),
-            ("{paint_follow}", "Paint each new note on the row under the pointer"),
             ("{paint_long}", "In Paint: a drag draws one note whose length follows the pointer"),
             ("3", "Cut: a click on a note splits it at the pointer (every selected note there, when it is selected); a right-click also deletes the shorter part; a drag up or down draws a line that splits every note it crosses (the right button drops each shorter part)"),
             ("{cut_repeat}", "In Cut: split the note on every grid line from the click to its end"),
@@ -429,8 +428,7 @@ enum DragState {
 struct PaintDrag {
     run: crate::span_edit::PaintRun,
     velocity: u8,
-    /// The row the drag began on, where every note lands unless the paint-follow modifier
-    /// is held.
+    /// The row the drag began on, where every note lands.
     row: u8,
 }
 
@@ -1929,12 +1927,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                             });
                         }
                     }
-                    // Every slot the pointer reaches, on the starting row or, with the
-                    // paint-follow modifier held, the row under the pointer.
+                    // Every slot the pointer reaches, on the row the drag began on.
                     DragState::Paint(mut paint) => {
-                        let follow =
-                            ui.input(|i| crate::controls::current().paint_follows(&i.modifiers));
-                        let row = if follow { y_to_note(cur.y) } else { paint.row };
+                        let row = paint.row;
                         let beat = view.x_to_beat(grid_rect, cur.x);
                         if paint.paint_to(beat, row, clip_range, notes, next_note_id) {
                             apply_preview(
