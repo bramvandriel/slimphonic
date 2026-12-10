@@ -105,8 +105,9 @@ impl SlimphonicApp {
     )> {
         let rate = self.audio.as_ref()?.sample_rate;
         let map = self.played_map();
-        let handle = &self.tracks.get(track)?.track;
-        let instances = &self.tracks[track].sample_instances;
+        let t = self.tracks.get(track)?;
+        let handle = &t.track;
+        let instances = &t.sample_instances;
         let inst = instances.iter().find(|c| c.id == id)?;
         let lib = self
             .sample_library
@@ -200,8 +201,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// The offline render is running, a Listen or a Groovebox Play plays: the song plays here only, with nothing
-    /// sent to Link peers or as MIDI clock and no outside clock steering it.
+    /// The offline render is running, a Listen or a Groovebox Play plays: the song plays here
+    /// only, with nothing sent to Link peers or as MIDI clock and no outside clock steering it.
     pub(crate) fn plays_locally(&self) -> bool {
         self.tracks_view.listening.is_some_and(|l| !l.clip)
             || self.groovebox_play.is_some()

@@ -255,7 +255,8 @@ impl SlimphonicApp {
         for n in &mut notes {
             if n.note.start_beat < span.from && span.from < n.note.start_beat + n.note.length_beats
             {
-                n.begin_at(span.from);
+                n.note.length_beats -= span.from - n.note.start_beat;
+                n.note.start_beat = span.from;
             }
         }
         let (clip_id, track_id) = (inst.midi_id, t.id);

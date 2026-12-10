@@ -1,8 +1,9 @@
 //! Groovebox Play (`plans/20261025.SlimGroovebox.md`, section 4.0, D1a/D3a/O1a): Space in
 //! a Groovebox window loops the song over one pattern from the bar under the playhead (heard
-//! here only: no Link peer or MIDI clock follows), and the pattern sounds there as temporary MIDI, an extra note source beside the track's
-//! placed clips, never a clip in the model. It sounds only while this play runs. The song's
-//! other tracks play that span too, through clip play's loop override (`push_song_loop`).
+//! here only: no Link peer or MIDI clock follows), and the pattern sounds there as temporary
+//! MIDI, an extra note source beside the track's placed clips, never a clip in the model. It
+//! sounds only while this play runs. The song's other tracks play that span too, through
+//! clip play's loop override (`push_song_loop`).
 //! A slot picked while playing waits for the pattern's end before it sounds.
 
 use crate::midi_generator::groovebox::Groovebox;

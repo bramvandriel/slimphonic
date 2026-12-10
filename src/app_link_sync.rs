@@ -130,7 +130,7 @@ impl SlimphonicApp {
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(REPAINT_SECS));
-        // An export or a Listen plays locally: not announced to peers, the tempo stays put.
+        // An export, a Listen or a Groovebox Play plays locally: not announced to peers, the tempo stays put.
         if self.plays_locally() {
             self.link.launch = None;
             self.release_phase_lock();

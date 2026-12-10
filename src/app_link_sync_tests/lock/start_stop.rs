@@ -3,7 +3,7 @@
 
 use super::launch::{first_frame_error_frames, press_play_at, wait_for_first_frame};
 use super::{in_temp_settings, Sim};
-use crate::settings;
+use crate::{settings, SlimphonicApp};
 use test_tmp::TestDir;
 
 /// Link on with the option as given, one peer in the session (or none), settled.
@@ -205,5 +205,34 @@ fn the_option_is_applied_at_start_up_when_saved_on_and_a_refused_toggle_by_a_lat
         cell.hold_for_test(false);
         sim.run_secs(0.1);
         assert!(!sim.r.fake.start_stop_sync(), "a later poll applied it");
+    });
+}
+
+#[test]
+fn ending_a_groovebox_play_by_stop_or_pause_announces_nothing_to_the_session() {
+    in_temp_settings(|| {
+        // A session that already plays when we join: we stay stopped, and must not stop it.
+        let mut sim = Sim::new(120.0, 256);
+        sim.r.fake.peer_joins(120.0);
+        sim.r.fake.was_playing_when_we_joined();
+        sim.r.app.set_link_start_stop_sync(true);
+        sim.r.app.set_link_enabled(true, &sim.r.ctx);
+        sim.run_secs(1.0);
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        let app = &mut sim.r.app;
+        let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
+        let id = app.tracks[idx].id;
+        app.tracks[idx].view.show_editor = true;
+        for stop in [SlimphonicApp::stop_all, SlimphonicApp::toggle_playback] {
+            sim.r.app.toggle_groovebox_play(id);
+            sim.run_secs(0.1);
+            assert!(sim.r.app.playing && sim.r.app.groovebox_play.is_some());
+            let commits = sim.r.fake.play_commits();
+            stop(&mut sim.r.app);
+            sim.run_secs(0.1);
+            assert!(sim.r.app.groovebox_play.is_none());
+            assert!(sim.r.fake.is_playing(), "the peer plays on");
+            assert_eq!(sim.r.fake.play_commits(), commits, "the play was local");
+        }
     });
 }

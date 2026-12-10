@@ -203,6 +203,12 @@ impl SlimphonicApp {
     pub(crate) fn toggle_playback(&mut self) {
         // The transport and a clip preview never run at once.
         self.stop_clip_preview();
+        if self.groovebox_play.is_some() {
+            // The transport ends while the play is still local: no Link stop goes out.
+            self.pause_transport();
+            self.stop_clip_play();
+            return;
+        }
         self.stop_clip_play();
         let Some(audio) = &self.audio else { return };
         let counting_in = audio.is_counting_in();
@@ -330,6 +336,10 @@ impl SlimphonicApp {
     /// Listen tool puts the playhead back where it was.
     pub(crate) fn stop_all_at(&mut self, beat: f32) {
         self.stop_clip_preview();
+        if self.groovebox_play.is_some() {
+            // Stopped while the play is still local: no Link stop goes out.
+            self.stop_transport_at(beat);
+        }
         let clip_played = self.clip_play.is_some();
         self.stop_clip_play();
         if !clip_played {
