@@ -6,7 +6,7 @@ use crate::clip_placement::{InstanceDragKind, Placement};
 use crate::sections::{self, Section};
 use crate::ui::tracks::SectionAction;
 use crate::{span_edit, texts, SlimphonicApp};
-use eframe::egui::Color32;
+use eframe::egui::{Color32, Rect};
 
 /// The sections row's height: one pill row, the height of the ruler's own.
 const ROW_HEIGHT: f32 = crate::RULER_HEIGHT;
@@ -22,7 +22,7 @@ impl SlimphonicApp {
     }
 
     /// The shortest a section may be at the current grid.
-    pub(crate) fn section_min_length(&self) -> f32 {
+    fn section_min_length(&self) -> f32 {
         span_edit::min_span(self.snap_grid(), self.snap_enabled)
     }
 
@@ -92,13 +92,19 @@ impl SlimphonicApp {
         }
     }
 
+    /// No clip and no section selected: the two never are selected together.
+    pub(crate) fn deselect_clips_and_section(&mut self) {
+        self.clip_selection.clear();
+        self.sections.selected = None;
+    }
+
     /// Applies what the lane asked for this frame.
     pub(crate) fn apply_section_actions(&mut self, actions: Vec<SectionAction>) {
         for action in actions {
             match action {
-                SectionAction::Create(beat) => {
+                SectionAction::Create(beat, lane) => {
                     if let Some(id) = self.add_section_at(beat) {
-                        self.start_section_name(SectionName::Section(id));
+                        self.start_section_name(SectionName::Section(id), Some(lane));
                     }
                 }
                 SectionAction::Select { id, at } => {
@@ -107,19 +113,23 @@ impl SlimphonicApp {
                         self.click_ruler_at(beat);
                     }
                 }
+                SectionAction::Deselect => self.deselect_clips_and_section(),
                 SectionAction::Commit { id, wanted, grab } => {
-                    self.set_section_placement(id, wanted, grab);
+                    self.set_section_placement(id, wanted, grab)
                 }
-                SectionAction::Rename(id) => self.start_section_name(SectionName::Section(id)),
+                SectionAction::Rename(id, bar) => {
+                    self.start_section_name(SectionName::Section(id), Some(bar))
+                }
                 SectionAction::Remove(id) => self.remove_section(id),
                 SectionAction::Color(id, color) => self.set_section_color(id, color),
             }
         }
     }
 
-    /// Opens the section name field, its text selected: a section's own name, or the default
-    /// name of the section the loop area would become.
-    pub(crate) fn start_section_name(&mut self, target: SectionName) {
+    /// Opens the section name field over `anchor` (the default spot without one), its text
+    /// selected: a section's own name, or the default name of the section the loop area would
+    /// become.
+    pub(crate) fn start_section_name(&mut self, target: SectionName, anchor: Option<Rect>) {
         let name = match target {
             SectionName::Section(id) => match self.sections.list.iter().find(|s| s.id == id) {
                 Some(section) => section.name.clone(),
@@ -128,14 +138,15 @@ impl SlimphonicApp {
             SectionName::LoopArea => self.default_section_name(),
         };
         self.renames.section_name.start_selecting_all(target, name);
+        self.renames.section_name_anchor = anchor;
     }
 
     /// F2 with nothing else to rename, and the ruler's gestures: the name field for the loop
     /// area. False without a loop area.
-    pub(crate) fn start_loop_area_name(&mut self) -> bool {
+    pub(crate) fn start_loop_area_name(&mut self, anchor: Option<Rect>) -> bool {
         let there = self.song_loop.active().is_some();
         if there {
-            self.start_section_name(SectionName::LoopArea);
+            self.start_section_name(SectionName::LoopArea, anchor);
         }
         there
     }

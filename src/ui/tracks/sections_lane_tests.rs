@@ -2,7 +2,8 @@
 //! frames and pointer input.
 
 use super::central_panel_smoke_tests::{
-    both_panes, click, click_with, clips_on_three_tracks, drag_with, frame, key, layout_at, view_of,
+    both_panes, click, click_with, clips_on_three_tracks, drag_with, frame, frame_at, key,
+    layout_at, view_of,
 };
 use super::*;
 use crate::app_state::SectionName;
@@ -48,19 +49,23 @@ fn spans(app: &SlimphonicApp) -> Vec<(f32, f32)> {
 
 #[test]
 fn the_row_takes_height_only_while_a_section_exists_and_the_mixer_follows() {
-    let (mut app, ctx) = app_with(&[]);
-    let (bare, _) = both_panes(&mut app, &ctx);
-    assert!(bare.sections_row.is_none());
-    app.add_section_over(0.0, 8.0, None);
-    let (probe, mixer) = both_panes(&mut app, &ctx);
-    let row = probe.sections_row.expect("one row with one section");
-    assert_eq!(Some(row.height()), app.sections_row_height());
-    let spacing = app.tracks_view.track_layout_config.track_spacing;
-    let expected = timeline_header_height(app.sections_row_height(), None, spacing)
-        - timeline_header_height(None, None, spacing);
-    let moved = probe.rows[0].0.top() - bare.rows[0].0.top();
-    assert!((moved - expected).abs() < 0.01, "{moved} vs {expected}");
-    assert!((probe.rows[0].0.top() - mixer[0].1.top()).abs() < 0.01);
+    for tempo_row in [false, true] {
+        let (mut app, ctx) = app_with(&[]);
+        app.set_tempo_row_shown(tempo_row);
+        let (bare, _) = both_panes(&mut app, &ctx);
+        assert!(bare.sections_row.is_none());
+        app.add_section_over(0.0, 8.0, None);
+        let (probe, mixer) = both_panes(&mut app, &ctx);
+        let row = probe.sections_row.expect("one row with one section");
+        assert_eq!(Some(row.height()), app.sections_row_height());
+        let spacing = app.tracks_view.track_layout_config.track_spacing;
+        let expected = timeline_header_height(app.sections_row_height(), None, spacing)
+            - timeline_header_height(None, None, spacing);
+        let moved = probe.rows[0].0.top() - bare.rows[0].0.top();
+        assert!((moved - expected).abs() < 0.01, "{moved} vs {expected}");
+        let (track, strip) = (probe.rows[0].0.top(), mixer[0].1.top());
+        assert!((track - strip).abs() < 0.01, "tempo row: {tempo_row}");
+    }
 }
 
 #[test]
@@ -102,41 +107,35 @@ fn a_drag_moves_or_resizes_a_section_and_stops_at_its_neighbour_in_one_undo_step
 fn escape_during_a_drag_leaves_the_section_and_the_undo_history_alone() {
     let (mut app, ctx) = app_with(&[(0.0, 8.0)]);
     let probe = layout_at(&mut app, &ctx, 1200.0);
-    let from = at(&app, &probe, 4.0, 0.0);
     let steps = app.undo.undo_stack.len();
-    let button = |pressed, dx: f32| egui::Event::PointerButton {
-        pos: from + egui::vec2(dx, 0.0),
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    // Frames a tenth of a second apart, as a real drag has.
-    let mut time = ctx.input(|i| i.time);
-    let mut step = |events: Vec<egui::Event>| {
-        time += 0.1;
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 700.0),
-            )),
-            time: Some(time),
-            events,
-            ..Default::default()
+    let mut time = 100.0;
+    // A drag on the section that Escape cancels, then one from the empty lane beside it: the
+    // second must not pick up the first.
+    for (beat, cancelled) in [(4.0, true), (20.0, false)] {
+        let from = at(&app, &probe, beat, 0.0);
+        let mut step = |events| {
+            time += 0.1;
+            frame_at(&mut app, &ctx, time, events);
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
-            app.draw_central_panel(ui);
-        });
-    };
-    let moved = |dx: f32| egui::Event::PointerMoved(from + egui::vec2(dx, 0.0));
-    step(vec![moved(0.0), button(true, 0.0)]);
-    for dx in (1..=10).map(|n| n as f32 * 20.0) {
-        step(vec![moved(dx)]);
+        step(vec![egui::Event::PointerMoved(from), button(from, true)]);
+        for dx in (1..=10).map(|n| n as f32 * 20.0) {
+            step(vec![egui::Event::PointerMoved(from + egui::vec2(dx, 0.0))]);
+        }
+        if cancelled {
+            step(key(egui::Key::Escape));
+        }
+        let to = from + egui::vec2(300.0, 0.0);
+        step(vec![egui::Event::PointerMoved(to)]);
+        step(vec![button(to, false)]);
+        assert_eq!(spans(&app), [(0.0, 8.0)], "cancelled: {cancelled}");
+        assert_eq!(app.undo.undo_stack.len(), steps, "cancelled: {cancelled}");
     }
-    step(key(egui::Key::Escape));
-    step(vec![moved(300.0)]);
-    step(vec![button(false, 300.0)]);
-    assert_eq!(spans(&app), [(0.0, 8.0)]);
-    assert_eq!(app.undo.undo_stack.len(), steps);
 }
 
 #[test]
@@ -198,6 +197,30 @@ fn delete_removes_the_selected_section_and_no_clip() {
     frame(&mut app, &ctx, key(egui::Key::Delete));
     assert!(app.sections.list.is_empty());
     assert_eq!(app.tracks[0].midi_instances.len(), 1);
+}
+
+#[test]
+fn escape_and_a_click_on_the_empty_lane_deselect_the_section_so_delete_removes_nothing() {
+    for (what, escape) in [("Escape", true), ("a click on the empty lane", false)] {
+        let (mut app, ctx) = app_with(&[(0.0, 8.0)]);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        app.select_section(Some(app.sections.list[0].id));
+        if escape {
+            let input = egui::RawInput {
+                events: key(egui::Key::Escape),
+                ..Default::default()
+            };
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                app.handle_fixed_keys(&ui.ctx().clone());
+            });
+        } else {
+            let spot = at(&app, &probe, 20.0, 0.0);
+            click(&mut app, &ctx, spot);
+        }
+        assert_eq!(app.sections.selected, None, "{what}");
+        frame(&mut app, &ctx, key(egui::Key::Delete));
+        assert_eq!(app.sections.list.len(), 1, "{what}");
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -264,7 +287,34 @@ fn a_named_loop_area_is_trimmed_to_the_free_part_and_says_so_when_none_is_free()
 }
 
 #[test]
-fn f2_with_a_clip_selected_renames_the_clip_not_the_loop_area() {
+fn the_rename_gesture_or_f2_on_a_section_opens_its_name_and_enter_renames_it_in_one_undo_step() {
+    for f2 in [false, true] {
+        let (mut app, ctx) = app_with(&[(0.0, 8.0)]);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let id = app.sections.list[0].id;
+        let steps = app.undo.undo_stack.len();
+        if f2 {
+            app.select_section(Some(id));
+            assert!(app.rename_selection());
+        } else {
+            let spot = at(&app, &probe, 4.0, 0.0);
+            let shift = egui::Modifiers::SHIFT;
+            click_with(&mut app, &ctx, spot, egui::PointerButton::Primary, shift);
+        }
+        frame(&mut app, &ctx, Vec::new());
+        assert!(
+            app.renames.section_name.is(&SectionName::Section(id)),
+            "f2: {f2}"
+        );
+        *app.renames.section_name.buffer_mut() = "Bridge".to_string();
+        frame(&mut app, &ctx, key(egui::Key::Enter));
+        assert_eq!(app.sections.list[0].name, "Bridge", "f2: {f2}");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "f2: {f2}");
+    }
+}
+
+#[test]
+fn f2_renames_the_selected_clip_not_the_loop_area() {
     let (mut app, _ctx, sels) = clips_on_three_tracks(&[(0, 0.0)]);
     app.song_loop.range = LoopRange::new(4.0, 20.0);
     app.browser_active = false;

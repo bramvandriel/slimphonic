@@ -288,8 +288,8 @@ impl SlimphonicApp {
         if ruler.remove_range {
             self.remove_loop_range();
         }
-        if ruler.name_range {
-            self.start_loop_area_name();
+        if let Some(band) = ruler.name_range {
+            self.start_loop_area_name(Some(band));
         }
     }
 

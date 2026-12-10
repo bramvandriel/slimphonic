@@ -303,9 +303,9 @@ pub(crate) struct RulerOutput {
     pub range: Option<RangeGesture>,
     /// A right-click on the range.
     pub remove_range: bool,
-    /// The scheme's rename gesture on the range, or the new-section button: the Tracks pane
-    /// opens the field that names the range into a section.
-    pub name_range: bool,
+    /// The scheme's rename gesture on the range, or the new-section button: the range's band in
+    /// the ruler, where the Tracks pane opens the field that names the range into a section.
+    pub name_range: Option<egui::Rect>,
 }
 
 /// One frame of a range gesture (create, either edge, move), applied in
@@ -432,6 +432,12 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
     let response = ui.interact(rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
     let drag_id = response.id.with("range_drag");
     let ranges: Vec<LoopRange> = loop_range.into_iter().collect();
+    let band = loop_range.map(|r| {
+        egui::Rect::from_x_y_ranges(
+            view.beat_to_x(rect, r.start())..=view.beat_to_x(rect, r.end()),
+            rect.y_range(),
+        )
+    });
     let mut out = RulerOutput::default();
 
     // Primary only: a middle-drag starting on the ruler is a pan.
@@ -496,7 +502,7 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
             crate::ui::list_click::list_click(ui, response.id.with("range_click"), &response)
         });
         if click.is_some_and(|c| crate::ui::list_click::rename_click(ui, c, &response)) {
-            out.name_range = true;
+            out.name_range = band;
         } else {
             out.click_at = beat;
         }
@@ -586,8 +592,8 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
             paint_pinned_handle(ui.painter(), center, RANGE_HANDLE_RADIUS, colors.edge, off);
         }
     }
-    if max_beat.is_none() {
-        out.name_range |= new_section_button(ui, rect, view, loop_range);
+    if max_beat.is_none() && new_section_button(ui, rect, view, loop_range) {
+        out.name_range = band;
     }
     draw_playhead(&painter, rect, playhead_beats, view, playing);
     out

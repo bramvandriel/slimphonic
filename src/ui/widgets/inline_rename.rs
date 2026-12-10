@@ -66,11 +66,7 @@ pub(crate) fn rename_shortcut_pressed(ctx: &egui::Context) -> bool {
 /// Where a floating rename popup of `size` goes for the item at `anchor`:
 /// centered just above it, or just below when there is no room above,
 /// shifted to stay inside `screen`. Returns the popup's rect.
-pub(crate) fn rename_popup_rect(
-    anchor: egui::Rect,
-    size: egui::Vec2,
-    screen: egui::Rect,
-) -> egui::Rect {
+fn rename_popup_rect(anchor: egui::Rect, size: egui::Vec2, screen: egui::Rect) -> egui::Rect {
     const GAP: f32 = 4.0;
     let top = if anchor.top() - GAP - size.y >= screen.top() {
         anchor.top() - GAP - size.y
@@ -181,6 +177,46 @@ impl<Id: PartialEq> InlineRename<Id> {
         } else {
             RenameEvent::Editing
         }
+    }
+
+    /// The rename as a floating window `title`d and keyed `id`, just above `anchor` (its default
+    /// spot without one); the confirmed name, the rename closed, or `None` while it is open. Closing
+    /// the window cancels.
+    pub(crate) fn popup(
+        &mut self,
+        ctx: &egui::Context,
+        id: &'static str,
+        title: &str,
+        anchor: Option<egui::Rect>,
+    ) -> Option<String> {
+        let id = egui::Id::new(id);
+        // Last frame's measured size; a close estimate on the first.
+        let size = egui::AreaState::load(ctx, id)
+            .and_then(|state| state.size)
+            .unwrap_or(egui::vec2(224.0, 64.0));
+        let mut open = true;
+        let mut window = egui::Window::new(title)
+            .id(id)
+            .order(super::DIALOG_ORDER)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open);
+        if let Some(anchor) = anchor {
+            window = window.fixed_pos(rename_popup_rect(anchor, size, ctx.content_rect()).min);
+        }
+        let mut confirmed = None;
+        window.show(ctx, |ui| {
+            if let RenameEvent::Confirmed(typed) =
+                self.show(ui, |ui, edit| ui.add_sized([200.0, 20.0], edit))
+            {
+                self.finish();
+                confirmed = Some(typed);
+            }
+        });
+        if !open {
+            self.finish();
+        }
+        confirmed
     }
 }
 

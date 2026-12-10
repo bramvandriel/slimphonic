@@ -404,10 +404,20 @@ pub(crate) fn hit_test_edges<T: PlacedClip>(
 /// What a press on a lane starts: a body drag (with where inside the
 /// instance it was grabbed, so that point stays under the cursor) or an
 /// edge resize captured as `InstanceDragState`. Shared by every kind.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum PressAction {
     Body { id: u64, grab_offset_beats: f32 },
     Resize(InstanceDragState),
+}
+
+impl PressAction {
+    /// The instance the press landed on.
+    pub(crate) fn id(&self) -> u64 {
+        match self {
+            Self::Body { id, .. } => *id,
+            Self::Resize(state) => state.instance_id,
+        }
+    }
 }
 
 pub(crate) fn classify_press<T: PlacedClip>(

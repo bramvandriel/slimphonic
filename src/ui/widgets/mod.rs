@@ -20,7 +20,7 @@ use dynamics_core::{amount_to_ratio, ratio_to_amount, GainComputer, GainMode};
 mod inline_rename;
 mod value_knob;
 pub(crate) use inline_rename::{
-    rename_popup_rect, rename_shortcut_pressed, select_all_text, InlineRename, RenameEvent,
+    rename_shortcut_pressed, select_all_text, InlineRename, RenameEvent,
 };
 pub(crate) use value_knob::{drag_gesture_edge, IntKnob, ValueKnob};
 

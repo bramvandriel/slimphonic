@@ -465,7 +465,6 @@ impl SlimphonicApp {
             let secondary_band = self.open_play_range_band();
             let tempo_height = self.tempo_row_height();
             let sections_height = self.sections_row_height();
-            let section_min_length = self.section_min_length();
             let tempo_state = self.tempo_row_state();
             let tempo_disabled = self.tempo_from_outside();
             let select_box = crate::ui::SelectBox::new(ui.id().with("tracks_select_box"));
@@ -669,8 +668,6 @@ impl SlimphonicApp {
             // Every drawn row, for the box to find the tracks it spans.
             let mut box_rows: Vec<(u64, egui::Rect)> = Vec::new();
             let mut box_tempo_row: Option<egui::Rect> = None;
-            // The ruler and sections lane, where the name field sits (set in the row loop).
-            let mut name_anchors: Option<(egui::Rect, Option<egui::Rect>)> = None;
             #[cfg(test)]
             let mut layout_probe = TracksLayoutProbe::default();
             let scroll_output =
@@ -745,14 +742,11 @@ impl SlimphonicApp {
                                 selected: self.sections.selected,
                                 bar_beats: beats_per_bar,
                                 grid: snap_grid,
-                                grid_division: row.grid_division,
                                 snap: self.snap_enabled,
                                 precision: snap_bypass_held,
-                                min_length: section_min_length,
                             };
                             row.actions.sections = draw_sections_lane(ui, &sections_view);
                         }
-                        name_anchors = Some((ruler, sections_lane));
                         #[cfg(test)]
                         {
                             layout_probe.sections_row = sections_rect;
@@ -1085,9 +1079,6 @@ impl SlimphonicApp {
                 }
             }
 
-            if let Some((ruler, lane)) = name_anchors {
-                self.anchor_section_name(ruler, lane, view);
-            }
             self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
         });
 
@@ -1116,7 +1107,7 @@ impl SlimphonicApp {
             return self.rename_browser_selection();
         }
         if let Some(id) = self.sections.selected {
-            self.start_section_name(crate::app_state::SectionName::Section(id));
+            self.start_section_name(crate::app_state::SectionName::Section(id), None);
             return true;
         }
         // A tempo clip selected while the row is inert is not renamed by key either.
@@ -1142,10 +1133,10 @@ impl SlimphonicApp {
             .or_else(|| ids.first().copied())
         else {
             // Nothing else to rename: the loop area, as a new section.
-            return self.start_loop_area_name();
+            return self.start_loop_area_name(None);
         };
         let Some(track) = self.tracks.iter().find(|t| t.id == field_on) else {
-            return self.start_loop_area_name();
+            return false;
         };
         self.renames
             .track_rename
@@ -1178,41 +1169,17 @@ impl SlimphonicApp {
         let Some(&clip_ref) = self.renames.clip_rename.target() else {
             return;
         };
-        let popup_id = egui::Id::new("clip_rename_popup");
-        // Last frame's measured size; a close estimate on the first.
-        let size = egui::AreaState::load(ctx, popup_id)
-            .and_then(|state| state.size)
-            .unwrap_or(egui::vec2(224.0, 64.0));
-        let popup_pos = self
+        let anchor = self.renames.clip_rename_anchor;
+        let popup = self
             .renames
-            .clip_rename_anchor
-            .map(|anchor| super::widgets::rename_popup_rect(anchor, size, ctx.content_rect()).min);
-        let mut still_open = true;
-        let mut window = egui::Window::new("Rename Clip")
-            .id(popup_id)
-            .order(crate::ui::widgets::DIALOG_ORDER)
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut still_open);
-        if let Some(pos) = popup_pos {
-            window = window.fixed_pos(pos);
-        }
-        window.show(ctx, |ui| {
-            let event = self
-                .renames
-                .clip_rename
-                .show(ui, |ui, edit| ui.add_sized([200.0, 20.0], edit));
-            if let RenameEvent::Confirmed(desired) = event {
-                let _ = match clip_ref {
-                    ClipRef::Midi(id) => self.rename_midi_clip(id, &desired),
-                    ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
-                    ClipRef::Automation(id) => self.rename_automation_clip(id, &desired),
-                };
-                self.renames.clip_rename.finish();
-            }
-        });
-        if !still_open {
-            self.renames.clip_rename.finish();
+            .clip_rename
+            .popup(ctx, "clip_rename_popup", "Rename Clip", anchor);
+        if let Some(desired) = popup {
+            let _ = match clip_ref {
+                ClipRef::Midi(id) => self.rename_midi_clip(id, &desired),
+                ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
+                ClipRef::Automation(id) => self.rename_automation_clip(id, &desired),
+            };
         }
     }
 }

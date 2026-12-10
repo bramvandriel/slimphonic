@@ -194,7 +194,7 @@ impl SlimphonicApp {
             self.cancel_link_launch();
         }
         if plain && pressed(egui::Key::Escape) && self.dragging.is_none() {
-            self.clip_selection.clear();
+            self.deselect_clips_and_section();
         }
 
         // Clips.
@@ -287,7 +287,7 @@ impl SlimphonicApp {
 
     /// No track and no clip selected.
     pub(crate) fn deselect_everything(&mut self) {
-        self.clip_selection.clear();
+        self.deselect_clips_and_section();
         self.selection = crate::Selection::None;
     }
 
