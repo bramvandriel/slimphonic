@@ -27,7 +27,7 @@ conversation, not ad hoc descriptions like "the left panel":
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
-  keyed off the project's sample rate), the **tempo field** (stopped it shows the tempo at the playhead without adjustments, playing the tempo heard; an edit always changes the start tempo, and the Status bar says so when a tempo clip sets the tempo at the playhead; only a start-tempo edit asks to restretch) whose right-click menu (`draw_tempo_menu`, `app_tempo_menu.rs`) has "Tap" (the menu stays open; `tempo_tap.rs`) and the checkable "Show tempo row" above the sync entries and, under them, the active sync mode's offset field ("Send offset" or "Follow offset", ms, -100..=100, drag with the precision key for 0.1 steps, double-click resets, beside its share of a sixteenth at the current tempo; none in Internal; `draw_sync_offset_field`, saved in `settings.json` per mode), then, under a separator, the **Ableton Link** checkbox (`ui/link_ui.rs`, `link_view`: "Ableton Link: Disabled", or "Ableton Link: Enabled (2 peers)"; a checkbox, not a fourth radio, because it combines with Send MIDI clock and turns Follow MIDI clock off, with a Status line) and, shown only while it is on and indented under it, "Start Stop Sync" (saved; off by default). While Ableton Link is on, the tempo field shows the session's tempo and a peer-count digit in the accent colour sits where Follow shows "EXT" ("0" alone, "9+" past nine; the digit carries no name), the field's tooltip reads "Ableton Link: Enabled, 2 peers" ("no peers" alone; after 10 s alone it adds "No peers found. Other Ableton Link apps must be on the same network, and a firewall must allow UDP port 20808.") and the field stays editable: an edit changes the project's tempo and is sent to the session. While a quantized launch waits (Play with peers) the Play button's face fills from the left with the bar's progress, under the icon (`paint_launch_fill`; Escape or a second Play cancels), and the **Controls** dialog
+  keyed off the project's sample rate), the **tempo field** (stopped it shows the tempo at the playhead without adjustments, playing the tempo heard; one decimal at rest and while dragged so it does not jump between 120 and 120.5, every stored decimal only while typed; an edit always changes the start tempo, and the Status bar says so when a tempo clip sets the tempo at the playhead; only a start-tempo edit asks to restretch) whose right-click menu (`draw_tempo_menu`, `app_tempo_menu.rs`) has "Tap" (the menu stays open; `tempo_tap.rs`) and the checkable "Show tempo row" above the sync entries and, under them, the active sync mode's offset field ("Send offset" or "Follow offset", ms, -100..=100, drag with the precision key for 0.1 steps, double-click resets, beside its share of a sixteenth at the current tempo; none in Internal; `draw_sync_offset_field`, saved in `settings.json` per mode), then, under a separator, the **Ableton Link** checkbox (`ui/link_ui.rs`, `link_view`: "Ableton Link: Disabled", or "Ableton Link: Enabled (2 peers)"; a checkbox, not a fourth radio, because it combines with Send MIDI clock and turns Follow MIDI clock off, with a Status line) and, shown only while it is on and indented under it, "Start Stop Sync" (saved; off by default). While Ableton Link is on, the tempo field shows the session's tempo and a peer-count digit in the accent colour sits where Follow shows "EXT" ("0" alone, "9+" past nine; the digit carries no name), the field's tooltip reads "Ableton Link: Enabled, 2 peers" ("no peers" alone; after 10 s alone it adds "No peers found. Other Ableton Link apps must be on the same network, and a firewall must allow UDP port 20808.") and the field stays editable: an edit changes the project's tempo and is sent to the session. While a quantized launch waits (Play with peers) the Play button's face fills from the left with the bar's progress, under the icon (`paint_launch_fill`; Escape or a second Play cancels), and the **Controls** dialog
   (`ui/controls_ui.rs`: the control scheme's preset row and five choices,
   `plans/20261019.ControlSchemes.md`; its pills are tight, the preset row's
   first preset is called "Default", and all three Alt pills are greyed with one
@@ -921,12 +921,13 @@ explanation on the title's hover. Every control is a house widget: mid-sized arc
 (`KnobSize::M`, 20 px) with the value on hover and while dragging, a caption under each, 48 px
 cells (`CELL_WIDTH`) in rows of up to three, `widgets::dropdown`, `pill_toggle`, `pill_button`.
 Top to bottom:
-- **Arp**: a pattern dropdown across the row with **Off** as its first entry and no caption, then
+- **Arp**: a pattern dropdown across the row with **Off** as its first entry and no caption (its line is
+  as high as the dropdown, no caption room under it), then
   a line with the **Rate** knob and the Range knob. Rate steps through the grid's divisions
   (`GRID_LABELS`, 1/1 to 1/12) through `division_knob`, the one stepping knob the Arp and the
   rate controls share (`ui/widgets/rate_control.rs`); no value shows in the knob, so its caption
   reads the current division and the hover and drag name it. A turn is one clip-history step.
-- **Chance** (directly under Arp, no ruler between: Chance acts on the Arp's notes): Chance and
+- **Chance** (its own block, a ruler above it): Chance and
   Skew knobs and a **Root** checkbox (Protect root).
 - **Strum**: a direction dropdown with **Off** first, and the Speed knob.
 - **Flam**: Time, Level and Above. A Time or a Level of 0 is off.
@@ -935,7 +936,7 @@ Top to bottom:
   (`Humanize::velocity`, `pan`, `tuning`); the pane titles them apart.
 - **Velocity**: Range and Offset.
 
-A thin horizontal ruler (`ui.separator()`) lies between every two blocks: after Arp and Chance,
+A thin horizontal ruler (`ui.separator()`) lies between every two blocks: after Arp, Chance,
 Strum, Flam, Humanize, Randomize and Velocity, after the Rand line and after Init; none above
 the first block. Every knob resets to its section's default on a double-click, one undo step
 (the house knob's; a right-click types a value, as on every knob).

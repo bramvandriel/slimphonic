@@ -75,3 +75,30 @@ fn the_tempo_field_shows_one_decimal_and_focus_alone_keeps_the_tempo() {
     assert!(ctx.memory(|m| m.focused()).is_none(), "focus left");
     assert_eq!(app.tempo_bpm, 120.25);
 }
+
+#[test]
+fn a_dragged_tempo_field_keeps_one_decimal_and_its_text_length() {
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    app.tempo_bpm = 120.0;
+    frame(&ctx, &mut app, Vec::new());
+    let (rect, _) = frame(&ctx, &mut app, Vec::new());
+    let start = rect.center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&ctx, &mut app, vec![egui::Event::PointerMoved(start)]);
+    frame(&ctx, &mut app, vec![button(true)]);
+    let mut lengths = Vec::new();
+    for step in 1..=8 {
+        let to = start + egui::vec2(step as f32 * 3.0, 0.0);
+        let (_, text) = frame(&ctx, &mut app, vec![egui::Event::PointerMoved(to)]);
+        lengths.push(text.len());
+        assert!(text.contains(".") && text.ends_with(" BPM"), "{text:?}");
+    }
+    assert!(app.tempo_bpm > 120.0, "the drag moved the tempo");
+    assert!(lengths.iter().all(|l| *l == lengths[0]), "{lengths:?}");
+}

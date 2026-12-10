@@ -1007,6 +1007,23 @@ fn the_grid_labels_are_the_grid_options_labels() {
 }
 
 #[test]
+fn the_arp_dropdown_line_is_as_high_as_the_dropdown_and_a_ruler_ends_the_block() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    arping(&mut clip);
+    let h = tall_rig(&mut clip);
+    let spacing = h.ctx.global_style().spacing.item_spacing.y;
+    let gap = rect(&h, "arp_rate").top() - rect(&h, "arp_pattern").bottom();
+    // The knob's ring reaches a point past its cell, so the gap may be a point short.
+    assert!(
+        (spacing - 1.0..=spacing).contains(&gap),
+        "gap {gap}, spacing {spacing}"
+    );
+    let ruler = rect(&h, "ruler after_arp");
+    assert!(rect(&h, "arp_range").bottom() < ruler.top());
+    assert!(ruler.bottom() <= rect(&h, "Chance title").top());
+}
+
+#[test]
 fn the_arp_row_sits_above_chance_fits_the_pane_and_has_no_pattern_caption() {
     let mut clip = MidiClip::new(1, "P".to_string());
     arping(&mut clip);

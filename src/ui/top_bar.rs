@@ -888,8 +888,8 @@ impl SlimphonicApp {
             let width = tempo_field_width(ui);
             let response = crate::ui::widgets::flat_field(ui, |ui| {
                 ui.spacing_mut().interact_size.x = width;
-                // The text being edited keeps every decimal, so committing it unchanged
-                // writes the stored tempo back as it was; at rest one decimal is shown.
+                // The text being typed keeps every decimal, so committing it unchanged
+                // writes the stored tempo back as it was; dragged or at rest one is shown.
                 // The id read before the memory closure: nothing of `ui` or `ctx` inside it.
                 let field_id = ui.next_auto_id();
                 let focused = ui.memory(|m| m.has_focus(field_id));
@@ -898,8 +898,11 @@ impl SlimphonicApp {
                         .speed(0.5)
                         .range(crate::time::TEMPO_RANGE)
                         .custom_formatter(move |v, _| {
-                            if focused || editing {
+                            if focused {
                                 crate::app_tempo_menu::trimmed_bpm(v as f32)
+                            } else if editing {
+                                // Dragged: one decimal, so the text keeps its length.
+                                tempo_field_text(v as f32)
                             } else {
                                 tempo_field_text(at_playhead)
                             }
