@@ -123,6 +123,16 @@ pub struct LoopRangeData {
     pub end: f32,
 }
 
+/// One song section as saved: where it sits (always pinned), its name and its colour
+/// override as hex.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct SectionData {
+    pub placement: PlacementData,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
 /// One MIDI claim as saved: the device's stable id. An older file's
 /// `"half"` key is ignored, so a keys or pads claim loads as the whole device.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

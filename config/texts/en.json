@@ -186,6 +186,9 @@
     "freeze_stale": "Out of date: its sources changed before the project was saved",
     "freeze_stale_why": "Out of date: {why}"
   },
+  "sections": {
+    "default_name": "Section {n}"
+  },
   "tempo_row": {
     "external": "Tempo is locked while following MIDI clock or Ableton Link.",
     "start_tempo": "Start tempo: drag up or down"

@@ -63,6 +63,7 @@ mod app_rt_raise;
 mod app_samples;
 #[cfg(test)]
 mod app_save_undo_tests;
+mod app_sections;
 mod app_session_marker;
 #[cfg(test)]
 mod app_session_marker_tests;
@@ -176,6 +177,7 @@ mod published;
 mod routing_graph;
 mod rt_priority;
 mod sample_preview;
+mod sections;
 mod selection;
 mod settings;
 mod slice_export;
@@ -1646,6 +1648,8 @@ struct SlimphonicApp {
     tracks_view: app_state::TracksView,
     /// The tempo row: its clips, height and the compiled map (`app_tempo_row.rs`).
     tempo_row: app_state::TempoRowState,
+    /// The song's named sections, the selected one and the lane's flag (`app_sections.rs`).
+    sections: app_state::Sections,
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
@@ -1866,6 +1870,7 @@ impl SlimphonicApp {
             routing: Default::default(),
             tracks_view: app_state::TracksView::new(track_layout_config),
             tempo_row: app_state::TempoRowState::new(),
+            sections: Default::default(),
             window_placements: Default::default(),
             count_in: app_follow::CountIn::default(),
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),

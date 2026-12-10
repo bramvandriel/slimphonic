@@ -167,8 +167,8 @@ fn struct_field_count(source: &str, name: &str) -> Option<usize> {
 
 /// `SlimphonicApp`'s field count may not pass this: new state goes into an `app_state` group
 /// (plans/20261030.Compartments.md, G1). 114 after the groups S1 to S4 and `UndoState`, plus
-/// room for three, and one more for `LinkState` (Ableton Link, `link`).
-const SLIMPHONIC_APP_MAX_FIELDS: usize = 118;
+/// room for three, and one more for `LinkState` (Ableton Link, `link`), one for `Sections`.
+const SLIMPHONIC_APP_MAX_FIELDS: usize = 119;
 
 #[test]
 fn slimphonic_app_stays_grouped() {

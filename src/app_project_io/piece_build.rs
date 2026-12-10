@@ -487,6 +487,16 @@ impl SlimphonicApp {
                 .automation_indices(true)
                 .map(|i| self.build_automation_clip(i, order))
                 .collect(),
+            sections: self
+                .sections
+                .list
+                .iter()
+                .map(|s| project::SectionData {
+                    placement: placement_to_data(&s.placement),
+                    name: s.name.clone(),
+                    color: s.color.map(name_color::color_to_hex),
+                })
+                .collect(),
         }
     }
 }

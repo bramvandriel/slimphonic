@@ -3603,3 +3603,9 @@ Listen); Solo became Listen and now plays in an export. Pre-1.0, so ids renumber
 migration. The panel shows the Mode pills over three panes (the mode's controls, Stereo, Output)
 in one window size, from one table of shown names that the draw and the tie test both read.
 Shipped whole, plugin and panel.
+
+## Sections (`plans/20261210.Sections.md`, 2026-12-10)
+
+Named, coloured song spans on the shared `Placement`. Shipped so far (S1a): the headless model
+(`sections.rs`, `app_sections.rs`, the `Sections` state group), save in the Song piece, undo and
+New. Not yet: the lane (S1b), the line and tint across the pane (S2).

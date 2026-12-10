@@ -11,6 +11,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound), the LFO-macher's clips (creating one, `refresh_generated_automation` setting the render tempo, `grow_instances_to_minimum`, `apply_lfo_edits`) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
 | `app_command_line.rs` | The command line: `--safe-mode <folder>` (the rest is left for eframe). | `docs/session-model.md` |
 | `app_command_line_tests.rs` | Test-only: the parsing, safe mode's open, save and end. | `docs/session-model.md` |
+| `app_sections.rs` | The song's sections in the session: add at a beat, rename, move or resize through the clamp, colour, remove, select; each one undo step. | `docs/session-model.md` |
+| `app_sections/` | Tests for those actions: undo and redo, the dangling selection, selecting against clips, save and reopen, a bad file. | `docs/session-model.md` |
 | `app_session_marker.rs` | The session marker (a file per running window naming its project): written on a home change, removed on a clean quit, reopens a crashed session's project, the crash-loop guard, the same-folder refusal. | `docs/session-model.md` |
 | `app_presence.rs` | Presence in the app: the people file's write and heartbeat, the 5 s look at the folder, read-only while another session has the song open (the refusals at the write funnels), Open anyway. | `docs/session-model.md` |
 | `app_presence_tests.rs` | Test-only: two windows of one computer: read-only open, a dead window's file, the refusals, Save As, Open anyway. | `docs/session-model.md` |
@@ -120,6 +122,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `time_audit.rs` | Test-only: `song_time_is_converted_only_in_time_rs`, no tempo arithmetic anywhere in `src/` outside `time.rs` (a float 60 counts outside the engine only next to tempo, bpm or beat) (marker `// not song time: <why>`), and `the_tempo_range_is_written_once_in_time_rs`, no second tempo range literal (marker `// not a tempo bound: <why>`). | `src/audio/CLAUDE.md` |
 | `lock_discipline_tests.rs` | Test-only: proves the GUI never takes an audio lock and structural edits hold one only for a pointer swap. | `src/audio/CLAUDE.md` |
 | `lock.rs` | Poison-tolerant `Mutex` access and `AudioMutex` (`try_lock_audio` / `lock_structural`). | `src/audio/CLAUDE.md` |
+| `sections.rs` | Named song sections: spans on the shared placement, never overlapping; `section_at`, the create span, the neighbour clamp `clamp_edit`, the load rule `keep_usable`. | `docs/session-model.md` |
+| `sections/` | Tests for the section rules. | `docs/session-model.md` |
 | `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |
 | `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::ui` glue. | `docs/session-model.md` |
 | `metering.rs` | Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, `LevelMeter` (short-term LUFS, dB(A), peak: the Master's and each capture's), VU ballistics. | `src/audio/CLAUDE.md` |

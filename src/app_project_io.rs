@@ -1015,6 +1015,7 @@ impl SlimphonicApp {
         self.sample_library.clear();
         self.automation_library.clear();
         self.tempo_row = crate::app_state::TempoRowState::new();
+        self.sections = Default::default();
         self.links.clear();
         self.links_dirty = true;
         self.selection = crate::Selection::None;
@@ -1182,6 +1183,7 @@ impl SlimphonicApp {
             samples_choice,
             tempo_instances: _,
             tempo_clips: _,
+            sections,
         } = song;
         let Master {
             master_effects,
@@ -1197,6 +1199,7 @@ impl SlimphonicApp {
             loop_range,
             links,
             tempo_row: _,
+            sections_shown,
             tracks: _,
         } = machine;
         // One instance for the whole load, flushed once at the end into
@@ -1292,6 +1295,8 @@ impl SlimphonicApp {
             range: loop_range_from_data(loop_range, &mut warnings),
             ..Default::default()
         };
+        self.sections.list = sections_from_data(sections, &mut warnings);
+        self.sections.shown = sections_shown;
         self.reset_transport_for_project();
         self.master_volume = master_volume;
         self.master_pan = master_pan;
@@ -2930,6 +2935,7 @@ impl SlimphonicApp {
                 })
                 .collect(),
             tempo_row,
+            sections_shown: self.sections.shown,
             tracks: machine_tracks,
         };
         let pieces = Pieces {
@@ -3342,6 +3348,43 @@ fn loop_range_from_data(
         ));
     }
     range
+}
+
+/// The saved sections as a usable list: one that is not a finite, positive span inside the
+/// file's limits, or overlaps an earlier one, is dropped; one warning says how many.
+fn sections_from_data(
+    data: Vec<project::SectionData>,
+    warnings: &mut LoadWarnings,
+) -> Vec<crate::sections::Section> {
+    let saved = data.len();
+    // The placement check reports each bad span itself; one line for the load is enough here.
+    let (mut scratch, mut audit) = (LoadWarnings::default(), PlacementAudit::default());
+    let mut list: Vec<_> = data
+        .into_iter()
+        .filter_map(|d| {
+            let placement = placement_from_data(d.placement, &mut scratch, &mut audit, "section")?;
+            let crate::clip_placement::PlacementLength::Pinned(length) = placement.length else {
+                return None;
+            };
+            let mut section = crate::sections::Section::new(
+                crate::app_state::new_id(),
+                placement.start_beat,
+                length,
+                d.name,
+            );
+            let owner = format!("section {:?}", section.name);
+            section.color = color_from_data(d.color, &owner, warnings);
+            Some(section)
+        })
+        .collect();
+    crate::sections::keep_usable(&mut list);
+    if list.len() < saved {
+        warnings.push(format!(
+            "{} section(s) were not a usable span or overlapped an earlier one; dropped.",
+            saved - list.len()
+        ));
+    }
+    list
 }
 
 /// Regression tests for the "loads what it can, reports the rest"

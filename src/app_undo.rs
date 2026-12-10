@@ -156,6 +156,8 @@ pub(crate) struct AppSnapshot {
     /// The song's loop range. Restoring it leaves the start position
     /// where it is (transport state).
     loop_range: Option<crate::loop_range::LoopRange>,
+    /// The song's sections; a selection of one the checkpoint lacks is dropped on restore.
+    sections: Vec<crate::sections::Section>,
     /// Master's effect chain, in order; empty with no stream.
     master_effects: Vec<EffectSnap>,
     /// Master's chain power switch (not an undo step itself, restored by others).
@@ -553,6 +555,7 @@ impl SlimphonicApp {
             tempo_row: (self.tempo_row.instances.clone(), self.tempo_row.height),
             selection: self.selection.clone(),
             loop_range: self.song_loop.range,
+            sections: self.sections.list.clone(),
             master_effects: self
                 .audio
                 .as_ref()
@@ -1162,6 +1165,7 @@ impl SlimphonicApp {
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
         self.restore_params(&snapshot.params, outgoing);
         self.song_loop.range = snapshot.loop_range;
+        self.sections.restore(snapshot.sections);
         self.reconcile_parked_samples(snapshot.parked_samples);
         let song = snapshot.song;
         let meter_changed =
