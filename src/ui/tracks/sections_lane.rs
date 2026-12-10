@@ -89,7 +89,7 @@ impl SectionsView<'_> {
         Some(placement)
     }
 
-    fn bar(&self, placement: &Placement) -> egui::Rect {
+    pub(super) fn bar(&self, placement: &Placement) -> egui::Rect {
         let (x0, x1) = (
             self.view.beat_to_x(self.lane, placement.start_beat),
             self.view.beat_to_x(self.lane, placement.end_beat(0.0)),
@@ -189,7 +189,7 @@ pub(crate) fn draw_sections_lane(ui: &mut egui::Ui, v: &SectionsView<'_>) -> Vec
                     let beat = v.view.x_to_beat(v.lane, pos.x).max(0.0);
                     out.push(SectionAction::Create(
                         (beat / v.bar_beats).floor() * v.bar_beats,
-                        v.lane,
+                        egui::Rect::from_x_y_ranges(pos.x..=pos.x, v.lane.y_range()),
                     ));
                 }
             }

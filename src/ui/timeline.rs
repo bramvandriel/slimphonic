@@ -306,6 +306,8 @@ pub(crate) struct RulerOutput {
     /// The scheme's rename gesture on the range, or the new-section button: the range's band in
     /// the ruler, where the Tracks pane opens the field that names the range into a section.
     pub name_range: Option<egui::Rect>,
+    /// The loop range's band in the ruler, every frame it shows.
+    pub band: Option<egui::Rect>,
 }
 
 /// One frame of a range gesture (create, either edge, move), applied in
@@ -438,7 +440,10 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
             rect.y_range(),
         )
     });
-    let mut out = RulerOutput::default();
+    let mut out = RulerOutput {
+        band,
+        ..Default::default()
+    };
 
     // Primary only: a middle-drag starting on the ruler is a pan.
     if response.drag_started_by(egui::PointerButton::Primary) {

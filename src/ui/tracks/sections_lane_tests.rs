@@ -76,6 +76,8 @@ fn a_double_click_on_the_empty_lane_makes_a_section_at_its_bar_and_opens_its_nam
     click(&mut app, &ctx, spot);
     click(&mut app, &ctx, spot);
     assert_eq!(spans(&app)[1].0, 12.0, "the bar line before the click");
+    let anchor = app.renames.section_name_anchor.expect("anchored");
+    assert_eq!(anchor.center().x, spot.x, "over the click");
     let id = app.sections.list[1].id;
     assert!(app.renames.section_name.is(&SectionName::Section(id)));
     *app.renames.section_name.buffer_mut() = "Verse".to_string();
@@ -259,6 +261,11 @@ fn each_way_to_name_the_loop_area_opens_one_field_and_enter_makes_the_section() 
             app.renames.section_name.is(&SectionName::LoopArea),
             "{way:?}"
         );
+        let anchor = app.renames.section_name_anchor.expect("anchored");
+        let view = view_of(&app);
+        let ruler = layout_at(&mut app, &ctx, 1200.0).ruler;
+        let over = view.beat_to_x(ruler, 4.0)..=view.beat_to_x(ruler, 20.0);
+        assert!(over.contains(&anchor.center().x), "{way:?}: {anchor:?}");
         assert_eq!(app.renames.section_name.buffer(), "Section 1", "{way:?}");
         *app.renames.section_name.buffer_mut() = "Chorus".to_string();
         frame(&mut app, &ctx, key(egui::Key::Enter));
@@ -295,6 +302,7 @@ fn the_rename_gesture_or_f2_on_a_section_opens_its_name_and_enter_renames_it_in_
         let steps = app.undo.undo_stack.len();
         if f2 {
             app.select_section(Some(id));
+            frame(&mut app, &ctx, Vec::new());
             assert!(app.rename_selection());
         } else {
             let spot = at(&app, &probe, 4.0, 0.0);
@@ -306,6 +314,9 @@ fn the_rename_gesture_or_f2_on_a_section_opens_its_name_and_enter_renames_it_in_
             app.renames.section_name.is(&SectionName::Section(id)),
             "f2: {f2}"
         );
+        let anchor = app.renames.section_name_anchor.expect("anchored");
+        let bar = view_of(&app).beat_to_x(lane_of(&probe), 8.0);
+        assert!(anchor.center().x < bar, "f2: {f2}: {anchor:?}");
         *app.renames.section_name.buffer_mut() = "Bridge".to_string();
         frame(&mut app, &ctx, key(egui::Key::Enter));
         assert_eq!(app.sections.list[0].name, "Bridge", "f2: {f2}");

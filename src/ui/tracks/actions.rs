@@ -264,6 +264,7 @@ impl SlimphonicApp {
         ruler: crate::ui::timeline::RulerOutput,
         effective_snap: bool,
     ) {
+        self.tracks_view.loop_band = ruler.band;
         if let Some(gesture) = ruler.range {
             if gesture.begin {
                 self.begin_loop_range_edit();

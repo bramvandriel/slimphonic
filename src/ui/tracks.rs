@@ -746,6 +746,12 @@ impl SlimphonicApp {
                                 precision: snap_bypass_held,
                             };
                             row.actions.sections = draw_sections_lane(ui, &sections_view);
+                            self.tracks_view.selected_section_rect = self
+                                .sections
+                                .list
+                                .iter()
+                                .find(|s| Some(s.id) == self.sections.selected)
+                                .map(|s| sections_view.bar(&s.placement));
                         }
                         #[cfg(test)]
                         {
@@ -1107,7 +1113,8 @@ impl SlimphonicApp {
             return self.rename_browser_selection();
         }
         if let Some(id) = self.sections.selected {
-            self.start_section_name(crate::app_state::SectionName::Section(id), None);
+            let anchor = self.tracks_view.selected_section_rect;
+            self.start_section_name(crate::app_state::SectionName::Section(id), anchor);
             return true;
         }
         // A tempo clip selected while the row is inert is not renamed by key either.
@@ -1133,7 +1140,7 @@ impl SlimphonicApp {
             .or_else(|| ids.first().copied())
         else {
             // Nothing else to rename: the loop area, as a new section.
-            return self.start_loop_area_name(None);
+            return self.start_loop_area_name(self.tracks_view.loop_band);
         };
         let Some(track) = self.tracks.iter().find(|t| t.id == field_on) else {
             return false;

@@ -8,6 +8,10 @@ pub(crate) struct TracksView {
     /// The selected placement's screen rect, last frame (`ui/tracks/
     /// row.rs`), for F2 / Ctrl+R's popup.
     pub(crate) selected_clip_rect: Option<egui::Rect>,
+    /// The selected section's bar and the loop area's ruler band, last frame, where F2 opens
+    /// the section name field.
+    pub(crate) selected_section_rect: Option<egui::Rect>,
+    pub(crate) loop_band: Option<egui::Rect>,
     /// Shared scroll offset of the track list and the mixer.
     pub(crate) tracks_scroll_y: f32,
     /// A track the next Tracks frame scrolls into view (the arrow keys), once.
@@ -40,6 +44,8 @@ impl TracksView {
     pub(crate) fn new(track_layout_config: settings::TrackLayoutConfig) -> Self {
         Self {
             selected_clip_rect: None,
+            selected_section_rect: None,
+            loop_band: None,
             tracks_scroll_y: 0.0,
             scroll_to_track: None,
             track_layout_config,
