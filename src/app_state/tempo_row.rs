@@ -32,9 +32,9 @@ pub(crate) struct TempoRowState {
     pub(crate) widening_reported: bool,
     /// The current Tap run (not saved, not an undo step of its own).
     pub(crate) tap: TapRun,
-    /// The tempo field was being dragged or typed in last frame: it then shows the start
-    /// tempo, which is what the edit changes.
-    pub(crate) field_editing: bool,
+    /// The tempo field was being dragged last frame: it then shows the start tempo, which is
+    /// what the edit changes (typing is told apart by the field's own focus).
+    pub(crate) field_dragged: bool,
     /// The start-tempo triangle is being dragged.
     pub(crate) triangle_dragging: bool,
 }
@@ -61,7 +61,7 @@ impl TempoRowState {
             compiled: RefCell::new(None),
             widening_reported: false,
             tap: TapRun::default(),
-            field_editing: false,
+            field_dragged: false,
             triangle_dragging: false,
         }
     }

@@ -1013,13 +1013,14 @@ fn the_arp_dropdown_line_is_as_high_as_the_dropdown_and_a_ruler_ends_the_block()
     let h = tall_rig(&mut clip);
     let spacing = h.ctx.global_style().spacing.item_spacing.y;
     let gap = rect(&h, "arp_rate").top() - rect(&h, "arp_pattern").bottom();
-    // The knob's ring reaches a point past its cell, so the gap may be a point short.
+    // The knob's ring reaches a point above its cell, so the gap is a point short.
     assert!(
         (spacing - 1.0..=spacing).contains(&gap),
         "gap {gap}, spacing {spacing}"
     );
     let ruler = rect(&h, "ruler after_arp");
     assert!(rect(&h, "arp_range").bottom() < ruler.top());
+    assert!(rect(&h, "Rate caption").bottom() <= ruler.top());
     assert!(ruler.bottom() <= rect(&h, "Chance title").top());
 }
 

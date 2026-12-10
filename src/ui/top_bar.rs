@@ -883,7 +883,7 @@ impl SlimphonicApp {
         let mut response = if view.editable {
             // The widget holds the start tempo, the one thing an edit changes; at rest it
             // shows the tempo at the playhead instead.
-            let (at_playhead, editing) = (self.tempo_field_value(), self.tempo_row.field_editing);
+            let (at_playhead, dragged) = (self.tempo_field_value(), self.tempo_row.field_dragged);
             let mut start = self.tempo_bpm;
             let width = tempo_field_width(ui);
             let response = crate::ui::widgets::flat_field(ui, |ui| {
@@ -900,7 +900,7 @@ impl SlimphonicApp {
                         .custom_formatter(move |v, _| {
                             if focused {
                                 crate::app_tempo_menu::trimmed_bpm(v as f32)
-                            } else if editing {
+                            } else if dragged {
                                 // Dragged: one decimal, so the text keeps its length.
                                 tempo_field_text(v as f32)
                             } else {
@@ -916,7 +916,7 @@ impl SlimphonicApp {
                 let drag = response.dragged() || response.drag_started();
                 self.edit_start_tempo_from_field(start, drag);
             }
-            self.tempo_row.field_editing = response.has_focus() || response.dragged();
+            self.tempo_row.field_dragged = response.dragged();
             if !response.dragged() && !response.has_focus() && !self.tempo_row.triangle_dragging {
                 // The edit is over: offer to restretch the clips it moved.
                 self.finish_start_tempo_edit();

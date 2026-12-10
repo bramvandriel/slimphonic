@@ -397,44 +397,32 @@ fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
 /// as "Octave bass" needs), then the Rate and Range knobs on a second line under it.
 fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
     let section = editor.performance.arp;
-    // A dropdown line is as high as the dropdown and has no captions under it.
-    let line_height = ui.spacing().interact_size.y;
-    section_row_sized(
+    section_title(ui, "Arp", texts::text("performance.arp"));
+    let width = full_width(ui);
+    let mut pattern = section.pattern;
+    let _rect = dropdown(
         ui,
-        "Arp",
-        texts::text("performance.arp"),
-        line_height,
-        false,
+        "arp_pattern",
+        DropdownOpts::new(section.pattern.map_or("Off", |p| p.name())).width(width),
         |ui| {
-            let width = full_width(ui);
-            let mut pattern = section.pattern;
-            let _rect = {
-                dropdown(
-                    ui,
-                    "arp_pattern",
-                    DropdownOpts::new(section.pattern.map_or("Off", |p| p.name())).width(width),
-                    |ui| {
-                        let _off = ui.selectable_value(&mut pattern, None, "Off");
-                        #[cfg(test)]
-                        GEOMETRY.note(ui.ctx(), "arp_off", _off.rect);
-                        for p in arp_patterns::Pattern::ALL {
-                            let _entry = ui.selectable_value(&mut pattern, Some(p), p.name());
-                            #[cfg(test)]
-                            GEOMETRY.note(ui.ctx(), format!("arp_{}", p.id()), _entry.rect);
-                        }
-                    },
-                )
-                .response
-                .on_hover_text(texts::text("arp.pattern"))
-                .rect
-            };
+            let _off = ui.selectable_value(&mut pattern, None, "Off");
             #[cfg(test)]
-            GEOMETRY.note(ui.ctx(), "arp_pattern", _rect);
-            if pattern != section.pattern {
-                editor.change(GestureEdge::Instant, |p, _| p.arp.pattern = pattern);
+            GEOMETRY.note(ui.ctx(), "arp_off", _off.rect);
+            for p in arp_patterns::Pattern::ALL {
+                let _entry = ui.selectable_value(&mut pattern, Some(p), p.name());
+                #[cfg(test)]
+                GEOMETRY.note(ui.ctx(), format!("arp_{}", p.id()), _entry.rect);
             }
         },
-    );
+    )
+    .response
+    .on_hover_text(texts::text("arp.pattern"))
+    .rect;
+    #[cfg(test)]
+    GEOMETRY.note(ui.ctx(), "arp_pattern", _rect);
+    if pattern != section.pattern {
+        editor.change(GestureEdge::Instant, |p, _| p.arp.pattern = pattern);
+    }
     row_line(ui, |ui| {
         let index = crate::GRID_OPTIONS
             .iter()
@@ -786,46 +774,25 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
 /// One section: its title above (hovering says what the section does), then its `controls`
 /// on one line.
 fn section_row(ui: &mut egui::Ui, title: &str, hover: &str, controls: impl FnOnce(&mut egui::Ui)) {
-    section_row_sized(ui, title, hover, KNOB_SIZE.px(), true, controls);
+    section_title(ui, title, hover);
+    row_line(ui, controls);
 }
 
-/// [`section_row`] with its line `line_height` high and, when `captions`, room under it for
-/// the knobs' captions.
-fn section_row_sized(
-    ui: &mut egui::Ui,
-    title: &str,
-    hover: &str,
-    line_height: f32,
-    captions: bool,
-    controls: impl FnOnce(&mut egui::Ui),
-) {
+/// A section's title label; hovering says what the section does.
+fn section_title(ui: &mut egui::Ui, title: &str, hover: &str) {
     let _title = ui.label(title).on_hover_text(hover).rect;
     #[cfg(test)]
     {
         GEOMETRY.note(ui.ctx(), "row_title", _title);
         GEOMETRY.note(ui.ctx(), format!("{title} title"), _title);
     }
-    row_line_sized(ui, line_height, captions, controls);
 }
 
 /// One line of a section: its `controls` side by side on one centre line, with room below
 /// for the knobs' captions.
 fn row_line(ui: &mut egui::Ui, controls: impl FnOnce(&mut egui::Ui)) {
-    row_line_sized(ui, KNOB_SIZE.px(), true, controls);
-}
-
-/// [`row_line`] `line_height` high, with the captions' room under it only when `captions`.
-fn row_line_sized(
-    ui: &mut egui::Ui,
-    line_height: f32,
-    captions: bool,
-    controls: impl FnOnce(&mut egui::Ui),
-) {
-    let caption_height = if captions {
-        ui.text_style_height(&egui::TextStyle::Small)
-    } else {
-        0.0
-    };
+    let line_height = KNOB_SIZE.px();
+    let caption_height = ui.text_style_height(&egui::TextStyle::Small);
     let width = ui.available_width();
     let _line = ui.allocate_ui_with_layout(
         egui::vec2(width, line_height),
