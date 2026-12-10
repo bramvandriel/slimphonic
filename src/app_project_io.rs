@@ -995,6 +995,8 @@ impl SlimphonicApp {
         self.end_latency_measurement("Latency measurement stopped");
         self.forget_port_lists();
         self.stop_clip_preview();
+        // Before a Groovebox Play is forgotten: it is local, so no Link stop goes out.
+        self.stop_transport_at(self.playhead_beats);
         self.stop_clip_play();
         for track in self.tracks.drain(..) {
             if let Some(audio) = &self.audio {

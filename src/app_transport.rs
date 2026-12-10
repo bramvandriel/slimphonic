@@ -336,17 +336,14 @@ impl SlimphonicApp {
     /// Listen tool puts the playhead back where it was.
     pub(crate) fn stop_all_at(&mut self, beat: f32) {
         self.stop_clip_preview();
-        if self.groovebox_play.is_some() {
-            // Stopped while the play is still local: no Link stop goes out.
-            self.stop_transport_at(beat);
-        }
+        // Before a Groovebox Play is forgotten: it is local, so no Link stop goes out.
+        self.stop_transport_at(beat);
         let clip_played = self.clip_play.is_some();
         self.stop_clip_play();
         if !clip_played {
             self.stop_clip_play_again();
         }
         self.midi.release_held_notes();
-        self.stop_transport_at(beat);
         if let Some(audio) = &self.audio {
             audio.panic();
         }
