@@ -47,9 +47,9 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) {
     ui.add_space(BOTTOM_AIR);
 }
 
-/// Small weak text at the `align` edge of `rect`.
+/// Small weak text at the `align` edge of `rect`; unclipped, a descender may pass the row.
 fn label(ui: &egui::Ui, rect: egui::Rect, align: egui::Align2, text: &str) {
-    ui.painter_at(rect).text(
+    ui.painter().text(
         align.pos_in_rect(&rect),
         align,
         text,
