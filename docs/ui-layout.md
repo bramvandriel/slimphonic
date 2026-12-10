@@ -1358,8 +1358,8 @@ back at 20 dB/s and holds the peak 1.5 s, per shown track in egui memory under t
 asks for the next frame only while a bar or a hold line is still moving. `draw_meter_bridge` takes a closure that
 builds the list, run only while the row is open. Row 2 is Tonal balance (`meter_bridge_ui/tonal_pane.rs`). Row 3 is
 the Stereo (`stereo_pane.rs`) and Loudness (`loudness_pane.rs`) panes side by side, each half the width and
-the same height (`lower_pane_height`: the taller of the two panes measured with everything shown, 205 px, the Stereo pane the taller; the Stereo
-pane keeps 6 px under its lowest Corr bar, the Loudness rows are 16 px apart); the row folds as one by either heading, because both panes keep their fold state
+the same height (`lower_pane_height`: the taller of the two panes measured with everything shown, 183 px, the Loudness pane the taller; the Stereo
+pane's rows are 13 px high and it keeps 6 px under its lowest Corr bar, the Loudness rows are 16 px apart); the row folds as one by either heading, because both panes keep their fold state
 under one key (`PaneOptions::fold_key`, "Stereo · Loudness"), and folded it is one heading reading "Stereo · Loudness"
 (`PaneOptions::folded_title`) as wide as the whole row. The Loudness pane is a label column (each row's unit sits in its label: "Integrated LUFS", "Range (LRA) LU") and three equally wide columns, Song, Ref and the meters, one even gap between the four (widths measured from the text: the widest of "-100.0", the headings, the two bars and "Reset" with its padding); the values are bare numbers with one decimal, right-aligned under their headings (Song and Ref in the reference's colour, grey while there is none). The meters column is the Reset pill, as wide as the column and level with the headings, and under it the two bars, down to the pane's floor; the pane ends under "Low-end crest". "reference is x.x LU louder / quieter (short-term)" and "(integrated)" are the hover of the Ref values of those two rows, "incomplete since Reset" the hover of the Integrated row's values. The window resizes
 in width only, from the 640 px design width: `draw_panel` returns the content size (640 wide, as tall as the open
@@ -1367,7 +1367,7 @@ rows) and the effect window passes it to `fit_window_on_change` with `PanelResiz
 minimum and maximum and takes the content width as the narrowest; closing the window forgets the size last sent
 (`forget_fitted_size`), so a reopened window is refitted to the rows as they are folded. The panes and the canvas
 stretch with the width. Content sizes (the window adds the wrapper bar and margins: 656 wide, 48 more tall): all open
-640 x 614 (window 656 x 662), Channels folded 640 x 507, Tonal balance folded 640 x 400, Stereo and Loudness folded
+640 x 592 (window 656 x 640), Channels folded 640 x 485, Tonal balance folded 640 x 378, Stereo and Loudness folded
 640 x 448.
 
 Tonal balance: the song's average spectrum in the selection colour (the accent) and the reference's in its track

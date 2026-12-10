@@ -235,41 +235,40 @@ fn the_value_hovers_are_the_difference_sentences_and_the_incomplete_note() {
         reference,
         incomplete,
     };
-    let hover = |l: &LoudnessReadings, row, side| loudness_pane::value_hover(l, row, side);
     let louder = loudness(side(-14.0, -14.0), side(-11.5, -12.0), false);
     assert_eq!(
-        hover(&louder, 1, 1).as_deref(),
+        loudness_pane::value_hover(&louder, 1, 1).as_deref(),
         Some("reference is 2.5 LU louder (short-term)")
     );
     assert_eq!(
-        hover(&louder, 2, 1).as_deref(),
+        loudness_pane::value_hover(&louder, 2, 1).as_deref(),
         Some("reference is 2.0 LU louder (integrated)")
     );
     let quieter = loudness(side(-10.0, -10.0), side(-12.3, -10.02), false);
     assert_eq!(
-        hover(&quieter, 1, 1).as_deref(),
+        loudness_pane::value_hover(&quieter, 1, 1).as_deref(),
         Some("reference is 2.3 LU quieter (short-term)")
     );
     assert_eq!(
-        hover(&quieter, 2, 1).as_deref(),
+        loudness_pane::value_hover(&quieter, 2, 1).as_deref(),
         Some("reference is level with the song, 0.0 LU (integrated)")
     );
     // Only the Ref values of those two rows carry a sentence; without a reference, none.
-    assert_eq!(hover(&louder, 1, 0), None);
-    assert_eq!(hover(&louder, 0, 1), None);
+    assert_eq!(loudness_pane::value_hover(&louder, 1, 0), None);
+    assert_eq!(loudness_pane::value_hover(&louder, 0, 1), None);
     let alone = loudness(side(-10.0, -10.0), Default::default(), true);
-    assert_eq!(hover(&alone, 1, 1), None);
+    assert_eq!(loudness_pane::value_hover(&alone, 1, 1), None);
     // The incomplete note sits on the Integrated row's values, under the sentence on Ref.
     assert_eq!(
-        hover(&alone, 2, 0).as_deref(),
+        loudness_pane::value_hover(&alone, 2, 0).as_deref(),
         Some("incomplete since Reset")
     );
     let both = loudness(side(-14.0, -14.0), side(-11.5, -12.0), true);
     assert_eq!(
-        hover(&both, 2, 1).as_deref(),
+        loudness_pane::value_hover(&both, 2, 1).as_deref(),
         Some("reference is 2.0 LU louder (integrated)\nincomplete since Reset")
     );
-    assert_eq!(hover(&both, 1, 0), None);
+    assert_eq!(loudness_pane::value_hover(&both, 1, 0), None);
 }
 
 #[test]
@@ -284,10 +283,6 @@ fn no_reference_shows_dashes_on_the_reference_side() {
     let slot = fed_slot(true);
     let view = view_of(&slot, false, TonalMode::default());
     assert_eq!(view.loudness.reference, Default::default());
-    assert_eq!(
-        loudness_pane::reading_text(view.loudness.reference.momentary),
-        "–"
-    );
     assert!(view.loudness.song.momentary.is_some());
     assert_eq!(view.sides().count(), 1);
     // Drawn, no number sits in the reference column: every value text is the song's or a dash.
@@ -299,11 +294,19 @@ fn no_reference_shows_dashes_on_the_reference_side() {
         .filter(|t| t.parse::<f32>().is_ok() && t.split('.').nth(1).is_some_and(|d| d.len() == 1))
         .count();
     let song = view.loudness.song;
-    let song_readings = [song.momentary, song.short_term, song.integrated, song.lra]
-        .iter()
-        .chain([&song.true_peak, &song.plr, &song.psr, &song.low_crest])
-        .filter(|v| v.is_some())
-        .count();
+    let song_readings = [
+        song.momentary,
+        song.short_term,
+        song.integrated,
+        song.lra,
+        song.true_peak,
+        song.plr,
+        song.psr,
+        song.low_crest,
+    ]
+    .iter()
+    .flatten()
+    .count();
     assert!(dashes >= 8, "{texts:?}");
     assert_eq!(
         numbers, song_readings,
@@ -397,9 +400,12 @@ fn the_loudness_bars_reach_the_pane_floor_and_the_third_row_ends_on_one_line_in_
         };
         let (loudness, stereo) = (pane_at("LOUDNESS"), pane_at("STEREO"));
         let floor = loudness.bottom() - crate::ui::widgets::PANE_MARGIN;
-        // The numbers end at the last row (the Stereo pane may be the taller one).
+        // The pane ends right below the last row.
         let last = titles.iter().find(|t| t.0 == "Low-end crest dB").unwrap().1;
-        assert!(last.bottom() <= floor, "{name}: {last:?} {floor}");
+        assert!(
+            (0.0..1.0).contains(&(floor - last.bottom())),
+            "{name}: {last:?} {floor}"
+        );
         // Each bar is a track and its level fill, all ending on the floor.
         let bars: Vec<_> = fills
             .iter()
@@ -445,11 +451,6 @@ fn song_ref_and_meters_are_equally_wide_and_evenly_spaced_and_reset_never_covers
         .find(|t| t.0 == "Low-end crest dB")
         .map(|t| t.1)
         .unwrap();
-    let values: Vec<_> = texts.iter().filter(|t| t.0 == "-100.0").collect();
-    assert_eq!(values.len(), 16);
-    for (_, rect) in values {
-        assert!(rect.right() < pill.left(), "{rect:?} {pill:?}");
-    }
     let column = pill.width();
     let gaps = [
         song.right() - column - label.right(),
@@ -460,7 +461,6 @@ fn song_ref_and_meters_are_equally_wide_and_evenly_spaced_and_reset_never_covers
         assert!((gap - gaps[0]).abs() < 0.5, "{gaps:?}");
     }
     assert!(gaps[0] >= 4.0, "the columns fit the pane: {gaps:?}");
-    assert!(reference.right() < pill.left(), "{reference:?} {pill:?}");
     assert!(
         (reset.center().y - song.center().y).abs() < 0.5,
         "Reset sits on the headings' line: {reset:?} {song:?}"

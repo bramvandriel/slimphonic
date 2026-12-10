@@ -21,7 +21,7 @@ const BAR_RANGE_LUFS: (f32, f32) = (-36.0, 0.0);
 const PILL_PADDING: f32 = 12.0;
 /// Under half a tenth of a LU the two read the same.
 const LEVEL_LU: f32 = 0.05;
-/// The rows whose Ref value carries a difference sentence, with the name it ends in.
+/// The rows whose Ref value carries a difference sentence.
 const SHORT_TERM_ROW: usize = 1;
 const INTEGRATED_ROW: usize = 2;
 
@@ -72,11 +72,9 @@ pub(super) fn differences(loudness: &LoudnessReadings) -> [Option<String>; 2] {
 
 /// What hovering the value of `row` on `side` (0 song, 1 reference) says, if anything.
 pub(super) fn value_hover(loudness: &LoudnessReadings, row: usize, side: usize) -> Option<String> {
-    let difference = match (row, side) {
-        (SHORT_TERM_ROW, 1) => differences(loudness)[0].clone(),
-        (INTEGRATED_ROW, 1) => differences(loudness)[1].clone(),
-        _ => None,
-    };
+    let difference = (side == 1 && matches!(row, SHORT_TERM_ROW | INTEGRATED_ROW))
+        .then(|| differences(loudness)[row - SHORT_TERM_ROW].clone())
+        .flatten();
     let incomplete = (row == INTEGRATED_ROW && loudness.incomplete)
         .then(|| texts::text("meter_bridge.incomplete").to_string());
     let lines: Vec<String> = difference.into_iter().chain(incomplete).collect();

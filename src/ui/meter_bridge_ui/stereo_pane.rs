@@ -7,7 +7,7 @@ use super::MeterBridgeView;
 use crate::texts;
 use crate::ui::widgets::correlation_bar;
 
-const ROW_HEIGHT: f32 = 16.0;
+const ROW_HEIGHT: f32 = 13.0;
 /// Under the lowest Corr bar.
 const BOTTOM_AIR: f32 = 6.0;
 const LABEL_WIDTH: f32 = 34.0;
