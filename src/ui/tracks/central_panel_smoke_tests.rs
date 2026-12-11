@@ -12,6 +12,7 @@ mod os_file_drop;
 mod placements_and_menus;
 mod reference_strip;
 mod selection_on_mute_and_drop;
+mod take_rows;
 
 /// One track of every kind, each lane holding a clip of its own kind.
 pub(super) fn populated_app() -> (SlimphonicApp, std::path::PathBuf) {

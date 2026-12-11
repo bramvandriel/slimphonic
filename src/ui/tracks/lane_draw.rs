@@ -610,6 +610,70 @@ pub(super) fn draw_sample_clips(
     }
 }
 
+/// The first `shown` take rows under a lane, `first_row` the topmost one's rect (the rest
+/// follow below it, as tall): over each stack's span the lane's background `bg` (none while
+/// the row's tint shows through), then the row's clips through `draw_sample_clips`, read-only:
+/// fades and gain as the lane resolved them, nothing covered, selected or hovered.
+pub(super) fn draw_take_rows(
+    painter: &egui::Painter,
+    first_row: egui::Rect,
+    view: TimelineView,
+    bg: Option<egui::Color32>,
+    takes: &crate::clip_mix::TakeRows,
+    shown: usize,
+    clips: &SampleClips,
+) {
+    let none = std::collections::HashSet::new();
+    for (k, members) in takes.rows.iter().enumerate().take(shown) {
+        let rect = first_row.translate(egui::vec2(0.0, k as f32 * first_row.height()));
+        let painter = painter.with_clip_rect(rect);
+        if let Some(bg) = bg {
+            for &(lo, hi) in &takes.spans {
+                let (x0, x1) = (
+                    view.beat_to_x(rect, lo as f32),
+                    view.beat_to_x(rect, hi as f32),
+                );
+                painter.rect_filled(
+                    egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range()),
+                    2.0,
+                    bg,
+                );
+            }
+        }
+        let instances: Vec<SampleClipInstance> = members
+            .iter()
+            .map(|&(at, _)| clips.instances[at].clone())
+            .collect();
+        let resolved: Vec<crate::clip_mix::ResolvedClip> = instances
+            .iter()
+            .filter_map(|inst| clips.resolved.iter().find(|r| r.id == inst.id))
+            .map(|r| crate::clip_mix::ResolvedClip {
+                above: Vec::new(),
+                covered_beats: Vec::new(),
+                fully_covered: false,
+                ..r.clone()
+            })
+            .collect();
+        let fade_handles =
+            fade_handles::FadeHandles::build(view, rect, &resolved, &[], None, clips.show_content);
+        draw_sample_clips(
+            &painter,
+            rect,
+            view,
+            &SampleClips {
+                instances: &instances,
+                resolved: &resolved,
+                fade_handles: &fade_handles,
+                selected: &[],
+                provisional: &none,
+                waiting: &[],
+                pointer_pos: None,
+                ..*clips
+            },
+        );
+    }
+}
+
 /// The lower clip's complement curves in the crossfades of the clips above it, as
 /// `(beat, level)` points: one per fade-in or fade-out of a clip above that lies over
 /// `lower`, only the part inside `lower`'s span.

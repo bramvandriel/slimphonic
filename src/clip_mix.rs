@@ -269,7 +269,6 @@ pub(crate) fn stack_depths(resolved: &[ResolvedClip]) -> Vec<(usize, usize)> {
 const SAME_ORIGIN_FRAMES: i64 = 64;
 
 /// The take rows of one sample lane: what the track shows when a stack has two or more rows.
-#[cfg_attr(not(test), allow(dead_code))] // read by the take rows, K4b
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TakeRows {
     /// Per track row, the clips it holds as `(index into the lane's slice, index into
@@ -289,7 +288,6 @@ pub(crate) struct TakeRows {
 /// from. The file's frame 0 is found in song frames (`start_frame - source_offset_frames`), the
 /// playback rule itself, so a tempo change between pieces of one take does not split them; a
 /// stretched take's trim counts in its stretched time, so its pieces under one ratio agree too.
-#[cfg_attr(not(test), allow(dead_code))] // read by the take rows, K4b
 pub(crate) fn take_rows(resolved: &[ResolvedClip], samples: &[u64]) -> TakeRows {
     let mut parent: Vec<usize> = (0..resolved.len()).collect();
     fn root(parent: &mut [usize], mut i: usize) -> usize {

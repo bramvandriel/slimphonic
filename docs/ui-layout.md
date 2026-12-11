@@ -461,6 +461,7 @@ conversation, not ad hoc descriptions like "the left panel":
   now"); once a take runs it draws the growing take box (`take_box_rect`) and, for MIDI, the note
   silhouette (`note_silhouette_rects`), the same shapes for both media. "Overdub" is labelled on a
   looping MIDI take.
+- **Take rows** (Tracks, `lane_draw::draw_take_rows`, rows from `clip_mix::take_rows`): a Samples or Recording lane whose clips stack into takes (two or more rows of different recordings) shows one `standard_height` row per take row under its lane, above its linked Automation rows. Each row is drawn over its stacks' spans only (the lane's background, no grid) with the clips read-only: the lane's fades and gain, nothing dimmed, selected or hovered; no gesture or drop reaches them (a click selects the track). The count is cached on `TrackView::take_rows` by the lane's last draw (not while a drag is on the lane), so the rows follow a frame late; `RowLayout::takes_height` is the part of the row they take. The track's fold triangle (also shown for take rows alone) opens and closes them together with its linked rows; one fold state. The Mixer's strip stays at the top of the taller row.
 - **Mixer** (`SidePanel::right`, id `"mixer"`, `ui/mixer.rs`) — fixed
   width, always visible. One row per track, vertically aligned with the
   Tracks region's rows: both panes place every row from the one layout

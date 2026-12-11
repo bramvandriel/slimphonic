@@ -271,7 +271,11 @@ pub(super) fn draw_row_content(
     // header happened to end: at a fractional scale (1.5) the header's
     // widgets round to the pixel grid differently per kind, which put an
     // Instrument or Automation lane a pixel right of a Samples lane.
-    let lane_area = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
+    // The lane is the top part of the row; take rows, if any, sit under it.
+    let lane_area = egui::Rect::from_x_y_ranges(
+        row.header_split_x..=rect.right(),
+        rect.top()..=rect.top() + row.row_height,
+    );
     ui.scope_builder(egui::UiBuilder::new().max_rect(lane_area), |ui| {
         draw_track_lane(ui, i, track, row)
     })
@@ -292,7 +296,7 @@ pub(super) fn draw_collapsed_lane(
     let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     let has_lane = !track.kind.is_bus_like() || row.midi_lanes.contains(&track.id);
     if has_lane {
-        draw_lane_contents(ui, 0, track, lane_rect, None, row);
+        draw_lane_contents(ui, 0, track, lane_rect, None, 0, row);
     }
     lane_rect
 }
@@ -387,7 +391,8 @@ pub(super) fn draw_track_lane(
         {
             row.actions.frozen_refused = Some(i);
         }
-        draw_lane_contents(ui, i, track, lane_rect, None, row);
+        let found = draw_lane_contents(ui, i, track, lane_rect, None, shown_take_rows(track), row);
+        track.view.take_rows = found;
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
         return lane_rect;
     }
@@ -418,7 +423,19 @@ pub(super) fn draw_track_lane(
         .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
         .flatten()
         .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary));
-    draw_lane_contents(ui, i, track, lane_rect, gain_active, row);
+    let found = draw_lane_contents(
+        ui,
+        i,
+        track,
+        lane_rect,
+        gain_active,
+        shown_take_rows(track),
+        row,
+    );
+    // The rows must not jump under a pointer that is dragging a clip, an edge or a fade.
+    if !(lane_response.dragged() || row.dragging.is_some() || row.set_drag.is_some()) {
+        track.view.take_rows = found;
+    }
     if edits {
         super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
     } else {
@@ -427,16 +444,27 @@ pub(super) fn draw_track_lane(
     lane_rect
 }
 
+/// How many take rows the track's layout row holds under its lane: none while folded.
+fn shown_take_rows(track: &Track) -> usize {
+    if track.folded {
+        0
+    } else {
+        track.view.take_rows
+    }
+}
+
 /// The lane's painted content: its clips (a dragged one hidden in its old
-/// spot), a live take in progress, and the drop highlight/landing preview.
+/// spot), the first `takes_shown` take rows under it, a live take in progress, and the drop
+/// highlight/landing preview. Returns how many take rows the lane's clips need.
 fn draw_lane_contents(
     ui: &mut egui::Ui,
     i: usize,
     track: &Track,
     lane_rect: egui::Rect,
     gain_active: Option<u64>,
+    takes_shown: usize,
     row: &mut RowCtx<'_>,
-) {
+) -> usize {
     // Hide a dragged instance in its old spot; the landing
     // preview under the cursor is the one shadow.
     let dragging_this_instance = match row.dragging.as_ref() {
@@ -575,6 +603,24 @@ fn draw_lane_contents(
                 .on_hover_text(crate::texts::text("tracks.pattern_wins"));
         }
     }
+    let clips = super::lane_draw::SampleClips {
+        instances: &lane_sample_instances,
+        library: row.libs.sample,
+        map: &row.libs.map,
+        resolved: &resolved_clips,
+        fade_handles: &fade_handles,
+        selected: &selected_here,
+        track_bg_color: track_color(track),
+        show_content: crate::track_layout::shows_clip_content(
+            lane_rect.height(),
+            &row.layout_config,
+        ),
+        provisional: row.provisional_clips,
+        renders: row.clip_renders,
+        mix_rate: row.mix_rate,
+        waiting: row.libs.waiting,
+        pointer_pos: row.pointer_pos,
+    };
     draw_lane(
         ui.painter(),
         lane_rect,
@@ -587,30 +633,30 @@ fn draw_lane_contents(
         row.playing,
         &lane_instances,
         row.libs.midi,
-        &super::lane_draw::SampleClips {
-            instances: &lane_sample_instances,
-            library: row.libs.sample,
-            map: &row.libs.map,
-            resolved: &resolved_clips,
-            fade_handles: &fade_handles,
-            selected: &selected_here,
-            track_bg_color: track_color(track),
-            show_content: crate::track_layout::shows_clip_content(
-                lane_rect.height(),
-                &row.layout_config,
-            ),
-            provisional: row.provisional_clips,
-            renders: row.clip_renders,
-            mix_rate: row.mix_rate,
-            waiting: row.libs.waiting,
-            pointer_pos: row.pointer_pos,
-        },
+        &clips,
         &lane_automation_instances,
         row.libs.automation,
         row.visual(track.id).tinted(),
         row.visuals,
         track.is_frozen() || pattern_wins,
     );
+    let sample_ids: Vec<u64> = lane_sample_instances.iter().map(|c| c.sample_id).collect();
+    let takes = crate::clip_mix::take_rows(&resolved_clips, &sample_ids);
+    if takes_shown > 0 {
+        let standard = row.layout_config.standard_height;
+        super::lane_draw::draw_take_rows(
+            ui.painter(),
+            egui::Rect::from_min_size(
+                lane_rect.left_bottom(),
+                egui::vec2(lane_rect.width(), standard),
+            ),
+            row.view,
+            (!row.visual(track.id).tinted()).then_some(row.visuals.extreme_bg_color),
+            &takes,
+            takes_shown,
+            &clips,
+        );
+    }
     // A Groovebox with no MIDI plays its pattern through the song: drawn as a faint clip,
     // loop points at each pass; not in the model, so nothing to click.
     if let Some((_, pattern)) = row.song_patterns.iter().find(|(id, _)| *id == track.id) {
@@ -743,6 +789,7 @@ fn draw_lane_contents(
         );
         ui.ctx().request_repaint();
     }
+    takes.rows.len()
 }
 
 /// The growing box of a running take on its lane: from `start_beat` to

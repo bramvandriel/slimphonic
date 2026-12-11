@@ -298,7 +298,11 @@ impl SlimphonicApp {
                 .tracks
                 .iter()
                 // A Group's members, another track's Linked Automation Tracks.
-                .filter(|t| t.kind == crate::TrackKind::Group || t.kind.links_children())
+                .filter(|t| {
+                    t.kind == crate::TrackKind::Group
+                        || t.kind.links_children()
+                        || t.view.take_rows > 0
+                })
                 .map(|t| {
                     (
                         t.id,
