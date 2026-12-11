@@ -991,11 +991,14 @@ mod tests {
             None,
             "beyond the lower clip, over the upper's top"
         );
+        let low = lane.bottom() - 2.0;
+        assert_eq!(at(50.0, low, &[]), Some(2), "the lower clip ends above");
         assert_eq!(
-            at(50.0, 10.0, &[(sample, 1)]),
+            at(50.0, low, &[(sample, 1)]),
             Some(1),
-            "selected, whole and last"
+            "selected: to the bottom"
         );
+        assert_eq!(at(50.0, 3.5, &[(sample, 2)]), Some(1), "the peek stays");
     }
 
     #[test]
