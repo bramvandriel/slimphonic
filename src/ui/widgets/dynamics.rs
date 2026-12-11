@@ -942,10 +942,18 @@ pub(crate) struct DynamicsGraph<'a> {
     pub(crate) show_makeup: bool,
 }
 
+/// The level dot's peak hold, and the pass it last advanced in.
+#[derive(Clone)]
+struct LevelDotState {
+    hold: metering::PeakHold,
+    pass: Option<u64>,
+    held_db: f32,
+}
+
 /// The transfer-curve graph: it edits a scratch `GainComputer` rebuilt
 /// from the live params each frame and pushes a dragged threshold (and
 /// ratio, unless fixed) back.
-fn dynamics_graph(
+pub(crate) fn dynamics_graph(
     ui: &mut egui::Ui,
     slot: &effects::EffectSlot,
     salt: usize,
@@ -973,17 +981,29 @@ fn dynamics_graph(
     let dt = ui.input(|i| i.stable_dt);
     // Peak-hold ballistics, so the dot jumps up with a hit and falls back slowly enough to
     // read.
+    // The slot's face and its open editor window draw this graph in one pass and share the
+    // state: it advances once per pass, the second drawing reads what the first held.
+    let pass = ui.ctx().cumulative_pass_nr();
     let level_db = if graph.level_dot != LevelDot::Off {
         slot.readouts.input_level_db().map(|level_db| {
             ui.memory_mut(|m| {
-                m.data
-                    .get_temp_mut_or_insert_with(egui::Id::new((salt, "level_dot")), || {
-                        metering::PeakHold::new(
-                            LEVEL_DOT_HOLD_SECONDS,
-                            LEVEL_DOT_DECAY_DB_PER_SECOND,
-                        )
-                    })
-                    .update(level_db, dt)
+                let state =
+                    m.data
+                        .get_temp_mut_or_insert_with(egui::Id::new((salt, "level_dot")), || {
+                            LevelDotState {
+                                hold: metering::PeakHold::new(
+                                    LEVEL_DOT_HOLD_SECONDS,
+                                    LEVEL_DOT_DECAY_DB_PER_SECOND,
+                                ),
+                                pass: None,
+                                held_db: level_db,
+                            }
+                        });
+                if state.pass != Some(pass) {
+                    state.pass = Some(pass);
+                    state.held_db = state.hold.update(level_db, dt);
+                }
+                state.held_db
             })
         })
     } else {

@@ -892,6 +892,17 @@ pill at the right, "on" in the track's accent (the DAW accent on Master), as the
 (`EffectChain::gui_latency_samples`, the engine's `counts_latency` rule: a bypassed or switched-off
 audio slot still counts), never the instrument's; Master reads its chain.
 
+**An embedded face** is what a slot of our own effect draws in the effects row instead of the generic
+box: the plugin pane's look (accent plate, upper-case heading, the slot's Bypass and promoted knob at the
+heading's right, `draw_header_controls`) at the generic box's outer size, 164 x 144 px, with the effect's
+own panel element drawn smaller, never a second drawing (`chain_pane.rs`: `slot_face`, `draw_slot_face`).
+Only the Compressor has one (`compressor_ui::draw_face`): its transfer curve, 62 px square, the panel's
+`dynamics_graph` with both handles and the level dot, and four knobs without values (AMT, ATK, REL, OUT).
+A missing or failed slot and every other effect keep the generic box. A press on the face's background
+selects, opens (double-click, or a click when selected), reorders and opens the slot menu as the generic
+box does; a press on the curve away from a handle does nothing to the slot. Selected: a 1 px accent
+stroke around the pane; bypassed: the pane's inactive look.
+
 **An Output Bus in the MIDI and audio effects pane** shows the line "An Output Bus sends straight to its
 port" instead of a chain (`OUTPUT_BUS_TAKES_NO_EFFECTS`); a drop of an effect onto it is refused.
 

@@ -23,10 +23,11 @@ use eframe::egui;
 use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
-    dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
-    measure_dynamics_panel, on_floor, pane_probe, titled_pane, titled_pane_in_state,
-    titled_pane_inner_width, toggle_pill, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
-    WaveformOverlay, WidgetState, DYNAMICS_TOP_ROW_HEIGHT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    dynamics_graph, dynamics_knob as knob, dynamics_top_row_with, label_knob_row,
+    label_knob_row_width, measure_dynamics_panel, on_floor, pane_probe, titled_pane,
+    titled_pane_in_state, titled_pane_inner_width, toggle_pill, DynamicsGraph, KnobFormat,
+    KnobSize, LevelDot, WaveformOverlay, WidgetState, DYNAMICS_TOP_ROW_HEIGHT, PANEL_ROW_GAP,
+    PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -91,30 +92,70 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     let salt = Arc::as_ptr(slot) as usize;
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
-    let knee_db = find(c, "Knee").map_or(DEFAULT_KNEE_DB, |k| k.shown_value());
-    let graph = match (find(c, "Threshold"), find(c, "Amount")) {
-        (Some(threshold), Some(amount)) => Some(DynamicsGraph {
-            mode: GainMode::Compress,
-            threshold,
-            ratio: Some(amount),
-            ratio_is_amount: true,
-            fixed_ratio: 1.0,
-            knee_db,
-            size: graph_size(ui, salt),
-            db_range: GRAPH_DB_RANGE,
-            level_dot: LevelDot::OnCurve,
-            gain_floor_db: None,
-            close_below_db: None,
-            show_makeup: true,
-        }),
-        _ => None,
-    };
+    let graph = compressor_graph(c, graph_size(ui, salt), true);
     dynamics_top_row_with(ui, slot, salt, graph, OVERLAY, |_| {});
     let has_source = slot.sidechain_source().is_some();
     ui.horizontal(|ui| draw_lower_panes(ui, c, salt, has_source))
         .response
         .rect
         .size()
+}
+
+/// The transfer curve of the panel and of the slot's face, at `size`.
+fn compressor_graph(
+    c: &[effects::EffectControl],
+    size: egui::Vec2,
+    show_makeup: bool,
+) -> Option<DynamicsGraph<'_>> {
+    let (threshold, amount) = (find(c, "Threshold")?, find(c, "Amount")?);
+    Some(DynamicsGraph {
+        mode: GainMode::Compress,
+        threshold,
+        ratio: Some(amount),
+        ratio_is_amount: true,
+        fixed_ratio: 1.0,
+        knee_db: find(c, "Knee").map_or(DEFAULT_KNEE_DB, |k| k.shown_value()),
+        size,
+        db_range: GRAPH_DB_RANGE,
+        level_dot: LevelDot::OnCurve,
+        gain_floor_db: None,
+        close_below_db: None,
+        show_makeup,
+    })
+}
+
+/// The face's curve is the panel's, drawn this small (a square, in points).
+const FACE_GRAPH_SIDE: f32 = 62.0;
+/// The face's knobs: param, label, format (the panel's own).
+const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
+    ("Amount", "AMT", AMOUNT_FORMAT),
+    ("Attack", "ATK", ATTACK_FORMAT),
+    ("Release", "REL", RELEASE_FORMAT),
+    ("Output", "OUT", db_format(1)),
+];
+
+/// The slot's embedded face in the effects pane, inside its pane's content: the panel's
+/// transfer curve (handles and level dot included) and four of its knobs, labelled small and
+/// without values (Mix is the header's knob).
+pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
+    let c = &slot.controls;
+    let salt = Arc::as_ptr(slot) as usize;
+    ui.horizontal_top(|ui| {
+        let side = egui::Vec2::splat(FACE_GRAPH_SIDE);
+        if let Some(graph) = compressor_graph(c, side, false) {
+            dynamics_graph(ui, slot, salt, &graph);
+        }
+        ui.vertical(|ui| {
+            ui.style_mut().override_font_id = Some(crate::fonts::small_font());
+            let width = ui.available_width();
+            for (name, label, format) in FACE_KNOBS {
+                if let Some(control) = find(c, name) {
+                    let id = (salt, "face", name);
+                    label_knob_row(ui, label, id, control, KnobSize::M, format, width);
+                }
+            }
+        });
+    });
 }
 
 /// The four panes, all as tall as the Envelope pane; returns their rects,
@@ -275,7 +316,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     })
 }
 
-fn probe_controls() -> Vec<effects::EffectControl> {
+pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Threshold", -60.0, 0.0, -20.0),
         ("Amount", 0.0, 100.0, 50.0),

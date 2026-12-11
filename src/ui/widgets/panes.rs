@@ -598,6 +598,44 @@ pub(crate) fn titled_pane_with<R>(
     options: PaneOptions,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, Option<egui::Response>, Option<R>) {
+    titled_pane_headed(
+        ui,
+        title,
+        options,
+        |ui, heading, pane| {
+            options.switch.map(|on| {
+                let side = pane_switch_side(ui);
+                let center = egui::pos2(
+                    pane.max.x - PANE_RIGHT_MARGIN - side / 2.0,
+                    heading.center().y,
+                );
+                let at = egui::Rect::from_center_size(center, egui::vec2(side, side));
+                // A child, not `ui.put`: put advances the parent's cursor to the
+                // switch, pulling the next pane in a row back over this one.
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
+                child.spacing_mut().interact_size.y = side;
+                super::power_toggle(&mut child, on)
+            })
+        },
+        add_contents,
+    )
+}
+
+/// The switch is at most as tall as the heading text, so it never makes the heading taller.
+fn pane_switch_side(ui: &egui::Ui) -> f32 {
+    (ui.text_style_height(&egui::TextStyle::Body) + 2.0).min(ui.spacing().interact_size.y)
+}
+
+/// [`titled_pane_with`] whose heading row ends in whatever `header` draws, given the outer
+/// `ui`, the heading text's rect and the pane's rect (a child `Ui`, never `ui.put`; see the
+/// switch above). The returned value is `header`'s.
+pub(crate) fn titled_pane_headed<R, H>(
+    ui: &mut egui::Ui,
+    title: &str,
+    options: PaneOptions,
+    header: impl FnOnce(&mut egui::Ui, egui::Rect, egui::Rect) -> H,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, H, Option<R>) {
     let PaneOptions {
         min_height,
         fixed_width,
@@ -612,10 +650,7 @@ pub(crate) fn titled_pane_with<R>(
     let fold_id = ui.make_persistent_id(("pane_fold", fold_key));
     let open = !foldable || pane_is_open(ui, fold_key);
     let lead = if foldable { PANE_FOLD_LEAD } else { 0.0 };
-    // The switch is at most as tall as the heading text, so it never makes
-    // the heading taller.
-    let side =
-        (ui.text_style_height(&egui::TextStyle::Body) + 2.0).min(ui.spacing().interact_size.y);
+    let side = pane_switch_side(ui);
     let room = if switch_on.is_some() && fixed_width.is_none() {
         PANE_SWITCH_GAP + side
     } else {
@@ -657,18 +692,7 @@ pub(crate) fn titled_pane_with<R>(
             .inner
         },
     );
-    let switch = switch_on.map(|on| {
-        let center = egui::pos2(
-            rect.max.x - PANE_RIGHT_MARGIN - side / 2.0,
-            heading.text.center().y,
-        );
-        let at = egui::Rect::from_center_size(center, egui::vec2(side, side));
-        // A child, not `ui.put`: put advances the parent's cursor to the
-        // switch, pulling the next pane in a row back over this one.
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
-        child.spacing_mut().interact_size.y = side;
-        super::power_toggle(&mut child, on)
-    });
+    let switch = header(ui, heading.text, rect);
     if foldable {
         let row = egui::Rect::from_min_max(
             egui::pos2(heading.left, heading.text.top()),

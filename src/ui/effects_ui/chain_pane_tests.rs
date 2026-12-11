@@ -416,7 +416,7 @@ mod mini_curve_slot {
 
     /// An effect slot hosting the fake plugin, with `curves` mini curves
     /// (`None`: no `clap.mini-curve-display` at all).
-    fn fake_slot(curves: Option<u32>) -> (Arc<FakeState>, Arc<effects::EffectSlot>) {
+    pub(super) fn fake_slot(curves: Option<u32>) -> (Arc<FakeState>, Arc<effects::EffectSlot>) {
         let state = Arc::new(FakeState::default());
         if let Some(count) = curves {
             state.curve_count.store(count, Ordering::Relaxed);
@@ -901,5 +901,270 @@ mod mini_curve_slot {
         });
         assert!(state.set_observed_calls.lock_ignore_poison().is_empty());
         assert_eq!(state.curve_renders.load(Ordering::Relaxed), 0);
+    }
+}
+
+/// The embedded face of the Compressor's slot (`slot_face`).
+mod face_slot {
+    use super::*;
+    use crate::missing_plugin::MissingPlugin;
+    use crate::plugin_source::PluginSource;
+    use crate::ui::panel_probe::{find_text, knob_beside, walk, PROBE_ACCENT as ACCENT};
+    use crate::ui::widgets::LEVEL_DOT_RADIUS;
+
+    const OUTER: egui::Vec2 = egui::vec2(164.0, 144.0);
+
+    fn compressor() -> Arc<effects::EffectSlot> {
+        effects::EffectSlot::new(
+            "Compressor".to_string(),
+            PluginSource::clap(Path::new("/nowhere/c.clap"), crate::BUNDLED_COMPRESSOR_ID),
+            crate::ui::compressor_ui::probe_controls(),
+            Box::new(effects::NoopEffect),
+            None,
+        )
+    }
+
+    /// One frame of a chain of `slot` at time `t`, `selected` as the app holds it.
+    fn frame(
+        ctx: &egui::Context,
+        slot: &Arc<effects::EffectSlot>,
+        selected: &mut Option<u64>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let chain = effects::EffectChain::new();
+        chain.edit(|slots| slots.push(slot.clone()));
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                ui.visuals_mut().selection.bg_fill = ACCENT;
+                draw_effect_chain_ui(
+                    ui,
+                    &chain,
+                    selected,
+                    ACCENT,
+                    egui::Rect::EVERYTHING,
+                    None,
+                    None,
+                    false,
+                    &RowPlugins::of(&[], &Default::default()),
+                    None,
+                );
+            });
+        })
+    }
+
+    fn shapes_of(out: &egui::FullOutput) -> Vec<&egui::Shape> {
+        let mut all = Vec::new();
+        for clipped in &out.shapes {
+            walk(&clipped.shape, &mut |s| all.push(s));
+        }
+        all
+    }
+
+    fn rects(out: &egui::FullOutput, size: egui::Vec2) -> Vec<egui::Rect> {
+        shapes_of(out)
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if (r.rect.size() - size).length() < 0.6 => Some(r.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The slot's box as the pane laid it out.
+    fn slot_rect(ctx: &egui::Context) -> egui::Rect {
+        let id = slot_rects_probe_id(effects::EffectRole::Audio);
+        ctx.data(|d| d.get_temp::<Vec<egui::Rect>>(id)).unwrap()[0]
+    }
+
+    /// A press and release at `pos`, the second pair of a double click a frame later.
+    fn click(
+        ctx: &egui::Context,
+        slot: &Arc<effects::EffectSlot>,
+        sel: &mut Option<u64>,
+        pos: egui::Pos2,
+        times: usize,
+    ) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for _ in 0..times {
+            for event in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+                frame(ctx, slot, sel, vec![event]);
+            }
+        }
+    }
+
+    fn editor_request(ctx: &egui::Context) -> Option<u64> {
+        ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::new(SLOT_EDITOR_REQUEST)))
+    }
+
+    /// The Compressor's slot is a pane of the generic box's size with the face's heading and
+    /// labels and none of the generic rows; a third-party slot and a missing Compressor keep
+    /// the generic box.
+    #[test]
+    fn only_a_running_compressor_slot_draws_the_face_at_the_generic_boxs_size() {
+        let missing = MissingPlugin::failed(
+            &PluginSource::clap(Path::new("/nowhere/c.clap"), crate::BUNDLED_COMPRESSOR_ID),
+            "Slim Compressor",
+            crate::app_undo::RemovedEffect {
+                params: Vec::new(),
+                state: None,
+            },
+            String::new(),
+        );
+        let slots = [
+            (compressor(), true),
+            (super::mini_curve_slot::fake_slot(None).1, false),
+            (effects::EffectSlot::new_missing(Arc::new(missing)), false),
+        ];
+        for (slot, face) in slots {
+            let ctx = crate::fonts::context();
+            let out = frame(&ctx, &slot, &mut None, vec![]);
+            assert_eq!(slot_rect(&ctx).size(), OUTER);
+            let plate = shapes_of(&out)
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == ACCENT));
+            assert_eq!(plate, face, "the accent plate of {}", slot.display_name);
+            let shapes: Vec<_> = out.shapes.clone();
+            for label in ["COMPRESSOR", "AMT", "ATK", "REL", "OUT"] {
+                assert_eq!(find_text(&shapes, label).is_some(), face, "{label}");
+            }
+            assert!(find_text(&shapes, "Threshold").is_none(), "no generic rows");
+        }
+    }
+
+    /// "COMPRESSOR" ends left of the on/off toggle, and the header knob is Mix.
+    #[test]
+    fn the_heading_leaves_room_for_the_toggle_and_the_header_knob_is_mix() {
+        let (ctx, slot) = (crate::fonts::context(), compressor());
+        let out = frame(&ctx, &slot, &mut None, vec![]);
+        let heading = find_text(&out.shapes, "COMPRESSOR").expect("the heading");
+        let toggle = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(EFFECT_SLOT_BYPASS_PROBE_ID)))
+            .unwrap();
+        assert!(
+            heading.right() <= toggle.left(),
+            "{heading:?} vs {toggle:?}"
+        );
+        let knob = header_knob_index(&slot.controls).unwrap();
+        assert!(slot.controls[knob].has_name("Mix"));
+    }
+
+    /// A press on the face's background selects and a double-click opens the editor; a press
+    /// on the curve away from a handle does neither. A bypassed face takes the inactive look.
+    #[test]
+    fn the_face_selects_and_opens_from_its_background_but_not_from_its_curve() {
+        let (ctx, slot) = (crate::fonts::context(), compressor());
+        let mut selected = None;
+        let out = frame(&ctx, &slot, &mut selected, vec![]);
+        let (pane, curve) = (slot_rect(&ctx), rects(&out, egui::Vec2::splat(62.0))[0]);
+        click(
+            &ctx,
+            &slot,
+            &mut selected,
+            curve.min + egui::vec2(6.0, 6.0),
+            2,
+        );
+        assert_eq!((selected, editor_request(&ctx)), (None, None));
+        let background = pane.left_bottom() + egui::vec2(40.0, -6.0);
+        click(&ctx, &slot, &mut selected, background, 1);
+        assert_eq!(selected, Some(slot.id));
+        click(&ctx, &slot, &mut selected, background, 2);
+        assert_eq!(editor_request(&ctx), Some(slot.id));
+
+        let plate = |out: &egui::FullOutput, colour| {
+            shapes_of(out)
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == colour))
+        };
+        slot.set_bypassed(true);
+        let out = frame(&ctx, &slot, &mut selected, vec![]);
+        let inactive = crate::ui::widgets::inactive_look(&ctx.global_style().visuals).edge;
+        assert!(plate(&out, inactive) && !plate(&out, ACCENT));
+    }
+
+    /// The face's curve and knobs edit the slot's parameters.
+    #[test]
+    fn dragging_the_faces_threshold_handle_and_amount_knob_edits_them() {
+        let (ctx, slot) = (crate::fonts::context(), compressor());
+        let out = frame(&ctx, &slot, &mut None, vec![]);
+        let curve = rects(&out, egui::Vec2::splat(62.0))[0];
+        let param = |name: &str| {
+            effects::find_control(&slot.controls, name)
+                .unwrap()
+                .value
+                .get()
+        };
+        let amount_label = find_text(&out.shapes, "AMT").unwrap();
+        let knob = knob_beside(&out.shapes, amount_label).unwrap().center();
+        // The threshold handle sits on the curve at its x: -20 dB of 0..-60.
+        let handle = egui::pos2(
+            curve.left() + curve.width() * 40.0 / 60.0,
+            curve.bottom() - curve.height() * 40.0 / 60.0,
+        );
+        let before = (param("Threshold"), param("Amount"));
+        for (from, by) in [
+            (handle, egui::vec2(-12.0, 0.0)),
+            (knob, egui::vec2(0.0, -20.0)),
+        ] {
+            let events = [
+                vec![egui::Event::PointerMoved(from)],
+                vec![egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                }],
+                vec![egui::Event::PointerMoved(from + by * 0.5)],
+                vec![egui::Event::PointerMoved(from + by)],
+                vec![egui::Event::PointerButton {
+                    pos: from + by,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            ];
+            for events in events {
+                frame(&ctx, &slot, &mut None, events);
+            }
+        }
+        assert!(
+            param("Threshold") < before.0,
+            "the handle moved the threshold down"
+        );
+        assert_ne!(param("Amount"), before.1, "the knob moved the amount");
+    }
+
+    /// The face and the open window draw one slot in one pass: the level dot's hold advances once.
+    #[test]
+    fn the_level_dot_advances_once_per_pass_when_two_drawings_share_a_slot() {
+        let (ctx, slot) = (crate::fonts::context(), compressor());
+        let dots = |level: [f32; 2]| {
+            let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                for db in level {
+                    slot.readouts.set_input_level_db(Some(db));
+                    ui.scope(|ui| crate::ui::compressor_ui::draw_face(ui, &slot));
+                }
+            });
+            shapes_of(&out)
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Circle(c) if c.radius == LEVEL_DOT_RADIUS => Some(c.center.x),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        dots([-30.0, -30.0]);
+        // The second drawing hears a louder hit but shows the first's held level.
+        let xs = dots([-30.0, -5.0]);
+        assert_eq!(xs.len(), 2);
+        assert_eq!(xs[0] - xs[1], 0.0, "{xs:?}");
     }
 }
