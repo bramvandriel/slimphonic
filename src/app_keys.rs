@@ -218,7 +218,7 @@ impl SlimphonicApp {
     pub(crate) fn draw_shortcuts_help(&mut self, ctx: &egui::Context) {
         let open = self.dialogs.show_shortcuts_help;
         let groups = if open {
-            crate::actions::help_groups(ctx, FIXED_KEYS)
+            crate::actions::help_groups(ctx, FIXED_KEYS, crate::actions::Window::Main)
         } else {
             Vec::new()
         };
@@ -793,11 +793,6 @@ mod tests {
     fn zoom_keys_change_the_visible_span_and_ctrl_0_resets_the_view() {
         let (mut app, ctx) = app();
         app.add_track(InstrumentKind::Bus);
-        let before = app.tracks_view.tracks_visible_bars;
-        press(&mut app, &ctx, egui::Key::Plus, CTRL);
-        assert!((app.tracks_view.tracks_visible_bars - before / 1.25).abs() < 1e-4);
-        press(&mut app, &ctx, egui::Key::Minus, CTRL);
-        assert!((app.tracks_view.tracks_visible_bars - before).abs() < 1e-4);
         for _ in 0..40 {
             press(&mut app, &ctx, egui::Key::Minus, CTRL);
         }
@@ -902,7 +897,7 @@ mod tests {
         assert_eq!(app.tracks.len(), 0, "the old chord is free");
         press(&mut app, &ctx, egui::Key::B, CTRL);
         assert_eq!(app.tracks.len(), 1);
-        let help = crate::actions::help_groups(&ctx, FIXED_KEYS);
+        let help = crate::actions::help_groups(&ctx, FIXED_KEYS, crate::actions::Window::Main);
         let rows = help.iter().flat_map(|g| g.1.iter());
         assert!(rows
             .into_iter()

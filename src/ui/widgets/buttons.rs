@@ -187,16 +187,14 @@ pub(crate) fn back_forward_pair(
     .inner
 }
 
-/// Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z, from this window's own input, when `keys`.
+/// The Undo and Redo chords of the shortcut table, from this window's own input, when `keys`.
 fn undo_redo_keys(ui: &egui::Ui, keys: bool) -> (bool, bool) {
-    ui.input(|i| {
-        let ctrl = i.modifiers.command && keys;
-        (
-            ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-            (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z))
-                || (ctrl && i.key_pressed(egui::Key::Y)),
-        )
-    })
+    use crate::actions::{pressed, Action};
+    let ctx = ui.ctx();
+    (
+        keys && pressed(ctx, Action::Undo),
+        keys && pressed(ctx, Action::Redo),
+    )
 }
 
 /// A small on/off glyph button shared by the main window's own toggle-

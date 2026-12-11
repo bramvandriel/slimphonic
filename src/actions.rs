@@ -1,6 +1,8 @@
-//! The main window's shortcuts: one row per action in `ROWS` (settings id, F1 group, the key of
-//! its name in `config/texts/en.json`, default chords), the `Keymap` those rows and the
-//! `settings.json` overrides make, and `pressed`, the one question every handler asks. A handler
+//! The main window's and the piano roll's shortcuts: one row per action in `ROWS` (settings id,
+//! F1 group, the key of its name in `config/texts/en.json`, default chords), the `Keymap` those
+//! rows and the `settings.json` overrides make, and `pressed`, the one question every handler
+//! asks. An action with no group is the piano roll's alone; `ROLL` lists the piano roll's own F1
+//! rows, so a chord may repeat across the two windows but not within one. A handler
 //! keeps its own guards; only its key test is `pressed(ctx, Action::X)`. Not here: the fixed keys
 //! (Space, Escape, Enter, the arrows, the tool keys, backtick, Alt+S and the copy, cut and paste
 //! events), which `app_keys::FIXED_KEYS` lists by hand.
@@ -12,8 +14,9 @@ use std::sync::{Arc, LazyLock};
 
 type S = &'static str;
 
-/// `id` is the key under `"shortcuts"` in `settings.json`; `group` the F1 group
-/// (`app_keys::FIXED_KEYS`); `text` the key of the F1 name (rows sharing one show as one row).
+/// `id` is the key under `"shortcuts"` in `settings.json`; `group` the main window's F1 group
+/// (`app_keys::FIXED_KEYS`, empty for a piano-roll-only action); `text` the key of the F1 name
+/// (rows sharing one show as one row).
 struct Row {
     action: Action,
     id: S,
@@ -71,6 +74,47 @@ actions! {
     Help, "help", "View", "keys.help", ["F1"];
     Undo, "undo", "Undo", "keys.undo", ["Ctrl+Z"];
     Redo, "redo", "Undo", "keys.redo", ["Ctrl+Shift+Z", "Ctrl+Y"];
+    Glue, "glue", "", "", ["Ctrl+G"];
+    Legato, "legato", "", "", ["Ctrl+L"];
+    Chop, "chop", "", "", ["Alt+U"];
+    GhostNotes, "ghost_notes", "", "", ["Alt+V"];
+}
+
+/// The piano roll's F1 rows in their order: action, group, key of the name there. Every action
+/// here is read in the piano roll; the others of `ROWS` with a group are the main window's.
+const ROLL: &[(Action, S, S)] = &[
+    (Action::SelectAll, "Selecting notes", "keys.roll_select_all"),
+    (Action::Duplicate, "Copy & paste", "keys.roll_duplicate"),
+    (Action::Quantize, "Editing", "keys.roll_quantize"),
+    (Action::Glue, "Editing", "keys.roll_glue"),
+    (Action::Legato, "Editing", "keys.roll_legato"),
+    (Action::Chop, "Editing", "keys.roll_chop"),
+    (Action::GhostNotes, "Editing", "keys.roll_ghost_notes"),
+    (Action::DeleteClips, "Editing", "keys.roll_delete"),
+    (Action::Undo, "Undo & history", "keys.undo"),
+    (Action::Redo, "Undo & history", "keys.redo"),
+    (Action::Help, "Help", "keys.roll_help"),
+];
+
+/// Which window's F1 list.
+#[derive(Clone, Copy)]
+pub(crate) enum Window {
+    Main,
+    Roll,
+}
+
+/// Whether the window reads `action`: a chord may repeat across windows, not within one.
+fn read_in(window: Window, action: Action) -> bool {
+    match window {
+        Window::Main => !ROWS[action as usize].group.is_empty(),
+        Window::Roll => ROLL.iter().any(|r| r.0 == action),
+    }
+}
+
+fn share_a_window(a: Action, b: Action) -> bool {
+    [Window::Main, Window::Roll]
+        .into_iter()
+        .any(|w| read_in(w, a) && read_in(w, b))
 }
 
 /// One key with its modifiers; "Ctrl" is egui's `command`. A chord matches on exactly its
@@ -174,10 +218,11 @@ impl Keymap {
             }
         }
         let clashes = |at: usize| {
-            chords
-                .iter()
-                .enumerate()
-                .any(|(i, held)| i != at && held.iter().any(|c| chords[at].contains(c)))
+            chords.iter().enumerate().any(|(i, held)| {
+                i != at
+                    && (share_a_window(ROWS[i].action, ROWS[at].action))
+                    && held.iter().any(|c| chords[at].contains(c))
+            })
         };
         let lost: Vec<_> = wanted.iter().filter(|(at, ..)| clashes(*at)).collect();
         for (at, id, value) in lost {
@@ -216,19 +261,33 @@ pub(crate) fn pressed(ctx: &egui::Context, action: Action) -> bool {
     })
 }
 
-/// The F1 list: each group of `fixed` (the rows no action covers) after the actions of that
-/// group, with the keymap's current chords. Rows sharing a name are one row.
+/// `action`'s current chords as settings text ("Alt+Q"), for a menu's key hint.
+pub(crate) fn chord_texts(ctx: &egui::Context, action: Action) -> Vec<String> {
+    keymap(ctx)
+        .chords(action)
+        .iter()
+        .map(|c| c.render(false))
+        .collect()
+}
+
+/// The F1 list of `window`: each group of `fixed` (the rows no action covers) after the actions
+/// of that group, with the keymap's current chords. Rows sharing a name are one row.
 pub(crate) fn help_groups(
     ctx: &egui::Context,
     fixed: crate::ui::ShortcutGroups,
+    window: Window,
 ) -> Vec<(S, Vec<(String, String)>)> {
     let keymap = keymap(ctx);
+    let table: Vec<(S, Action, S)> = match window {
+        Window::Main => ROWS.iter().map(|r| (r.group, r.action, r.text)).collect(),
+        Window::Roll => ROLL.iter().map(|&(a, g, t)| (g, a, t)).collect(),
+    };
     let rows_of = |group: S| {
         let mut rows: Vec<(String, String)> = Vec::new();
-        for row in ROWS.iter().filter(|r| r.group == group) {
-            let name = crate::texts::text(row.text);
+        for &(_, action, text) in table.iter().filter(|r| r.0 == group) {
+            let name = crate::texts::text(text);
             let shown: Vec<_> = keymap
-                .chords(row.action)
+                .chords(action)
                 .iter()
                 .map(|c| c.render(true))
                 .collect();

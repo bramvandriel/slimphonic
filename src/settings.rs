@@ -2125,7 +2125,11 @@ mod tests {
                 r#"{"threads": "off", "shortcuts": {"new_track": ["Ctrl+Bogus"], "save": "Ctrl+B"}}"#,
             );
             assert_eq!(load_threads(), Threads::Off);
-            load_keymap();
+            let keymap = load_keymap();
+            assert_eq!(
+                keymap.chords(crate::actions::Action::Save)[0].render(false),
+                "Ctrl+B"
+            );
             save_threads(Threads::Auto).unwrap();
             let written = std::fs::read_to_string(settings_path().unwrap()).unwrap();
             assert!(written.contains("Ctrl+Bogus"), "{written}");

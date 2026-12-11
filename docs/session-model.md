@@ -1755,8 +1755,13 @@ Shortcuts are rows of one table, `actions::ROWS` (an `Action`, its settings id, 
 entry at start-up (`Keymap::new`) and never rewritten: an unknown id, a bad chord, a bare
 note-row letter or a chord another action holds keeps that default and raises one settings
 notice. The keymap lives in the egui context (`actions::install` at start-up), so every window
-asks `actions::pressed(ctx, Action::X)`; each handler keeps its own guards. F1's main list is
-generated from the table plus `FIXED_KEYS`'s hand-written rows. Not in the table, not
+asks `actions::pressed(ctx, Action::X)`; each handler keeps its own guards. The piano roll reads
+the same table: an action is the main window's (it has an F1 group), the piano roll's (listed in
+`actions::ROLL`, which also gives its F1 group and its own `keys.roll_*` wording) or both, as
+Select all, Duplicate, Quantize, Delete, Undo, Redo and F1 are. A chord may repeat across the two
+windows (Glue and Group are both Ctrl+G) but a clash within one window keeps the default. Each
+window's F1 list is generated from the table (`help_groups`) plus its hand-written rows
+(`FIXED_KEYS`, `piano_roll::SHORTCUTS`). Not in the table, not
 overridable: Space and Ctrl+Space, Escape, the arrows, the tool keys 1-4, backtick, Alt+S and
 Ctrl+C/X/V (events). egui's own UI zoom is off. The Tracks keys wait behind a modal dialog.
 Fixed in every scheme: the keys (`app_keys.rs`, `FIXED_KEYS`, never a

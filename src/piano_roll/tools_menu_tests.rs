@@ -82,7 +82,7 @@ fn the_open_menu_lists_the_five_commands_each_with_its_keys() {
             "{tool:?}"
         );
     }
-    let texts: Vec<String> = Tool::ALL.iter().map(|t| t.keys_text()).collect();
+    let texts: Vec<String> = Tool::ALL.iter().map(|t| t.keys_text(&h.ctx)).collect();
     assert_eq!(
         texts,
         ["Alt+Q · Ctrl+U", "Ctrl+G", "Ctrl+L", "Alt+U", "Ctrl+D"]
@@ -91,15 +91,17 @@ fn the_open_menu_lists_the_five_commands_each_with_its_keys() {
 
 #[test]
 fn the_f1_list_names_every_command_key_the_menu_shows() {
-    let rows: Vec<(&str, &str)> = SHORTCUTS
+    let (h, _) = loose_clip(PitchView::Piano, &[1]);
+    let groups = help_groups(&h.ctx);
+    let rows: Vec<&str> = groups
         .iter()
-        .flat_map(|(_, rows)| rows.iter().copied())
+        .flat_map(|(_, rows)| rows.iter().map(|r| r.0.as_str()))
         .collect();
     for tool in Tool::ALL {
-        for chord in tool.keys_text().split(" · ") {
+        for chord in tool.keys_text(&h.ctx).split(" · ") {
             let found = rows
                 .iter()
-                .any(|(keys, _)| keys.replace(' ', "").split('/').any(|k| k == chord));
+                .any(|keys| keys.replace(' ', "").split('/').any(|k| k == chord));
             assert!(found, "{chord} is not in the F1 list");
         }
     }
@@ -358,4 +360,20 @@ fn the_quantize_now_hover_states_the_settings() {
         ..s
     };
     assert_eq!(half.summary(), "starts and ends, 50 %");
+}
+
+#[test]
+fn a_remapped_shared_action_fires_on_its_new_chord_in_the_piano_roll() {
+    let (mut h, mut clip) = loose_clip(PitchView::Piano, &[1]);
+    let remap = [("duplicate".to_string(), serde_json::json!("Ctrl+B"))].into();
+    crate::actions::install(&h.ctx, crate::actions::Keymap::new(Some(&remap)));
+    chord(&mut h, &mut clip, egui::Modifiers::COMMAND, egui::Key::D);
+    assert_eq!(clip.notes.len(), 3, "the old chord does nothing");
+    chord(&mut h, &mut clip, egui::Modifiers::COMMAND, egui::Key::B);
+    assert_eq!(
+        clip.notes.len(),
+        4,
+        "the new chord duplicates the selection"
+    );
+    assert_eq!(Tool::Duplicate.keys_text(&h.ctx), "Ctrl+B");
 }

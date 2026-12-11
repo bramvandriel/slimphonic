@@ -1,3 +1,4 @@
+use crate::actions::{pressed, Action};
 use crate::span_edit::SnapGrid;
 use crate::texts;
 use crate::time_signature::TimeSignature;
@@ -49,8 +50,8 @@ pub struct GhostClip {
     pub transpose_beats: f32,
 }
 
-/// Every piano-roll shortcut, for the F1 help window and
-/// `help/PianoRollShortcuts.md` (kept in sync by hand). A key in braces
+/// The piano-roll F1 rows no action covers, after each group's actions (`actions::ROLL`), for the
+/// F1 help window and `help/PianoRollShortcuts.md` (kept in sync by hand). A key in braces
 /// follows the control scheme (`shortcut_keys`): the Controls dialog's
 /// words, not a fixed binding.
 pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
@@ -80,7 +81,6 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("{select}", "Toggle one note into/out of the selection"),
             ("Click empty space", "In Edit and Paint: clear the selection; with nothing selected, place a note (the last clicked or edited note's length and velocity); with the selection modifier held it always places one"),
             ("Drag empty space", "In Edit: box-select every note whose start falls inside"),
-            ("Ctrl + A", "Select all notes"),
         ],
     ),
     (
@@ -89,7 +89,6 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl + C", "Copy the selected notes"),
             ("Ctrl + X", "Cut the selected notes"),
             ("Ctrl + V", "Paste one grid position to the right of the copied notes, selecting the pasted notes"),
-            ("Ctrl + D", "Duplicate the selection into the bar right after it"),
         ],
     ),
     (
@@ -99,21 +98,15 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Left / Right", "Move the selection one grid step"),
             ("{fine_nudge}", "Move the selection a fine step (1/48 beat)"),
             ("Ctrl + Up / Down", "Move the selection one octave (on the Scale tab the scale's own notes: 5 to 8 rows)"),
-            ("Alt + Q / Ctrl + U", "Quantize now: the notes move to the grid by the last Quantize… settings (Tools menu); every note when none is selected"),
-            ("Ctrl + G", "Glue touching/overlapping notes; every note when none is selected"),
-            ("Ctrl + L", "Quick legato: stretch to meet the next note; every note when none is selected"),
-            ("Alt + U", "Quick chop: split the selected notes by the grid"),
             ("{copy}", "Drag the selected notes as a copy"),
             ("{value_drag}", "Drag a note up / down to set its velocity, left / right its pan (the whole selection by the same amount); Esc cancels"),
             ("{velocity_wheel} over a note", "Its velocity, 5 per notch (1 with the precision modifier, with Alt as the key); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
             ("Right-drag in the lower lane", "Draw a straight line; on release it sets the selected notes it spans (every note when none is selected) to the line's value at their start; Esc cancels"),
             ("{snap}", "Ignore the grid while dragging"),
-            ("Alt + V", "Step ghost notes: off, on, expanded"),
             ("Alt + S", "Toggle snap to grid (Option + S on a Mac); the same Snap as the Tracks pane"),
             ("{delete}", "Delete whatever note(s) it touches, and clears the selection"),
             ("{menu}", "A note's menu (Delete note)"),
             ("{note_double_click}", "Delete the note (a Controls setting, on in the Ableton preset)"),
-            ("Delete / Backspace", "Delete the whole selection"),
         ],
     ),
     (
@@ -123,10 +116,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Scale tab", "Only the song's scale notes are rows; a dragged chord keeps its distance in scale rows, a note outside the scale is a locked thin line between two rows: it plays, but cannot be selected or edited here (use the Piano tab). Not for an instrument that names its notes (a Drum Kit)"),
         ],
     ),
-    (
-        "Undo & history",
-        &[("Ctrl + Z", "Undo"), ("Ctrl + Shift + Z / Ctrl + Y", "Redo")],
-    ),
+    ("Undo & history", &[]),
     (
         "Playback",
         &[
@@ -135,13 +125,18 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Click a piano key", "Play that note (or drum pad); drag along the keys to glide"),
         ],
     ),
-    ("Help", &[("F1", "Show/hide this shortcut list"), ("Esc", "Close this shortcut list")]),
+    ("Help", &[("Esc", "Close this shortcut list")]),
 ];
 
-/// The F1 shortcut help from `SHORTCUTS`, the window every editor shares
-/// (`widgets::shortcuts_window`).
+/// The F1 shortcut help, the window every editor shares (`widgets::shortcuts_window`).
 fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
-    crate::ui::shortcuts_window(ctx, "piano_roll", "Piano Roll Shortcuts", open, SHORTCUTS);
+    let groups = if *open { help_groups(ctx) } else { Vec::new() };
+    crate::ui::shortcuts_window(ctx, "piano_roll", "Piano Roll Shortcuts", open, &groups);
+}
+
+/// `SHORTCUTS` after the table's rows, with its current chords.
+fn help_groups(ctx: &egui::Context) -> Vec<(&'static str, Vec<(String, String)>)> {
+    crate::actions::help_groups(ctx, SHORTCUTS, crate::actions::Window::Roll)
 }
 
 /// The piano roll window's inner size, whether or not the performance pane shows (it lies over
@@ -705,7 +700,7 @@ fn draw_toolbar(
     #[cfg(test)]
     performance_pane::GEOMETRY.note(ui.ctx(), "tab_rule", rule);
 
-    if ui.input(|i| i.key_pressed(egui::Key::F1)) {
+    if pressed(ui.ctx(), Action::Help) {
         *show_shortcuts_help = !*show_shortcuts_help;
     }
     draw_shortcuts_help(ui.ctx(), show_shortcuts_help);
@@ -752,21 +747,13 @@ fn handle_edit_shortcuts(
     if let Some(m) = picked {
         *mode = m;
     }
-    let (select_all, copy_pressed, cut_pressed, paste_pressed, ghost_toggle, delete_pressed) = ui
-        .input(|i| {
-            let ctrl = i.modifiers.command;
-            let alt = i.modifiers.alt;
-            // Ctrl+C/X/V are events, not key presses (`clipboard_events`).
-            let (copy, cut, paste) = crate::ui::clipboard_events(i);
-            (
-                ctrl && i.key_pressed(egui::Key::A),
-                copy,
-                cut,
-                paste,
-                alt && i.key_pressed(egui::Key::V),
-                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
-            )
-        });
+    // Ctrl+C/X/V are events, not key presses (`clipboard_events`).
+    let (copy_pressed, cut_pressed, paste_pressed) = ui.input(crate::ui::clipboard_events);
+    let (select_all, ghost_toggle, delete_pressed) = (
+        pressed(ui.ctx(), Action::SelectAll),
+        pressed(ui.ctx(), Action::GhostNotes),
+        pressed(ui.ctx(), Action::DeleteClips),
+    );
     let (up_pressed, down_pressed, left_pressed, right_pressed, octave_up, octave_down, fine) = ui
         .input(|i| {
             let ctrl = i.modifiers.command;

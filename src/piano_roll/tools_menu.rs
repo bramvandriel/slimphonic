@@ -1,10 +1,11 @@
 //! The Tools menu in toolbar row 2 and the one place a note command runs: the key handler and
-//! the menu both go through `Tool::apply`, and both read the keys from `Tool::chords`.
+//! the menu both go through `Tool::apply`, and both read the keys from the shortcut table.
 //! Quantize, Glue and Legato change time and length only, so with nothing selected they act on
 //! every note of the clip, a locked off-scale note of the Scale tab included.
 
 use super::edit_ops::{chop_notes, duplicate_notes, glue_notes, legato_notes, quantize_notes};
 use super::push_undo;
+use crate::actions::{self, Action};
 use crate::grid_assist::QuantizeSettings;
 use crate::midi_clip::{MidiClip, MidiNote};
 use crate::span_edit::SnapGrid;
@@ -12,13 +13,6 @@ use crate::texts;
 use crate::time_signature::TimeSignature;
 use eframe::egui;
 use std::collections::HashSet;
-
-/// The modifier of a command's key.
-#[derive(Clone, Copy)]
-enum Held {
-    Ctrl,
-    Alt,
-}
 
 /// A note command of the Tools menu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,32 +43,20 @@ impl Tool {
         }
     }
 
-    /// Every key that runs the command: the one table the handler, the menu and the F1 list's
-    /// test read.
-    fn chords(self) -> &'static [(Held, egui::Key)] {
+    /// The table's action whose chords run the command.
+    fn action(self) -> Action {
         match self {
-            Tool::Quantize => &[(Held::Alt, egui::Key::Q), (Held::Ctrl, egui::Key::U)],
-            Tool::Glue => &[(Held::Ctrl, egui::Key::G)],
-            Tool::Legato => &[(Held::Ctrl, egui::Key::L)],
-            Tool::Chop => &[(Held::Alt, egui::Key::U)],
-            Tool::Duplicate => &[(Held::Ctrl, egui::Key::D)],
+            Tool::Quantize => Action::Quantize,
+            Tool::Glue => Action::Glue,
+            Tool::Legato => Action::Legato,
+            Tool::Chop => Action::Chop,
+            Tool::Duplicate => Action::Duplicate,
         }
     }
 
     /// The keys as the menu shows them: "Alt+Q · Ctrl+U".
-    pub(super) fn keys_text(self) -> String {
-        let chords: Vec<String> = self
-            .chords()
-            .iter()
-            .map(|(held, key)| {
-                let held = match held {
-                    Held::Ctrl => "Ctrl",
-                    Held::Alt => "Alt",
-                };
-                format!("{held}+{}", key.name())
-            })
-            .collect();
-        chords.join(" · ")
+    pub(super) fn keys_text(self, ctx: &egui::Context) -> String {
+        actions::chord_texts(ctx, self.action()).join(" · ")
     }
 
     /// What the command does when it is inactive, and why.
@@ -83,16 +65,6 @@ impl Tool {
             Tool::Quantize => "piano_roll.tools_menu.needs_notes",
             Tool::Glue | Tool::Legato => "piano_roll.tools_menu.needs_two",
             Tool::Chop | Tool::Duplicate => "piano_roll.tools_menu.needs_selection",
-        })
-    }
-
-    pub(super) fn pressed(self, input: &egui::InputState) -> bool {
-        self.chords().iter().any(|&(held, key)| {
-            input.key_pressed(key)
-                && match held {
-                    Held::Ctrl => input.modifiers.command,
-                    Held::Alt => input.modifiers.alt,
-                }
         })
     }
 
@@ -172,7 +144,9 @@ impl Tool {
 
 /// The key that ran a command this frame, if any.
 pub(super) fn pressed_tool(ui: &egui::Ui) -> Option<Tool> {
-    ui.input(|i| Tool::ALL.into_iter().find(|t| t.pressed(i)))
+    Tool::ALL
+        .into_iter()
+        .find(|t| actions::pressed(ui.ctx(), t.action()))
 }
 
 /// The Tools pill and its menu; the command picked this frame.
@@ -196,7 +170,7 @@ pub(super) fn draw_tools_menu(
         let mut picked = None;
         for tool in Tool::ALL {
             // not a pill: menu entry
-            let entry = egui::Button::new(tool.name()).shortcut_text(tool.keys_text());
+            let entry = egui::Button::new(tool.name()).shortcut_text(tool.keys_text(ui.ctx()));
             let active = tool.active(notes, selected);
             let response = ui.add_enabled(active, entry);
             #[cfg(test)]

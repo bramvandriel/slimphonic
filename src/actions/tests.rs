@@ -22,16 +22,26 @@ fn every_default_chord_round_trips_through_its_text() {
 fn the_table_has_unique_ids_and_chords_and_known_groups() {
     assert_eq!(
         ROWS.len(),
-        Action::Redo as usize + 1,
+        Action::GhostNotes as usize + 1,
         "a variant has no row"
     );
     let groups: Vec<&str> = crate::app_keys::FIXED_KEYS.iter().map(|g| g.0).collect();
-    let mut seen = std::collections::HashSet::new();
+    let (mut ids, mut bound) = (
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+    );
     for row in ROWS {
-        assert!(seen.insert(row.id), "{} twice", row.id);
-        assert!(groups.contains(&row.group), "{} is in no F1 group", row.id);
+        assert!(ids.insert(row.id), "{} twice", row.id);
+        assert!(
+            groups.contains(&row.group) || read_in(Window::Roll, row.action),
+            "{} is in no F1 group",
+            row.id
+        );
         for chord in row.chords {
-            assert!(seen.insert(chord), "{chord} is bound twice");
+            for window in [Window::Main, Window::Roll] {
+                let new = !read_in(window, row.action) || bound.insert((window as u8, chord));
+                assert!(new, "{chord} is bound twice in one window");
+            }
         }
     }
 }
@@ -79,6 +89,24 @@ fn settings_override_one_action_entry_by_entry() {
             let keymap = Keymap::new(Some(&overrides));
             assert_eq!(texts_of(&keymap, Action::NewTrack), new_track, "{json}");
             assert_eq!(texts_of(&keymap, Action::Save), save, "{json}");
+        }
+    });
+}
+
+#[test]
+fn a_chord_may_repeat_across_windows_but_not_within_one() {
+    // (shortcuts, Glue after): Glue is the piano roll's alone, New track the main window's alone,
+    // Legato the piano roll's again.
+    let cases = [
+        (r#"{"glue": ["Ctrl+T"]}"#, "Ctrl+T"),
+        (r#"{"glue": ["Ctrl+L"]}"#, "Ctrl+G"),
+        (r#"{"glue": ["Ctrl+D"]}"#, "Ctrl+G"),
+    ];
+    crate::settings::with_temp_config_home(|| {
+        for (json, glue) in cases {
+            let overrides = serde_json::from_str(json).unwrap();
+            let keymap = Keymap::new(Some(&overrides));
+            assert_eq!(texts_of(&keymap, Action::Glue), [glue], "{json}");
         }
     });
 }

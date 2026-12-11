@@ -264,8 +264,11 @@ fn a_song_key_change_with_the_notes_selected_drops_the_notes_it_locks() {
 }
 
 #[test]
-fn ctrl_z_and_delete_in_one_frame_never_delete_a_locked_note() {
+fn undo_and_delete_in_one_frame_never_delete_a_locked_note() {
     let (mut h, mut clip) = scale_note_and_locked_note();
+    // Undo on F5: a chord needs exact modifiers, so Delete and Ctrl+Z never share a frame.
+    let remap = [("undo".to_string(), serde_json::json!("F5"))].into();
+    crate::actions::install(&h.ctx, crate::actions::Keymap::new(Some(&remap)));
     // An undo step whose stored selection holds the locked note.
     clip.history.push(UndoSnapshot {
         notes: clip.notes.to_vec(),
@@ -274,12 +277,11 @@ fn ctrl_z_and_delete_in_one_frame_never_delete_a_locked_note() {
         performance: None,
     });
     clip.selected_notes = HashSet::from([1]);
-    h.modifiers = ctrl();
     h.frame(
         &mut clip,
         vec![
-            key_with(egui::Key::Z, ctrl()),
-            key_with(egui::Key::Delete, ctrl()),
+            key_with(egui::Key::F5, egui::Modifiers::NONE),
+            key_with(egui::Key::Delete, egui::Modifiers::NONE),
         ],
     );
     assert_eq!(

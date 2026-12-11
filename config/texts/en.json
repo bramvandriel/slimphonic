@@ -761,6 +761,15 @@
     "fullscreen": "Full screen",
     "help": "This list",
     "undo": "Undo",
-    "redo": "Redo"
+    "redo": "Redo",
+    "roll_select_all": "Select all notes",
+    "roll_duplicate": "Duplicate the selection into the bar right after it",
+    "roll_quantize": "Quantize now: the notes move to the grid by the last Quantize… settings (Tools menu); every note when none is selected",
+    "roll_glue": "Glue touching/overlapping notes; every note when none is selected",
+    "roll_legato": "Quick legato: stretch to meet the next note; every note when none is selected",
+    "roll_chop": "Quick chop: split the selected notes by the grid",
+    "roll_ghost_notes": "Step ghost notes: off, on, expanded",
+    "roll_delete": "Delete the whole selection",
+    "roll_help": "Show/hide this shortcut list"
   }
 }
