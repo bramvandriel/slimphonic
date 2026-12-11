@@ -56,6 +56,8 @@ turn it into one clean commit, cheaply.
   the hard stop. A guard you cannot satisfy logically: stop and say so in the report; do not
   work around it by moving code somewhere illogical.
 - Comments say why, briefly. No history narration, no "previously this did X".
+- Never invent or reword a user-visible text (a title, a hover, an F1 row, a Status line): use
+  the brief's wording to the letter; when it gives none, leave that item out and report it.
 - Tests: the brief lists the cases; write them in the module's existing test style and
   name them as sentences, like the tests around them. Test code is code: it is read, compiled
   and maintained, so keep it as slim as the production code (Bram, 2026-12-05).
@@ -73,8 +75,10 @@ turn it into one clean commit, cheaply.
      no source-text match (`include_str!`, greps over `src/`) outside the audits in
      `docs/guards.md`.
   6. Write the tests the brief names. Add another only for a behaviour rule the brief missed,
-     and say so in the report. Confirm that each new test fails without the change (revert the
-     production lines for a moment) and report which you confirmed.
+     and say so in the report. Confirm that each new test fails without the change: break the
+     production line with an edit and edit it back, never `git checkout`/`git restore` or a
+     shell redirect onto a source file (uncommitted work was lost that way). Report which you
+     confirmed.
 
 ## How you prove it
 

@@ -52,7 +52,8 @@ has about 80 GB free since 2026-11-25, so: before each unit check `df -h /` and
 `du -sh ~/.cache/slimphonic/agent2-target`; when the folder is past about 30 GB or the disk under
 about 25 GB free, delete `~/.cache/slimphonic/agent2-target/debug/incremental` (ours; the compiled
 dependencies stay). No other pruning is needed. Memory, not disk, is the limit on this machine
-(14 GB): never let two builds of the app run at once (two were killed on 2026-11-24), and never let
+(14 GB): never let two builds of the app run at once, the merge check included (two were killed on
+2026-11-24), and never let
 two worktrees build in one target: cargo can call the other one's build fresh and run its code. A
 second implementer running in parallel (a catalogue-only unit) gets its own path and target.
 
@@ -64,7 +65,11 @@ in this order, and keep the whole brief under about a page:
 
 - **Goal**, one sentence, in the user's terms.
 - **Mechanism**: what is wrong or missing and why, as you verified it.
-- **Change**: each file with the line range and what to do there.
+- **Change**: each file with the line range and what to do there. Name the primitive to extend
+  (the function, the struct, the test helper) and say "no second mechanism".
+- **Line budget**: production and tests apart; the report is compared with it. A unit that must
+  come out smaller says so, with "stop at the halfway point and report what costs the lines".
+  Count 10 to 25 lines for each behaviour rule: your own estimate is usually low.
 - **Test home**: the test file to extend and the fixtures to use (`docs/recipes.md`).
 - **Guards you will hit**: the entries of `docs/guards.md` this change touches (new file
   Map row, process spawning, button audit ...).
@@ -77,7 +82,8 @@ in this order, and keep the whole brief under about a page:
   twelve named tests per small unit was most of 2026-12-05's test volume: name fewer.
 - **Proof**: the filtered test commands, then `scripts/ritual.sh --auto --no-smoke` before the
   commit (section 8; never the smoke run). Name every test case to write.
-- **Done when**: a short checklist the report must answer.
+- **Done when**: a short checklist the report must answer, with "saw each new test fail without
+  its code: yes/no" per test (a test that passes with its code removed goes).
 - **Worktree, target dir, attribution lines** for the commit (the implementer's model
   on the `Co-Authored-By` line and this session's `Claude-Session` URL).
 - **Out of scope**: the adjacent things it must not touch.
@@ -92,8 +98,12 @@ included; reading the diff yourself (step 1 below) comes on top, it is not the r
 2026-12-05 every review of the day found a real bug or 40 to 85 removable lines. Its findings
 become a follow-up unit before the merge; a finding that only guards a rare, visible or temporary
 state is dropped at this point, not briefed (`CLAUDE.md`, "Pre-1.0", and the owner's rules on
-transient states and unused audio). Ask each reviewer which new tests cannot fail and what could
-be deleted.
+transient states and unused audio). Ask each reviewer first what can go (file:line, lines saved) and which new tests cannot fail,
+then for correctness; a follow-up that only trims gets a negative line budget. When two reviewers
+disagree, settle it from the code; only what the code cannot settle goes to Bram, with both
+positions. Units that change behaviour together merge in one push. A unit that needs a
+user-visible wording Bram has not approved (a title and an F1 row count too) waits for him: ask,
+and build units that need no wording meanwhile.
 
 1. Read the diff with `git -C <worktree> show <hash>`, not the agent's summary. Scan
    any egui change for `ctx.`/`ui.` calls inside `memory_mut`/`memory`/`input`
