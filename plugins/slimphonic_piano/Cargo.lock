@@ -52,6 +52,7 @@ dependencies = [
  "delay_line",
  "mix_law",
  "smoothing",
+ "sweep_clock",
 ]
 
 [[package]]
@@ -333,6 +334,10 @@ dependencies = [
 
 [[package]]
 name = "string_resonance"
+version = "0.1.0"
+
+[[package]]
+name = "sweep_clock"
 version = "0.1.0"
 
 [[package]]

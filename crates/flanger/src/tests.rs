@@ -1,0 +1,399 @@
+use super::*;
+use xorshift::XorShift64Star;
+
+const SR: f32 = 48_000.0;
+/// An impulse small enough that the soft clip in the loop stays linear.
+const AMP: f32 = 1e-3;
+/// Long enough for a 95 % loop to fall 120 dB (270 passes of 96 samples).
+const IR_LEN: usize = 40_000;
+
+fn noise(seed: u64, frames: usize, amp: f32) -> Vec<f32> {
+    let mut rng = XorShift64Star::new(seed);
+    (0..frames)
+        .map(|_| amp * rng.next_bipolar() as f32)
+        .collect()
+}
+
+fn sine(hz: f32, frames: usize, amp: f32) -> Vec<f32> {
+    let w = std::f32::consts::TAU * hz / SR;
+    (0..frames).map(|n| amp * (w * n as f32).sin()).collect()
+}
+
+/// A static comb at Mix 50 (dry and wet at full gain): no sweep, no Low cut.
+fn base() -> FlangerSettings {
+    FlangerSettings {
+        depth: 0.0,
+        low_cut_hz: None,
+        ..FlangerSettings::default()
+    }
+}
+
+/// A flanger set to `s`, with the mix ramp and the glides run out.
+fn settled(s: &FlangerSettings) -> Flanger {
+    let mut f = Flanger::new(SR);
+    f.set(s);
+    run(&mut f, &[0.0; 1000]);
+    f
+}
+
+/// `input` on both channels; the left output.
+fn run(f: &mut Flanger, input: &[f32]) -> Vec<f32> {
+    let (mut l, mut r) = (input.to_vec(), input.to_vec());
+    f.process_stereo(&mut l, &mut r);
+    l
+}
+
+/// The size of the DFT of `x` at `hz`.
+fn goertzel(x: &[f32], hz: f32) -> f64 {
+    let w = std::f64::consts::TAU * f64::from(hz) / f64::from(SR);
+    let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, v)| {
+        let (s, c) = (w * n as f64).sin_cos();
+        (re + f64::from(*v) * c, im - f64::from(*v) * s)
+    });
+    re.hypot(im)
+}
+
+fn db(gain: f64) -> f64 {
+    20.0 * gain.log10()
+}
+
+fn impulse_response(s: &FlangerSettings) -> Vec<f32> {
+    let mut input = vec![0.0; IR_LEN];
+    input[0] = AMP;
+    let out = run(&mut settled(s), &input);
+    out.iter().map(|v| v / AMP).collect()
+}
+
+/// The gain the comb gives a sine at `hz`, measured over the last second of 2 s.
+fn tone_gain_db(s: &FlangerSettings, hz: f32) -> f64 {
+    let input = sine(hz, 96_000, 0.1);
+    let out = run(&mut settled(s), &input);
+    let (input, out) = (&input[48_000..], &out[48_000..]);
+    db(goertzel(out, hz) / goertzel(input, hz))
+}
+
+#[test]
+fn mix_0_returns_the_input_bit_for_bit() {
+    let mut input = noise(1, 4000, 0.9);
+    input[7] = -0.0;
+    let mut f = settled(&FlangerSettings {
+        mix: 0.0,
+        ..FlangerSettings::default()
+    });
+    let out = run(&mut f, &input);
+    assert!(input
+        .iter()
+        .zip(&out)
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
+#[test]
+fn low_cut_off_is_the_plain_comb_bit_for_bit() {
+    let g = -0.7;
+    let mut f = settled(&FlangerSettings {
+        feedback: g,
+        ..base()
+    });
+    let input = noise(2, 3000, 0.9);
+    let out = run(&mut f, &input);
+    // The comb written out, at the delay the sweep reads for Manual 2 ms.
+    let d = 1.0f32.exp2() * SR * 0.001;
+    let mut line = DelayLine::new(2000);
+    for (x, y) in input.iter().zip(&out) {
+        let read = line.read_lagrange3(d);
+        line.write(x + sat((g * read).clamp(-LOOP_LIMIT, LOOP_LIMIT)));
+        assert_eq!((x + (g - 1.0) * read).to_bits(), y.to_bits());
+    }
+}
+
+#[test]
+fn notches_sit_at_the_predicted_frequencies_and_run_deeper_than_minus_40_db() {
+    for ms in [1.0, 2.0, 5.0] {
+        let d = ms * SR / 1000.0;
+        for g in [0.0, 0.5, -0.5] {
+            let ir = impulse_response(&FlangerSettings {
+                manual_ms: ms,
+                feedback: g,
+                ..base()
+            });
+            for n in 0..3 {
+                let hz = if g >= 0.0 {
+                    (2 * n + 1) as f32 * SR / (2.0 * d)
+                } else {
+                    n as f32 * SR / d
+                };
+                let depth = db(goertzel(&ir, hz));
+                assert!(depth < -40.0, "{ms} ms, g {g}, {hz} Hz: {depth:.1} dB");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_95_percent_peak_gains_within_1_db_of_two_over_one_minus_g() {
+    let g = 0.95;
+    let ir = impulse_response(&FlangerSettings {
+        feedback: g,
+        ..base()
+    });
+    let peak = db(goertzel(&ir, SR / 96.0));
+    assert!(
+        (peak - db(f64::from(2.0 / (1.0 - g)))).abs() < 1.0,
+        "{peak:.2} dB"
+    );
+}
+
+#[test]
+fn a_low_cut_leaves_the_notch_at_ten_times_its_cutoff_about_20_db_deep() {
+    // D = 24 puts the first notch at 1 kHz, ten times the 100 Hz cut.
+    let s = FlangerSettings {
+        manual_ms: 0.5,
+        feedback: 0.0,
+        low_cut_hz: Some(100.0),
+        ..base()
+    };
+    let measured = tone_gain_db(&s, 1000.0);
+    let formula = db(f64::from(response(24.0, 0.0, Some(100.0), SR, 1000.0)));
+    assert!((measured + 20.0).abs() < 1.5, "{measured:.1} dB");
+    assert!(
+        (measured - formula).abs() < 0.5,
+        "{measured:.1} against {formula:.1}"
+    );
+}
+
+#[test]
+fn the_response_function_equals_the_measured_response() {
+    for (g, cut) in [
+        (0.5, None),
+        (-0.5, None),
+        (0.95, Some(100.0)),
+        (-0.8, Some(400.0)),
+    ] {
+        let s = FlangerSettings {
+            manual_ms: 2.0,
+            feedback: g,
+            low_cut_hz: cut,
+            ..base()
+        };
+        let ir = impulse_response(&s);
+        for hz in [150.0, 700.0, 1234.0, 3100.0, 7777.0, 14_900.0] {
+            let measured = db(goertzel(&ir, hz));
+            let formula = db(f64::from(response(96.0, g, cut, SR, hz)));
+            assert!(
+                (measured - formula).abs() < 0.5,
+                "g {g} {hz} Hz: {measured:.2} {formula:.2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn half_a_sample_loses_the_high_frequencies_as_cubic_lagrange_does() {
+    // 96.5 samples of delay: Lagrange's weights at 0.5 give -0.5 dB at 10 kHz, -2.5 dB at 15 kHz.
+    let s = FlangerSettings {
+        manual_ms: 96.5 / 48.0,
+        feedback: 0.0,
+        ..base()
+    };
+    for (hz, expected) in [(10_000.0, -0.5), (15_000.0, -2.5)] {
+        let input = sine(hz, 96_000, 0.1);
+        let out = run(&mut settled(&s), &input);
+        let wet: Vec<f32> = out.iter().zip(&input).map(|(o, i)| o - i).collect();
+        let loss = db(goertzel(&wet[48_000..], hz) / goertzel(&input[48_000..], hz));
+        assert!((loss - expected).abs() < 0.5, "{hz} Hz: {loss:.2} dB");
+    }
+}
+
+#[test]
+fn a_loud_signal_on_a_peak_at_95_percent_stays_bounded_and_finite() {
+    for g in [0.95, -0.95] {
+        // D = 96: the peaks sit at n * 500 Hz for g > 0 and at 250 Hz + n * 500 Hz for g < 0.
+        let peak = if g > 0.0 { 500.0 } else { 250.0 };
+        for input in [noise(5, 480_000, 1.0), sine(peak, 480_000, 1.0)] {
+            let mut f = settled(&FlangerSettings {
+                feedback: g,
+                ..base()
+            });
+            let out = run(&mut f, &input);
+            let top = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(out.iter().all(|v| v.is_finite()) && top < 1.0 + 5.0 * (1.0 + g.abs()));
+        }
+    }
+}
+
+#[test]
+fn a_non_finite_sample_in_does_not_circulate() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut input = noise(6, 48_000, 0.5);
+        input[1000] = bad;
+        let mut f = settled(&FlangerSettings {
+            feedback: 0.95,
+            low_cut_hz: Some(100.0),
+            ..base()
+        });
+        let out = run(&mut f, &input);
+        assert!(out[1001..].iter().all(|v| v.is_finite()), "{bad}");
+    }
+}
+
+#[test]
+fn feedback_crossing_zero_makes_no_step_in_the_wet() {
+    let input = sine(100.0, 9600, 0.5);
+    let mut f = settled(&FlangerSettings {
+        feedback: 0.8,
+        ..base()
+    });
+    let mut wet = run(&mut f, &input[..4803]);
+    f.set(&FlangerSettings {
+        feedback: -0.8,
+        ..base()
+    });
+    wet.extend(run(&mut f, &input[4803..]));
+    let steps = wet.windows(2).zip(input.windows(2));
+    let jump = steps.map(|(w, i)| ((w[1] - i[1]) - (w[0] - i[0])).abs());
+    assert!(jump.fold(0.0, f32::max) < 0.05);
+}
+
+/// Left and right outputs of `input` on both channels, cut into blocks of the `sizes` in turn,
+/// with a second setting applied at frame 4000.
+fn render_cut(input: &[f32], sizes: &[usize]) -> Vec<f32> {
+    let first = FlangerSettings {
+        rate_hz: 3.0,
+        feedback: 0.8,
+        depth: 1.0,
+        width: 1.0,
+        ..FlangerSettings::default()
+    };
+    let second = FlangerSettings {
+        manual_ms: 7.0,
+        depth: 0.2,
+        feedback: -0.6,
+        low_cut_hz: Some(400.0),
+        width: 0.1,
+        mix: 0.9,
+        ..first
+    };
+    let mut f = Flanger::new(SR);
+    let mut out = Vec::new();
+    for (part, s) in input.chunks(4000).zip([first, second, second]) {
+        f.set(&s);
+        let (mut l, mut r) = (part.to_vec(), part.to_vec());
+        let mut cuts = sizes.iter().cycle();
+        let mut at = 0;
+        while at < part.len() {
+            let end = (at + cuts.next().unwrap()).min(part.len());
+            f.process_stereo(&mut l[at..end], &mut r[at..end]);
+            at = end;
+        }
+        out.extend(l.iter().chain(&r));
+    }
+    out
+}
+
+#[test]
+fn a_block_split_equals_one_block_bit_for_bit() {
+    let input = noise(3, 12_000, 0.5);
+    let whole = render_cut(&input, &[usize::MAX]);
+    for sizes in [vec![1], vec![7, 1, 15, 16, 17], vec![33, 5, 250]] {
+        let cut = render_cut(&input, &sizes);
+        assert!(
+            whole
+                .iter()
+                .zip(&cut)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{sizes:?}"
+        );
+    }
+}
+
+/// The largest change of the left delay from one frame to the next, in samples, over `cells`
+/// cells where `each` runs at every cell start.
+fn max_delay_step(f: &mut Flanger, cells: usize, mut each: impl FnMut(&mut Flanger, usize)) -> f32 {
+    let (mut last, mut worst) = (None, 0.0f32);
+    for cell in 0..cells {
+        each(f, cell);
+        for _ in 0..CELL {
+            let d = f.left_delay_ms() * SR * 0.001;
+            worst = worst.max(last.map_or(0.0, |l: f32| (d - l).abs()));
+            last = Some(d);
+            f.process_stereo(&mut [0.0], &mut [0.0]);
+        }
+    }
+    worst
+}
+
+#[test]
+fn a_clock_jump_is_chased_never_stepped() {
+    let per_frame = 0.5 / f64::from(SR);
+    let s = FlangerSettings {
+        depth: 0.1,
+        ..base()
+    };
+    let line = |jump: f64| {
+        move |f: &mut Flanger, cell: usize| {
+            let cycles = per_frame * (cell * CELL as usize) as f64;
+            let cycles = if cell >= 300 { cycles + jump } else { cycles };
+            f.set_clock(Some(Clock {
+                cycles,
+                cycles_per_frame: per_frame,
+            }));
+        }
+    };
+    let steady = max_delay_step(&mut settled(&s), 900, line(0.0));
+    let jumped = max_delay_step(&mut settled(&s), 900, line(0.5));
+    assert!(
+        jumped < 1.3 * steady && jumped < 0.03,
+        "{jumped} against {steady}"
+    );
+}
+
+#[test]
+fn manual_moves_the_delay_at_most_0_03_samples_per_sample() {
+    let mut f = settled(&base());
+    f.set(&FlangerSettings {
+        manual_ms: 15.0,
+        ..base()
+    });
+    let worst = max_delay_step(&mut f, 600, |_, _| {});
+    assert!(worst > 0.02 && worst < 0.0315, "{worst}");
+}
+
+#[test]
+fn width_0_gives_equal_channels_and_width_100_a_finite_mono_sum() {
+    for width in [0.0, 1.0] {
+        let mut f = settled(&FlangerSettings {
+            width,
+            ..FlangerSettings::default()
+        });
+        let (mut l, mut r) = (noise(8, 20_000, 0.5), noise(8, 20_000, 0.5));
+        f.process_stereo(&mut l, &mut r);
+        let same = l.iter().zip(&r).all(|(a, b)| a.to_bits() == b.to_bits());
+        assert_eq!(same, width == 0.0);
+        assert!(l.iter().zip(&r).all(|(a, b)| (a + b).is_finite()));
+    }
+}
+
+#[test]
+fn the_delay_never_leaves_0_1_to_20_ms_over_the_parameter_grid() {
+    for manual_ms in [0.1, 0.5, 2.0, 10.0, 15.0] {
+        for depth in [0.0, 0.5, 1.0] {
+            for rate_hz in [0.5, 10.0] {
+                let s = FlangerSettings {
+                    manual_ms,
+                    depth,
+                    rate_hz,
+                    width: 0.5,
+                    ..base()
+                };
+                let mut f = settled(&s);
+                for _ in 0..(1.2 * SR / rate_hz) as usize / CELL as usize {
+                    f.process_stereo(&mut [0.0; CELL as usize], &mut [0.0; CELL as usize]);
+                    for d in f.sweep.delays() {
+                        let ms = d * 1000.0 / SR;
+                        assert!(ms > MIN_MS * 0.999 && ms < MAX_MS * 1.001, "{s:?}: {ms}");
+                    }
+                }
+            }
+        }
+    }
+}

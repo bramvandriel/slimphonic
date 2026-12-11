@@ -1,0 +1,176 @@
+//! The sweep: the delay of each channel, read once per [`CELL`] frames and moving in a straight
+//! line between readings, with every glide that shapes it counted in cells (so a block cut
+//! anywhere gives the same bits).
+
+use crate::{FlangerSettings, DEPTH_GLIDE_MS, MAX_MS, MIN_MS, SLOPE_SAMPLES};
+use biquad::BiquadCoeffs;
+use smoothing::OnePoleSmoother;
+use sweep_clock::{Clock, ClockLine, CELL};
+
+/// A triangle of a phase in cycles, -1 to 1.
+fn triangle(cycles: f64) -> f32 {
+    4.0 * ((cycles.rem_euclid(1.0) - 0.5).abs() as f32) - 1.0
+}
+
+pub(crate) struct Sweep {
+    sample_rate: f32,
+    settings: FlangerSettings,
+    /// Glides at one tick per cell, in log2 of ms (the delay) and of Hz (the Low cut).
+    manual: OnePoleSmoother,
+    depth: OnePoleSmoother,
+    width: OnePoleSmoother,
+    /// `min(1, 2 Hz / rate)`: the swing shrinks above 2 Hz, glided so a rate that jumps is safe.
+    scale: OnePoleSmoother,
+    cutoff: OnePoleSmoother,
+    /// The cutoff the filter's coefficients were last made for.
+    cutoff_applied: f32,
+    /// The phase in cycles the next cell reads.
+    phase: f64,
+    clock: Option<ClockLine>,
+    /// A cell has been read: a `set` glides instead of snapping.
+    started: bool,
+    /// The cells are read ahead of the delay (two of them, like the Chorus's sweep).
+    primed: bool,
+    pos: u32,
+    /// Delays in samples at the start of the cell and of the next, and the step per frame.
+    from: [f32; 2],
+    to: [f32; 2],
+    step: [f32; 2],
+}
+
+impl Sweep {
+    pub(crate) fn new(sample_rate: f32, s: FlangerSettings) -> Self {
+        let cells_per_s = sample_rate / CELL as f32;
+        let glide = |v: f32| OnePoleSmoother::new(v, DEPTH_GLIDE_MS, cells_per_s);
+        Self {
+            sample_rate,
+            settings: s,
+            manual: glide(s.manual_ms.log2()),
+            depth: glide(s.depth),
+            width: glide(s.width),
+            scale: glide((2.0 / s.rate_hz).min(1.0)),
+            cutoff: glide(s.low_cut_hz.unwrap_or(100.0).log2()),
+            cutoff_applied: f32::NAN,
+            phase: 0.0,
+            clock: None,
+            started: false,
+            primed: false,
+            pos: 0,
+            from: [0.0; 2],
+            to: [0.0; 2],
+            step: [0.0; 2],
+        }
+    }
+
+    pub(crate) fn started(&self) -> bool {
+        self.started
+    }
+
+    pub(crate) fn settings(&self) -> FlangerSettings {
+        self.settings
+    }
+
+    pub(crate) fn low_cut_on(&self) -> bool {
+        self.settings.low_cut_hz.is_some()
+    }
+
+    /// Before the first cell is read a change just sets the value; later it glides. A Low cut
+    /// that was Off has nothing to glide from and takes its value.
+    pub(crate) fn set(&mut self, s: FlangerSettings) {
+        let was_off = !self.low_cut_on();
+        self.settings = s;
+        let glide = self.started;
+        let aim = |sm: &mut OnePoleSmoother, v: f32, glide: bool| {
+            if glide {
+                sm.set_target(v)
+            } else {
+                sm.snap(v)
+            }
+        };
+        aim(&mut self.manual, s.manual_ms.log2(), glide);
+        aim(&mut self.depth, s.depth, glide);
+        aim(&mut self.width, s.width, glide);
+        if let Some(fc) = s.low_cut_hz {
+            aim(&mut self.cutoff, fc.log2(), glide && !was_off);
+        }
+    }
+
+    /// The Low cut's section for the cutoff the glide stands at.
+    pub(crate) fn cut_coeffs(&mut self) -> BiquadCoeffs {
+        self.cutoff_applied = self.cutoff.value();
+        BiquadCoeffs::first_order(true, self.cutoff_applied.exp2(), self.sample_rate)
+    }
+
+    /// Follows `clock` from the first frame rendered next (the caller sets it at a cell start:
+    /// [`Self::frames_to_next_cell`] is [`CELL`]), or free-runs again from the phase reached.
+    pub(crate) fn set_clock(&mut self, clock: Option<Clock>) {
+        // The phase stands `2 * CELL - pos` frames ahead of the delay once primed.
+        let lead = if self.primed {
+            (2 * CELL - self.pos) as f64
+        } else {
+            0.0
+        };
+        self.clock = clock.and_then(|c| ClockLine::new(c, self.sample_rate, lead));
+        if let (Some(line), false) = (&self.clock, self.started) {
+            self.phase = line.next;
+        }
+    }
+
+    pub(crate) fn frames_to_next_cell(&self) -> u32 {
+        CELL - self.pos
+    }
+
+    /// The delays of this frame in samples (the position read: 1 is the sample just written).
+    pub(crate) fn delays(&self) -> [f32; 2] {
+        let p = self.pos as f32;
+        [0, 1].map(|c| self.from[c] + self.step[c] * p)
+    }
+
+    pub(crate) fn ensure_primed(&mut self) {
+        if !self.primed {
+            self.read_cells();
+            self.read_cells();
+            self.primed = true;
+            self.started = true;
+        }
+    }
+
+    /// Moves one frame on; the new Low cut section when a cell was read and it changed.
+    pub(crate) fn tick(&mut self) -> Option<BiquadCoeffs> {
+        self.pos += 1;
+        if self.pos < CELL {
+            return None;
+        }
+        self.read_cells();
+        let moved = self.low_cut_on() && self.cutoff.value() != self.cutoff_applied;
+        moved.then(|| self.cut_coeffs())
+    }
+
+    fn read_cells(&mut self) {
+        let sr = self.sample_rate;
+        let rate = self.clock.map_or(self.settings.rate_hz, |l| l.rate_hz);
+        self.scale.set_target((2.0 / rate).min(1.0));
+        let samples = self.manual.value().exp2() * sr * 0.001;
+        // The delay may move 0.03 samples per sample at most: a pitch within 50 cents.
+        let slope = SLOPE_SAMPLES * CELL as f32 / (samples * std::f32::consts::LN_2);
+        let m = self.manual.tick_rate_limited(slope);
+        let (depth, width, scale) = (self.depth.tick(), self.width.tick(), self.scale.tick());
+        if self.low_cut_on() {
+            self.cutoff.tick();
+        }
+        // k keeps the swing symmetric in log delay and inside MIN_MS..MAX_MS.
+        let ms = m.exp2();
+        let k = (1.0 + 3.0 * depth).min(MAX_MS / ms).min(ms / MIN_MS);
+        let swing = k.log2() * scale;
+        let phases = [self.phase, self.phase + 0.5 * width as f64];
+        let next = phases.map(|p| (m + swing * triangle(p)).exp2() * sr * 0.001);
+        self.phase = match self.clock.as_mut() {
+            Some(line) => line.chase(self.phase),
+            None => (self.phase + rate as f64 * CELL as f64 / sr as f64).rem_euclid(1.0),
+        };
+        self.from = self.to;
+        self.to = next;
+        self.step = [0, 1].map(|c| (self.to[c] - self.from[c]) / CELL as f32);
+        self.pos = 0;
+    }
+}
