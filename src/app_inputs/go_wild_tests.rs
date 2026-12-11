@@ -161,11 +161,19 @@ fn a_count_in_that_finishes_never_disarms_a_record_now_track() {
         while counting_in(app) {
             assert!(driver.pump(512));
         }
+        app.tracks_view.heard_take = Some(crate::app_state::HeardTake {
+            track_id: 1,
+            instance_ids: vec![2],
+        });
         app.update_recording();
         assert_eq!(arm_of(app, idx), ArmState::RecordNow);
         assert!(app.playing);
         frame(app, &driver, 1);
         assert!(app.takes.take_running());
+        assert_eq!(
+            app.tracks_view.heard_take, None,
+            "a new take ends the audition"
+        );
     });
 }
 

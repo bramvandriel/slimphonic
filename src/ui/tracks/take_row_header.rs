@@ -19,15 +19,11 @@ fn shown_name(name: &str) -> &str {
     let [.., _, "take", date, last] = tokens[..] else {
         return name;
     };
-    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    let (number, letter) = last.split_at(last.len().min(2));
-    let generated = date.len() == 6
-        && digits(date)
-        && number.len() == 2
-        && digits(number)
-        && (letter.is_empty()
-            || letter.bytes().all(|b| b.is_ascii_lowercase()) && letter.len() == 1);
-    if generated {
+    let number = matches!(
+        last.as_bytes(),
+        [a, b] | [a, b, b'a'..=b'z'] if a.is_ascii_digit() && b.is_ascii_digit()
+    );
+    if date.len() == 6 && date.bytes().all(|b| b.is_ascii_digit()) && number {
         last
     } else {
         name
@@ -53,7 +49,9 @@ pub(super) fn take_row_name(clips: &[(&str, f64, f64)], playhead_beat: f64) -> S
 
 /// The headers of the first `shown` take rows under the lane `lane_rect`, in the header column
 /// (from the row's left edge to the lanes'), and the heard take's upkeep: the lit row's ids
-/// follow its clips, and the state clears when no row holds them any more.
+/// follow its clips, and the state clears when no row holds them any more (a folded track
+/// has none). The upkeep is returned, not applied: a drag hides the clip it moves from the
+/// rows, so the caller applies it only while nothing is dragged.
 /// A click on the name selects the track; nothing else of a track's header is here.
 pub(super) fn draw_take_row_headers(
     ui: &mut egui::Ui,
@@ -63,7 +61,7 @@ pub(super) fn draw_take_row_headers(
     (takes, shown): (&crate::clip_mix::TakeRows, usize),
     clips: &SampleClips,
     row: &mut RowCtx<'_>,
-) {
+) -> Option<Option<HeardTake>> {
     let first_row = egui::Rect::from_min_size(
         egui::pos2(row.row_left, lane_rect.bottom()),
         egui::vec2(
@@ -72,7 +70,7 @@ pub(super) fn draw_take_row_headers(
         ),
     );
     let heard = row.heard_take.filter(|h| h.track_id == track.id);
-    let mut lit_found = false;
+    let mut upkeep = None;
     for (k, members) in takes.rows.iter().enumerate().take(shown) {
         let held: Vec<&SampleClipInstance> = members
             .iter()
@@ -89,9 +87,8 @@ pub(super) fn draw_take_row_headers(
             .collect();
         let name = take_row_name(&spans, f64::from(row.playhead_beats));
         let lit = heard.is_some_and(|h| ids.iter().any(|id| h.instance_ids.contains(id)));
-        lit_found |= lit;
-        if lit && heard.is_some_and(|h| h.instance_ids != ids) {
-            row.actions.hear_take = Some(Some(HeardTake {
+        if lit {
+            upkeep = Some(Some(HeardTake {
                 track_id: track.id,
                 instance_ids: ids.clone(),
             }));
@@ -133,8 +130,10 @@ pub(super) fn draw_take_row_headers(
             });
         });
     }
-    // Rows folded away (`shown` 0) still exist; only a track with no rows at all clears.
-    if heard.is_some() && !lit_found && (shown > 0 || track.view.take_rows == 0) {
-        row.actions.hear_take = Some(None);
+    match upkeep {
+        None if heard.is_some() => Some(None),
+        // Unchanged ids need no action.
+        Some(Some(ref now)) if heard == Some(now) => None,
+        other => other,
     }
 }

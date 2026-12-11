@@ -509,15 +509,13 @@ pub(super) fn lane_listen(
     let in_row = row.take_row.is_some();
     let sample = clip_under(track, lane_rect, row, press)
         .or_else(|| {
-            let scoped: Vec<SampleClipInstance> = track
-                .sample_instances
-                .iter()
-                .filter(|c| row.take_row.as_ref().is_none_or(|ids| ids.contains(&c.id)))
-                .cloned()
-                .collect();
-            hit_test_body(&scoped, pointer_beat, |inst| {
-                inst.length_beats(row.libs.sample, &row.libs.map)
-            })
+            (!in_row)
+                .then(|| {
+                    hit_test_body(&track.sample_instances, pointer_beat, |inst| {
+                        inst.length_beats(row.libs.sample, &row.libs.map)
+                    })
+                })
+                .flatten()
         })
         .map(|id| (i, ClipKind::Sample, id));
     let midi = hit_test_body(&track.midi_instances, pointer_beat, |inst| {

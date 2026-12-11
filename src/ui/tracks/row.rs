@@ -401,7 +401,8 @@ pub(super) fn draw_track_lane(
         {
             row.actions.frozen_refused = Some(i);
         }
-        let found = draw_lane_contents(ui, i, track, lane_rect, None, shown_take_rows(track), row);
+        let (found, _) =
+            draw_lane_contents(ui, i, track, lane_rect, None, shown_take_rows(track), row);
         track.view.take_rows = found;
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
         return lane_rect;
@@ -442,7 +443,7 @@ pub(super) fn draw_track_lane(
         .flatten()
         .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary))
         .or(row_gain);
-    let found = draw_lane_contents(
+    let (found, hear_upkeep) = draw_lane_contents(
         ui,
         i,
         track,
@@ -452,10 +453,14 @@ pub(super) fn draw_track_lane(
         row,
     );
     // The rows must not jump under a pointer that is dragging a clip, an edge or a fade, on the
-    // lane or in a row (a trim can shrink an overlap until its own row is gone).
+    // lane or in a row (a trim can shrink an overlap until its own row is gone). The heard
+    // take's ids follow the rows only then too: a drag hides its clip from them.
     if !(lane_response.dragged() || row_dragged || row.dragging.is_some() || row.set_drag.is_some())
     {
         track.view.take_rows = found;
+        if row.actions.hear_take.is_none() {
+            row.actions.hear_take = hear_upkeep;
+        }
     }
     if edits {
         super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
@@ -476,7 +481,8 @@ fn shown_take_rows(track: &Track) -> usize {
 
 /// The lane's painted content: its clips (a dragged one hidden in its old
 /// spot), the first `takes_shown` take rows under it, a live take in progress, and the drop
-/// highlight/landing preview. Returns how many take rows the lane's clips need.
+/// highlight/landing preview. Returns how many take rows the lane's clips need, and the heard
+/// take's upkeep (`take_row_header::draw_take_row_headers`).
 fn draw_lane_contents(
     ui: &mut egui::Ui,
     i: usize,
@@ -485,7 +491,7 @@ fn draw_lane_contents(
     gain_active: Option<u64>,
     takes_shown: usize,
     row: &mut RowCtx<'_>,
-) -> usize {
+) -> (usize, Option<Option<crate::app_state::HeardTake>>) {
     // Hide a dragged instance in its old spot; the landing
     // preview under the cursor is the one shadow.
     let dragging_this_instance = match row.dragging.as_ref() {
@@ -664,7 +670,7 @@ fn draw_lane_contents(
     );
     let sample_ids: Vec<u64> = lane_sample_instances.iter().map(|c| c.sample_id).collect();
     let takes = crate::clip_mix::take_rows(&resolved_clips, &sample_ids);
-    super::take_row_header::draw_take_row_headers(
+    let hear_upkeep = super::take_row_header::draw_take_row_headers(
         ui,
         i,
         track,
@@ -820,7 +826,7 @@ fn draw_lane_contents(
         );
         ui.ctx().request_repaint();
     }
-    takes.rows.len()
+    (takes.rows.len(), hear_upkeep)
 }
 
 /// The growing box of a running take on its lane: from `start_beat` to

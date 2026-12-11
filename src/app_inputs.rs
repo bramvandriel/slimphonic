@@ -1275,6 +1275,8 @@ impl SlimphonicApp {
     /// where on the input it begins is resolved by `advance_take_timing`
     /// (this frame or a later one), from `anchor`.
     fn start_take(&mut self, track_idx: usize, anchor: StartAnchor) {
+        // The new take must not play under a heard one (`HeardTake::on_top`).
+        self.tracks_view.heard_take = None;
         if self.audio.as_ref().is_some_and(|a| a.freewheeling()) {
             self.status.warn("Recording is off while JACK freewheels.");
             return;
