@@ -282,6 +282,7 @@ fn draw_preset_strip(ui: &mut egui::Ui, strip: egui::Rect, shape: &ShapeControls
                 egui::Id::new((salt, "preset", i)),
                 egui::Sense::click(),
             )
+            // not a text: the preset's name before its looked-up description
             .on_hover_text(format!("{}: {}", preset.name, texts::text(PRESET_KEYS[i])));
         if response.clicked() {
             apply_preset(shape, preset);

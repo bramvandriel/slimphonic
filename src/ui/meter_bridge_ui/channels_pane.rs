@@ -169,6 +169,7 @@ pub(super) fn draw(ui: &mut egui::Ui, feeds: &[ChannelFeed]) {
                                     hold,
                                     BarColour::Zones(&ZONES),
                                 )
+                                // not a text: a live level reading
                                 .on_hover_text(format!("{:.1} dBFS", side.level));
                             }
                         });

@@ -416,6 +416,14 @@
     "rate": "Steps per beat, in the grid's words",
     "gate": "How long each step sounds, as a share of the step"
   },
+  "automation_targets": {
+    "already": "Already a target"
+  },
+  "preset": {
+    "reset_all": "Reset every parameter to its default",
+    "previous": "Load the previous preset",
+    "next": "Load the next preset"
+  },
   "automation_editor": {
     "mode": "Absolute sets the knob, Add shifts it, Multiply scales it.",
     "profile": {

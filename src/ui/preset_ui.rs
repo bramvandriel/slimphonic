@@ -267,7 +267,7 @@ pub(crate) fn preset_bar(
         let spacing = ui.spacing().item_spacing.x;
         ui.spacing_mut().item_spacing.x = BAR_GAP;
         if cell_button(ui, "Init", BAR_CELL)
-            .on_hover_text("Reset every parameter to its default")
+            .on_hover_text(crate::texts::text("preset.reset_all"))
             .clicked()
         {
             reset_to_init(ui, target, last_id);
@@ -430,13 +430,13 @@ fn step_buttons(
     let padding = ui.spacing().button_padding.x;
     ui.spacing_mut().button_padding.x = 0.0;
     if cell_button_enabled(ui, enabled, PREVIOUS_GLYPH, arrow)
-        .on_hover_text("Load the previous preset")
+        .on_hover_text(crate::texts::text("preset.previous"))
         .clicked()
     {
         step = Some(false);
     }
     if cell_button_enabled(ui, enabled, NEXT_GLYPH, arrow)
-        .on_hover_text("Load the next preset")
+        .on_hover_text(crate::texts::text("preset.next"))
         .clicked()
     {
         step = Some(true);

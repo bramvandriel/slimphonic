@@ -690,6 +690,7 @@ fn draw_input_knobs(
             crate::app_undo::KnobTarget::InputGain(track.id)
         };
         row.actions.knob_steps.extend(knob.step(target));
+        // not a text: the parameter's own name and value
         let response = knob.response.on_hover_text(format!(
             "{}: {}",
             param.name,

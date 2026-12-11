@@ -351,7 +351,9 @@ fn draw_tree(
                 let selected = state.selected_new == Some(p.id);
                 let response = tree_row(ui, TREE_INDENT * 2.0, None, &p.name, selected);
                 if already {
-                    response.clone().on_hover_text("Already a target");
+                    response
+                        .clone()
+                        .on_hover_text(crate::texts::text("automation_targets.already"));
                 } else {
                     match list_click(ui, egui::Id::new(("automation_target", p.id)), &response) {
                         ListClick::Double => {

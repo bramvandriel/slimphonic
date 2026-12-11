@@ -200,3 +200,72 @@ fn the_scan_reads_a_format_value_and_a_call_broken_over_lines() {
         ]
     );
 }
+
+/// The production lines whose `on_hover_text(`/`on_disabled_hover_text(` call takes a literal or
+/// a `format!` (also when rustfmt moved the argument to the next line), unless the line or the
+/// one above says `// not a text: <why>`.
+fn typed_hovers(source: &str) -> Vec<usize> {
+    let lines = production_lines(source);
+    let mut found = Vec::new();
+    for (i, (number, line)) in lines.iter().enumerate() {
+        let Some(at) = ["on_hover_text(", "on_disabled_hover_text("]
+            .iter()
+            .filter_map(|call| line.find(call).map(|at| at + call.len()))
+            .min()
+        else {
+            continue;
+        };
+        let mut argument = line[at..].trim();
+        if argument.is_empty() {
+            argument = lines.get(i + 1).map_or("", |next| next.1.trim());
+        }
+        let typed = ["\"", "format!(", "&format!("]
+            .iter()
+            .any(|start| argument.starts_with(start));
+        let marked =
+            line.contains("// not a text:") || (i > 0 && lines[i - 1].1.contains("// not a text:"));
+        if typed && !marked {
+            found.push(*number);
+        }
+    }
+    found
+}
+
+#[test]
+fn no_hover_text_is_typed_in_the_code() {
+    let typed: Vec<String> = production_files()
+        .iter()
+        .filter(|(path, _)| !path.contains("luthier"))
+        .flat_map(|(path, source)| {
+            typed_hovers(source)
+                .into_iter()
+                .map(move |line| format!("{path}:{line}"))
+        })
+        .collect();
+    assert!(
+        typed.is_empty(),
+        "hover texts typed in the code: move them into config/texts/en.json and call \
+         texts::text/fill, or mark a data hover `// not a text: <why>`: {typed:?}"
+    );
+}
+
+#[test]
+fn the_hover_guard_sees_a_literal_a_format_and_a_broken_call_but_not_a_lookup_or_a_marker() {
+    let cases = [
+        ("r.on_hover_text(\"Hi\");", 1),
+        ("r.on_disabled_hover_text(\"Hi\");", 1),
+        ("r.on_hover_text(format!(\"{x}\"));", 1),
+        ("r.on_hover_text(&format!(\"{x}\"));", 1),
+        ("r.on_hover_text(\n    \"Hi\",\n);", 1),
+        ("r.on_hover_text(texts::text(\"k\"));", 0),
+        ("r.on_hover_text(path);", 0),
+        ("r.on_hover_text(\"Hi\"); // not a text: a path", 0),
+        (
+            "// not a text: a path\nr.on_hover_text(&format!(\"{p}\"));",
+            0,
+        ),
+    ];
+    for (source, count) in cases {
+        assert_eq!(typed_hovers(source).len(), count, "{source}");
+    }
+}
