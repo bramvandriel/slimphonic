@@ -74,8 +74,8 @@ pub(super) struct RowCtx<'a> {
     /// for looks, `selection` for behaviour.
     pub row_visuals: &'a std::collections::HashMap<u64, RowVisual>,
     pub effective_snap: bool,
-    /// The song's loop range `(start, end)`, tinted across the lane.
-    pub loop_range: Option<(f32, f32)>,
+    /// The loop range and the sections, tinted across the lane.
+    pub overlays: Overlays<'a>,
     /// A running Groovebox Play: its track and the song beat of its step 1.
     pub groovebox_play: Option<(u64, f32)>,
     /// The tracks whose lanes' placed MIDI clips the running pattern silences.
@@ -582,7 +582,7 @@ fn draw_lane_contents(
         row.total_bars.ceil() as u32,
         row.grid_division,
         row.view,
-        row.loop_range,
+        row.overlays,
         row.playhead_beats,
         row.playing,
         &lane_instances,

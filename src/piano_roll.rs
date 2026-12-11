@@ -3273,6 +3273,7 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
             beat_ticks: true,
             max_beat: Some(natural_length),
             secondary_band: None,
+            sections: &[],
         },
     );
     // The range as it was before a gesture, for a create drag that falls

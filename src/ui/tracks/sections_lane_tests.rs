@@ -2,13 +2,15 @@
 //! frames and pointer input.
 
 use super::central_panel_smoke_tests::{
-    both_panes, click, click_with, clips_on_three_tracks, drag_with, frame, frame_at, key,
-    layout_at, view_of,
+    both_panes, click, click_with, clips_on_three_tracks, drag_with, flat_shapes, frame, frame_at,
+    key, layout_at, view_of,
 };
 use super::*;
 use crate::app_state::SectionName;
 use crate::loop_range::LoopRange;
+use crate::sections::Section;
 use crate::track_layout::timeline_header_height;
+use crate::ui::timeline::section_edges;
 
 /// One empty Instrument track, a bar grid, eight bars on screen, and a section over each of
 /// `spans` (in beats; four beats a bar).
@@ -333,4 +335,79 @@ fn f2_renames_the_selected_clip_not_the_loop_area() {
     assert!(app.rename_selection());
     assert!(app.renames.clip_rename.target().is_some());
     assert!(app.renames.section_name.target().is_none());
+}
+
+#[test]
+fn the_washes_are_the_loop_tint_then_each_section_in_view_and_none_beyond_it() {
+    let rect = egui::Rect::from_x_y_ranges(0.0..=320.0, 0.0..=20.0);
+    let view = TimelineView::new(8.0, 0.0, 4.0);
+    let sections = [
+        Section::new(1, 0.0, 8.0, "A".into()),
+        Section::new(2, 8.0, 8.0, "B".into()),
+        Section::new(3, 40.0, 8.0, "Far".into()),
+    ];
+    let spans = sections_lane::visible_spans(&sections, view);
+    assert_eq!(
+        spans.len(),
+        2,
+        "the section past the 32 visible beats is culled"
+    );
+    let overlays = Overlays {
+        loop_range: Some((4.0, 12.0)),
+        sections: &spans,
+    };
+    // Ten pixels a beat.
+    let band = |x0, x1| egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range());
+    assert_eq!(
+        overlay_tints(rect, view, overlays),
+        vec![
+            (band(40.0, 120.0), theme::loop_range_colors().tint),
+            (band(0.0, 80.0), theme::section_tint(spans[0].color)),
+            (band(80.0, 160.0), theme::section_tint(spans[1].color)),
+        ]
+    );
+}
+
+#[test]
+fn touching_sections_share_the_line_at_their_meeting_beat() {
+    let color = egui::Color32::RED;
+    let span = |start, end| SectionSpan { start, end, color };
+    let beats =
+        |spans: &[SectionSpan]| -> Vec<f32> { section_edges(spans).iter().map(|e| e.0).collect() };
+    assert_eq!(beats(&[span(0.0, 8.0), span(8.0, 16.0)]), [0.0, 8.0, 16.0]);
+    assert_eq!(
+        beats(&[span(0.0, 8.0), span(12.0, 16.0)]),
+        [0.0, 8.0, 12.0, 16.0]
+    );
+}
+
+#[test]
+fn a_track_lane_and_the_ruler_draw_a_line_at_a_sections_edge_in_its_colour() {
+    let (mut app, ctx) = app_with(&[(0.0, 8.0)]);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let color = sections_lane::visible_spans(&app.sections.list, view_of(&app))[0].color;
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    let out = crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_central_panel(ui));
+    let lane = probe.rows[0].1;
+    let x = view_of(&app).beat_to_x(lane, 8.0);
+    let lines_at_x = |y: f32| {
+        flat_shapes(&out.shapes)
+            .iter()
+            .filter(|s| match s {
+                egui::Shape::LineSegment { points, stroke } => {
+                    stroke.color == color
+                        && (points[0].x - x).abs() < 0.01
+                        && points[0].y <= y
+                        && points[1].y >= y
+                }
+                _ => false,
+            })
+            .count()
+    };
+    assert!(lines_at_x(lane.center().y) >= 1, "over the track lane");
+    assert!(lines_at_x(probe.ruler.center().y) >= 1, "in the ruler");
 }

@@ -3610,5 +3610,5 @@ Named, coloured song spans on the shared `Placement`. Shipped so far (S1a): the 
 (`sections.rs`, `app_sections.rs`, the `Sections` state group), save in the Song piece, undo and
 New; the lane (S1b): the row under the ruler while a section exists, bar-snapped move and resize
 through the clips' hit test and resize code, the double-click, click, rename, right-button and
-Delete rules, and naming the loop area into a section (the ruler's "+", its rename gesture, F2). Not
-yet: the line and tint across the pane (S2).
+Delete rules, and naming the loop area into a section (the ruler's "+", its rename gesture, F2). The pane (S2): a faint wash in each section's colour under the clips of
+every lane and a line at each edge over the clips and in the ruler, one shared overlay painter.

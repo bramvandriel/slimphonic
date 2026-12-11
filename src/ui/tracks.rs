@@ -33,7 +33,8 @@ use super::generator_ui;
 use super::list_click::{list_click, rename_click, rename_shift_click, ListClick};
 use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
-    draw_playhead, draw_ruler, RulerCtx, TimelineView, OVERSCROLL_BARS,
+    draw_playhead, draw_ruler, draw_section_lines, RulerCtx, SectionSpan, TimelineView,
+    OVERSCROLL_BARS,
 };
 use super::widgets::{daw_toggle_button, picker_popup, InlineRename, RenameEvent};
 use super::window_placement::EditorWindow;
@@ -465,6 +466,7 @@ impl SlimphonicApp {
             let secondary_band = self.open_play_range_band();
             let tempo_height = self.tempo_row_height();
             let sections_height = self.sections_row_height();
+            let section_spans = sections_lane::visible_spans(&self.sections.list, view);
             let tempo_state = self.tempo_row_state();
             let tempo_disabled = self.tempo_from_outside();
             let select_box = crate::ui::SelectBox::new(ui.id().with("tracks_select_box"));
@@ -488,7 +490,10 @@ impl SlimphonicApp {
                 ab_listened: self.tracks_view.ab.listened,
                 row_visuals: &row_visuals,
                 effective_snap,
-                loop_range: self.song_loop.active().map(|r| (r.start(), r.end())),
+                overlays: Overlays {
+                    loop_range: self.song_loop.active().map(|r| (r.start(), r.end())),
+                    sections: &section_spans,
+                },
                 pattern_silenced: &pattern_silenced,
                 song_patterns: &song_patterns,
                 groovebox_play: self
@@ -704,6 +709,7 @@ impl SlimphonicApp {
                                     beat_ticks: false,
                                     max_beat: None,
                                     secondary_band,
+                                    sections: &section_spans,
                                 },
                             );
                             ruler = ruler_rect;
@@ -814,7 +820,7 @@ impl SlimphonicApp {
                                 grid_division: row.grid_division,
                                 grid: snap_grid,
                                 snap: effective_snap,
-                                loop_range: row.loop_range,
+                                overlays: row.overlays,
                                 playhead_beats: row.playhead_beats,
                                 playing: row.playing,
                                 pointer_pos,

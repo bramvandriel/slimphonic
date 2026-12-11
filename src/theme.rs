@@ -287,6 +287,14 @@ impl LoopRangeColors {
     }
 }
 
+/// The alpha of a section's wash under the clips of every lane: one number, to judge by eye.
+pub const SECTION_TINT_ALPHA: u8 = 18;
+
+/// A section's muted `color` as the faint wash the lanes carry under their clips.
+pub fn section_tint(color: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), SECTION_TINT_ALPHA)
+}
+
 /// The Tracks ruler's second band: the song span an open piano roll's
 /// play range runs through, under the loop band.
 pub fn clip_range_band() -> Color32 {

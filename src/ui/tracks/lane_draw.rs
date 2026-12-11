@@ -245,6 +245,48 @@ pub(super) fn performed_mark(
     ))
 }
 
+/// What a lane shows of the song's ranges: the loop area and the sections in view.
+#[derive(Clone, Copy)]
+pub(crate) struct Overlays<'a> {
+    pub loop_range: Option<(f32, f32)>,
+    pub sections: &'a [SectionSpan],
+}
+
+/// The washes under the clips, the loop area's first: the range lives in the ruler, the lanes
+/// only show where it is.
+pub(crate) fn overlay_tints(
+    rect: egui::Rect,
+    view: TimelineView,
+    overlays: Overlays,
+) -> Vec<(egui::Rect, egui::Color32)> {
+    let band = |start, end| {
+        egui::Rect::from_x_y_ranges(
+            view.beat_to_x(rect, start)..=view.beat_to_x(rect, end),
+            rect.y_range(),
+        )
+    };
+    let loop_tint = overlays
+        .loop_range
+        .map(|(start, end)| (band(start, end), theme::loop_range_colors().tint));
+    let section_tints = overlays
+        .sections
+        .iter()
+        .map(|s| (band(s.start, s.end), theme::section_tint(s.color)));
+    loop_tint.into_iter().chain(section_tints).collect()
+}
+
+/// After the grid, before the clips, on a lane and on the tempo row.
+pub(super) fn draw_timeline_overlays(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: TimelineView,
+    overlays: Overlays,
+) {
+    for (band, color) in overlay_tints(rect, view, overlays) {
+        painter.rect_filled(band, 0.0, color);
+    }
+}
+
 /// A track row's timeline lane: beat/bar grid, placed MIDI, sample and
 /// automation instances, and the playhead.
 #[allow(clippy::too_many_arguments)]
@@ -256,7 +298,7 @@ pub(super) fn draw_lane(
     grid_division: u32,
     view: TimelineView,
     // The song's loop range `(start, end)`: a faint tint over the grid.
-    loop_range: Option<(f32, f32)>,
+    overlays: Overlays,
     playhead_beats: f32,
     playing: bool,
     midi_instances: &[MidiClipInstance],
@@ -320,16 +362,7 @@ pub(super) fn draw_lane(
         grid_division,
         visuals,
     );
-    // After the grid, before the clips: the range lives in the ruler, the
-    // lanes only show where it is.
-    if let Some((start, end)) = loop_range {
-        let span = view.beat_to_x(rect, start)..=view.beat_to_x(rect, end);
-        painter.rect_filled(
-            egui::Rect::from_x_y_ranges(span, rect.y_range()),
-            0.0,
-            theme::loop_range_colors().tint,
-        );
-    }
+    draw_timeline_overlays(&painter, rect, view, overlays);
 
     for inst in midi_instances {
         if !midi_library.iter().any(|c| c.id == inst.midi_id) {
@@ -577,6 +610,7 @@ pub(super) fn draw_lane(
         }
     }
 
+    draw_section_lines(&painter, rect, view, overlays.sections);
     draw_playhead(&painter, rect, playhead_beats, view, playing);
 }
 

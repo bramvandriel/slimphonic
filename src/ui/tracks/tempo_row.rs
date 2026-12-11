@@ -36,7 +36,7 @@ pub(crate) struct TempoRowView<'a> {
     pub grid_division: u32,
     pub grid: crate::span_edit::SnapGrid,
     pub snap: bool,
-    pub loop_range: Option<(f32, f32)>,
+    pub overlays: Overlays<'a>,
     pub playhead_beats: f32,
     pub playing: bool,
     pub pointer_pos: Option<egui::Pos2>,
@@ -141,14 +141,7 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
         v.grid_division,
         &visuals,
     );
-    if let Some((start, end)) = v.loop_range {
-        let span = v.view.beat_to_x(lane, start)..=v.view.beat_to_x(lane, end);
-        lane_painter.rect_filled(
-            egui::Rect::from_x_y_ranges(span, lane.y_range()),
-            0.0,
-            theme::loop_range_colors().tint,
-        );
-    }
+    draw_timeline_overlays(&lane_painter, lane, v.view, v.overlays);
     let show_content = crate::track_layout::shows_clip_content(lane.height(), v.layout);
     let row_members: Vec<u64> = v.set_drag.map_or_else(Vec::new, |(plan, _)| {
         plan.members
@@ -196,6 +189,7 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
             row::draw_landing_preview(ui, v.view, lane, inst.start_beat + delta, len);
         }
     }
+    draw_section_lines(&lane_painter, lane, v.view, v.overlays.sections);
     draw_playhead(&lane_painter, lane, v.playhead_beats, v.view, v.playing);
     if collapsed {
         let band = lane_band(v);

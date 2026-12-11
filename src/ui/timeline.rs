@@ -50,6 +50,10 @@ impl TimelineView {
         let last = ((self.scroll_beats + self.visible_beats) / bar_beats).floor() as u32;
         first..=last.min(total_bars)
     }
+    /// The beats the view shows, `(first, last)`.
+    pub(crate) fn visible_range(&self) -> (f32, f32) {
+        (self.scroll_beats, self.scroll_beats + self.visible_beats)
+    }
     /// How many beats one pixel-width's worth of drag delta corresponds
     /// to, at the current zoom level.
     pub(crate) fn visible_beats(&self) -> f32 {
@@ -219,6 +223,45 @@ pub(crate) fn draw_playhead_fade(
         painter.line_segment(
             [egui::pos2(fx, rect.top()), egui::pos2(fx, rect.bottom())],
             egui::Stroke::new(1.0_f32, color.gamma_multiply(alpha)),
+        );
+    }
+}
+
+/// One section as the lanes' washes and the ruler's lines draw it: its span and muted colour.
+/// Culled to the view once per frame (`sections_lane::visible_spans`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct SectionSpan {
+    pub start: f32,
+    pub end: f32,
+    pub color: egui::Color32,
+}
+
+/// The beats a line is drawn at, each with its colour: every span's start and end, a beat two
+/// touching sections share once.
+pub(crate) fn section_edges(spans: &[SectionSpan]) -> Vec<(f32, egui::Color32)> {
+    let mut edges: Vec<(f32, egui::Color32)> = Vec::new();
+    for span in spans {
+        for beat in [span.start, span.end] {
+            if !edges.iter().any(|&(b, _)| b == beat) {
+                edges.push((beat, span.color));
+            }
+        }
+    }
+    edges
+}
+
+/// A 1 px line at each section edge over the full height of `rect`.
+pub(crate) fn draw_section_lines(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: TimelineView,
+    spans: &[SectionSpan],
+) {
+    for (beat, color) in section_edges(spans) {
+        let x = view.beat_to_x(rect, beat);
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0_f32, color), // line, not a border: a section's edge
         );
     }
 }
@@ -403,6 +446,8 @@ pub(crate) struct RulerCtx<'a> {
     /// The song span an open piano roll's play range covers, drawn as a
     /// second band under the loop range's; no handles, no gestures.
     pub secondary_band: Option<(f32, f32)>,
+    /// The sections in view, a line at each edge; empty on the piano roll's ruler.
+    pub sections: &'a [SectionSpan],
 }
 
 /// The range's edge handles' radius: small, sitting on the ruler's floor
@@ -430,6 +475,7 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
         beat_ticks,
         max_beat,
         secondary_band,
+        sections,
     } = ctx;
     let response = ui.interact(rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
     let drag_id = response.id.with("range_drag");
@@ -585,6 +631,7 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
             );
         }
     }
+    draw_section_lines(&painter, rect, view, sections);
     if let Some((x0, x1)) = range_x {
         let y = rect.bottom() - RANGE_HANDLE_RADIUS - 1.0;
         for x in [x0, x1] {
@@ -1023,6 +1070,7 @@ mod ruler_band_tests {
                         beat_ticks: false,
                         max_beat: None,
                         secondary_band,
+                        sections: &[],
                     },
                 );
             });
@@ -1131,6 +1179,7 @@ mod visible_bars_tests {
                     beat_ticks: false,
                     max_beat: None,
                     secondary_band: None,
+                    sections: &[],
                 },
             );
         });

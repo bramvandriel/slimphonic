@@ -266,6 +266,10 @@ conversation, not ad hoc descriptions like "the left panel":
   and F2 when nothing else is selected (the last fallback of `rename_selection`). Enter makes the section over
   the free part of the span (`add_section_over`); with none free the Status bar says "No room: the loop area is
   inside a section"; Escape cancels; the loop area never changes.
+  Sections show across the pane: `lane_draw::draw_timeline_overlays` (one painter for the loop tint and the
+  sections, lanes and tempo row) washes each in its muted colour at `theme::SECTION_TINT_ALPHA` under the clips,
+  and `timeline::draw_section_lines` draws a 1 px line at each edge over them and in the Tracks ruler; the
+  spans are culled to the view once a frame (`sections_lane::visible_spans`).
   The **Tempo row** (`ui/tracks/tempo_row.rs`, plan `20261101.TempoEffects.md`) sits between the ruler
   and the first track, outside `tracks`: it shows only while `TempoRowState::shown` is set
   (the tempo menu's "Show tempo row"), empty or not; hidden, it is no drop target and takes part in
