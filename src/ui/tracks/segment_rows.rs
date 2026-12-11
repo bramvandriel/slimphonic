@@ -54,6 +54,7 @@ pub(super) fn draw_segment_rows(
         }
         // The lane part of the row: the take rows under it are drawn by the lane.
         row.row_height = rect.height() - layout.takes_height;
+        row.row_left = rect.left();
         let builder = egui::UiBuilder::new()
             .id_salt(("track_row", track.id))
             .max_rect(rect);

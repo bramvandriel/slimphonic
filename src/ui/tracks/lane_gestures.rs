@@ -505,9 +505,17 @@ pub(super) fn lane_listen(
     let pointer_beat = row.view.x_to_beat(lane_rect, press.x).max(0.0);
     let beat = crate::span_edit::snap_floor(pointer_beat, row.snap_grid(), row.effective_snap);
     // A frozen track's clips are locked: it plays the song, as the empty lane does.
+    // A take row hears only its own clips: no beat-only hit across the lane, no MIDI clip.
+    let in_row = row.take_row.is_some();
     let sample = clip_under(track, lane_rect, row, press)
         .or_else(|| {
-            hit_test_body(&track.sample_instances, pointer_beat, |inst| {
+            let scoped: Vec<SampleClipInstance> = track
+                .sample_instances
+                .iter()
+                .filter(|c| row.take_row.as_ref().is_none_or(|ids| ids.contains(&c.id)))
+                .cloned()
+                .collect();
+            hit_test_body(&scoped, pointer_beat, |inst| {
                 inst.length_beats(row.libs.sample, &row.libs.map)
             })
         })
@@ -515,6 +523,7 @@ pub(super) fn lane_listen(
     let midi = hit_test_body(&track.midi_instances, pointer_beat, |inst| {
         inst.effective_length(row.libs.midi, row.beats_per_bar)
     })
+    .filter(|_| !in_row)
     .map(|id| (i, ClipKind::Midi, id));
     let clip = sample.or(midi).filter(|_| !track.is_frozen());
     row.actions.listen_press = Some(crate::app_listen::ListenPress { beat, clip });
@@ -1427,7 +1436,9 @@ pub(super) fn take_row_gestures(
 ) -> (bool, Option<u64>) {
     let mut dragged = false;
     let mut gain_active = None;
-    if shown == 0 || row.tool != crate::ui::widgets::EditTool::Edit {
+    use crate::ui::widgets::EditTool;
+    // Cut and Paint leave a row alone; Listen only auditions the clip pressed.
+    if shown == 0 || !matches!(row.tool, EditTool::Edit | EditTool::Listen) {
         return (dragged, gain_active);
     }
     let samples: Vec<u64> = track.sample_instances.iter().map(|c| c.sample_id).collect();
@@ -1453,6 +1464,10 @@ pub(super) fn take_row_gestures(
                 .filter_map(|&(at, _)| track.sample_instances.get(at).map(|c| c.id))
                 .collect(),
         );
+        if row.tool == EditTool::Listen {
+            lane_listen(ui, i, track, rect, &response, row);
+            continue;
+        }
         let ids = LaneIds::new(&response);
         lane_hover_cursor(ui, track, rect, &response, &ids, row);
         lane_clicks(ui, i, track, rect, &response, None, row);

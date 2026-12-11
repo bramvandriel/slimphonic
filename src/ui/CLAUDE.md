@@ -264,6 +264,7 @@ Paths are relative to `src/`.
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
 | `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
 | `ui/tracks/segment_rows.rs` | One stack of track rows (`draw_segment_rows`), the song's in the scrolling list and the Reference tracks' in the pinned strip below it, drawn by the same row painters; `collapsed_band_clicks`. |
+| `ui/tracks/take_row_header.rs` | A take row's header in the header column (`draw_take_row_headers`): the name in the track name pill (`take_row_name`: the postfix of a generated name, else the full name) and the "hear this take" speaker toggle; keeps `TracksView::heard_take` in step with the lit row's clips. |
 | `ui/tracks/central_panel_smoke_tests/ab_button.rs` | Test-only: a Reference row's A/B button where Mute and Solo sit, exclusive, a click on the lit one returns the song. |
 | `ui/tracks/central_panel_smoke_tests/reference_strip.rs` | Test-only: the pinned strip through real frames: scroll and zoom shared, heights, what skips a reference, clips between the stacks, Tracks and Mixer rows level. |
 | `ui/tracks/central_panel_smoke_tests/take_rows.rs` | Test-only: a Samples lane with two overlapping takes of different files through real frames: the fold triangle, the take rows' height and clip boxes, the fold closing them, the take band taking no track drag, cut or click-through, a folded track keeping its fold before its rows are found. |

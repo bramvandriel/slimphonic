@@ -99,15 +99,14 @@ thread_local! {
 /// same clips, the same buffers and nothing to fade. A track with a swap under way gets 0
 /// (the swap leaves the schedule by the clock alone). A new input the build reads joins here.
 fn clip_schedule_key(
-    track: &crate::Track,
+    instances: &[crate::SampleClipInstance],
     library: &[crate::SampleLibraryClip],
     map: &crate::tempo_map::TempoMap,
     audio: &ClipAudio,
     (rate, map_generation, declick): (u32, u64, bool),
 ) -> u64 {
     use std::hash::{Hash, Hasher};
-    if track
-        .sample_instances
+    if instances
         .iter()
         .any(|inst| audio.swaps.contains_key(&inst.id))
     {
@@ -122,7 +121,7 @@ fn clip_schedule_key(
         map.cache_key(),
     )
         .hash(&mut h);
-    for inst in &track.sample_instances {
+    for inst in instances {
         (inst.id, inst.sample_id, inst.gain_db.to_bits()).hash(&mut h);
         inst.placement.hash_into(&mut h);
         for fade in [inst.fade_in, inst.fade_out] {
@@ -226,6 +225,7 @@ impl SlimphonicApp {
         let now = self.ui_time;
         let library = &self.sample_library;
         let declick = self.declick_clip_edges;
+        let heard = self.tracks_view.heard_take.as_ref();
         let audio = &mut self.clip_audio;
         let mut seen: HashSet<u64> = HashSet::new();
         for track in &self.tracks {
@@ -233,16 +233,27 @@ impl SlimphonicApp {
                 continue;
             }
             seen.extend(track.sample_instances.iter().map(|inst| inst.id));
-            let key =
-                clip_schedule_key(track, library, &map, audio, (rate, map_generation, declick));
+            // The one place the heard take's clips are moved on top: the key, the resolve and
+            // `input_index` below all read this slice.
+            let instances = match heard.filter(|h| h.track_id == track.id) {
+                Some(h) => h.on_top(&track.sample_instances),
+                None => std::borrow::Cow::Borrowed(&track.sample_instances[..]),
+            };
+            let key = clip_schedule_key(
+                &instances,
+                library,
+                &map,
+                audio,
+                (rate, map_generation, declick),
+            );
             track.track.publish_clip_schedule(key, || {
                 #[cfg(test)]
                 BUILDS.with(|b| b.set(b.get() + 1));
-                for inst in &track.sample_instances {
+                for inst in instances.iter() {
                     audio.provisional.remove(&inst.id);
                 }
                 let resolved = crate::clip_mix::resolve_track_with(
-                    &track.sample_instances,
+                    &instances,
                     library,
                     &map,
                     rate,
@@ -255,7 +266,7 @@ impl SlimphonicApp {
                 let clips = resolved
                     .into_iter()
                     .map(|mut clip| {
-                        let inst = &track.sample_instances[clip.input_index];
+                        let inst = &instances[clip.input_index];
                         let ratio = library
                             .iter()
                             .find(|c| c.id == inst.sample_id)
@@ -626,6 +637,55 @@ mod tests {
         let after = builds();
         app.publish_clip_schedules();
         assert_eq!(builds(), after, "{name}: the next frame builds nothing");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_heard_take_plays_on_top_and_each_switch_republishes_once() {
+        let (mut app, path) = app_with_clip("heard");
+        app.create_sample_instance(0, &path, 4.25);
+        app.settle_clip_audio();
+        app.ui_time += 1.0;
+        app.publish_clip_schedules();
+        let ids: Vec<u64> = app.tracks[0]
+            .sample_instances
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        let order = |app: &SlimphonicApp| -> Vec<u64> {
+            schedule_of(app).clips.iter().map(|c| c.clip.id).collect()
+        };
+        assert_eq!(order(&app), ids, "the lane's own stacking order");
+        let lane_order = ids.clone();
+        // Hearing the clip already on top plays what the lane plays: nothing to republish.
+        for (heard, expected, rebuilds) in [
+            (Some(ids[0]), vec![ids[1], ids[0]], 1),
+            (None, lane_order.clone(), 1),
+            (Some(ids[1]), lane_order, 0),
+        ] {
+            let before = builds();
+            app.tracks_view.heard_take = heard.map(|id| crate::app_state::HeardTake {
+                track_id: app.tracks[0].id,
+                instance_ids: vec![id],
+            });
+            app.publish_clip_schedules();
+            app.publish_clip_schedules();
+            assert_eq!(order(&app), expected);
+            assert_eq!(
+                builds(),
+                before + rebuilds,
+                "one rebuild per switch, none per frame"
+            );
+        }
+        assert_eq!(
+            app.tracks[0]
+                .sample_instances
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            ids,
+            "the lane's own list is untouched"
+        );
         std::fs::remove_file(path).ok();
     }
 

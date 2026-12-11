@@ -117,6 +117,10 @@ pub(super) struct RowCtx<'a> {
     pub dragging_is_move: bool,
     /// The range selected on a take row's clip (`TracksView::take_range`).
     pub take_range: Option<(u64, f32, f32)>,
+    /// The take row heard on top (`TracksView::heard_take`): its speaker is lit.
+    pub heard_take: Option<&'a crate::app_state::HeardTake>,
+    /// The drawn row's left edge, where its header column starts (`segment_rows`).
+    pub row_left: f32,
     /// Where the dragged placement comes from: `Some(true)` the reference strip, `Some(false)`
     /// a song row (`LaneOwner::in_reference_strip`). It lands on its own side only.
     pub dragging_strip_side: Option<bool>,
@@ -660,6 +664,15 @@ fn draw_lane_contents(
     );
     let sample_ids: Vec<u64> = lane_sample_instances.iter().map(|c| c.sample_id).collect();
     let takes = crate::clip_mix::take_rows(&resolved_clips, &sample_ids);
+    super::take_row_header::draw_take_row_headers(
+        ui,
+        i,
+        track,
+        lane_rect,
+        (&takes, takes_shown),
+        &clips,
+        row,
+    );
     if takes_shown > 0 {
         let standard = row.layout_config.standard_height;
         super::lane_draw::draw_take_rows(

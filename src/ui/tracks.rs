@@ -25,6 +25,7 @@ mod ruler_tests;
 pub(crate) mod sections_lane;
 mod segment_rows;
 pub(crate) mod stretch_grips;
+mod take_row_header;
 mod tempo_row;
 mod track_menus;
 
@@ -523,6 +524,8 @@ impl SlimphonicApp {
                 dragging_grab_offset_beats,
                 dragging_is_move,
                 take_range: self.tracks_view.take_range,
+                heard_take: self.tracks_view.heard_take.as_ref(),
+                row_left: 0.0,
                 dragging_strip_side,
                 set_drag: set_drag_plan.as_ref().map(|plan| {
                     let cursor_beat = pointer_pos

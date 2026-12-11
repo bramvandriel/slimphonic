@@ -144,6 +144,9 @@ impl SlimphonicApp {
         }
         if plain && pressed(egui::Key::Escape) && self.dragging.is_none() {
             self.deselect_clips_and_section();
+            // Not in `deselect_clips_and_section`: selecting a track (the row's name pill)
+            // calls that too and must not end the audition.
+            self.tracks_view.heard_take = None;
         }
 
         // Clips.
@@ -916,11 +919,16 @@ mod tests {
     }
 
     #[test]
-    fn escape_ends_the_range_selected_on_a_take_row() {
+    fn escape_ends_the_range_selected_on_a_take_row_and_the_heard_take() {
         let (mut app, ctx) = app();
         app.tracks_view.take_range = Some((1, 2.0, 3.0));
+        app.tracks_view.heard_take = Some(crate::app_state::HeardTake {
+            track_id: 1,
+            instance_ids: vec![2],
+        });
         press(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
         assert_eq!(app.tracks_view.take_range, None);
+        assert_eq!(app.tracks_view.heard_take, None);
     }
 
     /// Nothing fires while a text field has the keyboard: Ctrl+A would

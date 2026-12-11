@@ -279,6 +279,139 @@ fn row_point(app: &mut SlimphonicApp, ctx: &egui::Context, k: usize, beat: f32) 
 }
 
 #[test]
+fn a_take_row_is_named_by_its_postfix_or_its_clip_at_or_nearest_the_playhead() {
+    use crate::ui::tracks::take_row_header::take_row_name;
+    let (a, b) = ("Vox take 261207 02a", "Vox take 261207 02b");
+    type Clips<'a> = &'a [(&'a str, f64, f64)];
+    let cases: [(Clips, f64, &str); 8] = [
+        (&[(a, 0.0, 4.0)], 9.0, "02a"),
+        (&[("Vox take 261207 02", 0.0, 4.0)], 0.0, "02"),
+        (&[("Bass line", 0.0, 4.0)], 0.0, "Bass line"),
+        (&[("Vox take 2612 02b", 0.0, 4.0)], 0.0, "Vox take 2612 02b"),
+        (
+            &[("Vox take 261207 02B", 0.0, 4.0)],
+            0.0,
+            "Vox take 261207 02B",
+        ),
+        (&[(a, 0.0, 4.0), (a, 8.0, 12.0)], 6.0, "02a"),
+        (&[(a, 0.0, 4.0), (b, 8.0, 12.0)], 3.0, "02a"),
+        (&[(a, 0.0, 4.0), (b, 8.0, 12.0)], 6.5, "02b"),
+    ];
+    for (clips, playhead, expected) in cases {
+        assert_eq!(
+            take_row_name(clips, playhead),
+            expected,
+            "{clips:?} at {playhead}"
+        );
+    }
+}
+
+#[test]
+fn each_take_row_names_its_clip_and_its_speaker_hears_that_take_on_top() {
+    let (mut app, ctx, _dir) = two_takes();
+    let lane = layout_at(&mut app, &ctx, 1200.0).rows[0].1;
+    let clips = app.tracks[0].sample_instances.clone();
+    let name = |k: usize| {
+        let lib = app
+            .sample_library
+            .iter()
+            .find(|c| c.id == clips[k].sample_id);
+        lib.unwrap().name.clone()
+    };
+    let names = [name(0), name(1)];
+    // The pill's text left of the lanes (the clip boxes name themselves inside them).
+    let pill = |app: &mut SlimphonicApp, k: usize| -> egui::Pos2 {
+        shapes_of(app, &ctx)
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == names[k] && t.pos.x < lane.left() => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("a name pill for take row {k}"))
+    };
+    let track_id = app.tracks[0].id;
+    let heard = |ids: &[u64]| {
+        Some(crate::app_state::HeardTake {
+            track_id,
+            instance_ids: ids.to_vec(),
+        })
+    };
+    let (mark, speaker) = (app.undo_mark(), egui::vec2(64.0, 0.0));
+    let mut on = Vec::new();
+    for (k, pressed) in [(1, true), (0, true), (0, false)] {
+        let at = pill(&mut app, k) + speaker;
+        click(&mut app, &ctx, at);
+        on.push(app.tracks_view.heard_take.clone());
+        assert_eq!(on.last().unwrap().is_some(), pressed);
+    }
+    assert_eq!(on[..2], [heard(&[clips[1].id]), heard(&[clips[0].id])]);
+    assert!(!app.made_step_since(mark), "no undo step");
+    app.selection = crate::Selection::None;
+    let at = pill(&mut app, 0);
+    click(&mut app, &ctx, at);
+    assert_eq!(app.selection.track_ids(), &[app.tracks[0].id]);
+}
+
+#[test]
+fn under_listen_a_press_on_a_take_row_auditions_that_rows_clip_not_the_lanes_top_one() {
+    let (mut app, ctx, _dir) = two_takes();
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+    app.audio = Some(crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap());
+    for lib in &app.sample_library {
+        let key = crate::app_clip_audio::ClipAudioKey::of(lib.id, 1.0);
+        let buffer = std::sync::Arc::new(crate::audio::AudioBuffer {
+            samples: vec![0.1; 96_000],
+            frames: 48_000,
+        });
+        app.clip_audio.cache.insert(key, 48_000, buffer);
+    }
+    app.tracks_view.tool = crate::ui::widgets::EditTool::Listen;
+    // Beat 2 lies in both clips, whose lane stacks the later, `b`, on top.
+    let at = [
+        row_point(&mut app, &ctx, 0, 2.0),
+        row_point(&mut app, &ctx, 1, 2.0),
+    ];
+    let spans: Vec<_> = at
+        .iter()
+        .enumerate()
+        .map(|(n, &pos)| {
+            let t = 400.0 + n as f64 * 10.0;
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame_at(
+                &mut app,
+                &ctx,
+                t,
+                vec![egui::Event::PointerMoved(pos), button(true)],
+            );
+            driver.pump(256);
+            frame_at(&mut app, &ctx, t + 0.1, Vec::new());
+            driver.pump(256);
+            let span = app.audio.as_ref().unwrap().preview_span();
+            frame_at(&mut app, &ctx, t + 0.2, vec![button(false)]);
+            // The app's update is what ends a listen once the button is up.
+            app.update_listening(&ctx);
+            frame_at(&mut app, &ctx, t + 0.3, Vec::new());
+            span
+        })
+        .collect();
+    // The span starts where the press is in the clip: 1 beat (24 000 frames) into `a`, which
+    // starts at beat 1, and 0.75 beat (18 000) into `b`, which starts at 1.25.
+    let starts: Vec<_> = spans.iter().map(|s| s.map(|s| s.0)).collect();
+    assert_eq!(
+        starts,
+        [Some(24_000), Some(18_000)],
+        "each row plays its own clip"
+    );
+}
+
+#[test]
 fn a_sideways_drag_on_a_take_row_clip_selects_a_snapped_range_inside_the_clip() {
     // The first clip spans beats 1..3.
     // The grid is whole beats: 1.6 snaps to 2 and 2.6 to 3.

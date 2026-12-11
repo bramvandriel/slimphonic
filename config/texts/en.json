@@ -177,6 +177,7 @@
     "input_losses": "Since connecting: {losses}",
     "input_unconnected": "Not connected — click to pick an input",
     "ab_reference": "Hear this reference instead of the song (`)",
+    "hear_take": "Hear this take in the song",
     "mute_takes": "Mute: unmuted, the takes play instead of the live input",
     "mute": "Mute",
     "solo": "Solo",

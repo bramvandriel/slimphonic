@@ -88,6 +88,9 @@ pub(super) struct TracksPaneActions {
     /// A range drag on a take row or a plain click on a lane or row: the new
     /// `TracksView::take_range` (`Some(None)` clears it).
     pub take_range: Option<Option<(u64, f32, f32)>>,
+    /// A take row's speaker was clicked, or the lit row's clips changed or vanished: the new
+    /// `TracksView::heard_take` (`Some(None)` clears it).
+    pub hear_take: Option<Option<crate::app_state::HeardTake>>,
     /// The eraser's hits this frame, in stroke order.
     pub eraser_hits: Vec<EraserHit>,
     /// A right-click on a placement opened its menu.
@@ -354,6 +357,7 @@ impl SlimphonicApp {
         let TracksPaneActions {
             clear_clip_selection,
             take_range,
+            hear_take,
             eraser_hits,
             clip_menu,
             point_menu_opened: _,
@@ -677,6 +681,9 @@ impl SlimphonicApp {
         }
         if let Some(range) = take_range {
             self.tracks_view.take_range = range;
+        }
+        if let Some(heard) = hear_take {
+            self.tracks_view.heard_take = heard;
         }
         if eraser_suppressed {
             self.suppress_eraser();
