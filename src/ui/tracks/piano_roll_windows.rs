@@ -214,6 +214,7 @@ impl SlimphonicApp {
         let mut midi_lane_actions: Vec<LaneAction> = Vec::new();
         // A Print picked in a performance pane: it adds a clip, so it waits for the loop's end.
         let mut prints: Vec<u64> = Vec::new();
+        let mut seeks: Vec<(u64, f32)> = Vec::new();
         // A generator editor's output, for the same reason: applied after the loop.
         let mut generator_outputs: Vec<(u64, generator_ui::WindowOutput)> = Vec::new();
         let mut ensure_default_midi_clip_automation: Vec<(
@@ -363,6 +364,7 @@ impl SlimphonicApp {
                     if panel_result.print {
                         prints.push(midi_id);
                     }
+                    seeks.extend(panel_result.seek_to.map(|beat| (midi_id, beat)));
                     if let Some(target) = panel_result.newly_selected_automation_target {
                         ensure_default_midi_clip_automation.push((midi_id, target));
                     }
@@ -432,6 +434,9 @@ impl SlimphonicApp {
         }
         for id in prints {
             self.print_midi_clip(id);
+        }
+        for (id, beat) in seeks {
+            self.seek_editor_to(id, beat);
         }
         for id in closed_ids {
             self.close_piano_roll(id);

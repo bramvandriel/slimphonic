@@ -491,6 +491,9 @@ pub struct PanelResult {
     /// The performance pane's Print was clicked: the caller writes the printed clip after its
     /// window loop (`print_midi_clip`), as it touches the library.
     pub print: bool,
+    /// The ruler was clicked while something plays: the clip beat (snapped) the playing
+    /// position should move to. The caller seeks (`seek_editor_to`).
+    pub seek_to: Option<f32>,
 }
 
 /// How long an edit's note preview rings before being released; a new
@@ -3178,7 +3181,8 @@ struct EditorRulerCtx<'a> {
 /// A click places the playhead (snapped, inside the clip); a range that
 /// moved its start also places it there while nothing plays; a create
 /// drag shrunk under the minimum puts the range back as it was before
-/// the gesture (`before`).
+/// the gesture (`before`). Returns the clicked beat while the transport plays, for the caller
+/// to seek to.
 #[allow(clippy::too_many_arguments)]
 fn apply_editor_ruler(
     out: crate::ui::RulerOutput,
@@ -3189,7 +3193,8 @@ fn apply_editor_ruler(
     snap: bool,
     natural_length: f32,
     transport_playing: bool,
-) {
+) -> Option<f32> {
+    let mut seek = transport_playing.then_some(*editor_playhead);
     if let Some(gesture) = out.range {
         let new = gesture.range.map(|r| (r.start(), r.end())).or(before);
         if new != *play_range {
@@ -3202,15 +3207,17 @@ fn apply_editor_ruler(
     }
     if let Some(beat) = out.click_at {
         *editor_playhead = crate::span_edit::snap(beat, grid, snap).clamp(0.0, natural_length);
+        seek = transport_playing.then_some(*editor_playhead);
     }
     if out.remove_range {
         *play_range = None;
     }
+    seek
 }
 
 /// The new ruler row above the loop-marker strip. Returns the row's rect
-/// past the key column.
-fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
+/// past the key column, and the beat a click asks the playing position to move to.
+fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> (egui::Rect, Option<f32>) {
     let EditorRulerCtx {
         content_width,
         view,
@@ -3273,7 +3280,7 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
     let before = ui
         .memory(|m| m.data.get_temp::<Option<(f32, f32)>>(before_id))
         .flatten();
-    apply_editor_ruler(
+    let seek = apply_editor_ruler(
         out,
         play_range,
         editor_playhead,
@@ -3283,7 +3290,7 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
         natural_length,
         time.transport_playing,
     );
-    rect
+    (rect, seek)
 }
 
 /// Draws the piano roll: pitch on rows, time on columns, its own snap
@@ -3476,7 +3483,7 @@ pub fn draw_panel(
     let view = TimelineView::new(*visible_bars, *scroll_beats, beats_per_bar_f);
     let grid_bars = total_bars.ceil() as u32;
 
-    let editor_ruler_rect = draw_editor_ruler(
+    let (editor_ruler_rect, ruler_seek) = draw_editor_ruler(
         ui,
         EditorRulerCtx {
             content_width,
@@ -3492,6 +3499,7 @@ pub fn draw_panel(
             editor_playhead,
         },
     );
+    result.seek_to = ruler_seek;
     let (ruler_grid_rect, loop_drag_started_from) = draw_loop_ruler(
         ui,
         content_width,

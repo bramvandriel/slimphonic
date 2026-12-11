@@ -314,6 +314,8 @@ conversation, not ad hoc descriptions like "the left panel":
   `apply_editor_ruler` writes the runtime `play_range`/`editor_playhead`
   (no undo). The piano roll's playhead takes, in order, the clip-play
   cursor, the audition cursor, the mapped song playhead, the editor playhead.
+  A ruler click while something plays also moves that playing position
+  (`PanelResult::seek_to` to `seek_editor_to`: the song's start position stays).
   A row has one of three visuals, `track_selection::row_visual`:
   Default, Highlighted (dimmed background, name pill unlit) and Selected
   (dimmed background, pill in the bright accent). A Group is Highlighted

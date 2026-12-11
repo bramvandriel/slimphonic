@@ -435,6 +435,30 @@ mod editor_ruler {
     }
 
     #[test]
+    fn a_ruler_click_reports_its_snapped_beat_for_a_seek_only_while_something_plays() {
+        let grid = SnapGrid::new(4, TimeSignature::COMMON);
+        for (playing, expected) in [(true, Some(2.25)), (false, None)] {
+            let mut playhead = 0.0;
+            let click = crate::ui::RulerOutput {
+                click_at: Some(2.3),
+                ..Default::default()
+            };
+            let seek = apply_editor_ruler(
+                click,
+                &mut None,
+                &mut playhead,
+                None,
+                grid,
+                true,
+                8.0,
+                playing,
+            );
+            assert_eq!(seek, expected);
+            assert_eq!(playhead, 2.25);
+        }
+    }
+
+    #[test]
     fn a_right_click_on_the_band_removes_the_range_and_beside_it_does_not() {
         let y = ruler_y();
         let mut h = Harness::new();

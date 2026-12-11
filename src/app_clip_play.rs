@@ -168,6 +168,60 @@ impl SlimphonicApp {
         }
     }
 
+    /// A click on an editor's ruler while something plays: what plays for `clip_id` moves to
+    /// content beat `beat`. An audition and a MIDI-only clip play restart their cursor there
+    /// (held notes released, as `start_clip_play` begins with none); the song, or a
+    /// song-driven clip play, seeks like a Tracks ruler click but leaves the start position
+    /// alone. A beat the placement does not play moves nothing.
+    pub(crate) fn seek_editor_to(&mut self, clip_id: u64, beat: f32) {
+        let now = self.ui_time;
+        if let Some(p) = self
+            .clip_preview
+            .as_mut()
+            .filter(|p| p.clip_id == clip_id && p.placed.is_none())
+        {
+            release_all(&p.handles, &mut p.sounding);
+            p.loop_start_time =
+                now - f64::from(crate::time::seconds_at_beat_f32(beat, self.tempo_bpm));
+            p.cursor_beat = beat - 0.001;
+            return;
+        }
+        if let Some(play) = self.clip_play.as_mut().filter(|p| p.clip_id == clip_id) {
+            let song = play.time.content_to_song(beat);
+            if !(play.range.0..play.range.1).contains(&beat)
+                || (song.is_none() && play.mode == ClipPlayMode::SongDriven)
+            {
+                return;
+            }
+            release_all(&play.handles, &mut play.sounding);
+            play.cursor = beat;
+            play.fired_to = beat - EPS;
+            play.last_time = now;
+            match song {
+                Some(song) if play.mode == ClipPlayMode::MidiOnly => self.enter_song_driven(song),
+                Some(song) => self.seek_transport(song),
+                None => {}
+            }
+            return;
+        }
+        if !self.playing {
+            return;
+        }
+        let time = ClipTime::resolve(
+            &self.tracks,
+            &self.midi_library,
+            clip_id,
+            self.midi_library
+                .iter()
+                .find(|c| c.id == clip_id)
+                .and_then(|c| c.editor_instance),
+            self.bar_beats(),
+        );
+        if let Some(song) = time.content_to_song(beat) {
+            self.seek_transport(song);
+        }
+    }
+
     /// Ends clip play, if it runs: its notes released, the engine back to
     /// wrapping, the editor's playhead where Play began. The song
     /// transport is left alone (`stop_all` stops it).
@@ -601,6 +655,37 @@ mod tests {
         assert_eq!(play.cursor, 8.0, "wrapped");
         assert_eq!(play.mode, ClipPlayMode::MidiOnly);
         assert_eq!(sounding(&app), vec![60], "the first note again");
+        assert!(!app.playing);
+    }
+
+    #[test]
+    fn a_ruler_seek_moves_the_playing_song_to_the_placement_plus_the_beat_and_keeps_the_start_position(
+    ) {
+        let (mut app, _driver, _ctx) = app_on_fake();
+        let clip = placed_clip(&mut app, &[0.0], 8.0, PlacementLength::FollowsClip);
+        app.begin_playing();
+        let start = app.transport_start.start_beat;
+
+        app.seek_editor_to(clip, 1.0);
+        assert_eq!(app.playhead_beats, 9.0);
+        assert_eq!(app.transport_start.start_beat, start);
+    }
+
+    #[test]
+    fn a_ruler_seek_moves_a_midi_only_clip_play_cursor_and_not_the_song() {
+        let (mut app, _driver, ctx) = app_on_fake();
+        let clip = placed_clip(&mut app, &[8.0, 10.0], 0.0, PlacementLength::Pinned(4.0));
+        set_range(&mut app, clip, Some((8.0, 16.0)));
+        app.ui_time = 100.0;
+        app.toggle_clip_play(clip);
+        app.step_clip_play(&ctx);
+        assert_eq!(sounding(&app), vec![60]);
+
+        app.seek_editor_to(clip, 10.0);
+        let play = app.clip_play.as_ref().unwrap();
+        assert_eq!((play.cursor, play.mode), (10.0, ClipPlayMode::MidiOnly));
+        assert!(sounding(&app).is_empty(), "held notes let go");
+        assert_eq!(app.playhead_beats, 0.0);
         assert!(!app.playing);
     }
 
