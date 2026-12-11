@@ -22,7 +22,7 @@ jobs:
     name: App (fmt, build, test, clippy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: System libraries (ALSA for cpal/midir, X11/Wayland for eframe, libpulse for audio_input.rs)
         run: |
           sudo apt-get update
@@ -45,7 +45,7 @@ jobs:
     name: App (clippy on the pinned toolchain)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: System libraries (ALSA for cpal/midir, X11/Wayland for eframe, libpulse for audio_input.rs)
         run: |
           sudo apt-get update
@@ -63,7 +63,7 @@ jobs:
     name: Windows cross-check (cargo check, ratchet)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
@@ -79,7 +79,7 @@ jobs:
       # one cache holds it.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target-shared
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
