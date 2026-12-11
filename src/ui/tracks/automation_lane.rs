@@ -107,7 +107,7 @@ pub(crate) fn stepped_clip_box(
     (below, above): (usize, usize),
 ) -> egui::Rect {
     let mut rect = clip_box(lane, x0, x1);
-    if lane.height() >= CLIP_INSET_MIN_LANE_HEIGHT {
+    if lane.height() > CLIP_INSET_MIN_LANE_HEIGHT {
         rect.min.y += STACK_STEP * below as f32;
         rect.max.y -= STACK_STEP * above as f32;
     }

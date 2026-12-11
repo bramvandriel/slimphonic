@@ -388,12 +388,13 @@ pub(super) fn draw_lane(
 
     // Placed sample clips: track-hued background, sample-name border,
     // and that color lightened as the overview waveform.
-    let rects = fade_handles::clip_rects(view, rect, resolved_clips, selected_instances);
     // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
     // later would otherwise paint its fill over the curves of one below.
     let mut curve_clips: Vec<(egui::Rect, &crate::clip_mix::ResolvedClip)> = Vec::new();
-    // The selected clips draw last, whole.
-    for inst in &fade_handles::drawing_order(sample_instances, selected_instances) {
+    // The selected clips draw last.
+    let drawn =
+        fade_handles::selected_last(sample_instances.iter().map(|c| c.id), selected_instances);
+    for inst in drawn.into_iter().map(|i| &sample_instances[i]) {
         let x0 = view.beat_to_x(rect, inst.start_beat);
         let x1 = view.beat_to_x(
             rect,
@@ -415,8 +416,12 @@ pub(super) fn draw_lane(
             .unwrap_or_else(|| name_color::color_for_name(name));
         let resolved_at = resolved_clips.iter().position(|r| r.id == inst.id);
         let resolved = resolved_at.map(|i| &resolved_clips[i]);
-        let clip_rect = resolved_at.map_or_else(|| clip_box(rect, x0, x1), |i| rects[i]);
+        let clip_rect =
+            resolved_at.map_or_else(|| clip_box(rect, x0, x1), |i| fade_handles.rects[i]);
         let selected_here = selected_instances.contains(&(ClipKind::Sample, inst.id));
+        // A clip played over entirely shows only its box through the translucent clip above:
+        // its waveform and name would garble that clip's.
+        let shows_through = resolved.is_some_and(|r| r.fully_covered) && !selected_here;
         painter.rect_filled(clip_rect, 2.0, track_bg_color.gamma_multiply(0.35));
 
         // The portion of the overview this instance's trim window plays,
@@ -424,7 +429,7 @@ pub(super) fn draw_lane(
         // content stays visibly bare. `None` until the background worker
         // (`waveform_overview.rs`) has an answer -- the clip still draws
         // its box, border and name meanwhile.
-        if let Some(lib_clip) = lib_clip.filter(|_| show_content) {
+        if let Some(lib_clip) = lib_clip.filter(|_| show_content && !shows_through) {
             if let Some(overview) = &lib_clip.overview {
                 if !overview.buckets.is_empty() && lib_clip.natural_length_secs > 0.0 {
                     // The waveform is drawn linearly from the clip's start, at the tempo there.
@@ -480,8 +485,7 @@ pub(super) fn draw_lane(
 
         if let Some(resolved) = resolved {
             draw_resolved_clip(&painter, view, rect, clip_rect, resolved);
-            // A clip played over entirely has no curves of its own to show through the cover.
-            if !resolved.fully_covered || selected_here {
+            if !shows_through {
                 curve_clips.push((clip_rect, resolved));
             }
         }
@@ -492,7 +496,7 @@ pub(super) fn draw_lane(
             egui::Stroke::new(theme::BORDER_WIDTH, border),
             egui::StrokeKind::Inside,
         );
-        if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
+        if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 && !shows_through {
             painter.text(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,

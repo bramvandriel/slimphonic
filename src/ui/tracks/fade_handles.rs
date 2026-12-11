@@ -271,8 +271,9 @@ pub(crate) fn gain_text(db: f32) -> String {
     format!("Gain {sign}{:.1} dB", db.abs())
 }
 
-/// Each resolved clip's drawn box, in `resolved`'s order: stepped by the clips it overlaps, a
-/// selected clip whole. The painter, the handles and the hit test all read these.
+/// Each resolved clip's drawn box, in `resolved`'s order: stepped by the clips it overlaps; a
+/// selected clip keeps the steps of the clips below it but takes its whole bottom. The
+/// painter, the handles and the hit test all read these.
 pub(crate) fn clip_rects(
     view: TimelineView,
     lane_rect: egui::Rect,
@@ -282,43 +283,31 @@ pub(crate) fn clip_rects(
     crate::clip_mix::stack_depths(resolved)
         .into_iter()
         .zip(resolved)
-        .map(|(depth, r)| {
-            let depth = if selected.contains(&(crate::ClipKind::Sample, r.id)) {
-                (0, 0)
+        .map(|((below, above), r)| {
+            let above = if selected.contains(&(crate::ClipKind::Sample, r.id)) {
+                0
             } else {
-                depth
+                above
             };
             let x0 = view.beat_to_x(lane_rect, r.start_beat as f32);
             let x1 = view.beat_to_x(lane_rect, r.end_beat as f32);
-            super::stepped_clip_box(lane_rect, x0, x1, depth)
+            super::stepped_clip_box(lane_rect, x0, x1, (below, above))
         })
         .collect()
 }
 
-/// A lane's clips in drawing order: stacking order, the selected ones moved last (drawn
-/// whole, and the first a press reaches).
-pub(crate) fn drawing_order<T: crate::clip_placement::PlacedClip + Clone>(
-    instances: &[T],
+/// The indices of a lane's clips (given by id, in stacking order) in drawing order: the
+/// selected ones last, drawn over the rest and the first a press reaches.
+pub(crate) fn selected_last(
+    ids: impl Iterator<Item = u64>,
     selected: &[(crate::ClipKind, u64)],
-) -> Vec<T> {
-    let is_selected = |c: &&T| selected.contains(&(crate::ClipKind::Sample, c.id()));
-    let unselected = instances.iter().filter(|c| !is_selected(c));
-    unselected
-        .chain(instances.iter().filter(&is_selected))
-        .cloned()
-        .collect()
-}
-
-/// The indices of `resolved` in drawing order: the selected clips last.
-fn drawn_indices<'a>(
-    resolved: &'a [ResolvedClip],
-    selected: &'a [(crate::ClipKind, u64)],
-) -> impl DoubleEndedIterator<Item = usize> + 'a {
-    let is_selected = |i: &usize| selected.contains(&(crate::ClipKind::Sample, resolved[*i].id));
-    let n = resolved.len();
-    (0..n)
-        .filter(move |i| !is_selected(i))
-        .chain((0..n).filter(move |i| is_selected(i)))
+) -> Vec<usize> {
+    let (mut order, last): (Vec<_>, Vec<_>) = ids
+        .map(|id| selected.contains(&(crate::ClipKind::Sample, id)))
+        .enumerate()
+        .partition(|&(_, is_selected)| !is_selected);
+    order.extend(last);
+    order.into_iter().map(|(i, _)| i).collect()
 }
 
 /// The clip whose drawn box holds `pos`, the one drawn last winning: a press on a buried
@@ -331,7 +320,8 @@ pub(crate) fn clip_at(
     pos: egui::Pos2,
 ) -> Option<u64> {
     let rects = clip_rects(view, lane_rect, resolved, selected);
-    drawn_indices(resolved, selected)
+    selected_last(resolved.iter().map(|r| r.id), selected)
+        .into_iter()
         .rev()
         .find(|&i| rects[i].contains(pos))
         .map(|i| resolved[i].id)
@@ -457,6 +447,8 @@ pub(crate) struct ClipHandles {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FadeHandles {
     pub clips: Vec<ClipHandles>,
+    /// Every resolved clip's drawn box (`clip_rects`), worked out once for the lane's painter.
+    pub rects: Vec<egui::Rect>,
     /// The clip whose gain is being dragged: its readout stays up wherever the pointer is.
     pub gain_active: Option<u64>,
 }
@@ -471,7 +463,8 @@ impl FadeHandles {
         show_content: bool,
     ) -> Self {
         let rects = clip_rects(view, lane_rect, resolved, selected);
-        let clips = drawn_indices(resolved, selected)
+        let clips = selected_last(resolved.iter().map(|r| r.id), selected)
+            .into_iter()
             .filter_map(|i| {
                 let (r, clip_rect) = (&resolved[i], rects[i]);
                 let x_start = view.beat_to_x(lane_rect, r.start_beat as f32);
@@ -524,6 +517,7 @@ impl FadeHandles {
             .collect();
         Self {
             clips,
+            rects,
             gain_active: None,
         }
     }
@@ -981,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buried_clips_peek_belongs_to_it_and_a_selected_clip_owns_its_whole_box() {
+    fn a_buried_clips_peek_belongs_to_it_and_a_selected_clip_owns_its_box_down_to_the_bottom() {
         let (view, lane) = view_and_lane();
         let resolved = covered_pair();
         assert!(resolved[0].fully_covered && !resolved[1].fully_covered);

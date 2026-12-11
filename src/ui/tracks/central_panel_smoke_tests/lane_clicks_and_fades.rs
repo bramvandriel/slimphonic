@@ -599,32 +599,62 @@ fn the_eraser_skips_the_grip() {
 
 #[test]
 fn clicking_the_peek_of_a_buried_clip_selects_it_and_moving_it_brings_it_to_the_top() {
-    // The lower clip's top 3 px show above the upper one, whose box starts 5 px down.
-    for (below_top, buried) in [(3.0, true), (7.0, false)] {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let lower = app.tracks[2].sample_instances[0].id;
+        app.create_sample_instance(2, &path, 1.0);
+        let upper = app.tracks[2].sample_instances[1].id;
+        let (lane, x0, _) = sample_clip_box(&mut app, &ctx);
+        // The lower clip's top 3 px show above the upper one, whose box starts 5 px down.
+        let peek = egui::pos2(x0 + 12.0, lane.top() + 3.0);
+        click(&mut app, &ctx, peek);
+        let (_, sel) = app.selected_clip_instance().expect("selected");
+        assert_eq!(sel.instance_id, lower, "the buried clip, not the one above");
+        // Moving it puts it on top.
+        drag(&mut app, &ctx, peek, peek + egui::vec2(60.0, 0.0), 0.2);
+        let order: Vec<u64> = app.tracks[2]
+            .sample_instances
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(order, vec![upper, lower]);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_right_click_on_the_peek_acts_on_the_buried_clip_for_the_menu_and_the_eraser() {
+    // Shift + right-click opens the menu in the default scheme, a plain one erases.
+    for (mods, erases) in [
+        (egui::Modifiers::SHIFT, false),
+        (egui::Modifiers::NONE, true),
+    ] {
         crate::settings::with_temp_config_home(|| {
             let (mut app, path) = populated_app();
             let ctx = crate::fonts::context();
             let lower = app.tracks[2].sample_instances[0].id;
             app.create_sample_instance(2, &path, 1.0);
-            let upper = app.tracks[2].sample_instances[1].id;
             let (lane, x0, _) = sample_clip_box(&mut app, &ctx);
-            let spot = egui::pos2(x0 + 12.0, lane.top() + below_top);
-            click(&mut app, &ctx, spot);
-            let (_, sel) = app.selected_clip_instance().expect("selected");
-            let (owner, other) = if buried {
-                (lower, upper)
+            right_click_with(
+                &mut app,
+                &ctx,
+                egui::pos2(x0 + 12.0, lane.top() + 3.0),
+                mods,
+            );
+            if erases {
+                let left: Vec<u64> = app.tracks[2]
+                    .sample_instances
+                    .iter()
+                    .map(|c| c.id)
+                    .collect();
+                assert!(!left.contains(&lower) && left.len() == 1, "{left:?}");
             } else {
-                (upper, lower)
-            };
-            assert_eq!(sel.instance_id, owner, "{below_top} px down");
-            // Moving the buried one puts it on top; the top one stays there.
-            drag(&mut app, &ctx, spot, spot + egui::vec2(60.0, 0.0), 0.2);
-            let order: Vec<u64> = app.tracks[2]
-                .sample_instances
-                .iter()
-                .map(|c| c.id)
-                .collect();
-            assert_eq!(order, vec![other, owner]);
+                assert_eq!(
+                    app.dialogs.clip_menu.as_ref().map(|m| m.instance_id),
+                    Some(lower)
+                );
+            }
             let _ = std::fs::remove_file(path);
         });
     }

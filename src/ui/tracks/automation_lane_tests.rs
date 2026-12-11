@@ -649,6 +649,7 @@ fn a_stepped_clip_box_loses_three_points_per_overlapping_clip_and_a_short_lane_n
         (40.0, (1, 0), (5.0, 39.0)),
         (40.0, (2, 2), (8.0, 33.0)),
         (11.0, (2, 2), (0.0, 11.0)),
+        (12.0, (2, 2), (2.0, 11.0)),
     ] {
         let rect = stepped_clip_box(lane(height), 10.0, 90.0, depth);
         assert_eq!(
