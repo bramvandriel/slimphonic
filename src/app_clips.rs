@@ -785,7 +785,30 @@ impl SlimphonicApp {
         let row_locked = self.tempo_from_outside();
         let mut members = self.existing_members();
         members.retain(|(owner, ..)| !(row_locked && *owner == LaneOwner::TempoRow));
+        self.sort_samples_by_stacking(&mut members);
         members
+    }
+
+    /// Puts the sample members into their lanes' stacking order, each in the slot of a sample
+    /// member, so a move, copy or duplicate of the set keeps who covers whom.
+    fn sort_samples_by_stacking(&self, members: &mut [SelectedMember]) {
+        let stack_pos = |m: &SelectedMember| match (m.1.kind, &m.0) {
+            (ClipKind::Sample, LaneOwner::Track(idx)) => {
+                let lane = &self.tracks[*idx].sample_instances;
+                lane.iter()
+                    .position(|i| i.id == m.1.instance_id)
+                    .map(|p| (*idx, p))
+            }
+            _ => None,
+        };
+        let slots: Vec<usize> = (0..members.len())
+            .filter(|&i| stack_pos(&members[i]).is_some())
+            .collect();
+        let mut sorted: Vec<SelectedMember> = slots.iter().map(|&i| members[i]).collect();
+        sorted.sort_by_key(|m| stack_pos(m));
+        for (slot, m) in slots.into_iter().zip(sorted) {
+            members[slot] = m;
+        }
     }
 
     /// Every selected placement that still exists, tracks and tempo row alike, in selection
@@ -1285,22 +1308,36 @@ impl SlimphonicApp {
         if touches_frozen {
             return None;
         }
+        let stacking = members.clone();
         let first = members.remove(pos);
         members.insert(0, first);
         let selection_before = self.clip_selection.clone();
         let mark = self.undo_mark();
         let copies = self.as_one_undo_step(|app| {
-            let mut copies = Vec::new();
+            let (mut copies, mut sources) = (Vec::new(), Vec::new());
             for (owner, sel) in members {
                 let Some(copy) = app.instance_copy(&owner, sel.kind, sel.instance_id) else {
                     continue;
                 };
                 let new_id = new_id();
                 app.finish_duplicate_clip_instance(&owner, new_id, copy);
+                sources.push(sel);
                 copies.push(SelectedClipInstance {
                     instance_id: new_id,
                     ..sel
                 });
+            }
+            // The pressed copy was made first; the stack follows the originals' order.
+            for (owner, sel) in &stacking {
+                let new = copies.iter().zip(&sources).find(|(_, src)| *src == sel);
+                if let (Some((c, _)), ClipKind::Sample, LaneOwner::Track(idx)) =
+                    (new, sel.kind, owner)
+                {
+                    crate::app_samples::raise_to_top(
+                        &mut app.tracks[*idx].sample_instances,
+                        c.instance_id,
+                    );
+                }
             }
             copies
         });

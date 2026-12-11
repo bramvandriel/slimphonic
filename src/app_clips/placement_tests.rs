@@ -94,3 +94,80 @@ fn a_browser_drop_of_each_clip_kind_is_one_undo_step() {
     assert_eq!(app.tracks[sample].sample_instances.len(), 1);
     assert_eq!(app.tracks[lane].automation_instances.len(), 1);
 }
+
+#[test]
+fn a_moved_pasted_or_duplicated_set_of_sample_clips_keeps_its_stacking_order() {
+    use crate::app_clips::SelectedClipInstance;
+    use crate::ClipKind;
+    let wav = temp_wav("set_stacking", 44100, 44100);
+    for picks in [[2, 0, 1], [1, 2, 0]] {
+        for action in ["move", "paste", "duplicate", "duplicate for drag"] {
+            let mut app = SlimphonicApp::for_test();
+            let track = app.add_track(InstrumentKind::Sample);
+            // A under B under C, then an unrelated D on top.
+            for start in [0.0, 1.0, 2.0, 10.0] {
+                app.create_sample_instance(track, &wav, start);
+            }
+            let ids = |app: &SlimphonicApp| -> Vec<u64> {
+                app.tracks[track]
+                    .sample_instances
+                    .iter()
+                    .map(|i| i.id)
+                    .collect()
+            };
+            let [a, b, c, d] = ids(&app)[..] else {
+                panic!()
+            };
+            let sel =
+                |id| SelectedClipInstance::on_track(app.tracks[track].id, ClipKind::Sample, id);
+            let set = [a, b, c];
+            let selection: Vec<_> = picks.map(|p| sel(set[p])).into();
+            app.clip_selection.replace(selection.clone());
+            match action {
+                "move" => {
+                    let plan = app
+                        .dragged_clip_set(ClipKind::Sample, &LaneOwner::Track(track), c, 0.0)
+                        .unwrap();
+                    app.move_clip_set(&plan, 20.0);
+                }
+                "paste" => {
+                    app.copy_selected_clips();
+                    app.paste_clips_at_playhead();
+                }
+                "duplicate" => {
+                    app.duplicate_selected_clip();
+                }
+                _ => {
+                    app.duplicate_selection_for_drag(selection[0]);
+                }
+            }
+            let lane = ids(&app);
+            let (last3, rest) = (&lane[lane.len() - 3..], &lane[..lane.len() - 3]);
+            let moved: Vec<u64> = if action == "move" {
+                set.to_vec()
+            } else {
+                // The copies sit after the untouched originals, in the originals' order.
+                assert_eq!(rest, [a, b, c, d]);
+                let new: Vec<u64> = app.tracks[track].sample_instances[4..]
+                    .iter()
+                    .map(|i| i.id)
+                    .collect();
+                new
+            };
+            assert_eq!(last3, moved, "{action} of {picks:?}");
+            if action == "move" {
+                assert_eq!(rest, [d]);
+            } else {
+                let starts: Vec<f32> = app.tracks[track].sample_instances[4..]
+                    .iter()
+                    .map(|i| i.start_beat)
+                    .collect();
+                assert!(
+                    starts[0] < starts[1] && starts[1] < starts[2],
+                    "{action}: {starts:?}"
+                );
+            }
+        }
+    }
+    std::fs::remove_file(&wav).ok();
+}
