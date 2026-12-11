@@ -147,6 +147,7 @@ fn a_moved_pasted_or_duplicated_set_of_sample_clips_keeps_its_stacking_order() {
             } else {
                 // The copies sit after the untouched originals, stacked as those are.
                 assert_eq!(lane[..4], [a, b, c, d], "{action} of {picks:?}");
+                assert_eq!(lane.len(), 7, "{action} of {picks:?}");
                 let starts: Vec<f32> = app.tracks[track].sample_instances[4..]
                     .iter()
                     .map(|i| i.start_beat)

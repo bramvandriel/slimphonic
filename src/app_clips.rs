@@ -789,7 +789,7 @@ impl SlimphonicApp {
         members
     }
 
-    /// Puts the sample members into their lanes' stacking order (others first, in place), so a
+    /// Puts the sample members into their lanes' stacking order (other kinds first, in their selection order), so a
     /// move, copy or duplicate of the set keeps who covers whom.
     fn sort_samples_by_stacking(&self, members: &mut [SelectedMember]) {
         members.sort_by_cached_key(|m| match (m.1.kind, &m.0) {
