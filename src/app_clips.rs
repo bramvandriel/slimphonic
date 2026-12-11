@@ -1045,6 +1045,104 @@ impl SlimphonicApp {
         any
     }
 
+    /// Ctrl+J: the selected MIDI clips of each track (two or more) joined into one new clip
+    /// each, as one undo step; the new clips become the selection. False, and nothing
+    /// changed, when no track has two to join or the selection is frozen.
+    pub(crate) fn join_selected_clips(&mut self) -> bool {
+        if self.refuse_if_selection_frozen() {
+            return false;
+        }
+        let mut groups: Vec<(usize, Vec<u64>)> = Vec::new();
+        for (owner, sel, _) in self.selection_members() {
+            let Some(track) = owner.track_idx() else {
+                continue;
+            };
+            // J2b: the sample kind joins here.
+            if sel.kind != ClipKind::Midi {
+                continue;
+            }
+            match groups.iter_mut().find(|g| g.0 == track) {
+                Some(group) => group.1.push(sel.instance_id),
+                None => groups.push((track, vec![sel.instance_id])),
+            }
+        }
+        groups.retain(|g| g.1.len() >= 2);
+        if groups.is_empty() {
+            return false;
+        }
+        let joined = self.as_one_undo_step(|app| {
+            groups
+                .into_iter()
+                .filter_map(|(track, ids)| {
+                    let id = app.join_midi_instances(track, &ids)?;
+                    Some(SelectedClipInstance::on_track(
+                        app.tracks[track].id,
+                        ClipKind::Midi,
+                        id,
+                    ))
+                })
+                .collect::<Vec<_>>()
+        });
+        self.clip_selection.replace(joined);
+        true
+    }
+
+    /// Replaces `ids`, MIDI placements on track `track_idx`, by one placement of a new plain
+    /// clip (`new_plain_clip`: the notes as played, in song position) over their span, its
+    /// length pinned there. The old clips stay in the library. No undo step.
+    fn join_midi_instances(&mut self, track_idx: usize, ids: &[u64]) -> Option<u64> {
+        let beats_per_bar = self.time_sig().bar_beats();
+        let mut parts = Vec::new();
+        for inst in self.tracks[track_idx]
+            .midi_instances
+            .iter()
+            .filter(|i| ids.contains(&i.id))
+        {
+            let (clip, trim, length) =
+                crate::instance_window(inst, &self.midi_library, beats_per_bar)?;
+            let notes =
+                crate::performed_expanded(clip, trim, length, clip.loop_region(), 0, self.key);
+            parts.push((inst.start_beat, length, inst.midi_id, notes));
+        }
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (start, first_clip) = (parts.first()?.0, parts.first()?.2);
+        let end = parts.iter().map(|p| p.0 + p.1).fold(start, f32::max);
+        let mut played: Vec<_> = parts
+            .into_iter()
+            .flat_map(|(at, _, _, notes)| {
+                notes.into_iter().map(move |mut n| {
+                    n.offset += at - start;
+                    n
+                })
+            })
+            .collect();
+        played.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+        let new_clip = self.new_plain_clip(first_clip, &played, "joined")?;
+        let bypass = self
+            .midi_library
+            .iter()
+            .find(|c| c.id == first_clip)?
+            .bypasses_midi_effects();
+        self.midi_library
+            .iter_mut()
+            .find(|c| c.id == new_clip)?
+            .skips_midi_effects = bypass;
+        for &id in ids {
+            self.remove_midi_instance(track_idx, id);
+        }
+        let placed = self.place_clip(
+            &LaneOwner::Track(track_idx),
+            crate::ClipRef::Midi(new_clip),
+            start,
+        )?;
+        let instance = self.tracks[track_idx]
+            .midi_instances
+            .iter_mut()
+            .find(|i| i.id == placed)?;
+        instance.placement.length = crate::clip_placement::PlacementLength::Pinned(end - start);
+        Some(placed)
+    }
+
     /// A copy of the take `instance_id` of `from_track`, limited to `[lo - lead, hi]` (clamped
     /// to the take; the lead is `clip_mix::PUNCH_CROSSFADE_SECS` before `lo` at the tempo there,
     /// or what the take has) and stacked on top of `to_track`'s lane, at the same song position
@@ -1876,6 +1974,9 @@ mod cut_tests;
 
 #[cfg(test)]
 mod placement_tests;
+
+#[cfg(test)]
+mod join_tests;
 
 #[cfg(test)]
 mod clip_kind_dispatch_tests {

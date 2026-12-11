@@ -226,6 +226,9 @@ impl SlimphonicApp {
             {
                 self.duplicate_selected_clip();
             }
+            if main_keys && crate::actions::pressed(ctx, crate::actions::Action::Join) {
+                self.join_selected_clips();
+            }
             // Ctrl+C / X / V: the clip clipboard, main window only (a piano
             // roll's own Ctrl+C/V act on its notes in its window).
             let (copy, cut, paste) = ctx.input(|i| {

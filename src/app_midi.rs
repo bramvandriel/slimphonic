@@ -887,6 +887,37 @@ impl SlimphonicApp {
         Some(id)
     }
 
+    /// A new unplaced library clip "<clip `source_id`'s name> <suffix>" writing `played` (what
+    /// the song plays, offsets from the clip's start) as plain notes: no loop, no generator,
+    /// everything else of the source kept. Its performance is neutral with the seed kept, so
+    /// switching a section on draws as the original. Shared by Print and Join; pushes no undo
+    /// step. Its id, or `None` without the source.
+    pub(crate) fn new_plain_clip(
+        &mut self,
+        source_id: u64,
+        played: &[midi_clip::ExpandedNote],
+        suffix: &str,
+    ) -> Option<u64> {
+        let source = self.midi_library.iter().find(|c| c.id == source_id)?;
+        let performance = crate::midi_performance::Performance {
+            seed: source.performance.seed,
+            ..crate::midi_performance::Performance::new(source_id)
+        };
+        let name = clone_midi_name(&format!("{} {suffix}", source.name), |n| {
+            self.midi_library.iter().any(|c| c.name == n)
+        });
+        let notes = played
+            .iter()
+            .enumerate()
+            .map(|(i, n)| written_note(i as u64 + 1, n))
+            .collect();
+        let id = self.clone_midi_clip_with(source_id, notes, (0.0, 0.0), name)?;
+        let clip = self.midi_library.iter_mut().find(|c| c.id == id)?;
+        clip.performance = performance;
+        clip.generator = None;
+        Some(id)
+    }
+
     /// What a new generator is tuned to: the root and scale the top bar's keyboard
     /// selector shows now.
     pub(crate) fn generator_init(&self) -> GeneratorInit {
@@ -1135,6 +1166,51 @@ fn read_midi_file(
     path: &Path,
 ) -> Result<(midi_file::SmfContents, crate::load_safety::LoadWarnings), String> {
     midi_file::read_smf(path).map_err(|e| format!("Failed to load {}: {e}", path.display()))
+}
+
+/// A performed note as a written one numbered `id`: its start in beats from the placement's
+/// start, its values and its start expressions and curves as it plays.
+fn written_note(id: u64, n: &midi_clip::ExpandedNote) -> midi_clip::MidiNote {
+    use midi_clip::{ExpressionPoint, NoteExpression, NoteExpressionKind as K};
+    let at_start = |value: f32| {
+        vec![ExpressionPoint {
+            offset_beats: 0.0,
+            value,
+        }]
+    };
+    let mut expressions = Vec::new();
+    if let Some(pan) = n.expressions.pan {
+        expressions.push(NoteExpression {
+            kind: K::Pan,
+            points: at_start(pan),
+        });
+    }
+    // `curves` are Tuning, Pressure and Brightness, each from the note's start.
+    let curved = [
+        (K::Tuning, n.expressions.tuning),
+        (K::Pressure, n.expressions.pressure),
+        (K::Brightness, n.expressions.brightness),
+    ];
+    for ((kind, start), curve) in curved.into_iter().zip(&n.curves) {
+        let points = if curve.is_empty() {
+            match start {
+                Some(value) => at_start(value),
+                None => continue,
+            }
+        } else {
+            curve.clone()
+        };
+        expressions.push(NoteExpression { kind, points });
+    }
+    midi_clip::MidiNote {
+        id,
+        note: n.note,
+        start_beat: n.offset,
+        length_beats: n.length_beats,
+        velocity: n.velocity,
+        release_velocity: n.release_velocity,
+        expressions,
+    }
 }
 
 mod print;

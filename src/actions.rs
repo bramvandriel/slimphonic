@@ -57,6 +57,7 @@ actions! {
     DeselectAll, "deselect_all", "Selection", "keys.deselect_all", ["Ctrl+Shift+A"];
     Rename, "rename", "Clips", "keys.rename", ["F2", "Ctrl+R"];
     Duplicate, "duplicate", "Clips", "keys.duplicate", ["Ctrl+D"];
+    Join, "join", "Clips", "keys.join", ["Ctrl+J"];
     DeleteClips, "delete_clips", "Clips", "keys.delete_clips", ["Delete", "Backspace"];
     Split, "split", "Clips", "keys.split", ["Ctrl+E"];
     Quantize, "quantize", "Clips", "keys.quantize", ["Alt+Q", "Ctrl+U"];

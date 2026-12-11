@@ -1,11 +1,8 @@
 //! Print: what a clip's performance panel plays, written into a new library clip that the
 //! editor's placement then plays instead, as one undo step. The sound stays as it was.
 
-use super::clone_midi_name;
 use crate::clip_placement::PlacementLength;
 use crate::editor_window::EditorWindow;
-use crate::midi_clip::{self, ExpandedNote, ExpressionPoint, NoteExpression, NoteExpressionKind};
-use crate::midi_performance::Performance;
 use crate::SlimphonicApp;
 
 /// The most notes a Print writes: past it the clip would be unwieldy to edit and to save.
@@ -57,29 +54,13 @@ impl SlimphonicApp {
             ));
             return;
         }
-        let notes = played
-            .iter()
-            .enumerate()
-            .map(|(i, n)| written_note(i as u64 + 1, n))
-            .collect();
-        // Neutral, the seed kept: switching a section on draws as the original.
-        let performance = Performance {
-            seed: clip.performance.seed,
-            ..Performance::new(midi_id)
-        };
-        let name = clone_midi_name(&format!("{} printed", clip.name), |n| {
-            self.midi_library.iter().any(|c| c.name == n)
-        });
 
         // As every path that creates a clip: the old editor closes before the checkpoint.
         self.close_piano_roll(midi_id);
         self.push_app_undo();
-        let Some(new_id) = self.clone_midi_clip_with(midi_id, notes, (0.0, 0.0), name) else {
+        let Some(new_id) = self.new_plain_clip(midi_id, &played, "printed") else {
             return;
         };
-        if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == new_id) {
-            c.performance = performance;
-        }
         if let Some((track_id, instance_id)) = placement {
             self.switch_placement(track_id, instance_id, new_id, length);
         }
@@ -108,51 +89,6 @@ impl SlimphonicApp {
         if instance.effective_length(library, beats_per_bar) != length {
             instance.placement.length = PlacementLength::Pinned(length);
         }
-    }
-}
-
-/// A performed note as a written one numbered `id`: its start in beats from the placement's
-/// start, its values and its start expressions and curves as it plays.
-fn written_note(id: u64, n: &ExpandedNote) -> midi_clip::MidiNote {
-    use NoteExpressionKind as K;
-    let at_start = |value: f32| {
-        vec![ExpressionPoint {
-            offset_beats: 0.0,
-            value,
-        }]
-    };
-    let mut expressions = Vec::new();
-    if let Some(pan) = n.expressions.pan {
-        expressions.push(NoteExpression {
-            kind: K::Pan,
-            points: at_start(pan),
-        });
-    }
-    // `curves` are Tuning, Pressure and Brightness, each from the note's start.
-    let curved = [
-        (K::Tuning, n.expressions.tuning),
-        (K::Pressure, n.expressions.pressure),
-        (K::Brightness, n.expressions.brightness),
-    ];
-    for ((kind, start), curve) in curved.into_iter().zip(&n.curves) {
-        let points = if curve.is_empty() {
-            match start {
-                Some(value) => at_start(value),
-                None => continue,
-            }
-        } else {
-            curve.clone()
-        };
-        expressions.push(NoteExpression { kind, points });
-    }
-    midi_clip::MidiNote {
-        id,
-        note: n.note,
-        start_beat: n.offset,
-        length_beats: n.length_beats,
-        velocity: n.velocity,
-        release_velocity: n.release_velocity,
-        expressions,
     }
 }
 

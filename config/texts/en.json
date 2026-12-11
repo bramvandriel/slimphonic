@@ -755,6 +755,7 @@
     "deselect_all": "Deselect everything",
     "rename": "Rename the selected clip or tracks",
     "duplicate": "Duplicate the selected clip right after itself",
+    "join": "Join the selected clips",
     "delete_clips": "Remove the selected clips",
     "split": "Split the selected clips at the playhead; both halves stay selected",
     "quantize": "Move the selected clips' starts onto the grid",
