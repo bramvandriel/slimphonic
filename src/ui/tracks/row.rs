@@ -147,7 +147,7 @@ pub(super) struct RowCtx<'a> {
     pub track_rename: &'a mut InlineRename<u64>,
     pub track_rename_group: &'a mut Vec<u64>,
     pub group_menus: &'a crate::app_grouping::GroupMenus,
-    /// Each Group's count of tracks its fold hides away
+    /// Each track's count of rows its fold hides away
     /// (`track_layout::fold_member_count`).
     pub fold_members: &'a HashMap<u64, usize>,
     /// This frame's eraser stroke, and whether it is a click (its first

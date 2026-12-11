@@ -44,10 +44,9 @@ pub(super) fn draw_segment_rows(
         }
         let rect = layout.rect(origin, width);
         out.row_rects.push((track.id, rect));
-        out.lane_rects.push((
-            track.id,
-            rect.with_max_y(rect.bottom() - layout.takes_height),
-        ));
+        // The take rows take no cut, box or drop: those see the row without them.
+        let lane_part = rect.with_max_y(rect.bottom() - layout.takes_height);
+        out.lane_rects.push((track.id, lane_part));
         // A row being renamed stays drawn, so its text field keeps the focus while scrolled
         // away.
         if !on_screen.intersects(rect) && !row.track_rename.is(&track.id) {
@@ -84,9 +83,7 @@ pub(super) fn draw_segment_rows(
                 let lane_rect = row::draw_row_content(ui, i, track, rect, row);
                 #[cfg(test)]
                 out.drawn.push((rect, lane_rect));
-                // The take rows take no drop: the targets see the row without them.
-                let drop_rect = rect.with_max_y(rect.bottom() - layout.takes_height);
-                row::draw_row_drop_targets(ui, i, track.kind, track.id, drop_rect, lane_rect, row);
+                row::draw_row_drop_targets(ui, i, track.kind, track.id, lane_part, lane_rect, row);
                 // Last, over the lane and its clips, so a hovered button wins its gestures.
                 if row.selection.contains(track.id) {
                     // A reference row has the collapsed and the normal height only.

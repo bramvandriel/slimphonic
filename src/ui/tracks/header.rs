@@ -541,7 +541,7 @@ fn draw_fold_control(
     crate::ui::widgets::paint_fold_triangle(ui, centre, track.folded, response.hovered());
 }
 
-/// Only a Group that holds tracks has a disclosure triangle.
+/// Only a track whose fold hides rows has a disclosure triangle.
 pub(crate) fn fold_control_shown(members: usize) -> bool {
     members > 0
 }
