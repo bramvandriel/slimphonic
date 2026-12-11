@@ -621,8 +621,8 @@ if [[ $merge_check == 1 ]]; then
     # Any changed plugin file keeps them too, whatever tier the rest of the range raised it to.
     if [[ $TIER == full || $TIER == plugin || ${#PLUGIN_FILES[@]} -gt 0 ]]; then
         SMOKE_PROFILE_ARGS=(--profile fast)
-        # The fast profile is incremental (Cargo.toml); the default 0 above would override it.
-        export CARGO_INCREMENTAL=1
+        # Not incremental (the default 0 above stands): a whole rebuild of the app crate takes
+        # about 65 s whatever changed; with the incremental cache it measured 45 s to 320 s.
         announce "app fast build, smoke (cpal), smoke (jack)"
         [[ $dry_run == 1 ]] && exit 0
         smoke_only=1
