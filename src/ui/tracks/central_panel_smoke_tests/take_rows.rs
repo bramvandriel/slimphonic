@@ -267,3 +267,130 @@ fn a_folded_track_with_clips_stays_folded_before_its_lane_has_found_its_take_row
     app.sync_fold_heights();
     assert!(app.tracks[0].folded);
 }
+
+/// The middle of `two_takes`' take row `k` at `beat`.
+fn row_point(app: &mut SlimphonicApp, ctx: &egui::Context, k: usize, beat: f32) -> egui::Pos2 {
+    let standard = app.tracks_view.track_layout_config.standard_height;
+    let (view, lane) = (view_of(app), layout_at(app, ctx, 1200.0).rows[0].1);
+    egui::pos2(
+        view.beat_to_x(lane, beat),
+        lane.bottom() + k as f32 * standard + standard / 2.0,
+    )
+}
+
+/// A primary drag in take row `k` from `from_beat` to `to`.
+fn row_drag(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    k: usize,
+    from_beat: f32,
+    to: egui::Pos2,
+) {
+    let from = row_point(app, ctx, k, from_beat);
+    drag(app, ctx, from, to, 0.5);
+}
+
+#[test]
+fn a_sideways_drag_on_a_take_row_clip_selects_a_snapped_range_inside_the_clip() {
+    // The first clip spans beats 1..3.
+    // The grid is whole beats: 1.6 snaps to 2 and 2.6 to 3.
+    let cases = [
+        (1.6, 2.6, 2.0, 3.0),
+        (2.6, 1.6, 2.0, 3.0),
+        (1.4, 9.0, 1.0, 3.0),
+    ];
+    for (from, to, lo, hi) in cases {
+        let (mut app, ctx, _dir) = two_takes();
+        let id = app.tracks[0].sample_instances[0].id;
+        let mark = app.undo_mark();
+        let end = row_point(&mut app, &ctx, 0, to);
+        row_drag(&mut app, &ctx, 0, from, end);
+        let (got_id, got_lo, got_hi) = app.tracks_view.take_range.unwrap();
+        assert_eq!(got_id, id);
+        assert!(
+            (got_lo - lo).abs() < 0.01 && (got_hi - hi).abs() < 0.01,
+            "{from} {to}: {got_lo} {got_hi}"
+        );
+        assert!(!app.made_step_since(mark), "no undo step");
+        assert_eq!(
+            app.tracks[0].sample_instances[0].start_beat, 1.0,
+            "not moved"
+        );
+    }
+}
+
+#[test]
+fn a_range_ends_with_a_plain_click_and_is_cleared_by_another_range() {
+    let (mut app, ctx, _dir) = two_takes();
+    let view = view_of(&app);
+    for k in 0..2 {
+        let end = row_point(&mut app, &ctx, k, 2.6);
+        row_drag(&mut app, &ctx, k, 1.6, end);
+    }
+    let (id, ..) = app.tracks_view.take_range.unwrap();
+    assert_eq!(
+        id, app.tracks[0].sample_instances[1].id,
+        "one range for the app"
+    );
+    click(
+        &mut app,
+        &ctx,
+        lane_point(&view, &TracksLayoutProbe::last(&ctx), 0, 8.0),
+    );
+    assert_eq!(app.tracks_view.take_range, None);
+}
+
+#[test]
+fn a_vertical_drag_from_a_take_row_copies_the_range_or_the_whole_clip_to_the_lane_released_on() {
+    // (range first, release on: 0 own lane, 1 another Samples lane, 2 an Instrument lane,
+    // 3 a take row; the copy's start on the target, or none)
+    let cases = [
+        (true, 0, Some((0, 1.98))),
+        (false, 0, Some((0, 1.0))),
+        (true, 1, Some((1, 1.98))),
+        (true, 2, None),
+        (true, 3, None),
+    ];
+    for (ranged, target, landed) in cases {
+        let (mut app, ctx, _dir) = two_takes();
+        app.add_track(InstrumentKind::Sample);
+        app.add_track(InstrumentKind::TriadicSynth);
+        layout_at(&mut app, &ctx, 1200.0);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let view = view_of(&app);
+        if ranged {
+            let end = row_point(&mut app, &ctx, 0, 2.6);
+            row_drag(&mut app, &ctx, 0, 1.6, end);
+        }
+        // Near the press's beat, so the drag is the more vertical one.
+        let to = match target {
+            3 => row_point(&mut app, &ctx, 1, 3.0),
+            t => lane_point(&view, &probe, t, 3.0),
+        };
+        let mark = app.undo_mark();
+        row_drag(&mut app, &ctx, 0, 2.5, to);
+        let counts: Vec<usize> = app
+            .tracks
+            .iter()
+            .map(|t| t.sample_instances.len())
+            .collect();
+        match landed {
+            Some((track, start)) => {
+                let mut expected = vec![2, 0, 0];
+                expected[track] += 1;
+                assert_eq!(counts, expected, "{ranged} {target}");
+                let copy = app.tracks[track].sample_instances.last().unwrap();
+                assert!(
+                    (copy.start_beat - start).abs() < 0.01,
+                    "same position: {}",
+                    copy.start_beat
+                );
+                assert!(app.made_step_since(mark));
+            }
+            None => {
+                assert_eq!(counts, vec![2, 0, 0], "{ranged} {target}");
+                assert!(!app.made_step_since(mark));
+            }
+        }
+    }
+}

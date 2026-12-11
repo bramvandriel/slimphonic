@@ -442,6 +442,8 @@ pub(super) struct SampleClips<'a> {
     /// The placements waiting for a clip, with the resolver's reasons: drawn as stubs.
     pub waiting: &'a [(ClipKind, u64, String)],
     pub pointer_pos: Option<egui::Pos2>,
+    /// The range selected on a take row's clip: (instance id, lo, hi), painted by `draw_take_rows`.
+    pub take_range: Option<(u64, f32, f32)>,
 }
 
 /// A lane's sample clips: boxes, waveforms, names, then their fade curves, then the fade
@@ -466,6 +468,7 @@ pub(super) fn draw_sample_clips(
         mix_rate,
         waiting,
         pointer_pos,
+        take_range: _,
     } = *clips;
     // Placed sample clips: track-hued background, sample-name border,
     // and that color lightened as the overview waveform.
@@ -673,6 +676,25 @@ pub(super) fn draw_take_rows(
                 ..*clips
             },
         );
+        if let Some((_, lo, hi)) = clips
+            .take_range
+            .filter(|(id, ..)| instances.iter().any(|c| c.id == *id))
+        {
+            let band = egui::Rect::from_x_y_ranges(
+                view.beat_to_x(rect, lo)..=view.beat_to_x(rect, hi),
+                rect.y_range(),
+            );
+            let palette = theme::palette();
+            painter.rect_filled(band, 0.0, palette.selection_fill);
+            // line, not a border: the range's two edges
+            for x in [band.left(), band.right()] {
+                painter.vline(
+                    x,
+                    rect.y_range(),
+                    egui::Stroke::new(theme::BORDER_WIDTH, palette.selection_stroke),
+                );
+            }
+        }
     }
 }
 

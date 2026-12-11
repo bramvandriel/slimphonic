@@ -587,7 +587,8 @@ impl SlimphonicApp {
                                     DragPayload::Instance {
                                         kind: crate::ClipKind::Sample,
                                         ..
-                                    } => "sample clip".to_string(),
+                                    }
+                                    | DragPayload::TakeSpan { .. } => "sample clip".to_string(),
                                     DragPayload::Instance {
                                         kind: crate::ClipKind::Automation,
                                         ..

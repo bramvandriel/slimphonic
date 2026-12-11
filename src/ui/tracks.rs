@@ -519,6 +519,10 @@ impl SlimphonicApp {
                 dragging_clip_len,
                 dragging_grab_offset_beats,
                 dragging_is_move,
+                // Read where it is used: a range whose instance is gone is none.
+                take_range: self.tracks_view.take_range.filter(|r| {
+                    self.tracks.iter().any(|t| t.sample_instances.iter().any(|c| c.id == r.0))
+                }),
                 dragging_strip_side,
                 set_drag: set_drag_plan.as_ref().map(|plan| {
                     let cursor_beat = pointer_pos

@@ -88,7 +88,8 @@ pub(super) fn track_accepts_clip(
         DragPayload::Instance {
             kind: ClipKind::Sample,
             ..
-        } => track_kind.supports_sample_clips(),
+        }
+        | DragPayload::TakeSpan { .. } => track_kind.supports_sample_clips(),
         DragPayload::Instance {
             kind: ClipKind::Automation,
             ..

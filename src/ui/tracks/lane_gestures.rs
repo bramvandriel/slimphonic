@@ -24,6 +24,8 @@ pub(super) struct LaneIds {
     pub(super) gain_drag: egui::Id,
     /// A stretch grip press: the `StretchDrag` in progress.
     stretch_drag: egui::Id,
+    /// A take row's range drag: `(instance id, snapped press beat)`.
+    take_range: egui::Id,
 }
 
 impl LaneIds {
@@ -33,6 +35,7 @@ impl LaneIds {
             fade_drag: lane_response.id.with("clip_fade_drag"),
             gain_drag: lane_response.id.with("clip_gain_drag"),
             stretch_drag: lane_response.id.with("clip_stretch_drag"),
+            take_range: lane_response.id.with("take_range_drag"),
         }
     }
 }
@@ -581,6 +584,7 @@ pub(super) fn lane_clicks(
             }
         }
     } else if click.is_single() {
+        row.actions.take_range = Some(None);
         // Click one: select and load it onto the cursor (the selection
         // modifiers extend or toggle the set; the rename click selects it
         // and renames, below). A press never changed the selection, so a
@@ -919,6 +923,7 @@ pub(super) fn lane_drag_start(
             m.data.insert_temp(ids.fade_drag, fade_grab);
             m.data.insert_temp(ids.gain_drag, gain_grab);
             m.data.insert_temp(ids.stretch_drag, stretch_grab);
+            m.data.insert_temp(ids.take_range, None::<(u64, f32)>);
         });
         if fade_grab.is_some() || gain_grab.is_some() || stretch_grab.is_some() {
             row.actions.clip_resize_begun = true;
@@ -943,8 +948,13 @@ pub(super) fn lane_drag_start(
                 id,
                 grab_offset_beats,
             }) => {
-                let copy = ui.input(|inp| crate::controls::current().copy_drag(&inp.modifiers));
-                start_body_drag(i, track, lane_kind, id, grab_offset_beats, copy, row);
+                let pressed = track.sample_instances.iter().find(|c| c.id == id);
+                if let (Some(_), Some(inst), Some(press)) = (&row.take_row, pressed, press_pos) {
+                    start_take_drag(ui, i, inst, lane_rect, ids, press, row);
+                } else {
+                    let copy = ui.input(|inp| crate::controls::current().copy_drag(&inp.modifiers));
+                    start_body_drag(i, track, lane_kind, id, grab_offset_beats, copy, row);
+                }
                 None
             }
             Some(PressAction::Resize(state)) => Some(state),
@@ -963,6 +973,74 @@ pub(super) fn lane_drag_start(
     }
 }
 
+/// A body press on a take row's clip, decided once at the first dragged frame by which way
+/// the pointer has travelled since the press: more sideways is a range drag (the beats
+/// `take_range_continue` follows), more vertical a copy drag, carried to a lane as a
+/// `DragPayload::TakeSpan` of the range the press was inside, else of the whole clip.
+fn start_take_drag(
+    ui: &egui::Ui,
+    i: usize,
+    inst: &SampleClipInstance,
+    lane_rect: egui::Rect,
+    ids: &LaneIds,
+    press: egui::Pos2,
+    row: &mut RowCtx<'_>,
+) {
+    let id = inst.id;
+    let (start, end) = (
+        inst.start_beat,
+        inst.start_beat + inst.length_beats(row.libs.sample, &row.libs.map),
+    );
+    let travel = ui
+        .input(|inp| inp.pointer.interact_pos())
+        .map_or(egui::Vec2::ZERO, |cur| cur - press);
+    let beat = row.view.x_to_beat(lane_rect, press.x);
+    if travel.x.abs() >= travel.y.abs() {
+        let from = crate::span_edit::snap(beat, row.snap_grid(), row.effective_snap);
+        ui.memory_mut(|m| {
+            m.data
+                .insert_temp(ids.take_range, Some((id, from.clamp(start, end))))
+        });
+        return;
+    }
+    let (lo, hi) = match row.take_range {
+        Some((range_id, lo, hi)) if range_id == id && (lo..=hi).contains(&beat) => (lo, hi),
+        _ => (start, end),
+    };
+    *row.dragging = Some(DragPayload::TakeSpan {
+        from_track: i,
+        instance_id: id,
+        lo,
+        hi,
+    });
+}
+
+/// One frame of a take row's range drag: from the snapped press beat to the pointer's,
+/// within the clip, either way round; an empty range clears it.
+fn take_range_continue(
+    ui: &egui::Ui,
+    track: &Track,
+    lane_rect: egui::Rect,
+    (id, from): (u64, f32),
+    row: &mut RowCtx<'_>,
+) {
+    let (Some(inst), Some(cur)) = (
+        track.sample_instances.iter().find(|c| c.id == id),
+        ui.input(|inp| inp.pointer.interact_pos()),
+    ) else {
+        return;
+    };
+    let end = inst.start_beat + inst.length_beats(row.libs.sample, &row.libs.map);
+    let to = crate::span_edit::snap(
+        row.view.x_to_beat(lane_rect, cur.x),
+        row.snap_grid(),
+        row.effective_snap,
+    )
+    .clamp(inst.start_beat, end);
+    let (lo, hi) = (from.min(to), from.max(to));
+    row.actions.take_range = Some((hi > lo).then_some((id, lo, hi)));
+}
+
 /// A body press on a clip: the cross-track drag starts (with the copy modifier, of a fresh
 /// copy whose id is drawn here, once, at the press; a selected set copies every member).
 pub(super) fn start_body_drag(
@@ -974,10 +1052,6 @@ pub(super) fn start_body_drag(
     copy: bool,
     row: &mut RowCtx<'_>,
 ) {
-    // A take row's clip is selected by the click, never moved from the row.
-    if row.take_row.is_some() {
-        return;
-    }
     let mut instance_id = id;
     if copy {
         let pressed = crate::app_clips::SelectedClipInstance::on_track(track.id, lane_kind, id);
@@ -1299,6 +1373,10 @@ pub(super) fn lane_drag_continue(
             if !lane_response.drag_started_by(egui::PointerButton::Primary) {
                 fade_drag_continue(ui, track, lane_rect, drag, row);
             }
+        } else if let Some(Some(range)) =
+            ui.memory(|m| m.data.get_temp::<Option<(u64, f32)>>(ids.take_range))
+        {
+            take_range_continue(ui, track, lane_rect, range, row);
         } else if let Some(state) = ui
             .memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id))
             .flatten()

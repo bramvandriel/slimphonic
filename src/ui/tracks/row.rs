@@ -115,6 +115,8 @@ pub(super) struct RowCtx<'a> {
     /// Whether the drag moves an existing placement (nearest-line snap)
     /// rather than placing a new one (left-biased).
     pub dragging_is_move: bool,
+    /// The range selected on a take row's clip (`TracksView::take_range`).
+    pub take_range: Option<(u64, f32, f32)>,
     /// Where the dragged placement comes from: `Some(true)` the reference strip, `Some(false)`
     /// a song row (`LaneOwner::in_reference_strip`). It lands on its own side only.
     pub dragging_strip_side: Option<bool>,
@@ -635,6 +637,7 @@ fn draw_lane_contents(
         mix_rate: row.mix_rate,
         waiting: row.libs.waiting,
         pointer_pos: row.pointer_pos,
+        take_range: row.take_range,
     };
     draw_lane(
         ui.painter(),

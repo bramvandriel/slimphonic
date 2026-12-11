@@ -38,6 +38,10 @@ pub(crate) struct TracksView {
     pub(crate) lanes_left: Option<f32>,
     /// The A/B switch: the Reference heard instead of the song. Not saved, no undo step.
     pub(crate) ab: crate::app_ab::AbState,
+    /// The range selected on a take row's clip: (instance id, lo, hi) in song beats, at most
+    /// one for the whole app. Not saved, no undo step; Escape, a plain click or another range
+    /// ends it.
+    pub(crate) take_range: Option<(u64, f32, f32)>,
 }
 
 impl TracksView {
@@ -59,6 +63,7 @@ impl TracksView {
             listening: None,
             lanes_left: None,
             ab: Default::default(),
+            take_range: None,
         }
     }
 }

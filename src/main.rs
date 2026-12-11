@@ -554,6 +554,15 @@ enum DragPayload {
         instance_id: u64,
         grab_offset_beats: f32,
     },
+    /// A take row's clip, or the range selected on it, carried up to a lane: dropping copies
+    /// `[lo, hi]` of take `instance_id` of track `from_track` onto the lane's track
+    /// (`copy_take_span`), at the same song position whatever the drop beat.
+    TakeSpan {
+        from_track: usize,
+        instance_id: u64,
+        lo: f32,
+        hi: f32,
+    },
     MidiFromLibrary(u64),
     /// A `.mid` file from the Browser's Clips tab: dropping it on a lane that
     /// takes MIDI clips imports it and places it (`drop_midi_file`).
@@ -2425,6 +2434,18 @@ impl eframe::App for SlimphonicApp {
                     "{} {}",
                     icons::SAMPLE,
                     self.dragged_sample_name(source, *instance_id)
+                ),
+                DragPayload::TakeSpan {
+                    from_track,
+                    instance_id,
+                    ..
+                } => format!(
+                    "{} {}",
+                    icons::SAMPLE,
+                    self.dragged_sample_name(
+                        &crate::lane_owner::LaneOwner::Track(*from_track),
+                        *instance_id
+                    )
                 ),
                 DragPayload::Instance {
                     kind: ClipKind::Automation,

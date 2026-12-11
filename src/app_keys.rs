@@ -915,6 +915,14 @@ mod tests {
         assert!(!app.dialogs.show_shortcuts_help);
     }
 
+    #[test]
+    fn escape_ends_the_range_selected_on_a_take_row() {
+        let (mut app, ctx) = app();
+        app.tracks_view.take_range = Some((1, 2.0, 3.0));
+        press(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert_eq!(app.tracks_view.take_range, None);
+    }
+
     /// Nothing fires while a text field has the keyboard: Ctrl+A would
     /// select both tracks.
     #[test]

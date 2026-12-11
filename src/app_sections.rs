@@ -96,6 +96,7 @@ impl SlimphonicApp {
     pub(crate) fn deselect_clips_and_section(&mut self) {
         self.clip_selection.clear();
         self.sections.selected = None;
+        self.tracks_view.take_range = None;
     }
 
     /// Applies what the lane asked for this frame.

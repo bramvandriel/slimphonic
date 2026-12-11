@@ -85,6 +85,9 @@ pub(super) struct TracksPaneActions {
     pub cut: Option<CutAction>,
     /// A right-button press in eraser mode landed on a lane: the clip selection ends.
     pub clear_clip_selection: bool,
+    /// A range drag on a take row or a plain click on a lane or row: the new
+    /// `TracksView::take_range` (`Some(None)` clears it).
+    pub take_range: Option<Option<(u64, f32, f32)>>,
     /// The eraser's hits this frame, in stroke order.
     pub eraser_hits: Vec<EraserHit>,
     /// A right-click on a placement opened its menu.
@@ -350,6 +353,7 @@ impl SlimphonicApp {
     ) {
         let TracksPaneActions {
             clear_clip_selection,
+            take_range,
             eraser_hits,
             clip_menu,
             point_menu_opened: _,
@@ -670,6 +674,9 @@ impl SlimphonicApp {
         }
         if clear_clip_selection {
             self.clip_selection.clear();
+        }
+        if let Some(range) = take_range {
+            self.tracks_view.take_range = range;
         }
         if eraser_suppressed {
             self.suppress_eraser();
@@ -1022,6 +1029,20 @@ impl SlimphonicApp {
             return;
         }
         match payload {
+            // The copy keeps the take's song position, so the drop beat is not read.
+            DragPayload::TakeSpan {
+                from_track,
+                instance_id,
+                lo,
+                hi,
+            } => {
+                if self
+                    .copy_take_span(from_track, instance_id, lo, hi, idx)
+                    .is_some()
+                {
+                    self.focus_track(idx);
+                }
+            }
             // A Sample track gets a new placed clip at the drop position,
             // or replaces an existing clip's content if dropped on one.
             DragPayload::Wav(path) => {
