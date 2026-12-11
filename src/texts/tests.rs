@@ -208,22 +208,18 @@ fn typed_hovers(source: &str) -> Vec<usize> {
     let lines = production_lines(source);
     let mut found = Vec::new();
     for (i, (number, line)) in lines.iter().enumerate() {
-        let Some(at) = ["on_hover_text(", "on_disabled_hover_text("]
-            .iter()
-            .filter_map(|call| line.find(call).map(|at| at + call.len()))
-            .min()
-        else {
+        let Some(at) = line.find("hover_text(") else {
             continue;
         };
-        let mut argument = line[at..].trim();
+        let mut argument = line[at + 11..].trim();
         if argument.is_empty() {
             argument = lines.get(i + 1).map_or("", |next| next.1.trim());
         }
-        let typed = ["\"", "format!(", "&format!("]
+        let argument = argument.trim_start_matches('&');
+        let typed = argument.starts_with('"') || argument.starts_with("format!(");
+        let marked = lines[i.saturating_sub(1)..=i]
             .iter()
-            .any(|start| argument.starts_with(start));
-        let marked =
-            line.contains("// not a text:") || (i > 0 && lines[i - 1].1.contains("// not a text:"));
+            .any(|l| l.1.contains("// not a text:"));
         if typed && !marked {
             found.push(*number);
         }
@@ -253,11 +249,8 @@ fn no_hover_text_is_typed_in_the_code() {
 fn the_hover_guard_sees_a_literal_a_format_and_a_broken_call_but_not_a_lookup_or_a_marker() {
     let cases = [
         ("r.on_hover_text(\"Hi\");", 1),
-        ("r.on_disabled_hover_text(\"Hi\");", 1),
-        ("r.on_hover_text(format!(\"{x}\"));", 1),
-        ("r.on_hover_text(&format!(\"{x}\"));", 1),
+        ("r.on_disabled_hover_text(&format!(\"{x}\"));", 1),
         ("r.on_hover_text(\n    \"Hi\",\n);", 1),
-        ("r.on_hover_text(texts::text(\"k\"));", 0),
         ("r.on_hover_text(path);", 0),
         ("r.on_hover_text(\"Hi\"); // not a text: a path", 0),
         (

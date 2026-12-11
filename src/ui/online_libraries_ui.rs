@@ -730,7 +730,7 @@ impl crate::SlimphonicApp {
                         open_folder_entry(ui, &folder, &mut self.status);
                     });
                     let name_hover =
-                        texts::fill("online.service_row", &[("count", &tilde(&folder))]);
+                        texts::fill("online.service_row", &[("folder", &tilde(&folder))]);
                     if name_row.on_hover_text(name_hover).clicked() {
                         let mut state =
                             egui::collapsing_header::CollapsingState::load_with_default_open(
