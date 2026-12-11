@@ -686,6 +686,10 @@ pub(crate) fn titled_pane_headed<R, H>(
                             super::WidgetState::active_if(on),
                             add_contents,
                         ))
+                    } else if takes_input_when_inactive {
+                        // Greyed visuals, active state: the controls work as on a bypassed
+                        // generic slot.
+                        Some(super::with_state_active(|| add_contents(ui)))
                     } else {
                         Some(add_contents(ui))
                     };
@@ -873,6 +877,29 @@ mod titled_pane_tests {
             });
         });
         (out.shapes, ctx.global_style().visuals.selection.bg_fill)
+    }
+
+    /// An inactive pane whose content takes input keeps the greyed look but its content reads
+    /// the state as Active (knob menus, pill hover), where an ordinary inactive pane does not.
+    #[test]
+    fn an_uncovered_inactive_pane_reads_active_in_its_content() {
+        for (takes_input, content_state) in [
+            (false, super::super::WidgetState::Inactive),
+            (true, super::super::WidgetState::Active),
+        ] {
+            let mut seen = None;
+            let options = PaneOptions {
+                state: super::super::WidgetState::Inactive,
+                takes_input_when_inactive: takes_input,
+                ..Default::default()
+            };
+            shapes_of(|ui| {
+                titled_pane_with(ui, "Space", options, |_| {
+                    seen = Some(super::super::WidgetState::current());
+                });
+            });
+            assert_eq!(seen, Some(content_state), "takes input: {takes_input}");
+        }
     }
 
     /// The bug this widget fixes: in a content-sized pane, a rule as wide

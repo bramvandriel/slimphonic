@@ -106,6 +106,19 @@ impl Drop for InactiveDepthGuard {
     }
 }
 
+/// Runs `f` with the widget state back to Active inside an inactive scope: the greyed visuals
+/// stay on the `Ui`, but widgets read the state as active (right-click menus, hover).
+pub(crate) fn with_state_active<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INACTIVE_DEPTH.with(|d| d.set(self.0));
+        }
+    }
+    let _restore = Restore(INACTIVE_DEPTH.with(|d| d.replace(0)));
+    f()
+}
+
 /// Draws `add_contents` in `state`. Active draws it straight into `ui`.
 /// Inactive draws it in a child `Ui` with [`apply_inactive_visuals`] and
 /// then covers it with one click-and-drag area, the topmost widget there,
