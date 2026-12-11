@@ -95,6 +95,8 @@ impl SlimphonicApp {
         let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
         let key = |action| crate::actions::pressed(ctx, action);
         use crate::actions::Action;
+        // The add-track popup answers Up / Down and Esc itself.
+        let add_popup = crate::ui::tracks::add_track_popup_open(ctx);
 
         if let Some(tool) = crate::ui::widgets::EditTool::pressed(ctx) {
             self.tracks_view.tool = tool;
@@ -125,6 +127,11 @@ impl SlimphonicApp {
             let end = self.song_length_beats_on(&self.played_map());
             self.click_ruler_at(end);
         }
+        if let Some(step) =
+            crate::actions::start_step(ctx, !self.playing, self.bar_beats(), self.grid_division)
+        {
+            self.step_start_position(step);
+        }
         if key(Action::Record) {
             self.toggle_record_button();
         }
@@ -142,7 +149,7 @@ impl SlimphonicApp {
         if plain && pressed(egui::Key::Escape) && self.link.launch.is_some() {
             self.cancel_link_launch();
         }
-        if plain && pressed(egui::Key::Escape) && self.dragging.is_none() {
+        if plain && pressed(egui::Key::Escape) && self.dragging.is_none() && !add_popup {
             self.deselect_clips_and_section();
             // Not in `deselect_clips_and_section`: selecting a track (the row's name pill)
             // calls that too and must not end the audition.
@@ -151,6 +158,12 @@ impl SlimphonicApp {
 
         // Clips.
         if self.dragging.is_none() {
+            if key(Action::DeleteTracks) {
+                let doomed: Vec<usize> = (0..self.tracks.len())
+                    .filter(|&i| self.selection.contains(self.tracks[i].id))
+                    .collect();
+                self.request_delete_tracks(&doomed);
+            }
             if key(Action::Split) {
                 self.split_selected_clips_at_playhead();
             }
@@ -175,7 +188,7 @@ impl SlimphonicApp {
 
         // Tracks: the arrows walk and resize the tracks unless the Browser has them; with clips
         // selected Left / Right nudge those instead (above).
-        if plain && !self.browser_active {
+        if plain && !self.browser_active && !add_popup {
             use crate::track_layout::HeightStep;
             if pressed(egui::Key::ArrowDown) {
                 self.select_adjacent_track(1);
@@ -206,7 +219,7 @@ impl SlimphonicApp {
             }
         }
         if key(Action::NewTrack) {
-            self.add_empty_instrument_track();
+            crate::ui::tracks::open_add_track_popup(ctx);
         }
         if key(Action::Fullscreen) {
             let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -214,6 +227,17 @@ impl SlimphonicApp {
         }
         if key(Action::Help) {
             self.dialogs.show_shortcuts_help = !self.dialogs.show_shortcuts_help;
+        }
+    }
+
+    /// The start-position keys: stopped, the start position (and the playhead) moves by `step`
+    /// beats, at most to the song's start; playing, the playhead jumps by it, the start
+    /// position stays.
+    fn step_start_position(&mut self, step: f32) {
+        if self.playing {
+            self.seek_transport((self.playhead_beats + step).max(0.0));
+        } else {
+            self.click_ruler_at((self.transport_start.start_beat + step).max(0.0));
         }
     }
 
@@ -372,6 +396,35 @@ mod tests {
             modifiers,
         );
         frame(app, Vec::new(), egui::Modifiers::NONE);
+    }
+
+    /// One frame with `key` pressed, the keys and the Tracks pane both drawn (a popup lives
+    /// only while the pane draws it).
+    fn press_in_panel(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            modifiers,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            app.handle_fixed_keys(&ui.ctx().clone());
+            app.draw_central_panel(ui);
+        });
     }
 
     const CTRL: egui::Modifiers = egui::Modifiers::COMMAND;
@@ -887,8 +940,121 @@ mod tests {
         assert_eq!(app.transport_start.start_beat, 0.0);
         press(&mut app, &ctx, egui::Key::End, egui::Modifiers::NONE);
         assert_eq!(app.transport_start.start_beat, app.song_length_beats());
-        press(&mut app, &ctx, egui::Key::T, CTRL);
-        assert_eq!(app.tracks.len(), 2, "Ctrl+T adds an instrument track");
+    }
+
+    #[test]
+    fn ctrl_delete_deletes_the_selected_tracks_as_one_undo_step_and_master_nothing() {
+        let (mut app, ctx) = app();
+        let ids: Vec<u64> = (0..3)
+            .map(|_| {
+                let at = app.add_track(InstrumentKind::Bus);
+                app.tracks[at].id
+            })
+            .collect();
+        let delete = egui::Modifiers::COMMAND;
+        press(&mut app, &ctx, egui::Key::Delete, egui::Modifiers::NONE);
+        assert_eq!(app.tracks.len(), 3, "plain Delete is the clips' key");
+        app.selection = crate::Selection::Master;
+        press(&mut app, &ctx, egui::Key::Delete, delete);
+        assert_eq!(app.tracks.len(), 3);
+        let order = app.track_order();
+        app.selection =
+            app.selection
+                .click(ids[0], crate::track_selection::ClickMods::Plain, &order);
+        app.selection =
+            app.selection
+                .click(ids[2], crate::track_selection::ClickMods::Toggle, &order);
+        let undo_steps = app.undo.undo_stack.len();
+        press(&mut app, &ctx, egui::Key::Delete, delete);
+        assert_eq!(app.track_order(), vec![ids[1]]);
+        assert_eq!(app.undo.undo_stack.len(), undo_steps + 1);
+        app.undo();
+        assert_eq!(app.tracks.len(), 3);
+    }
+
+    #[test]
+    fn comma_and_period_move_the_start_position_a_bar_or_with_precision_a_grid_step() {
+        let (mut app, ctx) = app();
+        let precision = crate::controls::current().precision();
+        let with_precision = egui::Modifiers {
+            shift: precision.held(&egui::Modifiers::SHIFT),
+            alt: precision.held(&egui::Modifiers::ALT),
+            command: precision.held(&egui::Modifiers::COMMAND),
+            ..Default::default()
+        };
+        app.grid_division = 4;
+        // (meter, start, key, modifiers, expected)
+        for (meter, start, key, mods, expected) in [
+            ((4, 4), 5.0, egui::Key::Comma, egui::Modifiers::NONE, 1.0),
+            ((4, 4), 5.0, egui::Key::Period, egui::Modifiers::NONE, 9.0),
+            ((4, 4), 2.0, egui::Key::Comma, egui::Modifiers::NONE, 0.0),
+            ((4, 4), 2.0, egui::Key::Period, egui::Modifiers::NONE, 6.0),
+            ((4, 4), 2.0, egui::Key::Period, with_precision, 2.25),
+            ((4, 4), 2.0, egui::Key::Comma, with_precision, 1.75),
+            ((7, 8), 5.0, egui::Key::Period, egui::Modifiers::NONE, 8.5),
+        ] {
+            app.set_time_signature(meter.0, meter.1);
+            app.transport_start.start_beat = start;
+            press(&mut app, &ctx, key, mods);
+            assert_eq!(
+                app.transport_start.start_beat, expected,
+                "{key:?} {meter:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn while_playing_the_start_keys_leave_the_start_position_and_a_held_key_acts_once() {
+        let (mut app, ctx) = app();
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        app.audio = Some(crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap());
+        app.playing = true;
+        app.transport_start.start_beat = 3.0;
+        let comma = |repeat| egui::Event::Key {
+            key: egui::Key::Comma,
+            physical_key: Some(egui::Key::Comma),
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut jumps = Vec::new();
+        for repeat in [false, true] {
+            app.playhead_beats = 10.0;
+            let input = egui::RawInput {
+                events: vec![comma(repeat)],
+                ..Default::default()
+            };
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                app.handle_fixed_keys(&ui.ctx().clone());
+            });
+            jumps.push(app.playhead_beats);
+        }
+        assert_eq!(jumps, [6.0, 10.0]);
+        assert_eq!(app.transport_start.start_beat, 3.0);
+    }
+
+    #[test]
+    fn ctrl_t_opens_the_add_track_popup_and_down_enter_creates_the_second_kind() {
+        let (mut app, ctx) = app();
+        let a = app.add_track(InstrumentKind::Bus);
+        app.add_track(InstrumentKind::Bus);
+        app.select_track(a);
+        app.browser_active = false;
+        let selection = app.selection.clone();
+        let frame = |app: &mut SlimphonicApp, key, mods| press_in_panel(app, &ctx, key, mods);
+        frame(&mut app, egui::Key::T, CTRL);
+        assert!(crate::ui::tracks::add_track_popup_open(&ctx));
+        assert_eq!(app.tracks.len(), 2);
+        frame(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        assert_eq!(app.selection, selection, "Down moved the popup's row");
+        frame(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(app.tracks.len(), 3);
+        assert_eq!(app.tracks[2].kind, crate::TrackKind::Sample);
+        assert!(!crate::ui::tracks::add_track_popup_open(&ctx));
+        frame(&mut app, egui::Key::T, CTRL);
+        frame(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!crate::ui::tracks::add_track_popup_open(&ctx));
+        assert_eq!(app.tracks.len(), 3, "Esc created nothing");
     }
 
     #[test]
@@ -896,15 +1062,18 @@ mod tests {
         let (mut app, ctx) = app();
         let overrides = serde_json::from_str(r#"{"new_track": "Ctrl+B"}"#).unwrap();
         crate::actions::install(&ctx, crate::actions::Keymap::new(Some(&overrides)));
-        press(&mut app, &ctx, egui::Key::T, CTRL);
-        assert_eq!(app.tracks.len(), 0, "the old chord is free");
-        press(&mut app, &ctx, egui::Key::B, CTRL);
-        assert_eq!(app.tracks.len(), 1);
+        press_in_panel(&mut app, &ctx, egui::Key::T, CTRL);
+        assert!(
+            !crate::ui::tracks::add_track_popup_open(&ctx),
+            "the old chord is free"
+        );
+        press_in_panel(&mut app, &ctx, egui::Key::B, CTRL);
+        assert!(crate::ui::tracks::add_track_popup_open(&ctx));
         let help = crate::actions::help_groups(&ctx, FIXED_KEYS, crate::actions::Window::Main);
         let rows = help.iter().flat_map(|g| g.1.iter());
         assert!(rows
             .into_iter()
-            .any(|r| r.0 == "Ctrl + B" && r.1 == "New instrument track"));
+            .any(|r| r.0 == "Ctrl + B" && r.1 == "Add a track"));
     }
 
     #[test]

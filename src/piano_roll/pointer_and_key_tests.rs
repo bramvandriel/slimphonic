@@ -459,6 +459,56 @@ mod editor_ruler {
     }
 
     #[test]
+    fn comma_and_period_move_the_editor_playhead_a_bar_or_with_precision_a_grid_step() {
+        let precision = holding(crate::controls::current().precision());
+        let none = egui::Modifiers::NONE;
+        // (start, key, modifiers, expected): 4/4, grid 1/4.
+        for (start, key, mods, expected) in [
+            (5.0, egui::Key::Comma, none, 1.0),
+            (2.0, egui::Key::Comma, none, 0.0),
+            (2.0, egui::Key::Period, none, 6.0),
+            (2.0, egui::Key::Period, precision, 2.25),
+            (2.0, egui::Key::Comma, precision, 1.75),
+        ] {
+            let mut h = Harness::new();
+            let mut clip = long_clip();
+            clip.editor_playhead = start;
+            h.modifiers = mods;
+            // Shift makes the logical key `<`: only the physical key says Comma.
+            let event = egui::Event::Key {
+                key: egui::Key::F20,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: mods,
+            };
+            h.frame(&mut clip, vec![event]);
+            assert_eq!(clip.editor_playhead, expected, "{key:?} from {start}");
+        }
+    }
+
+    #[test]
+    fn while_playing_the_keys_seek_from_the_playing_position_and_a_held_key_acts_once() {
+        let mut h = Harness::new();
+        let mut clip = long_clip();
+        h.playing = true;
+        h.playhead = Some(6.0);
+        let comma = |repeat| egui::Event::Key {
+            key: egui::Key::Comma,
+            physical_key: Some(egui::Key::Comma),
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let result = h.frame(&mut clip, vec![comma(false)]);
+        assert_eq!(result.seek_to, Some(2.0));
+        assert_eq!(clip.editor_playhead, 2.0);
+        h.playhead = Some(10.0);
+        h.frame(&mut clip, vec![comma(true)]);
+        assert_eq!(clip.editor_playhead, 2.0, "the repeat did not jump");
+    }
+
+    #[test]
     fn a_right_click_on_the_band_removes_the_range_and_beside_it_does_not() {
         let y = ruler_y();
         let mut h = Harness::new();

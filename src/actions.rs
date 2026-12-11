@@ -51,6 +51,8 @@ actions! {
     Export, "export", "Project", "keys.export", ["Ctrl+Shift+E"];
     SongStart, "song_start", "Transport", "keys.song_ends", ["Home"];
     SongEnd, "song_end", "Transport", "keys.song_ends", ["End"];
+    StartLeft, "start_left", "Transport", "keys.start_move", ["Comma"];
+    StartRight, "start_right", "Transport", "keys.start_move", ["Period"];
     Record, "record", "Transport", "keys.record", ["Ctrl+Shift+R", "F9"];
     Metronome, "metronome", "Transport", "keys.metronome", ["Ctrl+Shift+M"];
     SelectAll, "select_all", "Selection", "keys.select_all", ["Ctrl+A"];
@@ -59,6 +61,7 @@ actions! {
     Duplicate, "duplicate", "Clips", "keys.duplicate", ["Ctrl+D"];
     Join, "join", "Clips", "keys.join", ["Ctrl+J"];
     DeleteClips, "delete_clips", "Clips", "keys.delete_clips", ["Delete", "Backspace"];
+    DeleteTracks, "delete_tracks", "Clips", "keys.delete_tracks", ["Ctrl+Delete"];
     Split, "split", "Clips", "keys.split", ["Ctrl+E"];
     Quantize, "quantize", "Clips", "keys.quantize", ["Alt+Q", "Ctrl+U"];
     ZoomIn, "zoom_in", "View", "keys.zoom_in", ["Ctrl+Plus", "Ctrl+Shift+Plus", "Ctrl+Equals"];
@@ -94,6 +97,8 @@ const ROLL: &[(Action, S, S)] = &[
     (Action::DeleteClips, "Editing", "keys.roll_delete"),
     (Action::Undo, "Undo & history", "keys.undo"),
     (Action::Redo, "Undo & history", "keys.redo"),
+    (Action::StartLeft, "Playback", "keys.start_move"),
+    (Action::StartRight, "Playback", "keys.start_move"),
     (Action::Help, "Help", "keys.roll_help"),
 ];
 
@@ -265,6 +270,55 @@ pub(crate) fn pressed(ctx: &egui::Context, action: Action) -> bool {
     })
 }
 
+/// What the start-position keys ask this frame, in beats (negative: left): one bar, or one grid
+/// step (`1 / grid_division` beat) when they arrive with the scheme's precision modifier too. A
+/// chord matches on the logical or the physical key, so Shift works on every layout (Shift+Comma
+/// is `<` on a US one). A held key repeats only while `repeats`.
+pub(crate) fn start_step(
+    ctx: &egui::Context,
+    repeats: bool,
+    bar_beats: f32,
+    grid_division: u32,
+) -> Option<f32> {
+    let keymap = keymap(ctx);
+    let precision = crate::controls::current().precision();
+    ctx.input(|i| {
+        i.events.iter().find_map(|event| {
+            let egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat,
+                modifiers,
+            } = event
+            else {
+                return None;
+            };
+            if *repeat && !repeats {
+                return None;
+            }
+            let held = |m: &egui::Modifiers, c: &Chord| {
+                [Some(*key), *physical_key].contains(&Some(c.key))
+                    && (m.command, m.shift, m.alt) == (c.command, c.shift, c.alt)
+            };
+            let plain = precision.without(modifiers);
+            [(Action::StartLeft, -1.0), (Action::StartRight, 1.0)]
+                .into_iter()
+                .find_map(|(action, sign)| {
+                    let chords = keymap.chords(action);
+                    let step = if chords.iter().any(|c| held(modifiers, c)) {
+                        bar_beats
+                    } else if precision.held(modifiers) && chords.iter().any(|c| held(&plain, c)) {
+                        1.0 / grid_division as f32
+                    } else {
+                        return None;
+                    };
+                    Some(sign * step)
+                })
+        })
+    })
+}
+
 /// `action`'s current chords as settings text ("Alt+Q"), for a menu's key hint.
 pub(crate) fn chord_texts(ctx: &egui::Context, action: Action) -> Vec<String> {
     keymap(ctx)
@@ -308,12 +362,13 @@ pub(crate) fn help_groups(
     let rows_of = |group: S| {
         let mut rows: Vec<(String, String)> = Vec::new();
         for &(_, action, text) in table.iter().filter(|r| r.0 == group) {
-            let name = crate::texts::text(text);
+            let precision = crate::controls::current().precision().label();
+            let name = crate::texts::fill(text, &[("precision", &precision)]);
             match rows.last_mut() {
-                Some((keys, last)) if last == name => {
+                Some((keys, last)) if *last == name => {
                     keys.push_str(&format!(" / {}", shown(action)))
                 }
-                _ => rows.push((shown(action), name.to_owned())),
+                _ => rows.push((shown(action), name)),
             }
         }
         rows

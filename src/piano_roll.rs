@@ -3290,7 +3290,34 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> (egui::Rect,
         natural_length,
         time.transport_playing,
     );
-    (rect, seek)
+    let key_seek = step_editor_start(
+        ui.ctx(),
+        (meter.bar_beats(), grid_division),
+        natural_length,
+        playhead_beat.filter(|_| time.transport_playing),
+        editor_playhead,
+    );
+    (rect, key_seek.or(seek))
+}
+
+/// The start-position keys in an editor window: the editor playhead (the start marker) moves a
+/// bar or a grid step within the clip, as a ruler click would. While the transport plays
+/// (`playing_at` is where the clip plays now) the playhead jumps from there and the beat to
+/// seek to is returned.
+fn step_editor_start(
+    ctx: &egui::Context,
+    (bar_beats, grid_division): (f32, u32),
+    natural_length: f32,
+    playing_at: Option<f32>,
+    editor_playhead: &mut f32,
+) -> Option<f32> {
+    if ctx.egui_wants_keyboard_input() || quantize_dialog::is_open(ctx) {
+        return None;
+    }
+    let step = crate::actions::start_step(ctx, playing_at.is_none(), bar_beats, grid_division)?;
+    let from = playing_at.unwrap_or(*editor_playhead);
+    *editor_playhead = (from + step).clamp(0.0, natural_length);
+    playing_at.map(|_| *editor_playhead)
 }
 
 /// Draws the piano roll: pitch on rows, time on columns, its own snap

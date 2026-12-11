@@ -91,6 +91,7 @@ current binding, this file the Slimphonic defaults.
 | -------- | -------- |
 | Space | Play / stop the song from this clip's first placement |
 | Ctrl + Space | Play / stop just the notes in this clip |
+| , / . | Move the start position one bar left / right; Shift: one grid step |
 | Click a piano key | Play that note (or drum pad); drag to glide |
 
 ## Help

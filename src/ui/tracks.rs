@@ -55,6 +55,27 @@ use crate::{
     MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS, RULER_HEIGHT,
 };
 use actions::TracksPaneActions;
+
+/// The "+ Add" popup's fixed id, so Ctrl+T can open it from outside the pane.
+fn add_track_popup_id() -> egui::Id {
+    egui::Id::new("add_track_popup")
+}
+
+/// The kinds the "+ Add" popup offers.
+const ADD_TRACK_ROWS: usize = 7;
+
+/// Ctrl+T: opens the "+ Add" popup with its first row highlighted (Up / Down, Enter and Esc
+/// then act on it) and scrolls its row into view.
+pub(crate) fn open_add_track_popup(ctx: &egui::Context) {
+    let id = add_track_popup_id();
+    egui::Popup::open_id(ctx, id);
+    ctx.data_mut(|d| d.insert_temp(id.with("highlight"), (0usize, true)));
+}
+
+/// Whether the "+ Add" popup is open: it answers Up / Down and Esc before the Tracks keys.
+pub(crate) fn add_track_popup_open(ctx: &egui::Context) -> bool {
+    egui::Popup::is_id_open(ctx, add_track_popup_id())
+}
 pub(crate) use actions::{ClipMenu, LaneMenu};
 pub(crate) use automation_lane::{
     automation_instance_at, automation_instance_rect, automation_point_snap,
@@ -913,51 +934,63 @@ impl SlimphonicApp {
                                 crate::theme::palette().daw_accent,
                                 true,
                             );
-                            let popup_id = ui.make_persistent_id("add_track_popup");
+                            let popup_id = add_track_popup_id();
                             if response.clicked() {
                                 egui::Popup::toggle_id(ui.ctx(), popup_id);
                             }
-                            picker_popup(popup_id, &response, 160.0, |ui| {
+                            let highlight_id = popup_id.with("highlight");
+                            let shown = picker_popup(popup_id, &response, 160.0, |ui| {
+                                // (row, scroll the add row into view): set by Ctrl+T.
+                                let mut key_row: Option<(usize, bool)> =
+                                    ui.data(|d| d.get_temp(highlight_id));
+                                let (down, up, enter) = ui.input_mut(|i| {
+                                    let none = egui::Modifiers::NONE;
+                                    (
+                                        i.consume_key(none, egui::Key::ArrowDown),
+                                        i.consume_key(none, egui::Key::ArrowUp),
+                                        i.consume_key(none, egui::Key::Enter),
+                                    )
+                                });
+                                if let Some((at, scroll)) = &mut key_row {
+                                    *at = (*at + usize::from(down) + ADD_TRACK_ROWS - usize::from(up))
+                                        % ADD_TRACK_ROWS;
+                                    if std::mem::take(scroll) {
+                                        response.scroll_to_me(None);
+                                    }
+                                    let state = (*at, *scroll);
+                                    ui.data_mut(|d| d.insert_temp(highlight_id, state));
+                                }
                                 // A bare "+ Instrument track"; picking a plugin is the
                                 // empty track's name button's job.
-                                // not a pill: menu entry
-                                if ui.button("+ Instrument track").clicked() {
-                                    row.actions.new_track_slot =
-                                        Some(PickedInstrument::EmptyInstrument);
-                                }
-                                // not a pill: menu entry
-                                if ui.button("+ Samples track").clicked() {
-                                    row.actions.new_track_slot = Some(PickedInstrument::Sample);
-                                }
-                                // not a pill: menu entry
-                                if ui.button("+ Recording track").clicked() {
-                                    row.actions.new_track_slot = Some(PickedInstrument::Recording);
-                                }
-                                // not a pill: menu entry
-                                if ui.button("+ Automation track").clicked() {
-                                    row.actions.new_track_slot = Some(PickedInstrument::Automation);
-                                }
-                                // not a pill: menu entry
-                                if ui.button("+ Bus").clicked() {
-                                    row.actions.new_track_slot = Some(PickedInstrument::Bus);
-                                }
-                                if ui
+                                let kinds = [
+                                    ("+ Instrument track", PickedInstrument::EmptyInstrument, ""),
+                                    ("+ Samples track", PickedInstrument::Sample, ""),
+                                    ("+ Recording track", PickedInstrument::Recording, ""),
+                                    ("+ Automation track", PickedInstrument::Automation, ""),
+                                    ("+ Bus", PickedInstrument::Bus, ""),
+                                    ("+ Group", PickedInstrument::Group, "tracks.add_group"),
+                                    (
+                                        "+ Reference track",
+                                        PickedInstrument::Reference,
+                                        "tracks.add_reference",
+                                    ),
+                                ];
+                                for (i, (label, kind, hover)) in kinds.into_iter().enumerate() {
+                                    let marked = key_row.is_some_and(|(at, _)| at == i);
                                     // not a pill: menu entry
-                                    .button("+ Group")
-                                    .on_hover_text(texts::text("tracks.add_group"))
-                                    .clicked()
-                                {
-                                    row.actions.new_track_slot = Some(PickedInstrument::Group);
-                                }
-                                if ui
-                                    // not a pill: menu entry
-                                    .button("+ Reference track")
-                                    .on_hover_text(texts::text("tracks.add_reference"))
-                                    .clicked()
-                                {
-                                    row.actions.new_track_slot = Some(PickedInstrument::Reference);
+                                    let mut item = ui.add(egui::Button::new(label).selected(marked));
+                                    if !hover.is_empty() {
+                                        item = item.on_hover_text(texts::text(hover));
+                                    }
+                                    if item.clicked() || (enter && marked) {
+                                        row.actions.new_track_slot = Some(kind);
+                                        egui::Popup::close_id(ui.ctx(), popup_id);
+                                    }
                                 }
                             });
+                            if shown.is_none() {
+                                ui.data_mut(|d| d.remove_temp::<(usize, bool)>(highlight_id));
+                            }
                         });
 
                         #[cfg(test)]

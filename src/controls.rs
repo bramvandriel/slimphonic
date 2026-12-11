@@ -37,6 +37,21 @@ impl Modifier {
         }
     }
 
+    /// `mods` with this modifier let go.
+    pub(crate) fn without(self, mods: &egui::Modifiers) -> egui::Modifiers {
+        let mut rest = *mods;
+        match self {
+            Modifier::Shift => rest.shift = false,
+            Modifier::Ctrl => {
+                rest.ctrl = false;
+                rest.command = false;
+                rest.mac_cmd = false;
+            }
+            Modifier::Alt => rest.alt = false,
+        }
+        rest
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Modifier::Shift => "Shift",
@@ -525,17 +540,7 @@ impl Controls {
     /// Whether a cut (piano roll or Tracks) snaps: as `snap`, with the copy modifier (which repeats a cut) left
     /// out, so holding it (Alt bypasses snap on a reserving desktop) never unsnaps the cut.
     pub(crate) fn cut_snap(&self, snap_on: bool, mods: &egui::Modifiers) -> bool {
-        let mut rest = *mods;
-        match self.copy {
-            Modifier::Shift => rest.shift = false,
-            Modifier::Ctrl => {
-                rest.ctrl = false;
-                rest.command = false;
-                rest.mac_cmd = false;
-            }
-            Modifier::Alt => rest.alt = false,
-        }
-        self.snap(snap_on, &rest)
+        self.snap(snap_on, &self.copy.without(mods))
     }
 
     /// A knob or slider in fine steps.

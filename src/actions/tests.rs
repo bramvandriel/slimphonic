@@ -127,3 +127,23 @@ fn an_editor_row_naming_an_action_shows_its_current_chords() {
     let main = help_groups(&ctx, &[("Clips", &[("{rename}", "x")])], Window::Main);
     assert!(main[0].1.iter().any(|row| row.0 == "{rename}"));
 }
+
+#[test]
+fn the_start_keys_are_one_f1_row_naming_the_precision_modifier() {
+    let ctx = egui::Context::default();
+    let precision = crate::controls::current().precision().label();
+    const MAIN: crate::ui::ShortcutGroups = &[("Transport", &[])];
+    const ROLL: crate::ui::ShortcutGroups = &[("Playback", &[])];
+    for (window, groups) in [(Window::Main, MAIN), (Window::Roll, ROLL)] {
+        let groups = help_groups(&ctx, groups, window);
+        let row = groups[0]
+            .1
+            .iter()
+            .find(|r| r.0 == ", / .")
+            .expect("one row");
+        assert_eq!(
+            row.1,
+            format!("Move the start position one bar left / right; {precision}: one grid step")
+        );
+    }
+}
