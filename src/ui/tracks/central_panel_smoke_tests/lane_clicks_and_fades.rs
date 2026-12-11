@@ -598,35 +598,61 @@ fn the_eraser_skips_the_grip() {
 }
 
 #[test]
-fn clicking_the_strip_of_a_covered_clip_selects_it_and_moving_it_brings_it_to_the_top() {
+fn clicking_the_peek_of_a_buried_clip_selects_it_and_moving_it_brings_it_to_the_top() {
+    // The lower clip's top 3 px show above the upper one, whose box starts 5 px down.
+    for (below_top, buried) in [(3.0, true), (7.0, false)] {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let lower = app.tracks[2].sample_instances[0].id;
+            app.create_sample_instance(2, &path, 1.0);
+            let upper = app.tracks[2].sample_instances[1].id;
+            let (lane, x0, _) = sample_clip_box(&mut app, &ctx);
+            let spot = egui::pos2(x0 + 12.0, lane.top() + below_top);
+            click(&mut app, &ctx, spot);
+            let (_, sel) = app.selected_clip_instance().expect("selected");
+            let (owner, other) = if buried {
+                (lower, upper)
+            } else {
+                (upper, lower)
+            };
+            assert_eq!(sel.instance_id, owner, "{below_top} px down");
+            // Moving the buried one puts it on top; the top one stays there.
+            drag(&mut app, &ctx, spot, spot + egui::vec2(60.0, 0.0), 0.2);
+            let order: Vec<u64> = app.tracks[2]
+                .sample_instances
+                .iter()
+                .map(|c| c.id)
+                .collect();
+            assert_eq!(order, vec![other, owner]);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+}
+
+#[test]
+fn a_selected_buried_clip_with_the_same_edges_is_trimmed_not_the_one_above() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, path) = populated_app();
         let ctx = crate::fonts::context();
         let lower = app.tracks[2].sample_instances[0].id;
         app.create_sample_instance(2, &path, 1.0);
-        let upper = app.tracks[2].sample_instances[1].id;
-        let (lane, x0, _) = sample_clip_box(&mut app, &ctx);
-        // Off the middle: once selected, the semicircle sits there.
-        let strip = egui::pos2(x0 + 12.0, lane.bottom() - 2.0);
-        click(&mut app, &ctx, strip);
-        let (_, sel) = app.selected_clip_instance().expect("selected");
-        assert_eq!(
-            sel.instance_id, lower,
-            "the covered clip, not the one above"
-        );
-        // Moving it puts it on top.
-        drag(&mut app, &ctx, strip, strip + egui::vec2(60.0, 0.0), 0.2);
-        let order: Vec<u64> = app.tracks[2]
+        let (lane, x0, x1) = sample_clip_box(&mut app, &ctx);
+        click(&mut app, &ctx, egui::pos2(x0 + 12.0, lane.top() + 3.0));
+        let len = |app: &SlimphonicApp, i: usize| {
+            app.tracks[2].sample_instances[i].length_beats(&app.sample_library, &app.played_map())
+        };
+        let before = (len(&app, 0), len(&app, 1));
+        let edge = egui::pos2(x1 - 2.0, lane.center().y);
+        drag(&mut app, &ctx, edge, edge - egui::vec2(30.0, 0.0), 0.2);
+        let ids: Vec<u64> = app.tracks[2]
             .sample_instances
             .iter()
             .map(|c| c.id)
             .collect();
-        let starts: Vec<f32> = app.tracks[2]
-            .sample_instances
-            .iter()
-            .map(|c| c.start_beat)
-            .collect();
-        assert_eq!(order, vec![upper, lower], "{starts:?}");
+        let at = ids.iter().position(|&id| id == lower).expect("kept");
+        assert!(len(&app, at) < before.0, "the selected clip is trimmed");
+        assert_eq!(len(&app, 1 - at), before.1, "the other is not");
         let _ = std::fs::remove_file(path);
     });
 }

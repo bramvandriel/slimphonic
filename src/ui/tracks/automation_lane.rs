@@ -96,8 +96,28 @@ pub(crate) fn clip_box(lane: egui::Rect, x0: f32, x1: f32) -> egui::Rect {
     )
 }
 
+/// A sample clip's box on a lane where clips overlap: its top edge `STACK_STEP` lower per
+/// overlapping clip below it, its bottom edge `STACK_STEP` higher per clip above it
+/// (`clip_mix::stack_depths`), so a buried clip peeks out. A lane too short for the inset
+/// has no steps.
+pub(crate) fn stepped_clip_box(
+    lane: egui::Rect,
+    x0: f32,
+    x1: f32,
+    (below, above): (usize, usize),
+) -> egui::Rect {
+    let mut rect = clip_box(lane, x0, x1);
+    if lane.height() >= CLIP_INSET_MIN_LANE_HEIGHT {
+        rect.min.y += STACK_STEP * below as f32;
+        rect.max.y -= STACK_STEP * above as f32;
+    }
+    rect
+}
+
 /// Below this lane height a clip box is not inset (see [`clip_box`]).
 const CLIP_INSET_MIN_LANE_HEIGHT: f32 = 12.0;
+/// How far an overlapping clip's edge steps per clip (see [`stepped_clip_box`]).
+const STACK_STEP: f32 = 3.0;
 
 /// A placed automation instance's on-screen box within `lane_rect`, or
 /// `None` if it's scrolled entirely out of view -- shared by `draw_lane`'s

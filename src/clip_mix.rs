@@ -44,6 +44,8 @@ pub(crate) const MIN_GAIN_DB: f32 = -96.0;
 pub(crate) const MAX_GAIN_DB: f32 = 24.0;
 /// Two edges closer than this are the same edge (float noise from beats to seconds).
 const EDGE_EPS_SECS: f64 = 1e-9;
+/// The most steps an overlapping clip's drawing takes on either side.
+const MAX_STACK_STEPS: usize = 2;
 
 /// One edge's fade: `manual_secs` `None` is an automatic length and `tension` `None` an
 /// automatic curve (only `resolve_clips` produces either).
@@ -242,6 +244,22 @@ pub(crate) struct ResolvedClip {
     pub covered_beats: Vec<(f64, f64)>,
     /// A clip above plays at full level over the whole clip: silent, kept.
     pub fully_covered: bool,
+}
+
+/// How many clips an overlapping stack steps a clip in the drawing, per clip of `resolved`:
+/// `(below, above)`, the overlapping clips under it and over it, each capped at
+/// [`MAX_STACK_STEPS`].
+pub(crate) fn stack_depths(resolved: &[ResolvedClip]) -> Vec<(usize, usize)> {
+    let mut depths = vec![(0, 0); resolved.len()];
+    for (i, clip) in resolved.iter().enumerate() {
+        depths[i].1 = clip.above.len().min(MAX_STACK_STEPS);
+        for overlap in &clip.above {
+            if let Some(below) = depths.get_mut(overlap.index) {
+                below.0 = (below.0 + 1).min(MAX_STACK_STEPS);
+            }
+        }
+    }
+    depths
 }
 
 struct Span {
@@ -646,6 +664,37 @@ mod tests {
 
     fn frame(secs: f64) -> i64 {
         (secs * f64::from(RATE)).round() as i64
+    }
+
+    #[test]
+    fn the_stack_depths_count_overlapping_clips_below_and_above_up_to_two_each() {
+        // (clips as (start, length) bottom first, depths as (below, above) each)
+        let cases = [
+            (vec![(0.0, 4.0), (4.0, 4.0)], vec![(0, 0), (0, 0)]),
+            (vec![(0.0, 4.0), (0.0, 4.0)], vec![(0, 1), (1, 0)]),
+            (
+                vec![(0.0, 4.0), (1.0, 4.0), (2.0, 4.0)],
+                vec![(0, 2), (1, 1), (2, 0)],
+            ),
+            (
+                vec![(0.0, 8.0), (0.0, 8.0), (0.0, 8.0), (0.0, 8.0)],
+                vec![(0, 2), (1, 2), (2, 1), (2, 0)],
+            ),
+            // A partial overlap counts, and a clip over two disjoint ones is two deep.
+            (
+                vec![(0.0, 2.0), (3.0, 2.0), (1.0, 3.0)],
+                vec![(0, 1), (0, 1), (2, 0)],
+            ),
+        ];
+        for (clips, depths) in cases {
+            let inputs: Vec<ClipInput> = clips
+                .iter()
+                .zip(1..)
+                .map(|(&(start, len), id)| clip(id, start, len))
+                .collect();
+            let resolved = resolve_clips(&inputs, &mix(false));
+            assert_eq!(stack_depths(&resolved), depths, "{clips:?}");
+        }
     }
 
     #[test]
