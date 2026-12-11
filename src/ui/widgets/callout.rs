@@ -59,14 +59,22 @@ fn room(ui: &egui::Ui) -> egui::Vec2 {
 /// The close X of a popup too big to fit its window.
 fn close_x(ui: &mut egui::Ui) -> egui::Response {
     let size = egui::vec2(PILL_HEIGHT, PILL_HEIGHT);
-    let accent = theme::palette().daw_accent;
-    pill_painted(ui, size, false, accent, true, |painter, rect, color| {
-        let arm = rect.shrink(rect.height() * 0.3);
-        // line, not a border: the strokes of the X
-        let stroke = egui::Stroke::new(1.5_f32, color);
-        painter.line_segment([arm.left_top(), arm.right_bottom()], stroke);
-        painter.line_segment([arm.left_bottom(), arm.right_top()], stroke);
-    })
+    let accent = ui.visuals().selection.bg_fill;
+    pill_core(
+        ui,
+        size,
+        PillStyle::PANEL,
+        PillLit::Off,
+        accent,
+        true,
+        |painter, rect, color| {
+            let arm = rect.shrink(rect.height() * 0.3);
+            // line, not a border: the strokes of the X
+            let stroke = egui::Stroke::new(1.5_f32, color);
+            painter.line_segment([arm.left_top(), arm.right_bottom()], stroke);
+            painter.line_segment([arm.left_bottom(), arm.right_top()], stroke);
+        },
+    )
 }
 
 /// The mark showing `text`, `salt` telling this callout from another in the same `ui`. True
@@ -92,7 +100,7 @@ pub(crate) fn callout(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 glyph,
-                font,
+                font.clone(),
                 color,
             );
         }
@@ -104,30 +112,26 @@ pub(crate) fn callout(
         ),
     }
     let room = room(ui);
-    let text_height = |ui: &egui::Ui| {
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let galley = ui.painter().layout(text.to_owned(), font, color, room.x);
-        galley.size().y
-    };
-    let big = text_height(ui) > room.y;
+    let big = ui
+        .painter()
+        .layout(text.to_owned(), font, color, room.x)
+        .size()
+        .y
+        > room.y;
     if !open {
         response.clone().on_hover_ui(|ui| {
             ui.set_max_width(room.x);
-            if big {
-                // A tooltip cannot scroll: show the rows that fit, cut with an ellipsis.
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let rows = (room.y / ui.fonts_mut(|f| f.row_height(&font))).floor() as usize;
-                let mut job = egui::text::LayoutJob::simple(
-                    text.to_owned(),
-                    font,
-                    ui.visuals().text_color(),
-                    room.x,
-                );
-                job.wrap.max_rows = rows.saturating_sub(1).max(1);
-                ui.label(job);
-            } else {
-                ui.label(text);
-            }
+            // A tooltip cannot scroll: show the rows that fit, cut with an ellipsis.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let rows = (room.y / ui.fonts_mut(|f| f.row_height(&font))).floor() as usize;
+            let mut job = egui::text::LayoutJob::simple(
+                text.to_owned(),
+                font,
+                ui.visuals().text_color(),
+                room.x,
+            );
+            job.wrap.max_rows = rows.saturating_sub(1).max(1);
+            ui.label(job);
         });
     }
     let mut closed = false;

@@ -240,19 +240,15 @@ pub(crate) fn draw_view(
         // end of the widest knob row (the row's own width, so the measured size stays one).
         let columns = view.knobs.len().max(view.second_row.len()) as f32;
         let gap = ui.spacing().item_spacing.x;
-        let spare = columns * (COLUMN_WIDTH + gap) - gap - ui.min_rect().width() - gap;
-        let size = egui::vec2(spare.max(0.0), super::widgets::PILL_HEIGHT);
-        ui.allocate_ui_with_layout(
-            size,
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                callout(
-                    ui,
-                    (salt, "credits"),
-                    CalloutKind::Info,
-                    &Sound::all_credits(),
-                )
-            },
+        let mark = super::widgets::callout_size(ui, CalloutKind::Info).x;
+        ui.add_space(
+            (columns * (COLUMN_WIDTH + gap) - gap - ui.min_rect().width() - gap - mark).max(0.0),
+        );
+        callout(
+            ui,
+            (salt, "credits"),
+            CalloutKind::Info,
+            &Sound::all_credits(),
         );
     });
     ui.add_space(4.0);
