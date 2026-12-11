@@ -911,9 +911,14 @@ impl SlimphonicApp {
             .enumerate()
             .map(|(i, n)| written_note(i as u64 + 1, n))
             .collect();
+        // The new performance is on, so the source's effective bypass is kept as the flag.
+        let skips_midi_effects = source.bypasses_midi_effects();
+        // The source's clip-bound automation lanes come along as cloned: over the whole new
+        // clip, ignoring a trim (a known edge, as for Print).
         let id = self.clone_midi_clip_with(source_id, notes, (0.0, 0.0), name)?;
         let clip = self.midi_library.iter_mut().find(|c| c.id == id)?;
         clip.performance = performance;
+        clip.skips_midi_effects = skips_midi_effects;
         clip.generator = None;
         Some(id)
     }
@@ -1219,7 +1224,7 @@ mod print;
 mod generator_tests;
 
 #[cfg(test)]
-mod print_tests;
+pub(crate) mod print_tests;
 
 #[cfg(test)]
 mod destination_tests;

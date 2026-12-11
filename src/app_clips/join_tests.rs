@@ -1,167 +1,115 @@
-//! Ctrl+J on MIDI clips: what the song plays is the same after the join, the new clip is a
-//! plain one over the span, one undo step per key press.
+//! Ctrl+J on MIDI clips: the song plays the same notes after a join, the new clip is a plain
+//! one over the span, one undo step per key press.
 
 use super::SelectedClipInstance;
+use crate::app_midi::print_tests::{assert_same_sound, every_section, note, published};
+use crate::audio::CurvedNote;
 use crate::clip_placement::PlacementLength;
-use crate::midi_clip::{MidiClip, MidiNote};
+use crate::midi_clip::MidiClip;
 use crate::midi_generator::GeneratorKind;
 use crate::{ClipKind, SlimphonicApp};
 
-/// One placed clip: notes as (pitch, start, length), loop markers, trim, a pinned length, its
-/// start on the lane and the velocity offset of its performance.
-struct Part {
-    notes: &'static [(u8, f32, f32)],
-    loop_markers: (f32, f32),
-    trim: f32,
-    length: Option<f32>,
-    at: f32,
-    velocity_offset: i8,
+/// A clip's placement: start, trim and a pinned length.
+type At = (f32, f32, Option<f32>);
+
+/// A clip "Bass" of notes (pitch, start, length) and loop markers.
+fn bass(notes: &[(u8, f32, f32)], loop_markers: (f32, f32)) -> MidiClip {
+    let mut clip = MidiClip::new(0, "Bass".into());
+    clip.next_note_id = notes.len() as u64 + 1;
+    *clip.notes_mut() = (1..)
+        .zip(notes)
+        .map(|(id, &(pitch, start, length))| note(id, pitch, start, length, 90))
+        .collect();
+    clip.set_loop_markers(loop_markers.0, loop_markers.1);
+    clip
 }
 
-const PLAIN: Part = Part {
-    notes: &[(60, 0.0, 1.0), (64, 2.0, 1.0)],
-    loop_markers: (0.0, 0.0),
-    trim: 0.0,
-    length: None,
-    at: 0.0,
-    velocity_offset: 0,
-};
-
-/// Places `parts` on `track` (each its own library clip, the first named "Bass") and selects
-/// them; returns the instance ids.
-fn place(app: &mut SlimphonicApp, track: usize, parts: &[Part]) -> Vec<u64> {
-    let mut ids = Vec::new();
-    for (i, p) in parts.iter().enumerate() {
-        let clip_id = 100 + (track * 10 + i) as u64;
-        let mut clip = MidiClip::new(clip_id, if i == 0 { "Bass" } else { "Other" }.into());
-        let notes: Vec<MidiNote> = p
-            .notes
-            .iter()
-            .enumerate()
-            .map(|(n, &(pitch, start_beat, length_beats))| MidiNote {
-                id: n as u64 + 1,
-                note: pitch,
-                start_beat,
-                length_beats,
-                velocity: 90,
-                release_velocity: 64,
-                expressions: Vec::new(),
-            })
-            .collect();
-        clip.next_note_id = notes.len() as u64 + 1;
-        *clip.notes_mut() = notes;
-        clip.set_loop_markers(p.loop_markers.0, p.loop_markers.1);
-        clip.performance.velocity.offset = p.velocity_offset;
-        app.midi_library.push(clip);
-        app.create_midi_instance(track, clip_id, p.at);
-        let inst = app.tracks[track].midi_instances.last_mut().unwrap();
-        inst.placement.trim_start = p.trim;
-        if let Some(length) = p.length {
-            inst.placement.length = PlacementLength::Pinned(length);
-        }
-        ids.push(inst.id);
-    }
-    ids
+fn riff() -> MidiClip {
+    bass(&[(60, 0.0, 1.0), (64, 2.0, 1.0)], (0.0, 0.0))
 }
 
-fn select(app: &mut SlimphonicApp, track: usize, ids: &[u64]) {
+/// Puts `clip` in the library and its placement on `track`, selected.
+fn place(app: &mut SlimphonicApp, track: usize, mut clip: MidiClip, (at, trim, length): At) {
+    clip.id = 100 + app.midi_library.len() as u64;
+    let id = clip.id;
+    app.midi_library.push(clip);
+    app.create_midi_instance(track, id, at);
     let track_id = app.tracks[track].id;
-    let all: Vec<_> = ids
-        .iter()
-        .map(|&id| SelectedClipInstance::on_track(track_id, ClipKind::Midi, id))
-        .collect();
-    app.clip_selection.extend(all);
+    let inst = app.tracks[track].midi_instances.last_mut().unwrap();
+    inst.placement.trim_start = trim;
+    inst.placement.length = length.map_or(inst.placement.length, PlacementLength::Pinned);
+    let selected = SelectedClipInstance::on_track(track_id, ClipKind::Midi, inst.id);
+    app.clip_selection.extend([selected]);
 }
 
-/// What the lane plays, as (pitch, start, length, velocity), in song order.
-fn played(app: &SlimphonicApp, track: usize) -> Vec<(u8, f32, f32, u8)> {
-    app.publish_midi_notes(app.time_sig().bar_beats());
-    let mut notes: Vec<_> = app.tracks[track]
-        .track
-        .published_curved_notes()
-        .iter()
-        .map(|c| {
-            let n = c.note;
-            (n.note, n.start_beat, n.length_beats, n.velocity)
-        })
-        .collect();
-    notes.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-    notes
-}
-
-/// The lane's instances as (start, length).
 fn lane(app: &SlimphonicApp, track: usize) -> Vec<(f32, f32)> {
     let bar = app.time_sig().bar_beats();
-    app.tracks[track]
-        .midi_instances
-        .iter()
+    let lane = &app.tracks[track].midi_instances;
+    lane.iter()
         .map(|i| (i.start_beat, i.effective_length(&app.midi_library, bar)))
         .collect()
 }
 
+fn played(app: &SlimphonicApp, track: usize) -> Vec<CurvedNote> {
+    let mut notes = published(app, track);
+    notes.sort_by(|a, b| {
+        (a.note.start_beat.total_cmp(&b.note.start_beat)).then(a.note.note.cmp(&b.note.note))
+    });
+    notes
+}
+
 #[test]
 fn a_join_plays_the_notes_the_song_played_and_lies_over_the_span() {
-    let cut = Part {
-        trim: 1.0,
-        length: Some(2.0),
-        at: 2.0,
-        notes: &[(60, 0.5, 2.0), (67, 1.5, 1.0)],
-        ..PLAIN
+    let generator = {
+        let mut app = SlimphonicApp::for_test();
+        app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
+        app.midi_library.pop().unwrap()
     };
-    let looped = Part {
-        loop_markers: (0.0, 2.0),
-        length: Some(6.0),
-        ..PLAIN
-    };
-    let cases: [(&str, Vec<Part>, (f32, f32)); 5] = [
+    let mut swung = riff();
+    every_section(&mut swung.performance);
+    let cut = bass(&[(60, 0.5, 2.0), (67, 1.5, 1.0)], (0.0, 0.0));
+    let looped = bass(&[(60, 0.0, 1.0), (64, 1.0, 1.0)], (0.0, 2.0));
+    let cases: [(&str, [(MidiClip, At); 2]); 6] = [
         (
             "two clips with a gap",
-            vec![PLAIN, Part { at: 8.0, ..PLAIN }],
-            (0.0, 12.0),
+            [(riff(), (0.0, 0.0, None)), (riff(), (8.0, 0.0, None))],
         ),
         (
             "a trimmed clip's cut note is shortened",
-            vec![cut, Part { at: 6.0, ..PLAIN }],
-            (2.0, 8.0),
+            [(cut, (2.0, 1.0, Some(2.0))), (riff(), (6.0, 0.0, None))],
         ),
         (
             "a looped clip's repeats",
-            vec![looped, Part { at: 6.0, ..PLAIN }],
-            (0.0, 10.0),
+            [(looped, (0.0, 0.0, Some(6.0))), (riff(), (6.0, 0.0, None))],
         ),
         (
             "overlapping clips keep every note",
-            vec![PLAIN, Part { at: 1.0, ..PLAIN }],
-            (0.0, 5.0),
+            [(riff(), (0.0, 0.0, None)), (riff(), (1.0, 0.0, None))],
         ),
         (
-            "a performance's offset is in the notes",
-            vec![
-                Part {
-                    velocity_offset: 10,
-                    ..PLAIN
-                },
-                Part { at: 8.0, ..PLAIN },
-            ],
-            (0.0, 12.0),
+            "swing and humanise are in the notes, applied once",
+            [(swung, (0.0, 0.0, None)), (riff(), (8.0, 0.0, None))],
+        ),
+        (
+            "a generator clip's rendered notes",
+            [(generator, (0.0, 0.0, None)), (riff(), (8.0, 0.0, None))],
         ),
     ];
-    for (name, parts, span) in cases {
+    for (name, parts) in cases {
         let mut app = SlimphonicApp::for_test();
         let track = app.add_empty_instrument_track();
-        let ids = place(&mut app, track, &parts);
-        select(&mut app, track, &ids);
-        let before = played(&app, track);
-        assert!(!before.is_empty(), "{name}");
+        for (clip, at) in parts {
+            place(&mut app, track, clip, at);
+        }
+        let (before, old) = (played(&app, track), lane(&app, track));
+        let end = old.iter().map(|(s, l)| s + l).fold(0.0, f32::max);
+        let start = old.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+        assert!(before.len() > 2, "{name}");
 
         assert!(app.join_selected_clips(), "{name}");
 
-        assert_eq!(played(&app, track), before, "{name}: the same sound");
-        assert_eq!(
-            lane(&app, track),
-            vec![span],
-            "{name}: one clip over the span"
-        );
+        assert_same_sound(&before, &played(&app, track));
+        assert_eq!(lane(&app, track), [(start, end - start)], "{name}");
     }
 }
 
@@ -169,86 +117,57 @@ fn a_join_plays_the_notes_the_song_played_and_lies_over_the_span() {
 fn the_joined_clip_is_plain_and_neutral_named_after_the_first_and_the_old_clips_stay() {
     let mut app = SlimphonicApp::for_test();
     let track = app.add_empty_instrument_track();
-    let generator = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
-    app.midi_library
-        .iter_mut()
-        .find(|c| c.id == generator)
-        .unwrap()
-        .name = "Bass".into();
-    app.create_midi_instance(track, generator, 0.0);
-    let mut ids = vec![app.tracks[track].midi_instances[0].id];
-    ids.extend(place(&mut app, track, &[Part { at: 8.0, ..PLAIN }]));
-    select(&mut app, track, &ids);
-    let before = played(&app, track);
-    let libraries = app.midi_library.len();
+    let mut first = riff();
+    first.skips_midi_effects = true;
+    first.performance.velocity.offset = 10;
+    first.set_loop_markers(0.0, 2.0);
+    place(&mut app, track, first, (0.0, 0.0, None));
+    place(&mut app, track, riff(), (8.0, 0.0, None));
 
     app.join_selected_clips();
 
-    assert_eq!(played(&app, track), before);
     let joined = app.tracks[track].midi_instances[0].midi_id;
     let clip = app.midi_library.iter().find(|c| c.id == joined).unwrap();
     assert_eq!(clip.name, "Bass joined");
     assert!(clip.generator.is_none() && clip.loop_region().is_none());
-    assert!(clip.performance.velocity.offset == 0 && clip.performance.is_neutral());
-    assert_eq!(app.midi_library.len(), libraries + 1, "the old clips stay");
+    assert!(clip.performance.is_neutral() && clip.performance.velocity.offset == 0);
+    assert!(clip.bypasses_midi_effects(), "the first clip's choice");
+    assert_eq!(app.midi_library.len(), 3, "the old clips stay");
     let inst = app.tracks[track].midi_instances[0].id;
-    assert_eq!(
-        app.clip_selection.iter().copied().collect::<Vec<_>>(),
-        vec![SelectedClipInstance::on_track(
-            app.tracks[track].id,
-            ClipKind::Midi,
-            inst
-        )]
-    );
+    let selected = SelectedClipInstance::on_track(app.tracks[track].id, ClipKind::Midi, inst);
+    assert!(app.clip_selection.iter().eq([&selected]));
 }
 
 #[test]
-fn two_tracks_make_two_joins_in_one_undo_step_and_a_lone_clip_changes_nothing() {
+fn two_tracks_make_two_joins_in_one_undo_step_and_a_lone_or_frozen_clip_changes_nothing() {
     let mut app = SlimphonicApp::for_test();
-    let (a, b, c) = (
-        app.add_empty_instrument_track(),
-        app.add_empty_instrument_track(),
-        app.add_empty_instrument_track(),
-    );
-    for track in [a, b] {
-        let ids = place(&mut app, track, &[PLAIN, Part { at: 4.0, ..PLAIN }]);
-        select(&mut app, track, &ids);
+    let [a, b, lone, frozen] = std::array::from_fn(|_| app.add_empty_instrument_track());
+    for track in [a, b, frozen] {
+        place(&mut app, track, riff(), (0.0, 0.0, None));
+        place(&mut app, track, riff(), (4.0, 0.0, None));
     }
-    let ids = place(&mut app, c, &[PLAIN]);
-    select(&mut app, c, &ids);
+    place(&mut app, lone, riff(), (0.0, 0.0, None));
+    app.tracks[frozen].frozen = Some(crate::Frozen::stub());
+    let counts =
+        |app: &SlimphonicApp| [a, b, lone, frozen].map(|t| app.tracks[t].midi_instances.len());
     let depth = app.undo.undo_stack.len();
 
+    assert!(
+        !app.join_selected_clips(),
+        "a frozen track refuses the key press"
+    );
+    assert_eq!(
+        (counts(&app), app.undo.undo_stack.len()),
+        ([2, 2, 1, 2], depth)
+    );
+
+    app.tracks[frozen].frozen = None;
     assert!(app.join_selected_clips());
-
-    assert_eq!(app.undo.undo_stack.len(), depth + 1);
-    assert_eq!(app.clip_selection.iter().count(), 2);
     assert_eq!(
-        [a, b, c].map(|t| app.tracks[t].midi_instances.len()),
-        [1, 1, 1]
+        (counts(&app), app.undo.undo_stack.len()),
+        ([1, 1, 1, 1], depth + 1)
     );
+    assert_eq!(app.clip_selection.iter().count(), 3);
     app.undo();
-    assert_eq!(
-        [a, b, c].map(|t| app.tracks[t].midi_instances.len()),
-        [2, 2, 1]
-    );
-
-    let mut lone = SlimphonicApp::for_test();
-    let track = lone.add_empty_instrument_track();
-    let ids = place(&mut lone, track, &[PLAIN]);
-    select(&mut lone, track, &ids);
-    let depth = lone.undo.undo_stack.len();
-    assert!(!lone.join_selected_clips());
-    assert_eq!(lone.undo.undo_stack.len(), depth);
-}
-
-#[test]
-fn a_frozen_track_refuses_the_join() {
-    let mut app = SlimphonicApp::for_test();
-    let track = app.add_empty_instrument_track();
-    let ids = place(&mut app, track, &[PLAIN, Part { at: 4.0, ..PLAIN }]);
-    select(&mut app, track, &ids);
-    app.tracks[track].frozen = Some(crate::Frozen::stub());
-
-    assert!(!app.join_selected_clips());
-    assert_eq!(app.tracks[track].midi_instances.len(), 2);
+    assert_eq!(counts(&app), [2, 2, 1, 2]);
 }

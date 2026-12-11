@@ -13,7 +13,13 @@ use crate::midi_performance::{self, Performance};
 /// end beat (an ulp of a beat under 1,024 is at most 6.1e-5).
 const LENGTH_ROUNDING: f32 = 1e-4;
 
-fn note(id: u64, pitch: u8, start_beat: f32, length_beats: f32, velocity: u8) -> MidiNote {
+pub(crate) fn note(
+    id: u64,
+    pitch: u8,
+    start_beat: f32,
+    length_beats: f32,
+    velocity: u8,
+) -> MidiNote {
     MidiNote {
         id,
         note: pitch,
@@ -63,7 +69,7 @@ fn song_notes() -> Vec<MidiNote> {
 }
 
 /// Every section on, with Velocity's Range off 100 % so the centre matters.
-fn every_section(performance: &mut Performance) {
+pub(crate) fn every_section(performance: &mut Performance) {
     performance.chance.chance = 70;
     performance.chance.skew = 30;
     performance.arp.pattern = Some(arp_patterns::Pattern::Up);
@@ -140,7 +146,7 @@ impl Rig {
     }
 }
 
-fn published(app: &SlimphonicApp, track: usize) -> Vec<CurvedNote> {
+pub(crate) fn published(app: &SlimphonicApp, track: usize) -> Vec<CurvedNote> {
     app.publish_midi_notes(app.time_sig().bar_beats());
     app.tracks[track].track.published_curved_notes()
 }
@@ -156,7 +162,7 @@ fn curve(points: &[ExpressionPoint]) -> &[ExpressionPoint] {
 
 /// The same notes, in the same order: every value equal, the length within
 /// [`LENGTH_ROUNDING`]. Returns the largest length difference.
-fn assert_same_sound(before: &[CurvedNote], after: &[CurvedNote]) -> f32 {
+pub(crate) fn assert_same_sound(before: &[CurvedNote], after: &[CurvedNote]) -> f32 {
     assert_eq!(before.len(), after.len(), "as many notes");
     let mut worst = 0.0f32;
     for (i, (a, b)) in before.iter().zip(after).enumerate() {

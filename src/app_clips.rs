@@ -1118,23 +1118,14 @@ impl SlimphonicApp {
             .collect();
         played.sort_by(|a, b| a.offset.total_cmp(&b.offset));
         let new_clip = self.new_plain_clip(first_clip, &played, "joined")?;
-        let bypass = self
-            .midi_library
-            .iter()
-            .find(|c| c.id == first_clip)?
-            .bypasses_midi_effects();
-        self.midi_library
-            .iter_mut()
-            .find(|c| c.id == new_clip)?
-            .skips_midi_effects = bypass;
-        for &id in ids {
-            self.remove_midi_instance(track_idx, id);
-        }
         let placed = self.place_clip(
             &LaneOwner::Track(track_idx),
             crate::ClipRef::Midi(new_clip),
             start,
         )?;
+        for &id in ids {
+            self.remove_midi_instance(track_idx, id);
+        }
         let instance = self.tracks[track_idx]
             .midi_instances
             .iter_mut()
