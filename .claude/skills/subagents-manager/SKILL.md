@@ -66,9 +66,11 @@ in this order, and keep the whole brief under about a page:
 - **Goal**, one sentence, in the user's terms.
 - **Mechanism**: what is wrong or missing and why, as you verified it.
 - **Change**: each file with the line range and what to do there. Name the primitive to extend
-  (the function, the struct, the test helper) and say "no second mechanism". A unit that needs a
-  user-visible wording Bram has not approved (a title and an F1 row count too) waits for him:
-  ask, and build units that need no wording meanwhile.
+  (the function, the struct, the test helper) and say "no second mechanism". A
+  user-visible wording (a title and an F1 row count too) is Bram's: give the brief his approved
+  text to the letter. When he is away and none is approved, the manager proposes the text in
+  the brief (agents never invent one); it is built, merged and kept on a "wordings to confirm"
+  list for him (Bram, 2026-12-11).
 - **Line budget**: production and tests apart; the report is compared with it. A unit that must
   come out smaller says so, with "stop when half the budget is spent and report what costs the
   lines".
