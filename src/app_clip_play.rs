@@ -172,8 +172,9 @@ impl SlimphonicApp {
     /// content beat `beat`. An audition and a MIDI-only clip play restart their cursor there
     /// (held notes released, as `start_clip_play` begins with none); the song, or a
     /// song-driven clip play, seeks like a Tracks ruler click but leaves the start position
-    /// alone. A beat the placement does not play moves nothing.
-    pub(crate) fn seek_editor_to(&mut self, clip_id: u64, beat: f32) {
+    /// alone. `song` is where the clip's placement plays `beat`, if it does (for the song itself); a
+    /// song-driven clip play given a beat outside its placement goes on MIDI only.
+    pub(crate) fn seek_editor_to(&mut self, clip_id: u64, beat: f32, song: Option<f32>) {
         let now = self.ui_time;
         if let Some(p) = self
             .clip_preview
@@ -187,37 +188,32 @@ impl SlimphonicApp {
             return;
         }
         if let Some(play) = self.clip_play.as_mut().filter(|p| p.clip_id == clip_id) {
-            let song = play.time.content_to_song(beat);
-            if !(play.range.0..play.range.1).contains(&beat)
-                || (song.is_none() && play.mode == ClipPlayMode::SongDriven)
-            {
+            if !(play.range.0..play.range.1).contains(&beat) {
                 return;
             }
-            release_all(&play.handles, &mut play.sounding);
-            play.cursor = beat;
-            play.fired_to = beat - EPS;
-            play.last_time = now;
-            match song {
-                Some(song) if play.mode == ClipPlayMode::MidiOnly => self.enter_song_driven(song),
-                Some(song) => self.seek_transport(song),
-                None => {}
+            // Stop puts the editor's playhead back at the start cursor: the click.
+            play.start_cursor = beat;
+            let song = play.time.content_to_song(beat);
+            match (song, play.mode) {
+                (Some(song), ClipPlayMode::SongDriven) => self.seek_transport(song),
+                (None, ClipPlayMode::SongDriven) => self.park_midi_only(beat),
+                (song, ClipPlayMode::MidiOnly) => {
+                    release_all(&play.handles, &mut play.sounding);
+                    play.cursor = beat;
+                    play.fired_to = beat - EPS;
+                    play.last_time = now;
+                    if let Some(song) = song {
+                        self.enter_song_driven(song);
+                    }
+                }
             }
             return;
         }
-        if !self.playing {
+        // Another clip's window while a clip play runs has no say over the song.
+        if !self.playing || self.clip_play.is_some() {
             return;
         }
-        let time = ClipTime::resolve(
-            &self.tracks,
-            &self.midi_library,
-            clip_id,
-            self.midi_library
-                .iter()
-                .find(|c| c.id == clip_id)
-                .and_then(|c| c.editor_instance),
-            self.bar_beats(),
-        );
-        if let Some(song) = time.content_to_song(beat) {
+        if let Some(song) = song {
             self.seek_transport(song);
         }
     }
@@ -381,18 +377,26 @@ impl SlimphonicApp {
             }
             return;
         }
-        let Some((_, span_end)) = play.span else {
-            return;
-        };
         let hi = play
             .range
             .1
             .min(play.time.audible().map_or(play.range.1, |a| a.1));
+        self.park_midi_only(hi);
+    }
+
+    /// A song-driven clip play goes on MIDI only with its cursor at `cursor`: the song stops
+    /// with its playhead exactly on the span's end and the instruments reset.
+    fn park_midi_only(&mut self, cursor: f32) {
+        let Some(play) = &mut self.clip_play else {
+            return;
+        };
+        let Some((_, span_end)) = play.span else {
+            return;
+        };
         play.mode = ClipPlayMode::MidiOnly;
-        play.cursor = hi;
-        play.fired_to = hi - EPS;
+        play.cursor = cursor;
+        play.fired_to = cursor - EPS;
         play.last_time = self.ui_time;
-        // Instruments reset, the playhead exactly on the end.
         self.stop_transport_at(span_end);
     }
 
@@ -666,7 +670,7 @@ mod tests {
         app.begin_playing();
         let start = app.transport_start.start_beat;
 
-        app.seek_editor_to(clip, 1.0);
+        app.seek_editor_to(clip, 1.0, Some(9.0));
         assert_eq!(app.playhead_beats, 9.0);
         assert_eq!(app.transport_start.start_beat, start);
     }
@@ -681,12 +685,46 @@ mod tests {
         app.step_clip_play(&ctx);
         assert_eq!(sounding(&app), vec![60]);
 
-        app.seek_editor_to(clip, 10.0);
+        app.seek_editor_to(clip, 10.0, None);
         let play = app.clip_play.as_ref().unwrap();
         assert_eq!((play.cursor, play.mode), (10.0, ClipPlayMode::MidiOnly));
         assert!(sounding(&app).is_empty(), "held notes let go");
         assert_eq!(app.playhead_beats, 0.0);
         assert!(!app.playing);
+    }
+
+    #[test]
+    fn a_ruler_seek_during_a_song_driven_clip_play_follows_its_own_clip_only_and_stop_keeps_the_click(
+    ) {
+        // (click on the other clip, beat, song beat, mode, the song playhead, the editor
+        // playhead after Stop)
+        let rows = [
+            (true, 1.0, Some(17.0), ClipPlayMode::SongDriven, 0.0, 0.0),
+            (false, 6.0, None, ClipPlayMode::MidiOnly, 4.0, 6.0),
+            (false, 2.0, Some(2.0), ClipPlayMode::SongDriven, 2.0, 2.0),
+        ];
+        for (other, beat, song, mode, engine, editor) in rows {
+            let (mut app, _driver, _ctx) = app_on_fake();
+            let clip = placed_clip(&mut app, &[0.0], 0.0, PlacementLength::Pinned(4.0));
+            let b = placed_clip(&mut app, &[0.0], 16.0, PlacementLength::FollowsClip);
+            set_range(&mut app, clip, Some((0.0, 8.0)));
+            app.toggle_clip_play(clip);
+            assert_eq!(
+                app.clip_play.as_ref().unwrap().mode,
+                ClipPlayMode::SongDriven
+            );
+
+            app.seek_editor_to(if other { b } else { clip }, beat, song);
+            let play = app.clip_play.as_ref().unwrap();
+            assert_eq!(play.mode, mode, "{beat}");
+            assert_eq!(app.playhead_beats, engine, "{beat}");
+            if mode == ClipPlayMode::MidiOnly {
+                assert_eq!(play.cursor, beat);
+            }
+            app.stop_clip_play();
+            let held = app.midi_library.iter().find(|c| c.id == clip).unwrap();
+            assert_eq!(held.editor_playhead, editor, "{beat}");
+        }
     }
 
     #[test]
