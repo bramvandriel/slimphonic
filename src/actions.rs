@@ -295,8 +295,11 @@ pub(crate) fn help_groups(
             .collect();
         chords.join(" / ")
     };
+    // Only the editor panels name actions in braces: the main list's `{rename}` is a control
+    // scheme gesture (`controls::shortcut_keys`), not the Rename action.
     let fill = |k: &str| {
         k.strip_prefix('{')
+            .filter(|_| matches!(window, Window::Editor))
             .and_then(|k| k.strip_suffix('}'))
             .and_then(|id| ROWS.iter().find(|r| r.id == id))
             .map_or(k.to_owned(), |r| shown(r.action))

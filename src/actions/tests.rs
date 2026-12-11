@@ -123,4 +123,7 @@ fn an_editor_row_naming_an_action_shows_its_current_chords() {
     let rows = &help_groups(&ctx, GROUPS, Window::Editor)[0].1;
     assert_eq!(rows[0].0, "F5");
     assert_eq!(rows[1].0, "Esc");
+    // The main window's braces are control-scheme gestures, left for `controls::shortcut_keys`.
+    let main = help_groups(&ctx, &[("Clips", &[("{rename}", "x")])], Window::Main);
+    assert!(main[0].1.iter().any(|row| row.0 == "{rename}"));
 }
