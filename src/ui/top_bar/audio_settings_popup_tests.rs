@@ -32,11 +32,11 @@ fn the_cpu_popup_stays_a_sane_width_with_the_threads_rows() {
     });
 }
 
-/// The fixed popup width is about 66 characters of the body font; the long real-time summary
-/// wraps inside it instead of widening it (StyleGuideAndTips.md section 1), and its separator
-/// glyphs must render.
+/// The popup is a fixed width, about 66 characters of the body font, whatever its rows hold
+/// (this summary is short: the wrapping itself is egui's), and the summary's separator glyphs
+/// must render.
 #[test]
-fn realtime_row_wraps_inside_the_fixed_audio_popup_width() {
+fn the_audio_popup_is_a_fixed_width_and_the_realtime_glyphs_render() {
     let ctx = crate::fonts::context();
     let mut app = SlimphonicApp::new(ctx.clone(), None, None);
     app.dialogs.audio_settings_popup_open = true;

@@ -1544,8 +1544,10 @@ impl SlimphonicApp {
                 })
                 .clone();
             ui.separator();
-            ui.label(output_text);
-            ui.separator();
+            if !output_text.is_empty() {
+                ui.label(output_text);
+                ui.separator();
+            }
             egui::Grid::new("audio_settings_status_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 let rt = crate::rt_priority::rt_status();
                 let mut rt_hover = texts::text("audio.realtime").to_string();
