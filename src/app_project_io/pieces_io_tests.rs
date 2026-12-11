@@ -1298,6 +1298,7 @@ fn a_track_deleted_while_playing_and_undone_keeps_its_state_through_a_prune() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_linked_track_folder_is_never_swept() {
     crate::settings::with_temp_config_home(|| {
@@ -1313,6 +1314,7 @@ fn a_linked_track_folder_is_never_swept() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_track_whose_sound_piece_is_a_link_keeps_its_state_files() {
     crate::settings::with_temp_config_home(|| {

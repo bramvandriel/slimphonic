@@ -7,6 +7,7 @@ use crate::app_state::ProjectHome;
 use crate::project::pieces::{self, is_project_dir};
 use crate::InstrumentKind;
 use eframe::egui;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use test_tmp::{snapshot, TestDir};
 
@@ -24,6 +25,7 @@ impl Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = std::fs::set_permissions(self.0.path(), std::fs::Permissions::from_mode(0o755));
     }
 }
@@ -222,6 +224,7 @@ fn a_folder_project_is_marked_saved_by_the_full_autosave_as_before() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_pack_keeps_the_old_package_and_the_song_changed() {
     crate::settings::with_temp_config_home(|| {
@@ -697,6 +700,7 @@ fn an_unsaved_change_and_a_crash_leave_the_working_folder() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_pack_never_lets_the_folder_go() {
     crate::settings::with_temp_config_home(|| {
@@ -1250,6 +1254,7 @@ fn a_failed_save_as_package_leaves_the_session_marker_as_it_was() {
     });
 }
 
+#[cfg(unix)]
 /// A Save whose pack fails because the folder beside the package is read-only; `None` when the
 /// mode bits do not bind (running as root).
 fn failed_save(app: &mut SlimphonicApp, place: &Place) -> Option<String> {
@@ -1271,6 +1276,7 @@ fn song_with_a_take(app: &mut SlimphonicApp) -> PathBuf {
     take
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_save_or_pack_deletes_no_take() {
     crate::settings::with_temp_config_home(|| {
@@ -1317,6 +1323,7 @@ fn a_failed_save_or_pack_deletes_no_take() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_pack_leaves_the_working_folders_serial_equal_to_the_packages() {
     crate::settings::with_temp_config_home(|| {
@@ -1342,6 +1349,7 @@ fn a_failed_pack_leaves_the_working_folders_serial_equal_to_the_packages() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn after_a_failed_save_and_a_crash_the_package_opens_and_continues_in_the_working_folder() {
     crate::settings::with_temp_config_home(|| {

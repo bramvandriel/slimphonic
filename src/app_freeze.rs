@@ -2252,6 +2252,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&first);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_save_as_leaves_the_frozen_audio_where_it_was() {
         use std::os::unix::fs::PermissionsExt;

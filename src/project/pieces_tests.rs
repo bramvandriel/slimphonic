@@ -730,6 +730,7 @@ fn a_content_named_file_is_written_once_and_named_by_its_hash() {
     assert_ne!(other, name);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_machine_key_is_the_same_before_and_after_the_folder_exists() {
     crate::settings::with_temp_config_home(|| {

@@ -1463,7 +1463,6 @@ fn an_absent_pattern_round_trips() {
 fn app_whose_save_as_fails(
     outside: &test_tmp::TestDir,
 ) -> Option<(SlimphonicApp, PathBuf, PathBuf, PathBuf)> {
-    use std::os::unix::fs::PermissionsExt;
     let mut app = SlimphonicApp::for_test();
     // The failing file is in a folder the save owns (the download staging): a copy that fails
     // there fails the save, where one outside it is only a warning.
@@ -1489,15 +1488,26 @@ fn app_whose_save_as_fails(
     app.create_sample_instance(idx, &good, 0.0);
     app.create_sample_instance(idx, &bad, 2.0);
     app.save.samples = crate::project::SamplesChoice::Collect;
-    std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+    set_mode(&bad, 0o000);
     std::fs::File::open(&bad)
         .is_err()
         .then_some((app, good, bad, pad))
 }
 
+/// Takes a file's read bit away (or gives it back). Windows has no mode bits: the tests that
+/// need it see the file still readable and return, as they do for a root user.
+fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
 fn make_readable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    set_mode(path, 0o644);
 }
 
 fn instrument_sample(app: &SlimphonicApp) -> Option<PathBuf> {
@@ -1558,10 +1568,7 @@ fn a_save_as_from_a_saved_song_only_warns_when_a_frozen_render_cannot_be_copied(
         std::fs::create_dir_all(&app.freeze.dir).unwrap();
         let render_file = app.freeze.dir.join(&name);
         std::fs::write(&render_file, b"render").unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&render_file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        }
+        set_mode(&render_file, 0o000);
         // A root user can read it anyway: nothing to fail.
         if std::fs::File::open(&render_file).is_ok() {
             return;
@@ -1743,7 +1750,6 @@ fn a_save_as_empties_undo_and_redo() {
 #[test]
 fn a_failed_save_as_still_keeps_the_as_opened_version_on_the_next_save() {
     crate::settings::with_temp_config_home(|| {
-        use std::os::unix::fs::PermissionsExt;
         let home = empty_dir("versioned_home");
         let mut first = SlimphonicApp::for_test();
         first
@@ -1758,7 +1764,7 @@ fn a_failed_save_as_still_keeps_the_as_opened_version_on_the_next_save() {
         assert!(!opened.save.autosave.versioned_open);
         let idx = opened.add_track(InstrumentKind::Recording);
         opened.create_sample_instance(idx, &bad, 0.0);
-        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        set_mode(&bad, 0o000);
         if std::fs::File::open(&bad).is_ok() {
             return;
         }
@@ -1797,10 +1803,7 @@ fn a_frozen_render_that_cannot_be_copied_fails_the_save_as() {
         let dir = empty_dir("frozen_copy_fails");
         // Unreadable, so the copy fails while the file exists (a root user can read it anyway).
         let render_file = app.freeze.dir.join(&name);
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&render_file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        }
+        set_mode(&render_file, 0o000);
         if std::fs::File::open(&render_file).is_ok() {
             app.discard_unsaved_home();
             return;
@@ -1831,8 +1834,7 @@ fn collecting_song() -> (SlimphonicApp, TestDir) {
 /// Makes `file` unreadable, so a copy of it fails (false running as root, which reads it
 /// anyway: the test returns).
 fn make_unreadable(file: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    set_mode(file, 0o000);
     std::fs::File::open(file).is_err()
 }
 

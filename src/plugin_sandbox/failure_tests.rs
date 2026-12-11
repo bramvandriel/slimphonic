@@ -15,6 +15,7 @@ use crate::plugin_gui::{NativeGui, PluginFailure};
 use crate::plugin_source::{Instantiated, PluginSource};
 use crate::{AnyPluginInfo, SlimphonicApp};
 use eframe::egui;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
