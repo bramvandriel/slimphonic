@@ -197,6 +197,30 @@ pub(crate) fn l_knob_column_width() -> f32 {
     KnobSize::L.px() * L_KNOB_COLUMN_FACTOR
 }
 
+/// A large knob under its label for the control named `param` (none when `c` has no such
+/// control), hover text `help`.
+pub(crate) fn large_param_knob(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    param: &str,
+    salt: impl std::hash::Hash,
+    format: KnobFormat,
+    help: &str,
+) {
+    if let Some(ctrl) = effects::find_control(c, param) {
+        labeled_knob_control_sized(
+            ui,
+            param,
+            salt,
+            ctrl,
+            KnobSize::L,
+            format,
+            L_KNOB_COLUMN_FACTOR,
+        )
+        .on_hover_text(crate::texts::text(help));
+    }
+}
+
 /// A small frequency knob's column: fits "High Cut" and its "20.0 kHz" readout.
 const CUT_KNOB_WIDTH_FACTOR: f32 = 3.7;
 

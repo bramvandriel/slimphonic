@@ -1184,8 +1184,9 @@ order. **Sweep**: the live comb graph (|H| in dB, fixed -36..+36, on the EQ's lo
 and grid; the curve is `flanger::response`, sampled every 2 px plus the exact notch frequencies,
 at most 64) over Free/Sync (above Rate), then Manual (log, 0.1 to 15 ms), Depth and Rate. The curve
 follows the delay the plugin reports through `com.slimphonic.sweep` (`PluginReadouts::sweep_ms`,
-polled after each block, read by the panel outside any tap); without it, Manual. One handle sits
-at the first notch of Manual (x) and at Feedback (y, -95..+95 % over the graph's height): a drag
+polled after each block, read by the panel outside any tap); without it, Manual, also while the
+flanger sleeps or is bypassed, and a sandboxed flanger has no live readout and draws at Manual. One handle sits
+at 500 / Manual Hz (x: the first notch, a peak below zero Feedback) and at Feedback (y, -95..+95 % over the graph's height): a drag
 sets both as one undo step, a right-click resets both. **Feedback**: Feedback and Low cut (log,
 the lowest position reads Off) as label-left rows. **Out**: Width, the Tape pill, Mix. The window
 is fixed (`measure_panel_size`); the tapers are in `tapered_knob_format`.

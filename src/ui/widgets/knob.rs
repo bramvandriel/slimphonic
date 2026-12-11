@@ -1234,6 +1234,13 @@ mod frequency_knob_tests {
     }
 
     #[test]
+    fn a_frequency_knob_with_an_off_position_reads_off_below_it() {
+        let f = KnobFormat::FrequencyOff { off_below: 20.0 };
+        assert_eq!(f.display(19.0), "Off");
+        assert_eq!(f.display(100.0), "100 Hz");
+    }
+
+    #[test]
     fn typed_entry_accepts_hz_and_k_suffixes() {
         let f = KnobFormat::Frequency;
         assert_eq!(f.parse("2500", MIN, MAX), Some(2500.0));

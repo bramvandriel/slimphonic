@@ -60,6 +60,21 @@ const RATIO_DRAG_PIXELS_PER_UNIT: f32 = 6.0;
 /// The live level dot's radius on [`transfer_curve_graph`]'s curve.
 pub(crate) const LEVEL_DOT_RADIUS: f32 = 3.5;
 
+/// A graph handle's dot radius and grab radius, shared by every graph with a draggable handle.
+pub(crate) const HANDLE_RADIUS: f32 = 4.0;
+pub(crate) const HANDLE_GRAB: f32 = 14.0;
+
+/// A graph handle: a dot in `fill` with a 1 px `outline`.
+pub(crate) fn paint_handle(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    fill: egui::Color32,
+    outline: egui::Color32,
+) {
+    painter.circle_filled(pos, HANDLE_RADIUS, fill);
+    painter.circle_stroke(pos, HANDLE_RADIUS, egui::Stroke::new(1.0_f32, outline));
+}
+
 /// What a transfer-curve graph draws besides the curve and its handles.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct CurveMarks {
@@ -158,7 +173,7 @@ pub(crate) fn transfer_curve_graph(
         ui,
         id.with("handle"),
         rect,
-        14.0,
+        HANDLE_GRAB,
         [
             (TransferCurveHandle::Threshold, threshold_pos),
             (TransferCurveHandle::Ratio, ratio_pos),
@@ -212,10 +227,12 @@ pub(crate) fn transfer_curve_graph(
         ui.painter().circle_filled(pos, LEVEL_DOT_RADIUS, accent);
     }
     for (pos, weight) in [(threshold_pos, 1.0), (ratio_pos, 0.7)] {
-        ui.painter()
-            .circle_filled(pos, 4.0, accent.gamma_multiply(weight));
-        ui.painter()
-            .circle_stroke(pos, 4.0, egui::Stroke::new(1.0_f32, strong_text_color));
+        paint_handle(
+            ui.painter(),
+            pos,
+            accent.gamma_multiply(weight),
+            strong_text_color,
+        );
     }
 
     (changed, rect)

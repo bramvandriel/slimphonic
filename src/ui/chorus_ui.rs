@@ -15,10 +15,9 @@ use crate::effects::find_control as find;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
     control_pill_row, l_knob_column_width, label_knob_row_width, label_knob_row_with,
-    labeled_knob_control_sized, pane_horizontal_margins, panel_scroll_area, param_rate_control,
+    large_param_knob, pane_horizontal_margins, panel_scroll_area, param_rate_control,
     pill_width_tight, sync_pills, titled_pane, titled_pane_inner_width, KnobFormat, KnobSize,
-    LabelKnobRow, ParamRateLook, PillSpec, L_KNOB_COLUMN_FACTOR, PANEL_ROW_GAP, PERCENT_FORMAT,
-    PILL_SPACING,
+    LabelKnobRow, ParamRateLook, PillSpec, PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
 };
 use crate::effects;
 use crate::texts;
@@ -33,10 +32,21 @@ const HIGH_CUT_HELP: &str = "chorus.high_cut";
 const COLOUR_HELP: &str = "chorus.colour";
 const MIX_HELP: &str = "chorus.mix";
 
-pub(super) const RATE_FORMAT: KnobFormat = KnobFormat::LogRaw {
+const RATE_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 2,
     suffix: " Hz",
 };
+
+/// The Rate knob's look: Hz free, the chorus note values synced; the Flanger's Rate shares it.
+pub(super) fn rate_look() -> ParamRateLook {
+    ParamRateLook {
+        labels: note_values::CHORUS_LABELS,
+        free_format: RATE_FORMAT,
+        free_readout: |hz| format!("{hz:.2} Hz"),
+        size: KnobSize::L,
+        column_width: l_knob_column_width(),
+    }
+}
 
 /// The panes left to right: the order the plugin processes the signal.
 #[derive(Clone, Copy)]
@@ -96,26 +106,6 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
         .content_size
 }
 
-/// A large percent knob under its label, hover `help`.
-fn percent_knob(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    (param, salt, help): (&str, (usize, &str), &str),
-) {
-    if let Some(ctrl) = find(c, param) {
-        labeled_knob_control_sized(
-            ui,
-            param,
-            salt,
-            ctrl,
-            KnobSize::L,
-            PERCENT_FORMAT,
-            L_KNOB_COLUMN_FACTOR,
-        )
-        .on_hover_text(texts::text(help));
-    }
-}
-
 /// The Type pills spanning the three knob columns below, then Free/Sync over the Rate knob, then
 /// Rate (Hz free, a note division synced), Depth and Width.
 fn draw_chorus_pane(
@@ -147,17 +137,18 @@ fn draw_chorus_pane(
         sync_pills(ui, sync, l_knob_column_width());
         let synced = sync.value.get() >= 0.5;
         ui.horizontal(|ui| {
-            let look = ParamRateLook {
-                labels: note_values::CHORUS_LABELS,
-                free_format: RATE_FORMAT,
-                free_readout: |hz| format!("{hz:.2} Hz"),
-                size: KnobSize::L,
-                column_width: l_knob_column_width(),
-            };
-            param_rate_control(ui, (salt, "rate"), "Rate", rate, division, synced, &look)
-                .on_hover_text(texts::text(RATE_HELP));
-            percent_knob(ui, c, ("Depth", (salt, "depth"), DEPTH_HELP));
-            percent_knob(ui, c, ("Width", (salt, "width"), WIDTH_HELP));
+            param_rate_control(
+                ui,
+                (salt, "rate"),
+                "Rate",
+                rate,
+                division,
+                synced,
+                &rate_look(),
+            )
+            .on_hover_text(texts::text(RATE_HELP));
+            large_param_knob(ui, c, "Depth", (salt, "depth"), PERCENT_FORMAT, DEPTH_HELP);
+            large_param_knob(ui, c, "Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP);
         });
     })
     .0
@@ -220,7 +211,7 @@ fn draw_out_pane(
     min_height: f32,
 ) -> egui::Rect {
     titled_pane(ui, "Out", min_height, None, |ui| {
-        percent_knob(ui, c, ("Mix", (salt, "mix"), MIX_HELP));
+        large_param_knob(ui, c, "Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP);
     })
     .0
 }

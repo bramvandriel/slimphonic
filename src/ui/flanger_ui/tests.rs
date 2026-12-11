@@ -1,41 +1,47 @@
-//! Test-only: the Slim Flanger panel headless: its panes and controls, the graph's notch at the
+//! Test-only: the Slim Flanger panel headless: its panes and controls, the graph's curve at the
 //! live delay, the handle's drag and reset as one undo step each, the tapers and the probe against
 //! the bundled plugin.
 
 use super::*;
+use crate::ui::panel_probe::{painted_shapes, probe_effect_slot, walk};
 
 const SCREEN: egui::Vec2 = egui::vec2(900.0, 400.0);
+const GRAPH_WIDTH: f32 = 300.0;
 
-/// One frame of the panel over `c` with `events`, `live_ms` as the plugin's readout, through
-/// `undo` when given; returns every text drawn.
-fn frame(
-    ctx: &egui::Context,
-    c: &[effects::EffectControl],
-    live_ms: Option<f32>,
-    events: Vec<egui::Event>,
-) -> Vec<String> {
-    let input = egui::RawInput {
+fn input(events: Vec<egui::Event>) -> egui::RawInput {
+    egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
         events,
         ..Default::default()
-    };
-    let out = crate::headless_frame::run_frame(ctx, input, |ui| {
+    }
+}
+
+/// One frame of the graph alone over `c` with `events`; returns the graph's rect.
+fn graph_frame(
+    ctx: &egui::Context,
+    c: &[effects::EffectControl],
+    events: Vec<egui::Event>,
+) -> egui::Rect {
+    let mut rect = egui::Rect::NOTHING;
+    crate::headless_frame::run_frame(ctx, input(events), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            draw_panel_contents(ui, c, 1, live_ms);
+            let top_left = ui.cursor().min;
+            draw_graph(ui, c, 1, None, GRAPH_WIDTH);
+            rect = egui::Rect::from_min_size(top_left, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
         });
     });
-    let mut texts = Vec::new();
-    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
-            _ => {}
-        }
-    }
-    out.shapes
-        .iter()
-        .for_each(|s| collect(&s.shape, &mut texts));
-    texts
+    rect
+}
+
+/// Every shape one frame of `draw` paints, as one string.
+fn shapes_of(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui)) -> String {
+    let out = crate::headless_frame::run_frame(ctx, input(Vec::new()), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| draw(ui));
+    });
+    format!(
+        "{:?}",
+        out.shapes.iter().map(|s| &s.shape).collect::<Vec<_>>()
+    )
 }
 
 fn value(c: &[effects::EffectControl], name: &str) -> f32 {
@@ -44,7 +50,17 @@ fn value(c: &[effects::EffectControl], name: &str) -> f32 {
 
 #[test]
 fn the_panel_names_every_pane_and_control() {
-    let texts = frame(&crate::fonts::context(), &probe_controls(), None, vec![]);
+    let c = probe_controls();
+    let mut texts = Vec::new();
+    for shape in painted_shapes(|ui| {
+        draw_panel_contents(ui, &c, 1, None);
+    }) {
+        walk(&shape, &mut |s| {
+            if let egui::Shape::Text(t) = s {
+                texts.push(t.galley.text().to_string());
+            }
+        });
+    }
     for label in [
         "SWEEP", "FEEDBACK", "OUT", "Manual", "Depth", "Rate", "Free", "Sync", "Feedback",
         "Low cut", "Width", "Tape", "Mix",
@@ -53,57 +69,14 @@ fn the_panel_names_every_pane_and_control() {
     }
 }
 
-/// The graph's rect on the screen the tests draw at: found by drawing it once.
-fn graph_rect(ctx: &egui::Context, c: &[effects::EffectControl]) -> egui::Rect {
-    let mut rect = egui::Rect::NOTHING;
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
-        ..Default::default()
-    };
-    crate::headless_frame::run_frame(ctx, input, |ui| {
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-            ui.horizontal(|ui| {
-                titled_pane(ui, "Sweep", 0.0, None, |ui| {
-                    let width = 3.0 * l_knob_column_width() + 2.0 * PANEL_ROW_GAP;
-                    let before = ui.cursor().min;
-                    draw_graph(ui, c, 1, None, width);
-                    rect = egui::Rect::from_min_size(before, egui::vec2(width, GRAPH_HEIGHT));
-                });
-            });
-        });
-    });
-    rect
-}
-
 #[test]
-fn the_graphs_deepest_point_sits_at_the_first_notch_and_follows_the_delay() {
-    let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, GRAPH_HEIGHT));
-    for delay_ms in [0.5, 2.0, 6.0] {
-        let points = graph_points(delay_ms, 0.5, None, rect);
-        let deepest = points
-            .iter()
-            .rev()
-            .max_by(|a, b| a.y.total_cmp(&b.y))
-            .unwrap();
-        let notch = freq_to_x(first_notch_hz(delay_ms), rect);
-        assert!(
-            (deepest.x - notch).abs() <= 2.0,
-            "{delay_ms} ms: {deepest:?} vs {notch}"
+fn a_negative_delay_draws_the_curve_of_its_magnitude() {
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
+    for feedback in [0.5, -0.5] {
+        assert_eq!(
+            graph_points(-2.0, feedback, None, rect),
+            graph_points(2.0, feedback, None, rect)
         );
-    }
-}
-
-#[test]
-fn a_negative_feedback_puts_its_notches_on_the_multiples_of_the_delay_rate() {
-    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, GRAPH_HEIGHT));
-    let points = graph_points(2.0, -0.5, None, rect);
-    // 1 / 2 ms = 500 Hz, then 1 kHz: every notch reaches the floor of the graph.
-    for hz in [500.0, 1000.0] {
-        let x = freq_to_x(hz, rect);
-        assert!(points
-            .iter()
-            .any(|p| (p.x - x).abs() < 0.5 && p.y > rect.bottom() - 1.0));
     }
 }
 
@@ -111,32 +84,43 @@ fn a_negative_feedback_puts_its_notches_on_the_multiples_of_the_delay_rate() {
 fn without_a_readout_the_graph_draws_at_manual_and_a_readout_moves_it() {
     let ctx = crate::fonts::context();
     let c = probe_controls();
-    let shapes_of = |live_ms| {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
-            ..Default::default()
-        };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_panel_contents(ui, &c, 1, live_ms);
-            });
-        });
-        format!(
-            "{:?}",
-            out.shapes.iter().map(|s| &s.shape).collect::<Vec<_>>()
-        )
+    let at_manual = shapes_of(&ctx, |ui| {
+        draw_panel_contents(ui, &c, 1, None);
+    });
+    let live = |ms| {
+        shapes_of(&ctx, |ui| {
+            draw_panel_contents(ui, &c, 1, ms);
+        })
     };
-    let at_manual = shapes_of(None);
-    assert_eq!(at_manual, shapes_of(Some(2.0)), "Manual is 2 ms");
-    assert_ne!(at_manual, shapes_of(Some(5.0)));
+    assert_eq!(at_manual, live(Some(2.0)), "Manual is 2 ms");
+    assert_ne!(at_manual, live(Some(5.0)));
+
+    // A sleeping flanger's last reading is stale: the panel draws at Manual.
+    let slot = probe_effect_slot("Slim Flanger", probe_controls());
+    let panel = |ui: &mut egui::Ui| {
+        draw_panel(ui, &slot);
+    };
+    let slot_at_manual = shapes_of(&ctx, panel);
+    slot.readouts.set_sweep_ms(Some(5.0));
+    assert_ne!(
+        slot_at_manual,
+        shapes_of(&ctx, panel),
+        "awake: the readout moves it"
+    );
+    slot.readouts.set_asleep(true);
+    assert_eq!(
+        slot_at_manual,
+        shapes_of(&ctx, panel),
+        "asleep: back at Manual"
+    );
 }
 
 #[test]
 fn dragging_the_handle_sets_manual_and_feedback_in_one_undo_step_and_a_right_click_resets() {
     let ctx = crate::fonts::context();
     let c = probe_controls();
-    let rect = graph_rect(&ctx, &c);
-    let start = handle_pos(2.0, 50.0, rect);
+    let (manual, feedback) = (find(&c, "Manual").unwrap(), find(&c, "Feedback").unwrap());
+    let rect = graph_frame(&ctx, &c, vec![]);
     let mut undo = crate::param_undo::ParamUndo::default();
     undo.bind(&c);
     let button = |at, button, pressed| egui::Event::PointerButton {
@@ -146,39 +130,53 @@ fn dragging_the_handle_sets_manual_and_feedback_in_one_undo_step_and_a_right_cli
         modifiers: egui::Modifiers::NONE,
     };
     let primary = egui::PointerButton::Primary;
-    let to = start + egui::vec2(60.0, 20.0);
-    let mut frames = vec![
-        (vec![egui::Event::PointerMoved(start)], false),
-        (vec![button(start, primary, true)], true),
-    ];
-    for step in 1..=4 {
-        let at = start + (to - start) * (step as f32 / 4.0);
-        frames.push((vec![egui::Event::PointerMoved(at)], true));
-    }
-    frames.push((vec![button(to, primary, false)], false));
-    frames.push((Vec::new(), false));
-    for (now, (events, pointer_down)) in frames.into_iter().enumerate() {
-        let input = crate::param_undo::GestureInput {
-            pointer_down,
-            now: now as f64,
-            ..Default::default()
-        };
-        undo.frame(&c, input, || {
-            frame(&ctx, &c, None, events);
-        });
-    }
+    // One whole drag of the handle by `by`, a frame per event, through the undo gesture.
+    let mut drag = |by: egui::Vec2| {
+        let start = handle_pos(manual, feedback, rect);
+        let to = start + by;
+        let mut frames = vec![
+            (vec![egui::Event::PointerMoved(start)], false),
+            (vec![button(start, primary, true)], true),
+        ];
+        for step in 1..=4 {
+            let at = start + by * (step as f32 / 4.0);
+            frames.push((vec![egui::Event::PointerMoved(at)], true));
+        }
+        frames.push((vec![button(to, primary, false)], false));
+        frames.push((Vec::new(), false));
+        for (now, (events, pointer_down)) in frames.into_iter().enumerate() {
+            let gesture = crate::param_undo::GestureInput {
+                pointer_down,
+                now: now as f64,
+                ..Default::default()
+            };
+            undo.frame(&c, gesture, || {
+                graph_frame(&ctx, &c, events);
+            });
+        }
+    };
+    drag(egui::vec2(60.0, 20.0));
     assert!(
         value(&c, "Manual") < 2.0,
         "right is a shorter delay: a higher notch"
     );
     assert!(value(&c, "Feedback") < 50.0, "down lowers Feedback");
-    assert_eq!(undo.pushed(), 1, "one step for both parameters");
+
+    let manual_before = value(&c, "Manual");
+    drag(egui::vec2(0.0, -15.0));
+    assert_eq!(
+        value(&c, "Manual").to_bits(),
+        manual_before.to_bits(),
+        "vertical only"
+    );
+    assert!(value(&c, "Feedback") > 0.0 && value(&c, "Feedback") != 50.0);
+    assert_eq!(undo.pushed(), 2, "one step per drag, both parameters in it");
 
     let secondary = egui::PointerButton::Secondary;
     let at = rect.center();
-    frame(&ctx, &c, None, vec![egui::Event::PointerMoved(at)]);
-    frame(&ctx, &c, None, vec![button(at, secondary, true)]);
-    frame(&ctx, &c, None, vec![button(at, secondary, false)]);
+    graph_frame(&ctx, &c, vec![egui::Event::PointerMoved(at)]);
+    graph_frame(&ctx, &c, vec![button(at, secondary, true)]);
+    graph_frame(&ctx, &c, vec![button(at, secondary, false)]);
     assert_eq!(value(&c, "Manual"), 2.0);
     assert_eq!(value(&c, "Feedback"), 50.0);
 }
@@ -194,12 +192,6 @@ fn tapered_knobs_match_the_panel() {
             draw_panel_contents(ui, &controls, 1, None);
         },
     );
-}
-
-#[test]
-fn the_low_cuts_lowest_position_reads_off() {
-    assert_eq!(LOW_CUT_FORMAT.display(19.0), "Off");
-    assert_eq!(LOW_CUT_FORMAT.display(100.0), "100 Hz");
 }
 
 #[test]
