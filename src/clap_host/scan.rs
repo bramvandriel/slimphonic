@@ -135,7 +135,7 @@ impl ClapPluginInfo {
         }
         let kind = match self.kind() {
             HostedKind::Instrument => crate::texts::text("plugin_facts.clap_instrument"),
-            HostedKind::Effect => "CLAP",
+            HostedKind::Effect => crate::texts::text("plugin_facts.clap_effect"),
             HostedKind::MidiEffect => crate::texts::text("plugin_facts.clap_midi_effect"),
         };
         let categories: Vec<String> = self

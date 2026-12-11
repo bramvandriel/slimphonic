@@ -306,7 +306,11 @@ pub(super) fn draw_collapsed_lane(
     let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     let has_lane = !track.kind.is_bus_like() || row.midi_lanes.contains(&track.id);
     if has_lane {
-        draw_lane_contents(ui, 0, track, lane_rect, None, 0, row);
+        // A collapsed lane shows no take rows: a take heard on it ends, as on a fold.
+        let (_, hear_upkeep) = draw_lane_contents(ui, 0, track, lane_rect, None, 0, row);
+        if row.actions.hear_take.is_none() {
+            row.actions.hear_take = hear_upkeep;
+        }
     }
     lane_rect
 }

@@ -336,6 +336,7 @@
     "ladspa_name": "{maker} (LADSPA {label})",
     "ladspa_ports": "{inputs} in / {outputs} out, {controls} control{s}",
     "vst3_experimental": "(VST3, experimental)",
+    "clap_effect": "CLAP",
     "clap_instrument": "CLAP instrument",
     "clap_midi_effect": "CLAP MIDI effect"
   },
