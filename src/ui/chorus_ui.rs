@@ -33,7 +33,7 @@ const HIGH_CUT_HELP: &str = "chorus.high_cut";
 const COLOUR_HELP: &str = "chorus.colour";
 const MIX_HELP: &str = "chorus.mix";
 
-const RATE_FORMAT: KnobFormat = KnobFormat::LogRaw {
+pub(super) const RATE_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 2,
     suffix: " Hz",
 };

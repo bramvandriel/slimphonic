@@ -498,6 +498,10 @@ impl ClapEffect {
                     lingering: r.lingering,
                 }));
         }
+        if let Some(ext) = self.core.sweep_ext {
+            let ms = unsafe { ((*ext).get)(plugin_ptr) };
+            self.readouts.set_sweep_ms(Some(ms));
+        }
         if let Some(ext) = self.core.envelope_phase_ext {
             let mut reading = ClapEnvelopePhase::default();
             let ok = unsafe { ((*ext).get)(plugin_ptr, &mut reading) };

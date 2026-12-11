@@ -61,8 +61,8 @@ const TYPE_LABELS: [&str; 8] = [
 const CHANNEL_LABELS: [&str; 3] = ["Stereo", "Mid", "Side"];
 const SLOPE_LABELS: [&str; 5] = ["", "-12 dB/oct", "-24 dB/oct", "-36 dB/oct", "-48 dB/oct"];
 
-const FREQ_MIN_HZ: f32 = 20.0;
-const FREQ_MAX_HZ: f32 = 20_000.0;
+pub(in crate::ui) const FREQ_MIN_HZ: f32 = 20.0;
+pub(in crate::ui) const FREQ_MAX_HZ: f32 = 20_000.0;
 /// The graph's gain axis; the plugin clamps every gain param to it.
 const GAIN_MIN_DB: f32 = -16.0;
 const GAIN_MAX_DB: f32 = 16.0;
@@ -393,7 +393,7 @@ pub(in crate::ui) fn draw_freq_grid(
     }
 }
 
-fn x_to_freq(x: f32, rect: egui::Rect) -> f32 {
+pub(in crate::ui) fn x_to_freq(x: f32, rect: egui::Rect) -> f32 {
     let t = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
     10f32.powf(FREQ_MIN_HZ.log10() + t * (FREQ_MAX_HZ.log10() - FREQ_MIN_HZ.log10()))
 }

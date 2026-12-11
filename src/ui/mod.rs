@@ -24,6 +24,7 @@ pub(crate) mod editor_profile;
 pub(crate) mod effects_ui;
 pub(crate) mod export_ui;
 mod file_browser;
+mod flanger_ui;
 mod gate_ui;
 pub(crate) mod generator_ui;
 pub(crate) mod groovebox_ui;

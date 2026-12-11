@@ -125,6 +125,7 @@ pub enum BundledEffectKind {
     Saturation,
     TransientShaper,
     Chorus,
+    Flanger,
     StereoImager,
     /// The one MIDI effect here: no audio, so no tap and no wet/dry.
     Arpeggiatore,
@@ -135,7 +136,7 @@ pub enum BundledEffectKind {
 }
 
 impl BundledEffectKind {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::ParametricEq,
         Self::Delay,
         Self::Reverb,
@@ -146,6 +147,7 @@ impl BundledEffectKind {
         Self::Saturation,
         Self::TransientShaper,
         Self::Chorus,
+        Self::Flanger,
         Self::StereoImager,
         Self::Arpeggiatore,
         Self::Zuiver,
@@ -164,6 +166,7 @@ impl BundledEffectKind {
             Self::Saturation => crate::BUNDLED_SATURATION_ID,
             Self::TransientShaper => crate::BUNDLED_TRANSIENT_SHAPER_ID,
             Self::Chorus => crate::BUNDLED_CHORUS_ID,
+            Self::Flanger => crate::BUNDLED_FLANGER_ID,
             Self::StereoImager => crate::BUNDLED_STEREO_IMAGER_ID,
             Self::Arpeggiatore => crate::BUNDLED_ARPEGGIATORE_ID,
             Self::Zuiver => crate::BUNDLED_ZUIVER_ID,
@@ -188,7 +191,12 @@ impl BundledEffectKind {
                 Some(TapLayout::Mono)
             }
             // The Arpeggiatore's audio is silence: nothing to analyse; Zuiver's panel shows notes.
-            Self::Delay | Self::Reverb | Self::Chorus | Self::Arpeggiatore | Self::Zuiver => None,
+            Self::Delay
+            | Self::Reverb
+            | Self::Chorus
+            | Self::Flanger
+            | Self::Arpeggiatore
+            | Self::Zuiver => None,
         }
     }
 }

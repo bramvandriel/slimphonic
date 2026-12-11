@@ -1172,6 +1172,36 @@ mod arpeggiatore_hosting_tests {
     }
 }
 
+mod flanger_hosting_tests {
+    use super::*;
+
+    /// The sweep extension is polled after each block into `PluginReadouts::sweep_ms`: nothing
+    /// before a block, the left delay in ms (Manual's 2 ms at Depth 0) after one.
+    #[test]
+    fn the_hosted_flanger_publishes_its_live_delay_after_a_block() {
+        let info = super::bundled("slimphonic_flanger", "flanger.clap");
+        let (mut effect, controls) = instantiate(&info, 48_000, 512).expect("it hosts");
+        let readouts = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("a real ClapEffect")
+            .readouts();
+        assert_eq!(readouts.sweep_ms(), None);
+        crate::effects::find_control(&controls, "Depth")
+            .unwrap()
+            .value
+            .set(0.0);
+        let mut block = vec![0.1f32; 512 * 2];
+        crate::audio_role::run_as_audio_role(|| {
+            for _ in 0..4 {
+                effect.process(&mut block, 2, 48_000);
+            }
+        });
+        let ms = readouts.sweep_ms().expect("polled after process");
+        assert!((ms - 2.0).abs() < 0.05, "{ms} ms at Manual 2 ms, Depth 0");
+    }
+}
+
 /// Hosts the bundled Slim Piano through the real path: its three sound sets are the committed
 /// `sounds/` folders beside its plugin folder, found from the committed binary.
 #[cfg(test)]

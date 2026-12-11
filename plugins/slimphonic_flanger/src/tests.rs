@@ -376,3 +376,29 @@ fn output_after_a_slept_gap_equals_the_never_slept_render() {
     assert!(diff < 1e-5, "{diff}");
     assert!(slept.iter().any(|s| s.abs() > 0.01));
 }
+
+/// `com.slimphonic.sweep` serves the left delay after a block: inside the sweep's range, and
+/// moving over time at Depth above 0.
+#[test]
+fn the_sweep_extension_serves_the_live_delay() {
+    let p = plugin();
+    let ext = unsafe { p.extension::<ClapPluginSweep>(CLAP_EXT_SWEEP) }.expect("offered");
+    let read = || unsafe { (ext.get)(p.ptr()) };
+    let events = at_start(&[(PARAM_MANUAL, 4.0), (PARAM_DEPTH, 100.0), (PARAM_RATE, 2.0)]);
+    let x = noise(21, 24_000);
+    let mut seen = Vec::new();
+    render_with(&p, &x, &events, &every(2400, x.len()), |_, _| {
+        seen.push(read())
+    });
+    seen.push(read());
+    // Manual 4 ms, Depth 100 %: k = 4, so 1 ms to 16 ms.
+    assert!(
+        seen.iter().skip(1).all(|ms| (0.9..=16.1).contains(ms)),
+        "{seen:?}"
+    );
+    let (min, max) = seen
+        .iter()
+        .skip(2)
+        .fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    assert!(max - min > 1.0, "the delay moves: {seen:?}");
+}

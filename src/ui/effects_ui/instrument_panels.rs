@@ -122,6 +122,9 @@ pub(crate) fn panel_knob_formats(
             (_, Some(effects::BundledEffectKind::Chorus)) => {
                 super::super::chorus_ui::tapered_knob_format(name)
             }
+            (_, Some(effects::BundledEffectKind::Flanger)) => {
+                super::super::flanger_ui::tapered_knob_format(name)
+            }
             (_, Some(effects::BundledEffectKind::StereoImager)) => {
                 super::super::stereo_imager_ui::tapered_knob_format(name)
             }

@@ -750,6 +750,15 @@
     "colour": "Colour: soft saturation and darkening of the chorused signal only.",
     "mix": "Mix: 50 % is the full chorus; 100 % is the chorused signal alone, for a send."
   },
+  "flanger": {
+    "manual": "Where the comb sits: the centre of the sweep",
+    "depth": "How far the sweep moves; at 0 the comb stands still",
+    "feedback": "Resonance of the comb; below zero it turns hollow",
+    "low_cut": "Keeps the bass out of the effect",
+    "width": "Sweeps left and right apart",
+    "tape": "Through-zero: the sweep crosses the dry signal, as two tape machines did",
+    "graph": "Drag: left and right Manual, up and down Feedback"
+  },
   "delay": {
     "ping_pong": "Echoes bounce left and right, starting on the side with more feedback"
   },

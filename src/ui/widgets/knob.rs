@@ -51,6 +51,10 @@ pub(crate) enum KnobFormat {
     /// equal rotation per octave, shown as Hz/kHz, typed back as "2.5k".
     /// The standard for every such knob -- see `Taper::Log`.
     Frequency,
+    /// `Frequency`, but a value under `off_below` reads "Off" (a cut with a bypass position).
+    FrequencyOff {
+        off_below: f32,
+    },
     /// A stepped knob showing the whole number itself (unison voices,
     /// semitones). Makes the knob stepped: see `knob_control_ui`.
     Steps {
@@ -147,6 +151,8 @@ impl KnobFormat {
             KnobFormat::StepLabels(labels) => step_label(labels, value).to_string(),
             KnobFormat::Steps { suffix } => format!("{:.0}{suffix}", value.floor()),
             KnobFormat::Frequency => format_frequency(value),
+            KnobFormat::FrequencyOff { off_below } if value < off_below => "Off".to_string(),
+            KnobFormat::FrequencyOff { .. } => format_frequency(value),
             KnobFormat::Mapped { show, .. } => show(value),
             KnobFormat::Pan { centre, half_range } => {
                 match pan_percent(value, centre, half_range) {
@@ -162,7 +168,9 @@ impl KnobFormat {
     /// automation pass turns the knob the same way.
     pub(crate) fn taper(self) -> Taper {
         match self {
-            KnobFormat::Frequency | KnobFormat::LogRaw { .. } => Taper::Log,
+            KnobFormat::Frequency | KnobFormat::FrequencyOff { .. } | KnobFormat::LogRaw { .. } => {
+                Taper::Log
+            }
             KnobFormat::SecondsFromMs | KnobFormat::EaseRaw { .. } => Taper::AdsrTime,
             _ => Taper::Linear,
         }
@@ -189,7 +197,7 @@ impl KnobFormat {
             // Typing a name back in isn't supported — manual entry falls
             // back to the plain step number.
             KnobFormat::StepLabels(_) | KnobFormat::Steps { .. } => format!("{:.0}", value.floor()),
-            KnobFormat::Frequency => format!("{value:.0}"),
+            KnobFormat::Frequency | KnobFormat::FrequencyOff { .. } => format!("{value:.0}"),
             KnobFormat::Mapped { number, .. } => number(value),
             KnobFormat::Pan { centre, half_range } => {
                 match pan_percent(value, centre, half_range) {
@@ -203,7 +211,7 @@ impl KnobFormat {
     /// Parses typed text (in this format's display unit) back to the raw
     /// value, clamped to `[min, max]`; unparsable text leaves it untouched.
     fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
-        if let KnobFormat::Frequency = self {
+        if let KnobFormat::Frequency | KnobFormat::FrequencyOff { .. } = self {
             return parse_frequency(text).map(|hz| hz.clamp(min, max));
         }
         if let KnobFormat::Pan { centre, half_range } = self {
@@ -224,7 +232,8 @@ impl KnobFormat {
             | KnobFormat::Pan { .. }
             | KnobFormat::StepLabels(_)
             | KnobFormat::Steps { .. }
-            | KnobFormat::Frequency => typed,
+            | KnobFormat::Frequency
+            | KnobFormat::FrequencyOff { .. } => typed,
         };
         Some(raw.clamp(min, max))
     }

@@ -214,6 +214,8 @@ pub struct PluginReadouts {
     /// built before they existed leaves them at the struct's defaults).
     input_level_db: AtomicF32Opt,
     makeup_db: AtomicF32Opt,
+    /// The Flanger's left delay in ms after the last block; `None` without the sweep extension.
+    sweep_ms: AtomicF32Opt,
     /// A cyclic envelope's phase and cycle length in samples, as the
     /// plugin last reported them; `None` without the envelope-phase
     /// extension (stored as NaN). Audio thread only: the GUI reads the
@@ -875,6 +877,14 @@ impl PluginReadouts {
 
     pub fn set_makeup_db(&self, v: Option<f32>) {
         self.makeup_db.set(v);
+    }
+
+    pub fn sweep_ms(&self) -> Option<f32> {
+        self.sweep_ms.get()
+    }
+
+    pub fn set_sweep_ms(&self, v: Option<f32>) {
+        self.sweep_ms.set(v);
     }
 
     /// The envelope's phase as of the end of one block, paired with that

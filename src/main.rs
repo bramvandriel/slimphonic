@@ -632,6 +632,7 @@ const BUNDLED_WUMMSGEBER_ID: &str = plugin_library::bundled_id("slimphonic_wumms
 const BUNDLED_SATURATION_ID: &str = plugin_library::bundled_id("slimphonic_saturation");
 const BUNDLED_TRANSIENT_SHAPER_ID: &str = plugin_library::bundled_id("slimphonic_transient_shaper");
 const BUNDLED_CHORUS_ID: &str = plugin_library::bundled_id("slimphonic_chorus");
+const BUNDLED_FLANGER_ID: &str = plugin_library::bundled_id("slimphonic_flanger");
 const BUNDLED_STEREO_IMAGER_ID: &str = plugin_library::bundled_id("slimphonic_stereo_imager");
 const BUNDLED_METER_BRIDGE_ID: &str = plugin_library::bundled_id("slimphonic_meter_bridge");
 const BUNDLED_ZUIVER_ID: &str = plugin_library::bundled_id("slimphonic_zuiver");

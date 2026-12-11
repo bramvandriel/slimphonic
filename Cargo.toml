@@ -62,6 +62,8 @@ stereo = { path = "crates/stereo" }
 sfz = { path = "crates/sfz" }
 idf = { path = "crates/idf" }
 dynamics_core = { path = "crates/dynamics_core" }
+# The comb's `response`, so the Flanger panel's graph and the sound cannot disagree.
+flanger = { path = "crates/flanger" }
 curve = { path = "crates/curve" }
 wummsgeber_core = { path = "crates/wummsgeber_core" }
 waveshaping = { path = "crates/waveshaping" }

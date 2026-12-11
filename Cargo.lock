@@ -1041,6 +1041,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
+name = "flanger"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "delay_line",
+ "mix_law",
+ "smoothing",
+ "sweep_clock",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1858,6 +1869,10 @@ dependencies = [
  "adler2",
  "simd-adler32",
 ]
+
+[[package]]
+name = "mix_law"
+version = "0.1.0"
 
 [[package]]
 name = "moxcms"
@@ -3043,6 +3058,7 @@ dependencies = [
  "eframe",
  "egui",
  "fft",
+ "flanger",
  "idf",
  "image",
  "libc",
@@ -3221,6 +3237,10 @@ name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
+
+[[package]]
+name = "sweep_clock"
+version = "0.1.0"
 
 [[package]]
 name = "swing"

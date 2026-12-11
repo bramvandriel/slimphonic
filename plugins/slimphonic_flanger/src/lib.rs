@@ -66,6 +66,8 @@ struct Shared {
     /// `clap.tail`'s answer, worked out at `activate` and by every block.
     tail: TailCell,
     render: RenderMode,
+    /// The left delay in ms after the last block, for `com.slimphonic.sweep`.
+    sweep_ms: AtomicF32,
 }
 
 impl PluginRender for Shared {
@@ -266,6 +268,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         params: std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32)),
         tail: TailCell::default(),
         render: RenderMode::default(),
+        sweep_ms: AtomicF32::new(PARAM_SPECS[PARAM_MANUAL as usize].default as f32),
     };
     Instance::new(host, shared, AudioState::new(48_000.0))
 }
@@ -348,6 +351,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 inst.process_segment(shared, f.start, seg_l, seg_r);
             }
         }
+        shared.sweep_ms.set(inst.flanger.left_delay_ms());
         shared.tail.set(inst.tail(shared));
         CLAP_PROCESS_TAIL
     })
@@ -366,6 +370,14 @@ static TAIL_EXT: ClapPluginTail = Plugin::tail_ext();
 static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
+// com.slimphonic.sweep: the live delay, for the panel's comb graph
+
+unsafe extern "C" fn sweep_get(plugin: *const ClapPlugin) -> f32 {
+    clap_abi::ffi_guard(0.0, || Plugin::shared_of(plugin).sweep_ms.get())
+}
+
+static SWEEP_EXT: ClapPluginSweep = ClapPluginSweep { get: sweep_get };
+
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
@@ -375,6 +387,7 @@ unsafe extern "C" fn plugin_get_extension(
         &[
             (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_SWEEP, ext(&SWEEP_EXT)),
             (CLAP_EXT_STATE, ext(&STATE_EXT)),
             (CLAP_EXT_TAIL, ext(&TAIL_EXT)),
             (CLAP_EXT_RENDER, ext(&RENDER_EXT)),

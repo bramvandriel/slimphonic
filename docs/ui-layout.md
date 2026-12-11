@@ -1177,6 +1177,19 @@ Time knob is the same call). **Tone**: High cut, Low cut and Colour as three `wi
 fixed, 430.8 x 154 measured once per display scale (`measure_panel_size`); Rate, Low cut and High
 cut tapers are declared in `tapered_knob_format`.
 
+## The Flanger's panel
+
+`ui/flanger_ui.rs` (`BundledEffectKind::Flanger`, no tap): the Chorus's way, three panes in signal
+order. **Sweep**: the live comb graph (|H| in dB, fixed -36..+36, on the EQ's log frequency axis
+and grid; the curve is `flanger::response`, sampled every 2 px plus the exact notch frequencies,
+at most 64) over Free/Sync (above Rate), then Manual (log, 0.1 to 15 ms), Depth and Rate. The curve
+follows the delay the plugin reports through `com.slimphonic.sweep` (`PluginReadouts::sweep_ms`,
+polled after each block, read by the panel outside any tap); without it, Manual. One handle sits
+at the first notch of Manual (x) and at Feedback (y, -95..+95 % over the graph's height): a drag
+sets both as one undo step, a right-click resets both. **Feedback**: Feedback and Low cut (log,
+the lowest position reads Off) as label-left rows. **Out**: Width, the Tape pill, Mix. The window
+is fixed (`measure_panel_size`); the tapers are in `tapered_knob_format`.
+
 ## The Slim Stereo Imager's panel
 
 `ui/stereo_imager_ui.rs` (`BundledEffectKind::StereoImager`, found by plugin id; a stereo spectrum
@@ -1287,7 +1300,7 @@ and the Sampler's envelope overlay (both are drawn from the bottom edge on their
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `arpeggiatore_ui.rs` (a MIDI effect's: one Arp pane with Pattern and Rate
 dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidechain tap),
-`chorus_ui.rs` ("The Chorus's panel" above), `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` ("The Drum Kit's panel" above),
+`chorus_ui.rs` ("The Chorus's panel" above), `flanger_ui.rs` ("The Flanger's panel" above), `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` ("The Drum Kit's panel" above),
 `gate_ui.rs`, `limiter_ui.rs` (the transfer graph and one chart: input level fill, output level line and, as the one accent line, the gain reduction on a magnified 0 to -18 dB axis while the levels keep 0 to -48 (3 dB is 25 px; the Compressor's -48 dB would give 9), the output's 400 ms LUFS only as a "x.x LUFS" number at the top left; four panes Ceiling (Ceiling, Knee), Release (Auto, Release, Ahead), Detect (TP, Delta, Link), Gain (Match pill over the Gain knob, as Auto sits over Release's)), `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 `ruler.rs`), `parametric_eq_ui.rs` (the selected band's row: Type, Channel (Stereo, Mid, Side, a stepped knob like Type, live even for an Off band, whose Channel still splits the graph), Slope, Freq, Gain, Q; Mid, Side and Out gain knobs at the right; `graph_is_split` says whether any Channel base or Mid/Side Gain base is off its default or an Absolute lane covers one; when it says so the graph is two halves in the same rect, a "Mid" heading pill (the zone pill's drawing) over the left and "Side" over the right, each a full graph in every Display mode: Mid draws the bands whose Channel is Stereo or Mid plus Mid Gain over the (L+R)/2 spectra, Side those whose Channel is Stereo or Side plus Side Gain over the (L-R)/2 spectra; a Stereo band has a token in both halves and is one band, a Mid or Side band only in its own; zone names appear only in the single graph), `piano_ui.rs` ("The Piano's panel" above),

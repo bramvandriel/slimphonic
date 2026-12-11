@@ -759,6 +759,16 @@ pub struct ClapPluginEnvelopePhase {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapEnvelopePhase) -> bool,
 }
 
+// com.slimphonic.sweep: the Flanger's current delay, for its panel's live comb graph.
+
+pub const CLAP_EXT_SWEEP: &[u8] = b"com.slimphonic.sweep\0";
+
+#[repr(C)]
+pub struct ClapPluginSweep {
+    /// The left channel's delay in ms after the last block. `[thread-safe]`: one atomic.
+    pub get: unsafe extern "C" fn(*const ClapPlugin) -> f32,
+}
+
 // com.slimphonic.drumkit.pad: a custom extension only the Drum Kit
 // implements, to target one pad (a WAV dropped onto pad 7) without
 // resending the whole `clap.state`. What a pad holds is read back
