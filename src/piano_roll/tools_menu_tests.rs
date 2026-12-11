@@ -92,7 +92,7 @@ fn the_open_menu_lists_the_five_commands_each_with_its_keys() {
 #[test]
 fn the_f1_list_names_every_command_key_the_menu_shows() {
     let (h, _) = loose_clip(PitchView::Piano, &[1]);
-    let groups = help_groups(&h.ctx);
+    let groups = crate::actions::help_groups(&h.ctx, SHORTCUTS, crate::actions::Window::Roll);
     let rows: Vec<&str> = groups
         .iter()
         .flat_map(|(_, rows)| rows.iter().map(|r| r.0.as_str()))

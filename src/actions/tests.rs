@@ -26,6 +26,13 @@ fn the_table_has_unique_ids_and_chords_and_known_groups() {
         "a variant has no row"
     );
     let groups: Vec<&str> = crate::app_keys::FIXED_KEYS.iter().map(|g| g.0).collect();
+    let roll_groups: Vec<&str> = crate::piano_roll::SHORTCUTS.iter().map(|g| g.0).collect();
+    for (_, group, _) in ROLL {
+        assert!(
+            roll_groups.contains(group),
+            "{group} is in no roll F1 group"
+        );
+    }
     let (mut ids, mut bound) = (
         std::collections::HashSet::new(),
         std::collections::HashSet::new(),

@@ -270,6 +270,37 @@ pub(crate) fn chord_texts(ctx: &egui::Context, action: Action) -> Vec<String> {
         .collect()
 }
 
+/// `groups` with the keys `{undo}`, `{redo}` and `{help}` replaced by the keymap's current
+/// chords, for the editor windows whose F1 list is otherwise hand-written.
+pub(crate) fn fill_keys(
+    ctx: &egui::Context,
+    groups: crate::ui::ShortcutGroups,
+) -> Vec<(S, Vec<(String, String)>)> {
+    let keys = |action| {
+        let chords = keymap(ctx).chords(action).to_vec();
+        chords
+            .iter()
+            .map(|c| c.render(true))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    let fill = |k: &str| match k {
+        "{undo}" => keys(Action::Undo),
+        "{redo}" => keys(Action::Redo),
+        "{help}" => keys(Action::Help),
+        k => k.to_owned(),
+    };
+    groups
+        .iter()
+        .map(|(g, rows)| {
+            (
+                *g,
+                rows.iter().map(|(k, w)| (fill(k), w.to_string())).collect(),
+            )
+        })
+        .collect()
+}
+
 /// The F1 list of `window`: each group of `fixed` (the rows no action covers) after the actions
 /// of that group, with the keymap's current chords. Rows sharing a name are one row.
 pub(crate) fn help_groups(

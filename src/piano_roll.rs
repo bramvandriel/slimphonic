@@ -130,13 +130,12 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 
 /// The F1 shortcut help, the window every editor shares (`widgets::shortcuts_window`).
 fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
-    let groups = if *open { help_groups(ctx) } else { Vec::new() };
+    let groups = if *open {
+        crate::actions::help_groups(ctx, SHORTCUTS, crate::actions::Window::Roll)
+    } else {
+        Vec::new()
+    };
     crate::ui::shortcuts_window(ctx, "piano_roll", "Piano Roll Shortcuts", open, &groups);
-}
-
-/// `SHORTCUTS` after the table's rows, with its current chords.
-fn help_groups(ctx: &egui::Context) -> Vec<(&'static str, Vec<(String, String)>)> {
-    crate::actions::help_groups(ctx, SHORTCUTS, crate::actions::Window::Roll)
 }
 
 /// The piano roll window's inner size, whether or not the performance pane shows (it lies over

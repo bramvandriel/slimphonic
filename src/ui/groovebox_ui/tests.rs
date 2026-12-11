@@ -475,6 +475,25 @@ fn f1_toggles_the_shortcut_list() {
 }
 
 #[test]
+fn groovebox_f1_follows_a_remap() {
+    let mut w = Window::new();
+    let remap = [("undo".to_string(), serde_json::json!("F5"))].into();
+    crate::actions::install(&w.ctx, crate::actions::Keymap::new(Some(&remap)));
+    let f1 = egui::Event::Key {
+        key: egui::Key::F1,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    w.plain(vec![f1]);
+    w.plain(Vec::new());
+    let shown: String = w.text_at.iter().map(|t| t.0.as_str()).collect();
+    assert!(shown.contains("F5"), "{shown}");
+    assert!(!shown.contains("Ctrl + Z"), "{shown}");
+}
+
+#[test]
 fn note_length_is_inactive_on_a_run_pad() {
     let mut w = Window::new();
     let id = format!(

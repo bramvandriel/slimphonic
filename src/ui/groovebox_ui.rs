@@ -1057,15 +1057,15 @@ const SHORTCUTS: super::ShortcutGroups = &[
                 "Drop a sample under the rows",
                 "Load it onto the next pad, which adds its row",
             ),
-            ("Ctrl + Z", "Undo the last edit, a knob or a step"),
-            ("Ctrl + Shift + Z / Ctrl + Y", "Redo"),
+            ("{undo}", "Undo the last edit, a knob or a step"),
+            ("{redo}", "Redo"),
             ("F2 / Ctrl + R", "Rename the selected pad"),
         ],
     ),
     (
         "Help",
         &[
-            ("F1", "Show/hide this shortcut list"),
+            ("{help}", "Show/hide this shortcut list"),
             ("Esc", "Close this shortcut list"),
         ],
     ),
@@ -1075,7 +1075,9 @@ const SHORTCUTS: super::ShortcutGroups = &[
 fn shortcuts_help(ctx: &egui::Context, salt: usize) {
     let open_id = egui::Id::new(("groovebox_shortcuts_open", salt));
     let mut open: bool = ctx.data(|d| d.get_temp(open_id)).unwrap_or(false);
-    if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+    if !ctx.egui_wants_keyboard_input()
+        && crate::actions::pressed(ctx, crate::actions::Action::Help)
+    {
         open = !open;
     }
     super::shortcuts_window(
@@ -1083,7 +1085,7 @@ fn shortcuts_help(ctx: &egui::Context, salt: usize) {
         "groovebox",
         "Groovebox Shortcuts",
         &mut open,
-        SHORTCUTS,
+        &crate::actions::fill_keys(ctx, SHORTCUTS),
     );
     ctx.data_mut(|d| d.insert_temp(open_id, open));
 }

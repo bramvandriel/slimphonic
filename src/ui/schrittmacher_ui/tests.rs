@@ -484,6 +484,23 @@ fn schrittmacher_f1_lists_the_step_gestures() {
 }
 
 #[test]
+fn schrittmacher_f1_follows_a_remap() {
+    let mut w = Window::new();
+    let remap = [("undo".to_string(), serde_json::json!("F5"))].into();
+    crate::actions::install(&w.ctx, crate::actions::Keymap::new(Some(&remap)));
+    w.plain(vec![egui::Event::Key {
+        key: egui::Key::F1,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: MODIFIERS_NONE,
+    }]);
+    w.plain(Vec::new());
+    assert!(w.shown.contains("F5"), "{}", w.shown);
+    assert!(!w.shown.contains("Ctrl + Z"), "{}", w.shown);
+}
+
+#[test]
 fn the_note_selector_commits_a_typed_pitch_class_and_ignores_junk() {
     let mut w = Window::new();
     let before = w.generator().rows[0].note;
