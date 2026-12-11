@@ -272,8 +272,9 @@ pub(crate) fn pressed(ctx: &egui::Context, action: Action) -> bool {
 
 /// What the start-position keys ask this frame, in beats (negative: left): one bar, or one grid
 /// step (`1 / grid_division` beat) when they arrive with the scheme's precision modifier too. A
-/// chord matches on the logical or the physical key, so Shift works on every layout (Shift+Comma
-/// is `<` on a US one). A held key repeats only while `repeats`.
+/// chord matches on the physical key, so Shift works on every layout (Shift+Comma is `<` on a US
+/// one) and a note key that types a comma (AZERTY's M) does not. A held key repeats only while
+/// `repeats`.
 pub(crate) fn start_step(
     ctx: &egui::Context,
     repeats: bool,
@@ -297,9 +298,9 @@ pub(crate) fn start_step(
             if *repeat && !repeats {
                 return None;
             }
+            let key = physical_key.unwrap_or(*key);
             let held = |m: &egui::Modifiers, c: &Chord| {
-                [Some(*key), *physical_key].contains(&Some(c.key))
-                    && (m.command, m.shift, m.alt) == (c.command, c.shift, c.alt)
+                c.key == key && (m.command, m.shift, m.alt) == (c.command, c.shift, c.alt)
             };
             let plain = precision.without(modifiers);
             [(Action::StartLeft, -1.0), (Action::StartRight, 1.0)]
@@ -359,10 +360,10 @@ pub(crate) fn help_groups(
             .and_then(|id| ROWS.iter().find(|r| r.id == id))
             .map_or(k.to_owned(), |r| shown(r.action))
     };
+    let precision = crate::controls::current().precision().label();
     let rows_of = |group: S| {
         let mut rows: Vec<(String, String)> = Vec::new();
         for &(_, action, text) in table.iter().filter(|r| r.0 == group) {
-            let precision = crate::controls::current().precision().label();
             let name = crate::texts::fill(text, &[("precision", &precision)]);
             match rows.last_mut() {
                 Some((keys, last)) if *last == name => {

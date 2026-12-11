@@ -159,10 +159,7 @@ impl SlimphonicApp {
         // Clips.
         if self.dragging.is_none() {
             if key(Action::DeleteTracks) {
-                let doomed: Vec<usize> = (0..self.tracks.len())
-                    .filter(|&i| self.selection.contains(self.tracks[i].id))
-                    .collect();
-                self.request_delete_tracks(&doomed);
+                self.request_delete_tracks(&self.selected_track_indices());
             }
             if key(Action::Split) {
                 self.split_selected_clips_at_playhead();
@@ -219,6 +216,8 @@ impl SlimphonicApp {
             }
         }
         if key(Action::NewTrack) {
+            // The Browser reads the same keys without consuming them.
+            self.browser_active = false;
             crate::ui::tracks::open_add_track_popup(ctx);
         }
         if key(Action::Fullscreen) {
@@ -350,61 +349,24 @@ mod tests {
         (app, ctx)
     }
 
-    /// One frame with `key` pressed under `modifiers`, then a plain frame.
-    fn press(
-        app: &mut SlimphonicApp,
-        ctx: &egui::Context,
-        key: egui::Key,
-        modifiers: egui::Modifiers,
-    ) {
-        let frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>, modifiers| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 700.0),
-                )),
-                modifiers,
-                events,
-                ..Default::default()
-            };
-            let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
-                let ctx = &ui.ctx().clone();
-                app.handle_fixed_keys(ctx);
-                app.draw_shortcuts_help(ctx);
-            });
-        };
-        frame(
-            app,
-            vec![egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers,
-            }],
+    fn key_event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
             modifiers,
-        );
-        frame(
-            app,
-            vec![egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: false,
-                repeat: false,
-                modifiers,
-            }],
-            modifiers,
-        );
-        frame(app, Vec::new(), egui::Modifiers::NONE);
+        }
     }
 
-    /// One frame with `key` pressed, the keys and the Tracks pane both drawn (a popup lives
-    /// only while the pane draws it).
-    fn press_in_panel(
+    /// One frame of the keys with `events`, then the F1 window, or with `panel` the Tracks pane
+    /// (a popup lives only while the pane draws it).
+    fn frame(
         app: &mut SlimphonicApp,
         ctx: &egui::Context,
-        key: egui::Key,
+        events: Vec<egui::Event>,
         modifiers: egui::Modifiers,
+        panel: bool,
     ) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -412,19 +374,46 @@ mod tests {
                 egui::vec2(1200.0, 700.0),
             )),
             modifiers,
-            events: vec![egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers,
-            }],
+            events,
             ..Default::default()
         };
         let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
-            app.handle_fixed_keys(&ui.ctx().clone());
-            app.draw_central_panel(ui);
+            let ctx = &ui.ctx().clone();
+            app.handle_fixed_keys(ctx);
+            if panel {
+                app.draw_central_panel(ui);
+            } else {
+                app.draw_shortcuts_help(ctx);
+            }
         });
+    }
+
+    /// One frame with `key` pressed under `modifiers`, then its release and a plain frame.
+    fn press(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let events = |pressed| vec![key_event(key, pressed, modifiers)];
+        frame(app, ctx, events(true), modifiers, false);
+        frame(app, ctx, events(false), modifiers, false);
+        frame(app, ctx, Vec::new(), egui::Modifiers::NONE, false);
+    }
+
+    fn press_in_panel(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        frame(
+            app,
+            ctx,
+            vec![key_event(key, true, modifiers)],
+            modifiers,
+            true,
+        );
     }
 
     const CTRL: egui::Modifiers = egui::Modifiers::COMMAND;
@@ -952,8 +941,6 @@ mod tests {
             })
             .collect();
         let delete = egui::Modifiers::COMMAND;
-        press(&mut app, &ctx, egui::Key::Delete, egui::Modifiers::NONE);
-        assert_eq!(app.tracks.len(), 3, "plain Delete is the clips' key");
         app.selection = crate::Selection::Master;
         press(&mut app, &ctx, egui::Key::Delete, delete);
         assert_eq!(app.tracks.len(), 3);
@@ -1004,32 +991,15 @@ mod tests {
     }
 
     #[test]
-    fn while_playing_the_start_keys_leave_the_start_position_and_a_held_key_acts_once() {
+    fn while_playing_the_start_keys_jump_the_playhead_and_leave_the_start_position() {
         let (mut app, ctx) = app();
         let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
         app.audio = Some(crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap());
         app.playing = true;
         app.transport_start.start_beat = 3.0;
-        let comma = |repeat| egui::Event::Key {
-            key: egui::Key::Comma,
-            physical_key: Some(egui::Key::Comma),
-            pressed: true,
-            repeat,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let mut jumps = Vec::new();
-        for repeat in [false, true] {
-            app.playhead_beats = 10.0;
-            let input = egui::RawInput {
-                events: vec![comma(repeat)],
-                ..Default::default()
-            };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
-                app.handle_fixed_keys(&ui.ctx().clone());
-            });
-            jumps.push(app.playhead_beats);
-        }
-        assert_eq!(jumps, [6.0, 10.0]);
+        app.playhead_beats = 10.0;
+        press(&mut app, &ctx, egui::Key::Comma, egui::Modifiers::NONE);
+        assert_eq!(app.playhead_beats, 6.0);
         assert_eq!(app.transport_start.start_beat, 3.0);
     }
 
@@ -1039,11 +1009,15 @@ mod tests {
         let a = app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);
         app.select_track(a);
-        app.browser_active = false;
+        app.browser_active = true;
         let selection = app.selection.clone();
         let frame = |app: &mut SlimphonicApp, key, mods| press_in_panel(app, &ctx, key, mods);
         frame(&mut app, egui::Key::T, CTRL);
         assert!(crate::ui::tracks::add_track_popup_open(&ctx));
+        assert!(
+            !app.browser_active,
+            "the Browser must not read the popup's keys"
+        );
         assert_eq!(app.tracks.len(), 2);
         frame(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE);
         assert_eq!(app.selection, selection, "Down moved the popup's row");

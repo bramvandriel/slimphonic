@@ -727,11 +727,13 @@ impl SlimphonicApp {
         if !self.selection.contains(track.id) {
             return vec![idx];
         }
-        self.tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| self.selection.contains(t.id))
-            .map(|(i, _)| i)
+        self.selected_track_indices()
+    }
+
+    /// The selected tracks' indices, top to bottom.
+    pub(crate) fn selected_track_indices(&self) -> Vec<usize> {
+        (0..self.tracks.len())
+            .filter(|&i| self.selection.contains(self.tracks[i].id))
             .collect()
     }
 

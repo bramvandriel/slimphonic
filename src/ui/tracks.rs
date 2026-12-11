@@ -61,9 +61,6 @@ fn add_track_popup_id() -> egui::Id {
     egui::Id::new("add_track_popup")
 }
 
-/// The kinds the "+ Add" popup offers.
-const ADD_TRACK_ROWS: usize = 7;
-
 /// Ctrl+T: opens the "+ Add" popup with its first row highlighted (Up / Down, Enter and Esc
 /// then act on it) and scrolls its row into view.
 pub(crate) fn open_add_track_popup(ctx: &egui::Context) {
@@ -940,26 +937,6 @@ impl SlimphonicApp {
                             }
                             let highlight_id = popup_id.with("highlight");
                             let shown = picker_popup(popup_id, &response, 160.0, |ui| {
-                                // (row, scroll the add row into view): set by Ctrl+T.
-                                let mut key_row: Option<(usize, bool)> =
-                                    ui.data(|d| d.get_temp(highlight_id));
-                                let (down, up, enter) = ui.input_mut(|i| {
-                                    let none = egui::Modifiers::NONE;
-                                    (
-                                        i.consume_key(none, egui::Key::ArrowDown),
-                                        i.consume_key(none, egui::Key::ArrowUp),
-                                        i.consume_key(none, egui::Key::Enter),
-                                    )
-                                });
-                                if let Some((at, scroll)) = &mut key_row {
-                                    *at = (*at + usize::from(down) + ADD_TRACK_ROWS - usize::from(up))
-                                        % ADD_TRACK_ROWS;
-                                    if std::mem::take(scroll) {
-                                        response.scroll_to_me(None);
-                                    }
-                                    let state = (*at, *scroll);
-                                    ui.data_mut(|d| d.insert_temp(highlight_id, state));
-                                }
                                 // A bare "+ Instrument track"; picking a plugin is the
                                 // empty track's name button's job.
                                 let kinds = [
@@ -975,6 +952,26 @@ impl SlimphonicApp {
                                         "tracks.add_reference",
                                     ),
                                 ];
+                                let rows = kinds.len();
+                                // (row, scroll the add row into view): set by Ctrl+T.
+                                let mut key_row: Option<(usize, bool)> =
+                                    ui.data(|d| d.get_temp(highlight_id));
+                                let (down, up, enter) = ui.input_mut(|i| {
+                                    let none = egui::Modifiers::NONE;
+                                    (
+                                        i.consume_key(none, egui::Key::ArrowDown),
+                                        i.consume_key(none, egui::Key::ArrowUp),
+                                        i.consume_key(none, egui::Key::Enter),
+                                    )
+                                });
+                                if let Some((at, scroll)) = &mut key_row {
+                                    *at = (*at + usize::from(down) + rows - usize::from(up)) % rows;
+                                    if std::mem::take(scroll) {
+                                        response.scroll_to_me(None);
+                                    }
+                                    let state = (*at, *scroll);
+                                    ui.data_mut(|d| d.insert_temp(highlight_id, state));
+                                }
                                 for (i, (label, kind, hover)) in kinds.into_iter().enumerate() {
                                     let marked = key_row.is_some_and(|(at, _)| at == i);
                                     // not a pill: menu entry

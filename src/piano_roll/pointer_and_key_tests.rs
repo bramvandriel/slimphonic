@@ -462,13 +462,10 @@ mod editor_ruler {
     fn comma_and_period_move_the_editor_playhead_a_bar_or_with_precision_a_grid_step() {
         let precision = holding(crate::controls::current().precision());
         let none = egui::Modifiers::NONE;
-        // (start, key, modifiers, expected): 4/4, grid 1/4.
+        // (start, key, modifiers, expected): 4/4, grid 1/4; the table is the main window's.
         for (start, key, mods, expected) in [
-            (5.0, egui::Key::Comma, none, 1.0),
             (2.0, egui::Key::Comma, none, 0.0),
-            (2.0, egui::Key::Period, none, 6.0),
             (2.0, egui::Key::Period, precision, 2.25),
-            (2.0, egui::Key::Comma, precision, 1.75),
         ] {
             let mut h = Harness::new();
             let mut clip = long_clip();
@@ -485,6 +482,19 @@ mod editor_ruler {
             h.frame(&mut clip, vec![event]);
             assert_eq!(clip.editor_playhead, expected, "{key:?} from {start}");
         }
+        // AZERTY: the physical M key, a note key, types a logical comma.
+        let mut h = Harness::new();
+        let mut clip = long_clip();
+        clip.editor_playhead = 2.0;
+        let event = egui::Event::Key {
+            key: egui::Key::Comma,
+            physical_key: Some(egui::Key::M),
+            pressed: true,
+            repeat: false,
+            modifiers: none,
+        };
+        h.frame(&mut clip, vec![event]);
+        assert_eq!(clip.editor_playhead, 2.0);
     }
 
     #[test]
@@ -504,7 +514,7 @@ mod editor_ruler {
         assert_eq!(result.seek_to, Some(2.0));
         assert_eq!(clip.editor_playhead, 2.0);
         h.playhead = Some(10.0);
-        h.frame(&mut clip, vec![comma(true)]);
+        assert_eq!(h.frame(&mut clip, vec![comma(true)]).seek_to, None);
         assert_eq!(clip.editor_playhead, 2.0, "the repeat did not jump");
     }
 
