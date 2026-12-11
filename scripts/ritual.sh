@@ -618,8 +618,11 @@ announce() {
 if [[ $merge_check == 1 ]]; then
     decide_tier origin/master HEAD
     # A plugin-tier range keeps the smoke runs: the committed .clap is what the song plays.
-    if [[ $TIER == full || $TIER == plugin ]]; then
+    # Any changed plugin file keeps them too, whatever tier the rest of the range raised it to.
+    if [[ $TIER == full || $TIER == plugin || ${#PLUGIN_FILES[@]} -gt 0 ]]; then
         SMOKE_PROFILE_ARGS=(--profile fast)
+        # The fast profile is incremental (Cargo.toml); the default 0 above would override it.
+        export CARGO_INCREMENTAL=1
         announce "app fast build, smoke (cpal), smoke (jack)"
         [[ $dry_run == 1 ]] && exit 0
         smoke_only=1
@@ -639,6 +642,7 @@ elif [[ $auto == 1 ]]; then
         docs) steps="docs audits (cargo test ${DOCS_AUDITS[*]})" ;;
         tests)
             steps="app test, clippy, fmt"
+            [[ ${#PLUGIN_FILES[@]} -gt 0 ]] && steps+=", licences"
             smoke=0
             ;;
         plugin)
@@ -767,7 +771,8 @@ elif [[ $run_app == 1 ]]; then
     check_project "$REPO" app 1
     [[ $smoke == 1 ]] && smoke_run
 fi
-if [[ ( $run_app == 1 && "${TIER:-}" != tests ) || ( $auto == 1 && $TIER == plugin ) ]]; then
+if [[ ( $run_app == 1 && "${TIER:-}" != tests ) \
+    || ( $auto == 1 && ( $TIER == plugin || ${#PLUGIN_FILES[@]} -gt 0 ) ) ]]; then
     if command -v cargo-about >/dev/null 2>&1; then
         step "licences" "$REPO" licenses_check
     else
