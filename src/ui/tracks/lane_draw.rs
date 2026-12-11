@@ -297,7 +297,7 @@ pub(super) fn draw_lane(
     total_bars: u32,
     grid_division: u32,
     view: TimelineView,
-    // The song's loop range `(start, end)`: a faint tint over the grid.
+    // The loop area and the sections in view.
     overlays: Overlays,
     playhead_beats: f32,
     playing: bool,

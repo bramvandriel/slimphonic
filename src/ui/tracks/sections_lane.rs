@@ -251,7 +251,6 @@ fn section_menu(
     }
 }
 
-/// The colour a section is given: its override, else its name's (the bar draws it `muted`).
 /// The sections touching `view`, in their muted colour: built once a frame for the lanes' washes
 /// and lines and the ruler's lines.
 pub(super) fn visible_spans(sections: &[Section], view: TimelineView) -> Vec<SectionSpan> {
@@ -267,6 +266,7 @@ pub(super) fn visible_spans(sections: &[Section], view: TimelineView) -> Vec<Sec
         .collect()
 }
 
+/// The colour a section is given: its override, else its name's (the bar draws it `muted`).
 fn section_color(section: &Section) -> egui::Color32 {
     section
         .color
