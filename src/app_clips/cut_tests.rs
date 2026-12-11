@@ -445,3 +445,113 @@ fn the_song_ends_where_a_cut_generated_clip_ends_for_the_loop_and_the_export() {
         "an 11-beat song loops at three bars"
     );
 }
+
+/// A Samples track with a 4 s take (8 beats at 120 BPM) at beat 2, and its id.
+fn take_track(app: &mut SlimphonicApp, name: &str, start: f32) -> (usize, u64) {
+    let track = app.add_track(InstrumentKind::Sample);
+    let path = temp_wav(name, 44100, 176_400);
+    app.create_sample_instance(track, &path, start);
+    let _ = std::fs::remove_file(&path);
+    (track, app.tracks[track].sample_instances[0].id)
+}
+
+fn lane_of(app: &SlimphonicApp, track: usize) -> Vec<(u64, f32, f32, f32)> {
+    let libs = app.clip_libraries();
+    let list = &app.tracks[track].sample_instances;
+    list.iter()
+        .map(|i| {
+            let (start, trim) = (i.start_beat, i.placement.trim_start);
+            (i.id, start, trim, i.length_beats(libs.sample, &libs.map))
+        })
+        .collect()
+}
+
+#[test]
+fn a_copied_take_span_lies_on_top_with_the_takes_audio_and_a_lead() {
+    let mut app = SlimphonicApp::for_test();
+    let (track, take) = take_track(&mut app, "copy_span", 2.0);
+    let before = lane_of(&app, track);
+    // (lo, hi, the copy's start and end): 10 ms is 0.02 beat at 120 BPM; 3 ms after the take's
+    // start is 0.006; before it, the take's start; hi past the end, the end.
+    let cases = [
+        (5.0, 7.0, 4.98, 7.0),
+        (2.006, 7.0, 2.0, 7.0),
+        (1.0, 7.0, 2.0, 7.0),
+        (5.0, 99.0, 4.98, 10.0),
+    ];
+    for (lo, hi, start, end) in cases {
+        let id = app.copy_take_span(track, take, lo, hi).unwrap();
+        let list = &app.tracks[track].sample_instances;
+        let (copy, source) = (list.last().unwrap(), &list[0]);
+        assert_eq!(copy.id, id);
+        let libs = app.clip_libraries();
+        let got = (
+            copy.start_beat,
+            copy.start_beat + copy.length_beats(libs.sample, &libs.map),
+        );
+        assert!(
+            (got.0 - start).abs() < 1e-3 && (got.1 - end).abs() < 1e-3,
+            "{lo} {hi}: {got:?}"
+        );
+        // The same file position at every beat: start - trim is the file's beat 0.
+        assert!(
+            ((copy.start_beat - copy.placement.trim_start)
+                - (source.start_beat - source.placement.trim_start))
+                .abs()
+                < 1e-4
+        );
+        assert_eq!(app.clip_selection.len(), 1);
+        app.undo();
+        assert_eq!(
+            lane_of(&app, track),
+            before,
+            "one undo step restores the lane"
+        );
+    }
+}
+
+#[test]
+fn an_empty_or_unknown_take_span_copies_nothing() {
+    let mut app = SlimphonicApp::for_test();
+    let (track, take) = take_track(&mut app, "copy_empty", 2.0);
+    for (id, lo, hi) in [
+        (take, 5.0, 5.0),
+        (take, 11.0, 12.0),
+        (take, 0.0, 1.0),
+        (take, 6.0, 5.0),
+        (0, 3.0, 4.0),
+    ] {
+        assert_eq!(app.copy_take_span(track, id, lo, hi), None, "{lo} {hi}");
+    }
+    assert_eq!(app.tracks[track].sample_instances.len(), 1);
+}
+
+#[test]
+fn a_copied_take_span_and_its_take_are_one_take_row() {
+    let mut app = SlimphonicApp::for_test();
+    let (track, take) = take_track(&mut app, "copy_row_a", 2.0);
+    let other = temp_wav("copy_row_b", 44100, 176_400);
+    app.create_sample_instance(track, &other, 2.0);
+    let _ = std::fs::remove_file(&other);
+    app.copy_take_span(track, take, 4.0, 6.0).unwrap();
+    let list = &app.tracks[track].sample_instances;
+    let resolved = resolve_track(list, &app.sample_library, &app.played_map(), 48_000, false);
+    let samples: Vec<u64> = list.iter().map(|i| i.sample_id).collect();
+    let rows = crate::clip_mix::take_rows(&resolved, &samples).rows;
+    // The take and its copy share one row; the other file has its own.
+    let indices: Vec<Vec<usize>> = rows
+        .iter()
+        .map(|r| r.iter().map(|&(i, _)| i).collect())
+        .collect();
+    assert_eq!(indices, vec![vec![0, 2], vec![1]]);
+}
+
+#[test]
+fn a_take_span_is_not_copied_on_a_frozen_track() {
+    let mut app = SlimphonicApp::for_test();
+    let (track, take) = take_track(&mut app, "copy_frozen", 2.0);
+    app.tracks[track].frozen = Some(crate::Frozen::stub());
+    assert_eq!(app.copy_take_span(track, take, 4.0, 6.0), None);
+    assert_eq!(app.tracks[track].sample_instances.len(), 1);
+    assert!(app.status.text().is_some());
+}

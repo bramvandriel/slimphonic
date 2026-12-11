@@ -1045,6 +1045,53 @@ impl SlimphonicApp {
         any
     }
 
+    /// A copy of the take `instance_id` on `track`'s lane, limited to `[lo - lead, hi]` (clamped
+    /// to the take; the lead is `clip_mix::PUNCH_CROSSFADE_SECS` before `lo` at the tempo there,
+    /// or what the take has) and stacked on top, at the same song position so its audio is the
+    /// take's sample for sample. The cut edges lose the take's fades, so the inside-another-clip
+    /// rule (`clip_mix` auto fades) makes both crossfades complete at `lo` and `hi`. One undo
+    /// step; the copy becomes the selection, as after Ctrl+D. `None` (and nothing changed) for a
+    /// frozen track, an unknown take or an empty span.
+    #[cfg_attr(not(test), allow(dead_code))] // called by the take-row copy drag, K5
+    pub(crate) fn copy_take_span(
+        &mut self,
+        track: usize,
+        instance_id: u64,
+        lo: f32,
+        hi: f32,
+    ) -> Option<u64> {
+        if self.refuse_if_frozen(track) {
+            return None;
+        }
+        let owner = LaneOwner::Track(track);
+        let whole = self.instance_copy(&owner, ClipKind::Sample, instance_id)?;
+        let libs = self.clip_libraries();
+        let start = whole.start_beat();
+        let end = start + whole.drawn_length(&libs);
+        let (lo, hi) = (lo.max(start), hi.min(end));
+        if hi <= lo {
+            return None;
+        }
+        let from = (libs
+            .map
+            .beat_before(f64::from(lo), crate::clip_mix::PUNCH_CROSSFADE_SECS)
+            as f32)
+            .max(start);
+        let mut part = whole;
+        if from > start {
+            part = part.split_at(from, &libs)?.1;
+        }
+        if hi < end {
+            part = part.split_at(hi, &libs)?.0;
+        }
+        drop(libs);
+        let id = new_id();
+        let selected = SelectedClipInstance::on_track(self.tracks[track].id, ClipKind::Sample, id);
+        self.as_one_undo_step(|app| app.place_copy(&owner, id, part));
+        self.clip_selection.replace(vec![selected]);
+        Some(id)
+    }
+
     /// A clone of one placement on `owner`, for a duplicate or the clipboard.
     fn instance_copy(
         &self,
