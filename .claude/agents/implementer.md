@@ -137,6 +137,7 @@ A shell left waiting on a build that never returned kept one unit silent for eig
   build in the foreground with a timeout, never in a background loop.
 - Also write the report to the file the brief names, when it names one.
 - Report, in this order, nothing else: the commit hash; the ritual's summary lines
-  (verbatim); the new test names; any deviation from the brief and why; anything that
+  (verbatim); the lines added and removed, production and tests apart; the new test names and
+  which you saw fail without their code; any deviation from the brief and why; anything that
   looked like a defect but was out of scope; and what you had to read that the brief
   should have named, so the next brief is lighter.
