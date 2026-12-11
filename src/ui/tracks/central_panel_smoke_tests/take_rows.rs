@@ -385,6 +385,12 @@ fn a_vertical_drag_from_a_take_row_copies_the_range_or_the_whole_clip_to_the_lan
                     "same position: {}",
                     copy.start_beat
                 );
+                let sel = crate::app_clips::SelectedClipInstance::on_track(
+                    app.tracks[track].id,
+                    crate::ClipKind::Sample,
+                    copy.id,
+                );
+                assert!(app.clip_selection.contains(&sel), "the copy is selected");
                 assert!(app.made_step_since(mark));
             }
             None => {
