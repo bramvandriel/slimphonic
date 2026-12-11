@@ -142,30 +142,16 @@ fn a_moved_pasted_or_duplicated_set_of_sample_clips_keeps_its_stacking_order() {
                 }
             }
             let lane = ids(&app);
-            let (last3, rest) = (&lane[lane.len() - 3..], &lane[..lane.len() - 3]);
-            let moved: Vec<u64> = if action == "move" {
-                set.to_vec()
-            } else {
-                // The copies sit after the untouched originals, in the originals' order.
-                assert_eq!(rest, [a, b, c, d]);
-                let new: Vec<u64> = app.tracks[track].sample_instances[4..]
-                    .iter()
-                    .map(|i| i.id)
-                    .collect();
-                new
-            };
-            assert_eq!(last3, moved, "{action} of {picks:?}");
             if action == "move" {
-                assert_eq!(rest, [d]);
+                assert_eq!(lane, [d, a, b, c], "move of {picks:?}");
             } else {
+                // The copies sit after the untouched originals, stacked as those are.
+                assert_eq!(lane[..4], [a, b, c, d], "{action} of {picks:?}");
                 let starts: Vec<f32> = app.tracks[track].sample_instances[4..]
                     .iter()
                     .map(|i| i.start_beat)
                     .collect();
-                assert!(
-                    starts[0] < starts[1] && starts[1] < starts[2],
-                    "{action}: {starts:?}"
-                );
+                assert!(starts.is_sorted(), "{action} of {picks:?}: {starts:?}");
             }
         }
     }

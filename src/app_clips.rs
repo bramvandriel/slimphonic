@@ -789,26 +789,17 @@ impl SlimphonicApp {
         members
     }
 
-    /// Puts the sample members into their lanes' stacking order, each in the slot of a sample
-    /// member, so a move, copy or duplicate of the set keeps who covers whom.
+    /// Puts the sample members into their lanes' stacking order (others first, in place), so a
+    /// move, copy or duplicate of the set keeps who covers whom.
     fn sort_samples_by_stacking(&self, members: &mut [SelectedMember]) {
-        let stack_pos = |m: &SelectedMember| match (m.1.kind, &m.0) {
-            (ClipKind::Sample, LaneOwner::Track(idx)) => {
-                let lane = &self.tracks[*idx].sample_instances;
-                lane.iter()
-                    .position(|i| i.id == m.1.instance_id)
-                    .map(|p| (*idx, p))
-            }
+        members.sort_by_cached_key(|m| match (m.1.kind, &m.0) {
+            (ClipKind::Sample, LaneOwner::Track(idx)) => self.tracks[*idx]
+                .sample_instances
+                .iter()
+                .position(|i| i.id == m.1.instance_id)
+                .map(|p| (*idx, p)),
             _ => None,
-        };
-        let slots: Vec<usize> = (0..members.len())
-            .filter(|&i| stack_pos(&members[i]).is_some())
-            .collect();
-        let mut sorted: Vec<SelectedMember> = slots.iter().map(|&i| members[i]).collect();
-        sorted.sort_by_key(|m| stack_pos(m));
-        for (slot, m) in slots.into_iter().zip(sorted) {
-            members[slot] = m;
-        }
+        });
     }
 
     /// Every selected placement that still exists, tracks and tempo row alike, in selection
@@ -1285,20 +1276,22 @@ impl SlimphonicApp {
     }
 
     /// A copy-modifier press on one of several selected placements: every
-    /// selected placement is copied in place (the pressed one's copy gets
-    /// the first new id of its kind), the copies become the selection and
+    /// selected placement is copied in place, in lane order (so the copies stack as the
+    /// originals do), the copies become the selection, the pressed one's copy last, and
     /// the drag that follows moves them. One undo step, which the drop
     /// joins. Returns the pressed placement's copy id.
     pub(crate) fn duplicate_selection_for_drag(
         &mut self,
         pressed: SelectedClipInstance,
     ) -> Option<u64> {
-        let mut members: Vec<(LaneOwner, SelectedClipInstance)> = self
+        let members: Vec<(LaneOwner, SelectedClipInstance)> = self
             .selection_members()
             .into_iter()
             .map(|(owner, sel, _)| (owner, sel))
             .collect();
-        let pos = members.iter().position(|m| m.1 == pressed)?;
+        if !members.iter().any(|m| m.1 == pressed) {
+            return None;
+        }
         // Refused at the press, as `move_clip_set` refuses the move: the drop would be refused
         // and leave the copies behind.
         let touches_frozen = members
@@ -1308,49 +1301,35 @@ impl SlimphonicApp {
         if touches_frozen {
             return None;
         }
-        let stacking = members.clone();
-        let first = members.remove(pos);
-        members.insert(0, first);
         let selection_before = self.clip_selection.clone();
         let mark = self.undo_mark();
-        let copies = self.as_one_undo_step(|app| {
-            let (mut copies, mut sources) = (Vec::new(), Vec::new());
+        let (mut copies, at) = self.as_one_undo_step(|app| {
+            let (mut copies, mut at) = (Vec::new(), None);
             for (owner, sel) in members {
                 let Some(copy) = app.instance_copy(&owner, sel.kind, sel.instance_id) else {
                     continue;
                 };
                 let new_id = new_id();
                 app.finish_duplicate_clip_instance(&owner, new_id, copy);
-                sources.push(sel);
+                if sel == pressed {
+                    at = Some(copies.len());
+                }
                 copies.push(SelectedClipInstance {
                     instance_id: new_id,
                     ..sel
                 });
             }
-            // The pressed copy was made first; the stack follows the originals' order.
-            for (owner, sel) in &stacking {
-                let new = copies.iter().zip(&sources).find(|(_, src)| *src == sel);
-                if let (Some((c, _)), ClipKind::Sample, LaneOwner::Track(idx)) =
-                    (new, sel.kind, owner)
-                {
-                    crate::app_samples::raise_to_top(
-                        &mut app.tracks[*idx].sample_instances,
-                        c.instance_id,
-                    );
-                }
-            }
-            copies
+            (copies, at)
         });
-        let pressed_copy = *copies.first()?;
+        // The pressed copy last: it is the focus.
+        let pressed_copy = copies.remove(at?);
+        copies.push(pressed_copy);
         self.duplicating_instance = Some(DragCopy {
             copy: (pressed_copy.kind, pressed_copy.instance_id),
             selection_before,
             mark,
         });
-        // The pressed copy last: it is the focus.
-        let mut ordered = copies;
-        ordered.rotate_left(1);
-        self.clip_selection.replace(ordered);
+        self.clip_selection.replace(copies);
         Some(pressed_copy.instance_id)
     }
 
