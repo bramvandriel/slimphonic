@@ -189,9 +189,14 @@ impl UnloadablePlugin {
     /// The row's hover: the format, the path and why.
     pub(crate) fn hover_text(&self) -> String {
         format!(
-            "This {} plugin could not be loaded: {}.\n{}",
-            self.format.spec().label,
-            self.reason.trim_end_matches('.'),
+            "{}\n{}",
+            crate::texts::fill(
+                "plugin_manager.unloadable",
+                &[
+                    ("format", &self.format.spec().label),
+                    ("reason", &self.reason.trim_end_matches('.')),
+                ],
+            ),
             self.path.display()
         )
     }

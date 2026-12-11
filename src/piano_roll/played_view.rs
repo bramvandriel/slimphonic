@@ -32,12 +32,19 @@ pub(super) fn hover_text(written: &MidiNote, played: &PlayedNote) -> Option<Stri
     let mut parts = Vec::new();
     let pan = played.pan.unwrap_or(0.0);
     if (pan - at_start.pan.unwrap_or(0.0)).abs() > 1e-4 {
-        parts.push(format!("pan {}", pan_text(pan)));
+        parts.push(texts::fill(
+            "piano_roll.played_pan",
+            &[("pan", &pan_text(pan))],
+        ));
     }
     let tuning = played.tuning.unwrap_or(0.0);
     if (tuning - at_start.tuning.unwrap_or(0.0)).abs() > 1e-4 {
         // Tuning's expression is in semitones.
-        parts.push(format!("tuning {:+.0} ct", tuning * 100.0));
+        let cents = format!("{:+.0}", tuning * 100.0);
+        parts.push(texts::fill(
+            "piano_roll.played_tuning",
+            &[("cents", &cents)],
+        ));
     }
     (!parts.is_empty())
         .then(|| texts::fill("piano_roll.played_note", &[("changes", &parts.join(", "))]))

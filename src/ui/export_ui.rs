@@ -1345,14 +1345,19 @@ fn draw_panes(
     });
     let mut notes = Vec::new();
     if rate != info.project_rate {
-        notes.push(format!(
-            "Rendered at {}, converted to {}.",
-            khz(info.project_rate),
-            khz(rate)
+        notes.push(texts::fill(
+            "export.rendered_at",
+            &[
+                ("rendered", &khz(info.project_rate)),
+                ("converted", &khz(rate)),
+            ],
         ));
     }
     if c.lit[Family::Mp3.index()] && rate > MP3_MAX_RATE {
-        notes.push(format!("MP3 is written at {}.", khz(MP3_MAX_RATE)));
+        notes.push(texts::fill(
+            "export.mp3_rate",
+            &[("rate", &khz(MP3_MAX_RATE))],
+        ));
     }
     let notes = notes.join(" ");
     note_line(

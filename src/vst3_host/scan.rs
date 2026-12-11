@@ -126,7 +126,7 @@ impl ScannedPlugin for Vst3PluginInfo {
         }
     }
     fn hover_text(&self) -> String {
-        "(VST3, experimental)".to_string()
+        crate::texts::text("plugin_facts.vst3_experimental").to_string()
     }
     fn sub_categories(&self) -> Option<&str> {
         Some(&self.sub_categories)

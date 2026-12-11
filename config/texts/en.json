@@ -240,7 +240,9 @@
       "quantize_now": "Quantize now: {settings}",
       "quantize_settings": "Strength, starts, ends and keep length"
     },
-    "played_note": "Plays with {changes}"
+    "played_note": "Plays with {changes}",
+    "played_pan": "pan {pan}",
+    "played_tuning": "tuning {cents} ct"
   },
   "browser": {
     "hidden_by_you": "Hidden by you.",
@@ -277,6 +279,7 @@
     "quarantined": "Crashed while loading last time and was not loaded; right-click it to try again",
     "quarantined_checked": "Crashed while loading last time and was not loaded; checked again, it {why}. Right-click it to try again",
     "installed_by_you": "installed by you: {path}",
+    "unloadable": "This {format} plugin could not be loaded: {reason}.",
     "drag_to_track": "Drag onto a track",
     "refresh": "Ask GitHub for the current numbers",
     "refresh_fetching": "Asking GitHub...",
@@ -329,7 +332,12 @@
     "vendor": "Vendor: {vendor}",
     "sandboxed": "Sandboxed: runs in its own process; a crash costs only this plugin.",
     "host_calls": "Host calls per second, by kind. A plugin that calls every block costs CPU.",
-    "file": "File: {path}"
+    "file": "File: {path}",
+    "ladspa_name": "{maker} (LADSPA {label})",
+    "ladspa_ports": "{inputs} in / {outputs} out, {controls} control{s}",
+    "vst3_experimental": "(VST3, experimental)",
+    "clap_instrument": "CLAP instrument",
+    "clap_midi_effect": "CLAP MIDI effect"
   },
   "knob": {
     "automation_paused": "Automation paused until the song loops",
@@ -788,6 +796,8 @@
     "target_lufs": "Streaming sits near -14; -10 is very loud. Right-click for -14. Peaks stay {ceiling}.",
     "stems": "Each stem goes alone through Master. With a compressor or limiter on Master, stems won't sum to the mix.",
     "check": "Renders the range and measures it. Writes no file.",
+    "rendered_at": "Rendered at {rendered}, converted to {converted}.",
+    "mp3_rate": "MP3 is written at {rate}.",
     "jump": "Moves the playhead here"
   },
   "bus_window": {

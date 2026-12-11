@@ -134,9 +134,9 @@ impl ClapPluginInfo {
             text.push_str(&format!("\n{}", who.join(" ")));
         }
         let kind = match self.kind() {
-            HostedKind::Instrument => "CLAP instrument",
+            HostedKind::Instrument => crate::texts::text("plugin_facts.clap_instrument"),
             HostedKind::Effect => "CLAP",
-            HostedKind::MidiEffect => "CLAP MIDI effect",
+            HostedKind::MidiEffect => crate::texts::text("plugin_facts.clap_midi_effect"),
         };
         let categories: Vec<String> = self
             .features

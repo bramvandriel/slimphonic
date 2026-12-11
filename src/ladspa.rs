@@ -147,13 +147,20 @@ impl crate::plugin_format::ScannedPlugin for LadspaPluginInfo {
     }
     fn hover_text(&self) -> String {
         format!(
-            "{} (LADSPA {})\n{} in / {} out, {} control{}",
-            self.maker,
-            self.label,
-            self.audio_in_count,
-            self.audio_out_count,
-            self.control_count,
-            if self.control_count == 1 { "" } else { "s" }
+            "{}\n{}",
+            crate::texts::fill(
+                "plugin_facts.ladspa_name",
+                &[("maker", &self.maker), ("label", &self.label)],
+            ),
+            crate::texts::fill(
+                "plugin_facts.ladspa_ports",
+                &[
+                    ("inputs", &self.audio_in_count),
+                    ("outputs", &self.audio_out_count),
+                    ("controls", &self.control_count),
+                    ("s", &if self.control_count == 1 { "" } else { "s" }),
+                ],
+            )
         )
     }
 }
