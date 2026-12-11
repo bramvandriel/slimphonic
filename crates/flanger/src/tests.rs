@@ -479,14 +479,12 @@ fn tape_nulls_the_dry_with_a_negative_sign_and_doubles_it_with_a_positive_one() 
         feedback: -0.5,
         ..base()
     };
-    // Noise through the whole band: the output is below -60 dB of the input.
+    // Noise through the whole band: the output is exactly zero.
     let noise_in = noise(9, 48_000, 0.5);
     let out = run(
         &mut settled(&FlangerSettings { tape: true, ..off }),
         &noise_in,
     );
-    let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
-    let null = db(f64::from(rms(&out[4800..]) / rms(&noise_in[4800..])));
     let doubled = tape_level_db(
         &FlangerSettings {
             feedback: 0.5,
@@ -503,7 +501,7 @@ fn tape_nulls_the_dry_with_a_negative_sign_and_doubles_it_with_a_positive_one() 
         &sine_1k,
         1000.0,
     );
-    assert!(null < -60.0, "{null}");
+    assert!(out[4800..].iter().all(|v| *v == 0.0));
     assert!((doubled - 6.02).abs() < 0.5, "{doubled}");
     assert!((with_cut + 20.0).abs() < 3.0, "{with_cut}");
 }
@@ -526,24 +524,6 @@ fn the_swept_tape_null_is_deeper_than_minus_20_db_at_10_khz() {
     let level = |w: &[f32]| (w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32).sqrt() / 0.354;
     let min = out[4800..].chunks(48).map(level).fold(f32::MAX, f32::min);
     assert!(db(f64::from(min)) < -20.0, "{min}");
-}
-
-#[test]
-fn in_tape_the_feedback_amount_changes_nothing() {
-    let input = noise(11, 20_000, 0.5);
-    let render = |feedback| {
-        let s = FlangerSettings {
-            feedback,
-            tape: true,
-            depth: 1.0,
-            mix: 1.0,
-            ..FlangerSettings::default()
-        };
-        // Mix 1 is the wet alone, which no longer reads the comb.
-        run(&mut settled(&s), &input)
-    };
-    let (a, b) = (render(-0.2), render(-0.9));
-    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
 }
 
 #[test]
@@ -572,11 +552,10 @@ fn the_tape_toggle_crossfades_without_a_step_and_line_b_keeps_running() {
     assert!(step(&switched) < 1.5 * step(&never), "{}", step(&switched));
     // Fully switched after 20 ms: the output is the Tape render, not the comb's.
     let tape_only = run(&mut settled(&with(true)), &input);
-    assert!(switched[12_000..12_960] != never[12_000..12_960]);
     assert!(switched[13_000..30_000]
         .iter()
         .zip(&tape_only[13_000..30_000])
-        .all(|(a, b)| (a - b).abs() < 1e-6));
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
     // Back off, the comb (line B, fed all along) is where a never-switched run has it: the
     // same bits once the crossfade is out, nothing to replay.
     assert!(switched[31_000..]

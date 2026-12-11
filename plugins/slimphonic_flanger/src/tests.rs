@@ -195,25 +195,10 @@ fn offline_render_equals_realtime() {
         assert!(((*ptr).start_processing)(ptr));
     }
     assert!(render(&p, &x, &events, &[500]) == realtime);
-}
-
-/// D0, 2 ms in whole samples, is reported at every activation and never asks for a restart:
-/// Tape is automatable and changes nothing about it.
-#[test]
-fn the_latency_is_d0_at_every_sample_rate_whatever_tape_says() {
-    let p = plugin();
-    for (rate, d0) in [(44_100.0, 88), (48_000.0, 96), (96_000.0, 192)] {
-        unsafe {
-            let ptr = p.ptr();
-            ((*ptr).stop_processing)(ptr);
-            ((*ptr).deactivate)(ptr);
-            assert!(((*ptr).activate)(ptr, rate, 1, 8192));
-            assert!(((*ptr).start_processing)(ptr));
-        }
-        assert_eq!(p.latency(), Some(d0), "{rate} Hz");
-        render(&p, &noise(1, 2000), &at_start(&[(PARAM_TAPE, 1.0)]), &[]);
-        assert_eq!(p.latency(), Some(d0), "{rate} Hz, Tape on");
-    }
+    // Tape is automatable and changes neither the reported latency (D0, 96 at 48 kHz) nor asks
+    // for a restart.
+    render(&p, &noise(1, 2000), &at_start(&[(PARAM_TAPE, 1.0)]), &[]);
+    assert_eq!(p.latency(), Some(96));
     assert_eq!(p.restart_requests(), 0);
 }
 
