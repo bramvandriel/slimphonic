@@ -297,12 +297,7 @@ impl SlimphonicApp {
             let fold_members: std::collections::HashMap<u64, usize> = self
                 .tracks
                 .iter()
-                // A Group's members, another track's Linked Automation Tracks.
-                .filter(|t| {
-                    t.kind == crate::TrackKind::Group
-                        || t.kind.links_children()
-                        || t.view.take_rows > 0
-                })
+                // A Group's members, a track's Linked Automation Tracks and take rows.
                 .map(|t| {
                     (
                         t.id,
@@ -796,6 +791,7 @@ impl SlimphonicApp {
                             &mut row,
                         );
                         let row_rects = drawn.row_rects;
+                        let lane_rects = drawn.lane_rects;
                         if let Some(id) = self.tracks_view.scroll_to_track.take() {
                             let layout = &self.tracks_view.track_layout;
                             let row = self.tracks.iter().position(|t| t.id == id).and_then(|i| layout.row(i));
@@ -973,14 +969,14 @@ impl SlimphonicApp {
                                     on_screen.y_range(),
                                 )
                                 .intersect(on_screen),
-                                rows: &row_rects,
+                                rows: &lane_rects,
                                 view,
                                 snap: self.snap_enabled,
                                 grid: snap_grid,
                             },
                             row.actions,
                         );
-                        box_rows = row_rects;
+                        box_rows = lane_rects;
                     });
             self.tracks_view.tracks_scroll_y = scroll_output.state.offset.y;
             // The strip's own Cut overlay: a cut line never spans both segments.
@@ -994,7 +990,7 @@ impl SlimphonicApp {
                             strip_rect.y_range(),
                         )
                         .intersect(ui.clip_rect()),
-                        rows: &strip_rows.row_rects,
+                        rows: &strip_rows.lane_rects,
                         view,
                         snap: self.snap_enabled,
                         grid: snap_grid,

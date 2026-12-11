@@ -14,6 +14,8 @@ pub(super) struct SegmentRows {
     /// Every row in its drawn state, on screen or not: the drop indicator finds its slots
     /// among them and the rubber band the rows it spans.
     pub row_rects: Vec<(u64, egui::Rect)>,
+    /// The same rows without their take rows: what the Cut tool and the selection box hit.
+    pub lane_rects: Vec<(u64, egui::Rect)>,
     /// Collapsed rows' click bands, `(track index, band)`, handled after every row.
     pub collapsed_bands: Vec<(usize, egui::Rect)>,
     /// `(row_rect, lane_rect)` per drawn row, for tests.
@@ -42,6 +44,10 @@ pub(super) fn draw_segment_rows(
         }
         let rect = layout.rect(origin, width);
         out.row_rects.push((track.id, rect));
+        out.lane_rects.push((
+            track.id,
+            rect.with_max_y(rect.bottom() - layout.takes_height),
+        ));
         // A row being renamed stays drawn, so its text field keeps the focus while scrolled
         // away.
         if !on_screen.intersects(rect) && !row.track_rename.is(&track.id) {
@@ -64,6 +70,17 @@ pub(super) fn draw_segment_rows(
                 out.drawn.push((rect, _lane_rect));
             } else {
                 row::draw_row_background(ui, i, track, rect, click, row);
+                if layout.takes_height > 0.0 {
+                    // The take rows take the press the background would turn into a track drag.
+                    let band = rect.with_min_y(rect.bottom() - layout.takes_height);
+                    let id = ui.id().with(("take_band", i));
+                    if ui
+                        .interact(band, id, egui::Sense::click_and_drag())
+                        .clicked()
+                    {
+                        row::selection_click(ui, i, row);
+                    }
+                }
                 let lane_rect = row::draw_row_content(ui, i, track, rect, row);
                 #[cfg(test)]
                 out.drawn.push((rect, lane_rect));

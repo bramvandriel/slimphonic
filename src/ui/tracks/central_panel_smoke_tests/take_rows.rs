@@ -5,6 +5,7 @@ use super::clip_selection_and_rename::shapes_of;
 use super::freeze_links_and_expanded_rows::fold_control;
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::write_test_wav;
+use crate::ui::tracks::cut_tool_tests::press_at;
 use crate::ui::tracks::header::fold_control_shown;
 
 /// A Samples track with two overlapping clips of different files, laid out until the lane has
@@ -72,10 +73,63 @@ fn take_rows_open_under_the_lane_and_the_fold_triangle_closes_them() {
 }
 
 #[test]
-fn the_mixer_row_of_a_track_with_take_rows_is_as_tall_as_the_tracks_row() {
+fn the_take_band_takes_no_track_drag_cut_or_box_and_a_click_on_it_selects() {
     let (mut app, ctx, _dir) = two_takes();
-    let (probe, mixer) = both_panes(&mut app, &ctx);
-    let standard = app.tracks_view.track_layout_config.standard_height;
-    assert_eq!(mixer[0].1.height(), 3.0 * standard);
-    assert_eq!(mixer[0].1.height(), probe.rows[0].0.height());
+    let probe = TracksLayoutProbe::last(&ctx);
+    let lane = probe.rows[0].1;
+    let x = lane_point(&view_of(&app), &probe, 0, 2.0).x;
+    let band = egui::pos2(x, lane.bottom() + lane.height() / 2.0);
+    let clips = app.tracks[0].sample_instances.len();
+
+    app.tracks_view.tool = crate::ui::widgets::EditTool::Cut;
+    layout_at(&mut app, &ctx, 1200.0); // the overlay must exist before the press
+    press_at(&mut app, &ctx, band, egui::PointerButton::Primary);
+    assert_eq!(
+        app.tracks[0].sample_instances.len(),
+        clips,
+        "no cut from the band"
+    );
+    app.tracks_view.tool = crate::ui::widgets::EditTool::Edit;
+
+    let (press, drag_to) = (band, band - egui::vec2(0.0, 30.0));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame_at(
+        &mut app,
+        &ctx,
+        300.0,
+        vec![egui::Event::PointerMoved(press), button(press, true)],
+    );
+    frame_at(
+        &mut app,
+        &ctx,
+        300.1,
+        vec![egui::Event::PointerMoved(drag_to)],
+    );
+    assert!(
+        !matches!(app.dragging, Some(DragPayload::TrackReorder { .. })),
+        "no track reorder from the band"
+    );
+    frame_at(&mut app, &ctx, 300.2, vec![button(drag_to, false)]);
+
+    app.selection = crate::Selection::None;
+    click(&mut app, &ctx, band);
+    assert_eq!(
+        app.selection.track_ids(),
+        &[app.tracks[0].id],
+        "a click selects the track"
+    );
+}
+
+#[test]
+fn a_folded_track_with_clips_stays_folded_before_its_lane_has_found_its_take_rows() {
+    let (mut app, _ctx, _dir) = two_takes();
+    app.tracks[0].view.take_rows = 0;
+    app.tracks[0].folded = true;
+    app.sync_fold_heights();
+    assert!(app.tracks[0].folded);
 }
