@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::ui::effects_ui::panel_knob_formats;
-use crate::ui::icons;
 use crate::ui::BundledInstrumentKind;
 
 fn handle(sound: Sound) -> Arc<InstrumentHandle> {
@@ -45,6 +44,11 @@ fn frame(
                 t.galley.text().to_string(),
                 egui::Rect::from_min_size(t.pos, t.galley.size()),
             )),
+            // The drawn info mark is a stroked circle.
+            egui::Shape::Circle(c) if c.fill == egui::Color32::TRANSPARENT => out.push((
+                INFO_MARK.to_string(),
+                egui::Rect::from_center_size(c.center, egui::Vec2::splat(2.0 * c.radius)),
+            )),
             egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
             _ => {}
         }
@@ -54,6 +58,9 @@ fn frame(
     }
     (actions, texts)
 }
+
+/// Stands in for the info mark among the texts `frame` collects.
+const INFO_MARK: &str = "info mark";
 
 fn has(texts: &[(String, egui::Rect)], text: &str) -> bool {
     texts.iter().any(|(t, _)| t == text)
@@ -224,7 +231,7 @@ fn press(at: egui::Pos2, pressed: bool) -> egui::Event {
     }
 }
 
-/// The credits are not a line of the panel: they sit behind an (i) mark in the header row, level
+/// The credits are not a line of the panel: they sit behind an info mark at the right end of the header row, level
 /// with the pills, holding all three; reading them does not remove the mark.
 #[test]
 fn the_credits_sit_behind_a_permanent_info_mark_and_not_in_the_body() {
@@ -237,11 +244,17 @@ fn the_credits_sit_behind_a_permanent_info_mark_and_not_in_the_body() {
             "no credit line in the body"
         );
     }
-    let mark = label_rect(&texts, icons::INFO);
+    let mark = label_rect(&texts, INFO_MARK);
     let electric = label_rect(&texts, "Electric");
+    // The knob rows' right edge: the mark ends where the panel's widest row does.
+    let widest = texts
+        .iter()
+        .filter(|(t, _)| t != INFO_MARK)
+        .map(|(_, r)| r.max.x)
+        .fold(0.0, f32::max);
     assert!(
-        mark.min.x >= electric.max.x,
-        "after the pills: {mark:?} {electric:?}"
+        mark.min.x >= electric.max.x && mark.max.x >= widest,
+        "right-aligned after the pills: {mark:?} {electric:?}"
     );
     assert!((mark.center().y - electric.center().y).abs() < 2.0);
     let at = mark.center();
@@ -262,7 +275,7 @@ fn the_credits_sit_behind_a_permanent_info_mark_and_not_in_the_body() {
     frame(&ctx, &h, None, vec![key]);
     let (_, texts) = frame(&ctx, &h, None, vec![]);
     assert!(!has(&texts, &credits), "closed");
-    assert!(has(&texts, icons::INFO), "still there");
+    assert!(has(&texts, INFO_MARK), "still there");
 }
 
 /// The rect of the label `text` drawn.

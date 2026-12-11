@@ -1126,7 +1126,7 @@ dropped on the pads fill from the selected pad up to pad 16.
 (`piano_view`), one `PianoAction::SetSound` out (`apply_piano_action`); the knobs are the shared
 large knob and write their own controls. Top row: the **Grand | Upright | Electric** pills (the plugin's
 Sound parameter; each tooltip is the set's short credit and licence, `piano.sound.*` in the texts file)
-(the piano has no preset bar), then a permanent neutral (i) mark (`widgets::callout`, Info)
+(the piano has no preset bar), then a permanent neutral info icon, right-aligned on the row, (`widgets::callout`, Info)
 holding the three full credits, one per line: who made the samples, what was done to them and
 the licence, the Grand's with its CC BY 3.0 link (the owner, 2026-11-29: CC-BY 3.0 asks for the
 credit in a reasonable manner, and the mark in the window plus the README's credits is that;

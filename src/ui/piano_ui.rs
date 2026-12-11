@@ -236,12 +236,23 @@ pub(crate) fn draw_view(
                 actions.push(PianoAction::SetSound(sound));
             }
         }
-        // The credits are permanent: reading them does not remove the mark.
-        callout(
-            ui,
-            (salt, "credits"),
-            CalloutKind::Info,
-            &Sound::all_credits(),
+        // The credits are permanent: reading them does not remove the mark. It sits at the right
+        // end of the widest knob row (the row's own width, so the measured size stays one).
+        let columns = view.knobs.len().max(view.second_row.len()) as f32;
+        let gap = ui.spacing().item_spacing.x;
+        let spare = columns * (COLUMN_WIDTH + gap) - gap - ui.min_rect().width() - gap;
+        let size = egui::vec2(spare.max(0.0), super::widgets::PILL_HEIGHT);
+        ui.allocate_ui_with_layout(
+            size,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                callout(
+                    ui,
+                    (salt, "credits"),
+                    CalloutKind::Info,
+                    &Sound::all_credits(),
+                )
+            },
         );
     });
     ui.add_space(4.0);

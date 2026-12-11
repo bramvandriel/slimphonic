@@ -25,8 +25,6 @@ pub(crate) const FOLD_OPEN: &str = "▾";
 pub(crate) const FOLD_CLOSED: &str = "▸";
 /// Warnings: the top bar, a track's missing-source mark, the sidechain notice, the web catalogue.
 pub(crate) const WARNING: &str = "⚠";
-/// An information mark that reads at once without a symbol font: the Slim Piano's credits.
-pub(crate) const INFO: &str = "(i)";
 /// Installed / done in the web catalogue.
 pub(crate) const DONE: &str = "✔";
 /// An update is available in the web catalogue.
@@ -124,6 +122,8 @@ pub(crate) enum PaintedIcon {
     Knife,
     /// A loudspeaker with two sound arcs: the Listen tool.
     Speaker,
+    /// A circle with a lower-case "i": the callout's information mark.
+    Info,
 }
 
 /// What leads a row of text: a font glyph, or a drawn icon laid out by `widgets::icon_label`.
@@ -184,6 +184,16 @@ fn icon_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec
             color,
         )],
         PaintedIcon::Record => vec![Shape::circle_filled(c, side * 0.5, color)],
+        PaintedIcon::Info => {
+            // line, not a border: the ring and the stem of the "i"
+            let stroke = egui::Stroke::new(1.2_f32, color);
+            let r = rect.width().min(rect.height()) * 0.5 - stroke.width;
+            vec![
+                Shape::circle_stroke(c, r, stroke),
+                Shape::circle_filled(c - vec2(0.0, r * 0.45), r * 0.14 + 0.4, color),
+                Shape::line_segment([c - vec2(0.0, r * 0.1), c + vec2(0.0, r * 0.5)], stroke),
+            ]
+        }
         PaintedIcon::Plug
         | PaintedIcon::Link
         | PaintedIcon::Folder
@@ -546,7 +556,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 27] = [
+    const ALL: [&str; 26] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -557,7 +567,6 @@ mod tests {
         FOLD_OPEN,
         FOLD_CLOSED,
         WARNING,
-        INFO,
         DONE,
         UPDATE,
         DOWNLOAD,
@@ -610,7 +619,7 @@ mod tests {
         ] {
             let rect = egui::Rect::from_min_size(egui::pos2(5.0, 7.0), size);
             for icon in [
-                Play, Pause, Stop, Record, Plug, Link, Folder, Pen, Brush, Knife, Speaker,
+                Play, Pause, Stop, Record, Plug, Link, Folder, Pen, Brush, Knife, Speaker, Info,
             ] {
                 let bounds = icon_shapes(rect, icon, egui::Color32::WHITE)
                     .iter()
