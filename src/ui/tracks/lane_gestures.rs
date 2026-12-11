@@ -46,15 +46,31 @@ fn selected_on(track: &Track, row: &RowCtx<'_>) -> Vec<(ClipKind, u64)> {
         .collect()
 }
 
-/// `track`'s sample clips as `clip_mix` resolves them.
+/// `track`'s sample clips as `clip_mix` resolves them; in a take row only that row's, as the
+/// row draws them (`draw_take_rows`).
 fn resolved_clips(track: &Track, row: &RowCtx<'_>) -> Vec<crate::clip_mix::ResolvedClip> {
-    crate::clip_mix::resolve_track(
+    let all = crate::clip_mix::resolve_track(
         &track.sample_instances,
         row.libs.sample,
         &row.libs.map,
         row.mix_rate,
         row.declick_clip_edges,
-    )
+    );
+    match &row.take_row {
+        Some(ids) => all
+            .iter()
+            .filter(|r| ids.contains(&r.id))
+            .map(|r| r.uncovered())
+            .collect(),
+        None => all,
+    }
+}
+
+/// The sample clips the gestures see: the lane's, or a take row's own.
+fn scoped_instances<'a>(track: &'a Track, row: &RowCtx<'_>) -> Vec<&'a SampleClipInstance> {
+    let in_scope =
+        |c: &&SampleClipInstance| row.take_row.as_ref().is_none_or(|ids| ids.contains(&c.id));
+    track.sample_instances.iter().filter(in_scope).collect()
 }
 
 /// The fade handles of `track`'s sample clips that show with the pointer at `pointer`.
@@ -79,6 +95,12 @@ fn track_fade_handles(
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
             && !track.is_frozen(),
     );
+    // A take row takes no stretch.
+    let handles = if row.take_row.is_some() {
+        handles.without_grips()
+    } else {
+        handles
+    };
     (handles, resolved)
 }
 
@@ -142,9 +164,13 @@ fn placement_under(
         let inst = track.sample_instances.iter().find(|c| c.id == id)?;
         Some((id, ClipRef::Sample(inst.sample_id)))
     });
+    // A take row has only the clips drawn in it: no beat-only hit across the whole lane.
     drawn.or_else(|| {
         let beat = row.view.x_to_beat(lane_rect, pos.x);
-        row.libs.hit(track, track.lane_clip_kind(), beat)
+        row.take_row
+            .is_none()
+            .then(|| row.libs.hit(track, track.lane_clip_kind(), beat))
+            .flatten()
     })
 }
 
@@ -157,14 +183,9 @@ fn sample_press(
     row: &RowCtx<'_>,
     press_pos: Option<egui::Pos2>,
 ) -> Option<PressAction> {
-    let order = selected_last(
-        track.sample_instances.iter().map(|c| c.id),
-        &selected_on(track, row),
-    );
-    let ordered: Vec<_> = order
-        .into_iter()
-        .map(|i| track.sample_instances[i].clone())
-        .collect();
+    let scoped = scoped_instances(track, row);
+    let order = selected_last(scoped.iter().map(|c| c.id), &selected_on(track, row));
+    let ordered: Vec<_> = order.into_iter().map(|i| scoped[i].clone()).collect();
     let action = classify_press(
         &ordered,
         |inst| inst.length_beats(row.libs.sample, &row.libs.map),
@@ -593,7 +614,7 @@ pub(super) fn lane_clicks(
             }
             None => {
                 row.selected_instance.clear();
-                if let Some(beat) = beat {
+                if let Some(beat) = beat.filter(|_| row.take_row.is_none()) {
                     stamp_click(i, track, can_place_here, beat, row);
                 }
                 if ui.input(|inp| inp.modifiers.is_none()) {
@@ -682,6 +703,10 @@ pub(super) fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &
     // A press that starts on a handle resets it and erases nothing, this sweep through.
     if row.eraser_first_frame && lane_rect.contains(b) && handle_reset(track, lane_rect, row, b) {
         row.actions.eraser_suppressed = true;
+        return;
+    }
+    // A take row's clips are not erased from it.
+    if row.take_row.is_some() {
         return;
     }
     for pos in crate::app_eraser::stroke_samples(a, b) {
@@ -784,6 +809,10 @@ fn empty_press(
     pos: egui::Pos2,
     row: &mut RowCtx<'_>,
 ) {
+    // A take row has no empty space to press: no box, no stamp.
+    if row.take_row.is_some() {
+        return;
+    }
     let run_id = paint_run_id(ui, i);
     // A run a missed release left behind must not stamp later.
     ui.memory_mut(|m| m.data.remove::<crate::span_edit::PaintRun>(run_id));
@@ -943,6 +972,10 @@ pub(super) fn start_body_drag(
     copy: bool,
     row: &mut RowCtx<'_>,
 ) {
+    // A take row's clip is selected by the click, never moved from the row.
+    if row.take_row.is_some() {
+        return;
+    }
     let mut instance_id = id;
     if copy {
         let pressed = crate::app_clips::SelectedClipInstance::on_track(track.id, lane_kind, id);
@@ -1293,4 +1326,50 @@ pub(super) fn lane_drag_continue(
             });
         }
     }
+}
+
+/// The lane's own gestures on each of the first `shown` take rows under it: a click selects
+/// the clip drawn in that row, an edge drag trims it, the fade and gain handles work. The row
+/// is one more `lane_rect` with its own response (so its own `LaneIds`) and `row.take_row`
+/// naming its clips; `RowCtx::take_row` is where the refusals a row makes sit. Only under Edit:
+/// the Cut overlay does not reach a row, so the other tools leave it alone.
+pub(super) fn take_row_gestures(
+    ui: &mut egui::Ui,
+    i: usize,
+    track: &mut Track,
+    lane_rect: egui::Rect,
+    shown: usize,
+    row: &mut RowCtx<'_>,
+) {
+    if shown == 0 || row.tool != crate::ui::widgets::EditTool::Edit {
+        return;
+    }
+    let samples: Vec<u64> = track.sample_instances.iter().map(|c| c.sample_id).collect();
+    let takes = crate::clip_mix::take_rows(&resolved_clips(track, row), &samples);
+    let standard = row.layout_config.standard_height;
+    let first = egui::Rect::from_min_size(
+        lane_rect.left_bottom(),
+        egui::vec2(lane_rect.width(), standard),
+    );
+    for (k, members) in takes.rows.iter().enumerate().take(shown) {
+        let rect = first.translate(egui::vec2(0.0, k as f32 * standard));
+        let response = ui.interact(
+            rect,
+            ui.id().with(("take_row", i, k)),
+            egui::Sense::click_and_drag(),
+        );
+        row.take_row = Some(
+            members
+                .iter()
+                .filter_map(|&(at, _)| track.sample_instances.get(at).map(|c| c.id))
+                .collect(),
+        );
+        let ids = LaneIds::new(&response);
+        lane_hover_cursor(ui, track, rect, &response, &ids, row);
+        lane_clicks(ui, i, track, rect, &response, None, row);
+        lane_eraser(i, track, rect, row);
+        lane_drag_start(ui, i, track, rect, &response, &ids, row);
+        lane_drag_continue(ui, i, track, rect, &response, &ids, row);
+    }
+    row.take_row = None;
 }

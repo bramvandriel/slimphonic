@@ -483,6 +483,7 @@ impl SlimphonicApp {
                 crate::track_selection::row_visuals(&self.tracks, &self.selection);
             let midi_lanes = crate::track_hierarchy::midi_lane_ids(&self.tracks);
             let mut row = RowCtx {
+                take_row: None,
                 midi_lanes: &midi_lanes,
                 will_record_midi: &will_record_midi,
                 midi_takes: &self.takes.midi_takes,

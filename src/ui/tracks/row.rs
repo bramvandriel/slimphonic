@@ -61,6 +61,10 @@ impl RowCtx<'_> {
 
 /// Everything one row reads or writes outside its own `Track`.
 pub(super) struct RowCtx<'a> {
+    /// While a take row's gestures run (`take_row_gestures`): the instance ids of the clips
+    /// drawn in that row. The lane's gesture functions then see only those clips and refuse
+    /// what a row does not take (move, stretch, empty-space presses, the eraser's sweep).
+    pub take_row: Option<Vec<u64>>,
     /// The tracks whose lane takes MIDI clips (`track_hierarchy::
     /// midi_lane_ids`): Instrument tracks and Groups holding one.
     pub midi_lanes: &'a std::collections::HashSet<u64>,
@@ -419,6 +423,7 @@ pub(super) fn draw_track_lane(
         lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
         lane_drag_continue(ui, i, track, lane_rect, &lane_response, &ids, row);
     }
+    super::lane_gestures::take_row_gestures(ui, i, track, lane_rect, shown_take_rows(track), row);
     let gain_active = ui
         .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
         .flatten()

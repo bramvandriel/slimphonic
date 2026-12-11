@@ -613,7 +613,8 @@ pub(super) fn draw_sample_clips(
 /// The first `shown` take rows under a lane, `first_row` the topmost one's rect (the rest
 /// follow below it, as tall): over each stack's span the lane's background `bg` (none while
 /// the row's tint shows through), then the row's clips through `draw_sample_clips`, read-only:
-/// fades and gain as the lane resolved them, nothing covered, selected or hovered.
+/// fades and gain as the lane resolved them, nothing covered; a selected or hovered clip shows
+/// its handles, without stretch grips.
 pub(super) fn draw_take_rows(
     painter: &egui::Painter,
     first_row: egui::Rect,
@@ -647,15 +648,17 @@ pub(super) fn draw_take_rows(
         let resolved: Vec<crate::clip_mix::ResolvedClip> = instances
             .iter()
             .filter_map(|inst| clips.resolved.iter().find(|r| r.id == inst.id))
-            .map(|r| crate::clip_mix::ResolvedClip {
-                above: Vec::new(),
-                covered_beats: Vec::new(),
-                fully_covered: false,
-                ..r.clone()
-            })
+            .map(|r| r.uncovered())
             .collect();
-        let fade_handles =
-            fade_handles::FadeHandles::build(view, rect, &resolved, &[], None, clips.show_content);
+        let fade_handles = fade_handles::FadeHandles::build(
+            view,
+            rect,
+            &resolved,
+            clips.selected,
+            clips.pointer_pos,
+            clips.show_content,
+        )
+        .without_grips();
         draw_sample_clips(
             &painter,
             rect,
@@ -664,10 +667,8 @@ pub(super) fn draw_take_rows(
                 instances: &instances,
                 resolved: &resolved,
                 fade_handles: &fade_handles,
-                selected: &[],
                 provisional: &none,
                 waiting: &[],
-                pointer_pos: None,
                 ..*clips
             },
         );

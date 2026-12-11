@@ -586,6 +586,16 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
 }
 
 impl ResolvedClip {
+    /// The clip as a take row shows it: nothing above it covers any of it.
+    pub(crate) fn uncovered(&self) -> Self {
+        Self {
+            above: Vec::new(),
+            covered_beats: Vec::new(),
+            fully_covered: false,
+            ..self.clone()
+        }
+    }
+
     /// The clip's own envelope `g` (fades times declick, no gain) `frame` frames into a
     /// clip `len_frames` long; 0 outside it. The engine passes the length at the block's
     /// tempo, which a tempo change moves away from `self.len_frames` until the republish.

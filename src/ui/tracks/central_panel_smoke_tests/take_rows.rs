@@ -126,6 +126,64 @@ fn the_take_band_takes_no_track_drag_cut_or_box_and_a_click_on_it_selects() {
 }
 
 #[test]
+fn a_take_row_selects_trims_and_shapes_its_own_clip_and_refuses_the_rest() {
+    for k in 0..2 {
+        let (mut app, ctx, _dir) = two_takes();
+        let standard = app.tracks_view.track_layout_config.standard_height;
+        let clip = app.tracks[0].sample_instances[k].clone();
+        let start = |app: &SlimphonicApp| app.tracks[0].sample_instances[k].start_beat;
+        let (view, lane) = (view_of(&app), layout_at(&mut app, &ctx, 1200.0).rows[0].1);
+        // A point in take row `k` at `beat`, `dy` below the row's top.
+        let at = |beat: f32, dy: f32| {
+            egui::pos2(
+                view.beat_to_x(lane, beat),
+                lane.bottom() + k as f32 * standard + dy,
+            )
+        };
+
+        // A click selects this row's clip, where the lane's top clip at that beat is the other.
+        click(&mut app, &ctx, at(2.0, standard / 2.0));
+        assert_eq!(app.selected_clip_instance().unwrap().1.instance_id, clip.id);
+
+        // A body drag moves nothing; a drag from empty row space starts no selection box.
+        drag(
+            &mut app,
+            &ctx,
+            at(2.0, standard / 2.0),
+            at(2.0, standard / 2.0) + egui::vec2(60.0, -standard),
+            0.5,
+        );
+        assert_eq!(start(&app), clip.start_beat, "row {k}: not moved");
+        app.clip_selection = Default::default();
+        drag(
+            &mut app,
+            &ctx,
+            at(0.2, standard / 2.0),
+            at(6.0, -standard),
+            0.5,
+        );
+        assert!(app.clip_selection.is_empty(), "row {k}: no box");
+
+        // An edge drag trims it, in one undo step.
+        let steps = app.undo.undo_stack.len();
+        let edge = at(clip.start_beat, standard / 2.0) + egui::vec2(2.0, 0.0);
+        drag(&mut app, &ctx, edge, edge + egui::vec2(40.0, 0.0), 0.5);
+        assert!(start(&app) > clip.start_beat, "row {k}: trimmed");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "row {k}: one step");
+
+        // The gain semicircle of the selected clip.
+        click(&mut app, &ctx, at(clip.start_beat + 1.0, standard / 2.0));
+        let (x0, x1) = (at(start(&app), 0.0).x, at(clip.start_beat + 2.0, 0.0).x);
+        let grip = egui::pos2((x0 + x1) / 2.0, at(0.0, standard - 4.0).y);
+        drag(&mut app, &ctx, grip, grip - egui::vec2(0.0, 16.0), 0.5);
+        assert!(
+            app.tracks[0].sample_instances[k].gain_db > 1.0,
+            "row {k}: gain"
+        );
+    }
+}
+
+#[test]
 fn a_folded_track_with_clips_stays_folded_before_its_lane_has_found_its_take_rows() {
     let (mut app, _ctx, _dir) = two_takes();
     app.tracks[0].view.take_rows = 0;
