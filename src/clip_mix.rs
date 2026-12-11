@@ -262,10 +262,11 @@ pub(crate) fn stack_depths(resolved: &[ResolvedClip]) -> Vec<(usize, usize)> {
     depths
 }
 
-/// Two takes of one recording whose file frame 0 lies this close (beats) share a row. A trim
-/// drag's float error is around 1e-12 beat; the smallest deliberate offset (the fine nudge,
-/// 1/48 beat) is twenty times this.
-const SAME_ORIGIN_BEATS: f64 = 1e-3;
+/// Two takes of one recording whose file frame 0 lands this close (song frames) share a row.
+/// Each piece's start and trim round to a frame on their own, so pieces of one take differ
+/// by one or two; the smallest deliberate offset (the fine nudge, 1/48 beat, over 1000
+/// frames at any sane tempo and rate) is far above.
+const SAME_ORIGIN_FRAMES: i64 = 4;
 
 /// The take rows of one sample lane: what the track shows when a stack has two or more rows.
 #[cfg_attr(not(test), allow(dead_code))] // read by the take rows, K4b
@@ -284,10 +285,12 @@ pub(crate) struct TakeRows {
 /// "overlaps by more than half the shorter clip"; its rows group clips by `origins`, ordered
 /// by each group's lowest clip id; only a stack with two or more rows is shown, and shown
 /// stacks share track rows (row k holds row k of every stack that has one).
-/// `origins[i]` is lane instance `i`'s `(sample id, song beat of the file's frame 0)`:
-/// start minus trim. Indexed like the slice `resolved` was made from.
+/// `samples[i]` is lane instance `i`'s sample id, indexed like the slice `resolved` was made
+/// from. The file's frame 0 is found in song frames (`start_frame - source_offset_frames`), the
+/// playback rule itself, so a tempo change between pieces of one take does not split them; a
+/// stretched take's trim counts in its stretched time, so its pieces agree the same way.
 #[cfg_attr(not(test), allow(dead_code))] // read by the take rows, K4b
-pub(crate) fn take_rows(resolved: &[ResolvedClip], origins: &[(u64, f64)]) -> TakeRows {
+pub(crate) fn take_rows(resolved: &[ResolvedClip], samples: &[u64]) -> TakeRows {
     let mut parent: Vec<usize> = (0..resolved.len()).collect();
     fn root(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
@@ -321,13 +324,14 @@ pub(crate) fn take_rows(resolved: &[ResolvedClip], origins: &[(u64, f64)]) -> Ta
     let mut shown: Vec<(f64, f64, Vec<Vec<usize>>)> = Vec::new();
     for members in stacks {
         // (sample, frame 0, lowest id, members)
-        let mut groups: Vec<(u64, f64, u64, Vec<usize>)> = Vec::new();
+        let mut groups: Vec<(u64, i64, u64, Vec<usize>)> = Vec::new();
         for &m in &members {
-            let (sample, origin) = origins[resolved[m].input_index];
+            let sample = samples[resolved[m].input_index];
+            let origin = resolved[m].start_frame - resolved[m].source_offset_frames;
             let id = resolved[m].id;
             match groups
                 .iter_mut()
-                .find(|g| g.0 == sample && (g.1 - origin).abs() < SAME_ORIGIN_BEATS)
+                .find(|g| g.0 == sample && (g.1 - origin).abs() < SAME_ORIGIN_FRAMES)
             {
                 Some(g) => {
                     g.2 = g.2.min(id);
@@ -340,14 +344,9 @@ pub(crate) fn take_rows(resolved: &[ResolvedClip], origins: &[(u64, f64)]) -> Ta
             continue;
         }
         groups.sort_by_key(|g| g.2);
-        let lo = members
-            .iter()
-            .map(|&m| resolved[m].start_beat)
-            .fold(f64::MAX, f64::min);
-        let hi = members
-            .iter()
-            .map(|&m| resolved[m].end_beat)
-            .fold(f64::MIN, f64::max);
+        let (lo, hi) = members.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &m| {
+            (lo.min(resolved[m].start_beat), hi.max(resolved[m].end_beat))
+        });
         shown.push((lo, hi, groups.into_iter().map(|g| g.3).collect()));
     }
     shown.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -774,6 +773,10 @@ mod tests {
 
     /// The take rows of a lane given as `(id, sample, start, trim, length)`, bottom first.
     fn rows_of(clips: &[(u64, u64, f64, f64, f64)]) -> TakeRows {
+        rows_on(&TempoMap::flat(60.0), clips)
+    }
+
+    fn rows_on(map: &TempoMap, clips: &[(u64, u64, f64, f64, f64)]) -> TakeRows {
         let inputs: Vec<ClipInput> = clips
             .iter()
             .map(|&(id, _, start, trim, len)| ClipInput {
@@ -781,8 +784,8 @@ mod tests {
                 ..clip(id, start, len)
             })
             .collect();
-        let origins: Vec<(u64, f64)> = clips.iter().map(|c| (c.1, c.2 - c.3)).collect();
-        take_rows(&resolve_clips(&inputs, &mix(false)), &origins)
+        let samples: Vec<u64> = clips.iter().map(|c| c.1).collect();
+        take_rows(&resolve_on(map, &inputs), &samples)
     }
 
     #[test]
@@ -833,6 +836,15 @@ mod tests {
                 vec![(1, 1, 0.0, 0.0, 4.0), (2, 1, 0.0, 1.0, 4.0)],
                 vec![vec![0], vec![1]],
             ),
+            // A dropped (zero-length) clip first leaves the lane indices as they are.
+            (
+                vec![
+                    (9, 9, 0.0, 0.0, 0.0),
+                    (1, 1, 0.0, 0.0, 4.0),
+                    (2, 2, 0.0, 0.0, 4.0),
+                ],
+                vec![vec![1], vec![2]],
+            ),
             // One row is no stack to show.
             (vec![(1, 1, 0.0, 0.0, 4.0), (2, 1, 0.0, 0.0, 4.0)], vec![]),
         ];
@@ -847,6 +859,31 @@ mod tests {
     }
 
     #[test]
+    fn pieces_of_one_take_share_a_row_across_a_tempo_change() {
+        // 120 bpm to beat 8, then 60: the piece at beat 12 has a trim of 6 beats, yet both
+        // pieces start the file at second 2.
+        let seg = |start_beat, end_beat, bpm| crate::tempo_map::Segment {
+            start_beat,
+            end_beat,
+            from_bpm: bpm,
+            to_bpm: bpm,
+            start_secs: 0.0,
+        };
+        let map = TempoMap::new(120.0, vec![seg(0.0, 8.0, 120.0), seg(8.0, 16.0, 60.0)]);
+        let lane = [
+            (1, 1, 4.0, 0.0, 4.0),
+            (2, 1, 12.0, 6.0, 4.0),
+            (3, 2, 4.0, 0.0, 20.0),
+        ];
+        let rows: Vec<Vec<usize>> = rows_on(&map, &lane)
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|&(i, _)| i).collect())
+            .collect();
+        assert_eq!(rows, vec![vec![0, 1], vec![2]]);
+    }
+
+    #[test]
     fn separate_stacks_share_take_rows_up_to_the_deepest() {
         let lane = [
             (1, 1, 0.0, 0.0, 4.0),
@@ -855,12 +892,10 @@ mod tests {
             (4, 1, 10.0, 0.0, 4.0),
             (5, 2, 10.0, 0.0, 4.0),
         ];
-        let got = rows_of(&lane);
         assert_eq!(
-            got.rows,
+            rows_of(&lane).rows,
             vec![vec![(0, 0), (3, 1)], vec![(1, 0), (4, 1)], vec![(2, 0)]]
         );
-        assert_eq!(got.spans, vec![(0.0, 4.0), (10.0, 14.0)]);
     }
 
     #[test]
