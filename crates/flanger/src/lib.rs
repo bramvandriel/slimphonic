@@ -216,6 +216,25 @@ impl Flanger {
         }
     }
 
+    /// The state `frames` of silence would have left, for a host that let the plugin sleep: the
+    /// sweep moved on, the lines holding silence, the glides and the mix ramp run out.
+    pub fn advance(&mut self, frames: u64) {
+        self.sweep.skip(frames);
+        if frames >= self.lines[0].capacity() as u64 {
+            self.lines.iter_mut().for_each(DelayLine::reset);
+        } else {
+            for line in &mut self.lines {
+                (0..frames).for_each(|_| line.write(0.0));
+            }
+        }
+        self.feedback.snap(self.feedback.target());
+        self.sign.advance(frames);
+        self.mix.advance(frames);
+        if self.sweep.cut_active() {
+            self.engage_low_cut();
+        }
+    }
+
     /// Processes a stereo block in place; the slices have one length (the shorter counts).
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.sweep.ensure_primed();

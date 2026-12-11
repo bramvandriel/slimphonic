@@ -271,16 +271,18 @@ fn render_cut(input: &[f32], sizes: &[usize]) -> Vec<f32> {
         let mut cuts = sizes.iter().cycle();
         let mut at = 0;
         while at < part.len() {
-            // The clock is set at every cell start, a 2.5 Hz line that jumps by 0.3 cycles.
-            let to_cell = f.frames_to_next_cell() as usize;
-            if to_cell == CELL as usize {
-                let frame = n * 4003 + at;
+            // The clock is set every 512 frames (always a cell start), a 2.5 Hz line that jumps
+            // by 0.3 cycles; a call never crosses the next 512, but may span many cells.
+            let frame = n * 4003 + at;
+            if frame % 512 == 0 {
+                assert_eq!(f.frames_to_next_cell(), CELL);
                 f.set_clock(Some(Clock {
-                    cycles: per_frame * frame as f64 + if frame >= 6000 { 0.3 } else { 0.0 },
+                    cycles: per_frame * frame as f64 + if frame >= 6144 { 0.3 } else { 0.0 },
                     cycles_per_frame: per_frame,
                 }));
             }
-            let end = (at + cuts.next().unwrap().min(&to_cell)).min(part.len());
+            let to_clock = 512 - frame % 512;
+            let end = (at + cuts.next().unwrap().min(&to_clock)).min(part.len());
             f.process_stereo(&mut l[at..end], &mut r[at..end]);
             at = end;
         }
@@ -394,5 +396,36 @@ fn the_delay_never_leaves_0_1_to_20_ms_over_the_parameter_grid() {
                 }
             }
         }
+    }
+}
+
+/// With no depth the sweep cannot show, so the state `advance` leaves (lines, mix ramp) is
+/// compared bit for bit through the following output.
+#[test]
+fn advance_leaves_the_lines_and_the_mix_ramp_as_silence_would() {
+    let s = FlangerSettings {
+        feedback: 0.0,
+        mix: 0.7,
+        ..base()
+    };
+    for n in [10usize, 100, 1000, 5000, 100_000] {
+        let (mut a, mut b) = (Flanger::new(SR), Flanger::new(SR));
+        for f in [&mut a, &mut b] {
+            f.set(&s);
+            run(f, &noise(13, 3000, 0.5));
+            // A mix ramp is still running when the silence starts.
+            f.set(&FlangerSettings { mix: 0.2, ..s });
+        }
+        run(&mut b, &vec![0.0; n]);
+        a.advance(n as u64);
+        let next = noise(15, 2000, 0.5);
+        let (out_a, out_b) = (run(&mut a, &next), run(&mut b, &next));
+        assert!(
+            out_a
+                .iter()
+                .zip(&out_b)
+                .all(|(x, y)| x.to_bits() == y.to_bits()),
+            "n = {n}"
+        );
     }
 }

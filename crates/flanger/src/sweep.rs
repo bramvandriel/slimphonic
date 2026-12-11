@@ -154,6 +154,41 @@ impl Sweep {
         moved.then(|| self.cut_coeffs())
     }
 
+    /// Moves `frames` on without reading the delays: a short stretch ticks through, a long one
+    /// moves the phase in one step and lets every glide in flight stand on its target.
+    pub(crate) fn skip(&mut self, frames: u64) {
+        if self.primed && frames < 4 * CELL as u64 {
+            (0..frames).for_each(|_| {
+                self.tick();
+            });
+            return;
+        }
+        // The phase stands ahead of the delay by the cells read in advance.
+        let lead = if self.primed {
+            2 * CELL as u64 - self.pos as u64
+        } else {
+            0
+        };
+        let moved = frames.saturating_sub(lead);
+        let rate = self.clock.map_or(self.settings.rate_hz, |l| l.rate_hz);
+        if let Some(line) = self.clock.as_mut() {
+            line.advance(moved);
+        }
+        self.phase =
+            (self.phase + rate as f64 * moved as f64 / self.sample_rate as f64).rem_euclid(1.0);
+        for sm in [
+            &mut self.manual,
+            &mut self.depth,
+            &mut self.width,
+            &mut self.scale,
+            &mut self.cutoff,
+        ] {
+            sm.snap(sm.target());
+        }
+        self.primed = false;
+        self.pos = 0;
+    }
+
     fn read_cells(&mut self) {
         let sr = self.sample_rate;
         let rate = self.clock.map_or(self.settings.rate_hz, |l| l.rate_hz);
