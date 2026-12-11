@@ -184,6 +184,82 @@ fn a_take_row_selects_trims_and_shapes_its_own_clip_and_refuses_the_rest() {
 }
 
 #[test]
+fn a_trim_that_dissolves_the_stack_ends_with_the_drag_and_the_rows_follow_after() {
+    let (mut app, ctx, _dir) = two_takes();
+    let standard = app.tracks_view.track_layout_config.standard_height;
+    // Moved to 1.75 the second clip overlaps the first by 1.25 of its 2 beats; the first,
+    // trimmed to one beat, overlaps it by a quarter.
+    app.tracks[0].sample_instances[1].start_beat = 1.75;
+    layout_at(&mut app, &ctx, 1200.0);
+    app.refresh_track_layout();
+    let (view, lane) = (view_of(&app), layout_at(&mut app, &ctx, 1200.0).rows[0].1);
+    let at = |beat: f32| egui::pos2(view.beat_to_x(lane, beat), lane.bottom() + standard * 0.5);
+    let length = |app: &SlimphonicApp| {
+        app.tracks[0].sample_instances[0].length_beats(&app.sample_library, &app.played_map())
+    };
+    let end = 1.0 + length(&app);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // The first clip's right edge pulled to beat 2: the stack, and with it the take rows,
+    // dissolve before the drag ends.
+    let start = at(end) - egui::vec2(2.0, 0.0);
+    frame_at(
+        &mut app,
+        &ctx,
+        200.0,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    for step in 1..=10 {
+        let pos = start + (at(2.0) - start) * (step as f32 / 10.0);
+        frame_at(
+            &mut app,
+            &ctx,
+            200.0 + step as f64 * 0.05,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+    }
+    assert_eq!(
+        app.tracks[0].view.take_rows, 2,
+        "the rows stay while the drag runs"
+    );
+    frame_at(&mut app, &ctx, 201.0, vec![button(at(2.0), false)]);
+    frame_at(&mut app, &ctx, 201.1, Vec::new());
+    assert!(
+        length(&app) < 1.5,
+        "the trim followed to the end: {}",
+        length(&app)
+    );
+    assert_eq!(
+        app.tracks[0].view.take_rows, 0,
+        "the rows go after the release"
+    );
+}
+
+#[test]
+fn the_menu_on_a_take_row_clip_offers_bring_to_front_and_remove_only() {
+    let (mut app, ctx, _dir) = two_takes();
+    let standard = app.tracks_view.track_layout_config.standard_height;
+    let (view, lane) = (view_of(&app), layout_at(&mut app, &ctx, 1200.0).rows[0].1);
+    let on_row = egui::pos2(view.beat_to_x(lane, 2.0), lane.bottom() + standard / 2.0);
+    super::lane_clicks_and_fades::right_click_with(&mut app, &ctx, on_row, egui::Modifiers::SHIFT);
+    let texts: Vec<String> = shapes_of(&mut app, &ctx)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .filter(|t| {
+            ["Open", "Bring to front", "Remove"].contains(&t.as_str()) || t.starts_with("Rename")
+        })
+        .collect();
+    assert_eq!(texts, ["Bring to front", "Remove"]);
+}
+
+#[test]
 fn a_folded_track_with_clips_stays_folded_before_its_lane_has_found_its_take_rows() {
     let (mut app, _ctx, _dir) = two_takes();
     app.tracks[0].view.take_rows = 0;

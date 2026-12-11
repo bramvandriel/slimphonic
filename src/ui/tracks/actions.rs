@@ -31,6 +31,8 @@ pub(crate) struct ClipMenu {
     pub clip: ClipRef,
     pub pos: egui::Pos2,
     pub rect: egui::Rect,
+    /// Opened on a take row: the menu offers only Bring to front and Remove.
+    pub on_take_row: bool,
 }
 
 /// The menu of a right-click on an Automation lane's empty space (where
@@ -829,7 +831,7 @@ impl SlimphonicApp {
                         pick = Some(ClipMenuPick::Open);
                     }
                     // not a pill: menu entry
-                    if ui.button("Rename\u{2026}").clicked() {
+                    if !menu.on_take_row && ui.button("Rename\u{2026}").clicked() {
                         pick = Some(ClipMenuPick::Rename);
                     }
                     // Only a sample clip has a stacking order that sounds.
@@ -837,7 +839,7 @@ impl SlimphonicApp {
                     if menu.kind == ClipKind::Sample && ui.button("Bring to front").clicked() {
                         pick = Some(ClipMenuPick::BringToFront);
                     }
-                    if let Some((on, tempo, bars)) = stretch_state {
+                    if let Some((on, tempo, bars)) = stretch_state.filter(|_| !menu.on_take_row) {
                         ui.separator();
                         let toggle = ui
                             .add_enabled(

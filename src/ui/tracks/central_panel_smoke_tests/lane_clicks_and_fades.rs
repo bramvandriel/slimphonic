@@ -308,7 +308,7 @@ fn a_depth_two_row_paints_two_bars_and_nothing_moves() {
 }
 
 /// A right-button click at `pos` with `mods` held, through the eraser's own per-frame pass.
-fn right_click_with(
+pub(super) fn right_click_with(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     pos: egui::Pos2,

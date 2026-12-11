@@ -66,13 +66,6 @@ fn resolved_clips(track: &Track, row: &RowCtx<'_>) -> Vec<crate::clip_mix::Resol
     }
 }
 
-/// The sample clips the gestures see: the lane's, or a take row's own.
-fn scoped_instances<'a>(track: &'a Track, row: &RowCtx<'_>) -> Vec<&'a SampleClipInstance> {
-    let in_scope =
-        |c: &&SampleClipInstance| row.take_row.as_ref().is_none_or(|ids| ids.contains(&c.id));
-    track.sample_instances.iter().filter(in_scope).collect()
-}
-
 /// The fade handles of `track`'s sample clips that show with the pointer at `pointer`.
 /// One builder for the press, the clicks, the cursor and the painting, so they agree.
 fn track_fade_handles(
@@ -183,7 +176,10 @@ fn sample_press(
     row: &RowCtx<'_>,
     press_pos: Option<egui::Pos2>,
 ) -> Option<PressAction> {
-    let scoped = scoped_instances(track, row);
+    // The clips the press sees: the lane's, or a take row's own.
+    let in_scope =
+        |c: &&SampleClipInstance| row.take_row.as_ref().is_none_or(|ids| ids.contains(&c.id));
+    let scoped: Vec<_> = track.sample_instances.iter().filter(in_scope).collect();
     let order = selected_last(scoped.iter().map(|c| c.id), &selected_on(track, row));
     let ordered: Vec<_> = order.into_iter().map(|i| scoped[i].clone()).collect();
     let action = classify_press(
@@ -617,7 +613,7 @@ pub(super) fn lane_clicks(
                 if let Some(beat) = beat.filter(|_| row.take_row.is_none()) {
                     stamp_click(i, track, can_place_here, beat, row);
                 }
-                if ui.input(|inp| inp.modifiers.is_none()) {
+                if row.take_row.is_none() && ui.input(|inp| inp.modifiers.is_none()) {
                     row.actions.browser_tab = Some(crate::ui::LeftTab::Clips);
                 }
                 selection_click(ui, i, row);
@@ -677,7 +673,13 @@ pub(super) fn lane_clicks(
         },
     );
     match menu {
-        Some(LaneMenuClick::Clip(menu)) => row.actions.clip_menu = Some(menu),
+        Some(LaneMenuClick::Clip(menu)) => {
+            let on_take_row = row.take_row.is_some();
+            row.actions.clip_menu = Some(crate::ui::tracks::ClipMenu {
+                on_take_row,
+                ..menu
+            });
+        }
         // Empty space on an Automation lane: the menu that starts a new LFO-macher.
         Some(LaneMenuClick::Empty(pos)) if lane_kind == ClipKind::Automation => {
             row.actions.lane_menu = Some(crate::ui::tracks::LaneMenu {
@@ -1332,7 +1334,8 @@ pub(super) fn lane_drag_continue(
 /// the clip drawn in that row, an edge drag trims it, the fade and gain handles work. The row
 /// is one more `lane_rect` with its own response (so its own `LaneIds`) and `row.take_row`
 /// naming its clips; `RowCtx::take_row` is where the refusals a row makes sit. Only under Edit:
-/// the Cut overlay does not reach a row, so the other tools leave it alone.
+/// the Cut overlay does not reach a row, so the other tools leave it alone. Returns whether a
+/// row is being dragged and the clip whose gain a row's drag is changing.
 pub(super) fn take_row_gestures(
     ui: &mut egui::Ui,
     i: usize,
@@ -1340,9 +1343,11 @@ pub(super) fn take_row_gestures(
     lane_rect: egui::Rect,
     shown: usize,
     row: &mut RowCtx<'_>,
-) {
+) -> (bool, Option<u64>) {
+    let mut dragged = false;
+    let mut gain_active = None;
     if shown == 0 || row.tool != crate::ui::widgets::EditTool::Edit {
-        return;
+        return (dragged, gain_active);
     }
     let samples: Vec<u64> = track.sample_instances.iter().map(|c| c.sample_id).collect();
     let takes = crate::clip_mix::take_rows(&resolved_clips(track, row), &samples);
@@ -1351,7 +1356,10 @@ pub(super) fn take_row_gestures(
         lane_rect.left_bottom(),
         egui::vec2(lane_rect.width(), standard),
     );
-    for (k, members) in takes.rows.iter().enumerate().take(shown) {
+    // Every shown row keeps its response, even one whose stack a trim has just dissolved (no
+    // clips then): a drag that began on it must not end under the pointer.
+    for k in 0..shown {
+        let members = takes.rows.get(k).map_or(&[][..], Vec::as_slice);
         let rect = first.translate(egui::vec2(0.0, k as f32 * standard));
         let response = ui.interact(
             rect,
@@ -1370,6 +1378,13 @@ pub(super) fn take_row_gestures(
         lane_eraser(i, track, rect, row);
         lane_drag_start(ui, i, track, rect, &response, &ids, row);
         lane_drag_continue(ui, i, track, rect, &response, &ids, row);
+        let primary = response.dragged_by(egui::PointerButton::Primary);
+        dragged |= response.dragged();
+        gain_active = gain_active.or(ui
+            .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
+            .flatten()
+            .filter(|_| primary));
     }
     row.take_row = None;
+    (dragged, gain_active)
 }

@@ -650,7 +650,7 @@ pub(super) fn draw_take_rows(
             .filter_map(|inst| clips.resolved.iter().find(|r| r.id == inst.id))
             .map(|r| r.uncovered())
             .collect();
-        let fade_handles = fade_handles::FadeHandles::build(
+        let mut fade_handles = fade_handles::FadeHandles::build(
             view,
             rect,
             &resolved,
@@ -659,6 +659,7 @@ pub(super) fn draw_take_rows(
             clips.show_content,
         )
         .without_grips();
+        fade_handles.gain_active = clips.fade_handles.gain_active;
         draw_sample_clips(
             &painter,
             rect,

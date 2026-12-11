@@ -423,11 +423,19 @@ pub(super) fn draw_track_lane(
         lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
         lane_drag_continue(ui, i, track, lane_rect, &lane_response, &ids, row);
     }
-    super::lane_gestures::take_row_gestures(ui, i, track, lane_rect, shown_take_rows(track), row);
+    let (row_dragged, row_gain) = super::lane_gestures::take_row_gestures(
+        ui,
+        i,
+        track,
+        lane_rect,
+        shown_take_rows(track),
+        row,
+    );
     let gain_active = ui
         .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
         .flatten()
-        .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary));
+        .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary))
+        .or(row_gain);
     let found = draw_lane_contents(
         ui,
         i,
@@ -437,8 +445,10 @@ pub(super) fn draw_track_lane(
         shown_take_rows(track),
         row,
     );
-    // The rows must not jump under a pointer that is dragging a clip, an edge or a fade.
-    if !(lane_response.dragged() || row.dragging.is_some() || row.set_drag.is_some()) {
+    // The rows must not jump under a pointer that is dragging a clip, an edge or a fade, on the
+    // lane or in a row (a trim can shrink an overlap until its own row is gone).
+    if !(lane_response.dragged() || row_dragged || row.dragging.is_some() || row.set_drag.is_some())
+    {
         track.view.take_rows = found;
     }
     if edits {

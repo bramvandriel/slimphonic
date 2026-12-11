@@ -85,6 +85,7 @@ pub(super) fn menu_click(
             clip,
             pos,
             rect: rect.unwrap_or(egui::Rect::from_center_size(pos, egui::Vec2::ZERO)),
+            on_take_row: false,
         })),
     }
 }
