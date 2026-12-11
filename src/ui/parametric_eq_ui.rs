@@ -991,6 +991,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &EffectSlot, sample_rate: u32) 
         FACE_REPAINT,
     );
     let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+    // The hover readout it returns is the panel's: the face shows no labels.
     draw_lanes(
         ui,
         rect,
@@ -1070,7 +1071,8 @@ fn analysis_id(slot_id: u64) -> egui::Id {
 /// Runs the slot's spectrum analyzer (the tap read, the ballistics, the waterfall history,
 /// kept in egui memory by slot id) and asks for a repaint every `repaint` while it is on.
 /// The panel and the face both draw one slot in a pass, so the state advances once per root
-/// pass, whichever asks first; the window is a viewport of its own with its own pass count.
+/// pass, whichever asks first; the window is an immediate viewport inside the root's pass, whose
+/// own count differs.
 fn analyze_lanes(
     ui: &mut egui::Ui,
     slot_id: u64,
