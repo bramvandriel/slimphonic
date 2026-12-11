@@ -71,7 +71,83 @@ pub(crate) struct ClipAudio {
     pub(crate) requests: usize,
 }
 
+/// One clip of a built schedule and what the publish records about it.
+struct BuiltClip {
+    scheduled: ScheduledClip,
+    instance_id: u64,
+    /// Its buffer is not the full render and the file is not known to be unreadable.
+    provisional: bool,
+}
+
 impl ClipAudio {
+    /// The scheduled clips for `instances` (swap-free), changing nothing: the one place a
+    /// clip meets its buffer, for the per-frame publish and the join.
+    fn build_clips(
+        &self,
+        instances: &[crate::SampleClipInstance],
+        library: &[crate::SampleLibraryClip],
+        map: &crate::tempo_map::TempoMap,
+        rate: u32,
+        declick: bool,
+    ) -> Vec<BuiltClip> {
+        let resolved = crate::clip_mix::resolve_track_with(
+            instances,
+            library,
+            map,
+            rate,
+            declick,
+            // The same rule as the lane's; a file that cannot be read covers nothing.
+            |clip, ratio| (!self.failed.contains_key(&clip.id)).then(|| clip.source_secs(ratio)),
+        );
+        resolved
+            .into_iter()
+            .map(|mut clip| {
+                let inst = &instances[clip.input_index];
+                let ratio = library
+                    .iter()
+                    .find(|c| c.id == inst.sample_id)
+                    .map_or(1.0, |c| inst.stretch_ratio(c.tempo_bpm, map));
+                let key = ClipAudioKey::of(inst.sample_id, ratio);
+                // The UI draws from `above`; the engine does not read it.
+                clip.above = Vec::new();
+                clip.covered_beats = Vec::new();
+                let buffer = self.cache.get(&key, rate).cloned();
+                let full = buffer.is_some() && !self.pending.contains(&(key, rate));
+                BuiltClip {
+                    provisional: !full && !self.failed.contains_key(&key.sample_id),
+                    instance_id: inst.id,
+                    scheduled: ScheduledClip {
+                        clip,
+                        buffer,
+                        swap: None,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// A schedule for `instances` with no swap held (a join renders the full source only),
+    /// touching no state.
+    #[cfg_attr(not(test), allow(dead_code))] // called by the sample join, J2b
+    pub(crate) fn schedule_for(
+        &self,
+        instances: &[crate::SampleClipInstance],
+        library: &[crate::SampleLibraryClip],
+        map: &crate::tempo_map::TempoMap,
+        (rate, map_generation, declick): (u32, u64, bool),
+    ) -> ClipSchedule {
+        let clips = self
+            .build_clips(instances, library, map, rate, declick)
+            .into_iter()
+            .map(|b| b.scheduled)
+            .collect();
+        ClipSchedule {
+            rate,
+            map_generation,
+            clips,
+        }
+    }
+
     pub(crate) fn set_context(&mut self, ctx: &egui::Context) {
         self.worker.set_context(ctx);
     }
@@ -252,37 +328,17 @@ impl SlimphonicApp {
                 for inst in instances.iter() {
                     audio.provisional.remove(&inst.id);
                 }
-                let resolved = crate::clip_mix::resolve_track_with(
-                    &instances,
-                    library,
-                    &map,
-                    rate,
-                    declick,
-                    // The same rule as the lane's; a file that cannot be read covers nothing.
-                    |clip, ratio| {
-                        (!audio.failed.contains_key(&clip.id)).then(|| clip.source_secs(ratio))
-                    },
-                );
-                let clips = resolved
+                let built = audio.build_clips(&instances, library, &map, rate, declick);
+                let clips = built
                     .into_iter()
-                    .map(|mut clip| {
-                        let inst = &instances[clip.input_index];
-                        let ratio = library
-                            .iter()
-                            .find(|c| c.id == inst.sample_id)
-                            .map_or(1.0, |c| inst.stretch_ratio(c.tempo_bpm, &map));
-                        let key = ClipAudioKey::of(inst.sample_id, ratio);
-                        // The UI draws from `above`; the engine does not read it.
-                        clip.above = Vec::new();
-                        clip.covered_beats = Vec::new();
-                        let buffer = audio.cache.get(&key, rate).cloned();
-                        let full = buffer.is_some() && !audio.pending.contains(&(key, rate));
-                        if !full && !audio.failed.contains_key(&key.sample_id) {
-                            audio.provisional.insert(inst.id);
+                    .map(|b| {
+                        let (id, buffer) = (b.instance_id, b.scheduled.buffer.clone());
+                        if b.provisional {
+                            audio.provisional.insert(id);
                         }
                         let changed = audio
                             .published
-                            .get(&inst.id)
+                            .get(&id)
                             .filter(|last| !same_buffer(last, &buffer));
                         if let Some(last) = changed {
                             audio.swap_serial += 1;
@@ -290,19 +346,18 @@ impl SlimphonicApp {
                                 from: last.clone(),
                                 serial: audio.swap_serial,
                             };
-                            audio.swaps.insert(inst.id, (swap, now));
+                            audio.swaps.insert(id, (swap, now));
                         } else if audio
                             .swaps
-                            .get(&inst.id)
+                            .get(&id)
                             .is_some_and(|(_, at)| now - at >= SWAP_HOLD_SECS)
                         {
-                            audio.swaps.remove(&inst.id);
+                            audio.swaps.remove(&id);
                         }
-                        audio.published.insert(inst.id, buffer.clone());
+                        audio.published.insert(id, buffer);
                         ScheduledClip {
-                            swap: audio.swaps.get(&inst.id).map(|(swap, _)| swap.clone()),
-                            buffer,
-                            clip,
+                            swap: audio.swaps.get(&id).map(|(swap, _)| swap.clone()),
+                            ..b.scheduled
                         }
                     })
                     .collect();
@@ -695,6 +750,28 @@ mod tests {
             .iter_mut()
             .find(|t| !t.sample_instances.is_empty());
         &mut track.unwrap().sample_instances[0]
+    }
+
+    #[test]
+    fn a_join_schedule_holds_no_swap_and_renders_the_full_source() {
+        let (mut app, path) = app_with_clip("join_schedule");
+        app.settle_clip_audio();
+        assert!(schedule_of(&app).clips[0].swap.is_some(), "a swap is held");
+        let track = app.tracks.iter().find(|t| !t.sample_instances.is_empty());
+        let instances = track.unwrap().sample_instances.clone();
+        let map = app.played_map();
+        let set = app.clip_audio.schedule_for(
+            &instances,
+            &app.sample_library,
+            &map,
+            (RATE, app.audio.as_ref().unwrap().map_generation(), true),
+        );
+        assert!(set.clips[0].swap.is_none());
+        let clip = &set.clips[0];
+        let (start, buffer) = (clip.clip.start_frame, clip.buffer.clone().unwrap());
+        let got = crate::audio::render_clips(&set, &map, RATE, start + 1000, 500);
+        assert_eq!(got[..], buffer.samples[2000..3000]);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

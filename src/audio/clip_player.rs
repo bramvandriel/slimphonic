@@ -196,6 +196,47 @@ pub(super) fn play_block(
     state.ramp_done.store(ramp_done, Ordering::Relaxed);
 }
 
+/// Frames per block of an offline render.
+const RENDER_BLOCK: usize = 512;
+
+/// The schedule's clips as the lane plays them over `frames` song frames from `from_frame`
+/// (interleaved stereo, `frames * 2` samples), through `play_block` itself. The fresh player
+/// would ramp in over 3 ms, so the pass starts one ramp length before the span and drops those
+/// frames; a span starting within a ramp of the song's start begins at frame 0, where playback
+/// from the start ramps the same way. No loop wrap, no stop. A held `swap` would play its
+/// crossfade, so callers pass a schedule without any.
+#[cfg_attr(not(test), allow(dead_code))] // called by the sample join, J2b
+pub(crate) fn render_clips(
+    schedule: &ClipSchedule,
+    map: &crate::tempo_map::TempoMap,
+    rate: u32,
+    from_frame: i64,
+    frames: usize,
+) -> Vec<f32> {
+    let song = SongClock::new(map, f64::from(rate));
+    let ramp_len = ((RAMP_SECS * f64::from(rate)).round() as i64).max(1);
+    let from = from_frame.max(0);
+    let start = (from - ramp_len).max(0);
+    let skip = (from - start) as usize * 2;
+    let total = (from - start) as usize + frames;
+    let state = PlayerState::new();
+    let mut out = vec![0.0f32; total * 2];
+    for (k, block) in out.chunks_mut(RENDER_BLOCK * 2).enumerate() {
+        let timing = BlockTiming {
+            base: (start as usize + k * RENDER_BLOCK) as u64,
+            loop_start: 0,
+            wrap_at: None,
+            stop_offset: None,
+            song,
+            map_generation: schedule.map_generation,
+            rescaled: false,
+        };
+        play_block(schedule, rate, &state, &timing, block, 2);
+    }
+    out.drain(..skip);
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 /// One run of consecutive song frames from `from`, `out.len() / channels` of them.
 fn play_run(

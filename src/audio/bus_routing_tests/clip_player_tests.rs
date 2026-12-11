@@ -290,6 +290,42 @@ fn a_start_a_seek_and_a_loop_wrap_inside_a_crossfade_are_exact_after_the_ramp() 
     assert_reference(&set, &left[wrap..], 6 * BEAT as i64, RAMP, "after the wrap");
 }
 
+/// `render_clips` over `frames` from `from`, the left channel.
+fn rendered_left(set: &ClipSchedule, from: u64, frames: usize) -> Vec<f32> {
+    let map = crate::tempo_map::TempoMap::flat(120.0);
+    let both = clip_player::render_clips(set, &map, 48_000, from as i64, frames);
+    assert_eq!(both.len(), frames * 2);
+    both.chunks(2).map(|f| f[0]).collect()
+}
+
+#[test]
+fn render_clips_equals_the_engines_own_tap_through_gains_and_a_crossfade() {
+    let (a, b) = (ramp(300_000), constant(300_000, 0.25));
+    let mut set = schedule(
+        true,
+        &[(input(1, 0.0, 8.0, &a), a), (input(2, 6.0, 4.0, &b), b)],
+    );
+    set.clips[0].clip.gain = 0.7;
+    set.clips[1].clip.gain = 1.3;
+    let track = track_with(set.clone());
+    let span = 7 * BEAT;
+    let harness = playing_at(&track, span - BLOCK as u64);
+    // The first block is the start-up ramp; the second starts at the span.
+    block_left(&harness, &track, BLOCK);
+    let engine = block_left(&harness, &track, BLOCK);
+    let joined = rendered_left(&set, span, BLOCK);
+    assert!(engine.iter().any(|&v| v > 0.1), "the span is not silent");
+    assert_eq!(engine, joined);
+}
+
+#[test]
+fn a_clip_holding_dc_has_no_start_ramp_when_the_span_starts_inside_it() {
+    let dc = constant(300_000, 0.5);
+    let set = schedule(false, &[(input(1, 0.0, 8.0, &dc), dc)]);
+    let joined = rendered_left(&set, BEAT, 2 * RAMP);
+    assert!(joined.iter().all(|&v| v == 0.5), "{:?}", &joined[..4]);
+}
+
 #[test]
 fn two_overlapping_clips_with_different_samples_both_sound_through_the_crossfade() {
     let (a, b) = (constant(300_000, 0.5), constant(300_000, 0.25));
