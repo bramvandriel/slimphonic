@@ -28,6 +28,9 @@
     "correlation": "Correlation: +1 is mono, 0 is wide, below 0 cancels in mono",
     "scope": "Vectorscope: vertical is mono, a wide cloud is stereo, horizontal cancels in mono."
   },
+  "status": {
+    "join_select_all": "Join: select every clip inside the span"
+  },
   "transport": {
     "play": "Play (Space)",
     "pause": "Pause (Space)",

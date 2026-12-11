@@ -158,7 +158,7 @@ impl SlimphonicApp {
     /// Where a bake's file goes: where takes go (`app_inputs.rs`), the
     /// project's `samples/`, in the hidden folder of an unsaved project (Save As
     /// copies it in whatever the sample choice: that folder goes).
-    fn bake_dir(&self) -> Result<PathBuf, String> {
+    pub(crate) fn bake_dir(&self) -> Result<PathBuf, String> {
         self.writable_song_dir()
             .map(|dir| crate::project::samples_dir(&dir))
     }

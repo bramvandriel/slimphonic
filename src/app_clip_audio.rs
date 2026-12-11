@@ -127,25 +127,23 @@ impl ClipAudio {
     }
 
     /// A schedule for `instances` with no swap held (a join renders the full source only),
-    /// touching no state.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the sample join, J2b
+    /// touching no state. `None` while any clip is not at its full render.
     pub(crate) fn schedule_for(
         &self,
         instances: &[crate::SampleClipInstance],
         library: &[crate::SampleLibraryClip],
         map: &crate::tempo_map::TempoMap,
         (rate, map_generation, declick): (u32, u64, bool),
-    ) -> ClipSchedule {
-        let clips = self
-            .build_clips(instances, library, map, rate, declick)
-            .into_iter()
-            .map(|b| b.scheduled)
-            .collect();
-        ClipSchedule {
+    ) -> Option<ClipSchedule> {
+        let built = self.build_clips(instances, library, map, rate, declick);
+        if built.iter().any(|b| b.provisional) {
+            return None;
+        }
+        Some(ClipSchedule {
             rate,
             map_generation,
-            clips,
-        }
+            clips: built.into_iter().map(|b| b.scheduled).collect(),
+        })
     }
 
     pub(crate) fn set_context(&mut self, ctx: &egui::Context) {
@@ -760,12 +758,15 @@ mod tests {
         let track = app.tracks.iter().find(|t| !t.sample_instances.is_empty());
         let instances = track.unwrap().sample_instances.clone();
         let map = app.played_map();
-        let set = app.clip_audio.schedule_for(
-            &instances,
-            &app.sample_library,
-            &map,
-            (RATE, app.audio.as_ref().unwrap().map_generation(), true),
-        );
+        let set = app
+            .clip_audio
+            .schedule_for(
+                &instances,
+                &app.sample_library,
+                &map,
+                (RATE, app.audio.as_ref().unwrap().map_generation(), true),
+            )
+            .unwrap();
         assert!(set.clips[0].swap.is_none());
         let clip = &set.clips[0];
         let (start, buffer) = (clip.clip.start_frame, clip.buffer.clone().unwrap());

@@ -16,6 +16,7 @@ Paths are relative to `src/`.
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_autosave.rs` | The autosave scheduler: `autosave_tick` (polled with the dirty check) asks `AutosaveState::due` and runs `save_project(tier)`; what blocks it; the take-start hook; a failure shown once. |
 | `app_clips/cut_tests.rs` | Test-only: the clip cut (`cut_clips`, `ClipInstanceCopy::split_at`): fades, audio kept across a tempo ramp, an LFO-macher cut, the minimum length, drop-shorter, selection. |
+| `app_clips/join_sample_tests.rs` | Test-only: Ctrl+J on sample clips: the file equals the clip player's mix over the span, the new clip's place in the stack, undo, a clip inside the span refuses, a stretched clip, a tempo change, a read-only song, no engine, an unsaved song. |
 | `app_clips/join_tests.rs` | Test-only: Ctrl+J through the app: the same notes played after a join (gap, trim, loop, overlap, swing and humanise, generator), the plain neutral clip, two tracks in one undo step, a lone or frozen clip. |
 | `app_clips/placement_tests.rs` | Test-only: `clip_fits` for every clip kind and lane, and one undo step per Browser drop. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |

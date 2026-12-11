@@ -312,8 +312,8 @@ fn render_clips_equals_the_engines_own_tap_through_gains_and_a_crossfade() {
     let harness = playing_at(&track, span - BLOCK as u64);
     // The first block is the start-up ramp; the second starts at the span.
     block_left(&harness, &track, BLOCK);
-    let engine = block_left(&harness, &track, BLOCK);
-    let joined = rendered_left(&set, span, BLOCK);
+    let engine = block_left(&harness, &track, 3 * BLOCK);
+    let joined = rendered_left(&set, span, 3 * BLOCK);
     assert!(engine.iter().any(|&v| v > 0.1), "the span is not silent");
     assert_eq!(engine, joined);
 }

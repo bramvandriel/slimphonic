@@ -205,7 +205,6 @@ const RENDER_BLOCK: usize = 512;
 /// frames; a span starting within a ramp of the song's start begins at frame 0, where playback
 /// from the start ramps the same way. No loop wrap, no stop. A held `swap` would play its
 /// crossfade, so callers pass a schedule without any.
-#[cfg_attr(not(test), allow(dead_code))] // called by the sample join, J2b
 pub(crate) fn render_clips(
     schedule: &ClipSchedule,
     map: &crate::tempo_map::TempoMap,
@@ -213,6 +212,8 @@ pub(crate) fn render_clips(
     from_frame: i64,
     frames: usize,
 ) -> Vec<f32> {
+    debug_assert_eq!(schedule.rate, rate);
+    debug_assert!(from_frame >= 0);
     let song = SongClock::new(map, f64::from(rate));
     let ramp_len = ((RAMP_SECS * f64::from(rate)).round() as i64).max(1);
     let from = from_frame.max(0);

@@ -49,7 +49,6 @@ mod wrap_split;
 
 use automation::*;
 use block_clock::*;
-#[cfg_attr(not(test), allow(unused_imports))] // used by the sample join, J2b
 pub(crate) use clip_player::render_clips;
 pub use clip_player::{same_buffer, ClipSchedule, ScheduledClip, Swap};
 use clip_player::{BlockTiming, PlayerState};

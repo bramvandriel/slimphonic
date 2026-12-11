@@ -1052,39 +1052,167 @@ impl SlimphonicApp {
         if self.refuse_if_selection_frozen() {
             return false;
         }
-        let mut groups: Vec<(usize, Vec<u64>)> = Vec::new();
+        let mut groups: Vec<(usize, ClipKind, Vec<u64>)> = Vec::new();
         for (owner, sel, _) in self.selection_members() {
             let Some(track) = owner.track_idx() else {
                 continue;
             };
-            // J2b: the sample kind joins here.
-            if sel.kind != ClipKind::Midi {
+            if !matches!(sel.kind, ClipKind::Midi | ClipKind::Sample) {
                 continue;
             }
-            match groups.iter_mut().find(|g| g.0 == track) {
-                Some(group) => group.1.push(sel.instance_id),
-                None => groups.push((track, vec![sel.instance_id])),
+            match groups.iter_mut().find(|g| (g.0, g.1) == (track, sel.kind)) {
+                Some(group) => group.2.push(sel.instance_id),
+                None => groups.push((track, sel.kind, vec![sel.instance_id])),
             }
         }
-        groups.retain(|g| g.1.len() >= 2);
+        groups.retain(|g| g.2.len() >= 2);
         if groups.is_empty() {
             return false;
         }
         let joined = self.as_one_undo_step(|app| {
             groups
                 .into_iter()
-                .filter_map(|(track, ids)| {
-                    let id = app.join_midi_instances(track, &ids)?;
+                .filter_map(|(track, kind, ids)| {
+                    let id = match kind {
+                        ClipKind::Sample => app.join_sample_instances(track, &ids)?,
+                        _ => app.join_midi_instances(track, &ids)?,
+                    };
                     Some(SelectedClipInstance::on_track(
                         app.tracks[track].id,
-                        ClipKind::Midi,
+                        kind,
                         id,
                     ))
                 })
                 .collect::<Vec<_>>()
         });
+        if joined.is_empty() {
+            // Every group was refused: no step to keep.
+            self.cancel_pending_undo();
+            return false;
+        }
         self.clip_selection.replace(joined);
         true
+    }
+
+    /// Replaces `ids`, sample placements on track `track_idx`, by one placement of a newly
+    /// rendered file (the engine's clip mixer offline, no track effects) over their span, at
+    /// the stack position of the topmost of them. The old clips stay in the library. A refusal
+    /// says why on the Status bar and changes nothing. No undo step.
+    fn join_sample_instances(&mut self, track_idx: usize, ids: &[u64]) -> Option<u64> {
+        self.audio.as_ref()?;
+        let owner = LaneOwner::Track(track_idx);
+        let map = self.played_map();
+        let lo = {
+            let lane = &self.tracks[track_idx].sample_instances;
+            let span_of = |i: &crate::SampleClipInstance| {
+                let start = i.placement.start_beat;
+                (start, start + i.length_beats(&self.sample_library, &map))
+            };
+            let chosen = lane.iter().filter(|i| ids.contains(&i.id)).map(span_of);
+            let lo = chosen.clone().fold(f32::MAX, |a, s| a.min(s.0));
+            let hi = chosen.fold(f32::MIN, |a, s| a.max(s.1));
+            let inside = lane
+                .iter()
+                .filter(|i| !ids.contains(&i.id))
+                .map(span_of)
+                .any(|(s, e)| s < hi && e > lo);
+            if inside {
+                self.status
+                    .warn(crate::texts::text("status.join_select_all").to_string());
+                return None;
+            }
+            lo
+        };
+        if let Some(note) = self.finish_pending_clip_renders() {
+            self.status.warn(note);
+            return None;
+        }
+        let audio = self.audio.as_ref()?;
+        let (rate, generation) = (audio.sample_rate, audio.map_generation());
+        let lane = &self.tracks[track_idx].sample_instances;
+        let top = lane.iter().rposition(|i| ids.contains(&i.id))?;
+        let chosen: Vec<_> = lane
+            .iter()
+            .filter(|i| ids.contains(&i.id))
+            .cloned()
+            .collect();
+        // A clip not at its full render (still decoding) refuses without a word.
+        let schedule = self.clip_audio.schedule_for(
+            &chosen,
+            &self.sample_library,
+            &map,
+            (rate, generation, self.declick_clip_edges),
+        )?;
+        let first = chosen
+            .iter()
+            .min_by(|a, b| a.start_beat.total_cmp(&b.start_beat))?;
+        let name = self
+            .sample_library
+            .iter()
+            .find(|c| c.id == first.sample_id)?
+            .name
+            .clone();
+        let from = schedule.clips.iter().map(|c| c.clip.start_frame).min()?;
+        let to = schedule
+            .clips
+            .iter()
+            .map(|c| c.clip.start_frame + c.clip.len_frames)
+            .max()?;
+        let samples = crate::audio::render_clips(&schedule, &map, rate, from, (to - from) as usize);
+        let file = match self.store_joined_file(&format!("{name} joined"), &samples, rate) {
+            Ok(file) => file,
+            Err(e) => {
+                self.status.warn(e);
+                return None;
+            }
+        };
+        let sample_id = match self.find_or_create_sample_clip(&file) {
+            Ok(id) => id,
+            Err(e) => {
+                self.status.warn(e);
+                return None;
+            }
+        };
+        let placed = self.place_clip(&owner, crate::ClipRef::Sample(sample_id), lo)?;
+        let lane = &mut self.tracks[track_idx].sample_instances;
+        let new = lane.pop()?;
+        lane.insert(top, new);
+        for &id in ids {
+            self.remove_clip_instance(&owner, ClipKind::Sample, id);
+        }
+        Some(placed)
+    }
+
+    /// `samples` (interleaved stereo) as a 32-bit float WAV in the song's samples folder under
+    /// `stem`, where a bake's file goes.
+    fn store_joined_file(
+        &self,
+        stem: &str,
+        samples: &[f32],
+        rate: u32,
+    ) -> Result<std::path::PathBuf, String> {
+        let dir = self.bake_dir()?;
+        let tmp = dir.join(format!("join-{}.wav", new_id()));
+        let written = std::fs::create_dir_all(&dir)
+            .and_then(|()| wav_writer::WavFile::create(&tmp, 2, rate))
+            .and_then(|mut f| {
+                f.append_samples(samples, &mut Vec::new())?;
+                f.flush_header()?;
+                f.sync()
+            });
+        let stored = written.and_then(|()| {
+            crate::project::store_sample(
+                &dir,
+                stem,
+                &tmp,
+                crate::project::Place::Move,
+                crate::platform::fs::Durability::Synced,
+            )
+        });
+        stored.map(|s| s.path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
     }
 
     /// Replaces `ids`, MIDI placements on track `track_idx`, by one placement of a new plain
@@ -1965,6 +2093,9 @@ mod cut_tests;
 
 #[cfg(test)]
 mod placement_tests;
+
+#[cfg(test)]
+mod join_sample_tests;
 
 #[cfg(test)]
 mod join_tests;
