@@ -58,7 +58,7 @@ impl Rig {
         self.app.clip_selection.replace(selected);
     }
 
-    /// What the clip player mixes for the clips `ids`, over their span.
+    /// What the clip player mixes for the whole lane, over its span.
     fn reference(&self) -> Option<Vec<f32>> {
         let generation = self.app.audio.as_ref().unwrap().map_generation();
         let lane = &self.app.tracks[self.track].sample_instances;
