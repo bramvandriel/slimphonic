@@ -263,10 +263,10 @@ pub(crate) fn stack_depths(resolved: &[ResolvedClip]) -> Vec<(usize, usize)> {
 }
 
 /// Two takes of one recording whose file frame 0 lands this close (song frames) share a row.
-/// Each piece's start and trim round to a frame on their own, so pieces of one take differ
-/// by one or two; the smallest deliberate offset (the fine nudge, 1/48 beat, over 1000
-/// frames at any sane tempo and rate) is far above.
-const SAME_ORIGIN_FRAMES: i64 = 4;
+/// Each piece's start and trim are f32 beats rounded to a frame on their own, so late in a
+/// song pieces of one take can differ by about five; the smallest deliberate offset (the fine
+/// nudge, 1/48 beat: 184 frames at 300 bpm and 44.1 kHz) stays well above.
+const SAME_ORIGIN_FRAMES: i64 = 64;
 
 /// The take rows of one sample lane: what the track shows when a stack has two or more rows.
 #[cfg_attr(not(test), allow(dead_code))] // read by the take rows, K4b
@@ -288,7 +288,7 @@ pub(crate) struct TakeRows {
 /// `samples[i]` is lane instance `i`'s sample id, indexed like the slice `resolved` was made
 /// from. The file's frame 0 is found in song frames (`start_frame - source_offset_frames`), the
 /// playback rule itself, so a tempo change between pieces of one take does not split them; a
-/// stretched take's trim counts in its stretched time, so its pieces agree the same way.
+/// stretched take's trim counts in its stretched time, so its pieces under one ratio agree too.
 #[cfg_attr(not(test), allow(dead_code))] // read by the take rows, K4b
 pub(crate) fn take_rows(resolved: &[ResolvedClip], samples: &[u64]) -> TakeRows {
     let mut parent: Vec<usize> = (0..resolved.len()).collect();
