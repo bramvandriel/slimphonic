@@ -32,8 +32,8 @@
 use delay_line::DelayLine;
 use mix_law::dry_wet_gains;
 use smoothing::LinearRamp;
-pub use sweep::CELL;
 use sweep::{retarget, Sweep};
+pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE};
 
 mod sweep;
 
@@ -69,20 +69,8 @@ const CLASSIC_TRIM: f32 = 1.0;
 const ENSEMBLE_TRIM: f32 = 1.0;
 const WIDE_TRIM: f32 = 0.896;
 
-/// The range a rate is clamped to, in Hz: [`ChorusSettings::rate_hz`] and a [`Clock`]'s. A
-/// synced plugin that is stopped free-runs at its division's rate, which can pass 10 Hz.
-pub const CLOCK_RATE_RANGE: (f32, f32) = (0.01, 40.0);
 /// Frames per stack chunk of `process_with`.
 const CHUNK: usize = 256;
-
-/// The main LFO's phase as an external tempo clock gives it: at the first frame of the frames
-/// rendered next, and its rate. See [`Chorus::set_clock`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Clock {
-    /// Cycles of the LFO at that frame (any value; its fraction counts).
-    pub cycles: f64,
-    pub cycles_per_frame: f64,
-}
 
 /// The shape of the sweep.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -21,6 +21,7 @@ dependencies = [
  "delay_line",
  "mix_law",
  "smoothing",
+ "sweep_clock",
 ]
 
 [[package]]
@@ -102,6 +103,10 @@ dependencies = [
  "biquad",
  "delay_line",
 ]
+
+[[package]]
+name = "sweep_clock"
+version = "0.1.0"
 
 [[package]]
 name = "warmth"

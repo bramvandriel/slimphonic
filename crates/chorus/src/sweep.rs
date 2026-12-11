@@ -2,11 +2,11 @@
 //! [`Chorus`](crate::Chorus) renders through.
 
 use crate::{
-    ChorusSettings, Clock, Shape, CLOCK_RATE_RANGE, DEPTH_GLIDE_MS, MAX_LAYERS, MAX_TAPS,
-    SHIMMER_HZ, SWITCH_MS,
+    ChorusSettings, Clock, Shape, CELL, DEPTH_GLIDE_MS, MAX_LAYERS, MAX_TAPS, SHIMMER_HZ, SWITCH_MS,
 };
 use delay_line::DelayLine;
 use smoothing::LinearRamp;
+use sweep_clock::ClockLine;
 
 /// Delays in samples (a read position, so `1` is the sample just written): per side, per tap.
 type Delays = [[f32; MAX_TAPS]; 2];
@@ -139,60 +139,6 @@ impl Layer {
     }
 }
 
-/// How far a cell's phase step may stray from the clock's own while a difference is chased:
-/// 25 % either way, so half a cycle takes two cycles of the LFO.
-const CHASE_SLACK: f64 = 0.25;
-
-/// A [`Clock`] as the sweep follows it, from the cell it applies to.
-#[derive(Clone, Copy)]
-struct ClockLine {
-    /// The clock's phase for the cell the sweep's `phase` stands for, in 0..1.
-    next: f64,
-    per_cell: f64,
-    rate_hz: f32,
-}
-
-impl ClockLine {
-    /// `lead` frames after the clock's first frame; a clock that is not a finite, forward line
-    /// is none.
-    fn new(c: Clock, sample_rate: f32, lead: f64) -> Option<Self> {
-        let rate = c.cycles_per_frame * sample_rate as f64;
-        if !(c.cycles.is_finite() && rate.is_finite() && rate > 0.0) {
-            return None;
-        }
-        let rate = rate.clamp(CLOCK_RATE_RANGE.0 as f64, CLOCK_RATE_RANGE.1 as f64);
-        let per_frame = rate / sample_rate as f64;
-        Some(Self {
-            next: (c.cycles + per_frame * lead).rem_euclid(1.0),
-            per_cell: per_frame * CELL as f64,
-            rate_hz: rate as f32,
-        })
-    }
-
-    /// The clock's difference from `phase`, the shortest way round: -0.5 to 0.5.
-    fn error(&self, phase: f64) -> f64 {
-        (self.next - phase + 0.5).rem_euclid(1.0) - 0.5
-    }
-
-    /// The phase of the cell after the one at `phase`: the clock's when it can reach it, else
-    /// the most the chase allows towards it. The first reading after a jump is the only one that
-    /// can be far off, and it is never stepped to.
-    fn chase(&mut self, phase: f64) -> f64 {
-        self.next = (self.next + self.per_cell).rem_euclid(1.0);
-        let err = self.error(phase + self.per_cell);
-        let slack = CHASE_SLACK * self.per_cell;
-        if err.abs() <= slack {
-            self.next
-        } else {
-            (phase + self.per_cell + err.clamp(-slack, slack)).rem_euclid(1.0)
-        }
-    }
-
-    fn advance(&mut self, frames: u64) {
-        self.next = (self.next + self.per_cell / CELL as f64 * frames as f64).rem_euclid(1.0);
-    }
-}
-
 /// The delay sweep. The LFOs are read once per [`CELL`] frames and the delay moves in a
 /// straight line between those readings: a sweep at a chorus's rate is smooth far past that
 /// grid, and it costs a few `sin` calls per cell instead of per frame. One set of clocks and
@@ -225,8 +171,6 @@ pub(crate) struct Sweep {
     switch_frames: u32,
     glide_cells: u32,
 }
-
-pub const CELL: u32 = 16;
 
 impl Sweep {
     pub(crate) fn new(sample_rate: f32, settings: ChorusSettings) -> Self {
