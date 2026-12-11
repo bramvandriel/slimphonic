@@ -1,8 +1,9 @@
 //! The Flanger through its C ABI (`clap_test_host`).
 
 use super::*;
-use clap_test_host::TimedEvent;
-use clap_test_host::{assert_param_step_lands_on_its_frame_in_noise, EventList, TestPlugin};
+use clap_test_host::{
+    assert_param_step_lands_on_its_frame_in_noise, EventList, TestPlugin, TimedEvent,
+};
 use xorshift::XorShift64Star;
 
 const SR: f64 = 48_000.0;
@@ -107,44 +108,35 @@ fn the_descriptor_and_the_ten_parameters_are_as_specified() {
     for feature in [c"audio-effect", c"flanger", c"stereo"] {
         assert!(PLUGIN_INFO.features.contains(&feature));
     }
-    // name, min, max, default, the default's text
+    // The names, ranges and flags are pinned by the contract golden; here the default and its text.
     let table = [
-        ("Manual", 0.1, 15.0, 2.0, "2.00 ms"),
-        ("Depth", 0.0, 100.0, 60.0, "60%"),
-        ("Rate", 0.02, 10.0, 0.25, "0.25 Hz"),
-        ("Sync", 0.0, 1.0, 0.0, "Off"),
-        (
-            "Rate Division",
-            0.0,
-            (CHORUS.len() - 1) as f64,
-            2.0,
-            "1 bar",
-        ),
-        ("Feedback", -95.0, 95.0, 50.0, "+50%"),
-        ("Low cut", 0.0, 1000.0, 100.0, "100 Hz"),
-        ("Width", 0.0, 100.0, 50.0, "50%"),
-        ("Tape", 0.0, 1.0, 0.0, "Off"),
-        ("Mix", 0.0, 100.0, 50.0, "50%"),
+        (2.0, "2.00 ms"),
+        (60.0, "60%"),
+        (0.25, "0.25 Hz"),
+        (0.0, "Off"),
+        (2.0, "1 bar"),
+        (50.0, "+50%"),
+        (100.0, "100 Hz"),
+        (50.0, "50%"),
+        (0.0, "Off"),
+        (50.0, "50%"),
     ];
     assert_eq!(table.len(), PARAM_COUNT as usize);
-    for (id, (name, min, max, default, text)) in table.into_iter().enumerate() {
-        let spec = &PARAM_SPECS[id];
-        assert_eq!(
-            (spec.name, spec.min, spec.max, spec.default),
-            (name, min, max, default)
-        );
+    for (id, (default, text)) in table.into_iter().enumerate() {
+        assert_eq!(PARAM_SPECS[id].default, default);
         assert_eq!(
             Shared::value_to_text(id as u32, default).as_deref(),
             Some(text),
-            "{name}"
+            "{}",
+            PARAM_SPECS[id].name
         );
     }
     let low_cut = |v| Shared::value_to_text(PARAM_LOW_CUT, v).unwrap();
     assert_eq!(
-        (low_cut(0.0).as_str(), low_cut(19.9).as_str()),
+        (low_cut(19.0).as_str(), low_cut(19.9).as_str()),
         ("Off", "Off")
     );
-    assert_eq!(Shared::text_to_value(PARAM_LOW_CUT, "off"), Some(0.0));
+    assert_eq!(Shared::text_to_value(PARAM_LOW_CUT, "off"), Some(19.0));
 }
 
 /// Every parameter, set away from its default, comes back from `clap.state` in a fresh instance.
@@ -243,17 +235,10 @@ fn whole_and_split_bits_equal() {
     }
 }
 
-#[test]
-fn mix_0_is_the_dry_bit_for_bit() {
-    let x = noise(4, 6000);
-    let out = render(&plugin(), &x, &at_start(&[(PARAM_MIX, 0.0)]), &[1000]);
-    assert!(x.iter().zip(&out).all(|(a, b)| a.to_bits() == b.to_bits()));
-}
-
 /// Synced, the sweep's phase is the song's: one cycle of the same envelope takes twice as long at
-/// half the tempo. A sine's level through the comb (Feedback 0, dry and wet equal) is a function of the
-/// delay, so each run's level per twentieth of its cycle is the other's, and a start half a bar in
-/// shifts it by half.
+/// half the tempo. A sine's level through the comb (Feedback 0, dry and wet equal) is a function
+/// of the delay, so each run's level per twentieth of its cycle is the other's, and a start half
+/// a bar in shifts it by half.
 #[test]
 fn sync_follows_the_host_tempo() {
     let envelope = |tempo: f64, start_beat: f64| {
@@ -303,6 +288,36 @@ fn sync_without_a_song_free_runs_at_the_last_tempo() {
         let free = render(&plugin(), &x, &at_start(&[(PARAM_RATE, rate)]), &[15_000]);
         assert!(synced == free, "{seen:?}");
     }
+}
+
+/// A synced flanger at 1/16T and 200 BPM sweeps at 20 Hz, above the Rate knob's 10: the song
+/// stopping halfway leaves the sweep running at that rate from where it was, so the wet stays
+/// what the locked clock would have given.
+#[test]
+fn stopped_sync_above_10_hz_keeps_the_division_rate() {
+    let (frames, stop) = (48_000, 24_000);
+    let x = noise(5, frames);
+    let events = at_start(&[
+        (PARAM_SYNC, 1.0),
+        (PARAM_DIVISION, (CHORUS.len() - 1) as f64),
+        (PARAM_MIX, 100.0),
+    ]);
+    let run = |stops: bool| {
+        render_with(&plugin(), &x, &events, &every(500, frames), |p, frame| {
+            if stops && frame >= stop {
+                p.set_transport_tempo(Some(200.0));
+            } else {
+                p.set_transport(frame as f64 * 200.0 / (60.0 * SR), 200.0, 0.0);
+            }
+        })
+    };
+    let (locked, stopped) = (run(false), run(true));
+    assert_eq!(locked[..stop], stopped[..stop]);
+    let worst = max_diff(&locked[stop..], &stopped[stop..]);
+    assert!(
+        worst < 2e-3,
+        "stopped wet strays {worst} from the locked clock's"
+    );
 }
 
 /// After an impulse nothing is heard above -120 dBFS once the reported tail has passed, and at

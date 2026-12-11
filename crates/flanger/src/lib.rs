@@ -20,7 +20,7 @@ use delay_line::DelayLine;
 use mix_law::dry_wet_gains;
 use smoothing::{LinearRamp, OnePoleSmoother};
 use sweep::Sweep;
-pub use sweep_clock::{Clock, CELL};
+pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE};
 
 mod sweep;
 
@@ -34,8 +34,6 @@ pub const LOW_CUT_RANGE_HZ: (f32, f32) = (20.0, 1000.0);
 /// Low cut Off glides down to this cutoff and is bypassed there: so low, a bass note meets
 /// no audible step (a first-order high-pass leads a 100 Hz tone by 1 degree at 2 Hz).
 const BYPASS_HZ: f32 = 2.0;
-/// Rate's range in Hz.
-pub const RATE_RANGE_HZ: (f32, f32) = (0.02, 10.0);
 /// Feedback's limit as a fraction.
 pub const MAX_FEEDBACK: f32 = 0.95;
 /// Depth, Width and the rate's scale glide over this long.
@@ -58,7 +56,7 @@ pub struct FlangerSettings {
     pub manual_ms: f32,
     /// 0..1: how far the sweep moves around Manual.
     pub depth: f32,
-    /// Free sweep rate in Hz; a [`Clock`] overrides it.
+    /// Free sweep rate in Hz ([`CLOCK_RATE_RANGE`]); a [`Clock`] overrides it.
     pub rate_hz: f32,
     /// -0.95..0.95; its sign is the comb's polarity.
     pub feedback: f32,
@@ -97,7 +95,7 @@ impl FlangerSettings {
         Self {
             manual_ms: pick(self.manual_ms, MANUAL_RANGE_MS, d.manual_ms),
             depth: pick(self.depth, (0.0, 1.0), d.depth),
-            rate_hz: pick(self.rate_hz, RATE_RANGE_HZ, d.rate_hz),
+            rate_hz: pick(self.rate_hz, CLOCK_RATE_RANGE, d.rate_hz),
             feedback: pick(self.feedback, (-MAX_FEEDBACK, MAX_FEEDBACK), 0.0),
             low_cut_hz: self.low_cut_hz.map(|f| pick(f, LOW_CUT_RANGE_HZ, 100.0)),
             width: pick(self.width, (0.0, 1.0), d.width),
@@ -190,6 +188,14 @@ impl Flanger {
     /// A difference to the line is chased the shortest way round, never stepped.
     pub fn set_clock(&mut self, clock: Option<Clock>) {
         self.sweep.set_clock(clock);
+    }
+
+    /// The loop's gain now or at its glide's end, whichever is larger: what a tail must cover.
+    pub fn loop_gain(&self) -> f32 {
+        self.feedback
+            .value()
+            .abs()
+            .max(self.feedback.target().abs())
     }
 
     /// Frames until the sweep reads its next cell (1 to [`CELL`]).

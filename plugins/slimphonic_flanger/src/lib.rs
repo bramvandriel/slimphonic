@@ -38,10 +38,6 @@ const PARAM_DIVISION: u32 = 4;
 const PARAM_FEEDBACK: u32 = 5;
 const PARAM_LOW_CUT: u32 = 6;
 const PARAM_WIDTH: u32 = 7;
-/// Through-zero. Stored and saved so the ids never change; unit FL4 implements it, until then
-/// it does nothing.
-#[allow(dead_code)]
-const PARAM_TAPE: u32 = 8;
 const PARAM_MIX: u32 = 9;
 const PARAM_COUNT: u32 = 10;
 
@@ -49,7 +45,7 @@ const PARAM_COUNT: u32 = 10;
 const DEFAULT_DIVISION: usize = 2;
 
 /// Manual, Rate and Low cut are logarithmic knobs, linear here: the taper is the panel's
-/// business. Low cut's value 0 is Off; anything under its 20 Hz floor reads as Off.
+/// business. Low cut's lowest value, 19, is Off: anything under its 20 Hz floor reads as Off.
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Manual", 0.1, 15.0, 2.0),
     ParamSpec::new("Depth", 0.0, 100.0, 60.0),
@@ -57,8 +53,9 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::switch("Sync", false),
     ParamSpec::choice("Rate Division", CHORUS_LABELS, DEFAULT_DIVISION),
     ParamSpec::new("Feedback", -95.0, 95.0, 50.0),
-    ParamSpec::new("Low cut", 0.0, 1000.0, 100.0),
+    ParamSpec::new("Low cut", 19.0, 1000.0, 100.0),
     ParamSpec::new("Width", 0.0, 100.0, 50.0),
+    // id 8: through-zero, built in FL4
     ParamSpec::switch("Tape", false),
     ParamSpec::new("Mix", 0.0, 100.0, 50.0),
 ];
@@ -124,7 +121,7 @@ impl PluginParams for Shared {
 
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
         if id == PARAM_LOW_CUT && text.trim().eq_ignore_ascii_case("off") {
-            return Some(0.0);
+            return Some(PARAM_SPECS[PARAM_LOW_CUT as usize].min);
         }
         Self::spec(id)?.value_of(text)
     }
@@ -236,7 +233,7 @@ impl AudioState {
     /// longest delay each (and one more for the first), plus the Low cut's ring.
     fn tail(&self, shared: &Shared) -> u32 {
         let p = |id: u32| shared.params[id as usize].get() as f64;
-        let g = (p(PARAM_FEEDBACK).abs() / 100.0).min(flanger::MAX_FEEDBACK as f64);
+        let g = self.flanger.loop_gain() as f64;
         // The sweep's far end: Manual x k, which never passes MAX_MS.
         let manual = p(PARAM_MANUAL);
         let longest_s = (manual * (1.0 + 3.0 * p(PARAM_DEPTH) / 100.0))
