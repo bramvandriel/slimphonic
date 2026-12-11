@@ -171,9 +171,10 @@ impl SlimphonicApp {
     /// A click on an editor's ruler while something plays: what plays for `clip_id` moves to
     /// content beat `beat`. An audition and a MIDI-only clip play restart their cursor there
     /// (held notes released, as `start_clip_play` begins with none); the song, or a
-    /// song-driven clip play, seeks like a Tracks ruler click but leaves the start position
-    /// alone. `song` is where the clip's placement plays `beat`, if it does (for the song itself); a
-    /// song-driven clip play given a beat outside its placement goes on MIDI only.
+    /// song-driven clip play, seeks like a Tracks ruler click but leaves the song's start
+    /// position alone; a clip play's Stop returns to the click. `song` is where the clip's
+    /// placement plays `beat`, if it does; a song-driven clip play given a beat outside its
+    /// placement goes on MIDI only.
     pub(crate) fn seek_editor_to(&mut self, clip_id: u64, beat: f32, song: Option<f32>) {
         let now = self.ui_time;
         if let Some(p) = self
