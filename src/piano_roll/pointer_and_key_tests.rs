@@ -522,9 +522,10 @@ mod editor_ruler {
             ..Default::default()
         };
         let grid = SnapGrid::new(4, TimeSignature::COMMON);
-        apply_editor_ruler(out, &mut range, &mut playhead, None, grid, true, 8.0, true);
+        let seek = apply_editor_ruler(out, &mut range, &mut playhead, None, grid, true, 8.0, true);
         assert_eq!(range, Some((1.0, 2.0)));
         assert_eq!(playhead, 3.0);
+        assert_eq!(seek, None, "no click, no seek: playback runs on");
     }
 }
 

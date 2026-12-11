@@ -3193,7 +3193,8 @@ fn apply_editor_ruler(
     natural_length: f32,
     transport_playing: bool,
 ) -> Option<f32> {
-    let mut seek = transport_playing.then_some(*editor_playhead);
+    // Only a click asks for a seek: a seek on every playing frame would pin the playhead.
+    let mut seek = None;
     if let Some(gesture) = out.range {
         let new = gesture.range.map(|r| (r.start(), r.end())).or(before);
         if new != *play_range {
