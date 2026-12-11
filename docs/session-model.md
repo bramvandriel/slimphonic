@@ -1748,6 +1748,17 @@ where right-click means the menu, a placed clip gets Open / Rename / Remove
 (Shift+right-click: its menu with type a value, reset, link to the last
 moved hardware knob), in every scheme. The dialog is
 `ui/controls_ui.rs`, the Controls button beside Audio in the Top menu.
+Shortcuts are rows of one table, `actions::ROWS` (an `Action`, its settings id, F1 group, the
+`keys.*` text of its name, default chords such as `"Ctrl+Shift+S"`: "Ctrl" is egui's
+`command`, the modifiers match exactly). `settings.json`'s `"shortcuts": {"save": ["Ctrl+B"]}`
+(a single string counts as one chord) overrides a row; it is kept as written, checked entry by
+entry at start-up (`Keymap::new`) and never rewritten: an unknown id, a bad chord, a bare
+note-row letter or a chord another action holds keeps that default and raises one settings
+notice. The keymap lives in the egui context (`actions::install` at start-up), so every window
+asks `actions::pressed(ctx, Action::X)`; each handler keeps its own guards. F1's main list is
+generated from the table plus `FIXED_KEYS`'s hand-written rows. Not in the table, not
+overridable: Space and Ctrl+Space, Escape, the arrows, the tool keys 1-4, backtick, Alt+S and
+Ctrl+C/X/V (events). egui's own UI zoom is off. The Tracks keys wait behind a modal dialog.
 Fixed in every scheme: the keys (`app_keys.rs`, `FIXED_KEYS`, never a
 bare letter since the computer keyboard plays notes: Ctrl+N/O/S/Shift+S,
 Space, Home/End, Ctrl+Shift+R/F9 record, Ctrl+Shift+M metronome, ` (Backquote, by its physical key: A/B between the song and the last selected Reference), Ctrl+A (every clip) and

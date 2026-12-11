@@ -730,6 +730,23 @@ fn delete_while_renaming_a_track_leaves_the_placement_alone() {
     let _ = std::fs::remove_file(path);
 }
 
+/// The Tracks keys wait behind a modal dialog, and fire once it is answered.
+#[test]
+fn delete_waits_behind_a_modal_dialog() {
+    let (mut app, path) = populated_app();
+    let ctx = crate::fonts::context();
+    select_some_placement(&mut app, &ctx);
+    let before = placement_count(&app);
+    crate::ui::window_placement::note_modal_dialog(&ctx);
+    frame(&mut app, &ctx, key(egui::Key::Delete));
+    assert_eq!(placement_count(&app), before, "the dialog has the key");
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, key(egui::Key::Delete));
+    assert_eq!(placement_count(&app), before - 1, "answered: the key works");
+    let _ = std::fs::remove_file(path);
+}
+
 /// The first MIDI placement, trimmed and pinned like an edge-dragged
 /// one, selected by a click on it.
 fn select_trimmed_midi_placement(app: &mut SlimphonicApp, ctx: &egui::Context) {

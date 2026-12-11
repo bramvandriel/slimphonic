@@ -10,15 +10,19 @@ use eframe::egui;
 pub(crate) type ShortcutGroups =
     &'static [(&'static str, &'static [(&'static str, &'static str)])];
 
-/// Draws the help window `title` for `groups` while `open`; `salt` keeps
-/// one window's state apart from another's.
-pub(crate) fn shortcuts_window(
+/// Draws the help window `title` for `groups` while `open` (a `ShortcutGroups`, or rows built
+/// at run time); `salt` keeps one window's state apart from another's.
+pub(crate) fn shortcuts_window<R, K, D>(
     ctx: &egui::Context,
     salt: &str,
     title: &str,
     open: &mut bool,
-    groups: ShortcutGroups,
-) {
+    groups: &[(&str, R)],
+) where
+    R: AsRef<[(K, D)]>,
+    K: AsRef<str>,
+    D: AsRef<str>,
+{
     // Whether the window was already open last frame; gates the
     // click-outside check so the click that just opened it doesn't also
     // close it.
@@ -48,12 +52,14 @@ pub(crate) fn shortcuts_window(
                         .num_columns(2)
                         .spacing([16.0, 4.0])
                         .show(ui, |ui| {
-                            for (keys, desc) in *rows {
+                            for (keys, desc) in rows.as_ref() {
                                 ui.label(
-                                    egui::RichText::new(crate::controls::shortcut_keys(keys))
-                                        .monospace(),
+                                    egui::RichText::new(crate::controls::shortcut_keys(
+                                        keys.as_ref(),
+                                    ))
+                                    .monospace(),
                                 );
-                                ui.label(*desc);
+                                ui.label(desc.as_ref());
                                 ui.end_row();
                             }
                         });

@@ -1,3 +1,4 @@
+mod actions;
 mod audio;
 mod audio_backend;
 mod audio_input;
@@ -1723,6 +1724,7 @@ impl SlimphonicApp {
         // The control scheme is read everywhere through `controls::current()`;
         // installed once here, then by the Controls dialog on each change.
         controls::set_current(settings::load_controls());
+        actions::install(&ctx, settings::load_keymap());
         let midi = midi::MidiManager::new(ctx.clone());
         // Tests keep the default sizes, whatever the user's settings say.
         let mut settings_warnings = load_safety::LoadWarnings::default();
@@ -2365,17 +2367,9 @@ impl eframe::App for SlimphonicApp {
         let keys_free = !ui::window_placement::modal_dialog_showing(ctx);
         // App-level undo/redo, main window only (a piano roll has its own).
         if keys_free && !ctx.egui_wants_keyboard_input() {
-            let (undo_pressed, redo_pressed) = ctx.input(|i| {
-                let ctrl = i.modifiers.command;
-                (
-                    ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                    (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z))
-                        || (ctrl && i.key_pressed(egui::Key::Y)),
-                )
-            });
-            if undo_pressed {
+            if actions::pressed(ctx, actions::Action::Undo) {
                 self.undo();
-            } else if redo_pressed {
+            } else if actions::pressed(ctx, actions::Action::Redo) {
                 self.redo();
             }
         }
@@ -3189,6 +3183,8 @@ fn main() -> eframe::Result<()> {
             // desktop switch to light would move egui to its other, untouched style.
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
             fonts::apply_text_style_sizes(&cc.egui_ctx);
+            // Ctrl+Plus/Minus/0 are the Tracks zoom (`actions`); egui's whole-UI zoom stays off.
+            cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             cc.egui_ctx.set_visuals(theme::daw_visuals());
             // egui (0.31+) turns these on in debug builds: orange "Unaligned" lines on any
             // rect off the pixel grid and a warning when a rect changes id, both flashing while

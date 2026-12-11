@@ -733,5 +733,34 @@
   },
   "delay": {
     "ping_pong": "Echoes bounce left and right, starting on the side with more feedback"
+  },
+  "keys": {
+    "new_project": "New project",
+    "open": "Open a project",
+    "save": "Save (a never-saved project asks where)",
+    "save_as": "Save As",
+    "export": "Export the song to audio files",
+    "song_ends": "Start position to the song's start / end",
+    "record": "Record on or off",
+    "metronome": "Metronome on or off",
+    "select_all": "Select every clip",
+    "deselect_all": "Deselect everything",
+    "rename": "Rename the selected clip or tracks",
+    "duplicate": "Duplicate the selected clip right after itself",
+    "delete_clips": "Remove the selected clips",
+    "split": "Split the selected clips at the playhead; both halves stay selected",
+    "quantize": "Move the selected clips' starts onto the grid",
+    "zoom_in": "Zoom in",
+    "zoom_out": "Zoom out",
+    "reset_view": "Reset the view: zoom and track heights",
+    "grid_steps": "Finer / coarser grid",
+    "grid_triplet": "Triplet grid on or off",
+    "new_track": "New instrument track",
+    "group": "Group / ungroup the selected tracks",
+    "link_controller": "Link the last tweaked knob and controller",
+    "fullscreen": "Full screen",
+    "help": "This list",
+    "undo": "Undo",
+    "redo": "Redo"
   }
 }

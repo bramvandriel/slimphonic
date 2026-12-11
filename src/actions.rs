@@ -1,0 +1,255 @@
+//! The main window's shortcuts: one row per action in `ROWS` (settings id, F1 group, the key of
+//! its name in `config/texts/en.json`, default chords), the `Keymap` those rows and the
+//! `settings.json` overrides make, and `pressed`, the one question every handler asks. A handler
+//! keeps its own guards; only its key test is `pressed(ctx, Action::X)`. Not here: the fixed keys
+//! (Space, Escape, Enter, the arrows, the tool keys, backtick, Alt+S and the copy, cut and paste
+//! events), which `app_keys::FIXED_KEYS` lists by hand.
+
+use crate::computer_keyboard::is_note_key;
+use eframe::egui::{self, Key};
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock};
+
+type S = &'static str;
+
+/// `id` is the key under `"shortcuts"` in `settings.json`; `group` the F1 group
+/// (`app_keys::FIXED_KEYS`); `text` the key of the F1 name (rows sharing one show as one row).
+struct Row {
+    action: Action,
+    id: S,
+    group: S,
+    text: S,
+    chords: &'static [S],
+}
+
+/// The enum and its table from one list: a row per action, `Action as usize` is its place.
+macro_rules! actions {
+    ($($name:ident, $id:literal, $group:literal, $text:literal, [$($chord:literal),+];)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub(crate) enum Action {
+            $($name),*
+        }
+
+        const ROWS: &[Row] = &[$(Row {
+            action: Action::$name,
+            id: $id,
+            group: $group,
+            text: $text,
+            chords: &[$($chord),+],
+        }),*];
+    };
+}
+
+actions! {
+    NewProject, "new_project", "Project", "keys.new_project", ["Ctrl+N"];
+    Open, "open", "Project", "keys.open", ["Ctrl+O"];
+    Save, "save", "Project", "keys.save", ["Ctrl+S"];
+    SaveAs, "save_as", "Project", "keys.save_as", ["Ctrl+Shift+S"];
+    Export, "export", "Project", "keys.export", ["Ctrl+Shift+E"];
+    SongStart, "song_start", "Transport", "keys.song_ends", ["Home"];
+    SongEnd, "song_end", "Transport", "keys.song_ends", ["End"];
+    Record, "record", "Transport", "keys.record", ["Ctrl+Shift+R", "F9"];
+    Metronome, "metronome", "Transport", "keys.metronome", ["Ctrl+Shift+M"];
+    SelectAll, "select_all", "Selection", "keys.select_all", ["Ctrl+A"];
+    DeselectAll, "deselect_all", "Selection", "keys.deselect_all", ["Ctrl+Shift+A"];
+    Rename, "rename", "Clips", "keys.rename", ["F2", "Ctrl+R"];
+    Duplicate, "duplicate", "Clips", "keys.duplicate", ["Ctrl+D"];
+    DeleteClips, "delete_clips", "Clips", "keys.delete_clips", ["Delete", "Backspace"];
+    Split, "split", "Clips", "keys.split", ["Ctrl+E"];
+    Quantize, "quantize", "Clips", "keys.quantize", ["Alt+Q", "Ctrl+U"];
+    ZoomIn, "zoom_in", "View", "keys.zoom_in", ["Ctrl+Plus", "Ctrl+Equals"];
+    ZoomOut, "zoom_out", "View", "keys.zoom_out", ["Ctrl+Minus"];
+    ResetView, "reset_view", "View", "keys.reset_view", ["Ctrl+0"];
+    GridFiner, "grid_finer", "View", "keys.grid_steps", ["Ctrl+1"];
+    GridCoarser, "grid_coarser", "View", "keys.grid_steps", ["Ctrl+2"];
+    GridTriplet, "grid_triplet", "View", "keys.grid_triplet", ["Ctrl+3"];
+    NewTrack, "new_track", "View", "keys.new_track", ["Ctrl+T"];
+    Group, "group", "View", "keys.group", ["Ctrl+G"];
+    Ungroup, "ungroup", "View", "keys.group", ["Ctrl+Shift+G"];
+    LinkController, "link_controller", "View", "keys.link_controller", ["Ctrl+L"];
+    Fullscreen, "fullscreen", "View", "keys.fullscreen", ["F11"];
+    Help, "help", "View", "keys.help", ["F1"];
+    Undo, "undo", "Undo", "keys.undo", ["Ctrl+Z"];
+    Redo, "redo", "Undo", "keys.redo", ["Ctrl+Shift+Z", "Ctrl+Y"];
+}
+
+/// One key with its modifiers; "Ctrl" is egui's `command`. A chord matches on exactly its
+/// modifiers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Chord {
+    command: bool,
+    shift: bool,
+    alt: bool,
+    key: Key,
+}
+
+impl Chord {
+    /// `"Ctrl+Shift+S"`: modifiers in any order, then `Key::name`.
+    pub(crate) fn parse(text: &str) -> Option<Chord> {
+        let (mods, key) = text.rsplit_once('+').unwrap_or(("", text));
+        let mut chord = Chord {
+            command: false,
+            shift: false,
+            alt: false,
+            key: Key::from_name(key)?,
+        };
+        for modifier in mods.split('+').filter(|m| !m.is_empty()) {
+            match modifier {
+                "Ctrl" => chord.command = true,
+                "Shift" => chord.shift = true,
+                "Alt" => chord.alt = true,
+                _ => return None,
+            }
+        }
+        Some(chord)
+    }
+
+    /// The settings text (`Key::name`), or for F1 the key as a person reads it, spaced.
+    pub(crate) fn render(self, shown: bool) -> String {
+        let key = match (shown, self.key) {
+            (false, key) => key.name(),
+            (true, Key::Minus) => "-",
+            (true, key) => key.symbol_or_name(),
+        };
+        let mods = [
+            (self.command, "Ctrl"),
+            (self.shift, "Shift"),
+            (self.alt, "Alt"),
+        ];
+        let parts: Vec<&str> = mods
+            .iter()
+            .filter(|m| m.0)
+            .map(|m| m.1)
+            .chain([key])
+            .collect();
+        parts.join(if shown { " + " } else { "+" })
+    }
+}
+
+/// What `settings.json` says for one action: a chord text or a list of them, none empty, none
+/// a bare note key (the three letter rows play notes).
+fn parse_chords(value: &serde_json::Value) -> Option<Vec<Chord>> {
+    let texts: Vec<&str> = match value {
+        serde_json::Value::String(text) => vec![text],
+        serde_json::Value::Array(list) => list.iter().map(|v| v.as_str()).collect::<Option<_>>()?,
+        _ => return None,
+    };
+    let chords: Vec<Chord> = texts.into_iter().map(Chord::parse).collect::<Option<_>>()?;
+    let plays_a_note = |c: &Chord| !c.command && !c.alt && is_note_key(c.key);
+    (!chords.is_empty() && !chords.iter().any(plays_a_note)).then_some(chords)
+}
+
+/// The chords of every row, in table order.
+pub(crate) struct Keymap(Vec<Vec<Chord>>);
+
+impl Keymap {
+    /// The table's defaults with `overrides` (`settings.json`'s `shortcuts`) laid over them,
+    /// entry by entry: an unknown id, a bad chord or a chord another action holds keeps that
+    /// action's default and raises one settings notice. Two entries on one chord both lose.
+    pub(crate) fn new(overrides: Option<&BTreeMap<String, serde_json::Value>>) -> Keymap {
+        let defaults: Vec<Vec<Chord>> = ROWS
+            .iter()
+            .map(|r| {
+                r.chords
+                    .iter()
+                    .map(|c| Chord::parse(c).expect("a default chord"))
+                    .collect()
+            })
+            .collect();
+        let mut chords = defaults.clone();
+        let mut wanted = Vec::new();
+        for (id, value) in overrides.into_iter().flatten() {
+            let found = ROWS.iter().position(|r| r.id == id);
+            match found.zip(parse_chords(value)) {
+                Some((at, list)) => wanted.push((at, id, value, list)),
+                None => crate::settings::report_invalid_value(
+                    &format!("shortcuts.{id}"),
+                    &value.to_string(),
+                ),
+            }
+        }
+        for (at, _, _, list) in &wanted {
+            chords[*at].clone_from(list);
+        }
+        let clashes = |at: usize, list: &[Chord]| {
+            chords
+                .iter()
+                .enumerate()
+                .any(|(i, held)| i != at && held.iter().any(|c| list.contains(c)))
+        };
+        let lost: Vec<_> = wanted
+            .iter()
+            .filter(|(at, _, _, list)| clashes(*at, list))
+            .collect();
+        for (at, id, value, _) in lost {
+            chords[*at].clone_from(&defaults[*at]);
+            crate::settings::report_invalid_value(&format!("shortcuts.{id}"), &value.to_string());
+        }
+        Keymap(chords)
+    }
+
+    pub(crate) fn chords(&self, action: Action) -> &[Chord] {
+        &self.0[action as usize]
+    }
+}
+
+static DEFAULTS: LazyLock<Arc<Keymap>> = LazyLock::new(|| Arc::new(Keymap::new(None)));
+
+/// Makes `keymap` the one every window of `ctx` reads (at start-up, from the settings).
+pub(crate) fn install(ctx: &egui::Context, keymap: Keymap) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("shortcut_keymap"), Arc::new(keymap)));
+}
+
+fn keymap(ctx: &egui::Context) -> Arc<Keymap> {
+    ctx.data(|d| d.get_temp(egui::Id::new("shortcut_keymap")))
+        .unwrap_or_else(|| DEFAULTS.clone())
+}
+
+/// Whether a chord of `action` was pressed this frame in `ctx`'s focused window. The caller
+/// holds the guards (a text field, a modal dialog, a drag).
+pub(crate) fn pressed(ctx: &egui::Context, action: Action) -> bool {
+    let keymap = keymap(ctx);
+    ctx.input(|i| {
+        keymap.chords(action).iter().any(|c| {
+            let m = i.modifiers;
+            i.key_pressed(c.key) && (m.command, m.shift, m.alt) == (c.command, c.shift, c.alt)
+        })
+    })
+}
+
+/// The F1 list: each group of `fixed` (the rows no action covers) after the actions of that
+/// group, with the keymap's current chords. Rows sharing a name are one row.
+pub(crate) fn help_groups(
+    ctx: &egui::Context,
+    fixed: crate::ui::ShortcutGroups,
+) -> Vec<(S, Vec<(String, String)>)> {
+    let keymap = keymap(ctx);
+    let owned = |(keys, what): &(S, S)| (keys.to_string(), what.to_string());
+    let rows_of = |group: S| {
+        let mut rows: Vec<(String, String)> = Vec::new();
+        for row in ROWS.iter().filter(|r| r.group == group) {
+            let name = crate::texts::text(row.text);
+            let shown: Vec<_> = keymap
+                .chords(row.action)
+                .iter()
+                .map(|c| c.render(true))
+                .collect();
+            match rows.last_mut() {
+                Some((keys, last)) if last == name => {
+                    keys.push_str(&format!(" / {}", shown.join(" / ")))
+                }
+                _ => rows.push((shown.join(" / "), name.to_owned())),
+            }
+        }
+        rows
+    };
+    let group = |(group, hand_written): &(S, &[(S, S)])| {
+        let mut rows = rows_of(group);
+        rows.extend(hand_written.iter().map(owned));
+        (*group, rows)
+    };
+    fixed.iter().map(group).collect()
+}
+
+#[cfg(test)]
+mod tests;

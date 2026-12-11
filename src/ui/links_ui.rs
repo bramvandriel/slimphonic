@@ -254,11 +254,7 @@ impl SlimphonicApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let pressed = ctx.input(|i| {
-            let m = i.modifiers;
-            m.command && !m.alt && !m.shift && i.key_pressed(egui::Key::L)
-        });
-        if pressed {
+        if crate::actions::pressed(ctx, crate::actions::Action::LinkController) {
             self.link_pending_pair(None);
         }
     }

@@ -59,6 +59,10 @@ struct SettingsFile {
     /// The control scheme (`controls.rs`); absent means the default.
     #[serde(default)]
     controls: Option<crate::controls::ControlsSetting>,
+    /// Shortcut overrides by action id (`actions::ROWS`), kept as written and checked entry by
+    /// entry at load (`actions::Keymap::new`); the app never rewrites them.
+    #[serde(default)]
+    shortcuts: Option<std::collections::BTreeMap<String, serde_json::Value>>,
     /// External sync (`midi_sync::SyncMode::id`) and each clock mode's
     /// port, from the BPM field's right-click menu.
     #[serde(default)]
@@ -893,7 +897,7 @@ fn with_notices<T>(f: impl FnOnce(&mut SettingsNotices) -> T) -> T {
 }
 
 /// Tells the user, once per key and value, that a stored value was reset to its default.
-fn report_invalid_value(key: &str, value: &str) {
+pub(crate) fn report_invalid_value(key: &str, value: &str) {
     let key = format!("{key} (unknown value \"{value}\")");
     with_notices(|n| {
         if n.reported.insert(key.clone()) {
@@ -1331,6 +1335,11 @@ pub(crate) fn load_controls() -> crate::controls::Controls {
         .as_ref()
         .map(crate::controls::Controls::from_setting)
         .unwrap_or_default()
+}
+
+/// The shortcuts: the table's defaults and the file's valid overrides.
+pub(crate) fn load_keymap() -> crate::actions::Keymap {
+    crate::actions::Keymap::new(read_settings_or_default().shortcuts.as_ref())
 }
 
 /// Replaces the control scheme, leaving other settings untouched.
@@ -2106,6 +2115,33 @@ mod tests {
                 2,
                 "a missing id is silent"
             );
+        });
+    }
+
+    #[test]
+    fn a_bad_shortcut_entry_costs_only_that_entry_and_is_never_rewritten() {
+        use crate::actions::Action;
+        with_temp_config_home(|| {
+            write_settings_text(
+                r#"{"threads": "off", "shortcuts": {"new_track": ["Ctrl+Bogus"], "save": "Ctrl+B"}}"#,
+            );
+            assert_eq!(load_threads(), Threads::Off);
+            let keymap = load_keymap();
+            let text = |a| {
+                keymap
+                    .chords(a)
+                    .iter()
+                    .map(|c| c.render(false))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(text(Action::Save), ["Ctrl+B"]);
+            assert_eq!(text(Action::NewTrack), ["Ctrl+T"]);
+            let notices = with_notices(|n| n.startup.clone());
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(notices[0].contains("shortcuts.new_track"), "{notices:?}");
+            save_threads(Threads::Auto).unwrap();
+            let written = std::fs::read_to_string(settings_path().unwrap()).unwrap();
+            assert!(written.contains("Ctrl+Bogus"), "{written}");
         });
     }
 

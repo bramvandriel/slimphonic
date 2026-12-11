@@ -47,20 +47,11 @@ pub(crate) fn select_all_text(ctx: &egui::Context, id: egui::Id, char_count: usi
     }
 }
 
-/// Whether this frame's input holds the rename key: F2 or Ctrl/Cmd+R. The one
-/// definition every window checks.
-/// Shift-click never renames: Shift is range selection.
-pub(crate) fn is_rename_shortcut(input: &egui::InputState) -> bool {
-    let m = input.modifiers;
-    let f2 = !m.command && !m.alt && input.key_pressed(egui::Key::F2);
-    let cmd_r = m.command && !m.shift && !m.alt && input.key_pressed(egui::Key::R);
-    f2 || cmd_r
-}
-
-/// The rename key in `ctx`'s window, never while a widget (a text field)
-/// has keyboard focus: there F2 and Ctrl+R belong to the field.
+/// The rename key (F2 and Ctrl+R by default) in `ctx`'s window, never while a widget (a text
+/// field) has keyboard focus: there they belong to the field. The one definition every window
+/// checks.
 pub(crate) fn rename_shortcut_pressed(ctx: &egui::Context) -> bool {
-    !ctx.egui_wants_keyboard_input() && ctx.input(is_rename_shortcut)
+    !ctx.egui_wants_keyboard_input() && crate::actions::pressed(ctx, crate::actions::Action::Rename)
 }
 
 /// Where a floating rename popup of `size` goes for the item at `anchor`:

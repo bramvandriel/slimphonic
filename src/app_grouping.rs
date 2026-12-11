@@ -14,26 +14,6 @@ use crate::routing_graph::{membership_routes, LeaveMode, MembershipChange};
 use crate::track_hierarchy::{self, DropSlot, HierarchyEdit, Refusal};
 use crate::{RouteEdge, Selection, SlimphonicApp, Track, TrackKind};
 
-/// A grouping key pressed in the main window.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum GroupKey {
-    Group,
-    Ungroup,
-}
-
-/// Ctrl/Cmd+G groups, Ctrl/Cmd+Shift+G ungroups (plan 1.7).
-pub(crate) fn group_key(input: &egui::InputState) -> Option<GroupKey> {
-    let m = input.modifiers;
-    if !m.command || m.alt || !input.key_pressed(egui::Key::G) {
-        return None;
-    }
-    Some(if m.shift {
-        GroupKey::Ungroup
-    } else {
-        GroupKey::Group
-    })
-}
-
 /// A grouping action from a track's menu, on the menu's targets.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GroupAction {
@@ -436,16 +416,17 @@ impl SlimphonicApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let Some(key) = ctx.input(group_key) else {
+        use crate::actions::{pressed, Action};
+        let action = if pressed(ctx, Action::Group) {
+            GroupAction::Group
+        } else if pressed(ctx, Action::Ungroup) {
+            GroupAction::UngroupReroute
+        } else {
             return;
         };
         let ids = self.selection.track_ids().to_vec();
-        if ids.is_empty() {
-            return;
-        }
-        match key {
-            GroupKey::Group => self.apply_group_action(GroupAction::Group, &ids),
-            GroupKey::Ungroup => self.apply_group_action(GroupAction::UngroupReroute, &ids),
+        if !ids.is_empty() {
+            self.apply_group_action(action, &ids);
         }
     }
 

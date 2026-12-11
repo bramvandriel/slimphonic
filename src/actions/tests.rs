@@ -1,0 +1,84 @@
+use super::*;
+
+fn texts_of(keymap: &Keymap, action: Action) -> Vec<String> {
+    keymap
+        .chords(action)
+        .iter()
+        .map(|c| c.render(false))
+        .collect()
+}
+
+#[test]
+fn every_default_chord_round_trips_through_its_text() {
+    for row in ROWS {
+        for text in row.chords {
+            let chord = Chord::parse(text).unwrap_or_else(|| panic!("{text} does not parse"));
+            assert_eq!(&chord.render(false), text);
+        }
+    }
+}
+
+#[test]
+fn the_table_has_unique_ids_and_chords_and_known_groups() {
+    assert_eq!(
+        ROWS.len(),
+        Action::Redo as usize + 1,
+        "a variant has no row"
+    );
+    let groups: Vec<&str> = crate::app_keys::FIXED_KEYS.iter().map(|g| g.0).collect();
+    let mut seen = std::collections::HashSet::new();
+    for row in ROWS {
+        assert!(seen.insert(row.id), "{} twice", row.id);
+        assert!(groups.contains(&row.group), "{} is in no F1 group", row.id);
+        for chord in row.chords {
+            assert!(seen.insert(chord), "{chord} is bound twice");
+        }
+    }
+}
+
+#[test]
+fn settings_override_one_action_entry_by_entry() {
+    // (shortcuts as written, New track after, Save after): the defaults are Ctrl+T and Ctrl+S.
+    let cases: [(&str, &[&str], &[&str]); 12] = [
+        (r#"{}"#, &["Ctrl+T"], &["Ctrl+S"]),
+        (
+            r#"{"new_track": ["Ctrl+B", "F8"]}"#,
+            &["Ctrl+B", "F8"],
+            &["Ctrl+S"],
+        ),
+        (r#"{"new_track": "Ctrl+B"}"#, &["Ctrl+B"], &["Ctrl+S"]),
+        (
+            r#"{"new_track": ["Alt+Ctrl+B"]}"#,
+            &["Ctrl+Alt+B"],
+            &["Ctrl+S"],
+        ),
+        (
+            r#"{"no_such_action": ["Ctrl+B"]}"#,
+            &["Ctrl+T"],
+            &["Ctrl+S"],
+        ),
+        (r#"{"new_track": ["Ctrl+Bogus"]}"#, &["Ctrl+T"], &["Ctrl+S"]),
+        (r#"{"new_track": ["Ctrl+B", 3]}"#, &["Ctrl+T"], &["Ctrl+S"]),
+        (r#"{"new_track": []}"#, &["Ctrl+T"], &["Ctrl+S"]),
+        (r#"{"new_track": ["Ctrl+Y"]}"#, &["Ctrl+T"], &["Ctrl+S"]),
+        (r#"{"new_track": ["Q"]}"#, &["Ctrl+T"], &["Ctrl+S"]),
+        (
+            r#"{"new_track": ["Ctrl+B"], "save": ["Ctrl+B"]}"#,
+            &["Ctrl+T"],
+            &["Ctrl+S"],
+        ),
+        (
+            r#"{"new_track": ["Ctrl+Bogus"], "save": ["Ctrl+B"]}"#,
+            &["Ctrl+T"],
+            &["Ctrl+B"],
+        ),
+    ];
+    crate::settings::with_temp_config_home(|| {
+        for (json, new_track, save) in cases {
+            let overrides = serde_json::from_str(json).unwrap();
+            let keymap = Keymap::new(Some(&overrides));
+            assert_eq!(texts_of(&keymap, Action::NewTrack), new_track, "{json}");
+            assert_eq!(texts_of(&keymap, Action::Save), save, "{json}");
+        }
+    });
+}

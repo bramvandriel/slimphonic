@@ -1091,9 +1091,7 @@ impl SlimphonicApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let pressed =
-            ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::E));
-        if pressed {
+        if crate::actions::pressed(ctx, crate::actions::Action::Export) {
             self.open_export_dialog();
         }
     }

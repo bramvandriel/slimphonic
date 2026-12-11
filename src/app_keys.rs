@@ -4,40 +4,27 @@
 //! function keys and navigation keys. Each handler runs once per frame
 //! from `update()`, main window only, never while a text field has the
 //! keyboard. A piano roll or plugin window is its own viewport and keeps
-//! its own keys. `FIXED_KEYS` is the F1 list; the gesture rows in braces
-//! read the scheme (`controls::shortcut_keys`).
+//! its own keys. The action keys are rows of `actions::ROWS`; `FIXED_KEYS` holds the F1 rows
+//! no action covers, and the gesture rows in braces read the scheme (`controls::shortcut_keys`).
 
 use crate::SlimphonicApp;
 use eframe::egui;
 
-/// The main window's F1 help: every fixed key, then the scheme's gestures.
+/// The F1 rows no action covers: the fixed keys and the scheme's gestures, listed after each
+/// group's actions (`actions::help_groups`). The groups are the table's.
 pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
-    (
-        "Project",
-        &[
-            ("Ctrl + N", "New project"),
-            ("Ctrl + O", "Open a project"),
-            ("Ctrl + S", "Save (a never-saved project asks where)"),
-            ("Ctrl + Shift + S", "Save As"),
-            ("Ctrl + Shift + E", "Export the song to audio files"),
-        ],
-    ),
+    ("Project", &[]),
     (
         "Transport",
         &[
             ("Space", "Play, or stop while playing"),
             ("Ctrl + Space", "Audition the loaded clip on its own"),
-            ("Home / End", "Start position to the song's start / end"),
-            ("Ctrl + Shift + R / F9", "Record on or off"),
-            ("Ctrl + Shift + M", "Metronome on or off"),
             ("`", "A/B: the song, or the last selected reference track"),
         ],
     ),
     (
         "Selection",
         &[
-            ("Ctrl + A", "Select every clip"),
-            ("Ctrl + Shift + A", "Deselect everything"),
             ("Esc", "Drop the clip selection"),
             ("{select}", "Toggle one track into or out of the selection"),
             ("{range}", "Select the tracks from the anchor to the click"),
@@ -46,19 +33,12 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
     (
         "Clips",
         &[
-            ("F2 / Ctrl + R", "Rename the selected clip or tracks"),
             ("{rename}", "Rename the name under the pointer"),
-            ("Ctrl + D", "Duplicate the selected clip right after itself"),
             ("Ctrl + C", "Copy the selected clips"),
             ("Ctrl + X", "Cut the selected clips"),
             (
                 "Ctrl + V",
                 "Paste at the playhead on the selected track, keeping the clips' row offsets",
-            ),
-            ("Ctrl + E", "Split the selected clips at the playhead; both halves stay selected"),
-            (
-                "Alt + Q / Ctrl + U",
-                "Move the selected clips' starts onto the grid",
             ),
             (
                 "Left / Right",
@@ -69,7 +49,6 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
                 "{fine_nudge}",
                 "Move the selected clips by a fine step (1/48 beat)",
             ),
-            ("Delete / Backspace", "Remove the selected clips"),
             ("{copy}", "Drag a copy of a clip"),
             ("{snap}", "Ignore the grid while dragging"),
             (
@@ -96,71 +75,45 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
     (
         "View",
         &[
-            ("Ctrl + + / Ctrl + =", "Zoom in"),
-            ("Ctrl + -", "Zoom out"),
-            ("Ctrl + 0", "Reset the view: zoom and track heights"),
             ("Ctrl + Scroll", "Zoom around the pointer"),
             ("Middle-drag", "Pan"),
-            ("Ctrl + 1 / Ctrl + 2", "Finer / coarser grid"),
-            ("Ctrl + 3", "Triplet grid on or off"),
             ("Alt + S", "Snap on or off"),
-            ("Ctrl + T", "New instrument track"),
-            (
-                "Ctrl + G / Ctrl + Shift + G",
-                "Group / ungroup the selected tracks",
-            ),
-            ("Ctrl + L", "Link the last tweaked knob and controller"),
-            ("F11", "Full screen"),
-            ("F1", "This list"),
         ],
     ),
-    (
-        "Undo",
-        &[
-            ("Ctrl + Z", "Undo"),
-            ("Ctrl + Shift + Z / Ctrl + Y", "Redo"),
-        ],
-    ),
+    ("Undo", &[]),
 ];
 
 /// Zoom step of Ctrl + / Ctrl -: the visible span shrinks or grows by this.
 const ZOOM_STEP: f32 = 1.25;
 
 impl SlimphonicApp {
-    /// Every fixed key of the main window, once per frame. Ctrl + 0 / + / -
-    /// are consumed so egui's own UI zoom on the same keys does not run.
+    /// Every action key of the main window (`actions::ROWS`) and the keys that stay fixed
+    /// (the tool keys, the arrows, Escape, A/B), once per frame.
     pub(crate) fn handle_fixed_keys(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
         let mods = ctx.input(|i| i.modifiers);
-        let (ctrl, shift, alt) = (mods.command, mods.shift, mods.alt);
+        let plain = !mods.command && !mods.shift && !mods.alt;
         let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
-        let consumed = |key: egui::Key| {
-            let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
-            ctx.input_mut(|i| i.consume_shortcut(&shortcut))
-        };
-        let plain = !ctrl && !shift && !alt;
+        let key = |action| crate::actions::pressed(ctx, action);
+        use crate::actions::Action;
 
         if let Some(tool) = crate::ui::widgets::EditTool::pressed(ctx) {
             self.tracks_view.tool = tool;
         }
 
         // Project.
-        if ctrl && !alt {
-            if !shift && pressed(egui::Key::N) {
-                self.file_new();
-            }
-            if !shift && pressed(egui::Key::O) {
-                self.file_open();
-            }
-            if pressed(egui::Key::S) {
-                if shift {
-                    self.file_save_as();
-                } else {
-                    self.file_save();
-                }
-            }
+        if key(Action::NewProject) {
+            self.file_new();
+        }
+        if key(Action::Open) {
+            self.file_open();
+        }
+        if key(Action::SaveAs) {
+            self.file_save_as();
+        } else if key(Action::Save) {
+            self.file_save();
         }
 
         if plain {
@@ -168,27 +121,26 @@ impl SlimphonicApp {
         }
 
         // Transport.
-        if plain && pressed(egui::Key::Home) {
+        if key(Action::SongStart) {
             self.click_ruler_at(0.0);
         }
-        if plain && pressed(egui::Key::End) {
+        if key(Action::SongEnd) {
             let end = self.song_length_beats_on(&self.played_map());
             self.click_ruler_at(end);
         }
-        if (ctrl && shift && !alt && pressed(egui::Key::R)) || (plain && pressed(egui::Key::F9)) {
+        if key(Action::Record) {
             self.toggle_record_button();
         }
-        if ctrl && shift && !alt && pressed(egui::Key::M) {
+        if key(Action::Metronome) {
             self.metronome_enabled = !self.metronome_enabled;
         }
 
         // Selection.
-        if ctrl && !alt && pressed(egui::Key::A) {
-            if shift {
-                self.deselect_everything();
-            } else {
-                self.select_all_clips();
-            }
+        if key(Action::SelectAll) {
+            self.select_all_clips();
+        }
+        if key(Action::DeselectAll) {
+            self.deselect_everything();
         }
         if plain && pressed(egui::Key::Escape) && self.link.launch.is_some() {
             self.cancel_link_launch();
@@ -199,12 +151,10 @@ impl SlimphonicApp {
 
         // Clips.
         if self.dragging.is_none() {
-            if ctrl && !shift && !alt && pressed(egui::Key::E) {
+            if key(Action::Split) {
                 self.split_selected_clips_at_playhead();
             }
-            if (alt && !ctrl && !shift && pressed(egui::Key::Q))
-                || (ctrl && !shift && !alt && pressed(egui::Key::U))
-            {
+            if key(Action::Quantize) {
                 self.quantize_selected_clips_start();
             }
             // The Browser reads the arrows itself while it has the keyboard.
@@ -239,49 +189,51 @@ impl SlimphonicApp {
         }
 
         // View.
-        if ctrl && !alt {
-            if consumed(egui::Key::Plus) || consumed(egui::Key::Equals) {
-                self.zoom_tracks(ZOOM_STEP);
-            }
-            if consumed(egui::Key::Minus) {
-                self.zoom_tracks(1.0 / ZOOM_STEP);
-            }
-            if consumed(egui::Key::Num0) {
-                self.reset_view();
-            }
-            if !shift && pressed(egui::Key::Num1) {
-                self.grid_division = grid_finer(self.grid_division);
+        if key(Action::ZoomIn) {
+            self.zoom_tracks(ZOOM_STEP);
+        }
+        if key(Action::ZoomOut) {
+            self.zoom_tracks(1.0 / ZOOM_STEP);
+        }
+        if key(Action::ResetView) {
+            self.reset_view();
+        }
+        for (action, step) in [
+            (Action::GridFiner, grid_finer as fn(u32) -> u32),
+            (Action::GridCoarser, grid_coarser),
+            (Action::GridTriplet, grid_triplets_toggled),
+        ] {
+            if key(action) {
+                self.grid_division = step(self.grid_division);
                 crate::edit_history::note_view_change();
-            }
-            if !shift && pressed(egui::Key::Num2) {
-                self.grid_division = grid_coarser(self.grid_division);
-                crate::edit_history::note_view_change();
-            }
-            if !shift && pressed(egui::Key::Num3) {
-                self.grid_division = grid_triplets_toggled(self.grid_division);
-                crate::edit_history::note_view_change();
-            }
-            if !shift && pressed(egui::Key::T) {
-                self.add_empty_instrument_track();
             }
         }
-        if plain && pressed(egui::Key::F11) {
+        if key(Action::NewTrack) {
+            self.add_empty_instrument_track();
+        }
+        if key(Action::Fullscreen) {
             let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
         }
-        if plain && pressed(egui::Key::F1) {
+        if key(Action::Help) {
             self.dialogs.show_shortcuts_help = !self.dialogs.show_shortcuts_help;
         }
     }
 
     /// The main window's F1 list, drawn after the panes.
     pub(crate) fn draw_shortcuts_help(&mut self, ctx: &egui::Context) {
+        let open = self.dialogs.show_shortcuts_help;
+        let groups = if open {
+            crate::actions::help_groups(ctx, FIXED_KEYS)
+        } else {
+            Vec::new()
+        };
         crate::ui::shortcuts_window(
             ctx,
             "main_window",
             "Shortcuts",
             &mut self.dialogs.show_shortcuts_help,
-            FIXED_KEYS,
+            &groups,
         );
     }
 
@@ -308,7 +260,7 @@ impl SlimphonicApp {
         self.tracks_view.tracks_visible_bars = new_visible / bar;
     }
 
-    /// Ctrl + 0: the zoom and scroll of a fresh project and every track at
+    /// Reset view: the zoom and scroll of a fresh project and every track at
     /// its standard height.
     pub(crate) fn reset_view(&mut self) {
         self.tracks_view.tracks_visible_bars = crate::audio::TIMELINE_BARS as f32;
@@ -921,6 +873,22 @@ mod tests {
         assert_eq!(app.transport_start.start_beat, app.song_length_beats());
         press(&mut app, &ctx, egui::Key::T, CTRL);
         assert_eq!(app.tracks.len(), 2, "Ctrl+T adds an instrument track");
+    }
+
+    #[test]
+    fn a_remapped_action_fires_on_its_new_chord_only() {
+        let (mut app, ctx) = app();
+        let overrides = serde_json::from_str(r#"{"new_track": "Ctrl+B"}"#).unwrap();
+        crate::actions::install(&ctx, crate::actions::Keymap::new(Some(&overrides)));
+        press(&mut app, &ctx, egui::Key::T, CTRL);
+        assert_eq!(app.tracks.len(), 0, "the old chord is free");
+        press(&mut app, &ctx, egui::Key::B, CTRL);
+        assert_eq!(app.tracks.len(), 1);
+        let help = crate::actions::help_groups(&ctx, FIXED_KEYS);
+        let rows = help.iter().flat_map(|g| g.1.iter());
+        assert!(rows
+            .into_iter()
+            .any(|r| r.0 == "Ctrl + B" && r.1 == "New instrument track"));
     }
 
     #[test]

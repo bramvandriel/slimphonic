@@ -263,32 +263,6 @@ fn ctrl_shift_g_on_a_group_dissolves_it_and_on_a_member_ungroups_it() {
 }
 
 #[test]
-fn the_group_keys_are_ctrl_g_and_ctrl_shift_g() {
-    let input = |shift: bool| {
-        let modifiers = egui::Modifiers {
-            command: true,
-            shift,
-            ..Default::default()
-        };
-        let mut state = egui::InputState::default();
-        state.modifiers = modifiers;
-        state.events.push(egui::Event::Key {
-            key: egui::Key::G,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        });
-        state
-    };
-    assert_eq!(group_key(&input(false)), Some(GroupKey::Group));
-    assert_eq!(group_key(&input(true)), Some(GroupKey::Ungroup));
-    let mut alt = input(false);
-    alt.modifiers.alt = true;
-    assert_eq!(group_key(&alt), None);
-}
-
-#[test]
 fn dropping_into_a_group_joins_it_and_out_of_it_reroutes() {
     let (mut app, ids) = app_with(5);
     let g = group(&mut app, &[ids[1], ids[2]]);

@@ -196,17 +196,20 @@ impl SlimphonicApp {
             // grid snapping, read every frame so it toggles live mid-drag.
             let snap_bypass_held =
                 ui.input(|inp| !crate::controls::current().snap(true, &inp.modifiers));
+            // A modal dialog answers the keys: none of the Tracks keys below fire behind it.
+            let keys_free = !super::window_placement::modal_dialog_showing(ctx);
             // Main window only: a piano roll or automation editor window
             // gets its own key events (`grid_snap_controls`).
-            super::timeline::apply_snap_shortcut(ctx, &mut self.snap_enabled);
+            if keys_free {
+                super::timeline::apply_snap_shortcut(ctx, &mut self.snap_enabled);
+            }
             // Delete/Backspace removes the selected placement, the same as
             // a right-click on it. Main window only (a piano roll's
             // own Delete acts on its notes), never while typing or dragging.
-            let delete_pressed = ctx.input(|i| {
-                i.focused
-                    && (i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
-            });
-            if delete_pressed && !ctx.egui_wants_keyboard_input() && self.dragging.is_none() {
+            let main_keys = keys_free && !ctx.egui_wants_keyboard_input() && self.dragging.is_none();
+            let focused = ctx.input(|i| i.focused);
+            if main_keys && focused && crate::actions::pressed(ctx, crate::actions::Action::DeleteClips)
+            {
                 // A selected section goes alone; clicking a clip or a track deselects it.
                 match self.sections.selected {
                     Some(id) => self.remove_section(id),
@@ -217,9 +220,8 @@ impl SlimphonicApp {
             }
             // Ctrl+D duplicates the selected placement right after itself
             // (a piano roll's own Ctrl+D acts on its notes in its window).
-            let duplicate_pressed =
-                ctx.input(|i| i.focused && i.modifiers.command && i.key_pressed(egui::Key::D));
-            if duplicate_pressed && !ctx.egui_wants_keyboard_input() && self.dragging.is_none() {
+            if main_keys && focused && crate::actions::pressed(ctx, crate::actions::Action::Duplicate)
+            {
                 self.duplicate_selected_clip();
             }
             // Ctrl+C / X / V: the clip clipboard, main window only (a piano
@@ -231,7 +233,7 @@ impl SlimphonicApp {
                     (false, false, false)
                 }
             });
-            if (copy || cut || paste) && !ctx.egui_wants_keyboard_input() && self.dragging.is_none() {
+            if (copy || cut || paste) && main_keys {
                 if copy || cut {
                     let count = if copy {
                         self.copy_selected_clips()

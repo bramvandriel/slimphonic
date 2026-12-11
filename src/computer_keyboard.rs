@@ -192,6 +192,12 @@ impl Default for KeyboardLayout {
 /// The MIDI note a physical key currently means under `layout`, or `None`
 /// if the key isn't part of the three mapped rows or the resulting note
 /// would fall outside 0..=127.
+pub(crate) fn is_note_key(key: Key) -> bool {
+    [&ROW_LOW[..], &ROW_MID, &ROW_HIGH]
+        .iter()
+        .any(|row| row.contains(&key))
+}
+
 pub fn note_for_physical_key(key: Key, layout: KeyboardLayout) -> Option<u8> {
     let KeyboardLayout {
         root,
