@@ -229,8 +229,8 @@ fn a_trim_that_dissolves_the_stack_ends_with_the_drag_and_the_rows_follow_after(
     frame_at(&mut app, &ctx, 201.0, vec![button(at(2.0), false)]);
     frame_at(&mut app, &ctx, 201.1, Vec::new());
     assert!(
-        length(&app) < 1.5,
-        "the trim followed to the end: {}",
+        (length(&app) - 1.0).abs() < 0.05,
+        "the trim followed to the release: {}",
         length(&app)
     );
     assert_eq!(
