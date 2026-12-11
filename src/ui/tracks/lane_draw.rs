@@ -303,50 +303,17 @@ pub(super) fn draw_lane(
     playing: bool,
     midi_instances: &[MidiClipInstance],
     midi_library: &[crate::midi_clip::MidiClip],
-    sample_instances: &[SampleClipInstance],
-    sample_library: &[SampleLibraryClip],
-    map: &crate::tempo_map::TempoMap,
-    // The track's sample clips as `clip_mix::resolve_clips` decided them this frame
-    // (resolved fades, what a clip above covers); drawn read-only.
-    resolved_clips: &[crate::clip_mix::ResolvedClip],
-    // The fade handles showing this frame (hover or selection, tall enough lane).
-    fade_handles: &fade_handles::FadeHandles,
+    clips: &SampleClips,
     automation_instances: &[AutomationClipInstance],
     automation_library: &[automation::AutomationLibraryClip],
-    // The track's own color (`track_color`): a placed MIDI clip's fill
-    // (a MIDI clip carries no color of its own -- the Browser's Clips
-    // tab shows it in its track's color too), and, dimmed, a placed
-    // sample clip's background so the border can carry the sample-name
-    // color.
-    track_bg_color: egui::Color32,
     // The selected row leaves its lane background transparent so the
     // row's own selection tint (painted behind the row) shows through
     // the grid; every other row's lane is solid. By selection only,
     // never by track kind.
     lane_background_transparent: bool,
     visuals: &egui::Visuals,
-    // Current pointer position, screen space, so an automation instance's
-    // interior dots can show only while actually hovered (Part B's hover
-    // affordance) without this read-only rendering function needing an
-    // interactive `egui::Response` of its own.
-    pointer_pos: Option<egui::Pos2>,
-    // The placements selected on this lane (what Delete removes), each
-    // outlined so it's clear which ones those are.
-    selected_instances: &[(ClipKind, u64)],
-    // Whether the row is tall enough for clip content (notes, waveforms,
-    // automation curves); below that each clip is its coloured bar alone
-    // (`track_layout::shows_clip_content`).
-    show_content: bool,
     // A frozen track's clips are locked: drawn in the inactive look.
     frozen: bool,
-    // Sample instances whose full render has not landed: their waveform draws dimmed.
-    provisional_clips: &std::collections::HashSet<u64>,
-    // The renders the clips play, at `mix_rate`: a clip zoomed in past its overview draws
-    // from its frames.
-    clip_renders: &crate::decoded_audio::DecodedAudioCache<crate::app_clip_audio::ClipAudioKey>,
-    mix_rate: u32,
-    // The clips placements wait for, with the resolver's reasons: those placements are stubs.
-    waiting: &[(crate::ClipKind, u64, String)],
 ) {
     let painter = painter.with_clip_rect(rect);
     let bar_beats = meter.bar_beats();
@@ -371,7 +338,7 @@ pub(super) fn draw_lane(
                 inst.effective_length(midi_library, bar_beats),
             );
             let clip = (crate::ClipKind::Midi, inst.midi_id);
-            draw_waiting_stub(&painter, view, rect, span, clip, waiting);
+            draw_waiting_stub(&painter, view, rect, span, clip, clips.waiting);
             continue;
         }
         draw_midi_instance(
@@ -381,11 +348,125 @@ pub(super) fn draw_lane(
             inst,
             midi_library,
             bar_beats,
-            track_bg_color,
-            show_content,
+            clips.track_bg_color,
+            clips.show_content,
         );
     }
 
+    draw_sample_clips(&painter, rect, view, clips);
+
+    draw_waiting_automation(
+        &painter,
+        view,
+        rect,
+        automation_instances,
+        automation_library,
+        clips.waiting,
+    );
+    draw_automation_instances(
+        &painter,
+        view,
+        rect,
+        automation_instances,
+        automation_library,
+        clips.pointer_pos,
+        clips.track_bg_color,
+        clip_content_color(),
+        clips.show_content,
+        Some(clips.map),
+    );
+
+    if frozen {
+        // The pane's own fill over the clips, the way a bypassed slot greys.
+        let pane = crate::ui::widgets::inactive_look(visuals).pill;
+        painter.rect_filled(rect, 2.0, pane.gamma_multiply(0.6));
+    }
+
+    // The selected placements: outlined in the piano roll's "selected"
+    // colour, on top of whatever their own kind drew.
+    for &(kind, id) in clips.selected {
+        let selected_span = match kind {
+            ClipKind::Midi => midi_instances.iter().find(|c| c.id == id).map(|c| {
+                let len = c.effective_length(midi_library, bar_beats);
+                (c.start_beat, len)
+            }),
+            ClipKind::Sample => clips
+                .instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| (c.start_beat, c.length_beats(clips.library, clips.map))),
+            ClipKind::Automation => automation_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| (c.start_beat, c.effective_length(automation_library))),
+        };
+        if let Some((start, len)) = selected_span {
+            let sel_rect = clip_box(
+                rect,
+                view.beat_to_x(rect, start),
+                view.beat_to_x(rect, start + len),
+            );
+            painter.rect_stroke(
+                sel_rect,
+                2.0,
+                egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    draw_section_lines(&painter, rect, view, overlays.sections);
+    draw_playhead(&painter, rect, playhead_beats, view, playing);
+}
+
+/// What a lane's sample clips are drawn from, read-only, as `draw_lane` and `draw_sample_clips` get it.
+#[derive(Clone, Copy)]
+pub(super) struct SampleClips<'a> {
+    pub instances: &'a [SampleClipInstance],
+    pub library: &'a [SampleLibraryClip],
+    pub map: &'a crate::tempo_map::TempoMap,
+    /// As `clip_mix::resolve_clips` decided them this frame (fades, what a clip above covers).
+    pub resolved: &'a [crate::clip_mix::ResolvedClip],
+    pub fade_handles: &'a fade_handles::FadeHandles,
+    /// The placements selected on this lane, of every kind.
+    pub selected: &'a [(ClipKind, u64)],
+    /// The track's colour: a MIDI clip's fill, dimmed a sample clip's background.
+    pub track_bg_color: egui::Color32,
+    /// Whether the row is tall enough for clip content (`track_layout::shows_clip_content`).
+    pub show_content: bool,
+    /// Instances whose full render has not landed: their waveform draws dimmed.
+    pub provisional: &'a std::collections::HashSet<u64>,
+    /// The renders the clips play: a clip zoomed in past its overview draws from its frames.
+    pub renders: &'a crate::decoded_audio::DecodedAudioCache<crate::app_clip_audio::ClipAudioKey>,
+    pub mix_rate: u32,
+    /// The placements waiting for a clip, with the resolver's reasons: drawn as stubs.
+    pub waiting: &'a [(ClipKind, u64, String)],
+    pub pointer_pos: Option<egui::Pos2>,
+}
+
+/// A lane's sample clips: boxes, waveforms, names, then their fade curves, then the fade
+/// handles on top. `painter` is already clipped to `rect`.
+pub(super) fn draw_sample_clips(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: TimelineView,
+    clips: &SampleClips,
+) {
+    let SampleClips {
+        instances: sample_instances,
+        library: sample_library,
+        map,
+        resolved: resolved_clips,
+        fade_handles,
+        selected: selected_instances,
+        track_bg_color,
+        show_content,
+        provisional: provisional_clips,
+        renders: clip_renders,
+        mix_rate,
+        waiting,
+        pointer_pos,
+    } = *clips;
     // Placed sample clips: track-hued background, sample-name border,
     // and that color lightened as the overview waveform.
     // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
@@ -407,7 +488,7 @@ pub(super) fn draw_lane(
         if lib_clip.is_none() {
             let span = (inst.start_beat, inst.length_beats(sample_library, map));
             let clip = (crate::ClipKind::Sample, inst.sample_id);
-            draw_waiting_stub(&painter, view, rect, span, clip, waiting);
+            draw_waiting_stub(painter, view, rect, span, clip, waiting);
             continue;
         }
         let name = lib_clip.map(|c| c.name.as_str()).unwrap_or("?");
@@ -462,7 +543,7 @@ pub(super) fn draw_lane(
                                 ),
                             });
                         draw_clip_waveform(
-                            &painter,
+                            painter,
                             view,
                             rect,
                             clip_rect,
@@ -484,7 +565,7 @@ pub(super) fn draw_lane(
         }
 
         if let Some(resolved) = resolved {
-            draw_resolved_clip(&painter, view, rect, clip_rect, resolved);
+            draw_resolved_clip(painter, view, rect, clip_rect, resolved);
             if !shows_through {
                 curve_clips.push((clip_rect, resolved));
             }
@@ -509,7 +590,7 @@ pub(super) fn draw_lane(
 
     for (clip_rect, resolved) in curve_clips.iter().copied() {
         draw_fade_curves(
-            &painter,
+            painter,
             view,
             rect,
             clip_rect,
@@ -522,73 +603,11 @@ pub(super) fn draw_lane(
     let hovered = pointer_pos.and_then(|p| fade_handles.hit(p));
     for handles in &fade_handles.clips {
         handles.paint(
-            &painter,
+            painter,
             hovered.as_ref(),
             fade_handles.gain_active == Some(handles.id),
         );
     }
-
-    draw_waiting_automation(
-        &painter,
-        view,
-        rect,
-        automation_instances,
-        automation_library,
-        waiting,
-    );
-    draw_automation_instances(
-        &painter,
-        view,
-        rect,
-        automation_instances,
-        automation_library,
-        pointer_pos,
-        track_bg_color,
-        clip_content_color(),
-        show_content,
-        Some(map),
-    );
-
-    if frozen {
-        // The pane's own fill over the clips, the way a bypassed slot greys.
-        let pane = crate::ui::widgets::inactive_look(visuals).pill;
-        painter.rect_filled(rect, 2.0, pane.gamma_multiply(0.6));
-    }
-
-    // The selected placements: outlined in the piano roll's "selected"
-    // colour, on top of whatever their own kind drew.
-    for &(kind, id) in selected_instances {
-        let selected_span = match kind {
-            ClipKind::Midi => midi_instances.iter().find(|c| c.id == id).map(|c| {
-                let len = c.effective_length(midi_library, bar_beats);
-                (c.start_beat, len)
-            }),
-            ClipKind::Sample => sample_instances
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| (c.start_beat, c.length_beats(sample_library, map))),
-            ClipKind::Automation => automation_instances
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| (c.start_beat, c.effective_length(automation_library))),
-        };
-        if let Some((start, len)) = selected_span {
-            let sel_rect = clip_box(
-                rect,
-                view.beat_to_x(rect, start),
-                view.beat_to_x(rect, start + len),
-            );
-            painter.rect_stroke(
-                sel_rect,
-                2.0,
-                egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
-                egui::StrokeKind::Inside,
-            );
-        }
-    }
-
-    draw_section_lines(&painter, rect, view, overlays.sections);
-    draw_playhead(&painter, rect, playhead_beats, view, playing);
 }
 
 /// The lower clip's complement curves in the crossfades of the clips above it, as
