@@ -1326,15 +1326,27 @@ impl SlimphonicApp {
         .on_hover_text(texts::text("audio.settings"));
         if button.clicked() {
             self.dialogs.audio_settings_popup_open = !self.dialogs.audio_settings_popup_open;
+            self.dialogs.audio_output_text = None;
         }
         let mut open = self.dialogs.audio_settings_popup_open;
         let id = egui::Id::new(AUDIO_SETTINGS_POPUP);
-        dialog_popup_with(ui, id, &mut open, &button, 220.0, |ui| {
+        // No dialog-width standard exists (the confirm modal's 380 is its own); this one is
+        // about 66 characters of the body font, the longer lines wrap.
+        let width = ui
+            .painter()
+            .layout_no_wrap(
+                "n".repeat(66),
+                egui::FontId::default(),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x;
+        dialog_popup_with(ui, id, &mut open, &button, width, |ui| {
             // The plain theme, not the popup's menu look: these are combos
             // and labels, not menu entries.
             *ui.style_mut() = (*ui.ctx().global_style()).clone();
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-            ui.set_min_width(220.0);
+            ui.set_width(width);
             popup_title(ui, "Audio Settings");
 
             egui::Grid::new("audio_settings_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
@@ -1471,6 +1483,7 @@ impl SlimphonicApp {
                     }
                 }
                 if let Some(option) = backend_choice {
+                    self.dialogs.audio_output_text = None;
                     if self.audio.is_none() {
                         // Nothing runs to rebuild: the choice is kept for the next start.
                         match crate::settings::save_backend(option) {
@@ -1490,6 +1503,7 @@ impl SlimphonicApp {
                     }
                 }
                 if backend_retry {
+                    self.dialogs.audio_output_text = None;
                     if let Some(audio) = &mut self.audio {
                         match audio.retry_backend() {
                             Ok(()) => self.status.info(format!("Audio backend: {}", running_backend_label(&audio.backend_name()))),
@@ -1510,12 +1524,29 @@ impl SlimphonicApp {
                         });
                         match stream_change_blocked_reason(take_running, rebuilds) {
                             Some(reason) => self.status.warn(reason.to_string()),
-                            None => self.reconnect_audio(),
+                            None => {
+                                self.reconnect_audio();
+                                self.dialogs.audio_output_text = None;
+                            }
                         }
                     }
                     ui.end_row();
                 }
+            });
 
+            // The hardware the sound reaches, read when the popup opens and after a
+            // reconnect or a backend change, not every frame.
+            let output_text = self
+                .dialogs
+                .audio_output_text
+                .get_or_insert_with(|| {
+                    self.audio.as_ref().and_then(|a| a.output_hardware()).unwrap_or_default()
+                })
+                .clone();
+            ui.separator();
+            ui.label(output_text);
+            ui.separator();
+            egui::Grid::new("audio_settings_status_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 let rt = crate::rt_priority::rt_status();
                 let mut rt_hover = texts::text("audio.realtime").to_string();
                 if let Some(crate::platform::rt::RtOutcome::Normal { reason }) = &rt.audio_callback {
@@ -1525,8 +1556,7 @@ impl SlimphonicApp {
                     ));
                 }
                 ui.label("Real-time priority").on_hover_text(rt_hover.as_str());
-                // No wrapping: the row reads as one line and sizes the popup.
-                ui.add(egui::Label::new(rt.summary()).extend()).on_hover_text(rt_hover);
+                ui.label(rt.summary()).on_hover_text(rt_hover);
                 ui.end_row();
 
                 let clocks = self.input_clocks();
@@ -1540,7 +1570,7 @@ impl SlimphonicApp {
                         .collect::<Vec<_>>()
                         .join(", ");
                     ui.label("Input clocks").on_hover_text(hover);
-                    ui.add(egui::Label::new(summary).extend()).on_hover_text(hover);
+                    ui.label(summary).on_hover_text(hover);
                     ui.end_row();
                 }
             });

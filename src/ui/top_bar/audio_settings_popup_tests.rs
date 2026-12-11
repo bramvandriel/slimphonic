@@ -32,11 +32,11 @@ fn the_cpu_popup_stays_a_sane_width_with_the_threads_rows() {
     });
 }
 
-/// The "Real-time priority" row is one long label; it must widen the
-/// popup to fit, not grow it without bound (StyleGuideAndTips.md
-/// section 1), and its separator glyphs must render.
+/// The fixed popup width is about 66 characters of the body font; the long real-time summary
+/// wraps inside it instead of widening it (StyleGuideAndTips.md section 1), and its separator
+/// glyphs must render.
 #[test]
-fn realtime_row_keeps_the_audio_popup_a_sane_width() {
+fn realtime_row_wraps_inside_the_fixed_audio_popup_width() {
     let ctx = crate::fonts::context();
     let mut app = SlimphonicApp::new(ctx.clone(), None, None);
     app.dialogs.audio_settings_popup_open = true;
@@ -54,10 +54,25 @@ fn realtime_row_keeps_the_audio_popup_a_sane_width() {
         .memory(|m| m.area_rect(egui::Id::new(super::AUDIO_SETTINGS_POPUP)))
         .expect("popup drawn")
         .width();
+    let chars = width / ctx.fonts_mut(|f| f.glyph_width(&egui::FontId::default(), 'n'));
     assert!(
-        (220.0..600.0).contains(&width),
-        "Audio popup width {width} should fit the row, not stretch"
+        (60.0..80.0).contains(&chars),
+        "Audio popup is {chars} characters wide"
     );
+}
+
+/// The popup names where the sound goes: the engine's output text, not just the driver.
+#[test]
+fn the_audio_popup_shows_the_output_device_text() {
+    let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
+    app.dialogs.audio_settings_popup_open = true;
+    let mut time = 0.0;
+    popup_frame(&mut app, &ctx, &mut time, vec![]);
+    let out = popup_frame(&mut app, &ctx, &mut time, vec![]);
+    assert!(super::cpu_popup_tests::text_rect(&out, "Fake device").is_some());
 }
 
 /// Clicks "Reconnect audio" in the open Audio popup of an app on a fake backend set up by

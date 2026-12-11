@@ -405,6 +405,21 @@ impl AudioStream for JackStream {
         }
     }
 
+    fn output_hardware(&self) -> Option<String> {
+        if !self.active || self.shared().dead.load(Ordering::Acquire) {
+            return None;
+        }
+        let st = self.state();
+        let linked: Vec<String> = st
+            .ports
+            .iter()
+            .flat_map(|port| api::connections_of(st.api, st.client, *port))
+            .map(|name| String::from_utf8_lossy(&name).into_owned())
+            .collect();
+        let physical = api::port_list(st.api, st.client, PORT_IS_INPUT | PORT_IS_PHYSICAL);
+        super::output::describe_linked(&super::output::group_playback(&physical), &linked)
+    }
+
     fn relink_outputs(&self, wait: Duration) -> Relink {
         if !self.auto_connect || !self.active || self.shared().dead.load(Ordering::Acquire) {
             return Relink::Unsupported;

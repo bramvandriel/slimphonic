@@ -663,6 +663,15 @@ impl AudioEngine {
         Some(self.backend.devices().ok()?.into_iter().next()?.name)
     }
 
+    /// What the popup names as the sound's destination: the hardware the stream is linked to
+    /// when the backend knows it, else the device the backend opens.
+    pub fn output_hardware(&self) -> Option<String> {
+        self.stream
+            .as_ref()
+            .and_then(|s| s.output_hardware())
+            .or_else(|| self.output_device_name())
+    }
+
     pub fn backend_policy(&self) -> crate::audio_backend::auto::BackendPolicy {
         self.backend.policy()
     }

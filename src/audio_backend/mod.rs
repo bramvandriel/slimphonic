@@ -492,6 +492,11 @@ pub trait AudioStream {
     fn output_links(&self) -> OutputLinks {
         OutputLinks::Unchecked
     }
+    /// The hardware the main outputs are linked to as "<device>: <port>, <port>"; `None` when
+    /// the backend has no links to read (it then names its device). GUI thread.
+    fn output_hardware(&self) -> Option<String> {
+        None
+    }
     /// Links the main outputs again: the remembered routing, else the default playback ports.
     /// A refused link is retried until `wait` has passed (zero: one attempt, so the per-frame
     /// check never waits). Main thread.

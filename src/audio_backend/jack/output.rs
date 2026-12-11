@@ -59,6 +59,24 @@ pub fn group_playback(listed: &[ListedPort]) -> Vec<OutputDevice> {
     devices
 }
 
+/// The `devices` that have a port in `linked`, one line each: "<device>: <port>, <port>" with
+/// the ports' short names; `None` when no physical port is linked.
+pub fn describe_linked(devices: &[OutputDevice], linked: &[String]) -> Option<String> {
+    let lines: Vec<String> = devices
+        .iter()
+        .filter_map(|d| {
+            let ports: Vec<&str> = d
+                .ports
+                .iter()
+                .filter(|p| linked.contains(p))
+                .map(|p| p.split_once(':').map_or(p.as_str(), |(_, short)| short))
+                .collect();
+            (!ports.is_empty()).then(|| format!("{}: {}", d.name, ports.join(", ")))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// The JACK short name for `output`: its name made safe, and made unique among `taken` (and
 /// apart from the stream's own port names) by its slot number.
 fn short_name(output: &ExtraOutput, taken: &[String]) -> String {

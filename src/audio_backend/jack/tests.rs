@@ -1345,6 +1345,37 @@ mod extra_outputs {
         );
     }
 
+    #[test]
+    fn linked_hardware_is_named_by_device_and_short_port_names() {
+        let device = |name: &str, ports: &[&str]| OutputDevice {
+            name: name.into(),
+            ports: ports.iter().map(|p| format!("{name}:{p}")).collect(),
+        };
+        let devices = [
+            device("Card", &["pb_FL", "pb_FR"]),
+            device("Other", &["pb_1"]),
+        ];
+        let linked = |ports: &[&str]| ports.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let cases = [
+            (
+                linked(&["Card:pb_FL", "Card:pb_FR"]),
+                Some("Card: pb_FL, pb_FR"),
+            ),
+            (
+                linked(&["Other:pb_1", "Card:pb_FR"]),
+                Some("Card: pb_FR\nOther: pb_1"),
+            ),
+            (linked(&["Soft:in_1"]), None),
+            (linked(&[]), None),
+        ];
+        for (links, expected) in cases {
+            assert_eq!(
+                crate::audio_backend::jack::output::describe_linked(&devices, &links).as_deref(),
+                expected
+            );
+        }
+    }
+
     fn spec(slot: u32, name: &str, links: &[&str]) -> ExtraOutput {
         ExtraOutput {
             slot,

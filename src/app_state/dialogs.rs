@@ -31,6 +31,9 @@ pub(crate) struct Dialogs {
     /// here rather than through egui's single global popup slot, which
     /// the nested combo boxes evict.
     pub(crate) audio_settings_popup_open: bool,
+    /// The output hardware line of that popup, read when it opens and after a reconnect or a
+    /// backend change (`None`: read it next frame).
+    pub(crate) audio_output_text: Option<String>,
     /// The Controls dialog (`ui/controls_ui.rs`).
     pub(crate) controls_popup_open: bool,
     /// The main window's F1 shortcuts list (`app_keys.rs`).
@@ -52,6 +55,7 @@ impl Dialogs {
         Self {
             busy,
             audio_settings_popup_open: false,
+            audio_output_text: None,
             controls_popup_open: false,
             show_shortcuts_help: false,
             midi_devices_popup_open: false,
