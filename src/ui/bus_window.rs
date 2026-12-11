@@ -324,8 +324,6 @@ fn bus_window_body(ui: &mut egui::Ui, view: &BusView, level: &mut LevelRow) -> O
 /// Said in place of the latency row of an Input Bus nothing is roped into.
 pub(crate) const NO_ROPE_HINT: &str =
     "Connect an Output Bus's OUT to this Bus's IN to measure its latency";
-const MEASURE_HOVER: &str =
-    "Sends 5 clicks (or notes) out and times how long they take to come back";
 const VALUE_WIDTH: f32 = 90.0;
 const PLAYING_TAKES: &str = "playing takes";
 
@@ -405,7 +403,8 @@ fn latency_row(ui: &mut egui::Ui, view: &BusView, latency: &LatencyRow) -> Optio
                 view.color
             };
             let lit = !latency.measured || latency.measuring.is_some();
-            let button = pill(ui, &label, None, lit, accent, enabled).on_hover_text(MEASURE_HOVER);
+            let button = pill(ui, &label, None, lit, accent, enabled)
+                .on_hover_text(crate::texts::text("bus_window.measure"));
             if latency.measuring.is_some() {
                 ui.ctx().request_repaint();
             }

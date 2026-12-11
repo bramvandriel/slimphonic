@@ -144,7 +144,7 @@ pub(super) fn draw_measurement(ui: &mut egui::Ui, m: &Metrics, view: &ReportView
                                 .sense(egui::Sense::click()),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Moves the playhead here");
+                        .on_hover_text(crate::texts::text("export.jump"));
                     if value.clicked() {
                         jump = Some(target);
                     }

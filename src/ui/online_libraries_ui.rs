@@ -23,6 +23,7 @@ use crate::lock::LockIgnorePoison;
 use crate::online_libraries::child;
 use crate::online_libraries::protocol::Command;
 use crate::online_libraries::recipe::{self, OnlineLibrarySettings, Recipe, UserLibrary};
+use crate::texts;
 
 /// The window's first size in points, page area only: about 4:3 (Bram, 2026-10-30, after
 /// seeing Splice's browser at 1800 x 1000: "more square, less wide"), freely resizable.
@@ -390,8 +391,9 @@ fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries, layer: BarLayer) -> Bar
         clicks.tab = wrapper_bar_strip(ui, &labels, selected, accent).clicked;
         ui.add_space(WRAPPER_BAR_GAP);
         let (back, forward) = back_forward_pair(ui, buttons.back, buttons.forward);
-        clicks.back = hover_text(back, layer, "Back").clicked() && buttons.back;
-        clicks.forward = hover_text(forward, layer, "Forward").clicked() && buttons.forward;
+        clicks.back = hover_text(back, layer, texts::text("online.back")).clicked() && buttons.back;
+        clicks.forward =
+            hover_text(forward, layer, texts::text("online.forward")).clicked() && buttons.forward;
         ui.add_space(WRAPPER_BAR_GAP);
         clicks.reload = pill_button_enabled(ui, "Reload", buttons.reload).clicked();
         ui.add_space(WRAPPER_BAR_GAP);
@@ -400,13 +402,12 @@ fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries, layer: BarLayer) -> Bar
         let library = hover_text(
             pill_toggle(ui, "Library", !online.to_project),
             layer,
-            format!("Downloads go to Online libraries / {service}, for any project"),
+            texts::fill("online.download_to_library", &[("service", service)]),
         );
         let project = hover_text(
             pill_toggle(ui, "Project", online.to_project),
             layer,
-            "Downloads join this project's samples: rename them there, and saving files \
-             them in the project's samples folder under that name",
+            texts::text("online.download_to_project"),
         );
         if project.clicked() && !online.to_project {
             clicks.to_project = Some(true);
@@ -714,23 +715,22 @@ impl crate::SlimphonicApp {
                     self.online().expanded[i] = expanded;
                     let hover = match &unavailable {
                         Some(why) if !cfg!(target_os = "linux") => why.clone(),
-                        Some(why) => {
-                            format!(
-                                "Needs {} ({})\n{why}",
-                                child::REQUIREMENT,
-                                child::REQUIREMENT_HINT
-                            )
-                        }
-                        None => format!("Open {name} in the Online libraries window"),
+                        Some(why) => texts::fill(
+                            "online.needs",
+                            &[
+                                ("library", &child::REQUIREMENT),
+                                ("package", &child::REQUIREMENT_HINT),
+                                ("why", why),
+                            ],
+                        ),
+                        None => texts::fill("online.open", &[("name", &name)]),
                     };
                     let (name_row, open) = header.inner;
                     name_row.context_menu_until_closed(|ui| {
                         open_folder_entry(ui, &folder, &mut self.status);
                     });
-                    let name_hover = format!(
-                        "Click: show or hide the downloads. Right-click: open the folder.\nDownloads: {}",
-                        tilde(&folder)
-                    );
+                    let name_hover =
+                        texts::fill("online.service_row", &[("count", &tilde(&folder))]);
                     if name_row.on_hover_text(name_hover).clicked() {
                         let mut state =
                             egui::collapsing_header::CollapsingState::load_with_default_open(

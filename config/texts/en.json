@@ -771,5 +771,33 @@
     "roll_ghost_notes": "Step ghost notes: off, on, expanded",
     "roll_delete": "Delete the whole selection",
     "roll_help": "Show/hide this shortcut list"
+  },
+  "export": {
+    "high_quality": "Plugins render at their best quality; the file may sound slightly different from playback.",
+    "real_time_first": "Plays the range through your hardware and records it, so the file includes it. The project is left as it was.",
+    "target_lufs": "Streaming sits near -14; -10 is very loud. Right-click for -14. Peaks stay {ceiling}.",
+    "stems": "Each stem goes alone through Master. With a compressor or limiter on Master, stems won't sum to the mix.",
+    "check": "Renders the range and measures it. Writes no file.",
+    "jump": "Moves the playhead here"
+  },
+  "bus_window": {
+    "measure": "Sends 5 clicks (or notes) out and times how long they take to come back"
+  },
+  "input": {
+    "internal_feedback": "Records what this computer plays, Slimphonic included: risks feedback while monitoring.",
+    "gain": "System input volume for this source. 0 dB is clean; the system default is often far higher.",
+    "clip": "Flickers while the input reaches full scale: turn Gain down"
+  },
+  "library": {
+    "remove": "Forget this library. Its files are not deleted."
+  },
+  "online": {
+    "back": "Back",
+    "forward": "Forward",
+    "download_to_library": "Downloads go to Online libraries / {service}, for any project",
+    "download_to_project": "Downloads join this project's samples and are saved in its samples folder.",
+    "needs": "Needs {library} ({package}): {why}",
+    "open": "Open {name} in the Online libraries window",
+    "service_row": "Click to show or hide downloads, right-click to open the folder. Downloads: {count}"
   }
 }

@@ -70,10 +70,8 @@ fn source_hover_text(source: &InputSource) -> String {
         _ => source.display_name.clone(),
     };
     if source.monitors_default_output {
-        text.push_str(
-            "\nRecords what this computer plays, Slimphonic included: \
-             a feedback risk while monitoring.",
-        );
+        text.push('\n');
+        text.push_str(crate::texts::text("input.internal_feedback"));
     }
     text
 }
@@ -770,7 +768,6 @@ pub(crate) fn draw_arm_pane(
     action
 }
 
-const CLIP_HOVER: &str = "Flickers while the input reaches full scale: turn Gain down";
 const LEVEL_CHART_HEIGHT: f32 = 40.0;
 
 /// The Level row: the input's loudness chart (the one widget the Master row uses: a click
@@ -819,7 +816,7 @@ fn draw_level_row(ui: &mut egui::Ui, level: &mut LevelInputs, title: &str, dt: f
             fill,
             over,
         )
-        .on_hover_text(CLIP_HOVER);
+        .on_hover_text(crate::texts::text("input.clip"));
     });
 }
 
@@ -845,10 +842,6 @@ fn gain_row_state(connected: bool, gain: Option<&Result<SourceGain, String>>) ->
         (true, None) => GainRow::Off("Reading the input gain…"),
     }
 }
-
-const GAIN_HOVER: &str = "The system's input volume for this source, relative to the \
-    hardware's neutral point. 0 dB is the clean default; the system's own default is often \
-    much higher.";
 
 /// The Gain row: label and knob. `Some(db)` once a change settles (a drag's end, a reset, a
 /// typed value), so the system is asked once per gesture, not once per frame.
@@ -911,7 +904,7 @@ fn draw_gain_row(ui: &mut egui::Ui, state: GainRow) -> Option<f32> {
             }
             None => {}
         }
-        response.on_hover_text(GAIN_HOVER);
+        response.on_hover_text(crate::texts::text("input.gain"));
     });
     settled
 }

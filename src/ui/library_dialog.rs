@@ -14,9 +14,6 @@ use super::widgets::{dialog_viewport, tab_strip, InlineRename, RenameEvent, TAB_
 
 pub(crate) const TAB_LABELS: [&str; 2] = ["Add library", "Manage libraries"];
 
-/// What the Remove button says on hover: removing never touches disk.
-const REMOVE_HOVER: &str = "Forget this library. Its files are not deleted.";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LibraryTab {
     Add,
@@ -165,7 +162,7 @@ impl LibraryDialog {
                         }
                         // Before the path so a long path can't push it out of view.
                         if super::widgets::pill_button(ui, "Remove")
-                            .on_hover_text(REMOVE_HOVER)
+                            .on_hover_text(crate::texts::text("library.remove"))
                             .clicked()
                         {
                             self.rename.finish_if(&i);

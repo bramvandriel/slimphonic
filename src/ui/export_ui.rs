@@ -21,6 +21,7 @@ use crate::export_pipeline::{
     Normalise, StemLabel,
 };
 use crate::settings::{stored_choice, ExportSettings, StoredId};
+use crate::texts;
 use crate::SlimphonicApp;
 
 mod report;
@@ -1367,22 +1368,14 @@ fn draw_panes(
         &mut c.high_quality,
         "High-quality render (plugins in offline mode)",
     )
-    .on_hover_text(
-        "Plugins that have a separate render quality use it, and our own \
-         plugins oversample their distortion more, so the file may sound \
-         slightly different from playback. Off: the file matches playback.",
-    );
+    .on_hover_text(texts::text("export.high_quality"));
     if info.live_hardware {
         checkbox_ui(
             ui,
             &mut c.real_time_first,
             "External hardware: record in real time first",
         )
-        .on_hover_text(
-            "Plays the range once on the live stream and records what the hardware \
-             returns; the file then carries it. The recording is removed again \
-             afterwards, the project stays as it is.",
-        );
+        .on_hover_text(texts::text("export.real_time_first"));
         if !c.real_time_first {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
@@ -1430,10 +1423,8 @@ fn draw_panes(
             choice => {
                 let on = choice == NormaliseChoice::Loudness;
                 widget_state_scope(ui, WidgetState::active_if(on), |ui| {
-                    lufs_field(ui, &mut c.target_lufs, m.target_w).on_hover_text(format!(
-                        "Loudest streaming targets sit near -14; -10 is really loud. \
-                             Right-click for -14. Peaks stay {ceiling}."
-                    ));
+                    lufs_field(ui, &mut c.target_lufs, m.target_w)
+                        .on_hover_text(texts::fill("export.target_lufs", &[("ceiling", &ceiling)]));
                 });
             }
         }
@@ -1509,10 +1500,8 @@ fn draw_stem_checklist(
             }
         }
         ui.add_space(gap * 2.0);
-        checkbox_ui(ui, &mut c.stems_through_master, "Through master chain").on_hover_text(
-            "Each stem is rendered alone through the Master fader, balance, effects and clip. \
-             With a compressor or limiter on Master, the stems no longer add up exactly to the master.",
-        );
+        checkbox_ui(ui, &mut c.stems_through_master, "Through master chain")
+            .on_hover_text(texts::text("export.stems"));
     });
     if c.stems.is_empty() {
         ui.weak("There are no tracks to make stems of.");
@@ -1572,7 +1561,7 @@ fn draw_footer(
                 let checkable =
                     matches!(stage, Stage::Setup) && c.check_blocked_reason(info).is_none();
                 if super::widgets::pill_button_enabled(ui, "Check", checkable)
-                    .on_hover_text("Renders the range and measures it. Writes no file.")
+                    .on_hover_text(texts::text("export.check"))
                     .clicked()
                 {
                     action = Some(Action::Check);
