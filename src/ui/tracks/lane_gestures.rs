@@ -948,9 +948,12 @@ pub(super) fn lane_drag_start(
                 id,
                 grab_offset_beats,
             }) => {
-                let pressed = track.sample_instances.iter().find(|c| c.id == id);
-                if let (Some(_), Some(inst), Some(press)) = (&row.take_row, pressed, press_pos) {
-                    start_take_drag(ui, i, inst, lane_rect, ids, press, row);
+                // A row press never reaches the lane's move.
+                if row.take_row.is_some() {
+                    let pressed = track.sample_instances.iter().find(|c| c.id == id);
+                    if let (Some(inst), Some(press)) = (pressed, press_pos) {
+                        start_take_drag(ui, i, inst, lane_rect, ids, press, row);
+                    }
                 } else {
                     let copy = ui.input(|inp| crate::controls::current().copy_drag(&inp.modifiers));
                     start_body_drag(i, track, lane_kind, id, grab_offset_beats, copy, row);

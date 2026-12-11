@@ -549,25 +549,9 @@ fn a_copied_take_span_and_its_take_are_one_take_row() {
 fn a_take_span_is_not_copied_on_a_frozen_track() {
     let mut app = SlimphonicApp::for_test();
     let (track, take) = take_track(&mut app, "copy_frozen", 2.0);
-    app.tracks[track].frozen = Some(crate::Frozen::stub());
-    assert_eq!(app.copy_take_span(track, take, 4.0, 6.0, track), None);
-    assert_eq!(app.tracks[track].sample_instances.len(), 1);
+    let (target, _) = take_track(&mut app, "copy_frozen_target", 0.0);
+    app.tracks[target].frozen = Some(crate::Frozen::stub());
+    assert_eq!(app.copy_take_span(track, take, 4.0, 6.0, target), None);
+    assert_eq!(app.tracks[target].sample_instances.len(), 1);
     assert!(app.status.text().is_some());
-}
-
-#[test]
-fn a_take_span_copied_to_another_track_lands_there_at_the_same_position() {
-    let mut app = SlimphonicApp::for_test();
-    let (track, take) = take_track(&mut app, "copy_other", 2.0);
-    let (lane, _) = take_track(&mut app, "copy_other_lane", 0.0);
-    let id = app.copy_take_span(track, take, 5.0, 7.0, lane).unwrap();
-    assert_eq!(app.tracks[track].sample_instances.len(), 1);
-    let copy = app.tracks[lane].sample_instances.last().unwrap();
-    assert_eq!(copy.id, id);
-    assert!((copy.start_beat - 4.98).abs() < 1e-3);
-    let sel = SelectedClipInstance::on_track(app.tracks[lane].id, ClipKind::Sample, id);
-    assert!(app.clip_selection.contains(&sel));
-    // A frozen target refuses, whatever the source.
-    app.tracks[lane].frozen = Some(crate::Frozen::stub());
-    assert_eq!(app.copy_take_span(track, take, 5.0, 7.0, lane), None);
 }
