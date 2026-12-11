@@ -27,12 +27,7 @@ fn the_table_has_unique_ids_and_chords_and_known_groups() {
     );
     let groups: Vec<&str> = crate::app_keys::FIXED_KEYS.iter().map(|g| g.0).collect();
     let roll_groups: Vec<&str> = crate::piano_roll::SHORTCUTS.iter().map(|g| g.0).collect();
-    for (_, group, _) in ROLL {
-        assert!(
-            roll_groups.contains(group),
-            "{group} is in no roll F1 group"
-        );
-    }
+    assert!(ROLL.iter().all(|r| roll_groups.contains(&r.1)));
     let (mut ids, mut bound) = (
         std::collections::HashSet::new(),
         std::collections::HashSet::new(),
@@ -116,4 +111,16 @@ fn a_chord_may_repeat_across_windows_but_not_within_one() {
             assert_eq!(texts_of(&keymap, Action::Glue), [glue], "{json}");
         }
     });
+}
+
+#[test]
+fn an_editor_row_naming_an_action_shows_its_current_chords() {
+    const GROUPS: crate::ui::ShortcutGroups =
+        &[("Editor", &[("{undo}", "Undo"), ("Esc", "Close")])];
+    let ctx = egui::Context::default();
+    let remap = [("undo".to_string(), serde_json::json!("F5"))].into();
+    install(&ctx, Keymap::new(Some(&remap)));
+    let rows = &help_groups(&ctx, GROUPS, Window::Editor)[0].1;
+    assert_eq!(rows[0].0, "F5");
+    assert_eq!(rows[1].0, "Esc");
 }

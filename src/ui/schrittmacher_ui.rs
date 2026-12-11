@@ -375,12 +375,17 @@ fn shortcuts_help(ctx: &egui::Context, clip_id: u64) {
     {
         open = !open;
     }
+    let groups = if open {
+        crate::actions::help_groups(ctx, SHORTCUTS, crate::actions::Window::Editor)
+    } else {
+        Vec::new()
+    };
     super::shortcuts_window(
         ctx,
         "schrittmacher",
         "Schrittmacher Shortcuts",
         &mut open,
-        &crate::actions::fill_keys(ctx, SHORTCUTS),
+        &groups,
     );
     ctx.data_mut(|d| d.insert_temp(open_id, open));
 }

@@ -1059,7 +1059,7 @@ const SHORTCUTS: super::ShortcutGroups = &[
             ),
             ("{undo}", "Undo the last edit, a knob or a step"),
             ("{redo}", "Redo"),
-            ("F2 / Ctrl + R", "Rename the selected pad"),
+            ("{rename}", "Rename the selected pad"),
         ],
     ),
     (
@@ -1080,13 +1080,12 @@ fn shortcuts_help(ctx: &egui::Context, salt: usize) {
     {
         open = !open;
     }
-    super::shortcuts_window(
-        ctx,
-        "groovebox",
-        "Groovebox Shortcuts",
-        &mut open,
-        &crate::actions::fill_keys(ctx, SHORTCUTS),
-    );
+    let groups = if open {
+        crate::actions::help_groups(ctx, SHORTCUTS, crate::actions::Window::Editor)
+    } else {
+        Vec::new()
+    };
+    super::shortcuts_window(ctx, "groovebox", "Groovebox Shortcuts", &mut open, &groups);
     ctx.data_mut(|d| d.insert_temp(open_id, open));
 }
 

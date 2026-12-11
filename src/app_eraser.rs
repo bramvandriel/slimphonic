@@ -76,7 +76,9 @@ impl SlimphonicApp {
             }
             (Some(_), false, _) | (Some(_), true, None) => {
                 let sweep = self.eraser_sweep.take().expect("matched Some");
-                if let Some(status) = sweep_status(sweep.clips, sweep.points, sweep.cables) {
+                let undo =
+                    crate::actions::chord_texts(ctx, crate::actions::Action::Undo).join(" / ");
+                if let Some(status) = sweep_status(sweep.clips, sweep.points, sweep.cables, &undo) {
                     self.status.info(status);
                 }
             }
@@ -180,8 +182,14 @@ impl SlimphonicApp {
     }
 }
 
-/// "2 clips, 1 cable removed (Ctrl+Z undoes)"; `None` for an empty sweep.
-pub(crate) fn sweep_status(clips: usize, points: usize, cables: usize) -> Option<String> {
+/// "2 clips, 1 cable removed (Ctrl+Z undoes)", `undo` being the Undo key's text; `None` for an
+/// empty sweep.
+pub(crate) fn sweep_status(
+    clips: usize,
+    points: usize,
+    cables: usize,
+    undo: &str,
+) -> Option<String> {
     let mut parts = Vec::new();
     let plural = |n: usize, one: &str, many: &str| {
         if n == 1 {
@@ -202,7 +210,7 @@ pub(crate) fn sweep_status(clips: usize, points: usize, cables: usize) -> Option
     if parts.is_empty() {
         None
     } else {
-        Some(format!("{} removed (Ctrl+Z undoes)", parts.join(", ")))
+        Some(format!("{} removed ({undo} undoes)", parts.join(", ")))
     }
 }
 
@@ -225,13 +233,13 @@ mod tests {
 
     #[test]
     fn the_status_counts_what_went() {
-        assert_eq!(sweep_status(0, 0, 0), None);
+        assert_eq!(sweep_status(0, 0, 0, "Ctrl+Z"), None);
         assert_eq!(
-            sweep_status(2, 0, 1).as_deref(),
+            sweep_status(2, 0, 1, "Ctrl+Z").as_deref(),
             Some("2 clips, 1 cable removed (Ctrl+Z undoes)")
         );
         assert_eq!(
-            sweep_status(1, 3, 0).as_deref(),
+            sweep_status(1, 3, 0, "Ctrl+Z").as_deref(),
             Some("1 clip, 3 automation points removed (Ctrl+Z undoes)")
         );
     }

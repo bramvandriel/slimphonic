@@ -101,6 +101,8 @@ const ROLL: &[(Action, S, S)] = &[
 pub(crate) enum Window {
     Main,
     Roll,
+    /// The small editor panels (Groovebox, Schrittmacher): hand-written rows only.
+    Editor,
 }
 
 /// Whether the window reads `action`: a chord may repeat across windows, not within one.
@@ -108,6 +110,7 @@ fn read_in(window: Window, action: Action) -> bool {
     match window {
         Window::Main => !ROWS[action as usize].group.is_empty(),
         Window::Roll => ROLL.iter().any(|r| r.0 == action),
+        Window::Editor => false,
     }
 }
 
@@ -270,39 +273,9 @@ pub(crate) fn chord_texts(ctx: &egui::Context, action: Action) -> Vec<String> {
         .collect()
 }
 
-/// `groups` with the keys `{undo}`, `{redo}` and `{help}` replaced by the keymap's current
-/// chords, for the editor windows whose F1 list is otherwise hand-written.
-pub(crate) fn fill_keys(
-    ctx: &egui::Context,
-    groups: crate::ui::ShortcutGroups,
-) -> Vec<(S, Vec<(String, String)>)> {
-    let keys = |action| {
-        let chords = keymap(ctx).chords(action).to_vec();
-        chords
-            .iter()
-            .map(|c| c.render(true))
-            .collect::<Vec<_>>()
-            .join(" / ")
-    };
-    let fill = |k: &str| match k {
-        "{undo}" => keys(Action::Undo),
-        "{redo}" => keys(Action::Redo),
-        "{help}" => keys(Action::Help),
-        k => k.to_owned(),
-    };
-    groups
-        .iter()
-        .map(|(g, rows)| {
-            (
-                *g,
-                rows.iter().map(|(k, w)| (fill(k), w.to_string())).collect(),
-            )
-        })
-        .collect()
-}
-
 /// The F1 list of `window`: each group of `fixed` (the rows no action covers) after the actions
-/// of that group, with the keymap's current chords. Rows sharing a name are one row.
+/// of that group, with the keymap's current chords. Rows sharing a name are one row. A
+/// hand-written key text that is exactly `{<action id>}` shows that action's current chords.
 pub(crate) fn help_groups(
     ctx: &egui::Context,
     fixed: crate::ui::ShortcutGroups,
@@ -312,21 +285,31 @@ pub(crate) fn help_groups(
     let table: Vec<(S, Action, S)> = match window {
         Window::Main => ROWS.iter().map(|r| (r.group, r.action, r.text)).collect(),
         Window::Roll => ROLL.iter().map(|&(a, g, t)| (g, a, t)).collect(),
+        Window::Editor => Vec::new(),
+    };
+    let shown = |action| {
+        let chords: Vec<_> = keymap
+            .chords(action)
+            .iter()
+            .map(|c| c.render(true))
+            .collect();
+        chords.join(" / ")
+    };
+    let fill = |k: &str| {
+        k.strip_prefix('{')
+            .and_then(|k| k.strip_suffix('}'))
+            .and_then(|id| ROWS.iter().find(|r| r.id == id))
+            .map_or(k.to_owned(), |r| shown(r.action))
     };
     let rows_of = |group: S| {
         let mut rows: Vec<(String, String)> = Vec::new();
         for &(_, action, text) in table.iter().filter(|r| r.0 == group) {
             let name = crate::texts::text(text);
-            let shown: Vec<_> = keymap
-                .chords(action)
-                .iter()
-                .map(|c| c.render(true))
-                .collect();
             match rows.last_mut() {
                 Some((keys, last)) if last == name => {
-                    keys.push_str(&format!(" / {}", shown.join(" / ")))
+                    keys.push_str(&format!(" / {}", shown(action)))
                 }
-                _ => rows.push((shown.join(" / "), name.to_owned())),
+                _ => rows.push((shown(action), name.to_owned())),
             }
         }
         rows
@@ -335,11 +318,7 @@ pub(crate) fn help_groups(
         .iter()
         .map(|(group, hand_written)| {
             let mut rows = rows_of(group);
-            rows.extend(
-                hand_written
-                    .iter()
-                    .map(|(k, w)| (k.to_string(), w.to_string())),
-            );
+            rows.extend(hand_written.iter().map(|(k, w)| (fill(k), w.to_string())));
             (*group, rows)
         })
         .collect()
