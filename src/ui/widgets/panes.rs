@@ -570,6 +570,8 @@ pub(crate) struct PaneOptions {
     pub fold_key: Option<&'static str>,
     /// The heading in the DAW accent: something in the pane is switched on (Output's Listen).
     pub lit: bool,
+    /// Inactive only looks inactive: the content still takes input (no cover).
+    pub takes_input_when_inactive: bool,
 }
 
 /// Whether the foldable pane keyed `key` (its title, or [`PaneOptions::fold_key`]) is open, as
@@ -645,6 +647,7 @@ pub(crate) fn titled_pane_headed<R, H>(
         folded_title,
         fold_key,
         lit,
+        takes_input_when_inactive,
     } = options;
     let fold_key = fold_key.unwrap_or(title);
     let fold_id = ui.make_persistent_id(("pane_fold", fold_key));
@@ -663,7 +666,7 @@ pub(crate) fn titled_pane_headed<R, H>(
         fixed_width,
         |ui| {
             ui.vertical(|ui| {
-                super::widget_state_scope(ui, state, |ui| {
+                super::widget_state_scope_covering(ui, state, !takes_input_when_inactive, |ui| {
                     // So `ui.min_rect().width()` is the content width in a
                     // fixed-width pane too, for content that spans it.
                     if fixed_width.is_some() {

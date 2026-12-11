@@ -141,6 +141,8 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
     ui.horizontal_top(|ui| {
+        // Known: above a threshold of about -12 dB the two handles crowd, the 14 px hit
+        // radius being absolute.
         let side = egui::Vec2::splat(FACE_GRAPH_SIDE);
         if let Some(graph) = compressor_graph(c, side, false) {
             dynamics_graph(ui, slot, salt, &graph);

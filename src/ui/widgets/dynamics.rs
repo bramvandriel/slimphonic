@@ -982,8 +982,9 @@ pub(crate) fn dynamics_graph(
     // Peak-hold ballistics, so the dot jumps up with a hit and falls back slowly enough to
     // read.
     // The slot's face and its open editor window draw this graph in one pass and share the
-    // state: it advances once per pass, the second drawing reads what the first held.
-    let pass = ui.ctx().cumulative_pass_nr();
+    // state: it advances once per pass, the second drawing reads what the first held. The
+    // window is an immediate viewport inside the root's pass, whose own count differs.
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let level_db = if graph.level_dot != LevelDot::Off {
         slot.readouts.input_level_db().map(|level_db| {
             ui.memory_mut(|m| {

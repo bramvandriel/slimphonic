@@ -203,6 +203,8 @@ fn draw_slot_face(
             min_height: outer.y,
             fixed_width: Some(outer.x),
             state: WidgetState::active_if(!bypassed),
+            // A bypassed generic slot stays editable, and so does its face.
+            takes_input_when_inactive: true,
             ..Default::default()
         };
         let header = |ui: &mut egui::Ui, heading: egui::Rect, pane: egui::Rect| {

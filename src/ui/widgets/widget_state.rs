@@ -116,7 +116,19 @@ pub(crate) fn widget_state_scope<R>(
     state: WidgetState,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    scope_with_why(ui, state, None, add_contents)
+    scope_with_why(ui, state, Some(None), add_contents)
+}
+
+/// [`widget_state_scope`] that covers its content only when `covered`; uncovered, inactive is
+/// the look alone and the content still takes input (a bypassed effect slot's face stays
+/// editable, as its generic box is).
+pub(crate) fn widget_state_scope_covering<R>(
+    ui: &mut egui::Ui,
+    state: WidgetState,
+    covered: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    scope_with_why(ui, state, covered.then_some(None), add_contents)
 }
 
 /// [`widget_state_scope`] whose inactive cover says `why` on hover (the
@@ -127,13 +139,14 @@ pub(crate) fn widget_state_scope_why<R>(
     why: &str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    scope_with_why(ui, state, Some(why), add_contents)
+    scope_with_why(ui, state, Some(Some(why)), add_contents)
 }
 
+/// `cover`: `None` draws the look only; `Some(why)` also covers the content, with `why` on hover.
 fn scope_with_why<R>(
     ui: &mut egui::Ui,
     state: WidgetState,
-    why: Option<&str>,
+    cover: Option<Option<&str>>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     match state {
@@ -148,12 +161,14 @@ fn scope_with_why<R>(
                     let _inactive = InactiveDepthGuard::enter();
                     add_contents(ui)
                 };
-                // `ui.id()` is the same for every scope in one parent; two
-                // covers sharing it would clash and let clicks through.
-                let id = ui.unique_id().with("inactive_cover");
-                let cover = ui.interact(ui.min_rect(), id, egui::Sense::click_and_drag());
-                if let Some(why) = why {
-                    cover.on_hover_text(why);
+                if let Some(why) = cover {
+                    // `ui.id()` is the same for every scope in one parent; two
+                    // covers sharing it would clash and let clicks through.
+                    let id = ui.unique_id().with("inactive_cover");
+                    let cover = ui.interact(ui.min_rect(), id, egui::Sense::click_and_drag());
+                    if let Some(why) = why {
+                        cover.on_hover_text(why);
+                    }
                 }
                 ret
             })
