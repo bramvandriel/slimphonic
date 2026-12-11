@@ -1,6 +1,7 @@
 //! The bundled Flanger, a CLAP effect: `crates/flanger` (a feedback comb whose delay sweeps as a
 //! triangle in the logarithm of the delay, Low cut on the wet and in the loop) with a Sync that
-//! locks the sweep to the song's beat. Latency 0; Mix 0 is the input bit for bit.
+//! locks the sweep to the song's beat, and Tape (through-zero). The latency is D0, 2 ms in whole
+//! samples, constant (Tape on or off); Mix 0 is the input delayed by it, bit for bit.
 //!
 //! Rebuild after editing:
 //!   scripts/ritual.sh rebuild-clap slimphonic_flanger
@@ -15,9 +16,9 @@ mod tests;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, host_transport, passes_to_fall, port_channels, returns_true,
-    tail_frames, AudioPort, HostTransport, Instance, ParamEvents, ParamSpec, PluginAudioPorts,
-    PluginInfo, PluginParams, PluginRender, PluginTail, RenderMode, SegmentWalker, SleepGap,
-    TailCell, INFINITE_TAIL,
+    tail_frames, AudioPort, HostTransport, Instance, LatencyCell, ParamEvents, ParamSpec,
+    PluginAudioPorts, PluginInfo, PluginLatency, PluginParams, PluginRender, PluginTail,
+    RenderMode, SegmentWalker, SleepGap, TailCell, INFINITE_TAIL,
 };
 use flanger::{Clock, Flanger, FlangerSettings, CELL, LOW_CUT_RANGE_HZ, MAX_MS, MIN_MS};
 use note_values::{Length, CHORUS, CHORUS_LABELS};
@@ -38,6 +39,7 @@ const PARAM_DIVISION: u32 = 4;
 const PARAM_FEEDBACK: u32 = 5;
 const PARAM_LOW_CUT: u32 = 6;
 const PARAM_WIDTH: u32 = 7;
+const PARAM_TAPE: u32 = 8;
 const PARAM_MIX: u32 = 9;
 const PARAM_COUNT: u32 = 10;
 
@@ -55,7 +57,6 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Feedback", -95.0, 95.0, 50.0),
     ParamSpec::new("Low cut", 19.0, 1000.0, 100.0),
     ParamSpec::new("Width", 0.0, 100.0, 50.0),
-    // id 8: through-zero, built in FL4
     ParamSpec::switch("Tape", false),
     ParamSpec::new("Mix", 0.0, 100.0, 50.0),
 ];
@@ -66,8 +67,17 @@ struct Shared {
     /// `clap.tail`'s answer, worked out at `activate` and by every block.
     tail: TailCell,
     render: RenderMode,
-    /// The left delay in ms after the last block, for `com.slimphonic.sweep`.
+    /// D0, published by `activate`: constant, Tape on or off, so no restart is ever asked.
+    latency: LatencyCell,
+    /// The left delay in ms after the last block, for `com.slimphonic.sweep` (with Tape on,
+    /// the signed offset from the dry).
     sweep_ms: AtomicF32,
+}
+
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
+    }
 }
 
 impl PluginRender for Shared {
@@ -193,6 +203,7 @@ impl AudioState {
             low_cut_hz: (low_cut >= LOW_CUT_RANGE_HZ.0).then_some(low_cut),
             width: p(PARAM_WIDTH) / 100.0,
             mix: p(PARAM_MIX) / 100.0,
+            tape: p(PARAM_TAPE) >= 0.5,
         });
         let locked = sync && self.transport.playing && self.transport.song_pos_beats.is_some();
         if !locked {
@@ -251,7 +262,10 @@ impl AudioState {
         };
         match passes_to_fall(g, TAIL_FALL_DB + build_up_db) {
             Some(passes) => tail_frames(
-                (passes + 1) as f64 * longest_s + ring + TAIL_MARGIN_S,
+                (passes + 1) as f64 * longest_s
+                    + self.flanger.latency() as f64 / self.sample_rate as f64
+                    + ring
+                    + TAIL_MARGIN_S,
                 self.sample_rate as f64,
             ),
             None => INFINITE_TAIL,
@@ -268,6 +282,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         params: std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32)),
         tail: TailCell::default(),
         render: RenderMode::default(),
+        latency: LatencyCell::default(),
         sweep_ms: AtomicF32::new(PARAM_SPECS[PARAM_MANUAL as usize].default as f32),
     };
     Instance::new(host, shared, AudioState::new(48_000.0))
@@ -287,6 +302,7 @@ unsafe extern "C" fn plugin_activate(
         // Allocates the lines: activate, never the callback.
         *inst = AudioState::new(sample_rate.max(1.0) as f32);
         shared.tail.set(inst.tail(shared));
+        shared.latency.set(inst.flanger.latency());
         shared.render.set_active(true);
         true
     })
@@ -366,6 +382,7 @@ static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_V
 
 // clap.tail, clap.render (accepted, nothing differs offline), clap.params
 
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 static TAIL_EXT: ClapPluginTail = Plugin::tail_ext();
 static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
@@ -389,6 +406,7 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
             (CLAP_EXT_SWEEP, ext(&SWEEP_EXT)),
             (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
             (CLAP_EXT_TAIL, ext(&TAIL_EXT)),
             (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
         ],

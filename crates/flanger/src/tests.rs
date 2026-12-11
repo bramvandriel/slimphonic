@@ -64,19 +64,31 @@ fn impulse_response(s: &FlangerSettings) -> Vec<f32> {
     out.iter().map(|v| v / AMP).collect()
 }
 
+/// `x` as the flanger gives it back at Mix 0: D0 frames late.
+fn delayed(x: &[f32]) -> Vec<f32> {
+    let d0 = pre_delay_samples(SR);
+    [vec![0.0; d0], x[..x.len() - d0].to_vec()].concat()
+}
+
 #[test]
-fn mix_0_returns_the_input_bit_for_bit() {
-    let mut input = noise(1, 4000, 0.9);
-    input[7] = -0.0;
-    let mut f = settled(&FlangerSettings {
-        mix: 0.0,
-        ..FlangerSettings::default()
-    });
-    let out = run(&mut f, &input);
-    assert!(input
-        .iter()
-        .zip(&out)
-        .all(|(a, b)| a.to_bits() == b.to_bits()));
+fn the_dry_is_delayed_by_exactly_d0_and_mix_0_is_that_bit_for_bit() {
+    for (rate, d0) in [(44_100.0, 88), (48_000.0, 96), (96_000.0, 192)] {
+        assert_eq!(Flanger::new(rate).latency(), d0);
+    }
+    let input = noise(1, 4000, 0.9);
+    // Tape on or off, the comb running or not: Mix 0 is the delayed input.
+    for tape in [false, true] {
+        let mut f = settled(&FlangerSettings {
+            mix: 0.0,
+            tape,
+            ..FlangerSettings::default()
+        });
+        let out = run(&mut f, &input);
+        assert!(delayed(&input)
+            .iter()
+            .zip(&out)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
 }
 
 #[test]
@@ -88,10 +100,10 @@ fn low_cut_off_is_the_plain_comb_bit_for_bit() {
     });
     let input = noise(2, 3000, 0.9);
     let out = run(&mut f, &input);
-    // The comb written out, at the delay the sweep reads for Manual 2 ms.
+    // The comb written out, at the delay the sweep reads for Manual 2 ms, on the delayed input.
     let d = 1.0f32.exp2() * SR * 0.001;
     let mut line = DelayLine::new(2000);
-    for (x, y) in input.iter().zip(&out) {
+    for (x, y) in delayed(&input).iter().zip(&out) {
         let read = line.read_lagrange3(d);
         line.write(x + sat((g * read).clamp(-LOOP_LIMIT, LOOP_LIMIT)));
         assert_eq!((x + (g - 1.0) * read).to_bits(), y.to_bits());
@@ -113,7 +125,8 @@ fn switching_the_low_cut_on_and_off_makes_no_step_in_the_wet() {
     f.set(&with(None));
     wet.extend(run(&mut f, &input[24_000..]));
     // The sine alone moves 0.004 a frame; its wet reaches 0.3.
-    let steps = wet.windows(2).zip(input.windows(2));
+    let dry = delayed(&input);
+    let steps = wet.windows(2).zip(dry.windows(2));
     let jump = steps.map(|(w, i)| ((w[1] - i[1]) - (w[0] - i[0])).abs());
     assert!(jump.fold(0.0, f32::max) < 0.03);
     assert!(!f.sweep.cut_active());
@@ -187,7 +200,11 @@ fn half_a_sample_loses_the_high_frequencies_as_cubic_lagrange_does() {
     for (hz, expected) in [(10_000.0, -0.5), (15_000.0, -2.5)] {
         let input = sine(hz, 96_000, 0.1);
         let out = run(&mut settled(&s), &input);
-        let wet: Vec<f32> = out.iter().zip(&input).map(|(o, i)| o - i).collect();
+        let wet: Vec<f32> = out
+            .iter()
+            .zip(&delayed(&input))
+            .map(|(o, i)| o - i)
+            .collect();
         let loss = db(goertzel(&wet[48_000..], hz) / goertzel(&input[48_000..], hz));
         assert!((loss - expected).abs() < 0.5, "{hz} Hz: {loss:.2} dB");
     }
@@ -238,7 +255,8 @@ fn feedback_crossing_zero_makes_no_step_in_the_wet() {
         ..base()
     });
     wet.extend(run(&mut f, &input[4803..]));
-    let steps = wet.windows(2).zip(input.windows(2));
+    let dry = delayed(&input);
+    let steps = wet.windows(2).zip(dry.windows(2));
     let jump = steps.map(|(w, i)| ((w[1] - i[1]) - (w[0] - i[0])).abs());
     assert!(jump.fold(0.0, f32::max) < 0.05);
 }
@@ -260,6 +278,8 @@ fn render_cut(input: &[f32], sizes: &[usize]) -> Vec<f32> {
         low_cut_hz: Some(400.0),
         width: 0.1,
         mix: 0.9,
+        // Tape switches on inside a cell and crossfades across block cuts.
+        tape: true,
         ..first
     };
     let mut f = Flanger::new(SR);
@@ -403,18 +423,26 @@ fn the_delay_never_leaves_0_1_to_20_ms_over_the_parameter_grid() {
 /// compared bit for bit through the following output.
 #[test]
 fn advance_leaves_the_lines_and_the_mix_ramp_as_silence_would() {
-    let s = FlangerSettings {
-        feedback: 0.0,
-        mix: 0.7,
-        ..base()
-    };
-    for n in [10usize, 100, 1000, 5000, 100_000] {
+    for (tape, n) in [false, true]
+        .into_iter()
+        .flat_map(|t| [10usize, 100, 1000, 5000, 100_000].map(|n| (t, n)))
+    {
+        let s = FlangerSettings {
+            feedback: 0.0,
+            mix: 0.7,
+            tape,
+            ..base()
+        };
         let (mut a, mut b) = (Flanger::new(SR), Flanger::new(SR));
         for f in [&mut a, &mut b] {
             f.set(&s);
             run(f, &noise(13, 3000, 0.5));
-            // A mix ramp is still running when the silence starts.
-            f.set(&FlangerSettings { mix: 0.2, ..s });
+            // A mix ramp and a Tape crossfade are still running when the silence starts.
+            f.set(&FlangerSettings {
+                mix: 0.2,
+                tape: !tape,
+                ..s
+            });
         }
         run(&mut b, &vec![0.0; n]);
         a.advance(n as u64);
@@ -425,7 +453,134 @@ fn advance_leaves_the_lines_and_the_mix_ramp_as_silence_would() {
                 .iter()
                 .zip(&out_b)
                 .all(|(x, y)| x.to_bits() == y.to_bits()),
-            "n = {n}"
+            "tape {tape}, n = {n}"
         );
     }
+}
+
+/// Tape's null: the sweep parked at offset 0 and Feedback's sign -1 take the wet from the
+/// dry; the other sign doubles it. Returns the output's level against the input's in dB.
+fn tape_level_db(settings: &FlangerSettings, input: &[f32], hz: f32) -> f64 {
+    let s = FlangerSettings {
+        depth: 0.0,
+        mix: 0.5,
+        tape: true,
+        ..*settings
+    };
+    let out = run(&mut settled(&s), input);
+    db(goertzel(&out[4800..], hz) / goertzel(&input[4800..], hz))
+}
+
+#[test]
+fn tape_nulls_the_dry_with_a_negative_sign_and_doubles_it_with_a_positive_one() {
+    let sine_1k = sine(1000.0, 48_000, 0.5);
+    let off = FlangerSettings {
+        low_cut_hz: None,
+        feedback: -0.5,
+        ..base()
+    };
+    // Noise through the whole band: the output is below -60 dB of the input.
+    let noise_in = noise(9, 48_000, 0.5);
+    let out = run(
+        &mut settled(&FlangerSettings { tape: true, ..off }),
+        &noise_in,
+    );
+    let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+    let null = db(f64::from(rms(&out[4800..]) / rms(&noise_in[4800..])));
+    let doubled = tape_level_db(
+        &FlangerSettings {
+            feedback: 0.5,
+            ..off
+        },
+        &sine_1k,
+        1000.0,
+    );
+    let with_cut = tape_level_db(
+        &FlangerSettings {
+            low_cut_hz: Some(100.0),
+            ..off
+        },
+        &sine_1k,
+        1000.0,
+    );
+    assert!(null < -60.0, "{null}");
+    assert!((doubled - 6.02).abs() < 0.5, "{doubled}");
+    assert!((with_cut + 20.0).abs() < 3.0, "{with_cut}");
+}
+
+#[test]
+fn the_swept_tape_null_is_deeper_than_minus_20_db_at_10_khz() {
+    let s = FlangerSettings {
+        rate_hz: 0.25,
+        depth: 1.0,
+        manual_ms: 2.0,
+        feedback: -0.5,
+        low_cut_hz: None,
+        width: 0.0,
+        mix: 0.5,
+        tape: true,
+    };
+    let input = sine(10_000.0, 96_000, 0.5);
+    let out = run(&mut settled(&s), &input);
+    // 1 ms windows (the wet moves 0.09 samples across one): the wet crosses the dry at 1 s.
+    let level = |w: &[f32]| (w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32).sqrt() / 0.354;
+    let min = out[4800..].chunks(48).map(level).fold(f32::MAX, f32::min);
+    assert!(db(f64::from(min)) < -20.0, "{min}");
+}
+
+#[test]
+fn in_tape_the_feedback_amount_changes_nothing() {
+    let input = noise(11, 20_000, 0.5);
+    let render = |feedback| {
+        let s = FlangerSettings {
+            feedback,
+            tape: true,
+            depth: 1.0,
+            mix: 1.0,
+            ..FlangerSettings::default()
+        };
+        // Mix 1 is the wet alone, which no longer reads the comb.
+        run(&mut settled(&s), &input)
+    };
+    let (a, b) = (render(-0.2), render(-0.9));
+    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+}
+
+#[test]
+fn the_tape_toggle_crossfades_without_a_step_and_line_b_keeps_running() {
+    let input = sine(100.0, 48_000, 0.5);
+    let with = |tape| FlangerSettings { tape, ..base() };
+    let render = |toggles: &[(usize, bool)]| {
+        let mut f = settled(&with(false));
+        let mut out = Vec::new();
+        let mut at = 0;
+        for &(frame, tape) in toggles.iter().chain(&[(input.len(), false)]) {
+            out.extend(run(&mut f, &input[at..frame]));
+            f.set(&with(tape));
+            at = frame;
+        }
+        out
+    };
+    let never = render(&[]);
+    let switched = render(&[(12_000, true), (30_000, false)]);
+    let step = |x: &[f32]| {
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    };
+    // The sine alone moves 0.013 a frame; a crossfade of two near-equal wets adds no step.
+    assert!(step(&switched) < 1.5 * step(&never), "{}", step(&switched));
+    // Fully switched after 20 ms: the output is the Tape render, not the comb's.
+    let tape_only = run(&mut settled(&with(true)), &input);
+    assert!(switched[12_000..12_960] != never[12_000..12_960]);
+    assert!(switched[13_000..30_000]
+        .iter()
+        .zip(&tape_only[13_000..30_000])
+        .all(|(a, b)| (a - b).abs() < 1e-6));
+    // Back off, the comb (line B, fed all along) is where a never-switched run has it: the
+    // same bits once the crossfade is out, nothing to replay.
+    assert!(switched[31_000..]
+        .iter()
+        .zip(&never[31_000..])
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
 }

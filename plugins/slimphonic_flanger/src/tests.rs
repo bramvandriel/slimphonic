@@ -195,7 +195,26 @@ fn offline_render_equals_realtime() {
         assert!(((*ptr).start_processing)(ptr));
     }
     assert!(render(&p, &x, &events, &[500]) == realtime);
-    assert_eq!(p.latency(), None, "no latency to report");
+}
+
+/// D0, 2 ms in whole samples, is reported at every activation and never asks for a restart:
+/// Tape is automatable and changes nothing about it.
+#[test]
+fn the_latency_is_d0_at_every_sample_rate_whatever_tape_says() {
+    let p = plugin();
+    for (rate, d0) in [(44_100.0, 88), (48_000.0, 96), (96_000.0, 192)] {
+        unsafe {
+            let ptr = p.ptr();
+            ((*ptr).stop_processing)(ptr);
+            ((*ptr).deactivate)(ptr);
+            assert!(((*ptr).activate)(ptr, rate, 1, 8192));
+            assert!(((*ptr).start_processing)(ptr));
+        }
+        assert_eq!(p.latency(), Some(d0), "{rate} Hz");
+        render(&p, &noise(1, 2000), &at_start(&[(PARAM_TAPE, 1.0)]), &[]);
+        assert_eq!(p.latency(), Some(d0), "{rate} Hz, Tape on");
+    }
+    assert_eq!(p.restart_requests(), 0);
 }
 
 /// Where the host cuts its blocks changes no bit, through steps of every kind of parameter, free
@@ -342,8 +361,8 @@ fn the_reported_tail_covers_the_ring_out() {
         .expect("something is heard");
     assert!(last < tail as usize, "heard to {last}, tail {tail}");
     // 364 passes for 130 dB plus the 32 dB build-up at 95 %, one more for the first, each 20 ms;
-    // the Low cut's 3.4 / 100 Hz and the 0.1 s margin.
-    let expected = (365.0 * 0.02 + 3.4 / 100.0 + 0.1) * SR;
+    // D0 (96 samples at 48 kHz), the Low cut's 3.4 / 100 Hz and the 0.1 s margin.
+    let expected = (365.0 * 0.02 + 96.0 / SR + 3.4 / 100.0 + 0.1) * SR;
     assert!(
         (tail as f64 - expected).abs() <= 1.0,
         "{tail} against {expected}"

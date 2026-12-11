@@ -10,8 +10,12 @@
 //!
 //! The sweep reads its delays once per [`CELL`] frames and moves in a straight line between
 //! (`sweep.rs`); every glide counts cells or frames, so a block cut anywhere gives the same bits,
-//! and a phase difference to the [`Clock`] is chased, never stepped. Mix 0 returns the input bit
-//! for bit.
+//! and a phase difference to the [`Clock`] is chased, never stepped.
+//!
+//! The input is always delayed by D0, the whole samples nearest 2 ms ([`pre_delay_samples`], the
+//! latency): that is the dry, and the comb's input. Mix 0 returns the input delayed by D0 bit for
+//! bit. Tape swaps the wet for the input line read at D0 plus a linear triangle offset that
+//! crosses zero (no loop; Feedback's sign alone is the polarity), crossfaded over 20 ms.
 //!
 //! Real-time safe: everything is allocated in [`Flanger::new`].
 
@@ -42,6 +46,8 @@ pub const DEPTH_GLIDE_MS: f32 = 20.0;
 pub const FEEDBACK_GLIDE_MS: f32 = 10.0;
 /// The mix moves to a new target in a straight line over this long.
 pub const MIX_RAMP_MS: f32 = 10.0;
+/// The Tape switch crossfades the two wets over this long.
+const TAPE_FADE_MS: f32 = 20.0;
 /// Manual moves the delay by at most this many samples per sample (a pitch within 50 cents).
 const SLOPE_SAMPLES: f32 = 0.03;
 /// The loop term is clamped to this before the soft clip, whose ceiling it is.
@@ -66,6 +72,8 @@ pub struct FlangerSettings {
     pub width: f32,
     /// 0..1, through the house dry/wet law.
     pub mix: f32,
+    /// Through-zero: the wet reads the input around the dry instead of the comb.
+    pub tape: bool,
 }
 
 impl Default for FlangerSettings {
@@ -78,6 +86,7 @@ impl Default for FlangerSettings {
             low_cut_hz: Some(100.0),
             width: 0.5,
             mix: 0.5,
+            tape: false,
         }
     }
 }
@@ -100,8 +109,22 @@ impl FlangerSettings {
             low_cut_hz: self.low_cut_hz.map(|f| pick(f, LOW_CUT_RANGE_HZ, 100.0)),
             width: pick(self.width, (0.0, 1.0), d.width),
             mix: pick(self.mix, (0.0, 1.0), 0.0),
+            tape: self.tape,
         }
     }
+}
+
+/// The constant pre-delay D0 the plugin always has (its latency): the whole number of samples
+/// nearest 2 ms.
+pub fn pre_delay_samples(sample_rate: f32) -> usize {
+    ((0.002 * sample_rate).round() as usize).max(1)
+}
+
+/// Tape's wet for one channel: the input line (always finite) read at `delay` (D0 plus the
+/// offset), high-passed like the comb's, signed by `s`. No loop, so Feedback's amount plays no part.
+fn tape_wet(line: &DelayLine, hp: Option<&mut Biquad>, delay: f32, s: f32) -> f32 {
+    let read = line.read_lagrange3(delay);
+    s * hp.map_or(read, |f| f.process(read))
 }
 
 /// A cubic soft clip: unity gain at 0, 4 % down at 0.5, flat at the ceiling 1 from 1.5 on.
@@ -123,8 +146,16 @@ fn comb(line: &mut DelayLine, hp: Option<&mut Biquad>, delay: f32, x: f32, g: f3
 /// A stereo flanger. See the crate docs.
 pub struct Flanger {
     sample_rate: f32,
+    /// D0: the dry's delay and the comb's input, whatever Tape says.
+    d0: usize,
+    /// Line A, the input; the comb's lines B are `lines`.
+    input: [DelayLine; 2],
     lines: [DelayLine; 2],
     hp: [Biquad; 2],
+    /// Tape's own instance of the Low cut, fed only while Tape is on or fading.
+    tape_hp: [Biquad; 2],
+    /// 1 when Tape is on: the crossfade between the two wets.
+    tape: LinearRamp,
     sweep: Sweep,
     feedback: OnePoleSmoother,
     /// The comb's polarity, ramped through 0 so a Feedback that crosses 0 passes through silence.
@@ -142,10 +173,20 @@ impl Flanger {
         let capacity = (MAX_MS * 0.001 * sample_rate).ceil() as usize + MARGIN;
         let frames = |ms: f32| ((ms * 0.001 * sample_rate).round() as u32).max(1);
         let s = FlangerSettings::default();
+        let d0 = pre_delay_samples(sample_rate);
+        // D0 plus Tape's reach (under D0) and the interpolator's margin.
+        let input_capacity = 2 * d0 + MARGIN;
         let mut f = Self {
             sample_rate,
+            d0,
+            input: [
+                DelayLine::new(input_capacity),
+                DelayLine::new(input_capacity),
+            ],
             lines: [DelayLine::new(capacity), DelayLine::new(capacity)],
             hp: [Biquad::default(); 2],
+            tape_hp: [Biquad::default(); 2],
+            tape: LinearRamp::at_rest(0.0, frames(TAPE_FADE_MS)),
             sweep: Sweep::new(sample_rate, s),
             feedback: OnePoleSmoother::new(s.feedback, FEEDBACK_GLIDE_MS, sample_rate),
             sign: LinearRamp::at_rest(1.0, frames(FEEDBACK_GLIDE_MS)),
@@ -172,6 +213,16 @@ impl Flanger {
             self.sign.snap(sign);
         }
         self.mix.retarget(s.mix);
+        let tape = if s.tape { 1.0 } else { 0.0 };
+        if !glide {
+            self.tape.snap(tape);
+        } else if tape != self.tape.target() {
+            if !self.tape_live() {
+                // Tape's filter was not running: it starts clean at the current cutoff.
+                self.tape_hp = self.hp.map(|f| Biquad::new(f.coeffs()));
+            }
+            self.tape.retarget(tape);
+        }
         if engage {
             self.engage_low_cut();
         }
@@ -181,6 +232,17 @@ impl Flanger {
     fn engage_low_cut(&mut self) {
         let coeffs = self.sweep.cut_coeffs();
         self.hp = [Biquad::new(coeffs); 2];
+        self.tape_hp = self.hp;
+    }
+
+    /// Tape's wet is read: the switch is on or still fading.
+    fn tape_live(&self) -> bool {
+        self.tape.value() != 0.0 || self.tape.target() != 0.0
+    }
+
+    /// The latency in frames, constant for a sample rate: Mix 0 is the input delayed by this.
+    pub fn latency(&self) -> u32 {
+        self.d0 as u32
     }
 
     /// Follows `clock` from the first frame rendered next (set it when
@@ -203,16 +265,24 @@ impl Flanger {
         self.sweep.frames_to_next_cell()
     }
 
-    /// The left channel's delay at the next frame, in ms (the readout).
+    /// The left channel's delay at the next frame, in ms (the readout). With Tape on it is the
+    /// signed offset from the dry instead: negative when the wet is ahead of the dry.
     pub fn left_delay_ms(&self) -> f32 {
-        self.sweep.delays()[0] * 1000.0 / self.sample_rate
+        let samples = if self.tape.target() != 0.0 {
+            self.sweep.tape_offsets()[0]
+        } else {
+            self.sweep.delays()[0]
+        };
+        samples * 1000.0 / self.sample_rate
     }
 
     /// Back to the start-up state: lines silent, the sweep at its start, mix 0. The knobs stay.
     pub fn reset(&mut self) {
         let s = self.sweep.settings();
         self.lines.iter_mut().for_each(DelayLine::reset);
+        self.input.iter_mut().for_each(DelayLine::reset);
         self.sweep = Sweep::new(self.sample_rate, s);
+        self.tape.snap(self.tape.target());
         self.feedback.snap(s.feedback);
         self.sign.snap(if s.feedback < 0.0 { -1.0 } else { 1.0 });
         self.mix.snap(0.0);
@@ -226,13 +296,19 @@ impl Flanger {
     /// sweep moved on, the lines holding silence, the glides and the mix ramp run out.
     pub fn advance(&mut self, frames: u64) {
         self.sweep.skip(frames);
-        if frames >= self.lines[0].capacity() as u64 {
-            self.lines.iter_mut().for_each(DelayLine::reset);
-        } else {
-            for line in &mut self.lines {
-                (0..frames).for_each(|_| line.write(0.0));
+        for (input, comb) in self.input.iter_mut().zip(&mut self.lines) {
+            if frames >= comb.capacity() as u64 {
+                input.reset();
+                comb.reset();
+            } else {
+                // The comb is fed what the input line still holds of the sound, then silence.
+                for _ in 0..frames {
+                    comb.write(input.read_int(self.d0));
+                    input.write(0.0);
+                }
             }
         }
+        self.tape.advance(frames);
         self.feedback.snap(self.feedback.target());
         self.sign.advance(frames);
         self.mix.advance(frames);
@@ -248,19 +324,45 @@ impl Flanger {
             let (g, s) = (self.feedback.tick(), self.sign.tick());
             let (dry, wet) = dry_wet_gains(self.mix.value());
             self.mix.step();
+            let live = self.tape_live();
+            let xf = self.tape.value();
+            self.tape.step();
             let delays = self.sweep.delays();
+            let on = self.sweep.cut_active();
+            // The dry is the input D0 samples back; the comb runs on it, Tape or not.
+            let a = self.input.each_ref().map(|line| line.read_int(self.d0));
             let [hp_l, hp_r] = &mut self.hp;
             let [line_l, line_r] = &mut self.lines;
-            let on = self.sweep.cut_active();
-            let wet_l = comb(line_l, on.then_some(hp_l), delays[0], *l, g, s);
-            let wet_r = comb(line_r, on.then_some(hp_r), delays[1], *r, g, s);
-            // Mix 0 leaves the input untouched: 0 * wet would turn a -0.0 into 0.0.
-            if wet != 0.0 {
-                *l = dry * *l + wet * wet_l;
-                *r = dry * *r + wet * wet_r;
+            let mut wets = [
+                comb(line_l, on.then_some(hp_l), delays[0], a[0], g, s),
+                comb(line_r, on.then_some(hp_r), delays[1], a[1], g, s),
+            ];
+            if live {
+                let reach = self.sweep.tape_offsets();
+                let [hp_l, hp_r] = &mut self.tape_hp;
+                let [in_l, in_r] = &self.input;
+                let d0 = self.d0 as f32;
+                let tape = [
+                    tape_wet(in_l, on.then_some(hp_l), d0 + reach[0], s),
+                    tape_wet(in_r, on.then_some(hp_r), d0 + reach[1], s),
+                ];
+                for (w, t) in wets.iter_mut().zip(tape) {
+                    *w = xf * t + (1.0 - xf) * *w;
+                }
             }
+            // A non-finite input is silence in the lines, so nothing non-finite circulates.
+            let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+            self.input[0].write(finite(*l));
+            self.input[1].write(finite(*r));
+            // Mix 0 is the delayed input untouched, whatever the wet holds.
+            (*l, *r) = if wet != 0.0 {
+                (dry * a[0] + wet * wets[0], dry * a[1] + wet * wets[1])
+            } else {
+                (a[0], a[1])
+            };
             if let Some(coeffs) = self.sweep.tick() {
-                self.hp.iter_mut().for_each(|f| f.set_coeffs(coeffs));
+                let filters = self.hp.iter_mut().chain(&mut self.tape_hp);
+                filters.for_each(|f| f.set_coeffs(coeffs));
             }
         }
     }

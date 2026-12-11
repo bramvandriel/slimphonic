@@ -34,14 +34,19 @@ fn time_blocks(f: &mut Flanger, blocks: usize, mut each: impl FnMut(&mut Flanger
 #[test]
 #[ignore]
 fn bench_flanger_block() {
-    let rows = ["still", "gliding at 10 Hz", "still, mix 1"];
-    let mut best = [f64::MAX; 3];
+    let rows = ["still", "gliding at 10 Hz", "still, mix 1", "Tape, mix 1"];
+    let mut best = [f64::MAX; 4];
     for round in 0..7 {
-        let mut mix_1 = Flanger::new(SR);
-        mix_1.set(&FlangerSettings {
-            mix: 1.0,
-            ..FlangerSettings::default()
-        });
+        let at_mix_1 = |tape| {
+            let mut f = Flanger::new(SR);
+            f.set(&FlangerSettings {
+                mix: 1.0,
+                tape,
+                ..FlangerSettings::default()
+            });
+            f
+        };
+        let (mut mix_1, mut tape) = (at_mix_1(false), at_mix_1(true));
         // Everything moves every block while a 10 Hz clock sweeps at full Depth.
         let t = [
             time_blocks(&mut Flanger::new(SR), 20_000, |_, _| {}),
@@ -62,6 +67,7 @@ fn bench_flanger_block() {
                 }));
             }),
             time_blocks(&mut mix_1, 20_000, |_, _| {}),
+            time_blocks(&mut tape, 20_000, |_, _| {}),
         ];
         println!("round {round}: {t:.2?} us per {FRAMES}-frame block ({rows:?})");
         for (b, v) in best.iter_mut().zip(&t) {

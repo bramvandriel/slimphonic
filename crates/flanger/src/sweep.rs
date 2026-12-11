@@ -2,7 +2,9 @@
 //! line between readings, with every glide that shapes it counted in cells (so a block cut
 //! anywhere gives the same bits).
 
-use crate::{FlangerSettings, BYPASS_HZ, DEPTH_GLIDE_MS, MAX_MS, MIN_MS, SLOPE_SAMPLES};
+use crate::{
+    pre_delay_samples, FlangerSettings, BYPASS_HZ, DEPTH_GLIDE_MS, MAX_MS, MIN_MS, SLOPE_SAMPLES,
+};
 use biquad::BiquadCoeffs;
 use smoothing::OnePoleSmoother;
 use sweep_clock::{Clock, ClockLine, CELL};
@@ -41,6 +43,12 @@ pub(crate) struct Sweep {
     from: [f32; 2],
     to: [f32; 2],
     step: [f32; 2],
+    /// Tape's offset from D0, in samples, laid out as the delays.
+    tape_from: [f32; 2],
+    tape_to: [f32; 2],
+    tape_step: [f32; 2],
+    /// D0 in samples: the reach of Tape's offset is what is left of it above 2 samples.
+    d0: f32,
 }
 
 impl Sweep {
@@ -64,6 +72,10 @@ impl Sweep {
             from: [0.0; 2],
             to: [0.0; 2],
             step: [0.0; 2],
+            tape_from: [0.0; 2],
+            tape_to: [0.0; 2],
+            tape_step: [0.0; 2],
+            d0: pre_delay_samples(sample_rate) as f32,
         }
     }
 
@@ -132,6 +144,12 @@ impl Sweep {
     pub(crate) fn delays(&self) -> [f32; 2] {
         let p = self.pos as f32;
         [0, 1].map(|c| self.from[c] + self.step[c] * p)
+    }
+
+    /// Tape's offsets of this frame in samples (negative: the wet ahead of the dry).
+    pub(crate) fn tape_offsets(&self) -> [f32; 2] {
+        let p = self.pos as f32;
+        [0, 1].map(|c| self.tape_from[c] + self.tape_step[c] * p)
     }
 
     pub(crate) fn ensure_primed(&mut self) {
@@ -205,6 +223,10 @@ impl Sweep {
         let swing = k.log2() * scale;
         let phases = [self.phase, self.phase + 0.5 * width as f64];
         let next = phases.map(|p| (m + swing * triangle(p)).exp2() * sr * 0.001);
+        // Tape: a straight triangle in samples, Manual's reach capped so the wet stays 2 samples
+        // behind the present; it eases above 2 Hz with the same scale.
+        let e = depth * (samples.min(self.d0 - 2.0)).max(0.0) * scale;
+        let tape = phases.map(|p| e * triangle(p));
         self.phase = match self.clock.as_mut() {
             Some(line) => line.chase(self.phase),
             None => (self.phase + rate as f64 * CELL as f64 / sr as f64).rem_euclid(1.0),
@@ -212,6 +234,9 @@ impl Sweep {
         self.from = self.to;
         self.to = next;
         self.step = [0, 1].map(|c| (self.to[c] - self.from[c]) / CELL as f32);
+        self.tape_from = self.tape_to;
+        self.tape_to = tape;
+        self.tape_step = [0, 1].map(|c| (tape[c] - self.tape_from[c]) / CELL as f32);
         self.pos = 0;
     }
 }
