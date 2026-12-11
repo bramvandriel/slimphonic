@@ -171,6 +171,8 @@ fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
         eprintln!("skipping: no bundled effect with a tapered knob loaded");
         return;
     }
+    // The generic box is what seeds the tapers, also for the effects that have a face.
+    GENERIC_SLOTS_ONLY.set(true);
     let _ = crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             draw_effect_chain_ui(
@@ -224,6 +226,8 @@ fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
     };
     let editor = crate::fonts::context();
     let pane = crate::fonts::context();
+    // The pane's generic knobs are what could flip the taper against the editor's.
+    GENERIC_SLOTS_ONLY.set(true);
     for frame in 0..3 {
         let _ = crate::headless_frame::run_frame(&editor, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -737,90 +741,6 @@ mod mini_curve_slot {
         .expect("a CLAP slot")
     }
 
-    /// The values the bundled EQ's strip should hold for its controls: the
-    /// panel's own response (`parametric_eq_ui::response_from_controls`)
-    /// at each value's pixel centre, on this host's gain-response axes.
-    fn expected_eq_curve(slot: &effects::EffectSlot, sample_rate: f32, n: usize) -> Vec<u16> {
-        let hints = crate::clap_host::axis_hints(
-            clap_abi::CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE,
-        )
-        .expect("gain-response axes");
-        let freqs: Vec<f32> = (0..n)
-            .map(|i| {
-                let t = (i as f64 + 0.5) / n as f64;
-                (hints.x_min * (hints.x_max / hints.x_min).powf(t)) as f32
-            })
-            .collect();
-        super::super::super::parametric_eq_ui::response_from_controls(
-            &slot.controls,
-            sample_rate,
-            &freqs,
-        )
-        .into_iter()
-        .map(|db| {
-            let t = ((f64::from(db) - hints.y_min) / (hints.y_max - hints.y_min)).clamp(0.0, 1.0);
-            (1.0 + t * 65533.0).round() as u16
-        })
-        .collect()
-    }
-
-    /// The bundled Parametric EQ in a slot draws its response in the strip,
-    /// the same response its panel draws. A band boosted from the host
-    /// (delivered to the plugin, one block processed) makes the plugin
-    /// report the change through `on_main_thread`; the next frame renders
-    /// the new curve, once.
-    #[test]
-    fn the_parametric_eq_slot_draws_its_response_and_follows_a_band() {
-        let info = crate::clap_host::scan_plugins()
-            .into_iter()
-            .find(|p| p.plugin_id == crate::BUNDLED_PARAMETRIC_EQ_ID)
-            .expect("parametric_eq.clap is committed");
-        let ctx = crate::fonts::context();
-        let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
-        let idx = app.add_track(crate::InstrumentKind::Bus);
-        let handle = app.tracks[idx].track.clone();
-        let chain = &handle.effects;
-        app.add_effect_to_chain(chain, &AnyPluginInfo::from_arc(Arc::new(info)));
-        let slot = chain.snapshot()[0].clone();
-        // `add_effect_to_chain`'s rate with no stream running.
-        let sample_rate = 44_100.0;
-
-        strips();
-        draw(&ctx, chain);
-        let (_, strip) = strips()[0];
-        let n = (strip.width() * ctx.pixels_per_point()).round() as usize;
-        let (curve, renders) = eq_curve(&slot, &ctx, n);
-        assert_eq!(renders, 1);
-        assert_eq!(curve.len(), n);
-        assert_eq!(curve, expected_eq_curve(&slot, sample_rate, n));
-
-        // Band 4 (a Peaking band by default) up 9 dB at 1 kHz.
-        let set = |name: &str, value: f32| {
-            slot.controls
-                .iter()
-                .find(|c| c.has_name(name))
-                .unwrap_or_else(|| panic!("{name}"))
-                .value
-                .set(value)
-        };
-        set("Band 4 Freq", 1_000.0);
-        set("Band 4 Gain", 9.0);
-        slot.with_clap_effect_mut(|effect| {
-            crate::audio_role::run_as_audio_role(|| {
-                effect.flush_pending_params_offline();
-                let mut block = vec![0.0f32; 2 * 64];
-                crate::effects::Effect::process(effect, &mut block, 2, 44_100);
-            })
-        });
-        app.service_plugin_callbacks();
-        app.retire_unseen_mini_curves(ctx.cumulative_pass_nr());
-        draw(&ctx, chain);
-        let (moved, renders) = eq_curve(&slot, &ctx, n);
-        assert_eq!(renders, 2, "rendered again, once");
-        assert_ne!(moved, curve);
-        assert_eq!(moved, expected_eq_curve(&slot, sample_rate, n));
-    }
-
     /// The bundled Wummsgeber in a slot draws one cycle of its level as a
     /// time series on this host's axes (linear gain, 0..1): its default
     /// shape starts ducked to level 20 at -12 dB Mix, rises to unity, and
@@ -928,8 +848,16 @@ mod face_slot {
 
     /// The pane drawing a chain of `slot`, `selected` as the app holds it.
     fn draw(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, selected: &mut Option<u64>) {
+        draw_slots(ui, std::slice::from_ref(slot), selected);
+    }
+
+    fn draw_slots(
+        ui: &mut egui::Ui,
+        slots: &[Arc<effects::EffectSlot>],
+        selected: &mut Option<u64>,
+    ) {
         let chain = effects::EffectChain::new();
-        chain.edit(|slots| slots.push(slot.clone()));
+        chain.edit(|list| list.extend(slots.iter().cloned()));
         draw_effect_chain_ui(
             ui,
             &chain,
@@ -976,8 +904,12 @@ mod face_slot {
 
     /// The slot's box as the pane laid it out.
     fn slot_rect(ctx: &egui::Context) -> egui::Rect {
+        slot_rects(ctx)[0]
+    }
+
+    fn slot_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
         let id = slot_rects_probe_id(effects::EffectRole::Audio);
-        ctx.data(|d| d.get_temp::<Vec<egui::Rect>>(id)).unwrap()[0]
+        ctx.data(|d| d.get_temp::<Vec<egui::Rect>>(id)).unwrap()
     }
 
     fn editor_request(ctx: &egui::Context) -> Option<u64> {
@@ -1133,6 +1065,153 @@ mod face_slot {
             face_dot_x(-30.0, -5.0),
             held,
             "a louder hit is not applied twice"
+        );
+    }
+
+    fn parametric_eq() -> Arc<effects::EffectSlot> {
+        effects::EffectSlot::new(
+            "Parametric EQ".to_string(),
+            PluginSource::clap(
+                Path::new("/nowhere/e.clap"),
+                crate::BUNDLED_PARAMETRIC_EQ_ID,
+            ),
+            crate::ui::parametric_eq_ui::probe_controls(),
+            Box::new(effects::NoopEffect),
+            None,
+        )
+    }
+
+    /// One frame of a row of `slots` with `events`: its flattened shapes.
+    fn row_frame(
+        ctx: &egui::Context,
+        slots: &[Arc<effects::EffectSlot>],
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::Shape> {
+        let out = accent_frame(ctx, events, &mut |ui| draw_slots(ui, slots, &mut None));
+        let mut flat = Vec::new();
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| flat.push(shape.clone()));
+        }
+        flat
+    }
+
+    /// The band tokens drawn (a filled circle of the face's 12 px, or 14 px selected), band 1 first.
+    fn tokens(shapes: &[egui::Shape]) -> Vec<(egui::Pos2, f32)> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Circle(c)
+                    if c.fill != egui::Color32::TRANSPARENT
+                        && (c.radius == 6.0 || c.radius == 7.0) =>
+                {
+                    Some((c.center, c.radius))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The EQ's face is two boxes and the gap wide, the next slot follows after the gap, and
+    /// the panel's graph fills it with the compact tokens and no axis labels.
+    #[test]
+    fn the_eq_slot_is_two_boxes_wide_and_draws_the_graph_with_compact_tokens_and_no_labels() {
+        let ctx = crate::fonts::context();
+        let shapes = row_frame(&ctx, &[parametric_eq(), compressor()], vec![]);
+        let gap = ctx.global_style().spacing.item_spacing.x;
+        let rects = slot_rects(&ctx);
+        assert_eq!(rects[0].size(), egui::vec2(2.0 * OUTER.x + gap, OUTER.y));
+        assert_eq!(rects[1].min.x, rects[0].max.x + gap);
+        let tokens = tokens(&shapes);
+        assert_eq!(tokens.len(), 7);
+        assert_eq!(tokens[0].1, 7.0, "the selected band");
+        for label in ["100", "1k", "+8", "-8"] {
+            assert!(text_rect(&shapes, label).is_none(), "{label}");
+        }
+        let graph = shapes.iter().find_map(|s| match s {
+            egui::Shape::Rect(r) if (300.0..330.0).contains(&r.rect.width()) => Some(r.rect),
+            _ => None,
+        });
+        assert_eq!(graph.unwrap().size(), egui::vec2(312.0, 108.0));
+    }
+
+    /// The face's curve is the panel's response: a band boosted from outside lifts it.
+    #[test]
+    fn the_eq_faces_curve_follows_a_band() {
+        let (ctx, slot) = (crate::fonts::context(), parametric_eq());
+        let top = |shapes: &[egui::Shape]| {
+            shapes.iter().find_map(|s| match s {
+                egui::Shape::Path(l) if l.points.len() == 480 => {
+                    Some(l.points.iter().map(|p| p.y).fold(f32::MAX, f32::min))
+                }
+                _ => None,
+            })
+        };
+        let row = std::slice::from_ref(&slot);
+        let flat = top(&row_frame(&ctx, row, vec![])).expect("the curve");
+        effects::find_control(&slot.controls, "Band 4 Gain")
+            .unwrap()
+            .value
+            .set(9.0);
+        assert!(top(&row_frame(&ctx, row, vec![])).unwrap() < flat);
+    }
+
+    /// A drag on a token of the second of two EQ faces sets that band's Freq and Gain and
+    /// nothing in the first (the faces' tokens have ids of their own); a right-click on it opens
+    /// the band's type menu and not the slot's.
+    #[test]
+    fn a_face_token_drags_its_band_and_its_right_click_opens_the_type_menu_only() {
+        let ctx = crate::fonts::context();
+        let slots = [parametric_eq(), parametric_eq()];
+        let at = tokens(&row_frame(&ctx, &slots, vec![]))[7 + 3].0;
+        let read = |slot: &Arc<effects::EffectSlot>| {
+            ["Band 4 Freq", "Band 4 Gain"].map(|n| {
+                effects::find_control(&slot.controls, n)
+                    .unwrap()
+                    .value
+                    .get()
+            })
+        };
+        let before = read(&slots[1]);
+        let button = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let primary = egui::PointerButton::Primary;
+        let drag = |by: egui::Vec2| egui::Event::PointerMoved(at + by);
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(at, primary, true)],
+            vec![drag(egui::vec2(15.0, -8.0))],
+            vec![drag(egui::vec2(30.0, -16.0))],
+            vec![button(at + egui::vec2(30.0, -16.0), primary, false)],
+        ] {
+            row_frame(&ctx, &slots, events);
+        }
+        let after = read(&slots[1]);
+        assert!(
+            after[0] > before[0] && after[1] > before[1],
+            "{before:?} {after:?}"
+        );
+        assert_eq!(read(&slots[0]), before, "the first face is untouched");
+
+        let at = tokens(&row_frame(&ctx, &slots, vec![]))[7 + 3].0;
+        let secondary = egui::PointerButton::Secondary;
+        row_frame(
+            &ctx,
+            &slots,
+            vec![egui::Event::PointerMoved(at), button(at, secondary, true)],
+        );
+        row_frame(&ctx, &slots, vec![button(at, secondary, false)]);
+        let probe = egui::Id::new(EFFECT_SLOT_MENU_PROBE_ID);
+        ctx.data_mut(|d| d.remove::<u64>(probe));
+        let shapes = row_frame(&ctx, &slots, vec![]);
+        assert!(text_rect(&shapes, "Off").is_some(), "the type menu");
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<u64>(probe)),
+            None,
+            "not the slot's menu"
         );
     }
 }

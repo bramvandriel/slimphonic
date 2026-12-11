@@ -1964,6 +1964,13 @@ pub(crate) fn knob_took_right_click(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(egui::Id::new(KNOB_RIGHT_CLICK_PASS_ID))) == Some(pass)
 }
 
+/// Says this pass's right-click went to a control with a menu of its own (a knob, an EQ band's
+/// token), which `knob_took_right_click` then reports. Never call it inside a context closure.
+pub(crate) fn mark_right_click_taken(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(KNOB_RIGHT_CLICK_PASS_ID), pass));
+}
+
 /// This frame's wheel travel in points, unsmoothed: one notch is one spike, then zero. egui
 /// 0.34 only keeps the smoothed delta, so this sums the frame's wheel events the way egui
 /// does (lines and pages to points; Shift makes it horizontal, Alt vertical).
@@ -2089,10 +2096,8 @@ fn knob_at_rect(
     let buf_id = id.with("buf");
     let menu_id = id.with("menu");
     if right_clicked {
-        let pass = ui.ctx().cumulative_pass_nr();
+        mark_right_click_taken(ui.ctx());
         ui.memory_mut(|m| {
-            m.data
-                .insert_temp(egui::Id::new(KNOB_RIGHT_CLICK_PASS_ID), pass);
             // A plain right-click types a value at once. Beside a docked
             // native GUI the bar has no room for a menu (anything below it
             // draws under the GUI), so Shift opens the box there too;

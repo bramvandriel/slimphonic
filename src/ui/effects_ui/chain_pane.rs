@@ -166,19 +166,37 @@ fn slot_frame_margin(style: &egui::Style) -> egui::Vec2 {
     egui::Frame::group(style).total_margin().sum()
 }
 
-/// A slot's outer size: the generic box's, which a face keeps (a wider face adds its boxes here).
-fn slot_outer_width(style: &egui::Style, _slot: &effects::EffectSlot) -> f32 {
-    EFFECT_SLOT_WIDTH + slot_frame_margin(style).x
+/// A slot's outer size: the generic box's, which a face keeps; the EQ's face is two boxes and
+/// the gap between.
+fn slot_outer_width(style: &egui::Style, slot: &effects::EffectSlot) -> f32 {
+    let box_width = EFFECT_SLOT_WIDTH + slot_frame_margin(style).x;
+    match slot_face(slot) {
+        Some(effects::BundledEffectKind::ParametricEq) => {
+            2.0 * box_width + style.spacing.item_spacing.x
+        }
+        _ => box_width,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: draw every slot as the generic box, the path a face replaces.
+    pub(super) static GENERIC_SLOTS_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The bundled effect whose embedded face the slot draws, if any: a missing or failed slot
 /// keeps the generic body.
 fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
+    use effects::BundledEffectKind as K;
+    #[cfg(test)]
+    if GENERIC_SLOTS_ONLY.get() {
+        return None;
+    }
     let kind = slot.source.bundled_kind()?;
     (slot.missing.is_none()
         && slot.failure().is_none()
-        && kind == effects::BundledEffectKind::Compressor)
-        .then_some(kind)
+        && matches!(kind, K::Compressor | K::ParametricEq))
+    .then_some(kind)
 }
 
 /// The slot's embedded face: the plugin pane's look (accent plate, upper-case heading) at the
@@ -191,6 +209,7 @@ fn draw_slot_face(
     selected: bool,
     accent: egui::Color32,
     steps: &mut Vec<EffectStep>,
+    sample_rate: u32,
 ) -> egui::Rect {
     let bypassed = slot.is_bypassed();
     ui.scope(|ui| {
@@ -220,11 +239,14 @@ fn draw_slot_face(
             draw_slot_header_controls(&mut child, slot, steps);
         };
         let (rect, (), _) = titled_pane_headed(ui, &slot.display_name, options, header, |ui| {
-            // The one seam: F2 turns this into a match with the EQ's arm.
-            ui.push_id(slot.id, |ui| {
-                if let Some(effects::BundledEffectKind::Compressor) = slot_face(slot) {
+            ui.push_id(slot.id, |ui| match slot_face(slot) {
+                Some(effects::BundledEffectKind::Compressor) => {
                     crate::ui::compressor_ui::draw_face(ui, slot)
                 }
+                Some(effects::BundledEffectKind::ParametricEq) => {
+                    crate::ui::parametric_eq_ui::draw_face(ui, slot, sample_rate)
+                }
+                _ => {}
             });
         });
         if selected {
@@ -456,6 +478,7 @@ pub(super) fn draw_effect_row(
                     pointer_pos,
                     pointer_released,
                     catalog,
+                    plugins.sample_rate,
                 ));
                 if i == 0 && split.is_some() && group.chain.snapshot().is_empty() {
                     // An empty MIDI block draws nothing: keep the gap the separator stands in.
@@ -530,6 +553,7 @@ fn draw_chain_group(
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     catalog: Option<&Catalog>,
+    sample_rate: u32,
 ) -> ChainEdits {
     let ChainGroup { chain, in_hand } = *group;
     let mut result = None;
@@ -650,7 +674,7 @@ fn draw_chain_group(
             };
             let slot_drawn = if slot_face(slot).is_some() {
                 let selected = *selected_slot == Some(slot.id);
-                draw_slot_face(ui, slot, selected, accent, &mut steps)
+                draw_slot_face(ui, slot, selected, accent, &mut steps, sample_rate)
             } else {
                 egui::Frame::group(ui.style())
                     .stroke(border)
@@ -1156,6 +1180,7 @@ impl SlimphonicApp {
             prefs: &self.web_catalog.prefs,
             dragging: dragging_effect.as_ref(),
             add_hover,
+            sample_rate,
         };
         let mut edits = ChainEdits::default();
         let mut midi_edits = ChainEdits::default();

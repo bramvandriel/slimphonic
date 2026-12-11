@@ -139,7 +139,7 @@ fn difference_y(db: f32, rect: egui::Rect) -> f32 {
 /// The EQ's frequency grid, then level lines every 12 dB on the analyser's scale, or the
 /// Difference's +/- 6 and 12 dB.
 fn draw_grid(painter: &egui::Painter, rect: egui::Rect, difference: bool, visuals: &egui::Visuals) {
-    draw_freq_grid(painter, rect, visuals);
+    draw_freq_grid(painter, rect, visuals, true);
     let weak = visuals.weak_text_color();
     let levels: Vec<f32> = if difference {
         DIFFERENCE_GRID_DB.to_vec()

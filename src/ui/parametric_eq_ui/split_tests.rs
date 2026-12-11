@@ -222,6 +222,7 @@ fn response_points(
                 controls,
                 DisplayMode::Curve,
                 1.0,
+                &GraphStyle::panel(),
             );
         });
     });
@@ -436,6 +437,34 @@ fn silence_floor() -> Vec<f32> {
 
 fn tone(f: usize) -> f32 {
     (f as f32 * 2.0 * std::f32::consts::PI * 1000.0 / SR as f32).sin() * 0.5
+}
+
+/// The face and the panel draw one slot in one pass: the analyzer's ballistics advance once.
+#[test]
+fn a_second_drawing_of_a_slot_in_one_pass_does_not_advance_its_analyzer() {
+    let frames = SPECTRUM_LOW_FFT_SIZE + 1024;
+    let (loud, quiet) = (
+        fed_tap(frames, |f| (tone(f), tone(f))),
+        fed_tap(frames, |_| (0.0, 0.0)),
+    );
+    let slot = 9_108;
+    // A loud pass, then a quiet one drawn `drawings` times: each advance lets the level fall.
+    let smoothed_after = |drawings: usize| {
+        let ctx = crate::fonts::context();
+        for (tap, drawings) in [(&loud, 1), (&quiet, drawings)] {
+            crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                for _ in 0..drawings {
+                    analyze_lanes(ui, slot, Some(tap), false, SR as f32, FACE_REPAINT);
+                }
+            });
+        }
+        ctx.memory(|m| {
+            m.data
+                .get_temp::<Vec<f32>>(smoothed_spectrum_id((slot, 0), false))
+        })
+        .expect("the spectrum")
+    };
+    assert_eq!(smoothed_after(2), smoothed_after(1));
 }
 
 #[test]

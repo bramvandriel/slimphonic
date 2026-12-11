@@ -898,6 +898,11 @@ heading's right, `draw_header_controls`) at the generic box's outer size, 164 x 
 own panel element drawn smaller, never a second drawing (`chain_pane.rs`: `slot_face`, `draw_slot_face`).
 Only the Compressor has one (`compressor_ui::draw_face`): its transfer curve, 62 px square, the panel's
 `dynamics_graph` with both handles and the level dot, and four knobs without values (AMT, ATK, REL, OUT).
+The Parametric EQ's face is double width (two boxes and the gap, 336 x 144 px, the graph 312 x 108): the
+panel's own graph (`parametric_eq_ui::draw_face`, `draw_graph` with `GraphStyle::face`: 12 px tokens, no
+zone pills or axis labels, a split Mid/Side graph as two halves) with the spectrum behind the curve from
+the panel's analyzer state (`analyze_lanes`, advanced once per pass), its gestures in place (a right-click
+on a token is the band's type menu, not the slot's), repainting every 50 ms (the panel's 16 ms).
 A missing or failed slot and every other effect keep the generic box. A press on the face's background
 selects, opens (double-click, or a click when selected), reorders and opens the slot menu as the generic
 box does; a press on the curve away from a handle does nothing to the slot. Selected: a 1 px accent

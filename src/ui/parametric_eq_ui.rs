@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::effects::{EffectControl, SpectrumTap, TapLayout};
+use crate::effects::{EffectControl, EffectSlot, SpectrumTap, TapLayout};
 use crate::{name_color, texts, theme};
 use biquad::{FilterKind, FilterParams};
 
@@ -102,6 +102,40 @@ const ZONE_FAUX_BOLD_OFFSET: f32 = 0.6;
 /// A band's token diameter, and the selected band's.
 const TOKEN_SIZE: f32 = 16.0;
 const SELECTED_TOKEN_SIZE: f32 = 20.0;
+
+/// The graph's absolute sizes (tokens, hit areas, band numbers) and whether it carries labels:
+/// the panel's, or the smaller face's in the effects row.
+struct GraphStyle {
+    token: f32,
+    selected: f32,
+    /// How far a token's hit area reaches past its circle, per side.
+    hit_pad: f32,
+    number_font: egui::FontId,
+    /// The zone pills and both axes' labels; a Mid or Side heading stays either way.
+    labels: bool,
+}
+
+impl GraphStyle {
+    fn panel() -> Self {
+        Self {
+            token: TOKEN_SIZE,
+            selected: SELECTED_TOKEN_SIZE,
+            hit_pad: 10.0,
+            number_font: egui::FontId::proportional(10.0),
+            labels: true,
+        }
+    }
+
+    fn face() -> Self {
+        Self {
+            token: 12.0,
+            selected: 14.0,
+            hit_pad: 6.0,
+            number_font: crate::fonts::small_font(),
+            labels: false,
+        }
+    }
+}
 
 /// The analyzer reads `BandAnalysis` (`spectrum.rs`: a short and a long FFT, cross-faded)
 /// at `DISPLAY_COLUMNS` log-spaced frequencies, which is what every display mode draws.
@@ -312,6 +346,7 @@ pub(in crate::ui) fn draw_freq_grid(
     painter: &egui::Painter,
     rect: egui::Rect,
     visuals: &egui::Visuals,
+    labels: bool,
 ) {
     let weak = visuals.weak_text_color();
     let vertical = |f: f32, strength: f32| {
@@ -331,6 +366,9 @@ pub(in crate::ui) fn draw_freq_grid(
     let mut next_left = f32::INFINITY;
     for &f in MAJOR_GRID_HZ.iter().rev() {
         let x = vertical(f, 0.5);
+        if !labels {
+            continue;
+        }
         let label = if f >= 1000.0 {
             format!("{:.0}k", f / 1000.0)
         } else {
@@ -413,21 +451,6 @@ fn combined_response_db(bands: &[BandValues; BAND_COUNT], freq_hz: f32, sample_r
     let mut db = [0.0];
     biquad::eq_curve_db(&curve_bands(bands), sample_rate, &[freq_hz], &mut db);
     db[0]
-}
-
-/// The total response the EQ's `controls` describe (every band plus the
-/// Output Gain) at each of `freqs_hz`, in dB: what its mini curve shows.
-#[cfg(test)]
-pub(crate) fn response_from_controls(
-    controls: &[EffectControl],
-    sample_rate: f32,
-    freqs_hz: &[f32],
-) -> Vec<f32> {
-    let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|band| read_band(controls, band));
-    let mut db = vec![0.0; freqs_hz.len()];
-    biquad::eq_curve_db(&curve_bands(&bands), sample_rate, freqs_hz, &mut db);
-    let output_gain = controls[PARAM_OUTPUT_GAIN_INDEX].value.get();
-    db.iter().map(|d| d + output_gain).collect()
 }
 
 /// The selected band, local UI state in `ui.memory()` keyed by slot id.
@@ -768,6 +791,7 @@ fn forget_slot(ctx: &egui::Context, slot_id: u64) {
         m.data
             .remove::<AnalyzerToggles>(analyzer_toggles_id(slot_id));
         m.data.remove::<DisplayMode>(display_mode_id(slot_id));
+        m.data.remove::<Analysis>(analysis_id(slot_id));
         for lane in 0..LANES {
             forget_lane(m, (slot_id, lane));
         }
@@ -871,33 +895,13 @@ pub(crate) fn draw_panel(
         ui.ctx().request_repaint();
     }
 
-    ui.memory_mut(|m| {
-        m.data
-            .get_temp_mut_or_default::<ShownSlots>(shown_slots_id())
-            .insert(slot_id)
-    });
     let mut selected: usize = ui
         .memory(|m| m.data.get_temp(selected_band_id(slot_id)))
         .unwrap_or(0);
 
-    // --- spectrum analyzer: I/O monitor + display-mode selectors, ballistics update ---
+    // --- spectrum analyzer: I/O monitor + display-mode selectors, then the analysis ---
     let split = graph_is_split(controls);
-    let lanes: &[Lane] = if split {
-        &[Lane::Mid, Lane::Side]
-    } else {
-        &[Lane::Whole]
-    };
-    if !split {
-        // The Side half's memory must not outlive it: it would show an old spectrum on the
-        // next split.
-        ui.memory_mut(|m| forget_lane(m, (slot_id, Lane::Side.index())));
-    }
-    // Per lane: the Pre and Post spectra, and the waterfall history.
-    let mut spectra: [[Option<Vec<f32>>; 2]; LANES] = Default::default();
-    let mut display_mode = DisplayMode::default();
-    let mut heatmaps: [Option<HeatmapHistory>; LANES] = Default::default();
-    let dt = ui.input(|i| i.stable_dt).min(0.05);
-    if let Some(tap) = spectrum_tap {
+    if spectrum_tap.is_some() {
         let mut toggles: AnalyzerToggles = ui
             .memory(|m| m.data.get_temp(analyzer_toggles_id(slot_id)))
             .unwrap_or_default();
@@ -916,7 +920,7 @@ pub(crate) fn draw_panel(
             if toggles.any() {
                 ui.add_space(16.0);
                 ui.label("Display:");
-                display_mode = ui
+                let mut display_mode: DisplayMode = ui
                     .memory(|m| m.data.get_temp(display_mode_id(slot_id)))
                     .unwrap_or_default();
                 for (mode, label) in [
@@ -932,96 +936,23 @@ pub(crate) fn draw_panel(
             }
         });
         ui.memory_mut(|m| m.data.insert_temp(analyzer_toggles_id(slot_id), toggles));
-
-        if toggles.any() {
-            // One read of the signals shown over the same span of time, so Pre and Post can
-            // only differ by what the EQ did. Per lane: pre, post (Mid, or the whole
-            // signal in the single graph), then Side's pre and post.
-            let buffers: SpectrumBuffers = ui
-                .memory(|m| m.data.get_temp(spectrum_buffers_id(slot_id)))
-                .unwrap_or_else(SpectrumBuffers::new);
-            ui.memory_mut(|m| {
-                m.data
-                    .insert_temp(spectrum_buffers_id(slot_id), buffers.clone())
-            });
-            let mut signals = buffers.0.lock_ignore_poison();
-            let [pre, post, pre_side, post_side] = &mut *signals;
-            let n = tap.copy_latest_mid_side(
-                toggles.pre.then_some(&mut pre[..]),
-                toggles.post.then_some(&mut post[..]),
-                (split && toggles.pre).then_some(&mut pre_side[..]),
-                (split && toggles.post).then_some(&mut post_side[..]),
-            );
-            for lane in lanes {
-                let at = lane.index();
-                for (i, on) in [toggles.pre, toggles.post].into_iter().enumerate() {
-                    if !on {
-                        continue;
-                    }
-                    let id = smoothed_spectrum_id((slot_id, at), i == 0);
-                    let mut smoothed: Vec<f32> =
-                        ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
-                    update_smoothed_spectrum(
-                        &signals[at * 2 + i],
-                        n,
-                        &mut smoothed,
-                        dt,
-                        sample_rate,
-                    );
-                    ui.memory_mut(|m| m.data.insert_temp(id, smoothed.clone()));
-                    spectra[at][i] = Some(smoothed);
-                }
-            }
-            // Keep repainting while the analyzer is on so it animates.
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(16));
-
-            if display_mode == DisplayMode::Heatmap {
-                for lane in lanes {
-                    let (at, slot) = (lane.index(), &mut heatmaps[lane.index()]);
-                    let id = heatmap_history_id((slot_id, at));
-                    let history: HeatmapHistory = ui
-                        .memory(|m| m.data.get_temp(id))
-                        .unwrap_or_else(HeatmapHistory::new);
-                    ui.memory_mut(|m| m.data.insert_temp(id, history.clone()));
-                    *slot = Some(history);
-                }
-            }
-        }
     }
+    let analysis = analyze_lanes(ui, slot_id, spectrum_tap, split, sample_rate, PANEL_REPAINT);
 
     ui.add_space(4.0);
     let (graph_rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), 360.0),
         egui::Sense::hover(),
     );
-    let rects = if split {
-        half_rects(graph_rect).to_vec()
-    } else {
-        vec![graph_rect]
-    };
-    // Drawn once both halves are: a half's background would cover it.
-    let mut readout = None;
-    for (&lane, rect) in lanes.iter().zip(rects) {
-        let at = lane.index();
-        let analyzer = LaneAnalyzer {
-            spectrum_pre: spectra[at][0].as_deref(),
-            spectrum_post: spectra[at][1].as_deref(),
-            heatmap: heatmaps[at].as_ref(),
-        };
-        let lane = GraphLane::new(lane, &bands, controls, analyzer);
-        let hovered = draw_graph(
-            ui,
-            rect,
-            &lane,
-            sample_rate,
-            &mut selected,
-            controls,
-            display_mode,
-            dt,
-        );
-        readout = hovered.or(readout);
-    }
+    let readout = draw_lanes(
+        ui,
+        graph_rect,
+        controls,
+        &analysis,
+        sample_rate,
+        &mut selected,
+        &GraphStyle::panel(),
+    );
     if let Some((pointer, band)) = readout {
         draw_token_readout(ui, pointer, band);
     }
@@ -1031,6 +962,206 @@ pub(crate) fn draw_panel(
     draw_band_readout(ui, slot_id, controls, selected, bands[selected]);
     ui.add_space(6.0);
     ui.cursor().top() - top
+}
+
+/// How often the panel and the effects row's face ask for a repaint while the analyzer runs.
+const PANEL_REPAINT: std::time::Duration = std::time::Duration::from_millis(16);
+const FACE_REPAINT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The slot's embedded face in the effects row: the panel's own graph (curve, spectrum, tokens
+/// and their gestures) filling the content, drawn with the compact style.
+pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &EffectSlot, sample_rate: u32) {
+    let controls = &slot.controls;
+    if controls.len() < PARAM_COUNT {
+        return;
+    }
+    let sample_rate = sample_rate.max(1) as f32;
+    if controls.iter().any(EffectControl::is_adjusted) {
+        ui.ctx().request_repaint();
+    }
+    let mut selected: usize = ui
+        .memory(|m| m.data.get_temp(selected_band_id(slot.id)))
+        .unwrap_or(0);
+    let analysis = analyze_lanes(
+        ui,
+        slot.id,
+        slot.spectrum_tap.as_ref(),
+        graph_is_split(controls),
+        sample_rate,
+        FACE_REPAINT,
+    );
+    let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+    draw_lanes(
+        ui,
+        rect,
+        controls,
+        &analysis,
+        sample_rate,
+        &mut selected,
+        &GraphStyle::face(),
+    );
+    ui.memory_mut(|m| m.data.insert_temp(selected_band_id(slot.id), selected));
+}
+
+/// The graph in `rect`: one lane, or the Mid and Side halves of a split one, each with its
+/// analysis. Returns the token under the pointer, for the panel's readout.
+fn draw_lanes(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    controls: &[EffectControl],
+    analysis: &Analysis,
+    sample_rate: f32,
+    selected: &mut usize,
+    style: &GraphStyle,
+) -> Option<(egui::Pos2, BandValues)> {
+    let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|i| read_band(controls, i));
+    let (lanes, rects): (&[Lane], Vec<egui::Rect>) = if graph_is_split(controls) {
+        (&[Lane::Mid, Lane::Side], half_rects(rect).to_vec())
+    } else {
+        (&[Lane::Whole], vec![rect])
+    };
+    // Drawn once both halves are: a half's background would cover it.
+    let mut readout = None;
+    for (&lane, rect) in lanes.iter().zip(rects) {
+        let graph = GraphLane::new(lane, &bands, controls, analysis.lane(lane));
+        let hovered = draw_graph(
+            ui,
+            rect,
+            &graph,
+            sample_rate,
+            selected,
+            controls,
+            analysis.display_mode,
+            analysis.dt,
+            style,
+        );
+        readout = hovered.or(readout);
+    }
+    readout
+}
+
+/// What the analyzer read for each lane this pass: the smoothed Pre and Post spectra and the
+/// waterfall history, owned so the slot's second drawing in the pass paints the same.
+#[derive(Clone, Default)]
+struct Analysis {
+    pass: u64,
+    display_mode: DisplayMode,
+    spectra: [[Option<Vec<f32>>; 2]; LANES],
+    heatmaps: [Option<HeatmapHistory>; LANES],
+    /// The frame's time step; 0 for a repeat in the pass, so the waterfall gains no time twice.
+    dt: f32,
+}
+
+impl Analysis {
+    fn lane(&self, lane: Lane) -> LaneAnalyzer<'_> {
+        let at = lane.index();
+        LaneAnalyzer {
+            spectrum_pre: self.spectra[at][0].as_deref(),
+            spectrum_post: self.spectra[at][1].as_deref(),
+            heatmap: self.heatmaps[at].as_ref(),
+        }
+    }
+}
+
+fn analysis_id(slot_id: u64) -> egui::Id {
+    egui::Id::new(("parametric_eq_analysis", slot_id))
+}
+
+/// Runs the slot's spectrum analyzer (the tap read, the ballistics, the waterfall history,
+/// kept in egui memory by slot id) and asks for a repaint every `repaint` while it is on.
+/// The panel and the face both draw one slot in a pass, so the state advances once per root
+/// pass, whichever asks first; the window is a viewport of its own with its own pass count.
+fn analyze_lanes(
+    ui: &mut egui::Ui,
+    slot_id: u64,
+    tap: Option<&Arc<SpectrumTap>>,
+    split: bool,
+    sample_rate: f32,
+    repaint: std::time::Duration,
+) -> Analysis {
+    ui.memory_mut(|m| {
+        m.data
+            .get_temp_mut_or_default::<ShownSlots>(shown_slots_id())
+            .insert(slot_id)
+    });
+    let lanes: &[Lane] = if split {
+        &[Lane::Mid, Lane::Side]
+    } else {
+        &[Lane::Whole]
+    };
+    if !split {
+        // The Side half's memory must not outlive it: it would show an old spectrum on the
+        // next split.
+        ui.memory_mut(|m| forget_lane(m, (slot_id, Lane::Side.index())));
+    }
+    let dt = ui.input(|i| i.stable_dt).min(0.05);
+    let mut analysis = Analysis {
+        dt,
+        ..Default::default()
+    };
+    let toggles: AnalyzerToggles = ui
+        .memory(|m| m.data.get_temp(analyzer_toggles_id(slot_id)))
+        .unwrap_or_default();
+    let Some(tap) = tap.filter(|_| toggles.any()) else {
+        return analysis;
+    };
+    // Keep repainting while the analyzer is on so it animates.
+    ui.ctx().request_repaint_after(repaint);
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let done: Option<Analysis> = ui.memory(|m| m.data.get_temp(analysis_id(slot_id)));
+    if let Some(done) = done.filter(|a| a.pass == pass) {
+        return Analysis { dt: 0.0, ..done };
+    }
+    analysis.pass = pass;
+    analysis.display_mode = ui
+        .memory(|m| m.data.get_temp(display_mode_id(slot_id)))
+        .unwrap_or_default();
+
+    // One read of the signals shown over the same span of time, so Pre and Post can
+    // only differ by what the EQ did. Per lane: pre, post (Mid, or the whole
+    // signal in the single graph), then Side's pre and post.
+    let buffers: SpectrumBuffers = ui
+        .memory(|m| m.data.get_temp(spectrum_buffers_id(slot_id)))
+        .unwrap_or_else(SpectrumBuffers::new);
+    ui.memory_mut(|m| {
+        m.data
+            .insert_temp(spectrum_buffers_id(slot_id), buffers.clone())
+    });
+    let mut signals = buffers.0.lock_ignore_poison();
+    let [pre, post, pre_side, post_side] = &mut *signals;
+    let n = tap.copy_latest_mid_side(
+        toggles.pre.then_some(&mut pre[..]),
+        toggles.post.then_some(&mut post[..]),
+        (split && toggles.pre).then_some(&mut pre_side[..]),
+        (split && toggles.post).then_some(&mut post_side[..]),
+    );
+    for lane in lanes {
+        let at = lane.index();
+        for (i, on) in [toggles.pre, toggles.post].into_iter().enumerate() {
+            if !on {
+                continue;
+            }
+            let id = smoothed_spectrum_id((slot_id, at), i == 0);
+            let mut smoothed: Vec<f32> = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
+            update_smoothed_spectrum(&signals[at * 2 + i], n, &mut smoothed, dt, sample_rate);
+            ui.memory_mut(|m| m.data.insert_temp(id, smoothed.clone()));
+            analysis.spectra[at][i] = Some(smoothed);
+        }
+    }
+    drop(signals);
+    if analysis.display_mode == DisplayMode::Heatmap {
+        for lane in lanes {
+            let at = lane.index();
+            let id = heatmap_history_id((slot_id, at));
+            let history: HeatmapHistory = ui
+                .memory(|m| m.data.get_temp(id))
+                .unwrap_or_else(HeatmapHistory::new);
+            ui.memory_mut(|m| m.data.insert_temp(id, history.clone()));
+            analysis.heatmaps[at] = Some(history);
+        }
+    }
+    ui.memory_mut(|m| m.data.insert_temp(analysis_id(slot_id), analysis.clone()));
+    analysis
 }
 
 /// The editor window's content width; the graph stretches to it.
@@ -1073,7 +1204,7 @@ const Q_KNOB_FORMAT: KnobFormat = KnobFormat::LogRaw {
 
 /// A synthetic control list in the plugin's own layout (7 bands x Type/
 /// Freq/Gain/Q/Slope/Channel, then Output, Mid and Side Gain), for the headless measure.
-fn probe_controls() -> Vec<EffectControl> {
+pub(crate) fn probe_controls() -> Vec<EffectControl> {
     // The plugin's own per-band seeds (`slimphonic_parametric_eq`'s
     // `DEFAULT_BAND_FREQS_HZ`/`DEFAULT_BAND_KINDS`/`DEFAULT_BAND_ON`/`DEFAULT_BAND_SLOPES`).
     const FREQS: [f32; BAND_COUNT] = [20.0, 150.0, 350.0, 1000.0, 3000.0, 5000.0, 20_000.0];
@@ -1182,6 +1313,7 @@ fn draw_graph(
     controls: &[EffectControl],
     display_mode: DisplayMode,
     dt: f32,
+    style: &GraphStyle,
 ) -> Option<(egui::Pos2, BandValues)> {
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals().clone();
@@ -1199,12 +1331,13 @@ fn draw_graph(
     let post_color = theme::palette().waveform_selected;
     let pre_color = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
 
-    draw_freq_grid(&painter, rect, &visuals);
+    draw_freq_grid(&painter, rect, &visuals, style.labels);
     // Zone names as floating pills along the top edge, each spanning its
     // own range less a gap so neighbours never touch: indicative only, so
     // no boundary lines; the bottom axis keeps the frequency labels.
     // The single graph names its zones; a split half has one heading pill over its width.
     match lane.lane.title() {
+        None if !style.labels => {}
         None => {
             for (i, &(name, low)) in FREQ_ZONES.iter().enumerate() {
                 let high = FREQ_ZONES.get(i + 1).map_or(FREQ_MAX_HZ, |z| z.1);
@@ -1229,7 +1362,7 @@ fn draw_graph(
         );
         // The top label would sit under the zone names and the bottom one on the frequency
         // row; the axis extent is clear from the ±8 lines.
-        if db != GAIN_MAX_DB && db != GAIN_MIN_DB {
+        if style.labels && db != GAIN_MAX_DB && db != GAIN_MIN_DB {
             painter.text(
                 egui::pos2(rect.left() + 2.0, y),
                 egui::Align2::LEFT_BOTTOM,
@@ -1316,12 +1449,14 @@ fn draw_graph(
         let y = db_to_y(b.gain_db * gain_factor + lane.gain_db, rect);
         let is_off = b.kind == BandType::Off;
         let token_size = if *selected == band {
-            SELECTED_TOKEN_SIZE
+            style.selected
         } else {
-            TOKEN_SIZE
+            style.token
         };
-        let token_rect =
-            egui::Rect::from_center_size(egui::pos2(x, y), egui::Vec2::splat(token_size + 10.0));
+        let token_rect = egui::Rect::from_center_size(
+            egui::pos2(x, y),
+            egui::Vec2::splat(token_size + style.hit_pad),
+        );
         // Lane 0 keeps the single graph's id; a Stereo band's second token has its own.
         let id = match lane.lane.index() {
             0 => ui.id().with(("eq_band_token", band)),
@@ -1372,6 +1507,10 @@ fn draw_graph(
         if response.clicked() || response.drag_started() {
             *selected = band;
         }
+        if response.secondary_clicked() {
+            // The slot's own menu stays shut under a face's token.
+            super::widgets::mark_right_click_taken(ui.ctx());
+        }
         draw_type_menu(&response, band, b.kind, controls);
 
         // Curve blue for a live band, this instance's accent for the selected one,
@@ -1387,7 +1526,7 @@ fn draw_graph(
             egui::pos2(x, y),
             egui::Align2::CENTER_CENTER,
             format!("{}", band + 1),
-            egui::FontId::proportional(10.0),
+            style.number_font.clone(),
             if is_off {
                 visuals.text_color()
             } else {
@@ -1960,6 +2099,7 @@ mod polish_tests {
                     &controls,
                     mode,
                     1.0,
+                    &GraphStyle::panel(),
                 );
             });
         });
@@ -2027,6 +2167,7 @@ mod polish_tests {
                         &controls,
                         curve,
                         1.0,
+                        &GraphStyle::panel(),
                     );
                 });
             });
