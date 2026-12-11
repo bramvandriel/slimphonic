@@ -41,6 +41,7 @@ PLUGINS=(
   "slimphonic_compressor:libslimphonic_compressor.so:compressor.clap"
   "slimphonic_delay:libslimphonic_delay.so:delay.clap"
   "slimphonic_drumkit:libslimphonic_drumkit.so:drumkit.clap"
+  "slimphonic_flanger:libslimphonic_flanger.so:flanger.clap"
   "slimphonic_gate:libslimphonic_gate.so:gate.clap"
   "slimphonic_limiter:libslimphonic_limiter.so:limiter.clap"
   "slimphonic_luthier:libslimphonic_luthier.so:luthier.clap"
