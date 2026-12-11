@@ -1,6 +1,6 @@
 //! The flanger's share of the chorus bench: `cargo test --release bench_ -- --ignored
 //! --nocapture --test-threads=1`. Note `powerprofilesctl get` beside the numbers; this laptop's
-//! clocks swing with the profile.
+//! clocks swing with the profile. The Chorus's "classic" row runs at Mix 1: compare that row.
 
 use super::*;
 use std::time::Instant;
@@ -9,38 +9,43 @@ const FRAMES: usize = 256;
 const SR: f32 = 48_000.0;
 
 /// Microseconds per block over `blocks` timed blocks after a warm-up; `each` runs before every
-/// block with the block's number.
+/// block with the block's number. Every block starts from the same noise, so the loop never
+/// feeds its own output back in as input.
 fn time_blocks(f: &mut Flanger, blocks: usize, mut each: impl FnMut(&mut Flanger, usize)) -> f64 {
     let mut rng = xorshift::XorShift64Star::new(1);
-    let mut l: Vec<f32> = (0..FRAMES)
+    let input: Vec<f32> = (0..FRAMES)
         .map(|_| 0.3 * rng.next_bipolar() as f32)
         .collect();
-    let mut r = l.clone();
-    for n in 0..500 {
+    let (mut l, mut r) = (input.clone(), input.clone());
+    let mut block = |f: &mut Flanger, n: usize| {
         each(f, n);
+        l.copy_from_slice(&input);
+        r.copy_from_slice(&input);
         f.process_stereo(&mut l, &mut r);
-    }
+    };
+    (0..500).for_each(|n| block(f, n));
     let start = Instant::now();
-    for n in 0..blocks {
-        each(f, n);
-        f.process_stereo(&mut l, &mut r);
-    }
-    std::hint::black_box((&l, &r));
-    start.elapsed().as_secs_f64() * 1e6 / blocks as f64
+    (0..blocks).for_each(|n| block(f, n));
+    let per_block = start.elapsed().as_secs_f64() * 1e6 / blocks as f64;
+    assert!(l.iter().chain(&r).all(|v| v.is_finite()));
+    per_block
 }
 
 #[test]
 #[ignore]
 fn bench_flanger_block() {
-    let rows = ["still", "gliding at 10 Hz"];
-    let mut best = [f64::MAX; 2];
+    let rows = ["still", "gliding at 10 Hz", "still, mix 1"];
+    let mut best = [f64::MAX; 3];
     for round in 0..7 {
-        let mut still = Flanger::new(SR);
-        let mut moving = Flanger::new(SR);
+        let mut mix_1 = Flanger::new(SR);
+        mix_1.set(&FlangerSettings {
+            mix: 1.0,
+            ..FlangerSettings::default()
+        });
         // Everything moves every block while a 10 Hz clock sweeps at full Depth.
         let t = [
-            time_blocks(&mut still, 20_000, |_, _| {}),
-            time_blocks(&mut moving, 20_000, |f, n| {
+            time_blocks(&mut Flanger::new(SR), 20_000, |_, _| {}),
+            time_blocks(&mut Flanger::new(SR), 20_000, |f, n| {
                 let wobble = (n as f32 * 0.01).sin();
                 f.set(&FlangerSettings {
                     manual_ms: 4.0 + 3.0 * wobble,
@@ -56,6 +61,7 @@ fn bench_flanger_block() {
                     cycles_per_frame: per_frame,
                 }));
             }),
+            time_blocks(&mut mix_1, 20_000, |_, _| {}),
         ];
         println!("round {round}: {t:.2?} us per {FRAMES}-frame block ({rows:?})");
         for (b, v) in best.iter_mut().zip(&t) {

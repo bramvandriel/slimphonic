@@ -64,14 +64,6 @@ fn impulse_response(s: &FlangerSettings) -> Vec<f32> {
     out.iter().map(|v| v / AMP).collect()
 }
 
-/// The gain the comb gives a sine at `hz`, measured over the last second of 2 s.
-fn tone_gain_db(s: &FlangerSettings, hz: f32) -> f64 {
-    let input = sine(hz, 96_000, 0.1);
-    let out = run(&mut settled(s), &input);
-    let (input, out) = (&input[48_000..], &out[48_000..]);
-    db(goertzel(out, hz) / goertzel(input, hz))
-}
-
 #[test]
 fn mix_0_returns_the_input_bit_for_bit() {
     let mut input = noise(1, 4000, 0.9);
@@ -107,6 +99,27 @@ fn low_cut_off_is_the_plain_comb_bit_for_bit() {
 }
 
 #[test]
+fn switching_the_low_cut_on_and_off_makes_no_step_in_the_wet() {
+    let input = sine(100.0, 48_000, 0.3);
+    let with = |low_cut_hz| FlangerSettings {
+        feedback: 0.0,
+        low_cut_hz,
+        ..base()
+    };
+    let mut f = settled(&with(None));
+    let mut wet = run(&mut f, &input[..12_000]);
+    f.set(&with(Some(400.0)));
+    wet.extend(run(&mut f, &input[12_000..24_000]));
+    f.set(&with(None));
+    wet.extend(run(&mut f, &input[24_000..]));
+    // The sine alone moves 0.004 a frame; its wet reaches 0.3.
+    let steps = wet.windows(2).zip(input.windows(2));
+    let jump = steps.map(|(w, i)| ((w[1] - i[1]) - (w[0] - i[0])).abs());
+    assert!(jump.fold(0.0, f32::max) < 0.03);
+    assert!(!f.sweep.cut_active());
+}
+
+#[test]
 fn notches_sit_at_the_predicted_frequencies_and_run_deeper_than_minus_40_db() {
     for ms in [1.0, 2.0, 5.0] {
         let d = ms * SR / 1000.0;
@@ -130,59 +143,35 @@ fn notches_sit_at_the_predicted_frequencies_and_run_deeper_than_minus_40_db() {
 }
 
 #[test]
-fn a_95_percent_peak_gains_within_1_db_of_two_over_one_minus_g() {
-    let g = 0.95;
-    let ir = impulse_response(&FlangerSettings {
-        feedback: g,
-        ..base()
-    });
-    let peak = db(goertzel(&ir, SR / 96.0));
-    assert!(
-        (peak - db(f64::from(2.0 / (1.0 - g)))).abs() < 1.0,
-        "{peak:.2} dB"
-    );
-}
-
-#[test]
-fn a_low_cut_leaves_the_notch_at_ten_times_its_cutoff_about_20_db_deep() {
-    // D = 24 puts the first notch at 1 kHz, ten times the 100 Hz cut.
-    let s = FlangerSettings {
-        manual_ms: 0.5,
-        feedback: 0.0,
-        low_cut_hz: Some(100.0),
-        ..base()
-    };
-    let measured = tone_gain_db(&s, 1000.0);
-    let formula = db(f64::from(response(24.0, 0.0, Some(100.0), SR, 1000.0)));
-    assert!((measured + 20.0).abs() < 1.5, "{measured:.1} dB");
-    assert!(
-        (measured - formula).abs() < 0.5,
-        "{measured:.1} against {formula:.1}"
-    );
-}
-
-#[test]
 fn the_response_function_equals_the_measured_response() {
-    for (g, cut) in [
-        (0.5, None),
-        (-0.5, None),
-        (0.95, Some(100.0)),
-        (-0.8, Some(400.0)),
-    ] {
-        let s = FlangerSettings {
-            manual_ms: 2.0,
+    // Manual in ms, Feedback, Low cut, and where the comb is stated: a 95 % peak gains
+    // 2 / (1 - g) (32 dB); with the Low cut on at 100 Hz the notch at ten times it is 20 dB deep.
+    let rows = [
+        (2.0, 0.5, None, None),
+        (2.0, -0.5, None, None),
+        (2.0, 0.95, Some(100.0), None),
+        (2.0, -0.8, Some(400.0), None),
+        (2.0, 0.95, None, Some((500.0, 32.04))),
+        (0.5, 0.0, Some(100.0), Some((1000.0, -20.0))),
+    ];
+    for (ms, g, cut, stated) in rows {
+        let ir = impulse_response(&FlangerSettings {
+            manual_ms: ms,
             feedback: g,
             low_cut_hz: cut,
             ..base()
-        };
-        let ir = impulse_response(&s);
+        });
         for hz in [150.0, 700.0, 1234.0, 3100.0, 7777.0, 14_900.0] {
             let measured = db(goertzel(&ir, hz));
-            let formula = db(f64::from(response(96.0, g, cut, SR, hz)));
+            let formula = db(f64::from(response(ms * 48.0, g, cut, SR, hz)));
             assert!(
                 (measured - formula).abs() < 0.5,
                 "g {g} {hz} Hz: {measured:.2} {formula:.2}"
             );
+        }
+        if let Some((hz, level)) = stated {
+            let measured = db(goertzel(&ir, hz));
+            assert!((measured - level).abs() < 1.0, "{hz} Hz: {measured:.2} dB");
         }
     }
 }
@@ -255,7 +244,7 @@ fn feedback_crossing_zero_makes_no_step_in_the_wet() {
 }
 
 /// Left and right outputs of `input` on both channels, cut into blocks of the `sizes` in turn,
-/// with a second setting applied at frame 4000.
+/// with a second setting applied at frame 4003 (inside a cell).
 fn render_cut(input: &[f32], sizes: &[usize]) -> Vec<f32> {
     let first = FlangerSettings {
         rate_hz: 3.0,
@@ -275,13 +264,23 @@ fn render_cut(input: &[f32], sizes: &[usize]) -> Vec<f32> {
     };
     let mut f = Flanger::new(SR);
     let mut out = Vec::new();
-    for (part, s) in input.chunks(4000).zip([first, second, second]) {
+    let per_frame = 2.5 / f64::from(SR);
+    for (n, (part, s)) in input.chunks(4003).zip([first, second, second]).enumerate() {
         f.set(&s);
         let (mut l, mut r) = (part.to_vec(), part.to_vec());
         let mut cuts = sizes.iter().cycle();
         let mut at = 0;
         while at < part.len() {
-            let end = (at + cuts.next().unwrap()).min(part.len());
+            // The clock is set at every cell start, a 2.5 Hz line that jumps by 0.3 cycles.
+            let to_cell = f.frames_to_next_cell() as usize;
+            if to_cell == CELL as usize {
+                let frame = n * 4003 + at;
+                f.set_clock(Some(Clock {
+                    cycles: per_frame * frame as f64 + if frame >= 6000 { 0.3 } else { 0.0 },
+                    cycles_per_frame: per_frame,
+                }));
+            }
+            let end = (at + cuts.next().unwrap().min(&to_cell)).min(part.len());
             f.process_stereo(&mut l[at..end], &mut r[at..end]);
             at = end;
         }

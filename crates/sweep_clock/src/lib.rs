@@ -3,12 +3,12 @@
 /// Frames per cell: the LFOs are read once per cell and the delay moves in a straight line between.
 pub const CELL: u32 = 16;
 
-/// The range a rate is clamped to, in Hz: `ChorusSettings::rate_hz` and a [`Clock`]'s. A
+/// The range a sweep's rate is clamped to, in Hz, whether it free-runs or follows a [`Clock`]. A
 /// synced plugin that is stopped free-runs at its division's rate, which can pass 10 Hz.
 pub const CLOCK_RATE_RANGE: (f32, f32) = (0.01, 40.0);
 
-/// The main LFO's phase as an external tempo clock gives it: at the first frame of the frames
-/// rendered next, and its rate. See `Chorus::set_clock`.
+/// The sweep's phase as an external tempo clock gives it, for any modulated-delay effect: at the
+/// first frame of the frames rendered next, and its rate. The effect's `set_clock` takes it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clock {
     /// Cycles of the LFO at that frame (any value; its fraction counts).

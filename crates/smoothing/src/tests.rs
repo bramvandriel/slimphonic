@@ -150,6 +150,17 @@ fn a_retarget_mid_ramp_starts_from_the_current_value() {
 }
 
 #[test]
+fn retargeting_the_same_target_keeps_the_ramp_running() {
+    let mut ramp = LinearRamp::at_rest(0.0, 4);
+    ramp.retarget(1.0);
+    ramp.tick();
+    ramp.retarget(1.0);
+    assert_eq!(ramp.left(), 3);
+    ramp.retarget(0.0);
+    assert_eq!(ramp.left(), 4);
+}
+
+#[test]
 fn a_settled_ramp_holds_bit_exactly() {
     let mut ramp = LinearRamp::new(0.1);
     ramp.set_target(0.2, 3);

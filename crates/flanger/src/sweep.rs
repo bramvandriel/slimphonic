@@ -2,10 +2,15 @@
 //! line between readings, with every glide that shapes it counted in cells (so a block cut
 //! anywhere gives the same bits).
 
-use crate::{FlangerSettings, DEPTH_GLIDE_MS, MAX_MS, MIN_MS, SLOPE_SAMPLES};
+use crate::{FlangerSettings, BYPASS_HZ, DEPTH_GLIDE_MS, MAX_MS, MIN_MS, SLOPE_SAMPLES};
 use biquad::BiquadCoeffs;
 use smoothing::OnePoleSmoother;
 use sweep_clock::{Clock, ClockLine, CELL};
+
+/// The Low cut's glide target in log2 Hz; Off aims at [`BYPASS_HZ`].
+fn cutoff_log2(low_cut_hz: Option<f32>) -> f32 {
+    low_cut_hz.unwrap_or(BYPASS_HZ).log2()
+}
 
 /// A triangle of a phase in cycles, -1 to 1.
 fn triangle(cycles: f64) -> f32 {
@@ -49,7 +54,7 @@ impl Sweep {
             depth: glide(s.depth),
             width: glide(s.width),
             scale: glide((2.0 / s.rate_hz).min(1.0)),
-            cutoff: glide(s.low_cut_hz.unwrap_or(100.0).log2()),
+            cutoff: glide(cutoff_log2(s.low_cut_hz)),
             cutoff_applied: f32::NAN,
             phase: 0.0,
             clock: None,
@@ -70,14 +75,16 @@ impl Sweep {
         self.settings
     }
 
-    pub(crate) fn low_cut_on(&self) -> bool {
-        self.settings.low_cut_hz.is_some()
+    /// The high-pass is in the path: the Low cut is on, or Off but still gliding down to
+    /// [`BYPASS_HZ`], where it is left out bit for bit.
+    pub(crate) fn cut_active(&self) -> bool {
+        self.settings.low_cut_hz.is_some() || self.cutoff.value() != self.cutoff.target()
     }
 
     /// Before the first cell is read a change just sets the value; later it glides. A Low cut
-    /// that was Off has nothing to glide from and takes its value.
+    /// that was bypassed starts from [`BYPASS_HZ`] and glides up; Off glides back down to it.
     pub(crate) fn set(&mut self, s: FlangerSettings) {
-        let was_off = !self.low_cut_on();
+        let was_bypassed = !self.cut_active();
         self.settings = s;
         let glide = self.started;
         let aim = |sm: &mut OnePoleSmoother, v: f32, glide: bool| {
@@ -90,9 +97,10 @@ impl Sweep {
         aim(&mut self.manual, s.manual_ms.log2(), glide);
         aim(&mut self.depth, s.depth, glide);
         aim(&mut self.width, s.width, glide);
-        if let Some(fc) = s.low_cut_hz {
-            aim(&mut self.cutoff, fc.log2(), glide && !was_off);
+        if was_bypassed && glide {
+            self.cutoff.snap(BYPASS_HZ.log2());
         }
+        aim(&mut self.cutoff, cutoff_log2(s.low_cut_hz), glide);
     }
 
     /// The Low cut's section for the cutoff the glide stands at.
@@ -142,7 +150,7 @@ impl Sweep {
             return None;
         }
         self.read_cells();
-        let moved = self.low_cut_on() && self.cutoff.value() != self.cutoff_applied;
+        let moved = self.cut_active() && self.cutoff.value() != self.cutoff_applied;
         moved.then(|| self.cut_coeffs())
     }
 
@@ -155,9 +163,7 @@ impl Sweep {
         let slope = SLOPE_SAMPLES * CELL as f32 / (samples * std::f32::consts::LN_2);
         let m = self.manual.tick_rate_limited(slope);
         let (depth, width, scale) = (self.depth.tick(), self.width.tick(), self.scale.tick());
-        if self.low_cut_on() {
-            self.cutoff.tick();
-        }
+        self.cutoff.tick_arriving();
         // k keeps the swing symmetric in log delay and inside MIN_MS..MAX_MS.
         let ms = m.exp2();
         let k = (1.0 + 3.0 * depth).min(MAX_MS / ms).min(ms / MIN_MS);

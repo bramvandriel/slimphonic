@@ -32,7 +32,7 @@
 use delay_line::DelayLine;
 use mix_law::dry_wet_gains;
 use smoothing::LinearRamp;
-use sweep::{retarget, Sweep};
+use sweep::Sweep;
 pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE};
 
 mod sweep;
@@ -425,7 +425,7 @@ impl Chorus {
         } else {
             0.0
         };
-        retarget(&mut self.mix, target);
+        self.mix.retarget(target);
         let mut at = 0;
         while at < n {
             let idle = self.mix.target() == 0.0 && self.mix.settled();

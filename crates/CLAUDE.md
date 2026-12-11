@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 47 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 54 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -35,7 +35,7 @@ look, not one large file.
 | `crates/ducker/` | The wet-signal ducker the Reverb and the Delay share (`Ducker`, `DuckSettings`, the Duck Amount/Attack/Release ranges): a peak detector on the dry input sets the depth, Attack and Release move the gain linearly in dB. |
 | `crates/dynamics_core/` | Shared DSP core for Gate, Compressor and Limiter: gain computer (an infinite ratio is the Limiter's brick wall, `GainComputer::limiter`), level detector, envelope follower; the Limiter's `PeakHoldWindow` (minimum of the last N, a monotonic queue) and `MovingAverage` (fixed-point mean of the last N, never above the true mean), `MIN_GAIN_DB`. |
 | `crates/envelope/` | The one amplitude envelope every bundled instrument plays: an optional start delay (`AdsrParams::delay_secs`, `Stage::Delay`), then AHDSR; `envelope_curve` for the widgets. |
-| `crates/flanger/` | A stereo flanger, normal mode (Dattorro's feedback comb, `wet = (g + s) * hp(read)` so the notches are full at every Feedback): `Flanger::new(sample_rate)` (`with_headroom` for a longer line), `set(&FlangerSettings)` (Manual, Depth, Rate, Feedback, Low cut as `Option` with `None` a bit-exact bypass, Width, Mix; clamped), `set_clock`, `reset`, `process_stereo(l, r)` in place, `left_delay_ms`; the sweep is a triangle in log delay between Manual / k and Manual x k, read once per 16-frame cell, every glide counted in cells or frames so any block cut gives the same bits; `response(delay, feedback, low_cut, sample_rate, freq)` is the comb's `|H|` for a graph. Mix 0 is the input bit for bit. |
+| `crates/flanger/` | A stereo flanger, normal mode (Dattorro's feedback comb, `wet = (g + s) * hp(read)` so the notches are full at every Feedback): `Flanger::new(sample_rate)`, `set(&FlangerSettings)` (Manual, Depth, Rate, Feedback, Low cut as `Option` with `None` a bit-exact bypass, Width, Mix; clamped), `set_clock`, `reset`, `process_stereo(l, r)` in place, `left_delay_ms`; the sweep is a triangle in log delay between Manual / k and Manual x k, read once per 16-frame cell, every glide counted in cells or frames so any block cut gives the same bits; `response(delay, feedback, low_cut, sample_rate, freq)` is the comb's `|H|` for a graph. Mix 0 is the input bit for bit. |
 | `crates/fft/` | A minimal radix-2 Cooley-Tukey FFT for the EQ's spectrum analyzer and Linear Phase convolution. |
 | `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |
 | `crates/note_values/` | The tempo-synced note values (`LFO`, `CHORUS`, their `_LABELS`; `NoteValue::quarters(quarters_per_bar)`): label plus a length in quarters or in bars, slowest first; index-stable, saved by index or label. |

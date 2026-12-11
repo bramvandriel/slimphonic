@@ -156,6 +156,14 @@ impl LinearRamp {
         self.len = len;
     }
 
+    /// [`Self::set_target`] over the ramp's own length, unless it already heads for `target`
+    /// (so a caller that sets its knob every block does not restart the ramp).
+    pub fn retarget(&mut self, target: f32) {
+        if target != self.to {
+            self.set_target(target, self.len);
+        }
+    }
+
     /// Jumps to `value` and stays there, keeping the length.
     pub fn snap(&mut self, value: f32) {
         *self = Self::at_rest(value, self.len);

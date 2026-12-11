@@ -31,6 +31,9 @@ pub const MAX_MS: f32 = 20.0;
 pub const MANUAL_RANGE_MS: (f32, f32) = (0.1, 15.0);
 /// Low cut's range in Hz (below it: Off).
 pub const LOW_CUT_RANGE_HZ: (f32, f32) = (20.0, 1000.0);
+/// Low cut Off glides down to this cutoff and is bypassed there: so low, a bass note meets
+/// no audible step (a first-order high-pass leads a 100 Hz tone by 1 degree at 2 Hz).
+const BYPASS_HZ: f32 = 2.0;
 /// Rate's range in Hz.
 pub const RATE_RANGE_HZ: (f32, f32) = (0.02, 10.0);
 /// Feedback's limit as a fraction.
@@ -124,7 +127,6 @@ pub struct Flanger {
     sample_rate: f32,
     lines: [DelayLine; 2],
     hp: [Biquad; 2],
-    hp_on: bool,
     sweep: Sweep,
     feedback: OnePoleSmoother,
     /// The comb's polarity, ramped through 0 so a Feedback that crosses 0 passes through silence.
@@ -134,31 +136,25 @@ pub struct Flanger {
 
 impl Flanger {
     pub fn new(sample_rate: f32) -> Self {
-        Self::with_headroom(sample_rate, 0)
-    }
-
-    /// [`Self::new`] with `extra_samples` more in the lines, for a caller that reads further
-    /// back than the longest delay.
-    pub fn with_headroom(sample_rate: f32, extra_samples: usize) -> Self {
         let sample_rate = if sample_rate.is_finite() && sample_rate > 1.0 {
             sample_rate
         } else {
             48_000.0
         };
-        let capacity = (MAX_MS * 0.001 * sample_rate).ceil() as usize + MARGIN + extra_samples;
+        let capacity = (MAX_MS * 0.001 * sample_rate).ceil() as usize + MARGIN;
         let frames = |ms: f32| ((ms * 0.001 * sample_rate).round() as u32).max(1);
         let s = FlangerSettings::default();
         let mut f = Self {
             sample_rate,
             lines: [DelayLine::new(capacity), DelayLine::new(capacity)],
             hp: [Biquad::default(); 2],
-            hp_on: false,
             sweep: Sweep::new(sample_rate, s),
             feedback: OnePoleSmoother::new(s.feedback, FEEDBACK_GLIDE_MS, sample_rate),
             sign: LinearRamp::at_rest(1.0, frames(FEEDBACK_GLIDE_MS)),
             mix: LinearRamp::at_rest(0.0, frames(MIX_RAMP_MS)),
         };
         f.set(&s);
+        f.engage_low_cut();
         f
     }
 
@@ -167,18 +163,17 @@ impl Flanger {
     pub fn set(&mut self, settings: &FlangerSettings) {
         let s = settings.clamped();
         let glide = self.sweep.started();
+        let engage = s.low_cut_hz.is_some() && !self.sweep.cut_active();
         self.sweep.set(s);
         let sign = if s.feedback < 0.0 { -1.0 } else { 1.0 };
         if glide {
             self.feedback.set_target(s.feedback);
-            retarget(&mut self.sign, sign);
+            self.sign.retarget(sign);
         } else {
             self.feedback.snap(s.feedback);
             self.sign.snap(sign);
         }
-        retarget(&mut self.mix, s.mix);
-        let engage = s.low_cut_hz.is_some() && !self.hp_on;
-        self.hp_on = s.low_cut_hz.is_some();
+        self.mix.retarget(s.mix);
         if engage {
             self.engage_low_cut();
         }
@@ -216,7 +211,7 @@ impl Flanger {
         self.sign.snap(if s.feedback < 0.0 { -1.0 } else { 1.0 });
         self.mix.snap(0.0);
         self.mix.set_target(s.mix, self.mix.length());
-        if self.hp_on {
+        if self.sweep.cut_active() {
             self.engage_low_cut();
         }
     }
@@ -231,7 +226,7 @@ impl Flanger {
             let delays = self.sweep.delays();
             let [hp_l, hp_r] = &mut self.hp;
             let [line_l, line_r] = &mut self.lines;
-            let on = self.hp_on;
+            let on = self.sweep.cut_active();
             let wet_l = comb(line_l, on.then_some(hp_l), delays[0], *l, g, s);
             let wet_r = comb(line_r, on.then_some(hp_r), delays[1], *r, g, s);
             // Mix 0 leaves the input untouched: 0 * wet would turn a -0.0 into 0.0.
@@ -243,13 +238,6 @@ impl Flanger {
                 self.hp.iter_mut().for_each(|f| f.set_coeffs(coeffs));
             }
         }
-    }
-}
-
-/// Heads for `to` over the ramp's own length (nothing happens when it already does).
-fn retarget(ramp: &mut LinearRamp, to: f32) {
-    if to != ramp.target() {
-        ramp.set_target(to, ramp.length());
     }
 }
 

@@ -11,14 +11,6 @@ use sweep_clock::ClockLine;
 /// Delays in samples (a read position, so `1` is the sample just written): per side, per tap.
 type Delays = [[f32; MAX_TAPS]; 2];
 
-/// Heads for `to` from where the ramp is now, over its own length (nothing happens when it
-/// already does).
-pub(crate) fn retarget(ramp: &mut LinearRamp, to: f32) {
-    if to != ramp.target() {
-        ramp.set_target(to, ramp.length());
-    }
-}
-
 /// The clocks every layer reads in one cell: the main sweep's phase and the shimmer's, in cycles.
 struct Clocks {
     cycles: f64,
@@ -69,7 +61,7 @@ impl Layer {
     /// change found it (the first reading snaps).
     fn glided_depth(&mut self, target: f32) -> f32 {
         if self.ready {
-            retarget(&mut self.glide, target);
+            self.glide.retarget(target);
             self.glide.step();
         } else {
             self.glide = LinearRamp::at_rest(target, self.glide.length());
@@ -247,7 +239,7 @@ impl Sweep {
         }
         if known != Some(self.selected) {
             for (i, l) in self.layers.iter_mut().enumerate() {
-                retarget(&mut l.fade, if i == slot { 1.0 } else { 0.0 });
+                l.fade.retarget(if i == slot { 1.0 } else { 0.0 });
             }
             self.selected = slot;
             self.fading = true;
