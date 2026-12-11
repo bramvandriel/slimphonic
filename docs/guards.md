@@ -87,14 +87,15 @@ a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs`
   full: a plugin file next to a `src/ui/` file is normal plus the plugin's project runs.
   `--merge-check` treats plugin like full (the smoke song plays the committed `.clap`).
   `scripts/ritual.sh --self-test` checks these decisions without building (CI runs it; run it
-  after editing `tier_of_path`). **normal** (only `src/ui/`, `src/fonts.rs`, `src/theme.rs`,
+  after editing `tier_of_path`). **tests** (only app test files: `src/*tests.rs`, `src/*tests/*.rs`):
+  the app's test, clippy and fmt, no build, licences or smoke. **normal** (only `src/ui/`, `src/fonts.rs`, `src/theme.rs`,
   `assets/` except `assets/presets/`, `config/palette.json`): build, the whole test suite, stable
   clippy, fmt, licences; no smoke run. **full**: everything
   else, and any doubt (a git error, a merge or rebase under way), plus
   `--crate`/`--plugin` for each changed `crates/<x>` / `plugins/<x>`. The lower tiers are
   allow-lists in `tier_of_path`; extend them only on evidence. `--base <ref>` judges against <ref>, `--dry-run` prints the decision only. `--merge-check` (the managing session, on master
-  after a cherry-pick) takes the tier over `origin/master..HEAD` and runs the release build and
-  both smoke runs only when it is full.
+  after a cherry-pick) takes the tier over `origin/master..HEAD` and runs the build and both smoke
+  runs only when it is full or plugin, built with the fast profile (`[profile.fast]`), not release.
 - `--plugin <name>` / `--crate <path>`: that project's own test, clippy (warnings
   denied) and fmt, each from its own directory. A change in `plugins/` or `crates/` needs this
   as well as the app run: a lint the app build never sees (a dead field in the plugin) fails

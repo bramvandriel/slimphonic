@@ -254,7 +254,8 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   `--base <ref>` to check committed work. It picks a tier from the changed files and prints it, the deciding file and the
   steps: **docs** (`*.md`, `docs/`, `.claude/`) runs the source-reading audits; **plugin** (only
   files of a `crates/<x>` the app does not compile, or of a `plugins/<x>`) runs each project's own
-  ritual, the app tests that load the `.clap` files, no whole-app suite; **normal**
+  ritual, the app tests that load the `.clap` files, no whole-app suite; **tests** (only app test
+  files, `*tests.rs` or under a `*_tests/` folder: test, clippy, fmt, no build); **normal**
   (`src/ui/`, `fonts.rs`, `theme.rs`, `assets/` but presets, the palette) runs build, the
   whole test suite, clippy on stable, fmt and licences; **full** (every other path, and any
   doubt) is the whole ritual: build, test, clippy with warnings denied (stable only
@@ -262,6 +263,7 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   which plays a built-in song and prints one `[smoke]` line with the dropout counters, then
   `[smoke] shutdown done`), plus `--crate`/`--plugin` for each changed crate or plugin. Plain
   `scripts/ritual.sh` is still the full ritual. All of it clean before a change is done.
+  The managing session's `--merge-check` builds its smoke runs with the fast profile, not release.
   CI (`.github/workflows/ci.yml`, daily, also the `+1.99.1` clippy) runs the same for the app and for each
   `crates/*` and `plugins/*` project separately, with warnings denied
   through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, so a crate's own

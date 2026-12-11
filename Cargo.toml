@@ -148,7 +148,8 @@ codegen-units = 1
 # incremental builds, so a one-file change relinks in about 10 s instead of
 # about 380 s (power-saver, 2026-11-04). The audio code is just as
 # optimised inside each crate; only cross-crate inlining is lost. Release
-# builds, benchmarks and the ritual's smoke run stay on `release`.
+# builds, benchmarks and the full ritual's smoke run stay on `release`; the merge check's smoke
+# run uses this profile.
 [profile.fast]
 inherits = "release"
 lto = false

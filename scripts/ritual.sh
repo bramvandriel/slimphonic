@@ -47,6 +47,10 @@
 #                                                    changed too, licences; no app build beyond
 #                                                    that, no app clippy, no smoke. A crate the app
 #                                                    links, or a tree cargo cannot compute: full.
+#                                            tests   only app test files (src/*tests.rs, src/*tests/*.rs):
+#                                                    the app's test, clippy and fmt (no build, no
+#                                                    licences, no smoke); a changed crate or plugin
+#                                                    next to it adds its own run
 #                                            normal  only src/ui/, src/fonts.rs, src/theme.rs,
 #                                                    assets/ (not assets/presets/), config/palette.json:
 #                                                    build, the whole test suite, clippy on stable,
@@ -57,14 +61,15 @@
 #                                                    ritual, plus --crate/--plugin for each changed
 #                                                    crates/<x> or plugins/<x>. The lower tiers
 #                                                    are allow-lists: an unknown path is full.
-#                                          order docs < plugin < normal < full; the highest wins
+#                                          order docs < plugin < tests < normal < full; the highest wins
 #                                          --base <ref> judges against <ref>; --dry-run only
 #                                          prints the decision; --no-smoke applies as always
 #   scripts/ritual.sh --merge-check        the managing session's step on master after a
 #                                          cherry-pick: the tier over origin/master..HEAD; the
-#                                          release build and both smoke runs when it is full or
-#                                          plugin (the committed .clap is what the song plays),
-#                                          else a note and success (--dry-run applies)
+#                                          build and both smoke runs when it is full or plugin
+#                                          (the committed .clap is what the song plays), built with
+#                                          the fast profile (Cargo.toml [profile.fast]), not
+#                                          release; else a note and success (--dry-run applies)
 #   (every run but --merge-check and --smoke-only first fails on an untracked *.rs under a source
 #   folder: stage new files with `git add <file>` before the ritual)
 #   scripts/ritual.sh --self-test          decide_tier over fixed lists of changed paths,
@@ -87,6 +92,9 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SMOKE_SECS_TIMEOUT=30
 SMOKE_LOCK=/tmp/slimphonic-smoke.lock
+# The profile of the smoke runs' build: the full ritual keeps release; --merge-check switches to
+# fast (Cargo.toml [profile.fast]: no LTO, about 275 s faster per merge).
+SMOKE_PROFILE_ARGS=(--release)
 
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
@@ -330,6 +338,9 @@ tier_of_path() {
     case "$1" in
         assets/presets/*) echo full ;; # plugins load presets
         *.md | docs/* | .claude/* | LICENSE*) echo docs ;;
+        # An app test file: no production code changed, so only the app's tests, clippy and fmt.
+        # Before the src/ui arm: a test file under src/ui/ is still only a test change.
+        src/*tests.rs | src/*tests/*.rs) echo tests ;;
         src/ui/* | src/fonts.rs | src/theme.rs | assets/* | config/palette.json) echo normal ;;
         # A file inside one crate or plugin project (its .clap binary included): plugin, unless
         # decide_tier finds the crate in the app's dependency tree.
@@ -403,10 +414,10 @@ app_tree_crates() {
     [[ ${#APP_CRATES[@]} -gt 0 && -n "${APP_CRATES[0]}" ]]
 }
 
-# Sets TIER (docs, plugin, normal or full), DECIDER (the file that set it), FULL_FILES (every
+# Sets TIER (docs, plugin, tests, normal or full), DECIDER (the file that set it), FULL_FILES (every
 # changed file that needs full), PLUGIN_FILES (every changed file of a crate or plugin the app
-# does not compile) and HAS_DOCS. Order: docs < plugin < normal < full; the highest tier any
-# file needs wins. A plugin file next to a normal one gives normal: the whole app suite runs,
+# does not compile) and HAS_DOCS. Order: docs < plugin < tests < normal < full; the highest tier
+# any file needs wins. A plugin file next to a normal one gives normal: the whole app suite runs,
 # which includes every test the plugin tier would add, and the plugin's own project runs are
 # still added by add_changed_projects.
 decide_tier() {
@@ -431,24 +442,25 @@ decide_tier() {
                     if app_tree_crates; then tree=ok; else tree=failed; fi
                 fi
                 if [[ $tree == failed ]]; then
-                    r=4
+                    r=5
                     FULL_FILES+=("$f")
                     DECIDER="$f (the app's dependency tree is unavailable: failing safe)"
                 elif [[ " ${APP_CRATES[*]} " == *" $project "* ]]; then
-                    r=4
+                    r=5
                     FULL_FILES+=("$f")
                 else
                     r=2
                     PLUGIN_FILES+=("$f")
                 fi
                 ;;
-            normal) r=3 ;;
-            *) r=4; FULL_FILES+=("$f") ;;
+            tests) r=3 ;;
+            normal) r=4 ;;
+            *) r=5; FULL_FILES+=("$f") ;;
         esac
         if ((r > rank)); then
             rank=$r
-            [[ $r == 4 && $tree == failed ]] || DECIDER="$f"
-            case $r in 1) TIER=docs ;; 2) TIER=plugin ;; 3) TIER=normal ;; *) TIER=full ;; esac
+            [[ $r == 5 && $tree == failed ]] || DECIDER="$f"
+            case $r in 1) TIER=docs ;; 2) TIER=plugin ;; 3) TIER=tests ;; 4) TIER=normal ;; *) TIER=full ;; esac
         fi
     done
 }
@@ -515,6 +527,11 @@ self_test() {
     expect docs "" docs/x.md CLAUDE.md
     expect normal plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs src/ui/delay_ui.rs
     expect full plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs src/main.rs
+    expect tests "" src/app_clips/join_tests.rs
+    expect tests "" src/ui/tracks/central_panel_smoke_tests/take_rows.rs docs/x.md
+    expect normal "" src/app_clips/join_tests.rs src/ui/delay_ui.rs
+    expect full "" src/app_clips/join_tests.rs src/main.rs
+    expect tests plugins/slimphonic_chorus src/texts/tests.rs plugins/slimphonic_chorus/src/lib.rs
     expect full "" assets/presets/x
     expect full "" Cargo.lock
     expect full "" scripts/ritual.sh
@@ -602,7 +619,8 @@ if [[ $merge_check == 1 ]]; then
     decide_tier origin/master HEAD
     # A plugin-tier range keeps the smoke runs: the committed .clap is what the song plays.
     if [[ $TIER == full || $TIER == plugin ]]; then
-        announce "app release build, smoke (cpal), smoke (jack)"
+        SMOKE_PROFILE_ARGS=(--profile fast)
+        announce "app fast build, smoke (cpal), smoke (jack)"
         [[ $dry_run == 1 ]] && exit 0
         smoke_only=1
     else
@@ -619,6 +637,10 @@ elif [[ $auto == 1 ]]; then
     add_changed_projects
     case "$TIER" in
         docs) steps="docs audits (cargo test ${DOCS_AUDITS[*]})" ;;
+        tests)
+            steps="app test, clippy, fmt"
+            smoke=0
+            ;;
         plugin)
             steps="app tests that load the .clap files (cargo test ${PLUGIN_APP_TESTS[*]})"
             [[ $HAS_DOCS == 1 ]] && steps+=", docs audits"
@@ -674,7 +696,8 @@ step() {
 
 check_project() {
     local dir="$1" name="$2" with_build="$3"
-    [[ "$with_build" == 1 ]] && step "$name build" "$dir" cargo build --quiet
+    # The tests tier's app run skips the build: its cargo test compiles the same code.
+    [[ "$with_build" == 1 && "${TIER:-}" != tests ]] && step "$name build" "$dir" cargo build --quiet
     step "$name test" "$dir" cargo test --quiet
     step "$name clippy" "$dir" cargo clippy --quiet --all-targets -- -D warnings
     step "$name fmt" "$dir" cargo fmt --check
@@ -688,7 +711,7 @@ check_project() {
 smoke_backend() {
     local backend=$1 log t0
     log="$(mktemp "${TMPDIR:-/tmp}/slimphonic-smoke-$backend.XXXXXX.log")"
-    echo "== app smoke ($backend): SLIMPHONIC_SMOKE=1 SLIMPHONIC_BACKEND=$backend timeout $SMOKE_SECS_TIMEOUT cargo run --release (log: $log)"
+    echo "== app smoke ($backend): SLIMPHONIC_SMOKE=1 SLIMPHONIC_BACKEND=$backend timeout $SMOKE_SECS_TIMEOUT cargo run ${SMOKE_PROFILE_ARGS[*]} (log: $log)"
     # One smoke run at a time on the whole machine: each plays the song out
     # loud on the real device, and two rituals (two worktrees, or a worktree
     # and master) reaching this step together played two songs at once. The
@@ -702,7 +725,7 @@ smoke_backend() {
     # Redirected to a file, never piped: piping alongside `timeout` has
     # dropped buffered stdout.
     (cd "$REPO" && SLIMPHONIC_SMOKE=1 SLIMPHONIC_BACKEND="$backend" timeout "$SMOKE_SECS_TIMEOUT" \
-        cargo run --release --quiet >"$log" 2>&1)
+        cargo run "${SMOKE_PROFILE_ARGS[@]}" --quiet >"$log" 2>&1)
     local status=$?
     flock -u "$smoke_lock"
     exec {smoke_lock}>&-
@@ -726,7 +749,9 @@ smoke_backend() {
 
 smoke_run() {
     # Built first, so the 30 s go to playing, the plugin scan and shutdown.
-    step "app release build" "$REPO" cargo build --release --quiet
+    local label="app release build"
+    [[ "${SMOKE_PROFILE_ARGS[*]}" == "--profile fast" ]] && label="app fast build"
+    step "$label" "$REPO" cargo build "${SMOKE_PROFILE_ARGS[@]}" --quiet
     smoke_backend cpal
     smoke_backend jack
 }
@@ -742,7 +767,7 @@ elif [[ $run_app == 1 ]]; then
     check_project "$REPO" app 1
     [[ $smoke == 1 ]] && smoke_run
 fi
-if [[ $run_app == 1 || ( $auto == 1 && $TIER == plugin ) ]]; then
+if [[ ( $run_app == 1 && "${TIER:-}" != tests ) || ( $auto == 1 && $TIER == plugin ) ]]; then
     if command -v cargo-about >/dev/null 2>&1; then
         step "licences" "$REPO" licenses_check
     else
