@@ -36,7 +36,8 @@ use crate::ui::widgets::undo_redo_request;
 use crate::ui::widgets::{pick_drag_axis, DragAxis, PIXELS_PER_PAN_STEP};
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
-    draw_playhead, grid_snap_controls, preserve_zoom_across_resize, TimelineView, OVERSCROLL_BARS,
+    draw_playhead, grid_snap_controls, key_zoom_factor, preserve_zoom_across_resize,
+    zoom_span_around_centre, TimelineView, OVERSCROLL_BARS,
 };
 
 /// The notes one placement of another clip plays (song beats, as
@@ -3536,6 +3537,13 @@ pub fn draw_panel(
     );
     // Over the performance pane (a layer above) the wheel and the middle button are the pane's.
     let hovering_note_area = ui.rect_contains_pointer(note_area_rect);
+    if let Some(factor) =
+        key_zoom_factor(ui.ctx()).filter(|_| !ui.ctx().egui_wants_keyboard_input())
+    {
+        let (mut visible, min) = (*visible_bars * beats_per_bar_f, 0.5 * beats_per_bar_f);
+        zoom_span_around_centre(total_beats_val, min, factor, &mut visible, scroll_beats);
+        *visible_bars = visible / beats_per_bar_f;
+    }
     if hovering_note_area {
         apply_timeline_zoom(
             ui.ctx(),

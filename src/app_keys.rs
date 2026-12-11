@@ -83,9 +83,6 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
     ("Undo", &[]),
 ];
 
-/// Zoom step of Ctrl + / Ctrl -: the visible span shrinks or grows by this.
-const ZOOM_STEP: f32 = 1.25;
-
 impl SlimphonicApp {
     /// Every action key of the main window (`actions::ROWS`) and the keys that stay fixed
     /// (the tool keys, the arrows, Escape, A/B), once per frame.
@@ -189,11 +186,8 @@ impl SlimphonicApp {
         }
 
         // View.
-        if key(Action::ZoomIn) {
-            self.zoom_tracks(ZOOM_STEP);
-        }
-        if key(Action::ZoomOut) {
-            self.zoom_tracks(1.0 / ZOOM_STEP);
+        if let Some(factor) = crate::ui::key_zoom_factor(ctx) {
+            self.zoom_tracks(factor);
         }
         if key(Action::ResetView) {
             self.reset_view();
@@ -252,12 +246,10 @@ impl SlimphonicApp {
             self.song_length_bars(),
         ) * bar;
         let min = crate::ui::tracks::tracks_min_visible_bars(self.tempo_bpm, bar) * bar;
-        let visible = (self.tracks_view.tracks_visible_bars * bar).max(0.01);
-        let centre = self.tracks_view.tracks_scroll_beats + visible / 2.0;
-        let new_visible = (visible / factor).clamp(min, total.max(min));
-        self.tracks_view.tracks_scroll_beats =
-            (centre - new_visible / 2.0).clamp(0.0, (total - new_visible).max(0.0));
-        self.tracks_view.tracks_visible_bars = new_visible / bar;
+        let mut visible = (self.tracks_view.tracks_visible_bars * bar).max(0.01);
+        let scroll = &mut self.tracks_view.tracks_scroll_beats;
+        crate::ui::zoom_span_around_centre(total, min, factor, &mut visible, scroll);
+        self.tracks_view.tracks_visible_bars = visible / bar;
     }
 
     /// Reset view: the zoom and scroll of a fresh project and every track at
@@ -803,7 +795,7 @@ mod tests {
         app.add_track(InstrumentKind::Bus);
         let before = app.tracks_view.tracks_visible_bars;
         press(&mut app, &ctx, egui::Key::Plus, CTRL);
-        assert!((app.tracks_view.tracks_visible_bars - before / ZOOM_STEP).abs() < 1e-4);
+        assert!((app.tracks_view.tracks_visible_bars - before / 1.25).abs() < 1e-4);
         press(&mut app, &ctx, egui::Key::Minus, CTRL);
         assert!((app.tracks_view.tracks_visible_bars - before).abs() < 1e-4);
         for _ in 0..40 {
@@ -832,6 +824,32 @@ mod tests {
             crate::audio::TIMELINE_BARS as f32
         );
         assert_eq!(app.tracks_view.tracks_scroll_beats, 0.0);
+    }
+
+    #[test]
+    fn every_zoom_spelling_fires_and_one_in_then_one_out_returns_to_the_same_zoom() {
+        use egui::Key::{Equals, Minus, Num0, Plus};
+        // As winit sends them: a US Ctrl+Shift+= is Plus with Shift held.
+        let ins = [(Plus, CTRL), (Plus, CTRL_SHIFT), (Equals, CTRL)];
+        let outs = [(Minus, CTRL), (Minus, CTRL_SHIFT)];
+        let (mut app, ctx) = app();
+        app.add_track(InstrumentKind::Bus);
+        let before = app.tracks_view.tracks_visible_bars;
+        for (zoom_in, zoom_out) in ins.iter().flat_map(|i| outs.iter().map(move |o| (i, o))) {
+            press(&mut app, &ctx, zoom_in.0, zoom_in.1);
+            assert!(app.tracks_view.tracks_visible_bars < before, "{zoom_in:?}");
+            press(&mut app, &ctx, zoom_out.0, zoom_out.1);
+            assert!(
+                (app.tracks_view.tracks_visible_bars - before).abs() < 1e-4,
+                "{zoom_out:?}"
+            );
+        }
+        press(&mut app, &ctx, Plus, CTRL);
+        press(&mut app, &ctx, Num0, CTRL_SHIFT);
+        assert_eq!(
+            app.tracks_view.tracks_visible_bars,
+            crate::audio::TIMELINE_BARS as f32
+        );
     }
 
     #[test]

@@ -1759,3 +1759,30 @@ fn a_value_drag_writes_the_notes_only_when_the_value_changes() {
         assert_eq!(velocities(&clip)[0], 110);
     });
 }
+
+#[test]
+fn ctrl_plus_and_ctrl_minus_zoom_the_time_axis_one_step_and_back() {
+    let mut h = Harness::new();
+    let mut clip = MidiClip::new(1, "Zoom".to_string());
+    h.modifiers = egui::Modifiers::COMMAND;
+    // The layout takes a frame or two to settle after a zoom (a width change rescales it).
+    for _ in 0..3 {
+        h.frame(&mut clip, Vec::new());
+    }
+    let before = clip.visible_bars;
+    for (zoom_key, narrower) in [(egui::Key::Plus, true), (egui::Key::Minus, false)] {
+        let press = |pressed| egui::Event::Key {
+            key: zoom_key,
+            physical_key: Some(zoom_key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        h.frame(&mut clip, vec![press(true), press(false)]);
+        for _ in 0..2 {
+            h.frame(&mut clip, Vec::new());
+        }
+        assert_eq!(clip.visible_bars < before, narrower, "{zoom_key:?}");
+    }
+    assert!((clip.visible_bars - before).abs() < 1e-4);
+}

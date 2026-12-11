@@ -132,6 +132,35 @@ pub(crate) fn apply_span_zoom_gesture(
     *visible = new_visible;
 }
 
+/// How far one press of the zoom keys zooms: the visible span shrinks or grows by this.
+const KEY_ZOOM_STEP: f32 = 1.25;
+
+/// The factor the zoom-in / zoom-out keys ask for this frame (`visible / factor` is the new
+/// span), `None` when neither was pressed.
+pub(crate) fn key_zoom_factor(ctx: &egui::Context) -> Option<f32> {
+    use crate::actions::{pressed, Action};
+    if pressed(ctx, Action::ZoomIn) {
+        Some(KEY_ZOOM_STEP)
+    } else {
+        pressed(ctx, Action::ZoomOut).then_some(1.0 / KEY_ZOOM_STEP)
+    }
+}
+
+/// Zooms `(visible, scroll)` by `factor` around the view's centre, within `min_visible` and
+/// `total`.
+pub(crate) fn zoom_span_around_centre(
+    total: f32,
+    min_visible: f32,
+    factor: f32,
+    visible: &mut f32,
+    scroll: &mut f32,
+) {
+    let centre = *scroll + *visible / 2.0;
+    let new_visible = (*visible / factor).clamp(min_visible, total.max(min_visible));
+    *scroll = (centre - new_visible / 2.0).clamp(0.0, (total - new_visible).max(0.0));
+    *visible = new_visible;
+}
+
 /// Middle-mouse-drag panning, generalized the same way as
 /// [`apply_span_zoom_gesture`] — see this module's own doc comment.
 pub(crate) fn apply_span_pan_gesture(

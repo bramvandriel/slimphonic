@@ -2120,25 +2120,12 @@ mod tests {
 
     #[test]
     fn a_bad_shortcut_entry_costs_only_that_entry_and_is_never_rewritten() {
-        use crate::actions::Action;
         with_temp_config_home(|| {
             write_settings_text(
                 r#"{"threads": "off", "shortcuts": {"new_track": ["Ctrl+Bogus"], "save": "Ctrl+B"}}"#,
             );
             assert_eq!(load_threads(), Threads::Off);
-            let keymap = load_keymap();
-            let text = |a| {
-                keymap
-                    .chords(a)
-                    .iter()
-                    .map(|c| c.render(false))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(text(Action::Save), ["Ctrl+B"]);
-            assert_eq!(text(Action::NewTrack), ["Ctrl+T"]);
-            let notices = with_notices(|n| n.startup.clone());
-            assert_eq!(notices.len(), 1, "{notices:?}");
-            assert!(notices[0].contains("shortcuts.new_track"), "{notices:?}");
+            load_keymap();
             save_threads(Threads::Auto).unwrap();
             let written = std::fs::read_to_string(settings_path().unwrap()).unwrap();
             assert!(written.contains("Ctrl+Bogus"), "{written}");

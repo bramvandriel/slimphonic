@@ -5,7 +5,7 @@
 //! (Space, Escape, Enter, the arrows, the tool keys, backtick, Alt+S and the copy, cut and paste
 //! events), which `app_keys::FIXED_KEYS` lists by hand.
 
-use crate::computer_keyboard::is_note_key;
+use crate::computer_keyboard::{note_for_physical_key, KeyboardLayout};
 use eframe::egui::{self, Key};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -57,9 +57,9 @@ actions! {
     DeleteClips, "delete_clips", "Clips", "keys.delete_clips", ["Delete", "Backspace"];
     Split, "split", "Clips", "keys.split", ["Ctrl+E"];
     Quantize, "quantize", "Clips", "keys.quantize", ["Alt+Q", "Ctrl+U"];
-    ZoomIn, "zoom_in", "View", "keys.zoom_in", ["Ctrl+Plus", "Ctrl+Equals"];
-    ZoomOut, "zoom_out", "View", "keys.zoom_out", ["Ctrl+Minus"];
-    ResetView, "reset_view", "View", "keys.reset_view", ["Ctrl+0"];
+    ZoomIn, "zoom_in", "View", "keys.zoom_in", ["Ctrl+Plus", "Ctrl+Shift+Plus", "Ctrl+Equals"];
+    ZoomOut, "zoom_out", "View", "keys.zoom_out", ["Ctrl+Minus", "Ctrl+Shift+Minus"];
+    ResetView, "reset_view", "View", "keys.reset_view", ["Ctrl+0", "Ctrl+Shift+0"];
     GridFiner, "grid_finer", "View", "keys.grid_steps", ["Ctrl+1"];
     GridCoarser, "grid_coarser", "View", "keys.grid_steps", ["Ctrl+2"];
     GridTriplet, "grid_triplet", "View", "keys.grid_triplet", ["Ctrl+3"];
@@ -135,7 +135,9 @@ fn parse_chords(value: &serde_json::Value) -> Option<Vec<Chord>> {
         _ => return None,
     };
     let chords: Vec<Chord> = texts.into_iter().map(Chord::parse).collect::<Option<_>>()?;
-    let plays_a_note = |c: &Chord| !c.command && !c.alt && is_note_key(c.key);
+    let plays_a_note = |c: &Chord| {
+        !c.command && !c.alt && note_for_physical_key(c.key, KeyboardLayout::default()).is_some()
+    };
     (!chords.is_empty() && !chords.iter().any(plays_a_note)).then_some(chords)
 }
 
@@ -161,27 +163,24 @@ impl Keymap {
         for (id, value) in overrides.into_iter().flatten() {
             let found = ROWS.iter().position(|r| r.id == id);
             match found.zip(parse_chords(value)) {
-                Some((at, list)) => wanted.push((at, id, value, list)),
+                Some((at, list)) => {
+                    chords[at] = list;
+                    wanted.push((at, id, value));
+                }
                 None => crate::settings::report_invalid_value(
                     &format!("shortcuts.{id}"),
                     &value.to_string(),
                 ),
             }
         }
-        for (at, _, _, list) in &wanted {
-            chords[*at].clone_from(list);
-        }
-        let clashes = |at: usize, list: &[Chord]| {
+        let clashes = |at: usize| {
             chords
                 .iter()
                 .enumerate()
-                .any(|(i, held)| i != at && held.iter().any(|c| list.contains(c)))
+                .any(|(i, held)| i != at && held.iter().any(|c| chords[at].contains(c)))
         };
-        let lost: Vec<_> = wanted
-            .iter()
-            .filter(|(at, _, _, list)| clashes(*at, list))
-            .collect();
-        for (at, id, value, _) in lost {
+        let lost: Vec<_> = wanted.iter().filter(|(at, ..)| clashes(*at)).collect();
+        for (at, id, value) in lost {
             chords[*at].clone_from(&defaults[*at]);
             crate::settings::report_invalid_value(&format!("shortcuts.{id}"), &value.to_string());
         }
@@ -224,7 +223,6 @@ pub(crate) fn help_groups(
     fixed: crate::ui::ShortcutGroups,
 ) -> Vec<(S, Vec<(String, String)>)> {
     let keymap = keymap(ctx);
-    let owned = |(keys, what): &(S, S)| (keys.to_string(), what.to_string());
     let rows_of = |group: S| {
         let mut rows: Vec<(String, String)> = Vec::new();
         for row in ROWS.iter().filter(|r| r.group == group) {
@@ -243,12 +241,18 @@ pub(crate) fn help_groups(
         }
         rows
     };
-    let group = |(group, hand_written): &(S, &[(S, S)])| {
-        let mut rows = rows_of(group);
-        rows.extend(hand_written.iter().map(owned));
-        (*group, rows)
-    };
-    fixed.iter().map(group).collect()
+    fixed
+        .iter()
+        .map(|(group, hand_written)| {
+            let mut rows = rows_of(group);
+            rows.extend(
+                hand_written
+                    .iter()
+                    .map(|(k, w)| (k.to_string(), w.to_string())),
+            );
+            (*group, rows)
+        })
+        .collect()
 }
 
 #[cfg(test)]

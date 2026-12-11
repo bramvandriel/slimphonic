@@ -206,9 +206,11 @@ impl SlimphonicApp {
             // Delete/Backspace removes the selected placement, the same as
             // a right-click on it. Main window only (a piano roll's
             // own Delete acts on its notes), never while typing or dragging.
-            let main_keys = keys_free && !ctx.egui_wants_keyboard_input() && self.dragging.is_none();
-            let focused = ctx.input(|i| i.focused);
-            if main_keys && focused && crate::actions::pressed(ctx, crate::actions::Action::DeleteClips)
+            let main_keys = keys_free
+                && !ctx.egui_wants_keyboard_input()
+                && self.dragging.is_none()
+                && ctx.input(|i| i.focused);
+            if main_keys && crate::actions::pressed(ctx, crate::actions::Action::DeleteClips)
             {
                 // A selected section goes alone; clicking a clip or a track deselects it.
                 match self.sections.selected {
@@ -220,7 +222,7 @@ impl SlimphonicApp {
             }
             // Ctrl+D duplicates the selected placement right after itself
             // (a piano roll's own Ctrl+D acts on its notes in its window).
-            if main_keys && focused && crate::actions::pressed(ctx, crate::actions::Action::Duplicate)
+            if main_keys && crate::actions::pressed(ctx, crate::actions::Action::Duplicate)
             {
                 self.duplicate_selected_clip();
             }
