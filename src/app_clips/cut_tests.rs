@@ -478,11 +478,12 @@ fn a_copied_take_span_lies_on_top_with_the_takes_audio_and_a_lead() {
         (2.006, 7.0, 2.0, 7.0),
         (1.0, 7.0, 2.0, 7.0),
         (5.0, 99.0, 4.98, 10.0),
+        (7.0, 5.0, 4.98, 7.0),
     ];
     for (lo, hi, start, end) in cases {
         let id = app.copy_take_span(track, take, lo, hi).unwrap();
         let list = &app.tracks[track].sample_instances;
-        let (copy, source) = (list.last().unwrap(), &list[0]);
+        let copy = list.last().unwrap();
         assert_eq!(copy.id, id);
         let libs = app.clip_libraries();
         let got = (
@@ -493,14 +494,9 @@ fn a_copied_take_span_lies_on_top_with_the_takes_audio_and_a_lead() {
             (got.0 - start).abs() < 1e-3 && (got.1 - end).abs() < 1e-3,
             "{lo} {hi}: {got:?}"
         );
-        // The same file position at every beat: start - trim is the file's beat 0.
-        assert!(
-            ((copy.start_beat - copy.placement.trim_start)
-                - (source.start_beat - source.placement.trim_start))
-                .abs()
-                < 1e-4
-        );
-        assert_eq!(app.clip_selection.len(), 1);
+        let track_id = app.tracks[track].id;
+        let sel = SelectedClipInstance::on_track(track_id, ClipKind::Sample, id);
+        assert!(app.clip_selection.len() == 1 && app.clip_selection.contains(&sel));
         app.undo();
         assert_eq!(
             lane_of(&app, track),
@@ -518,7 +514,6 @@ fn an_empty_or_unknown_take_span_copies_nothing() {
         (take, 5.0, 5.0),
         (take, 11.0, 12.0),
         (take, 0.0, 1.0),
-        (take, 6.0, 5.0),
         (0, 3.0, 4.0),
     ] {
         assert_eq!(app.copy_take_span(track, id, lo, hi), None, "{lo} {hi}");

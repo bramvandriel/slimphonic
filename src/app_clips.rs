@@ -1068,7 +1068,8 @@ impl SlimphonicApp {
         let libs = self.clip_libraries();
         let start = whole.start_beat();
         let end = start + whole.drawn_length(&libs);
-        let (lo, hi) = (lo.max(start), hi.min(end));
+        // A range dragged right to left comes in swapped.
+        let (lo, hi) = (lo.min(hi).max(start), lo.max(hi).min(end));
         if hi <= lo {
             return None;
         }
