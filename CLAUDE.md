@@ -52,6 +52,8 @@ one area file your files belong to; do not read the rest of `docs/`.
 - `.claude/skills/consistency-review/SKILL.md` — the whole-codebase hunt for
   missing abstractions and things done in more than one way, every layer; reports
   effort/impact to Bram, never fixes.
+- `.claude/skills/feature-development/SKILL.md` — a new feature from Bram's ask to merged code:
+  the questions, the research (our code, other DAWs, users, audio practice), the plan's shape.
 - `.claude/skills/plan-review/SKILL.md` — how a plan in `plans/` is reviewed
   before it is built: Bram's six questions, the review lenses, folding findings in.
 - `README.md` and `CONTRIBUTING.md` are the short public-facing versions.
@@ -75,6 +77,7 @@ one area file your files belong to; do not read the rest of `docs/`.
 | Bundled CLAP plugins, the Arpeggiatore MIDI effect among them | `plugins/CLAUDE.md` (`plugins/slimphonic_triadic_synth/CLAUDE.md`) |
 | Any file directly in `src/`: its concept and its area document, one row per file | `docs/code-map.md` |
 | The before-commit ritual, `.clap` rebuilds | `scripts/ritual.sh --help` |
+| A new feature, from the ask to the plan and the close | `.claude/skills/feature-development/SKILL.md` |
 | Delegating to agents, worktrees, merging | `.claude/skills/subagents-manager/SKILL.md` |
 
 ## Tech stack
