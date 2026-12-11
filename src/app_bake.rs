@@ -695,7 +695,7 @@ impl SlimphonicApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app_state::new_id;
     use crate::audio_backend::fake::{FakeBackend, FakeDriver};
@@ -891,7 +891,7 @@ mod tests {
         }
     }
 
-    fn samples_of(path: &Path) -> Vec<f32> {
+    pub(crate) fn samples_of(path: &Path) -> Vec<f32> {
         audio::load_audio_file_resampled(path, 48_000)
             .unwrap()
             .samples

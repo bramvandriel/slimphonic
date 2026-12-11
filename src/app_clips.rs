@@ -536,6 +536,37 @@ pub(crate) struct ClipLibraries<'a> {
 /// The Status bar's answer to an operation that needs a clip a placement waits for.
 const NOT_THERE_YET: &str = "This clip is not there yet.";
 
+/// `samples` (interleaved stereo) as a 32-bit float WAV in the song's samples folder `dir`
+/// under `stem`, where a bake's file goes.
+fn store_joined_file(
+    dir: &std::path::Path,
+    stem: &str,
+    samples: &[f32],
+    rate: u32,
+) -> Result<std::path::PathBuf, String> {
+    let tmp = dir.join(format!("join-{}.wav", new_id()));
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| wav_writer::WavFile::create(&tmp, 2, rate))
+        .and_then(|mut f| {
+            f.append_samples(samples, &mut Vec::new())?;
+            f.flush_header()?;
+            f.sync()
+        });
+    let stored = written.and_then(|()| {
+        crate::project::store_sample(
+            dir,
+            stem,
+            &tmp,
+            crate::project::Place::Move,
+            crate::platform::fs::Durability::Synced,
+        )
+    });
+    stored.map(|s| s.path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
 impl ClipLibraries<'_> {
     /// `clip`'s own colour and whether the user picked it; `None` for a
     /// kind drawn in its track's colour (MIDI, Automation) or a missing clip.
@@ -1099,7 +1130,16 @@ impl SlimphonicApp {
     /// the stack position of the topmost of them. The old clips stay in the library. A refusal
     /// says why on the Status bar and changes nothing. No undo step.
     fn join_sample_instances(&mut self, track_idx: usize, ids: &[u64]) -> Option<u64> {
-        self.audio.as_ref()?;
+        let audio = self.audio.as_ref()?;
+        let (rate, generation) = (audio.sample_rate, audio.map_generation());
+        // A read-only song refuses before the render wait and the render.
+        let dir = match self.bake_dir() {
+            Ok(dir) => dir,
+            Err(refusal) => {
+                self.status.warn(refusal);
+                return None;
+            }
+        };
         let owner = LaneOwner::Track(track_idx);
         let map = self.played_map();
         let lo = {
@@ -1118,7 +1158,7 @@ impl SlimphonicApp {
                 .any(|(s, e)| s < hi && e > lo);
             if inside {
                 self.status
-                    .warn(crate::texts::text("status.join_select_all").to_string());
+                    .warn(crate::texts::text("tracks.join_select_all").to_string());
                 return None;
             }
             lo
@@ -1127,8 +1167,6 @@ impl SlimphonicApp {
             self.status.warn(note);
             return None;
         }
-        let audio = self.audio.as_ref()?;
-        let (rate, generation) = (audio.sample_rate, audio.map_generation());
         let lane = &self.tracks[track_idx].sample_instances;
         let top = lane.iter().rposition(|i| ids.contains(&i.id))?;
         let chosen: Vec<_> = lane
@@ -1136,13 +1174,6 @@ impl SlimphonicApp {
             .filter(|i| ids.contains(&i.id))
             .cloned()
             .collect();
-        // A clip not at its full render (still decoding) refuses without a word.
-        let schedule = self.clip_audio.schedule_for(
-            &chosen,
-            &self.sample_library,
-            &map,
-            (rate, generation, self.declick_clip_edges),
-        )?;
         let first = chosen
             .iter()
             .min_by(|a, b| a.start_beat.total_cmp(&b.start_beat))?;
@@ -1152,14 +1183,9 @@ impl SlimphonicApp {
             .find(|c| c.id == first.sample_id)?
             .name
             .clone();
-        let from = schedule.clips.iter().map(|c| c.clip.start_frame).min()?;
-        let to = schedule
-            .clips
-            .iter()
-            .map(|c| c.clip.start_frame + c.clip.len_frames)
-            .max()?;
-        let samples = crate::audio::render_clips(&schedule, &map, rate, from, (to - from) as usize);
-        let file = match self.store_joined_file(&format!("{name} joined"), &samples, rate) {
+        let samples = self.render_group(&chosen, &map, (rate, generation))?;
+        let stem = format!("{name} joined");
+        let file = match store_joined_file(&dir, &stem, &samples, rate) {
             Ok(file) => file,
             Err(e) => {
                 self.status.warn(e);
@@ -1180,39 +1206,42 @@ impl SlimphonicApp {
         for &id in ids {
             self.remove_clip_instance(&owner, ClipKind::Sample, id);
         }
+        // The song now plays the file; a take audition would reorder the lane under it.
+        let track_id = self.tracks[track_idx].id;
+        if (self.tracks_view.heard_take.as_ref()).is_some_and(|h| h.track_id == track_id) {
+            self.tracks_view.heard_take = None;
+        }
         Some(placed)
     }
 
-    /// `samples` (interleaved stereo) as a 32-bit float WAV in the song's samples folder under
-    /// `stem`, where a bake's file goes.
-    fn store_joined_file(
+    /// `chosen` (in lane order) mixed by the engine's clip player over their span: interleaved
+    /// stereo at `rate`. `None` while a clip has no full render.
+    pub(crate) fn render_group(
         &self,
-        stem: &str,
-        samples: &[f32],
-        rate: u32,
-    ) -> Result<std::path::PathBuf, String> {
-        let dir = self.bake_dir()?;
-        let tmp = dir.join(format!("join-{}.wav", new_id()));
-        let written = std::fs::create_dir_all(&dir)
-            .and_then(|()| wav_writer::WavFile::create(&tmp, 2, rate))
-            .and_then(|mut f| {
-                f.append_samples(samples, &mut Vec::new())?;
-                f.flush_header()?;
-                f.sync()
-            });
-        let stored = written.and_then(|()| {
-            crate::project::store_sample(
-                &dir,
-                stem,
-                &tmp,
-                crate::project::Place::Move,
-                crate::platform::fs::Durability::Synced,
-            )
-        });
-        stored.map(|s| s.path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })
+        chosen: &[crate::SampleClipInstance],
+        map: &crate::tempo_map::TempoMap,
+        (rate, generation): (u32, u64),
+    ) -> Option<Vec<f32>> {
+        let declick = self.declick_clip_edges;
+        let schedule = self.clip_audio.schedule_for(
+            chosen,
+            &self.sample_library,
+            map,
+            (rate, generation, declick),
+        )?;
+        let from = schedule.clips.iter().map(|c| c.clip.start_frame).min()?;
+        let to = schedule
+            .clips
+            .iter()
+            .map(|c| c.clip.start_frame + c.clip.len_frames)
+            .max()?;
+        Some(crate::audio::render_clips(
+            &schedule,
+            map,
+            rate,
+            from,
+            (to - from) as usize,
+        ))
     }
 
     /// Replaces `ids`, MIDI placements on track `track_idx`, by one placement of a new plain

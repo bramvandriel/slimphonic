@@ -28,9 +28,6 @@
     "correlation": "Correlation: +1 is mono, 0 is wide, below 0 cancels in mono",
     "scope": "Vectorscope: vertical is mono, a wide cloud is stereo, horizontal cancels in mono."
   },
-  "status": {
-    "join_select_all": "Join: select every clip inside the span"
-  },
   "transport": {
     "play": "Play (Space)",
     "pause": "Pause (Space)",
@@ -158,6 +155,7 @@
       "armed": "Listen does not work while a track is armed to record",
       "exporting": "Listen does not work while exporting"
     },
+    "join_select_all": "Join: select every clip inside the span",
     "add_group": "An empty group; or select tracks and press Ctrl+G",
     "add_reference": "A finished song to compare your mix against: outside the mix",
     "empty_lanes_hint": "Drop instruments, samples or clips here",

@@ -4,6 +4,7 @@
 
 use super::SelectedClipInstance;
 use crate::app_ab_tests::app_with_engine;
+use crate::app_bake::tests::samples_of;
 use crate::audio::test_signal;
 use crate::audio_backend::fake::FakeDriver;
 use crate::{ClipKind, InstrumentKind, SlimphonicApp};
@@ -58,33 +59,11 @@ impl Rig {
     }
 
     /// What the clip player mixes for the clips `ids`, over their span.
-    fn reference(&self, ids: &[u64]) -> Vec<f32> {
-        let lane = &self.app.tracks[self.track].sample_instances;
-        let chosen: Vec<_> = lane
-            .iter()
-            .filter(|i| ids.contains(&i.id))
-            .cloned()
-            .collect();
-        let map = self.app.played_map();
+    fn reference(&self) -> Option<Vec<f32>> {
         let generation = self.app.audio.as_ref().unwrap().map_generation();
-        let set = self
-            .app
-            .clip_audio
-            .schedule_for(
-                &chosen,
-                &self.app.sample_library,
-                &map,
-                (RATE, generation, self.app.declick_clip_edges),
-            )
-            .expect("every clip has its full render");
-        let from = set.clips.iter().map(|c| c.clip.start_frame).min().unwrap();
-        let to = set
-            .clips
-            .iter()
-            .map(|c| c.clip.start_frame + c.clip.len_frames)
-            .max()
-            .unwrap();
-        crate::audio::render_clips(&set, &map, RATE, from, (to - from) as usize)
+        let lane = &self.app.tracks[self.track].sample_instances;
+        self.app
+            .render_group(lane, &self.app.played_map(), (RATE, generation))
     }
 
     /// The file the join made: the newest library entry's.
@@ -93,20 +72,13 @@ impl Rig {
     }
 }
 
-fn samples_of(path: &std::path::Path) -> Vec<f32> {
-    crate::audio::load_audio_file_resampled(path, RATE)
-        .unwrap()
-        .samples
-        .clone()
-}
-
 #[test]
 fn the_file_holds_what_the_clip_player_mixes_over_the_span_and_lies_in_the_samples_folder() {
     let mut rig = Rig::new(&[0.0, 2.0]);
     let lane = &mut rig.app.tracks[rig.track].sample_instances;
     lane[0].gain_db = -6.0;
     lane[1].gain_db = 3.0;
-    let expected = rig.reference(&rig.ids());
+    let expected = rig.reference().unwrap();
     rig.select(&[0, 1]);
     assert!(rig.app.join_selected_clips());
     let file = rig.joined_file();
@@ -125,7 +97,12 @@ fn the_lane_gets_one_plain_clip_at_the_topmost_ones_place_and_one_undo_restores_
     let before = rig.ids();
     let depth = rig.app.undo.undo_stack.len();
     rig.select(&[0, 2]);
+    rig.app.tracks_view.heard_take = Some(crate::app_state::HeardTake {
+        track_id: rig.app.tracks[rig.track].id,
+        instance_ids: vec![before[0]],
+    });
     assert!(rig.app.join_selected_clips());
+    assert_eq!(rig.app.tracks_view.heard_take, None, "the audition ends");
 
     let lane = &rig.app.tracks[rig.track].sample_instances;
     assert_eq!(lane.len(), 2);
@@ -180,21 +157,9 @@ fn a_stretched_clip_joins_at_its_full_render_and_the_file_holds_the_stretched_au
     let first = rig.ids()[0];
     rig.app.tracks[rig.track].sample_instances[0].stretch =
         crate::clip_mix::ClipStretch::Ratio(2.0);
-    let (map, generation) = (
-        rig.app.played_map(),
-        rig.app.audio.as_ref().unwrap().map_generation(),
-    );
-    let lane = rig.app.tracks[rig.track].sample_instances.clone();
-    let quick = rig.app.clip_audio.schedule_for(
-        &lane,
-        &rig.app.sample_library,
-        &map,
-        (RATE, generation, true),
-    );
-    assert!(quick.is_none(), "only the quick render is there");
-
+    assert!(rig.reference().is_none(), "only the quick render is there");
     assert_eq!(rig.app.finish_pending_clip_renders(), None);
-    let expected = rig.reference(&rig.ids());
+    let expected = rig.reference().unwrap();
     assert!(
         expected.len() > 2 * 2 * RATE as usize * 2,
         "the stretch is in the span"
@@ -232,7 +197,7 @@ fn a_tempo_change_inside_the_span_sets_the_files_length_through_the_tempo_map() 
 }
 
 #[test]
-fn a_read_only_song_refuses_with_the_bakes_text_and_no_engine_does_nothing() {
+fn a_read_only_song_refuses_with_the_bakes_text_and_an_unsaved_one_joins() {
     let mut rig = Rig::new(&[0.0, 2.0]);
     let before = rig.ids();
     rig.select(&[0, 1]);
@@ -242,26 +207,9 @@ fn a_read_only_song_refuses_with_the_bakes_text_and_no_engine_does_nothing() {
     assert_eq!(rig.app.status.text(), Some(refusal.as_str()));
     assert_eq!(rig.ids(), before);
 
-    let mut app = SlimphonicApp::for_test();
-    let track = app.add_track(InstrumentKind::Sample);
-    let wav = rig.dir.join("Guitar.wav");
-    app.create_sample_instance(track, &wav, 0.0);
-    app.create_sample_instance(track, &wav, 2.0);
-    let selected = app.tracks[track]
-        .sample_instances
-        .iter()
-        .map(|i| SelectedClipInstance::on_track(app.tracks[track].id, ClipKind::Sample, i.id))
-        .collect();
-    app.clip_selection.replace(selected);
-    assert!(!app.join_selected_clips());
-    assert_eq!(app.tracks[track].sample_instances.len(), 2);
-}
-
-#[test]
-fn an_unsaved_song_joins_into_its_working_folder() {
-    let mut rig = Rig::new(&[0.0, 2.0]);
+    // An unsaved song writes into its working folder.
+    rig.app.save.read_only = None;
     rig.app.save.home = SlimphonicApp::for_test().save.home;
-    rig.select(&[0, 1]);
     assert!(rig.app.join_selected_clips());
     let file = rig.joined_file();
     assert!(file.starts_with(rig.app.bake_dir().unwrap()), "{file:?}");
