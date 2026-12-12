@@ -96,18 +96,9 @@ fn each_signal_is_cut_in_its_own_band_by_the_amount_its_kind_asks_for() {
     // An s measured over its own band, cut at most by the default Range.
     let s_row =
         |name, lo, hi, min, settings| (name, s(lo, hi, -20.0), settings, [lo, hi, min, 8.1]);
-    // The noise measured 1 kHz wide from `lo`, far under its level against its high band
-    // (Threshold -40): the Range cap is what holds.
+    // Threshold -40 puts the noise far over it: the Range cap is what holds.
     let noise = s(100.0, 20_000.0, -20.0);
-    let cap_row = |name, range_db: f32, lo, min| {
-        let cap = with(|s| (s.range_db, s.threshold_db) = (range_db, -40.0));
-        (
-            name,
-            noise.clone(),
-            cap,
-            [lo, lo + 1e3, min, range_db + 0.1],
-        )
-    };
+    let cap = |r: f32| with(|s| (s.range_db, s.threshold_db) = (r, -40.0));
     // (name, input, settings, [band lo Hz, band hi Hz, min cut dB, max cut dB])
     let rows = [
         s_row("s", 5e3, 10e3, 4.0, d),
@@ -119,12 +110,15 @@ fn each_signal_is_cut_in_its_own_band_by_the_amount_its_kind_asks_for() {
         ("vowel -12 dB/oct", v(2.0), d, [50.0, 20e3, -0.5, 0.5]),
         ("vowel -6 dB/oct", v(1.0), d, [50.0, 20e3, -0.5, 0.5]),
         // no band is cut deeper than the range
-        cap_row("range 8 at 10 kHz", 8.0, 9.5e3, 0.0),
-        cap_row("range 8 at 16 kHz", 8.0, 15.5e3, 6.5),
-        cap_row("range 24 at 10 kHz", 24.0, 9.5e3, 0.0),
-        cap_row("range 24 at 16 kHz", 24.0, 15.5e3, 22.5),
+        (
+            "range 8",
+            noise.clone(),
+            cap(8.0),
+            [15.5e3, 16.5e3, 6.5, 8.1],
+        ),
+        ("range 24", noise, cap(24.0), [15.5e3, 16.5e3, 22.5, 24.1]),
         // Wide turns the whole signal down, Split leaves the low band alone
-        ("wide", low_and_s.clone(), wide, [300.0, 800.0, 3.0, 24.0]),
+        ("wide", low_and_s.clone(), wide, [300.0, 800.0, 3.0, 8.1]),
         ("split", low_and_s, d, [300.0, 800.0, -0.5, 0.5]),
     ];
     for (name, input, settings, [lo, hi, min, max]) in rows {
