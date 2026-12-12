@@ -21,20 +21,22 @@ fn the_panel_names_every_pane_and_control() {
         draw_panel_contents(ui, &c, 1, None);
     });
     for label in [
-        "SWEEP", "FEEDBACK", "OUT", "Manual", "Depth", "Rate", "Free", "Sync", "Feedback",
-        "Low cut", "Width", "Tape", "Mix",
+        "SWEEP",
+        "FEEDBACK",
+        "OUT",
+        "Manual",
+        "Depth",
+        "Rate",
+        "Free",
+        "Sync",
+        "Feedback",
+        "Low cut",
+        "Width",
+        "Tape",
+        "Mix",
+        "Env",
+        "Env release",
     ] {
-        assert!(texts.iter().any(|t| t == label), "{label} in {texts:?}");
-    }
-}
-
-#[test]
-fn the_sweep_pane_has_env_and_env_release() {
-    let c = probe_controls();
-    let texts = painted_texts(|ui| {
-        draw_panel_contents(ui, &c, 1, None);
-    });
-    for label in ["Env", "Env release"] {
         assert!(texts.iter().any(|t| t == label), "{label} in {texts:?}");
     }
 }

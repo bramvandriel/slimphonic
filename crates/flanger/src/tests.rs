@@ -271,6 +271,8 @@ fn render_cut(input: &[f32], sizes: &[usize]) -> Vec<f32> {
         feedback: 0.8,
         depth: 1.0,
         width: 1.0,
+        env: 0.8,
+        env_release_ms: 40.0,
         ..FlangerSettings::default()
     };
     let second = FlangerSettings {
@@ -687,38 +689,32 @@ fn env_delays(env: f32, level: f32, frames: usize) -> Vec<f32> {
 }
 
 #[test]
-fn env_moves_the_notches_up_or_down_and_zero_is_bit_identical() {
+fn env_moves_the_notches_up_or_down_no_faster_than_env_slope_and_zero_is_bit_identical() {
     // Manual is 2 ms: a loud input at full Env moves it two octaves, shorter (higher notches)
     // for a positive Env.
-    for (env, level, want_ms) in [
-        (1.0, 1.0, 0.5),
-        (-1.0, 1.0, 8.0),
-        (1.0, 0.0, 2.0),
-        (-1.0, 0.0, 2.0),
-        (0.0, 1.0, 2.0),
-    ] {
-        let ms = env_delays(env, level, 6000).pop().unwrap() * 1000.0 / SR;
-        assert!((ms / want_ms - 1.0).abs() < 0.03, "{env} {level}: {ms}");
+    let (up, down) = (env_delays(1.0, 1.0, 6000), env_delays(-1.0, 1.0, 6000));
+    for (delays, want_ms) in [(&up, 0.5), (&down, 8.0)] {
+        let ms = delays.last().unwrap() * 1000.0 / SR;
+        assert!((ms / want_ms - 1.0).abs() < 0.03, "{ms}");
     }
+    for env in [1.0, -1.0] {
+        let ms = env_delays(env, 0.0, 6000).pop().unwrap() * 1000.0 / SR;
+        assert!((ms / 2.0 - 1.0).abs() < 0.03, "{env}: {ms}");
+    }
+    let worst = up
+        .windows(2)
+        .chain(down.windows(2))
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(worst > 0.1 && worst < 0.1212, "{worst}");
+    // Two octaves up from 2 ms (96 samples to 24) take about 12.5 ms.
+    let arrival = up.iter().position(|d| *d < 24.5).unwrap() as f32 / SR;
+    assert!((0.012..0.016).contains(&arrival), "{arrival}");
+    let arrival = down.iter().position(|d| *d > 383.0).unwrap() as f32 / SR;
+    assert!((0.048..0.062).contains(&arrival), "{arrival}");
     let (loud, quiet) = (env_delays(0.0, 1.0, 3000), env_delays(0.0, 0.0, 3000));
     assert!(loud
         .iter()
         .zip(&quiet)
         .all(|(a, b)| a.to_bits() == b.to_bits()));
-}
-
-#[test]
-fn env_moves_no_faster_than_env_slope() {
-    let delays = env_delays(1.0, 1.0, 3000);
-    let worst = delays
-        .windows(2)
-        .map(|w| (w[1] - w[0]).abs())
-        .fold(0.0, f32::max);
-    assert!(worst > 0.1 && worst < ENV_SLOPE_SAMPLES * 1.01, "{worst}");
-    // Two octaves up from 2 ms (96 samples to 24) take about 12.5 ms.
-    let arrival = delays.iter().position(|d| *d < 24.5).unwrap() as f32 / SR;
-    assert!((0.012..0.016).contains(&arrival), "{arrival}");
-    let down = env_delays(-1.0, 1.0, 6000);
-    let arrival = down.iter().position(|d| *d > 383.0).unwrap() as f32 / SR;
-    assert!((0.048..0.062).contains(&arrival), "{arrival}");
 }

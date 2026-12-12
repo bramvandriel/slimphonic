@@ -356,37 +356,24 @@ fn the_reported_tail_covers_the_ring_out() {
     );
 }
 
-/// Env moves the sweep's centre up to two octaves, so the longest delay and the tail grow with
-/// its size, whichever way it points, and the ring-out still ends inside the tail.
+/// Env moves the sweep's centre up to two octaves, whichever way it points, so Manual 2 ms at
+/// Env +-100 reports the tail of Manual 8 ms at Env 0.
 #[test]
-fn the_tail_covers_the_env_reach() {
-    let tail_at = |env: f64| {
+fn the_tail_counts_the_env_reach_as_manual_two_octaves_longer() {
+    let tail_at = |manual: f64, env: f64| {
         let p = plugin();
-        let frames = 10 * SR as usize;
-        let mut x = vec![0.0f32; frames];
-        x[0] = 1.0;
         let values = [
             (PARAM_FEEDBACK, 95.0),
-            (PARAM_MANUAL, 2.0),
+            (PARAM_MANUAL, manual),
             (PARAM_DEPTH, 100.0),
             (PARAM_ENV, env),
         ];
-        let out = render(&p, &x, &at_start(&values), &every(512, frames));
-        let tail = unsafe { (p.extension::<ClapPluginTail>(CLAP_EXT_TAIL).unwrap().get)(p.ptr()) };
-        let last = out
-            .iter()
-            .rposition(|s| s.abs() > clap_plugin_support::QUIET_PEAK)
-            .expect("something is heard");
-        assert!(
-            last < tail as usize,
-            "Env {env}: heard to {last}, tail {tail}"
-        );
-        tail
+        render(&p, &[0.0; 512], &at_start(&values), &[]);
+        unsafe { (p.extension::<ClapPluginTail>(CLAP_EXT_TAIL).unwrap().get)(p.ptr()) }
     };
-    let none = tail_at(0.0);
-    for env in [100.0, -100.0] {
-        assert!(tail_at(env) > none, "Env {env}");
-    }
+    let longer = tail_at(8.0, 0.0);
+    assert_eq!(tail_at(2.0, 100.0), longer);
+    assert_eq!(tail_at(2.0, -100.0), longer);
 }
 
 /// What a host's sleep skips (a silent stretch past the tail) leaves the same sound as never

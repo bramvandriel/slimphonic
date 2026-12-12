@@ -172,8 +172,10 @@ impl Sweep {
         let sr = self.sample_rate;
         let (depth, scale) = (cell.depth, cell.scale);
         let samples = self.manual.value().exp2() * sr * 0.001;
-        // The delay may move 0.03 samples per sample at most: a pitch within 50 cents.
-        let slope = SLOPE_SAMPLES * CELL as f32 / (samples * std::f32::consts::LN_2);
+        // The delay may move 0.03 samples per sample at most: a pitch within 50 cents. Env's
+        // offset scales the real delay by 2^env_oct, so Manual's step is counted at that size.
+        let slope =
+            SLOPE_SAMPLES * CELL as f32 / (samples * self.env_oct.exp2() * std::f32::consts::LN_2);
         let m = self.manual.tick_rate_limited(slope);
         self.cutoff.tick_arriving();
         let m = self.with_env(m, -cell.offset_oct);

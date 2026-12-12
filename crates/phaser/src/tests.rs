@@ -269,6 +269,8 @@ fn render_cut(input: &[f32], sizes: &[usize]) -> Vec<f32> {
         width: 1.0,
         rate_hz: 3.0,
         feedback: 0.7,
+        env: 0.8,
+        env_release_ms: 40.0,
         ..PhaserSettings::default()
     };
     let second = PhaserSettings {

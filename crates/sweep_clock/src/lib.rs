@@ -76,15 +76,14 @@ impl ClockLine {
 
 /// How far Env 1 moves the sweep at a full-scale input, in octaves.
 pub const ENV_REACH_OCT: f32 = 2.0;
-/// The level that reads 0 on [`Follower`]'s scale, in dBFS (0 dBFS reads 1).
-const FOLLOWER_FLOOR_DB: f32 = -48.0;
+/// The level that reads 0 on [`Follower`]'s scale (0 dBFS reads 1), -48 dBFS.
+const FLOOR: f32 = 0.003_981_072;
 const FOLLOWER_ATTACK_MS: f32 = 5.0;
 
 /// The level of the input as a sweep reads it: the running peak of both channels, taken once
 /// per [`CELL`] (its state kept across calls, so any block cut gives the same bits), rising with
 /// a 5 ms time constant and falling with the release.
 pub struct Follower {
-    cells_per_s: f32,
     attack: f32,
     release: f32,
     level: f32,
@@ -96,22 +95,15 @@ impl Follower {
     pub fn new(sample_rate: f32, release_ms: f32) -> Self {
         let cells_per_s = sample_rate / CELL as f32;
         Self {
-            cells_per_s,
             attack: smoothing::one_pole_coeff(FOLLOWER_ATTACK_MS, cells_per_s),
             release: smoothing::one_pole_coeff(release_ms, cells_per_s),
-            level: Self::floor(),
+            level: FLOOR,
             peak: 0.0,
         }
     }
 
-    fn floor() -> f32 {
-        // Not `decibel`: a new dependency of this crate would change the lock file of every
-        // plugin that links it.
-        10f32.powf(FOLLOWER_FLOOR_DB / 20.0)
-    }
-
-    pub fn set_release_ms(&mut self, release_ms: f32) {
-        self.release = smoothing::one_pole_coeff(release_ms, self.cells_per_s);
+    pub fn set_release_ms(&mut self, release_ms: f32, cells_per_s: f32) {
+        self.release = smoothing::one_pole_coeff(release_ms, cells_per_s);
     }
 
     /// One frame of both channels (a NaN is ignored; callers pass finite samples).
@@ -121,7 +113,7 @@ impl Follower {
 
     /// Back to the floor, as after silence.
     pub fn reset(&mut self) {
-        (self.level, self.peak) = (Self::floor(), 0.0);
+        (self.level, self.peak) = (FLOOR, 0.0);
     }
 
     /// The cell's reading: 0 at -48 dBFS, 1 at 0 dBFS, linear in dB between.
@@ -131,9 +123,9 @@ impl Follower {
         } else {
             self.release
         };
-        self.level = (self.peak + coeff * (self.level - self.peak)).max(Self::floor());
+        self.level = (self.peak + coeff * (self.level - self.peak)).max(FLOOR);
         self.peak = 0.0;
-        1.0 + 20.0 * self.level.min(1.0).log10() / -FOLLOWER_FLOOR_DB
+        1.0 + 20.0 * self.level.min(1.0).log10() / 48.0
     }
 }
 
@@ -210,7 +202,8 @@ impl LogSweep {
     /// Before the first cell is read a change just sets the value; later it glides.
     pub fn set(&mut self, (depth, width, rate_hz): (f32, f32, f32), (env, release_ms): (f32, f32)) {
         self.rate_hz = rate_hz;
-        self.follower.set_release_ms(release_ms);
+        self.follower
+            .set_release_ms(release_ms, self.sample_rate / CELL as f32);
         for (sm, v) in [
             (&mut self.depth, depth),
             (&mut self.width, width),
@@ -309,7 +302,7 @@ impl LogSweep {
             None => (self.phase + rate as f64 * CELL as f64 / sr as f64).rem_euclid(1.0),
         };
         self.pos = 0;
-        let offset_oct = self.env.tick() * self.follower.cell() * ENV_REACH_OCT;
+        let offset_oct = self.env.tick_arriving() * self.follower.cell() * ENV_REACH_OCT;
         Cell {
             depth,
             scale,

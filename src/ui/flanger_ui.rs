@@ -225,14 +225,15 @@ pub(super) fn draw_sweep_pane(
     titled_pane(ui, "Sweep", min_height, None, |ui| {
         let column = l_knob_column_width();
         let gap = ui.spacing().item_spacing.x;
-        graph(ui, 3.0 * column + 2.0 * gap);
+        let cols = first_row.len() as f32 + 1.0;
+        graph(ui, cols * column + (cols - 1.0) * gap);
         let (Some(sync), Some(rate), Some(division)) =
             (find(c, "Sync"), find(c, "Rate"), find(c, "Rate Division"))
         else {
             return;
         };
         ui.horizontal(|ui| {
-            ui.add_space(2.0 * (column + gap));
+            ui.add_space(first_row.len() as f32 * (column + gap));
             sync_pills(ui, sync, column);
         });
         let synced = sync.value.get() >= 0.5;
