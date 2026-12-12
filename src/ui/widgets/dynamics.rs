@@ -1022,7 +1022,8 @@ pub(crate) fn dynamics_graph(
     };
     let (changed, graph_rect) = transfer_curve_graph(
         ui,
-        egui::Id::new((salt, "graph")),
+        // Per view: the box and an open editor window each keep their own grabbed handle.
+        egui::Id::new((salt, "graph")).with(ui.id()),
         graph.size,
         &mut computer,
         graph.db_range.clone(),

@@ -408,7 +408,7 @@ fn draw_cycle_view(
         let mut wave: CycleWaveform = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
         let buckets = (plot.width().round() as usize).max(1);
         let slice = tap.read_since(wave.last_stamp(), effects::SPECTRUM_RING_CAPACITY);
-        if !slice.pre.is_empty() {
+        if slice.newest_stamp > wave.last_stamp() {
             crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
         }
         wave.advance(buckets, &slice, reading);
