@@ -14,5 +14,4 @@ smoothing = { path = "../smoothing" }
 sweep_clock = { path = "../sweep_clock" }
 
 [dev-dependencies]
-flanger = { path = "../flanger" }
 xorshift = { path = "../xorshift" }

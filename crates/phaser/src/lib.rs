@@ -1,16 +1,9 @@
-//! A stereo phaser: a chain of N first-order all-passes (TPT form) swept as a triangle in the
-//! logarithm of their frequency, with feedback solved without a unit delay.
-//!
-//! Per channel, `u = x + fb * H(A(u))` is solved in closed form: `A(u) = a^N * u + S` is linear
-//! in `u` at one instant (`a` the stage's gain, `S` the chain's answer to zero input), so there
-//! is no fictitious sample and the notches do not detune. `H` is a 60 Hz high-pass in the loop
-//! for `fb > 0` only (the bass peak sits where `A = +1`). Only the loop term is soft-clipped.
-//! The output is `(1-m) d + m A(u)` with `d = x + min(2m, 1) (u - x)`: at Mix 50 it is
-//! `0.5 (u + A(u))`, whose notches are full and fixed at every Feedback ([`response`]).
-//!
-//! The sweep is `sweep_clock::LogSweep`'s: one `exp2` and one `tan` per channel and 16-frame
-//! cell, the all-pass gain interpolated in a line between cells, every glide counted in cells or
-//! frames so a block cut anywhere gives the same bits. Real-time safe: nothing allocates.
+//! A stereo phaser: N first-order all-passes (TPT) swept as a triangle in log frequency.
+//! The loop `u = x + fb * H(A(u))` is solved in closed form (`A(u)` is linear in `u` at one
+//! instant), so the notches do not detune; `H` is a 60 Hz high-pass for `fb > 0` only.
+//! At Mix 50 the notches are full and fixed at every Feedback ([`response`]).
+//! The sweep is `sweep_clock::LogSweep`'s, so a block cut anywhere gives the same bits.
+//! Real-time safe: nothing allocates.
 
 use smoothing::{LinearRamp, OnePoleSmoother};
 use sweep_clock::{Cell, LogSweep};
@@ -47,7 +40,8 @@ pub struct PhaserSettings {
     pub depth: f32,
     /// Free sweep rate in Hz ([`CLOCK_RATE_RANGE`]); a [`Clock`] overrides it.
     pub rate_hz: f32,
-    /// 2, 4, .. 12; an odd number or one out of range goes to the nearest allowed.
+    /// 2, 4, .. 12; an odd number rounds up to even, one out of range is clamped. (The plugin's
+    /// choice index `i` maps to `2 (i + 1)`.)
     pub stages: usize,
     /// -0.9..0.9.
     pub feedback: f32,
@@ -62,7 +56,7 @@ impl Default for PhaserSettings {
         Self {
             centre_hz: 700.0,
             depth: 0.6,
-            rate_hz: 0.25,
+            rate_hz: 0.5,
             stages: 4,
             feedback: 0.35,
             width: 0.5,
@@ -153,6 +147,8 @@ impl Channel {
 /// A stereo phaser. See the crate docs.
 pub struct Phaser {
     sample_rate: f32,
+    /// The highest centre of any stage, log2 Hz: 16 kHz, or 0.45 of the sample rate.
+    fmax_log2: f32,
     settings: PhaserSettings,
     chans: [Channel; 2],
     hp_g: f32,
@@ -183,6 +179,7 @@ impl Phaser {
         let s = PhaserSettings::default();
         let mut p = Self {
             sample_rate,
+            fmax_log2: (0.45 * sample_rate).clamp(MIN_FC_HZ, 16_000.0).log2(),
             settings: s,
             chans: [Channel::default(); 2],
             hp_g: stage_gain(LOOP_HP_HZ, sample_rate),
@@ -201,9 +198,16 @@ impl Phaser {
         p
     }
 
-    /// The highest centre of any stage: 16 kHz, or 0.45 of the sample rate.
-    fn fmax(&self) -> f32 {
-        (0.45 * self.sample_rate).min(16_000.0)
+    /// Back to silence with the knobs as they are; allocates nothing.
+    pub fn reset(&mut self) {
+        let s = self.settings;
+        *self = Self::new(self.sample_rate);
+        self.set(&s);
+    }
+
+    /// A centre in log2 Hz held between the lowest and highest the sweep reaches.
+    fn clamp_centre(&self, log2_hz: f32) -> f32 {
+        log2_hz.clamp(MIN_FC_HZ.log2(), self.fmax_log2)
     }
 
     /// Sets the knobs, clamped. Before any audio the values just land; later they glide
@@ -214,18 +218,17 @@ impl Phaser {
         self.settings = s;
         self.log.set(s.depth, s.width, s.rate_hz);
         let centre = s.centre_hz.log2();
+        self.wanted = s.stages;
         if glide {
             self.centre.set_target(centre);
             self.feedback.set_target(s.feedback);
             self.mix.retarget(s.mix);
-            self.wanted = s.stages;
             self.dip
                 .retarget(if self.wanted == self.stages { 1.0 } else { 0.0 });
         } else {
             self.centre.snap(centre);
             self.feedback.snap(s.feedback);
             self.mix.snap(s.mix);
-            self.wanted = s.stages;
             self.swap_stages();
         }
     }
@@ -255,9 +258,8 @@ impl Phaser {
     /// The lowest centre the sweep reaches with the current knobs (at a rate of 2 Hz or less):
     /// what [`tail_seconds`] wants.
     pub fn lowest_fc_hz(&self) -> f32 {
-        let fmax = self.fmax().log2();
-        let c = self.settings.centre_hz.log2().clamp(MIN_FC_HZ.log2(), fmax);
-        (c - swing(c, self.settings.depth, fmax)).exp2()
+        let c = self.clamp_centre(self.settings.centre_hz.log2());
+        (c - swing(c, self.settings.depth, self.fmax_log2)).exp2()
     }
 
     /// The state `frames` of silence would have left, for a host that let the plugin sleep: the
@@ -282,9 +284,9 @@ impl Phaser {
     }
 
     fn read_cell(&mut self, cell: &Cell) {
-        let fmax = self.fmax().log2();
-        let c = self.centre.tick_arriving().clamp(MIN_FC_HZ.log2(), fmax);
-        let k = swing(c, cell.depth, fmax) * cell.scale;
+        let arriving = self.centre.tick_arriving();
+        let c = self.clamp_centre(arriving);
+        let k = swing(c, cell.depth, self.fmax_log2) * cell.scale;
         self.from = self.to;
         self.to = cell
             .tri
@@ -308,16 +310,13 @@ impl Phaser {
             self.mix.step();
             let pos = self.log.pos() as f32;
             let gs = [0, 1].map(|i| self.from[i] + self.step[i] * pos);
-            let ins = [*l, *r].map(|x| if x.is_finite() { x } else { 0.0 });
-            let mut out = [0.0; 2];
-            for i in 0..2 {
-                let x = ins[i];
+            for (i, io) in [&mut *l, &mut *r].into_iter().enumerate() {
+                let x = if io.is_finite() { *io } else { 0.0 };
                 let (u, v) = self.chans[i].run(x, gs[i], self.hp_g, self.stages, fb);
                 let d = x + (2.0 * m).min(1.0) * (u - x);
                 let a = if dip != 1.0 { u + dip * (v - u) } else { v };
-                out[i] = (1.0 - m) * d + m * a;
+                *io = (1.0 - m) * d + m * a;
             }
-            (*l, *r) = (out[0], out[1]);
             if let Some(cell) = self.log.tick() {
                 self.read_cell(&cell);
             }
@@ -342,10 +341,10 @@ pub fn response(centre_hz: f32, stages: usize, feedback: f32, sample_rate: f32, 
     // A = e^(-2j N atan(t / g)).
     let (sin, cos) = (-2.0 * stages as f64 * (t / warp(centre_hz)).atan()).sin_cos();
     let a = (cos, sin);
-    // H = j r / (1 + j r), r = t / g_h.
+    // H = j r / (1 + j r) = (r^2, r) / (1 + r^2), r = t / g_h.
     let r = t / warp(LOOP_HP_HZ);
     let h = if feedback > 0.0 {
-        mul((0.0, r), (1.0 / (1.0 + r * r), -r / (1.0 + r * r)))
+        (r * r / (1.0 + r * r), r / (1.0 + r * r))
     } else {
         (1.0, 0.0)
     };

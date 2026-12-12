@@ -66,55 +66,42 @@ fn notch_hz(stages: usize, k: usize) -> f64 {
 }
 
 #[test]
-fn notches_sit_where_the_formula_says() {
-    for stages in [2, 4, 12] {
-        let ir = impulse_response(&PhaserSettings { stages, ..base() });
+fn notches_sit_where_the_formula_says_and_stay_full_at_every_feedback_at_mix_50() {
+    let rows = [
+        (2, 0.0),
+        (4, 0.0),
+        (12, 0.0),
+        (4, -0.9),
+        (4, -0.5),
+        (4, 0.5),
+        (4, 0.9),
+    ];
+    for (stages, feedback) in rows {
+        let ir = impulse_response(&PhaserSettings {
+            stages,
+            feedback,
+            ..base()
+        });
         for k in 0..stages / 2 {
             let hz = notch_hz(stages, k);
             let at = |f: f64| gain_db(&ir, f as f32);
-            assert!(at(hz) < -60.0, "{stages} stages, notch {k} at {hz:.1} Hz");
-            assert!(at(hz) < at(hz * 0.98) && at(hz) < at(hz * 1.02));
-        }
-    }
-}
-
-#[test]
-fn notches_stay_full_at_every_feedback_at_mix_50() {
-    for feedback in [-0.9, -0.5, 0.0, 0.5, 0.9] {
-        let ir = impulse_response(&PhaserSettings { feedback, ..base() });
-        for hz in [notch_hz(4, 0), notch_hz(4, 1)] {
-            let level = gain_db(&ir, hz as f32);
-            assert!(level < -60.0, "{feedback}: {level:.1} dB at {hz} Hz");
+            let why = format!("{stages} stages, fb {feedback}, notch {k} at {hz:.1} Hz");
+            assert!(at(hz) < -60.0, "{why}");
+            assert!(at(hz) < at(hz * 0.98) && at(hz) < at(hz * 1.02), "{why}");
         }
     }
 }
 
 #[test]
 fn feedback_peaks_match_the_prediction() {
-    // The highest point of the formula's curve, measured; then the low end.
+    // The highest point of the formula's curve over 20 Hz..20 kHz.
     for (feedback, peak) in [(0.9, 20.0), (0.5, 6.02), (-0.5, -3.52), (-0.9, -5.58)] {
         let s = PhaserSettings { feedback, ..base() };
         let top = (0..2000)
-            .map(|i| 20.0 * 1000f32.powf(i as f32 / 1999.0))
-            .max_by(|a, b| response_db(&s, *a).total_cmp(&response_db(&s, *b)))
-            .unwrap();
-        let measured = gain_db(&impulse_response(&s), top);
-        assert!(
-            (measured - peak).abs() < 0.3,
-            "{feedback}: {measured:.2} dB"
-        );
+            .map(|i| response_db(&s, 20.0 * 1000f32.powf(i as f32 / 1999.0)))
+            .fold(f64::MIN, f64::max);
+        assert!((top - peak).abs() < 0.3, "{feedback}: {top:.2} dB");
     }
-    // At -0.9 nothing below 100 Hz rises above the plateau (the loop's high-pass would add a
-    // bump of 7.8 dB); at +0.9 there is no bass peak.
-    let low = |feedback, hz: &[f32], ceiling| {
-        let ir = impulse_response(&PhaserSettings { feedback, ..base() });
-        for &f in hz {
-            let level = gain_db(&ir, f);
-            assert!(level < ceiling + 0.3, "{feedback}: {level:.2} dB at {f} Hz");
-        }
-    };
-    low(-0.9, &[20.0, 40.0, 60.0, 80.0, 100.0], -5.58);
-    low(0.9, &[5.0, 10.0], 0.0);
 }
 
 #[test]
@@ -162,12 +149,15 @@ fn mix_100_is_flat_at_feedback_0_and_peaks_otherwise() {
 
 #[test]
 fn the_response_function_equals_the_measured_response() {
+    // 20 Hz is where the loop's high-pass shows: in the loop above 0, out of it below.
     let rows = [
         (500.0, 2, 0.5),
         (1000.0, 4, -0.5),
         (2000.0, 12, 0.9),
         (300.0, 6, -0.9),
         (4000.0, 8, 0.0),
+        (1000.0, 4, 0.9),
+        (1000.0, 4, -0.9),
     ];
     for (centre_hz, stages, feedback) in rows {
         let s = PhaserSettings {
@@ -177,7 +167,7 @@ fn the_response_function_equals_the_measured_response() {
             ..base()
         };
         let ir = impulse_response(&s);
-        for hz in [150.0, 700.0, 1234.0, 3100.0, 7777.0, 14_900.0] {
+        for hz in [20.0, 150.0, 700.0, 1234.0, 3100.0, 7777.0, 14_900.0] {
             let (measured, formula) = (gain_db(&ir, hz), response_db(&s, hz));
             assert!(
                 (measured - formula).abs() < 0.5,
@@ -250,6 +240,23 @@ fn block_splits_do_not_change_the_output() {
 }
 
 #[test]
+fn reset_leaves_silence_and_the_same_render_as_a_fresh_instance() {
+    let s = PhaserSettings {
+        feedback: 0.7,
+        ..PhaserSettings::default()
+    };
+    let input = noise(9, 4000, 0.5);
+    let (mut used, mut fresh) = (Phaser::new(SR), Phaser::new(SR));
+    used.set(&s);
+    fresh.set(&s);
+    run(&mut used, &input);
+    used.reset();
+    assert!(run(&mut used, &[0.0; 512]).iter().all(|v| *v == 0.0));
+    used.reset();
+    assert_eq!(run(&mut used, &input), run(&mut fresh, &input));
+}
+
+#[test]
 fn stages_automated_every_block_does_not_click() {
     let input = sine(440.0, 24_000, 0.5);
     let mut p = Phaser::new(SR);
@@ -273,9 +280,13 @@ fn stages_automated_every_block_does_not_click() {
 
 #[test]
 fn a_fast_deep_sweep_at_12_stages_stays_bounded() {
-    for feedback in [0.9, -0.9] {
-        let mut p = Phaser::new(SR);
+    // The last row has an upper limit under Centre's top: the clamp must not panic.
+    for (sample_rate, centre_hz, feedback) in
+        [(SR, 700.0, 0.9), (SR, 700.0, -0.9), (16_000.0, 8000.0, 0.9)]
+    {
+        let mut p = Phaser::new(sample_rate);
         p.set(&PhaserSettings {
+            centre_hz,
             rate_hz: 10.0,
             depth: 1.0,
             stages: 12,
@@ -286,7 +297,7 @@ fn a_fast_deep_sweep_at_12_stages_stays_bounded() {
         let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(
             out.iter().all(|v| v.is_finite()) && peak < 4.0,
-            "{feedback}: {peak}"
+            "{sample_rate} Hz, {feedback}: {peak}"
         );
     }
 }
