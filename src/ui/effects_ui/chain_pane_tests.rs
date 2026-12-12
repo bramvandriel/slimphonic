@@ -551,6 +551,15 @@ mod mini_curve_slot {
                 slot_box.top() + margin.top,
                 slot_box.bottom() - margin.bottom,
             );
+            let bypass = ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(EFFECT_SLOT_BYPASS_PROBE_ID)))
+                .expect("the bypass switch");
+            // The heading row sits 1 px above the middle of the unraised 18 px row (9 px down).
+            assert!(
+                (bypass.center().y - inner_top - 8.0).abs() < 0.25,
+                "Bypass centre {} below the box top",
+                bypass.center().y - inner_top
+            );
             let knob = |row: usize| {
                 let id =
                     egui::Id::new((&chain as *const effects::EffectChain as usize, slot.id, row));

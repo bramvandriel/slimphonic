@@ -262,6 +262,21 @@ fn draw_slot_face(
     .inner
 }
 
+/// `ui.horizontal` drawn 1 px higher that takes the room of the unraised row, so the rule
+/// under the heading and everything below stay where they are.
+fn raised_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.translate(egui::vec2(0.0, -1.0)))
+            .layout(layout),
+    );
+    add(&mut row);
+    ui.allocate_exact_size(row.min_rect().size(), egui::Sense::hover());
+}
+
 /// The header's right end: Bypass with its undo step and the promoted knob (`draw_header_controls`).
 fn draw_slot_header_controls(
     ui: &mut egui::Ui,
@@ -699,7 +714,7 @@ fn draw_chain_group(
                             // The header sits flush: no spacing around the row and the rule.
                             let body_spacing = ui.spacing().item_spacing.y;
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.horizontal(|ui| {
+                            raised_row(ui, |ui| {
                                 let (shown_name, name_hover) = match trouble.clone() {
                                     Some(why) => (
                                         format!(
