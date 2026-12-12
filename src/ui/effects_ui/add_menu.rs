@@ -9,7 +9,8 @@ use crate::ui::widgets::{filter_field, picker_popup_with};
 
 /// What the pane's row needs of the installed plugins: the ones the Add menu lists, the user's
 /// kinds and groups, the Browser plugin being dragged over the pane (an effect or MIDI effect)
-/// and the Add button's hover text, plus the stream's sample rate (a face draws curves with it).
+/// and the Add button's hover text, plus the stream's sample rate and the Tracks pane's grid
+/// (faces draw with them).
 pub(super) struct RowPlugins<'a> {
     /// Installed, not hidden, audio and MIDI effects only.
     pub(super) installed: &'a [AnyPluginInfo],

@@ -894,7 +894,8 @@ mod face_slot {
     use crate::missing_plugin::MissingPlugin;
     use crate::plugin_source::PluginSource;
     use crate::ui::panel_probe::{
-        accent_frame, find_text, hover_and_click, knob_beside, walk, PROBE_ACCENT as ACCENT,
+        accent_frame, drag_through_undo, find_text, hover_and_click, knob_beside, walk,
+        PROBE_ACCENT as ACCENT,
     };
     use crate::ui::widgets::LEVEL_DOT_RADIUS;
 
@@ -1131,7 +1132,7 @@ mod face_slot {
     /// parameter rows; a drag on a curve point sets the point's level and does not select.
     #[test]
     fn the_wummsgeber_box_is_its_cycle_view_and_a_point_drag_edits_without_selecting() {
-        let ctx = crate::fonts::context();
+        let (ctx, mut selected) = (crate::fonts::context(), None);
         let slot = effects::EffectSlot::new(
             "Wummsgeber".to_string(),
             PluginSource::clap(Path::new("/nowhere/w.clap"), crate::BUNDLED_WUMMSGEBER_ID),
@@ -1139,47 +1140,39 @@ mod face_slot {
             Box::new(effects::NoopEffect),
             None,
         );
-        let mut selected = None;
         let shapes = frame(&ctx, &slot, &mut selected, vec![]);
         assert_eq!(slot_rect(&ctx).size(), OUTER);
-        let body = shapes.iter().find_map(|s| match s {
-            egui::Shape::Rect(r)
-                if (r.rect.size() - egui::vec2(150.0, 106.0)).abs().max_elem() < 1.0 =>
-            {
-                Some(r.rect)
-            }
-            _ => None,
-        });
-        let plot = body.expect("the cycle view across the body").shrink(6.0);
         assert!(text_rect(&shapes, "Rate").is_none(), "no parameter rows");
-
-        let value = |name| {
-            effects::find_control(&slot.controls, name)
+        let body = |r: &egui::epaint::RectShape| {
+            (r.rect.size() - egui::vec2(150.0, 106.0)).abs().max_elem() < 1.0
+        };
+        let plot = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if body(r) => Some(r.rect.shrink(6.0)),
+                _ => None,
+            })
+            .expect("the cycle view across the body");
+        let get = |n| {
+            effects::find_control(&slot.controls, n)
                 .unwrap()
                 .value
                 .get()
         };
-        let (time, level) = (value("Shape Point 2 Time"), value("Shape Point 2 Level"));
-        let at = egui::pos2(
-            plot.left() + time * plot.width(),
-            plot.bottom() - level / 100.0 * plot.height(),
+        let (time, level) = (get("Shape Point 2 Time"), get("Shape Point 2 Level"));
+        let at =
+            plot.left_bottom() + egui::vec2(time * plot.width(), -level / 100.0 * plot.height());
+        let mut undo = crate::param_undo::ParamUndo::default();
+        drag_through_undo(
+            &slot.controls,
+            &mut undo,
+            (at, egui::vec2(0.0, -12.0)),
+            |events| {
+                frame(&ctx, &slot, &mut selected, events);
+                slot_rect(&ctx)
+            },
         );
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        for events in [
-            vec![egui::Event::PointerMoved(at)],
-            vec![button(true)],
-            vec![egui::Event::PointerMoved(at - egui::vec2(0.0, 6.0))],
-            vec![egui::Event::PointerMoved(at - egui::vec2(0.0, 12.0))],
-            vec![button(false)],
-        ] {
-            frame(&ctx, &slot, &mut selected, events);
-        }
-        assert_ne!(value("Shape Point 2 Level"), level, "the point moved");
+        assert_ne!(get("Shape Point 2 Level"), level, "the point moved");
         assert_eq!(selected, None);
     }
 

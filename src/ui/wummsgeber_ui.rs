@@ -381,7 +381,7 @@ fn draw_cycle_view(
     salt: usize,
     size: egui::Vec2,
     grid: CycleGrid,
-    wave_tag: &'static str,
+    view: &'static str,
 ) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let visuals = ui.visuals().clone();
@@ -404,10 +404,13 @@ fn draw_cycle_view(
         let phase = reading.phase;
         // Each size keeps its own memory: one shared by the panel and the box would rebuild
         // its buckets at every alternation and give the second reader of a frame no frames.
-        let id = egui::Id::new((salt, wave_tag));
+        let id = egui::Id::new((salt, view));
         let mut wave: CycleWaveform = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
         let buckets = (plot.width().round() as usize).max(1);
         let slice = tap.read_since(wave.last_stamp(), effects::SPECTRUM_RING_CAPACITY);
+        if !slice.pre.is_empty() {
+            crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
+        }
         wave.advance(buckets, &slice, reading);
         waveform_peaks_ui(
             ui,
@@ -430,11 +433,10 @@ fn draw_cycle_view(
                 egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
             );
         }
-        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
 
     if let Some(shape) = shape_controls(c) {
-        draw_shape_editor(ui, rect, &shape, salt, grid, offset);
+        draw_shape_editor(ui, rect, &shape, salt, grid, offset, view);
     }
     ui.painter().rect_stroke(
         rect,
@@ -508,6 +510,7 @@ fn draw_shape_editor(
     salt: usize,
     grid: CycleGrid,
     offset: f32,
+    view: &'static str,
 ) {
     let plot = rect.shrink(PLOT_INSET);
     let time_to_x = |t: f32| plot.left() + shifted_phase(t, offset) * plot.width();
@@ -540,7 +543,7 @@ fn draw_shape_editor(
         new_point_id: shape.read().len() as u64,
         value_axis: crate::ui::point_menu::ValueAxis::percent(0.0, 100.0, 100.0),
     };
-    let id = egui::Id::new((salt, "shape_editor"));
+    let id = egui::Id::new((salt, "shape_editor", view));
     let (response, points) = edit_param_curve(ui, id, rect, shape, &mapping, &rules);
     paint_wrapped_curve(ui.painter(), plot, &points, offset, &value_to_y);
     response.on_hover_text(texts::text("wummsgeber.shape"));
@@ -1418,7 +1421,7 @@ mod shape_editor_tests {
                 time: 0.0,
                 modifiers: egui::Modifiers::NONE,
                 view: |ui, shape, offset| {
-                    draw_shape_editor(ui, RECT, shape, 0, QUARTER_CYCLE, offset)
+                    draw_shape_editor(ui, RECT, shape, 0, QUARTER_CYCLE, offset, "cycle_waveform")
                 },
                 offset: 0.0,
                 shapes: Vec::new(),
