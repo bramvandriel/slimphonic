@@ -365,7 +365,7 @@ fn the_tail_counts_the_env_reach_as_manual_two_octaves_longer() {
         let values = [
             (PARAM_FEEDBACK, 95.0),
             (PARAM_MANUAL, manual),
-            (PARAM_DEPTH, 100.0),
+            (PARAM_DEPTH, 0.0),
             (PARAM_ENV, env),
         ];
         render(&p, &[0.0; 512], &at_start(&values), &[]);
