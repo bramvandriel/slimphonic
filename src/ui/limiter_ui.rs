@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::effects_ui::face_with_knobs;
 use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_format, ms_time_format, KnobFormat, PERCENT_FORMAT};
 use super::widgets::{
-    dynamics_knob as knob, dynamics_knob_sized, dynamics_top_row_with, measure_dynamics_panel,
-    on_floor, pane_probe, pill_width_for, titled_pane, toggle_pill, DynamicsGraph, KnobSize,
-    LevelDot, WaveformOverlay, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    dynamics_graph, dynamics_knob as knob, dynamics_knob_sized, dynamics_top_row_with,
+    measure_dynamics_panel, on_floor, pane_probe, pill_width_for, titled_pane, toggle_pill,
+    DynamicsGraph, KnobSize, LevelDot, WaveformOverlay, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -51,23 +52,7 @@ pub(crate) fn draw_panel(
 
     // No user-facing Ratio: the graph's ratio is fixed, its handle (still
     // drawn for consistency) can't move.
-    let graph = match (find(c, "Ceiling"), find(c, "Knee")) {
-        (Some(ceiling), Some(knee)) => Some(DynamicsGraph {
-            mode: GainMode::Compress,
-            threshold: ceiling,
-            ratio: None,
-            fixed_ratio: FIXED_RATIO,
-            ratio_is_amount: false,
-            knee_db: knee.shown_value(),
-            size: GRAPH_SIZE,
-            db_range: GRAPH_DB_RANGE,
-            level_dot: LevelDot::OnCurve,
-            gain_floor_db: None,
-            close_below_db: None,
-            show_makeup: false,
-        }),
-        _ => None,
-    };
+    let graph = limiter_graph(c, GRAPH_SIZE);
     dynamics_top_row_with(
         ui,
         slot,
@@ -86,6 +71,48 @@ pub(crate) fn draw_panel(
     .response
     .rect
     .size()
+}
+
+/// The transfer curve of the panel and of the slot's face, at `size`.
+fn limiter_graph(c: &[effects::EffectControl], size: egui::Vec2) -> Option<DynamicsGraph<'_>> {
+    let (ceiling, knee) = (find(c, "Ceiling")?, find(c, "Knee")?);
+    Some(DynamicsGraph {
+        mode: GainMode::Compress,
+        threshold: ceiling,
+        ratio: None,
+        fixed_ratio: FIXED_RATIO,
+        ratio_is_amount: false,
+        knee_db: knee.shown_value(),
+        size,
+        db_range: GRAPH_DB_RANGE,
+        level_dot: LevelDot::OnCurve,
+        gain_floor_db: None,
+        close_below_db: None,
+        show_makeup: false,
+    })
+}
+
+/// The face's knobs: param, label, format (the panel's own).
+const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
+    ("Gain", "GAI", db_format(1)),
+    ("Ceiling", "CEI", db_format(2)),
+    ("Release", "REL", RELEASE_FORMAT),
+    ("Lookahead", "AHD", ms_format(1)),
+];
+
+/// The slot's embedded face: the panel's transfer curve at the left, four knobs at the right.
+pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
+    let c = &slot.controls;
+    let salt = Arc::as_ptr(slot) as usize;
+    let knobs = FACE_KNOBS
+        .iter()
+        .filter_map(|&(name, label, format)| Some((label, find(c, name)?, format)));
+    let square = |ui: &mut egui::Ui, side| {
+        if let Some(graph) = limiter_graph(c, side) {
+            dynamics_graph(ui, slot, salt, &graph);
+        }
+    };
+    face_with_knobs(ui, salt, square, knobs);
 }
 
 /// Every pane's height: the tallest pane's own (measured on the probe

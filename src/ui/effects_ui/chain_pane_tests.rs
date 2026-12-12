@@ -1210,6 +1210,27 @@ mod face_slot {
         }
     }
 
+    #[test]
+    fn the_limiter_and_gate_boxes_show_their_transfer_curve_and_four_knobs() {
+        use crate::ui::{gate_ui, limiter_ui};
+        let kinds = [
+            (
+                "Limiter",
+                crate::BUNDLED_LIMITER_ID,
+                limiter_ui::probe_controls(),
+            ),
+            ("Gate", crate::BUNDLED_GATE_ID, gate_ui::probe_controls()),
+        ];
+        let all = ["GAI", "CEI", "REL", "AHD", "THR", "RNG", "ATK"];
+        let shown = [["GAI", "CEI", "REL", "AHD"], ["THR", "RNG", "ATK", "REL"]];
+        for ((name, id, controls), shown) in kinds.into_iter().zip(shown) {
+            let (ctx, mut selected) = (crate::fonts::context(), None);
+            let slot = bundled(name, id, controls);
+            let shapes = frame(&ctx, &slot, &mut selected, vec![]);
+            assert_square_and_labels(&ctx, &shapes, &shown, &all);
+        }
+    }
+
     /// Bypassed, the box greys like any other and stays editable: it still selects and its
     /// knobs turn.
     #[test]

@@ -15,13 +15,14 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::effects_ui::face_with_knobs;
 use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
-    dynamics_knob as knob, dynamics_top_row_with, label_knob_row_width, label_knob_row_with,
-    measure_dynamics_panel, on_floor, pane_horizontal_margins, pane_probe, titled_pane,
-    titled_pane_in_state, titled_pane_inner_width, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
-    WaveformOverlay, WidgetState, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    dynamics_graph, dynamics_knob as knob, dynamics_top_row_with, label_knob_row_width,
+    label_knob_row_with, measure_dynamics_panel, on_floor, pane_horizontal_margins, pane_probe,
+    titled_pane, titled_pane_in_state, titled_pane_inner_width, DynamicsGraph, KnobFormat,
+    KnobSize, LevelDot, WaveformOverlay, WidgetState, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -54,28 +55,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     let salt = Arc::as_ptr(slot) as usize;
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
-    let graph = match (
-        find(c, "Threshold"),
-        find(c, "Ratio"),
-        find(c, "Knee"),
-        find(c, "Range"),
-    ) {
-        (Some(threshold), Some(ratio), Some(knee), Some(range)) => Some(DynamicsGraph {
-            mode: GainMode::Expand,
-            threshold,
-            ratio: Some(ratio),
-            fixed_ratio: 1.0,
-            ratio_is_amount: false,
-            knee_db: knee.shown_value(),
-            size: GRAPH_SIZE,
-            db_range: GRAPH_DB_RANGE,
-            level_dot: LevelDot::AppliedGain,
-            gain_floor_db: Some(-range.shown_value()),
-            close_below_db: Some(GATE_HYSTERESIS_DB),
-            show_makeup: false,
-        }),
-        _ => None,
-    };
+    let graph = gate_graph(c, GRAPH_SIZE);
     dynamics_top_row_with(ui, slot, salt, graph, WaveformOverlay::LEVELS, |_| {});
     let has_source = slot.sidechain_source().is_some();
     ui.horizontal(|ui| {
@@ -90,6 +70,49 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     .response
     .rect
     .size()
+}
+
+/// The transfer curve of the panel and of the slot's face, at `size`.
+fn gate_graph(c: &[effects::EffectControl], size: egui::Vec2) -> Option<DynamicsGraph<'_>> {
+    let (threshold, ratio) = (find(c, "Threshold")?, find(c, "Ratio")?);
+    let (knee, range) = (find(c, "Knee")?, find(c, "Range")?);
+    Some(DynamicsGraph {
+        mode: GainMode::Expand,
+        threshold,
+        ratio: Some(ratio),
+        fixed_ratio: 1.0,
+        ratio_is_amount: false,
+        knee_db: knee.shown_value(),
+        size,
+        db_range: GRAPH_DB_RANGE,
+        level_dot: LevelDot::AppliedGain,
+        gain_floor_db: Some(-range.shown_value()),
+        close_below_db: Some(GATE_HYSTERESIS_DB),
+        show_makeup: false,
+    })
+}
+
+/// The face's knobs: param, label, format (the panel's own).
+const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
+    ("Threshold", "THR", db_format(1)),
+    ("Range", "RNG", db_format(1)),
+    ("Attack", "ATK", ATTACK_FORMAT),
+    ("Release", "REL", RELEASE_FORMAT),
+];
+
+/// The slot's embedded face: the panel's transfer curve at the left, four knobs at the right.
+pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
+    let c = &slot.controls;
+    let salt = Arc::as_ptr(slot) as usize;
+    let knobs = FACE_KNOBS
+        .iter()
+        .filter_map(|&(name, label, format)| Some((label, find(c, name)?, format)));
+    let square = |ui: &mut egui::Ui, side| {
+        if let Some(graph) = gate_graph(c, side) {
+            dynamics_graph(ui, slot, salt, &graph);
+        }
+    };
+    face_with_knobs(ui, salt, square, knobs);
 }
 
 /// Every pane's height: the Sidechain pane's own (the tallest, measured on

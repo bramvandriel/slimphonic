@@ -201,6 +201,8 @@ fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
                 | K::Wummsgeber
                 | K::Flanger
                 | K::Phaser
+                | K::Limiter
+                | K::Gate
         ))
     .then_some(kind)
 }
@@ -776,6 +778,12 @@ fn draw_chain_group(
                                 }
                                 effects::BundledEffectKind::Phaser => {
                                     crate::ui::phaser_ui::draw_face(ui, slot)
+                                }
+                                effects::BundledEffectKind::Limiter => {
+                                    crate::ui::limiter_ui::draw_face(ui, slot)
+                                }
+                                effects::BundledEffectKind::Gate => {
+                                    crate::ui::gate_ui::draw_face(ui, slot)
                                 }
                                 _ => crate::ui::parametric_eq_ui::draw_face(ui, slot, sample_rate),
                             });
