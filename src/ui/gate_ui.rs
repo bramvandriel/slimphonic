@@ -15,14 +15,14 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::effects_ui::face_with_knobs;
+use super::effects_ui::dynamics_face;
 use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
-    dynamics_graph, dynamics_knob as knob, dynamics_top_row_with, label_knob_row_width,
-    label_knob_row_with, measure_dynamics_panel, on_floor, pane_horizontal_margins, pane_probe,
-    titled_pane, titled_pane_in_state, titled_pane_inner_width, DynamicsGraph, KnobFormat,
-    KnobSize, LevelDot, WaveformOverlay, WidgetState, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    dynamics_knob as knob, dynamics_top_row_with, label_knob_row_width, label_knob_row_with,
+    measure_dynamics_panel, on_floor, pane_horizontal_margins, pane_probe, titled_pane,
+    titled_pane_in_state, titled_pane_inner_width, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
+    WaveformOverlay, WidgetState, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -102,17 +102,7 @@ const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
 
 /// The slot's embedded face: the panel's transfer curve at the left, four knobs at the right.
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
-    let c = &slot.controls;
-    let salt = Arc::as_ptr(slot) as usize;
-    let knobs = FACE_KNOBS
-        .iter()
-        .filter_map(|&(name, label, format)| Some((label, find(c, name)?, format)));
-    let square = |ui: &mut egui::Ui, side| {
-        if let Some(graph) = gate_graph(c, side) {
-            dynamics_graph(ui, slot, salt, &graph);
-        }
-    };
-    face_with_knobs(ui, salt, square, knobs);
+    dynamics_face(ui, slot, gate_graph, &FACE_KNOBS);
 }
 
 /// Every pane's height: the Sidechain pane's own (the tallest, measured on

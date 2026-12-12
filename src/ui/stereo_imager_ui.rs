@@ -128,7 +128,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, samp
         .zip(FACE_LABELS[mode])
         .filter_map(|(&name, &label)| {
             let (_, format, _) = KNOBS.iter().find(|spec| spec.0 == name)?;
-            Some((label, find(c, name)?, *format))
+            Some((name, label, *format))
         });
     let square = |ui: &mut egui::Ui, side| {
         let (rect, _) = ui.allocate_exact_size(side, egui::Sense::hover());
@@ -142,7 +142,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, samp
             readouts::draw_scope(ui, rect, &shared.lock_ignore_poison());
         }
     };
-    face_with_knobs(ui, salt, square, knobs);
+    face_with_knobs(ui, salt, c, square, knobs);
 }
 
 /// Both pans read "Pan": the mode pane's title says which.

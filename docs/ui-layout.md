@@ -904,7 +904,10 @@ handles and the level dot, a square of the body's height capped at 95 px (`FACE_
 at its right one column of four knobs (`FACE_KNOBS`: AMT, ATK, REL, OUT, no values) drawn by
 `face_with_knobs` (the one skeleton of a face: it hands the square drawing its side, then draws the Body-font
 three-letter labels and `KnobSize::S` knobs at the standard rows' height and gap, a pan from its centre),
-which later kinds call too. The Limiter's and the Gate's boxes (`limiter_ui::draw_face`, `gate_ui::draw_face`, one box wide) draw the same way from their panels' graph builders (`limiter_graph`, `gate_graph`): GAI, CEI, REL, AHD and THR, RNG, ATK, REL. The Parametric EQ's box is two boxes and the gap wide (336 x 144 px)
+which later kinds call too. The Limiter's and the Gate's boxes (`limiter_ui::draw_face`,
+`gate_ui::draw_face`, one box wide) draw the same way from their panels' graph builders
+(`limiter_graph`, `gate_graph`), all three through `dynamics_face` (curve and knobs): GAI, CEI,
+REL, AHD and THR, RNG, ATK, REL. The Parametric EQ's box is two boxes and the gap wide (336 x 144 px)
 and its face (`parametric_eq_ui::draw_face`) is the panel's graph across the whole body (322 x 106 px,
 `GraphStyle::face`: 12 px tokens, no zone pills or axis labels, a split Mid/Side graph as two halves) with
 the spectrum behind the curve from the panel's analyzer state (`analyze_lanes`, advanced once per

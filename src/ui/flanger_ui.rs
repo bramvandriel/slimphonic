@@ -395,12 +395,9 @@ const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
 /// The slot's embedded face: the live comb graph at the left, four of the panel's knobs at the right.
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let salt = Arc::as_ptr(slot) as usize;
-    let knobs = FACE_KNOBS
-        .iter()
-        .filter_map(|&(name, label, format)| Some((label, find(&slot.controls, name)?, format)));
     let square =
         |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
-    face_with_knobs(ui, salt, square, knobs);
+    face_with_knobs(ui, salt, &slot.controls, square, FACE_KNOBS);
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app_effect_move::effect_role_of;
-use crate::ui::widgets::{label_knob_row_with, MenuUntilClosedExt};
+use crate::ui::widgets::{dynamics_graph, label_knob_row_with, DynamicsGraph, MenuUntilClosedExt};
 
 /// Opens (or re-foregrounds) an effect slot's editor: the box's own click
 /// and the name label's click both land here.
@@ -212,11 +212,13 @@ const FACE_GRAPH_MAX_SIDE: f32 = 95.0;
 
 /// A face's body: `square` draws the graph (given its side), then a column of knobs, each a
 /// three-letter label and a `KnobSize::S` knob at the standard rows' height, a pan from its centre.
+/// `knobs` are (parameter, label, format); a parameter `controls` lacks is left out.
 pub(crate) fn face_with_knobs<'a>(
     ui: &mut egui::Ui,
     salt: usize,
+    controls: &[effects::EffectControl],
     square: impl FnOnce(&mut egui::Ui, egui::Vec2),
-    knobs: impl IntoIterator<Item = (&'a str, &'a effects::EffectControl, KnobFormat)>,
+    knobs: impl IntoIterator<Item = (&'a str, &'a str, KnobFormat)>,
 ) {
     ui.horizontal_top(|ui| {
         let side = egui::Vec2::splat(ui.available_height().min(FACE_GRAPH_MAX_SIDE));
@@ -224,7 +226,10 @@ pub(crate) fn face_with_knobs<'a>(
         ui.vertical(|ui| {
             let (width, row_height) = (ui.available_width(), slot_param_row_height(ui));
             ui.spacing_mut().item_spacing.y = EFFECT_SLOT_ROW_GAP;
-            for (label, control, format) in knobs {
+            for (name, label, format) in knobs {
+                let Some(control) = effects::find_control(controls, name) else {
+                    continue;
+                };
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover());
                 let layout = egui::Layout::left_to_right(egui::Align::Center);
@@ -248,6 +253,24 @@ pub(crate) fn face_with_knobs<'a>(
             }
         });
     });
+}
+
+/// A dynamics effect's face: its transfer curve (handles and level dot) from `graph` at the
+/// square's side, and `knobs`. Known: the 14 px grab radius is absolute, so the handles crowd
+/// near the top (the Compressor above about -12 dB, the Limiter always: its CEI knob is beside).
+pub(crate) fn dynamics_face<'a>(
+    ui: &mut egui::Ui,
+    slot: &'a Arc<effects::EffectSlot>,
+    graph: impl FnOnce(&'a [effects::EffectControl], egui::Vec2) -> Option<DynamicsGraph<'a>>,
+    knobs: &[(&str, &str, KnobFormat)],
+) {
+    let salt = Arc::as_ptr(slot) as usize;
+    let square = |ui: &mut egui::Ui, side| {
+        if let Some(graph) = graph(&slot.controls, side) {
+            dynamics_graph(ui, slot, salt, &graph);
+        }
+    };
+    face_with_knobs(ui, salt, &slot.controls, square, knobs.iter().copied());
 }
 
 /// `ui.horizontal` drawn 1 px higher that takes the room of the unraised row, so the rule
