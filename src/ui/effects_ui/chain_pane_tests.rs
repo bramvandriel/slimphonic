@@ -1048,30 +1048,8 @@ mod face_slot {
         slot
     }
 
-    /// The face's pan knob draws its arc from the centre, as the panel's does: no accent arc
-    /// at the centre, one off it.
-    #[test]
-    fn the_imagers_face_pan_knob_draws_its_arc_from_the_centre() {
-        let (slot, ctx) = (imager(0), crate::fonts::context());
-        let arcs = |slot: &_| {
-            let accent = egui::epaint::ColorMode::Solid(ACCENT);
-            let is_arc =
-                |s: &&egui::Shape| matches!(s, egui::Shape::Path(p) if p.stroke.color == accent);
-            frame(&ctx, slot, &mut None, vec![])
-                .iter()
-                .filter(is_arc)
-                .count()
-        };
-        let at_centre = arcs(&slot);
-        effects::find_control(&slot.controls, "Balance pan")
-            .unwrap()
-            .value
-            .set(100.0);
-        assert_eq!(arcs(&slot), at_centre + 1);
-    }
-
     /// The Stereo Imager's box is the standard size with a 95 px square at the left and, right of
-    /// it, one column of exactly the labels of the current mode.
+    /// it, one column of exactly the labels of the current mode; its pan draws from the centre.
     #[test]
     fn the_stereo_imager_face_shows_the_labels_of_its_mode() {
         let modes: [&[&str]; 3] = [
@@ -1095,6 +1073,20 @@ mod face_slot {
             for label in *labels {
                 let at = text_rect(&shapes, label).expect(label);
                 assert!(at.left() > square.right(), "{label} right of the square");
+            }
+            if mode == 0 {
+                // No accent arc at the centre, one off it.
+                let accent = egui::epaint::ColorMode::Solid(ACCENT);
+                let arcs = |s: &[egui::Shape]| {
+                    let arc = |s: &&egui::Shape| matches!(s, egui::Shape::Path(p) if p.stroke.color == accent);
+                    s.iter().filter(arc).count()
+                };
+                effects::find_control(&slot.controls, "Balance pan")
+                    .unwrap()
+                    .value
+                    .set(100.0);
+                let off_centre = frame(&ctx, &slot, &mut None, vec![]);
+                assert_eq!(arcs(&off_centre), arcs(&shapes) + 1);
             }
         }
     }
