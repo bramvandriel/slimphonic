@@ -90,10 +90,10 @@ pub(crate) struct CurveMarks {
 
 /// A static input-vs-output dB transfer curve for `computer` with a
 /// draggable threshold marker and ratio marker, a square plot over
-/// `db_range`, and `marks` (the level dot when inside the range, the gain
-/// floor, the close line). Mutates `computer` (caller-owned scratch
-/// rebuilt from the live params every frame) and returns whether anything
-/// changed, and the graph's rect.
+/// `db_range`, and `marks` (the level dot: below the range it is hidden,
+/// above it sits at the right edge; the gain floor; the close line). Mutates
+/// `computer` (caller-owned scratch rebuilt from the live params every frame)
+/// and returns whether anything changed, and the graph's rect.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn transfer_curve_graph(
     ui: &mut egui::Ui,
@@ -163,8 +163,9 @@ pub(crate) fn transfer_curve_graph(
     let ratio_pos = egui::pos2(to_x(ratio_x_db), to_y(output_db(ratio_x_db)));
     let level_pos = marks
         .level
-        .filter(|(db, _)| db_range.contains(db))
+        .filter(|(db, _)| *db >= db_min)
         .map(|(db, gain)| {
+            let db = db.min(db_max);
             let out = gain.map_or_else(|| output_db(db), |g| (db + g).clamp(db_min, db_max));
             egui::pos2(to_x(db), to_y(out))
         });
