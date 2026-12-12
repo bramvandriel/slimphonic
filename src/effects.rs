@@ -126,6 +126,7 @@ pub enum BundledEffectKind {
     TransientShaper,
     Chorus,
     Flanger,
+    Phaser,
     StereoImager,
     /// The one MIDI effect here: no audio, so no tap and no wet/dry.
     Arpeggiatore,
@@ -136,7 +137,7 @@ pub enum BundledEffectKind {
 }
 
 impl BundledEffectKind {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::ParametricEq,
         Self::Delay,
         Self::Reverb,
@@ -148,6 +149,7 @@ impl BundledEffectKind {
         Self::TransientShaper,
         Self::Chorus,
         Self::Flanger,
+        Self::Phaser,
         Self::StereoImager,
         Self::Arpeggiatore,
         Self::Zuiver,
@@ -167,6 +169,7 @@ impl BundledEffectKind {
             Self::TransientShaper => crate::BUNDLED_TRANSIENT_SHAPER_ID,
             Self::Chorus => crate::BUNDLED_CHORUS_ID,
             Self::Flanger => crate::BUNDLED_FLANGER_ID,
+            Self::Phaser => crate::BUNDLED_PHASER_ID,
             Self::StereoImager => crate::BUNDLED_STEREO_IMAGER_ID,
             Self::Arpeggiatore => crate::BUNDLED_ARPEGGIATORE_ID,
             Self::Zuiver => crate::BUNDLED_ZUIVER_ID,
@@ -195,6 +198,7 @@ impl BundledEffectKind {
             | Self::Reverb
             | Self::Chorus
             | Self::Flanger
+            | Self::Phaser
             | Self::Arpeggiatore
             | Self::Zuiver => None,
         }

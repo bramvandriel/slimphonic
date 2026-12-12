@@ -209,7 +209,7 @@ fn line_cell(
 
 /// The stepped `ctrl` as a dropdown of `labels` (value `i` is `labels[i]`); a pick is a user
 /// edit, one undo step in the wrapper's history.
-fn index_dropdown(
+pub(super) fn index_dropdown(
     ui: &mut egui::Ui,
     ctrl: &effects::EffectControl,
     id_salt: impl std::hash::Hash,

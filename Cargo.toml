@@ -64,6 +64,8 @@ idf = { path = "crates/idf" }
 dynamics_core = { path = "crates/dynamics_core" }
 # The comb's `response`, so the Flanger panel's graph and the sound cannot disagree.
 flanger = { path = "crates/flanger" }
+# The all-pass chain's `response`, so the Phaser panel's graph and the sound cannot disagree.
+phaser = { path = "crates/phaser" }
 curve = { path = "crates/curve" }
 wummsgeber_core = { path = "crates/wummsgeber_core" }
 waveshaping = { path = "crates/waveshaping" }

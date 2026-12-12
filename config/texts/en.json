@@ -761,6 +761,16 @@
     "tape": "Through-zero: the sweep crosses the dry signal, as two tape machines did",
     "graph": "Drag: left and right Manual, up and down Feedback"
   },
+  "phaser": {
+    "centre": "Where the notches sit: the middle of the sweep",
+    "depth": "How far the sweep moves; at 0 the notches stand still",
+    "rate": "Rate: how fast the phaser sweeps; with Sync on, the length of one sweep in note values.",
+    "stages": "More stages, more notches: two stages make one",
+    "feedback": "Above zero the sound rings between the notches; below zero the notches get narrow and the sound quieter",
+    "width": "Sweeps left and right apart",
+    "mix": "Mix: 50 % is the full phaser; 100 % is the shifted signal alone, a vibrato at Feedback 0.",
+    "graph": "Drag: left and right Centre, up and down Feedback"
+  },
   "delay": {
     "ping_pong": "Echoes bounce left and right, starting on the side with more feedback"
   },

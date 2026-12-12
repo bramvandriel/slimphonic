@@ -31,6 +31,7 @@ pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> 
         ),
         K::Chorus => (super::super::chorus_ui::measure_panel_size(), Fixed),
         K::Flanger => (super::super::flanger_ui::measure_panel_size(), Fixed),
+        K::Phaser => (super::super::phaser_ui::measure_panel_size(), Fixed),
         K::StereoImager => (super::super::stereo_imager_ui::measure_panel_size(), Fixed),
         K::Arpeggiatore => (super::super::arpeggiatore_ui::measure_panel_size(), Width),
         K::Zuiver => (super::super::zuiver_ui::measure_panel_size(), Fixed),
@@ -340,6 +341,9 @@ pub(super) fn draw_effect_editor_window(
                                 }
                                 K::Flanger => {
                                     super::super::flanger_ui::draw_panel(ui, slot);
+                                }
+                                K::Phaser => {
+                                    super::super::phaser_ui::draw_panel(ui, slot);
                                 }
                                 K::StereoImager => {
                                     super::super::stereo_imager_ui::draw_panel(

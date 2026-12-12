@@ -19,6 +19,7 @@ fn every_bundled_effect_panel_states_its_resize_fact() {
             | K::Saturation
             | K::Chorus
             | K::Flanger
+            | K::Phaser
             | K::StereoImager
             | K::Wummsgeber
             | K::Zuiver => Fixed,

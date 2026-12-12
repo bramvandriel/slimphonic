@@ -44,11 +44,11 @@ const LOW_CUT_FORMAT: KnobFormat = KnobFormat::FrequencyOff {
 
 /// The graph: fixed vertical range in dB, and its height.
 const GRAPH_DB: f32 = 36.0;
-const GRAPH_HEIGHT: f32 = 90.0;
+pub(super) const GRAPH_HEIGHT: f32 = 90.0;
 /// The picture's own rate: the notches stand at `500 / delay_ms` Hz whatever the real rate is.
 const GRAPH_RATE: f32 = 48_000.0;
 /// One curve point per this many pixels, and the most notch points added to them.
-const PIXELS_PER_POINT: f32 = 2.0;
+pub(super) const PIXELS_PER_POINT: f32 = 2.0;
 const MAX_NOTCH_POINTS: usize = 64;
 /// The most notch candidates looked at (those under the axis are skipped): a bound, so a
 /// delay that makes the series run away can never spin.
@@ -107,11 +107,17 @@ fn graph_points(
         .into_iter()
         .map(|f| {
             let h = flanger::response(delay_samples, feedback, low_cut_hz, GRAPH_RATE, f);
-            let db = 20.0 * h.max(1e-6).log10();
-            let t = (db.clamp(-GRAPH_DB, GRAPH_DB) + GRAPH_DB) / (2.0 * GRAPH_DB);
-            egui::pos2(freq_to_x(f, rect), rect.bottom() - t * rect.height())
+            curve_point(rect, f, h)
         })
         .collect()
+}
+
+/// The graph's point for magnitude `h` (linear) at `f` Hz, on the fixed -36..+36 dB axis; the
+/// Phaser's graph draws through it too.
+pub(super) fn curve_point(rect: egui::Rect, f: f32, h: f32) -> egui::Pos2 {
+    let db = 20.0 * h.max(1e-6).log10();
+    let t = (db.clamp(-GRAPH_DB, GRAPH_DB) + GRAPH_DB) / (2.0 * GRAPH_DB);
+    egui::pos2(freq_to_x(f, rect), rect.bottom() - t * rect.height())
 }
 
 /// The handle: first notch of Manual across, Feedback up and down (0 at the middle).
@@ -212,22 +218,22 @@ fn draw_sweep_pane(
     .0
 }
 
-/// A pane of label-left small-knob rows, as wide as its widest label needs; `add` draws the
-/// contents given the row width.
-fn draw_row_pane(
+/// A pane of label-left small-knob rows, as wide as its widest label needs (or `min_row`, for a
+/// row that is not a knob); `add` draws the contents given the row width.
+pub(super) fn draw_row_pane(
     ui: &mut egui::Ui,
-    title: &str,
-    labels: &[&str],
+    (title, labels, min_row): (&str, &[&str], f32),
     min_height: f32,
     add: impl FnOnce(&mut egui::Ui, f32),
 ) -> egui::Rect {
-    let row = titled_pane_inner_width(ui, title, label_knob_row_width(ui, labels, KnobSize::S));
+    let knobs = label_knob_row_width(ui, labels, KnobSize::S);
+    let row = titled_pane_inner_width(ui, title, knobs.max(min_row));
     let width = Some(row + pane_horizontal_margins());
     titled_pane(ui, title, min_height, width, |ui| add(ui, row)).0
 }
 
 /// One label-left small-knob row for `param`.
-fn knob_row(
+pub(super) fn knob_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     row: f32,
@@ -248,8 +254,7 @@ fn draw_feedback_pane(
 ) -> egui::Rect {
     draw_row_pane(
         ui,
-        "Feedback",
-        &["Feedback", "Low cut"],
+        ("Feedback", &["Feedback", "Low cut"], 0.0),
         min_height,
         |ui, row| {
             knob_row(
@@ -279,19 +284,24 @@ fn draw_out_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    draw_row_pane(ui, "Out", &["Width", "Mix"], min_height, |ui, row| {
-        knob_row(
-            ui,
-            c,
-            row,
-            ("Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP),
-        );
-        if let Some(tape) = find(c, "Tape") {
-            toggle_pill(ui, tape, "Tape", pill_width_tight(ui, &["Tape"]))
-                .on_hover_text(texts::text(TAPE_HELP));
-        }
-        knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
-    })
+    draw_row_pane(
+        ui,
+        ("Out", &["Width", "Mix"], 0.0),
+        min_height,
+        |ui, row| {
+            knob_row(
+                ui,
+                c,
+                row,
+                ("Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP),
+            );
+            if let Some(tape) = find(c, "Tape") {
+                toggle_pill(ui, tape, "Tape", pill_width_tight(ui, &["Tape"]))
+                    .on_hover_text(texts::text(TAPE_HELP));
+            }
+            knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
+        },
+    )
 }
 
 /// Draws `pane` at `min_height`; returns its rect.
