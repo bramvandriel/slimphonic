@@ -16,11 +16,11 @@ use super::effects_ui::face_with_knobs;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::parametric_eq_ui::{freq_to_x, x_to_freq};
 use super::widgets::{
-    control_pill_row, l_knob_column_width, label_knob_row_width, label_knob_row_with,
-    large_param_knob, ms_time_format, pane_horizontal_margins, panel_scroll_area,
-    param_rate_control, pill_width_tight, response_graph, sync_pills, titled_pane,
-    titled_pane_inner_width, toggle_pill, GraphEdit, KnobFormat, KnobSize, PillSpec, PANEL_ROW_GAP,
-    PERCENT_FORMAT, PILL_SPACING,
+    control_pill_row, indexed_pills, l_knob_column_width, label_knob_row_width,
+    label_knob_row_with, large_param_knob, ms_time_format, pane_horizontal_margins,
+    panel_scroll_area, param_rate_control, pill_width_tight, response_graph, sync_pills,
+    titled_pane, titled_pane_inner_width, toggle_pill, GraphEdit, KnobFormat, KnobSize, PillSpec,
+    PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
 };
 use crate::effects;
 use crate::parameters::apply_user_edit;
@@ -338,12 +338,11 @@ fn draw_feedback_pane(
                     .on_hover_text(texts::text(TAPE_HELP));
             }
             if let Some(style) = find(c, "Style") {
-                let width = ((row - PILL_SPACING) / 2.0).max(pill_width_tight(ui, &STYLE_LABELS));
-                let pills = STYLE_LABELS
-                    .iter()
-                    .enumerate()
-                    .map(|(value, label)| PillSpec::new(value, label).with_hover(style_help))
-                    .collect::<Vec<_>>();
+                let width = (row - PILL_SPACING) / 2.0;
+                let pills: Vec<PillSpec> = indexed_pills(&STYLE_LABELS)
+                    .into_iter()
+                    .map(|pill| pill.with_hover(style_help))
+                    .collect();
                 control_pill_row(ui, style, &pills, width, PILL_SPACING);
             }
         },

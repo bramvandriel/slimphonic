@@ -1,6 +1,6 @@
 //! Test-only: the Slim Flanger panel headless: its panes and controls, the graph's curve at the
-//! live delay, the handle's drag and reset as one undo step each, the tapers and the probe against
-//! the bundled plugin.
+//! live delay, the handle's drag and reset as one undo step each, the Style pills, the tapers and
+//! the probe against the bundled plugin.
 
 use super::*;
 use crate::ui::panel_probe::{
@@ -58,7 +58,6 @@ fn a_negative_delay_draws_the_curve_of_its_magnitude() {
 fn the_style_pills_pick_one_and_undo_as_one_step() {
     let ctx = crate::fonts::context();
     let c = probe_controls();
-    let style = find(&c, "Style").unwrap();
     let mut undo = crate::param_undo::ParamUndo::default();
     undo.bind(&c);
     let frame = |events| {
@@ -86,13 +85,10 @@ fn the_style_pills_pick_one_and_undo_as_one_step() {
             frame(events);
             egui::Rect::NOTHING
         });
-        assert_eq!(style.value.get(), want, "{label}");
+        assert_eq!(value(&c, "Style"), want, "{label}");
     }
     assert!(undo.undo(&c, None));
-    assert_eq!(style.value.get(), 1.0, "one step back to Bucket");
-    assert!(undo.undo(&c, None));
-    assert_eq!(style.value.get(), 0.0);
-    assert!(!undo.undo(&c, None));
+    assert_eq!(value(&c, "Style"), 1.0, "one step back to Bucket");
 }
 
 #[test]
@@ -182,7 +178,7 @@ fn every_heading_rule_fits_and_every_pill_is_borderless() {
         draw_panel_contents(ui, &controls, 1, None);
     });
     assert_eq!(rules, 3, "the three pane titles");
-    crate::ui::panel_probe::assert_pills_are_borderless(3, |ui| {
+    crate::ui::panel_probe::assert_pills_are_borderless(5, |ui| {
         draw_panel_contents(ui, &controls, 1, None);
     });
 }

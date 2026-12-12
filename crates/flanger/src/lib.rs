@@ -319,20 +319,17 @@ impl Flanger {
         let engage = s.low_cut_hz.is_some() && !self.sweep.cut_active();
         self.sweep.set(s);
         let sign = if s.feedback < 0.0 { -1.0 } else { 1.0 };
+        let bucket = f32::from(u8::from(s.style == Style::Bucket));
         if glide {
             self.feedback.set_target(s.feedback);
             self.sign.retarget(sign);
+            self.bucket.retarget(bucket);
         } else {
             self.feedback.snap(s.feedback);
             self.sign.snap(sign);
-        }
-        self.mix.retarget(s.mix);
-        let bucket = f32::from(u8::from(s.style == Style::Bucket));
-        if glide {
-            self.bucket.retarget(bucket);
-        } else {
             self.bucket.snap(bucket);
         }
+        self.mix.retarget(s.mix);
         let tape = if s.tape { 1.0 } else { 0.0 };
         if !glide {
             self.tape.snap(tape);
@@ -540,8 +537,8 @@ pub fn response(
     let w = std::f64::consts::TAU * f64::from(freq_hz) / f64::from(sample_rate);
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
     // A section's complex response at `w`.
+    let (z1, z2) = ((w.cos(), -w.sin()), ((2.0 * w).cos(), -(2.0 * w).sin()));
     let section = |c: BiquadCoeffs| {
-        let (z1, z2) = ((w.cos(), -w.sin()), ((2.0 * w).cos(), -(2.0 * w).sin()));
         let num = (c.b0 + c.b1 * z1.0 + c.b2 * z2.0, c.b1 * z1.1 + c.b2 * z2.1);
         let den = (1.0 + c.a1 * z1.0 + c.a2 * z2.0, c.a1 * z1.1 + c.a2 * z2.1);
         let n = mul(num, (den.0, -den.1));
