@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 54 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 55 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -40,6 +40,7 @@ look, not one large file.
 | `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |
 | `crates/note_values/` | The tempo-synced note values (`LFO`, `CHORUS`, their `_LABELS`; `NoteValue::quarters(quarters_per_bar)`): label plus a length in quarters or in bars, slowest first; index-stable, saved by index or label. |
 | `crates/mix_law/` | One shared dry/wet mixing law (`dry_wet_gains`) so every effect's Mix knob uses the same curve. |
+| `crates/phaser/` | A stereo phaser: N (2..12) TPT first-order all-passes swept in the log of their frequency on `sweep_clock::LogSweep`'s cells, with the feedback solved in closed form (no unit delay; a 60 Hz loop high-pass for Feedback > 0 only; only the loop term soft-clipped) so the notches are full and fixed at Mix 50 whatever Feedback says; `Phaser::new`, `set(&PhaserSettings)`, `set_clock`, `frames_to_next_cell`, `advance`, `process_stereo`, `lowest_fc_hz`; a Stages change dips the loop and the shifted share over 5 ms each way and swaps the count at the bottom; `response` is the Mix 50 `\|H\|` for a graph, `tail_seconds` the ring-out. Not linked by the app yet. |
 | `crates/physmod_core/` | Physical-modelling DSP core for Slim Luthier: FDTD and waveguide strings, exciters, bridge, body. |
 | `crates/note_expression/` | A voice's per-note expressions: `NoteExpressions` (pan, tuning, pressure, brightness in CLAP's ranges; neutral is bit-identical and skippable, ramps of about 5 ms that count frames), `balance_gains` (a re-export of `stereo::balance`) and `Tilt` (brightness as a 2 kHz first-order shelf); no CLAP dependency, no allocation. |
 | `crates/onsets/` | Onset detection of a mono buffer (`detect`: spectral flux, adaptive threshold, attack search; `mono_of`); the Sampler's marker snap. `detect_ranked`, its sibling (not its base): every candidate onset ascending with a strength `(flux - median) / max_flux` in 0..1, for the Slicer to filter by its own Sensitivity and Min length; about 0.5 s per minute of audio in release on power-saver (the FFT; `time_per_minute_of_audio`, ignored). |

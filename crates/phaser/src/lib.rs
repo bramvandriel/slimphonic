@@ -1,0 +1,361 @@
+//! A stereo phaser: a chain of N first-order all-passes (TPT form) swept as a triangle in the
+//! logarithm of their frequency, with feedback solved without a unit delay.
+//!
+//! Per channel, `u = x + fb * H(A(u))` is solved in closed form: `A(u) = a^N * u + S` is linear
+//! in `u` at one instant (`a` the stage's gain, `S` the chain's answer to zero input), so there
+//! is no fictitious sample and the notches do not detune. `H` is a 60 Hz high-pass in the loop
+//! for `fb > 0` only (the bass peak sits where `A = +1`). Only the loop term is soft-clipped.
+//! The output is `(1-m) d + m A(u)` with `d = x + min(2m, 1) (u - x)`: at Mix 50 it is
+//! `0.5 (u + A(u))`, whose notches are full and fixed at every Feedback ([`response`]).
+//!
+//! The sweep is `sweep_clock::LogSweep`'s: one `exp2` and one `tan` per channel and 16-frame
+//! cell, the all-pass gain interpolated in a line between cells, every glide counted in cells or
+//! frames so a block cut anywhere gives the same bits. Real-time safe: nothing allocates.
+
+use smoothing::{LinearRamp, OnePoleSmoother};
+use sweep_clock::{Cell, LogSweep};
+pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE};
+
+/// The most stages a chain has; Stages is a choice of the even numbers up to this.
+pub const MAX_STAGES: usize = 12;
+/// Centre's range in Hz.
+pub const CENTRE_RANGE_HZ: (f32, f32) = (50.0, 8000.0);
+/// Feedback's limit as a fraction.
+pub const MAX_FEEDBACK: f32 = 0.9;
+/// The sweep never goes below this, in Hz.
+const MIN_FC_HZ: f32 = 30.0;
+/// The feedback path's high-pass.
+const LOOP_HP_HZ: f32 = 60.0;
+/// Depth, Width, the rate's scale and Centre glide over this long.
+const GLIDE_MS: f32 = 20.0;
+/// Feedback moves over this long (the Flanger's).
+const FEEDBACK_GLIDE_MS: f32 = 10.0;
+/// The mix moves to a new target in a straight line over this long (the Flanger's).
+const MIX_RAMP_MS: f32 = 10.0;
+/// A change of Stages dips the loop and the shifted share over this long, down and up again.
+const DIP_MS: f32 = 5.0;
+/// The loop term is clamped to this before the soft clip, whose ceiling it is.
+const LOOP_LIMIT: f32 = 1.5;
+/// How far Depth 1 swings the sweep either side of Centre, in octaves.
+const SWING_OCTAVES: f32 = 2.5;
+
+/// What the knobs say. Out-of-range and non-finite values are clamped on [`Phaser::set`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhaserSettings {
+    pub centre_hz: f32,
+    /// 0..1: how far the sweep moves around Centre.
+    pub depth: f32,
+    /// Free sweep rate in Hz ([`CLOCK_RATE_RANGE`]); a [`Clock`] overrides it.
+    pub rate_hz: f32,
+    /// 2, 4, .. 12; an odd number or one out of range goes to the nearest allowed.
+    pub stages: usize,
+    /// -0.9..0.9.
+    pub feedback: f32,
+    /// 0..1: the right channel's sweep phase, 0 to 180 degrees.
+    pub width: f32,
+    /// 0..1: 0.5 is the full phaser, 1 the shifted signal alone.
+    pub mix: f32,
+}
+
+impl Default for PhaserSettings {
+    fn default() -> Self {
+        Self {
+            centre_hz: 700.0,
+            depth: 0.6,
+            rate_hz: 0.25,
+            stages: 4,
+            feedback: 0.35,
+            width: 0.5,
+            mix: 0.5,
+        }
+    }
+}
+
+impl PhaserSettings {
+    fn clamped(&self) -> Self {
+        let pick = |v: f32, (lo, hi): (f32, f32), dflt: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                dflt
+            }
+        };
+        let d = Self::default();
+        Self {
+            centre_hz: pick(self.centre_hz, CENTRE_RANGE_HZ, d.centre_hz),
+            depth: pick(self.depth, (0.0, 1.0), d.depth),
+            rate_hz: pick(self.rate_hz, CLOCK_RATE_RANGE, d.rate_hz),
+            stages: self.stages.clamp(2, MAX_STAGES).div_ceil(2) * 2,
+            feedback: pick(self.feedback, (-MAX_FEEDBACK, MAX_FEEDBACK), 0.0),
+            width: pick(self.width, (0.0, 1.0), d.width),
+            mix: pick(self.mix, (0.0, 1.0), 0.0),
+        }
+    }
+}
+
+/// The TPT integrator gain `G = g / (1 + g)`, `g = tan(pi fc / fs)`.
+fn stage_gain(fc: f32, sample_rate: f32) -> f32 {
+    let g = (std::f32::consts::PI * fc / sample_rate).tan();
+    g / (1.0 + g)
+}
+
+/// A cubic soft clip: unity gain at 0, flat at the ceiling 1 from 1.5 on.
+fn sat(x: f32) -> f32 {
+    x - x * x * x * (4.0 / 27.0)
+}
+
+/// The sweep's half-width in octaves (before the rate's scale): cut on both sides near an edge.
+fn swing(centre_log2: f32, depth: f32, fmax_log2: f32) -> f32 {
+    (SWING_OCTAVES * depth)
+        .min(centre_log2 - MIN_FC_HZ.log2())
+        .min(fmax_log2 - centre_log2)
+        .max(0.0)
+}
+
+/// One channel's states: the stages' and the loop high-pass's.
+#[derive(Clone, Copy, Default)]
+struct Channel {
+    s: [f32; MAX_STAGES],
+    hp: f32,
+}
+
+impl Channel {
+    /// One frame: the loop solved at once, the states updated with its answer. Returns `u`
+    /// (the signal entering the chain) and `A(u)`. `g` is the stages' `G`, `hp_g` the loop
+    /// high-pass's; `fb` already carries the Stages dip.
+    fn run(&mut self, x: f32, g: f32, hp_g: f32, n: usize, fb: f32) -> (f32, f32) {
+        let (alpha, beta) = (2.0 * g - 1.0, 2.0 * (1.0 - g));
+        let (mut acc, mut p) = (0.0, 1.0);
+        for s in &self.s[..n] {
+            acc = alpha * acc + beta * s;
+            p *= alpha;
+        }
+        let (ah, bh) = if fb > 0.0 {
+            (1.0 - hp_g, -(1.0 - hp_g) * self.hp)
+        } else {
+            (1.0, 0.0)
+        };
+        let lin = (x + fb * (ah * acc + bh)) / (1.0 - fb * ah * p);
+        let lin = if lin.is_finite() { lin } else { x };
+        let u = x + sat((lin - x).clamp(-LOOP_LIMIT, LOOP_LIMIT));
+        let mut v = u;
+        for s in &mut self.s[..n] {
+            let lp = g * (v - *s) + *s;
+            *s = 2.0 * lp - *s;
+            v = 2.0 * lp - v;
+        }
+        let lp = hp_g * (v - self.hp) + self.hp;
+        self.hp = 2.0 * lp - self.hp;
+        (u, v)
+    }
+}
+
+/// A stereo phaser. See the crate docs.
+pub struct Phaser {
+    sample_rate: f32,
+    settings: PhaserSettings,
+    chans: [Channel; 2],
+    hp_g: f32,
+    /// The stages in the chain now, and the count Stages asks for.
+    stages: usize,
+    wanted: usize,
+    /// 1 normally; the loop and the shifted share ride it down and up around a Stages change.
+    dip: LinearRamp,
+    log: LogSweep,
+    /// Centre in log2 Hz, one tick per cell.
+    centre: OnePoleSmoother,
+    /// `G` of each channel at the start of the cell and of the next, and the step per frame.
+    from: [f32; 2],
+    to: [f32; 2],
+    step: [f32; 2],
+    feedback: OnePoleSmoother,
+    mix: LinearRamp,
+}
+
+impl Phaser {
+    pub fn new(sample_rate: f32) -> Self {
+        let sample_rate = if sample_rate.is_finite() && sample_rate > 1.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        let frames = |ms: f32| ((ms * 0.001 * sample_rate).round() as u32).max(1);
+        let s = PhaserSettings::default();
+        let mut p = Self {
+            sample_rate,
+            settings: s,
+            chans: [Channel::default(); 2],
+            hp_g: stage_gain(LOOP_HP_HZ, sample_rate),
+            stages: s.stages,
+            wanted: s.stages,
+            dip: LinearRamp::at_rest(1.0, frames(DIP_MS)),
+            log: LogSweep::new(sample_rate, GLIDE_MS, s.depth, s.width, s.rate_hz),
+            centre: OnePoleSmoother::new(s.centre_hz.log2(), GLIDE_MS, sample_rate / CELL as f32),
+            from: [0.0; 2],
+            to: [0.0; 2],
+            step: [0.0; 2],
+            feedback: OnePoleSmoother::new(s.feedback, FEEDBACK_GLIDE_MS, sample_rate),
+            mix: LinearRamp::at_rest(s.mix, frames(MIX_RAMP_MS)),
+        };
+        p.set(&s);
+        p
+    }
+
+    /// The highest centre of any stage: 16 kHz, or 0.45 of the sample rate.
+    fn fmax(&self) -> f32 {
+        (0.45 * self.sample_rate).min(16_000.0)
+    }
+
+    /// Sets the knobs, clamped. Before any audio the values just land; later they glide
+    /// (Centre, Depth, Width 20 ms, Feedback and Mix 10 ms; Stages dips, see the crate docs).
+    pub fn set(&mut self, settings: &PhaserSettings) {
+        let s = settings.clamped();
+        let glide = self.log.started();
+        self.settings = s;
+        self.log.set(s.depth, s.width, s.rate_hz);
+        let centre = s.centre_hz.log2();
+        if glide {
+            self.centre.set_target(centre);
+            self.feedback.set_target(s.feedback);
+            self.mix.retarget(s.mix);
+            self.wanted = s.stages;
+            self.dip
+                .retarget(if self.wanted == self.stages { 1.0 } else { 0.0 });
+        } else {
+            self.centre.snap(centre);
+            self.feedback.snap(s.feedback);
+            self.mix.snap(s.mix);
+            self.wanted = s.stages;
+            self.swap_stages();
+        }
+    }
+
+    /// The chain takes the wanted count; stages that join start from rest.
+    fn swap_stages(&mut self) {
+        for c in &mut self.chans {
+            if self.wanted > self.stages {
+                c.s[self.stages..self.wanted].fill(0.0);
+            }
+        }
+        self.stages = self.wanted;
+        self.dip.retarget(1.0);
+    }
+
+    /// Follows `clock` from the first frame rendered next (set it when
+    /// [`Self::frames_to_next_cell`] is [`CELL`]), or free-runs again from the phase reached.
+    pub fn set_clock(&mut self, clock: Option<Clock>) {
+        self.log.set_clock(clock);
+    }
+
+    /// Frames until the sweep reads its next cell (1 to [`CELL`]).
+    pub fn frames_to_next_cell(&self) -> u32 {
+        self.log.frames_to_next_cell()
+    }
+
+    /// The lowest centre the sweep reaches with the current knobs (at a rate of 2 Hz or less):
+    /// what [`tail_seconds`] wants.
+    pub fn lowest_fc_hz(&self) -> f32 {
+        let fmax = self.fmax().log2();
+        let c = self.settings.centre_hz.log2().clamp(MIN_FC_HZ.log2(), fmax);
+        (c - swing(c, self.settings.depth, fmax)).exp2()
+    }
+
+    /// The state `frames` of silence would have left, for a host that let the plugin sleep: the
+    /// sweep moved on, the states at rest, the glides and the mix ramp run out.
+    pub fn advance(&mut self, frames: u64) {
+        if self.log.primed() && frames < 4 * CELL as u64 {
+            for _ in 0..frames {
+                if let Some(cell) = self.log.tick() {
+                    self.read_cell(&cell);
+                }
+            }
+        } else {
+            self.log.jump(frames);
+            self.centre.snap(self.centre.target());
+        }
+        self.chans = [Channel::default(); 2];
+        self.feedback.snap(self.feedback.target());
+        self.mix.advance(frames);
+        self.wanted = self.settings.stages;
+        self.stages = self.wanted;
+        self.dip.snap(1.0);
+    }
+
+    fn read_cell(&mut self, cell: &Cell) {
+        let fmax = self.fmax().log2();
+        let c = self.centre.tick_arriving().clamp(MIN_FC_HZ.log2(), fmax);
+        let k = swing(c, cell.depth, fmax) * cell.scale;
+        self.from = self.to;
+        self.to = cell
+            .tri
+            .map(|t| stage_gain((c + k * t).exp2(), self.sample_rate));
+        self.step = [0, 1].map(|i| (self.to[i] - self.from[i]) / CELL as f32);
+    }
+
+    /// Processes a stereo block in place; the slices have one length (the shorter counts).
+    pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if let Some(cells) = self.log.ensure_primed() {
+            cells.iter().for_each(|c| self.read_cell(c));
+        }
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            if self.dip.value() == 0.0 && self.wanted != self.stages {
+                self.swap_stages();
+            }
+            let dip = self.dip.value();
+            self.dip.step();
+            let fb = self.feedback.tick() * dip;
+            let m = self.mix.value();
+            self.mix.step();
+            let pos = self.log.pos() as f32;
+            let gs = [0, 1].map(|i| self.from[i] + self.step[i] * pos);
+            let ins = [*l, *r].map(|x| if x.is_finite() { x } else { 0.0 });
+            let mut out = [0.0; 2];
+            for i in 0..2 {
+                let x = ins[i];
+                let (u, v) = self.chans[i].run(x, gs[i], self.hp_g, self.stages, fb);
+                let d = x + (2.0 * m).min(1.0) * (u - x);
+                let a = if dip != 1.0 { u + dip * (v - u) } else { v };
+                out[i] = (1.0 - m) * d + m * a;
+            }
+            (*l, *r) = (out[0], out[1]);
+            if let Some(cell) = self.log.tick() {
+                self.read_cell(&cell);
+            }
+        }
+    }
+}
+
+/// The seconds the ring-out takes to fall about 130 dB: each stage rings for a few periods of
+/// the lowest centre, and the loop for 0.01 s per `-ln |fb|` (the plugin adds its padding).
+pub fn tail_seconds(stages: usize, feedback: f32, fc_min_hz: f32) -> f32 {
+    let loop_decay = 0.01 / -feedback.abs().clamp(0.01, 0.999).ln();
+    stages as f32 * (1.0 / fc_min_hz + loop_decay)
+}
+
+/// The magnitude (linear) at `f` Hz of the Mix 50 response `0.5 (1 + A) / (1 - fb H A)` for a
+/// chain at one centre, `H` the loop's high-pass for `fb > 0` only: what [`Phaser`] measures
+/// with its sweep parked.
+pub fn response(centre_hz: f32, stages: usize, feedback: f32, sample_rate: f32, f: f32) -> f32 {
+    let warp = |hz: f32| (std::f64::consts::PI * f64::from(hz) / f64::from(sample_rate)).tan();
+    let t = warp(f);
+    let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+    // A = e^(-2j N atan(t / g)).
+    let (sin, cos) = (-2.0 * stages as f64 * (t / warp(centre_hz)).atan()).sin_cos();
+    let a = (cos, sin);
+    // H = j r / (1 + j r), r = t / g_h.
+    let r = t / warp(LOOP_HP_HZ);
+    let h = if feedback > 0.0 {
+        mul((0.0, r), (1.0 / (1.0 + r * r), -r / (1.0 + r * r)))
+    } else {
+        (1.0, 0.0)
+    };
+    let ha = mul(h, a);
+    let fb = f64::from(feedback);
+    let (num, den) = ((1.0 + a.0, a.1), (1.0 - fb * ha.0, -fb * ha.1));
+    (0.5 * num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
+}
+
+#[cfg(test)]
+mod bench_tests;
+#[cfg(test)]
+mod tests;
