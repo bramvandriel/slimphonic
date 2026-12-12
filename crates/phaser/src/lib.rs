@@ -386,7 +386,13 @@ impl Phaser {
     pub fn lowest_fc_hz(&self) -> f32 {
         let reach = ENV_REACH_OCT * self.settings.env.abs();
         let c = self.clamp_centre(self.settings.centre_hz.log2() - reach);
-        (c - swing(c, self.settings.depth, self.fmax_log2)).exp2()
+        let lowest = STAGE_FACTORS.iter().copied().fold(1.0, f32::min);
+        let tail = if self.settings.style == Style::Vintage {
+            lowest
+        } else {
+            1.0
+        };
+        (c - swing(c, self.settings.depth, self.fmax_log2)).exp2() * tail
     }
 
     /// The left channel's stage frequency in Hz at the next frame: the live readout
@@ -456,8 +462,13 @@ impl Phaser {
             let m = 0.5 * self.mix.value();
             self.mix.step();
             let pos = self.log.pos() as f32;
+            let n = self.stages;
             let gs = [0, 1].map(|i| {
-                std::array::from_fn::<_, MAX_STAGES, _>(|n| self.from[i][n] + self.step[i][n] * pos)
+                let mut g = [0.0; MAX_STAGES];
+                for ((g, f), s) in g[..n].iter_mut().zip(&self.from[i]).zip(&self.step[i]) {
+                    *g = f + s * pos;
+                }
+                g
             });
             let b = self.vintage.value();
             self.vintage.step();

@@ -450,16 +450,16 @@ fn notch_near(db: impl Fn(f32) -> f64, around: f64) -> f64 {
 
 #[test]
 fn vintage_notches_match_response_and_move_from_clean() {
-    let s = |style| PhaserSettings {
+    let s = PhaserSettings {
         stages: 4,
-        style,
+        style: Style::Vintage,
         ..base()
     };
-    let ir = impulse_response(&s(Style::Vintage));
+    let ir = impulse_response(&s);
     for k in 0..2 {
         let clean = notch_hz(4, k);
         let measured = notch_near(|hz| gain_db(&ir[..4000], hz), clean);
-        let formula = notch_near(|hz| response_db(&s(Style::Vintage), hz), clean);
+        let formula = notch_near(|hz| response_db(&s, hz), clean);
         assert!(
             (measured / formula - 1.0).abs() < 0.01,
             "{k}: {measured} {formula}"
@@ -499,10 +499,8 @@ fn a_style_switch_does_not_click() {
             .map(|w| (w[1] - w[0]).abs())
             .fold(0.0, f32::max)
     };
-    for (from, to) in [
-        (Style::Clean, Style::Vintage),
-        (Style::Vintage, Style::Clean),
-    ] {
+    use Style::{Clean, Vintage};
+    for (from, to) in [(Clean, Vintage), (Vintage, Clean)] {
         let s = PhaserSettings {
             feedback: 0.8,
             style: from,

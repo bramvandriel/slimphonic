@@ -1,7 +1,7 @@
 //! Slim Phaser's editor panel, the Flanger's way: one row of three panes in signal order, Sweep
 //! (the response graph with one handle, Centre and Feedback, and the Stages bar under it, over
-//! Depth, Env and Rate with Free/Sync), Notches (Centre, Feedback, the Clean / Vintage Style
-//! pills) and Out (Width, Mix). The graph
+//! Depth and Rate with Free/Sync, then Env and Env release), Notches (Centre, Feedback, the
+//! Clean / Vintage Style pills) and Out (Width, Mix). The graph
 //! draws `phaser::response` at the frequency the plugin reports (`PluginReadouts::sweep`, Hz
 //! here; Centre without it), so the picture and the sound agree.
 
@@ -154,8 +154,10 @@ fn draw_notches_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    let labels = (&["Centre", "Feedback"][..], 0.0);
-    let labels = (labels.0, style_pills_width(ui, &STYLE_LABELS));
+    let labels = (
+        &["Centre", "Feedback"][..],
+        style_pills_width(ui, &STYLE_LABELS),
+    );
     draw_row_pane(ui, "Notches", labels, min_height, |ui, row| {
         let centre = ("Centre", (salt, "centre"), CENTRE_FORMAT, CENTRE_HELP);
         knob_row(ui, c, row, centre);

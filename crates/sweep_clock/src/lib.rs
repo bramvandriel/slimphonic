@@ -234,9 +234,8 @@ impl LogSweep {
         }
     }
 
-    /// The fraction of the cycle the fall takes, 0.1..0.9 (0.5: the plain triangle); glides.
+    /// The fraction of the cycle the fall takes, 0.5 is the plain triangle; glides.
     pub fn set_skew(&mut self, skew: f32) {
-        let skew = skew.clamp(0.1, 0.9);
         if self.started {
             self.skew.set_target(skew)
         } else {
