@@ -16,6 +16,7 @@ fn every_bundled_effect_panel_states_its_resize_fact() {
             | K::Gate
             | K::Compressor
             | K::Limiter
+            | K::DeEsser
             | K::Saturation
             | K::Chorus
             | K::Flanger

@@ -635,6 +635,7 @@ const BUNDLED_TRANSIENT_SHAPER_ID: &str = plugin_library::bundled_id("slimphonic
 const BUNDLED_CHORUS_ID: &str = plugin_library::bundled_id("slimphonic_chorus");
 const BUNDLED_FLANGER_ID: &str = plugin_library::bundled_id("slimphonic_flanger");
 const BUNDLED_PHASER_ID: &str = plugin_library::bundled_id("slimphonic_phaser");
+const BUNDLED_DEESSER_ID: &str = plugin_library::bundled_id("slimphonic_deesser");
 const BUNDLED_STEREO_IMAGER_ID: &str = plugin_library::bundled_id("slimphonic_stereo_imager");
 const BUNDLED_METER_BRIDGE_ID: &str = plugin_library::bundled_id("slimphonic_meter_bridge");
 const BUNDLED_ZUIVER_ID: &str = plugin_library::bundled_id("slimphonic_zuiver");

@@ -116,6 +116,9 @@ pub(crate) fn panel_knob_formats(
             (_, Some(effects::BundledEffectKind::Limiter)) => {
                 super::super::limiter_ui::tapered_knob_format(name)
             }
+            (_, Some(effects::BundledEffectKind::DeEsser)) => {
+                super::super::deesser_ui::tapered_knob_format(name)
+            }
             (_, Some(effects::BundledEffectKind::Delay)) => {
                 super::super::delay_ui::tapered_knob_format(name)
             }

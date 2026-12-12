@@ -652,6 +652,13 @@
     "low_cut": "Low cut: the gate ignores bass bleed and rumble. Only the detector is filtered, not the sound.",
     "high_cut": "High cut: the gate ignores cymbal and hi-hat bleed. Only the detector is filtered, not the sound."
   },
+  "deesser": {
+    "threshold": "How much of the sound must be hiss before it is turned down. Lower it until the s-sounds are caught and the vowels left alone.",
+    "range": "The most an s-sound is turned down, never more than it rises above the Threshold. Too much makes a voice lisp.",
+    "frequency": "Where the hiss starts: everything above it is watched. Lower for sh-sounds and deep voices, higher for bright voices.",
+    "band": "Split turns down only the top of the sound. Wide turns the whole sound down for that moment.",
+    "listen": "Plays only what is being removed, to find the right settings."
+  },
   "limiter": {
     "auto_release": "Auto release: quick after hits, slower on held sounds.",
     "true_peak": "True Peak: catches overs between samples, for a little CPU.",

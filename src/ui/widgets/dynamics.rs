@@ -308,6 +308,13 @@ impl WaveformOverlay {
         lufs_rate: None,
     };
 
+    /// The De-esser's: the `LEVELS` strip with the gain line down to -24 dB, so the 8 dB it
+    /// takes at most by default is a third of the strip, not a sliver.
+    pub(crate) const DE_ESSER: Self = Self {
+        gain_floor_db: Some(-24.0),
+        ..Self::LEVELS
+    };
+
     /// The Limiter's: the `LEVELS` strip with the gain line on a magnified
     /// axis against the levels' 0 to -48 dB, 0 dB at the top to -18 dB at
     /// the bottom: a limiter reduces by 0 to 6 dB,

@@ -121,6 +121,7 @@ pub enum BundledEffectKind {
     Gate,
     Compressor,
     Limiter,
+    DeEsser,
     Wummsgeber,
     Saturation,
     TransientShaper,
@@ -137,13 +138,14 @@ pub enum BundledEffectKind {
 }
 
 impl BundledEffectKind {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::ParametricEq,
         Self::Delay,
         Self::Reverb,
         Self::Gate,
         Self::Compressor,
         Self::Limiter,
+        Self::DeEsser,
         Self::Wummsgeber,
         Self::Saturation,
         Self::TransientShaper,
@@ -164,6 +166,7 @@ impl BundledEffectKind {
             Self::Gate => crate::BUNDLED_GATE_ID,
             Self::Compressor => crate::BUNDLED_COMPRESSOR_ID,
             Self::Limiter => crate::BUNDLED_LIMITER_ID,
+            Self::DeEsser => crate::BUNDLED_DEESSER_ID,
             Self::Wummsgeber => crate::BUNDLED_WUMMSGEBER_ID,
             Self::Saturation => crate::BUNDLED_SATURATION_ID,
             Self::TransientShaper => crate::BUNDLED_TRANSIENT_SHAPER_ID,
@@ -190,9 +193,11 @@ impl BundledEffectKind {
             Self::ParametricEq | Self::Limiter | Self::StereoImager => Some(TapLayout::Stereo),
             Self::Wummsgeber => Some(TapLayout::Sidechain),
             Self::MeterBridge => Some(TapLayout::StereoPair),
-            Self::Gate | Self::Compressor | Self::Saturation | Self::TransientShaper => {
-                Some(TapLayout::Mono)
-            }
+            Self::Gate
+            | Self::Compressor
+            | Self::DeEsser
+            | Self::Saturation
+            | Self::TransientShaper => Some(TapLayout::Mono),
             // The Arpeggiatore's audio is silence: nothing to analyse; Zuiver's panel shows notes.
             Self::Delay
             | Self::Reverb

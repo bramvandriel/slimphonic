@@ -23,6 +23,7 @@ pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> 
         K::Gate => (super::super::gate_ui::measure_panel_size(), Fixed),
         K::Compressor => (super::super::compressor_ui::measure_panel_size(), Fixed),
         K::Limiter => (super::super::limiter_ui::measure_panel_size(), Fixed),
+        K::DeEsser => (super::super::deesser_ui::measure_panel_size(), Fixed),
         K::Wummsgeber => (super::super::wummsgeber_ui::measure_panel_size(), Fixed),
         K::Saturation => (super::super::saturation_ui::measure_panel_size(), Fixed),
         K::TransientShaper => (
@@ -324,6 +325,9 @@ pub(super) fn draw_effect_editor_window(
                                 }
                                 K::Limiter => {
                                     super::super::limiter_ui::draw_panel(ui, slot, sample_rate);
+                                }
+                                K::DeEsser => {
+                                    super::super::deesser_ui::draw_panel(ui, slot);
                                 }
                                 K::Wummsgeber => {
                                     super::super::wummsgeber_ui::draw_panel(

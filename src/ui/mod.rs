@@ -18,6 +18,7 @@ pub(crate) mod bus_window;
 mod chorus_ui;
 mod compressor_ui;
 pub(crate) mod controls_ui;
+mod deesser_ui;
 mod delay_ui;
 pub(crate) mod drumkit_ui;
 pub(crate) mod editor_profile;

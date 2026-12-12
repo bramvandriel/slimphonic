@@ -1208,6 +1208,19 @@ label-left rows. **Out**: Mix. The Sweep pane, the handle's edit and the live re
 Flanger's (`flanger_ui::draw_sweep_pane`, `handle_edit`, `live_sweep`). The window is fixed (`measure_panel_size`); the tapers are in
 `tapered_knob_format`.
 
+## The De-esser's panel
+
+`ui/deesser_ui.rs` (`BundledEffectKind::DeEsser`, a mono tap): the level display on top across the
+panel's width, with no graph (`dynamics_top_row_with(.., None, WaveformOverlay::DE_ESSER, ..)`:
+the Gate's `LEVELS` strip with the gain line on a 0 to -24 dB axis, so the default 8 dB is a third
+of the strip; the line is the plugin's `dynamics-meter` reading, pushed per block on the tap's
+frame stamps like every dynamics panel's), then two panes of one height with their knobs on the
+floor (`on_floor`). **Detect**: Frequency (M, log, Hz/kHz through `KnobFormat::Frequency`) with
+the Listen toggle directly under it. **Reduce**: Threshold (L) and Range (M) side by side on one
+vertical centre, under them the Split | Wide pills (the `Band` choice, `control_pill_row`)
+spanning the two columns. The window is fixed (`measure_panel_size`); the one taper is in
+`tapered_knob_format`.
+
 ## The Slim Stereo Imager's panel
 
 `ui/stereo_imager_ui.rs` (`BundledEffectKind::StereoImager`, found by plugin id; a stereo spectrum
@@ -1318,7 +1331,7 @@ and the Sampler's envelope overlay (both are drawn from the bottom edge on their
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `arpeggiatore_ui.rs` (a MIDI effect's: one Arp pane with Pattern and Rate
 dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidechain tap),
-`chorus_ui.rs` ("The Chorus's panel" above), `flanger_ui.rs` ("The Flanger's panel" above), `phaser_ui.rs` ("The Phaser's panel" above), `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` ("The Drum Kit's panel" above),
+`chorus_ui.rs` ("The Chorus's panel" above), `flanger_ui.rs` ("The Flanger's panel" above), `phaser_ui.rs` ("The Phaser's panel" above), `deesser_ui.rs` ("The De-esser's panel" above), `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` ("The Drum Kit's panel" above),
 `gate_ui.rs`, `limiter_ui.rs` (the transfer graph and one chart: input level fill, output level line and, as the one accent line, the gain reduction on a magnified 0 to -18 dB axis while the levels keep 0 to -48 (3 dB is 25 px; the Compressor's -48 dB would give 9), the output's 400 ms LUFS only as a "x.x LUFS" number at the top left; four panes Ceiling (Ceiling, Knee), Release (Auto, Release, Ahead), Detect (TP, Delta, Link), Gain (Match pill over the Gain knob, as Auto sits over Release's)), `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 `ruler.rs`), `parametric_eq_ui.rs` (the selected band's row: Type, Channel (Stereo, Mid, Side, a stepped knob like Type, live even for an Off band, whose Channel still splits the graph), Slope, Freq, Gain, Q; Mid, Side and Out gain knobs at the right; `graph_is_split` says whether any Channel base or Mid/Side Gain base is off its default or an Absolute lane covers one; when it says so the graph is two halves in the same rect, a "Mid" heading pill (the zone pill's drawing) over the left and "Side" over the right, each a full graph in every Display mode: Mid draws the bands whose Channel is Stereo or Mid plus Mid Gain over the (L+R)/2 spectra, Side those whose Channel is Stereo or Side plus Side Gain over the (L-R)/2 spectra; a Stereo band has a token in both halves and is one band, a Mid or Side band only in its own; zone names appear only in the single graph), `piano_ui.rs` ("The Piano's panel" above),
