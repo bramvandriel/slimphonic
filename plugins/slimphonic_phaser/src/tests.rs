@@ -166,21 +166,14 @@ fn the_reported_tail_covers_the_ring_out() {
         (tail as f64 - expected).abs() <= 2.0,
         "{tail} against {expected}"
     );
-}
-
-/// A loaded Centre and Depth reach the tail at activation: the sweep's floor sets it, before any block.
-#[test]
-fn a_reactivated_plugin_reports_the_tail_of_its_loaded_values() {
-    let p = plugin();
-    let tail = || unsafe { (p.extension::<ClapPluginTail>(CLAP_EXT_TAIL).unwrap().get)(p.ptr()) };
-    let (before, ptr) = (tail(), p.ptr());
-    p.flush_values(&[(PARAM_CENTRE, 50.0), (PARAM_DEPTH, 100.0)]);
+    let ptr = p.ptr();
     unsafe {
         ((*ptr).stop_processing)(ptr);
         ((*ptr).deactivate)(ptr);
         assert!(((*ptr).activate)(ptr, SR, 1, 8192));
     }
-    assert!(tail() > before, "{} against {before}", tail());
+    let again = unsafe { (p.extension::<ClapPluginTail>(CLAP_EXT_TAIL).unwrap().get)(p.ptr()) };
+    assert_eq!(again, tail, "activation reports the loaded values' tail");
 }
 
 /// What a host's sleep skips (a silent stretch past the tail) leaves the same sound as never

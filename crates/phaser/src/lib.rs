@@ -263,7 +263,7 @@ impl Phaser {
         (c - swing(c, self.settings.depth, self.fmax_log2)).exp2()
     }
 
-    /// The left channel's stage frequency in Hz at the current frame: the live readout
+    /// The left channel's stage frequency in Hz at the next frame: the live readout
     /// (inverse of `stage_gain`).
     pub fn left_fc_hz(&self) -> f32 {
         let x = self.from[0] + self.step[0] * self.log.pos() as f32;
