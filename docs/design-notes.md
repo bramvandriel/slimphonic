@@ -3655,3 +3655,33 @@ now shared, with the sweep pane and the handle's drag).
 - **Cost** (offline host bench, power-saver, µs per 256-frame block): still 11.9, moving
   17.8; in the same run the Flanger 12.0 and 16.4, the Chorus 11.0 and 34.4.
 - Not built, offered: an envelope follower, LFO shapes, a barber-pole mode, a drive knob.
+
+## Slim De-esser (`plans/20261212.DeEsser.md`, 2026-12-12)
+
+The third effect built from the feature-development skill, with its two rules of 2026-12-12:
+one or two paid features in the design, and a panel laid out like the median of the leading
+de-essers. Shipped: `crates/deesser`, `plugins/slimphonic_deesser` (`deesser.clap`, the
+Browser's Vocal group), the panel `ui/deesser_ui.rs`.
+
+- **The two paid features:** the Threshold is relative (the high band's level against the
+  whole signal's, so it follows the singer's level by itself), and what is removed can be
+  seen (the reduction line on the level display) and heard (Listen).
+- **The split** is the in-phase LR4 crossover; the reduction is taken off the high band (in
+  Wide off the whole signal), so no band is cut deeper than Range. A first design that
+  subtracted a filtered copy over-cut by 2 dB at 10 kHz: a reviewer measured it before any code.
+- **The law:** an s comes down to the Threshold and never past it, capped by Range; under
+  -66 dBFS a gate closes the detection, or silence reads as sibilance. An sh sits below the
+  6 kHz default: Frequency is how it is reached (1.1 dB of cut at 6 kHz, 5.0 at 3 kHz).
+- **Measured at the defaults** (synthetic signals): an s 4.5 dB, a male s 3.5, a female s 6.4,
+  an s under a vowel 10 dB louder 4.4; a vowel under 0.01 dB; the s caught in 2.2 ms. No
+  listening test on a voice was part of the build.
+- **The panel:** the level display across the top at 320 px (the first build measured 224 px,
+  narrower than every other dynamics panel), Detect (Frequency, Listen) and Reduce (Threshold
+  large, Range, Split / Wide), each centred in its pane. No gain-reduction bar and no transfer
+  curve (Bram's standing decision; no de-esser shows a curve).
+- **Dropped:** a shared `DynamicsMeterCell` for the four dynamics plugins: built, measured at
+  78 lines against the 44 it saved, never merged.
+- **Cost** (offline host bench, power-saver, µs per 256-frame block): still 16.9, moving
+  17.4; in the same run the Compressor 17.1 and 16.0, the Gate 9.7 and 13.8.
+- Not built, offered: a detection-level mark on the Threshold knob, a mid/side mode,
+  lookahead.
