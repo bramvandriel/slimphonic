@@ -590,7 +590,7 @@ fn draw_panel(
     ensure_waveform_cache(cache, &sample_path);
     let status = poll_detect(cache, handle);
     if cache.detect.is_some() {
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Live);
     }
     // Asking starts the plugin's search; until it answers, ask again on a later frame.
     if cache.onsets.is_none() && cache.asset.is_some() {

@@ -293,7 +293,7 @@ impl SlimphonicApp {
             self.stop_all();
             return;
         }
-        ctx.request_repaint();
+        crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
         self.follow_clip_length();
         if self
             .clip_play

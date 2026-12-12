@@ -1451,7 +1451,7 @@ impl SlimphonicApp {
             if now - new.since >= NEW_ROPE_SHOW_SECS + NEW_ROPE_FADE_SECS {
                 self.new_rope = None;
             } else {
-                ctx.request_repaint();
+                crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
             }
         }
         let focus_id = self.focus_track_id();
@@ -1566,7 +1566,7 @@ impl SlimphonicApp {
                                     + resp.drag_delta().x)
                                     .clamp(-70.0, 90.0);
                                 self.rope_pluck_velocity = 0.0;
-                                ctx.request_repaint();
+                                crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
                             } else if is_plucked_rope
                                 && (self.rope_pluck_offset.abs() > 0.02
                                     || self.rope_pluck_velocity.abs() > 0.02)
@@ -1577,7 +1577,7 @@ impl SlimphonicApp {
                                     - ROPE_SPRING_DAMPING * self.rope_pluck_velocity;
                                 self.rope_pluck_velocity += accel * dt;
                                 self.rope_pluck_offset += self.rope_pluck_velocity * dt;
-                                ctx.request_repaint();
+                                crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
                             } else if is_plucked_rope {
                                 self.rope_pluck_offset = 0.0;
                                 self.rope_pluck_velocity = 0.0;
@@ -1718,7 +1718,7 @@ impl SlimphonicApp {
                     RopeTaper::STANDARD,
                     right_limit,
                 );
-                ctx.request_repaint();
+                crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
             }
         } else if self.drag_cable_visual_pos.is_some() {
             // Drag ended: reset for the next one.

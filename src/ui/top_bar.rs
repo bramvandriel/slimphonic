@@ -329,7 +329,7 @@ impl SlimphonicApp {
                     let off_fill = theme::palette().daw_accent;
                     let waiting = self.link_launch_progress();
                     let play = if let Some(progress) = waiting {
-                        ui.ctx().request_repaint();
+                        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
                         daw_toggle_button_painted(
                             ui,
                             transport_button_size,
@@ -1868,7 +1868,7 @@ impl SlimphonicApp {
         );
         // Keep each row's mean moving while the popup is open.
         if is_open {
-            ui.ctx().request_repaint();
+            crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Live);
         }
     }
 

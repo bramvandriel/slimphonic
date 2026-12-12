@@ -410,7 +410,7 @@ fn draw_cycle_view(
                 egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
             );
         }
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
 
     if let Some(shape) = shape_controls(c) {

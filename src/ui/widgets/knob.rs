@@ -318,7 +318,7 @@ fn stepped_knob_control(
 /// panel with one animates without asking. Edits start from the base `value`.
 pub(crate) fn heard_shown(ui: &egui::Ui, control: &effects::EffectControl) -> f32 {
     if control.is_adjusted() {
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
     control.shown_value()
 }

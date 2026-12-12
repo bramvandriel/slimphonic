@@ -168,12 +168,8 @@ impl SlimphonicApp {
         }
         // The answer is waited for at frame speed (a late read costs a bar); then the instant
         // is re-read about every frame.
-        match self.link.launch {
-            Some(l) if l.at_ns.is_none() => {
-                crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion)
-            }
-            Some(_) => ctx.request_repaint_after(std::time::Duration::from_millis(16)),
-            None => {}
+        if self.link.launch.is_some() {
+            crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
         }
         if !self.playing {
             self.release_phase_lock();

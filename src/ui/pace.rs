@@ -6,7 +6,7 @@ use std::time::Duration;
 use eframe::egui;
 
 /// What a moving thing is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) enum Pace {
     /// What the eye follows (a playhead, a drag, a pulse): 60 a second, 20 under high load.
     Motion,
@@ -14,14 +14,8 @@ pub(crate) enum Pace {
     Live,
 }
 
-const MOTION: Duration = Duration::from_millis(16);
-const LIVE: Duration = Duration::from_millis(50);
-
-/// The repaint delay that makes the next frame land `wait` from now.
-/// egui brings every delayed repaint forward by its predicted frame time
-/// (`InputState::predicted_dt`, about 17 ms): a request for less than that
-/// becomes "right now", and a GUI asking to be serviced every 16 ms kept
-/// the app repainting at the display's full rate.
+/// The delay that makes the next frame land `wait` from now: egui brings a delayed repaint
+/// forward by `predicted_dt` (about 17 ms), so a bare 16 ms is "right now".
 pub(crate) fn repaint_delay_for(wait: Duration, predicted_dt: f32) -> Duration {
     wait + Duration::try_from_secs_f32(predicted_dt).unwrap_or_default()
 }
@@ -30,8 +24,8 @@ pub(crate) fn repaint_delay_for(wait: Duration, predicted_dt: f32) -> Duration {
 /// closure.
 pub(crate) fn keep_moving(ctx: &egui::Context, pace: Pace) {
     let wait = match pace {
-        Pace::Motion if !super::audio_load::is_busy(ctx) => MOTION,
-        _ => LIVE,
+        Pace::Motion if !super::audio_load::is_busy(ctx) => Duration::from_millis(16),
+        _ => Duration::from_millis(50),
     };
     let predicted_dt = ctx.input(|i| i.predicted_dt);
     ctx.request_repaint_after(repaint_delay_for(wait, predicted_dt));
