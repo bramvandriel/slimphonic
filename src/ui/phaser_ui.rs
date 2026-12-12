@@ -163,7 +163,7 @@ fn draw_pane(
                 ("Depth", "depth", PERCENT_FORMAT, DEPTH_HELP),
                 ("Width", "width", PERCENT_FORMAT, WIDTH_HELP),
             ];
-            draw_sweep_pane(ui, c, (salt, min_height), knobs, RATE_HELP, |ui, width| {
+            draw_sweep_pane(ui, c, salt, min_height, knobs, RATE_HELP, |ui, width| {
                 draw_graph(ui, c, salt, live_hz, width)
             })
         }

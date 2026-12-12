@@ -193,7 +193,7 @@ fn draw_graph(
                 rect,
             )
         },
-        handle_edit(manual, first_notch_hz, feedback),
+        handle_edit(manual, |hz| 500.0 / hz, feedback),
     );
 }
 
@@ -202,7 +202,8 @@ fn draw_graph(
 pub(super) fn draw_sweep_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
-    (salt, min_height): (usize, f32),
+    salt: usize,
+    min_height: f32,
     knobs: [(&str, &str, KnobFormat, &str); 2],
     rate_help: &str,
     graph: impl FnOnce(&mut egui::Ui, f32),
@@ -329,7 +330,7 @@ fn draw_pane(
                 ("Manual", "manual", MANUAL_FORMAT, MANUAL_HELP),
                 ("Depth", "depth", PERCENT_FORMAT, DEPTH_HELP),
             ];
-            draw_sweep_pane(ui, c, (salt, min_height), knobs, RATE_HELP, |ui, width| {
+            draw_sweep_pane(ui, c, salt, min_height, knobs, RATE_HELP, |ui, width| {
                 draw_graph(ui, c, salt, live_ms, width)
             })
         }

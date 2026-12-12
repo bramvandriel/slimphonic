@@ -374,12 +374,7 @@ pub(crate) fn hover_and_click(
     at: egui::Pos2,
     draw: &mut impl FnMut(&mut egui::Ui),
 ) -> Vec<egui::Shape> {
-    let button = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
+    let button = |pressed| button_event(at, egui::PointerButton::Primary, pressed);
     let hovered = accent_frame(ctx, vec![egui::Event::PointerMoved(at)], draw);
     accent_frame(ctx, vec![button(true)], draw);
     accent_frame(ctx, vec![button(false)], draw);

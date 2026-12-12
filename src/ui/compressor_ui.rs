@@ -488,38 +488,26 @@ mod readout_tests {
         assert!(level_dots(&shapes).is_empty());
     }
 
+    /// The Limiter's range ends at 0 dB: a level above it draws where 0 dB does, on the curve.
     #[test]
-    fn a_level_above_the_graph_pins_the_dot_to_its_right_edge() {
-        let slot = probe_effect_slot("Compressor", probe_controls());
-        slot.readouts.set_input_level_db(Some(6.0));
-        let shapes = painted_shapes(|ui| {
-            draw_panel(ui, &slot);
-        });
-        let size = crate::ui::panel_probe::probe_frame(|ui| graph_size(ui, 0));
-        let graph = shapes
-            .iter()
-            .find_map(|s| match s {
-                egui::Shape::Rect(r) if (r.rect.size() - size).length() < 0.01 => Some(r.rect),
-                _ => None,
-            })
-            .expect("the graph's background");
-        let dots = level_dots(&shapes);
-        assert_eq!(dots.len(), 1, "{dots:?}");
-        assert!(
-            (dots[0].x - graph.right()).abs() < 0.5,
-            "{dots:?} vs {graph:?}"
-        );
+    fn a_level_above_the_graph_pins_the_dot_where_the_top_of_the_range_sits() {
+        let slot = probe_effect_slot("Limiter", crate::ui::limiter_ui::probe_controls());
+        let dots = |db: f32| {
+            slot.readouts.set_input_level_db(Some(db));
+            level_dots(&painted_shapes(|ui| {
+                crate::ui::limiter_ui::draw_panel(ui, &slot, 48_000);
+            }))
+        };
+        assert_eq!((dots(6.0), dots(0.0).len()), (dots(0.0), 1));
     }
 
     #[test]
-    fn the_limiter_paints_a_dot_and_neither_it_nor_the_gate_a_makeup() {
+    fn neither_the_limiter_nor_the_gate_paints_a_makeup() {
         let slot = probe_effect_slot("Limiter", crate::ui::limiter_ui::probe_controls());
-        slot.readouts.set_input_level_db(Some(-10.0));
         slot.readouts.set_makeup_db(Some(3.4));
         let shapes = painted_shapes(|ui| {
             crate::ui::limiter_ui::draw_panel(ui, &slot, 48_000);
         });
-        assert_eq!(level_dots(&shapes).len(), 1);
         assert!(!texts(&shapes).iter().any(|t| t.starts_with("auto")));
         let slot = probe_effect_slot("Gate", crate::ui::gate_ui::probe_controls());
         slot.readouts.set_makeup_db(Some(3.4));
