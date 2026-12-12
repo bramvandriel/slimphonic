@@ -62,6 +62,8 @@ pub struct Channel {
     /// The detector's last reading: it covers its sample and the interval after it, so a
     /// sample's gain also needs the reading before, which covers the interval ahead of it.
     previous_peak: f32,
+    /// The level (linear) the last `required_db` call measured against the curve.
+    pub level: f32,
     hold: PeakHoldWindow,
     average: MovingAverage,
     released: f64,
@@ -76,6 +78,7 @@ impl Channel {
             line: DelayLine::new(max_n + DETECTOR_DELAY),
             detector: TruePeak::new(),
             previous_peak: 0.0,
+            level: 0.0,
             hold: PeakHoldWindow::new(max_n),
             average: MovingAverage::new(max_n),
             released: 0.0,
@@ -117,6 +120,7 @@ impl Channel {
             self.line.read_int(DETECTOR_DELAY + 1).abs()
         };
         self.previous_peak = peak;
+        self.level = level;
         curve.required_db(level)
     }
 

@@ -80,6 +80,8 @@ struct Shared {
     params: [AtomicF32; PARAM_COUNT as usize],
     /// For the meter (main thread).
     last_gain_reduction_db: AtomicF32,
+    /// The block's highest detector level in dB (after Gain, before the reduction).
+    last_input_level_db: AtomicF32,
     /// The latency running, set by `activate` for `latency.get` (main thread): a Lookahead
     /// change only asks for a restart, and the host reads the new latency after it.
     latency: LatencyCell,
@@ -304,6 +306,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
     let shared = Shared {
         params: std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32)),
         last_gain_reduction_db: AtomicF32::new(0.0),
+        last_input_level_db: AtomicF32::new(f32::NEG_INFINITY),
         latency: LatencyCell::new(0),
         render: RenderMode::default(),
     };
@@ -384,6 +387,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let (main_l, main_r) = stereo_slices(main_in, frame_count);
 
         let mut walk = SegmentWalker::new(frame_count);
+        let mut block_level = 0.0f32;
         while let Some(segment) = walk.next(&inst.events) {
             inst.apply_params(shared, segment.params);
             let p = |id: u32| shared.params[id as usize].get();
@@ -396,6 +400,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 let (push, matched) = inst.gain.next();
                 let g_l = inst.left.required_db(main_l[i] * push, true_peak, &curve);
                 let g_r = inst.right.required_db(main_r[i] * push, true_peak, &curve);
+                block_level = block_level.max(inst.left.level).max(inst.right.level);
                 let lowest = g_l.min(g_r);
                 if auto_release {
                     inst.auto_release((inst.applied_db.0 + inst.applied_db.1) * 0.5);
@@ -425,6 +430,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // The block's deepest reduction, so a short peak inside it shows in the trace.
         shared.last_gain_reduction_db.set(inst.deepest_db as f32);
         inst.deepest_db = 0.0;
+        shared
+            .last_input_level_db
+            .set(decibel::gain_to_db(block_level));
         inst.ask_for_restart_on_lookahead_change(host, shared, frame_count);
 
         // Asleep mid-release, the host would wake the plugin to a stale gain reduction.
@@ -444,7 +452,7 @@ const STATE_VERSION: u32 = 2;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
-// com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`
+// com.slimphonic.dynamics.meter: reports `last_gain_reduction_db` and `last_input_level_db`
 
 unsafe extern "C" fn dynamics_meter_get(
     plugin: *const ClapPlugin,
@@ -454,7 +462,9 @@ unsafe extern "C" fn dynamics_meter_get(
         if out.is_null() {
             return false;
         }
-        (*out).gain_reduction_db = Plugin::shared_of(plugin).last_gain_reduction_db.get();
+        let shared = Plugin::shared_of(plugin);
+        (*out).gain_reduction_db = shared.last_gain_reduction_db.get();
+        (*out).input_level_db = shared.last_input_level_db.get();
         true
     })
 }

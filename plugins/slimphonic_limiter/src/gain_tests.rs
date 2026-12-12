@@ -324,6 +324,17 @@ fn the_readout_is_the_deepest_reduction_of_the_block() {
     assert!((-7.6..=-6.5).contains(&reduction), "{reduction}");
 }
 
+/// The meter's level is the detector's: a -6 dBFS sine reads -6 dB, silence reads nothing.
+#[test]
+fn the_meter_reports_the_detector_level() {
+    let rig = Rig::new(RATE, &base());
+    rig.run(&stereo(tone(RATE, 330.0, 0.5012, 4096)), 512, &[]);
+    let level = meter(&rig).input_level_db;
+    assert!((level + 6.0).abs() < 0.5, "{level}");
+    rig.run(&stereo(vec![0.0; 4096]), 512, &[]);
+    assert_eq!(meter(&rig).input_level_db, f32::NEG_INFINITY);
+}
+
 /// The readout is the limiter's own reduction: neither Gain nor Match shows in it.
 #[test]
 fn the_readout_is_the_limiters_reduction_only() {

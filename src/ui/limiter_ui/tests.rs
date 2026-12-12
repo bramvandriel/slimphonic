@@ -30,6 +30,35 @@ fn run_panel(slot: &Arc<effects::EffectSlot>) -> egui::FullOutput {
     })
 }
 
+/// Over the ceiling the output stays at it, so the dot slides along the flat top: the same
+/// height past the knee (-0.4 and 0 dB in at the default ceiling of -1), a different one at the left of the knee.
+#[test]
+fn the_level_dot_slides_along_the_flat_top() {
+    let slot = slot();
+    let dot_y = |level_db: f32| {
+        slot.readouts.set_input_level_db(Some(level_db));
+        let shapes = crate::ui::panel_probe::painted_shapes(|ui| {
+            draw_panel(ui, &slot, RATE);
+        });
+        let dots: Vec<f32> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Circle(c) if c.radius == crate::ui::widgets::LEVEL_DOT_RADIUS => {
+                    Some(c.center.y)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dots.len(), 1, "{dots:?}");
+        dots[0]
+    };
+    let (low, over, hot) = (dot_y(-40.0), dot_y(-0.4), dot_y(0.0));
+    assert!(
+        (over - hot).abs() < 0.01 && low > over + 1.0,
+        "{low} {over} {hot}"
+    );
+}
+
 #[test]
 fn every_pill_is_borderless() {
     let slot = slot();

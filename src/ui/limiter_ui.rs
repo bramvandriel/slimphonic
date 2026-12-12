@@ -61,7 +61,7 @@ pub(crate) fn draw_panel(
             knee_db: knee.shown_value(),
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
-            level_dot: LevelDot::Off,
+            level_dot: LevelDot::OnCurve,
             gain_floor_db: None,
             close_below_db: None,
             show_makeup: false,

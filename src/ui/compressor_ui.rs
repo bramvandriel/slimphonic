@@ -489,14 +489,12 @@ mod readout_tests {
     }
 
     #[test]
-    fn the_limiter_paints_no_dot_and_neither_it_nor_the_gate_a_makeup() {
+    fn neither_the_limiter_nor_the_gate_paints_a_makeup() {
         let slot = probe_effect_slot("Limiter", crate::ui::limiter_ui::probe_controls());
-        slot.readouts.set_input_level_db(Some(-10.0));
         slot.readouts.set_makeup_db(Some(3.4));
         let shapes = painted_shapes(|ui| {
             crate::ui::limiter_ui::draw_panel(ui, &slot, 48_000);
         });
-        assert!(level_dots(&shapes).is_empty());
         assert!(!texts(&shapes).iter().any(|t| t.starts_with("auto")));
         let slot = probe_effect_slot("Gate", crate::ui::gate_ui::probe_controls());
         slot.readouts.set_makeup_db(Some(3.4));
