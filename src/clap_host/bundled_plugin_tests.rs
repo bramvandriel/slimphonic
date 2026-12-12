@@ -1176,7 +1176,7 @@ mod arpeggiatore_hosting_tests {
 mod flanger_hosting_tests {
     use super::*;
 
-    /// The sweep extension is polled after each block into `PluginReadouts::sweep_ms`: nothing
+    /// The sweep extension is polled after each block into `PluginReadouts::sweep`: nothing
     /// before a block, the left delay in ms (Manual's 2 ms at Depth 0) after one.
     #[test]
     fn the_hosted_flanger_publishes_its_live_delay_after_a_block() {
@@ -1187,7 +1187,7 @@ mod flanger_hosting_tests {
             .downcast_mut::<ClapEffect>()
             .expect("a real ClapEffect")
             .readouts();
-        assert_eq!(readouts.sweep_ms(), None);
+        assert_eq!(readouts.sweep(), None);
         crate::effects::find_control(&controls, "Depth")
             .unwrap()
             .value
@@ -1198,7 +1198,7 @@ mod flanger_hosting_tests {
                 effect.process(&mut block, 2, 48_000);
             }
         });
-        let ms = readouts.sweep_ms().expect("polled after process");
+        let ms = readouts.sweep().expect("polled after process");
         assert!((ms - 2.0).abs() < 0.05, "{ms} ms at Manual 2 ms, Depth 0");
     }
 }

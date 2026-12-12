@@ -77,7 +77,7 @@ fn without_a_readout_the_graph_draws_at_manual_and_a_readout_moves_it() {
         draw_panel(ui, &slot);
     };
     let slot_at_manual = format!("{:?}", painted_shapes(panel));
-    slot.readouts.set_sweep_ms(Some(5.0));
+    slot.readouts.set_sweep(Some(5.0));
     assert_ne!(
         slot_at_manual,
         format!("{:?}", painted_shapes(panel)),

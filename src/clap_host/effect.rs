@@ -499,8 +499,8 @@ impl ClapEffect {
                 }));
         }
         if let Some(ext) = self.core.sweep_ext {
-            let ms = unsafe { ((*ext).get)(plugin_ptr) };
-            self.readouts.set_sweep_ms(Some(ms));
+            let swept = unsafe { ((*ext).get)(plugin_ptr) };
+            self.readouts.set_sweep(Some(swept));
         }
         if let Some(ext) = self.core.envelope_phase_ext {
             let mut reading = ClapEnvelopePhase::default();

@@ -2,7 +2,7 @@
 //! with one handle, Manual, Depth and Rate over its Free/Sync pills), Feedback (Feedback and Low
 //! cut) and Out (Width, the Tape pill, Mix). Built from the Chorus panel's own calls; the graph
 //! draws `flanger::response`, the comb's own magnitude, at the delay the plugin reports
-//! (`PluginReadouts::sweep_ms`, Manual without it), so the picture and the sound agree.
+//! (`PluginReadouts::sweep`, Manual without it), so the picture and the sound agree.
 
 use std::sync::Arc;
 
@@ -12,17 +12,16 @@ use crate::effects::find_control as find;
 
 use super::chorus_ui::rate_look;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
-use super::parametric_eq_ui::{draw_freq_grid, freq_to_x, x_to_freq};
+use super::parametric_eq_ui::{freq_to_x, x_to_freq};
 use super::widgets::{
-    drag_axis_value, drag_point_2d, fine_scale, l_knob_column_width, label_knob_row_width,
-    label_knob_row_with, large_param_knob, mark_right_click_taken, paint_handle,
-    pane_horizontal_margins, panel_scroll_area, param_rate_control, pill_width_tight, sync_pills,
-    titled_pane, titled_pane_inner_width, toggle_pill, KnobFormat, KnobSize, HANDLE_GRAB,
-    PANEL_ROW_GAP, PERCENT_FORMAT,
+    l_knob_column_width, label_knob_row_width, label_knob_row_with, large_param_knob,
+    pane_horizontal_margins, panel_scroll_area, param_rate_control, pill_width_tight,
+    response_graph, sync_pills, titled_pane, titled_pane_inner_width, toggle_pill, GraphEdit,
+    KnobFormat, KnobSize, PANEL_ROW_GAP, PERCENT_FORMAT,
 };
 use crate::effects;
 use crate::parameters::apply_user_edit;
-use crate::{texts, theme};
+use crate::texts;
 
 const MANUAL_HELP: &str = "flanger.manual";
 const DEPTH_HELP: &str = "flanger.depth";
@@ -142,75 +141,39 @@ fn draw_graph(
     else {
         return;
     };
-    let response = ui
-        .allocate_response(
-            egui::vec2(width, GRAPH_HEIGHT),
-            egui::Sense::click_and_drag(),
-        )
-        .on_hover_text(texts::text(GRAPH_HELP));
-    let rect = response.rect;
-    let handle = handle_pos(manual, feedback, rect);
-    let grabbed = drag_point_2d(
-        ui,
-        egui::Id::new((salt, "flanger_graph")),
-        rect,
-        HANDLE_GRAB,
-        std::iter::once(((), handle)),
-    );
-    if grabbed.is_some() && response.dragged_by(egui::PointerButton::Primary) {
-        let delta = response.drag_delta() * fine_scale(ui);
-        // Each axis only when it moved: a vertical drag must not rewrite Manual through a round trip.
-        if delta.x != 0.0 {
-            let x = drag_axis_value(handle.x, delta.x, rect.left()..=rect.right(), |sx| {
-                x_to_freq(sx, rect)
-            });
-            apply_user_edit(manual, (500.0 / x).clamp(manual.min(), manual.max()));
-        }
-        if delta.y != 0.0 {
-            let y = drag_axis_value(handle.y, delta.y, rect.top()..=rect.bottom(), |sy| sy);
-            let fraction = (rect.center().y - y) / (rect.height() / 2.0);
-            apply_user_edit(
-                feedback,
-                (fraction * feedback.max()).clamp(feedback.min(), feedback.max()),
-            );
-        }
-    }
-    if response.secondary_clicked() {
-        mark_right_click_taken(ui.ctx());
-        apply_user_edit(manual, manual.default());
-        apply_user_edit(feedback, feedback.default());
-    }
-
-    let visuals = ui.visuals().clone();
-    let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
-    draw_freq_grid(&painter, rect, &visuals, false);
     let low_cut_hz =
         (low_cut.value.get() >= flanger::LOW_CUT_RANGE_HZ.0).then(|| low_cut.value.get());
-    let points = graph_points(
-        live_ms.unwrap_or(manual.value.get()),
-        feedback.value.get() / 100.0,
-        low_cut_hz,
-        rect,
-    );
-    painter.add(egui::Shape::line(
-        points,
-        egui::Stroke::new(2.0_f32, theme::palette().clip_fill), // line, not a border: the response curve
-    ));
-    paint_handle(
-        &painter,
-        handle_pos(manual, feedback, rect),
-        theme::palette().clip_fill,
-        visuals.strong_text_color(),
-    );
-    painter.rect_stroke(
-        rect,
-        2.0,
-        egui::Stroke::new(
-            theme::BORDER_WIDTH,
-            visuals.weak_text_color().gamma_multiply(0.5),
-        ),
-        egui::StrokeKind::Inside,
+    response_graph(
+        ui,
+        egui::Id::new((salt, "flanger_graph")),
+        egui::vec2(width, GRAPH_HEIGHT),
+        texts::text(GRAPH_HELP),
+        |rect| handle_pos(manual, feedback, rect),
+        |rect| {
+            graph_points(
+                live_ms.unwrap_or(manual.value.get()),
+                feedback.value.get() / 100.0,
+                low_cut_hz,
+                rect,
+            )
+        },
+        |edit| match edit {
+            GraphEdit::Drag { hz, height } => {
+                if let Some(hz) = hz {
+                    apply_user_edit(manual, (500.0 / hz).clamp(manual.min(), manual.max()));
+                }
+                if let Some(height) = height {
+                    apply_user_edit(
+                        feedback,
+                        (height * feedback.max()).clamp(feedback.min(), feedback.max()),
+                    );
+                }
+            }
+            GraphEdit::Reset => {
+                apply_user_edit(manual, manual.default());
+                apply_user_edit(feedback, feedback.default());
+            }
+        },
     );
 }
 
@@ -350,7 +313,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     // A sleeping or bypassed flanger reports a stale delay: draw at Manual and stop repainting.
     let live_ms = slot
         .readouts
-        .sweep_ms()
+        .sweep()
         .filter(|_| !slot.readouts.is_asleep() && !slot.passes_dry());
     if live_ms.is_some() {
         // The comb moves with the sweep.
