@@ -79,7 +79,7 @@ impl DeEsser {
             sample_rate,
         );
         let glide = |v: f32| OnePoleSmoother::new(v, GLIDE_MS, sample_rate);
-        Self {
+        let mut de_esser = Self {
             crossover: StereoLr4::new(d.frequency_hz, sample_rate),
             sibilance: [detector; 2],
             whole: [detector; 2],
@@ -91,30 +91,35 @@ impl DeEsser {
             listen: false,
             retune_counter: 0,
             deepest_gain_db: 0.0,
-        }
+        };
+        de_esser.rearm();
+        de_esser
     }
 
-    /// Out-of-range and non-finite values are clamped (a non-finite one keeps the default).
+    /// Out-of-range values are clamped. The first call after `new` or `reset` takes its
+    /// values at once instead of gliding from the defaults.
     pub fn set(&mut self, s: &Settings) {
-        let d = Settings::default();
-        let pick = |v: f32, (lo, hi): (f32, f32), dflt: f32| {
-            if v.is_finite() {
-                v.clamp(lo, hi)
-            } else {
-                dflt
-            }
-        };
-        self.threshold
-            .set_target(pick(s.threshold_db, THRESHOLD_RANGE_DB, d.threshold_db));
-        self.range
-            .set_target(pick(s.range_db, RANGE_RANGE_DB, d.range_db));
-        self.frequency
-            .set_target(pick(s.frequency_hz, FREQUENCY_RANGE_HZ, d.frequency_hz));
-        self.wide.set_target(f32::from(u8::from(s.wide)));
+        let (t, r, f) = (THRESHOLD_RANGE_DB, RANGE_RANGE_DB, FREQUENCY_RANGE_HZ);
+        self.threshold.follow(s.threshold_db.clamp(t.0, t.1));
+        self.range.follow(s.range_db.clamp(r.0, r.1));
+        self.frequency.follow(s.frequency_hz.clamp(f.0, f.1));
+        self.wide.follow(f32::from(u8::from(s.wide)));
         self.listen = s.listen;
     }
 
+    fn rearm(&mut self) {
+        for s in [
+            &mut self.threshold,
+            &mut self.range,
+            &mut self.frequency,
+            &mut self.wide,
+        ] {
+            s.rearm();
+        }
+    }
+
     pub fn reset(&mut self) {
+        self.rearm();
         self.crossover.reset();
         self.sibilance
             .iter_mut()
