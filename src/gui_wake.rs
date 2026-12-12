@@ -24,7 +24,8 @@ static STARTED: OnceLock<()> = OnceLock::new();
 /// Asks for one repaint. Wait-free, no allocation: safe on the audio thread and the workers.
 /// Does nothing visible before `start`, and in tests that never start it.
 pub(crate) fn wake() {
-    if arm(&PENDING) {
+    // The load first: while one is pending, a lit track on every worker only reads the word.
+    if !PENDING.load(Ordering::Relaxed) && arm(&PENDING) {
         BELL.ring();
     }
 }
@@ -45,7 +46,12 @@ pub(crate) fn start(ctx: eframe::egui::Context) {
         .spawn(move || loop {
             let seen = BELL.value();
             if PENDING.swap(false, Ordering::AcqRel) {
-                ctx.request_repaint();
+                // The root by name (from this thread "the current viewport" is whichever one
+                // is drawing), and not "now", which costs egui two frames.
+                ctx.request_repaint_after_for(
+                    Duration::from_nanos(1),
+                    eframe::egui::ViewportId::ROOT,
+                );
                 std::thread::sleep(MIN_GAP);
             } else {
                 BELL.wait(seen, Duration::from_secs(3600));

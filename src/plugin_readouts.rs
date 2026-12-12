@@ -649,6 +649,7 @@ impl PluginReadouts {
         if !self.changed_params.push(id) {
             self.mark_params_dirty();
         }
+        crate::gui_wake::wake();
     }
 
     /// Main thread, once: sends the plugin's note output to `sink` from now on. `false` when
@@ -690,6 +691,7 @@ impl PluginReadouts {
     /// for the next frame's poll (`SlimphonicApp::poll_plugin_params`).
     pub fn request_param_rescan(&self, flags: u32) {
         self.rescan_flags.fetch_or(flags, Ordering::AcqRel);
+        crate::gui_wake::wake();
     }
 
     /// Whether a rescan is owed, without clearing it.

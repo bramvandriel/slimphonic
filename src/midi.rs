@@ -413,8 +413,9 @@ impl MidiManager {
         if now - self.last_poll_time < interval {
             return;
         }
-        // Schedule the next poll explicitly; egui doesn't redraw on its own
-        // while idle.
+        // The app's housekeeping tick: an idle app draws this one frame a second, and the
+        // duties with no wake of their own ride on it (the stall watchdog, the JACK relink,
+        // the stream-error log, the dropout and CPU readouts, the web catalogue's replies).
         self.ctx
             .request_repaint_after(std::time::Duration::from_secs_f64(interval));
         self.last_poll_time = now;
