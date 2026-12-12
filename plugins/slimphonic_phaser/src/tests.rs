@@ -76,7 +76,7 @@ mod shared_checks {
         for (id, value) in [
             (PARAM_CENTRE, 3000.0),
             (PARAM_FEEDBACK, -60.0),
-            (PARAM_MIX, 100.0),
+            (PARAM_MIX, 50.0),
         ] {
             assert_param_step_lands_on_its_frame_in_noise(&clap_entry, PLUGIN_ID, id, value);
         }

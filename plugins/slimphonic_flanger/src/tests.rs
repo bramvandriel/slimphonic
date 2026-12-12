@@ -95,7 +95,7 @@ mod shared_checks {
         for (id, value) in [
             (PARAM_MANUAL, 9.0),
             (PARAM_FEEDBACK, -60.0),
-            (PARAM_MIX, 100.0),
+            (PARAM_MIX, 50.0),
         ] {
             assert_param_step_lands_on_its_frame_in_noise(&clap_entry, PLUGIN_ID, id, value);
         }
@@ -119,7 +119,7 @@ fn the_descriptor_and_the_ten_parameters_are_as_specified() {
         (100.0, "100 Hz"),
         (50.0, "50%"),
         (0.0, "Off"),
-        (50.0, "50%"),
+        (100.0, "100%"),
     ];
     assert_eq!(table.len(), PARAM_COUNT as usize);
     for (id, (default, text)) in table.into_iter().enumerate() {

@@ -752,7 +752,7 @@
   },
   "flanger": {
     "rate": "Rate: how fast the flanger sweeps; with Sync on, the length of one sweep in note values.",
-    "mix": "Mix: 50 % is the full flanger; 100 % is the flanged signal alone, for a send.",
+    "mix": "Mix: blends the flanged sound with the dry input. At 100 % the effect is strongest.",
     "manual": "Where the comb sits: the centre of the sweep",
     "depth": "How far the sweep moves; at 0 the comb stands still",
     "feedback": "Resonance of the comb; below zero it turns hollow",
@@ -768,7 +768,7 @@
     "stages": "More stages, more notches: two stages make one",
     "feedback": "Above zero the sound rings between the notches; below zero the notches get narrow and the sound quieter",
     "width": "Sweeps left and right apart",
-    "mix": "Mix: 50 % is the full phaser; 100 % is the shifted signal alone, a vibrato at Feedback 0.",
+    "mix": "Mix: blends the phased sound with the dry input. At 100 % the effect is strongest.",
     "graph": "Drag: left and right Centre, up and down Feedback"
   },
   "delay": {

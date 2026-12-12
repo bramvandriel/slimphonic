@@ -50,7 +50,13 @@ enum Pane {
 const PANE_ORDER: [Pane; 3] = [Pane::Sweep, Pane::Notches, Pane::Out];
 
 /// The curve of |H| at `live_hz`: a point per `PIXELS_PER_POINT` in log frequency.
-fn graph_points(live_hz: f32, stages: usize, feedback: f32, rect: egui::Rect) -> Vec<egui::Pos2> {
+fn graph_points(
+    live_hz: f32,
+    stages: usize,
+    feedback: f32,
+    mix: f32,
+    rect: egui::Rect,
+) -> Vec<egui::Pos2> {
     let steps = (rect.width() / PIXELS_PER_POINT).max(2.0) as usize;
     (0..=steps)
         .map(|i| {
@@ -58,7 +64,7 @@ fn graph_points(live_hz: f32, stages: usize, feedback: f32, rect: egui::Rect) ->
             curve_point(
                 rect,
                 f,
-                phaser::response(live_hz, stages, feedback, GRAPH_RATE, f),
+                phaser::response(live_hz, stages, feedback, GRAPH_RATE, f, mix),
             )
         })
         .collect()
@@ -86,9 +92,12 @@ fn draw_graph(
     live_hz: Option<f32>,
     width: f32,
 ) {
-    let (Some(centre), Some(feedback), Some(stages)) =
-        (find(c, "Centre"), find(c, "Feedback"), find(c, "Stages"))
-    else {
+    let (Some(centre), Some(feedback), Some(stages), Some(mix)) = (
+        find(c, "Centre"),
+        find(c, "Feedback"),
+        find(c, "Stages"),
+        find(c, "Mix"),
+    ) else {
         return;
     };
     response_graph(
@@ -102,6 +111,7 @@ fn draw_graph(
                 live_hz.unwrap_or(centre.value.get()),
                 2 * (stages.value.get().round() as usize + 1),
                 feedback.value.get() / 100.0,
+                mix.value.get() / 100.0,
                 rect,
             )
         },
@@ -218,7 +228,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Stages", 0.0, 5.0, 1.0),
         ("Feedback", -90.0, 90.0, 35.0),
         ("Width", 0.0, 100.0, 50.0),
-        ("Mix", 0.0, 100.0, 50.0),
+        ("Mix", 0.0, 100.0, 100.0),
     ])
 }
 

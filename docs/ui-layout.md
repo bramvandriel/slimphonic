@@ -1195,7 +1195,7 @@ is fixed (`measure_panel_size`); the tapers are in `tapered_knob_format`.
 
 `ui/phaser_ui.rs` (`BundledEffectKind::Phaser`, no tap): the Flanger's way, three panes in signal
 order. **Sweep**: the response graph (`widgets::response_graph`, the curve `phaser::response` at
-Mix 50 % whatever Mix says, sampled every 2 px) at the frequency the plugin reports through
+the Mix control's value with the level gain, sampled every 2 px) at the frequency the plugin reports through
 `com.slimphonic.sweep` (`PluginReadouts::sweep`, Hz here), Centre while it sleeps, is bypassed or
 sandboxed; under it the Stages bar (`control_pill_scrollbar`, stepped 2 to 12, the graph's width;
 its hover names the current step), then Free/Sync over the Rate column, then Depth, Width and Rate.

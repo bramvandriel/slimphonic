@@ -58,7 +58,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Low cut", 19.0, 1000.0, 100.0),
     ParamSpec::new("Width", 0.0, 100.0, 50.0),
     ParamSpec::switch("Tape", false),
-    ParamSpec::new("Mix", 0.0, 100.0, 50.0),
+    ParamSpec::new("Mix", 0.0, 100.0, 100.0),
 ];
 
 /// What both threads touch: atomics only.

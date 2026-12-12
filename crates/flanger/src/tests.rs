@@ -19,7 +19,7 @@ fn sine(hz: f32, frames: usize, amp: f32) -> Vec<f32> {
     (0..frames).map(|n| amp * (w * n as f32).sin()).collect()
 }
 
-/// A static comb at Mix 50 (dry and wet at full gain): no sweep, no Low cut.
+/// A static comb at Mix 100 % (dry and wet at full gain): no sweep, no Low cut.
 fn base() -> FlangerSettings {
     FlangerSettings {
         depth: 0.0,
@@ -103,10 +103,11 @@ fn low_cut_off_is_the_plain_comb_bit_for_bit() {
     // The comb written out, at the delay the sweep reads for Manual 2 ms, on the delayed input.
     let d = 1.0f32.exp2() * SR * 0.001;
     let mut line = DelayLine::new(2000);
+    let gain = level_gain(g, -1.0, 1.0);
     for (x, y) in delayed(&input).iter().zip(&out) {
         let read = line.read_lagrange3(d);
         line.write(x + sat((g * read).clamp(-LOOP_LIMIT, LOOP_LIMIT)));
-        assert_eq!((x + (g - 1.0) * read).to_bits(), y.to_bits());
+        assert_eq!((gain * (x + (g - 1.0) * read)).to_bits(), y.to_bits());
     }
 }
 
@@ -158,13 +159,14 @@ fn notches_sit_at_the_predicted_frequencies_and_run_deeper_than_minus_40_db() {
 #[test]
 fn the_response_function_equals_the_measured_response() {
     // Manual in ms, Feedback, Low cut, and where the comb is stated: a 95 % peak gains
-    // 2 / (1 - g) (32 dB); with the Low cut on at 100 Hz the notch at ten times it is 20 dB deep.
+    // 2 / (1 - g) (32 dB) less the level gain's 13 dB; with the Low cut on at 100 Hz the notch at
+    // ten times it is 20 dB deep.
     let rows = [
         (2.0, 0.5, None, None),
         (2.0, -0.5, None, None),
         (2.0, 0.95, Some(100.0), None),
         (2.0, -0.8, Some(400.0), None),
-        (2.0, 0.95, None, Some((500.0, 32.04))),
+        (2.0, 0.95, None, Some((500.0, 19.03))),
         (0.5, 0.0, Some(100.0), Some((1000.0, -20.0))),
     ];
     for (ms, g, cut, stated) in rows {
@@ -176,7 +178,7 @@ fn the_response_function_equals_the_measured_response() {
         });
         for hz in [150.0, 700.0, 1234.0, 3100.0, 7777.0, 14_900.0] {
             let measured = db(goertzel(&ir, hz));
-            let formula = db(f64::from(response(ms * 48.0, g, cut, SR, hz)));
+            let formula = db(f64::from(response(ms * 48.0, g, cut, SR, hz, 1.0)));
             assert!(
                 (measured - formula).abs() < 0.5,
                 "g {g} {hz} Hz: {measured:.2} {formula:.2}"
@@ -463,7 +465,7 @@ fn advance_leaves_the_lines_and_the_mix_ramp_as_silence_would() {
 fn tape_level_db(settings: &FlangerSettings, input: &[f32], hz: f32) -> f64 {
     let s = FlangerSettings {
         depth: 0.0,
-        mix: 0.5,
+        mix: 1.0,
         tape: true,
         ..*settings
     };
@@ -522,7 +524,7 @@ fn the_swept_tape_null_is_deeper_than_minus_20_db_at_10_khz() {
         feedback: -0.5,
         low_cut_hz: None,
         width: 0.0,
-        mix: 0.5,
+        mix: 1.0,
         tape: true,
     };
     let input = sine(10_000.0, 96_000, 0.5);
@@ -555,8 +557,9 @@ fn the_tape_toggle_crossfades_without_a_step_and_line_b_keeps_running() {
             .map(|w| (w[1] - w[0]).abs())
             .fold(0.0, f32::max)
     };
-    // The sine alone moves 0.013 a frame; a crossfade of two near-equal wets adds no step.
-    assert!(step(&switched) < 1.5 * step(&never), "{}", step(&switched));
+    // The sine alone moves 0.013 a frame; a crossfade of two near-equal wets adds no step (the
+    // level gain holds the comb 3 dB under Tape at this Feedback, so the margin is 2).
+    assert!(step(&switched) < 2.0 * step(&never), "{}", step(&switched));
     // Fully switched after 20 ms: the output is the Tape render, not the comb's.
     let tape_only = run(&mut settled(&with(true)), &input);
     assert!(switched[13_000..30_000]
@@ -569,4 +572,90 @@ fn the_tape_toggle_crossfades_without_a_step_and_line_b_keeps_running() {
         .iter()
         .zip(&never[31_000..])
         .all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
+#[test]
+fn mix_at_100_is_the_deepest_notch() {
+    // 96 samples: the first notch of a positive Feedback is at 250 Hz.
+    let at_notch = |mix| comb_response(96.0, 0.5, None, SR, 250.0, mix);
+    assert!((at_notch(0.0) - 1.0).abs() < 1e-6, "Mix 0 is dry");
+    assert!(at_notch(0.0) > at_notch(0.5) && at_notch(0.5) > at_notch(1.0));
+    assert!(at_notch(1.0) < 1e-3);
+}
+
+#[test]
+fn the_compensation_matches_the_closed_form() {
+    // A whole delay, so the mean over the circle is the mean over the samples of a period.
+    const N: usize = 20_000;
+    for (g, mix) in [
+        (0.0, 1.0),
+        (0.5, 1.0),
+        (-0.5, 0.5),
+        (0.95, 1.0),
+        (-0.95, 0.7),
+    ] {
+        let sum: f64 = (0..N)
+            .map(|i| {
+                let hz = (i as f32 + 0.5) / N as f32 * SR / 2.0;
+                f64::from(comb_response(96.0, g, None, SR, hz, mix)).powi(2)
+            })
+            .sum();
+        let s = if g < 0.0 { -1.0 } else { 1.0 };
+        let closed = f64::from(mean_square(g, s, mix));
+        assert!(
+            (sum / N as f64 / closed - 1.0).abs() < 2e-3,
+            "g {g} mix {mix}"
+        );
+    }
+}
+
+/// The level of seeded white noise through the flanger (Depth 0, no Low cut) over 2 s after 1 s,
+/// in dB against the same settings at Feedback 0.
+fn noise_level_against_feedback_0_db(sr: f32, s: &FlangerSettings) -> f64 {
+    let input = noise(5, 3 * sr as usize, 0.05);
+    let rms = |s: &FlangerSettings| {
+        let (mut l, mut r) = (input.clone(), input.clone());
+        let mut f = Flanger::new(sr);
+        f.set(s);
+        f.process_stereo(&mut l, &mut r);
+        let tail = &l[sr as usize..];
+        (tail.iter().map(|v| f64::from(v * v)).sum::<f64>() / tail.len() as f64).sqrt()
+    };
+    db(rms(s)
+        / rms(&FlangerSettings {
+            feedback: 0.0,
+            ..*s
+        }))
+}
+
+#[test]
+fn white_noise_level_is_even_across_feedback() {
+    let mut misses = Vec::new();
+    for sr in [44_100.0, 48_000.0] {
+        for manual_ms in [2.0, 2.01] {
+            for mix in [0.5, 1.0] {
+                for feedback in [0.95, -0.95, 0.45, -0.45] {
+                    let s = FlangerSettings {
+                        manual_ms,
+                        feedback,
+                        mix,
+                        ..base()
+                    };
+                    let level = noise_level_against_feedback_0_db(sr, &s);
+                    let limit = if feedback.abs() > 0.8 { 1.5 } else { 1.0 };
+                    // The cubic interpolator takes loop gain from the top octave at a fraction
+                    // of a sample (down to -3.2 dB at 95 %): there the level may fall under the
+                    // formula, never over it.
+                    let fraction = (manual_ms * sr / 1000.0).fract();
+                    let under = feedback.abs() > 0.8 && (0.1..0.9).contains(&fraction);
+                    if level > limit || (level < -limit && !under) {
+                        misses.push(format!(
+                            "{sr} Hz {manual_ms} ms mix {mix} fb {feedback}: {level:.2} dB"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
 }

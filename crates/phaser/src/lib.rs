@@ -1,7 +1,15 @@
 //! A stereo phaser: N first-order all-passes (TPT) swept as a triangle in log frequency.
 //! The loop `u = x + fb * H(A(u))` is solved in closed form (`A(u)` is linear in `u` at one
 //! instant), so the notches do not detune; `H` is a 60 Hz high-pass for `fb > 0` only.
-//! At Mix 50 the notches are full and fixed at every Feedback ([`response`]).
+//! At Mix 1 (the knob's 100 %) the notches are full and fixed at every Feedback ([`response`]);
+//! the knob's `m'` is the older law's Mix at `m = m' / 2`: dry `1 - m`, shifted `m`.
+//!
+//! The output is scaled by [`level_gain`] so white noise keeps the level it has at Feedback 0:
+//! with `H = (a0 + b A) / (1 - f A)`, `a0 = 1 - m`, `b = m - f (1 - m) (1 - 2 m)`, `p = prod(2G - 1)`
+//! (the chain's `A` at `z^-1 = 0`), the mean of `|H|^2` over the circle is
+//! `((a0^2 + b^2)(1 + f p) + 2 a0 b (f + p)) / ((1 - f p)(1 - f^2))`; the gain is `1 / sqrt` of
+//! it over its value at `f = 0`, set per channel once per cell and ramped across it. The loop
+//! high-pass is left out of the law (it only lowers the level).
 //! The sweep is `sweep_clock::LogSweep`'s, so a block cut anywhere gives the same bits.
 //! Real-time safe: nothing allocates.
 
@@ -47,7 +55,7 @@ pub struct PhaserSettings {
     pub feedback: f32,
     /// 0..1: the right channel's sweep phase, 0 to 180 degrees.
     pub width: f32,
-    /// 0..1: 0.5 is the full phaser, 1 the shifted signal alone.
+    /// 0..1: 1 is the full phaser.
     pub mix: f32,
 }
 
@@ -60,7 +68,7 @@ impl Default for PhaserSettings {
             stages: 4,
             feedback: 0.35,
             width: 0.5,
-            mix: 0.5,
+            mix: 1.0,
         }
     }
 }
@@ -91,6 +99,19 @@ impl PhaserSettings {
 fn stage_gain(fc: f32, sample_rate: f32) -> f32 {
     let g = (std::f32::consts::PI * fc / sample_rate).tan();
     g / (1.0 + g)
+}
+
+/// The mean of `|H|^2` over the circle (see the crate docs) for Feedback `f`, the chain's `p` and
+/// the knob's Mix `mix`.
+fn mean_square(f: f32, p: f32, mix: f32) -> f32 {
+    let m = 0.5 * mix;
+    let (a0, b) = (1.0 - m, m - f * (1.0 - m) * (1.0 - 2.0 * m));
+    ((a0 * a0 + b * b) * (1.0 + f * p) + 2.0 * a0 * b * (f + p)) / ((1.0 - f * p) * (1.0 - f * f))
+}
+
+/// The output gain that keeps white noise at its Feedback 0 level.
+pub fn level_gain(f: f32, p: f32, mix: f32) -> f32 {
+    (mean_square(0.0, p, mix) / mean_square(f, p, mix).max(1e-9)).sqrt()
 }
 
 /// A cubic soft clip: unity gain at 0, flat at the ceiling 1 from 1.5 on.
@@ -166,6 +187,8 @@ pub struct Phaser {
     step: [f32; 2],
     feedback: OnePoleSmoother,
     mix: LinearRamp,
+    /// [`level_gain`] of each channel, read at each cell start and ramped across the cell.
+    level: [LinearRamp; 2],
 }
 
 impl Phaser {
@@ -193,6 +216,7 @@ impl Phaser {
             step: [0.0; 2],
             feedback: OnePoleSmoother::new(s.feedback, FEEDBACK_GLIDE_MS, sample_rate),
             mix: LinearRamp::at_rest(s.mix, frames(MIX_RAMP_MS)),
+            level: [LinearRamp::at_rest(1.0, CELL); 2],
         };
         p.set(&s);
         p
@@ -301,12 +325,20 @@ impl Phaser {
             .tri
             .map(|t| stage_gain((c + k * t).exp2(), self.sample_rate));
         self.step = [0, 1].map(|i| (self.to[i] - self.from[i]) / CELL as f32);
+        let f = self.feedback.value() * self.dip.value();
+        for (level, g) in self.level.iter_mut().zip(self.to) {
+            let p = (2.0 * g - 1.0).powi(self.stages as i32);
+            level.set_target(level_gain(f, p, self.mix.value()), CELL);
+        }
     }
 
     /// Processes a stereo block in place; the slices have one length (the shorter counts).
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
         if let Some(cells) = self.log.ensure_primed() {
-            cells.iter().for_each(|c| self.read_cell(c));
+            // The first cell already has its level: the ramp runs from it to the second's.
+            self.read_cell(&cells[0]);
+            self.level.iter_mut().for_each(|l| l.snap(l.target()));
+            self.read_cell(&cells[1]);
         }
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             if self.dip.value() == 0.0 && self.wanted != self.stages {
@@ -315,7 +347,7 @@ impl Phaser {
             let dip = self.dip.value();
             self.dip.step();
             let fb = self.feedback.tick() * dip;
-            let m = self.mix.value();
+            let m = 0.5 * self.mix.value();
             self.mix.step();
             let pos = self.log.pos() as f32;
             let gs = [0, 1].map(|i| self.from[i] + self.step[i] * pos);
@@ -324,8 +356,9 @@ impl Phaser {
                 let (u, v) = self.chans[i].run(x, gs[i], self.hp_g, self.stages, fb);
                 let d = x + (2.0 * m).min(1.0) * (u - x);
                 let a = if dip != 1.0 { u + dip * (v - u) } else { v };
-                *io = (1.0 - m) * d + m * a;
+                *io = self.level[i].value() * ((1.0 - m) * d + m * a);
             }
+            self.level.iter_mut().for_each(LinearRamp::step);
             if let Some(cell) = self.log.tick() {
                 self.read_cell(&cell);
             }
@@ -340,10 +373,32 @@ pub fn tail_seconds(stages: usize, feedback: f32, fc_min_hz: f32) -> f32 {
     stages as f32 * (1.0 / fc_min_hz + loop_decay)
 }
 
-/// The magnitude (linear) at `f` Hz of the Mix 50 response `0.5 (1 + A) / (1 - fb H A)` for a
+/// The magnitude (linear) at `f` Hz of `((1-m)(1-2m) + (2m(1-m) + m A) / (1 - fb H A))` with
+/// `m = mix / 2` (at Mix 1 that is `0.5 (1 + A) / (1 - fb H A)`), times the [`level_gain`], for a
 /// chain at one centre, `H` the loop's high-pass for `fb > 0` only: what [`Phaser`] measures
 /// with its sweep parked.
-pub fn response(centre_hz: f32, stages: usize, feedback: f32, sample_rate: f32, f: f32) -> f32 {
+pub fn response(
+    centre_hz: f32,
+    stages: usize,
+    feedback: f32,
+    sample_rate: f32,
+    f: f32,
+    mix: f32,
+) -> f32 {
+    let g = stage_gain(centre_hz, sample_rate);
+    let p = (2.0 * g - 1.0).powi(stages as i32);
+    level_gain(feedback, p, mix) * raw_response(centre_hz, stages, feedback, sample_rate, f, mix)
+}
+
+/// [`response`] without the level gain.
+fn raw_response(
+    centre_hz: f32,
+    stages: usize,
+    feedback: f32,
+    sample_rate: f32,
+    f: f32,
+    mix: f32,
+) -> f32 {
     let warp = |hz: f32| (std::f64::consts::PI * f64::from(hz) / f64::from(sample_rate)).tan();
     let t = warp(f);
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
@@ -359,8 +414,15 @@ pub fn response(centre_hz: f32, stages: usize, feedback: f32, sample_rate: f32, 
     };
     let ha = mul(h, a);
     let fb = f64::from(feedback);
-    let (num, den) = ((1.0 + a.0, a.1), (1.0 - fb * ha.0, -fb * ha.1));
-    (0.5 * num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
+    let m = 0.5 * f64::from(mix);
+    // out / x = (1-m)(1-2m) + (2m(1-m) + m A) / (1 - fb H A), over one denominator.
+    let k = (1.0 - m) * (1.0 - 2.0 * m);
+    let den = (1.0 - fb * ha.0, -fb * ha.1);
+    let num = (
+        k * den.0 + 2.0 * m * (1.0 - m) + m * a.0,
+        k * den.1 + m * a.1,
+    );
+    (num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ fn value(c: &[effects::EffectControl], name: &str) -> f32 {
 /// The deepest notch below 1 kHz of the curve at `live_hz` (4 stages, Feedback 0.35), in Hz.
 fn first_notch_hz(live_hz: f32) -> f32 {
     let rect = graph_rect();
-    graph_points(live_hz, 4, 0.35, rect)
+    graph_points(live_hz, 4, 0.35, 1.0, rect)
         .into_iter()
         .map(|p| (x_to_freq(p.x, rect), p.y))
         .filter(|(f, _)| *f < 1000.0)

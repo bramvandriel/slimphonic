@@ -1,12 +1,16 @@
 //! A stereo flanger, normal mode: a feedback comb (Dattorro's form) whose delay sweeps as a
-//! triangle in the logarithm of the delay, mixed with the dry signal by the house law
-//! (`mix_law::dry_wet_gains`).
+//! triangle in the logarithm of the delay, added to the dry signal: `out = dry + mix * wet`.
 //!
 //! Per channel, with `u` the delay of D samples, `g` the Feedback and `s` its sign (+1 at 0):
 //! `w = x + sat(g * hp(read))` is written into the line and `wet = (g + s) * hp(read)`, so
-//! `H = (1 + s * hp * u) / (1 - g * hp * u)` ([`response`]): full notches at every Feedback, at
-//! `(2n+1) fs / 2D` for `g >= 0`, at `n fs / D` (DC included) for `g < 0`. `hp` is one first-order
+//! at Mix 1 `H = (1 + s * hp * u) / (1 - g * hp * u)` ([`response`]): full notches at every
+//! Feedback, at `(2n+1) fs / 2D` for `g >= 0`, at `n fs / D` (DC included) for `g < 0`. At Mix
+//! `m` it is `(1 + b * hp * u) / (1 - g * hp * u)`, `b = m (g + s) - g`. `hp` is one first-order
 //! high-pass at Low cut on the read, in the loop and in the wet; Off bypasses it bit for bit.
+//!
+//! The output is scaled by [`level_gain`] so white noise keeps the level it has at Feedback 0:
+//! the mean of `|H|^2` over the circle is `(1 + b^2 + 2 b g) / (1 - g^2)`, and the gain is
+//! `1 / sqrt` of that over its value at `g = 0`; it is set once per cell and ramps across it.
 //!
 //! The sweep reads its delays once per [`CELL`] frames and moves in a straight line between
 //! (`sweep.rs`); every glide counts cells or frames, so a block cut anywhere gives the same bits,
@@ -21,7 +25,6 @@
 
 use biquad::{Biquad, BiquadCoeffs};
 use delay_line::DelayLine;
-use mix_law::dry_wet_gains;
 use smoothing::{LinearRamp, OnePoleSmoother};
 use sweep::Sweep;
 pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE};
@@ -70,7 +73,7 @@ pub struct FlangerSettings {
     pub low_cut_hz: Option<f32>,
     /// 0..1: the right channel's sweep phase, 0 to 180 degrees.
     pub width: f32,
-    /// 0..1, through the house dry/wet law.
+    /// 0..1: the wet added to the dry; 1 is the full effect.
     pub mix: f32,
     /// Through-zero: the wet reads the input around the dry instead of the comb.
     pub tape: bool,
@@ -85,7 +88,7 @@ impl Default for FlangerSettings {
             feedback: 0.5,
             low_cut_hz: Some(100.0),
             width: 0.5,
-            mix: 0.5,
+            mix: 1.0,
             tape: false,
         }
     }
@@ -143,6 +146,18 @@ fn comb(line: &mut DelayLine, hp: Option<&mut Biquad>, delay: f32, x: f32, g: f3
     (g + s) * h
 }
 
+/// The mean of `|H|^2` over the circle at Mix `mix`, Feedback `g` and polarity `s` (see the
+/// crate docs).
+fn mean_square(g: f32, s: f32, mix: f32) -> f32 {
+    let b = mix * (g + s) - g;
+    (1.0 + b * b + 2.0 * b * g) / (1.0 - g * g)
+}
+
+/// The output gain that keeps white noise at its Feedback 0 level.
+pub fn level_gain(g: f32, s: f32, mix: f32) -> f32 {
+    (mean_square(0.0, 1.0, mix) / mean_square(g, s, mix).max(1e-9)).sqrt()
+}
+
 /// A stereo flanger. See the crate docs.
 pub struct Flanger {
     sample_rate: f32,
@@ -161,6 +176,8 @@ pub struct Flanger {
     /// The comb's polarity, ramped through 0 so a Feedback that crosses 0 passes through silence.
     sign: LinearRamp,
     mix: LinearRamp,
+    /// [`level_gain`], read at each cell start and ramped across the cell.
+    level: LinearRamp,
 }
 
 impl Flanger {
@@ -191,6 +208,7 @@ impl Flanger {
             feedback: OnePoleSmoother::new(s.feedback, FEEDBACK_GLIDE_MS, sample_rate),
             sign: LinearRamp::at_rest(1.0, frames(FEEDBACK_GLIDE_MS)),
             mix: LinearRamp::at_rest(0.0, frames(MIX_RAMP_MS)),
+            level: LinearRamp::at_rest(1.0, CELL),
         };
         f.set(&s);
         f.engage_low_cut();
@@ -322,10 +340,17 @@ impl Flanger {
         self.sweep.ensure_primed();
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let (g, s) = (self.feedback.tick(), self.sign.tick());
-            let (dry, wet) = dry_wet_gains(self.mix.value());
+            let wet = self.mix.value();
+            let xf = self.tape.value();
+            if self.sweep.log.pos() == 0 {
+                // Tape's wet has no loop: its share counts as Feedback 0.
+                self.level
+                    .set_target(level_gain(g * (1.0 - xf), s, wet), CELL);
+            }
+            let gain = self.level.value();
+            self.level.step();
             self.mix.step();
             let live = self.tape_live();
-            let xf = self.tape.value();
             self.tape.step();
             let delays = self.sweep.delays();
             let on = self.sweep.cut_active();
@@ -356,7 +381,7 @@ impl Flanger {
             self.input[1].write(finite(*r));
             // Mix 0 is the delayed input untouched, whatever the wet holds.
             (*l, *r) = if wet != 0.0 {
-                (dry * a[0] + wet * wets[0], dry * a[1] + wet * wets[1])
+                (gain * (a[0] + wet * wets[0]), gain * (a[1] + wet * wets[1]))
             } else {
                 (a[0], a[1])
             };
@@ -370,13 +395,35 @@ impl Flanger {
 
 /// The comb's magnitude response `|H|` (linear) at `freq_hz` for a delay of `delay_samples`,
 /// the Feedback as a fraction and an optional Low cut, with the high-pass in the loop and in the
-/// wet: what [`Flanger`] measures with its sweep parked.
+/// wet, at Mix `mix` and with the [`level_gain`]: what [`Flanger`] measures with its sweep parked.
 pub fn response(
     delay_samples: f32,
     feedback: f32,
     low_cut_hz: Option<f32>,
     sample_rate: f32,
     freq_hz: f32,
+    mix: f32,
+) -> f32 {
+    let s = if feedback < 0.0 { -1.0 } else { 1.0 };
+    level_gain(feedback, s, mix)
+        * comb_response(
+            delay_samples,
+            feedback,
+            low_cut_hz,
+            sample_rate,
+            freq_hz,
+            mix,
+        )
+}
+
+/// [`response`] without the level gain.
+fn comb_response(
+    delay_samples: f32,
+    feedback: f32,
+    low_cut_hz: Option<f32>,
+    sample_rate: f32,
+    freq_hz: f32,
+    mix: f32,
 ) -> f32 {
     let w = std::f64::consts::TAU * f64::from(freq_hz) / f64::from(sample_rate);
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
@@ -399,7 +446,8 @@ pub fn response(
     let hu = mul(hp, (u.1, u.0));
     let g = f64::from(feedback);
     let s = if feedback < 0.0 { -1.0 } else { 1.0 };
-    let (num, den) = ((1.0 + s * hu.0, s * hu.1), (1.0 - g * hu.0, -g * hu.1));
+    let b = f64::from(mix) * (g + s) - g;
+    let (num, den) = ((1.0 + b * hu.0, b * hu.1), (1.0 - g * hu.0, -g * hu.1));
     (num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
 }
 

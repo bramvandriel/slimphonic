@@ -51,14 +51,9 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "delay_line",
- "mix_law",
  "smoothing",
  "sweep_clock",
 ]
-
-[[package]]
-name = "mix_law"
-version = "0.1.0"
 
 [[package]]
 name = "note_expression"

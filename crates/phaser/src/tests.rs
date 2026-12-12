@@ -19,7 +19,7 @@ fn sine(hz: f32, frames: usize, amp: f32) -> Vec<f32> {
     (0..frames).map(|n| amp * (w * n as f32).sin()).collect()
 }
 
-/// A static phaser at Mix 50, Feedback 0, Centre 1 kHz, 4 stages.
+/// A static phaser at Mix 100 %, Feedback 0, Centre 1 kHz, 4 stages.
 fn base() -> PhaserSettings {
     PhaserSettings {
         centre_hz: 1000.0,
@@ -55,7 +55,7 @@ fn gain_db(x: &[f32], hz: f32) -> f64 {
 }
 
 fn response_db(s: &PhaserSettings, hz: f32) -> f64 {
-    20.0 * f64::from(response(s.centre_hz, s.stages, s.feedback, SR, hz)).log10()
+    20.0 * f64::from(response(s.centre_hz, s.stages, s.feedback, SR, hz, s.mix)).log10()
 }
 
 /// Notch `k` of `stages` stages at 1 kHz: `tan(pi f / fs) = g tan(pi (2k+1) / 2N)`.
@@ -66,7 +66,7 @@ fn notch_hz(stages: usize, k: usize) -> f64 {
 }
 
 #[test]
-fn notches_sit_where_the_formula_says_and_stay_full_at_every_feedback_at_mix_50() {
+fn notches_sit_where_the_formula_says_and_stay_full_at_every_feedback_at_mix_100() {
     let rows = [
         (2, 0.0),
         (4, 0.0),
@@ -94,8 +94,9 @@ fn notches_sit_where_the_formula_says_and_stay_full_at_every_feedback_at_mix_50(
 
 #[test]
 fn feedback_peaks_match_the_prediction() {
-    // The highest point of the formula's curve over 20 Hz..20 kHz.
-    for (feedback, peak) in [(0.9, 20.0), (0.5, 6.02), (-0.5, -3.52), (-0.9, -5.58)] {
+    // The highest point of the formula's curve over 20 Hz..20 kHz, under the level gain (the raw
+    // peaks are 20.0, 6.02, -3.52 and -5.58 dB).
+    for (feedback, peak) in [(0.9, 6.55), (0.5, 1.49), (-0.5, -0.63), (-0.9, -0.94)] {
         let s = PhaserSettings { feedback, ..base() };
         let top = (0..2000)
             .map(|i| response_db(&s, 20.0 * 1000f32.powf(i as f32 / 1999.0)))
@@ -135,21 +136,86 @@ fn feedback_0_leaves_a_full_scale_input_unclipped() {
 }
 
 #[test]
-fn mix_100_is_flat_at_feedback_0_and_peaks_otherwise() {
-    let at_mix_1 = |feedback| {
-        impulse_response(&PhaserSettings {
-            feedback,
-            mix: 1.0,
-            ..base()
-        })
+fn mix_at_100_is_the_deepest_notch() {
+    // The notch of a 4-stage chain at 1 kHz, Feedback 0: dry at (1-m)(1-2m) + 2m(1-m), shifted m.
+    let at_notch = |mix| {
+        let hz = notch_hz(4, 0) as f32;
+        response(1000.0, 4, 0.0, SR, hz, mix)
     };
-    let flat = at_mix_1(0.0);
-    for hz in [100.0, 414.7, 1000.0, 5000.0, 15_000.0] {
-        assert!(gain_db(&flat, hz).abs() < 0.05, "{hz} Hz");
+    assert!((at_notch(0.0) - 1.0).abs() < 1e-6, "Mix 0 is dry");
+    assert!(at_notch(0.0) > at_notch(0.5) && at_notch(0.5) > at_notch(1.0));
+    assert!(at_notch(1.0) < 1e-3);
+}
+
+#[test]
+fn the_compensation_matches_the_closed_form() {
+    // The mean of |H|^2 over the circle: uniform in frequency, whatever the centre.
+    const N: usize = 40_000;
+    for (centre_hz, stages, feedback, mix) in [
+        (700.0, 2, 0.9, 1.0),
+        (700.0, 4, -0.9, 1.0),
+        (60.0, 4, 0.9, 0.5),
+        (5000.0, 12, 0.5, 0.7),
+        (100.0, 6, -0.5, 1.0),
+    ] {
+        let sum: f64 = (0..N)
+            .map(|i| {
+                let hz = (i as f32 + 0.5) / N as f32 * SR / 2.0;
+                f64::from(raw_response(centre_hz, stages, feedback, SR, hz, mix)).powi(2)
+            })
+            .sum();
+        let g = stage_gain(centre_hz, SR);
+        let p = (2.0 * g - 1.0).powi(stages as i32);
+        let closed = f64::from(mean_square(feedback, p, mix));
+        // The loop's high-pass (Feedback above 0 only) is not in the law and only lowers the mean.
+        let floor = if feedback > 0.0 { 0.96 } else { 0.995 };
+        assert!(
+            (floor..1.005).contains(&(sum / N as f64 / closed)),
+            "{centre_hz} Hz, {stages} stages, {feedback}, mix {mix}"
+        );
     }
-    // 1 / (1 - 0.5) where the chain is in phase (1 kHz at 4 stages).
-    let peak = gain_db(&at_mix_1(0.5), 1000.0);
-    assert!((peak - 6.02).abs() < 0.3, "{peak:.2} dB");
+}
+
+/// The level of seeded white noise through the phaser (Depth 0): the RMS over 2 s after 0.5 s.
+fn noise_rms(sr: f32, s: &PhaserSettings) -> f64 {
+    let input = noise(5, 5 * sr as usize / 2, 0.05);
+    let (mut l, mut r) = (input.clone(), input);
+    let mut p = Phaser::new(sr);
+    p.set(s);
+    p.process_stereo(&mut l, &mut r);
+    let tail = &l[sr as usize / 2..];
+    (tail.iter().map(|v| f64::from(v * v)).sum::<f64>() / tail.len() as f64).sqrt()
+}
+
+#[test]
+fn white_noise_level_is_even_across_feedback() {
+    let mut misses = Vec::new();
+    for sr in [44_100.0, 48_000.0] {
+        for centre_hz in [100.0, 700.0, 5000.0] {
+            for stages in [2, 4, 6, 8, 10, 12] {
+                for mix in [0.5, 1.0] {
+                    let still = PhaserSettings {
+                        centre_hz,
+                        stages,
+                        mix,
+                        ..base()
+                    };
+                    let reference = noise_rms(sr, &still);
+                    for feedback in [0.9, -0.9, 0.45, -0.45] {
+                        let s = PhaserSettings { feedback, ..still };
+                        let level = 20.0 * (noise_rms(sr, &s) / reference).log10();
+                        let limit = if feedback.abs() > 0.8 { 1.5 } else { 1.0 };
+                        if level.abs() > limit {
+                            misses.push(format!(
+                                "{sr} Hz, {centre_hz} Hz, {stages} stages, mix {mix}, fb {feedback}: {level:.2} dB"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
 }
 
 #[test]

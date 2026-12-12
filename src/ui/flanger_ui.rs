@@ -77,6 +77,7 @@ fn graph_points(
     delay_ms: f32,
     feedback: f32,
     low_cut_hz: Option<f32>,
+    mix: f32,
     rect: egui::Rect,
 ) -> Vec<egui::Pos2> {
     // The readout is signed in Tape; the comb's magnitude is the same for -D.
@@ -107,7 +108,7 @@ fn graph_points(
     freqs
         .into_iter()
         .map(|f| {
-            let h = flanger::response(delay_samples, feedback, low_cut_hz, GRAPH_RATE, f);
+            let h = flanger::response(delay_samples, feedback, low_cut_hz, GRAPH_RATE, f, mix);
             curve_point(rect, f, h)
         })
         .collect()
@@ -172,9 +173,12 @@ fn draw_graph(
     live_ms: Option<f32>,
     width: f32,
 ) {
-    let (Some(manual), Some(feedback), Some(low_cut)) =
-        (find(c, "Manual"), find(c, "Feedback"), find(c, "Low cut"))
-    else {
+    let (Some(manual), Some(feedback), Some(low_cut), Some(mix)) = (
+        find(c, "Manual"),
+        find(c, "Feedback"),
+        find(c, "Low cut"),
+        find(c, "Mix"),
+    ) else {
         return;
     };
     let low_cut_hz =
@@ -190,6 +194,7 @@ fn draw_graph(
                 live_ms.unwrap_or(manual.value.get()),
                 feedback.value.get() / 100.0,
                 low_cut_hz,
+                mix.value.get() / 100.0,
                 rect,
             )
         },
@@ -401,7 +406,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Low cut", 19.0, 1000.0, 100.0),
         ("Width", 0.0, 100.0, 50.0),
         ("Tape", 0.0, 1.0, 0.0),
-        ("Mix", 0.0, 100.0, 50.0),
+        ("Mix", 0.0, 100.0, 100.0),
     ])
 }
 

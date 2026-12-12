@@ -33,8 +33,8 @@ fn a_negative_delay_draws_the_curve_of_its_magnitude() {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
     for feedback in [0.5, -0.5] {
         assert_eq!(
-            graph_points(-2.0, feedback, None, rect),
-            graph_points(2.0, feedback, None, rect)
+            graph_points(-2.0, feedback, None, 1.0, rect),
+            graph_points(2.0, feedback, None, 1.0, rect)
         );
     }
 }

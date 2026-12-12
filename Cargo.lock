@@ -1046,7 +1046,6 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "delay_line",
- "mix_law",
  "smoothing",
  "sweep_clock",
 ]
@@ -1869,10 +1868,6 @@ dependencies = [
  "adler2",
  "simd-adler32",
 ]
-
-[[package]]
-name = "mix_law"
-version = "0.1.0"
 
 [[package]]
 name = "moxcms"

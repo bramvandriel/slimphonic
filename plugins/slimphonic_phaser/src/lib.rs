@@ -1,6 +1,6 @@
 //! The bundled Phaser, a CLAP effect: `crates/phaser` (2 to 12 all-pass stages swept as a
 //! triangle in the logarithm of their frequency, the feedback solved without a unit delay) with a
-//! Sync that locks the sweep to the song's beat. No latency; Mix 50 % is the full phaser.
+//! Sync that locks the sweep to the song's beat. No latency; Mix 100 % is the full phaser.
 //!
 //! Rebuild after editing:
 //!   scripts/ritual.sh rebuild-clap slimphonic_phaser
@@ -57,7 +57,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::choice("Stages", &STAGE_LABELS, 1),
     ParamSpec::new("Feedback", -90.0, 90.0, 35.0),
     ParamSpec::new("Width", 0.0, 100.0, 50.0),
-    ParamSpec::new("Mix", 0.0, 100.0, 50.0),
+    ParamSpec::new("Mix", 0.0, 100.0, 100.0),
 ];
 
 /// What both threads touch: atomics only.

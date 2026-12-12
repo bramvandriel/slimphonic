@@ -12,7 +12,6 @@ publish = false
 [dependencies]
 biquad = { path = "../biquad" }
 delay_line = { path = "../delay_line" }
-mix_law = { path = "../mix_law" }
 smoothing = { path = "../smoothing" }
 sweep_clock = { path = "../sweep_clock" }
 
