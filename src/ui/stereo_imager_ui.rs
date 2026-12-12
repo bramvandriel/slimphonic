@@ -14,6 +14,7 @@ use crate::effects::find_control as find;
 use crate::lock::LockIgnorePoison;
 use crate::texts;
 
+use super::effects_ui::{face_knob_column, FACE_GRAPH_MAX_SIDE};
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
     control_pills, db_format, indexed_pills, knob_column, knob_control_ui, pan_knob_control_ui,
@@ -103,6 +104,51 @@ const KNOBS: [KnobSpec; 17] = [
     ("Shadow", PERCENT_FORMAT, "stereo_imager.shadow"),
     OUTPUT_KNOB,
 ];
+
+/// The face's knobs per mode: parameter and its three-letter label (the format is `KNOBS`').
+const FACE_KNOBS: [&[(&str, &str)]; 3] = [
+    &[
+        ("Balance pan", "BAL"),
+        ("Width", "WID"),
+        ("Mid gain", "MID"),
+        ("Side gain", "SID"),
+    ],
+    &[("Pan L", "L"), ("Pan R", "R")],
+    &[
+        ("Position pan", "POS"),
+        ("Spread", "SPR"),
+        ("Time", "TIM"),
+        ("Shadow", "SHD"),
+    ],
+];
+
+/// The slot's embedded face in the effects row: the panel's vectorscope at the left, a column
+/// of the current mode's knobs at the right.
+pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, sample_rate: u32) {
+    let c = &slot.controls;
+    let salt = Arc::as_ptr(slot) as usize;
+    let mode = find(c, "Mode").map_or(BALANCE, |m| (m.value.get().round() as usize).min(2));
+    ui.horizontal_top(|ui| {
+        let side = egui::Vec2::splat(ui.available_height().min(FACE_GRAPH_MAX_SIDE));
+        let (rect, _) = ui.allocate_exact_size(side, egui::Sense::hover());
+        ui.painter().rect_filled(
+            rect,
+            super::widgets::PILL_ROUNDING,
+            ui.visuals().extreme_bg_color,
+        );
+        if let Some(tap) = &slot.spectrum_tap {
+            let shared = advance_readouts(ui, salt, tap, sample_rate);
+            readouts::draw_scope(ui, rect, &shared.lock_ignore_poison());
+        }
+        ui.vertical(|ui| {
+            let knobs = FACE_KNOBS[mode].iter().filter_map(|&(name, label)| {
+                let (_, format, _) = KNOBS.iter().find(|spec| spec.0 == name)?;
+                Some((label, find(c, name)?, *format))
+            });
+            face_knob_column(ui, salt, knobs);
+        });
+    });
+}
 
 /// Both pans read "Pan": the mode pane's title says which.
 fn knob_label(param: &str) -> &str {
@@ -414,7 +460,7 @@ fn draw_output_pane(
 
 /// One control per parameter of the plugin, in its order, with its range and default: the fixture
 /// for `measure_panel_size` and the tests (`the_probe_matches_the_bundled_plugin` checks it).
-fn probe_controls() -> Vec<effects::EffectControl> {
+pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Mode", 0.0, 2.0, 0.0),
         ("Balance pan", -100.0, 100.0, 0.0),

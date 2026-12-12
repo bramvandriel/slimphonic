@@ -193,9 +193,12 @@ fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
     let kind = slot.source.bundled_kind()?;
     (slot.missing.is_none()
         && slot.failure().is_none()
-        && matches!(kind, K::Compressor | K::ParametricEq))
+        && matches!(kind, K::Compressor | K::ParametricEq | K::StereoImager))
     .then_some(kind)
 }
+
+/// The side of a face's square drawing, at most (the body's height caps it).
+pub(crate) const FACE_GRAPH_MAX_SIDE: f32 = 95.0;
 
 /// A face's column of knobs: per knob a three-letter label and a `KnobSize::S` knob at the
 /// standard rows' height and gap, filling the width the caller's `ui` has.
@@ -210,7 +213,7 @@ pub(crate) fn face_knob_column<'a>(
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover());
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-        label_knob_row(
+        let drawn = label_knob_row(
             &mut row,
             label,
             (salt, "face", label),
@@ -219,6 +222,12 @@ pub(crate) fn face_knob_column<'a>(
             format,
             width,
         );
+        ui.interact(
+            drawn.label,
+            egui::Id::new((salt, "face_label", label)),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(&*control.name());
     }
 }
 
@@ -737,6 +746,9 @@ fn draw_chain_group(
                             face.push_id(slot.id, |ui| match kind {
                                 effects::BundledEffectKind::Compressor => {
                                     crate::ui::compressor_ui::draw_face(ui, slot)
+                                }
+                                effects::BundledEffectKind::StereoImager => {
+                                    crate::ui::stereo_imager_ui::draw_face(ui, slot, sample_rate)
                                 }
                                 _ => crate::ui::parametric_eq_ui::draw_face(ui, slot, sample_rate),
                             });

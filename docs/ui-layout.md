@@ -908,7 +908,11 @@ and its face (`parametric_eq_ui::draw_face`) is the panel's graph across the who
 `GraphStyle::face`: 12 px tokens, no zone pills or axis labels, a split Mid/Side graph as two halves) with
 the spectrum behind the curve from the panel's analyzer state (`analyze_lanes`, advanced once per
 pass), its gestures in place (a right-click on a token is the band's type menu, not the slot's),
-repainting every 50 ms (the panel's 16 ms); no knob column.
+repainting every 50 ms (the panel's 16 ms); no knob column. The Stereo Imager's box
+(`stereo_imager_ui::draw_face`, one box wide) shows the panel's vectorscope (the same `draw_scope` on the
+same `Readouts`, in a 95 px square) at the left and at the right a `face_knob_column` of the current
+mode's knobs (`FACE_KNOBS`: BAL, WID, MID, SID; L, R; POS, SPR, TIM, SHD); it repaints only while audible
+audio arrives. Every face label shows its parameter's full name on hover.
 
 **An Output Bus in the MIDI and audio effects pane** shows the line "An Output Bus sends straight to its
 port" instead of a chain (`OUTPUT_BUS_TAKES_NO_EFFECTS`); a drop of an effect onto it is refused.

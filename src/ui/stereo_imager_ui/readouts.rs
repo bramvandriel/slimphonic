@@ -175,7 +175,7 @@ pub(super) fn draw_readouts(ui: &mut egui::Ui, panes: &Panes, readouts: &Readout
 }
 
 /// The output as a phosphor XY trace over the faint left and right axes.
-fn draw_scope(ui: &mut egui::Ui, rect: egui::Rect, readouts: &Readouts) {
+pub(super) fn draw_scope(ui: &mut egui::Ui, rect: egui::Rect, readouts: &Readouts) {
     let grey = crate::theme::palette().selection_stroke;
     let painter = ui.painter_at(rect);
     let inner = rect.shrink(SCOPE_INSET);

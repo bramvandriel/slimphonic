@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::effects_ui::face_knob_column;
+use super::effects_ui::{face_knob_column, FACE_GRAPH_MAX_SIDE};
 use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
@@ -125,8 +125,6 @@ fn compressor_graph(
     })
 }
 
-/// The face's graph is a square of the body's height, at most this many points a side.
-const FACE_GRAPH_MAX_SIDE: f32 = 95.0;
 /// The face's knobs: param, label, format (the panel's own).
 const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
     ("Amount", "AMT", AMOUNT_FORMAT),

@@ -1029,6 +1029,48 @@ mod face_slot {
         }
     }
 
+    /// The Stereo Imager's box is the standard size with a 95 px square at the left and, right of
+    /// it, one column of exactly the labels of the current mode.
+    #[test]
+    fn the_stereo_imager_face_shows_the_labels_of_its_mode() {
+        let modes: [&[&str]; 3] = [
+            &["BAL", "WID", "MID", "SID"],
+            &["L", "R"],
+            &["POS", "SPR", "TIM", "SHD"],
+        ];
+        let all = modes.concat();
+        for (mode, labels) in modes.iter().enumerate() {
+            let slot = effects::EffectSlot::new(
+                "Stereo Imager".to_string(),
+                PluginSource::clap(
+                    Path::new("/nowhere/s.clap"),
+                    crate::BUNDLED_STEREO_IMAGER_ID,
+                ),
+                crate::ui::stereo_imager_ui::probe_controls(),
+                Box::new(effects::NoopEffect),
+                None,
+            );
+            effects::find_control(&slot.controls, "Mode")
+                .unwrap()
+                .value
+                .set(mode as f32);
+            let ctx = crate::fonts::context();
+            let shapes = frame(&ctx, &slot, &mut None, vec![]);
+            assert_eq!(slot_rect(&ctx).size(), OUTER);
+            let square = square_graph(&shapes);
+            for label in all.iter().filter(|l| !labels.contains(l)) {
+                assert!(
+                    text_rect(&shapes, label).is_none(),
+                    "{label} in mode {mode}"
+                );
+            }
+            for label in *labels {
+                let at = text_rect(&shapes, label).expect(label);
+                assert!(at.left() > square.right(), "{label} right of the square");
+            }
+        }
+    }
+
     /// The Compressor's graph: the one square, 95 px (the body's height capped).
     fn square_graph(shapes: &[egui::Shape]) -> egui::Rect {
         let is_square = |r: &egui::epaint::RectShape| r.rect.size() == egui::Vec2::splat(95.0);
