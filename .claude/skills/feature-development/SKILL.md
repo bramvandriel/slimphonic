@@ -33,6 +33,10 @@ Not for: a bug fix, a tweak Bram described exactly, a refactor. Those go straigh
 - **Ask before designing** when the ask leaves the shape open: one round of questions, each
   with options and a recommendation first, about what he will SEE and DO, not about code. A
   question the code or a manual can answer is not for him.
+- **Ask the character question even when he gives the design away** ("surprise me"), for
+  anything that makes or shapes sound: clean or coloured (an analog style, drift, saturation),
+  and which of the features people pay for are in scope. The Flanger and the Phaser were
+  built clean on the author's own call; that is a product decision, his to make.
 - **Say what you think.** He asked for it: "do not agree with me if I am not sharp enough or if
   this would introduce complexity". When his idea costs more than it looks, say so with the
   facts and offer the alternative; when his idea is better than yours, drop yours.
@@ -130,6 +134,10 @@ not as a survey. The plan review will ask its questions 1 (clean code), 4 (real 
 - **Latency, restarts, sleep and tail:** when a feature touches one, find what it costs on the
   host side before choosing the mechanism (a latency that switches costs a restart and a gap;
   a constant one costs nothing).
+- **A cost every user pays is Bram's decision**, not a design detail: latency added whether a
+  switch is on or off (the Flanger's constant 2 ms), a level that changes with a setting, a
+  law that differs from the convention (Mix full at 50 %). List them together in the plan's
+  decisions, each with what it buys.
 - **With no presets, the defaults are the product:** the plan says what the default setting
   should sound or look like, and Bram judges that first.
 - **A general behaviour or nothing:** no solution tailored to one machine, driver or device
@@ -164,8 +172,10 @@ change replaces the text it corrects. Sections, in this order; drop one only whe
 9. **Research**: what other DAWs do and what engineers expect, short, with what was looked at
    and what is from memory; sources at the end.
 10. **Units**: a table: what, files, the tests by name, a line budget for production and tests
-    apart (`.claude/skills/subagents-manager/SKILL.md` section 4). Groundwork with no visible
-    change is its own unit; the first visible unit comes as early as possible, so Bram can
+    apart (`.claude/skills/subagents-manager/SKILL.md` section 4). An extraction or a shared
+    widget starts near +50 production lines. An abstraction a reviewer warned against is
+    counted in lines against the copies before it is built, not after. Groundwork with no
+    visible change is its own unit; the first visible unit comes as early as possible, so Bram can
     judge the shape before the rest is built. What only he can judge by eye, ear or hand is
     listed per unit. Budgets come from the nearest existing feature's real line counts, not
     from an estimate. Every unit must be able to end green: ask the 2.1 explorer which
@@ -189,14 +199,22 @@ changed sections.
 ## 6. Bram's decisions
 
 Plan-review step 7 says how to ask. Beyond it: record the answers to the letter; a decision
-that changes a rule changes the rule's text. And show him the shape early: a sketch of the
-layout in the reply, the first visible unit merged before the rest. His reaction to something
-he can see is worth more than a question.
+that changes a rule changes the rule's text. And show him the shape early: the first
+visible unit merged before the rest. His reaction to something he can see is worth more than
+a question.
+
+**No panel unit is briefed before Bram was shown its sketch** (section 3's hypothesis: the
+panes, what sits in each, the control type per parameter), in a reply, not only in the plan.
+When he is away the panel is built on the sketch and the report lists it as his to overrule
+(the Phaser's panel copied the Flanger's unshown; its Stages dropdown became a stepped bar).
 
 ## 7. Build and close
 
 Build: `.claude/skills/subagents-manager/SKILL.md`. After each visible unit the report lists
-what is for his eye, ear or hand, and the wordings to confirm. When Bram uses the feature and
+what is for his eye, ear or hand, and the wordings to confirm. Every merge report says what
+he will SEE in the app now and what is not there yet (a plugin merged before its panel shows
+the generic box: say so), and which claims about the sound rest on research or arithmetic
+only: the author cannot hear, so "sounds full" is unverified until his ear. When Bram uses the feature and
 reacts, his observations go ahead of the remaining units: a gap he hits becomes a decision
 and a unit, and the plan records it. A text reused from another feature is read in its new
 place before it ships (the Chorus's hover texts said "chorus" on the Flanger). What the build
