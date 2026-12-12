@@ -3632,3 +3632,26 @@ phase-chasing clock, moved out and shared), `crates/flanger`, `plugins/slimphoni
 - **Cost** (offline host bench, power-saver, µs per 256-frame block): still 17.8, moving 23.3;
   the Chorus 15.8 and 48.9, the Delay 20.0 and 33.1.
 - Not built, offered: an envelope follower, an embedded face in the effects row.
+
+## Slim Phaser (`plans/20261212.Phaser.md`, 2026-12-12)
+
+The second effect built in one go from the feature-development skill; the design was the
+author's, the choices listed for Bram. Shipped: `sweep_clock::LogSweep` (the Flanger's
+log-triangle sweep, moved out for both), `crates/phaser`, `plugins/slimphonic_phaser`
+(`phaser.clap`), the panel `ui/phaser_ui.rs`, `widgets::response_graph` (the Flanger's graph,
+now shared, with the sweep pane and the handle's drag).
+
+- **The chain** is 2 to 12 first-order all-passes, swept in the logarithm of their frequency
+  around Centre. The feedback is solved without a delay in the loop, so the notches stay
+  where the formula puts them, and stay full at Mix 50 % for every Feedback (the mathematics:
+  `crates/phaser/src/lib.rs` header; a reviewer redid it by simulation before any code, which
+  moved the soft clip onto the loop term alone and the loop high-pass to positive Feedback).
+- **Stages** is a choice of the even counts, drawn as the Triadic's stepped bar under the
+  graph (Bram); a change dips the loop for 5 ms and swaps at the bottom.
+- **The panel** draws the crate's own `response` at the frequency the sweep has now
+  (`com.slimphonic.sweep`, unit-free: the Flanger sends ms, the Phaser Hz).
+- **Dropped:** a shared helper for the plugins' cell-by-cell loop: built, measured as more
+  lines than the three copies, never merged.
+- **Cost** (offline host bench, power-saver, µs per 256-frame block): still 11.9, moving
+  17.8; in the same run the Flanger 12.0 and 16.4, the Chorus 11.0 and 34.4.
+- Not built, offered: an envelope follower, LFO shapes, a barber-pole mode, a drive knob.
