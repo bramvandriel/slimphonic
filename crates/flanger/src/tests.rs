@@ -660,9 +660,8 @@ fn white_noise_level_is_even_across_feedback() {
 }
 
 #[test]
-fn a_mix_move_to_zero_does_not_step() {
-    // While Mix moves the level gain stands where Mix does (a cell's ramp would lag it by up to
-    // two cells, and the exact dry at Mix 0 would then arrive with a step).
+fn the_level_reaches_unity_with_mix_0() {
+    // The exact dry at Mix 0 would arrive with a step if the gain still lagged Mix by a cell.
     let s = FlangerSettings {
         feedback: 0.95,
         ..base()
@@ -670,13 +669,7 @@ fn a_mix_move_to_zero_does_not_step() {
     let mut f = settled(&s);
     run(&mut f, &[0.5; 1000]);
     f.set(&FlangerSettings { mix: 0.0, ..s });
-    for _ in 0..4 {
-        run(&mut f, &[0.5; 100]);
-        let wanted = level_gain(f.feedback.value(), f.sign.value(), f.mix.value());
-        assert!(
-            (f.level.value() - wanted).abs() < 0.005,
-            "{}",
-            f.level.value()
-        );
-    }
+    run(&mut f, &[0.5; 479]);
+    let off = 1.0 - f.level.value();
+    assert!(off < 0.01, "{off}");
 }

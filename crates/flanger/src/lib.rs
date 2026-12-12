@@ -10,7 +10,8 @@
 //!
 //! The output is scaled by [`level_gain`] so white noise keeps the level it has at Feedback 0:
 //! the mean of `|H|^2` over the circle is `(1 + b^2 + 2 b g) / (1 - g^2)`, and the gain is
-//! `1 / sqrt` of that over its value at `g = 0`; it is set once per cell and ramps across it.
+//! `1 / sqrt` of that over its value at `g = 0`; it is set once per cell and ramps across it, and
+//! follows Mix frame by frame while Mix moves.
 //!
 //! The sweep reads its delays once per [`CELL`] frames and moves in a straight line between
 //! (`sweep.rs`); every glide counts cells or frames, so a block cut anywhere gives the same bits,
@@ -176,7 +177,7 @@ pub struct Flanger {
     /// The comb's polarity, ramped through 0 so a Feedback that crosses 0 passes through silence.
     sign: LinearRamp,
     mix: LinearRamp,
-    /// [`level_gain`], read at each cell start and ramped across the cell.
+    /// [`level_gain`], ramped across each cell, or set every frame while Mix moves.
     level: LinearRamp,
 }
 
