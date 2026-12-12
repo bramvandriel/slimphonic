@@ -11,12 +11,16 @@
 //! it over its value at `f = 0`, set per channel once per cell and ramped across it. The loop
 //! high-pass is left out of the law (it only lowers the level).
 //! The sweep is `sweep_clock::LogSweep`'s, so a block cut anywhere gives the same bits.
+//! Env: its follower on the input's peak moves the centre up to [`ENV_REACH_OCT`] octaves (up for
+//! a positive Env) in `read_cell`; the level gain reads the moved centre. Env 0 adds exactly 0.
 //! Real-time safe: nothing allocates.
 
 use smoothing::{LinearRamp, OnePoleSmoother};
 use sweep_clock::{Cell, LogSweep};
-pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE};
+pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE, ENV_REACH_OCT};
 
+/// Env release's range, in milliseconds.
+pub const ENV_RELEASE_RANGE_MS: (f32, f32) = (20.0, 2000.0);
 /// The most stages a chain has; Stages is a choice of the even numbers up to this.
 pub const MAX_STAGES: usize = 12;
 /// Centre's range in Hz.
@@ -57,6 +61,10 @@ pub struct PhaserSettings {
     pub width: f32,
     /// 0..1: 1 is the full phaser.
     pub mix: f32,
+    /// -1..1: how far the input's level pushes the sweep, up (positive) or down; 0 is off.
+    pub env: f32,
+    /// How fast the sweep falls back when the input gets quieter, in ms.
+    pub env_release_ms: f32,
 }
 
 impl Default for PhaserSettings {
@@ -69,6 +77,8 @@ impl Default for PhaserSettings {
             feedback: 0.35,
             width: 0.5,
             mix: 1.0,
+            env: 0.0,
+            env_release_ms: 250.0,
         }
     }
 }
@@ -91,6 +101,8 @@ impl PhaserSettings {
             feedback: pick(self.feedback, (-MAX_FEEDBACK, MAX_FEEDBACK), 0.0),
             width: pick(self.width, (0.0, 1.0), d.width),
             mix: pick(self.mix, (0.0, 1.0), 0.0),
+            env: pick(self.env, (-1.0, 1.0), d.env),
+            env_release_ms: pick(self.env_release_ms, ENV_RELEASE_RANGE_MS, d.env_release_ms),
         }
     }
 }
@@ -213,7 +225,12 @@ impl Phaser {
             stages: s.stages,
             wanted: s.stages,
             dip: LinearRamp::at_rest(1.0, frames(DIP_MS)),
-            log: LogSweep::new(sample_rate, GLIDE_MS, s.depth, s.width, s.rate_hz),
+            log: LogSweep::new(
+                sample_rate,
+                GLIDE_MS,
+                (s.depth, s.width, s.rate_hz),
+                (s.env, s.env_release_ms),
+            ),
             centre: OnePoleSmoother::new(s.centre_hz.log2(), GLIDE_MS, sample_rate / CELL as f32),
             from: [0.0; 2],
             to: [0.0; 2],
@@ -245,7 +262,8 @@ impl Phaser {
         let s = settings.clamped();
         let glide = self.log.started();
         self.settings = s;
-        self.log.set(s.depth, s.width, s.rate_hz);
+        self.log
+            .set((s.depth, s.width, s.rate_hz), (s.env, s.env_release_ms));
         let centre = s.centre_hz.log2();
         self.wanted = s.stages;
         if glide {
@@ -284,10 +302,11 @@ impl Phaser {
         self.log.frames_to_next_cell()
     }
 
-    /// The lowest centre the sweep reaches with the current knobs (at a rate of 2 Hz or less):
-    /// what [`tail_seconds`] wants.
+    /// The lowest centre the sweep reaches with the current knobs (at a rate of 2 Hz or less,
+    /// Env at its furthest down): what [`tail_seconds`] wants.
     pub fn lowest_fc_hz(&self) -> f32 {
-        let c = self.clamp_centre(self.settings.centre_hz.log2());
+        let reach = ENV_REACH_OCT * self.settings.env.abs();
+        let c = self.clamp_centre(self.settings.centre_hz.log2() - reach);
         (c - swing(c, self.settings.depth, self.fmax_log2)).exp2()
     }
 
@@ -323,7 +342,7 @@ impl Phaser {
 
     fn read_cell(&mut self, cell: &Cell) {
         let arriving = self.centre.tick_arriving();
-        let c = self.clamp_centre(arriving);
+        let c = self.clamp_centre(arriving + cell.offset_oct);
         let k = swing(c, cell.depth, self.fmax_log2) * cell.scale;
         self.from = self.to;
         self.to = cell
@@ -356,8 +375,10 @@ impl Phaser {
             self.mix.step();
             let pos = self.log.pos() as f32;
             let gs = [0, 1].map(|i| self.from[i] + self.step[i] * pos);
+            let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+            self.log.push(finite(*l), finite(*r));
             for (i, io) in [&mut *l, &mut *r].into_iter().enumerate() {
-                let x = if io.is_finite() { *io } else { 0.0 };
+                let x = finite(*io);
                 let (u, v) = self.chans[i].run(x, gs[i], self.hp_g, self.stages, fb);
                 let d = x + (2.0 * m).min(1.0) * (u - x);
                 let a = if dip != 1.0 { u + dip * (v - u) } else { v };

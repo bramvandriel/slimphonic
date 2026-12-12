@@ -14,7 +14,7 @@ use crate::effects::find_control as find;
 use super::chorus_ui::rate_look;
 use super::flanger_ui::{
     curve_point, draw_row_pane, draw_sweep_pane, feedback_y, handle_edit, knob_row, live_sweep,
-    GRAPH_HEIGHT, GRAPH_RATE, PIXELS_PER_POINT,
+    ENV_RELEASE_FORMAT, GRAPH_HEIGHT, GRAPH_RATE, PIXELS_PER_POINT,
 };
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::parametric_eq_ui::{freq_to_x, x_to_freq};
@@ -32,6 +32,8 @@ const FEEDBACK_HELP: &str = "phaser.feedback";
 const WIDTH_HELP: &str = "phaser.width";
 const MIX_HELP: &str = "phaser.mix";
 const GRAPH_HELP: &str = "phaser.graph";
+const ENV_HELP: &str = "phaser.env";
+const ENV_RELEASE_HELP: &str = "phaser.env_release";
 
 const CENTRE_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 0,
@@ -169,11 +171,21 @@ fn draw_pane(
 ) -> egui::Rect {
     match pane {
         Pane::Sweep => {
-            let knobs = [
+            let first = [
                 ("Depth", "depth", PERCENT_FORMAT, DEPTH_HELP),
                 ("Width", "width", PERCENT_FORMAT, WIDTH_HELP),
             ];
-            draw_sweep_pane(ui, c, salt, min_height, knobs, RATE_HELP, |ui, width| {
+            let second = [
+                ("Env", "env", PERCENT_FORMAT, ENV_HELP),
+                (
+                    "Env release",
+                    "env_release",
+                    ENV_RELEASE_FORMAT,
+                    ENV_RELEASE_HELP,
+                ),
+            ];
+            let rows = (&first[..], &second[..]);
+            draw_sweep_pane(ui, c, salt, min_height, rows, RATE_HELP, |ui, width| {
                 draw_graph(ui, c, salt, live_hz, width)
             })
         }
@@ -229,6 +241,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Feedback", -90.0, 90.0, 35.0),
         ("Width", 0.0, 100.0, 50.0),
         ("Mix", 0.0, 100.0, 100.0),
+        ("Env", -100.0, 100.0, 0.0),
+        ("Env release", 20.0, 2000.0, 250.0),
     ])
 }
 
@@ -238,6 +252,7 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
     match name {
         "Centre" => Some(CENTRE_FORMAT),
         "Rate" => Some(rate_look().free_format),
+        "Env release" => Some(ENV_RELEASE_FORMAT),
         _ => None,
     }
 }

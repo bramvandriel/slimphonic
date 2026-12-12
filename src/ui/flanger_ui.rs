@@ -15,9 +15,9 @@ use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_S
 use super::parametric_eq_ui::{freq_to_x, x_to_freq};
 use super::widgets::{
     l_knob_column_width, label_knob_row_width, label_knob_row_with, large_param_knob,
-    pane_horizontal_margins, panel_scroll_area, param_rate_control, pill_width_tight,
-    response_graph, sync_pills, titled_pane, titled_pane_inner_width, toggle_pill, GraphEdit,
-    KnobFormat, KnobSize, PANEL_ROW_GAP, PERCENT_FORMAT,
+    ms_time_format, pane_horizontal_margins, panel_scroll_area, param_rate_control,
+    pill_width_tight, response_graph, sync_pills, titled_pane, titled_pane_inner_width,
+    toggle_pill, GraphEdit, KnobFormat, KnobSize, PANEL_ROW_GAP, PERCENT_FORMAT,
 };
 use crate::effects;
 use crate::parameters::apply_user_edit;
@@ -32,6 +32,8 @@ const TAPE_HELP: &str = "flanger.tape";
 const GRAPH_HELP: &str = "flanger.graph";
 const RATE_HELP: &str = "flanger.rate";
 const MIX_HELP: &str = "flanger.mix";
+const ENV_HELP: &str = "flanger.env";
+const ENV_RELEASE_HELP: &str = "flanger.env_release";
 
 const MANUAL_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 2,
@@ -202,14 +204,21 @@ fn draw_graph(
     );
 }
 
-/// The graph over three columns: two knobs, `(param, salt key, format, help)`, then Rate with
-/// Free/Sync over its column (the Phaser's pane too). `graph` draws the graph at the width given.
+/// One large knob of the Sweep pane: `(param, salt key, format, help)`.
+pub(super) type SweepKnob<'a> = (&'a str, &'a str, KnobFormat, &'a str);
+
+/// Env release's travel: a time in ms from 20, like the other time knobs (the Phaser's too).
+pub(super) const ENV_RELEASE_FORMAT: KnobFormat = ms_time_format(0, 20.0);
+
+/// The graph over three columns: a row of knobs, then Rate with Free/Sync over its column in the
+/// same row, and a second row of knobs under them (the Phaser's pane too). `graph` draws the
+/// graph at the width given.
 pub(super) fn draw_sweep_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     min_height: f32,
-    knobs: [(&str, &str, KnobFormat, &str); 2],
+    (first_row, second_row): (&[SweepKnob], &[SweepKnob]),
     rate_help: &str,
     graph: impl FnOnce(&mut egui::Ui, f32),
 ) -> egui::Rect {
@@ -227,14 +236,18 @@ pub(super) fn draw_sweep_pane(
             sync_pills(ui, sync, column);
         });
         let synced = sync.value.get() >= 0.5;
-        ui.horizontal(|ui| {
-            for (param, key, format, help) in knobs {
+        let knob_row = |ui: &mut egui::Ui, row: &[SweepKnob]| {
+            for &(param, key, format, help) in row {
                 large_param_knob(ui, c, param, (salt, key), format, help);
             }
+        };
+        ui.horizontal(|ui| {
+            knob_row(ui, first_row);
             let rate_salt = (salt, "rate");
             param_rate_control(ui, rate_salt, "Rate", rate, division, synced, &rate_look())
                 .on_hover_text(texts::text(rate_help));
         });
+        ui.horizontal(|ui| knob_row(ui, second_row));
     })
     .0
 }
@@ -331,11 +344,21 @@ fn draw_pane(
 ) -> egui::Rect {
     match pane {
         Pane::Sweep => {
-            let knobs = [
+            let first = [
                 ("Manual", "manual", MANUAL_FORMAT, MANUAL_HELP),
                 ("Depth", "depth", PERCENT_FORMAT, DEPTH_HELP),
             ];
-            draw_sweep_pane(ui, c, salt, min_height, knobs, RATE_HELP, |ui, width| {
+            let second = [
+                ("Env", "env", PERCENT_FORMAT, ENV_HELP),
+                (
+                    "Env release",
+                    "env_release",
+                    ENV_RELEASE_FORMAT,
+                    ENV_RELEASE_HELP,
+                ),
+            ];
+            let rows = (&first[..], &second[..]);
+            draw_sweep_pane(ui, c, salt, min_height, rows, RATE_HELP, |ui, width| {
                 draw_graph(ui, c, salt, live_ms, width)
             })
         }
@@ -407,6 +430,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Width", 0.0, 100.0, 50.0),
         ("Tape", 0.0, 1.0, 0.0),
         ("Mix", 0.0, 100.0, 100.0),
+        ("Env", -100.0, 100.0, 0.0),
+        ("Env release", 20.0, 2000.0, 250.0),
     ])
 }
 
@@ -417,6 +442,7 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
         "Manual" => Some(MANUAL_FORMAT),
         "Rate" => Some(rate_look().free_format),
         "Low cut" => Some(LOW_CUT_FORMAT),
+        "Env release" => Some(ENV_RELEASE_FORMAT),
         _ => None,
     }
 }

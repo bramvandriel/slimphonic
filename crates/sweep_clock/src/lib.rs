@@ -1,5 +1,6 @@
 //! The sweep clock a modulated-delay effect shares: a phase that chases its target instead of
-//! stepping, and [`LogSweep`], the unit-free log-triangle sweep read once per cell on it.
+//! stepping, and [`LogSweep`], the unit-free log-triangle sweep read once per cell on it, with the
+//! [`Follower`] whose reading of the input's level gives each cell an `offset_oct` (Env).
 
 use smoothing::OnePoleSmoother;
 
@@ -73,6 +74,69 @@ impl ClockLine {
     }
 }
 
+/// How far Env 1 moves the sweep at a full-scale input, in octaves.
+pub const ENV_REACH_OCT: f32 = 2.0;
+/// The level that reads 0 on [`Follower`]'s scale, in dBFS (0 dBFS reads 1).
+const FOLLOWER_FLOOR_DB: f32 = -48.0;
+const FOLLOWER_ATTACK_MS: f32 = 5.0;
+
+/// The level of the input as a sweep reads it: the running peak of both channels, taken once
+/// per [`CELL`] (its state kept across calls, so any block cut gives the same bits), rising with
+/// a 5 ms time constant and falling with the release.
+pub struct Follower {
+    cells_per_s: f32,
+    attack: f32,
+    release: f32,
+    level: f32,
+    /// The largest `|sample|` since the last cell.
+    peak: f32,
+}
+
+impl Follower {
+    pub fn new(sample_rate: f32, release_ms: f32) -> Self {
+        let cells_per_s = sample_rate / CELL as f32;
+        Self {
+            cells_per_s,
+            attack: smoothing::one_pole_coeff(FOLLOWER_ATTACK_MS, cells_per_s),
+            release: smoothing::one_pole_coeff(release_ms, cells_per_s),
+            level: Self::floor(),
+            peak: 0.0,
+        }
+    }
+
+    fn floor() -> f32 {
+        // Not `decibel`: a new dependency of this crate would change the lock file of every
+        // plugin that links it.
+        10f32.powf(FOLLOWER_FLOOR_DB / 20.0)
+    }
+
+    pub fn set_release_ms(&mut self, release_ms: f32) {
+        self.release = smoothing::one_pole_coeff(release_ms, self.cells_per_s);
+    }
+
+    /// One frame of both channels (a NaN is ignored; callers pass finite samples).
+    pub fn push(&mut self, l: f32, r: f32) {
+        self.peak = self.peak.max(l.abs()).max(r.abs());
+    }
+
+    /// Back to the floor, as after silence.
+    pub fn reset(&mut self) {
+        (self.level, self.peak) = (Self::floor(), 0.0);
+    }
+
+    /// The cell's reading: 0 at -48 dBFS, 1 at 0 dBFS, linear in dB between.
+    pub fn cell(&mut self) -> f32 {
+        let coeff = if self.peak > self.level {
+            self.attack
+        } else {
+            self.release
+        };
+        self.level = (self.peak + coeff * (self.level - self.peak)).max(Self::floor());
+        self.peak = 0.0;
+        1.0 + 20.0 * self.level.min(1.0).log10() / -FOLLOWER_FLOOR_DB
+    }
+}
+
 /// A triangle of a phase in cycles, -1 to 1.
 fn triangle(cycles: f64) -> f32 {
     4.0 * ((cycles.rem_euclid(1.0) - 0.5).abs() as f32) - 1.0
@@ -84,6 +148,9 @@ pub struct Cell {
     /// `min(1, 2 Hz / rate)`: the swing shrinks above 2 Hz.
     pub scale: f32,
     pub tri: [f32; 2],
+    /// Env x the follower's reading x [`ENV_REACH_OCT`]: how far the level pushes the sweep up,
+    /// in octaves (negative: down). Exactly 0 while Env is 0.
+    pub offset_oct: f32,
 }
 
 /// The unit-free part of a swept delay: a phase (free-running or chasing a [`Clock`]) read once
@@ -95,6 +162,9 @@ pub struct LogSweep {
     depth: OnePoleSmoother,
     width: OnePoleSmoother,
     scale: OnePoleSmoother,
+    /// Env in -1..1, glided like Depth, and the input's level.
+    env: OnePoleSmoother,
+    follower: Follower,
     /// The phase in cycles the next cell reads.
     phase: f64,
     clock: Option<ClockLine>,
@@ -106,7 +176,12 @@ pub struct LogSweep {
 }
 
 impl LogSweep {
-    pub fn new(sample_rate: f32, glide_ms: f32, depth: f32, width: f32, rate_hz: f32) -> Self {
+    pub fn new(
+        sample_rate: f32,
+        glide_ms: f32,
+        (depth, width, rate_hz): (f32, f32, f32),
+        (env, release_ms): (f32, f32),
+    ) -> Self {
         let glide = |v: f32| OnePoleSmoother::new(v, glide_ms, sample_rate / CELL as f32);
         Self {
             sample_rate,
@@ -114,6 +189,8 @@ impl LogSweep {
             depth: glide(depth),
             width: glide(width),
             scale: glide((2.0 / rate_hz).min(1.0)),
+            env: glide(env),
+            follower: Follower::new(sample_rate, release_ms),
             phase: 0.0,
             clock: None,
             started: false,
@@ -131,9 +208,14 @@ impl LogSweep {
     }
 
     /// Before the first cell is read a change just sets the value; later it glides.
-    pub fn set(&mut self, depth: f32, width: f32, rate_hz: f32) {
+    pub fn set(&mut self, (depth, width, rate_hz): (f32, f32, f32), (env, release_ms): (f32, f32)) {
         self.rate_hz = rate_hz;
-        for (sm, v) in [(&mut self.depth, depth), (&mut self.width, width)] {
+        self.follower.set_release_ms(release_ms);
+        for (sm, v) in [
+            (&mut self.depth, depth),
+            (&mut self.width, width),
+            (&mut self.env, env),
+        ] {
             if self.started {
                 sm.set_target(v)
             } else {
@@ -159,6 +241,11 @@ impl LogSweep {
     /// Frames since the cell the delay stands in began.
     pub fn pos(&self) -> u32 {
         self.pos
+    }
+
+    /// One frame of the input, for Env's follower.
+    pub fn push(&mut self, l: f32, r: f32) {
+        self.follower.push(l, r);
     }
 
     /// The first two cells, read ahead, when this call primed the sweep.
@@ -188,9 +275,15 @@ impl LogSweep {
         }
         self.phase =
             (self.phase + rate as f64 * moved as f64 / self.sample_rate as f64).rem_euclid(1.0);
-        for sm in [&mut self.depth, &mut self.width, &mut self.scale] {
+        for sm in [
+            &mut self.depth,
+            &mut self.width,
+            &mut self.scale,
+            &mut self.env,
+        ] {
             sm.snap(sm.target());
         }
+        self.follower.reset();
         self.primed = false;
         self.pos = 0;
     }
@@ -216,6 +309,15 @@ impl LogSweep {
             None => (self.phase + rate as f64 * CELL as f64 / sr as f64).rem_euclid(1.0),
         };
         self.pos = 0;
-        Cell { depth, scale, tri }
+        let offset_oct = self.env.tick() * self.follower.cell() * ENV_REACH_OCT;
+        Cell {
+            depth,
+            scale,
+            tri,
+            offset_oct,
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

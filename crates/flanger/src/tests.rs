@@ -526,6 +526,7 @@ fn the_swept_tape_null_is_deeper_than_minus_20_db_at_10_khz() {
         width: 0.0,
         mix: 1.0,
         tape: true,
+        ..FlangerSettings::default()
     };
     let input = sine(10_000.0, 96_000, 0.5);
     let out = run(&mut settled(&s), &input);
@@ -672,4 +673,52 @@ fn the_level_reaches_unity_with_mix_0() {
     run(&mut f, &[0.5; 479]);
     let off = 1.0 - f.level.value();
     assert!(off < 0.01, "{off}");
+}
+
+/// The left delay in samples after each frame of a constant `level` at Env `env` (no sweep).
+fn env_delays(env: f32, level: f32, frames: usize) -> Vec<f32> {
+    let mut f = settled(&FlangerSettings { env, ..base() });
+    (0..frames)
+        .map(|_| {
+            f.process_stereo(&mut [level], &mut [level]);
+            f.left_delay_ms() * SR * 0.001
+        })
+        .collect()
+}
+
+#[test]
+fn env_moves_the_notches_up_or_down_and_zero_is_bit_identical() {
+    // Manual is 2 ms: a loud input at full Env moves it two octaves, shorter (higher notches)
+    // for a positive Env.
+    for (env, level, want_ms) in [
+        (1.0, 1.0, 0.5),
+        (-1.0, 1.0, 8.0),
+        (1.0, 0.0, 2.0),
+        (-1.0, 0.0, 2.0),
+        (0.0, 1.0, 2.0),
+    ] {
+        let ms = env_delays(env, level, 6000).pop().unwrap() * 1000.0 / SR;
+        assert!((ms / want_ms - 1.0).abs() < 0.03, "{env} {level}: {ms}");
+    }
+    let (loud, quiet) = (env_delays(0.0, 1.0, 3000), env_delays(0.0, 0.0, 3000));
+    assert!(loud
+        .iter()
+        .zip(&quiet)
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
+#[test]
+fn env_moves_no_faster_than_env_slope() {
+    let delays = env_delays(1.0, 1.0, 3000);
+    let worst = delays
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(worst > 0.1 && worst < ENV_SLOPE_SAMPLES * 1.01, "{worst}");
+    // Two octaves up from 2 ms (96 samples to 24) take about 12.5 ms.
+    let arrival = delays.iter().position(|d| *d < 24.5).unwrap() as f32 / SR;
+    assert!((0.012..0.016).contains(&arrival), "{arrival}");
+    let down = env_delays(-1.0, 1.0, 6000);
+    let arrival = down.iter().position(|d| *d > 383.0).unwrap() as f32 / SR;
+    assert!((0.048..0.062).contains(&arrival), "{arrival}");
 }

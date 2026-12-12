@@ -385,3 +385,27 @@ fn a_fast_deep_sweep_at_12_stages_stays_bounded() {
         );
     }
 }
+
+/// The left stage frequency after 6000 frames of a constant `level` at Env `env` (no sweep).
+fn env_fc_hz(env: f32, level: f32) -> f32 {
+    let mut p = Phaser::new(SR);
+    p.set(&PhaserSettings { env, ..base() });
+    run(&mut p, &vec![level; 6000]);
+    p.left_fc_hz()
+}
+
+#[test]
+fn env_moves_the_notches_up_or_down_and_zero_is_bit_identical() {
+    // Centre is 1 kHz: a full scale input at full Env moves it two octaves.
+    for (env, level, want_hz) in [
+        (1.0, 1.0, 4000.0),
+        (-1.0, 1.0, 250.0),
+        (1.0, 0.0, 1000.0),
+        (-1.0, 0.0, 1000.0),
+        (0.0, 1.0, 1000.0),
+    ] {
+        let hz = env_fc_hz(env, level);
+        assert!((hz / want_hz - 1.0).abs() < 0.03, "{env} {level}: {hz}");
+    }
+    assert_eq!(env_fc_hz(0.0, 1.0).to_bits(), env_fc_hz(0.0, 0.0).to_bits());
+}

@@ -41,7 +41,9 @@ const PARAM_LOW_CUT: u32 = 6;
 const PARAM_WIDTH: u32 = 7;
 const PARAM_TAPE: u32 = 8;
 const PARAM_MIX: u32 = 9;
-const PARAM_COUNT: u32 = 10;
+const PARAM_ENV: u32 = 10;
+const PARAM_ENV_RELEASE: u32 = 11;
+const PARAM_COUNT: u32 = 12;
 
 /// Default "1 bar".
 const DEFAULT_DIVISION: usize = 2;
@@ -59,6 +61,8 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Width", 0.0, 100.0, 50.0),
     ParamSpec::switch("Tape", false),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
+    ParamSpec::new("Env", -100.0, 100.0, 0.0),
+    ParamSpec::new("Env release", 20.0, 2000.0, 250.0),
 ];
 
 /// What both threads touch: atomics only.
@@ -124,7 +128,8 @@ impl PluginParams for Shared {
             PARAM_MANUAL => format!("{value:.2} ms"),
             PARAM_RATE => format!("{value:.2} Hz"),
             PARAM_DEPTH | PARAM_WIDTH | PARAM_MIX => format!("{value:.0}%"),
-            PARAM_FEEDBACK => format!("{value:+.0}%"),
+            PARAM_FEEDBACK | PARAM_ENV => format!("{value:+.0}%"),
+            PARAM_ENV_RELEASE => format!("{value:.0} ms"),
             PARAM_LOW_CUT if value < LOW_CUT_RANGE_HZ.0 as f64 => "Off".to_string(),
             PARAM_LOW_CUT => format!("{value:.0} Hz"),
             _ => Self::spec(id)?.text(value),
@@ -204,6 +209,8 @@ impl AudioState {
             width: p(PARAM_WIDTH) / 100.0,
             mix: p(PARAM_MIX) / 100.0,
             tape: p(PARAM_TAPE) >= 0.5,
+            env: p(PARAM_ENV) / 100.0,
+            env_release_ms: p(PARAM_ENV_RELEASE),
         });
         let locked = sync && self.transport.playing && self.transport.song_pos_beats.is_some();
         if !locked {
@@ -241,8 +248,9 @@ impl AudioState {
     fn tail(&self, shared: &Shared) -> u32 {
         let p = |id: u32| shared.params[id as usize].get() as f64;
         let g = self.flanger.loop_gain() as f64;
-        // The sweep's far end: Manual x k, which never passes MAX_MS.
-        let manual = p(PARAM_MANUAL);
+        // The sweep's far end: Manual, moved down by Env's reach, x k, which never passes MAX_MS.
+        let reach = (flanger::ENV_REACH_OCT as f64 * p(PARAM_ENV).abs() / 100.0).exp2();
+        let manual = (p(PARAM_MANUAL) * reach).clamp(MIN_MS as f64, MAX_MS as f64);
         let longest_s = (manual * (1.0 + 3.0 * p(PARAM_DEPTH) / 100.0))
             .min(MAX_MS as f64)
             .min(manual * manual / MIN_MS as f64)

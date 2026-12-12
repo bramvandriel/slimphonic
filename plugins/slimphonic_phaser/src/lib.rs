@@ -39,7 +39,9 @@ const PARAM_STAGES: u32 = 5;
 const PARAM_FEEDBACK: u32 = 6;
 const PARAM_WIDTH: u32 = 7;
 const PARAM_MIX: u32 = 8;
-const PARAM_COUNT: u32 = 9;
+const PARAM_ENV: u32 = 9;
+const PARAM_ENV_RELEASE: u32 = 10;
+const PARAM_COUNT: u32 = 11;
 
 /// Default "1 bar".
 const DEFAULT_DIVISION: usize = 2;
@@ -58,6 +60,8 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Feedback", -90.0, 90.0, 35.0),
     ParamSpec::new("Width", 0.0, 100.0, 50.0),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
+    ParamSpec::new("Env", -100.0, 100.0, 0.0),
+    ParamSpec::new("Env release", 20.0, 2000.0, 250.0),
 ];
 
 /// What both threads touch: atomics only.
@@ -114,7 +118,8 @@ impl PluginParams for Shared {
             PARAM_CENTRE => format!("{value:.0} Hz"),
             PARAM_RATE => format!("{value:.2} Hz"),
             PARAM_DEPTH | PARAM_WIDTH | PARAM_MIX => format!("{value:.0}%"),
-            PARAM_FEEDBACK => format!("{value:+.0}%"),
+            PARAM_FEEDBACK | PARAM_ENV => format!("{value:+.0}%"),
+            PARAM_ENV_RELEASE => format!("{value:.0} ms"),
             _ => Self::spec(id)?.text(value),
         })
     }
@@ -184,6 +189,8 @@ impl AudioState {
             feedback: p(PARAM_FEEDBACK) / 100.0,
             width: p(PARAM_WIDTH) / 100.0,
             mix: p(PARAM_MIX) / 100.0,
+            env: p(PARAM_ENV) / 100.0,
+            env_release_ms: p(PARAM_ENV_RELEASE),
         });
         let locked = sync && self.transport.playing && self.transport.song_pos_beats.is_some();
         if !locked {

@@ -1185,7 +1185,9 @@ and grid; the curve is `flanger::response`, sampled every 2 px plus the exact no
 at most 64) over Free/Sync (above Rate), then Manual (log, 0.1 to 15 ms), Depth and Rate. The curve
 follows the delay the plugin reports through `com.slimphonic.sweep` (`PluginReadouts::sweep`,
 polled after each block, read by the panel outside any tap); without it, Manual, also while the
-flanger sleeps or is bypassed, and a sandboxed flanger has no live readout and draws at Manual. One handle sits
+flanger sleeps or is bypassed, and a sandboxed flanger has no live readout and draws at Manual. A second knob row
+under them holds Env (-100..+100 %, how far the input's level pushes the sweep) and Env release (20 ms to 2 s,
+time taper; `draw_sweep_pane` takes both rows). One handle sits
 at 500 / Manual Hz (x: the first notch, a peak below zero Feedback) and at Feedback (y, -95..+95 % over the graph's height): a drag
 sets both as one undo step, a right-click resets both. **Feedback**: Feedback and Low cut (log,
 the lowest position reads Off) as label-left rows. **Out**: Width, the Tape pill, Mix. The window
@@ -1198,7 +1200,8 @@ order. **Sweep**: the response graph (`widgets::response_graph`, the curve `phas
 the Mix control's value with the level gain, sampled every 2 px) at the frequency the plugin reports through
 `com.slimphonic.sweep` (`PluginReadouts::sweep`, Hz here), Centre while it sleeps, is bypassed or
 sandboxed; under it the Stages bar (`control_pill_scrollbar`, stepped 2 to 12, the graph's width;
-its hover names the current step), then Free/Sync over the Rate column, then Depth, Width and Rate.
+its hover names the current step), then Free/Sync over the Rate column, then Depth, Width and Rate, and
+a second row of Env and Env release (the Flanger's, same knobs and texts).
 One handle sits at Centre (x) and Feedback (y, -90..+90 % over the graph's height): a drag sets
 both as one undo step, a right-click resets both. **Notches**: Centre (log) and Feedback as
 label-left rows. **Out**: Mix. The Sweep pane, the handle's edit and the live readout are the

@@ -103,7 +103,7 @@ mod shared_checks {
 }
 
 #[test]
-fn the_descriptor_and_the_ten_parameters_are_as_specified() {
+fn the_descriptor_and_the_twelve_parameters_are_as_specified() {
     assert_eq!(PLUGIN_INFO.name, c"Slim Flanger");
     for feature in [c"audio-effect", c"flanger", c"stereo"] {
         assert!(PLUGIN_INFO.features.contains(&feature));
@@ -120,6 +120,8 @@ fn the_descriptor_and_the_ten_parameters_are_as_specified() {
         (50.0, "50%"),
         (0.0, "Off"),
         (100.0, "100%"),
+        (0.0, "+0%"),
+        (250.0, "250 ms"),
     ];
     assert_eq!(table.len(), PARAM_COUNT as usize);
     for (id, (default, text)) in table.into_iter().enumerate() {
@@ -352,6 +354,39 @@ fn the_reported_tail_covers_the_ring_out() {
         (tail as f64 - expected).abs() <= 1.0,
         "{tail} against {expected}"
     );
+}
+
+/// Env moves the sweep's centre up to two octaves, so the longest delay and the tail grow with
+/// its size, whichever way it points, and the ring-out still ends inside the tail.
+#[test]
+fn the_tail_covers_the_env_reach() {
+    let tail_at = |env: f64| {
+        let p = plugin();
+        let frames = 10 * SR as usize;
+        let mut x = vec![0.0f32; frames];
+        x[0] = 1.0;
+        let values = [
+            (PARAM_FEEDBACK, 95.0),
+            (PARAM_MANUAL, 2.0),
+            (PARAM_DEPTH, 100.0),
+            (PARAM_ENV, env),
+        ];
+        let out = render(&p, &x, &at_start(&values), &every(512, frames));
+        let tail = unsafe { (p.extension::<ClapPluginTail>(CLAP_EXT_TAIL).unwrap().get)(p.ptr()) };
+        let last = out
+            .iter()
+            .rposition(|s| s.abs() > clap_plugin_support::QUIET_PEAK)
+            .expect("something is heard");
+        assert!(
+            last < tail as usize,
+            "Env {env}: heard to {last}, tail {tail}"
+        );
+        tail
+    };
+    let none = tail_at(0.0);
+    for env in [100.0, -100.0] {
+        assert!(tail_at(env) > none, "Env {env}");
+    }
 }
 
 /// What a host's sleep skips (a silent stretch past the tail) leaves the same sound as never

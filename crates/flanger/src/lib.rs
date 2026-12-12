@@ -17,6 +17,11 @@
 //! (`sweep.rs`); every glide counts cells or frames, so a block cut anywhere gives the same bits,
 //! and a phase difference to the [`Clock`] is chased, never stepped.
 //!
+//! Env: a follower on the input's peak (`sweep_clock::Follower`: 5 ms attack, Env release) pushes
+//! the sweep's centre up to [`ENV_REACH_OCT`] octaves, shorter for a positive Env. That offset is
+//! its own state, limited to [`ENV_SLOPE_SAMPLES`] per sample and added after Manual's limiter;
+//! at Env 0 nothing is added, bit for bit.
+//!
 //! The input is always delayed by D0, the whole samples nearest 2 ms ([`pre_delay_samples`], the
 //! latency): that is the dry, and the comb's input. Mix 0 returns the input delayed by D0 bit for
 //! bit. Tape swaps the wet for the input line read at D0 plus a linear triangle offset that
@@ -28,7 +33,7 @@ use biquad::{Biquad, BiquadCoeffs};
 use delay_line::DelayLine;
 use smoothing::{LinearRamp, OnePoleSmoother};
 use sweep::Sweep;
-pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE};
+pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE, ENV_REACH_OCT};
 
 mod sweep;
 
@@ -42,6 +47,11 @@ pub const LOW_CUT_RANGE_HZ: (f32, f32) = (20.0, 1000.0);
 /// Low cut Off glides down to this cutoff and is bypassed there: so low, a bass note meets
 /// no audible step (a first-order high-pass leads a 100 Hz tone by 1 degree at 2 Hz).
 const BYPASS_HZ: f32 = 2.0;
+/// Env release's range, in milliseconds.
+pub const ENV_RELEASE_RANGE_MS: (f32, f32) = (20.0, 2000.0);
+/// Env moves the delay by at most this many samples per sample (the Manual limit's four times):
+/// two octaves up from 2 ms take 12.5 ms.
+const ENV_SLOPE_SAMPLES: f32 = 0.12;
 /// Feedback's limit as a fraction.
 pub const MAX_FEEDBACK: f32 = 0.95;
 /// Depth, Width and the rate's scale glide over this long.
@@ -78,6 +88,10 @@ pub struct FlangerSettings {
     pub mix: f32,
     /// Through-zero: the wet reads the input around the dry instead of the comb.
     pub tape: bool,
+    /// -1..1: how far the input's level pushes the sweep, up (positive) or down; 0 is off.
+    pub env: f32,
+    /// How fast the sweep falls back when the input gets quieter, in ms.
+    pub env_release_ms: f32,
 }
 
 impl Default for FlangerSettings {
@@ -91,6 +105,8 @@ impl Default for FlangerSettings {
             width: 0.5,
             mix: 1.0,
             tape: false,
+            env: 0.0,
+            env_release_ms: 250.0,
         }
     }
 }
@@ -114,6 +130,8 @@ impl FlangerSettings {
             width: pick(self.width, (0.0, 1.0), d.width),
             mix: pick(self.mix, (0.0, 1.0), 0.0),
             tape: self.tape,
+            env: pick(self.env, (-1.0, 1.0), d.env),
+            env_release_ms: pick(self.env_release_ms, ENV_RELEASE_RANGE_MS, d.env_release_ms),
         }
     }
 }
@@ -382,8 +400,10 @@ impl Flanger {
             }
             // A non-finite input is silence in the lines, so nothing non-finite circulates.
             let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-            self.input[0].write(finite(*l));
-            self.input[1].write(finite(*r));
+            let (x_l, x_r) = (finite(*l), finite(*r));
+            self.input[0].write(x_l);
+            self.input[1].write(x_r);
+            self.sweep.log.push(x_l, x_r);
             // Mix 0 is the delayed input untouched, whatever the wet holds.
             (*l, *r) = if wet != 0.0 {
                 (gain * (a[0] + wet * wets[0]), gain * (a[1] + wet * wets[1]))

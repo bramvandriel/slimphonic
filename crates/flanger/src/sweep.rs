@@ -3,7 +3,8 @@
 //! anywhere gives the same bits).
 
 use crate::{
-    pre_delay_samples, FlangerSettings, BYPASS_HZ, DEPTH_GLIDE_MS, MAX_MS, MIN_MS, SLOPE_SAMPLES,
+    pre_delay_samples, FlangerSettings, BYPASS_HZ, DEPTH_GLIDE_MS, ENV_SLOPE_SAMPLES, MAX_MS,
+    MIN_MS, SLOPE_SAMPLES,
 };
 use biquad::BiquadCoeffs;
 use smoothing::OnePoleSmoother;
@@ -21,6 +22,8 @@ pub(crate) struct Sweep {
     pub(crate) log: LogSweep,
     /// Glides at one tick per cell, in log2 of ms (the delay) and of Hz (the Low cut).
     manual: OnePoleSmoother,
+    /// Env's own offset of the delay, in log2 (negative: shorter), added after Manual's limiter.
+    env_oct: f32,
     cutoff: OnePoleSmoother,
     /// The cutoff the filter's coefficients were last made for.
     cutoff_applied: f32,
@@ -43,8 +46,14 @@ impl Sweep {
         Self {
             sample_rate,
             settings: s,
-            log: LogSweep::new(sample_rate, DEPTH_GLIDE_MS, s.depth, s.width, s.rate_hz),
+            log: LogSweep::new(
+                sample_rate,
+                DEPTH_GLIDE_MS,
+                (s.depth, s.width, s.rate_hz),
+                (s.env, s.env_release_ms),
+            ),
             manual: glide(s.manual_ms.log2()),
+            env_oct: 0.0,
             cutoff: glide(cutoff_log2(s.low_cut_hz)),
             cutoff_applied: f32::NAN,
             from: [0.0; 2],
@@ -81,7 +90,8 @@ impl Sweep {
             }
         };
         aim(&mut self.manual, s.manual_ms.log2());
-        self.log.set(s.depth, s.width, s.rate_hz);
+        self.log
+            .set((s.depth, s.width, s.rate_hz), (s.env, s.env_release_ms));
         if was_bypassed && glide {
             self.cutoff.snap(BYPASS_HZ.log2());
         }
@@ -133,6 +143,29 @@ impl Sweep {
         for sm in [&mut self.manual, &mut self.cutoff] {
             sm.snap(sm.target());
         }
+        // The follower is back at its floor: Env's reading is 0.
+        self.env_oct = 0.0;
+    }
+
+    /// Manual's `m` (log2 ms) moved by Env's own offset, which chases `wanted` (log2, relative to
+    /// `m`) at no more than [`ENV_SLOPE_SAMPLES`] per sample in the delay itself, and stays
+    /// inside MIN_MS..MAX_MS. Env 0 leaves `m` as it is.
+    fn with_env(&mut self, m: f32, wanted: f32) -> f32 {
+        if self.env_oct == 0.0 && wanted == 0.0 {
+            return m;
+        }
+        let (lo, hi) = (MIN_MS.log2(), MAX_MS.log2());
+        let max_ms = ENV_SLOPE_SAMPLES * CELL as f32 * 1000.0 / self.sample_rate;
+        let aim = (m + wanted).clamp(lo, hi);
+        let now = (m + self.env_oct).exp2();
+        let gap = aim.exp2() - now;
+        // Within one step it arrives exactly, so Env 0 ends at an offset of exactly 0.
+        self.env_oct = if gap.abs() <= max_ms {
+            aim - m
+        } else {
+            (now + max_ms.copysign(gap)).log2() - m
+        };
+        (m + self.env_oct).clamp(lo, hi)
     }
 
     fn read_cell(&mut self, cell: &Cell) {
@@ -143,6 +176,7 @@ impl Sweep {
         let slope = SLOPE_SAMPLES * CELL as f32 / (samples * std::f32::consts::LN_2);
         let m = self.manual.tick_rate_limited(slope);
         self.cutoff.tick_arriving();
+        let m = self.with_env(m, -cell.offset_oct);
         // k keeps the swing symmetric in log delay and inside MIN_MS..MAX_MS.
         let ms = m.exp2();
         let k = (1.0 + 3.0 * depth).min(MAX_MS / ms).min(ms / MIN_MS);
