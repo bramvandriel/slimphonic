@@ -155,11 +155,14 @@ mod tests {
             assert_eq!(closed, None, "inside the first second");
         }
         assert_eq!(times.report(), None, "no whole second yet");
-        let closed = times.record(1.0, 0.0165, None);
+        let closed = times.record(1.0, 0.050, None);
         let report = times.report().expect("a second has passed");
         assert_eq!(closed, Some(report), "the call that closes it returns it");
         assert!((report.fps - 60.0).abs() < 0.5, "{}", report.fps);
-        assert!((report.worst_gap_ms - 40.0).abs() < 0.01);
+        assert!(
+            (report.worst_gap_ms - 50.0).abs() < 0.01,
+            "the closing gap counts"
+        );
         assert!((report.worst_cpu_ms - 12.0).abs() < 0.01);
         // The next second starts afresh but keeps showing the last report.
         times.record(1.5, 0.5, None);
