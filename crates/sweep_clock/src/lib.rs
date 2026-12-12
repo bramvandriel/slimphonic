@@ -1,4 +1,5 @@
-//! The sweep clock a modulated-delay effect shares: a phase that chases its target instead of stepping.
+//! The sweep clock a modulated-delay effect shares: a phase that chases its target instead of
+//! stepping, and [`LogSweep`], the unit-free log-triangle sweep read once per cell on it.
 
 use smoothing::OnePoleSmoother;
 
@@ -144,12 +145,7 @@ impl LogSweep {
     /// Follows `clock` from the first frame rendered next (the caller sets it at a cell start:
     /// [`Self::frames_to_next_cell`] is [`CELL`]), or free-runs again from the phase reached.
     pub fn set_clock(&mut self, clock: Option<Clock>) {
-        // The phase stands `2 * CELL - pos` frames ahead of the delay once primed.
-        let lead = if self.primed {
-            (2 * CELL - self.pos) as f64
-        } else {
-            0.0
-        };
+        let lead = self.lead() as f64;
         self.clock = clock.and_then(|c| ClockLine::new(c, self.sample_rate, lead));
         if let (Some(line), false) = (&self.clock, self.started) {
             self.phase = line.next;
@@ -185,13 +181,7 @@ impl LogSweep {
     /// Moves `frames` on in one step: the phase jumps and every glide in flight stands on its
     /// target. The next `ensure_primed` reads cells again.
     pub fn jump(&mut self, frames: u64) {
-        // The phase stands ahead of the delay by the cells read in advance.
-        let lead = if self.primed {
-            2 * CELL as u64 - self.pos as u64
-        } else {
-            0
-        };
-        let moved = frames.saturating_sub(lead);
+        let moved = frames.saturating_sub(self.lead() as u64);
         let rate = self.clock.map_or(self.rate_hz, |l| l.rate_hz);
         if let Some(line) = self.clock.as_mut() {
             line.advance(moved);
@@ -203,6 +193,16 @@ impl LogSweep {
         }
         self.primed = false;
         self.pos = 0;
+    }
+
+    /// Frames the phase stands ahead of the delay: `2 * CELL - pos` once primed, as two cells are
+    /// read in advance.
+    fn lead(&self) -> u32 {
+        if self.primed {
+            2 * CELL - self.pos
+        } else {
+            0
+        }
     }
 
     fn read_cell(&mut self) -> Cell {

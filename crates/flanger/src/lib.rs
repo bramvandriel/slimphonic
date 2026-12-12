@@ -201,7 +201,7 @@ impl Flanger {
     /// (Manual, Depth, Width, Low cut over 20 ms, Feedback 10 ms, Mix 10 ms).
     pub fn set(&mut self, settings: &FlangerSettings) {
         let s = settings.clamped();
-        let glide = self.sweep.started();
+        let glide = self.sweep.log.started();
         let engage = s.low_cut_hz.is_some() && !self.sweep.cut_active();
         self.sweep.set(s);
         let sign = if s.feedback < 0.0 { -1.0 } else { 1.0 };
@@ -249,7 +249,7 @@ impl Flanger {
     /// [`Self::frames_to_next_cell`] is [`CELL`]), or free-runs again from the phase reached.
     /// A difference to the line is chased the shortest way round, never stepped.
     pub fn set_clock(&mut self, clock: Option<Clock>) {
-        self.sweep.set_clock(clock);
+        self.sweep.log.set_clock(clock);
     }
 
     /// The loop's gain now or at its glide's end, whichever is larger: what a tail must cover.
@@ -262,7 +262,7 @@ impl Flanger {
 
     /// Frames until the sweep reads its next cell (1 to [`CELL`]).
     pub fn frames_to_next_cell(&self) -> u32 {
-        self.sweep.frames_to_next_cell()
+        self.sweep.log.frames_to_next_cell()
     }
 
     /// The left channel's delay at the next frame, in ms (the readout). With Tape on it is the

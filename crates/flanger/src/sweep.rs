@@ -7,7 +7,7 @@ use crate::{
 };
 use biquad::BiquadCoeffs;
 use smoothing::OnePoleSmoother;
-use sweep_clock::{Cell, Clock, LogSweep, CELL};
+use sweep_clock::{Cell, LogSweep, CELL};
 
 /// The Low cut's glide target in log2 Hz; Off aims at [`BYPASS_HZ`].
 fn cutoff_log2(low_cut_hz: Option<f32>) -> f32 {
@@ -18,7 +18,7 @@ pub(crate) struct Sweep {
     sample_rate: f32,
     settings: FlangerSettings,
     /// The phase, Depth, Width and scale, read ahead of the delay by two cells.
-    log: LogSweep,
+    pub(crate) log: LogSweep,
     /// Glides at one tick per cell, in log2 of ms (the delay) and of Hz (the Low cut).
     manual: OnePoleSmoother,
     cutoff: OnePoleSmoother,
@@ -57,10 +57,6 @@ impl Sweep {
         }
     }
 
-    pub(crate) fn started(&self) -> bool {
-        self.log.started()
-    }
-
     pub(crate) fn settings(&self) -> FlangerSettings {
         self.settings
     }
@@ -96,16 +92,6 @@ impl Sweep {
     pub(crate) fn cut_coeffs(&mut self) -> BiquadCoeffs {
         self.cutoff_applied = self.cutoff.value();
         BiquadCoeffs::first_order(true, self.cutoff_applied.exp2(), self.sample_rate)
-    }
-
-    /// Follows `clock` from the first frame rendered next (the caller sets it at a cell start:
-    /// [`Self::frames_to_next_cell`] is [`CELL`]), or free-runs again from the phase reached.
-    pub(crate) fn set_clock(&mut self, clock: Option<Clock>) {
-        self.log.set_clock(clock);
-    }
-
-    pub(crate) fn frames_to_next_cell(&self) -> u32 {
-        self.log.frames_to_next_cell()
     }
 
     /// The delays of this frame in samples (the position read: 1 is the sample just written).
