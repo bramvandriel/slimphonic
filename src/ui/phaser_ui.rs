@@ -1,8 +1,8 @@
 //! Slim Phaser's editor panel, the Flanger's way: one row of three panes in signal order, Sweep
-//! (the response graph with one handle, Centre and Feedback, over Depth and Rate with Free/Sync),
-//! Notches (Centre, Stages, Feedback) and Out (Width, Mix). The graph draws `phaser::response`
-//! at the frequency the plugin reports (`PluginReadouts::sweep`, Hz here; Centre without it), so
-//! the picture and the sound agree.
+//! (the response graph with one handle, Centre and Feedback, and the Stages bar under it, over
+//! Depth, Width and Rate with Free/Sync), Notches (Centre, Feedback) and Out (Mix). The graph
+//! draws `phaser::response` at the frequency the plugin reports (`PluginReadouts::sweep`, Hz
+//! here; Centre without it), so the picture and the sound agree.
 
 use std::sync::Arc;
 
@@ -11,17 +11,17 @@ use eframe::egui;
 use crate::effects;
 use crate::effects::find_control as find;
 
-use super::arpeggiatore_ui::index_dropdown;
 use super::chorus_ui::rate_look;
-use super::flanger_ui::{curve_point, draw_row_pane, knob_row, GRAPH_HEIGHT, PIXELS_PER_POINT};
+use super::flanger_ui::{
+    curve_point, draw_row_pane, draw_sweep_pane, feedback_y, handle_edit, knob_row, live_sweep,
+    GRAPH_HEIGHT, GRAPH_RATE, PIXELS_PER_POINT,
+};
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::parametric_eq_ui::{freq_to_x, x_to_freq};
 use super::widgets::{
-    dropdown_width_for, l_knob_column_width, large_param_knob, panel_scroll_area,
-    param_rate_control, response_graph, sync_pills, titled_pane, GraphEdit, KnobFormat,
-    PANEL_ROW_GAP, PERCENT_FORMAT,
+    control_pill_scrollbar, panel_scroll_area, response_graph, KnobFormat, ScrollAxis, ScrollSteps,
+    PANEL_ROW_GAP, PERCENT_FORMAT, SCROLLBAR_THICKNESS,
 };
-use crate::parameters::apply_user_edit;
 use crate::texts;
 
 const CENTRE_HELP: &str = "phaser.centre";
@@ -37,8 +37,8 @@ const CENTRE_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 0,
     suffix: " Hz",
 };
-/// The picture's own sample rate, whatever the engine runs at.
-const GRAPH_RATE: f32 = 48_000.0;
+/// The Stages bar's steps: index `i` is `2 (i + 1)` stages.
+const STAGE_LABELS: [&str; 6] = ["2", "4", "6", "8", "10", "12"];
 
 /// The panes left to right: the order the plugin processes the signal.
 #[derive(Clone, Copy)]
@@ -48,11 +48,6 @@ enum Pane {
     Out,
 }
 const PANE_ORDER: [Pane; 3] = [Pane::Sweep, Pane::Notches, Pane::Out];
-
-/// The Stages choice's labels: index `i` is `2 (i + 1)` stages.
-fn stage_labels() -> Vec<String> {
-    (1..=6).map(|i| (2 * i).to_string()).collect()
-}
 
 /// The curve of |H| at `live_hz`: a point per `PIXELS_PER_POINT` in log frequency.
 fn graph_points(live_hz: f32, stages: usize, feedback: f32, rect: egui::Rect) -> Vec<egui::Pos2> {
@@ -77,14 +72,13 @@ fn handle_pos(
 ) -> egui::Pos2 {
     egui::pos2(
         freq_to_x(centre.value.get(), rect),
-        // not a waveform height: the handle's Feedback position
-        rect.center().y - feedback.value.get() / feedback.max() * rect.height() / 2.0,
+        feedback_y(feedback, rect),
     )
 }
 
-/// Draws the graph, moves Centre and Feedback by the handle's drag, resets both on a right-click.
-/// `live_hz` is the frequency the plugin reports now; the curve follows it, the handle stays on
-/// Centre.
+/// Draws the graph, moves Centre and Feedback by the handle's drag, resets both on a right-click,
+/// and the Stages bar under it. `live_hz` is the frequency the plugin reports now; the curve
+/// follows it, the handle stays on Centre.
 fn draw_graph(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -111,56 +105,17 @@ fn draw_graph(
                 rect,
             )
         },
-        |edit| match edit {
-            GraphEdit::Drag { hz, height } => {
-                if let Some(hz) = hz {
-                    apply_user_edit(centre, hz.clamp(centre.min(), centre.max()));
-                }
-                if let Some(height) = height {
-                    apply_user_edit(
-                        feedback,
-                        (height * feedback.max()).clamp(feedback.min(), feedback.max()),
-                    );
-                }
-            }
-            GraphEdit::Reset => {
-                apply_user_edit(centre, centre.default());
-                apply_user_edit(feedback, feedback.default());
-            }
-        },
+        handle_edit(centre, |hz| hz, feedback),
     );
-}
-
-/// The graph over two columns, Depth and Rate, with Free/Sync over the Rate column.
-fn draw_sweep_pane(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    salt: usize,
-    live_hz: Option<f32>,
-    min_height: f32,
-) -> egui::Rect {
-    titled_pane(ui, "Sweep", min_height, None, |ui| {
-        let column = l_knob_column_width();
-        let gap = ui.spacing().item_spacing.x;
-        draw_graph(ui, c, salt, live_hz, 2.0 * column + gap);
-        let (Some(sync), Some(rate), Some(division)) =
-            (find(c, "Sync"), find(c, "Rate"), find(c, "Rate Division"))
-        else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.add_space(column + gap);
-            sync_pills(ui, sync, column);
-        });
-        let synced = sync.value.get() >= 0.5;
-        ui.horizontal(|ui| {
-            large_param_knob(ui, c, "Depth", (salt, "depth"), PERCENT_FORMAT, DEPTH_HELP);
-            let rate_salt = (salt, "rate");
-            param_rate_control(ui, rate_salt, "Rate", rate, division, synced, &rate_look())
-                .on_hover_text(texts::text(RATE_HELP));
-        });
+    // The bar's gap to the graph is the pane's item spacing.
+    let size = egui::vec2(width, SCROLLBAR_THICKNESS);
+    let (bar, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let id = egui::Id::new((salt, "stages"));
+    let steps = ScrollSteps::Stepped(&STAGE_LABELS);
+    control_pill_scrollbar(ui, id, bar, stages, ScrollAxis::Horizontal, steps, |_| {
+        String::new()
     })
-    .0
+    .on_hover_text(texts::text(STAGES_HELP));
 }
 
 fn draw_notches_pane(
@@ -169,30 +124,10 @@ fn draw_notches_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    // The Stages row is a label and its list: as wide as both, the label measured as a list entry
-    // (a little over).
-    let names = stage_labels();
-    let stages_row = dropdown_width_for(ui, ["Stages"])
-        + ui.spacing().item_spacing.x
-        + dropdown_width_for(ui, names.iter().map(String::as_str));
-    let pane = ("Notches", &["Centre", "Feedback"][..], stages_row);
-    draw_row_pane(ui, pane, min_height, |ui, row| {
-        knob_row(
-            ui,
-            c,
-            row,
-            ("Centre", (salt, "centre"), CENTRE_FORMAT, CENTRE_HELP),
-        );
-        if let Some(stages) = find(c, "Stages") {
-            // Label left, the list filling what the row leaves.
-            let layout = egui::Layout::left_to_right(egui::Align::Center);
-            ui.allocate_ui_with_layout(egui::vec2(row, 0.0), layout, |ui| {
-                ui.label("Stages");
-                let width = ui.available_width();
-                let help = texts::text(STAGES_HELP);
-                index_dropdown(ui, stages, (salt, "stages"), width, names, help);
-            });
-        }
+    let labels = &["Centre", "Feedback"];
+    draw_row_pane(ui, "Notches", labels, min_height, |ui, row| {
+        let centre = ("Centre", (salt, "centre"), CENTRE_FORMAT, CENTRE_HELP);
+        knob_row(ui, c, row, centre);
         let feedback = (
             "Feedback",
             (salt, "feedback"),
@@ -209,16 +144,9 @@ fn draw_out_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    draw_row_pane(
-        ui,
-        ("Out", &["Width", "Mix"], 0.0),
-        min_height,
-        |ui, row| {
-            let width = ("Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP);
-            knob_row(ui, c, row, width);
-            knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
-        },
-    )
+    draw_row_pane(ui, "Out", &["Mix"], min_height, |ui, row| {
+        knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
+    })
 }
 
 /// Draws `pane` at `min_height`; returns its rect.
@@ -230,23 +158,22 @@ fn draw_pane(
     min_height: f32,
 ) -> egui::Rect {
     match pane {
-        Pane::Sweep => draw_sweep_pane(ui, c, salt, live_hz, min_height),
+        Pane::Sweep => {
+            let knobs = [
+                ("Depth", "depth", PERCENT_FORMAT, DEPTH_HELP),
+                ("Width", "width", PERCENT_FORMAT, WIDTH_HELP),
+            ];
+            draw_sweep_pane(ui, c, (salt, min_height), knobs, RATE_HELP, |ui, width| {
+                draw_graph(ui, c, salt, live_hz, width)
+            })
+        }
         Pane::Notches => draw_notches_pane(ui, c, salt, min_height),
         Pane::Out => draw_out_pane(ui, c, salt, min_height),
     }
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
-    // A sleeping or bypassed phaser reports a stale frequency: draw at Centre, stop repainting.
-    let live_hz = slot
-        .readouts
-        .sweep()
-        .filter(|_| !slot.readouts.is_asleep() && !slot.passes_dry());
-    if live_hz.is_some() {
-        // The notches move with the sweep.
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
-    }
+    let live_hz = live_sweep(ui, slot);
     draw_panel_contents(ui, &slot.controls, Arc::as_ptr(slot) as usize, live_hz)
 }
 

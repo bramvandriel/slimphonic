@@ -3,35 +3,12 @@
 //! the bundled plugin.
 
 use super::*;
-use crate::ui::panel_probe::{painted_shapes, probe_effect_slot, walk};
+use crate::ui::panel_probe::{
+    drag_through_undo, graph_frame, painted_shapes, painted_texts, probe_effect_slot,
+    secondary_click,
+};
 
-const SCREEN: egui::Vec2 = egui::vec2(900.0, 400.0);
 const GRAPH_WIDTH: f32 = 300.0;
-
-fn input(events: Vec<egui::Event>) -> egui::RawInput {
-    egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
-        events,
-        ..Default::default()
-    }
-}
-
-/// One frame of the graph alone over `c` with `events`; returns the graph's rect.
-fn graph_frame(
-    ctx: &egui::Context,
-    c: &[effects::EffectControl],
-    events: Vec<egui::Event>,
-) -> egui::Rect {
-    let mut rect = egui::Rect::NOTHING;
-    crate::headless_frame::run_frame(ctx, input(events), |ui| {
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            let top_left = ui.cursor().min;
-            draw_graph(ui, c, 1, None, GRAPH_WIDTH);
-            rect = egui::Rect::from_min_size(top_left, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
-        });
-    });
-    rect
-}
 
 fn value(c: &[effects::EffectControl], name: &str) -> f32 {
     find(c, name).unwrap().value.get()
@@ -40,16 +17,9 @@ fn value(c: &[effects::EffectControl], name: &str) -> f32 {
 #[test]
 fn the_panel_names_every_pane_and_control() {
     let c = probe_controls();
-    let mut texts = Vec::new();
-    for shape in painted_shapes(|ui| {
+    let texts = painted_texts(|ui| {
         draw_panel_contents(ui, &c, 1, None);
-    }) {
-        walk(&shape, &mut |s| {
-            if let egui::Shape::Text(t) = s {
-                texts.push(t.galley.text().to_string());
-            }
-        });
-    }
+    });
     for label in [
         "SWEEP", "FEEDBACK", "OUT", "Manual", "Depth", "Rate", "Free", "Sync", "Feedback",
         "Low cut", "Width", "Tape", "Mix",
@@ -96,40 +66,17 @@ fn dragging_the_handle_sets_manual_and_feedback_in_one_undo_step_and_a_right_cli
     let ctx = crate::fonts::context();
     let c = probe_controls();
     let (manual, feedback) = (find(&c, "Manual").unwrap(), find(&c, "Feedback").unwrap());
-    let rect = graph_frame(&ctx, &c, vec![]);
+    let frame = |events| {
+        let draw = |ui: &mut egui::Ui| draw_graph(ui, &c, 1, None, GRAPH_WIDTH);
+        graph_frame(&ctx, events, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT), draw)
+    };
+    let rect = frame(vec![]);
     let mut undo = crate::param_undo::ParamUndo::default();
     undo.bind(&c);
-    let button = |at, button, pressed| egui::Event::PointerButton {
-        pos: at,
-        button,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    let primary = egui::PointerButton::Primary;
     // One whole drag of the handle by `by`, a frame per event, through the undo gesture.
-    let mut drag = |by: egui::Vec2| {
+    let mut drag = |by| {
         let start = handle_pos(manual, feedback, rect);
-        let to = start + by;
-        let mut frames = vec![
-            (vec![egui::Event::PointerMoved(start)], false),
-            (vec![button(start, primary, true)], true),
-        ];
-        for step in 1..=4 {
-            let at = start + by * (step as f32 / 4.0);
-            frames.push((vec![egui::Event::PointerMoved(at)], true));
-        }
-        frames.push((vec![button(to, primary, false)], false));
-        frames.push((Vec::new(), false));
-        for (now, (events, pointer_down)) in frames.into_iter().enumerate() {
-            let gesture = crate::param_undo::GestureInput {
-                pointer_down,
-                now: now as f64,
-                ..Default::default()
-            };
-            undo.frame(&c, gesture, || {
-                graph_frame(&ctx, &c, events);
-            });
-        }
+        drag_through_undo(&c, &mut undo, (start, by), frame);
     };
     let manual_before = value(&c, "Manual");
     drag(egui::vec2(0.0, -15.0));
@@ -148,11 +95,7 @@ fn dragging_the_handle_sets_manual_and_feedback_in_one_undo_step_and_a_right_cli
     assert!(value(&c, "Feedback") < 50.0, "down lowers Feedback");
     assert_eq!(undo.pushed(), 2, "one step per drag, both parameters in it");
 
-    let secondary = egui::PointerButton::Secondary;
-    let at = rect.center();
-    graph_frame(&ctx, &c, vec![egui::Event::PointerMoved(at)]);
-    graph_frame(&ctx, &c, vec![button(at, secondary, true)]);
-    graph_frame(&ctx, &c, vec![button(at, secondary, false)]);
+    secondary_click(rect.center(), frame);
     assert_eq!(value(&c, "Manual"), 2.0);
     assert_eq!(value(&c, "Feedback"), 50.0);
 }

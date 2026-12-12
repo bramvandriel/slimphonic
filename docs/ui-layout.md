@@ -1197,10 +1197,12 @@ is fixed (`measure_panel_size`); the tapers are in `tapered_knob_format`.
 order. **Sweep**: the response graph (`widgets::response_graph`, the curve `phaser::response` at
 Mix 50 % whatever Mix says, sampled every 2 px) at the frequency the plugin reports through
 `com.slimphonic.sweep` (`PluginReadouts::sweep`, Hz here), Centre while it sleeps, is bypassed or
-sandboxed; over it Free/Sync, then Depth and Rate. One handle sits at Centre (x) and Feedback (y,
--90..+90 % over the graph's height): a drag sets both as one undo step, a right-click resets
-both. **Notches**: Centre (log), Stages (a dropdown, 2 to 12) and Feedback as label-left rows.
-**Out**: Width and Mix. The window is fixed (`measure_panel_size`); the tapers are in
+sandboxed; under it the Stages bar (`control_pill_scrollbar`, stepped 2 to 12, the graph's width;
+its hover names the current step), then Free/Sync over the Rate column, then Depth, Width and Rate.
+One handle sits at Centre (x) and Feedback (y, -90..+90 % over the graph's height): a drag sets
+both as one undo step, a right-click resets both. **Notches**: Centre (log) and Feedback as
+label-left rows. **Out**: Mix. The Sweep pane, the handle's edit and the live readout are the
+Flanger's (`flanger_ui::draw_sweep_pane`, `handle_edit`, `live_sweep`). The window is fixed (`measure_panel_size`); the tapers are in
 `tapered_knob_format`.
 
 ## The Slim Stereo Imager's panel

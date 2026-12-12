@@ -45,8 +45,9 @@ const LOW_CUT_FORMAT: KnobFormat = KnobFormat::FrequencyOff {
 /// The graph: fixed vertical range in dB, and its height.
 const GRAPH_DB: f32 = 36.0;
 pub(super) const GRAPH_HEIGHT: f32 = 90.0;
-/// The picture's own rate: the notches stand at `500 / delay_ms` Hz whatever the real rate is.
-const GRAPH_RATE: f32 = 48_000.0;
+/// The picture's own rate (the Phaser's too): the notches stand at `500 / delay_ms` Hz whatever
+/// the real rate is.
+pub(super) const GRAPH_RATE: f32 = 48_000.0;
 /// One curve point per this many pixels, and the most notch points added to them.
 pub(super) const PIXELS_PER_POINT: f32 = 2.0;
 const MAX_NOTCH_POINTS: usize = 64;
@@ -128,9 +129,38 @@ fn handle_pos(
 ) -> egui::Pos2 {
     egui::pos2(
         freq_to_x(first_notch_hz(manual.value.get()), rect),
-        // not a waveform height: the handle's Feedback position
-        rect.center().y - feedback.value.get() / feedback.max() * rect.height() / 2.0,
+        feedback_y(feedback, rect),
     )
+}
+
+/// The handle's height for `feedback` (0 at the middle); the Phaser's handle too.
+pub(super) fn feedback_y(feedback: &effects::EffectControl, rect: egui::Rect) -> f32 {
+    // not a waveform height: the handle's Feedback position
+    rect.center().y - feedback.value.get() / feedback.max() * rect.height() / 2.0
+}
+
+/// What the graph's edits do: a drag sets `x` (through `x_value`, from Hz) and `feedback`, a reset
+/// puts both back; the Phaser's graph too.
+pub(super) fn handle_edit<'a>(
+    x: &'a effects::EffectControl,
+    x_value: impl Fn(f32) -> f32 + 'a,
+    feedback: &'a effects::EffectControl,
+) -> impl FnMut(GraphEdit) + 'a {
+    move |edit| match edit {
+        GraphEdit::Drag { hz, height } => {
+            if let Some(hz) = hz {
+                apply_user_edit(x, x_value(hz).clamp(x.min(), x.max()));
+            }
+            if let Some(height) = height {
+                let value = (height * feedback.max()).clamp(feedback.min(), feedback.max());
+                apply_user_edit(feedback, value);
+            }
+        }
+        GraphEdit::Reset => {
+            apply_user_edit(x, x.default());
+            apply_user_edit(feedback, feedback.default());
+        }
+    }
 }
 
 /// Draws the graph, moves Manual and Feedback by the handle's drag, resets both on a right-click.
@@ -163,38 +193,24 @@ fn draw_graph(
                 rect,
             )
         },
-        |edit| match edit {
-            GraphEdit::Drag { hz, height } => {
-                if let Some(hz) = hz {
-                    apply_user_edit(manual, (500.0 / hz).clamp(manual.min(), manual.max()));
-                }
-                if let Some(height) = height {
-                    apply_user_edit(
-                        feedback,
-                        (height * feedback.max()).clamp(feedback.min(), feedback.max()),
-                    );
-                }
-            }
-            GraphEdit::Reset => {
-                apply_user_edit(manual, manual.default());
-                apply_user_edit(feedback, feedback.default());
-            }
-        },
+        handle_edit(manual, first_notch_hz, feedback),
     );
 }
 
-/// The graph over three columns: Manual, Depth and Rate, with Free/Sync over the Rate column.
-fn draw_sweep_pane(
+/// The graph over three columns: two knobs, `(param, salt key, format, help)`, then Rate with
+/// Free/Sync over its column (the Phaser's pane too). `graph` draws the graph at the width given.
+pub(super) fn draw_sweep_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
-    salt: usize,
-    live_ms: Option<f32>,
-    min_height: f32,
+    (salt, min_height): (usize, f32),
+    knobs: [(&str, &str, KnobFormat, &str); 2],
+    rate_help: &str,
+    graph: impl FnOnce(&mut egui::Ui, f32),
 ) -> egui::Rect {
     titled_pane(ui, "Sweep", min_height, None, |ui| {
         let column = l_knob_column_width();
         let gap = ui.spacing().item_spacing.x;
-        draw_graph(ui, c, salt, live_ms, 3.0 * column + 2.0 * gap);
+        graph(ui, 3.0 * column + 2.0 * gap);
         let (Some(sync), Some(rate), Some(division)) =
             (find(c, "Sync"), find(c, "Rate"), find(c, "Rate Division"))
         else {
@@ -206,28 +222,27 @@ fn draw_sweep_pane(
         });
         let synced = sync.value.get() >= 0.5;
         ui.horizontal(|ui| {
-            let manual = (salt, "manual");
-            large_param_knob(ui, c, "Manual", manual, MANUAL_FORMAT, MANUAL_HELP);
-            let depth = (salt, "depth");
-            large_param_knob(ui, c, "Depth", depth, PERCENT_FORMAT, DEPTH_HELP);
+            for (param, key, format, help) in knobs {
+                large_param_knob(ui, c, param, (salt, key), format, help);
+            }
             let rate_salt = (salt, "rate");
             param_rate_control(ui, rate_salt, "Rate", rate, division, synced, &rate_look())
-                .on_hover_text(texts::text(RATE_HELP));
+                .on_hover_text(texts::text(rate_help));
         });
     })
     .0
 }
 
-/// A pane of label-left small-knob rows, as wide as its widest label needs (or `min_row`, for a
-/// row that is not a knob); `add` draws the contents given the row width.
+/// A pane of label-left small-knob rows, as wide as its widest label needs; `add` draws the
+/// contents given the row width.
 pub(super) fn draw_row_pane(
     ui: &mut egui::Ui,
-    (title, labels, min_row): (&str, &[&str], f32),
+    title: &str,
+    labels: &[&str],
     min_height: f32,
     add: impl FnOnce(&mut egui::Ui, f32),
 ) -> egui::Rect {
-    let knobs = label_knob_row_width(ui, labels, KnobSize::S);
-    let row = titled_pane_inner_width(ui, title, knobs.max(min_row));
+    let row = titled_pane_inner_width(ui, title, label_knob_row_width(ui, labels, KnobSize::S));
     let width = Some(row + pane_horizontal_margins());
     titled_pane(ui, title, min_height, width, |ui| add(ui, row)).0
 }
@@ -254,7 +269,8 @@ fn draw_feedback_pane(
 ) -> egui::Rect {
     draw_row_pane(
         ui,
-        ("Feedback", &["Feedback", "Low cut"], 0.0),
+        "Feedback",
+        &["Feedback", "Low cut"],
         min_height,
         |ui, row| {
             knob_row(
@@ -284,24 +300,19 @@ fn draw_out_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    draw_row_pane(
-        ui,
-        ("Out", &["Width", "Mix"], 0.0),
-        min_height,
-        |ui, row| {
-            knob_row(
-                ui,
-                c,
-                row,
-                ("Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP),
-            );
-            if let Some(tape) = find(c, "Tape") {
-                toggle_pill(ui, tape, "Tape", pill_width_tight(ui, &["Tape"]))
-                    .on_hover_text(texts::text(TAPE_HELP));
-            }
-            knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
-        },
-    )
+    draw_row_pane(ui, "Out", &["Width", "Mix"], min_height, |ui, row| {
+        knob_row(
+            ui,
+            c,
+            row,
+            ("Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP),
+        );
+        if let Some(tape) = find(c, "Tape") {
+            toggle_pill(ui, tape, "Tape", pill_width_tight(ui, &["Tape"]))
+                .on_hover_text(texts::text(TAPE_HELP));
+        }
+        knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
+    })
 }
 
 /// Draws `pane` at `min_height`; returns its rect.
@@ -313,23 +324,37 @@ fn draw_pane(
     min_height: f32,
 ) -> egui::Rect {
     match pane {
-        Pane::Sweep => draw_sweep_pane(ui, c, salt, live_ms, min_height),
+        Pane::Sweep => {
+            let knobs = [
+                ("Manual", "manual", MANUAL_FORMAT, MANUAL_HELP),
+                ("Depth", "depth", PERCENT_FORMAT, DEPTH_HELP),
+            ];
+            draw_sweep_pane(ui, c, (salt, min_height), knobs, RATE_HELP, |ui, width| {
+                draw_graph(ui, c, salt, live_ms, width)
+            })
+        }
         Pane::Feedback => draw_feedback_pane(ui, c, salt, min_height),
         Pane::Out => draw_out_pane(ui, c, salt, min_height),
     }
 }
 
-pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
-    // A sleeping or bypassed flanger reports a stale delay: draw at Manual and stop repainting.
-    let live_ms = slot
+/// What the plugin reports now (the delay here, Hz for the Phaser). A sleeping or bypassed effect
+/// reports a stale value: `None` then (draw at the knob, no repaints); while `Some`, the picture
+/// moves with the sweep.
+pub(super) fn live_sweep(ui: &egui::Ui, slot: &effects::EffectSlot) -> Option<f32> {
+    let live = slot
         .readouts
         .sweep()
         .filter(|_| !slot.readouts.is_asleep() && !slot.passes_dry());
-    if live_ms.is_some() {
-        // The comb moves with the sweep.
+    if live.is_some() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(33));
     }
+    live
+}
+
+pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
+    let live_ms = live_sweep(ui, slot);
     draw_panel_contents(ui, &slot.controls, Arc::as_ptr(slot) as usize, live_ms)
 }
 

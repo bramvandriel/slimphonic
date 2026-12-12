@@ -3,38 +3,19 @@
 //! bundled plugin.
 
 use super::*;
-use crate::ui::panel_probe::{painted_shapes, probe_effect_slot, walk};
+use crate::ui::panel_probe::{
+    drag_through_undo, graph_frame, painted_shapes, painted_texts, probe_effect_slot,
+    secondary_click,
+};
 
 const GRAPH_WIDTH: f32 = 300.0;
 
-fn graph_rect() -> egui::Rect {
-    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT))
+fn graph_size() -> egui::Vec2 {
+    egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT)
 }
 
-/// One frame of the graph alone over `c` with `events`.
-fn graph_frame(
-    ctx: &egui::Context,
-    c: &[effects::EffectControl],
-    events: Vec<egui::Event>,
-) -> egui::Rect {
-    let screen_rect = Some(egui::Rect::from_min_size(
-        egui::Pos2::ZERO,
-        egui::vec2(900.0, 400.0),
-    ));
-    let input = egui::RawInput {
-        screen_rect,
-        events,
-        ..Default::default()
-    };
-    let mut rect = egui::Rect::NOTHING;
-    crate::headless_frame::run_frame(ctx, input, |ui| {
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            let top_left = ui.cursor().min;
-            draw_graph(ui, c, 1, None, GRAPH_WIDTH);
-            rect = egui::Rect::from_min_size(top_left, graph_rect().size());
-        });
-    });
-    rect
+fn graph_rect() -> egui::Rect {
+    egui::Rect::from_min_size(egui::Pos2::ZERO, graph_size())
 }
 
 fn value(c: &[effects::EffectControl], name: &str) -> f32 {
@@ -56,22 +37,30 @@ fn first_notch_hz(live_hz: f32) -> f32 {
 #[test]
 fn the_panel_names_every_pane_and_control() {
     let c = probe_controls();
-    let mut texts = Vec::new();
-    for shape in painted_shapes(|ui| {
+    let texts = painted_texts(|ui| {
         draw_panel_contents(ui, &c, 1, None);
-    }) {
-        walk(&shape, &mut |s| {
-            if let egui::Shape::Text(t) = s {
-                texts.push(t.galley.text().to_string());
-            }
-        });
-    }
+    });
     for label in [
-        "SWEEP", "NOTCHES", "OUT", "Centre", "Depth", "Rate", "Free", "Sync", "Stages", "4",
-        "Feedback", "Width", "Mix",
+        "SWEEP", "NOTCHES", "OUT", "Centre", "Depth", "Rate", "Free", "Sync", "Feedback", "Width",
+        "Mix",
     ] {
         assert!(texts.iter().any(|t| t == label), "{label} in {texts:?}");
     }
+}
+
+#[test]
+fn a_click_at_the_stages_bars_end_picks_twelve_stages() {
+    let ctx = crate::fonts::context();
+    let c = probe_controls();
+    let draw = |ui: &mut egui::Ui| draw_graph(ui, &c, 1, None, GRAPH_WIDTH);
+    let rect = graph_frame(&ctx, vec![], graph_size(), draw);
+    // The bar sits under the graph, one item spacing below it.
+    let at = egui::pos2(
+        rect.right() - 1.0,
+        rect.bottom() + 3.0 + SCROLLBAR_THICKNESS / 2.0,
+    );
+    crate::ui::panel_probe::hover_and_click(&ctx, at, &mut { draw });
+    assert_eq!(value(&c, "Stages"), 5.0);
 }
 
 #[test]
@@ -82,25 +71,24 @@ fn the_graph_follows_the_live_readout() {
         (at_live / at_centre - 2.0).abs() < 0.15,
         "{at_centre} Hz at Centre, {at_live} Hz at 1400"
     );
+    // A sleeping phaser's last reading is stale: the panel draws at Centre.
     let slot = probe_effect_slot("Slim Phaser", probe_controls());
     let panel = |ui: &mut egui::Ui| {
         draw_panel(ui, &slot);
     };
     let at_centre_shapes = format!("{:?}", painted_shapes(panel));
     slot.readouts.set_sweep(Some(1400.0));
-    assert_ne!(at_centre_shapes, format!("{:?}", painted_shapes(panel)));
-}
-
-#[test]
-fn asleep_it_draws_at_centre() {
-    let slot = probe_effect_slot("Slim Phaser", probe_controls());
-    let panel = |ui: &mut egui::Ui| {
-        draw_panel(ui, &slot);
-    };
-    let at_centre = format!("{:?}", painted_shapes(panel));
-    slot.readouts.set_sweep(Some(1400.0));
+    assert_ne!(
+        at_centre_shapes,
+        format!("{:?}", painted_shapes(panel)),
+        "awake: the readout moves it"
+    );
     slot.readouts.set_asleep(true);
-    assert_eq!(at_centre, format!("{:?}", painted_shapes(panel)));
+    assert_eq!(
+        at_centre_shapes,
+        format!("{:?}", painted_shapes(panel)),
+        "asleep: back at Centre"
+    );
 }
 
 #[test]
@@ -110,45 +98,18 @@ fn dragging_the_handle_sets_centre_and_feedback_in_one_undo_step_and_a_right_cli
     let (centre, feedback) = (find(&c, "Centre").unwrap(), find(&c, "Feedback").unwrap());
     let mut undo = crate::param_undo::ParamUndo::default();
     undo.bind(&c);
-    let button = |at, button, pressed| egui::Event::PointerButton {
-        pos: at,
-        button,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
+    let frame = |events| {
+        let draw = |ui: &mut egui::Ui| draw_graph(ui, &c, 1, None, GRAPH_WIDTH);
+        graph_frame(&ctx, events, graph_size(), draw)
     };
-    let primary = egui::PointerButton::Primary;
-    let rect = graph_frame(&ctx, &c, vec![]);
+    let rect = frame(vec![]);
     let start = handle_pos(centre, feedback, rect);
-    let by = egui::vec2(60.0, 20.0);
-    let mut frames = vec![
-        (vec![egui::Event::PointerMoved(start)], false),
-        (vec![button(start, primary, true)], true),
-    ];
-    for step in 1..=4 {
-        let at = start + by * (step as f32 / 4.0);
-        frames.push((vec![egui::Event::PointerMoved(at)], true));
-    }
-    frames.push((vec![button(start + by, primary, false)], false));
-    frames.push((Vec::new(), false));
-    for (now, (events, pointer_down)) in frames.into_iter().enumerate() {
-        let gesture = crate::param_undo::GestureInput {
-            pointer_down,
-            now: now as f64,
-            ..Default::default()
-        };
-        undo.frame(&c, gesture, || {
-            graph_frame(&ctx, &c, events);
-        });
-    }
+    drag_through_undo(&c, &mut undo, (start, egui::vec2(60.0, 20.0)), frame);
     assert!(value(&c, "Centre") > 700.0, "right raises Centre");
     assert!(value(&c, "Feedback") < 35.0, "down lowers Feedback");
     assert_eq!(undo.pushed(), 1, "one step, both parameters in it");
 
-    let secondary = egui::PointerButton::Secondary;
-    let at = rect.center();
-    graph_frame(&ctx, &c, vec![egui::Event::PointerMoved(at)]);
-    graph_frame(&ctx, &c, vec![button(at, secondary, true)]);
-    graph_frame(&ctx, &c, vec![button(at, secondary, false)]);
+    secondary_click(rect.center(), frame);
     assert_eq!(value(&c, "Centre"), 700.0);
     assert_eq!(value(&c, "Feedback"), 35.0);
 }

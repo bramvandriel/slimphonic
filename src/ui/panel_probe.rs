@@ -432,6 +432,103 @@ pub(crate) fn knob_beside(
     best
 }
 
+/// Every text `draw` paints in one headless frame.
+#[cfg(test)]
+pub(crate) fn painted_texts(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    let mut texts = Vec::new();
+    for shape in painted_shapes(draw) {
+        walk(&shape, &mut |s| {
+            if let egui::Shape::Text(t) = s {
+                texts.push(t.galley.text().to_string());
+            }
+        });
+    }
+    texts
+}
+
+/// One frame of `draw` alone (in a central panel at the screen's corner) with `events`; returns
+/// the rect of `size` at the cursor where `draw` started.
+#[cfg(test)]
+pub(crate) fn graph_frame(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    size: egui::Vec2,
+    mut draw: impl FnMut(&mut egui::Ui),
+) -> egui::Rect {
+    let screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(900.0, 400.0),
+    ));
+    let input = egui::RawInput {
+        screen_rect,
+        events,
+        ..Default::default()
+    };
+    let mut rect = egui::Rect::NOTHING;
+    crate::headless_frame::run_frame(ctx, input, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            rect = egui::Rect::from_min_size(ui.cursor().min, size);
+            draw(ui);
+        });
+    });
+    rect
+}
+
+/// A primary or secondary button event at `at`.
+#[cfg(test)]
+fn button_event(at: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// One whole primary drag from `start` by `by`, a `frame` per event, through `undo`'s gesture
+/// (one undo step when it changes `c`).
+#[cfg(test)]
+pub(crate) fn drag_through_undo(
+    c: &[effects::EffectControl],
+    undo: &mut crate::param_undo::ParamUndo,
+    (start, by): (egui::Pos2, egui::Vec2),
+    mut frame: impl FnMut(Vec<egui::Event>) -> egui::Rect,
+) {
+    let primary = egui::PointerButton::Primary;
+    let mut frames = vec![
+        (vec![egui::Event::PointerMoved(start)], false),
+        (vec![button_event(start, primary, true)], true),
+    ];
+    for step in 1..=4 {
+        let at = start + by * (step as f32 / 4.0);
+        frames.push((vec![egui::Event::PointerMoved(at)], true));
+    }
+    frames.push((vec![button_event(start + by, primary, false)], false));
+    frames.push((Vec::new(), false));
+    for (now, (events, pointer_down)) in frames.into_iter().enumerate() {
+        let gesture = crate::param_undo::GestureInput {
+            pointer_down,
+            now: now as f64,
+            ..Default::default()
+        };
+        undo.frame(c, gesture, || {
+            frame(events);
+        });
+    }
+}
+
+/// A right-click at `at`, a `frame` per event.
+#[cfg(test)]
+pub(crate) fn secondary_click(
+    at: egui::Pos2,
+    mut frame: impl FnMut(Vec<egui::Event>) -> egui::Rect,
+) {
+    let secondary = egui::PointerButton::Secondary;
+    frame(vec![egui::Event::PointerMoved(at)]);
+    frame(vec![button_event(at, secondary, true)]);
+    frame(vec![button_event(at, secondary, false)]);
+}
+
 #[cfg(test)]
 mod per_scale_tests {
     use super::*;
