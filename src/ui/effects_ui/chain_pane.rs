@@ -203,6 +203,7 @@ fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
                 | K::Phaser
                 | K::Limiter
                 | K::Gate
+                | K::TransientShaper
         ))
     .then_some(kind)
 }
@@ -219,6 +220,18 @@ pub(crate) fn face_with_knobs<'a>(
     controls: &[effects::EffectControl],
     square: impl FnOnce(&mut egui::Ui, egui::Vec2),
     knobs: impl IntoIterator<Item = (&'a str, &'a str, KnobFormat)>,
+) {
+    face_with_centred_knobs(ui, salt, controls, square, knobs, |_| false);
+}
+
+/// [`face_with_knobs`] where `centred` names the parameters (besides pans) drawn from the centre.
+pub(crate) fn face_with_centred_knobs<'a>(
+    ui: &mut egui::Ui,
+    salt: usize,
+    controls: &[effects::EffectControl],
+    square: impl FnOnce(&mut egui::Ui, egui::Vec2),
+    knobs: impl IntoIterator<Item = (&'a str, &'a str, KnobFormat)>,
+    centred: impl Fn(&str) -> bool,
 ) {
     ui.horizontal_top(|ui| {
         let side = egui::Vec2::splat(ui.available_height().min(FACE_GRAPH_MAX_SIDE));
@@ -242,7 +255,7 @@ pub(crate) fn face_with_knobs<'a>(
                     KnobSize::S,
                     format,
                     width,
-                    matches!(format, KnobFormat::Pan { .. }),
+                    matches!(format, KnobFormat::Pan { .. }) || centred(name),
                 );
                 ui.interact(
                     drawn.label,
@@ -807,6 +820,9 @@ fn draw_chain_group(
                                 }
                                 effects::BundledEffectKind::Gate => {
                                     crate::ui::gate_ui::draw_face(ui, slot)
+                                }
+                                effects::BundledEffectKind::TransientShaper => {
+                                    crate::ui::transient_shaper_ui::draw_face(ui, slot)
                                 }
                                 _ => crate::ui::parametric_eq_ui::draw_face(ui, slot, sample_rate),
                             });

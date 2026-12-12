@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::effects_ui::face_with_centred_knobs;
 use super::panel_probe::{
     invisible_probe, probe_controls_from, probe_effect_slot, PerScale, SafetyMargin, PROBE_SALT,
 };
@@ -137,16 +138,49 @@ fn draw_panel_filling(
     let scope_rect =
         egui::Rect::from_min_size(scope_slot.min, egui::vec2(scope_width, SCOPE_HEIGHT));
     let mut scope_ui = ui.new_child(egui::UiBuilder::new().max_rect(scope_rect));
+    draw_scope(&mut scope_ui, slot, salt, SCOPE_HEIGHT);
+    egui::vec2(width, row.bottom() - top)
+}
+
+/// The scrolling scope, as wide as `ui` offers; the panel and the box's face share its history.
+fn draw_scope(ui: &mut egui::Ui, slot: &effects::EffectSlot, salt: usize, height: f32) {
     let trace = slot.readouts.gain_trace();
     with_scroll_scope_state(
-        &mut scope_ui,
+        ui,
         egui::Id::new((salt, "scroll_scope")),
         |ui, state| match &slot.spectrum_tap {
-            Some(tap) => dynamics_scroll_scope(ui, SCOPE_HEIGHT, tap, &trace, state),
-            None => draw_scroll_scope(ui, SCOPE_HEIGHT, &trace, &ScrollScopeState::default()),
+            Some(tap) => dynamics_scroll_scope(ui, height, tap, &trace, state),
+            None => draw_scroll_scope(ui, height, &trace, &ScrollScopeState::default()),
         },
     );
-    egui::vec2(width, row.bottom() - top)
+}
+
+/// The face's knobs: parameter and label; the format and the centre-origin flag are the
+/// panel's own `Row`'s.
+const FACE_KNOBS: [(&str, &str); 4] = [
+    ("Transient gain", "TRN"),
+    ("Tail gain", "TAI"),
+    ("Sensitivity", "SNS"),
+    ("Output", "OUT"),
+];
+
+/// The slot's embedded face: the panel's scope in the square, four of the panel's knobs right of it.
+pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
+    let salt = Arc::as_ptr(slot) as usize;
+    let row_of = |name: &str| {
+        let rows = DETECT_ROWS.iter().chain(&SHAPE_ROWS).chain(&OUT_ROWS);
+        rows.into_iter()
+            .find(|r| r.name == name)
+            .expect("a panel row")
+    };
+    let knobs = FACE_KNOBS.map(|(name, label)| (name, label, row_of(name).format));
+    let centred = |name: &str| row_of(name).bipolar;
+    let square = |ui: &mut egui::Ui, side: egui::Vec2| {
+        let (rect, _) = ui.allocate_exact_size(side, egui::Sense::hover());
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        draw_scope(&mut inner, slot, salt, side.y);
+    };
+    face_with_centred_knobs(ui, salt, &slot.controls, square, knobs, centred);
 }
 
 /// One knob row of a pane: the param it drives, how it reads and draws.
@@ -387,7 +421,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 
 /// Mirrors the plugin's `PARAM_SPECS` (name, min, max, default), in its
 /// order; `the_probe_matches_the_bundled_plugin` checks it.
-fn probe_controls() -> Vec<effects::EffectControl> {
+pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Transient gain", -100.0, 100.0, 0.0),
         ("Tail gain", -100.0, 100.0, 0.0),

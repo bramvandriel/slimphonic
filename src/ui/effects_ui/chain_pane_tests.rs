@@ -1073,6 +1073,13 @@ mod face_slot {
         }
     }
 
+    /// How many `colour` arcs (a knob's value arc) `shapes` hold.
+    fn arc_count(shapes: &[egui::Shape], colour: egui::Color32) -> usize {
+        let solid = egui::epaint::ColorMode::Solid(colour);
+        let arc = |s: &&egui::Shape| matches!(s, egui::Shape::Path(p) if p.stroke.color == solid);
+        shapes.iter().filter(arc).count()
+    }
+
     /// A Stereo Imager slot in `mode`.
     fn imager(mode: usize) -> Arc<effects::EffectSlot> {
         let controls = crate::ui::stereo_imager_ui::probe_controls();
@@ -1098,16 +1105,35 @@ mod face_slot {
             assert_square_and_labels(&ctx, &shapes, labels, &all);
             if mode == 0 {
                 // No accent arc at the centre, one off it.
-                let accent = egui::epaint::ColorMode::Solid(ACCENT);
-                let arcs = |s: &[egui::Shape]| {
-                    let arc = |s: &&egui::Shape| matches!(s, egui::Shape::Path(p) if p.stroke.color == accent);
-                    s.iter().filter(arc).count()
-                };
                 control(&slot, "Balance pan").value.set(100.0);
                 let off_centre = frame(&ctx, &slot, &mut None, vec![]);
-                assert_eq!(arcs(&off_centre), arcs(&shapes) + 1);
+                assert_eq!(
+                    arc_count(&off_centre, ACCENT),
+                    arc_count(&shapes, ACCENT) + 1
+                );
             }
         }
+    }
+
+    /// The Transient Shaper's box is the standard size with the scope's square and its four
+    /// labels; Transient gain off zero draws its arc from the centre.
+    #[test]
+    fn the_transient_shaper_face_shows_its_scope_and_four_knobs() {
+        let controls = crate::ui::transient_shaper_ui::probe_controls();
+        let slot = bundled(
+            "Transient Shaper",
+            crate::BUNDLED_TRANSIENT_SHAPER_ID,
+            controls,
+        );
+        let (ctx, labels) = (crate::fonts::context(), ["TRN", "TAI", "SNS", "OUT", "DRV"]);
+        let shapes = frame(&ctx, &slot, &mut None, vec![]);
+        assert_square_and_labels(&ctx, &shapes, &labels[..4], &labels);
+        control(&slot, "Transient gain").value.set(50.0);
+        let arcs = |s: &[egui::Shape]| arc_count(s, ACCENT);
+        assert_eq!(
+            arcs(&frame(&ctx, &slot, &mut None, vec![])),
+            arcs(&shapes) + 1
+        );
     }
 
     /// A face's square: the one 95 px rect (the body's height capped).
