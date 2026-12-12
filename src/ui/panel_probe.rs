@@ -41,6 +41,25 @@ pub(crate) fn probe_effect_slot(
     name: &str,
     controls: Vec<effects::EffectControl>,
 ) -> Arc<effects::EffectSlot> {
+    slot_with_tap(name, controls, None)
+}
+
+/// `probe_effect_slot` with a spectrum tap of `layout`, as the app makes a dynamics panel's slot,
+/// so the level display is drawn.
+#[cfg(test)]
+pub(crate) fn probe_tapped_slot(
+    name: &str,
+    controls: Vec<effects::EffectControl>,
+    layout: effects::TapLayout,
+) -> Arc<effects::EffectSlot> {
+    slot_with_tap(name, controls, Some(effects::SpectrumTap::new(layout)))
+}
+
+fn slot_with_tap(
+    name: &str,
+    controls: Vec<effects::EffectControl>,
+    tap: Option<Arc<effects::SpectrumTap>>,
+) -> Arc<effects::EffectSlot> {
     effects::EffectSlot::new(
         name.to_string(),
         crate::plugin_source::PluginSource::Ladspa {
@@ -49,7 +68,7 @@ pub(crate) fn probe_effect_slot(
         },
         controls,
         Box::new(effects::NoopEffect),
-        None,
+        tap,
     )
 }
 

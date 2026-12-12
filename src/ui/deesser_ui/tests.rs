@@ -32,15 +32,10 @@ fn frame(
 }
 
 fn tapped_slot() -> Arc<effects::EffectSlot> {
-    effects::EffectSlot::new(
-        "De-esser".to_string(),
-        crate::plugin_source::PluginSource::Ladspa {
-            path: std::path::PathBuf::new(),
-            index: 0,
-        },
+    crate::ui::panel_probe::probe_tapped_slot(
+        "De-esser",
         probe_controls(),
-        Box::new(effects::NoopEffect),
-        Some(effects::SpectrumTap::new(effects::TapLayout::Mono)),
+        effects::TapLayout::Mono,
     )
 }
 
@@ -48,6 +43,10 @@ fn tapped_slot() -> Arc<effects::EffectSlot> {
 fn the_panel_has_the_display_above_two_panes() {
     let slot = tapped_slot();
     let width = measure_panel_size().x;
+    assert!(
+        (width - PANEL_WIDTH).abs() <= MEASURED_SIZE_SAFETY_MARGIN + 1.0,
+        "{width}"
+    );
     let (shapes, [detect, reduce]) = frame(&crate::fonts::context(), &slot, width, vec![]);
     let (mut display, mut knobs) = (None, Vec::new());
     for s in &shapes {
@@ -65,6 +64,14 @@ fn the_panel_has_the_display_above_two_panes() {
     assert_eq!(display.left(), row.left());
     assert!((display.width() - row.width()).abs() <= MEASURED_SIZE_SAFETY_MARGIN + 1.0);
     assert!(
+        (row.width() - PANEL_WIDTH).abs() <= MEASURED_SIZE_SAFETY_MARGIN,
+        "{row:?}"
+    );
+    assert!(
+        (reduce.left() - detect.right() - PANEL_ROW_GAP).abs() < 0.5,
+        "{detect:?} {reduce:?}"
+    );
+    assert!(
         (detect.height() - reduce.height()).abs() < 0.01,
         "{detect:?} {reduce:?}"
     );
@@ -80,10 +87,20 @@ fn the_panel_has_the_display_above_two_panes() {
     ] {
         assert!(find_text(&shapes, label).is_some(), "{label} was not drawn");
     }
-    // Threshold (L) and Range (M) are one line: one vertical centre.
+    // Threshold (L) and Range (M) are one line: one knob centre and one label centre.
     knobs.sort_by(|a, b| a.x.total_cmp(&b.x));
     assert_eq!(knobs.len(), 3);
     assert!((knobs[1].y - knobs[2].y).abs() < 0.5, "{knobs:?}");
+    let label_y = |text| find_text(&shapes, text).unwrap().center().y;
+    assert!((label_y("Threshold") - label_y("Range")).abs() < 0.5);
+}
+
+#[test]
+fn every_pill_is_borderless() {
+    let slot = probe_effect_slot("De-esser", probe_controls());
+    crate::ui::panel_probe::assert_pills_are_borderless(3, |ui| {
+        draw_panel(ui, &slot);
+    });
 }
 
 #[test]

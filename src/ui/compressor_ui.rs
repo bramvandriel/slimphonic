@@ -839,19 +839,8 @@ mod layout_tests {
         assert_eq!(OVERLAY, slower);
     }
 
-    /// A slot as the app makes one for a dynamics panel: with a tap, so
-    /// the overlay is drawn.
     fn tapped_slot(name: &str, controls: Vec<effects::EffectControl>) -> Arc<effects::EffectSlot> {
-        effects::EffectSlot::new(
-            name.to_string(),
-            crate::plugin_source::PluginSource::Ladspa {
-                path: std::path::PathBuf::new(),
-                index: 0,
-            },
-            controls,
-            Box::new(effects::NoopEffect),
-            Some(effects::SpectrumTap::new(effects::TapLayout::Mono)),
-        )
+        crate::ui::panel_probe::probe_tapped_slot(name, controls, effects::TapLayout::Mono)
     }
 
     /// The Compressor's and the Gate's top row is the graph and the overlay

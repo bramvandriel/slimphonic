@@ -10,15 +10,10 @@ fn slot() -> Arc<effects::EffectSlot> {
 
 /// A slot with a tap, so the overlay is drawn.
 fn tapped_slot() -> Arc<effects::EffectSlot> {
-    effects::EffectSlot::new(
-        "Limiter".to_string(),
-        crate::plugin_source::PluginSource::Ladspa {
-            path: std::path::PathBuf::new(),
-            index: 0,
-        },
+    crate::ui::panel_probe::probe_tapped_slot(
+        "Limiter",
         probe_controls(),
-        Box::new(effects::NoopEffect),
-        Some(effects::SpectrumTap::new(effects::TapLayout::Stereo)),
+        effects::TapLayout::Stereo,
     )
 }
 

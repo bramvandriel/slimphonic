@@ -1215,9 +1215,12 @@ panel's width, with no graph (`dynamics_top_row_with(.., None, WaveformOverlay::
 the Gate's `LEVELS` strip with the gain line on a 0 to -24 dB axis, so the default 8 dB is a third
 of the strip; the line is the plugin's `dynamics-meter` reading, pushed per block on the tap's
 frame stamps like every dynamics panel's), then two panes of one height with their knobs on the
-floor (`on_floor`). **Detect**: Frequency (M, log, Hz/kHz through `KnobFormat::Frequency`) with
-the Listen toggle directly under it. **Reduce**: Threshold (L) and Range (M) side by side on one
-vertical centre, under them the Split | Wide pills (the `Band` choice, `control_pill_row`)
+floor (`on_floor`). The panel is 320 px wide (`PANEL_WIDTH`, the Transient Shaper scope's floor);
+the panes' natural widths are scaled so the row fills it edge to edge with `PANEL_ROW_GAP`
+between them (`pane_sizes`, local: the Gate's `pane_widths` is for its three panes). **Detect**:
+Frequency (M, log, Hz/kHz through `KnobFormat::Frequency`) with the Listen toggle directly under
+it, centred in the pane. **Reduce**: Threshold (L) and Range (M) side by side, each in a cell as
+tall as the L knob with the knob centred (one knob centre, one label line), under them the Split | Wide pills (the `Band` choice, `control_pill_row`)
 spanning the two columns. The window is fixed (`measure_panel_size`); the one taper is in
 `tapered_knob_format`.
 
