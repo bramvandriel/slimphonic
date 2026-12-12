@@ -318,7 +318,15 @@ pub(super) fn generic_control_row(
                 |ui| {
                     // Claims the whole name column, so the widget column lands flush right.
                     ui.set_min_width(name_width);
-                    ui.add(egui::Label::new(&*control.name()).truncate())
+                    // Click-sensing for the param menu's right-click; a drag still goes to the row.
+                    // The plain grey is set here: a clickable label would take its hover colour.
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&*control.name()).color(theme::plain_text_color()),
+                        )
+                        .truncate()
+                        .sense(egui::Sense::click()),
+                    )
                 },
             )
             .inner;

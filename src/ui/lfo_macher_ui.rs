@@ -684,9 +684,7 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
                     egui::Layout::top_down(egui::Align::Center),
                     |ui| {
                         ui.add(
-                            egui::Label::new(egui::RichText::new(*name).small().weak())
-                                .truncate()
-                                .selectable(false),
+                            egui::Label::new(egui::RichText::new(*name).small().weak()).truncate(),
                         );
                     },
                 );
@@ -1253,7 +1251,7 @@ fn fade_row(
     };
     ui.horizontal(|ui| {
         // A fixed label column, so both rows' knobs line up flush right.
-        let text = ui.add(egui::Label::new(label).selectable(false));
+        let text = ui.add(egui::Label::new(label));
         // The knob flush right, at least a gap from the widest label.
         let to_right = ui.available_width() - KnobSize::L.px();
         ui.add_space(to_right.max(label_width - text.rect.width()));

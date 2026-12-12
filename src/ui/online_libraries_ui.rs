@@ -835,11 +835,7 @@ fn service_row_header(
     ui.label(" (");
     let link = egui::RichText::new(SERVICE_OPEN_LINK).underline();
     let link = if can_open { link } else { link.weak() };
-    let open = ui.add(
-        egui::Label::new(link)
-            .sense(egui::Sense::click())
-            .selectable(false),
-    );
+    let open = ui.add(egui::Label::new(link).sense(egui::Sense::click()));
     let open = if can_open {
         open.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {

@@ -170,7 +170,7 @@ pub(super) fn draw_track_context_menu(
     response.context_menu_until_closed(|ui| {
         let lines = info_lines();
         for (label, tooltip) in &lines {
-            ui.add(egui::Label::new(egui::RichText::new(label).weak()).selectable(false))
+            ui.add(egui::Label::new(egui::RichText::new(label).weak()))
                 .on_hover_text(tooltip);
         }
         if !lines.is_empty() {

@@ -430,7 +430,7 @@ fn draw_linked_automation_menu(
 ) {
     response.context_menu_until_closed(|ui| {
         if let Some((label, tooltip)) = selection_line(target_count) {
-            ui.add(egui::Label::new(egui::RichText::new(label).weak()).selectable(false))
+            ui.add(egui::Label::new(egui::RichText::new(label).weak()))
                 .on_hover_text(tooltip);
             ui.separator();
         }

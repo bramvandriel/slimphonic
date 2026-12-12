@@ -335,6 +335,30 @@ fn a_reorder_drag_is_one_undo_step() {
     });
 }
 
+/// A press on an effect's name drags the effect: labels are not selectable text, so the
+/// name is not selected and the box takes the drag.
+#[test]
+fn a_heading_drag_reorders_the_effect() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let chain = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
+        app.select_track(idx);
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let rects = slot_rects(&ctx);
+        let drawn = frame(&mut app, &ctx, Vec::new());
+        let name = crate::ui::panel_probe::find_text(&drawn.shapes, "Gate")
+            .expect("the first box draws its name");
+        drag_through(&mut app, &ctx, name.center(), &[rects[1].center()]);
+        assert_eq!(names(&app, idx), ["Reverb", "Gate"]);
+    });
+}
+
 /// A right-click (press, then release) at `pos`, then one idle frame; returns
 /// the slot whose context menu showed after it.
 fn right_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) -> Option<u64> {

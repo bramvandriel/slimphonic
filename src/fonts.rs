@@ -38,6 +38,8 @@ pub(crate) const TOOLTIP_WIDTH: f32 = 260.0;
 pub(crate) fn apply_text_style_sizes(ctx: &egui::Context) {
     let mut style = (*ctx.global_style()).clone();
     style.spacing.tooltip_width = TOOLTIP_WIDTH;
+    // A drag that starts on a label moves what holds it; copyable labels opt in per label.
+    style.interaction.selectable_labels = false;
     for font_id in style.text_styles.values_mut() {
         font_id.size = crate::UI_FONT_SIZE;
     }

@@ -263,13 +263,10 @@ impl BrowserFilters {
 /// filenames are long/common enough to elide and surface it first.
 /// `egui::Label` gives no way to opt out of its own auto-tooltip in this
 /// egui version, so this bypasses `Widget::ui` via the same public
-/// `layout_in_ui` it's built from and paints the result itself — the
-/// exact `selectable(false)` paint-only path `Label::ui` already takes
-/// (every call site this replaces already passes that), just without
-/// the extra tooltip call. Not a fit for a row that still wants text
-/// selection (`selectable_labels` defaults to `true`, and a few
-/// directory-breadcrumb rows elsewhere in this file rely on that
-/// default) — this is only for rows that already opted out of it.
+/// `layout_in_ui` it's built from and paints the result itself, without
+/// the extra tooltip call. Labels are not selectable app-wide
+/// (`fonts::apply_text_style_sizes`), so the paint-only path is the one
+/// `Label::ui` takes here too.
 pub(crate) fn truncating_label(
     ui: &mut egui::Ui,
     text: impl Into<egui::WidgetText>,
@@ -277,7 +274,6 @@ pub(crate) fn truncating_label(
 ) -> egui::Response {
     let (pos, galley, response) = egui::Label::new(text)
         .sense(sense)
-        .selectable(false)
         .truncate()
         .layout_in_ui(ui);
     if ui.is_rect_visible(response.rect) {

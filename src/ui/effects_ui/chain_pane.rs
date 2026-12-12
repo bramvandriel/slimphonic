@@ -691,11 +691,7 @@ fn draw_chain_group(
                                 ),
                             };
                             let label = ui
-                                .add(
-                                    egui::Label::new(shown_name)
-                                        .sense(egui::Sense::click())
-                                        .selectable(false),
-                                )
+                                .add(egui::Label::new(shown_name).sense(egui::Sense::click()))
                                 .on_hover_text(name_hover);
                             let click =
                                 list_click(ui, egui::Id::new(("effect_slot", slot.id)), &label);

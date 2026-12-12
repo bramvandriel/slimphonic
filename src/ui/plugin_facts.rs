@@ -224,7 +224,7 @@ impl PluginFacts {
 /// The facts line, in the surrounding text colour, with its hover; `truncate` keeps it inside
 /// a row with little room.
 pub(crate) fn draw_facts_line(ui: &mut egui::Ui, facts: &PluginFacts) -> egui::Response {
-    ui.add(egui::Label::new(facts.line()).truncate().selectable(false))
+    ui.add(egui::Label::new(facts.line()).truncate())
         .on_hover_text(facts.hover())
 }
 
