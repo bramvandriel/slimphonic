@@ -178,7 +178,15 @@ fn the_response_function_equals_the_measured_response() {
         });
         for hz in [150.0, 700.0, 1234.0, 3100.0, 7777.0, 14_900.0] {
             let measured = db(goertzel(&ir, hz));
-            let formula = db(f64::from(response(ms * 48.0, g, cut, SR, hz, 1.0)));
+            let formula = db(f64::from(response(
+                ms * 48.0,
+                g,
+                cut,
+                SR,
+                hz,
+                1.0,
+                Style::Clean,
+            )));
             assert!(
                 (measured - formula).abs() < 0.5,
                 "g {g} {hz} Hz: {measured:.2} {formula:.2}"
@@ -580,7 +588,7 @@ fn the_tape_toggle_crossfades_without_a_step_and_line_b_keeps_running() {
 #[test]
 fn mix_at_100_is_the_deepest_notch() {
     // 96 samples: the first notch of a positive Feedback is at 250 Hz.
-    let at_notch = |mix| response(96.0, 0.5, None, SR, 250.0, mix);
+    let at_notch = |mix| response(96.0, 0.5, None, SR, 250.0, mix, Style::Clean);
     assert!((at_notch(0.0) - 1.0).abs() < 1e-6, "Mix 0 is dry");
     assert!(at_notch(0.0) > at_notch(0.5) && at_notch(0.5) > at_notch(1.0));
     assert!(at_notch(1.0) < 1e-3);
@@ -601,7 +609,10 @@ fn the_compensation_matches_the_closed_form() {
         let sum: f64 = (0..N)
             .map(|i| {
                 let hz = (i as f32 + 0.5) / N as f32 * SR / 2.0;
-                f64::from(response(96.0, g, None, SR, hz, mix) / level_gain(g, s, mix)).powi(2)
+                f64::from(
+                    response(96.0, g, None, SR, hz, mix, Style::Clean) / level_gain(g, s, mix),
+                )
+                .powi(2)
             })
             .sum();
         let closed = f64::from(mean_square(g, s, mix));
@@ -717,4 +728,146 @@ fn env_moves_the_notches_up_or_down_no_faster_than_env_slope_and_zero_is_bit_ide
         .iter()
         .zip(&quiet)
         .all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
+/// The output bits of Clean (a sweeping comb, Feedback 90 %, Low cut, Env) before Style existed.
+#[test]
+fn clean_is_bit_identical_to_before_the_style() {
+    let s = FlangerSettings {
+        manual_ms: 3.0,
+        depth: 0.8,
+        rate_hz: 2.0,
+        feedback: 0.9,
+        low_cut_hz: Some(150.0),
+        env: 0.6,
+        ..FlangerSettings::default()
+    };
+    let input: Vec<f32> = noise(7, 1500, 0.4)
+        .iter()
+        .zip(sine(220.0, 1500, 0.3))
+        .map(|(a, b)| a + b)
+        .collect();
+    let out = run(&mut settled(&s), &input);
+    let hash = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+        (h ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01b3)
+    });
+    assert_eq!(hash, 6_096_799_127_905_354_890);
+}
+
+fn bucket(s: FlangerSettings) -> FlangerSettings {
+    FlangerSettings {
+        style: Style::Bucket,
+        ..s
+    }
+}
+
+#[test]
+fn bucket_darkens_with_the_delay() {
+    // 9 kHz up to 11.4 ms, then 0.4 x 256 kHz over the delay.
+    for (ms, cutoff) in [(2.0, 9000.0), (10.0, 9000.0), (20.0, 5120.0)] {
+        assert!(
+            (bucket_cutoff_hz(ms * 48.0, SR) - cutoff).abs() < 1.0,
+            "{ms} ms"
+        );
+    }
+    // The audio and `response` agree (Manual stops at 15 ms).
+    for ms in [2.0, 10.0, 15.0] {
+        let s = bucket(FlangerSettings {
+            manual_ms: ms,
+            feedback: 0.5,
+            ..base()
+        });
+        let ir = impulse_response(&s);
+        for hz in [700.0, 3100.0, 7777.0, 14_900.0] {
+            let formula = response(ms * 48.0, 0.5, None, SR, hz, 1.0, Style::Bucket);
+            let measured = db(goertzel(&ir, hz));
+            assert!(
+                (measured - db(f64::from(formula))).abs() < 0.5,
+                "{ms} ms {hz} Hz"
+            );
+        }
+    }
+}
+
+#[test]
+fn bucket_never_sweeps_below_1_ms() {
+    for manual_ms in [0.1, 0.5, 1.0, 3.0] {
+        for (depth, env) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)] {
+            let s = bucket(FlangerSettings {
+                manual_ms,
+                depth,
+                env,
+                rate_hz: 5.0,
+                ..base()
+            });
+            let mut f = settled(&s);
+            for _ in 0..400 {
+                f.process_stereo(&mut [0.9; CELL as usize], &mut [0.9; CELL as usize]);
+                for d in f.sweep.delays() {
+                    assert!(d * 1000.0 / SR > 0.999, "{s:?}: {d}");
+                }
+            }
+        }
+    }
+}
+
+/// Pink noise (Paul Kellet's filter on seeded white noise) at -12 dBFS RMS.
+fn pink_at_minus_12_dbfs(frames: usize) -> Vec<f32> {
+    let (mut b0, mut b1, mut b2) = (0.0f32, 0.0f32, 0.0f32);
+    let pink: Vec<f32> = noise(9, frames, 1.0)
+        .into_iter()
+        .map(|w| {
+            b0 = 0.99765 * b0 + w * 0.099046;
+            b1 = 0.963 * b1 + w * 0.2965164;
+            b2 = 0.57 * b2 + w * 1.0526913;
+            b0 + b1 + b2 + w * 0.1848
+        })
+        .collect();
+    let rms = (pink.iter().map(|v| v * v).sum::<f32>() / frames as f32).sqrt();
+    pink.iter().map(|v| v * 0.251 / rms).collect()
+}
+
+#[test]
+fn bucket_stays_within_3_db_of_clean_on_pink_noise() {
+    let input = pink_at_minus_12_dbfs(3 * SR as usize);
+    let rms = |style| {
+        let s = FlangerSettings {
+            feedback: 0.95,
+            style,
+            ..FlangerSettings::default()
+        };
+        let out = run(&mut settled(&s), &input);
+        let tail = &out[SR as usize..];
+        (tail.iter().map(|v| f64::from(v * v)).sum::<f64>() / tail.len() as f64).sqrt()
+    };
+    let diff = db(rms(Style::Bucket) / rms(Style::Clean));
+    assert!(diff.abs() < 3.0, "{diff:.2} dB");
+}
+
+#[test]
+fn a_style_switch_does_not_click() {
+    let input = sine(300.0, 20_000, 0.3);
+    for (from, to) in [(Style::Clean, Style::Bucket), (Style::Bucket, Style::Clean)] {
+        // A static comb under Bucket's floor: the switch moves its delay from 0.6 to 1 ms.
+        let s = FlangerSettings {
+            manual_ms: 0.6,
+            depth: 0.0,
+            feedback: 0.8,
+            style: from,
+            ..FlangerSettings::default()
+        };
+        let mut f = settled(&s);
+        let steps = |out: &[f32]| {
+            out.windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0, f32::max)
+        };
+        let before = steps(&run(&mut f, &input[..10_000]));
+        f.set(&FlangerSettings { style: to, ..s });
+        let after = steps(&run(&mut f, &input[10_000..]));
+        assert!(
+            after < 1.5 * before,
+            "{from:?} to {to:?}: {before} then {after}"
+        );
+    }
 }

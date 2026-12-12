@@ -103,7 +103,7 @@ mod shared_checks {
 }
 
 #[test]
-fn the_descriptor_and_the_twelve_parameters_are_as_specified() {
+fn the_descriptor_and_the_thirteen_parameters_are_as_specified() {
     assert_eq!(PLUGIN_INFO.name, c"Slim Flanger");
     for feature in [c"audio-effect", c"flanger", c"stereo"] {
         assert!(PLUGIN_INFO.features.contains(&feature));
@@ -122,6 +122,7 @@ fn the_descriptor_and_the_twelve_parameters_are_as_specified() {
         (100.0, "100%"),
         (0.0, "+0%"),
         (250.0, "250 ms"),
+        (0.0, "Clean"),
     ];
     assert_eq!(table.len(), PARAM_COUNT as usize);
     for (id, (default, text)) in table.into_iter().enumerate() {

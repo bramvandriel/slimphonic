@@ -36,6 +36,8 @@ fn the_panel_names_every_pane_and_control() {
         "Mix",
         "Env",
         "Env release",
+        "Clean",
+        "Bucket",
     ] {
         assert!(texts.iter().any(|t| t == label), "{label} in {texts:?}");
     }
@@ -46,10 +48,51 @@ fn a_negative_delay_draws_the_curve_of_its_magnitude() {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
     for feedback in [0.5, -0.5] {
         assert_eq!(
-            graph_points(-2.0, feedback, None, 1.0, rect),
-            graph_points(2.0, feedback, None, 1.0, rect)
+            graph_points(-2.0, feedback, None, (1.0, flanger::Style::Clean), rect),
+            graph_points(2.0, feedback, None, (1.0, flanger::Style::Clean), rect)
         );
     }
+}
+
+#[test]
+fn the_style_pills_pick_one_and_undo_as_one_step() {
+    let ctx = crate::fonts::context();
+    let c = probe_controls();
+    let style = find(&c, "Style").unwrap();
+    let mut undo = crate::param_undo::ParamUndo::default();
+    undo.bind(&c);
+    let frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                draw_panel_contents(ui, &c, 1, None);
+            });
+        })
+        .shapes
+    };
+    let shapes = frame(vec![]);
+    for (label, want) in [("Bucket", 1.0), ("Clean", 0.0)] {
+        let at = crate::ui::panel_probe::find_text(&shapes, label)
+            .unwrap()
+            .center();
+        drag_through_undo(&c, &mut undo, (at, egui::Vec2::ZERO), |events| {
+            frame(events);
+            egui::Rect::NOTHING
+        });
+        assert_eq!(style.value.get(), want, "{label}");
+    }
+    assert!(undo.undo(&c, None));
+    assert_eq!(style.value.get(), 1.0, "one step back to Bucket");
+    assert!(undo.undo(&c, None));
+    assert_eq!(style.value.get(), 0.0);
+    assert!(!undo.undo(&c, None));
 }
 
 #[test]

@@ -144,7 +144,7 @@ fn draw_notches_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    let labels = &["Centre", "Feedback"];
+    let labels = (&["Centre", "Feedback"][..], 0.0);
     draw_row_pane(ui, "Notches", labels, min_height, |ui, row| {
         let centre = ("Centre", (salt, "centre"), CENTRE_FORMAT, CENTRE_HELP);
         knob_row(ui, c, row, centre);
@@ -164,7 +164,7 @@ fn draw_out_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    draw_row_pane(ui, "Out", &["Mix"], min_height, |ui, row| {
+    draw_row_pane(ui, "Out", (&["Mix"], 0.0), min_height, |ui, row| {
         knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
     })
 }

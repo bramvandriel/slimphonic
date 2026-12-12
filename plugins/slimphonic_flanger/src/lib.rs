@@ -20,7 +20,7 @@ use clap_plugin_support::{
     PluginAudioPorts, PluginInfo, PluginLatency, PluginParams, PluginRender, PluginTail,
     RenderMode, SegmentWalker, SleepGap, TailCell, INFINITE_TAIL,
 };
-use flanger::{Flanger, FlangerSettings, CELL, LOW_CUT_RANGE_HZ, MAX_MS, MIN_MS};
+use flanger::{Flanger, FlangerSettings, Style, CELL, LOW_CUT_RANGE_HZ, MAX_MS, MIN_MS};
 use note_values::{Length, CHORUS, CHORUS_LABELS};
 use std::ffi::{c_char, c_void, CStr};
 
@@ -43,7 +43,11 @@ const PARAM_TAPE: u32 = 8;
 const PARAM_MIX: u32 = 9;
 const PARAM_ENV: u32 = 10;
 const PARAM_ENV_RELEASE: u32 = 11;
-const PARAM_COUNT: u32 = 12;
+const PARAM_STYLE: u32 = 12;
+const PARAM_COUNT: u32 = 13;
+
+/// Style's choices, in `flanger::Style` order.
+const STYLE_LABELS: &[&str] = &["Clean", "Bucket"];
 
 /// Default "1 bar".
 const DEFAULT_DIVISION: usize = 2;
@@ -63,6 +67,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
     ParamSpec::new("Env", -100.0, 100.0, 0.0),
     ParamSpec::new("Env release", 20.0, 2000.0, 250.0),
+    ParamSpec::choice("Style", STYLE_LABELS, 0),
 ];
 
 /// What both threads touch: atomics only.
@@ -211,6 +216,11 @@ impl AudioState {
             tape: p(PARAM_TAPE) >= 0.5,
             env: p(PARAM_ENV) / 100.0,
             env_release_ms: p(PARAM_ENV_RELEASE),
+            style: if p(PARAM_STYLE) >= 0.5 {
+                Style::Bucket
+            } else {
+                Style::Clean
+            },
         });
         let locked = sync && self.transport.playing && self.transport.song_pos_beats.is_some();
         if !locked {

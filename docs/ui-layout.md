@@ -1210,8 +1210,10 @@ under them holds Env (-100..+100 %, how far the input's level pushes the sweep) 
 time taper; `draw_sweep_pane` takes both rows). One handle sits
 at 500 / Manual Hz (x: the first notch, a peak below zero Feedback) and at Feedback (y, -95..+95 % over the graph's height): a drag
 sets both as one undo step, a right-click resets both. **Feedback**: Feedback and Low cut (log,
-the lowest position reads Off) as label-left rows. **Out**: Width, the Tape pill, Mix. The window
-is fixed (`measure_panel_size`); the tapers are in `tapered_knob_format`.
+the lowest position reads Off) as label-left rows, the Tape pill, and under them the Style pills
+Clean and Bucket (`control_pill_row`, the pane as wide as the pills need through `draw_row_pane`'s
+`min_row`; the graph passes the Style to `flanger::response`, so Bucket's low-pass shows).
+**Out**: Width and Mix. The window is fixed (`measure_panel_size`); the tapers are in `tapered_knob_format`.
 
 ## The Phaser's panel
 

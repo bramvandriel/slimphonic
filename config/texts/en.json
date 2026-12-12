@@ -767,6 +767,7 @@
     "width": "Sweeps left and right apart",
     "tape": "Through-zero: the sweep crosses the dry signal, as two tape machines did",
     "graph": "Drag: left and right Manual, up and down Feedback",
+    "style": "Clean is an exact digital comb. Bucket is an analog pedal: darker as the delay gets longer, and high Feedback growls.",
     "env": "How far the sound's level pushes the sweep, on top of the Rate's movement. Right of centre: louder is higher; left: lower.",
     "env_release": "How quickly the sweep falls back when the sound gets quieter."
   },

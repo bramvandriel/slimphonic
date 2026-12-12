@@ -3,12 +3,20 @@
 //! anywhere gives the same bits).
 
 use crate::{
-    pre_delay_samples, FlangerSettings, BYPASS_HZ, DEPTH_GLIDE_MS, ENV_SLOPE_SAMPLES, MAX_MS,
-    MIN_MS, SLOPE_SAMPLES,
+    pre_delay_samples, FlangerSettings, Style, BUCKET_FLOOR_MS, BYPASS_HZ, DEPTH_GLIDE_MS,
+    ENV_SLOPE_SAMPLES, MAX_MS, MIN_MS, SLOPE_SAMPLES,
 };
 use biquad::BiquadCoeffs;
 use smoothing::OnePoleSmoother;
 use sweep_clock::{Cell, LogSweep, CELL};
+
+/// The shortest delay the sweep may reach, in ms, for a style.
+fn floor_ms(style: Style) -> f32 {
+    match style {
+        Style::Clean => MIN_MS,
+        Style::Bucket => BUCKET_FLOOR_MS,
+    }
+}
 
 /// The Low cut's glide target in log2 Hz; Off aims at [`BYPASS_HZ`].
 fn cutoff_log2(low_cut_hz: Option<f32>) -> f32 {
@@ -25,6 +33,8 @@ pub(crate) struct Sweep {
     /// Env's own offset of the delay, in log2 (negative: shorter), added after Manual's limiter.
     env_oct: f32,
     cutoff: OnePoleSmoother,
+    /// The shortest delay in ms, gliding between the styles' floors at one tick per cell.
+    floor: OnePoleSmoother,
     /// The cutoff the filter's coefficients were last made for.
     cutoff_applied: f32,
     /// Delays in samples at the start of the cell and of the next, and the step per frame.
@@ -55,6 +65,7 @@ impl Sweep {
             manual: glide(s.manual_ms.log2()),
             env_oct: 0.0,
             cutoff: glide(cutoff_log2(s.low_cut_hz)),
+            floor: glide(floor_ms(s.style)),
             cutoff_applied: f32::NAN,
             from: [0.0; 2],
             to: [0.0; 2],
@@ -96,6 +107,7 @@ impl Sweep {
             self.cutoff.snap(BYPASS_HZ.log2());
         }
         aim(&mut self.cutoff, cutoff_log2(s.low_cut_hz));
+        aim(&mut self.floor, floor_ms(s.style));
     }
 
     /// The Low cut's section for the cutoff the glide stands at.
@@ -140,7 +152,7 @@ impl Sweep {
             return;
         }
         self.log.jump(frames);
-        for sm in [&mut self.manual, &mut self.cutoff] {
+        for sm in [&mut self.manual, &mut self.cutoff, &mut self.floor] {
             sm.snap(sm.target());
         }
         // The follower is back at its floor: Env's reading is 0.
@@ -149,12 +161,12 @@ impl Sweep {
 
     /// Manual's `m` (log2 ms) moved by Env's own offset, which chases `wanted` (log2, relative to
     /// `m`) at no more than [`ENV_SLOPE_SAMPLES`] per sample in the delay itself, and stays
-    /// inside MIN_MS..MAX_MS. Env 0 leaves `m` as it is.
-    fn with_env(&mut self, m: f32, wanted: f32) -> f32 {
+    /// inside `lo`..MAX_MS (log2). Env 0 leaves `m` as it is.
+    fn with_env(&mut self, m: f32, wanted: f32, lo: f32) -> f32 {
         if self.env_oct == 0.0 && wanted == 0.0 {
             return m;
         }
-        let (lo, hi) = (MIN_MS.log2(), MAX_MS.log2());
+        let hi = MAX_MS.log2();
         let max_ms = ENV_SLOPE_SAMPLES * CELL as f32 * 1000.0 / self.sample_rate;
         let aim = (m + wanted).clamp(lo, hi);
         let now = (m + self.env_oct).exp2();
@@ -178,10 +190,14 @@ impl Sweep {
             SLOPE_SAMPLES * CELL as f32 / (samples * self.env_oct.exp2() * std::f32::consts::LN_2);
         let m = self.manual.tick_rate_limited(slope);
         self.cutoff.tick_arriving();
-        let m = self.with_env(m, -cell.offset_oct);
-        // k keeps the swing symmetric in log delay and inside MIN_MS..MAX_MS.
+        let floor = self.floor.tick_arriving();
+        let lo = floor.log2();
+        let m = self.with_env(m, -cell.offset_oct, lo);
+        // Under the floor (Bucket's, gliding) the centre sits on it, so k stays at least 1.
+        let m = if floor > MIN_MS { m.max(lo) } else { m };
+        // k keeps the swing symmetric in log delay and inside the floor..MAX_MS.
         let ms = m.exp2();
-        let k = (1.0 + 3.0 * depth).min(MAX_MS / ms).min(ms / MIN_MS);
+        let k = (1.0 + 3.0 * depth).min(MAX_MS / ms).min(ms / floor);
         let swing = k.log2() * scale;
         let next = cell.tri.map(|t| (m + swing * t).exp2() * sr * 0.001);
         // Tape: a straight triangle in samples, Manual's reach capped so the wet stays 2 samples

@@ -27,9 +27,14 @@
 //! bit. Tape swaps the wet for the input line read at D0 plus a linear triangle offset that
 //! crosses zero (no loop; Feedback's sign alone is the polarity), crossfaded over 20 ms.
 //!
+//! Style Bucket (an analog bucket-brigade pedal) morphs the one loop with a ramp `b` (0..1 over
+//! [`BUCKET_FADE_MS`]): a 2-pole low-pass on the read (`hp` followed by it, `h = h + b (lp(h) - h)`,
+//! cutoff [`bucket_cutoff_hz`]: darker as the delay grows), a driven cubic clip in the loop and a
+//! delay floor of 1 ms (`sweep.rs`). At `b == 0`, settled, none of it runs: Clean is bit exact.
+//!
 //! Real-time safe: everything is allocated in [`Flanger::new`].
 
-use biquad::{Biquad, BiquadCoeffs};
+use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
 use delay_line::DelayLine;
 use smoothing::{LinearRamp, OnePoleSmoother};
 use sweep::Sweep;
@@ -68,6 +73,43 @@ const SLOPE_SAMPLES: f32 = 0.03;
 const LOOP_LIMIT: f32 = 1.5;
 /// Samples the interpolator reads beyond the longest delay.
 const MARGIN: usize = 4;
+/// The Style switch moves the Bucket ramp over this long.
+const BUCKET_FADE_MS: f32 = 20.0;
+/// Bucket never sweeps below this delay, in ms.
+const BUCKET_FLOOR_MS: f32 = 1.0;
+/// Bucket's loop is clipped after this gain (and divided by it again): its ceiling is `1 / drive`.
+const BUCKET_DRIVE: f32 = 1.5;
+/// Bucket's low-pass on the read stops at this cutoff at the latest.
+const BUCKET_MAX_HZ: f32 = 9000.0;
+/// A bucket brigade clocked at 256 kHz passes up to 0.4 of its clock over the delay: the cutoff is
+/// this divided by the delay in ms.
+const BUCKET_HZ_MS: f32 = 0.4 * 256_000.0;
+
+/// The comb's character.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    /// The exact digital comb.
+    #[default]
+    Clean,
+    /// An analog pedal: darker as the delay grows, a driven loop, never under 1 ms.
+    Bucket,
+}
+
+/// Bucket's low-pass cutoff for a delay of `delay_samples`.
+fn bucket_cutoff_hz(delay_samples: f32, sample_rate: f32) -> f32 {
+    BUCKET_MAX_HZ.min(BUCKET_HZ_MS * sample_rate / (1000.0 * delay_samples))
+}
+
+/// Bucket's low-pass section for a delay of `delay_samples`.
+fn bucket_lowpass(delay_samples: f32, sample_rate: f32) -> BiquadCoeffs {
+    let params = FilterParams {
+        kind: FilterKind::LowPass,
+        freq_hz: bucket_cutoff_hz(delay_samples, sample_rate),
+        gain_db: 0.0,
+        q: BUTTERWORTH_Q,
+    };
+    BiquadCoeffs::from_params(&params, sample_rate)
+}
 
 /// What the knobs say. Out-of-range and non-finite values are clamped on [`Flanger::set`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +134,7 @@ pub struct FlangerSettings {
     pub env: f32,
     /// How fast the sweep falls back when the input gets quieter, in ms.
     pub env_release_ms: f32,
+    pub style: Style,
 }
 
 impl Default for FlangerSettings {
@@ -107,6 +150,7 @@ impl Default for FlangerSettings {
             tape: false,
             env: 0.0,
             env_release_ms: 250.0,
+            style: Style::Clean,
         }
     }
 }
@@ -132,6 +176,7 @@ impl FlangerSettings {
             tape: self.tape,
             env: pick(self.env, (-1.0, 1.0), d.env),
             env_release_ms: pick(self.env_release_ms, ENV_RELEASE_RANGE_MS, d.env_release_ms),
+            style: self.style,
         }
     }
 }
@@ -154,14 +199,37 @@ fn sat(x: f32) -> f32 {
     x - x * x * x * (4.0 / 27.0)
 }
 
+/// What a channel's read passes through: the Low cut, and while Bucket is live its low-pass and
+/// the ramp `b` that morphs the low-pass and the clip.
+struct Filters<'a> {
+    hp: Option<&'a mut Biquad>,
+    lp: Option<&'a mut Biquad>,
+    b: f32,
+}
+
+/// The loop's clip: the cubic `sat`, morphed by `b` into the driven one. A raw cubic, no ADAA
+/// (the exception to `plugins/CLAUDE.md`): ADAA's half-sample memory would detune the comb, whose
+/// wet and loop share this read, and the loop is solved in closed form by the response.
+fn loop_clip(y: f32, b: f32) -> f32 {
+    let clip = sat(y.clamp(-LOOP_LIMIT, LOOP_LIMIT));
+    if b == 0.0 {
+        return clip;
+    }
+    let driven = sat((BUCKET_DRIVE * y).clamp(-LOOP_LIMIT, LOOP_LIMIT)) / BUCKET_DRIVE;
+    clip + b * (driven - clip)
+}
+
 /// One channel's comb for one frame: reads the line, writes `x` plus the loop into it and
 /// returns the wet. A non-finite read counts as silence, so nothing non-finite circulates (the
 /// filter's state included), and the clamp keeps even a huge loop term finite.
-fn comb(line: &mut DelayLine, hp: Option<&mut Biquad>, delay: f32, x: f32, g: f32, s: f32) -> f32 {
+fn comb(line: &mut DelayLine, f: Filters, delay: f32, x: f32, g: f32, s: f32) -> f32 {
     let read = line.read_lagrange3(delay);
     let read = if read.is_finite() { read } else { 0.0 };
-    let h = hp.map_or(read, |f| f.process(read));
-    line.write(x + sat((g * h).clamp(-LOOP_LIMIT, LOOP_LIMIT)));
+    let mut h = f.hp.map_or(read, |f| f.process(read));
+    if let Some(lp) = f.lp {
+        h += f.b * (lp.process(h) - h);
+    }
+    line.write(x + loop_clip(g * h, f.b));
     (g + s) * h
 }
 
@@ -188,6 +256,12 @@ pub struct Flanger {
     hp: [Biquad; 2],
     /// Tape's own instance of the Low cut, fed only while Tape is on or fading.
     tape_hp: [Biquad; 2],
+    /// Bucket's low-pass on the read, retuned per cell while the ramp is off 0.
+    lp: [Biquad; 2],
+    /// The low-pass has been running since it was last started clean.
+    lp_live: bool,
+    /// 1 when the Style is Bucket: the ramp `b` of the module docs.
+    bucket: LinearRamp,
     /// 1 when Tape is on: the crossfade between the two wets.
     tape: LinearRamp,
     sweep: Sweep,
@@ -222,6 +296,9 @@ impl Flanger {
             lines: [DelayLine::new(capacity), DelayLine::new(capacity)],
             hp: [Biquad::default(); 2],
             tape_hp: [Biquad::default(); 2],
+            lp: [Biquad::default(); 2],
+            lp_live: false,
+            bucket: LinearRamp::at_rest(0.0, frames(BUCKET_FADE_MS)),
             tape: LinearRamp::at_rest(0.0, frames(TAPE_FADE_MS)),
             sweep: Sweep::new(sample_rate, s),
             feedback: OnePoleSmoother::new(s.feedback, FEEDBACK_GLIDE_MS, sample_rate),
@@ -250,6 +327,12 @@ impl Flanger {
             self.sign.snap(sign);
         }
         self.mix.retarget(s.mix);
+        let bucket = f32::from(u8::from(s.style == Style::Bucket));
+        if glide {
+            self.bucket.retarget(bucket);
+        } else {
+            self.bucket.snap(bucket);
+        }
         let tape = if s.tape { 1.0 } else { 0.0 };
         if !glide {
             self.tape.snap(tape);
@@ -320,6 +403,8 @@ impl Flanger {
         self.input.iter_mut().for_each(DelayLine::reset);
         self.sweep = Sweep::new(self.sample_rate, s);
         self.tape.snap(self.tape.target());
+        self.bucket.snap(self.bucket.target());
+        self.lp_live = false;
         self.feedback.snap(s.feedback);
         self.sign.snap(if s.feedback < 0.0 { -1.0 } else { 1.0 });
         self.mix.snap(0.0);
@@ -347,6 +432,8 @@ impl Flanger {
             }
         }
         self.tape.advance(frames);
+        self.bucket.advance(frames);
+        self.lp_live = false;
         self.feedback.snap(self.feedback.target());
         self.sign.advance(frames);
         self.mix.advance(frames);
@@ -379,11 +466,30 @@ impl Flanger {
             let on = self.sweep.cut_active();
             // The dry is the input D0 samples back; the comb runs on it, Tape or not.
             let a = self.input.each_ref().map(|line| line.read_int(self.d0));
+            // Bucket's low-pass runs while the ramp is off 0, started clean and retuned per cell.
+            let b = self.bucket.value();
+            let lp_on = b != 0.0 || self.bucket.target() != 0.0;
+            self.bucket.step();
+            if lp_on && (!self.lp_live || self.sweep.log.pos() == 0) {
+                if !self.lp_live {
+                    self.lp = [Biquad::default(); 2];
+                }
+                for (f, d) in self.lp.iter_mut().zip(delays) {
+                    f.set_coeffs(bucket_lowpass(d, self.sample_rate));
+                }
+            }
+            self.lp_live = lp_on;
             let [hp_l, hp_r] = &mut self.hp;
+            let [lp_l, lp_r] = &mut self.lp;
             let [line_l, line_r] = &mut self.lines;
+            let read = |hp, lp| Filters {
+                hp: on.then_some(hp),
+                lp: lp_on.then_some(lp),
+                b,
+            };
             let mut wets = [
-                comb(line_l, on.then_some(hp_l), delays[0], a[0], g, s),
-                comb(line_r, on.then_some(hp_r), delays[1], a[1], g, s),
+                comb(line_l, read(hp_l, lp_l), delays[0], a[0], g, s),
+                comb(line_r, read(hp_r, lp_r), delays[1], a[1], g, s),
             ];
             if live {
                 let reach = self.sweep.tape_offsets();
@@ -420,7 +526,8 @@ impl Flanger {
 
 /// The comb's magnitude response `|H|` (linear) at `freq_hz` for a delay of `delay_samples`,
 /// the Feedback as a fraction and an optional Low cut, with the high-pass in the loop and in the
-/// wet, at Mix `mix` and with the [`level_gain`]: what [`Flanger`] measures with its sweep parked.
+/// wet, at Mix `mix` and with the [`level_gain`]: what [`Flanger`] measures with its sweep parked
+/// (Bucket's low-pass included; its clip is nonlinear and plays no part).
 pub fn response(
     delay_samples: f32,
     feedback: f32,
@@ -428,22 +535,25 @@ pub fn response(
     sample_rate: f32,
     freq_hz: f32,
     mix: f32,
+    style: Style,
 ) -> f32 {
     let w = std::f64::consts::TAU * f64::from(freq_hz) / f64::from(sample_rate);
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
-    let z1 = (w.cos(), -w.sin());
-    let hp = match low_cut_hz {
-        Some(fc) => {
-            let c = BiquadCoeffs::first_order(true, fc, sample_rate);
-            let (num, den) = (
-                (c.b0 + c.b1 * z1.0, c.b1 * z1.1),
-                (1.0 + c.a1 * z1.0, c.a1 * z1.1),
-            );
-            let n = mul(num, (den.0, -den.1));
-            let d = den.0 * den.0 + den.1 * den.1;
-            (n.0 / d, n.1 / d)
-        }
-        None => (1.0, 0.0),
+    // A section's complex response at `w`.
+    let section = |c: BiquadCoeffs| {
+        let (z1, z2) = ((w.cos(), -w.sin()), ((2.0 * w).cos(), -(2.0 * w).sin()));
+        let num = (c.b0 + c.b1 * z1.0 + c.b2 * z2.0, c.b1 * z1.1 + c.b2 * z2.1);
+        let den = (1.0 + c.a1 * z1.0 + c.a2 * z2.0, c.a1 * z1.1 + c.a2 * z2.1);
+        let n = mul(num, (den.0, -den.1));
+        let d = den.0 * den.0 + den.1 * den.1;
+        (n.0 / d, n.1 / d)
+    };
+    let hp = low_cut_hz.map_or((1.0, 0.0), |fc| {
+        section(BiquadCoeffs::first_order(true, fc, sample_rate))
+    });
+    let hp = match style {
+        Style::Clean => hp,
+        Style::Bucket => mul(hp, section(bucket_lowpass(delay_samples, sample_rate))),
     };
     // hp * u, with u = e^(-j w D).
     let u = (-w * f64::from(delay_samples)).sin_cos();
