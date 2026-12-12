@@ -3615,33 +3615,20 @@ every lane and a line at each edge over the clips and in the ruler, one shared o
 
 ## Slim Flanger (`plans/20261211.Flanger.md`, 2026-12-12)
 
-The first feature built end to end under the feature-development skill; Bram gave the design
-away ("surprise me"). Decided: its own bundled effect, not a Chorus type (the Chorus has no
-feedback by decision, and its engine renders the wet in 256-frame chunks, which a loop as
-short as 0.1 ms cannot use). Shipped: `crates/sweep_clock` (the Chorus's phase-chasing clock,
-moved out and shared), `crates/flanger`, `plugins/slimphonic_flanger` (`flanger.clap`), the
-panel `ui/flanger_ui.rs`.
+Bram gave the design away ("surprise me"). Decided: its own bundled effect, not a Chorus type
+(the Chorus has no feedback by decision, and its engine renders the wet in 256-frame chunks,
+which a loop as short as 0.1 ms cannot use). Shipped: `crates/sweep_clock` (the Chorus's
+phase-chasing clock, moved out and shared), `crates/flanger`, `plugins/slimphonic_flanger`
+(`flanger.clap`), the panel `ui/flanger_ui.rs`.
 
-- **The comb** is Dattorro's form: the line is written with `x + sat(g·hp(read))`, the wet is
-  `(g + s)·hp(read)`, s the sign of Feedback: full notches at every Feedback, at odd multiples
-  of fs/(2D) for g ≥ 0 and at multiples of fs/D (DC included, the hollow sound) for g < 0. The
-  first wiring in the plan filled the notches; a reviewer redoing the mathematics caught it.
-  One first-order high-pass (Low cut) sits on the read, for the wet and the loop; its lowest
-  position is Off (the parameter starts at 19; below 20 reads Off). The soft clip in the loop
-  is memoryless (the Delay's ADAA clip adds half a sample, which detunes a 4-sample comb).
-- **The sweep** is one shape, a triangle in the logarithm of the delay around Manual, eased
-  above 2 Hz as the Chorus's, computed per 16-frame cell. Sync locks it to the song's beat
-  while playing; free runs free (the host sends no song seconds and resets plugins on Stop).
-  Every phase jump is chased, never stepped. All glides are frame-counted.
-- **Tape** (through-zero): the input is always delayed by D0 (2 ms in whole samples), reported
-  once as latency, Tape on or off: no restart on the switch, and it can be automated. Tape's
-  wet reads the same line at D0 plus a linear triangle offset; Feedback's sign is the polarity
-  and its amount is unused; the normal comb keeps running underneath so switching back is
-  seamless. Measured: an exact null at the crossing with negative sign, Mix 50 and Low cut Off.
-- **The panel** draws the comb's response (the crate's own `response`, so picture and sound
-  agree) at the delay the sweep has now, read through a new readout extension,
-  `com.slimphonic.sweep`. One handle: x is 500 / Manual Hz (the first notch; a peak below zero
-  Feedback), y is Feedback. Asleep or bypassed it draws at Manual and stops repainting.
+- **The comb** is Dattorro's form, so the notches stay full at every Feedback; below zero they
+  move to DC and its multiples, the hollow sound (full text: `crates/flanger/src/lib.rs` header).
+- **The sweep** is a triangle in the logarithm of the delay around Manual. Sync locks it to the
+  song's beat while playing; Free mode free-runs (the host sends no song seconds).
+- **Tape** (through-zero) delays the input by a constant 2 ms, reported as latency with Tape on
+  or off: the switch needs no restart and can be automated (same header).
+- **The panel** draws the crate's own `response` at the delay the sweep has now, read through
+  a new readout extension, `com.slimphonic.sweep`; one handle sets Manual and Feedback.
 - **Cost** (offline host bench, power-saver, µs per 256-frame block): still 17.8, moving 23.3;
   the Chorus 15.8 and 48.9, the Delay 20.0 and 33.1.
 - Not built, offered: an envelope follower, an embedded face in the effects row.

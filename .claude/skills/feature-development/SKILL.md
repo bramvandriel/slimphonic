@@ -66,7 +66,7 @@ Logic, REAPER, Studio One, FL Studio, Pro Tools, Mixbus/Ardour):
   keep recommending for this effect, and the best-regarded free one, read the same way. Ask
   what they offer that the stock versions do not: that difference is what people pay for.
   List each such feature with "seen in: ...". The plan answers every item: in the plan, a
-  named non-goal with its reason, or a gap offered to Bram. Much of what sells is SOUND (a
+  named non-goal with its reason, or a gap offered to Bram. Much of what sells is sound (a
   character, an analog model): note that as a claim to test by ear, not a feature to copy.
   Vendor pages are marketing: evidence of what sells, not of quality.
 - **Say what could not be read** (a page that refused, a forum behind a login), so a thin part
@@ -102,8 +102,7 @@ measurement beats a rule of thumb: if the claim can be tested offline, plan the 
 
 For DSP the plan states the mathematics: the signal flow as formulas, the transfer function,
 and the figures it predicts (where the notches sit, the peak gain, the tail's length). The
-tests measure against those figures, and the plan review gets a reviewer who redoes the
-mathematics (the Flanger's first wiring had no notches at all; only that reviewer saw it).
+tests measure against those figures.
 
 ## 3. The collision
 
@@ -124,9 +123,8 @@ not as a survey. The plan review will ask its questions 1 (clean code), 4 (real 
   one DAW shows the notches moving).
 - **When the screenshots disagree, sketch two or three alternatives** and say which one and
   why, before settling; Bram may pick another.
-- **A reuse claim is checked in the code before the design rests on it.** "A mode of the
-  existing effect" and "its clock already does this" both sounded right for the Flanger and
-  were wrong; the fact pass is asked the exact question, with file:line.
+- **A reuse claim is checked in the code** (the 2.1 explorer, the exact question, file:line)
+  before the design rests on it.
 - **What is saved is for ever once it merges:** parameter ids, their order, ranges and
   encodings (an Off position, a switch reserved for a later unit) are settled in the plan.
 - **Latency, restarts, sleep and tail:** when a feature touches one, find what it costs on the
@@ -170,11 +168,11 @@ change replaces the text it corrects. Sections, in this order; drop one only whe
     change is its own unit; the first visible unit comes as early as possible, so Bram can
     judge the shape before the rest is built. What only he can judge by eye, ear or hand is
     listed per unit. Budgets come from the nearest existing feature's real line counts, not
-    from an estimate. Every unit must be able to end green: ask the fact pass which audits
-    discover a new file by themselves (a plugin's contract golden, the bundled table), and
-    cut the units along them. A DSP unit names its benchmark: a fixed input per block, a
-    finite-output check, and one row that compares like with like against the nearest
-    existing effect.
+    from an estimate. Every unit must be able to end green: ask the 2.1 explorer which
+    audits discover a new file by themselves (a plugin's contract golden, the bundled table),
+    and cut the units along them. A DSP unit's benchmark (plan-review question 4) also feeds
+    a fixed input per block, checks for finite output, and compares like with like against
+    the nearest existing effect.
 11. **Risks**: the pre-mortem (reverted after a week because ...), each with its guard.
 12. **Fact stamp**: the commit the facts were checked at, what was corrected, what was NOT
     checked.
@@ -183,9 +181,10 @@ change replaces the text it corrects. Sections, in this order; drop one only whe
 ## 5. Plan review
 
 `.claude/skills/plan-review/SKILL.md`. Two additions from experience: give the reviewer the
-arithmetic to redo (sizes, counts) and the fact stamp's "not checked" list, since that is
-where blockers hide; and when the plan changes while a reviewer reads it, tell THAT reviewer
-(check the agent id) and ask for a delta review of the changed sections.
+arithmetic to redo (sizes, counts; for DSP, the plan's mathematics) and the fact stamp's
+"not checked" list, since that is where blockers hide; and when the plan changes while a
+reviewer reads it, tell THAT reviewer (check the agent id) and ask for a delta review of the
+changed sections.
 
 ## 6. Bram's decisions
 
@@ -199,10 +198,9 @@ he can see is worth more than a question.
 Build: `.claude/skills/subagents-manager/SKILL.md`. After each visible unit the report lists
 what is for his eye, ear or hand, and the wordings to confirm. When Bram uses the feature and
 reacts, his observations go ahead of the remaining units: a gap he hits becomes a decision
-and a unit, and the plan records it. Each implementer's "what the brief should have named"
-goes into the next brief. A text reused from another feature is read in its new place before
-it ships (the Chorus's hover texts said "chorus" on the Flanger). What the build changed
-against the plan (a number, a mechanism) is written into the plan as a build note.
+and a unit, and the plan records it. A text reused from another feature is read in its new
+place before it ships (the Chorus's hover texts said "chorus" on the Flanger). What the build
+changed against the plan (a number, a mechanism) is written into the plan as a build note.
 
 Close, when the last unit is merged:
 
