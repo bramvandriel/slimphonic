@@ -30,6 +30,8 @@ pub(crate) fn response_graph(
     curve: impl FnOnce(egui::Rect) -> Vec<egui::Pos2>,
     mut edit: impl FnMut(GraphEdit),
 ) {
+    // Per view: the box and an open editor window each keep their own grabbed handle.
+    let id = id.with(ui.id());
     let response = ui
         .allocate_response(size, egui::Sense::click_and_drag())
         .on_hover_text(hover);

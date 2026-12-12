@@ -12,6 +12,7 @@ use crate::effects;
 use crate::effects::find_control as find;
 
 use super::chorus_ui::rate_look;
+use super::effects_ui::face_with_knobs;
 use super::flanger_ui::{
     curve_point, draw_row_pane, draw_sweep_pane, feedback_y, handle_edit, knob_row, live_sweep,
     ENV_RELEASE_FORMAT, GRAPH_HEIGHT, GRAPH_RATE, PIXELS_PER_POINT,
@@ -92,7 +93,7 @@ fn draw_graph(
     c: &[effects::EffectControl],
     salt: usize,
     live_hz: Option<f32>,
-    width: f32,
+    size: egui::Vec2,
 ) {
     let (Some(centre), Some(feedback), Some(stages), Some(mix)) = (
         find(c, "Centre"),
@@ -105,7 +106,7 @@ fn draw_graph(
     response_graph(
         ui,
         egui::Id::new((salt, "phaser_graph")),
-        egui::vec2(width, GRAPH_HEIGHT),
+        size,
         texts::text(GRAPH_HELP),
         |rect| handle_pos(centre, feedback, rect),
         |rect| {
@@ -119,7 +120,14 @@ fn draw_graph(
         },
         handle_edit(centre, |hz| hz, feedback),
     );
-    // The bar's gap to the graph is the pane's item spacing.
+}
+
+/// The Stages bar under the graph (the panel only); its gap to the graph is the pane's item
+/// spacing.
+fn draw_stages_bar(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, width: f32) {
+    let Some(stages) = find(c, "Stages") else {
+        return;
+    };
     let size = egui::vec2(width, SCROLLBAR_THICKNESS);
     let (bar, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let id = egui::Id::new((salt, "stages"));
@@ -186,12 +194,33 @@ fn draw_pane(
             ];
             let rows = (&first[..], &second[..]);
             draw_sweep_pane(ui, c, salt, min_height, rows, RATE_HELP, |ui, width| {
-                draw_graph(ui, c, salt, live_hz, width)
+                draw_graph(ui, c, salt, live_hz, egui::vec2(width, GRAPH_HEIGHT));
+                draw_stages_bar(ui, c, salt, width);
             })
         }
         Pane::Notches => draw_notches_pane(ui, c, salt, min_height),
         Pane::Out => draw_out_pane(ui, c, salt, min_height),
     }
+}
+
+/// The face's knobs: param, label, format (the panel's own).
+const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
+    ("Centre", "CTR", CENTRE_FORMAT),
+    ("Depth", "DEP", PERCENT_FORMAT),
+    ("Feedback", "FBK", PERCENT_FORMAT),
+    ("Width", "WID", PERCENT_FORMAT),
+];
+
+/// The slot's embedded face: the live response graph at the left, four of the panel's knobs at
+/// the right.
+pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
+    let salt = Arc::as_ptr(slot) as usize;
+    let knobs = FACE_KNOBS
+        .iter()
+        .filter_map(|&(name, label, format)| Some((label, find(&slot.controls, name)?, format)));
+    let square =
+        |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
+    face_with_knobs(ui, salt, square, knobs);
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
@@ -230,7 +259,7 @@ fn draw_panel_contents(
 
 /// One control per name this panel looks up, with the plugin's ranges and defaults; the fixture
 /// for `measure_panel_size` and the tests.
-fn probe_controls() -> Vec<effects::EffectControl> {
+pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Centre", 50.0, 8000.0, 700.0),
         ("Depth", 0.0, 100.0, 60.0),

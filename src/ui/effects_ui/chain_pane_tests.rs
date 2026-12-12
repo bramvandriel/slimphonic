@@ -1176,6 +1176,65 @@ mod face_slot {
         assert_eq!(selected, None);
     }
 
+    /// The Flanger's and the Phaser's boxes are the standard size with a 95 px graph at the left
+    /// and exactly four labels right of it; a drag of the Flanger's handle edits Feedback and
+    /// does not select the box.
+    #[test]
+    fn the_flanger_and_phaser_boxes_show_their_graph_and_four_knobs() {
+        let kinds = [
+            (
+                "Flanger",
+                crate::BUNDLED_FLANGER_ID,
+                crate::ui::flanger_ui::probe_controls(),
+            ),
+            (
+                "Phaser",
+                crate::BUNDLED_PHASER_ID,
+                crate::ui::phaser_ui::probe_controls(),
+            ),
+        ];
+        let all = ["MAN", "CTR", "DEP", "FBK", "WID"];
+        let shown: [&[&str]; 2] = [&["MAN", "DEP", "FBK", "WID"], &["CTR", "DEP", "FBK", "WID"]];
+        for ((name, id, controls), labels) in kinds.into_iter().zip(shown) {
+            let path = Path::new("/nowhere/f.clap");
+            let noop = Box::new(effects::NoopEffect);
+            let slot = effects::EffectSlot::new(
+                name.to_string(),
+                PluginSource::clap(path, id),
+                controls,
+                noop,
+                None,
+            );
+            let (ctx, mut selected) = (crate::fonts::context(), None);
+            let shapes = frame(&ctx, &slot, &mut selected, vec![]);
+            assert_eq!(slot_rect(&ctx).size(), OUTER, "{name}");
+            let square = square_graph(&shapes);
+            for label in all {
+                let at = text_rect(&shapes, label).filter(|at| at.left() > square.right());
+                assert_eq!(at.is_some(), labels.contains(&label), "{name} {label}");
+            }
+            if name == "Flanger" {
+                let feedback = effects::find_control(&slot.controls, "Feedback").unwrap();
+                let (before, handle) = (
+                    feedback.value.get(),
+                    crate::ui::flanger_ui::handle_pos(
+                        effects::find_control(&slot.controls, "Manual").unwrap(),
+                        feedback,
+                        square,
+                    ),
+                );
+                let mut undo = crate::param_undo::ParamUndo::default();
+                let drag = (handle, egui::vec2(0.0, -12.0));
+                drag_through_undo(&slot.controls, &mut undo, drag, |events| {
+                    frame(&ctx, &slot, &mut selected, events);
+                    slot_rect(&ctx)
+                });
+                assert_ne!(feedback.value.get(), before, "the handle moved Feedback");
+                assert_eq!(selected, None);
+            }
+        }
+    }
+
     /// Bypassed, the box greys like any other and stays editable: it still selects and its
     /// knobs turn.
     #[test]

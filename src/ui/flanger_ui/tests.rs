@@ -80,7 +80,8 @@ fn dragging_the_handle_sets_manual_and_feedback_in_one_undo_step_and_a_right_cli
     let c = probe_controls();
     let (manual, feedback) = (find(&c, "Manual").unwrap(), find(&c, "Feedback").unwrap());
     let frame = |events| {
-        let draw = |ui: &mut egui::Ui| draw_graph(ui, &c, 1, None, GRAPH_WIDTH);
+        let draw =
+            |ui: &mut egui::Ui| draw_graph(ui, &c, 1, None, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
         graph_frame(&ctx, events, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT), draw)
     };
     let rect = frame(vec![]);

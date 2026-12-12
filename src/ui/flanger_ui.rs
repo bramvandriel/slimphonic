@@ -11,6 +11,7 @@ use eframe::egui;
 use crate::effects::find_control as find;
 
 use super::chorus_ui::rate_look;
+use super::effects_ui::face_with_knobs;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::parametric_eq_ui::{freq_to_x, x_to_freq};
 use super::widgets::{
@@ -125,7 +126,7 @@ pub(super) fn curve_point(rect: egui::Rect, f: f32, h: f32) -> egui::Pos2 {
 }
 
 /// The handle: first notch of Manual across, Feedback up and down (0 at the middle).
-fn handle_pos(
+pub(crate) fn handle_pos(
     manual: &effects::EffectControl,
     feedback: &effects::EffectControl,
     rect: egui::Rect,
@@ -173,7 +174,7 @@ fn draw_graph(
     c: &[effects::EffectControl],
     salt: usize,
     live_ms: Option<f32>,
-    width: f32,
+    size: egui::Vec2,
 ) {
     let (Some(manual), Some(feedback), Some(low_cut), Some(mix)) = (
         find(c, "Manual"),
@@ -188,7 +189,7 @@ fn draw_graph(
     response_graph(
         ui,
         egui::Id::new((salt, "flanger_graph")),
-        egui::vec2(width, GRAPH_HEIGHT),
+        size,
         texts::text(GRAPH_HELP),
         |rect| handle_pos(manual, feedback, rect),
         |rect| {
@@ -360,7 +361,7 @@ fn draw_pane(
             ];
             let rows = (&first[..], &second[..]);
             draw_sweep_pane(ui, c, salt, min_height, rows, RATE_HELP, |ui, width| {
-                draw_graph(ui, c, salt, live_ms, width)
+                draw_graph(ui, c, salt, live_ms, egui::vec2(width, GRAPH_HEIGHT))
             })
         }
         Pane::Feedback => draw_feedback_pane(ui, c, salt, min_height),
@@ -381,6 +382,25 @@ pub(super) fn live_sweep(ui: &egui::Ui, slot: &effects::EffectSlot) -> Option<f3
             .request_repaint_after(std::time::Duration::from_millis(33));
     }
     live
+}
+
+/// The face's knobs: param, label, format (the panel's own).
+const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
+    ("Manual", "MAN", MANUAL_FORMAT),
+    ("Depth", "DEP", PERCENT_FORMAT),
+    ("Feedback", "FBK", PERCENT_FORMAT),
+    ("Width", "WID", PERCENT_FORMAT),
+];
+
+/// The slot's embedded face: the live comb graph at the left, four of the panel's knobs at the right.
+pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
+    let salt = Arc::as_ptr(slot) as usize;
+    let knobs = FACE_KNOBS
+        .iter()
+        .filter_map(|&(name, label, format)| Some((label, find(&slot.controls, name)?, format)));
+    let square =
+        |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
+    face_with_knobs(ui, salt, square, knobs);
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
@@ -419,7 +439,7 @@ fn draw_panel_contents(
 
 /// One control per name this panel looks up, with the plugin's ranges and defaults; the fixture
 /// for `measure_panel_size` and the tests.
-fn probe_controls() -> Vec<effects::EffectControl> {
+pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Manual", 0.1, 15.0, 2.0),
         ("Depth", 0.0, 100.0, 60.0),

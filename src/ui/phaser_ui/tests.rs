@@ -63,7 +63,10 @@ fn the_panel_names_every_pane_and_control() {
 fn a_click_at_the_stages_bars_end_picks_twelve_stages() {
     let ctx = crate::fonts::context();
     let c = probe_controls();
-    let draw = |ui: &mut egui::Ui| draw_graph(ui, &c, 1, None, GRAPH_WIDTH);
+    let draw = |ui: &mut egui::Ui| {
+        draw_graph(ui, &c, 1, None, graph_size());
+        draw_stages_bar(ui, &c, 1, GRAPH_WIDTH);
+    };
     let rect = graph_frame(&ctx, vec![], graph_size(), draw);
     // The bar sits under the graph, one item spacing below it.
     let at = egui::pos2(
@@ -110,7 +113,7 @@ fn dragging_the_handle_sets_centre_and_feedback_in_one_undo_step_and_a_right_cli
     let mut undo = crate::param_undo::ParamUndo::default();
     undo.bind(&c);
     let frame = |events| {
-        let draw = |ui: &mut egui::Ui| draw_graph(ui, &c, 1, None, GRAPH_WIDTH);
+        let draw = |ui: &mut egui::Ui| draw_graph(ui, &c, 1, None, graph_size());
         graph_frame(&ctx, events, graph_size(), draw)
     };
     let rect = frame(vec![]);

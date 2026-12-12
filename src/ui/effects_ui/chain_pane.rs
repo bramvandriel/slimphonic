@@ -195,7 +195,12 @@ fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
         && slot.failure().is_none()
         && matches!(
             kind,
-            K::Compressor | K::ParametricEq | K::StereoImager | K::Wummsgeber
+            K::Compressor
+                | K::ParametricEq
+                | K::StereoImager
+                | K::Wummsgeber
+                | K::Flanger
+                | K::Phaser
         ))
     .then_some(kind)
 }
@@ -765,6 +770,12 @@ fn draw_chain_group(
                                 }
                                 effects::BundledEffectKind::Wummsgeber => {
                                     crate::ui::wummsgeber_ui::draw_face(ui, slot, plugins.grid)
+                                }
+                                effects::BundledEffectKind::Flanger => {
+                                    crate::ui::flanger_ui::draw_face(ui, slot)
+                                }
+                                effects::BundledEffectKind::Phaser => {
+                                    crate::ui::phaser_ui::draw_face(ui, slot)
                                 }
                                 _ => crate::ui::parametric_eq_ui::draw_face(ui, slot, sample_rate),
                             });

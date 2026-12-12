@@ -916,7 +916,10 @@ mode's knobs through `face_with_knobs` (`FACE_LABELS` beside `SHOWN[mode][0]`: B
 audio arrives. The Wummsgeber's box (`wummsgeber_ui::draw_face`, one box wide) is the panel's own
 `draw_cycle_view` across the whole body (curve editable, live waveform and phase line, the Tracks pane's
 grid handed down in `RowPlugins`), no knob column, with a waveform memory of its own beside the open
-editor's. Every face label shows its parameter's full name on hover.
+editor's. The Flanger's and the Phaser's boxes (`flanger_ui::draw_face`, `phaser_ui::draw_face`, one box
+wide) show the panel's live response graph with its handle (the Phaser's without the Stages bar) in a 95 px
+square and four knobs through `face_with_knobs` (MAN, DEP, FBK, WID; CTR, DEP, FBK, WID); the graph repaints
+every 33 ms, only while the plugin reports a live sweep. Every face label shows its parameter's full name on hover.
 
 **An Output Bus in the MIDI and audio effects pane** shows the line "An Output Bus sends straight to its
 port" instead of a chain (`OUTPUT_BUS_TAKES_NO_EFFECTS`); a drop of an effect onto it is refused.
