@@ -144,7 +144,7 @@ impl SlimphonicApp {
                 );
                 // A stopped, untouched editor sleeps; egui repaints it on any input itself.
                 if playing || ctx.input(|i| i.pointer.any_down()) {
-                    ctx.request_repaint();
+                    crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
                 }
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     let offers = mode_offers

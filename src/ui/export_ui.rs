@@ -1179,7 +1179,7 @@ impl SlimphonicApp {
             None => {}
         }
         if dlg.is_running() || matches!(dlg.stage, Stage::Replace(_)) {
-            ctx.request_repaint();
+            crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Live);
         }
         if keep {
             self.export_dialog = Some(dlg);

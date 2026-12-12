@@ -406,7 +406,7 @@ fn latency_row(ui: &mut egui::Ui, view: &BusView, latency: &LatencyRow) -> Optio
             let button = pill(ui, &label, None, lit, accent, enabled)
                 .on_hover_text(crate::texts::text("bus_window.measure"));
             if latency.measuring.is_some() {
-                ui.ctx().request_repaint();
+                crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Live);
             }
             if button.clicked() {
                 action = Some(BusAction::MeasureLatency(input));

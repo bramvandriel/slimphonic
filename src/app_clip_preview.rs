@@ -400,7 +400,7 @@ impl SlimphonicApp {
             }
             preview.cursor_beat = beat;
             self.clip_preview = Some(preview);
-            ctx.request_repaint();
+            crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
             return;
         }
         let beats_per_bar = self.bar_beats();
@@ -472,7 +472,7 @@ impl SlimphonicApp {
         }
         preview.cursor_beat = cur_beat;
         self.clip_preview = Some(preview);
-        ctx.request_repaint();
+        crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
     }
 }
 

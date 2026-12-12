@@ -1176,7 +1176,7 @@ impl SlimphonicApp {
             run.progress.cancel();
             run.cancelling = true;
         }
-        ctx.request_repaint();
+        crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Live);
     }
 }
 
