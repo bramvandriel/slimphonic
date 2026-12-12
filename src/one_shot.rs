@@ -25,12 +25,10 @@ pub(crate) struct OneShot<T> {
 }
 
 impl<T: Send + 'static> OneShot<T> {
-    /// Runs `job` on a thread called `name`; with a `wake` context the GUI is
-    /// asked to repaint once the job ends, answered or not. A failed spawn is
-    /// the caller's to report.
+    /// Runs `job` on a thread called `name`; the GUI is woken once the job ends, answered or
+    /// not. A failed spawn is the caller's to report.
     pub(crate) fn spawn(
         name: &str,
-        wake: Option<eframe::egui::Context>,
         job: impl FnOnce() -> T + Send + 'static,
     ) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
@@ -44,9 +42,7 @@ impl<T: Send + 'static> OneShot<T> {
                 }
                 // Closed before the wake, so the repaint's poll sees `Lost`, not `Pending`.
                 drop(tx);
-                if let Some(ctx) = wake {
-                    ctx.request_repaint();
-                }
+                crate::gui_wake::wake();
             })
             .map_err(|e| format!("could not start the {name} thread: {e}"))?;
         Ok(Self { rx: Mutex::new(rx) })
@@ -137,13 +133,13 @@ mod tests {
 
     #[test]
     fn a_finished_job_hands_over_its_value() {
-        let job = OneShot::spawn("one_shot_test", None, || 7).unwrap();
+        let job = OneShot::spawn("one_shot_test", || 7).unwrap();
         assert_eq!(settle(&job), JobPoll::Done(7));
     }
 
     #[test]
     fn a_panicking_job_reads_as_lost_and_never_as_pending() {
-        let job = OneShot::<u8>::spawn("one_shot_test", None, || panic!("boom")).unwrap();
+        let job = OneShot::<u8>::spawn("one_shot_test", || panic!("boom")).unwrap();
         assert_eq!(settle(&job), JobPoll::Lost);
         assert_eq!(job.poll(), JobPoll::Lost);
     }
@@ -177,20 +173,5 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(!worker.send(1));
-    }
-
-    #[test]
-    fn a_job_that_finishes_wakes_the_gui_once() {
-        let ctx = eframe::egui::Context::default();
-        let before = ctx.cumulative_pass_nr();
-        let job = OneShot::spawn("one_shot_test", Some(ctx.clone()), || ()).unwrap();
-        assert_eq!(settle(&job), JobPoll::Done(()));
-        // The wake follows the send on the same thread: give it a moment.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !ctx.has_requested_repaint() {
-            assert!(Instant::now() < deadline, "no repaint was requested");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(ctx.cumulative_pass_nr(), before);
     }
 }

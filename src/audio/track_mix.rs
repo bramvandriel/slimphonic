@@ -1250,6 +1250,10 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         store_f32(&track.level_l_dbfs_bits, combined);
         store_f32(&track.level_r_dbfs_bits, combined);
     }
+    wake_if_lit(&[
+        load_f32(&track.level_l_dbfs_bits),
+        load_f32(&track.level_r_dbfs_bits),
+    ]);
     // A Reference's loudness for Master's chart. Not in a render: the meter outlives streams
     // (Master's is rebuilt with each), so an export's audio would be what a curve shows after.
     if !rendering {
@@ -1438,6 +1442,18 @@ pub(super) fn render_master(
         let combined = crate::metering::dbfs_peak(output);
         master_level_l_dbfs.set(combined);
         master_level_r_dbfs.set(combined);
+    }
+    wake_if_lit(&[master_level_l_dbfs.get(), master_level_r_dbfs.get()]);
+}
+
+/// Wakes the GUI when a level reaches the meters' lit range: a stopped app draws no frame
+/// until a meter has something to show. Two compares and, at most, an atomic swap.
+fn wake_if_lit(levels_dbfs: &[f32]) {
+    if levels_dbfs
+        .iter()
+        .any(|&db| db > crate::metering::VU_DARK_AT_DBFS)
+    {
+        crate::gui_wake::wake();
     }
 }
 

@@ -1916,6 +1916,7 @@ impl Process for EngineProcess {
         }
         if *consecutive_panics >= REBUILD_AFTER_CONSECUTIVE_PANICS {
             shared.needs_rebuild.store(true, Ordering::Release);
+            crate::gui_wake::wake();
         }
     }
 }
@@ -1934,11 +1935,13 @@ impl StreamEvents for EngineShared {
     fn shutdown(&self, reason: &str) {
         self.rebuild_reason.set(reason);
         self.needs_rebuild.store(true, Ordering::Release);
+        crate::gui_wake::wake();
     }
 
     fn reset_requested(&self, reason: &str) {
         self.rebuild_reason.set(reason);
         self.needs_rebuild.store(true, Ordering::Release);
+        crate::gui_wake::wake();
     }
 
     fn latency_changed(&self) {

@@ -52,7 +52,7 @@ pub(crate) fn classify_exit(code: Option<i32>) -> RaiseResult {
 fn start_raise(
     run: impl FnOnce() -> Result<Option<i32>, String> + Send + 'static,
 ) -> Result<OneShot<RaiseResult>, String> {
-    OneShot::spawn("rt-raise", None, move || match run() {
+    OneShot::spawn("rt-raise", move || match run() {
         Ok(code) => classify_exit(code),
         Err(_) => RaiseResult::Failed,
     })

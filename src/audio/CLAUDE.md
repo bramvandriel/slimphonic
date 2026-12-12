@@ -150,6 +150,9 @@ thread" means the callback and the graph's workers alike ("The parallel track
 graph" below):
 
 - The extra-output write of an Output Bus and the note forward of a MIDI Output Bus (`audio/hardware_bus.rs`) are loops over preallocated buffers (`ExtraOutputs`, `TaskScratch::note_scratch`, the wait-free `NoteOutQueue`), reading their `Published` targets by `try_lock` and borrowing them, never cloning an `Arc`.
+- The GUI is woken through `gui_wake::wake()` (an atomic swap and a doorbell ring, allowed on the
+  audio thread and the workers), never polled: an idle app draws no frame. It is called where a plugin
+  asks for attention, a level lights, a backend asks for a rebuild and a `OneShot` ends.
 - A plugin's output is checked once where it comes back, never anywhere else: after an instrument's
   `render` (`track_mix.rs`) and after an effect slot's `process_with_sidechain`
   (`EffectChain::process_with_notes`), whatever the format and sandboxed or not

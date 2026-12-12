@@ -30,10 +30,8 @@ use std::sync::Arc;
 /// are backed off to one per `BACKOFF_INTERVAL` until it drains.
 pub(crate) const UNDRAINED_LIMIT: u32 = 50;
 
-/// The shortest gap between two wakes for a backed-off fd: the GUI's idle
-/// service cadence for plugins (`app_plugin_host::PLUGIN_SERVICE_INTERVAL`),
-/// so a plugin whose fd never reads as drained still has its handler run
-/// ten times a second, and costs no more frames than an idle loaded plugin.
+/// The shortest gap between two wakes for a backed-off fd: a plugin whose fd never reads
+/// as drained still has its handler run ten times a second.
 pub(crate) const BACKOFF_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The shortest gap between two repaints the waker asks for. Every wake is

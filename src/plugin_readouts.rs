@@ -163,6 +163,7 @@ impl AudioGuard {
             self.clean_frames.store(0, Ordering::Relaxed);
             self.in_episode.store(true, Ordering::Relaxed);
             self.unreported.store(true, Ordering::Release);
+            crate::gui_wake::wake();
             return true;
         }
         let frames = (block.len() / channels.max(1)) as u32;
@@ -701,10 +702,11 @@ impl PluginReadouts {
         self.rescan_flags.swap(0, Ordering::AcqRel)
     }
 
-    /// ORs `bits` (`ATTENTION_*`) in for the next frame's pass. Wait-free;
-    /// safe on the audio thread.
+    /// ORs `bits` (`ATTENTION_*`) in for the next frame's pass and wakes the GUI for it.
+    /// Wait-free; safe on the audio thread.
     pub fn request_attention(&self, bits: u32) {
         self.attention.fetch_or(bits, Ordering::AcqRel);
+        crate::gui_wake::wake();
     }
 
     /// The `ATTENTION_*` bits owed, without clearing them.

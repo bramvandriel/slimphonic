@@ -110,8 +110,8 @@ impl SampleDirCache {
     }
 
     /// The ranked files under `root` matching `query`, from the library's index.
-    pub(crate) fn search(&mut self, ctx: &egui::Context, root: &Path, query: &str) -> SearchResult {
-        self.search.search(ctx, root, query)
+    pub(crate) fn search(&mut self, root: &Path, query: &str) -> SearchResult {
+        self.search.search(root, query)
     }
 
     /// Forget everything; the next frame re-lists what it draws.
@@ -239,7 +239,7 @@ impl SlimphonicApp {
         let root = root.to_path_buf();
         let query = self.browser_filters.applied(self.left_tab).to_string();
         if search_active(&query) {
-            match self.sample_dir_cache.search(ui.ctx(), &root, &query) {
+            match self.sample_dir_cache.search(&root, &query) {
                 SearchResult::Indexing => {
                     ui.weak("Indexing…");
                 }
@@ -564,7 +564,7 @@ impl SlimphonicApp {
             .collect();
         self.apply_sample_library_edits(edits);
         for root in &added {
-            self.sample_dir_cache.search.index(ctx, root);
+            self.sample_dir_cache.search.index(root);
         }
         if close {
             self.sample_library_manager = None;

@@ -38,12 +38,7 @@ pub(crate) struct PendingKitSend {
 impl SlimphonicApp {
     /// "Send to Drum Kit" from track `sampler_id`'s Sampler: writes the slice files on a worker
     /// (`poll_kit_sends` lands them). Ignored while that Sampler's last send is still writing.
-    pub(crate) fn send_slices_to_drum_kit(
-        &mut self,
-        wake: Option<&egui::Context>,
-        sampler_id: u64,
-        send: KitSend,
-    ) {
+    pub(crate) fn send_slices_to_drum_kit(&mut self, sampler_id: u64, send: KitSend) {
         let Some(track) = self.tracks.iter().find(|t| t.id == sampler_id) else {
             return;
         };
@@ -69,7 +64,7 @@ impl SlimphonicApp {
             // Where a bake writes: an unsaved project's hidden folder, copied in on save.
             samples,
         };
-        let job = OneShot::spawn("slice-export", wake.cloned(), move || {
+        let job = OneShot::spawn("slice-export", move || {
             crate::slice_export::export_slices(&export)
         });
         match job {

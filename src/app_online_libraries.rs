@@ -778,7 +778,7 @@ impl OnlineLibraries {
                     .join(crate::online_libraries::downloads::today())
             });
         let incoming = self.download_root.join(INCOMING_DIR);
-        match OneShot::spawn("online-unpack", None, move || {
+        match OneShot::spawn("online-unpack", move || {
             unpack_pack(&archive, &folder, &incoming)
         }) {
             Ok(job) => self.unpacks.push((site, job)),

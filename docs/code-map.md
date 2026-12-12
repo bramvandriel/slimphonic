@@ -111,6 +111,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `env_switch/tests.rs` | Test-only: the two value tables. | `docs/session-model.md` |
 | `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |
 | `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
+| `gui_wake.rs` | `wake()`, the one way any thread (the audio thread and workers included) asks the idle GUI for a frame: an atomic and a doorbell ring, a `gui-wake` thread repaints once per 50 ms at most; started from the app's set-up. | `src/audio/CLAUDE.md` |
 | `file_kind.rs` | What kind of file a path names by its extension (`FileKind::of`), each kind's extensions and its name in a sentence (`described`), and the one case-insensitive match (`has_extension`). | `docs/session-model.md` |
 | `file_kind/tests.rs` | Test-only: every kind's extensions in any case, no extension in two tables, what is Other, a kind described with its extensions. | `docs/session-model.md` |
 | `fonts.rs` | The app's fonts: DejaVu Sans Condensed and DejaVu Sans Mono for code, nothing else. | `src/ui/CLAUDE.md` |

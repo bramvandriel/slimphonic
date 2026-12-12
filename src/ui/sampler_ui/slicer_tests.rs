@@ -2465,7 +2465,7 @@ fn with_every_slice_switched_off_nothing_is_handed_on() {
             clip: source,
             spans: Vec::new(),
         };
-        rig.app.send_slices_to_drum_kit(None, id, send);
+        rig.app.send_slices_to_drum_kit(id, send);
         assert_eq!(
             rig.app.status.text(),
             Some("Send to Drum Kit: no active slices")

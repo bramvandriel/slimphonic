@@ -444,8 +444,7 @@ fn app_with_a_quarantined(file: &Path) -> SlimphonicApp {
 
 /// Runs the start-up re-check to its end, as the frames would.
 fn recheck_to_the_end(app: &mut SlimphonicApp) {
-    app.web_catalog
-        .start_recheck(&egui::Context::default(), false);
+    app.web_catalog.start_recheck(false);
     assert!(
         app.web_catalog.recheck.is_some(),
         "the re-check did not start"
@@ -541,8 +540,7 @@ fn smoke_and_tests_never_probe_the_users_quarantine() {
     settings::with_temp_config_home(|| {
         let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
         let mut app = app_with_a_quarantined(&delay);
-        app.web_catalog
-            .start_recheck(&egui::Context::default(), true);
+        app.web_catalog.start_recheck(true);
         assert!(app.web_catalog.recheck.is_none(), "a smoke run probed");
         assert_eq!(
             app.web_catalog.status_of("dexed"),
@@ -1385,8 +1383,7 @@ fn a_users_own_library_is_skipped_named_for_rescan_and_loaded_again_by_rescan() 
             crate::plugin_library::QUARANTINED_USER_REASON
         );
         // The start-up re-check leaves it for Rescan.
-        app.web_catalog
-            .start_recheck(&egui::Context::default(), false);
+        app.web_catalog.start_recheck(false);
         assert!(
             app.web_catalog.recheck.is_none(),
             "a user library was re-checked"

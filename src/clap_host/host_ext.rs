@@ -451,9 +451,9 @@ static HOST_PARAMS: ClapHostParams = ClapHostParams {
 // audio thread reads the result from an atomic on the slot or track
 // (`EffectSlot::latency`, `TrackHandle::instrument_latency`), which the GUI
 // refreshes through `ClapMainThread::latency_if_due`. This callback marks
-// it due; the GUI's next frame (at most `PLUGIN_SERVICE_INTERVAL` away
-// while idle) re-queries. Plugins call this from `process()`, so it only
-// stores a flag: no repaint request, which would lock and allocate.
+// it due; the GUI's next frame (a `gui_wake::wake` rings for it) re-queries.
+// Plugins call this from `process()`, so it only stores a flag and rings the
+// wake bell: no repaint request, which would lock and allocate.
 
 unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
     clap_abi::ffi_guard((), || {
@@ -996,7 +996,7 @@ pub(super) unsafe extern "C" fn host_request_process(host: *const ClapHost) {
 
 /// `request_callback` (`[thread-safe]`): the plugin wants `on_main_thread`
 /// called. Only flagged, since plugins call this from `process()`; the
-/// GUI's next frame services it (see `PLUGIN_SERVICE_INTERVAL`).
+/// GUI's next frame services it (`request_attention` rings `gui_wake::wake`).
 pub(super) unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
     clap_abi::ffi_guard((), || {
         let data = &*((*host).host_data as *const ClapHostData);

@@ -418,7 +418,8 @@ the panel's own knobs were tuned narrower). Instead:
   the display rate. For a frame at a real time, add `predicted_dt`
   back (`pace::repaint_delay_for`). Something that moves asks
   `pace::keep_moving`, never `request_repaint()` in a loop: one immediate
-  request sets the whole window's rate. To find what keeps a window
+  request sets the whole window's rate. An idle app draws nothing: what happens off the GUI
+  thread wakes it through `gui_wake::wake()`, nothing polls on frames. To find what keeps a window
   repainting, `ctx.repaint_causes()` names the file and line of every
   request (only those; a viewport command's shows egui's own
   `context.rs`).

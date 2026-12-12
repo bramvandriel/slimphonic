@@ -130,7 +130,7 @@ impl Rig {
     /// Clicks Send to Drum Kit and waits for its track, as the app's per-frame poll does.
     fn send_and_wait(&mut self) {
         let send = self.send();
-        self.app.send_slices_to_drum_kit(None, self.sampler, send);
+        self.app.send_slices_to_drum_kit(self.sampler, send);
         self.wait();
     }
 
@@ -433,13 +433,12 @@ fn a_send_while_the_last_one_writes_is_ignored() {
         let mut rig = Rig::tone("busy", 4);
         let tracks = rig.app.tracks.len();
         let send = rig.send();
-        rig.app
-            .send_slices_to_drum_kit(None, rig.sampler, send.clone());
+        rig.app.send_slices_to_drum_kit(rig.sampler, send.clone());
         assert_eq!(
             rig.app.status.text(),
             Some("Sending 4 slices to a Drum Kit...")
         );
-        rig.app.send_slices_to_drum_kit(None, rig.sampler, send);
+        rig.app.send_slices_to_drum_kit(rig.sampler, send);
         rig.wait();
         assert_eq!(rig.app.tracks.len(), tracks + 1);
         assert_eq!(rig.sample_files().len(), 4);

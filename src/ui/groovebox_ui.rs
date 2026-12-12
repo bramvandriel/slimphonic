@@ -1264,10 +1264,10 @@ pub(super) static PEAK_JOBS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::n
 /// Decodes `path` and buckets it, off the GUI thread (the Sampler's onset-thread shape: a
 /// pad's file is not a library clip, and the panel has no handle on the clip decode
 /// worker the app owns).
-fn start_pad_peaks(ctx: &egui::Context, path: String) -> PeaksSlot {
+fn start_pad_peaks(path: String) -> PeaksSlot {
     #[cfg(test)]
     PEAK_JOBS.lock().unwrap().push(path.clone());
-    let spawned = OneShot::spawn("groovebox-pad-peaks", Some(ctx.clone()), move || {
+    let spawned = OneShot::spawn("groovebox-pad-peaks", move || {
         audio_decode::decode_mono_or_stereo(std::path::Path::new(&path))
             .ok()
             .map(|decoded| {
@@ -1307,7 +1307,7 @@ fn pad_peaks(
     // A job started this frame is not polled until the next: a fast worker would
     // otherwise land its peaks inside the very call that spawned it.
     let slot = match ctx.data(|d| d.get_temp::<PeaksSlot>(cache_id)) {
-        None => start_pad_peaks(ctx, path),
+        None => start_pad_peaks(path),
         Some(PeaksSlot::Pending(job)) => match job.poll() {
             JobPoll::Done(found) => PeaksSlot::Done(found),
             JobPoll::Lost => PeaksSlot::Done(None),

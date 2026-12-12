@@ -20,14 +20,11 @@ use clap_abi::{
 use eframe::egui;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The longest a plugin's `request_callback` or `latency_changed` waits
-/// for the GUI to service it while idle (playback repaints every frame).
-/// Those callbacks come from `process()` on the audio thread, where
-/// `egui::Context::request_repaint` would take a lock and allocate, so they
-/// only set an attention bit and the GUI polls at this cadence while any
-/// plugin is loaded. A ready fd needs no poll: the fd waker repaints.
-pub(crate) const PLUGIN_SERVICE_INTERVAL: std::time::Duration =
-    std::time::Duration::from_millis(100);
+/// How often an idle app still draws a frame while a sandboxed plugin is hosted: its
+/// child's death or stall is found by the watch in `plugin_sandbox::Host::check`, which
+/// runs on frames (`plugin_sandbox::CHECK_INTERVAL`). Everything else a plugin asks for
+/// rings `gui_wake::wake` through `PluginReadouts::request_attention`.
+pub(crate) const SANDBOX_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Every automated parameter and the color of the first Automation track
 /// (in track order) targeting it: that track's own color or `None`.
@@ -166,15 +163,17 @@ fn wanted_indications(
 const MASTER_TRACK_NAME: &str = "Master";
 
 impl SlimphonicApp {
-    /// Whether any track or the Master chain hosts a plugin (lock-free).
-    pub(crate) fn hosts_any_plugin(&self) -> bool {
-        self.tracks
-            .iter()
-            .any(|t| !matches!(t.slot, InstrumentSlot::Empty) || !t.track.effect_slots().is_empty())
-            || self
-                .audio
-                .as_ref()
-                .is_some_and(|audio| !audio.master_effects.snapshot().is_empty())
+    /// Whether any track or the Master chain hosts a plugin that runs in a host child.
+    pub(crate) fn hosts_sandboxed_plugin(&self) -> bool {
+        self.tracks.iter().any(|t| {
+            t.track.instrument_sandboxed() || t.track.effect_slots().iter().any(|s| s.sandboxed())
+        }) || self.audio.as_ref().is_some_and(|audio| {
+            audio
+                .master_effects
+                .snapshot()
+                .iter()
+                .any(|s| s.sandboxed())
+        })
     }
 
     /// Once per frame: what each hosted plugin asked the main thread for,

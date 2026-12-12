@@ -1217,21 +1217,45 @@ fn a_plus_wholly_past_the_lane_edge_is_not_drawn_and_takes_no_click() {
 }
 
 #[test]
-fn playing_asks_for_the_motion_delay_never_now() {
+fn playing_never_asks_for_now_and_a_stopped_idle_app_with_a_plugin_asks_for_a_second() {
     // A bare app: a populated one is kept at "now" by its clips' worker replies, the editor
     // focus retry and egui carrying a slow debug frame's due repaint over.
-    let ctx = crate::fonts::context();
-    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-    app.playing = true;
-    let root = egui::ViewportId::ROOT;
-    let asked = (0..6)
-        .map(|i| {
-            let time = Some(f64::from(i) * 0.017);
-            let out = crate::app_busy_tests::frame_on(&mut app, &ctx, root, time, vec![], |_| {});
-            out.viewport_output[&root].repaint_delay
-        })
-        .last()
-        .unwrap();
-    assert!(!asked.is_zero(), "asked for now");
-    assert!(asked <= std::time::Duration::from_millis(36), "{asked:?}");
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let track = app.add_track(crate::InstrumentKind::Bus);
+        let path = crate::plugin_library::bundled_clap("slimphonic_reverb", "reverb.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled plugin scans")
+            .remove(0);
+        let handle = app.tracks[track].track.clone();
+        app.add_effect_to_chain(
+            &handle.effects,
+            &crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info)),
+        );
+        let root = egui::ViewportId::ROOT;
+        let mut time = 0.0;
+        // Twelve frames `step` apart; the stopped ones outlast the Master chart's window.
+        let mut asked = |app: &mut SlimphonicApp, playing: bool, step: f64| {
+            app.playing = playing;
+            let out = (0..12).map(|_| {
+                time += step;
+                crate::app_busy_tests::frame_on(app, &ctx, root, Some(time), vec![], |_| {})
+            });
+            out.last().unwrap().viewport_output[&root].repaint_delay
+        };
+        let playing = asked(&mut app, true, 0.017);
+        assert!(!playing.is_zero(), "asked for now");
+        assert!(
+            playing <= std::time::Duration::from_millis(36),
+            "{playing:?}"
+        );
+        let stopped = asked(&mut app, false, 0.5);
+        // The MIDI port poll's 1 s (`midi::POLL_SECS_IDLE`) less egui's predicted frame is
+        // the shortest ask left.
+        assert!(
+            stopped >= std::time::Duration::from_millis(950),
+            "{stopped:?}"
+        );
+    });
 }

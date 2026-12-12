@@ -1016,14 +1016,16 @@ impl SlimphonicApp {
             ctx.request_repaint();
         }
 
-        // Smooth repaints while any meter is lit; otherwise a slow cadence,
-        // since the Master chart keeps scrolling regardless.
-        let repaint_after = if frame.any_vu_signal {
-            std::time::Duration::from_millis(33)
-        } else {
-            std::time::Duration::from_millis(150)
-        };
-        ctx.request_repaint_after(repaint_after);
+        // Frames while a meter is lit and while the Master chart's window still holds what it
+        // drew; a lit level wakes the app again (`gui_wake`).
+        if frame.any_vu_signal {
+            self.tracks_view.meter_lit_at = self.ui_time;
+        }
+        if self.ui_time - self.tracks_view.meter_lit_at
+            <= crate::ui::widgets::LOUDNESS_CHART_WINDOW_SECONDS
+        {
+            crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Live);
+        }
     }
 
     /// A carried effect (`DragPayload::EffectSlot`) over a strip or Master's

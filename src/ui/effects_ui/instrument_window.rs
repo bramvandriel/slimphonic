@@ -905,9 +905,7 @@ impl SlimphonicApp {
                 InstrumentWindowAction::AppStep(step) => self.step_window_app_undo(id, step),
                 InstrumentWindowAction::Slice(action) => self.apply_slice_action(id, action),
                 InstrumentWindowAction::SliceClip(source) => self.slices_to_midi_clip(id, &source),
-                InstrumentWindowAction::SendToKit(send) => {
-                    self.send_slices_to_drum_kit(Some(ctx), id, send)
-                }
+                InstrumentWindowAction::SendToKit(send) => self.send_slices_to_drum_kit(id, send),
                 InstrumentWindowAction::Groovebox(out) => self.apply_groovebox_output(id, out),
                 InstrumentWindowAction::Closed => {
                     self.commit_typed_name(EditorWindow::Instrument(id))

@@ -433,7 +433,7 @@ impl WebCatalog {
     /// Once per run, from the first frame: probes each quarantined file in a child process
     /// off the GUI thread, so a file that loads cleanly now is released (`poll_recheck`).
     /// Never in a smoke run or without a settings folder (`scan_quarantine`).
-    pub(crate) fn start_recheck(&mut self, ctx: &eframe::egui::Context, smoke: bool) {
+    pub(crate) fn start_recheck(&mut self, smoke: bool) {
         if std::mem::replace(&mut self.recheck_started, true) {
             return;
         }
@@ -447,7 +447,7 @@ impl WebCatalog {
         if files.is_empty() || scan_quarantine(smoke).is_none() {
             return;
         }
-        let job = OneShot::spawn("quarantine-recheck", Some(ctx.clone()), move || {
+        let job = OneShot::spawn("quarantine-recheck", move || {
             files
                 .into_iter()
                 .map(|f| {
@@ -1457,9 +1457,9 @@ impl SlimphonicApp {
     }
 
     /// Once, from the first frame: starts the re-check of the quarantined files.
-    pub(crate) fn start_quarantine_recheck(&mut self, ctx: &egui::Context) {
+    pub(crate) fn start_quarantine_recheck(&mut self) {
         self.web_catalog
-            .start_recheck(ctx, crate::app_smoke::requested());
+            .start_recheck(crate::app_smoke::requested());
     }
 
     /// "Try again" on a quarantined entry: forgets the marker and rescans, which arms the

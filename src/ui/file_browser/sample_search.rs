@@ -4,7 +4,6 @@
 use super::sample_libraries::read_dir_listing;
 use super::{rank_matches, Path, PathBuf};
 use crate::one_shot::{JobPoll, OneShot};
-use eframe::egui;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,7 +49,7 @@ struct LibraryIndex {
 
 impl LibraryIndex {
     /// Takes a finished build and starts the next one when asked for or needed.
-    fn advance(&mut self, ctx: &egui::Context, root: &Path) {
+    fn advance(&mut self, root: &Path) {
         if let Some(job) = &self.building {
             match job.poll() {
                 JobPoll::Pending => return,
@@ -66,7 +65,7 @@ impl LibraryIndex {
         if self.stale || self.files.is_none() {
             self.stale = false;
             let root = root.to_path_buf();
-            match OneShot::spawn("sample-index", Some(ctx.clone()), move || scan(&root)) {
+            match OneShot::spawn("sample-index", move || scan(&root)) {
                 Ok(job) => self.building = Some(job),
                 Err(why) => {
                     eprintln!("{why}");
@@ -116,18 +115,18 @@ pub(crate) struct SampleSearch {
 
 impl SampleSearch {
     /// Starts `root`'s index if it has none (a library just added).
-    pub(crate) fn index(&mut self, ctx: &egui::Context, root: &Path) {
+    pub(crate) fn index(&mut self, root: &Path) {
         self.libraries
             .entry(root.to_path_buf())
             .or_default()
-            .advance(ctx, root);
+            .advance(root);
     }
 
     /// The ranked files under `root` matching `query`; the memo answers when neither the query
     /// nor the index moved.
-    pub(crate) fn search(&mut self, ctx: &egui::Context, root: &Path, query: &str) -> SearchResult {
+    pub(crate) fn search(&mut self, root: &Path, query: &str) -> SearchResult {
         let library = self.libraries.entry(root.to_path_buf()).or_default();
-        library.advance(ctx, root);
+        library.advance(root);
         let Some(files) = library.files.clone() else {
             return SearchResult::Indexing;
         };

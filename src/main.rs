@@ -106,6 +106,7 @@ mod export_pipeline;
 mod fd_waker;
 mod file_kind;
 mod grid_assist;
+mod gui_wake;
 mod hardware_latency;
 mod headless_frame;
 mod instrument;
@@ -2269,7 +2270,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_input_sources();
         self.poll_pending_input_connects();
         self.poll_kit_sends();
-        self.start_quarantine_recheck(ctx);
+        self.start_quarantine_recheck();
         self.poll_web_catalog();
         self.poll_priority_raise();
         self.update_listening(ctx);
@@ -2293,8 +2294,8 @@ impl eframe::App for SlimphonicApp {
         self.drain_plugin_log();
         self.refresh_inherited_colors();
         self.sync_plugin_track_info();
-        if self.hosts_any_plugin() {
-            ctx.request_repaint_after(app_plugin_host::PLUGIN_SERVICE_INTERVAL);
+        if self.hosts_sandboxed_plugin() {
+            ctx.request_repaint_after(app_plugin_host::SANDBOX_WATCH_INTERVAL);
         }
         // Before the resolvers and the lane drawing, which read the renders.
         self.refresh_generated_automation();
@@ -3211,6 +3212,7 @@ fn main() -> eframe::Result<()> {
                 embedded_gui::map_main_window_without_focus();
             }
             fd_waker::set_repaint_context(&cc.egui_ctx);
+            gui_wake::start(cc.egui_ctx.clone());
             // The DAW has one look. Pinned before any style is set: on "follow the system" a
             // desktop switch to light would move egui to its other, untouched style.
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);

@@ -180,7 +180,7 @@ fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
             ),
             (
                 "Send to Drum Kit",
-                Box::new(move |a| a.send_slices_to_drum_kit(None, track, send.clone())),
+                Box::new(move |a| a.send_slices_to_drum_kit(track, send.clone())),
             ),
         ];
         let mut failed = Vec::new();

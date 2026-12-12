@@ -45,6 +45,9 @@ pub(crate) struct TracksView {
     /// The take row switched on with its speaker: its clips play on top of the lane's others
     /// (`publish_clip_schedules`). At most one for the whole app. Not saved, no undo step.
     pub(crate) heard_take: Option<HeardTake>,
+    /// `ui_time` of the Mixer's last frame with a lit meter: the Master chart scrolls for its
+    /// window after it, then the Mixer stops asking for frames.
+    pub(crate) meter_lit_at: f64,
 }
 
 /// A track's clips (by instance id, so a trim or a copy keeps them) heard on top.
@@ -90,6 +93,7 @@ impl TracksView {
             ab: Default::default(),
             take_range: None,
             heard_take: None,
+            meter_lit_at: f64::NEG_INFINITY,
         }
     }
 }

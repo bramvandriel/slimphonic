@@ -336,7 +336,7 @@ impl SlimphonicApp {
         }
         let backend = self.input_backend();
         self.input_sources_rx =
-            OneShot::spawn("audio-input-list", None, move || backend.list_sources()).ok();
+            OneShot::spawn("audio-input-list", move || backend.list_sources()).ok();
     }
 
     /// Drains a finished listing into `input_sources`; called once per
@@ -837,7 +837,7 @@ impl SlimphonicApp {
     ) {
         let backend = self.input_backend();
         let backend_name = self.audio.as_ref().map(|a| a.backend_name());
-        let spawned = OneShot::spawn("audio-input-connect", None, move || {
+        let spawned = OneShot::spawn("audio-input-connect", move || {
             let mut result = backend.open(&pick, output_rate);
             let mut note = None;
             let mut opened_id = pick.source_id.clone();
@@ -928,7 +928,7 @@ impl SlimphonicApp {
     fn spawn_gain_work(&mut self, source_id: String, description: String, job: GainJob) {
         let backend = self.input_backend();
         let name = description.clone();
-        let spawned = OneShot::spawn("audio-input-gain", None, move || {
+        let spawned = OneShot::spawn("audio-input-gain", move || {
             run_gain_job(&*backend, &source_id, &description, &name, job)
         });
         if let Ok(work) = spawned {

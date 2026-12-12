@@ -811,7 +811,7 @@ fn start_detect(cache: &mut WaveformCache, handle: &InstrumentHandle) {
         })
         .collect();
     let rate = asset.sample_rate;
-    cache.detect = OneShot::spawn("sampler-detect", None, move || {
+    cache.detect = OneShot::spawn("sampler-detect", move || {
         pitch_detect::detect_root(&mono, rate)
     })
     .ok();

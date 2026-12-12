@@ -1154,8 +1154,7 @@ impl SlimphonicApp {
                         sent_ns: measurement.ping.sent_ns(),
                         rate,
                     };
-                    let Ok(job) = OneShot::spawn("latency-measure", None, move || worker.run())
-                    else {
+                    let Ok(job) = OneShot::spawn("latency-measure", move || worker.run()) else {
                         self.end_latency_measurement("Latency measurement failed");
                         return;
                     };
