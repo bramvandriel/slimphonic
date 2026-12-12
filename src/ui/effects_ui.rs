@@ -49,8 +49,7 @@ use crate::{
 };
 
 pub(crate) use chain_pane::{
-    dynamics_face, effects_pane_height, face_with_centred_knobs, face_with_knobs,
-    instrument_editor_view,
+    dynamics_face, effects_pane_height, face_with_knobs, instrument_editor_view,
 };
 pub(crate) use control_layout::{control_layout, effect_knob_formats};
 #[cfg(test)]

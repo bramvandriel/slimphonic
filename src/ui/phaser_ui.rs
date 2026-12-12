@@ -217,7 +217,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let salt = Arc::as_ptr(slot) as usize;
     let square =
         |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
-    face_with_knobs(ui, salt, &slot.controls, square, FACE_KNOBS);
+    face_with_knobs(ui, salt, &slot.controls, square, FACE_KNOBS, |_| false);
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::effects_ui::face_with_centred_knobs;
+use super::effects_ui::face_with_knobs;
 use super::panel_probe::{
     invisible_probe, probe_controls_from, probe_effect_slot, PerScale, SafetyMargin, PROBE_SALT,
 };
@@ -180,7 +180,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         draw_scope(&mut inner, slot, salt, side.y);
     };
-    face_with_centred_knobs(ui, salt, &slot.controls, square, knobs, centred);
+    face_with_knobs(ui, salt, &slot.controls, square, knobs, centred);
 }
 
 /// One knob row of a pane: the param it drives, how it reads and draws.

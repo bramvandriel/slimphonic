@@ -142,7 +142,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, samp
             readouts::draw_scope(ui, rect, &shared.lock_ignore_poison());
         }
     };
-    face_with_knobs(ui, salt, c, square, knobs);
+    face_with_knobs(ui, salt, c, square, knobs, |_| false);
 }
 
 /// Both pans read "Pan": the mode pane's title says which.

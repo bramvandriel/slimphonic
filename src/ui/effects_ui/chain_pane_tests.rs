@@ -1125,9 +1125,9 @@ mod face_slot {
             crate::BUNDLED_TRANSIENT_SHAPER_ID,
             controls,
         );
-        let (ctx, labels) = (crate::fonts::context(), ["TRN", "TAI", "SNS", "OUT", "DRV"]);
+        let (ctx, labels) = (crate::fonts::context(), ["TRN", "TAI", "SNS", "OUT"]);
         let shapes = frame(&ctx, &slot, &mut None, vec![]);
-        assert_square_and_labels(&ctx, &shapes, &labels[..4], &labels);
+        assert_square_and_labels(&ctx, &shapes, &labels, &labels);
         control(&slot, "Transient gain").value.set(50.0);
         let arcs = |s: &[egui::Shape]| arc_count(s, ACCENT);
         assert_eq!(

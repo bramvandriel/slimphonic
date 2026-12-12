@@ -212,20 +212,10 @@ fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
 const FACE_GRAPH_MAX_SIDE: f32 = 95.0;
 
 /// A face's body: `square` draws the graph (given its side), then a column of knobs, each a
-/// three-letter label and a `KnobSize::S` knob at the standard rows' height, a pan from its centre.
-/// `knobs` are (parameter, label, format); a parameter `controls` lacks is left out.
+/// three-letter label and a `KnobSize::S` knob at the standard rows' height; a pan, or a parameter
+/// `centred` names, draws from the centre. `knobs` are (parameter, label, format); a parameter
+/// `controls` lacks is left out.
 pub(crate) fn face_with_knobs<'a>(
-    ui: &mut egui::Ui,
-    salt: usize,
-    controls: &[effects::EffectControl],
-    square: impl FnOnce(&mut egui::Ui, egui::Vec2),
-    knobs: impl IntoIterator<Item = (&'a str, &'a str, KnobFormat)>,
-) {
-    face_with_centred_knobs(ui, salt, controls, square, knobs, |_| false);
-}
-
-/// [`face_with_knobs`] where `centred` names the parameters (besides pans) drawn from the centre.
-pub(crate) fn face_with_centred_knobs<'a>(
     ui: &mut egui::Ui,
     salt: usize,
     controls: &[effects::EffectControl],
@@ -283,7 +273,14 @@ pub(crate) fn dynamics_face<'a>(
             dynamics_graph(ui, slot, salt, &graph);
         }
     };
-    face_with_knobs(ui, salt, &slot.controls, square, knobs.iter().copied());
+    face_with_knobs(
+        ui,
+        salt,
+        &slot.controls,
+        square,
+        knobs.iter().copied(),
+        |_| false,
+    );
 }
 
 /// `ui.horizontal` drawn 1 px higher that takes the room of the unraised row, so the rule
