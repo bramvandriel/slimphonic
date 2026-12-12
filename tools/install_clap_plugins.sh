@@ -39,6 +39,7 @@ PLUGINS=(
   "slimphonic_arpeggiatore:libslimphonic_arpeggiatore.so:arpeggiatore.clap"
   "slimphonic_chorus:libslimphonic_chorus.so:chorus.clap"
   "slimphonic_compressor:libslimphonic_compressor.so:compressor.clap"
+  "slimphonic_deesser:libslimphonic_deesser.so:deesser.clap"
   "slimphonic_delay:libslimphonic_delay.so:delay.clap"
   "slimphonic_drumkit:libslimphonic_drumkit.so:drumkit.clap"
   "slimphonic_flanger:libslimphonic_flanger.so:flanger.clap"

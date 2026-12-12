@@ -744,6 +744,7 @@ fn bench_clap_host() {
         ("slimphonic_chorus", "chorus.clap"),
         ("slimphonic_flanger", "flanger.clap"),
         ("slimphonic_phaser", "phaser.clap"),
+        ("slimphonic_deesser", "deesser.clap"),
         ("slimphonic_delay", "delay.clap"),
         ("slimphonic_reverb", "reverb.clap"),
         ("slimphonic_wummsgeber", "wummsgeber.clap"),

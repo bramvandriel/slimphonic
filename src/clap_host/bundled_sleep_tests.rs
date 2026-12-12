@@ -93,6 +93,8 @@ fn bundled_effects_sleep_when_idle_unless_they_must_run() {
         ("slimphonic_flanger", "flanger.clap", Some(6.0)),
         // The default's tail is 0.15 s.
         ("slimphonic_phaser", "phaser.clap", Some(2.0)),
+        // CONTINUE_IF_NOT_QUIET once the gain is at rest (the 15 ms release).
+        ("slimphonic_deesser", "deesser.clap", Some(2.0)),
         // Idle (no key held, no linger counting) it answers CONTINUE_IF_NOT_QUIET: a second of
         // quiet input and output, the shifter's delay included.
         ("slimphonic_zuiver", "zuiver.clap", Some(3.0)),

@@ -29,6 +29,7 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         bundled("slimphonic_chorus", "chorus.clap"),
         bundled("slimphonic_flanger", "flanger.clap"),
         bundled("slimphonic_phaser", "phaser.clap"),
+        bundled("slimphonic_deesser", "deesser.clap"),
         bundled("slimphonic_zuiver", "zuiver.clap"),
     ];
     for info in cases {

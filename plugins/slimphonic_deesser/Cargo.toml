@@ -1,0 +1,28 @@
+[package]
+name = "slimphonic_deesser"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A CLAP plugin: a C ABI shared object the host dlopens and looks up
+# `clap_entry` in. The built .clap binary is committed; see src/lib.rs.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clap_abi = { path = "../../crates/clap_abi" }
+clap_plugin_support = { path = "../../crates/clap_plugin_support" }
+deesser = { path = "../../crates/deesser" }
+
+[dev-dependencies]
+alloc_counter = { path = "../../crates/alloc_counter" }
+clap_test_host = { path = "../../crates/clap_test_host" }
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+
+# Standalone workspace root: not part of the main binary's build.
+[workspace]

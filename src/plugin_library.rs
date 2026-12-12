@@ -347,6 +347,11 @@ pub(crate) const BUNDLED: &[BundledPlugin] = &[
         id: "com.slimphonic.compressor",
     },
     BundledPlugin {
+        dir: "slimphonic_deesser",
+        file: "deesser.clap",
+        id: "com.slimphonic.deesser",
+    },
+    BundledPlugin {
         dir: "slimphonic_delay",
         file: "delay.clap",
         id: "com.slimphonic.delay",
