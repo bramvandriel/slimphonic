@@ -1021,6 +1021,7 @@ mod face_slot {
                 });
                 for (i, k) in knobs.iter().enumerate() {
                     assert!(k.left() > graph.right(), "right of the graph");
+                    assert!(k.right() <= slot_rect(&ctx).right(), "inside the slot");
                     assert_eq!(k.center().x, knobs[0].center().x, "one column");
                     assert!((k.center().y - knobs[0].center().y - i as f32 * pitch).abs() < 0.5);
                 }

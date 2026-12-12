@@ -570,8 +570,6 @@ pub(crate) struct PaneOptions {
     pub fold_key: Option<&'static str>,
     /// The heading in the DAW accent: something in the pane is switched on (Output's Listen).
     pub lit: bool,
-    /// Inactive only looks inactive: the content still takes input (no cover).
-    pub takes_input_when_inactive: bool,
 }
 
 /// Whether the foldable pane keyed `key` (its title, or [`PaneOptions::fold_key`]) is open, as
@@ -585,6 +583,11 @@ pub(crate) fn pane_is_open(ui: &egui::Ui, key: &str) -> bool {
 /// A foldable pane's heading: the triangle's lead room at the left.
 const PANE_FOLD_LEAD: f32 = 14.0;
 
+/// The switch is at most as tall as the heading text, so it never makes the heading taller.
+fn pane_switch_side(ui: &egui::Ui) -> f32 {
+    (ui.text_style_height(&egui::TextStyle::Body) + 2.0).min(ui.spacing().interact_size.y)
+}
+
 /// The one titled pane every wrapper goes through. A foldable pane
 /// ([`PaneOptions::foldable`]) has a disclosure triangle at the left of its heading, and a click
 /// anywhere on the heading row folds it to the heading alone. Its fold state lives in egui
@@ -592,52 +595,14 @@ const PANE_FOLD_LEAD: f32 = 14.0;
 /// (or [`PaneOptions::fold_key`]), for the run of the app. A panel draws a foldable pane under a fixed `ui.push_id("<name>", ..)`
 /// with its plugin instance: an automatic id shifts when the layout above changes. Returns the pane's rect, the switch's response and the contents'
 /// result, `None` while folded (the closure does not run: a caller skips the other panes of
-/// a folded row on `ret.is_none()`). Fold stacked panes, or whole rows, never one pane
-/// beside panes that stay open.
+/// a folded row on `ret.is_none()`). Fold stacked panes, or whole rows, never one pane beside
+/// panes that stay open.
 pub(crate) fn titled_pane_with<R>(
     ui: &mut egui::Ui,
     title: &str,
     options: PaneOptions,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, Option<egui::Response>, Option<R>) {
-    titled_pane_headed(
-        ui,
-        title,
-        options,
-        |ui, heading, pane| {
-            options.switch.map(|on| {
-                let side = pane_switch_side(ui);
-                let center = egui::pos2(
-                    pane.max.x - PANE_RIGHT_MARGIN - side / 2.0,
-                    heading.center().y,
-                );
-                let at = egui::Rect::from_center_size(center, egui::vec2(side, side));
-                // A child, not `ui.put`: put advances the parent's cursor to the
-                // switch, pulling the next pane in a row back over this one.
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
-                child.spacing_mut().interact_size.y = side;
-                super::power_toggle(&mut child, on)
-            })
-        },
-        add_contents,
-    )
-}
-
-/// The switch is at most as tall as the heading text, so it never makes the heading taller.
-fn pane_switch_side(ui: &egui::Ui) -> f32 {
-    (ui.text_style_height(&egui::TextStyle::Body) + 2.0).min(ui.spacing().interact_size.y)
-}
-
-/// [`titled_pane_with`] whose heading row ends in whatever `header` draws, given the outer
-/// `ui`, the heading text's rect and the pane's rect (a child `Ui`, never `ui.put`; see the
-/// switch above). The returned value is `header`'s.
-pub(crate) fn titled_pane_headed<R, H>(
-    ui: &mut egui::Ui,
-    title: &str,
-    options: PaneOptions,
-    header: impl FnOnce(&mut egui::Ui, egui::Rect, egui::Rect) -> H,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> (egui::Rect, H, Option<R>) {
     let PaneOptions {
         min_height,
         fixed_width,
@@ -647,7 +612,6 @@ pub(crate) fn titled_pane_headed<R, H>(
         folded_title,
         fold_key,
         lit,
-        takes_input_when_inactive,
     } = options;
     let fold_key = fold_key.unwrap_or(title);
     let fold_id = ui.make_persistent_id(("pane_fold", fold_key));
@@ -666,7 +630,7 @@ pub(crate) fn titled_pane_headed<R, H>(
         fixed_width,
         |ui| {
             ui.vertical(|ui| {
-                super::widget_state_scope_covering(ui, state, !takes_input_when_inactive, |ui| {
+                super::widget_state_scope(ui, state, |ui| {
                     // So `ui.min_rect().width()` is the content width in a
                     // fixed-width pane too, for content that spans it.
                     if fixed_width.is_some() {
@@ -686,10 +650,6 @@ pub(crate) fn titled_pane_headed<R, H>(
                             super::WidgetState::active_if(on),
                             add_contents,
                         ))
-                    } else if takes_input_when_inactive {
-                        // Greyed visuals, active state: the controls work as on a bypassed
-                        // generic slot.
-                        Some(super::with_state_active(|| add_contents(ui)))
                     } else {
                         Some(add_contents(ui))
                     };
@@ -699,7 +659,18 @@ pub(crate) fn titled_pane_headed<R, H>(
             .inner
         },
     );
-    let switch = header(ui, heading.text, rect);
+    let switch = switch_on.map(|on| {
+        let center = egui::pos2(
+            rect.max.x - PANE_RIGHT_MARGIN - side / 2.0,
+            heading.text.center().y,
+        );
+        let at = egui::Rect::from_center_size(center, egui::vec2(side, side));
+        // A child, not `ui.put`: put advances the parent's cursor to the
+        // switch, pulling the next pane in a row back over this one.
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
+        child.spacing_mut().interact_size.y = side;
+        super::power_toggle(&mut child, on)
+    });
     if foldable {
         let row = egui::Rect::from_min_max(
             egui::pos2(heading.left, heading.text.top()),
@@ -877,29 +848,6 @@ mod titled_pane_tests {
             });
         });
         (out.shapes, ctx.global_style().visuals.selection.bg_fill)
-    }
-
-    /// An inactive pane whose content takes input keeps the greyed look but its content reads
-    /// the state as Active (knob menus, pill hover), where an ordinary inactive pane does not.
-    #[test]
-    fn an_uncovered_inactive_pane_reads_active_in_its_content() {
-        for (takes_input, content_state) in [
-            (false, super::super::WidgetState::Inactive),
-            (true, super::super::WidgetState::Active),
-        ] {
-            let mut seen = None;
-            let options = PaneOptions {
-                state: super::super::WidgetState::Inactive,
-                takes_input_when_inactive: takes_input,
-                ..Default::default()
-            };
-            shapes_of(|ui| {
-                titled_pane_with(ui, "Space", options, |_| {
-                    seen = Some(super::super::WidgetState::current());
-                });
-            });
-            assert_eq!(seen, Some(content_state), "takes input: {takes_input}");
-        }
     }
 
     /// The bug this widget fixes: in a content-sized pane, a rule as wide

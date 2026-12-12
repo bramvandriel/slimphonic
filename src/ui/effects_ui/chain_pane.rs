@@ -160,7 +160,7 @@ fn chain_row_width(ui: &egui::Ui, slots: &[Arc<effects::EffectSlot>]) -> f32 {
 }
 
 /// The group frame's margin and stroke around the generic box's inner size.
-pub(super) fn slot_frame_margin(style: &egui::Style) -> egui::Vec2 {
+fn slot_frame_margin(style: &egui::Style) -> egui::Vec2 {
     egui::Frame::group(style).total_margin().sum()
 }
 
