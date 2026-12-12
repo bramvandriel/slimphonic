@@ -1,6 +1,7 @@
 //! Slim Phaser's editor panel, the Flanger's way: one row of three panes in signal order, Sweep
 //! (the response graph with one handle, Centre and Feedback, and the Stages bar under it, over
-//! Depth, Width and Rate with Free/Sync), Notches (Centre, Feedback) and Out (Mix). The graph
+//! Depth, Env and Rate with Free/Sync), Notches (Centre, Feedback, the Clean / Vintage Style
+//! pills) and Out (Width, Mix). The graph
 //! draws `phaser::response` at the frequency the plugin reports (`PluginReadouts::sweep`, Hz
 //! here; Centre without it), so the picture and the sound agree.
 
@@ -15,7 +16,7 @@ use super::chorus_ui::rate_look;
 use super::effects_ui::face_with_knobs;
 use super::flanger_ui::{
     curve_point, draw_row_pane, draw_sweep_pane, feedback_y, handle_edit, knob_row, live_sweep,
-    ENV_RELEASE_FORMAT, GRAPH_HEIGHT, GRAPH_RATE, PIXELS_PER_POINT,
+    style_pills, style_pills_width, ENV_RELEASE_FORMAT, GRAPH_HEIGHT, GRAPH_RATE, PIXELS_PER_POINT,
 };
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::parametric_eq_ui::{freq_to_x, x_to_freq};
@@ -35,6 +36,9 @@ const MIX_HELP: &str = "phaser.mix";
 const GRAPH_HELP: &str = "phaser.graph";
 const ENV_HELP: &str = "phaser.env";
 const ENV_RELEASE_HELP: &str = "phaser.env_release";
+const STYLE_HELP: &str = "phaser.style";
+/// The Style pills, in the plugin's order.
+const STYLE_LABELS: [&str; 2] = ["Clean", "Vintage"];
 
 const CENTRE_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 0,
@@ -57,7 +61,7 @@ fn graph_points(
     live_hz: f32,
     stages: usize,
     feedback: f32,
-    mix: f32,
+    (mix, style): (f32, phaser::Style),
     rect: egui::Rect,
 ) -> Vec<egui::Pos2> {
     let steps = (rect.width() / PIXELS_PER_POINT).max(2.0) as usize;
@@ -67,7 +71,7 @@ fn graph_points(
             curve_point(
                 rect,
                 f,
-                phaser::response(live_hz, stages, feedback, GRAPH_RATE, f, mix),
+                phaser::response(live_hz, stages, feedback, GRAPH_RATE, f, mix, style),
             )
         })
         .collect()
@@ -95,13 +99,19 @@ fn draw_graph(
     live_hz: Option<f32>,
     size: egui::Vec2,
 ) {
-    let (Some(centre), Some(feedback), Some(stages), Some(mix)) = (
+    let (Some(centre), Some(feedback), Some(stages), Some(mix), Some(style)) = (
         find(c, "Centre"),
         find(c, "Feedback"),
         find(c, "Stages"),
         find(c, "Mix"),
+        find(c, "Style"),
     ) else {
         return;
+    };
+    let style = if style.value.get() >= 0.5 {
+        phaser::Style::Vintage
+    } else {
+        phaser::Style::Clean
     };
     response_graph(
         ui,
@@ -114,7 +124,7 @@ fn draw_graph(
                 live_hz.unwrap_or(centre.value.get()),
                 2 * (stages.value.get().round() as usize + 1),
                 feedback.value.get() / 100.0,
-                mix.value.get() / 100.0,
+                (mix.value.get() / 100.0, style),
                 rect,
             )
         },
@@ -145,6 +155,7 @@ fn draw_notches_pane(
     min_height: f32,
 ) -> egui::Rect {
     let labels = (&["Centre", "Feedback"][..], 0.0);
+    let labels = (labels.0, style_pills_width(ui, &STYLE_LABELS));
     draw_row_pane(ui, "Notches", labels, min_height, |ui, row| {
         let centre = ("Centre", (salt, "centre"), CENTRE_FORMAT, CENTRE_HELP);
         knob_row(ui, c, row, centre);
@@ -155,6 +166,7 @@ fn draw_notches_pane(
             FEEDBACK_HELP,
         );
         knob_row(ui, c, row, feedback);
+        style_pills(ui, c, (&STYLE_LABELS, STYLE_HELP), row);
     })
 }
 
@@ -164,7 +176,10 @@ fn draw_out_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    draw_row_pane(ui, "Out", (&["Mix"], 0.0), min_height, |ui, row| {
+    let labels = (&["Width", "Mix"][..], 0.0);
+    draw_row_pane(ui, "Out", labels, min_height, |ui, row| {
+        let width = ("Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP);
+        knob_row(ui, c, row, width);
         knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
     })
 }
@@ -179,10 +194,7 @@ fn draw_pane(
 ) -> egui::Rect {
     match pane {
         Pane::Sweep => {
-            let first = [
-                ("Depth", "depth", PERCENT_FORMAT, DEPTH_HELP),
-                ("Width", "width", PERCENT_FORMAT, WIDTH_HELP),
-            ];
+            let first = [("Depth", "depth", PERCENT_FORMAT, DEPTH_HELP)];
             let second = [
                 ("Env", "env", PERCENT_FORMAT, ENV_HELP),
                 (
@@ -269,6 +281,7 @@ pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
         ("Mix", 0.0, 100.0, 100.0),
         ("Env", -100.0, 100.0, 0.0),
         ("Env release", 20.0, 2000.0, 250.0),
+        ("Style", 0.0, 1.0, 0.0),
     ])
 }
 

@@ -25,7 +25,7 @@ fn value(c: &[effects::EffectControl], name: &str) -> f32 {
 /// The deepest notch below 1 kHz of the curve at `live_hz` (4 stages, Feedback 0.35), in Hz.
 fn first_notch_hz(live_hz: f32) -> f32 {
     let rect = graph_rect();
-    graph_points(live_hz, 4, 0.35, 1.0, rect)
+    graph_points(live_hz, 4, 0.35, (1.0, phaser::Style::Clean), rect)
         .into_iter()
         .map(|p| (x_to_freq(p.x, rect), p.y))
         .filter(|(f, _)| *f < 1000.0)
@@ -54,6 +54,8 @@ fn the_panel_names_every_pane_and_control() {
         "Mix",
         "Env",
         "Env release",
+        "Clean",
+        "Vintage",
     ] {
         assert!(texts.iter().any(|t| t == label), "{label} in {texts:?}");
     }
@@ -142,6 +144,14 @@ fn tapered_knobs_match_the_panel() {
 }
 
 #[test]
+fn the_style_pills_pick_one_and_undo_as_one_step() {
+    let c = probe_controls();
+    crate::ui::panel_probe::assert_style_pills_pick_one_and_undo(&c, ("Clean", "Vintage"), |ui| {
+        draw_panel_contents(ui, &c, 1, None);
+    });
+}
+
+#[test]
 fn the_probe_matches_the_bundled_plugin() {
     crate::ui::panel_probe::assert_probe_matches_bundled_plugin("Slim Phaser", &probe_controls());
 }
@@ -153,7 +163,7 @@ fn every_heading_rule_fits_and_every_pill_is_borderless() {
         draw_panel_contents(ui, &controls, 1, None);
     });
     assert_eq!(rules, 3, "the three pane titles");
-    crate::ui::panel_probe::assert_pills_are_borderless(2, |ui| {
+    crate::ui::panel_probe::assert_pills_are_borderless(4, |ui| {
         draw_panel_contents(ui, &controls, 1, None);
     });
 }

@@ -531,6 +531,44 @@ pub(crate) fn drag_through_undo(
     }
 }
 
+/// A panel's two Style pills over `c` (its `Style` control): a click on each picks it, and one
+/// undo step goes back to the first pick. `draw` is the panel's contents at 1.0 scale.
+#[cfg(test)]
+pub(crate) fn assert_style_pills_pick_one_and_undo(
+    c: &[effects::EffectControl],
+    (first, second): (&str, &str),
+    draw: impl Fn(&mut egui::Ui),
+) {
+    let ctx = crate::fonts::context();
+    let mut undo = crate::param_undo::ParamUndo::default();
+    undo.bind(c);
+    let frame = |events| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 400.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| draw(ui));
+        })
+        .shapes
+    };
+    let style = effects::find_control(c, "Style").unwrap();
+    let style = || style.value.get();
+    let shapes = frame(vec![]);
+    for (label, want) in [(second, 1.0), (first, 0.0)] {
+        let at = find_text(&shapes, label).unwrap().center();
+        drag_through_undo(c, &mut undo, (at, egui::Vec2::ZERO), |events| {
+            frame(events);
+            egui::Rect::NOTHING
+        });
+        assert_eq!(style(), want, "{label}");
+    }
+    assert!(undo.undo(c, None));
+    assert_eq!(style(), 1.0, "one step back to {second}");
+}
+
 /// A right-click at `at`, a `frame` per event.
 #[cfg(test)]
 pub(crate) fn secondary_click(

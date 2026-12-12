@@ -20,7 +20,7 @@ use clap_plugin_support::{
     PluginParams, PluginRender, PluginTail, RenderMode, SegmentWalker, SleepGap, TailCell,
 };
 use note_values::{Length, CHORUS, CHORUS_LABELS};
-use phaser::{Phaser, PhaserSettings, CELL};
+use phaser::{Phaser, PhaserSettings, Style, CELL};
 use std::ffi::{c_char, c_void, CStr};
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -41,7 +41,11 @@ const PARAM_WIDTH: u32 = 7;
 const PARAM_MIX: u32 = 8;
 const PARAM_ENV: u32 = 9;
 const PARAM_ENV_RELEASE: u32 = 10;
-const PARAM_COUNT: u32 = 11;
+const PARAM_STYLE: u32 = 11;
+const PARAM_COUNT: u32 = 12;
+
+/// Style's choices, in `phaser::Style` order.
+const STYLE_LABELS: &[&str] = &["Clean", "Vintage"];
 
 /// Default "1 bar".
 const DEFAULT_DIVISION: usize = 2;
@@ -62,6 +66,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
     ParamSpec::new("Env", -100.0, 100.0, 0.0),
     ParamSpec::new("Env release", 20.0, 2000.0, 250.0),
+    ParamSpec::choice("Style", STYLE_LABELS, 0),
 ];
 
 /// What both threads touch: atomics only.
@@ -191,6 +196,11 @@ impl AudioState {
             mix: p(PARAM_MIX) / 100.0,
             env: p(PARAM_ENV) / 100.0,
             env_release_ms: p(PARAM_ENV_RELEASE),
+            style: if p(PARAM_STYLE) >= 0.5 {
+                Style::Vintage
+            } else {
+                Style::Clean
+            },
         });
         let locked = sync && self.transport.playing && self.transport.song_pos_beats.is_some();
         if !locked {

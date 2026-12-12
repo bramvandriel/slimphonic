@@ -134,6 +134,20 @@ fn triangle(cycles: f64) -> f32 {
     4.0 * ((cycles.rem_euclid(1.0) - 0.5).abs() as f32) - 1.0
 }
 
+/// The triangle of [`triangle`] with its fall (1 to -1) taking the fraction `skew` of the cycle;
+/// 0.5 is exactly [`triangle`].
+fn skewed(cycles: f64, skew: f32) -> f32 {
+    if skew == 0.5 {
+        return triangle(cycles);
+    }
+    let (p, s) = (cycles.rem_euclid(1.0) as f32, skew);
+    if p < s {
+        1.0 - 2.0 * p / s
+    } else {
+        2.0 * (p - s) / (1.0 - s) - 1.0
+    }
+}
+
 /// One cell of a [`LogSweep`]: the glided Depth, the swing's scale and the two channels' triangles.
 pub struct Cell {
     pub depth: f32,
@@ -154,6 +168,8 @@ pub struct LogSweep {
     depth: OnePoleSmoother,
     width: OnePoleSmoother,
     scale: OnePoleSmoother,
+    /// How much of the cycle the fall takes ([`skewed`]); 0.5 until [`Self::set_skew`].
+    skew: OnePoleSmoother,
     /// Env in -1..1, glided like Depth, and the input's level.
     env: OnePoleSmoother,
     follower: Follower,
@@ -181,6 +197,7 @@ impl LogSweep {
             depth: glide(depth),
             width: glide(width),
             scale: glide((2.0 / rate_hz).min(1.0)),
+            skew: glide(0.5),
             env: glide(env),
             follower: Follower::new(sample_rate, release_ms),
             phase: 0.0,
@@ -214,6 +231,16 @@ impl LogSweep {
             } else {
                 sm.snap(v)
             }
+        }
+    }
+
+    /// The fraction of the cycle the fall takes, 0.1..0.9 (0.5: the plain triangle); glides.
+    pub fn set_skew(&mut self, skew: f32) {
+        let skew = skew.clamp(0.1, 0.9);
+        if self.started {
+            self.skew.set_target(skew)
+        } else {
+            self.skew.snap(skew)
         }
     }
 
@@ -272,6 +299,7 @@ impl LogSweep {
             &mut self.depth,
             &mut self.width,
             &mut self.scale,
+            &mut self.skew,
             &mut self.env,
         ] {
             sm.snap(sm.target());
@@ -296,7 +324,8 @@ impl LogSweep {
         let rate = self.clock.map_or(self.rate_hz, |l| l.rate_hz);
         self.scale.set_target((2.0 / rate).min(1.0));
         let (depth, width, scale) = (self.depth.tick(), self.width.tick(), self.scale.tick());
-        let tri = [self.phase, self.phase + 0.5 * width as f64].map(triangle);
+        let skew = self.skew.tick_arriving();
+        let tri = [self.phase, self.phase + 0.5 * width as f64].map(|c| skewed(c, skew));
         self.phase = match self.clock.as_mut() {
             Some(line) => line.chase(self.phase),
             None => (self.phase + rate as f64 * CELL as f64 / sr as f64).rem_euclid(1.0),

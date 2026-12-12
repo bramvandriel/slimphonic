@@ -55,7 +55,8 @@ fn gain_db(x: &[f32], hz: f32) -> f64 {
 }
 
 fn response_db(s: &PhaserSettings, hz: f32) -> f64 {
-    20.0 * f64::from(response(s.centre_hz, s.stages, s.feedback, SR, hz, s.mix)).log10()
+    let h = response(s.centre_hz, s.stages, s.feedback, SR, hz, s.mix, s.style);
+    20.0 * f64::from(h).log10()
 }
 
 /// Notch `k` of `stages` stages at 1 kHz: `tan(pi f / fs) = g tan(pi (2k+1) / 2N)`.
@@ -140,7 +141,7 @@ fn mix_at_100_is_the_deepest_notch() {
     // The notch of a 4-stage chain at 1 kHz, Feedback 0: dry at (1-m)(1-2m) + 2m(1-m), shifted m.
     let at_notch = |mix| {
         let hz = notch_hz(4, 0) as f32;
-        response(1000.0, 4, 0.0, SR, hz, mix)
+        response(1000.0, 4, 0.0, SR, hz, mix, Style::Clean)
     };
     assert!((at_notch(0.0) - 1.0).abs() < 1e-6, "Mix 0 is dry");
     assert!(at_notch(0.0) > at_notch(0.5) && at_notch(0.5) > at_notch(1.0));
@@ -175,7 +176,7 @@ fn the_compensation_matches_the_closed_form() {
         let sum: f64 = (0..N)
             .map(|i| {
                 let hz = (i as f32 + 0.5) / N as f32 * SR / 2.0;
-                let h = response(centre_hz, stages, feedback, SR, hz, mix);
+                let h = response(centre_hz, stages, feedback, SR, hz, mix, Style::Clean);
                 f64::from(h / level_gain(feedback, p, mix)).powi(2)
             })
             .sum();
@@ -242,11 +243,15 @@ fn the_response_function_equals_the_measured_response() {
         (1000.0, 4, 0.9),
         (1000.0, 4, -0.9),
     ];
-    for (centre_hz, stages, feedback) in rows {
+    for (style, (centre_hz, stages, feedback)) in [Style::Clean, Style::Vintage]
+        .into_iter()
+        .flat_map(|s| rows.map(|r| (s, r)))
+    {
         let s = PhaserSettings {
             centre_hz,
             stages,
             feedback,
+            style,
             ..base()
         };
         let ir = impulse_response(&s);
@@ -254,7 +259,7 @@ fn the_response_function_equals_the_measured_response() {
             let (measured, formula) = (gain_db(&ir, hz), response_db(&s, hz));
             assert!(
                 (measured - formula).abs() < 0.5,
-                "{stages} stages, {feedback}, {hz} Hz: {measured:.2} {formula:.2}"
+                "{style:?} {stages} stages, {feedback}, {hz} Hz: {measured:.2} {formula:.2}"
             );
         }
     }
@@ -410,4 +415,107 @@ fn env_moves_the_notches_up_or_down_and_zero_is_bit_identical() {
         assert!((hz / want_hz - 1.0).abs() < 0.03, "{env} {level}: {hz}");
     }
     assert_eq!(env_fc_hz(0.0, 1.0).to_bits(), env_fc_hz(0.0, 0.0).to_bits());
+}
+
+/// Clean's bits (a moving sweep, Feedback 85 %, Env, 4 and 6 stages) as they were before the Style.
+#[test]
+fn clean_is_bit_identical_to_before_the_style() {
+    let (n, tone) = (noise(7, 1500, 0.4), sine(220.0, 1500, 0.3));
+    let input: Vec<f32> = n.iter().zip(&tone).map(|(a, b)| a + b).collect();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for stages in [4, 6] {
+        let mut p = Phaser::new(SR);
+        p.set(&PhaserSettings {
+            depth: 0.8,
+            rate_hz: 2.0,
+            stages,
+            feedback: 0.85,
+            env: 0.6,
+            ..PhaserSettings::default()
+        });
+        for v in run(&mut p, &input) {
+            hash = (hash ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    assert_eq!(hash, 14_937_056_847_548_081_317);
+}
+
+/// The frequency near `around` (within a quarter either way) where `db` is lowest.
+fn notch_near(db: impl Fn(f32) -> f64, around: f64) -> f64 {
+    (0..250)
+        .map(|i| around * (0.8 + 0.0016 * f64::from(i)))
+        .min_by(|a, b| db(*a as f32).total_cmp(&db(*b as f32)))
+        .unwrap()
+}
+
+#[test]
+fn vintage_notches_match_response_and_move_from_clean() {
+    let s = |style| PhaserSettings {
+        stages: 4,
+        style,
+        ..base()
+    };
+    let ir = impulse_response(&s(Style::Vintage));
+    for k in 0..2 {
+        let clean = notch_hz(4, k);
+        let measured = notch_near(|hz| gain_db(&ir[..4000], hz), clean);
+        let formula = notch_near(|hz| response_db(&s(Style::Vintage), hz), clean);
+        assert!(
+            (measured / formula - 1.0).abs() < 0.01,
+            "{k}: {measured} {formula}"
+        );
+        assert!(
+            (measured / clean - 1.0).abs() > 0.02,
+            "{k}: {measured} against {clean}"
+        );
+    }
+}
+
+#[test]
+fn the_vintage_sweep_falls_longer_than_it_rises() {
+    let mut p = Phaser::new(SR);
+    p.set(&PhaserSettings {
+        depth: 1.0,
+        rate_hz: 1.0,
+        style: Style::Vintage,
+        ..base()
+    });
+    // The left stage frequency read every 16 frames over three cycles.
+    let hz: Vec<f32> = (0..9000)
+        .map(|_| {
+            run(&mut p, &[0.0; 16]);
+            p.left_fc_hz()
+        })
+        .collect();
+    let falling = hz.windows(2).filter(|w| w[1] < w[0]).count() as f32 / 8999.0;
+    assert!((falling - VINTAGE_SKEW).abs() < 0.01, "{falling}");
+}
+
+#[test]
+fn a_style_switch_does_not_click() {
+    let input = sine(120.0, 20_000, 0.3);
+    let steps = |out: Vec<f32>| {
+        out.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    };
+    for (from, to) in [
+        (Style::Clean, Style::Vintage),
+        (Style::Vintage, Style::Clean),
+    ] {
+        let s = PhaserSettings {
+            feedback: 0.8,
+            style: from,
+            ..base()
+        };
+        let mut p = Phaser::new(SR);
+        p.set(&s);
+        let before = steps(run(&mut p, &input[..10_000]));
+        p.set(&PhaserSettings { style: to, ..s });
+        let after = steps(run(&mut p, &input[10_000..]));
+        assert!(
+            after < 1.2 * before,
+            "{from:?} to {to:?}: {before} then {after}"
+        );
+    }
 }

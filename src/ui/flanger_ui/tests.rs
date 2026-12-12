@@ -56,39 +56,10 @@ fn a_negative_delay_draws_the_curve_of_its_magnitude() {
 
 #[test]
 fn the_style_pills_pick_one_and_undo_as_one_step() {
-    let ctx = crate::fonts::context();
     let c = probe_controls();
-    let mut undo = crate::param_undo::ParamUndo::default();
-    undo.bind(&c);
-    let frame = |events| {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(900.0, 400.0),
-            )),
-            events,
-            ..Default::default()
-        };
-        crate::headless_frame::run_frame(&ctx, input, |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_panel_contents(ui, &c, 1, None);
-            });
-        })
-        .shapes
-    };
-    let shapes = frame(vec![]);
-    for (label, want) in [("Bucket", 1.0), ("Clean", 0.0)] {
-        let at = crate::ui::panel_probe::find_text(&shapes, label)
-            .unwrap()
-            .center();
-        drag_through_undo(&c, &mut undo, (at, egui::Vec2::ZERO), |events| {
-            frame(events);
-            egui::Rect::NOTHING
-        });
-        assert_eq!(value(&c, "Style"), want, "{label}");
-    }
-    assert!(undo.undo(&c, None));
-    assert_eq!(value(&c, "Style"), 1.0, "one step back to Bucket");
+    crate::ui::panel_probe::assert_style_pills_pick_one_and_undo(&c, ("Clean", "Bucket"), |ui| {
+        draw_panel_contents(ui, &c, 1, None);
+    });
 }
 
 #[test]

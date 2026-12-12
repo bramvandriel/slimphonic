@@ -308,14 +308,13 @@ fn draw_feedback_pane(
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    let pills_row = 2.0 * pill_width_tight(ui, &STYLE_LABELS) + PILL_SPACING;
+    let pills_row = style_pills_width(ui, &STYLE_LABELS);
     draw_row_pane(
         ui,
         "Feedback",
         (&["Feedback", "Low cut"], pills_row),
         min_height,
         |ui, row| {
-            let style_help = texts::text(STYLE_HELP);
             knob_row(
                 ui,
                 c,
@@ -337,16 +336,34 @@ fn draw_feedback_pane(
                 toggle_pill(ui, tape, "Tape", pill_width_tight(ui, &["Tape"]))
                     .on_hover_text(texts::text(TAPE_HELP));
             }
-            if let Some(style) = find(c, "Style") {
-                let width = (row - PILL_SPACING) / 2.0;
-                let pills: Vec<PillSpec> = indexed_pills(&STYLE_LABELS)
-                    .into_iter()
-                    .map(|pill| pill.with_hover(style_help))
-                    .collect();
-                control_pill_row(ui, style, &pills, width, PILL_SPACING);
-            }
+            style_pills(ui, c, (&STYLE_LABELS, STYLE_HELP), row);
         },
     )
+}
+
+/// The Style choice as one row of equal pills `row` wide (the Flanger's and the Phaser's):
+/// `labels` in the plugin's order, each with the hover text `help`.
+pub(super) fn style_pills(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    (labels, help): (&[&str], &str),
+    row: f32,
+) {
+    let Some(style) = find(c, "Style") else {
+        return;
+    };
+    let width = (row - PILL_SPACING) / 2.0;
+    let help = texts::text(help);
+    let pills: Vec<PillSpec> = indexed_pills(labels)
+        .into_iter()
+        .map(|pill| pill.with_hover(help))
+        .collect();
+    control_pill_row(ui, style, &pills, width, PILL_SPACING);
+}
+
+/// The width the two Style pills need (`style_pills`'s row, at least).
+pub(super) fn style_pills_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    2.0 * pill_width_tight(ui, labels) + PILL_SPACING
 }
 
 fn draw_out_pane(

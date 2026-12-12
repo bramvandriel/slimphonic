@@ -1222,11 +1222,12 @@ order. **Sweep**: the response graph (`widgets::response_graph`, the curve `phas
 the Mix control's value with the level gain, sampled every 2 px) at the frequency the plugin reports through
 `com.slimphonic.sweep` (`PluginReadouts::sweep`, Hz here), Centre while it sleeps, is bypassed or
 sandboxed; under it the Stages bar (`control_pill_scrollbar`, stepped 2 to 12, the graph's width;
-its hover names the current step), then Free/Sync over the Rate column, then Depth, Width and Rate, and
+its hover names the current step), then Free/Sync over the Rate column, then Depth and Rate, and
 a second row of Env and Env release (the Flanger's, same knobs and texts).
 One handle sits at Centre (x) and Feedback (y, -90..+90 % over the graph's height): a drag sets
 both as one undo step, a right-click resets both. **Notches**: Centre (log) and Feedback as
-label-left rows. **Out**: Mix. The Sweep pane, the handle's edit and the live readout are the
+label-left rows, under them the Clean / Vintage Style pills (`flanger_ui::style_pills`, the
+Flanger's too; the graph draws `response` in the picked style). **Out**: Width and Mix. The Sweep pane, the handle's edit and the live readout are the
 Flanger's (`flanger_ui::draw_sweep_pane`, `handle_edit`, `live_sweep`). The window is fixed (`measure_panel_size`); the tapers are in
 `tapered_knob_format`.
 
