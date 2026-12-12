@@ -481,10 +481,6 @@ fn tape_nulls_the_dry_with_a_negative_sign_and_doubles_it_with_a_positive_one() 
     };
     // Noise through the whole band: the output is exactly zero.
     let noise_in = noise(9, 48_000, 0.5);
-    let out = run(
-        &mut settled(&FlangerSettings { tape: true, ..off }),
-        &noise_in,
-    );
     let doubled = tape_level_db(
         &FlangerSettings {
             feedback: 0.5,
@@ -501,7 +497,18 @@ fn tape_nulls_the_dry_with_a_negative_sign_and_doubles_it_with_a_positive_one() 
         &sine_1k,
         1000.0,
     );
-    assert!(out[4800..].iter().all(|v| *v == 0.0));
+    // Tape's null ignores Feedback's amount: only its sign is in the wet.
+    for feedback in [-0.5, -0.9] {
+        let out = run(
+            &mut settled(&FlangerSettings {
+                tape: true,
+                feedback,
+                ..off
+            }),
+            &noise_in,
+        );
+        assert!(out[4800..].iter().all(|v| *v == 0.0), "feedback {feedback}");
+    }
     assert!((doubled - 6.02).abs() < 0.5, "{doubled}");
     assert!((with_cut + 20.0).abs() < 3.0, "{with_cut}");
 }

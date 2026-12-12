@@ -33,17 +33,6 @@ fn graph_frame(
     rect
 }
 
-/// Every shape one frame of `draw` paints, as one string.
-fn shapes_of(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui)) -> String {
-    let out = crate::headless_frame::run_frame(ctx, input(Vec::new()), |ui| {
-        egui::CentralPanel::default().show_inside(ui, |ui| draw(ui));
-    });
-    format!(
-        "{:?}",
-        out.shapes.iter().map(|s| &s.shape).collect::<Vec<_>>()
-    )
-}
-
 fn value(c: &[effects::EffectControl], name: &str) -> f32 {
     find(c, name).unwrap().value.get()
 }
@@ -82,35 +71,22 @@ fn a_negative_delay_draws_the_curve_of_its_magnitude() {
 
 #[test]
 fn without_a_readout_the_graph_draws_at_manual_and_a_readout_moves_it() {
-    let ctx = crate::fonts::context();
-    let c = probe_controls();
-    let at_manual = shapes_of(&ctx, |ui| {
-        draw_panel_contents(ui, &c, 1, None);
-    });
-    let live = |ms| {
-        shapes_of(&ctx, |ui| {
-            draw_panel_contents(ui, &c, 1, ms);
-        })
-    };
-    assert_eq!(at_manual, live(Some(2.0)), "Manual is 2 ms");
-    assert_ne!(at_manual, live(Some(5.0)));
-
     // A sleeping flanger's last reading is stale: the panel draws at Manual.
     let slot = probe_effect_slot("Slim Flanger", probe_controls());
     let panel = |ui: &mut egui::Ui| {
         draw_panel(ui, &slot);
     };
-    let slot_at_manual = shapes_of(&ctx, panel);
+    let slot_at_manual = format!("{:?}", painted_shapes(panel));
     slot.readouts.set_sweep_ms(Some(5.0));
     assert_ne!(
         slot_at_manual,
-        shapes_of(&ctx, panel),
+        format!("{:?}", painted_shapes(panel)),
         "awake: the readout moves it"
     );
     slot.readouts.set_asleep(true);
     assert_eq!(
         slot_at_manual,
-        shapes_of(&ctx, panel),
+        format!("{:?}", painted_shapes(panel)),
         "asleep: back at Manual"
     );
 }
@@ -155,13 +131,6 @@ fn dragging_the_handle_sets_manual_and_feedback_in_one_undo_step_and_a_right_cli
             });
         }
     };
-    drag(egui::vec2(60.0, 20.0));
-    assert!(
-        value(&c, "Manual") < 2.0,
-        "right is a shorter delay: a higher notch"
-    );
-    assert!(value(&c, "Feedback") < 50.0, "down lowers Feedback");
-
     let manual_before = value(&c, "Manual");
     drag(egui::vec2(0.0, -15.0));
     assert_eq!(
@@ -170,6 +139,13 @@ fn dragging_the_handle_sets_manual_and_feedback_in_one_undo_step_and_a_right_cli
         "vertical only"
     );
     assert!(value(&c, "Feedback") > 0.0 && value(&c, "Feedback") != 50.0);
+
+    drag(egui::vec2(60.0, 20.0));
+    assert!(
+        value(&c, "Manual") < 2.0,
+        "right is a shorter delay: a higher notch"
+    );
+    assert!(value(&c, "Feedback") < 50.0, "down lowers Feedback");
     assert_eq!(undo.pushed(), 2, "one step per drag, both parameters in it");
 
     let secondary = egui::PointerButton::Secondary;

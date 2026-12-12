@@ -32,7 +32,7 @@ const WIDTH_HELP: &str = "flanger.width";
 const TAPE_HELP: &str = "flanger.tape";
 const GRAPH_HELP: &str = "flanger.graph";
 const RATE_HELP: &str = "flanger.rate";
-const MIX_HELP: &str = "chorus.mix";
+const MIX_HELP: &str = "flanger.mix";
 
 const MANUAL_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 2,

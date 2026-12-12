@@ -752,6 +752,7 @@
   },
   "flanger": {
     "rate": "Rate: how fast the flanger sweeps; with Sync on, the length of one sweep in note values.",
+    "mix": "Mix: 50 % is the full flanger; 100 % is the flanged signal alone, for a send.",
     "manual": "Where the comb sits: the centre of the sweep",
     "depth": "How far the sweep moves; at 0 the comb stands still",
     "feedback": "Resonance of the comb; below zero it turns hollow",
