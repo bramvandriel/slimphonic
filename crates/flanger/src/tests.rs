@@ -777,19 +777,25 @@ fn bucket_darkens_with_the_delay() {
 
 #[test]
 fn bucket_never_sweeps_below_1_ms() {
-    // Manual at Clean's floor, full Depth, and a loud input pushing Env shorter.
-    let mut f = settled(&FlangerSettings {
-        manual_ms: 0.1,
-        depth: 1.0,
-        env: 1.0,
-        rate_hz: 5.0,
-        style: Style::Bucket,
-        ..base()
-    });
-    for _ in 0..2000 {
-        f.process_stereo(&mut [0.9; CELL as usize], &mut [0.9; CELL as usize]);
-        let d = f.sweep.delays();
-        assert!(d.into_iter().all(|d| d * 1000.0 / SR > 0.999), "{d:?}");
+    // Manual under the floor (no swing left) and above it (the swing lands on the floor), full
+    // Depth, and a loud input pushing Env shorter.
+    for manual_ms in [0.1, 3.0] {
+        let mut f = settled(&FlangerSettings {
+            manual_ms,
+            depth: 1.0,
+            env: 1.0,
+            rate_hz: 5.0,
+            style: Style::Bucket,
+            ..base()
+        });
+        for _ in 0..2000 {
+            f.process_stereo(&mut [0.9; CELL as usize], &mut [0.9; CELL as usize]);
+            let d = f.sweep.delays();
+            assert!(
+                d.into_iter().all(|d| d * 1000.0 / SR > 0.999),
+                "{manual_ms} ms: {d:?}"
+            );
+        }
     }
 }
 
