@@ -206,23 +206,3 @@ fn stream_errors_are_written_at_most_once_a_second_with_their_count() {
     );
     assert_eq!(log.due(9.0, 79, message), None, "said once");
 }
-
-#[test]
-fn the_frame_counter_writes_a_line_a_second_and_says_how_long_frames_were_silent() {
-    let t0 = Instant::now();
-    let mut counter = FrameCounter::default();
-    let cases = [
-        (0.0, None),
-        (0.1, None),
-        (0.5, None),
-        (1.0, Some("[frames] 4 in the last second")),
-        (
-            8.3,
-            Some("[frames] 1 in the last second (after 7 s without a frame)"),
-        ),
-    ];
-    for (secs, want) in cases {
-        let now = t0 + Duration::from_secs_f64(secs);
-        assert_eq!(counter.frame(now).as_deref(), want, "the frame at {secs} s");
-    }
-}

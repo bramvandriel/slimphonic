@@ -2198,18 +2198,22 @@ impl SlimphonicApp {
 impl eframe::App for SlimphonicApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.perf.frame_trace.start();
-        if app_state::frame_log_on() {
-            if let Some(line) = self.perf.frame_counter.frame(std::time::Instant::now()) {
-                eprintln!("{line}");
-            }
-        }
         let ctx = &ui.ctx().clone();
         // Before anything draws: a field that lets go of the focus on Enter still owns it.
         self.computer_keys.note_text_field(ctx);
         let (now, gap) = ctx.input(|i| (i.time, i.unstable_dt));
-        self.perf
+        if let Some(report) = self
+            .perf
             .frame_times
-            .record(now, gap, frame.info().cpu_usage);
+            .record(now, gap, frame.info().cpu_usage)
+        {
+            if app_state::frame_log_on() {
+                eprintln!(
+                    "[frames] {:.1} per second, longest gap {:.0} ms",
+                    report.fps, report.worst_gap_ms
+                );
+            }
+        }
         fonts::sync_button_padding(ctx);
         fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
         self.perf.frame_trace.lap();

@@ -53,8 +53,6 @@ pub(crate) struct PerfReadouts {
     pub(crate) frame_times: FrameTimes,
     /// Where the current frame's time went, logged when it was slow.
     pub(crate) frame_trace: super::FrameTrace,
-    /// The frames drawn this second, for the `SLIMPHONIC_FRAME_LOG` line.
-    pub(crate) frame_counter: super::FrameCounter,
     /// Held while the transport plays, a take records or an export runs
     /// (`keep_system_awake`), so the system does not suspend under them.
     pub(crate) keep_awake: crate::platform::suspend::SuspendInhibitor,
@@ -82,24 +80,28 @@ pub(crate) struct FrameReport {
 impl FrameTimes {
     /// Counts the frame drawn at `now` (egui's `time`), `gap` seconds after the previous one
     /// (`unstable_dt`) and, when eframe knows it, `cpu` seconds of app work for the previous
-    /// frame (`Frame::info().cpu_usage`).
-    pub(crate) fn record(&mut self, now: f64, gap: f32, cpu: Option<f32>) {
-        let elapsed = now - self.window_start;
-        if elapsed >= 1.0 {
-            self.shown = Some(FrameReport {
-                fps: (self.frames as f64 / elapsed) as f32,
-                worst_gap_ms: self.worst_gap * 1000.0,
-                worst_cpu_ms: self.worst_cpu * 1000.0,
-            });
-            *self = Self {
-                window_start: now,
-                shown: self.shown,
-                ..Self::default()
-            };
-        }
-        self.frames += 1;
+    /// frame (`Frame::info().cpu_usage`). Returns the report when this frame closes a second;
+    /// the gap that ends a window belongs to that window, so an idle stretch shows in its report.
+    pub(crate) fn record(&mut self, now: f64, gap: f32, cpu: Option<f32>) -> Option<FrameReport> {
         self.worst_gap = self.worst_gap.max(gap);
         self.worst_cpu = self.worst_cpu.max(cpu.unwrap_or(0.0));
+        let elapsed = now - self.window_start;
+        if elapsed < 1.0 {
+            self.frames += 1;
+            return None;
+        }
+        let report = FrameReport {
+            fps: (self.frames as f64 / elapsed) as f32,
+            worst_gap_ms: self.worst_gap * 1000.0,
+            worst_cpu_ms: self.worst_cpu * 1000.0,
+        };
+        *self = Self {
+            window_start: now,
+            frames: 1,
+            shown: Some(report),
+            ..Self::default()
+        };
+        Some(report)
     }
 
     /// The last whole second; `None` until one has passed.
@@ -133,7 +135,6 @@ impl PerfReadouts {
             memory_reading: None,
             frame_times: FrameTimes::default(),
             frame_trace: Default::default(),
-            frame_counter: Default::default(),
             keep_awake: crate::platform::suspend::SuspendInhibitor::for_this_run(),
         }
     }
@@ -150,11 +151,13 @@ mod tests {
         for i in 0..60 {
             let gap = if i == 30 { 0.040 } else { 0.0165 };
             let cpu = if i == 30 { 0.012 } else { 0.002 };
-            times.record(i as f64 * 0.0165, gap, Some(cpu));
+            let closed = times.record(i as f64 * 0.0165, gap, Some(cpu));
+            assert_eq!(closed, None, "inside the first second");
         }
         assert_eq!(times.report(), None, "no whole second yet");
-        times.record(1.0, 0.0165, None);
+        let closed = times.record(1.0, 0.0165, None);
         let report = times.report().expect("a second has passed");
+        assert_eq!(closed, Some(report), "the call that closes it returns it");
         assert!((report.fps - 60.0).abs() < 0.5, "{}", report.fps);
         assert!((report.worst_gap_ms - 40.0).abs() < 0.01);
         assert!((report.worst_cpu_ms - 12.0).abs() < 0.01);
