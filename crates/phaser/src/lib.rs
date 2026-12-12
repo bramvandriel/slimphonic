@@ -262,6 +262,13 @@ impl Phaser {
         (c - swing(c, self.settings.depth, self.fmax_log2)).exp2()
     }
 
+    /// The left channel's stage frequency in Hz at the start of the current cell: the live
+    /// readout (inverse of `stage_gain`).
+    pub fn left_fc_hz(&self) -> f32 {
+        let g = self.from[0] / (1.0 - self.from[0]);
+        g.atan() * self.sample_rate / std::f32::consts::PI
+    }
+
     /// The state `frames` of silence would have left, for a host that let the plugin sleep: the
     /// sweep moved on, the states at rest, the glides and the mix ramp run out.
     pub fn advance(&mut self, frames: u64) {

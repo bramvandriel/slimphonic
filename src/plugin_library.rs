@@ -387,6 +387,11 @@ pub(crate) const BUNDLED: &[BundledPlugin] = &[
         id: "com.slimphonic.parametric-eq",
     },
     BundledPlugin {
+        dir: "slimphonic_phaser",
+        file: "phaser.clap",
+        id: "com.slimphonic.phaser",
+    },
+    BundledPlugin {
         dir: "slimphonic_piano",
         file: "piano.clap",
         id: "com.slimphonic.piano",

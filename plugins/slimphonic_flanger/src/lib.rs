@@ -20,7 +20,7 @@ use clap_plugin_support::{
     PluginAudioPorts, PluginInfo, PluginLatency, PluginParams, PluginRender, PluginTail,
     RenderMode, SegmentWalker, SleepGap, TailCell, INFINITE_TAIL,
 };
-use flanger::{Clock, Flanger, FlangerSettings, CELL, LOW_CUT_RANGE_HZ, MAX_MS, MIN_MS};
+use flanger::{Flanger, FlangerSettings, CELL, LOW_CUT_RANGE_HZ, MAX_MS, MIN_MS};
 use note_values::{Length, CHORUS, CHORUS_LABELS};
 use std::ffi::{c_char, c_void, CStr};
 
@@ -222,17 +222,11 @@ impl AudioState {
             let to_cell = self.flanger.frames_to_next_cell() as usize;
             let len = if cycle.is_some() { to_cell } else { l.len() }.min(l.len());
             if let (Some(cycle), true) = (cycle, to_cell == CELL as usize) {
-                let (cycles, cycles_per_frame) = self.transport.clock(
-                    start + done,
-                    CELL as usize,
-                    self.sample_rate as f64,
-                    self.tempo_bpm,
-                    cycle,
-                );
-                self.flanger.set_clock(Some(Clock {
-                    cycles,
-                    cycles_per_frame,
-                }));
+                let sr = self.sample_rate as f64;
+                let clock =
+                    self.transport
+                        .clock(start + done, CELL as usize, sr, self.tempo_bpm, cycle);
+                self.flanger.set_clock(Some(clock));
             }
             let (head_l, rest_l) = l.split_at_mut(len);
             let (head_r, rest_r) = r.split_at_mut(len);

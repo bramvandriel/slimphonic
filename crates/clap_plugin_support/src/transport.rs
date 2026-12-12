@@ -11,6 +11,7 @@ use clap_abi::{
     CLAP_TRANSPORT_IS_PLAYING,
 };
 use note_values::Length;
+use sweep_clock::Clock;
 
 /// The lowest tempo [`HostTransport::beat_at`] integrates, so a long ramp
 /// down never runs time backwards.
@@ -130,9 +131,9 @@ impl HostTransport {
     }
 
     /// The line of [`Self::cycles_at`] for the `len` frames from block frame `start`, as the
-    /// cycles at `start` and the mean cycles per frame over them. The loop is left out of the
-    /// rate (a wrap inside the segment is the next segment's start), so a tempo ramp stays
-    /// inside it.
+    /// cycles at `start` and the mean cycles per frame over them, as the sweep's [`Clock`]. The
+    /// loop is left out of the rate (a wrap inside the segment is the next segment's start), so
+    /// a tempo ramp stays inside it.
     pub fn clock(
         &self,
         start: usize,
@@ -140,7 +141,7 @@ impl HostTransport {
         sample_rate: f64,
         fallback_bpm: f64,
         cycle: Length,
-    ) -> (f64, f64) {
+    ) -> Clock {
         let straight = HostTransport {
             loop_beats: None,
             ..*self
@@ -148,10 +149,10 @@ impl HostTransport {
         let at = |t: &HostTransport, frame: usize| {
             t.cycles_at(frame as f64, sample_rate, fallback_bpm, cycle)
         };
-        (
-            at(self, start),
-            (at(&straight, start + len) - at(&straight, start)) / len as f64,
-        )
+        Clock {
+            cycles: at(self, start),
+            cycles_per_frame: (at(&straight, start + len) - at(&straight, start)) / len as f64,
+        }
     }
 }
 
@@ -249,9 +250,9 @@ mod tests {
         assert_eq!(t.cycles_at(0.0, sr, 120.0, Length::Bars(2.0)), 1.0);
         // A note value counts quarters from the start.
         assert_eq!(t.cycles_at(0.0, sr, 120.0, Length::Quarters(0.5)), 14.0);
-        let (at, per_frame) = t.clock(0, 48_000, sr, 120.0, Length::Bars(1.0));
-        assert_eq!(at, 2.0);
-        assert!((per_frame * 48_000.0 - 2.0 / 3.0).abs() < 1e-9);
+        let clock = t.clock(0, 48_000, sr, 120.0, Length::Bars(1.0));
+        assert_eq!(clock.cycles, 2.0);
+        assert!((clock.cycles_per_frame * 48_000.0 - 2.0 / 3.0).abs() < 1e-9);
         // Without bar data it falls back to the song's start and the meter's length.
         let plain = HostTransport { bar: None, ..t };
         assert!((plain.cycles_at(0.0, sr, 120.0, Length::Bars(1.0)) - 7.0 / 3.0).abs() < 1e-12);

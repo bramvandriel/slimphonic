@@ -18,7 +18,7 @@ mod tests;
 #[cfg(test)]
 mod tone_tests;
 
-use chorus::{Chorus, ChorusSettings, Clock, CELL};
+use chorus::{Chorus, ChorusSettings, CELL};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, host_transport, port_channels, returns_true, tail_frames,
@@ -256,17 +256,11 @@ impl AudioState {
             let to_cell = self.chorus.frames_to_next_cell() as usize;
             let len = if cycle.is_some() { to_cell } else { l.len() }.min(l.len());
             if let (Some(cycle), true) = (cycle, to_cell == CELL as usize) {
-                let (cycles, cycles_per_frame) = self.transport.clock(
-                    start + done,
-                    CELL as usize,
-                    self.sample_rate as f64,
-                    self.tempo_bpm,
-                    cycle,
-                );
-                self.chorus.set_clock(Some(Clock {
-                    cycles,
-                    cycles_per_frame,
-                }));
+                let sr = self.sample_rate as f64;
+                let clock =
+                    self.transport
+                        .clock(start + done, CELL as usize, sr, self.tempo_bpm, cycle);
+                self.chorus.set_clock(Some(clock));
             }
             let (head_l, rest_l) = l.split_at_mut(len);
             let (head_r, rest_r) = r.split_at_mut(len);

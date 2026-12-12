@@ -26,6 +26,7 @@ dependencies = [
  "decibel",
  "note_expression",
  "note_values",
+ "sweep_clock",
 ]
 
 [[package]]
@@ -87,6 +88,13 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "delay_line",
+]
+
+[[package]]
+name = "sweep_clock"
+version = "0.1.0"
+dependencies = [
+ "smoothing",
 ]
 
 [[package]]
