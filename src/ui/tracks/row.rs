@@ -248,7 +248,7 @@ pub(super) fn draw_row_background(
             alpha,
         );
         ui.painter().rect_filled(bg_rect, 0.0, tint);
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     } else if row.visual(track.id).tinted() {
         ui.painter().rect_filled(bg_rect, 0.0, regular_tint);
     }
@@ -796,7 +796,7 @@ fn draw_lane_contents(
                 }
             },
         );
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
     if let Some(take) = row.midi_takes.get(&track.id) {
         let end = midi_take_end_beat(take, row.playhead_beats);
@@ -828,7 +828,7 @@ fn draw_lane_contents(
                 }
             },
         );
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
     (takes.rows.len(), hear_upkeep)
 }

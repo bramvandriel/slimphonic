@@ -416,7 +416,9 @@ the panel's own knobs were tuned narrower). Instead:
   17 ms), so any `d` below that is an immediate repaint: the plugin
   wrapper's old fixed 16 ms "service the timers" request was a loop at
   the display rate. For a frame at a real time, add `predicted_dt`
-  back (`effects_ui::repaint_delay_for`). To find what keeps a window
+  back (`pace::repaint_delay_for`). Something that moves asks
+  `pace::keep_moving`, never `request_repaint()` in a loop: one immediate
+  request sets the whole window's rate. To find what keeps a window
   repainting, `ctx.repaint_causes()` names the file and line of every
   request (only those; a viewport command's shows egui's own
   `context.rs`).

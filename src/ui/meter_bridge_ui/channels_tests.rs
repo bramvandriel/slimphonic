@@ -80,9 +80,9 @@ impl Rig {
             holds: Vec::new(),
             texts: Vec::new(),
             separators: 0,
-            repaints: out.viewport_output[&egui::ViewportId::ROOT]
-                .repaint_delay
-                .is_zero(),
+            // A moving bar asks for a frame at the motion pace; a still one for none.
+            repaints: out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                < std::time::Duration::from_secs(1),
         };
         for s in &out.shapes {
             crate::ui::panel_probe::walk(&s.shape, &mut |shape| match shape {

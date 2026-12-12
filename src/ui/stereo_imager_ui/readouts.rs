@@ -12,9 +12,9 @@ use crate::correlation::{mean_square, SILENCE_ENERGY};
 use crate::effects::SpectrumTap;
 use crate::lock::LockIgnorePoison;
 use crate::texts;
+use crate::ui::pace::{keep_moving, Pace};
 use crate::ui::widgets::{
-    callout, callout_size, correlation_bar, paint_phosphor_xy, request_strip_repaint, CalloutKind,
-    PhosphorRing,
+    callout, callout_size, correlation_bar, paint_phosphor_xy, CalloutKind, PhosphorRing,
 };
 
 /// How far the scope's diagonals start inside its square.
@@ -138,7 +138,7 @@ pub(super) fn advance_readouts(
             .clone()
     });
     if shared.lock_ignore_poison().advance(tap, sample_rate) {
-        request_strip_repaint(ui.ctx());
+        keep_moving(ui.ctx(), Pace::Motion);
     }
     shared
 }

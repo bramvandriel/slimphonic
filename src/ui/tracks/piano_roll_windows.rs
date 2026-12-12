@@ -280,7 +280,7 @@ impl SlimphonicApp {
                     || ctx.input(|i| i.pointer.any_down())
                     || lit.iter().any(|h| (0..128).any(|n| h.is_note_active(n)))
                 {
-                    ctx.request_repaint();
+                    crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
                 }
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     if let Some(panel_ctx) = generator_ctxs.get(&midi_id) {

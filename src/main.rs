@@ -2329,7 +2329,7 @@ impl eframe::App for SlimphonicApp {
         self.keep_system_awake();
         self.check_realtime_status();
         if self.playing {
-            ctx.request_repaint();
+            ui::pace::keep_moving(ctx, ui::pace::Pace::Motion);
         }
         // While any pointer button is held, keep this viewport repainting
         // every frame rather than waiting for the next OS event. A plain
@@ -2342,7 +2342,7 @@ impl eframe::App for SlimphonicApp {
         // loop's wake cadence, that motion is never seen frame-by-frame,
         // so a hold+move gesture always resolves as an ordinary click.
         if ctx.input(|i| i.pointer.any_down()) {
-            ctx.request_repaint();
+            ui::pace::keep_moving(ctx, ui::pace::Pace::Motion);
         }
 
         // Live MIDI input goes where the pool and the tracks' claims say.
@@ -2499,7 +2499,7 @@ impl eframe::App for SlimphonicApp {
         self.refresh_track_layout();
         self.follow_playhead_view();
         if self.tracks_view.follow_animation.is_some() {
-            ctx.request_repaint();
+            ui::pace::keep_moving(ctx, ui::pace::Pace::Motion);
         }
         self.update_eraser(ctx);
         self.with_main_window_edits(ctx, |app| {

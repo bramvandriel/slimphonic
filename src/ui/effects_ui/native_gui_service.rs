@@ -1,6 +1,7 @@
 //! Embedding a plugin's native GUI in a wrapper: the `PluginGuiAccess` trait over a track or an effect slot, the hidden-GUI service schedule, companion placement.
 
 use super::*;
+use crate::ui::pace::repaint_delay_for;
 
 // Shared native-GUI embedding, driving both the instrument-editor and
 // effect-editor wrappers: `clap.gui` has no instrument/effect concept.
@@ -199,18 +200,6 @@ pub(in crate::ui) fn take_relayed_drops(
 /// How soon the next frame comes while a companion window is still
 /// looking for its wrapper to dock into.
 const DOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
-
-/// The repaint delay that makes the next frame land `wait` from now.
-/// egui brings every delayed repaint forward by its predicted frame time
-/// (`InputState::predicted_dt`, about 17 ms): a request for less than that
-/// becomes "right now", and a GUI asking to be serviced every 16 ms kept
-/// the app repainting at the display's full rate.
-pub(crate) fn repaint_delay_for(
-    wait: std::time::Duration,
-    predicted_dt: f32,
-) -> std::time::Duration {
-    wait + std::time::Duration::try_from_secs_f32(predicted_dt).unwrap_or_default()
-}
 
 /// Schedules the frame that next services a native GUI, `next` from its
 /// `pump` (nothing if it has nothing scheduled), no sooner than `floor`.

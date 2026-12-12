@@ -1215,3 +1215,23 @@ fn a_plus_wholly_past_the_lane_edge_is_not_drawn_and_takes_no_click() {
     );
     assert_eq!(app.tracks[0].midi_instances.len(), before);
 }
+
+#[test]
+fn playing_asks_for_the_motion_delay_never_now() {
+    // A bare app: a populated one is kept at "now" by its clips' worker replies, the editor
+    // focus retry and egui carrying a slow debug frame's due repaint over.
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    app.playing = true;
+    let root = egui::ViewportId::ROOT;
+    let asked = (0..6)
+        .map(|i| {
+            let time = Some(f64::from(i) * 0.017);
+            let out = crate::app_busy_tests::frame_on(&mut app, &ctx, root, time, vec![], |_| {});
+            out.viewport_output[&root].repaint_delay
+        })
+        .last()
+        .unwrap();
+    assert!(!asked.is_zero(), "asked for now");
+    assert!(asked <= std::time::Duration::from_millis(36), "{asked:?}");
+}

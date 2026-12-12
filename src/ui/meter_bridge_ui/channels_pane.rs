@@ -182,6 +182,6 @@ pub(super) fn draw(ui: &mut egui::Ui, feeds: &[ChannelFeed]) {
     ui.data_mut(|d| d.insert_temp(id, falls));
     // Only a bar or a hold line still moving needs the next frame.
     if moving {
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
 }

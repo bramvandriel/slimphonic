@@ -22,8 +22,8 @@ use eframe::egui;
 
 use crate::effects::find_control as find;
 
-use super::effects_ui::repaint_delay_for;
 use super::icons::LEADS_TO;
+use super::pace::repaint_delay_for;
 use super::panel_probe::{invisible_probe, PerScale};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{

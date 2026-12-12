@@ -205,7 +205,7 @@ pub(crate) fn draw_panel(
     // Audible frames arrive with the transport stopped too: keep drawing them, and let an idle
     // silent app sleep.
     if bridge.heard() {
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Live);
     }
     let mode_id = ui.make_persistent_id(("meter_bridge_mode", slot.id));
     let mode = ui

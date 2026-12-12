@@ -57,7 +57,6 @@ pub(crate) use instrument_panels::assert_drawn_tapers_match_panel_formats;
 pub(crate) use instrument_panels::{
     panel_knob_formats, seed_control_tapers, BundledInstrumentKind,
 };
-pub(crate) use native_gui_service::repaint_delay_for;
 pub(super) use native_gui_service::{
     draw_native_gui_or_fallback, plugin_wrapper_builder, PluginGuiAccess,
 };

@@ -98,7 +98,7 @@ pub(crate) fn effect_slot_curve_strip(
         .flatten();
     if dynamic == Some(true) {
         let predicted_dt = ctx.input(|i| i.predicted_dt);
-        ctx.request_repaint_after(crate::ui::effects_ui::repaint_delay_for(
+        ctx.request_repaint_after(crate::ui::pace::repaint_delay_for(
             crate::clap_host::DYNAMIC_RENDER_INTERVAL,
             predicted_dt,
         ));

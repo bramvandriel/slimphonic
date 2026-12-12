@@ -892,7 +892,7 @@ pub(crate) fn draw_panel(
     let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|i| read_band(controls, i));
     // Nothing else repaints this window for a lane moving a control.
     if controls.iter().any(EffectControl::is_adjusted) {
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
 
     let mut selected: usize = ui
@@ -977,7 +977,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &EffectSlot, sample_rate: u32) 
     }
     let sample_rate = sample_rate.max(1) as f32;
     if controls.iter().any(EffectControl::is_adjusted) {
-        ui.ctx().request_repaint();
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
     let mut selected: usize = ui
         .memory(|m| m.data.get_temp(selected_band_id(slot.id)))

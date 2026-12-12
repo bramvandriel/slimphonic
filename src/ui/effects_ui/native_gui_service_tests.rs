@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::pace::repaint_delay_for;
 use std::time::Duration;
 
 /// A plugin timer 20 ms out gets its frame 20 ms out, not "now": egui

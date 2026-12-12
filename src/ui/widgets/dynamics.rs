@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::plugin_readouts;
+use crate::ui::pace::{keep_moving, Pace};
 
 // Dynamics transfer-curve graph + gain-reduction meter, shared by the
 // Gate/Compressor/Limiter panels; generic over `dynamics_core::GainComputer`.
@@ -534,7 +535,7 @@ impl StampGlide {
 }
 
 /// The right edge to draw `tap` with, as a (fractional) stamp, kept per tap in egui memory;
-/// asks for the next frame itself while the strip moves (see [`request_strip_repaint`]).
+/// asks for the next frame itself while the strip moves.
 fn glide_end(ui: &egui::Ui, tap: &effects::SpectrumTap, newest: u64) -> f64 {
     let id = egui::Id::new(("stamp_glide", tap as *const effects::SpectrumTap as usize));
     let now = ui.input(|i| i.time);
@@ -544,26 +545,10 @@ fn glide_end(ui: &egui::Ui, tap: &effects::SpectrumTap, newest: u64) -> f64 {
         (glide.shown, moving)
     });
     if moving {
-        request_strip_repaint(ui.ctx());
+        keep_moving(ui.ctx(), Pace::Motion);
     }
     shown
 }
-
-/// The next frame for a moving strip: the display's own pace, or about 10 per second while
-/// the engine is busy. A strip that does not move asks for nothing.
-pub(crate) fn request_strip_repaint(ctx: &egui::Context) {
-    if crate::ui::audio_load::is_busy(ctx) {
-        let predicted_dt = ctx.input(|i| i.predicted_dt);
-        ctx.request_repaint_after(crate::ui::effects_ui::repaint_delay_for(
-            BUSY_REPAINT_WAIT,
-            predicted_dt,
-        ));
-    } else {
-        ctx.request_repaint();
-    }
-}
-
-const BUSY_REPAINT_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// A child of `ui` over `rect` that paints nothing outside it, for a strip drawn wider than
 /// its frame.
@@ -2059,10 +2044,10 @@ mod smooth_tests {
         };
         frame(0.0);
         push_blocks(&tap, &mut phase, 1, 512);
-        assert_eq!(
-            frame(0.017),
-            std::time::Duration::ZERO,
-            "a moving tap asks right away"
+        let moving = frame(0.017);
+        assert!(
+            moving > std::time::Duration::ZERO && moving < std::time::Duration::from_millis(40),
+            "a moving tap asks for the motion delay, not now: {moving:?}"
         );
         // Let the edge catch up: nothing moves, nothing is asked.
         for i in 2..40 {
@@ -2076,6 +2061,9 @@ mod smooth_tests {
         crate::ui::audio_load::publish(&ctx, 95.0);
         push_blocks(&tap, &mut phase, 1, 512);
         let busy = frame(1.017);
-        assert!(busy >= BUSY_REPAINT_WAIT, "busy: {busy:?}");
+        assert!(
+            busy >= std::time::Duration::from_millis(50),
+            "busy: {busy:?}"
+        );
     }
 }
