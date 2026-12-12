@@ -901,14 +901,55 @@ mod face_slot {
 
     const OUTER: egui::Vec2 = egui::vec2(164.0, 144.0);
 
+    /// A running bundled effect's slot over `controls`.
+    fn bundled(
+        name: &str,
+        id: &str,
+        controls: Vec<effects::EffectControl>,
+    ) -> Arc<effects::EffectSlot> {
+        let source = PluginSource::clap(Path::new("/nowhere/x.clap"), id);
+        let noop = Box::new(effects::NoopEffect);
+        effects::EffectSlot::new(name.to_string(), source, controls, noop, None)
+    }
+
+    fn control<'a>(slot: &'a effects::EffectSlot, name: &str) -> &'a effects::EffectControl {
+        effects::find_control(&slot.controls, name).unwrap()
+    }
+
+    /// The standard box, the 95 px square at the left, and of `all` exactly `shown`, right of it.
+    fn assert_square_and_labels(
+        ctx: &egui::Context,
+        shapes: &[egui::Shape],
+        shown: &[&str],
+        all: &[&str],
+    ) -> egui::Rect {
+        assert_eq!(slot_rect(ctx).size(), OUTER);
+        let square = square_graph(shapes);
+        for label in all {
+            let right = text_rect(shapes, label).map(|at| at.left() > square.right());
+            assert_eq!(right, shown.contains(label).then_some(true), "{label}");
+        }
+        square
+    }
+
+    /// A 12 px drag upward from `at` through a `ParamUndo`, the pane drawing `slot`.
+    fn drag_up(
+        ctx: &egui::Context,
+        slot: &Arc<effects::EffectSlot>,
+        selected: &mut Option<u64>,
+        at: egui::Pos2,
+    ) {
+        let mut undo = crate::param_undo::ParamUndo::default();
+        let drag = (at, egui::vec2(0.0, -12.0));
+        drag_through_undo(&slot.controls, &mut undo, drag, |events| {
+            frame(ctx, slot, selected, events);
+            slot_rect(ctx)
+        });
+    }
+
     fn compressor() -> Arc<effects::EffectSlot> {
-        effects::EffectSlot::new(
-            "Compressor".to_string(),
-            PluginSource::clap(Path::new("/nowhere/c.clap"), crate::BUNDLED_COMPRESSOR_ID),
-            crate::ui::compressor_ui::probe_controls(),
-            Box::new(effects::NoopEffect),
-            None,
-        )
+        let controls = crate::ui::compressor_ui::probe_controls();
+        bundled("Compressor", crate::BUNDLED_COMPRESSOR_ID, controls)
     }
 
     /// The pane drawing a chain of `slot`, `selected` as the app holds it.
@@ -1034,20 +1075,9 @@ mod face_slot {
 
     /// A Stereo Imager slot in `mode`.
     fn imager(mode: usize) -> Arc<effects::EffectSlot> {
-        let slot = effects::EffectSlot::new(
-            "Stereo Imager".to_string(),
-            PluginSource::clap(
-                Path::new("/nowhere/s.clap"),
-                crate::BUNDLED_STEREO_IMAGER_ID,
-            ),
-            crate::ui::stereo_imager_ui::probe_controls(),
-            Box::new(effects::NoopEffect),
-            None,
-        );
-        effects::find_control(&slot.controls, "Mode")
-            .unwrap()
-            .value
-            .set(mode as f32);
+        let controls = crate::ui::stereo_imager_ui::probe_controls();
+        let slot = bundled("Stereo Imager", crate::BUNDLED_STEREO_IMAGER_ID, controls);
+        control(&slot, "Mode").value.set(mode as f32);
         slot
     }
 
@@ -1065,18 +1095,7 @@ mod face_slot {
             let slot = imager(mode);
             let ctx = crate::fonts::context();
             let shapes = frame(&ctx, &slot, &mut None, vec![]);
-            assert_eq!(slot_rect(&ctx).size(), OUTER);
-            let square = square_graph(&shapes);
-            for label in all.iter().filter(|l| !labels.contains(l)) {
-                assert!(
-                    text_rect(&shapes, label).is_none(),
-                    "{label} in mode {mode}"
-                );
-            }
-            for label in *labels {
-                let at = text_rect(&shapes, label).expect(label);
-                assert!(at.left() > square.right(), "{label} right of the square");
-            }
+            assert_square_and_labels(&ctx, &shapes, labels, &all);
             if mode == 0 {
                 // No accent arc at the centre, one off it.
                 let accent = egui::epaint::ColorMode::Solid(ACCENT);
@@ -1084,17 +1103,14 @@ mod face_slot {
                     let arc = |s: &&egui::Shape| matches!(s, egui::Shape::Path(p) if p.stroke.color == accent);
                     s.iter().filter(arc).count()
                 };
-                effects::find_control(&slot.controls, "Balance pan")
-                    .unwrap()
-                    .value
-                    .set(100.0);
+                control(&slot, "Balance pan").value.set(100.0);
                 let off_centre = frame(&ctx, &slot, &mut None, vec![]);
                 assert_eq!(arcs(&off_centre), arcs(&shapes) + 1);
             }
         }
     }
 
-    /// The Compressor's graph: the one square, 95 px (the body's height capped).
+    /// A face's square: the one 95 px rect (the body's height capped).
     fn square_graph(shapes: &[egui::Shape]) -> egui::Rect {
         let is_square = |r: &egui::epaint::RectShape| r.rect.size() == egui::Vec2::splat(95.0);
         shapes
@@ -1133,13 +1149,8 @@ mod face_slot {
     #[test]
     fn the_wummsgeber_box_is_its_cycle_view_and_a_point_drag_edits_without_selecting() {
         let (ctx, mut selected) = (crate::fonts::context(), None);
-        let slot = effects::EffectSlot::new(
-            "Wummsgeber".to_string(),
-            PluginSource::clap(Path::new("/nowhere/w.clap"), crate::BUNDLED_WUMMSGEBER_ID),
-            crate::ui::wummsgeber_ui::probe_controls(),
-            Box::new(effects::NoopEffect),
-            None,
-        );
+        let controls = crate::ui::wummsgeber_ui::probe_controls();
+        let slot = bundled("Wummsgeber", crate::BUNDLED_WUMMSGEBER_ID, controls);
         let shapes = frame(&ctx, &slot, &mut selected, vec![]);
         assert_eq!(slot_rect(&ctx).size(), OUTER);
         assert!(text_rect(&shapes, "Rate").is_none(), "no parameter rows");
@@ -1153,82 +1164,46 @@ mod face_slot {
                 _ => None,
             })
             .expect("the cycle view across the body");
-        let get = |n| {
-            effects::find_control(&slot.controls, n)
-                .unwrap()
-                .value
-                .get()
-        };
+        let get = |n: &str| control(&slot, n).value.get();
         let (time, level) = (get("Shape Point 2 Time"), get("Shape Point 2 Level"));
         let at =
             plot.left_bottom() + egui::vec2(time * plot.width(), -level / 100.0 * plot.height());
-        let mut undo = crate::param_undo::ParamUndo::default();
-        drag_through_undo(
-            &slot.controls,
-            &mut undo,
-            (at, egui::vec2(0.0, -12.0)),
-            |events| {
-                frame(&ctx, &slot, &mut selected, events);
-                slot_rect(&ctx)
-            },
-        );
+        drag_up(&ctx, &slot, &mut selected, at);
         assert_ne!(get("Shape Point 2 Level"), level, "the point moved");
         assert_eq!(selected, None);
     }
 
-    /// The Flanger's and the Phaser's boxes are the standard size with a 95 px graph at the left
-    /// and exactly four labels right of it; a drag of the Flanger's handle edits Feedback and
-    /// does not select the box.
+    /// The Flanger's and the Phaser's boxes: the graph square and exactly their four labels; a
+    /// drag of the Flanger's handle edits Feedback and does not select the box.
     #[test]
     fn the_flanger_and_phaser_boxes_show_their_graph_and_four_knobs() {
+        use crate::ui::{flanger_ui, phaser_ui};
+        let all = ["MAN", "CTR", "DEP", "FBK", "WID"];
         let kinds = [
             (
                 "Flanger",
                 crate::BUNDLED_FLANGER_ID,
-                crate::ui::flanger_ui::probe_controls(),
+                flanger_ui::probe_controls(),
+                "MAN",
             ),
             (
                 "Phaser",
                 crate::BUNDLED_PHASER_ID,
-                crate::ui::phaser_ui::probe_controls(),
+                phaser_ui::probe_controls(),
+                "CTR",
             ),
         ];
-        let all = ["MAN", "CTR", "DEP", "FBK", "WID"];
-        let shown: [&[&str]; 2] = [&["MAN", "DEP", "FBK", "WID"], &["CTR", "DEP", "FBK", "WID"]];
-        for ((name, id, controls), labels) in kinds.into_iter().zip(shown) {
-            let path = Path::new("/nowhere/f.clap");
-            let noop = Box::new(effects::NoopEffect);
-            let slot = effects::EffectSlot::new(
-                name.to_string(),
-                PluginSource::clap(path, id),
-                controls,
-                noop,
-                None,
-            );
+        for (name, id, controls, sweep) in kinds {
             let (ctx, mut selected) = (crate::fonts::context(), None);
+            let slot = bundled(name, id, controls);
             let shapes = frame(&ctx, &slot, &mut selected, vec![]);
-            assert_eq!(slot_rect(&ctx).size(), OUTER, "{name}");
-            let square = square_graph(&shapes);
-            for label in all {
-                let at = text_rect(&shapes, label).filter(|at| at.left() > square.right());
-                assert_eq!(at.is_some(), labels.contains(&label), "{name} {label}");
-            }
+            let shown = [sweep, "DEP", "FBK", "WID"];
+            let square = assert_square_and_labels(&ctx, &shapes, &shown, &all);
             if name == "Flanger" {
-                let feedback = effects::find_control(&slot.controls, "Feedback").unwrap();
-                let (before, handle) = (
-                    feedback.value.get(),
-                    crate::ui::flanger_ui::handle_pos(
-                        effects::find_control(&slot.controls, "Manual").unwrap(),
-                        feedback,
-                        square,
-                    ),
-                );
-                let mut undo = crate::param_undo::ParamUndo::default();
-                let drag = (handle, egui::vec2(0.0, -12.0));
-                drag_through_undo(&slot.controls, &mut undo, drag, |events| {
-                    frame(&ctx, &slot, &mut selected, events);
-                    slot_rect(&ctx)
-                });
+                let feedback = control(&slot, "Feedback");
+                let before = feedback.value.get();
+                let handle = flanger_ui::handle_pos(control(&slot, "Manual"), feedback, square);
+                drag_up(&ctx, &slot, &mut selected, handle);
                 assert_ne!(feedback.value.get(), before, "the handle moved Feedback");
                 assert_eq!(selected, None);
             }
@@ -1321,16 +1296,8 @@ mod face_slot {
     }
 
     fn parametric_eq() -> Arc<effects::EffectSlot> {
-        effects::EffectSlot::new(
-            "Parametric EQ".to_string(),
-            PluginSource::clap(
-                Path::new("/nowhere/e.clap"),
-                crate::BUNDLED_PARAMETRIC_EQ_ID,
-            ),
-            crate::ui::parametric_eq_ui::probe_controls(),
-            Box::new(effects::NoopEffect),
-            None,
-        )
+        let controls = crate::ui::parametric_eq_ui::probe_controls();
+        bundled("Parametric EQ", crate::BUNDLED_PARAMETRIC_EQ_ID, controls)
     }
 
     /// One frame of a row of `slots` with `events`: its flattened shapes.
