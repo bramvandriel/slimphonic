@@ -3685,3 +3685,33 @@ Browser's Vocal group), the panel `ui/deesser_ui.rs`.
   17.4; in the same run the Compressor 17.1 and 16.0, the Gate 9.7 and 13.8.
 - Not built, offered: a detection-level mark on the Threshold knob, a mid/side mode,
   lookahead.
+
+## One look for the effect boxes (`plans/20261212.EmbeddedLook.md`, 2026-12-12)
+
+Bram saw the first embedded faces drawn in the plugin panels' look and turned it down: the
+standard box (dark, thin line, Title case heading) is the template, and a live drawing is
+something any box can hold. Shipped, E1 to E4e:
+
+- **One box.** Every effect in the MIDI and audio effects pane is the standard box, tighter
+  than before (inner 150 x 130, a 24 px header, the heading one pixel up). The panel-look
+  face, its scaling and recolouring code and the pane scaffolding it needed are gone.
+- **A face is a body.** `slot_face` (`ui/effects_ui/chain_pane.rs`) lists the kinds whose body
+  is a live drawing; the box hands the kind a child `Ui` of its body. Nine kinds: the EQ (two
+  boxes wide) and the Wummsgeber fill the body; the Compressor, Limiter, Gate, Stereo Imager,
+  Flanger, Phaser and Transient Shaper draw a 95 px square with up to four small knobs beside
+  it, three-letter labels, the full name on hover.
+- **One skeleton.** `face_with_knobs` is the square and the knob column, the lookup by
+  parameter name and the centre-origin rule included; `dynamics_face` is the three transfer
+  curves. A kind adds a table of (parameter, label, format) and a few lines, about 45 with its
+  drawing lifted out of the panel so panel and box draw the same thing.
+- **State per view.** The editor window is another viewport on the same egui memory, so a
+  gesture's state keyed on the slot alone was cleared by the view without the press: a handle
+  grab is keyed per view (`dynamics_graph`, `response_graph`, the Wummsgeber's curve editor).
+  History that both views only read (the Transient Shaper's scope) stays shared. No test covers
+  two viewports.
+- **Labels are not selectable** anywhere (`fonts::apply_text_style_sizes`), so a drag from a
+  heading reorders the effect; a label that takes a click says so with `Sense::CLICK`.
+- Known and left: the Limiter's handle can hardly be grabbed in the box (2.4 px per dB; its
+  CEI knob is beside it); a box's level dot asks for no repaint of its own.
+- Not built: short labels for third-party plugins, a face for the Saturation, Delay, Reverb,
+  Chorus, De-esser, Zuiver or Meter Bridge.

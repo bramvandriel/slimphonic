@@ -924,7 +924,9 @@ wide) show the panel's live response graph with its handle (the Phaser's without
 square and four knobs through `face_with_knobs` (MAN, DEP, FBK, WID; CTR, DEP, FBK, WID); the graph repaints
 every 33 ms, only while the plugin reports a live sweep. The Transient Shaper's box
 (`transient_shaper_ui::draw_face`, one box wide) shows the panel's scrolling scope (`draw_scope`, the
-history shared with the open editor) in a 95 px square and four knobs (TRN, TAI, SNS, OUT) through `face_with_knobs`, its bipolar rows from the centre. Every face label shows its parameter's full name on hover.
+history shared with the open editor) in a 95 px square and four knobs (TRN, TAI, SNS, OUT)
+through `face_with_knobs`, its bipolar rows from the centre. Every face label shows its
+parameter's full name on hover.
 
 **An Output Bus in the MIDI and audio effects pane** shows the line "An Output Bus sends straight to its
 port" instead of a chain (`OUTPUT_BUS_TAKES_NO_EFFECTS`); a drop of an effect onto it is refused.
