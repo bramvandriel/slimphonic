@@ -6,6 +6,9 @@ use crate::settings::with_temp_config_home;
 use crate::web_catalog::install::Record;
 use std::sync::Arc;
 
+/// Tall enough for every bundled plugin's Browser row, with room for the next ones.
+const SCREEN: egui::Vec2 = egui::vec2(1200.0, 1600.0);
+
 pub(super) type Texts = Vec<(String, egui::Rect)>;
 
 pub(super) fn clap(name: &str, id: &str, features: &[&str], path: &str) -> AnyPluginInfo {
@@ -135,10 +138,7 @@ pub(super) fn frame(
         }
     }
     let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1200.0, 800.0),
-        )),
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
         time: Some(ctx.input(|i| i.time) + 0.1),
         events,
         ..Default::default()
@@ -621,10 +621,7 @@ fn colors_of(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) -> Vec<
         }
     }
     let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1200.0, 800.0),
-        )),
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
         time: Some(ctx.input(|i| i.time) + 0.1),
         ..Default::default()
     };

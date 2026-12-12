@@ -198,7 +198,8 @@ impl Phaser {
         p
     }
 
-    /// Back to silence with the knobs as they are; allocates nothing.
+    /// Back to silence with the knobs as they are; allocates nothing. The caller sets the clock
+    /// again after a reset.
     pub fn reset(&mut self) {
         let s = self.settings;
         *self = Self::new(self.sample_rate);
@@ -262,10 +263,11 @@ impl Phaser {
         (c - swing(c, self.settings.depth, self.fmax_log2)).exp2()
     }
 
-    /// The left channel's stage frequency in Hz at the start of the current cell: the live
-    /// readout (inverse of `stage_gain`).
+    /// The left channel's stage frequency in Hz at the current frame: the live readout
+    /// (inverse of `stage_gain`).
     pub fn left_fc_hz(&self) -> f32 {
-        let g = self.from[0] / (1.0 - self.from[0]);
+        let x = self.from[0] + self.step[0] * self.log.pos() as f32;
+        let g = x / (1.0 - x);
         g.atan() * self.sample_rate / std::f32::consts::PI
     }
 

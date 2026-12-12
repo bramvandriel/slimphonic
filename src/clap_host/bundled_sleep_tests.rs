@@ -91,7 +91,7 @@ fn bundled_effects_sleep_when_idle_unless_they_must_run() {
         ("slimphonic_meter_bridge", "meter_bridge.clap", None),
         ("slimphonic_chorus", "chorus.clap", Some(6.0)),
         ("slimphonic_flanger", "flanger.clap", Some(6.0)),
-        // At most 1.5 s of ring-out plus the padding.
+        // The default's tail is 0.15 s.
         ("slimphonic_phaser", "phaser.clap", Some(2.0)),
         // Idle (no key held, no linger counting) it answers CONTINUE_IF_NOT_QUIET: a second of
         // quiet input and output, the shifter's delay included.

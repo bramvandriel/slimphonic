@@ -120,6 +120,11 @@ impl PluginParams for Shared {
     }
 }
 
+/// Stages is a choice of the even counts 2..12: index `i` is `2 (i + 1)` stages.
+fn stage_count(shared: &Shared) -> usize {
+    2 * (shared.params[PARAM_STAGES as usize].get() as usize + 1)
+}
+
 /// Seconds a tail is padded by: two sweep cells, the glides and the Stages dip.
 const TAIL_MARGIN_S: f64 = 0.1;
 
@@ -175,7 +180,7 @@ impl AudioState {
             centre_hz: p(PARAM_CENTRE),
             depth: p(PARAM_DEPTH) / 100.0,
             rate_hz,
-            stages: 2 * (p(PARAM_STAGES) as usize + 1),
+            stages: stage_count(shared),
             feedback: p(PARAM_FEEDBACK) / 100.0,
             width: p(PARAM_WIDTH) / 100.0,
             mix: p(PARAM_MIX) / 100.0,
@@ -190,8 +195,7 @@ impl AudioState {
     /// One segment: `l` and `r` hold the dry and leave as the mix. A locked sweep follows the
     /// song's line one cell at a time: the segment is cut where the sweep's cells start and each
     /// cell's clock is the line from that cell's first frame, so block cuts change no bit.
-    /// The same loop as the Chorus's and the Flanger's plugins, copied a third time on purpose:
-    /// a shared helper was built and measured, and it was more lines than three copies.
+    /// The Chorus's and the Flanger's loop, copied on purpose.
     fn process_segment(&mut self, shared: &Shared, start: usize, l: &mut [f32], r: &mut [f32]) {
         let cycle = self.configure(shared);
         let (mut l, mut r, mut done) = (l, r, 0);
@@ -215,9 +219,8 @@ impl AudioState {
     /// How long the output can be heard after the input stopped, in frames (`clap.tail`).
     fn tail(&self, shared: &Shared) -> u32 {
         let p = |id: u32| shared.params[id as usize].get();
-        let stages = 2 * (p(PARAM_STAGES) as usize + 1);
         let seconds = phaser::tail_seconds(
-            stages,
+            stage_count(shared),
             p(PARAM_FEEDBACK) / 100.0,
             self.phaser.lowest_fc_hz(),
         );
@@ -251,6 +254,7 @@ unsafe extern "C" fn plugin_activate(
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         *inst = AudioState::new(sample_rate.max(1.0) as f32);
+        inst.configure(shared);
         shared.tail.set(inst.tail(shared));
         shared.render.set_active(true);
         true

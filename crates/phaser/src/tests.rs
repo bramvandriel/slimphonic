@@ -102,6 +102,11 @@ fn feedback_peaks_match_the_prediction() {
             .fold(f64::MIN, f64::max);
         assert!((top - peak).abs() < 0.3, "{feedback}: {top:.2} dB");
     }
+    let s = PhaserSettings {
+        feedback: 0.9,
+        ..base()
+    };
+    assert!(response_db(&s, 20.0) < 1.0);
 }
 
 #[test]
@@ -281,6 +286,7 @@ fn stages_automated_every_block_does_not_click() {
 #[test]
 fn a_fast_deep_sweep_at_12_stages_stays_bounded() {
     // The last row has an upper limit under Centre's top: the clamp must not panic.
+    assert!(Phaser::new(60.0).lowest_fc_hz().is_finite());
     for (sample_rate, centre_hz, feedback) in
         [(SR, 700.0, 0.9), (SR, 700.0, -0.9), (16_000.0, 8000.0, 0.9)]
     {

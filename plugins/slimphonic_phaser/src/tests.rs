@@ -91,15 +91,14 @@ fn offline_render_equals_realtime() {
     let realtime = render_with(&plugin(), &x, &events, 500, |_, _| {});
 
     let p = plugin();
-    let render_ext =
-        unsafe { p.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }.expect("clap.render");
-    assert!(unsafe { (render_ext.set)(p.ptr(), CLAP_RENDER_OFFLINE) });
+    let render = unsafe { p.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }.expect("clap.render");
+    assert!(unsafe { (render.set)(p.ptr(), CLAP_RENDER_OFFLINE) });
     assert_eq!(p.restart_requests(), 0, "nothing to rebuild");
+    let ptr = p.ptr();
     unsafe {
-        let ptr = p.ptr();
         ((*ptr).stop_processing)(ptr);
         ((*ptr).deactivate)(ptr);
-        assert!(((*ptr).activate)(ptr, 48_000.0, 1, 8192));
+        assert!(((*ptr).activate)(ptr, SR, 1, 8192));
         assert!(((*ptr).start_processing)(ptr));
     }
     assert!(render_with(&p, &x, &events, 500, |_, _| {}) == realtime);
@@ -145,8 +144,7 @@ fn sync_locks_to_the_song() {
 #[test]
 fn the_reported_tail_covers_the_ring_out() {
     let p = plugin();
-    let frames = 4 * SR as usize;
-    let mut x = vec![0.0f32; frames];
+    let mut x = vec![0.0f32; 4 * SR as usize];
     x[0] = 1.0;
     let values = [
         (PARAM_CENTRE, 50.0),
@@ -168,6 +166,21 @@ fn the_reported_tail_covers_the_ring_out() {
         (tail as f64 - expected).abs() <= 2.0,
         "{tail} against {expected}"
     );
+}
+
+/// A loaded Centre and Depth reach the tail at activation: the sweep's floor sets it, before any block.
+#[test]
+fn a_reactivated_plugin_reports_the_tail_of_its_loaded_values() {
+    let p = plugin();
+    let tail = || unsafe { (p.extension::<ClapPluginTail>(CLAP_EXT_TAIL).unwrap().get)(p.ptr()) };
+    let (before, ptr) = (tail(), p.ptr());
+    p.flush_values(&[(PARAM_CENTRE, 50.0), (PARAM_DEPTH, 100.0)]);
+    unsafe {
+        ((*ptr).stop_processing)(ptr);
+        ((*ptr).deactivate)(ptr);
+        assert!(((*ptr).activate)(ptr, SR, 1, 8192));
+    }
+    assert!(tail() > before, "{} against {before}", tail());
 }
 
 /// What a host's sleep skips (a silent stretch past the tail) leaves the same sound as never
