@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app_effect_move::effect_role_of;
-use crate::ui::widgets::{label_knob_row, MenuUntilClosedExt};
+use crate::ui::widgets::{label_knob_row_with, MenuUntilClosedExt};
 
 /// Opens (or re-foregrounds) an effect slot's editor: the box's own click
 /// and the name label's click both land here.
@@ -198,37 +198,46 @@ fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
 }
 
 /// The side of a face's square drawing, at most (the body's height caps it).
-pub(crate) const FACE_GRAPH_MAX_SIDE: f32 = 95.0;
+const FACE_GRAPH_MAX_SIDE: f32 = 95.0;
 
-/// A face's column of knobs: per knob a three-letter label and a `KnobSize::S` knob at the
-/// standard rows' height and gap, filling the width the caller's `ui` has.
-pub(crate) fn face_knob_column<'a>(
+/// A face's body: `square` draws the graph (given its side), then a column of knobs, each a
+/// three-letter label and a `KnobSize::S` knob at the standard rows' height, a pan from its centre.
+pub(crate) fn face_with_knobs<'a>(
     ui: &mut egui::Ui,
     salt: usize,
+    square: impl FnOnce(&mut egui::Ui, egui::Vec2),
     knobs: impl IntoIterator<Item = (&'a str, &'a effects::EffectControl, KnobFormat)>,
 ) {
-    let (width, row_height) = (ui.available_width(), slot_param_row_height(ui));
-    ui.spacing_mut().item_spacing.y = EFFECT_SLOT_ROW_GAP;
-    for (label, control, format) in knobs {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover());
-        let layout = egui::Layout::left_to_right(egui::Align::Center);
-        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-        let drawn = label_knob_row(
-            &mut row,
-            label,
-            (salt, "face", label),
-            control,
-            KnobSize::S,
-            format,
-            width,
-        );
-        ui.interact(
-            drawn.label,
-            egui::Id::new((salt, "face_label", label)),
-            egui::Sense::hover(),
-        )
-        .on_hover_text(&*control.name());
-    }
+    ui.horizontal_top(|ui| {
+        let side = egui::Vec2::splat(ui.available_height().min(FACE_GRAPH_MAX_SIDE));
+        square(ui, side);
+        ui.vertical(|ui| {
+            let (width, row_height) = (ui.available_width(), slot_param_row_height(ui));
+            ui.spacing_mut().item_spacing.y = EFFECT_SLOT_ROW_GAP;
+            for (label, control, format) in knobs {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover());
+                let layout = egui::Layout::left_to_right(egui::Align::Center);
+                let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+                let (drawn, _) = label_knob_row_with(
+                    &mut row,
+                    label,
+                    (salt, "face", label),
+                    control,
+                    KnobSize::S,
+                    format,
+                    width,
+                    matches!(format, KnobFormat::Pan { .. }),
+                );
+                ui.interact(
+                    drawn.label,
+                    egui::Id::new((salt, "face_label", label)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&*control.name());
+            }
+        });
+    });
 }
 
 /// `ui.horizontal` drawn 1 px higher that takes the room of the unraised row, so the rule

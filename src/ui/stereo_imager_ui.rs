@@ -14,7 +14,7 @@ use crate::effects::find_control as find;
 use crate::lock::LockIgnorePoison;
 use crate::texts;
 
-use super::effects_ui::{face_knob_column, FACE_GRAPH_MAX_SIDE};
+use super::effects_ui::face_with_knobs;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
     control_pills, db_format, indexed_pills, knob_column, knob_control_ui, pan_knob_control_ui,
@@ -105,31 +105,32 @@ const KNOBS: [KnobSpec; 17] = [
     OUTPUT_KNOB,
 ];
 
-/// The face's knobs per mode: parameter and its three-letter label (the format is `KNOBS`').
-const FACE_KNOBS: [&[(&str, &str)]; 3] = [
-    &[
-        ("Balance pan", "BAL"),
-        ("Width", "WID"),
-        ("Mid gain", "MID"),
-        ("Side gain", "SID"),
-    ],
-    &[("Pan L", "L"), ("Pan R", "R")],
-    &[
-        ("Position pan", "POS"),
-        ("Spread", "SPR"),
-        ("Time", "TIM"),
-        ("Shadow", "SHD"),
-    ],
+/// The face's labels for `SHOWN[mode][0]`, in order.
+const FACE_LABELS: [&[&str]; 3] = [
+    &["BAL", "WID", "MID", "SID"],
+    &["L", "R"],
+    &["POS", "SPR", "TIM", "SHD"],
 ];
+
+/// The Mode parameter's value as an index into `SHOWN`.
+fn mode(c: &[effects::EffectControl]) -> usize {
+    find(c, "Mode").map_or(BALANCE, |m| (m.value.get().round() as usize).min(2))
+}
 
 /// The slot's embedded face in the effects row: the panel's vectorscope at the left, a column
 /// of the current mode's knobs at the right.
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, sample_rate: u32) {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    let mode = find(c, "Mode").map_or(BALANCE, |m| (m.value.get().round() as usize).min(2));
-    ui.horizontal_top(|ui| {
-        let side = egui::Vec2::splat(ui.available_height().min(FACE_GRAPH_MAX_SIDE));
+    let mode = mode(c);
+    let knobs = SHOWN[mode][0]
+        .iter()
+        .zip(FACE_LABELS[mode])
+        .filter_map(|(&name, &label)| {
+            let (_, format, _) = KNOBS.iter().find(|spec| spec.0 == name)?;
+            Some((label, find(c, name)?, *format))
+        });
+    let square = |ui: &mut egui::Ui, side| {
         let (rect, _) = ui.allocate_exact_size(side, egui::Sense::hover());
         ui.painter().rect_filled(
             rect,
@@ -140,14 +141,8 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, samp
             let shared = advance_readouts(ui, salt, tap, sample_rate);
             readouts::draw_scope(ui, rect, &shared.lock_ignore_poison());
         }
-        ui.vertical(|ui| {
-            let knobs = FACE_KNOBS[mode].iter().filter_map(|&(name, label)| {
-                let (_, format, _) = KNOBS.iter().find(|spec| spec.0 == name)?;
-                Some((label, find(c, name)?, *format))
-            });
-            face_knob_column(ui, salt, knobs);
-        });
-    });
+    };
+    face_with_knobs(ui, salt, square, knobs);
 }
 
 /// Both pans read "Pan": the mode pane's title says which.
@@ -276,7 +271,7 @@ fn draw_panes(
     readouts: Option<&Readouts>,
 ) -> Panes {
     ui.vertical(|ui| {
-        let mode = find(c, "Mode").map_or(BALANCE, |m| (m.value.get().round() as usize).min(2));
+        let mode = mode(c);
         draw_mode_pills(ui, c);
         ui.horizontal(|ui| {
             let size = (layout.height, Some(layout.mode_width));

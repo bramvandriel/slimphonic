@@ -902,16 +902,17 @@ or failed slot and every other effect keep the standard rows. The Compressor
 (`compressor_ui::draw_face`): its transfer curve at the left, the panel's `dynamics_graph` with both
 handles and the level dot, a square of the body's height capped at 95 px (`FACE_GRAPH_MAX_SIDE`), and
 at its right one column of four knobs (`FACE_KNOBS`: AMT, ATK, REL, OUT, no values) drawn by
-`face_knob_column` (Body-font three-letter label and a `KnobSize::S` knob at the standard rows' height
-and gap), which later kinds call too. The Parametric EQ's box is two boxes and the gap wide (336 x 144 px)
+`face_with_knobs` (the one skeleton of a face: it hands the square drawing its side, then draws the Body-font
+three-letter labels and `KnobSize::S` knobs at the standard rows' height and gap, a pan from its centre),
+which later kinds call too. The Parametric EQ's box is two boxes and the gap wide (336 x 144 px)
 and its face (`parametric_eq_ui::draw_face`) is the panel's graph across the whole body (322 x 106 px,
 `GraphStyle::face`: 12 px tokens, no zone pills or axis labels, a split Mid/Side graph as two halves) with
 the spectrum behind the curve from the panel's analyzer state (`analyze_lanes`, advanced once per
 pass), its gestures in place (a right-click on a token is the band's type menu, not the slot's),
 repainting every 50 ms (the panel's 16 ms); no knob column. The Stereo Imager's box
 (`stereo_imager_ui::draw_face`, one box wide) shows the panel's vectorscope (the same `draw_scope` on the
-same `Readouts`, in a 95 px square) at the left and at the right a `face_knob_column` of the current
-mode's knobs (`FACE_KNOBS`: BAL, WID, MID, SID; L, R; POS, SPR, TIM, SHD); it repaints only while audible
+same `Readouts`, in a 95 px square) at the left and at the right the current
+mode's knobs through `face_with_knobs` (`FACE_LABELS` beside `SHOWN[mode][0]`: BAL, WID, MID, SID; L, R; POS, SPR, TIM, SHD); it repaints only while audible
 audio arrives. Every face label shows its parameter's full name on hover.
 
 **An Output Bus in the MIDI and audio effects pane** shows the line "An Output Bus sends straight to its

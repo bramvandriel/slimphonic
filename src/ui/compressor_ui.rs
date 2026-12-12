@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::effects_ui::{face_knob_column, FACE_GRAPH_MAX_SIDE};
+use super::effects_ui::face_with_knobs;
 use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
@@ -139,20 +139,17 @@ const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    ui.horizontal_top(|ui| {
+    let knobs = FACE_KNOBS
+        .iter()
+        .filter_map(|&(name, label, format)| Some((label, find(c, name)?, format)));
+    let square = |ui: &mut egui::Ui, side| {
         // Known: above a threshold of about -12 dB the two handles crowd, the 14 px hit
         // radius being absolute.
-        let side = egui::Vec2::splat(ui.available_height().min(FACE_GRAPH_MAX_SIDE));
         if let Some(graph) = compressor_graph(c, side, false) {
             dynamics_graph(ui, slot, salt, &graph);
         }
-        ui.vertical(|ui| {
-            let knobs = FACE_KNOBS
-                .iter()
-                .filter_map(|&(name, label, format)| Some((label, find(c, name)?, format)));
-            face_knob_column(ui, salt, knobs);
-        });
-    });
+    };
+    face_with_knobs(ui, salt, square, knobs);
 }
 
 /// The four panes, all as tall as the Envelope pane; returns their rects,
