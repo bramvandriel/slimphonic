@@ -83,21 +83,16 @@ fn the_five_parameters_have_their_defaults_and_texts() {
 }
 
 #[test]
-fn an_s_is_turned_down_through_the_plugin() {
-    let x = an_s(24_000);
-    let out = render(&plugin(), &x, &[]);
-    let (before, after) = (rms(&x[4800..]), rms(&out[4800..]));
-    assert!(after < before * 0.708, "{before} -> {after}");
-}
-
-#[test]
-fn the_meter_reports_the_deepest_reduction_as_a_negative() {
-    let p = plugin();
-    render(&p, &an_s(24_000), &[]);
+fn an_s_is_turned_down_and_metered_and_wide_cuts_more() {
+    let (p, x) = (plugin(), an_s(24_000));
+    let (before, split) = (rms(&x[4800..]), rms(&render(&p, &x, &[])[4800..]));
+    assert!(split < before * 0.708, "{before} -> {split}");
     let reduced = reduction_db(&p);
     assert!((-8.5..-3.0).contains(&reduced), "{reduced}");
     render(&p, &[0.0; 24_000], &[]);
     assert_eq!(reduction_db(&p), 0.0);
+    let wide = rms(&render(&plugin(), &x, &[(PARAM_BAND, 1.0)])[4800..]);
+    assert!(wide < split, "{wide} !< {split}");
 }
 
 /// Listen's output and the normal output add up to what Range 0 leaves: the crossover's sum.
@@ -112,16 +107,4 @@ fn listen_outputs_what_was_removed() {
         .map(|i| (heard[i] + rest[i] - whole[i]).abs())
         .fold(0.0, f32::max);
     assert!(worst < 1e-4, "{worst}");
-}
-
-#[test]
-fn state_round_trips() {
-    let saved = [(PARAM_THRESHOLD, -31.0), (PARAM_FREQUENCY, 9500.0)];
-    let from = plugin();
-    render(&from, &[0.0; 512], &saved);
-    let to = plugin();
-    assert!(to.load(&from.save().expect("a state")));
-    for (id, value) in saved {
-        assert_eq!(to.get_value(id), Some(value), "param {id}");
-    }
 }

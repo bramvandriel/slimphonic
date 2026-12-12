@@ -7,8 +7,8 @@
 //!   scripts/ritual.sh rebuild-clap slimphonic_deesser
 //!
 //! Every parameter is a plain atomic; each segment between parameter events hands the crate
-//! what they say. `process` returns `CLAP_PROCESS_CONTINUE_IF_NOT_QUIET` once the gain is at
-//! rest, else a sleep would wake to a stale reduction.
+//! what they say. The meter reads exactly 0 at rest; the host sleeps the plugin after a second
+//! of quiet, long after the gain's release has ended.
 
 #[cfg(test)]
 mod tests;
@@ -191,16 +191,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 deepest = deepest.min(inst.de_esser.deepest_gain_db());
             }
         }
-        // The meter reads 0 at rest, and a block at rest lets the host sleep the plugin.
+        // The meter reads 0 at rest.
         let at_rest = deepest.abs() <= GAIN_AT_REST_DB;
         shared
             .last_gain_reduction_db
             .set(if at_rest { 0.0 } else { deepest });
-        if at_rest {
-            CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
-        } else {
-            CLAP_PROCESS_CONTINUE
-        }
+        CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
     })
 }
 
