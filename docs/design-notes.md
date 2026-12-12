@@ -3643,7 +3643,7 @@ now shared, with the sweep pane and the handle's drag).
 
 - **The chain** is 2 to 12 first-order all-passes, swept in the logarithm of their frequency
   around Centre. The feedback is solved without a delay in the loop, so the notches stay
-  where the formula puts them, and stay full at Mix 50 % for every Feedback (the mathematics:
+  where the formula puts them, and stay full at Mix 100 % (50 % before Modulation round 2) for every Feedback (the mathematics:
   `crates/phaser/src/lib.rs` header; a reviewer redid it by simulation before any code, which
   moved the soft clip onto the loop term alone and the loop high-pass to positive Feedback).
 - **Stages** is a choice of the even counts, drawn as the Triadic's stepped bar under the

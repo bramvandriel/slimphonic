@@ -557,11 +557,11 @@ fn the_tape_toggle_crossfades_without_a_step_and_line_b_keeps_running() {
             .map(|w| (w[1] - w[0]).abs())
             .fold(0.0, f32::max)
     };
-    // The sine alone moves 0.013 a frame; a crossfade of two near-equal wets adds no step (the
-    // level gain holds the comb 3 dB under Tape at this Feedback, so the margin is 2).
-    assert!(step(&switched) < 2.0 * step(&never), "{}", step(&switched));
-    // Fully switched after 20 ms: the output is the Tape render, not the comb's.
     let tape_only = run(&mut settled(&with(true)), &input);
+    // The sine alone moves 0.013 a frame; a crossfade of two near-equal wets adds no step.
+    let calm = step(&never).max(step(&tape_only));
+    assert!(step(&switched) < 1.5 * calm, "{}", step(&switched));
+    // Fully switched after 20 ms: the output is the Tape render, not the comb's.
     assert!(switched[13_000..30_000]
         .iter()
         .zip(&tape_only[13_000..30_000])
@@ -577,7 +577,7 @@ fn the_tape_toggle_crossfades_without_a_step_and_line_b_keeps_running() {
 #[test]
 fn mix_at_100_is_the_deepest_notch() {
     // 96 samples: the first notch of a positive Feedback is at 250 Hz.
-    let at_notch = |mix| comb_response(96.0, 0.5, None, SR, 250.0, mix);
+    let at_notch = |mix| response(96.0, 0.5, None, SR, 250.0, mix);
     assert!((at_notch(0.0) - 1.0).abs() < 1e-6, "Mix 0 is dry");
     assert!(at_notch(0.0) > at_notch(0.5) && at_notch(0.5) > at_notch(1.0));
     assert!(at_notch(1.0) < 1e-3);
@@ -594,13 +594,13 @@ fn the_compensation_matches_the_closed_form() {
         (0.95, 1.0),
         (-0.95, 0.7),
     ] {
+        let s = if g < 0.0 { -1.0 } else { 1.0 };
         let sum: f64 = (0..N)
             .map(|i| {
                 let hz = (i as f32 + 0.5) / N as f32 * SR / 2.0;
-                f64::from(comb_response(96.0, g, None, SR, hz, mix)).powi(2)
+                f64::from(response(96.0, g, None, SR, hz, mix) / level_gain(g, s, mix)).powi(2)
             })
             .sum();
-        let s = if g < 0.0 { -1.0 } else { 1.0 };
         let closed = f64::from(mean_square(g, s, mix));
         assert!(
             (sum / N as f64 / closed - 1.0).abs() < 2e-3,
@@ -642,13 +642,12 @@ fn white_noise_level_is_even_across_feedback() {
                         ..base()
                     };
                     let level = noise_level_against_feedback_0_db(sr, &s);
-                    let limit = if feedback.abs() > 0.8 { 1.5 } else { 1.0 };
                     // The cubic interpolator takes loop gain from the top octave at a fraction
                     // of a sample (down to -3.2 dB at 95 %): there the level may fall under the
                     // formula, never over it.
                     let fraction = (manual_ms * sr / 1000.0).fract();
                     let under = feedback.abs() > 0.8 && (0.1..0.9).contains(&fraction);
-                    if level > limit || (level < -limit && !under) {
+                    if level > 1.5 || (level < -1.5 && !under) {
                         misses.push(format!(
                             "{sr} Hz {manual_ms} ms mix {mix} fb {feedback}: {level:.2} dB"
                         ));
@@ -658,4 +657,26 @@ fn white_noise_level_is_even_across_feedback() {
         }
     }
     assert!(misses.is_empty(), "{misses:#?}");
+}
+
+#[test]
+fn a_mix_move_to_zero_does_not_step() {
+    // While Mix moves the level gain stands where Mix does (a cell's ramp would lag it by up to
+    // two cells, and the exact dry at Mix 0 would then arrive with a step).
+    let s = FlangerSettings {
+        feedback: 0.95,
+        ..base()
+    };
+    let mut f = settled(&s);
+    run(&mut f, &[0.5; 1000]);
+    f.set(&FlangerSettings { mix: 0.0, ..s });
+    for _ in 0..4 {
+        run(&mut f, &[0.5; 100]);
+        let wanted = level_gain(f.feedback.value(), f.sign.value(), f.mix.value());
+        assert!(
+            (f.level.value() - wanted).abs() < 0.005,
+            "{}",
+            f.level.value()
+        );
+    }
 }

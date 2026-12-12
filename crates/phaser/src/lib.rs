@@ -111,6 +111,10 @@ fn mean_square(f: f32, p: f32, mix: f32) -> f32 {
 
 /// The output gain that keeps white noise at its Feedback 0 level.
 pub fn level_gain(f: f32, p: f32, mix: f32) -> f32 {
+    // Mix 0 is the input bit for bit, whatever Feedback says.
+    if mix == 0.0 {
+        return 1.0;
+    }
     (mean_square(0.0, p, mix) / mean_square(f, p, mix).max(1e-9)).sqrt()
 }
 
@@ -296,7 +300,8 @@ impl Phaser {
     }
 
     /// The state `frames` of silence would have left, for a host that let the plugin sleep: the
-    /// sweep moved on, the states at rest, the glides and the mix ramp run out.
+    /// sweep moved on, the states at rest, the glides and the mix ramp run out. The level gain is
+    /// not advanced: it re-converges within two cells.
     pub fn advance(&mut self, frames: u64) {
         if self.log.primed() && frames < 4 * CELL as u64 {
             for _ in 0..frames {
@@ -387,18 +392,6 @@ pub fn response(
 ) -> f32 {
     let g = stage_gain(centre_hz, sample_rate);
     let p = (2.0 * g - 1.0).powi(stages as i32);
-    level_gain(feedback, p, mix) * raw_response(centre_hz, stages, feedback, sample_rate, f, mix)
-}
-
-/// [`response`] without the level gain.
-fn raw_response(
-    centre_hz: f32,
-    stages: usize,
-    feedback: f32,
-    sample_rate: f32,
-    f: f32,
-    mix: f32,
-) -> f32 {
     let warp = |hz: f32| (std::f64::consts::PI * f64::from(hz) / f64::from(sample_rate)).tan();
     let t = warp(f);
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
@@ -415,14 +408,13 @@ fn raw_response(
     let ha = mul(h, a);
     let fb = f64::from(feedback);
     let m = 0.5 * f64::from(mix);
-    // out / x = (1-m)(1-2m) + (2m(1-m) + m A) / (1 - fb H A), over one denominator.
     let k = (1.0 - m) * (1.0 - 2.0 * m);
     let den = (1.0 - fb * ha.0, -fb * ha.1);
     let num = (
         k * den.0 + 2.0 * m * (1.0 - m) + m * a.0,
         k * den.1 + m * a.1,
     );
-    (num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
+    level_gain(feedback, p, mix) * (num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
 }
 
 #[cfg(test)]

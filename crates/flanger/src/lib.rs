@@ -311,7 +311,8 @@ impl Flanger {
     }
 
     /// The state `frames` of silence would have left, for a host that let the plugin sleep: the
-    /// sweep moved on, the lines holding silence, the glides and the mix ramp run out.
+    /// sweep moved on, the lines holding silence, the glides and the mix ramp run out. The level
+    /// gain is not advanced: it re-converges within two cells.
     pub fn advance(&mut self, frames: u64) {
         self.sweep.skip(frames);
         for (input, comb) in self.input.iter_mut().zip(&mut self.lines) {
@@ -342,8 +343,11 @@ impl Flanger {
             let (g, s) = (self.feedback.tick(), self.sign.tick());
             let wet = self.mix.value();
             let xf = self.tape.value();
-            if self.sweep.log.pos() == 0 {
-                // Tape's wet has no loop: its share counts as Feedback 0.
+            // Tape's wet has no loop: its share counts as Feedback 0. While Mix moves the gain
+            // follows it frame by frame, so reaching 0 (the early return below) steps nothing.
+            if !self.mix.settled() {
+                self.level.snap(level_gain(g * (1.0 - xf), s, wet));
+            } else if self.sweep.log.pos() == 0 {
                 self.level
                     .set_target(level_gain(g * (1.0 - xf), s, wet), CELL);
             }
@@ -404,27 +408,6 @@ pub fn response(
     freq_hz: f32,
     mix: f32,
 ) -> f32 {
-    let s = if feedback < 0.0 { -1.0 } else { 1.0 };
-    level_gain(feedback, s, mix)
-        * comb_response(
-            delay_samples,
-            feedback,
-            low_cut_hz,
-            sample_rate,
-            freq_hz,
-            mix,
-        )
-}
-
-/// [`response`] without the level gain.
-fn comb_response(
-    delay_samples: f32,
-    feedback: f32,
-    low_cut_hz: Option<f32>,
-    sample_rate: f32,
-    freq_hz: f32,
-    mix: f32,
-) -> f32 {
     let w = std::f64::consts::TAU * f64::from(freq_hz) / f64::from(sample_rate);
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
     let z1 = (w.cos(), -w.sin());
@@ -448,7 +431,7 @@ fn comb_response(
     let s = if feedback < 0.0 { -1.0 } else { 1.0 };
     let b = f64::from(mix) * (g + s) - g;
     let (num, den) = ((1.0 + b * hu.0, b * hu.1), (1.0 - g * hu.0, -g * hu.1));
-    (num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
+    level_gain(feedback, s as f32, mix) * (num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
 }
 
 #[cfg(test)]
