@@ -404,8 +404,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// Empties the process-wide `clap.log` queue: INFO and worse to stderr
-    /// (DEBUG too with `SLIMPHONIC_PLUGIN_DEBUG=1`; consecutive repeats
+    /// Empties the process-wide `clap.log` queue: WARNING and worse to stderr
+    /// (DEBUG and INFO too with `SLIMPHONIC_PLUGIN_DEBUG=1`; consecutive repeats
     /// collapsed), WARNING and worse to the status bar through
     /// the Status line's rule, at most once a second. Once per frame.
     pub(crate) fn drain_plugin_log(&mut self) {

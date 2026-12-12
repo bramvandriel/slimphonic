@@ -256,11 +256,11 @@ pub(crate) fn last_error_of(plugin: &str) -> Option<String> {
         .map(|(_, text)| text.clone())
 }
 
-/// Whether a plugin log line of `severity` is printed to stderr: DEBUG
+/// Whether a plugin log line of `severity` is printed to stderr: DEBUG and INFO
 /// only with `show_debug` (plugins probe for many optional interfaces and
-/// log that; it is noise for a user, Bram 2026-10-18), everything else
-/// always.
-/// `SLIMPHONIC_PLUGIN_DEBUG=1`: plugins' DEBUG log lines and our own notes on what a plugin
+/// log that, and an INFO line says nothing went wrong; it is noise for a user, Bram
+/// 2026-10-18 and 2026-12-12), WARNING and worse always.
+/// `SLIMPHONIC_PLUGIN_DEBUG=1`: plugins' DEBUG and INFO log lines and our own notes on what a plugin
 /// asked for and did not get reach stderr, and plugins' stdout stays on the terminal
 /// (`app_log.rs`). Read once.
 pub(crate) fn plugin_debug() -> bool {
@@ -269,7 +269,7 @@ pub(crate) fn plugin_debug() -> bool {
 }
 
 pub(crate) fn shows_on_stderr(severity: i32, show_debug: bool) -> bool {
-    severity != clap_abi::CLAP_LOG_DEBUG || show_debug
+    severity > clap_abi::CLAP_LOG_INFO || show_debug
 }
 
 #[cfg(test)]
@@ -366,11 +366,12 @@ mod tests {
     }
 
     #[test]
-    fn debug_lines_reach_stderr_only_when_asked() {
-        assert!(!super::shows_on_stderr(CLAP_LOG_DEBUG, false));
-        assert!(super::shows_on_stderr(CLAP_LOG_DEBUG, true));
+    fn debug_and_info_lines_reach_stderr_only_when_asked() {
+        for quiet in [CLAP_LOG_DEBUG, CLAP_LOG_INFO] {
+            assert!(!super::shows_on_stderr(quiet, false));
+            assert!(super::shows_on_stderr(quiet, true));
+        }
         assert!(super::shows_on_stderr(clap_abi::CLAP_LOG_WARNING, false));
-        assert!(super::shows_on_stderr(clap_abi::CLAP_LOG_INFO, false));
     }
 
     #[test]

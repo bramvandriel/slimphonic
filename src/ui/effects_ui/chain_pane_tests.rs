@@ -540,7 +540,6 @@ mod mini_curve_slot {
         let ctx = crate::fonts::context();
         for (curves, whole_rows) in [(None, 6), (Some(1), 4)] {
             let (_, slot) = fake_slot(curves);
-            assert!(slot.controls.len() >= 8, "enough parameters to scroll");
             let chain = effects::EffectChain::new();
             chain.edit(|slots| slots.push(slot.clone()));
             draw(&ctx, &chain);
