@@ -8,3 +8,6 @@ publish = false
 # Standalone workspace root: referenced by path from the modulated-delay
 # effects, which are separate Cargo projects.
 [workspace]
+
+[dependencies]
+smoothing = { path = "../smoothing" }

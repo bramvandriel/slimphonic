@@ -107,6 +107,9 @@ dependencies = [
 [[package]]
 name = "sweep_clock"
 version = "0.1.0"
+dependencies = [
+ "smoothing",
+]
 
 [[package]]
 name = "warmth"
