@@ -331,7 +331,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/instrument_panels.rs` | `BundledInstrumentKind`, `panel_knob_formats`, `seed_control_tapers`, `draw_instrument_panel` (the bundled instruments' own panels). |
 | `ui/effects_ui/effect_window.rs` | An effect's editor window: `draw_effect_editor_window` and `SlimphonicApp::draw_effect_windows`, with the effect wrapper's key playing. |
 | `ui/effects_ui/source_pickers.rs` | The wrapper bar's slot source pickers: sidechain and MIDI-in sources, the MIDI input claim picker. |
-| `ui/effects_ui/chain_pane.rs` | The MIDI and audio effects pane: `draw_effect_chain_ui`, slot look, the one-row `draw_effect_row` and `draw_chain_group`, drop index and line (a dropped plugin lands in the block of its kind), slot editor request, `draw_bottom_panel`, `instrument_editor_view`. |
+| `ui/effects_ui/chain_pane.rs` | The MIDI and audio effects pane: `draw_effect_chain_ui`, slot look, the one-row `draw_effect_row` and `draw_chain_group`, drop index and line (a dropped plugin lands in the block of its kind), slot editor request, `draw_bottom_panel`, `instrument_editor_view`; `slot_face` (the kinds whose box body is a live drawing, the Compressor and the EQ) and `face_knob_column` (the face's column of small knobs). |
 | `ui/effects_ui/add_menu.rs` | The pane's one Add button (`draw_add_button`, the three-line "+" box, measured) and its menu: a search field over `file_browser`'s `draw_plugin_type_menu`; `RowPlugins`, what the row knows of the installed plugins. |
 | `ui/effects_ui/instrument_window.rs` | The instrument editor windows: `draw_instrument_windows`, `draw_instrument_window`. |
 | `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |

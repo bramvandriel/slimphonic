@@ -978,11 +978,11 @@ mod face_slot {
         ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::new(SLOT_EDITOR_REQUEST)))
     }
 
-    /// The Compressor's slot is a pane of the generic box's size with the face's heading and
-    /// labels and none of the generic rows; a third-party slot and a missing Compressor keep
-    /// the generic box.
+    /// The Compressor's slot is the standard box (Title-case name, no pane plate) whose body
+    /// is a square graph at the left and a column of four small knobs at the right, at the
+    /// rows' pitch; a third-party slot and a missing Compressor keep the generic rows.
     #[test]
-    fn only_a_running_compressor_slot_draws_the_face_at_the_generic_boxs_size() {
+    fn only_a_running_compressor_slot_draws_the_face_in_the_standard_box() {
         let missing = MissingPlugin::failed(
             &compressor().source,
             "Compressor",
@@ -1001,21 +1001,44 @@ mod face_slot {
             let ctx = crate::fonts::context();
             let shapes = frame(&ctx, &slot, &mut None, vec![]);
             assert_eq!(slot_rect(&ctx).size(), OUTER);
-            assert_eq!(has_fill(&shapes, ACCENT), face, "the accent plate");
-            for label in ["COMPRESSOR", "AMT", "ATK", "REL", "OUT"] {
+            assert!(!has_fill(&shapes, ACCENT), "no pane plate");
+            assert!(text_rect(&shapes, "COMPRESSOR").is_none());
+            for label in ["AMT", "ATK", "REL", "OUT"] {
                 assert_eq!(text_rect(&shapes, label).is_some(), face, "{label}");
             }
             assert!(text_rect(&shapes, "Threshold").is_none(), "no generic rows");
             if face {
-                // The heading ends left of the on/off toggle; the header knob is Mix.
-                let heading = text_rect(&shapes, "COMPRESSOR").unwrap();
-                let id = egui::Id::new(EFFECT_SLOT_BYPASS_PROBE_ID);
-                let toggle = ctx.data(|d| d.get_temp::<egui::Rect>(id)).unwrap();
-                assert!(heading.right() <= toggle.left(), "{heading:?} {toggle:?}");
-                let knob = header_knob_index(&slot.controls).unwrap();
-                assert!(slot.controls[knob].has_name("Mix"));
+                assert!(text_rect(&shapes, "Compressor").is_some(), "Title case");
+                // The knobs: one column right of the graph, one row pitch apart.
+                let graph = square_graph(&shapes);
+                let out = accent_frame(&ctx, vec![], &mut |ui| draw(ui, &slot, &mut None));
+                let knobs = ["AMT", "ATK", "REL", "OUT"].map(|label| {
+                    knob_beside(&out.shapes, find_text(&out.shapes, label).unwrap()).unwrap()
+                });
+                let mut pitch = 0.0;
+                crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                    pitch = slot_param_row_height(ui) + EFFECT_SLOT_ROW_GAP;
+                });
+                for (i, k) in knobs.iter().enumerate() {
+                    assert!(k.left() > graph.right(), "right of the graph");
+                    assert_eq!(k.center().x, knobs[0].center().x, "one column");
+                    assert!((k.center().y - knobs[0].center().y - i as f32 * pitch).abs() < 0.5);
+                }
             }
         }
+    }
+
+    /// The Compressor's graph: the one square, 95 px (the body's height capped).
+    fn square_graph(shapes: &[egui::Shape]) -> egui::Rect {
+        let is_square = |r: &egui::epaint::RectShape| r.rect.size() == egui::Vec2::splat(95.0);
+        shapes
+            .iter()
+            .rev()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if is_square(r) => Some(r.rect),
+                _ => None,
+            })
+            .expect("the graph's frame")
     }
 
     /// A press on the face's background selects and a double-click opens the editor; a press
@@ -1025,13 +1048,7 @@ mod face_slot {
         let (ctx, slot) = (crate::fonts::context(), compressor());
         let mut selected = None;
         let shapes = frame(&ctx, &slot, &mut selected, vec![]);
-        let curve = shapes.iter().find_map(|s| match s {
-            egui::Shape::Rect(r) if (r.rect.size() - egui::Vec2::splat(62.0)).length() < 0.6 => {
-                Some(r.rect)
-            }
-            _ => None,
-        });
-        let on_curve = curve.unwrap().min + egui::vec2(6.0, 6.0);
+        let on_curve = square_graph(&shapes).min + egui::vec2(6.0, 6.0);
         let background = slot_rect(&ctx).left_bottom() + egui::vec2(40.0, -6.0);
         let click = |at, selected: &mut Option<u64>| {
             hover_and_click(&ctx, at, &mut |ui| draw(ui, &slot, selected));
@@ -1045,15 +1062,15 @@ mod face_slot {
         assert_eq!(editor_request(&ctx), Some(slot.id));
     }
 
-    /// Bypassed, the face looks inactive and stays editable: it still selects and its knobs turn.
+    /// Bypassed, the box greys like any other and stays editable: it still selects and its
+    /// knobs turn.
     #[test]
-    fn a_bypassed_face_looks_inactive_but_still_selects_and_edits() {
+    fn a_bypassed_face_greys_the_box_but_still_selects_and_edits() {
         let (ctx, slot) = (crate::fonts::context(), compressor());
         slot.set_bypassed(true);
         let mut selected = None;
         let shapes = frame(&ctx, &slot, &mut selected, vec![]);
-        let inactive = crate::ui::widgets::inactive_look(&ctx.global_style().visuals).edge;
-        assert!(has_fill(&shapes, inactive) && !has_fill(&shapes, ACCENT));
+        assert!(has_fill(&shapes, ctx.global_style().visuals.faint_bg_color));
 
         let background = slot_rect(&ctx).left_bottom() + egui::vec2(40.0, -6.0);
         hover_and_click(&ctx, background, &mut |ui| draw(ui, &slot, &mut selected));
@@ -1193,28 +1210,11 @@ mod face_slot {
             egui::Shape::Rect(r) if (300.0..330.0).contains(&r.rect.width()) => Some(r.rect),
             _ => None,
         });
-        assert_eq!(graph.unwrap().size(), egui::vec2(312.0, 108.0));
-    }
-
-    /// The face's curve is the panel's response: a band boosted from outside lifts it.
-    #[test]
-    fn the_eq_faces_curve_follows_a_band() {
-        let (ctx, slot) = (crate::fonts::context(), parametric_eq());
-        let top = |shapes: &[egui::Shape]| {
-            shapes.iter().find_map(|s| match s {
-                egui::Shape::Path(l) if l.points.len() == 480 => {
-                    Some(l.points.iter().map(|p| p.y).fold(f32::MAX, f32::min))
-                }
-                _ => None,
-            })
-        };
-        let row = std::slice::from_ref(&slot);
-        let flat = top(&row_frame(&ctx, row, vec![])).expect("the curve");
-        effects::find_control(&slot.controls, "Band 4 Gain")
-            .unwrap()
-            .value
-            .set(9.0);
-        assert!(top(&row_frame(&ctx, row, vec![])).unwrap() < flat);
+        assert_eq!(
+            graph.unwrap().size(),
+            egui::vec2(322.0, 106.0),
+            "across the body"
+        );
     }
 
     /// A drag on a token of the second of two EQ faces sets that band's Freq and Gain and

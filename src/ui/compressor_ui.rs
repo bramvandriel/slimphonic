@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::effects_ui::face_knob_column;
 use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
@@ -124,8 +125,8 @@ fn compressor_graph(
     })
 }
 
-/// The face's curve is the panel's, drawn this small (a square, in points).
-const FACE_GRAPH_SIDE: f32 = 62.0;
+/// The face's graph is a square of the body's height, at most this many points a side.
+const FACE_GRAPH_MAX_SIDE: f32 = 95.0;
 /// The face's knobs: param, label, format (the panel's own).
 const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
     ("Amount", "AMT", AMOUNT_FORMAT),
@@ -134,28 +135,24 @@ const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
     ("Output", "OUT", db_format(1)),
 ];
 
-/// The slot's embedded face in the effects pane, inside its pane's content: the panel's
-/// transfer curve (handles and level dot included) and four of its knobs, labelled small and
-/// without values (Mix is the header's knob).
+/// The slot's embedded face, drawn into the effects box's body: the panel's transfer curve
+/// (handles and level dot included) at the left, a column of four of its knobs at the right
+/// (Mix is the header's knob).
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
     ui.horizontal_top(|ui| {
         // Known: above a threshold of about -12 dB the two handles crowd, the 14 px hit
         // radius being absolute.
-        let side = egui::Vec2::splat(FACE_GRAPH_SIDE);
+        let side = egui::Vec2::splat(ui.available_height().min(FACE_GRAPH_MAX_SIDE));
         if let Some(graph) = compressor_graph(c, side, false) {
             dynamics_graph(ui, slot, salt, &graph);
         }
         ui.vertical(|ui| {
-            ui.style_mut().override_font_id = Some(crate::fonts::small_font());
-            let width = ui.available_width();
-            for (name, label, format) in FACE_KNOBS {
-                if let Some(control) = find(c, name) {
-                    let id = (salt, "face", name);
-                    label_knob_row(ui, label, id, control, KnobSize::M, format, width);
-                }
-            }
+            let knobs = FACE_KNOBS
+                .iter()
+                .filter_map(|&(name, label, format)| Some((label, find(c, name)?, format)));
+            face_knob_column(ui, salt, knobs);
         });
     });
 }
