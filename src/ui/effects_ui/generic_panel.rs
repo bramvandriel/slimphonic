@@ -325,7 +325,7 @@ pub(super) fn generic_control_row(
                             egui::RichText::new(&*control.name()).color(theme::plain_text_color()),
                         )
                         .truncate()
-                        .sense(egui::Sense::click()),
+                        .sense(egui::Sense::CLICK),
                     )
                 },
             )
@@ -393,7 +393,7 @@ pub(super) fn generic_control_row(
                 RowKind::ReadOnly => {
                     let full = text_of(before).unwrap_or_else(|| value_number_text(before.into()));
                     let shown = value_box_text(&full);
-                    let label = ui.label(&shown);
+                    let label = ui.add(egui::Label::new(&shown).sense(egui::Sense::CLICK));
                     if shown != full {
                         label.on_hover_text(full)
                     } else {
