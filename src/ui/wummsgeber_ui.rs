@@ -126,7 +126,8 @@ pub(crate) fn draw_panel(
     let cycle_grid = CycleGrid::for_controls(c, grid);
     let top = ui
         .horizontal(|ui| {
-            draw_cycle_view(ui, c, slot, salt, top_width, cycle_grid);
+            let size = egui::vec2(top_width, CYCLE_VIEW_HEIGHT);
+            draw_cycle_view(ui, c, slot, salt, size, cycle_grid, "cycle_waveform");
         })
         .response
         .rect;
@@ -341,6 +342,23 @@ fn apply_preset(shape: &ShapeControls, preset: &ShapePreset) {
     });
 }
 
+/// The effects pane's box body: the cycle view over the whole body, the panel's curve and
+/// edit state (`salt`), its own waveform memory.
+pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, grid: SnapGrid) {
+    let salt = Arc::as_ptr(slot) as usize;
+    let cycle_grid = CycleGrid::for_controls(&slot.controls, grid);
+    let size = ui.available_size();
+    draw_cycle_view(
+        ui,
+        &slot.controls,
+        slot,
+        salt,
+        size,
+        cycle_grid,
+        "cycle_waveform_face",
+    );
+}
+
 /// One Rate period of the level curve over that cycle's audio: the
 /// output light grey in front of a dark grey backdrop, which is the
 /// sidechain signal whenever one is connected, in either trigger mode
@@ -361,11 +379,11 @@ fn draw_cycle_view(
     c: &[effects::EffectControl],
     slot: &Arc<effects::EffectSlot>,
     salt: usize,
-    width: f32,
+    size: egui::Vec2,
     grid: CycleGrid,
+    wave_tag: &'static str,
 ) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(width, CYCLE_VIEW_HEIGHT), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let visuals = ui.visuals().clone();
     ui.painter()
         .rect_filled(rect, 2.0, visuals.extreme_bg_color);
@@ -384,7 +402,9 @@ fn draw_cycle_view(
 
     if let (Some(tap), Some(reading)) = (&slot.spectrum_tap, slot.readouts.envelope_phase()) {
         let phase = reading.phase;
-        let id = egui::Id::new((salt, "cycle_waveform"));
+        // Each size keeps its own memory: one shared by the panel and the box would rebuild
+        // its buckets at every alternation and give the second reader of a frame no frames.
+        let id = egui::Id::new((salt, wave_tag));
         let mut wave: CycleWaveform = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
         let buckets = (plot.width().round() as usize).max(1);
         let slice = tap.read_since(wave.last_stamp(), effects::SPECTRUM_RING_CAPACITY);
@@ -978,7 +998,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 
 /// The plugin's params with their defaults, the shape's taken from
 /// `wummsgeber_core` like the plugin's own.
-fn probe_controls() -> Vec<effects::EffectControl> {
+pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     let mut specs: Vec<(String, f32, f32, f32)> = [
         ("Rate", 0.0, 5.0, 2.0),
         (
@@ -1922,7 +1942,16 @@ mod backdrop_tests {
         let ctx = crate::fonts::context();
         let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_cycle_view(ui, &slot.controls, slot, 0, 400.0, AUDIO_MODE_GRID);
+                let size = egui::vec2(400.0, CYCLE_VIEW_HEIGHT);
+                draw_cycle_view(
+                    ui,
+                    &slot.controls,
+                    slot,
+                    0,
+                    size,
+                    AUDIO_MODE_GRID,
+                    "cycle_waveform",
+                );
             });
         });
         let half_height = (CYCLE_VIEW_HEIGHT - 2.0 * PLOT_INSET) * 0.5 - 1.0;

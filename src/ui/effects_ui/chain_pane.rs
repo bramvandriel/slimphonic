@@ -193,7 +193,10 @@ fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
     let kind = slot.source.bundled_kind()?;
     (slot.missing.is_none()
         && slot.failure().is_none()
-        && matches!(kind, K::Compressor | K::ParametricEq | K::StereoImager))
+        && matches!(
+            kind,
+            K::Compressor | K::ParametricEq | K::StereoImager | K::Wummsgeber
+        ))
     .then_some(kind)
 }
 
@@ -471,7 +474,7 @@ pub(super) fn draw_effect_row(
                     pointer_pos,
                     pointer_released,
                     catalog,
-                    plugins.sample_rate,
+                    plugins,
                 ));
                 if i == 0 && split.is_some() && group.chain.snapshot().is_empty() {
                     // An empty MIDI block draws nothing: keep the gap the separator stands in.
@@ -546,9 +549,10 @@ fn draw_chain_group(
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     catalog: Option<&Catalog>,
-    sample_rate: u32,
+    plugins: &RowPlugins,
 ) -> ChainEdits {
     let ChainGroup { chain, in_hand } = *group;
+    let sample_rate = plugins.sample_rate;
     let mut result = None;
     // Each slot box's horizontal span as drawn, for placing a drop.
     let mut slot_spans: Vec<egui::Rangef> = Vec::new();
@@ -758,6 +762,9 @@ fn draw_chain_group(
                                 }
                                 effects::BundledEffectKind::StereoImager => {
                                     crate::ui::stereo_imager_ui::draw_face(ui, slot, sample_rate)
+                                }
+                                effects::BundledEffectKind::Wummsgeber => {
+                                    crate::ui::wummsgeber_ui::draw_face(ui, slot, plugins.grid)
                                 }
                                 _ => crate::ui::parametric_eq_ui::draw_face(ui, slot, sample_rate),
                             });
@@ -1136,6 +1143,7 @@ impl SlimphonicApp {
             .and_then(|t| t.no_effects_reason());
         let master_chain = self.audio.as_ref().map(|a| a.master_effects.clone());
         let sample_rate = self.audio.as_ref().map_or(48_000, |a| a.sample_rate);
+        let grid = self.snap_grid();
         let shown_chain_id = if shown_master {
             Some(crate::EffectChainId::Master)
         } else {
@@ -1183,6 +1191,7 @@ impl SlimphonicApp {
             dragging: dragging_effect.as_ref(),
             add_hover,
             sample_rate,
+            grid,
         };
         let mut edits = ChainEdits::default();
         let mut midi_edits = ChainEdits::default();

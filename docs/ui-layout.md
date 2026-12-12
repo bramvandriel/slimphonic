@@ -913,7 +913,10 @@ repainting every 50 ms (the panel's 16 ms); no knob column. The Stereo Imager's 
 (`stereo_imager_ui::draw_face`, one box wide) shows the panel's vectorscope (the same `draw_scope` on the
 same `Readouts`, in a 95 px square) at the left and at the right the current
 mode's knobs through `face_with_knobs` (`FACE_LABELS` beside `SHOWN[mode][0]`: BAL, WID, MID, SID; L, R; POS, SPR, TIM, SHD); it repaints only while audible
-audio arrives. Every face label shows its parameter's full name on hover.
+audio arrives. The Wummsgeber's box (`wummsgeber_ui::draw_face`, one box wide) is the panel's own
+`draw_cycle_view` across the whole body (curve editable, live waveform and phase line, the Tracks pane's
+grid handed down in `RowPlugins`), no knob column, with a waveform memory of its own beside the open
+editor's. Every face label shows its parameter's full name on hover.
 
 **An Output Bus in the MIDI and audio effects pane** shows the line "An Output Bus sends straight to its
 port" instead of a chain (`OUTPUT_BUS_TAKES_NO_EFFECTS`); a drop of an effect onto it is refused.

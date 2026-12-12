@@ -815,6 +815,8 @@ mod mini_curve_slot {
             .find(|p| p.plugin_id == crate::BUNDLED_WUMMSGEBER_ID)
             .expect("wummsgeber.clap is committed");
         let ctx = crate::fonts::context();
+        // The strip belongs to the generic box, which the Wummsgeber's face replaces.
+        GENERIC_SLOTS_ONLY.set(true);
         let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
@@ -1123,6 +1125,62 @@ mod face_slot {
         assert_eq!(selected, Some(slot.id));
         click(background, &mut selected);
         assert_eq!(editor_request(&ctx), Some(slot.id));
+    }
+
+    /// The Wummsgeber's box is the standard size with its cycle view across the body and no
+    /// parameter rows; a drag on a curve point sets the point's level and does not select.
+    #[test]
+    fn the_wummsgeber_box_is_its_cycle_view_and_a_point_drag_edits_without_selecting() {
+        let ctx = crate::fonts::context();
+        let slot = effects::EffectSlot::new(
+            "Wummsgeber".to_string(),
+            PluginSource::clap(Path::new("/nowhere/w.clap"), crate::BUNDLED_WUMMSGEBER_ID),
+            crate::ui::wummsgeber_ui::probe_controls(),
+            Box::new(effects::NoopEffect),
+            None,
+        );
+        let mut selected = None;
+        let shapes = frame(&ctx, &slot, &mut selected, vec![]);
+        assert_eq!(slot_rect(&ctx).size(), OUTER);
+        let body = shapes.iter().find_map(|s| match s {
+            egui::Shape::Rect(r)
+                if (r.rect.size() - egui::vec2(150.0, 106.0)).abs().max_elem() < 1.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        });
+        let plot = body.expect("the cycle view across the body").shrink(6.0);
+        assert!(text_rect(&shapes, "Rate").is_none(), "no parameter rows");
+
+        let value = |name| {
+            effects::find_control(&slot.controls, name)
+                .unwrap()
+                .value
+                .get()
+        };
+        let (time, level) = (value("Shape Point 2 Time"), value("Shape Point 2 Level"));
+        let at = egui::pos2(
+            plot.left() + time * plot.width(),
+            plot.bottom() - level / 100.0 * plot.height(),
+        );
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![egui::Event::PointerMoved(at - egui::vec2(0.0, 6.0))],
+            vec![egui::Event::PointerMoved(at - egui::vec2(0.0, 12.0))],
+            vec![button(false)],
+        ] {
+            frame(&ctx, &slot, &mut selected, events);
+        }
+        assert_ne!(value("Shape Point 2 Level"), level, "the point moved");
+        assert_eq!(selected, None);
     }
 
     /// Bypassed, the box greys like any other and stays editable: it still selects and its

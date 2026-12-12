@@ -17,6 +17,8 @@ pub(super) struct RowPlugins<'a> {
     pub(super) dragging: Option<&'a AnyPluginInfo>,
     pub(super) add_hover: Option<&'a str>,
     pub(super) sample_rate: u32,
+    /// The Tracks pane's grid, which the Wummsgeber's cycle view snaps to.
+    pub(super) grid: crate::span_edit::SnapGrid,
 }
 
 impl<'a> RowPlugins<'a> {
@@ -29,6 +31,7 @@ impl<'a> RowPlugins<'a> {
             dragging: None,
             add_hover: None,
             sample_rate: 48_000,
+            grid: crate::span_edit::SnapGrid::new(4, crate::time_signature::TimeSignature::COMMON),
         }
     }
 }
