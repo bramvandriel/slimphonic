@@ -222,6 +222,56 @@ impl StreamErrorLog {
     }
 }
 
+/// Whether `SLIMPHONIC_FRAME_LOG` asks for one `[frames]` line a second (read once).
+pub(crate) fn frame_log_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::env_switch::read_off_by_default("SLIMPHONIC_FRAME_LOG"))
+}
+
+/// Counts the GUI's frames for `SLIMPHONIC_FRAME_LOG`. A window is the frames from the first
+/// one to the first at or past a second later.
+#[derive(Default)]
+pub(crate) struct FrameCounter {
+    /// When the window's first frame was drawn; `None` between windows.
+    second_start: Option<Instant>,
+    /// Frames in the window so far, the newest included.
+    count: u32,
+    last_frame: Option<Instant>,
+}
+
+impl FrameCounter {
+    /// Counts the frame drawn at `now`. Returns the line when the window is a second old, or
+    /// when this frame came after a silent gap of over a second (then the line counts just this
+    /// frame and says how long the gap was).
+    pub(crate) fn frame(&mut self, now: Instant) -> Option<String> {
+        let silent = self
+            .last_frame
+            .map(|last| now.saturating_duration_since(last))
+            .filter(|gap| *gap > Duration::from_secs(1));
+        self.last_frame = Some(now);
+        if silent.is_some() {
+            self.count = 0;
+            self.second_start = None;
+        }
+        let start = *self.second_start.get_or_insert(now);
+        self.count += 1;
+        if silent.is_none() && now.saturating_duration_since(start) < Duration::from_secs(1) {
+            return None;
+        }
+        let line = match silent {
+            Some(gap) => format!(
+                "[frames] {} in the last second (after {} s without a frame)",
+                self.count,
+                gap.as_secs()
+            ),
+            None => format!("[frames] {} in the last second", self.count),
+        };
+        self.count = 0;
+        self.second_start = None;
+        Some(line)
+    }
+}
+
 /// Writes `line` to the log (stderr is the log in a GUI run), stamped with the local time.
 pub(crate) fn log(line: &str) {
     match crate::platform::stdout::local_time(std::time::SystemTime::now()) {

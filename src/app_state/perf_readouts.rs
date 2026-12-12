@@ -53,6 +53,8 @@ pub(crate) struct PerfReadouts {
     pub(crate) frame_times: FrameTimes,
     /// Where the current frame's time went, logged when it was slow.
     pub(crate) frame_trace: super::FrameTrace,
+    /// The frames drawn this second, for the `SLIMPHONIC_FRAME_LOG` line.
+    pub(crate) frame_counter: super::FrameCounter,
     /// Held while the transport plays, a take records or an export runs
     /// (`keep_system_awake`), so the system does not suspend under them.
     pub(crate) keep_awake: crate::platform::suspend::SuspendInhibitor,
@@ -131,6 +133,7 @@ impl PerfReadouts {
             memory_reading: None,
             frame_times: FrameTimes::default(),
             frame_trace: Default::default(),
+            frame_counter: Default::default(),
             keep_awake: crate::platform::suspend::SuspendInhibitor::for_this_run(),
         }
     }

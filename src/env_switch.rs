@@ -8,7 +8,7 @@
 //!
 //! Off unless set to an on spelling (`read_off_by_default`): `SLIMPHONIC_SMOKE`, the debug
 //! switches `SLIMPHONIC_PLUGIN_DEBUG`, `SLIMPHONIC_LATENCY_DEBUG`, `SLIMPHONIC_GUI_DEBUG`,
-//! `SLIMPHONIC_KEYS_DEBUG`, and `SLIMPHONIC_BENCH_COMPARE`.
+//! `SLIMPHONIC_KEYS_DEBUG`, `SLIMPHONIC_FRAME_LOG`, and `SLIMPHONIC_BENCH_COMPARE`.
 //!
 //! Value table: unset and empty (`SLIMPHONIC_X=`) both mean the switch's default, on for `read`,
 //! off for `read_off_by_default`; an off spelling is off and an on spelling is on in both.

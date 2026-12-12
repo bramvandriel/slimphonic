@@ -2198,6 +2198,11 @@ impl SlimphonicApp {
 impl eframe::App for SlimphonicApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.perf.frame_trace.start();
+        if app_state::frame_log_on() {
+            if let Some(line) = self.perf.frame_counter.frame(std::time::Instant::now()) {
+                eprintln!("{line}");
+            }
+        }
         let ctx = &ui.ctx().clone();
         // Before anything draws: a field that lets go of the focus on Enter still owns it.
         self.computer_keys.note_text_field(ctx);

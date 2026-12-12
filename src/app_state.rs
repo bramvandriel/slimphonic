@@ -46,8 +46,8 @@ pub(crate) use dialogs::Dialogs;
 pub(crate) use editor_focus::EditorFocus;
 pub(crate) use editor_pins::EditorPins;
 pub(crate) use frame_trace::{
-    add_native_gui_time, log as frame_trace_log, log_slow_job, slow_job_line, slow_save_line,
-    FrameTrace, StreamErrorLog, SLOW_SAVE,
+    add_native_gui_time, frame_log_on, log as frame_trace_log, log_slow_job, slow_job_line,
+    slow_save_line, FrameCounter, FrameTrace, StreamErrorLog, SLOW_SAVE,
 };
 pub(crate) use hardware_buses::{HardwareBuses, Listening, Measurement, MidiOutRun};
 pub(crate) use id_counters::{new_id, new_project_id, random_id};
