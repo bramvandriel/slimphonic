@@ -266,9 +266,11 @@ fn apply_undo_events(app: &mut SlimphonicApp, events: Vec<crate::clap_host::Pend
 /// slot with more parameters than fit scrolls rather than growing.
 const EFFECT_SLOT_WIDTH: f32 = 150.0;
 const EFFECT_SLOT_HEIGHT: f32 = 130.0;
-/// Vertical budget of the name+Bypass row and separator, so the
-/// parameter `ScrollArea`'s `max_height` agrees with them.
-const EFFECT_SLOT_HEADER_HEIGHT: f32 = 34.0;
+/// The drawn header: the 18 px name+Bypass row plus the 6 px separator (its line in the
+/// middle), no item spacing between them, so the parameter `ScrollArea`'s `max_height` agrees.
+const EFFECT_SLOT_HEADER_HEIGHT: f32 = 24.0;
+/// The gap between two parameter rows of a slot.
+const EFFECT_SLOT_ROW_GAP: f32 = 2.0;
 /// Height of the instrument-editor wrapper's top bar: a tab strip plus the bar frame's
 /// vertical margins (`wrapper_bar_frame`: 4 above, 2 below), so the tabs get the Browser's
 /// height — see `draw_instrument_windows`.

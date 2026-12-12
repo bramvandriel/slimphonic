@@ -696,6 +696,9 @@ fn draw_chain_group(
                             None => look.text,
                         };
                         ui.vertical(|ui| {
+                            // The header sits flush: no spacing around the row and the rule.
+                            let body_spacing = ui.spacing().item_spacing.y;
+                            ui.spacing_mut().item_spacing.y = 0.0;
                             ui.horizontal(|ui| {
                                 let (shown_name, name_hover) = match trouble.clone() {
                                     Some(why) => (
@@ -742,6 +745,7 @@ fn draw_chain_group(
                                     look.underline;
                                 ui.separator();
                             });
+                            ui.spacing_mut().item_spacing.y = body_spacing;
                             if let Some(missing) = &slot.missing {
                                 missing_slot_body(ui, missing);
                                 return;
@@ -767,6 +771,10 @@ fn draw_chain_group(
                                 - usize::from(
                                     control_layout(ui.ctx(), &slot.controls).promoted.is_some(),
                                 );
+                            // Each drawn row is exactly the height `show_rows` is given.
+                            let row_height = slot_param_row_height(ui);
+                            ui.spacing_mut().item_spacing.y = EFFECT_SLOT_ROW_GAP;
+                            ui.spacing_mut().interact_size.y = row_height;
                             egui::ScrollArea::vertical()
                                 .scroll_bar_visibility(
                                     egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
@@ -780,49 +788,44 @@ fn draw_chain_group(
                                     (EFFECT_SLOT_HEIGHT - EFFECT_SLOT_HEADER_HEIGHT - curve_height)
                                         .max(0.0),
                                 )
-                                .show_rows(
-                                    ui,
-                                    slot_param_row_height(ui),
-                                    param_rows,
-                                    |ui, rows| {
-                                        // Only the rows in view are laid out: a
-                                        // plugin with thousands of parameters (Fire:
-                                        // 4634) cost ~12 ms a frame in release, far
-                                        // more in a debug build, when every one was.
-                                        // Each knob in its panel's format: a knob
-                                        // declares its taper as it draws, and the
-                                        // editor window may draw the same control
-                                        // this frame (`declare_knob_taper`).
-                                        let formats = effect_knob_formats(
-                                            ui.ctx(),
-                                            slot.source.plugin_id(),
-                                            &slot.controls,
+                                .show_rows(ui, row_height, param_rows, |ui, rows| {
+                                    // Only the rows in view are laid out: a
+                                    // plugin with thousands of parameters (Fire:
+                                    // 4634) cost ~12 ms a frame in release, far
+                                    // more in a debug build, when every one was.
+                                    // Each knob in its panel's format: a knob
+                                    // declares its taper as it draws, and the
+                                    // editor window may draw the same control
+                                    // this frame (`declare_knob_taper`).
+                                    let formats = effect_knob_formats(
+                                        ui.ctx(),
+                                        slot.source.plugin_id(),
+                                        &slot.controls,
+                                    );
+                                    let promoted =
+                                        control_layout(ui.ctx(), &slot.controls).promoted;
+                                    for row in rows {
+                                        // The promoted control has no row of its own.
+                                        let p =
+                                            row + usize::from(promoted.is_some_and(|h| row >= h));
+                                        let (control, format) = (&slot.controls[p], formats[p]);
+                                        right_aligned_knob(
+                                            ui,
+                                            &control.name(),
+                                            (
+                                                chain as *const effects::EffectChain as usize,
+                                                slot.id,
+                                                p,
+                                            ),
+                                            control,
+                                            KnobSize::S,
+                                            format.unwrap_or(KnobFormat::Raw {
+                                                decimals: 2,
+                                                suffix: "",
+                                            }),
                                         );
-                                        let promoted =
-                                            control_layout(ui.ctx(), &slot.controls).promoted;
-                                        for row in rows {
-                                            // The promoted control has no row of its own.
-                                            let p = row
-                                                + usize::from(promoted.is_some_and(|h| row >= h));
-                                            let (control, format) = (&slot.controls[p], formats[p]);
-                                            right_aligned_knob(
-                                                ui,
-                                                &control.name(),
-                                                (
-                                                    chain as *const effects::EffectChain as usize,
-                                                    slot.id,
-                                                    p,
-                                                ),
-                                                control,
-                                                KnobSize::S,
-                                                format.unwrap_or(KnobFormat::Raw {
-                                                    decimals: 2,
-                                                    suffix: "",
-                                                }),
-                                            );
-                                        }
-                                    },
-                                );
+                                    }
+                                });
                         });
                     })
                     .response

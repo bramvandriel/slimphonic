@@ -429,7 +429,11 @@ mod mini_curve_slot {
                 .lock_ignore_poison()
                 .push(c"clap.mini-curve-display/3");
         }
-        let (processor, controls) = fake_effect(state.clone(), "Fake");
+        let (processor, mut controls) = fake_effect(state.clone(), "Fake");
+        // Enough parameters for the list to scroll.
+        controls.extend(crate::ui::panel_probe::probe_controls_from(
+            (0..8).map(|i| (format!("Extra {i}"), 0.0, 1.0, 0.5)),
+        ));
         let slot = effects::EffectSlot::new(
             "Fake".to_string(),
             crate::plugin_source::PluginSource::Clap {
@@ -527,6 +531,56 @@ mod mini_curve_slot {
             (strip.width() * ctx.pixels_per_point()).round() as u32,
             "one value per physical pixel"
         );
+    }
+
+    /// The box's header is 24 px; the rows, a knob high and `EFFECT_SLOT_ROW_GAP` apart, show
+    /// six whole parameters, four under a curve strip.
+    #[test]
+    fn the_box_shows_six_rows_and_a_24_px_header() {
+        let ctx = crate::fonts::context();
+        for (curves, whole_rows) in [(None, 6), (Some(1), 4)] {
+            let (_, slot) = fake_slot(curves);
+            assert!(slot.controls.len() >= 8, "enough parameters to scroll");
+            let chain = effects::EffectChain::new();
+            chain.edit(|slots| slots.push(slot.clone()));
+            draw(&ctx, &chain);
+            let slot_box = ctx
+                .data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new(EFFECT_SLOT_RECTS_PROBE_ID)))
+                .expect("the slot rects")[0];
+            let margin = egui::Frame::group(&ctx.global_style()).total_margin();
+            let (inner_top, inner_bottom) = (
+                slot_box.top() + margin.top,
+                slot_box.bottom() - margin.bottom,
+            );
+            let knob = |row: usize| {
+                let id =
+                    egui::Id::new((&chain as *const effects::EffectChain as usize, slot.id, row));
+                ctx.read_response(id).map(|r| r.rect)
+            };
+            let first = knob(0).expect("the first knob");
+            let pitch = knob(1).expect("the second knob").center().y - first.center().y;
+            let row_height = pitch - EFFECT_SLOT_ROW_GAP;
+            assert!(
+                row_height >= first.height(),
+                "a row is a knob high at least"
+            );
+            // The first thing under the header: the strip, else the first row.
+            let below_header = strips()
+                .first()
+                .map_or(first.center().y - row_height / 2.0, |(_, strip)| {
+                    strip.top()
+                });
+            assert!(
+                (below_header - inner_top - 24.0).abs() < 0.5,
+                "header 24 px, got {}",
+                below_header - inner_top
+            );
+            let whole = (0..8)
+                .filter_map(knob)
+                .filter(|r| r.center().y + row_height / 2.0 <= inner_bottom + 0.5)
+                .count();
+            assert_eq!(whole, whole_rows);
+        }
     }
 
     /// Every stroke colour one frame of `chain` paints, drawn with `accent`.
