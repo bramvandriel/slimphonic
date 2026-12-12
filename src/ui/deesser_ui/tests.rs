@@ -67,9 +67,17 @@ fn the_panel_has_the_display_above_two_panes() {
         (row.width() - PANEL_WIDTH).abs() <= MEASURED_SIZE_SAFETY_MARGIN,
         "{row:?}"
     );
+    // Each widened pane centres its controls (a label's galley sits a pixel or two off its pill).
+    let x = |text| find_text(&shapes, text).unwrap().center().x;
+    let listen = x("Listen");
     assert!(
-        (reduce.left() - detect.right() - PANEL_ROW_GAP).abs() < 0.5,
-        "{detect:?} {reduce:?}"
+        (listen - detect.center().x).abs() < 3.0,
+        "{listen} {detect:?}"
+    );
+    let pills = (x("Split") + x("Wide")) / 2.0;
+    assert!(
+        (pills - reduce.center().x).abs() < 3.0,
+        "{pills} {reduce:?}"
     );
     assert!(
         (detect.height() - reduce.height()).abs() < 0.01,

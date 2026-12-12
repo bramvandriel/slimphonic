@@ -78,13 +78,7 @@ fn draw_detect_pane(
 ) -> egui::Rect {
     titled_pane(ui, "Detect", height, width, |ui| {
         on_floor(ui, salt, |ui, salt| {
-            // Centred in a widened pane; a content-sized probe stays content-sized.
-            let align = if width.is_some() {
-                egui::Align::Center
-            } else {
-                egui::Align::Min
-            };
-            ui.with_layout(egui::Layout::top_down(align), |ui| {
+            ui.with_layout(pane_layout(width), |ui| {
                 let size = KnobSize::M;
                 let knob = dynamics_knob_sized(
                     ui,
@@ -110,6 +104,16 @@ fn draw_detect_pane(
     .0
 }
 
+/// A pane's contents centred when the pane was widened; a content-sized probe stays
+/// content-sized.
+fn pane_layout(width: Option<f32>) -> egui::Layout {
+    egui::Layout::top_down(if width.is_some() {
+        egui::Align::Center
+    } else {
+        egui::Align::Min
+    })
+}
+
 fn draw_reduce_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -119,49 +123,53 @@ fn draw_reduce_pane(
 ) -> egui::Rect {
     titled_pane(ui, "Reduce", height, width, |ui| {
         on_floor(ui, salt, |ui, salt| {
-            ui.vertical(|ui| {
-                let columns = [
-                    (
-                        "Threshold",
-                        KnobSize::L,
-                        THRESHOLD_FACTOR,
-                        "deesser.threshold",
-                    ),
-                    ("Range", KnobSize::M, RANGE_FACTOR, "deesser.range"),
-                ];
-                ui.horizontal_top(|ui| {
-                    for (name, size, factor, hover) in columns {
-                        let Some(ctrl) = find(c, name) else { continue };
-                        // Each knob is centred in a cell as tall as the L knob: one centre line
-                        // and, the cells being equal, one label line.
-                        let knob = knob_column(ui, name, size.px() * factor, |ui| {
-                            let cell = egui::vec2(ui.available_width(), KnobSize::L.px());
-                            let layout = egui::Layout::left_to_right(egui::Align::Center)
-                                .with_main_align(egui::Align::Center);
-                            let id = egui::Id::new((salt, name));
-                            ui.allocate_ui_with_layout(cell, layout, |ui| {
-                                knob_control_ui(ui, id, ctrl, size, db_format(1))
-                            })
-                            .inner
-                        });
-                        knob.on_hover_text(texts::text(hover));
+            let columns = [
+                (
+                    "Threshold",
+                    KnobSize::L,
+                    THRESHOLD_FACTOR,
+                    "deesser.threshold",
+                ),
+                ("Range", KnobSize::M, RANGE_FACTOR, "deesser.range"),
+            ];
+            // The two pills span the knob columns above them.
+            let row = columns
+                .iter()
+                .map(|(_, size, factor, _)| size.px() * factor)
+                .sum::<f32>()
+                + ui.spacing().item_spacing.x;
+            ui.with_layout(pane_layout(width), |ui| {
+                // The knob and pill rows as one block, as wide as the columns.
+                let block = egui::vec2(row, ui.available_height());
+                ui.allocate_ui_with_layout(block, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.horizontal_top(|ui| {
+                        for (name, size, factor, hover) in columns {
+                            let Some(ctrl) = find(c, name) else { continue };
+                            // Each knob is centred in a cell as tall as the L knob: one centre line
+                            // and, the cells being equal, one label line.
+                            let knob = knob_column(ui, name, size.px() * factor, |ui| {
+                                let cell = egui::vec2(ui.available_width(), KnobSize::L.px());
+                                let layout = egui::Layout::left_to_right(egui::Align::Center)
+                                    .with_main_align(egui::Align::Center);
+                                let id = egui::Id::new((salt, name));
+                                ui.allocate_ui_with_layout(cell, layout, |ui| {
+                                    knob_control_ui(ui, id, ctrl, size, db_format(1))
+                                })
+                                .inner
+                            });
+                            knob.on_hover_text(texts::text(hover));
+                        }
+                    });
+                    if let Some(band) = find(c, "Band") {
+                        let hover = texts::text("deesser.band");
+                        let pills: Vec<PillSpec> = indexed_pills(&BAND_LABELS)
+                            .into_iter()
+                            .map(|pill| pill.with_hover(hover))
+                            .collect();
+                        let width = (row - PILL_SPACING) / 2.0;
+                        control_pill_row(ui, band, &pills, width, PILL_SPACING);
                     }
                 });
-                // The two pills span the knob columns above them.
-                let row = columns
-                    .iter()
-                    .map(|(_, size, factor, _)| size.px() * factor)
-                    .sum::<f32>()
-                    + ui.spacing().item_spacing.x;
-                if let Some(band) = find(c, "Band") {
-                    let hover = texts::text("deesser.band");
-                    let pills: Vec<PillSpec> = indexed_pills(&BAND_LABELS)
-                        .into_iter()
-                        .map(|pill| pill.with_hover(hover))
-                        .collect();
-                    let width = (row - PILL_SPACING) / 2.0;
-                    control_pill_row(ui, band, &pills, width, PILL_SPACING);
-                }
             });
         });
     })
