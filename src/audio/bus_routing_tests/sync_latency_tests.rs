@@ -44,8 +44,10 @@ impl Effect for ControlLevelEffect {
     }
 }
 
-/// Replaces its audio with its sidechain.
-struct SidechainCopyEffect;
+/// Replaces its audio with its sidechain, or adds the sidechain to it (`sum`).
+struct SidechainCopyEffect {
+    sum: bool,
+}
 impl Effect for SidechainCopyEffect {
     fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
     fn process_with_sidechain(
@@ -56,7 +58,11 @@ impl Effect for SidechainCopyEffect {
         _sample_rate: u32,
     ) {
         match sidechain {
+            Some(tap) if tap.len() == buffer.len() && self.sum => {
+                buffer.iter_mut().zip(tap).for_each(|(b, t)| *b += t)
+            }
             Some(tap) if tap.len() == buffer.len() => buffer.copy_from_slice(tap),
+            _ if self.sum => {}
             _ => buffer.fill(0.0),
         }
     }
@@ -225,23 +231,32 @@ fn automation_on_a_slot_after_a_latent_effect_steps_on_the_beat() {
 /// makes it, the consumer and the rest of the song (track 3) reach Master with the source too.
 #[test]
 fn a_sidechain_lines_up_with_a_source_that_has_latency() {
-    for (source_latency, consumer_latency, rope) in [
-        (480u32, 0u32, false),
-        (480, 128, false),
-        (100, 300, false),
-        (480, 0, true),
-        (480, 128, true),
-        (100, 300, true),
+    // `own_sound`: the consumer plays an impulse of its own and sums the key into it.
+    for (source_latency, consumer_latency, rope, own_sound) in [
+        (480u32, 0u32, false, false),
+        (480, 128, false, false),
+        (100, 300, false, false),
+        (480, 0, true, false),
+        (480, 128, true, false),
+        (100, 300, true, false),
+        (480, 0, true, true),
     ] {
         let source = impulse_track(1, source_latency);
         let mut slots = Vec::new();
         if consumer_latency > 0 {
             slots.push(latency_slot(consumer_latency));
         }
-        let copy = slot_of(Box::new(SidechainCopyEffect), 0, Vec::new());
+        let copy = slot_of(
+            Box::new(SidechainCopyEffect { sum: own_sound }),
+            0,
+            Vec::new(),
+        );
         copy.set_live(crate::effects::SlotInput::Sidechain, Some(1));
         slots.push(copy);
         let consumer = chain_track(2, slots);
+        if own_sound {
+            consumer.set_instrument(Some(Box::new(ImpulseInstrument { fired: false })));
+        }
         let chain = consumer.clone();
         if rope {
             source.set_route_targets(vec![(consumer.clone(), 0.0)]);
@@ -269,7 +284,7 @@ fn a_sidechain_lines_up_with_a_source_that_has_latency() {
 /// is used as it is, undelayed, and counted.
 #[test]
 fn a_sidechain_source_that_cannot_be_waited_for_is_counted() {
-    let copy = slot_of(Box::new(SidechainCopyEffect), 0, Vec::new());
+    let copy = slot_of(Box::new(SidechainCopyEffect { sum: false }), 0, Vec::new());
     copy.set_live(crate::effects::SlotInput::Sidechain, Some(2));
     let consumer = chain_track(1, vec![copy]);
     let mut buffer = vec![0.0f32; 16];
@@ -347,7 +362,7 @@ fn a_synced_effect_after_a_latent_one_never_sees_a_negative_position_after_a_wra
 #[test]
 fn mix_callback_with_a_sidechain_wait_and_a_synced_slot_does_not_allocate() {
     let source = impulse_track(1, 480);
-    let copy = slot_of(Box::new(SidechainCopyEffect), 0, Vec::new());
+    let copy = slot_of(Box::new(SidechainCopyEffect { sum: false }), 0, Vec::new());
     copy.set_live(crate::effects::SlotInput::Sidechain, Some(1));
     let consumer = chain_track(2, vec![latency_slot(128), copy, beat_click_slot()]);
     let harness = MixHarness::new(vec![source, consumer]);

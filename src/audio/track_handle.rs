@@ -383,6 +383,9 @@ pub struct TrackHandle {
     /// its effects arrives (`EffectChain::sidechain_wait`). Audio thread
     /// only.
     pub(super) sidechain_wait: Mutex<super::stereo_delay::StereoDelay>,
+    /// Holds the track's own sound back by the latency of the audible tracks routed into it,
+    /// before the two are mixed. Audio thread only.
+    pub(super) own_sound_wait: Mutex<super::stereo_delay::StereoDelay>,
     /// The instrument's highest per-block CPU load since the GUI last took
     /// it, as a percentage of the block's real-time budget.
     pub(super) instrument_cpu_load: AtomicF32,
@@ -607,6 +610,7 @@ impl TrackHandle {
             level_lufs: AtomicF32::new(f32::NEG_INFINITY),
             level_dba: AtomicF32::new(f32::NEG_INFINITY),
             sidechain_wait: Mutex::new(super::stereo_delay::StereoDelay::new()),
+            own_sound_wait: Mutex::new(super::stereo_delay::StereoDelay::new()),
             instrument_cpu_load: AtomicF32::new(0.0),
             host: Default::default(),
             live_events: crate::live_events::LiveEventQueue::new(),
@@ -1777,6 +1781,7 @@ impl TrackHandle {
         self.compensation_delay_l.lock_ignore_poison().reset();
         self.compensation_delay_r.lock_ignore_poison().reset();
         self.sidechain_wait.lock_ignore_poison().reset();
+        self.own_sound_wait.lock_ignore_poison().reset();
         self.effects.clear_latency_lines();
     }
 

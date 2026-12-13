@@ -684,8 +684,13 @@ impl crate::effects::Effect for LatencyEffect {
     }
 }
 
-/// A slot whose plugin delays by (and reports) `latency` frames.
+/// A slot whose plugin delays by (and reports) `latency` frames of stereo audio.
 fn latency_slot(latency: u32) -> Arc<crate::effects::EffectSlot> {
+    latency_slot_wide(latency, 2)
+}
+
+/// `latency_slot` for audio of `channels` interleaved channels.
+fn latency_slot_wide(latency: u32, channels: usize) -> Arc<crate::effects::EffectSlot> {
     let slot = crate::effects::EffectSlot::new(
         "Latency".to_string(),
         crate::plugin_source::PluginSource::Ladspa {
@@ -694,8 +699,7 @@ fn latency_slot(latency: u32) -> Arc<crate::effects::EffectSlot> {
         },
         Vec::new(),
         Box::new(LatencyEffect {
-            // Interleaved stereo: two samples per frame.
-            history: std::iter::repeat_n(0.0, 2 * latency as usize).collect(),
+            history: std::iter::repeat_n(0.0, channels * latency as usize).collect(),
         }),
         None,
     );

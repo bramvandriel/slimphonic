@@ -1089,6 +1089,24 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 }
             });
         }
+        // The own sound (instrument, clip player, dry-frozen file, live input) is early against
+        // audible cables from a late track by that track's latency, so it waits as long. Live
+        // monitoring on such a track is late by design; an exemption would move the live-input
+        // part out of `track_scratch` before this delay. A return edge alone (an Input Bus)
+        // carries no audio here, and its hardware input already arrives late by the round trip,
+        // so waiting again would delay it twice.
+        let wanted = ctx.incoming_max_latency[i] as usize;
+        if wanted > 0 && ctx.in_edges[i].iter().any(|&(_, g)| g > 0.0) {
+            if wanted > crate::audio::stereo_delay::MAX_ALIGN_FRAMES {
+                track
+                    .effects
+                    .sidechain_misaligned_blocks
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Ok(mut wait) = track.own_sound_wait.try_lock_ignore_poison() {
+                wait.process(track_scratch, out_channels, wanted);
+            }
+        }
         for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
             *d += *s;
         }

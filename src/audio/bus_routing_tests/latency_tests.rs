@@ -475,3 +475,81 @@ fn a_track_feeding_a_bus_and_master_is_not_delayed_on_its_direct_path() {
     assert_eq!(arrival(1), vec![0, 64], "direct path, then through the Bus");
     assert_eq!(arrival(2), vec![64]);
 }
+
+/// A late source (1) cabled into a track with a sound of its own (2), and a third track (3):
+/// each plays its impulse alone and all reach Master at the source's latency, the receiver's own
+/// sound waiting for the cable. Past the delay line's capacity the wait is clamped and counted.
+#[test]
+fn a_track_receiving_audible_sound_from_a_late_track_waits_with_its_own_sound() {
+    use crate::audio::stereo_delay::MAX_ALIGN_FRAMES;
+    for (latency, channels) in [(64, 2), (5120, 2), (64, 1), (5120, 1), (20_000, 2)] {
+        let mut arrivals = Vec::new();
+        for audible in 1..=3u64 {
+            let source = impulse_track(1, 0);
+            source
+                .effects
+                .edit(|slots| slots.push(latency_slot_wide(latency, channels)));
+            let receiver = impulse_track(2, 0);
+            let third = impulse_track(3, 0);
+            source.set_route_targets(vec![(receiver.clone(), 100.0)]);
+            source.set_routes_to_master(false);
+            // A muted receiver would pass nothing on, so it plays no sound of its own instead.
+            for t in [&source, &third] {
+                t.set_muted(t.id() != audible);
+            }
+            if audible != 2 {
+                receiver.set_instrument(None);
+            }
+            let harness =
+                MixHarness::with_channels(vec![source, receiver.clone(), third], channels);
+            let out = harness.render_frames(latency as usize + 256);
+            arrivals.push(out.chunks(channels).position(|f| f[0].abs() > 1e-6));
+            let counted = receiver
+                .effects
+                .sidechain_misaligned_blocks
+                .load(Ordering::Relaxed);
+            assert_eq!(
+                counted > 0,
+                latency as usize > MAX_ALIGN_FRAMES,
+                "latency {latency}, track {audible}"
+            );
+        }
+        if latency as usize <= MAX_ALIGN_FRAMES {
+            assert_eq!(
+                arrivals,
+                vec![Some(latency as usize); 3],
+                "latency {latency}, {channels} channels: source, receiver's own sound, third"
+            );
+        }
+    }
+}
+
+/// A dry-frozen receiver's file is its own sound too: it waits for the late source's latency.
+#[test]
+fn a_dry_frozen_receiver_waits_for_a_late_source_like_its_live_sound() {
+    use crate::audio::frozen::FrozenAudio;
+    use crate::audio::render::TapPoint;
+    let receiver = TrackHandle::new(2);
+    receiver.set_output_gain(100.0);
+    receiver.set_pan(50.0);
+    let samples = vec![0.5f32; 2 * 4800];
+    let buffer = Arc::new(AudioBuffer {
+        samples,
+        frames: 4800,
+    });
+    receiver.set_frozen(Some(FrozenAudio::new(buffer, 0, TapPoint::Dry)));
+    let source = impulse_track(1, 64);
+    source.set_muted(true);
+    source.set_route_targets(vec![(receiver.clone(), 100.0)]);
+    source.set_routes_to_master(false);
+    let harness = MixHarness::new(vec![source, receiver]);
+    harness.song_end_beats.set(16.0);
+    harness.playing.store(true, Ordering::Relaxed);
+    let out = harness.render_block();
+    let first = out.chunks(2).position(|f| f[0].abs() > 1e-6);
+    assert_eq!(
+        first,
+        Some(64),
+        "the file starts when the source's latency has passed"
+    );
+}

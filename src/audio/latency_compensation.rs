@@ -18,17 +18,25 @@ pub(super) fn compute_latency_compensation(
         own_latency,
         order,
         out_edges,
+        &unit_gains(out_edges),
         to_master,
         &vec![None; own_latency.len()],
     )
 }
 
-/// `compute_latency_compensation` with the Output Buses' latency-only edges.
+/// Every edge at gain 1.
+#[cfg(test)]
+pub(super) fn unit_gains(out_edges: &[Vec<usize>]) -> Vec<Vec<f32>> {
+    out_edges.iter().map(|e| vec![1.0; e.len()]).collect()
+}
+
+/// `compute_latency_compensation` with the edges' gains and the Output Buses' latency-only edges.
 #[cfg(test)]
 pub(super) fn compute_latency_compensation_with_returns(
     own_latency: &[u32],
     order: &[usize],
     out_edges: &[Vec<usize>],
+    out_gains: &[Vec<f32>],
     to_master: &[bool],
     returns_to: &[Option<usize>],
 ) -> Vec<u32> {
@@ -41,10 +49,7 @@ pub(super) fn compute_latency_compensation_with_returns(
         own_latency,
         order,
         out_edges,
-        &out_edges
-            .iter()
-            .map(|edges| vec![1.0; edges.len()])
-            .collect::<Vec<_>>(),
+        out_gains,
         to_master,
         returns_to,
         &mut incoming_max_latency,
@@ -63,8 +68,8 @@ pub(super) fn compute_latency_compensation_with_returns(
 ///
 /// A track feeding other tracks is delayed to the latest input arriving
 /// at them, so a Bus or Group sums its sources aligned and its own
-/// latency then adds once; the tracks going only to master are delayed
-/// to the latest path into master. One delay per track: a track feeding
+/// latency then adds once; the tracks going only to master or by gain-0 routes
+/// (`out_gains`) are delayed to the latest path into master. One delay per track: a track feeding
 /// tracks with different input latencies, or a track *and* master, is
 /// aligned for the latest of its destinations only (a known limitation).
 ///
@@ -94,6 +99,9 @@ pub(super) fn compute_latency_compensation_into(
 ) -> u32 {
     // A route at gain 0 (a sidechain rope, a notes-only route) carries no audio, so the
     // track it reaches is not late for it; a slot that listens waits through `wait_for`.
+    // Accepted edge case: an audio cable dragged to exactly 0 is a rope from here on; the
+    // receiver's latency steps. A Master edge at gain 0 (a Reference's computed cable) still
+    // counts: `to_master` is not filtered.
     let audible = |i: usize| {
         out_edges[i]
             .iter()

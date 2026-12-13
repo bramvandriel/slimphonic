@@ -82,6 +82,23 @@ fn zero_latency_everywhere_needs_no_compensation() {
 }
 
 #[test]
+fn a_gain_0_edge_makes_its_target_no_later_and_its_source_aligns_to_master() {
+    // 0 (100) feeds 1 (0); both go to Master.
+    let (own, order, out_edges) = (vec![100, 0], [0, 1], vec![vec![1], vec![]]);
+    for (gain, want) in [(1.0, vec![0, 0]), (0.0, vec![0, 100])] {
+        let comp = compute_latency_compensation_with_returns(
+            &own,
+            &order,
+            &out_edges,
+            &[vec![gain], vec![]],
+            &[true, true],
+            &[None, None],
+        );
+        assert_eq!(comp, want, "gain {gain}");
+    }
+}
+
+#[test]
 fn an_output_bus_with_a_return_is_not_a_master_sink() {
     // 0: source (30) -> 1: Output Bus; 1 returns to 2: Input Bus (round trip 100 as its own
     // latency); 3: dry track straight to Master.
@@ -93,6 +110,7 @@ fn an_output_bus_with_a_return_is_not_a_master_sink() {
         &own,
         &order,
         &out_edges,
+        &unit_gains(&out_edges),
         &to_master,
         &[None, Some(2), None, None],
     );

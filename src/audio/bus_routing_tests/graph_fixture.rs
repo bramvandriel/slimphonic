@@ -371,17 +371,18 @@ const BLOCKS: usize = 16;
 /// Re-recorded when a track that had not rendered this block (a sidechain
 /// cycle the fixture builds, a muted source) began to read as silence
 /// instead of its last block; the mono rows again when a mono output began to be
-/// latency-compensated (the stereo and four-channel rows did not move).
+/// latency-compensated (the stereo and four-channel rows did not move); all rows when a
+/// receiver's own sound began to wait for audible late input.
 const GOLDEN: [(usize, usize, u64); 9] = [
-    (64, 1, 0xb8c3cf0cb94b2236),
-    (64, 2, 0x8d60978313733419),
-    (64, 4, 0x52acf1e39ffea078),
-    (256, 1, 0x90198b6fafd7193c),
-    (256, 2, 0xda3c7b8ff773d4c5),
-    (256, 4, 0xb18d7e751488d5fb),
-    (3000, 1, 0xafd0c365856ea518),
-    (3000, 2, 0xc021f71a173b6942),
-    (3000, 4, 0x0cbee67f14385b92),
+    (64, 1, 0x8db6a609db2fd6ad),
+    (64, 2, 0x1ebc470b76142feb),
+    (64, 4, 0xeadae6384fc116f9),
+    (256, 1, 0xff99ba5196422897),
+    (256, 2, 0xf283003b2b456bdb),
+    (256, 4, 0xad7cf0fb2d57ab3d),
+    (3000, 1, 0xd207b5aab2a77733),
+    (3000, 2, 0xcc3fd623afa116b1),
+    (3000, 4, 0x726beaae3d8ebba3),
 ];
 
 /// Blocks per seed: 16, but long blocks get fewer so a debug build stays

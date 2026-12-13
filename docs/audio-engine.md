@@ -180,6 +180,14 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   (`sidechain_wait`, a real latency of that track), a faster one is
   delayed per slot (`stereo_delay.rs`). Master never waits; a late source
   there is counted (`sidechain_misaligned_blocks`).
+- **A track's own sound waits for audible late input.** Before the received sum is added, the
+  track's own sound (instrument, clip player, dry-frozen file, live input) is delayed by
+  `incoming_max_latency` through `TrackHandle::own_sound_wait` (a `StereoDelay`, up to
+  `MAX_ALIGN_FRAMES`, longer counted in `sidechain_misaligned_blocks`; the Master, stems and
+  export reach it through `render_track`). A track whose only cables to other tracks carry no
+  audio is aligned to the Master arrival; a Master edge at gain 0 (a Reference's computed cable)
+  still counts. Dragging an audible cable from a late track to exactly 0 drops the receiver's
+  latency at that instant, a step as any latency change.
 
 - **The note log** (`TrackHandle::note_out`, `note_log.rs`). While an effect
   takes a track as its MIDI source (`note_listeners`, kept by the GUI) the
