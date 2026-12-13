@@ -2999,14 +2999,10 @@ impl SlimphonicApp {
     /// names is unknown. Clean Up's filter.
     fn unused_sample_files(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
         let unused = project::unused_samples(dir, &self.files_in_use(dir));
-        self.without_kept_versions(dir, unused)
+        self.without_versions(dir, unused)
     }
 
-    fn without_kept_versions(
-        &self,
-        dir: &Path,
-        unused: Vec<PathBuf>,
-    ) -> Result<Vec<PathBuf>, String> {
+    fn without_versions(&self, dir: &Path, unused: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
         crate::app_versions::without_files_versions_name(dir, unused)
             .map_err(|version| format!("Clean Up skipped: version {version} could not be read"))
     }
@@ -3029,7 +3025,7 @@ impl SlimphonicApp {
             .any(|file| file.canonicalize().ok().as_ref() == Some(&canonical));
         !named_by_a_state
             && self
-                .without_kept_versions(dir, vec![path.to_path_buf()])
+                .without_versions(dir, vec![path.to_path_buf()])
                 .is_ok_and(|left| !left.is_empty())
     }
 

@@ -30,7 +30,7 @@ impl SlimphonicApp {
             || self.dialogs.quit_dialog_open
             || self.dialogs.new_project_dialog_open
             || self.dialogs.open_question.is_some()
-            || self.dialogs.revert_open
+            || self.dialogs.versions.is_some()
             || self.dialogs.save_version.is_some()
             || self.save.read_only.is_some()
             || self.smoke.is_some()

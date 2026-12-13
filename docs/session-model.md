@@ -2305,11 +2305,26 @@ every state file; a deleted track's state files go by the same rule). Save As do
 cleared by New and Open; nothing is written while the folder has no `project.json`), a `-manual`
 one after each Manual save, and a `-timed` one after a Full or Model write once 15 minutes of
 editing have passed since the last version (`editing_secs`, counted as the cap counts). At most
-3 timed and 7 opened plus manual stay, oldest of a kind first. File > Versions… (disabled with
-"No versions yet") lists them newest first as "Opened 14:02", "Saved 14:30", "Autosave 14:45";
-picking one first reads and checks the version as an open does (`read_project_dir`): one this
+3 timed and 7 opened, manual plus before-revert stay, oldest of a kind first. File > Versions…
+(disabled with "No versions yet") is the modal of `ui/versions_ui.rs` (a view in, a
+`VersionsAction` out, applied by `run_versions_dialog`): a selectable list, kept versions first
+then a separator then the automatic ones, each newest first, label left and date right
+("Today 14:30", "Yesterday 21:05", else "2026-12-08 21:05", `date_text` over the local clock's
+two days), under it the Revert and Cancel pills. The list and the names are read from disk when
+the dialog opens and after each rename or delete, never per frame (`VersionsDialog`, held in
+`dialogs.versions`). Nothing is selected at first; a click or Up / Down selects; Enter or Revert
+queues the `BusyJob::Revert` of the selected row (a double-click only selects, unless the
+control scheme's rename gesture is the double-click); Escape or Cancel closes. F2, Ctrl+R, the
+rename gesture or the row menu's "Rename and keep" / "Rename" opens a name field in the row: an
+automatic row becomes a kept one through `keep_version` (called with `copied_now` false, so
+every take in the machine folder's `takes/` counts as loose, not only the ones this save
+copied), a kept row's `name.txt` is rewritten; Escape ends only the typing. Delete (the key or
+the row menu) removes that one version folder, any kind, and says `Deleted version "<name>"`
+(an automatic row: its label and date). A refused or failed rename or delete goes to the Status
+bar and leaves the list. The state a Revert replaced is a `-beforerevert` version ("Saved before
+revert"). Picking one first reads and checks the version as an open does (`read_project_dir`): one this
 build cannot open is refused ("Revert failed: this version cannot be opened by this build of
-Slimphonic; nothing was changed") before anything on disk changes, never converted. Then it writes a Full save and a `-manual` version of the current state (so Revert is
+Slimphonic; nothing was changed") before anything on disk changes, never converted. Then it writes a Full save and a `-beforerevert` version of the current state (so Revert is
 reversible), copies the chosen pieces and `.mid` files over the folder through `write_atomic`, removes the
 pieces and `.mid` files it lacks (no state file is copied or swept; one the version names that is missing from the folder is reported in the Status line and the Revert goes on), forgets what the last save wrote (`WrittenFiles::clear`, so the next save rewrites
 `project.json` from memory), reopens the folder and says "Reverted to <label>". Sample paths survive it (`revert_keeps_sample_paths_intact`). A version that cannot
@@ -2326,7 +2341,7 @@ holds its state files like any other. Save Version is the Manual save with the o
 song: the arm sets the slot before the save) or `save.after_save_as` (a never-saved song: the
 SaveAs arm sets it before the Save As, so the first Save's picker comes first and a cancelled
 picker leaves nothing). `version_after_write(Manual)` takes the slot and runs the one keep path,
-`keep_version(path, name)`, on the path `write_version` returned: refused (nothing changed, the
+`keep_version(path, name, true)`, on the path `write_version` returned: refused (nothing changed, the
 Status says "This version uses a recording that is not saved into the song yet") when the version
 names a file in the machine folder's `takes/`; else `name.txt` by `write_atomic`, then the
 folder renamed to `-kept` (a failing rename reports its own error). Status: `Saved version

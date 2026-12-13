@@ -9,6 +9,9 @@ use crate::app_state::{AfterSave, BusyJob, SaveTier};
 use crate::load_safety::LoadWarnings;
 use crate::platform::fs::{copy_atomic, write_atomic, Durability};
 use crate::project::pieces::{self, is_project_dir, PieceName, SONG_FILE};
+use crate::ui::versions_ui::{
+    date_text, draw_versions_dialog, VersionRow, VersionsAction, VersionsDialog,
+};
 use crate::SlimphonicApp;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -28,6 +31,8 @@ pub(crate) enum VersionWhy {
     Timed,
     /// Named by the user (Save Version); never pruned.
     Kept,
+    /// The state a Revert replaced.
+    BeforeRevert,
 }
 
 impl VersionWhy {
@@ -37,6 +42,7 @@ impl VersionWhy {
             VersionWhy::Manual => "manual",
             VersionWhy::Timed => "timed",
             VersionWhy::Kept => "kept",
+            VersionWhy::BeforeRevert => "beforerevert",
         }
     }
 
@@ -46,6 +52,7 @@ impl VersionWhy {
             VersionWhy::Manual,
             VersionWhy::Timed,
             VersionWhy::Kept,
+            VersionWhy::BeforeRevert,
         ]
         .into_iter()
         .find(|why| why.suffix() == suffix)
@@ -57,13 +64,14 @@ impl VersionWhy {
             VersionWhy::Manual => "Saved",
             VersionWhy::Timed => "Autosave",
             VersionWhy::Kept => "Saved",
+            VersionWhy::BeforeRevert => "Saved before revert",
         }
     }
 }
 
 /// The file in a kept version's folder that holds its name.
 const NAME_FILE: &str = "name.txt";
-const NAME_MAX_CHARS: usize = 60;
+pub(crate) const NAME_MAX_CHARS: usize = 60;
 
 /// One version folder.
 #[derive(Clone, Debug)]
@@ -95,6 +103,11 @@ impl Version {
         }
         let time = &self.when[9..];
         format!("{} {}:{}", self.why.word(), &time[0..2], &time[2..4])
+    }
+
+    /// The Versions list's label: the kept name, else the kind's word (the date has its column).
+    pub(crate) fn row_label(&self) -> String {
+        version_name(&self.path).unwrap_or_else(|| self.why.word().to_string())
     }
 }
 
@@ -485,7 +498,7 @@ impl SlimphonicApp {
         let dir = self.save.home.dir().to_path_buf();
         let kept = free_stamp(&dir.join(VERSIONS_DIR), why)
             .and_then(|stamp| self.write_version_unpruned(why, &stamp))
-            .and_then(|path| self.keep_version(&path, &name));
+            .and_then(|path| self.keep_version(&path, &name, true));
         prune(&dir);
         self.save.keep_error = kept.err();
     }
@@ -503,8 +516,14 @@ impl SlimphonicApp {
     /// The one keep path: makes the version folder `version` a kept one named `name` (its
     /// `name.txt`, then the folder renamed to `-kept`). Refused, nothing changed, when it names
     /// a recording that still sits in the machine folder's `takes/`, which the next Save
-    /// deletes once it is copied into the song.
-    pub(crate) fn keep_version(&self, version: &Path, name: &str) -> Result<PathBuf, String> {
+    /// deletes once it is copied into the song. `copied_now`: the call is the save's own, whose
+    /// copies of takes (`plugin_file_copies`) do not count as loose; an old version's do.
+    pub(crate) fn keep_version(
+        &self,
+        version: &Path,
+        name: &str,
+        copied_now: bool,
+    ) -> Result<PathBuf, String> {
         let song_dir = self.writable_song_dir()?;
         let takes = pieces::machine_folder_or_temp(&song_dir, self.save.project_id).join("takes");
         let loose: Vec<PathBuf> = std::fs::read_dir(takes)
@@ -513,7 +532,7 @@ impl SlimphonicApp {
             .flatten()
             .map(|entry| entry.path())
             // Copied into the song by this save, which deletes it next (`retire_copied_takes`).
-            .filter(|take| !self.plugin_file_copies.contains_key(take))
+            .filter(|take| !(copied_now && self.plugin_file_copies.contains_key(take)))
             .collect();
         if !without_files_named_in(version, &song_dir, loose.clone())
             .is_ok_and(|rest| rest.len() == loose.len())
@@ -587,8 +606,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// File > Versions…: refuses a version that cannot be read, else keeps the current state as
-    /// a manual version, puts `version`'s pieces and note files over the folder (the state files
+    /// The Versions dialog's Revert: refuses a version that cannot be read, else keeps the current
+    /// state as a `-beforerevert` version, puts `version`'s pieces and note files over the folder (the state files
     /// they name are already there) and reopens it.
     pub(crate) fn revert_to(&mut self, version: &Version) -> Result<(), String> {
         if let Some(reason) = self.recording_blocks_reason() {
@@ -612,8 +631,8 @@ impl SlimphonicApp {
         self.save_project(SaveTier::Full)?;
         // Unpruned until the copy is done: the chosen version must survive the new one.
         let dir = self.save.home.dir().to_path_buf();
-        let stamp = free_stamp(&dir.join(VERSIONS_DIR), VersionWhy::Manual)?;
-        self.write_version_unpruned(VersionWhy::Manual, &stamp)?;
+        let stamp = free_stamp(&dir.join(VERSIONS_DIR), VersionWhy::BeforeRevert)?;
+        self.write_version_unpruned(VersionWhy::BeforeRevert, &stamp)?;
         // Whatever way the copy ends, the folder is no longer what the last write left: the next
         // save writes every piece. `live` stays, so a save after a failed copy still tombstones
         // what was deleted; the reopen below learns what the folder holds.
@@ -647,36 +666,94 @@ impl SlimphonicApp {
         Ok(())
     }
 
-    /// The Revert dialog while `dialogs.revert_open`: one pill per version, newest first.
-    pub(crate) fn draw_revert_dialog(&mut self, ctx: &eframe::egui::Context) {
-        if !self.dialogs.revert_open {
-            return;
-        }
-        let versions = self.list_versions();
-        let mut chosen = None;
-        let mut close = ctx.input(|i| i.key_pressed(eframe::egui::Key::Escape));
-        eframe::egui::Window::new("Revert to…")
-            .order(crate::ui::widgets::DIALOG_ORDER)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(
-                eframe::egui::Align2::CENTER_CENTER,
-                eframe::egui::Vec2::ZERO,
-            )
-            .show(ctx, |ui| {
-                for version in &versions {
-                    if crate::ui::widgets::pill_button(ui, &version.label()).clicked() {
-                        chosen = Some(version.clone());
-                    }
-                }
-                ui.add_space(6.0);
-                close |= crate::ui::widgets::pill_button(ui, "Cancel").clicked();
-            });
-        if let Some(version) = chosen {
-            self.dialogs.revert_open = false;
-            self.queue_busy_job(crate::app_state::BusyJob::Revert(version));
-        } else if close {
-            self.dialogs.revert_open = false;
-        }
+    /// File > Versions…: the list is read here and again after a rename or delete, never per
+    /// frame.
+    pub(crate) fn open_versions_dialog(&mut self) {
+        self.dialogs.versions = Some(VersionsDialog::new(self.version_rows()));
     }
+
+    /// The dialog's rows: kept versions first, then the automatic ones, each newest first.
+    pub(crate) fn version_rows(&self) -> Vec<VersionRow> {
+        let (today, yesterday) = day_stamps(SystemTime::now());
+        let (kept, automatic): (Vec<_>, Vec<_>) = self
+            .list_versions()
+            .into_iter()
+            .partition(|v| v.why == VersionWhy::Kept);
+        kept.into_iter()
+            .chain(automatic)
+            .map(|version| VersionRow {
+                label: version.row_label(),
+                date: date_text(&version.when, &today, &yesterday),
+                kept: version.why == VersionWhy::Kept,
+                version,
+            })
+            .collect()
+    }
+
+    /// The Versions dialog while `dialogs.versions` holds it: draws it and applies its action.
+    pub(crate) fn run_versions_dialog(&mut self, ctx: &eframe::egui::Context) {
+        let Some(mut dialog) = self.dialogs.versions.take() else {
+            return;
+        };
+        match draw_versions_dialog(ctx, &mut dialog) {
+            None => {}
+            Some(VersionsAction::Close) => return,
+            Some(VersionsAction::Revert(i)) => {
+                return self.queue_busy_job(BusyJob::Revert(dialog.rows[i].version.clone()));
+            }
+            Some(VersionsAction::Rename(i, name)) => {
+                match self.rename_version(&dialog.rows[i].version, &name) {
+                    Ok(path) => dialog.reload(self.version_rows(), Some(&path)),
+                    Err(error) => self.status.error(error),
+                }
+            }
+            Some(VersionsAction::Delete(i)) => {
+                let row = &dialog.rows[i];
+                let shown = if row.kept {
+                    row.label.clone()
+                } else {
+                    format!("{} {}", row.label, row.date)
+                };
+                match self.delete_version(&row.version) {
+                    Ok(()) => {
+                        self.status.info(format!("Deleted version \"{shown}\""));
+                        dialog.reload(self.version_rows(), None);
+                    }
+                    Err(error) => self.status.error(error),
+                }
+            }
+        }
+        self.dialogs.versions = Some(dialog);
+    }
+
+    /// Names `version`: an automatic one becomes a kept one (the folder's new path), a kept one
+    /// gets a new `name.txt`.
+    fn rename_version(&self, version: &Version, name: &str) -> Result<PathBuf, String> {
+        if version.why != VersionWhy::Kept {
+            return self.keep_version(&version.path, name, false);
+        }
+        self.writable_song_dir()?;
+        write_atomic(
+            &version.path.join(NAME_FILE),
+            name.as_bytes(),
+            Durability::Unsynced,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(version.path.clone())
+    }
+
+    /// Removes the one version folder, whatever its kind; the song's own files stay.
+    fn delete_version(&self, version: &Version) -> Result<(), String> {
+        self.writable_song_dir()?;
+        std::fs::remove_dir_all(&version.path).map_err(|e| e.to_string())
+    }
+}
+
+/// `yyyymmdd` of `now` and of the day before, on the local clock; empty when the OS cannot say.
+fn day_stamps(now: SystemTime) -> (String, String) {
+    let day = |t| stamp(t).map(|s| s[..8].to_string()).unwrap_or_default();
+    (
+        day(now),
+        day(now - std::time::Duration::from_secs(24 * 3600)),
+    )
 }

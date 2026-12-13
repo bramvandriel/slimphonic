@@ -57,6 +57,7 @@ Paths are relative to `src/`.
 | `ui/link_ui.rs` | Ableton Link's Top menu texts as a pure view (`link_view`: the sync menu's entry, the BPM field's peer marker and tooltip with the 10 s no-peers hint). |
 | `ui/link_ui/tests.rs` | Test-only: the labels, marker and tooltip strings, and the "Ableton Link, never Link alone" wording audit. |
 | `ui/links_ui.rs` | The controller-link UI: the Status bar readout, the Links dialog and Ctrl+L; formats, draws, returns `LinkAction`s. |
+| `ui/versions_ui.rs` | The Versions dialog (File > Versions…): `VersionsDialog` (rows read from disk once, selection, the rename in progress), `draw_versions_dialog` returning a `VersionsAction` (Revert, Rename, Delete, Close), `date_text`; applied by `app_versions.rs`. |
 | `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`) and the scheme's rename click (`rename_click`, `rename_shift_click`). |
 | `ui/luthier_ui.rs` | Slim Luthier's dedicated panel: walnut and brass variant of the Triadic Synth vocabulary. |
 | `ui/missing_plugin_ui.rs` | A missing plugin's look and dialogs: the ⚠ Missing slot body, the action pills in the wrapper window, the slot menu items, the Locate file picker and the Replace dialog (actions in `app_missing.rs`); the same warning with Restart for a sandboxed plugin whose child died (`failed_notice`, in the slot and the wrapper bar). |

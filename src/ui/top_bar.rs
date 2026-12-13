@@ -826,7 +826,7 @@ impl SlimphonicApp {
                 revert.on_disabled_hover_text(texts::text("top_menu.revert_none"))
             };
             if revert.clicked() {
-                self.dialogs.revert_open = true;
+                self.open_versions_dialog();
                 ui.close();
             }
 

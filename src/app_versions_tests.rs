@@ -3,6 +3,7 @@
 
 use super::app_versions::{names_to_prune, version_name, VersionWhy};
 use crate::app_state::{AfterSave, BusyJob, SaveTier};
+use crate::ui::versions_ui::date_text;
 use crate::ui::widgets::modal_tests::key;
 use crate::{InstrumentKind, SlimphonicApp};
 use eframe::egui::{Context, Event, Key, ViewportId};
@@ -136,20 +137,16 @@ fn the_keep_rules_drop_the_oldest_of_a_kind() {
         .map(|n| format!("20260101-10000{n}-manual"))
         .chain((0..4).map(|n| format!("20260101-11000{n}-timed")))
         .chain((0..9).map(|n| format!("20260101-10000{n}-kept")))
+        .chain((0..2).map(|n| format!("20260101-12000{n}-beforerevert")))
         .collect();
     let dropped = names_to_prune(&names);
-    assert_eq!(
-        dropped,
-        vec![
-            "20260101-110000-timed".to_string(),
-            "20260101-100000-manual".to_string(),
-            "20260101-100001-manual".to_string(),
-        ]
-    );
+    let mut expected = vec!["20260101-110000-timed".to_string()];
+    expected.extend((0..4).map(|n| format!("20260101-10000{n}-manual")));
+    assert_eq!(dropped, expected);
 }
 
 #[test]
-fn revert_leaves_a_manual_version_of_the_current_state_and_reloads_the_chosen_one() {
+fn revert_leaves_a_beforerevert_version_of_the_current_state_and_reloads_the_chosen_one() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("revert");
         let mut app = opened_project(&rig);
@@ -164,13 +161,17 @@ fn revert_leaves_a_manual_version_of_the_current_state_and_reloads_the_chosen_on
             app.status.text(),
             Some(format!("Reverted to {}", chosen.label()).as_str())
         );
-        let manual: Vec<_> = app
-            .list_versions()
-            .into_iter()
-            .filter(|v| v.why == VersionWhy::Manual)
-            .collect();
-        assert_eq!(manual.len(), 2);
-        let current = std::fs::read_to_string(manual[0].path.join("song.json")).unwrap();
+        let names = version_names(rig.path());
+        assert_eq!(
+            manual_versions(&app).len(),
+            1,
+            "no new manual version: {names:?}"
+        );
+        let before = ending(&names, "-beforerevert");
+        assert_eq!(before.len(), 1, "{names:?}");
+        let current =
+            std::fs::read_to_string(rig.join("versions").join(&before[0]).join("song.json"))
+                .unwrap();
         assert!(
             current.contains("140"),
             "the state before the revert is kept"
@@ -439,11 +440,119 @@ fn save_version_is_refused_while_recording_and_for_a_version_naming_a_loose_take
         std::fs::create_dir_all(&takes).unwrap();
         std::fs::write(takes.join("loose_take.wav"), b"x").unwrap();
         std::fs::write(version.join("song.json"), r#"{"take":"loose_take.wav"}"#).unwrap();
-        let refused = app.keep_version(&version, "no").unwrap_err();
+        let refused = app.keep_version(&version, "no", true).unwrap_err();
         assert!(refused.contains("uses a recording"), "{refused}");
         assert!(version.is_dir() && !version.join("name.txt").exists());
         app.plugin_file_copies
             .insert(takes.join("loose_take.wav"), rig.join("samples/x.wav"));
-        app.keep_version(&version, "yes").unwrap();
+        // An old version is not covered by this save's copies.
+        assert!(app.keep_version(&version, "no", false).is_err());
+        app.keep_version(&version, "yes", true).unwrap();
+    });
+}
+
+#[test]
+fn a_date_reads_today_yesterday_or_in_full() {
+    let cases = [
+        ("20261208-143000", "Today 14:30"),
+        ("20261207-210500", "Yesterday 21:05"),
+        ("20261101-090000", "2026-11-01 09:00"),
+    ];
+    for (stamp, text) in cases {
+        assert_eq!(date_text(stamp, "20261208", "20261207"), text);
+    }
+}
+
+/// Two kept and three automatic versions, oldest first; the stamps are 20260101-100001 on.
+fn app_with_versions(rig: &TestDir) -> SlimphonicApp {
+    let mut app = opened_project(rig);
+    let made = [
+        (VersionWhy::Timed, None),
+        (VersionWhy::Manual, Some("one")),
+        (VersionWhy::Manual, None),
+        (VersionWhy::Manual, Some("two")),
+        (VersionWhy::Opened, None),
+    ];
+    for (n, (why, keep)) in made.into_iter().enumerate() {
+        let path = app.write_version_unpruned(why, &format!("20260101-10000{}", n + 1));
+        if let Some(name) = keep {
+            app.keep_version(&path.unwrap(), name, true).unwrap();
+        }
+    }
+    app
+}
+
+/// Opens the Versions dialog if it is closed, then runs each event in a frame of its own, an
+/// empty frame after it (a name field takes its focus a frame after it opens).
+fn dialog(app: &mut SlimphonicApp, events: Vec<Event>) {
+    let ctx = crate::fonts::context();
+    if app.dialogs.versions.is_none() {
+        app.open_versions_dialog();
+    }
+    for event in events {
+        frame(app, &ctx, vec![event]);
+        frame(app, &ctx, vec![]);
+    }
+}
+
+#[test]
+fn the_versions_dialog_lists_kept_first_and_reverts_only_a_selected_row() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("dialog_revert");
+        let mut app = app_with_versions(&rig);
+        let rows: Vec<_> = app.version_rows().into_iter().map(|r| r.label).collect();
+        assert_eq!(rows, ["two", "one", "Opened", "Saved", "Autosave"]);
+        dialog(&mut app, vec![key(Key::Enter)]);
+        assert!(app.dialogs.versions.is_some(), "nothing selected yet");
+        dialog(&mut app, vec![key(Key::ArrowDown), key(Key::Enter)]);
+        assert!(app.dialogs.versions.is_none());
+        assert_eq!(app.status.text(), Some("Reverted to two"));
+        assert_eq!(ending(&version_names(rig.path()), "-beforerevert").len(), 1);
+        dialog(&mut app, vec![key(Key::Escape)]);
+        assert!(app.dialogs.versions.is_none());
+    });
+}
+
+#[test]
+fn f2_names_an_automatic_row_into_a_kept_one_and_renames_a_kept_row_in_place() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("dialog_rename");
+        let mut app = app_with_versions(&rig);
+        let (up, f2, enter) = (key(Key::ArrowUp), key(Key::F2), key(Key::Enter));
+        // Up selects the last row, Autosave; Escape in the field leaves the dialog open.
+        dialog(&mut app, vec![up.clone(), f2.clone(), key(Key::Escape)]);
+        assert!(app.dialogs.versions.is_some());
+        dialog(
+            &mut app,
+            vec![f2.clone(), Event::Text("mine".into()), enter.clone()],
+        );
+        let kept = ending(&version_names(rig.path()), "-kept");
+        assert_eq!(kept.len(), 3);
+        assert!(kept_names(rig.path()).contains(&"mine".into()));
+        // The renamed row is selected, third of the kept ones: Up twice reaches "two", a kept row.
+        dialog(
+            &mut app,
+            vec![up.clone(), up, f2, Event::Text("!".into()), enter],
+        );
+        assert!(kept_names(rig.path()).contains(&"two!".into()));
+        assert_eq!(ending(&version_names(rig.path()), "-kept"), kept);
+    });
+}
+
+#[test]
+fn delete_removes_only_the_selected_version_and_says_so() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("dialog_delete");
+        let mut app = app_with_versions(&rig);
+        let before = folder_bytes(rig.path());
+        dialog(&mut app, vec![key(Key::ArrowUp), key(Key::Delete)]);
+        let gone = rig.join("versions/20260101-100001-timed");
+        let expected: Vec<_> = before.keys().filter(|p| !p.starts_with(&gone)).collect();
+        assert_eq!(
+            folder_bytes(rig.path()).keys().collect::<Vec<_>>(),
+            expected
+        );
+        let line = "Deleted version \"Autosave 2026-01-01 10:00\"";
+        assert_eq!(app.status.text(), Some(line));
     });
 }
