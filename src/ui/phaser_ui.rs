@@ -61,7 +61,7 @@ fn graph_points(
     live_hz: f32,
     stages: usize,
     feedback: f32,
-    (mix, style): (f32, phaser::Style),
+    mix: f32,
     rect: egui::Rect,
 ) -> Vec<egui::Pos2> {
     let steps = (rect.width() / PIXELS_PER_POINT).max(2.0) as usize;
@@ -71,7 +71,7 @@ fn graph_points(
             curve_point(
                 rect,
                 f,
-                phaser::response(live_hz, stages, feedback, GRAPH_RATE, f, mix, style),
+                phaser::response(live_hz, stages, feedback, GRAPH_RATE, f, mix),
             )
         })
         .collect()
@@ -99,19 +99,13 @@ fn draw_graph(
     live_hz: Option<f32>,
     size: egui::Vec2,
 ) {
-    let (Some(centre), Some(feedback), Some(stages), Some(mix), Some(style)) = (
+    let (Some(centre), Some(feedback), Some(stages), Some(mix)) = (
         find(c, "Centre"),
         find(c, "Feedback"),
         find(c, "Stages"),
         find(c, "Mix"),
-        find(c, "Style"),
     ) else {
         return;
-    };
-    let style = if style.value.get() >= 0.5 {
-        phaser::Style::Vintage
-    } else {
-        phaser::Style::Clean
     };
     response_graph(
         ui,
@@ -124,7 +118,7 @@ fn draw_graph(
                 live_hz.unwrap_or(centre.value.get()),
                 2 * (stages.value.get().round() as usize + 1),
                 feedback.value.get() / 100.0,
-                (mix.value.get() / 100.0, style),
+                mix.value.get() / 100.0,
                 rect,
             )
         },

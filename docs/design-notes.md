@@ -3728,7 +3728,7 @@ want an envelope and an analog character. Shipped, M1 to M4, on both effects:
 - **Style** (a stepped parameter, two pills; Clean is bit for bit the old sound, pinned by a
   hash taken before the code changed). The Flanger's **Bucket**: a 2-pole low-pass on the
   loop's read (9 kHz, falling with the delay above 11.4 ms), a driven cubic clip and a 1 ms
-  delay floor. The Phaser's **Vintage**: stage factors within 6 %, the same driven clip, and a
+  delay floor. The Phaser's **Vintage**: the same driven clip and a
   sweep that falls for 55 % of its cycle (`LogSweep`'s skew). A switch morphs the one loop over
   20 ms. The clip is a raw cubic, not ADAA, on purpose: ADAA's half-sample memory detunes a
   comb and breaks a loop solved in closed form.
@@ -3737,10 +3737,8 @@ want an envelope and an analog character. Shipped, M1 to M4, on both effects:
 - **Cost** (offline host bench, power-saver, old and new in one process, µs per 256-frame
   block, still / moving): Flanger 13.0 / 20.7 against 12.2 / 17.8; Phaser 19.1 / 28.8 against
   14.3 / 20.4. "Moving" wiggles Style too; "still" is Clean alone.
-- **Open, for Bram's ear:** the Phaser's stage factors at 6 % sound like a 3.5 % detune of
-  Centre (a reviewer's model: within 0.07 dB of a uniform shift) and are what Clean's extra
-  third costs: widen the spread or take them out. Bucket's darkening is only above 11.4 ms of
-  delay; Style does nothing while Tape is on.
+- **Open, for Bram's ear:** Bucket's darkening is only above 11.4 ms of delay; Style does
+  nothing while Tape is on. (The Phaser's stage factors are gone, Bram 2026-12-13.)
 - Not built: Style-specific ranges, a drive knob, presets.
 
 ## Repaint only when something changed (`plans/20261212.Repaint.md`, 2026-12-12)

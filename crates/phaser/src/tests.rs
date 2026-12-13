@@ -55,7 +55,7 @@ fn gain_db(x: &[f32], hz: f32) -> f64 {
 }
 
 fn response_db(s: &PhaserSettings, hz: f32) -> f64 {
-    let h = response(s.centre_hz, s.stages, s.feedback, SR, hz, s.mix, s.style);
+    let h = response(s.centre_hz, s.stages, s.feedback, SR, hz, s.mix);
     20.0 * f64::from(h).log10()
 }
 
@@ -141,7 +141,7 @@ fn mix_at_100_is_the_deepest_notch() {
     // The notch of a 4-stage chain at 1 kHz, Feedback 0: dry at (1-m)(1-2m) + 2m(1-m), shifted m.
     let at_notch = |mix| {
         let hz = notch_hz(4, 0) as f32;
-        response(1000.0, 4, 0.0, SR, hz, mix, Style::Clean)
+        response(1000.0, 4, 0.0, SR, hz, mix)
     };
     assert!((at_notch(0.0) - 1.0).abs() < 1e-6, "Mix 0 is dry");
     assert!(at_notch(0.0) > at_notch(0.5) && at_notch(0.5) > at_notch(1.0));
@@ -176,7 +176,7 @@ fn the_compensation_matches_the_closed_form() {
         let sum: f64 = (0..N)
             .map(|i| {
                 let hz = (i as f32 + 0.5) / N as f32 * SR / 2.0;
-                let h = response(centre_hz, stages, feedback, SR, hz, mix, Style::Clean);
+                let h = response(centre_hz, stages, feedback, SR, hz, mix);
                 f64::from(h / level_gain(feedback, p, mix)).powi(2)
             })
             .sum();
@@ -438,37 +438,6 @@ fn clean_is_bit_identical_to_before_the_style() {
         }
     }
     assert_eq!(hash, 14_937_056_847_548_081_317);
-}
-
-/// The frequency near `around` (within a quarter either way) where `db` is lowest.
-fn notch_near(db: impl Fn(f32) -> f64, around: f64) -> f64 {
-    (0..250)
-        .map(|i| around * (0.8 + 0.0016 * f64::from(i)))
-        .min_by(|a, b| db(*a as f32).total_cmp(&db(*b as f32)))
-        .unwrap()
-}
-
-#[test]
-fn vintage_notches_match_response_and_move_from_clean() {
-    let s = PhaserSettings {
-        stages: 4,
-        style: Style::Vintage,
-        ..base()
-    };
-    let ir = impulse_response(&s);
-    for k in 0..2 {
-        let clean = notch_hz(4, k);
-        let measured = notch_near(|hz| gain_db(&ir[..4000], hz), clean);
-        let formula = notch_near(|hz| response_db(&s, hz), clean);
-        assert!(
-            (measured / formula - 1.0).abs() < 0.01,
-            "{k}: {measured} {formula}"
-        );
-        assert!(
-            (measured / clean - 1.0).abs() > 0.02,
-            "{k}: {measured} against {clean}"
-        );
-    }
 }
 
 #[test]

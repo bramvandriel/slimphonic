@@ -13,11 +13,9 @@
 //! The sweep is `sweep_clock::LogSweep`'s, so a block cut anywhere gives the same bits.
 //! Env: its follower on the input's peak moves the centre up to [`ENV_REACH_OCT`] octaves (up for
 //! a positive Env) in `read_cell`; the level gain reads the moved centre. Env 0 adds exactly 0.
-//! Style Vintage (an analog pedal) moves a ramp `b` (0..1 over [`VINTAGE_FADE_MS`]): each stage's
-//! prewarped frequency is scaled by its [`STAGE_FACTORS`] entry (uneven stages, one `tan` per
-//! channel per cell), the loop's clip morphs into a driven cubic ([`VINTAGE_DRIVE`]) and the
-//! sweep falls for [`VINTAGE_SKEW`] of its cycle. At `b == 0` every factor is exactly 1 and the
-//! skew 0.5: Clean is bit exact.
+//! Style Vintage (an analog pedal) moves a ramp `b` (0..1 over [`VINTAGE_FADE_MS`]): the loop's
+//! clip morphs into a driven cubic ([`VINTAGE_DRIVE`]) and the sweep falls for [`VINTAGE_SKEW`]
+//! of its cycle. At `b == 0` the skew is 0.5 and the clip the plain one: Clean is bit exact.
 //! Real-time safe: nothing allocates.
 
 use smoothing::{LinearRamp, OnePoleSmoother};
@@ -54,11 +52,6 @@ const VINTAGE_FADE_MS: f32 = 20.0;
 const VINTAGE_DRIVE: f32 = 1.5;
 /// In Vintage the sweep's fall takes this much of its cycle (the rise the rest).
 const VINTAGE_SKEW: f32 = 0.55;
-/// Each stage's frequency in Vintage as a factor of the chain's, within +-6 %. By ear, unverified.
-/// The first stays 1, so the left channel's readout ([`Phaser::left_fc_hz`]) is the chain's own.
-const STAGE_FACTORS: [f32; MAX_STAGES] = [
-    1.0, 0.94, 0.97, 0.95, 1.05, 1.02, 0.96, 1.06, 0.98, 0.94, 1.03, 0.99,
-];
 
 /// The phaser's character.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,7 +59,7 @@ pub enum Style {
     /// Even, exact stages.
     #[default]
     Clean,
-    /// An analog pedal: uneven stages, a driven loop, a lopsided sweep.
+    /// An analog pedal: a driven loop, a lopsided sweep.
     Vintage,
 }
 
@@ -75,11 +68,6 @@ impl Style {
     fn ramp(self) -> f32 {
         f32::from(u8::from(self == Style::Vintage))
     }
-}
-
-/// The factors at the ramp's value `b`: all exactly 1 at 0.
-fn factors(b: f32) -> [f32; MAX_STAGES] {
-    STAGE_FACTORS.map(|f| 1.0 + b * (f - 1.0))
 }
 
 /// What the knobs say. Out-of-range and non-finite values are clamped on [`Phaser::set`].
@@ -150,26 +138,13 @@ impl PhaserSettings {
 
 /// The TPT integrator gain `G = g / (1 + g)`, `g = tan(pi fc / fs)`.
 fn stage_gain(fc: f32, sample_rate: f32) -> f32 {
-    stage_gains(fc, sample_rate, &[1.0; MAX_STAGES])[0]
-}
-
-/// Each stage's `G`: `g = r tan(pi fc / fs)`, one `tan` for all.
-fn stage_gains(fc: f32, sample_rate: f32, r: &[f32; MAX_STAGES]) -> [f32; MAX_STAGES] {
     let g = (std::f32::consts::PI * fc / sample_rate).tan();
-    r.map(|r| {
-        let g = g * r;
-        g / (1.0 + g)
-    })
+    g / (1.0 + g)
 }
 
-/// The chain's `p = prod(2G - 1)` over its stages' `G`. Even stages take one `powi`, the way
-/// Clean always has (a product in another order differs in the last bit).
-fn chain_p(gs: &[f32]) -> f32 {
-    let a = |g: f32| 2.0 * g - 1.0;
-    match gs.first() {
-        Some(&g0) if gs.iter().all(|&g| g == g0) => a(g0).powi(gs.len() as i32),
-        _ => gs.iter().fold(1.0, |p, &g| p * a(g)),
-    }
+/// The chain's `p = (2G - 1)^n` over its `n` stages.
+fn chain_p(g: f32, n: usize) -> f32 {
+    (2.0 * g - 1.0).powi(n as i32)
 }
 
 /// The mean of `|H|^2` over the circle (see the crate docs) for Feedback `f`, the chain's `p` and
@@ -223,12 +198,12 @@ struct Channel {
 
 impl Channel {
     /// One frame: the loop solved at once, the states updated with its answer. Returns `u`
-    /// (the signal entering the chain) and `A(u)`. `g` holds the stages' `G`, `hp_g` the loop
+    /// (the signal entering the chain) and `A(u)`. `g` is the stages' `G`, `hp_g` the loop
     /// high-pass's, `b` the Vintage ramp; `fb` already carries the Stages dip.
-    fn run(&mut self, x: f32, g: &[f32], hp_g: f32, n: usize, fb: f32, b: f32) -> (f32, f32) {
+    fn run(&mut self, x: f32, g: f32, hp_g: f32, n: usize, fb: f32, b: f32) -> (f32, f32) {
         let (mut acc, mut p) = (0.0, 1.0);
-        for (s, g) in self.s[..n].iter().zip(g) {
-            let alpha = 2.0 * g - 1.0;
+        let alpha = 2.0 * g - 1.0;
+        for s in &self.s[..n] {
             acc = alpha * acc + 2.0 * (1.0 - g) * s;
             p *= alpha;
         }
@@ -241,7 +216,7 @@ impl Channel {
         let lin = if lin.is_finite() { lin } else { x };
         let u = x + loop_clip(lin - x, b);
         let mut v = u;
-        for (s, g) in self.s[..n].iter_mut().zip(g) {
+        for s in &mut self.s[..n] {
             let lp = g * (v - *s) + *s;
             *s = 2.0 * lp - *s;
             v = 2.0 * lp - v;
@@ -268,11 +243,11 @@ pub struct Phaser {
     log: LogSweep,
     /// Centre in log2 Hz, one tick per cell.
     centre: OnePoleSmoother,
-    /// Every stage's `G` of each channel at the start of the cell and of the next, and the step
+    /// The stages' `G` of each channel at the start of the cell and of the next, and the step
     /// per frame.
-    from: [[f32; MAX_STAGES]; 2],
-    to: [[f32; MAX_STAGES]; 2],
-    step: [[f32; MAX_STAGES]; 2],
+    from: [f32; 2],
+    to: [f32; 2],
+    step: [f32; 2],
     /// 1 when the Style is Vintage: the ramp `b` of the crate docs.
     vintage: LinearRamp,
     feedback: OnePoleSmoother,
@@ -306,9 +281,9 @@ impl Phaser {
                 (s.env, s.env_release_ms),
             ),
             centre: OnePoleSmoother::new(s.centre_hz.log2(), GLIDE_MS, sample_rate / CELL as f32),
-            from: [[0.0; MAX_STAGES]; 2],
-            to: [[0.0; MAX_STAGES]; 2],
-            step: [[0.0; MAX_STAGES]; 2],
+            from: [0.0; 2],
+            to: [0.0; 2],
+            step: [0.0; 2],
             vintage: LinearRamp::at_rest(0.0, frames(VINTAGE_FADE_MS)),
             feedback: OnePoleSmoother::new(s.feedback, FEEDBACK_GLIDE_MS, sample_rate),
             mix: LinearRamp::at_rest(s.mix, frames(MIX_RAMP_MS)),
@@ -386,19 +361,13 @@ impl Phaser {
     pub fn lowest_fc_hz(&self) -> f32 {
         let reach = ENV_REACH_OCT * self.settings.env.abs();
         let c = self.clamp_centre(self.settings.centre_hz.log2() - reach);
-        let lowest = STAGE_FACTORS.iter().copied().fold(1.0, f32::min);
-        let tail = if self.settings.style == Style::Vintage {
-            lowest
-        } else {
-            1.0
-        };
-        (c - swing(c, self.settings.depth, self.fmax_log2)).exp2() * tail
+        (c - swing(c, self.settings.depth, self.fmax_log2)).exp2()
     }
 
     /// The left channel's stage frequency in Hz at the next frame: the live readout
     /// (inverse of `stage_gain`).
     pub fn left_fc_hz(&self) -> f32 {
-        let x = self.from[0][0] + self.step[0][0] * self.log.pos() as f32;
+        let x = self.from[0] + self.step[0] * self.log.pos() as f32;
         let g = x / (1.0 - x);
         g.atan() * self.sample_rate / std::f32::consts::PI
     }
@@ -431,15 +400,13 @@ impl Phaser {
         let c = self.clamp_centre(arriving + cell.offset_oct);
         let k = swing(c, cell.depth, self.fmax_log2) * cell.scale;
         self.from = self.to;
-        let r = factors(self.vintage.value());
         self.to = cell
             .tri
-            .map(|t| stage_gains((c + k * t).exp2(), self.sample_rate, &r));
-        self.step = [0, 1]
-            .map(|i| std::array::from_fn(|n| (self.to[i][n] - self.from[i][n]) / CELL as f32));
+            .map(|t| stage_gain((c + k * t).exp2(), self.sample_rate));
+        self.step = [0, 1].map(|i| (self.to[i] - self.from[i]) / CELL as f32);
         let f = self.feedback.value() * self.dip.value();
         for (level, g) in self.level.iter_mut().zip(self.to) {
-            let p = chain_p(&g[..self.stages]);
+            let p = chain_p(g, self.stages);
             level.set_target(level_gain(f, p, self.mix.value()), CELL);
         }
     }
@@ -462,21 +429,14 @@ impl Phaser {
             let m = 0.5 * self.mix.value();
             self.mix.step();
             let pos = self.log.pos() as f32;
-            let n = self.stages;
-            let gs = [0, 1].map(|i| {
-                let mut g = [0.0; MAX_STAGES];
-                for ((g, f), s) in g[..n].iter_mut().zip(&self.from[i]).zip(&self.step[i]) {
-                    *g = f + s * pos;
-                }
-                g
-            });
+            let gs = [0, 1].map(|i| self.from[i] + self.step[i] * pos);
             let b = self.vintage.value();
             self.vintage.step();
             let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
             self.log.push(finite(*l), finite(*r));
             for (i, io) in [&mut *l, &mut *r].into_iter().enumerate() {
                 let x = finite(*io);
-                let (u, v) = self.chans[i].run(x, &gs[i], self.hp_g, self.stages, fb, b);
+                let (u, v) = self.chans[i].run(x, gs[i], self.hp_g, self.stages, fb, b);
                 let d = x + (2.0 * m).min(1.0) * (u - x);
                 let a = if dip != 1.0 { u + dip * (v - u) } else { v };
                 *io = self.level[i].value() * ((1.0 - m) * d + m * a);
@@ -507,19 +467,13 @@ pub fn response(
     sample_rate: f32,
     f: f32,
     mix: f32,
-    style: Style,
 ) -> f32 {
-    let r = factors(style.ramp());
-    let gs = &stage_gains(centre_hz, sample_rate, &r)[..stages];
-    let p = chain_p(gs);
+    let p = chain_p(stage_gain(centre_hz, sample_rate), stages);
     let warp = |hz: f32| (std::f64::consts::PI * f64::from(hz) / f64::from(sample_rate)).tan();
     let t = warp(f);
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
-    // A = e^(-2j sum atan(t / g_k)), `g_k` the stage's prewarped frequency.
-    let turn: f64 = r[..stages]
-        .iter()
-        .map(|&r| (t / (warp(centre_hz) * f64::from(r))).atan())
-        .sum();
+    // A = e^(-2j N atan(t / g)), `g` the stages' prewarped frequency.
+    let turn = stages as f64 * (t / warp(centre_hz)).atan();
     let (sin, cos) = (-2.0 * turn).sin_cos();
     let a = (cos, sin);
     // H = j r / (1 + j r) = (r^2, r) / (1 + r^2), r = t / g_h.
