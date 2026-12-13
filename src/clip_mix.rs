@@ -244,6 +244,8 @@ pub(crate) struct ResolvedClip {
     pub covered_beats: Vec<(f64, f64)>,
     /// A clip above plays at full level over the whole clip: silent, kept.
     pub fully_covered: bool,
+    /// Heard only inside the punch crossfades of the clips above: "Remove covered takes".
+    pub removable: bool,
 }
 
 /// How many clips an overlapping stack steps a clip in the drawing, per clip of `resolved`:
@@ -565,6 +567,7 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             above: Vec::new(),
             covered_beats: Vec::new(),
             fully_covered: false,
+            removable: false,
         });
     }
 
@@ -603,12 +606,30 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
         out[i].fully_covered = merged
             .first()
             .is_some_and(|&(lo, hi)| lo <= si + EDGE_EPS_SECS && hi >= ei - EDGE_EPS_SECS);
+        // The longest stretch no clip above has settled over.
+        let mut reached = si;
+        let mut heard = 0.0f64;
+        for &(lo, hi) in &merged {
+            heard = heard.max(lo - reached);
+            reached = reached.max(hi);
+        }
+        out[i].removable =
+            !merged.is_empty() && heard.max(ei - reached) <= PUNCH_CROSSFADE_SECS + 1e-6;
         out[i].covered_beats = merged
             .into_iter()
             .map(|(a, b)| (map.beat_at(a), map.beat_at(b)))
             .collect();
     }
     out
+}
+
+/// The ids of the clips heard only inside the punch crossfades of the clips above.
+pub(crate) fn removable_ids(resolved: &[ResolvedClip]) -> Vec<u64> {
+    resolved
+        .iter()
+        .filter(|r| r.removable)
+        .map(|r| r.id)
+        .collect()
 }
 
 impl ResolvedClip {
@@ -618,6 +639,7 @@ impl ResolvedClip {
             above: Vec::new(),
             covered_beats: Vec::new(),
             fully_covered: false,
+            removable: false,
             ..self.clone()
         }
     }
@@ -1082,6 +1104,29 @@ mod tests {
         assert!(!r[1].fade_in_crosses);
         for secs in [2.0, 3.0, 3.99] {
             assert_eq!(weights_at(&r, frame(secs))[0], 0.0);
+        }
+    }
+
+    #[test]
+    fn only_clips_heard_inside_the_punch_crossfades_above_are_removable() {
+        // (clips bottom first as (start, length), the ids removable)
+        type Case = (&'static [(f64, f64)], &'static [u64]);
+        let table: [Case; 5] = [
+            (&[(2.0, 2.0), (0.0, 8.0)], &[1]),
+            // Passes of one span stacked on each other.
+            (&[(1.0, 3.0), (1.0, 3.0), (1.0, 3.0)], &[1, 2]),
+            // Two picks meeting at a join (a 10 ms lead) hide the take under them.
+            (&[(0.0, 10.0), (0.0, 5.0), (4.99, 5.01)], &[1]),
+            (&[(0.0, 4.0), (2.0, 6.0)], &[]),
+            (&[(0.0, 8.0), (2.0, 2.0)], &[]),
+        ];
+        for (clips, covered) in table {
+            let inputs: Vec<ClipInput> = (1..)
+                .zip(clips)
+                .map(|(id, &(start, len))| clip(id, start, len))
+                .collect();
+            let r = resolve_clips(&inputs, &mix(false));
+            assert_eq!(removable_ids(&r), covered, "{clips:?}");
         }
     }
 

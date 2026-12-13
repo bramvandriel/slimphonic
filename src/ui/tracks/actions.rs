@@ -182,6 +182,8 @@ pub(super) struct TracksPaneActions {
     pub duplicate_set_to_create: Option<crate::app_clips::SelectedClipInstance>,
     pub change_instrument_action: Option<(usize, PickedInstrument)>,
     pub remove_track_idx: Option<usize>,
+    /// "Remove covered takes" on a track: its index and the fully covered clips' ids.
+    pub remove_covered_takes: Option<(usize, Vec<u64>)>,
     /// Uniquifying a committed rename needs every other track's name.
     pub rename_commit: Option<(usize, String)>,
     /// A Bus's "Clear incoming connections" touches every other track.
@@ -406,6 +408,7 @@ impl SlimphonicApp {
             duplicate_set_to_create,
             change_instrument_action,
             remove_track_idx,
+            remove_covered_takes,
             rename_commit,
             clear_incoming_connections_for,
             connect_input_action,
@@ -546,6 +549,9 @@ impl SlimphonicApp {
         if let Some(idx) = remove_track_idx {
             let targets = self.menu_targets(idx);
             self.request_delete_tracks(&targets);
+        }
+        if let Some((idx, ids)) = remove_covered_takes {
+            self.remove_covered_takes(idx, &ids);
         }
         if let Some((idx, candidate)) = rename_commit {
             // A menu Rename renames the selection it was opened on; a

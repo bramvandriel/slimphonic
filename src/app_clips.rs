@@ -1024,6 +1024,25 @@ impl SlimphonicApp {
         true
     }
 
+    /// A sample track's "Remove covered takes": the placements `ids` (computed at the click
+    /// from the lane, `clip_mix::removable_ids`) go as one undo step; their files stay.
+    pub(crate) fn remove_covered_takes(&mut self, track_idx: usize, ids: &[u64]) {
+        if ids.is_empty() || self.refuse_if_frozen(track_idx) {
+            return;
+        }
+        self.as_one_undo_step(|app| {
+            for &id in ids {
+                app.remove_sample_instance(track_idx, id);
+            }
+        });
+        self.prune_clip_selection();
+        self.status.info(if ids.len() == 1 {
+            "Removed 1 covered take".to_string()
+        } else {
+            format!("Removed {} covered takes", ids.len())
+        });
+    }
+
     /// Ctrl+D in the Tracks pane: the selected placements (trim and pinned
     /// length included) copied as a block right after themselves, each on
     /// its own track (or the tempo row) at `start + block length` (the block

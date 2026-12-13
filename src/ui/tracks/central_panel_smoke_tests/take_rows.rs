@@ -744,6 +744,45 @@ fn dragging_a_picks_edge_line_moves_the_join_and_the_clip_that_meets_it() {
 }
 
 #[test]
+fn remove_covered_takes_deletes_what_nothing_of_is_heard_as_one_undo_step() {
+    let dir = test_tmp::TestDir::new("covered_takes");
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let idx = app.add_track(InstrumentKind::Sample);
+    let covered = |app: &SlimphonicApp| {
+        let t = &app.tracks[0];
+        let lane = crate::clip_mix::resolve_track(
+            &t.sample_instances,
+            &app.sample_library,
+            &app.played_map(),
+            48_000,
+            false,
+        );
+        crate::clip_mix::removable_ids(&lane)
+    };
+    // Three passes of one span: the two under the last are removable.
+    write_test_wav(&dir.join("a.wav"), 44100, 44100);
+    for _ in 0..3 {
+        app.create_sample_instance(idx, &dir.join("a.wav"), 1.0);
+    }
+    let ids = covered(&app);
+    let all: Vec<u64> = app.tracks[idx]
+        .sample_instances
+        .iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(ids, all[..2]);
+    app.remove_covered_takes(idx, &[]);
+    assert!(app.status.text().is_none());
+    app.remove_covered_takes(idx, &ids);
+    assert_eq!(app.tracks[idx].sample_instances.len(), 1);
+    assert_eq!(app.status.text(), Some("Removed 2 covered takes"));
+    app.undo();
+    assert_eq!(app.tracks[idx].sample_instances.len(), 3);
+    app.remove_covered_takes(idx, &ids[..1]);
+    assert_eq!(app.status.text(), Some("Removed 1 covered take"));
+}
+
+#[test]
 fn a_join_drag_lands_on_the_grid_and_never_moves_a_full_take() {
     // (the pick of a.wav, the edge line dragged from and to, the pick's span after: a left join
     // is the start plus its 0.02 lead; b.wav, a full take, starts where the second pick ends)

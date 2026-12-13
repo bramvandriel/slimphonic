@@ -210,6 +210,7 @@
     "freeze_with_effects": "Renders the instrument and its effects; sidechain and MIDI inputs get baked in.",
     "bake_instrument": "Turns the instrument into a sample clip for good; its effects stay live.",
     "bake_with_effects": "Turns the whole track, effects included, into a sample clip for good.",
+    "remove_covered": "Delete this track's clips that are fully covered by the clips above them",
     "group": "Put the selected tracks in a new Group",
     "ungroup_reroute": "Out of the group; what went to the group goes to the group's own output",
     "ungroup_break": "Out of the group; its connection to the group is removed"
