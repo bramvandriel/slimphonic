@@ -81,6 +81,31 @@ pub(super) fn resize_note_left_result(
     )
 }
 
+/// `originals` scaled from the `old` to the `new` box span about the edge that did not move.
+/// Ends are scaled as positions (not `length x ratio`) so the last one lands on the new edge;
+/// curve points scale with the note and `set_length` is not used, as it drops points on a
+/// shorter note. Each result is a clone of its original, so nothing accumulates over a drag.
+pub(super) fn stretch(originals: &[MidiNote], old: (f32, f32), new: (f32, f32)) -> Vec<MidiNote> {
+    let ratio = (new.1 - new.0) / (old.1 - old.0);
+    if new == old || !ratio.is_finite() {
+        return originals.to_vec();
+    }
+    let anchor = if new.0 == old.0 { old.0 } else { old.1 };
+    let at = |beat: f32| anchor + (beat - anchor) * ratio;
+    originals
+        .iter()
+        .map(|orig| {
+            let mut n = orig.clone();
+            n.start_beat = at(orig.start_beat);
+            n.length_beats = at(orig.start_beat + orig.length_beats) - n.start_beat;
+            for point in n.expressions.iter_mut().flat_map(|e| e.points.iter_mut()) {
+                point.offset_beats *= ratio;
+            }
+            n
+        })
+        .collect()
+}
+
 /// Multi-note resize: the anchor's own snapped delta is applied to every
 /// note in `spans`, globally clamped so the shortest one never shrinks
 /// below the active floor. Returns `(id, start_beat, length_beats)` per
@@ -676,6 +701,50 @@ pub(super) mod tests {
             release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
             expressions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn stretch_scales_the_notes_about_the_border_that_stays() {
+        let pair = [note(1, 60, 0.0, 0.5), note(2, 64, 0.5, 0.5)];
+        let when = |notes: &[MidiNote]| {
+            notes
+                .iter()
+                .map(|n| (n.start_beat, n.length_beats))
+                .collect()
+        };
+        // (new span of the box 0..4, expected (start, length) per note)
+        let table = [
+            // two 2-step notes in a 1-bar box, right border to 2 bars: two 4-step notes
+            ((0.0, 8.0), vec![(0.0, 1.0), (1.0, 1.0)]),
+            // the left border dragged, the right one is the anchor
+            ((2.0, 4.0), vec![(2.0, 0.25), (2.25, 0.25)]),
+            ((0.0, 4.0), when(&pair)),
+        ];
+        for (new, expected) in table {
+            assert_eq!(when(&stretch(&pair, (0.0, 4.0), new)), expected, "{new:?}");
+        }
+        // 3 bars to 4: the last end lands on the new bar line, so the box stays 4 bars.
+        let ends_on_bar = [note(1, 60, 0.0, 1.0), note(2, 60, 8.0, 4.0)];
+        let wide = stretch(&ends_on_bar, (0.0, 12.0), (0.0, 16.0));
+        let ids = wide.iter().map(|n| n.id).collect();
+        assert_eq!(
+            super::super::selection_box::span(&wide, &ids, false, 4.0),
+            Some((0.0, 16.0))
+        );
+        // Curve points scale with the note and come back from the originals.
+        let mut curved = note(1, 60, 1.0, 2.0);
+        curved.expressions = vec![NoteExpression {
+            kind: crate::midi_clip::NoteExpressionKind::Pan,
+            points: vec![ExpressionPoint {
+                offset_beats: 1.5,
+                value: 0.5,
+            }],
+        }];
+        let big = stretch(&[curved.clone()], (0.0, 4.0), (0.0, 8.0));
+        assert_eq!(big[0].expressions[0].points[0].offset_beats, 3.0);
+        let small = stretch(&[curved.clone()], (0.0, 4.0), (0.0, 1.0));
+        assert_eq!(small[0].expressions[0].points[0].offset_beats, 0.375);
+        assert_eq!(stretch(&[curved.clone()], (0.0, 4.0), (0.0, 4.0)), [curved]);
     }
 
     #[test]

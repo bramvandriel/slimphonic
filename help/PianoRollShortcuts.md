@@ -36,6 +36,8 @@ current binding, this file the Slimphonic defaults.
 | Selection modifier + Click (Ctrl by default) | Toggle into / out of selection |
 | Click empty space | In Edit and Paint: clear the selection; with nothing selected, place a note (the last clicked or edited note's length and velocity); with the selection modifier held it always places one |
 | Drag empty space | In Edit: box-select notes |
+| Drag a box edge | Stretch the selected notes |
+| Precision modifier (Alt by default) while selecting with a box | The box fits the notes instead of whole bars |
 | Ctrl + A | Select all notes |
 
 ## Copy & paste

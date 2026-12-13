@@ -222,6 +222,7 @@
       "cut": "Cut (3): click to split a note; right-click also deletes the shorter part. Drag to cut every note crossed.",
       "listen": "Listen (4): hold a note to hear it, or hold over empty space to hear chords"
     },
+    "stretch_handle": "Drag to stretch the selected notes",
     "ghost_notes": "Ghost notes: see other tracks' clips that play alongside. Click or Alt+V: off, on, expanded.",
     "performance_toggle": "Performance: show or hide the pane (the sections play whether it shows or not)",
     "loop_start": "Loop start: {beats} beats. Drag right to play the part before it once, then loop.",

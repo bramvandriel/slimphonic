@@ -750,6 +750,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
         "{menu}" => capitalized(&scheme.describe(Intention::ItemMenu)),
         "{paint_long}" => capitalized(&scheme.describe(Intention::PaintLong)),
         "{cut_repeat}" => capitalized(&scheme.describe(Intention::CutRepeat)),
+        "{precision}" => scheme.precision().label().to_string(),
         "{fine_nudge}" => format!("{} + Left / Right", scheme.precision().label()),
         other => other.to_string(),
     }

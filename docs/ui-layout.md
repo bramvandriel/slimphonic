@@ -807,7 +807,16 @@ in every tool, no outline): rounded out to whole bars, or tight around the notes
 that made the selection was released with the precision modifier held (`MidiClip::tight_box`, the
 selected ids at that release; the box is tight only while it equals the selection, so
 paste, duplicate or a copy drag (new ids) gives a bar-rounded box again; arrow keys, or Ctrl+A
-over the same notes, keep it tight). It is at least 3 rows high.
+over the same notes, keep it tight). It is at least 3 rows high. In Edit its left and right
+borders are **handles**: a 6 px strip just outside each border over the box's full height (just
+inside at beat 0), a note under the pointer wins, a click on a strip does nothing. Dragging one
+(`DragState::Stretch`) scales the selected notes' starts, ends and curve points about the other
+border (`edit_ops::stretch`: pure proportion, off-grid results stay, velocity and pan are
+untouched); the box follows the handle meanwhile and re-rounds at release. The handle's beat is the
+pointer's, snapped like a resize unless precision is held (the border's own start is also a snap
+point), between beat 0 and the grid's end as drawn at the press, and never closer to the other
+border than the shortest selected note's smallest length allows (a note already shorter does not
+jump). One undo step, only when the notes changed; Escape restores them.
 
 **The Recording track's source popup** (`ui/audio_input_ui.rs`, built from the shared `ui/input_source_ui.rs`, which the Bus window reuses): the left column, *Audio source*, is a
 tree in a 480 px scroll area: **Connected tracks** (the roped tracks; a new one comes from pulling a

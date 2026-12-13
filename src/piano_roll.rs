@@ -82,6 +82,8 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("{select}", "Toggle one note into/out of the selection"),
             ("Click empty space", "In Edit and Paint: clear the selection; with nothing selected, place a note (the last clicked or edited note's length and velocity); with the selection modifier held it always places one"),
             ("Drag empty space", "In Edit: box-select every note whose start falls inside"),
+            ("Drag a box edge", "Stretch the selected notes"),
+            ("{precision} while selecting with a box", "The box fits the notes instead of whole bars"),
         ],
     ),
     (
@@ -413,6 +415,17 @@ enum DragState {
         anchor_id: u64,
         axis: Option<DragAxis>,
         raw: f32,
+    },
+    /// Dragging one border of the selection box: `originals` (the selected notes) are scaled
+    /// from the box `span` about the other border, each frame, by `stretch`. `handle` is the
+    /// dragged border's beat, `limits` the (lowest, highest) it may take, fixed at the press.
+    /// `originals` restore on Escape and make the undo step on release.
+    Stretch {
+        originals: Vec<MidiNote>,
+        span: (f32, f32),
+        edge: ResizeEdge,
+        handle: f32,
+        limits: (f32, f32),
     },
     /// Paint mode's drag from empty space, laying notes back to back.
     Paint(PaintDrag),
@@ -1295,15 +1308,30 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         }
     }
 
-    selection_box::draw(
-        &grid_painter,
-        notes,
-        (selected_notes, tight_box.as_ref()),
-        axis,
-        |beat| view.beat_to_x(grid_rect, beat),
-        full_rect.top(),
-        meter.bar_beats(),
-    );
+    let drag_id = ui.id().with("piano_roll_drag_state");
+    // While a stretch drag runs the box follows the handle instead of re-rounding each frame.
+    let stretching = match ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
+        Some(Some(DragState::Stretch {
+            span, edge, handle, ..
+        })) => Some((edge, span, handle)),
+        _ => None,
+    };
+    let box_span = match stretching {
+        Some((ResizeEdge::Left, (_, to), handle)) => Some((handle, to)),
+        Some((ResizeEdge::Right, (from, _), handle)) => Some((from, handle)),
+        None => selection_box::current_span(
+            notes,
+            (selected_notes, tight_box.as_ref()),
+            meter.bar_beats(),
+        ),
+    };
+    let box_rect = box_span.map(|span| {
+        let x_of = |beat| view.beat_to_x(grid_rect, beat);
+        selection_box::rect(span, notes, selected_notes, axis, x_of, full_rect.top())
+    });
+    if let Some(rect) = box_rect {
+        selection_box::draw(&grid_painter, rect);
+    }
 
     let y_to_note = |y: f32| axis.pitch_at_y(y - full_rect.top());
     // A note's rect: from `start` for `length` beats, on the rows of `pitch`.
@@ -1463,7 +1491,6 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
             response.clone().on_hover_text_at_pointer(text);
         }
     }
-    let drag_id = ui.id().with("piano_roll_drag_state");
     let select_box = crate::ui::SelectBox::new(ui.id().with("piano_roll_select_box"));
     let cut_line = crate::ui::CutLine::new(ui.id().with("piano_roll_cut_line"));
     // The selection modifier (`controls`): a click toggles a note, a box
@@ -1564,7 +1591,28 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     } else {
         false
     };
-    if near_resize_edge {
+    // The box's border handle under `pos`: Edit only, and a note under the pointer wins.
+    let strip_at = |pos: egui::Pos2, notes: &[MidiNote]| {
+        let rect = box_rect.filter(|_| mode == EditTool::Edit && pos.x >= grid_rect.left())?;
+        if hit_test(pos, notes).is_some() || swallowed(pos, notes) {
+            return None;
+        }
+        selection_box::handle_at(rect, view.beat_to_x(grid_rect, 0.0), pos)
+    };
+    let handle_edge = match stretching {
+        Some((edge, ..)) => Some(edge),
+        None if !response.dragged() => response.hover_pos().and_then(|p| strip_at(p, notes)),
+        None => None,
+    };
+    if let (Some(edge), Some(rect)) = (handle_edge, box_rect) {
+        selection_box::draw_border(&grid_painter, rect, edge);
+        if stretching.is_none() {
+            response
+                .clone()
+                .on_hover_text(texts::text("piano_roll.stretch_handle"));
+        }
+    }
+    if near_resize_edge || handle_edge.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
 
@@ -1688,6 +1736,34 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                     };
                     ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
                     select_box.cancel(ui.ctx());
+                } else if let Some((edge, span)) = strip_at(pos, notes).zip(box_span) {
+                    select_box.cancel(ui.ctx());
+                    let originals: Vec<MidiNote> = notes
+                        .iter()
+                        .filter(|n| selected_notes.contains(&n.id))
+                        .cloned()
+                        .collect();
+                    // Shrinking stops where the shortest note reaches the smallest length; a
+                    // note already shorter than that keeps its length (ratio 1) at the press.
+                    let shortest = originals
+                        .iter()
+                        .map(|n| n.length_beats)
+                        .fold(f32::MAX, f32::min);
+                    let ratio_min =
+                        (crate::span_edit::min_span(snap_grid, snap_setting) / shortest).min(1.0);
+                    let near = (span.1 - span.0) * ratio_min;
+                    let (handle, limits) = match edge {
+                        ResizeEdge::Left => (span.0, (0.0, span.1 - near)),
+                        ResizeEdge::Right => (span.1, (span.0 + near, clip_range.1)),
+                    };
+                    let state = DragState::Stretch {
+                        originals,
+                        span,
+                        edge,
+                        handle,
+                        limits,
+                    };
+                    ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
                 } else if mode == EditTool::Paint {
                     // Empty space in Paint: the first note where a click would place it, on the
                     // pressed row, the whole drag one undo step that also drops the selection.
@@ -1773,7 +1849,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     // on an Escape it still sees, stays open.
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         match ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
-            Some(Some(DragState::Value { originals, .. })) => {
+            Some(Some(
+                DragState::Value { originals, .. } | DragState::Stretch { originals, .. },
+            )) => {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                 restore_notes(notes, &originals);
                 ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
@@ -1869,6 +1947,54 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                                 })
                             }),
                         );
+                    }
+                    DragState::Stretch {
+                        originals,
+                        span,
+                        edge,
+                        limits,
+                        ..
+                    } => {
+                        // The pointer's beat on the grid (or free with precision held); the
+                        // border's own start also counts as a grid line, to return to it.
+                        let beat = view.x_to_beat(grid_rect, cur.x);
+                        let start = if edge == ResizeEdge::Left {
+                            span.0
+                        } else {
+                            span.1
+                        };
+                        let snapped = snap(beat, snap_grid);
+                        let on_grid = (start - beat).abs() >= (snapped - beat).abs();
+                        let beat = if !effective_snap {
+                            beat
+                        } else if on_grid {
+                            snapped
+                        } else {
+                            start
+                        };
+                        let handle = beat.max(limits.0).min(limits.1);
+                        let new = match edge {
+                            ResizeEdge::Left => (handle, span.1),
+                            ResizeEdge::Right => (span.0, handle),
+                        };
+                        edit_notes_if_changed(
+                            notes,
+                            stretch(&originals, span, new)
+                                .into_iter()
+                                .map(|n| (n.id, move |m: &mut MidiNote| *m = n)),
+                        );
+                        ui.memory_mut(|m| {
+                            m.data.insert_temp(
+                                drag_id,
+                                Some(DragState::Stretch {
+                                    originals,
+                                    span,
+                                    edge,
+                                    handle,
+                                    limits,
+                                }),
+                            )
+                        });
                     }
                     DragState::Value {
                         originals,
@@ -2037,7 +2163,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     // by not travelling far enough for a box-select.
     let mut empty_space_click: Option<egui::Pos2> = None;
     if response.drag_stopped() {
-        match ui
+        // The notes a value or stretch drag started from: one undo step if they changed.
+        let undo_from = match ui
             .memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
             .flatten()
         {
@@ -2045,6 +2172,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                 if let Some(n) = notes.iter().find(|n| n.id == anchor_id) {
                     *default_length = n.length_beats;
                 }
+                None
             }
             Some(DragState::Value {
                 originals,
@@ -2058,19 +2186,23 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                         *default_velocity = n.velocity;
                     }
                 }
-                let mut before = Vec::clone(notes);
-                restore_notes(&mut before, &originals);
-                if before != **notes {
-                    history.push(UndoSnapshot {
-                        notes: before,
-                        selected: selected_notes.clone(),
-                        loop_markers: None,
-                        performance: None,
-                    });
-                }
-                ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
+                Some(originals)
             }
-            _ => {}
+            Some(DragState::Stretch { originals, .. }) => Some(originals),
+            _ => None,
+        };
+        if let Some(originals) = undo_from {
+            let mut before = Vec::clone(notes);
+            restore_notes(&mut before, &originals);
+            if before != **notes {
+                history.push(UndoSnapshot {
+                    notes: before,
+                    selected: selected_notes.clone(),
+                    loop_markers: None,
+                    performance: None,
+                });
+            }
+            ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
         }
         // Every note the cut line crosses is cut at its beat, one undo step.
         let cur = ui.input(|i| i.pointer.interact_pos());
@@ -2185,7 +2317,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         }
     } else if response.clicked() && mode.edits() {
         if let Some(pos) = response.interact_pointer_pos() {
-            if pos.x >= grid_rect.left() && !swallowed(pos, notes) {
+            // A click on a box handle does nothing: it would drop the selection.
+            if pos.x >= grid_rect.left() && !swallowed(pos, notes) && strip_at(pos, notes).is_none()
+            {
                 let hit = hit_test(pos, notes);
                 // Per target, so the second click of a pair must land on the same note; a
                 // click on empty space is its own target and ends a pair.
