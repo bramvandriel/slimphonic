@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::audio_input::InputCapture;
 use crate::lock::LockIgnorePoison;
+use crate::platform::fs::{write_atomic_with, Durability};
 use crate::take_drift::{self, DriftCorrection};
 use crate::waveform_overview::{self, OverviewFoldState, WaveformOverview};
 use wav_writer::WavFile;
@@ -112,6 +113,28 @@ pub(crate) struct TakeWriter {
     /// the take ring (dropped) or even in the file (cut off at the end).
     /// `u64::MAX` until then.
     frame_limit: AtomicU64,
+    /// Set before the stop: spans of the finished file to copy out as files of their own
+    /// before the take is ready (`write_parts`).
+    parts: Mutex<Vec<TakePart>>,
+    /// The copies `parts` asked for, only when every one reached the disk.
+    finished_parts: Mutex<Vec<FinishedPart>>,
+}
+
+/// One span of the finished take to copy into `path`: from `start_frame` (a frame of the final
+/// file, after the length cut and the drift correction) to the next part's start, the last
+/// one to the file's end.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct TakePart {
+    pub(crate) path: PathBuf,
+    pub(crate) start_frame: u64,
+}
+
+/// A `TakePart` that is on disk, synced, with its own overview.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct FinishedPart {
+    pub(crate) path: PathBuf,
+    pub(crate) frames: u64,
+    pub(crate) overview: WaveformOverview,
 }
 
 impl TakeWriter {
@@ -157,6 +180,8 @@ impl TakeWriter {
             finished_overview: Mutex::new(None),
             correction: Mutex::new(None),
             frame_limit: AtomicU64::new(u64::MAX),
+            parts: Mutex::new(Vec::new()),
+            finished_parts: Mutex::new(Vec::new()),
         });
         let thread_writer = writer.clone();
         // no settings on this thread: writes the take to the path it is given
@@ -211,6 +236,19 @@ impl TakeWriter {
     /// The take ends after `frames` frames (see `frame_limit`).
     pub(crate) fn set_frame_limit(&self, frames: u64) {
         self.frame_limit.store(frames, Ordering::Relaxed);
+    }
+
+    /// The finished take is to be copied into these parts (see `parts`). Before `request_stop`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_parts(&self, parts: Vec<TakePart>) {
+        *self.parts.lock_ignore_poison() = parts;
+    }
+
+    /// The parts, once `is_ready`; empty when none were asked for or one failed (the take is
+    /// then its one original file, `error` says why).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn take_parts(&self) -> Vec<FinishedPart> {
+        std::mem::take(&mut *self.finished_parts.lock_ignore_poison())
     }
 
     /// Asks the writer to drain what's left and finish; returns at once.
@@ -388,6 +426,32 @@ fn run_writer(
             )),
         }
     }
+    // The sink writes straight to its file (no buffer), so a second handle reads what the
+    // header flush above sealed, corrected or not.
+    let parts = std::mem::take(&mut *writer.parts.lock_ignore_poison());
+    if !failed && !parts.is_empty() {
+        let mut done = Vec::new();
+        let total = writer.frames_written.load(Ordering::Relaxed);
+        match write_parts(
+            &writer.path,
+            channels,
+            sink.sample_rate(),
+            total,
+            &parts,
+            &mut done,
+        ) {
+            Ok(()) => *writer.finished_parts.lock_ignore_poison() = done,
+            Err(e) => {
+                // The original holds every frame; the copies are unreferenced.
+                for part in &done {
+                    let _ = std::fs::remove_file(&part.path);
+                }
+                writer.fail(format!(
+                    "couldn't split {file_name} into its passes ({e}); kept whole"
+                ));
+            }
+        }
+    }
     *writer.finished_overview.lock_ignore_poison() = Some(fold_state.finish());
     writer.ready.store(true, Ordering::Release);
     // A corrected file was synced before it replaced this one.
@@ -397,6 +461,64 @@ fn run_writer(
         }
     }
     writer.finished.store(true, Ordering::Release);
+}
+
+/// Copies each part's span of the take file `src` (`total` frames) into its own synced float
+/// WAV, in order, pushing each onto `done` as it lands. A part starting at or past the end,
+/// or empty, is skipped.
+fn write_parts(
+    src: &Path,
+    channels: u8,
+    sample_rate: u32,
+    total: u64,
+    parts: &[TakePart],
+    done: &mut Vec<FinishedPart>,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let ch = channels.max(1) as usize;
+    let mut file = std::fs::File::open(src)?;
+    let mut raw = vec![0u8; POLL_CHUNK_FRAMES * ch * 4];
+    let mut bytes = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let end = parts
+            .get(i + 1)
+            .map_or(total, |next| next.start_frame.min(total));
+        if part.start_frame >= end {
+            continue;
+        }
+        let frames = end - part.start_frame;
+        file.seek(SeekFrom::Start(
+            wav_writer::WAV_HEADER_LEN + part.start_frame * ch as u64 * 4,
+        ))?;
+        let mut fold = OverviewFoldState::new(sample_rate, if channels <= 1 { 1 } else { 2 });
+        write_atomic_with(&part.path, Durability::Synced, |tmp| {
+            let mut out = WavFile::create(tmp, ch as u16, sample_rate)?;
+            let mut left = frames * ch as u64;
+            while left > 0 {
+                let n = left.min((raw.len() / 4) as u64) as usize;
+                file.read_exact(&mut raw[..n * 4])?;
+                let samples: Vec<f32> = raw[..n * 4]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes(*b))
+                    .collect();
+                out.append_samples(&samples, &mut bytes)?;
+                waveform_overview::fold_chunk(
+                    &mut fold,
+                    &waveform_overview::upmix_to_stereo(&samples, channels),
+                );
+                left -= n as u64;
+            }
+            out.flush_header()
+        })?;
+        done.push(FinishedPart {
+            path: part.path.clone(),
+            frames,
+            overview: fold.finish(),
+        });
+    }
+    Ok(())
 }
 
 /// Frames captured so far as a clip length: beats at the tempo where the take starts
@@ -675,6 +797,103 @@ pub(crate) mod tests {
         assert_eq!(bytes.len() as u64, wav_writer::WAV_HEADER_LEN + 3000 * 4);
         assert_eq!(&bytes[..44], &wav_writer::header_bytes(1, 48_000, 3000 * 4));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Records a stereo ramp (every frame identifiable) of `frames` frames, cut at `limit`,
+    /// into `dir`, split at `starts` into `part<k>.wav` (part 1 under a missing folder when
+    /// `broken`). Returns the writer (finished), the ramp and the take's own path.
+    fn split_take(
+        dir: &test_tmp::TestDir,
+        limit: Option<u64>,
+        starts: &[u64],
+        broken: bool,
+    ) -> (Arc<TakeWriter>, Vec<f32>, PathBuf) {
+        let ramp: Vec<f32> = (0..3000 * 2).map(|i| i as f32 / 6000.0).collect();
+        let capture = Arc::new(SyntheticCapture {
+            remaining: Mutex::new(ramp.clone()),
+        });
+        let path = dir.join("take.wav");
+        let writer = TakeWriter::start(capture, path.clone(), 2, 8_000).unwrap();
+        assert!(wait_for(|| writer.frames_written() == 3000));
+        if let Some(limit) = limit {
+            writer.set_frame_limit(limit);
+        }
+        writer.set_parts(
+            starts
+                .iter()
+                .enumerate()
+                .map(|(k, &start_frame)| TakePart {
+                    path: if broken && k == 1 {
+                        dir.join("missing/part.wav")
+                    } else {
+                        dir.join(format!("part{k}.wav"))
+                    },
+                    start_frame,
+                })
+                .collect(),
+        );
+        writer.stop_and_join();
+        (writer, ramp, path)
+    }
+
+    fn floats_of(path: &Path) -> Vec<f32> {
+        std::fs::read(path).unwrap()[wav_writer::WAV_HEADER_LEN as usize..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect()
+    }
+
+    /// Each part is exactly its span, the parts together are the original, which stays whole.
+    #[test]
+    fn a_take_splits_into_parts_that_add_up_to_the_original() {
+        let dir = test_tmp::TestDir::new("take_parts");
+        let (writer, ramp, path) = split_take(&dir, None, &[0, 1000, 2500], false);
+        assert!(writer.is_ready() && writer.error().is_none());
+        assert_eq!(floats_of(&path), ramp);
+        let parts = writer.take_parts();
+        assert_eq!(
+            parts.iter().map(|p| p.frames).collect::<Vec<_>>(),
+            [1000, 1500, 500]
+        );
+        let mut joined = Vec::new();
+        for (k, part) in parts.iter().enumerate() {
+            assert_eq!(part.path, dir.join(format!("part{k}.wav")));
+            let samples = floats_of(&part.path);
+            let mut one_shot = OverviewFoldState::new(8_000, 2);
+            waveform_overview::fold_chunk(&mut one_shot, &samples);
+            let expected = one_shot.finish();
+            assert_eq!(part.overview.buckets.len(), expected.buckets.len());
+            for (a, b) in part.overview.buckets.iter().zip(&expected.buckets) {
+                assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5));
+            }
+            joined.extend(samples);
+        }
+        assert_eq!(joined, ramp);
+    }
+
+    /// A part starting past the frame limit is skipped, the one before it ends at the limit.
+    #[test]
+    fn parts_follow_the_length_cut() {
+        let dir = test_tmp::TestDir::new("take_parts_limit");
+        let (writer, ramp, _) = split_take(&dir, Some(2000), &[0, 1000, 2500], false);
+        let frames: Vec<u64> = writer.take_parts().iter().map(|p| p.frames).collect();
+        assert_eq!(frames, [1000, 1000]);
+        assert_eq!(floats_of(&dir.join("part1.wav")), ramp[2000..4000]);
+        assert!(!dir.join("part2.wav").exists());
+    }
+
+    /// A part that cannot be written ends the split: no parts, none left behind, the take
+    /// whole and ready.
+    #[test]
+    fn a_failed_part_leaves_the_take_whole_and_no_parts() {
+        let dir = test_tmp::TestDir::new("take_parts_fail");
+        let (writer, ramp, path) = split_take(&dir, None, &[0, 1000, 2500], true);
+        assert!(writer.is_ready() && writer.error().is_some());
+        assert!(writer.take_parts().is_empty());
+        assert!(!dir.join("part0.wav").exists());
+        assert_eq!(floats_of(&path), ramp);
     }
 
     /// A full disk ends the take on its own, keeps exactly what was

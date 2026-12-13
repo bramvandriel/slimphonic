@@ -79,7 +79,11 @@ robustness".
   through `wav_writer::WavFile`; a failed write ends
   the take at once with its error, and the final `fsync` runs on that thread,
   never the GUI's; a take's length once its stop is known caps the file, which
-  can otherwise hold frames captured while the stop was being resolved)
+  can otherwise hold frames captured while the stop was being resolved). After the length cut
+  and the drift correction, `set_parts` spans (`TakePart`) are copied out of the finished file
+  into synced files of their own (`write_parts`), each with its overview, before the take is
+  ready; `take_parts` returns them only when all landed, else the error is set and the one
+  original file stands (it is never modified or removed by the split))
 - `take_timing.rs` (where a take starts and stops: the callback's transport
   stamps, and mapping an output frame to the input frame a device captured
   while it was heard)
