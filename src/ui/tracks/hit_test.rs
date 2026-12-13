@@ -219,13 +219,16 @@ pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneA
     };
     let area = egui::Rect::from_x_y_ranges(o.lanes_area.x_range(), span(&rows).y_range())
         .intersect(o.lanes_area);
-    // One interact per lane: a take band between two lanes is not under the overlay.
+    // One interact per lane, reaching over the gap to the next lane: a take band between
+    // two lanes is not under the overlay.
     let id = ui.id().with("tracks_cut_overlay");
     let hovered = rows.iter().enumerate().fold(false, |h, (k, (_, r))| {
-        let r = r.intersect(area);
-        h | ui
-            .interact(r, id.with(k), egui::Sense::click_and_drag())
-            .hovered()
+        let r = match rows.get(k + 1) {
+            Some((_, n)) if n.top() - r.bottom() <= 2.0 => r.with_max_y(n.top()),
+            _ => *r,
+        };
+        let sense = egui::Sense::click_and_drag();
+        h | ui.interact(r.intersect(area), id.with(k), sense).hovered()
     });
     let (pos, mods) = ctx.input(|i| (i.pointer.interact_pos(), i.modifiers));
     let lane_x = egui::Rect::from_x_y_ranges(o.lanes_area.x_range(), 0.0..=1.0);

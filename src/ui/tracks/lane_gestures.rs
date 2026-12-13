@@ -1441,7 +1441,7 @@ fn take_row_cut(
     );
     if response.hovered() {
         let x = row.view.beat_to_x(rect, beat);
-        let painter = super::hit_test::cut_line_painter(ui.ctx(), rect);
+        let painter = super::hit_test::cut_line_painter(ui.ctx(), rect.intersect(ui.clip_rect()));
         crate::ui::CutLine::paint(&painter, x, rect.top(), rect.bottom());
     }
     let drop_shorter = response.secondary_clicked();
