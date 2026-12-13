@@ -3764,3 +3764,26 @@ everything that moves while the audio load is high; a stopped, silent app draws 
 - **Measuring:** `SLIMPHONIC_FRAME_LOG=1` prints the frame rate once a second. Bram's three
   readings (stopped, playing, stopped with the Meter Bridge open) were not taken.
 - Left: `luthier_ui.rs` still asks for an immediate redraw (the Luthier is on hold).
+
+## Piano roll: the selection box (`plans/20261210.SelectionBox.md`, 2026-12-13)
+
+Bram's ask: a faint box behind several selected notes whose left and right borders stretch the
+selection; tight around the notes with the precision modifier, rounded out to bars without; at
+least three rows high. The simplest alternative, a "Stretch x2 / /2" pair in the tools menu,
+gave no free ratio and no answer to "what is stretched, about which point".
+
+- **The box is computed each frame** from the selection (`piano_roll/selection_box.rs`: `span`,
+  `rows`), so no geometry is stored. Shown in every tool, with two or more notes selected.
+- **Tight or bar-rounded is one remembered set** (`MidiClip::tight_box`: the selected ids at the
+  release of a box drag made with precision). One writer, one reader: the box is tight while
+  that set equals the selection, so paste, duplicate and a copy drag (new ids) round it again
+  with no code of their own, and arrow keys keep it tight. Not saved, not in the undo snapshot.
+- **The stretch is pure proportional** (`edit_ops::stretch`, Bram's D2): starts and ends scale
+  about the border that stays, ends computed from that border so a stretch to a bar line lands
+  on it; a note's curve points scale with it; nothing is re-snapped. Only the handle snaps
+  (not with precision), and its own start counts as a grid line.
+- **The handles** are 6 px strips just outside the borders, in the Edit tool, under any note
+  (a note wins); inside the border where the box starts at beat 0. Limits fixed at the press:
+  beat 0, the end of the grid as drawn, the smallest note length. One undo step, Escape cancels.
+- Left out: a box or stretch for clips in Tracks, vertical handles, quantize after a stretch.
+- Not tested: the limit at the grid's end; a selection that changes during the drag.
