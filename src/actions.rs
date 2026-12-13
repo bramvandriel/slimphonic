@@ -48,6 +48,7 @@ actions! {
     Open, "open", "Project", "keys.open", ["Ctrl+O"];
     Save, "save", "Project", "keys.save", ["Ctrl+S"];
     SaveAs, "save_as", "Project", "keys.save_as", ["Ctrl+Shift+S"];
+    SaveVersion, "save_version", "Project", "keys.save_version", ["Ctrl+Alt+S"];
     Export, "export", "Project", "keys.export", ["Ctrl+Shift+E"];
     SongStart, "song_start", "Transport", "keys.song_ends", ["Home"];
     SongEnd, "song_end", "Transport", "keys.song_ends", ["End"];

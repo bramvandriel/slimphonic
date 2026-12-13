@@ -2227,6 +2227,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_new_project_question(ctx);
         self.draw_open_question(ctx);
         self.draw_revert_dialog(ctx);
+        self.draw_save_version_dialog(ctx);
         self.draw_open_failure(ctx);
         if let Some(notice) = settings::take_write_notice() {
             self.status.error(notice);

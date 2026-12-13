@@ -20,6 +20,8 @@ pub(crate) enum AfterSave {
     NewProject,
     /// Save, then open this folder.
     Open(PathBuf),
+    /// Save, and keep the version it writes under this name (Save Version).
+    KeepVersion(String),
 }
 
 /// What a `BusyJob::Run` does with the app.

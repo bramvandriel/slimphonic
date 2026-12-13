@@ -5,6 +5,7 @@
 //! reopen, the tests) calls the operations directly.
 
 use crate::app_state::{AfterSave, BusyJob, SaveFormat, SaveTier};
+use crate::app_versions::keep_name;
 use crate::plugin_source::PluginSource;
 use crate::SlimphonicApp;
 use eframe::egui;
@@ -34,17 +35,30 @@ impl SlimphonicApp {
     fn run_busy_job(&mut self, ctx: &egui::Context, job: BusyJob) {
         match job {
             BusyJob::OpenProject(dir) => self.open_project_reporting(dir),
-            BusyJob::Save(then) => match self.save_project(SaveTier::Manual) {
-                Ok(issues) if matches!(then, AfterSave::Nothing) => self.post_save_result(issues),
-                Ok(_) => self.finish_leaving(ctx, then),
-                Err(e) => self.status.error(format!("Save failed: {e}")),
-            },
+            BusyJob::Save(then) => {
+                self.save.keep_next_version = keep_name(Some(&then));
+                let saved = self.save_project(SaveTier::Manual);
+                self.save.keep_next_version = None;
+                match saved {
+                    // The keep wrote its own Status line.
+                    Ok(None) if matches!(then, AfterSave::KeepVersion(_)) => {}
+                    Ok(issues)
+                        if matches!(then, AfterSave::Nothing | AfterSave::KeepVersion(_)) =>
+                    {
+                        self.post_save_result(issues)
+                    }
+                    Ok(_) => self.finish_leaving(ctx, then),
+                    Err(e) => self.status.error(format!("Save failed: {e}")),
+                }
+            }
             BusyJob::SaveAs(path, name, samples, format) => {
                 let before = std::mem::replace(&mut self.save.samples, samples);
+                self.save.keep_next_version = keep_name(self.save.after_save_as.as_ref());
                 let saved = match format {
                     SaveFormat::Folder => self.save_project_as_into(path, None, Some(&name)),
                     SaveFormat::Package => self.save_project_as_package(path, Some(&name)),
                 };
+                self.save.keep_next_version = None;
                 if saved.is_err() {
                     self.save.samples = before;
                 }
@@ -52,6 +66,7 @@ impl SlimphonicApp {
                 match (saved, then) {
                     (Ok(_), Some(AfterSave::Quit)) => self.quit_now(ctx),
                     (Ok(_), Some(AfterSave::NewProject)) => self.start_blank_project(),
+                    (Ok(None), Some(AfterSave::KeepVersion(_))) => {}
                     (Ok(issues), _) => self.post_save_result(issues),
                     (Err(e), _) => self.status.error(format!("Save failed: {e}")),
                 }
@@ -69,7 +84,7 @@ impl SlimphonicApp {
     /// What a leave does once the song is written (or needs no writing).
     pub(crate) fn finish_leaving(&mut self, ctx: &egui::Context, then: AfterSave) {
         match then {
-            AfterSave::Nothing => {}
+            AfterSave::Nothing | AfterSave::KeepVersion(_) => {}
             AfterSave::Quit => self.quit_now(ctx),
             AfterSave::NewProject => self.start_blank_project(),
             AfterSave::Open(dir) => self.open_project_reporting(dir),

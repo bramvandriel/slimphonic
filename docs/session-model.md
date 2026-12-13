@@ -2315,6 +2315,24 @@ pieces and `.mid` files it lacks (no state file is copied or swept; one the vers
 `project.json` from memory), reopens the folder and says "Reverted to <label>". Sample paths survive it (`revert_keeps_sample_paths_intact`). A version that cannot
 be written never fails the save (stderr only).
 
+A fourth kind, `-kept` (`VersionWhy::Kept`), is a version the user named with File > Save
+Version… (Ctrl+Alt+S, `Action::SaveVersion`: a modal with one name field, Enter saves, Escape
+cancels, an empty name does nothing, at most 60 characters through the field's `char_limit`).
+Its name is the one line of `name.txt` in the version folder (`version_name`: untrusted, at most
+256 bytes read, first line, control characters stripped, 60 characters, empty = none); the
+folder name stays `<stamp>-kept`. `names_to_prune` never drops a `-kept` name, so a kept version
+holds its state files like any other. Save Version is the Manual save with the one-shot slot
+`save.keep_next_version`: `AfterSave::KeepVersion(name)` carries it through `BusyJob::Save` (a saved
+song: the arm sets the slot before the save) or `save.after_save_as` (a never-saved song: the
+SaveAs arm sets it before the Save As, so the first Save's picker comes first and a cancelled
+picker leaves nothing). `version_after_write(Manual)` takes the slot and runs the one keep path,
+`keep_version(path, name)`, on the path `write_version` returned: refused (nothing changed, the
+Status says "This version uses a recording that is not saved into the song yet") when the version
+names a file in the machine folder's `takes/`; else `name.txt` by `write_atomic`, then the
+folder renamed to `-kept` (a failing rename reports its own error). Status: `Saved version
+"<name>"`. Refused while a take records, with the Revert's text. A Package home keeps the
+version in its working folder's `versions/` like any other.
+
 ### Data folder housekeeping
 
 `data_housekeeping.rs`, from `on_exit` (only the window's process reaches it; a smoke run and

@@ -793,6 +793,7 @@
     "open": "Open a project",
     "save": "Save (a never-saved project asks where)",
     "save_as": "Save As",
+    "save_version": "Save Version: save the song as a named version that is kept",
     "export": "Export the song to audio files",
     "song_ends": "Start position to the song's start / end",
     "record": "Record on or off",

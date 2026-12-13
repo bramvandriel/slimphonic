@@ -5,7 +5,7 @@
 //! its pieces: a state file goes only when neither the song nor any version names it. The hooks run inside `save_project`; the scheduler is
 //! `app_autosave.rs`.
 
-use crate::app_state::SaveTier;
+use crate::app_state::{AfterSave, BusyJob, SaveTier};
 use crate::load_safety::LoadWarnings;
 use crate::platform::fs::{copy_atomic, write_atomic, Durability};
 use crate::project::pieces::{self, is_project_dir, PieceName, SONG_FILE};
@@ -26,6 +26,8 @@ pub(crate) enum VersionWhy {
     Opened,
     Manual,
     Timed,
+    /// Named by the user (Save Version); never pruned.
+    Kept,
 }
 
 impl VersionWhy {
@@ -34,13 +36,19 @@ impl VersionWhy {
             VersionWhy::Opened => "opened",
             VersionWhy::Manual => "manual",
             VersionWhy::Timed => "timed",
+            VersionWhy::Kept => "kept",
         }
     }
 
     fn from_suffix(suffix: &str) -> Option<VersionWhy> {
-        [VersionWhy::Opened, VersionWhy::Manual, VersionWhy::Timed]
-            .into_iter()
-            .find(|why| why.suffix() == suffix)
+        [
+            VersionWhy::Opened,
+            VersionWhy::Manual,
+            VersionWhy::Timed,
+            VersionWhy::Kept,
+        ]
+        .into_iter()
+        .find(|why| why.suffix() == suffix)
     }
 
     fn word(self) -> &'static str {
@@ -48,9 +56,14 @@ impl VersionWhy {
             VersionWhy::Opened => "Opened",
             VersionWhy::Manual => "Saved",
             VersionWhy::Timed => "Autosave",
+            VersionWhy::Kept => "Kept",
         }
     }
 }
+
+/// The file in a kept version's folder that holds its name.
+const NAME_FILE: &str = "name.txt";
+const NAME_MAX_CHARS: usize = 60;
 
 /// One version folder.
 #[derive(Clone, Debug)]
@@ -75,15 +88,38 @@ impl Version {
         Some(Version { path, when, why })
     }
 
-    /// "Opened 14:02", "Saved 14:30", "Autosave 14:45".
+    /// "Opened 14:02", "Saved 14:30", "Autosave 14:45"; a kept version shows its name.
     pub(crate) fn label(&self) -> String {
+        if let Some(name) = version_name(&self.path) {
+            return name;
+        }
         let time = &self.when[9..];
         format!("{} {}:{}", self.why.word(), &time[0..2], &time[2..4])
     }
 }
 
+/// The name in the version folder `version`'s `name.txt`. The file is untrusted: a bounded
+/// read, its first line, no control characters, at most `NAME_MAX_CHARS`; `None` when empty.
+pub(crate) fn version_name(version: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(version.join(NAME_FILE)).ok()?;
+    file.take(256).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let line: String = text
+        .lines()
+        .next()?
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(NAME_MAX_CHARS)
+        .collect();
+    let name = line.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 /// The folder names among `names` (version folder names) that the keep rules drop: oldest of a
-/// kind first, `KEEP_TIMED` timed and `KEEP_OPENED_AND_MANUAL` opened plus manual stay.
+/// kind first, `KEEP_TIMED` timed and `KEEP_OPENED_AND_MANUAL` opened plus manual stay, a kept
+/// version never goes.
 pub(crate) fn names_to_prune(names: &[String]) -> Vec<String> {
     let mut sorted: Vec<&String> = names.iter().collect();
     sorted.sort();
@@ -92,7 +128,7 @@ pub(crate) fn names_to_prune(names: &[String]) -> Vec<String> {
         let of_kind: Vec<&String> = sorted
             .iter()
             .copied()
-            .filter(|name| name.ends_with("-timed") == timed)
+            .filter(|name| !name.ends_with("-kept") && name.ends_with("-timed") == timed)
             .collect();
         let surplus = of_kind.len().saturating_sub(keep);
         dropped.extend(of_kind.into_iter().take(surplus).cloned());
@@ -372,6 +408,14 @@ fn stamp(now: SystemTime) -> Result<String, String> {
     ))
 }
 
+/// The name a save keeps its Manual version under: its `then` is a Save Version.
+pub(crate) fn keep_name(then: Option<&AfterSave>) -> Option<String> {
+    match then {
+        Some(AfterSave::KeepVersion(name)) => Some(name.clone()),
+        _ => None,
+    }
+}
+
 impl SlimphonicApp {
     /// Copies the folder's current files into a new version and prunes.
     pub(crate) fn write_version(&mut self, why: VersionWhy) -> Result<PathBuf, String> {
@@ -426,13 +470,98 @@ impl SlimphonicApp {
     }
 
     /// A manual Save keeps its result; an autosave does after 15 minutes of editing.
+    /// A Save Version (`save.keep_next_version`) keeps the Manual version this save wrote.
     pub(crate) fn version_after_write(&mut self, tier: SaveTier) {
-        let why = match tier {
-            SaveTier::Manual => VersionWhy::Manual,
-            _ if self.save.autosave.timed_version_due() => VersionWhy::Timed,
+        let (why, keep) = match tier {
+            SaveTier::Manual => (VersionWhy::Manual, self.save.keep_next_version.take()),
+            _ if self.save.autosave.timed_version_due() => (VersionWhy::Timed, None),
             _ => return,
         };
-        Self::report_version(self.write_version(why));
+        let written = self.write_version(why);
+        let Some(name) = keep else {
+            return Self::report_version(written);
+        };
+        match written.and_then(|path| self.keep_version(&path, &name)) {
+            Ok(_) => self.status.info(format!("Saved version \"{name}\"")),
+            Err(message) => self.status.error(message),
+        }
+    }
+
+    /// The one keep path: makes the version folder `version` a kept one named `name` (its
+    /// `name.txt`, then the folder renamed to `-kept`). Refused, nothing changed, when it names
+    /// a recording that still sits in the machine folder's `takes/`, which the next Save
+    /// deletes once it is copied into the song.
+    pub(crate) fn keep_version(&self, version: &Path, name: &str) -> Result<PathBuf, String> {
+        let song_dir = self.writable_song_dir()?;
+        let takes = pieces::machine_folder_or_temp(&song_dir, self.save.project_id).join("takes");
+        let loose: Vec<PathBuf> = std::fs::read_dir(takes)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        if !without_files_named_in(version, &song_dir, loose.clone())
+            .is_ok_and(|rest| rest.len() == loose.len())
+        {
+            return Err(
+                "This version uses a recording that is not saved into the song yet".to_string(),
+            );
+        }
+        let when = Version::parse(version.to_path_buf()).map(|v| v.when);
+        let kept = version.with_file_name(format!("{}-kept", when.ok_or("not a version")?));
+        write_atomic(
+            &version.join(NAME_FILE),
+            name.as_bytes(),
+            Durability::Unsynced,
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::rename(version, &kept).map_err(|e| e.to_string())?;
+        Ok(kept)
+    }
+
+    /// File > Save Version…, Ctrl+Alt+S: asks for the name, refused while a take records.
+    pub(crate) fn open_save_version_dialog(&mut self) {
+        match self.recording_blocks_reason() {
+            Some(reason) => self.status.error(reason),
+            None => self.dialogs.save_version = Some(String::new()),
+        }
+    }
+
+    /// The Save Version dialog while `dialogs.save_version` holds its draft: one name field,
+    /// Enter saves (an empty name does nothing), Escape closes.
+    pub(crate) fn draw_save_version_dialog(&mut self, ctx: &eframe::egui::Context) {
+        use eframe::egui;
+        let Some(mut name) = self.dialogs.save_version.take() else {
+            return;
+        };
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        let mut entered = false;
+        crate::ui::widgets::modal_window(ctx, egui::Id::new("save_version"), "Save Version").show(
+            ctx,
+            |ui| {
+                let field = crate::ui::widgets::flat_field(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut name)
+                            .hint_text("Name")
+                            .char_limit(NAME_MAX_CHARS),
+                    )
+                });
+                field.request_focus();
+                entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            },
+        );
+        let trimmed = name.trim().to_string();
+        if !entered || trimmed.is_empty() {
+            self.dialogs.save_version = Some(name);
+        } else if self.save.home.is_unsaved() {
+            // The first Save asks where; the SaveAs job keeps the version.
+            self.file_save_as();
+            self.save.after_save_as = Some(AfterSave::KeepVersion(trimmed));
+        } else {
+            self.queue_busy_job(BusyJob::Save(AfterSave::KeepVersion(trimmed)));
+        }
     }
 
     /// A version that could not be written never fails the save that triggered it.

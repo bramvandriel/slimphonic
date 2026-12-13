@@ -1,8 +1,8 @@
 //! Versions on disk through real project folders: when each kind is written, the keep rules and
 //! Revert. `SlimphonicApp::save_project_as` makes the folders, as `save_as_tests.rs` does.
 
-use super::app_versions::{names_to_prune, VersionWhy};
-use crate::app_state::SaveTier;
+use super::app_versions::{names_to_prune, version_name, VersionWhy};
+use crate::app_state::{AfterSave, BusyJob, SaveTier};
 use crate::{InstrumentKind, SlimphonicApp};
 use std::path::{Path, PathBuf};
 use test_tmp::TestDir;
@@ -343,5 +343,120 @@ fn the_save_after_a_revert_writes_song_json_when_the_disk_differs() {
             std::fs::read(&json).unwrap().len() > 2,
             "memory was written"
         );
+    });
+}
+
+/// Runs `job` the way a frame does: queued, then run behind the busy cursor.
+fn run_job(app: &mut SlimphonicApp, job: BusyJob) {
+    let ctx = crate::fonts::context();
+    app.queue_busy_job(job);
+    for _ in 0..2 {
+        let root = eframe::egui::ViewportId::ROOT;
+        crate::app_busy_tests::frame_on(app, &ctx, root, None, Vec::new(), |_| {});
+    }
+}
+
+fn kept_names(dir: &Path) -> Vec<String> {
+    ending(&version_names(dir), "-kept")
+}
+
+#[test]
+fn kept_versions_are_never_pruned_and_the_other_counts_stay() {
+    let names: Vec<String> = (0..9)
+        .flat_map(|n| ["kept", "manual"].map(|k| format!("20260101-10000{n}-{k}")))
+        .chain((0..4).map(|n| format!("20260101-11000{n}-timed")))
+        .collect();
+    let dropped = names_to_prune(&names);
+    assert_eq!(dropped.len(), 3, "{dropped:?}");
+    assert!(dropped.iter().all(|n| !n.ends_with("-kept")), "{dropped:?}");
+}
+
+#[test]
+fn save_version_keeps_the_one_version_its_save_wrote_and_it_outlives_the_prune() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("save_version");
+        let mut app = opened_project(&rig);
+        run_job(
+            &mut app,
+            BusyJob::Save(AfterSave::KeepVersion("rough mix".into())),
+        );
+        let kept = kept_names(rig.path());
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(ending(&version_names(rig.path()), "-manual").is_empty());
+        assert_eq!(
+            version_name(&rig.join("versions").join(&kept[0])).unwrap(),
+            "rough mix"
+        );
+        assert_eq!(app.status.text(), Some("Saved version \"rough mix\""));
+        for _ in 0..20 {
+            app.save_project(SaveTier::Manual).unwrap();
+        }
+        assert_eq!(kept_names(rig.path()), kept);
+    });
+}
+
+#[test]
+fn a_never_saved_song_keeps_its_version_when_the_save_as_job_runs() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("save_version_first");
+        let mut app = SlimphonicApp::for_test();
+        app.save.after_save_as = Some(AfterSave::KeepVersion("first".into()));
+        let (samples, format) = Default::default();
+        run_job(
+            &mut app,
+            BusyJob::SaveAs(rig.to_path_buf(), "song".into(), samples, format),
+        );
+        let kept = kept_names(rig.path());
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(
+            version_name(&rig.join("versions").join(&kept[0])).unwrap(),
+            "first"
+        );
+        assert!(app.save.keep_next_version.is_none() && app.save.after_save_as.is_none());
+    });
+}
+
+#[test]
+fn a_name_file_is_read_as_one_short_clean_line() {
+    let long = "x".repeat(70);
+    let cases: [(Option<&str>, Option<&str>); 6] = [
+        (None, None),
+        (Some(""), None),
+        (Some("a\u{7}b\u{1b}c"), Some("abc")),
+        (Some("first\nsecond"), Some("first")),
+        (Some(&long), Some(&long[..60])),
+        (Some("  spaced  \n"), Some("spaced")),
+    ];
+    for (file, expected) in cases {
+        let rig = TestDir::new("name_file");
+        if let Some(text) = file {
+            std::fs::write(rig.join("name.txt"), text).unwrap();
+        }
+        assert_eq!(version_name(rig.path()).as_deref(), expected, "{file:?}");
+    }
+}
+
+#[test]
+fn save_version_is_refused_while_recording_and_for_a_version_naming_a_loose_take() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("keep_refused");
+        let mut app = opened_project(&rig);
+        app.recording = true;
+        app.open_save_version_dialog();
+        assert_eq!(app.status.text(), Some("Stop recording first."));
+        assert!(app.dialogs.save_version.is_none());
+        app.recording = false;
+        let version = app.write_version(VersionWhy::Manual).unwrap();
+        let takes = crate::project::pieces::machine_folder_or_temp(rig.path(), app.save.project_id)
+            .join("takes");
+        std::fs::create_dir_all(&takes).unwrap();
+        std::fs::write(takes.join("loose_take.wav"), b"x").unwrap();
+        std::fs::write(version.join("song.json"), r#"{"take":"loose_take.wav"}"#).unwrap();
+        let err = app.keep_version(&version, "no").unwrap_err();
+        assert_eq!(
+            err,
+            "This version uses a recording that is not saved into the song yet"
+        );
+        assert!(version.is_dir() && !version.join("name.txt").exists());
     });
 }

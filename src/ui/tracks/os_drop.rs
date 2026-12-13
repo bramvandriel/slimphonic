@@ -114,7 +114,8 @@ impl SlimphonicApp {
             || dialogs.open_failure.is_some()
             || dialogs.pending_delete.is_some()
             || dialogs.pending_feedback_confirm.is_some()
-            || dialogs.revert_open;
+            || dialogs.revert_open
+            || dialogs.save_version.is_some();
         asking.then_some("a dialog is open")
     }
 

@@ -773,6 +773,13 @@ impl SlimphonicApp {
                 self.file_save_as();
                 ui.close();
             }
+            if ui
+                .add(shortcut("Save Version…").shortcut_text("Ctrl+Alt+S"))
+                .clicked()
+            {
+                self.open_save_version_dialog();
+                ui.close();
+            }
             if self.save.read_only.is_some() {
                 // not a pill: menu entry
                 if ui.add(egui::Button::new("Open anyway")).clicked() {
@@ -810,7 +817,7 @@ impl SlimphonicApp {
 
             let has_versions = !self.list_versions().is_empty();
             // not a pill: menu entry
-            let revert = ui.add_enabled(has_versions, egui::Button::new("Revert to…"));
+            let revert = ui.add_enabled(has_versions, egui::Button::new("Versions…"));
             let revert = if has_versions {
                 revert
             } else {

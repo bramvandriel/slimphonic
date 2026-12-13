@@ -118,6 +118,9 @@ pub(crate) struct SaveState {
     /// What the Save As a leave question opened does once it saves (`NewProject` or `Quit`);
     /// dropped when the picker is cancelled or the save fails.
     pub(crate) after_save_as: Option<crate::app_state::AfterSave>,
+    /// One-shot: the next Manual save keeps the version it writes under this name
+    /// (`version_after_write`).
+    pub(crate) keep_next_version: Option<String>,
     /// The user chose to quit: the next close goes through unasked.
     pub(crate) quit_allowed: bool,
     /// `ui_time` of the last dirty-flag recomputation — see `update`.
@@ -168,6 +171,7 @@ impl SaveState {
         Self {
             home: ProjectHome::new_unsaved(),
             after_save_as: None,
+            keep_next_version: None,
             quit_allowed: false,
             last_dirty_check: f64::NEG_INFINITY,
             dirty: false,

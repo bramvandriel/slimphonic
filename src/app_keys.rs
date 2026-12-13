@@ -122,6 +122,9 @@ impl SlimphonicApp {
         } else if key(Action::Save) {
             self.file_save();
         }
+        if key(Action::SaveVersion) {
+            self.open_save_version_dialog();
+        }
 
         if plain {
             self.handle_ab_key(ctx);

@@ -20,7 +20,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_busy.rs` | The busy job slot's runner (`run_busy_jobs`, one `match` over `BusyJob`): the slow GUI-thread operations queued by their entry points run one frame later, behind the busy cursor. The slot is `app_state/busy.rs`. | `docs/session-model.md` |
 | `app_busy_tests.rs` | Test-only: the busy job slot through whole app frames (the cursor, one frame later, order, save then quit or open). | `docs/session-model.md` |
 | `app_autosave.rs` | The autosave scheduler (`autosave_tick`, what blocks it, the take-start hook); the tiers themselves are `save_project` in `app_project_io.rs`. | `docs/session-model.md` |
-| `app_versions.rs` | Versions on disk (opened, manual, timed; ten kept) and File > Revert to…. | `docs/session-model.md` |
+| `app_versions.rs` | Versions on disk (opened, manual, timed; ten kept; kept = named by Save Version, never pruned) and File > Versions…. | `docs/session-model.md` |
 | `app_versions_tests.rs` | Test-only: the version kinds, keep rules and Revert. | `docs/session-model.md` |
 | `app_save_undo_tests.rs` | Test-only: Save As of an unsaved project clears undo, a regular save survives undo, a missing sample source costs a warning. | `docs/session-model.md` |
 | `app_tempo_row.rs` | The tempo row in the session: `project_map()` (the row compiled around the start tempo, cached) and `played_map()` (flat at a followed clock's tempo), `placed_tempo_row`, `refresh_tempo_row` and the placement rule (`clip_fits`, `place_clip`). | `docs/session-model.md` |
