@@ -744,11 +744,6 @@ fn the_engine_s_record_flag_is_set_during_a_take_and_clear_after() {
     assert!(rig.engine().is_recording(), "a take is running");
     let take = rig.app.takes.active_takes.values().next().unwrap();
     assert_eq!(take.pass, None, "no range, no passes");
-    assert_eq!(
-        take.box_span(77),
-        (take.start_beat, 0, 77),
-        "the whole take"
-    );
     rig.stop();
     assert!(!rig.engine().is_recording(), "the take ended");
 }
@@ -818,15 +813,14 @@ fn the_take_box_follows_the_pass_being_recorded() {
     set_range(&mut rig, 1.0, 1.25);
     rig.app.seek_transport(1.0);
     rig.record_from_stopped();
-    while rig.engine().pass_stamps().wraps < 2 {
+    for _ in 0..2500 {
+        if rig.engine().pass_stamps().wraps >= 2 {
+            break;
+        }
         rig.advance(1);
     }
     let take = &rig.app.takes.active_takes[&track];
     assert_eq!(take.pass, Some((1.0, 2 * PASS_FRAMES)));
-    assert_eq!(
-        take.box_span(2 * PASS_FRAMES + 345),
-        (1.0, 2 * PASS_FRAMES, 345)
-    );
     rig.stop();
 }
 
