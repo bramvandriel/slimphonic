@@ -105,7 +105,11 @@ impl SlimphonicApp {
             match action {
                 SectionAction::Create(beat, lane) => {
                     if let Some(id) = self.add_section_at(beat) {
-                        self.start_section_name(SectionName::Section(id), Some(lane), true);
+                        self.start_section_name(
+                            SectionName::Section(id),
+                            Some(lane),
+                            "New Section",
+                        );
                     }
                 }
                 SectionAction::Select { id, at } => {
@@ -119,7 +123,7 @@ impl SlimphonicApp {
                     self.set_section_placement(id, wanted, grab)
                 }
                 SectionAction::Rename(id, bar) => {
-                    self.start_section_name(SectionName::Section(id), Some(bar), false)
+                    self.start_section_name(SectionName::Section(id), Some(bar), "Rename Section")
                 }
                 SectionAction::Remove(id) => self.remove_section(id),
                 SectionAction::Color(id, color) => self.set_section_color(id, color),
@@ -129,12 +133,12 @@ impl SlimphonicApp {
 
     /// Opens the section name field over `anchor` (the default spot without one), its text
     /// selected: a section's own name, or the default name of the section the loop area would
-    /// become. `is_new` titles the field "New Section" (a section being made), not "Rename Section".
+    /// become. `title` names the field: "New Section" or "Rename Section".
     pub(crate) fn start_section_name(
         &mut self,
         target: SectionName,
         anchor: Option<Rect>,
-        is_new: bool,
+        title: &'static str,
     ) {
         let name = match target {
             SectionName::Section(id) => match self.sections.list.iter().find(|s| s.id == id) {
@@ -145,7 +149,7 @@ impl SlimphonicApp {
         };
         self.renames.section_name.start_selecting_all(target, name);
         self.renames.section_name_anchor = anchor;
-        self.renames.section_name_is_new = is_new;
+        self.renames.section_name_title = title;
     }
 
     /// F2 with nothing else to rename, and the ruler's gestures: the name field for the loop
@@ -153,7 +157,7 @@ impl SlimphonicApp {
     pub(crate) fn start_loop_area_name(&mut self, anchor: Option<Rect>) -> bool {
         let there = self.song_loop.active().is_some();
         if there {
-            self.start_section_name(SectionName::LoopArea, anchor, true);
+            self.start_section_name(SectionName::LoopArea, anchor, "New Section");
         }
         there
     }

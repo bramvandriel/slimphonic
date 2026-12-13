@@ -1162,7 +1162,11 @@ impl SlimphonicApp {
         }
         if let Some(id) = self.sections.selected {
             let anchor = self.tracks_view.selected_section_rect;
-            self.start_section_name(crate::app_state::SectionName::Section(id), anchor, false);
+            self.start_section_name(
+                crate::app_state::SectionName::Section(id),
+                anchor,
+                "Rename Section",
+            );
             return true;
         }
         // A tempo clip selected while the row is inert is not renamed by key either.
