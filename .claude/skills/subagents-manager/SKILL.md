@@ -71,7 +71,8 @@ in this order, and keep the whole brief under about a page:
   text to the letter. When he is away and none is approved, the manager proposes the text in
   the brief (agents never invent one); it is built, merged and kept on a "wordings to confirm"
   list for him (Bram, 2026-12-11).
-- **Line budget**: production and tests apart; the report is compared with it. A unit that must
+- **Line budget**: production and tests apart; the report is compared with it. It is a signal,
+  not a wall: the implementer commits simple code up to half over it and stops beyond that. A unit that must
   come out smaller says so, with "stop when half the budget is spent and report what costs the
   lines".
   Count 10 to 25 lines for each behaviour rule: your own estimate is usually low.
@@ -91,7 +92,9 @@ in this order, and keep the whole brief under about a page:
   its code: yes/no" per test (a test that passes with its code removed goes).
 - **Worktree, target dir, attribution lines** for the commit (the implementer's model
   on the `Co-Authored-By` line and this session's `Claude-Session` URL).
-- **Out of scope**: the adjacent things it must not touch.
+- **Out of scope**: the adjacent BEHAVIOUR that must not change, with the reason, not a list of
+  files it may not open: a fenced file made an implementer wrap two shared helpers instead of
+  changing them (2026-12-13). The implementer may cross a fence for simpler code and reports it.
 
 ## 5. Review and merge
 

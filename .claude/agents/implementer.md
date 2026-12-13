@@ -57,6 +57,14 @@ turn it into one clean commit, cheaply.
 
 - The brief's scope, no more. No drive-by refactors, no extra features, no renames the
   brief did not ask for. If something adjacent looks broken, note it in the report.
+- The simplest code wins over the brief's fences (Bram, 2026-12-13). The brief is the manager's
+  guess, written before the code was read as closely as you read it. When a line budget, an
+  "out of scope" file or a named helper could only be kept by adding a wrapper, a second
+  version of a function, a flag or a copy, do not add it: change the shared code directly, even
+  in a file the brief fenced off, keep every other caller's behaviour, and say in the report
+  which fence you crossed and why. Over budget with the simple code is a report line, not a
+  reason to bend the code; stop without committing only when you are past the budget by half
+  or the simple way changes behaviour the brief did not ask for.
 - Rules that bite everywhere, whatever the area: never call `ctx.*` or `ui.*` inside an
   egui `ctx.memory_mut`/`memory`/`input` closure (a deadlock, seen live); the real-time
   rules in `src/audio/CLAUDE.md` apply to any code the audio thread runs; never `cp`
