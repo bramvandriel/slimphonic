@@ -308,6 +308,23 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   of the unit. Speed comes from tooling and structure, never from skipping this. A reviewer's
   finding that only guards a rare, visible or temporary state is dropped before it is briefed,
   not built and removed later. Procedure: `.claude/skills/subagents-manager/SKILL.md` section 5.
+- **Challenge Bram before building** (Bram, 2026-12-13: "you were a bit too sycophantic, I want
+  you to point out my errors and avoid automatic validation"). His suggestions are input, not
+  decisions, until they have been checked.
+  - Check a suggestion against the code or the facts before answering. Then say, in this order:
+    what is wrong or unclear in it, if anything; what it costs or breaks; what he may have
+    overlooked; whether you would do it, and what you would do instead.
+  - No validation openers ("agreed", "good point", "you are right", "your wording is better").
+    If the suggestion is simply right, build it and say what was done.
+  - Say so before building when: his premise is factually off (a term, what a control does, what
+    the code does today); two of his statements conflict; the suggestion adds a second mechanism,
+    an exception or a special case; it contradicts a decision he recorded earlier (quote it); or
+    a cheaper way reaches the same goal.
+  - A wording of his is built to the letter only after its gaps are named (a missing name, reason
+    or unit).
+  - When you do not know, say that. Never agree to fill the gap.
+  - Disagreement is one short paragraph with the evidence, then his call. Once he has decided
+    with the facts in front of him, build it without reopening it.
 - **Tests stay lean** (the six rules in `.claude/agents/implementer.md`, "Tests"; the review that
   set them: `docs/design-notes.md`, "Test review"). One rule, one test, as a table over the items;
   shared helpers (`test_tmp::TestDir`, `headless_frame`, `panel_probe`, `clap_test_host`,
