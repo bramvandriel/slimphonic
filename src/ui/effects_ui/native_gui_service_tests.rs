@@ -24,9 +24,10 @@ fn a_timer_wait_survives_egui_bringing_the_repaint_forward() {
 #[test]
 fn wrapper_size_divides_a_physical_native_size_by_the_scale_once() {
     let at_two = wrapper_size_for_native((1000, 600), 2.0);
-    assert_eq!(at_two, wrapper_window_size(egui::vec2(500.0, 300.0)));
+    let size = |x, y| wrapper_window_size(egui::vec2(x, y), MIN_WRAPPER_WIDTH);
+    assert_eq!(at_two, size(500.0, 300.0));
     let at_one = wrapper_size_for_native((1000, 600), 1.0);
-    assert_eq!(at_one, wrapper_window_size(egui::vec2(1000.0, 600.0)));
+    assert_eq!(at_one, size(1000.0, 600.0));
 }
 
 /// A plugin that resizes itself after `create` (Vital and Surge do, right
@@ -121,7 +122,8 @@ fn an_effect_window_resizes_when_its_measured_height_changes_and_not_otherwise()
     assert_eq!(
         first,
         vec![egui::ViewportCommand::InnerSize(wrapper_window_size(
-            egui::vec2(500.0, 300.0)
+            egui::vec2(500.0, 300.0),
+            MIN_WRAPPER_WIDTH
         ))]
     );
     assert!(fit_commands(&ctx, PanelResize::Fixed, egui::vec2(500.0, 300.0)).is_empty());
@@ -135,7 +137,7 @@ fn an_effect_window_resizes_when_its_measured_height_changes_and_not_otherwise()
 fn a_width_only_window_gets_new_height_limits_after_a_fold() {
     let ctx = crate::fonts::context();
     fit_commands(&ctx, PanelResize::Width, egui::vec2(500.0, 300.0));
-    let size = wrapper_window_size(egui::vec2(500.0, 120.0));
+    let size = wrapper_window_size(egui::vec2(500.0, 120.0), MIN_WRAPPER_WIDTH);
     assert_eq!(
         fit_commands(&ctx, PanelResize::Width, egui::vec2(500.0, 120.0)),
         vec![

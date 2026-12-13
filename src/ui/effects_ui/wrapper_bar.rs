@@ -159,10 +159,10 @@ pub(super) fn max_native_size(ctx: &egui::Context) -> Option<(u32, u32)> {
 /// `ppp`. Shared by the snap-to-native-size on embed and the min-size
 /// floor for a non-resizable plugin.
 pub(super) fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
-    wrapper_window_size(egui::vec2(
-        native_size.0 as f32 / ppp,
-        native_size.1 as f32 / ppp,
-    ))
+    wrapper_window_size(
+        egui::vec2(native_size.0 as f32 / ppp, native_size.1 as f32 / ppp),
+        MIN_WRAPPER_WIDTH,
+    )
 }
 
 /// `wrapper_size_for_native` for a size a plugin asked for after the first open, within `max`.
@@ -417,34 +417,11 @@ pub(super) fn destroy_native_gui_for_rescale(
 /// The wrapper window's size for `content` drawn inside it: the content
 /// plus the `CentralPanel` margin on every side (a measured panel probes
 /// inside one, so without it the window insets the content twice) and
-/// the wrapper bar.
-/// Never narrower than the full bar needs (`BarFloor::Full`).
-pub(super) fn wrapper_window_size(content: egui::Vec2) -> egui::Vec2 {
-    BarFloor::Full.window_size(content)
-}
-
-/// Which bar a wrapper window holds, and so how narrow it may get.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum BarFloor {
-    /// The widest bar: tabs, GUI scale and keys pills, source pickers, undo/redo, Mix knob.
-    Full,
-    /// A bundled effect's bar with no native GUI and no source picker (`BarFloor::for_effect`).
-    Short,
-}
-
-impl BarFloor {
-    pub(in crate::ui) fn width(self) -> f32 {
-        match self {
-            Self::Full => MIN_WRAPPER_WIDTH,
-            Self::Short => MIN_SHORT_WRAPPER_WIDTH,
-        }
-    }
-
-    /// `wrapper_window_size` for this bar.
-    pub(in crate::ui) fn window_size(self, content: egui::Vec2) -> egui::Vec2 {
-        let size = content + wrapper_chrome();
-        egui::vec2(size.x.max(self.width()), size.y)
-    }
+/// the wrapper bar, never narrower than `min_width`, the bar's own need
+/// (`MIN_WRAPPER_WIDTH`, or `MIN_SHORT_WRAPPER_WIDTH` for `effect_bar_floor`'s short bar).
+pub(in crate::ui) fn wrapper_window_size(content: egui::Vec2, min_width: f32) -> egui::Vec2 {
+    let size = content + wrapper_chrome();
+    egui::vec2(size.x.max(min_width), size.y)
 }
 
 /// What the window adds around its content: the panel margins and the bar.
@@ -456,10 +433,10 @@ fn wrapper_chrome() -> egui::Vec2 {
 }
 
 /// The narrowest wrapper window: the widest bar a wrapper draws without overlap (tabs, "Size:
-/// 125 %", the keys pill, the Mix knob and undo/redo), measured at 439 pt by
+/// 125 %", the keys pill, undo/redo, the Mix knob and Pin), measured at 495 pt by
 /// `the_narrowest_wrapper_holds_its_bar_without_overlap`, plus slack for the pickers and buttons
-/// that come and go.
-pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 = 450.0;
+/// that come and go. Instrument windows draw Pin without the Mix knob and use it too.
+pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 = 503.0;
 
 /// The narrowest short bar (tabs, undo/redo, the Mix knob, Pin): measured at 367 pt by the same
 /// test, plus the same slack.

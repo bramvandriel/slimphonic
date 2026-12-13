@@ -303,22 +303,19 @@ fn slow_and_fast_arrivals(grouped: bool, channels: usize) -> (usize, usize, usiz
 }
 
 /// Each impulse lands on the frame of the slow chain's latency, to the frame: the slow track
-/// because its plugins delay it so, the fast one because it waits for it.
+/// because its plugins delay it so, the fast one because it waits for it; straight to Master or
+/// grouped, on stereo and on a one-channel output.
 #[test]
 fn a_track_with_zuiver_precise_and_one_with_the_reverb_reach_master_aligned() {
-    for grouped in [false, true] {
-        let (slow, fast, held) = slow_and_fast_arrivals(grouped, 2);
-        eprintln!("grouped {grouped}: slow {slow}, fast {fast}, held {held}");
+    for (grouped, channels) in [(false, 2), (true, 2), (false, 1)] {
+        let (slow, fast, held) = slow_and_fast_arrivals(grouped, channels);
         assert!(held > 5000, "the chain is latent: {held}");
-        assert_eq!((slow, fast), (held, held), "grouped {grouped}");
+        assert_eq!(
+            (slow, fast),
+            (held, held),
+            "grouped {grouped}, {channels} channels"
+        );
     }
-}
-
-/// On a one-channel output the fast track is held back for the slow one, as on stereo.
-#[test]
-fn on_a_mono_output_the_fast_track_arrives_with_the_slow_one() {
-    let (slow, fast, held) = slow_and_fast_arrivals(false, 1);
-    assert_eq!((slow, fast), (held, held));
 }
 
 /// The real Zuiver on track 1 (muted: only its latency counts), the real Wummsgeber (Sync, one
@@ -447,7 +444,6 @@ fn the_pump_from_a_stop_keeps_its_beat_beside_a_latent_track() {
     let (alone, _) = linked_song(None, Link::Nothing, Heard::Pump);
     let (with, held) = linked_song(Some(precise_zuiver()), Link::Nothing, Heard::Pump);
     let (alone_at, with_at) = (dip(&alone, 0), dip(&with, held));
-    eprintln!("dip alone {alone_at}, with Zuiver {with_at}, held {held}");
     assert_eq!(with_at, alone_at + held);
 }
 

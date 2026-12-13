@@ -3,7 +3,7 @@
 use super::*;
 
 /// The inputs of `slot` whose source pickers its bar draws on `owner`'s chain: the one
-/// predicate for drawing them and for sizing the window (`BarFloor::for_effect`).
+/// predicate for drawing them and for sizing the window (`effect_bar_floor`).
 fn picker_inputs(
     slot: &effects::EffectSlot,
     owner: Option<crate::RouteTarget>,
@@ -13,21 +13,18 @@ fn picker_inputs(
         .filter_map(move |kind| owner.filter(|_| slot.has_input(kind)).map(|o| (kind, o)))
 }
 
-impl BarFloor {
-    /// The bar an effect window draws: the short one for a bundled effect with no native GUI
-    /// and no source picker. The failure, not-responding and retry items are left out: they
-    /// belong to sandboxed or third-party plugins, which never get the short bar.
-    pub(super) fn for_effect(
-        slot: &effects::EffectSlot,
-        owner: Option<crate::RouteTarget>,
-        bundled: bool,
-        gui_supported: bool,
-    ) -> Self {
-        if !bundled || gui_supported || picker_inputs(slot, owner).next().is_some() {
-            Self::Full
-        } else {
-            Self::Short
-        }
+/// The narrowest an effect window may be: the short bar's width for a bundled effect with no
+/// source picker, else the full bar's. The failure, not-responding and retry items are left
+/// out: they belong to sandboxed or third-party plugins, which never get the short bar.
+pub(super) fn effect_bar_floor(
+    slot: &effects::EffectSlot,
+    owner: Option<crate::RouteTarget>,
+    bundled: bool,
+) -> f32 {
+    if !bundled || picker_inputs(slot, owner).next().is_some() {
+        MIN_WRAPPER_WIDTH
+    } else {
+        MIN_SHORT_WRAPPER_WIDTH
     }
 }
 
@@ -37,7 +34,7 @@ impl BarFloor {
 /// a second time (~12px too small, `StyleGuideAndTips.md` section 5, step 5).
 pub(super) fn dedicated_effect_window_size(
     kind: effects::BundledEffectKind,
-    bar: BarFloor,
+    min_width: f32,
 ) -> PanelWindow {
     use effects::BundledEffectKind as K;
     use PanelResize::{Fixed, Width};
@@ -71,7 +68,7 @@ pub(super) fn dedicated_effect_window_size(
         K::MeterBridge => (super::super::meter_bridge_ui::measure_panel_size(), Width),
     };
     PanelWindow {
-        size: bar.window_size(content).into(),
+        size: wrapper_window_size(content, min_width).into(),
         resize,
     }
 }
@@ -140,7 +137,7 @@ pub(super) fn draw_effect_editor_window(
     } else {
         None
     };
-    let bar_floor = BarFloor::for_effect(slot, owner, bundled.is_some(), gui_supported);
+    let bar_floor = effect_bar_floor(slot, owner, bundled.is_some());
     let dedicated = bundled.map(|kind| dedicated_effect_window_size(kind, bar_floor));
     let size = if let Some(native_size) = native_size_hint {
         let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());

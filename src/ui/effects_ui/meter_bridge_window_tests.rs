@@ -160,7 +160,8 @@ fn each_row_folds_by_its_heading_and_the_window_follows() {
     assert_eq!(
         open.commands.last(),
         Some(&egui::ViewportCommand::InnerSize(wrapper_window_size(
-            open.wanted
+            open.wanted,
+            MIN_WRAPPER_WIDTH
         ))),
         "the first frame fits the window to the open rows"
     );
@@ -171,19 +172,19 @@ fn each_row_folds_by_its_heading_and_the_window_follows() {
     assert!(!row1.texts.iter().any(|t| t.0 == "COARSE"));
     assert!(row1.texts.iter().any(|t| t.0 == "RESET"));
     assert!(row1.texts.iter().any(|t| t.0 == "STEREO"));
-    let size = wrapper_window_size(row1.wanted);
+    let size = wrapper_window_size(row1.wanted, MIN_WRAPPER_WIDTH);
     let sent = rig.frame(PANEL_WIDTH, vec![]).commands;
     assert!(sent.is_empty(), "nothing is sent while nothing changes");
     let again = rig.click_heading(PANEL_WIDTH, "Tonal balance");
     assert_eq!(again.wanted, open.wanted);
-    assert!(size.y < wrapper_window_size(open.wanted).y);
+    assert!(size.y < wrapper_window_size(open.wanted, MIN_WRAPPER_WIDTH).y);
 }
 
 #[test]
 fn the_window_resizes_in_width_only_from_640() {
     let rig = Rig::new();
     let narrow = rig.frame(PANEL_WIDTH, vec![]);
-    let size = wrapper_window_size(narrow.wanted);
+    let size = wrapper_window_size(narrow.wanted, MIN_WRAPPER_WIDTH);
     assert_eq!(size.x, PANEL_WIDTH + 2.0 * CENTRAL_PANEL_MARGIN);
     // Height pinned by min and max, width free from the design width up.
     assert!(narrow
@@ -206,7 +207,7 @@ fn the_window_resizes_in_width_only_from_640() {
         wide.widest
     );
     assert_eq!(
-        dedicated_effect_window_size(effects::BundledEffectKind::MeterBridge, BarFloor::Full)
+        dedicated_effect_window_size(effects::BundledEffectKind::MeterBridge, MIN_WRAPPER_WIDTH)
             .resize,
         PanelResize::Width
     );

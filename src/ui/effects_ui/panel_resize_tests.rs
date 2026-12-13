@@ -26,7 +26,7 @@ fn every_bundled_effect_panel_states_its_resize_fact() {
             | K::Zuiver => Fixed,
         };
         assert_eq!(
-            dedicated_effect_window_size(kind, BarFloor::Full).resize,
+            dedicated_effect_window_size(kind, MIN_WRAPPER_WIDTH).resize,
             expected,
             "{kind:?}"
         );
@@ -41,7 +41,7 @@ fn resizable_of(builder: &egui::ViewportBuilder) -> Option<bool> {
 fn a_fixed_window_is_not_resizable_a_width_only_one_keeps_its_height_and_both_changes_nothing() {
     let base = || egui::ViewportBuilder::default();
     let size = [500.0, 321.0];
-    let bar = BarFloor::Full;
+    let bar = MIN_WRAPPER_WIDTH;
     assert_eq!(resizable_of(&Fixed.apply(base(), size, bar)), Some(false));
 
     let width = Width.apply(base(), size, bar);

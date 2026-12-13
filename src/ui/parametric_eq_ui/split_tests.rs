@@ -576,7 +576,7 @@ fn axis_labels_do_not_overlap_at_half_width_even_in_the_narrowest_window() {
     let ctx = crate::fonts::context();
     let controls = probe_controls();
     set_channel(&controls, 2, 1.0);
-    // The window's content width: its default, and its narrowest (`MIN_WRAPPER_WIDTH`, 450).
+    // The window's content width: its default, and its narrowest (`MIN_WRAPPER_WIDTH`, 503 less the margins; 430 is stricter).
     let mut shown = vec![];
     for width in [PANEL_WIDTH, 430.0] {
         let (shapes, _) = panel_frame_in(&ctx, 9_110, &controls, None, vec![], width);

@@ -241,7 +241,9 @@ fn draw_instrument_window(
                 }
             };
             Some(PanelWindow {
-                size: content.map_or(generic_default, |c| wrapper_window_size(c).into()),
+                size: content.map_or(generic_default, |c| {
+                    wrapper_window_size(c, MIN_WRAPPER_WIDTH).into()
+                }),
                 resize,
             })
         }
@@ -278,7 +280,7 @@ fn draw_instrument_window(
             ))
             .with_drag_and_drop(true),
         default_size,
-        BarFloor::Full,
+        MIN_WRAPPER_WIDTH,
     );
     // The Sampler never shrinks below its measured size: the waveform takes any room above it.
     if bundled_kind == Some(BundledInstrumentKind::Sampler) {

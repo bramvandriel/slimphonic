@@ -188,15 +188,15 @@ fn probe_graph(seed: u64, n: usize, spin: Duration) -> ProbeGraph {
 #[test]
 fn graph_on_matches_graph_off_bit_for_bit_over_a_hundred_and_twenty_seeds() {
     let pool = pool_of(3);
-    for seed in 0..120 {
+    for (seed, channels) in (0..120).flat_map(|seed| [(seed, 2), (seed, 1)]) {
         let (mut off, mut on) = (Fnv::new(), Fnv::new());
-        build(seed, 2).run(256, 8, &mut off);
-        let fixture = build(seed, 2);
+        build(seed, channels).run(256, 8, &mut off);
+        let fixture = build(seed, channels);
         fixture
             .harness
             .enable_graph_for_test(pool.clone(), 3, Some(3));
         fixture.run(256, 8, &mut on);
-        assert_eq!(on.0, off.0, "seed {seed}");
+        assert_eq!(on.0, off.0, "seed {seed}, {channels} channels");
         assert_eq!(count(&fixture.harness.dropouts, "graph_serial_blocks"), 0);
         assert_eq!(count(&fixture.harness.dropouts, "graph_buffer_miss"), 0);
         assert_eq!(count(&fixture.harness.dropouts, "panicked_blocks"), 0);
@@ -214,16 +214,16 @@ fn workers_invited_from_the_end_of_the_pool_render_the_serial_mix() {
     pool.leave_out_worker(0);
     pool.leave_out_worker(1);
     assert_eq!(pool.real_time_workers(), 2);
-    for seed in 0..40 {
+    for (seed, channels) in (0..40).flat_map(|seed| [(seed, 2), (seed, 1)]) {
         let mut serial = Fnv::new();
-        build(seed, 2).run(64, 8, &mut serial);
+        build(seed, channels).run(64, 8, &mut serial);
         let mut digest = Fnv::new();
-        let fixture = build(seed, 2);
+        let fixture = build(seed, channels);
         fixture
             .harness
             .enable_graph_for_test(pool.clone(), 4, Some(2));
         fixture.run(64, 8, &mut digest);
-        assert_eq!(digest.0, serial.0, "seed {seed}");
+        assert_eq!(digest.0, serial.0, "seed {seed}, {channels} channels");
     }
     assert!(pool.probe_wakes() > 0, "workers really were woken");
 }
@@ -231,17 +231,17 @@ fn workers_invited_from_the_end_of_the_pool_render_the_serial_mix() {
 #[test]
 fn every_worker_count_from_zero_to_three_matches_the_serial_mix() {
     let pool = pool_of(3);
-    for seed in 0..60 {
+    for (seed, channels) in (0..60).flat_map(|seed| [(seed, 2), (seed, 1)]) {
         let mut serial = Fnv::new();
-        build(seed, 2).run(64, 8, &mut serial);
+        build(seed, channels).run(64, 8, &mut serial);
         for k in 0..=3 {
             let mut digest = Fnv::new();
-            let fixture = build(seed, 2);
+            let fixture = build(seed, channels);
             fixture
                 .harness
                 .enable_graph_for_test(pool.clone(), 3, Some(k));
             fixture.run(64, 8, &mut digest);
-            assert_eq!(digest.0, serial.0, "seed {seed} k {k}");
+            assert_eq!(digest.0, serial.0, "seed {seed} k {k}, {channels} channels");
         }
     }
 }

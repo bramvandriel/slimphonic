@@ -1030,7 +1030,10 @@ fn native_gui_live_create_at_scale_two_keeps_physical_size() {
     let wrapper = wrapper_size_for_native(size, 2.0);
     assert_eq!(
         wrapper,
-        wrapper_window_size(egui::vec2(size.0 as f32 / 2.0, size.1 as f32 / 2.0))
+        wrapper_window_size(
+            egui::vec2(size.0 as f32 / 2.0, size.1 as f32 / 2.0),
+            MIN_WRAPPER_WIDTH
+        )
     );
 }
 

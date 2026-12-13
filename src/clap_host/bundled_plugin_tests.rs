@@ -27,7 +27,6 @@ fn an_impulse_arrives_after_the_latency_the_slot_holds() {
         let out = through(&slot, &input);
         let onset = half_rise(&out) - 100;
         let held = slot.latency.load(Ordering::Relaxed) as usize;
-        eprintln!("{file} style {style}: held {held}, measured {onset}");
         assert_eq!(latent, held > 0, "{file}");
         assert_eq!(onset, held, "{file} style {style}");
     }

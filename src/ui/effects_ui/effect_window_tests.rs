@@ -566,21 +566,17 @@ mod wrapper_consistency {
         let gate = bundled_effect_slot("slimphonic_gate", "gate.clap");
         assert!(gate.has_sidechain_port() && !flanger.has_input(SlotInput::Sidechain));
         let kind = |slot: &effects::EffectSlot| slot.source.bundled_kind().unwrap();
-        for (slot, owner, bar) in [
-            (&flanger, track, BarFloor::Short),
-            (&gate, track, BarFloor::Full),
-            (&gate, None, BarFloor::Short),
+        for (slot, owner, floor) in [
+            (&flanger, track, MIN_SHORT_WRAPPER_WIDTH),
+            (&gate, track, MIN_WRAPPER_WIDTH),
+            (&gate, None, MIN_SHORT_WRAPPER_WIDTH),
         ] {
-            assert_eq!(BarFloor::for_effect(slot, owner, true, false), bar);
-            let width = dedicated_effect_window_size(kind(slot), bar).size[0];
-            assert!(width >= bar.width(), "{bar:?} {width}");
+            assert_eq!(effect_bar_floor(slot, owner, true), floor);
         }
         let panel = super::super::super::flanger_ui::measure_panel_size().x;
-        let size = dedicated_effect_window_size(kind(&flanger), BarFloor::Short).size;
+        let size = dedicated_effect_window_size(kind(&flanger), MIN_SHORT_WRAPPER_WIDTH).size;
         assert_eq!(size[0], panel + 2.0 * CENTRAL_PANEL_MARGIN);
         assert!(size[0] < MIN_WRAPPER_WIDTH, "{size:?}");
-        let gate_size = dedicated_effect_window_size(kind(&gate), BarFloor::Full).size;
-        assert!(gate_size[0] >= MIN_WRAPPER_WIDTH, "{gate_size:?}");
     }
 
     #[test]

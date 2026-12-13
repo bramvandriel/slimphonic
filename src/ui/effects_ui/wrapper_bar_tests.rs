@@ -412,12 +412,10 @@ mod gui_scale {
     }
 
     /// The effect wrapper's bar, `width` wide, as `draw_effect_editor_window` lays it out: the
-    /// tabs, for `Full` (a native GUI shown) the scale pill and the keyboard pill, undo/redo,
-    /// and the Mix knob flush right (and, for `Short`, Pin: `Full`'s 450 was measured without
-    /// it). Returns the rects left to right: the tabs (`Short` only), the pills (`Full` only),
-    /// undo/redo's and the right-hand cluster's.
-    fn bar_rects(width: f32, floor: BarFloor) -> Vec<egui::Rect> {
-        let full = floor == BarFloor::Full;
+    /// tabs, for the `full` bar (a native GUI shown) the scale pill and the keyboard pill,
+    /// undo/redo, and the Mix knob and Pin flush right. Returns the rects left to right: the
+    /// tabs (short bar only), the pills (full bar only), undo/redo's and the right-hand cluster's.
+    fn bar_rects(width: f32, full: bool) -> Vec<egui::Rect> {
         let slot = probe_effect_slot(
             "Fx",
             probe_controls_from([("Drive", 0.0, 1.0, 0.5), ("Mix", 0.0, 1.0, 0.5)]),
@@ -493,9 +491,7 @@ mod gui_scale {
                                             BarLayer::Plain,
                                         )
                                         .expect("the Mix knob");
-                                        if !full {
-                                            pin_toggle(ui, BarLayer::Plain, false);
-                                        }
+                                        pin_toggle(ui, BarLayer::Plain, false);
                                     },
                                 )
                                 .response
@@ -516,7 +512,7 @@ mod gui_scale {
     #[test]
     fn the_scale_pill_keyboard_pill_and_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
         let width = wrapper_size_for_native((480, 320), 1.5).x;
-        let [pill, keys, undo, knob] = bar_rects(width, BarFloor::Full)[..] else {
+        let [pill, keys, undo, knob] = bar_rects(width, true)[..] else {
             panic!("four items");
         };
         for (left, right) in [(pill, keys), (keys, undo), (undo, knob)] {
@@ -1437,10 +1433,9 @@ mod gui_scale {
     /// from the left: each bar's floor (its measured need plus slack) covers it.
     #[test]
     fn the_narrowest_wrapper_holds_its_bar_without_overlap() {
-        assert_eq!(MIN_WRAPPER_WIDTH, 450.0);
-        for floor in [BarFloor::Full, BarFloor::Short] {
+        for (full, floor) in [(true, MIN_WRAPPER_WIDTH), (false, MIN_SHORT_WRAPPER_WIDTH)] {
             let fits = |w: f32| {
-                bar_rects(w, floor)
+                bar_rects(w, full)
                     .windows(2)
                     .all(|pair| pair[0].right() + 4.0 <= pair[1].left())
             };
@@ -1448,11 +1443,11 @@ mod gui_scale {
                 .find(|w| fits(*w as f32))
                 .expect("some width fits");
             assert!(
-                floor.width() >= needed as f32 + 8.0,
-                "the {floor:?} bar needs {needed} pt, the floor is {}",
-                floor.width()
+                floor >= needed as f32 + 8.0,
+                "the {} bar needs {needed} pt, the floor is {floor}",
+                if full { "full" } else { "short" }
             );
-            assert!(fits(floor.width()), "{floor:?}");
+            assert!(fits(floor), "full: {full}");
         }
     }
 }

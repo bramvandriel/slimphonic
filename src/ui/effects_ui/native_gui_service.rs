@@ -251,20 +251,20 @@ impl PanelResize {
 
     /// Applies the fact to a wrapper's builder, `size` being the window's inner size
     /// (a width-only window keeps its height); a `Fixed` or `Width` window is no narrower than
-    /// its `bar` needs, `Both` keeps the builder's full-bar minimum.
+    /// its bar needs (`min_width`), `Both` keeps the builder's full-bar minimum.
     pub(in crate::ui) fn apply(
         self,
         builder: egui::ViewportBuilder,
         size: [f32; 2],
-        bar: BarFloor,
+        min_width: f32,
     ) -> egui::ViewportBuilder {
         match self {
             Self::Fixed => builder
                 .with_resizable(false)
-                .with_min_inner_size([bar.width(), WRAPPER_BAR_HEIGHT]),
+                .with_min_inner_size([min_width, WRAPPER_BAR_HEIGHT]),
             Self::Width => builder
                 .with_resizable(true)
-                .with_min_inner_size([bar.width(), size[1]])
+                .with_min_inner_size([min_width, size[1]])
                 .with_max_inner_size([f32::INFINITY, size[1]]),
             Self::Both => builder.with_resizable(true),
         }
@@ -294,12 +294,12 @@ pub(in crate::ui) fn fit_window_on_change(
         return false;
     }
     ui.memory_mut(|m| m.data.insert_temp(sent_id, content));
-    let size = wrapper_window_size(content);
+    let size = wrapper_window_size(content, MIN_WRAPPER_WIDTH);
     if resize == PanelResize::Width {
         let min = egui::ViewportCommand::MinInnerSize(size);
         let max = egui::ViewportCommand::MaxInnerSize(egui::vec2(MAX_WRAPPER_WIDTH, size.y));
         // The minimum never passes the maximum, not even between two commands.
-        let growing = previous.is_none_or(|p| wrapper_window_size(p).y < size.y);
+        let growing = previous.is_none_or(|p| wrapper_window_size(p, MIN_WRAPPER_WIDTH).y < size.y);
         let (first, second) = if growing { (max, min) } else { (min, max) };
         ui.ctx().send_viewport_cmd(first);
         ui.ctx().send_viewport_cmd(second);

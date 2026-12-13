@@ -177,6 +177,7 @@ fn cached_and_measured(slot: &Slot) -> (usize, usize) {
 fn zuiver_delays_the_audio_by_the_latency_the_slot_holds() {
     type Make = fn() -> Slot;
     const FAST: usize = RATE as usize / 226 / 2;
+    // Measured +65; a margin to 128, half a 256-frame block.
     const SMEARED: usize = 128;
     let cases: [(&str, Make, f32, usize, usize); 7] = [
         ("Fast, Amount 0", fast, 0.0, 0, FAST),
@@ -250,7 +251,7 @@ fn cents_from_a(x: &[f32]) -> f32 {
 /// How long after its held latency the corrected voice's pitch settles within 10 cents of A,
 /// for good (each analysis window labelled by its centre): Fast corrects at once (40 ms),
 /// Precise limits the correction to 1200 cents a second, so the 40 cents down to the 10-cent
-/// threshold take 33 ms, plus Glide's lead-in (60 ms).
+/// threshold take 33 ms of slew plus Glide's lead-in; the bound is 60 ms.
 #[test]
 fn the_corrected_pitch_lands_within_40_ms_for_fast_and_60_for_precise_of_the_held_latency() {
     const WINDOW: usize = 1536;
