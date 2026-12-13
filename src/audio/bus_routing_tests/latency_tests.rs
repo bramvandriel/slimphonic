@@ -246,3 +246,90 @@ fn the_return_of_a_measured_pair_is_aligned_with_the_dry_path() {
         "the dry track waits for the send and the return"
     );
 }
+
+/// The real plugins of a slow track (Chorus, Flanger Tape, Phaser, Zuiver Precise: 96 + 5120
+/// frames) beside a fast track with the Reverb: each plays alone, straight to Master or both
+/// into one Group, and its impulse lands on the frame of the slow track's total latency.
+#[test]
+fn a_track_with_zuiver_precise_and_one_with_the_reverb_reach_master_aligned() {
+    use crate::clap_host::bundled_plugin_tests::{bundled_slot, set_control};
+    let onset = |out: &[f32]| {
+        let peak = out.chunks(2).fold(0.0f32, |m, f| m.max(f[0].abs()));
+        out.chunks(2)
+            .position(|f| f[0].abs() >= peak / 2.0)
+            .expect("an impulse")
+    };
+    let arrival = |audible: u64, grouped: bool| {
+        let [chorus, phaser, reverb] = [
+            ("slimphonic_chorus", "chorus.clap"),
+            ("slimphonic_phaser", "phaser.clap"),
+            ("slimphonic_reverb", "reverb.clap"),
+        ]
+        .map(|(dir, file)| {
+            let slot = bundled_slot(dir, file, None);
+            set_control(&slot, "Mix", 0.0);
+            slot
+        });
+        let flanger = bundled_slot("slimphonic_flanger", "flanger.clap", None);
+        set_control(&flanger, "Mix", 0.0);
+        set_control(&flanger, "Style", 2.0);
+        let zuiver = crate::clap_host::zuiver_hosting_tests::precise_by_parameter();
+        set_control(&zuiver, "Amount", 0.0);
+        let fast = impulse_track(1, 0);
+        fast.effects.edit(|slots| slots.push(reverb));
+        let slow = impulse_track(2, 0);
+        slow.effects
+            .edit(|slots| slots.extend([chorus, flanger, phaser, zuiver]));
+        let group = TrackHandle::new(3);
+        group.set_output_gain(100.0);
+        group.set_pan(50.0);
+        if grouped {
+            for child in [&fast, &slow] {
+                child.set_route_targets(vec![(group.clone(), 100.0)]);
+                child.set_routes_to_master(false);
+            }
+        }
+        for t in [&fast, &slow] {
+            t.set_muted(t.id() != audible);
+        }
+        let harness = MixHarness::new(vec![fast, slow, group]);
+        onset(&harness.render_frames(5216 + 4096))
+    };
+    for grouped in [false, true] {
+        let slow = arrival(2, grouped);
+        let fast = arrival(1, grouped);
+        eprintln!("grouped {grouped}: slow {slow}, fast {fast}");
+        assert_eq!(
+            fast, 5216,
+            "the fast track waits for the slow one (grouped {grouped})"
+        );
+        assert!(
+            slow.abs_diff(5216) <= 48,
+            "slow arrives at {slow} (grouped {grouped})"
+        );
+    }
+}
+
+/// The known limitation (`latency_compensation.rs`, "a known limitation"): a track that feeds a
+/// Bus and Master is aligned for the Bus only, so its direct output is not delayed. Track 1
+/// (no latency) reaches Master at frame 0 directly and at 64 through the Bus, where track 2's
+/// 64 frames put the song's arrival.
+#[test]
+fn a_track_feeding_a_bus_and_master_is_not_delayed_on_its_direct_path() {
+    let arrival = |audible: u64| {
+        let bus = TrackHandle::new(3);
+        bus.set_output_gain(100.0);
+        bus.set_pan(50.0);
+        let both = impulse_track(1, 0);
+        both.set_route_targets(vec![(bus.clone(), 100.0)]);
+        both.set_routes_to_master(true);
+        let direct = impulse_track(2, 64);
+        for t in [&both, &direct] {
+            t.set_muted(t.id() != audible);
+        }
+        let harness = MixHarness::new(vec![both, direct, bus]);
+        impulse_frames(&harness.render_block())
+    };
+    assert_eq!(arrival(1), vec![0, 64], "direct path, then through the Bus");
+    assert_eq!(arrival(2), vec![64]);
+}

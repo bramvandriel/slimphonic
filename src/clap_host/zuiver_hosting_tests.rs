@@ -117,3 +117,100 @@ fn a_played_note_sets_the_held_mask() {
         .expect("the readout is polled");
     assert_eq!(r.held, 1 << (KEY_E4 % 12), "{r:?}");
 }
+
+use super::bundled_plugin_tests::{bundled_slot, set_control as set, through};
+
+fn slot(state: Option<&crate::plugin_source::SavedPluginState>) -> Arc<crate::effects::EffectSlot> {
+    bundled_slot("slimphonic_zuiver", "zuiver.clap", state)
+}
+
+/// The first frame whose 2 ms running peak reaches half the signal's steady peak.
+fn half_rise(x: &[f32]) -> usize {
+    let peak_at = |n: usize| {
+        x[n.saturating_sub(95)..=n]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    let steady = (0..x.len()).map(peak_at).fold(0.0f32, f32::max);
+    (0..x.len())
+        .find(|&n| peak_at(n) >= steady / 2.0)
+        .expect("a rise")
+}
+
+/// Precise chosen by the Mode parameter after load, and the restart it asks for run.
+pub(crate) fn precise_by_parameter() -> Arc<crate::effects::EffectSlot> {
+    let slot = slot(None);
+    set(&slot, "Mode", 1.0);
+    through(&slot, &[0.0; BLOCK]);
+    assert!(
+        slot.service_restart(None).is_some(),
+        "Mode asks for a restart"
+    );
+    slot
+}
+
+/// Precise arriving as a reopened song brings it: saved state restored at load.
+fn precise_from_saved_state() -> Arc<crate::effects::EffectSlot> {
+    let saved = precise_by_parameter()
+        .save_state(None)
+        .expect("Zuiver saves state");
+    slot(Some(&saved))
+}
+
+const GATE_ON: usize = 12_000;
+
+/// What the host holds as the slot's latency, and where the output's rise falls against the
+/// input's (a quarter-tone-sharp voice gated on at `GATE_ON`), with Zuiver correcting at `amount`.
+fn cached_and_measured(slot: &Arc<crate::effects::EffectSlot>, amount: f32) -> (usize, usize) {
+    set(slot, "Notes", ONLY_A);
+    set(slot, "MIDI", 0.0);
+    set(slot, "Amount", amount);
+    // The app's per-frame pass once the plugin has run a while: a restart it asked for, and
+    // the latency poll (due every 250 ms).
+    through(slot, &[0.0; 4096]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    if slot.readouts.take_attention() & crate::plugin_readouts::ATTENTION_RESTART != 0 {
+        slot.service_restart(None);
+    }
+    slot.refresh_latency();
+    let mut input = voice(220.0 * 2f32.powf(0.5 / 12.0), RATE as usize * 2);
+    input[..GATE_ON].fill(0.0);
+    let output = through(slot, &input);
+    let cached = slot.latency.load(Ordering::Relaxed) as usize;
+    (cached, half_rise(&output) - half_rise(&input))
+}
+
+/// The delay the engine compensates is the delay the audio has, in each Mode, however Precise
+/// came about, with the voice untouched and corrected.
+#[test]
+fn zuiver_delays_the_audio_by_the_latency_the_slot_holds() {
+    type Make = fn() -> Arc<crate::effects::EffectSlot>;
+    let cases: [(&str, Make, f32); 6] = [
+        ("Fast, Amount 0", || slot(None), 0.0),
+        ("Fast, correcting", || slot(None), 100.0),
+        ("Precise by parameter, Amount 0", precise_by_parameter, 0.0),
+        (
+            "Precise by parameter, correcting",
+            precise_by_parameter,
+            100.0,
+        ),
+        (
+            "Precise from state, Amount 0",
+            precise_from_saved_state,
+            0.0,
+        ),
+        (
+            "Precise from state, correcting",
+            precise_from_saved_state,
+            100.0,
+        ),
+    ];
+    for (label, make, amount) in cases {
+        let (cached, measured) = cached_and_measured(&make(), amount);
+        eprintln!("{label}: held {cached}, measured {measured}");
+        assert!(
+            cached.abs_diff(measured) <= 48,
+            "{label}: the slot holds {cached} frames, the audio is {measured} late"
+        );
+    }
+}

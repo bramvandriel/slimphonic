@@ -148,7 +148,7 @@ unsafe fn query_ext_any<T>(
 }
 
 #[cfg(test)]
-mod bundled_plugin_tests;
+pub(crate) mod bundled_plugin_tests;
 #[cfg(test)]
 mod bundled_sleep_tests;
 #[cfg(test)]
@@ -158,7 +158,7 @@ mod meter_bridge_tests;
 #[cfg(test)]
 mod sampler_message_tests;
 #[cfg(test)]
-mod zuiver_hosting_tests;
+pub(crate) mod zuiver_hosting_tests;
 
 #[cfg(test)]
 mod plugin_param_drift_tests {
