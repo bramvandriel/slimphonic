@@ -3697,7 +3697,7 @@ something any box can hold. Shipped, E1 to E4e:
 - **A face is a body.** `slot_face` (`ui/effects_ui/chain_pane.rs`) lists the kinds whose body
   is a live drawing; the box hands the kind a child `Ui` of its body. Nine kinds: the EQ (two
   boxes wide) and the Wummsgeber fill the body; the Compressor, Limiter, Gate, Stereo Imager,
-  Flanger, Phaser and Transient Shaper draw a 95 px square with up to four small knobs beside
+  Flanger, Phaser and Transient Shaper draw a square filling the body less a 6 px gap above and below, with four or five small knobs beside
   it, three-letter labels, the full name on hover.
 - **One skeleton.** `face_with_knobs` is the square and the knob column, the lookup by
   parameter name and the centre-origin rule included; `dynamics_face` is the three transfer

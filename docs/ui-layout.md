@@ -923,7 +923,7 @@ or failed slot and every other effect keep the standard rows. The Compressor
 (`compressor_ui::draw_face`): its transfer curve at the left, the panel's `dynamics_graph` with both
 handles and the level dot, a square with a gap of 6 px (`FACE_TOP_EXTRA` and `FACE_GAP`) between the
 heading's rule and it and the same under it, taking the body's whole height otherwise, and
-at its right, level with its top, one column of four or five knobs (`FACE_KNOBS`: KNE, ATK, REL, OUT, no values) drawn by
+at its right, level with its top, one column of knobs (the Compressor's `FACE_KNOBS`: KNE, ATK, REL, OUT, no values) drawn by
 `face_with_knobs` (the one skeleton of a face: it hands the square drawing its side, then draws the Body-font
 three-letter labels and `KnobSize::S` knobs at the standard rows' height and gap, a pan from its centre),
 which later kinds call too. A face shows no knob the drawing (its handles) or the box's heading knob

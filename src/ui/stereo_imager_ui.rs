@@ -123,7 +123,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, samp
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
     let mode = mode(c);
-    // Balance's fifth row, Stereoize, is the first of its Width row.
+    // Balance's fifth row: Stereoize, the last of its second row.
     let stereoize = SHOWN[mode]
         .get(1)
         .filter(|_| mode == BALANCE)

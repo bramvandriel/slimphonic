@@ -264,7 +264,7 @@ pub(crate) fn face_with_knobs<'a>(
 
 /// A dynamics effect's face: its transfer curve (handles and level dot) from `graph` at the
 /// square's side, and `knobs`. Known: the 14 px grab radius is absolute, so the handles crowd
-/// near the top (the Compressor above about -12 dB, the Limiter always: its CEI knob is beside).
+/// near the top (the Compressor above about -12 dB, the Limiter always).
 pub(crate) fn dynamics_face<'a>(
     ui: &mut egui::Ui,
     slot: &'a Arc<effects::EffectSlot>,

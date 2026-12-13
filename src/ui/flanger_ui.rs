@@ -506,22 +506,17 @@ pub(super) fn live_sweep(ui: &egui::Ui, slot: &effects::EffectSlot) -> Option<f3
     live
 }
 
-/// The face's knobs: param, label, format (the panel's own).
-fn face_knobs(c: &[effects::EffectControl]) -> [(&'static str, &'static str, KnobFormat); 4] {
-    [
-        rate_face_row(c),
-        ("Depth", "DEP", PERCENT_FORMAT),
-        ("Low cut", "LOW", LOW_CUT_FORMAT),
-        ("Width", "WID", PERCENT_FORMAT),
-    ]
-}
-
 /// The slot's embedded face: the live comb graph at the left, four of the panel's knobs at the right.
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let salt = Arc::as_ptr(slot) as usize;
     let square =
         |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
-    let knobs = face_knobs(&slot.controls);
+    let knobs = [
+        rate_face_row(&slot.controls),
+        ("Depth", "DEP", PERCENT_FORMAT),
+        ("Low cut", "LOW", LOW_CUT_FORMAT),
+        ("Width", "WID", PERCENT_FORMAT),
+    ];
     face_with_knobs(ui, salt, &slot.controls, square, knobs, |_| false);
 }
 

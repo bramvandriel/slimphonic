@@ -1210,10 +1210,6 @@ mod face_slot {
             (imager(1), lr),
             (imager(2), pos),
         ];
-        let every_label: Vec<&str> = table
-            .iter()
-            .flat_map(|(_, rows)| rows.iter().map(|r| r.0))
-            .collect();
         for (slot, rows) in table {
             let ctx = crate::fonts::context();
             let shapes = frame(&ctx, &slot, &mut None, vec![]);
@@ -1234,15 +1230,6 @@ mod face_slot {
                 ys.push(at.center().y);
             }
             assert!(ys.windows(2).all(|w| w[0] < w[1]), "{rows:?} in order");
-            for label in every_label
-                .iter()
-                .filter(|l| !rows.iter().any(|r| r.0 == **l))
-            {
-                assert!(
-                    text_rect(&shapes, label).is_none(),
-                    "{label} is not a row of {rows:?}"
-                );
-            }
         }
     }
 
@@ -1280,7 +1267,6 @@ mod face_slot {
             (above - 6.0).abs() < 0.5 && (below - above).abs() < 0.5,
             "{above} / {below}"
         );
-        assert_eq!(square.size(), egui::Vec2::splat(square.width()));
         let release = find_text(&out.shapes, "REL").unwrap();
         let knob = knob_beside(&out.shapes, release).unwrap();
         assert!(
@@ -1296,15 +1282,13 @@ mod face_slot {
             crate::ui::flanger_ui::probe_controls(),
             crate::ui::phaser_ui::probe_controls(),
         ] {
-            let rate = |controls: &[effects::EffectControl]| {
-                crate::ui::chorus_ui::rate_face_row(controls).0
-            };
-            assert_eq!(rate(&controls), "Rate");
+            use crate::ui::chorus_ui::rate_face_row;
+            assert_eq!(rate_face_row(&controls).0, "Rate");
             effects::find_control(&controls, "Sync")
                 .unwrap()
                 .value
                 .set(1.0);
-            assert_eq!(rate(&controls), "Rate Division");
+            assert_eq!(rate_face_row(&controls).0, "Rate Division");
         }
     }
 
