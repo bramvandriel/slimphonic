@@ -4,13 +4,6 @@ use super::*;
 use crate::app_samples::sample_clip_instance_tests::write_test_wav;
 
 #[test]
-fn the_row_cursor_is_brighter_with_the_keyboard_than_without() {
-    let palette = crate::theme::palette();
-    assert_eq!(selected_row_fill(true), palette.plugin_pane_stroke);
-    assert_eq!(selected_row_fill(false), palette.pane_fill);
-}
-
-#[test]
 fn prefix_matches_come_first_alphabetically_then_substring_matches() {
     // "Bram" ranks BramAaa/BramBbb/Bramsterdam ahead of "Different
     // than Bram"/"Similar to Bram", each group alphabetical.

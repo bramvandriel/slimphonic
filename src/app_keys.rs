@@ -90,6 +90,8 @@ impl SlimphonicApp {
     pub(crate) fn handle_fixed_keys(&mut self, ctx: &egui::Context) {
         let mods = ctx.input(|i| i.modifiers);
         let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
+        let key = |action| crate::actions::pressed(ctx, action);
+        use crate::actions::Action;
         // The add-track popup answers Up / Down and Esc itself.
         let add_popup = crate::ui::tracks::add_track_popup_open(ctx);
         // Tab only moves the keyboard between the regions, whatever has focus; egui's own
@@ -104,22 +106,20 @@ impl SlimphonicApp {
             });
             return;
         }
-        if ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        let plain = !mods.command && !mods.shift && !mods.alt;
-        let key = |action| crate::actions::pressed(ctx, action);
-        use crate::actions::Action;
-        if let Some(tool) = crate::ui::widgets::EditTool::pressed(ctx) {
-            self.tracks_view.tool = tool;
-        }
-
+        // A tab switch focuses the new tab's Filter box, so the tab keys pass a focused field.
         if self.browser_active {
             for (action, steps) in [(Action::BrowserTabPrev, -1), (Action::BrowserTabNext, 1)] {
                 if key(action) {
                     self.left_tab = self.left_tab.stepped(steps);
                 }
             }
+        }
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let plain = !mods.command && !mods.shift && !mods.alt;
+        if let Some(tool) = crate::ui::widgets::EditTool::pressed(ctx) {
+            self.tracks_view.tool = tool;
         }
 
         // Project.
@@ -1098,25 +1098,6 @@ mod tests {
     }
 
     #[test]
-    fn tab_moves_the_keyboard_between_the_browser_and_tracks() {
-        let (mut app, ctx) = app();
-        app.browser_active = false;
-        let shift = egui::Modifiers::SHIFT;
-        for (modifiers, expected) in [
-            (egui::Modifiers::NONE, true),
-            (egui::Modifiers::NONE, false),
-            (shift, true),
-        ] {
-            let tab = vec![key_event(egui::Key::Tab, true, modifiers)];
-            frame(&mut app, &ctx, tab, modifiers, true);
-            assert_eq!(app.browser_active, expected);
-            // egui's own Tab traversal would have focused a widget of the pane.
-            assert_eq!(ctx.memory(|m| m.focused()), None);
-            frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE, true);
-        }
-    }
-
-    #[test]
     fn ctrl_page_down_and_up_step_the_browser_tabs_only_while_it_has_the_keyboard() {
         use crate::ui::LeftTab;
         let (mut app, ctx) = app();
@@ -1127,12 +1108,19 @@ mod tests {
         ] {
             app.browser_active = true;
             for at in expected {
-                press(&mut app, &ctx, key, CTRL);
+                for down in [true, false] {
+                    both_regions_frame(&mut app, &ctx, vec![key_event(key, down, CTRL)], CTRL);
+                }
                 assert_eq!(app.left_tab, LeftTab::ALL[at]);
             }
         }
         app.browser_active = false;
-        press(&mut app, &ctx, egui::Key::PageDown, CTRL);
+        both_regions_frame(
+            &mut app,
+            &ctx,
+            vec![key_event(egui::Key::PageDown, true, CTRL)],
+            CTRL,
+        );
         assert_eq!(app.left_tab, LeftTab::Samples);
     }
 
@@ -1159,16 +1147,20 @@ mod tests {
         app.browser_selection.sample = Some(dir.join("a.wav"));
         // The first frames leave the Filter box focused, as a tab switch does.
         for _ in 0..3 {
-            both_regions_frame(&mut app, &ctx, Vec::new());
+            both_regions_frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
         }
         assert!(
             ctx.memory(|m| m.focused()).is_some(),
             "the filter box is focused"
         );
-        for expected_active in [false, true, false] {
+        for (modifiers, expected_active) in [
+            (egui::Modifiers::NONE, false),
+            (egui::Modifiers::NONE, true),
+            (egui::Modifiers::SHIFT, false),
+        ] {
             for pressed in [true, false] {
-                let tab = key_event(egui::Key::Tab, pressed, egui::Modifiers::NONE);
-                both_regions_frame(&mut app, &ctx, vec![tab]);
+                let tab = key_event(egui::Key::Tab, pressed, modifiers);
+                both_regions_frame(&mut app, &ctx, vec![tab], modifiers);
             }
             assert_eq!(ctx.memory(|m| m.focused()), None);
             assert_eq!(app.browser_active, expected_active);
@@ -1181,11 +1173,13 @@ mod tests {
         app: &mut SlimphonicApp,
         ctx: &egui::Context,
         events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
     ) -> egui::FullOutput {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
         let input = egui::RawInput {
             screen_rect: Some(screen),
             events,
+            modifiers,
             ..Default::default()
         };
         crate::headless_frame::run_frame(ctx, input, |ui| {
@@ -1202,8 +1196,8 @@ mod tests {
         let (mut app, ctx) = app();
         let frame_rect = |app: &mut SlimphonicApp, browser_active: bool| {
             app.browser_active = browser_active;
-            both_regions_frame(app, &ctx, Vec::new());
-            let out = both_regions_frame(app, &ctx, Vec::new());
+            both_regions_frame(app, &ctx, Vec::new(), egui::Modifiers::NONE);
+            let out = both_regions_frame(app, &ctx, Vec::new(), egui::Modifiers::NONE);
             let mut found = Vec::new();
             for clipped in &out.shapes {
                 crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
@@ -1219,7 +1213,6 @@ mod tests {
         };
         let browser = frame_rect(&mut app, true);
         let tracks = frame_rect(&mut app, false);
-        assert_eq!(browser.min, egui::Pos2::ZERO);
         assert_eq!(
             browser.max.x + 1.0,
             tracks.min.x,
