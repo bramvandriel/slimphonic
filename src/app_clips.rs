@@ -1736,97 +1736,84 @@ impl SlimphonicApp {
     }
 
     /// One frame of a take join drag (the undo step is opened by the press): the in-use
-    /// `pick`'s right or left edge goes to `beat`, a trim that leaves the audio where it is and
-    /// stays inside the take under it. The clip on the lane whose facing edge meets this one
-    /// (it starts its crossfade lead before a right join, ends it after a left one) moves its
-    /// edge by the same amount; the move is cut back to what both can take.
+    /// `pick`'s edge moves so the join lands on `beat` (a left join is the pick's start plus its
+    /// crossfade lead), a trim inside the take under it. The topmost pick of another take whose
+    /// facing edge meets this one moves by the same amount; the one delta is cut back to what
+    /// both can take inside their own takes.
     pub(crate) fn move_take_join(&mut self, idx: usize, pick_id: u64, right: bool, beat: f32) {
         use crate::clip_placement::{resize_left_result, resize_right_result, InstanceDragKind};
-        const MEET_EPS: f32 = 1e-3;
+        type Clip<'a> = (&'a SampleClipInstance, f32, f32);
+        const EPS: f32 = 1e-3;
         let Some(track) = self.tracks.get(idx).filter(|t| !t.is_frozen()) else {
             return;
         };
         let libs = self.clip_libraries();
         let grid = self.snap_grid();
-        let Some(pick) = track.sample_instances.iter().find(|c| c.id == pick_id) else {
+        let clips: Vec<Clip> = (track.sample_instances.iter())
+            .filter_map(|c| {
+                libs.span(track, ClipKind::Sample, c.id)
+                    .map(|(s, l)| (c, s, s + l))
+            })
+            .collect();
+        // The take a pick was copied from: a lower clip of its recording covering it whole.
+        let take_of = |i: usize| {
+            let (c, s, e) = clips[i];
+            (clips[..i].iter())
+                .find(|(o, os, oe)| o.sample_id == c.sample_id && *os <= s + EPS && *oe >= e - EPS)
+                .map(|&(_, ts, te)| (ts, te))
+        };
+        let Some(pi) = clips.iter().position(|(c, ..)| c.id == pick_id) else {
             return;
         };
-        let span = |c: &SampleClipInstance| libs.span(track, ClipKind::Sample, c.id);
-        let Some((ps, pl)) = span(pick) else {
+        let Some(pick_take) = take_of(pi) else {
             return;
         };
-        let pe = ps + pl;
-        let edge = if right { pe } else { ps };
+        let pick = clips[pi];
+        let edge = if right { pick.2 } else { pick.1 };
         let punch = crate::clip_mix::PUNCH_CROSSFADE_SECS;
         let lead = (f64::from(edge) - libs.map.beat_before(f64::from(edge), punch)) as f32;
-        let others = || {
-            track
-                .sample_instances
-                .iter()
-                .filter(|c| c.id != pick_id)
-                .filter_map(|c| Some((c, span(c)?)))
-        };
-        let take_span = others()
-            .find(|(c, (s, l))| {
-                c.sample_id == pick.sample_id && *s <= ps + MEET_EPS && s + l >= pe - MEET_EPS
-            })
-            .map(|(_, (s, l))| (s, s + l));
-        let neighbour = others().find(|(c, (s, l))| {
-            c.sample_id != pick.sample_id
+        let meets = |&(c, s, e): &Clip| {
+            c.sample_id != pick.0.sample_id
                 && if right {
-                    (edge - lead - MEET_EPS..=edge + MEET_EPS).contains(s)
+                    (edge - lead - EPS..=edge + EPS).contains(&s)
                 } else {
-                    (edge - MEET_EPS..=edge + lead + MEET_EPS).contains(&(s + l))
+                    (edge - EPS..=edge + lead + EPS).contains(&e)
                 }
-        });
-        let state = |c: &SampleClipInstance, len: f32, kind| {
-            InstanceDragState::of_placement(c.id, &c.placement, kind, len).following(grid, false)
         };
-        let (pick_kind, nb_kind) = if right {
-            (InstanceDragKind::ResizeRight, InstanceDragKind::ResizeLeft)
-        } else {
-            (InstanceDragKind::ResizeLeft, InstanceDragKind::ResizeRight)
+        // A pick only: a full take whose edge happens to lie there is not the abutting copy.
+        let neighbour = (0..clips.len())
+            .rev()
+            .filter(|&i| meets(&clips[i]))
+            .find_map(|i| Some((clips[i], take_of(i)?)));
+        let edge_kind = |r: bool| match r {
+            true => InstanceDragKind::ResizeRight,
+            false => InstanceDragKind::ResizeLeft,
         };
-        // What an edge can move by when asked for `d`: the trim maths' own limits.
-        let moved = |s: &InstanceDragState, d: f32, max_len: f32| match s.kind {
-            InstanceDragKind::ResizeLeft => {
-                resize_left_result(s, d, grid, false).0 - s.orig_start_beat
-            }
-            InstanceDragKind::ResizeRight => {
-                resize_right_result(s, d, grid, false, max_len) - s.orig_length
-            }
-        };
-        let pick_state = state(pick, pl, pick_kind);
-        let mut d = beat - edge;
-        d = moved(
-            &pick_state,
-            d,
-            take_span.map_or(f32::MAX, |(_, te)| te - ps),
-        );
-        if let Some((ts, _)) = take_span.filter(|_| !right) {
-            d = d.max(ts - ps);
-        }
-        let nb = neighbour.map(|(c, (_, l))| (c, state(c, l, nb_kind)));
-        if let Some((c, ns)) = &nb {
-            // The neighbour's right edge may reach as far as its source audio goes.
-            let max_len =
-                libs.sample
-                    .iter()
-                    .find(|l| l.id == c.sample_id)
-                    .map_or(f32::MAX, |lib| {
-                        let bpm = libs.map.bpm_at(f64::from(c.start_beat)) as f32;
-                        let ratio = c.stretch_ratio(lib.tempo_bpm, &libs.map);
-                        lib.natural_length_beats(ratio, bpm) - c.placement.trim_start
-                    });
-            d = moved(ns, d, max_len);
-        }
-        let members: Vec<_> = std::iter::once((pick_id, pick_state))
-            .chain(nb.map(|(c, ns)| (c.id, ns)))
+        let members: Vec<_> = std::iter::once((pick, pick_take, edge_kind(right)))
+            .chain(neighbour.map(|(n, take)| (n, take, edge_kind(!right))))
+            .map(|((c, s, e), take, kind)| {
+                let state = InstanceDragState::of_placement(c.id, &c.placement, kind, e - s);
+                (state.following(grid, false), take)
+            })
             .collect();
+        // One delta: each limit holds 0, so a later cut only shrinks it.
+        let mut d = beat - if right { edge } else { edge + lead };
+        for (s, (ts, te)) in &members {
+            let at = s.orig_start_beat;
+            d = match s.kind {
+                InstanceDragKind::ResizeLeft => {
+                    (resize_left_result(s, d, grid, false).0 - at).max(ts - at)
+                }
+                InstanceDragKind::ResizeRight => {
+                    resize_right_result(s, d, grid, false, te - at) - s.orig_length
+                }
+            };
+        }
         let map = libs.map.clone();
         drop(libs);
-        for (id, state) in members {
-            self.with_placement_mut(&LaneOwner::Track(idx), ClipKind::Sample, id, |p| {
+        let owner = LaneOwner::Track(idx);
+        for (state, _) in members {
+            self.with_placement_mut(&owner, ClipKind::Sample, state.instance_id, |p| {
                 resize_placement_on_map(p, &state, d, grid, false, &map)
             });
         }

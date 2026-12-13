@@ -742,3 +742,34 @@ fn dragging_a_picks_edge_line_moves_the_join_and_the_clip_that_meets_it() {
         assert_eq!(spans_of(&app), before, "one undo step restores both");
     }
 }
+
+#[test]
+fn a_join_drag_lands_on_the_grid_and_never_moves_a_full_take() {
+    // (the pick of a.wav, the edge line dragged from and to, the pick's span after: a left join
+    // is the start plus its 0.02 lead; b.wav, a full take, starts where the second pick ends)
+    let cases = [
+        ((1.5, 2.0), 1.48, 1.25, (1.23, 2.0)),
+        ((1.0, 1.25), 1.25, 1.75, (1.0, 1.75)),
+    ];
+    for ((lo, hi), from, to, want) in cases {
+        let (mut app, ctx, _dir) = two_takes();
+        app.add_track(InstrumentKind::Sample);
+        app.grid_division = 4;
+        let take = app.tracks[0].sample_instances[0].id;
+        let pick = app.copy_take_span(0, take, lo, hi, 0).unwrap();
+        layout_at(&mut app, &ctx, 1200.0);
+        let before = spans_of(&app);
+        let (from, to) = (
+            row_point(&mut app, &ctx, 0, from),
+            row_point(&mut app, &ctx, 0, to),
+        );
+        drag(&mut app, &ctx, from, to, 0.5);
+        for (b, a) in before.iter().zip(spans_of(&app)) {
+            let (s, e) = if a.0 == pick { want } else { (b.1, b.2) };
+            assert!(
+                (a.1 - s).abs() < 0.001 && (a.2 - e).abs() < 0.001,
+                "{lo} {a:?} not {s} {e}"
+            );
+        }
+    }
+}
