@@ -1061,7 +1061,7 @@ impl SlimphonicApp {
     /// transport at once, with no count-in whatever the setting says: stopped it
     /// starts from the playhead, during a count-in it cancels that and starts now,
     /// playing it leaves the transport as it is. The take starts on the next
-    /// `update_recording` and runs until Stop, which also disarms the track
+    /// `update_recording` and runs until Stop (or its 13th loop pass), which also disarms the track
     /// (`settle_record_now`).
     pub(crate) fn record_now(&mut self, track_idx: usize) {
         if self.refuse_if_frozen(track_idx) || self.refuse_if_read_only() {
@@ -1078,8 +1078,8 @@ impl SlimphonicApp {
 
     /// Raises the engine's recording flag when a take will start with the
     /// transport `playing`, before the block that starts it plays, so the
-    /// song can't wrap at the loop range first. `update_recording` lowers
-    /// it again once the last take stops (or none started after all).
+    /// song wraps (or not) by the take's rule from its first block. `update_recording`
+    /// lowers it again once the last take stops (or none started after all).
     pub(crate) fn raise_recording_if_takes_start(&self, playing: bool) {
         let Some(audio) = &self.audio else { return };
         if self.take_would_start(playing) {
@@ -1119,8 +1119,9 @@ impl SlimphonicApp {
     /// record button demand, grows every running take's `frames_
     /// written` readout, and ends a take whose input has died (a
     /// vanished device). Called once per frame from `update()`. A take
-    /// runs on the capture clock, not the song's -- it never stops on a
-    /// song loop and may outgrow the song (`plans/20260919.AudioInput.md`).
+    /// runs on the capture clock, not the song's -- it stops on a
+    /// song loop only at the 13th pass and may outgrow the song
+    /// (`plans/20260919.AudioInput.md`).
     pub(crate) fn update_recording(&mut self) {
         // First: a count-in that ended must have started the transport before the arms
         // are settled, or a Record-now arm would read as spent for one frame.
@@ -1475,6 +1476,8 @@ impl SlimphonicApp {
         }
         let (passes, out_rate) = (audio.pass_stamps(), audio.sample_rate);
         let last = passes.filled().last().copied();
+        // Accepted (Bram, 2026-12-13): a wrap before the take's first frame still counts towards
+        // the 13, so the take has 12 passes; a fix counts only stamps at or after that frame.
         let thirteenth =
             (passes.wraps as usize >= MAX_PASS_STAMPS).then(|| passes.stamps[MAX_PASS_STAMPS - 1]);
         let mut finished = false;
@@ -1856,6 +1859,12 @@ impl SlimphonicApp {
                 "Recording finished: {what} ({}ch, {frames} frames{lost})",
                 take.writer.channels(),
             ));
+            if let Some(reason) = take.writer.split_error() {
+                let track = self.track_name_of(track_id);
+                self.status.warn(format!(
+                    "Recording on {track} is fine but could not be split ({reason})"
+                ));
+            }
             self.offer_session_tempo(take.session_bpm_at_start);
         }
     }

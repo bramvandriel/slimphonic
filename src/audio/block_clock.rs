@@ -316,7 +316,7 @@ pub(super) fn begin_block<'a>(
     let audio_take = audio_take.load(Ordering::Relaxed);
     let midi_take = midi_take.load(Ordering::Relaxed);
     let recording = audio_take || midi_take;
-    // A render plays straight through, as a take does.
+    // A render plays straight through, as a take past its range does.
     let rendering = shared.render.is_active();
     let started = is_playing && !routing_scratch.was_playing;
     let range_key = loop_samples.valid.then(|| loop_range.load_bits());

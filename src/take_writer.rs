@@ -118,6 +118,8 @@ pub(crate) struct TakeWriter {
     parts: Mutex<Vec<TakePart>>,
     /// The copies `parts` asked for, only when every one reached the disk.
     finished_parts: Mutex<Vec<FinishedPart>>,
+    /// Why the parts could not be written. Not an `error`: the take is whole and fine.
+    split_error: Mutex<Option<String>>,
 }
 
 /// One span of the finished take to copy into `path`: from `start_frame` (a frame of the final
@@ -180,6 +182,7 @@ impl TakeWriter {
             frame_limit: AtomicU64::new(u64::MAX),
             parts: Mutex::new(Vec::new()),
             finished_parts: Mutex::new(Vec::new()),
+            split_error: Mutex::new(None),
         });
         let thread_writer = writer.clone();
         // no settings on this thread: writes the take to the path it is given
@@ -242,9 +245,14 @@ impl TakeWriter {
     }
 
     /// The parts, once `is_ready`; empty when none were asked for or one failed (the take is
-    /// then its one original file, `error` says why).
+    /// then its one original file, `split_error` says why when a split failed).
     pub(crate) fn take_parts(&self) -> Vec<FinishedPart> {
         std::mem::take(&mut *self.finished_parts.lock_ignore_poison())
+    }
+
+    /// See `split_error`.
+    pub(crate) fn split_error(&self) -> Option<String> {
+        self.split_error.lock_ignore_poison().clone()
     }
 
     /// Asks the writer to drain what's left and finish; returns at once.
@@ -442,9 +450,7 @@ fn run_writer(
                 for part in &done {
                     let _ = std::fs::remove_file(&part.path);
                 }
-                writer.fail(format!(
-                    "couldn't split {file_name} into its passes ({e}); kept whole"
-                ));
+                *writer.split_error.lock_ignore_poison() = Some(e.to_string());
             }
         }
     }
@@ -898,7 +904,7 @@ pub(crate) mod tests {
     fn a_failed_part_leaves_the_take_whole_and_no_parts() {
         let dir = test_tmp::TestDir::new("take_parts_fail");
         let (writer, ramp, path) = split_take(&dir, None, &[0, 1000, 2500], true);
-        assert!(writer.is_ready() && writer.error().is_some());
+        assert!(writer.is_ready() && writer.error().is_none() && writer.split_error().is_some());
         assert!(writer.take_parts().is_empty());
         assert!(!dir.join("part0.wav").exists());
         assert_eq!(floats_of(&path), ramp);

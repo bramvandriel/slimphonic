@@ -11,8 +11,8 @@
 //! the engine performs from this block's position (`audio::begin_block`,
 //! `schedule::wrap_plan`), the song's loop range while this pass ends at
 //! its end, else the range start to the song end (no range: 0 to the song
-//! end); an empty one means the engine isn't looping, and while a take
-//! records the engine never wraps, so the loop is reported inactive then
+//! end); an empty one means the engine isn't looping, and a take that
+//! started past the range never wraps, so the loop is reported inactive then
 //! (its range still carried). A block that starts at or past the loop end
 //! already carries the wrapped position, so nothing here wraps.
 //!

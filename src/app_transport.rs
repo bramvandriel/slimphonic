@@ -259,8 +259,8 @@ impl SlimphonicApp {
     }
 
     /// Starts the engine playing from the playhead. A take that starts on
-    /// this play raises the engine's recording flag first, so not even the
-    /// first block wraps at the loop range (`schedule::wrap_plan`'s no-wrap).
+    /// this play raises the engine's recording flag first, so the
+    /// first block follows the take's wrap rule (`schedule::wrap_plan`'s no-wrap).
     pub(crate) fn begin_playing(&mut self) {
         // A start of another kind during a launch's wait takes its place: no hold remains.
         if !self.link.own_start && self.link.launch.take().is_some() {
@@ -307,7 +307,7 @@ impl SlimphonicApp {
 
     /// The Tracks pane's reach in bars beyond its fixed minimum: the
     /// song's content, the loop range's end and, while a take runs (the
-    /// transport plays on past the song end then), the playhead.
+    /// transport can play on past the song end then), the playhead.
     pub(crate) fn timeline_reach_bars(&self) -> f32 {
         let bar = self.bar_beats();
         let mut reach = self.loop_length_bars();

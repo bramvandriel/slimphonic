@@ -122,7 +122,7 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   `EngineShared::render` (`RenderMode`, off for playback) and runs a fresh
   `EngineProcess` on an `OfflineStream` at the project rate and the
   playback block size. While it is on, `mix_callback` never wraps (as
-  during a take, but plugins see neither recording nor a cycle: loop
+  during a take past its range, but plugins see neither recording nor a cycle: loop
   beats 0), mixes no preview or metronome, sends no MIDI clock, drops
   live events and live input (drained, never heard) and reports no CPU
   load; at the stop beat (the range end, `render::stop_offset` per block)

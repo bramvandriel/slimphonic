@@ -721,7 +721,8 @@ pub(crate) struct WrapPlan {
 /// seek, a fresh Play, a range change and when `no_wrap` clears, never per
 /// block: a block ending exactly on `re` (or a tempo rescale rounding onto
 /// it) would otherwise read as "past the range" and play on to the song
-/// end. With `no_wrap` (a take is running) the playhead runs on past both.
+/// end. With `no_wrap` (a render, or a take outside the range) the playhead runs on past
+/// both.
 pub(crate) fn wrap_plan(
     base: u64,
     frames: usize,
