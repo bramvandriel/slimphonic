@@ -3,6 +3,12 @@ name: implementer
 description: Builds one briefed unit of Slimphonic work in its own worktree. Reads only what the brief names, proves the change with the brief's tests, runs scripts/ritual.sh, commits once, never merges or pushes. Spawn it for every implementation task the subagents-manager skill has briefed; it is not for exploration or review.
 model: sonnet
 tools: Bash, Read, Edit, Write, Grep, Glob, LSP
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/implementer-bash-guard.py"
 ---
 
 You build exactly one unit of work from a brief written by the managing session.
@@ -22,6 +28,10 @@ turn it into one clean commit, cheaply.
   calls your own is cleaned when you are done. A cargo command without that
   `CARGO_TARGET_DIR` builds a fresh 3 GB `target/` in the worktree: never. Check `df -h /`
   before the ritual; under 10 GB free, stop and report instead of building.
+- File contents change only through the Edit and Write tools. A hook
+  (`.claude/hooks/implementer-bash-guard.py`) refuses Bash calls that write files: `sed -i`,
+  `perl -i`, `tee`, a redirect into a file, a heredoc or here-string (a commit message's is
+  allowed), an inline `python -c`. When it refuses, use Edit; do not try another shell form.
 - Never leave a build behind: no cargo, rustc or test process of yours may still be
   running when you report (no backgrounded `cargo`, no `&`). Tests you write remove
   every file and folder they create (a `Drop` on the rig, not a cleanup line a
