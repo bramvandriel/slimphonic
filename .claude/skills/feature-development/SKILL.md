@@ -227,6 +227,23 @@ and a unit, and the plan records it. A text reused from another feature is read 
 place before it ships (the Chorus's hover texts said "chorus" on the Flanger). What the build
 changed against the plan (a number, a mechanism) is written into the plan as a build note.
 
+**A panel or a visual rework** (from the Flanger and Phaser rounds, 2026-12-13; his taste is
+in `docs/ui-lessons.md`, lessons 23 and 28: put both in the panel unit's reading list):
+
+- It takes several rounds. Merge the first visible layout early and iterate on his
+  screenshots. Each round's report gives the panel's size before and after and which pane
+  decides its height.
+- Before building a sibling panel, show him the table that maps its controls onto the
+  existing layout, and name what does not map.
+- Before removing a readout or a control, say what can no longer be seen or done, checked in
+  the code (the Flanger's Rate value was said to show on hover; it shows only while dragged).
+- Check his terms against the code before building ("Env" is the envelope follower, not
+  "Environment"), and name two asks that pull against each other before building either (a
+  wider panel and a tighter window).
+- Read a screenshot's scale first. His are taken at 150 %: convert to points before reasoning
+  about a width (the "too wide" Flanger window was the 450 pt minimum every window had).
+- For a drawing technique, find what measurement tools do and say where no source was found.
+
 Close, when the last unit is merged:
 
 - `docs/design-notes.md`: an entry for the feature: what the plan decided and what shipped

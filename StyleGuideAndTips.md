@@ -32,6 +32,7 @@ still finds them through this index:
 | 21 | Editor windows for model objects | `docs/ui-lessons.md` |
 | 22 | Dynamics-style panels | `docs/ui-lessons.md` |
 | 23 | Bram's taste in editor panels (LFO-macher rounds) | `docs/ui-lessons.md` |
+| 28 | Bram's taste in effect panels (Flanger and Phaser rounds) | `docs/ui-lessons.md` |
 | 24 | Parallel summation stays bit-identical only with a fixed add order | `src/audio/CLAUDE.md` |
 | 25 | The DAW look: one primitive, two families (pills, dropdowns, fields) | `src/ui/CLAUDE.md` |
 | 26 | The elements of one line share one vertical centre | `src/ui/CLAUDE.md` |

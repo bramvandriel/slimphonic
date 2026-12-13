@@ -914,3 +914,46 @@ bars is a solid block.
 round 1. Both binaries in the main checkout were older than the merge. Compare
 `ls -l target/{debug,release}/slimphonic` with the commit time before you debug the
 code.
+
+## 28. Bram's taste in effect panels: lessons from the Flanger and Phaser rounds
+
+The Flanger's panel took four rounds of Bram's corrections on 2026-12-13, the effect boxes one,
+and the Phaser follows the result. Each rule is one he asked for; build a new effect panel to
+them from the first draft. Lesson 23 holds the rules from the LFO-macher rounds.
+
+**A label never wraps.** "Feedback" broke over two lines in a column sized for shorter words.
+Measure the knob column from the widest label of its row (`pill_width_padded` over the labels,
+never below `l_knob_column_width()`); do not widen the panel for one word.
+
+**A control on a line of its own moves into a row with a free column.** Low cut had its own
+label-left line under Delay and Feedback; it became the third knob of that row and the line
+went.
+
+**A row keeps its places and its height in every mode.** What a mode replaces takes the same
+cell: in Tape the Invert pill sits in Feedback's cell, sized by the unseen knob and centred
+on the knobs' centre line (lesson 26), and Delay and Low cut do not move. The window has one
+size for all modes.
+
+**Full words where there is room; a short form must not read as another word.** "Envelope",
+not "Env". For a three-letter knob label, DLY, not DEL (which reads as delete).
+
+**Sibling effects share one layout, one panel width and one window width.** The Phaser takes
+the Flanger's panes and columns. What they share is one function with a parameter, never a
+copy and never a wrapper kept only so the sibling stays untouched.
+
+**The window fits its panel.** No empty strip beside it: a plugin window's minimum width is
+what its bar draws (`bar_floor`), not one number for every window.
+
+**An effect box's drawing fills the box with equal gaps,** with four or five knobs beside it,
+none of them a value the drawing's handle or the heading already sets.
+
+**A drawing shows only what is heard.** Tape has no feedback amount, so its graph has no
+resonance (`flanger::tape_response`); a curve never draws a control that is switched out.
+
+**A moving curve must not flicker.** Detail finer than a pixel is averaged in power per drawn
+point, with a faint band between the lowest and highest level where notches crowd. Sampling a
+curve with nulls on the pixel grid makes a notch's depth jump from frame to frame.
+
+**A mode's hover text says in plain words what it sounds like** ("an analog pedal, darker,
+growls at high Feedback"), not how it is built.
+
