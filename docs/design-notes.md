@@ -3743,3 +3743,24 @@ want an envelope and an analog character. Shipped, M1 to M4, on both effects:
   third costs: widen the spread or take them out. Bucket's darkening is only above 11.4 ms of
   delay; Style does nothing while Tape is on.
 - Not built: Style-specific ranges, a drive knob, presets.
+
+## Repaint only when something changed (`plans/20261212.Repaint.md`, 2026-12-12)
+
+Bram asked for one generic behaviour: redraw only when something changed, and cap what moves.
+His three decisions: 60 a second for the playhead and drags on every screen; 20 a second for
+everything that moves while the audio load is high; a stopped, silent app draws nothing.
+
+- **One pace** (`ui/pace.rs`): whatever moves calls `keep_moving(ctx, Pace::Motion)` (what the
+  eye follows) or `Pace::Live` (a readout of sound, 20 a second always). No loop calls
+  `request_repaint()`. A delayed repaint goes through `repaint_delay_for`: egui brings a
+  delayed request forward by a predicted frame, so a bare 16 ms meant "right now".
+- **One bell** (`gui_wake.rs`): whatever happens off the GUI thread (a plugin's request, a lit
+  meter, a finished job, a backend asking for a rebuild) calls `wake()`, wait-free and safe on
+  the audio thread; a thread turns it into one repaint, at most 20 a second. The plugin
+  service's 100 ms poll and the Mixer's poll, which were the real idle floor, are gone.
+- **Idle** is one frame a second, the housekeeping tick, not zero.
+- **The guard** is behavioural: a stopped, silent app with a plugin asks for no frame. A source
+  audit could not tell a loop from a one-shot request.
+- **Measuring:** `SLIMPHONIC_FRAME_LOG=1` prints the frame rate once a second. Bram's three
+  readings (stopped, playing, stopped with the Meter Bridge open) were not taken.
+- Left: `luthier_ui.rs` still asks for an immediate redraw (the Luthier is on hold).
