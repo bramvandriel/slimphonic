@@ -22,7 +22,9 @@ use crate::audio_input::{
 use crate::clock_drift::{relative_drift, DriftFit, RelativeDrift};
 use crate::names::make_unique_name;
 use crate::take_drift::{self, DeviceTakeMap, DriftCorrection, TakeStopFrame};
-use crate::take_timing::{self, StartAnchor, StopAnchor, TransportStamps};
+use crate::take_timing::{
+    self, PassStamp, StartAnchor, StopAnchor, TransportStamps, MAX_PASS_STAMPS,
+};
 use crate::take_writer::{self, TakeWriter};
 use crate::{
     ArmState, AudioInputBinding, InputOrigin, RouteTarget, SampleClipInstance, SlimphonicApp,
@@ -117,6 +119,20 @@ pub(crate) struct ActiveTake {
     /// The tempo the session (a Link peer or a followed MIDI clock) set when the take started;
     /// `None` when no sync owned the tempo.
     pub(crate) session_bpm_at_start: Option<f32>,
+    /// While the transport loops over a range: the song beat the latest pass began at and its
+    /// first frame in the file, for the growing take box.
+    pub(crate) pass: Option<(f64, u64)>,
+}
+
+impl ActiveTake {
+    /// The take box's start beat, the file frame it starts at and its length in frames, with
+    /// `frames_written` in the file so far: the pass being recorded when the take loops.
+    pub(crate) fn box_span(&self, frames_written: u64) -> (f32, u64, u64) {
+        match self.pass {
+            Some((beat, frame)) => (beat as f32, frame, frames_written.saturating_sub(frame)),
+            None => (self.start_beat, 0, frames_written),
+        }
+    }
 }
 
 /// What a capture lost since `seen` (the reading last folded into the
@@ -1177,6 +1193,7 @@ impl SlimphonicApp {
             });
             self.finish_take(track_id);
         }
+        self.follow_loop_passes();
         self.advance_take_timing();
         self.refresh_marker_takes();
         self.note_routing_changes_in_takes();
@@ -1360,6 +1377,7 @@ impl SlimphonicApp {
                         trim_frames: 0,
                         latency_noted: false,
                         session_bpm_at_start: self.tempo_row.external_bpm,
+                        pass: None,
                     },
                 );
                 self.track_take_in_marker(crate::app_state::TakeEntry {
@@ -1438,6 +1456,42 @@ impl SlimphonicApp {
         self.status.warn(note.clone());
         self.takes.stopped_note = Some(note.clone());
         Some(note)
+    }
+
+    /// A looped audio take's passes, once per frame: each running take's current pass (for
+    /// its box), and at the 13th wrap every running take stops there, where pass 14 would begin,
+    /// and so does the transport. The takes' stops are set first, so Stop's own `finish_take`
+    /// leaves them alone. A wrap that precedes a take's first frame is not one of its passes: it
+    /// gets one pass fewer.
+    fn follow_loop_passes(&mut self) {
+        let Some(audio) = &self.audio else { return };
+        if !self.takes.take_running() {
+            return;
+        }
+        let (passes, out_rate) = (audio.pass_stamps(), audio.sample_rate);
+        let last = passes.filled().last().copied();
+        let thirteenth =
+            (passes.wraps as usize >= MAX_PASS_STAMPS).then(|| passes.stamps[MAX_PASS_STAMPS - 1]);
+        let mut finished = false;
+        for take in self.takes.active_takes.values_mut() {
+            if take.stop.is_some() {
+                continue;
+            }
+            take.pass = last.and_then(|s| Some((s.beat, pass_file_frame(take, &s, out_rate)?)));
+            if let Some(end) = thirteenth.filter(|s| pass_file_frame(take, s, out_rate).is_some()) {
+                take.stop = Some(TakeStop::Pending {
+                    anchor: StopAnchor::At {
+                        frame: end.frame,
+                        lateness: end.lateness,
+                    },
+                    since: std::time::Instant::now(),
+                });
+                finished = true;
+            }
+        }
+        if finished {
+            self.stop_all();
+        }
     }
 
     /// Moves every take's start and stop on as far as the audio
@@ -1986,6 +2040,29 @@ fn routed_stop_frame(
         }
         None if since.elapsed() >= STOP_ANCHOR_TIMEOUT => Some(now()),
         None => None,
+    }
+}
+
+/// `stamp`'s frame in `take`'s file (its first frame is 0), as the stop maps it but without the
+/// drift correction: the file is uncorrected while recording. `None` for a wrap before the take's
+/// first frame, or without an output clock to map from.
+fn pass_file_frame(take: &ActiveTake, stamp: &PassStamp, out_rate: u32) -> Option<u64> {
+    match take.start {
+        TakeStart::Begun { frame, .. } if take.capture.routed_source().is_some() => (stamp.frame
+            >= frame)
+            .then(|| stamp.frame + u64::from(take.capture.routed_latency()) - frame),
+        TakeStart::Begun {
+            frame,
+            delta: Some(delta),
+            out_frame,
+        } => {
+            let heard = stamp.frame + stamp.lateness;
+            let in_rate = take.capture.sample_rate();
+            (heard >= out_frame).then(|| {
+                take_timing::input_frame_for(heard, out_rate, in_rate, delta).saturating_sub(frame)
+            })
+        }
+        _ => None,
     }
 }
 
@@ -2711,6 +2788,7 @@ pub(crate) mod take_tests {
                 trim_frames: 0,
                 latency_noted: false,
                 session_bpm_at_start: None,
+                pass: None,
             },
         );
     }
@@ -2967,6 +3045,7 @@ pub(crate) mod take_tests {
                 trim_frames: 0,
                 latency_noted: false,
                 session_bpm_at_start: None,
+                pass: None,
             },
         );
         app.update_recording();

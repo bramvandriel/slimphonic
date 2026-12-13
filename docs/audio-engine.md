@@ -53,7 +53,11 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   the range and the transport keeps wrapping. The callback stamps each wrap of an audio take
   (`take_timing::PassStampCell`, written beside the transport stamp in `mix_callback`): the
   wrap count, reset when the audio take rises, and for the first 13 wraps the output frame
-  it fell on, the range-start beat it went to and the block's lateness.
+  it fell on, the range-start beat it went to and the block's lateness. Each GUI frame
+  (`follow_loop_passes`) reads them: at the 13th wrap every running audio take gets
+  `StopAnchor::At` that stamp (its file ends where pass 14 would begin; a wrap before the take's
+  first frame is no pass of it) and the transport stops as the Stop button does; `finish_take`
+  leaves a take that already has a stop alone.
   Plugins get the cycle this block plays (`TransportInfo::
   loop_start_beats`/`loop_end_beats`: the range, or its start to the
   song end past it), reported inactive while the transport does not wrap

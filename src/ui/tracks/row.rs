@@ -757,17 +757,16 @@ fn draw_lane_contents(
     // Part A) -- the same column drawing a placed
     // sample clip's stored overview uses.
     if let Some(take) = row.active_takes.get(&track.id) {
-        let frames = take.writer.frames_written();
-        let start = f64::from(take.start_beat);
+        // A looped take shows the pass being recorded; the waveform skips the passes before it.
+        let (start_beat, pass_frame, frames) = take.box_span(take.writer.frames_written());
+        let start = f64::from(start_beat);
         let local =
             take_writer::frames_to_local_beats(frames, take.sample_rate, start, &row.libs.map);
         let length_beats = (row.libs.map.drawn_len_beats(start, f64::from(local)) as f32).max(0.02);
-        let rect = take_box_rect(
-            row.view,
-            lane_rect,
-            take.start_beat,
-            take.start_beat + length_beats,
-        );
+        let rect = take_box_rect(row.view, lane_rect, start_beat, start_beat + length_beats);
+        let secs_per_beat =
+            crate::time::seconds_at_beat_f32(1.0, row.libs.map.bpm_at(start) as f32);
+        let skipped_beats = pass_frame as f32 / take.sample_rate as f32 / secs_per_beat;
         let painter = ui.painter().with_clip_rect(lane_rect);
         let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
         draw_take_box(
@@ -782,15 +781,12 @@ fn draw_lane_contents(
                             row.view,
                             lane_rect,
                             rect,
-                            take.start_beat,
-                            0.0,
-                            0.0,
-                            length_beats,
-                            // The waveform is drawn linearly from the take's start, at the tempo there.
-                            crate::time::seconds_at_beat_f32(
-                                1.0,
-                                row.libs.map.bpm_at(f64::from(take.start_beat)) as f32,
-                            ),
+                            start_beat,
+                            skipped_beats,
+                            skipped_beats,
+                            skipped_beats + length_beats,
+                            // The waveform is drawn linearly from the pass's start, at the tempo there.
+                            secs_per_beat,
                             buckets,
                             take.writer.buckets_per_second(),
                             channels,

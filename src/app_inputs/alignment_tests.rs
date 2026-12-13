@@ -742,6 +742,13 @@ fn the_engine_s_record_flag_is_set_during_a_take_and_clear_after() {
     rig.record_from_stopped();
     rig.advance(10);
     assert!(rig.engine().is_recording(), "a take is running");
+    let take = rig.app.takes.active_takes.values().next().unwrap();
+    assert_eq!(take.pass, None, "no range, no passes");
+    assert_eq!(
+        take.box_span(77),
+        (take.start_beat, 0, 77),
+        "the whole take"
+    );
     rig.stop();
     assert!(!rig.engine().is_recording(), "the take ended");
 }
@@ -776,6 +783,51 @@ fn a_take_started_just_before_the_range_end_loops_over_the_range() {
     assert_eq!(rig.app.takes.active_takes.len(), 1);
     rig.stop();
     rig.take(track);
+}
+
+/// A quarter beat at 120 BPM and 48 kHz.
+const PASS_FRAMES: u64 = 6_000;
+
+/// From the range start through 13 wraps the take stops itself and the transport with it, the
+/// file ending exactly where pass 14 would begin.
+#[test]
+fn a_looped_take_ends_at_the_13th_wrap_and_stops_the_transport() {
+    let mut rig = Rig::new("range 13", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    set_range(&mut rig, 1.0, 1.25);
+    rig.app.seek_transport(1.0);
+    rig.record_from_stopped();
+    for _ in 0..2500 {
+        rig.advance(1);
+        if rig.app.takes.active_takes.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!rig.app.playing, "the transport stopped");
+    let (start, samples) = rig.take(track);
+    assert_eq!(start, 1.0);
+    assert_eq!(samples.len() as u64, 13 * PASS_FRAMES);
+}
+
+/// Mid-recording the take box shows only the pass being recorded.
+#[test]
+fn the_take_box_follows_the_pass_being_recorded() {
+    let mut rig = Rig::new("range pass", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    set_range(&mut rig, 1.0, 1.25);
+    rig.app.seek_transport(1.0);
+    rig.record_from_stopped();
+    while rig.engine().pass_stamps().wraps < 2 {
+        rig.advance(1);
+    }
+    let take = &rig.app.takes.active_takes[&track];
+    assert_eq!(take.pass, Some((1.0, 2 * PASS_FRAMES)));
+    assert_eq!(
+        take.box_span(2 * PASS_FRAMES + 345),
+        (1.0, 2 * PASS_FRAMES, 345)
+    );
+    rig.stop();
 }
 
 /// Disarmed while playing past the song end, the transport loops again:

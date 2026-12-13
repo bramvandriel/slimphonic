@@ -748,6 +748,11 @@ impl AudioEngine {
         self.shared.transport_stamps.read()
     }
 
+    /// The wraps of the running audio take (see `take_timing::PassStamps`).
+    pub(crate) fn pass_stamps(&self) -> crate::take_timing::PassStamps {
+        self.shared.pass_stamps.read()
+    }
+
     /// When output frame 0 was heard, on `live_events::now_ns`'s clock;
     /// `None` before the first block.
     pub(crate) fn output_frame0_ns(&self) -> Option<i64> {

@@ -194,7 +194,6 @@ pub(crate) struct PassStamps {
 
 impl PassStamps {
     /// The stamps written so far.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn filled(&self) -> &[PassStamp] {
         &self.stamps[..(self.wraps as usize).min(MAX_PASS_STAMPS)]
     }
@@ -225,7 +224,6 @@ impl PassStampCell {
     }
 
     /// Any thread: a consistent snapshot.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn read(&self) -> PassStamps {
         let words = self.0.read_spin();
         let mut out = PassStamps {
@@ -311,6 +309,8 @@ pub(crate) enum StopAnchor {
     /// The end of the latest block (Record released, a disarm, a
     /// disconnect).
     Now,
+    /// A past output frame, a pass stamp's (`PassStamp`): a looped take ends where a pass began.
+    At { frame: u64, lateness: u64 },
 }
 
 /// `anchor`'s output frame and the song beat, once the stamps show it. The
@@ -335,6 +335,7 @@ pub(crate) fn resolve_stop(anchor: StopAnchor, s: &TransportStamps) -> Option<u6
             (s.play_stops > after).then_some(s.play_stop_frame + s.play_stop_lateness)
         }
         StopAnchor::Now => Some(s.latest_frame + s.latest_frames + s.latest_lateness),
+        StopAnchor::At { frame, lateness } => Some(frame + lateness),
     }
 }
 
@@ -358,6 +359,7 @@ pub(crate) fn resolve_stop_rendered(anchor: StopAnchor, s: &TransportStamps) -> 
     match anchor {
         StopAnchor::PlayStop { after } => (s.play_stops > after).then_some(s.play_stop_frame),
         StopAnchor::Now => Some(s.latest_frame + s.latest_frames),
+        StopAnchor::At { frame, .. } => Some(frame),
     }
 }
 
@@ -630,6 +632,12 @@ mod tests {
         assert_eq!(resolve_start(StartAnchor::Now, &s), Some((911, 0.5)));
         assert_eq!(resolve_stop(StopAnchor::PlayStop { after: 2 }, &s), None);
         assert_eq!(resolve_stop(StopAnchor::Now, &s), Some(1011));
+        let at = StopAnchor::At {
+            frame: 400,
+            lateness: 5,
+        };
+        assert_eq!(resolve_stop(at, &s), Some(405));
+        assert_eq!(resolve_stop_rendered(at, &s), Some(400));
         s.play_stops = 3;
         assert_eq!(
             resolve_stop(StopAnchor::PlayStop { after: 2 }, &s),
