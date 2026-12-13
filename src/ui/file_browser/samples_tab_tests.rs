@@ -238,6 +238,67 @@ fn the_samples_sort_pill_reorders_the_sample_library_in_one_undo_step() {
     }
 }
 
+/// A Samples tab whose Project holds clips named `names`, in that order.
+fn app_with_clips(tag: &str, names: &[&str]) -> (SlimphonicApp, Vec<PathBuf>) {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Samples;
+    let track = app.add_track(InstrumentKind::Sample);
+    let paths: Vec<PathBuf> = (0..names.len())
+        .map(|i| temp_wav(&format!("project_group_{tag}_{i}"), 44100, 441))
+        .collect();
+    for (i, path) in paths.iter().enumerate() {
+        app.create_sample_instance(track, path, i as f32).unwrap();
+        app.sample_library[i].name = names[i].into();
+    }
+    (app, paths)
+}
+
+#[test]
+fn clips_named_alike_up_to_a_final_letter_are_one_foldable_row_at_the_first_ones_place() {
+    use super::plugin_tabs_tests::{click_text, frame, lists, y_of};
+    let ctx = crate::fonts::context();
+    let (mut app, paths) = app_with_clips("fold", &["A 01a", "A 01b", "B", "C 02a"]);
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    assert!(lists(&drawn, "A 01") && lists(&drawn, "B") && lists(&drawn, "C 02a"));
+    assert!(!lists(&drawn, "A 01a") && !lists(&drawn, "A 01b"), "folded");
+    assert!(y_of(&drawn, "A 01") < y_of(&drawn, "B") && y_of(&drawn, "B") < y_of(&drawn, "C 02a"));
+    click_text(&mut app, &ctx, "A 01");
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    let ys = ["A 01", "A 01a", "A 01b", "B"].map(|n| y_of(&drawn, n));
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+    paths.iter().for_each(|p| {
+        let _ = std::fs::remove_file(p);
+    });
+}
+
+#[test]
+fn renaming_a_group_renames_every_clip_keeping_its_letter_in_one_undo_step() {
+    use super::plugin_tabs_tests::{click_text, frame, lists, open_menu};
+    let ctx = crate::fonts::context();
+    let (mut app, paths) = app_with_clips("rename", &["A 01a", "A 01b", "B"]);
+    open_menu(&mut app, &ctx, "A 01");
+    click_text(&mut app, &ctx, "Rename");
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, &ctx, vec![egui::Event::Text("Z 09".into())]);
+    frame(&mut app, &ctx, vec![key(true), key(false)]);
+    let names = |app: &SlimphonicApp| -> Vec<String> {
+        app.sample_library.iter().map(|c| c.name.clone()).collect()
+    };
+    assert_eq!(names(&app), ["Z 09a", "Z 09b", "B"]);
+    assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Z 09"));
+    app.undo();
+    assert_eq!(names(&app), ["A 01a", "A 01b", "B"]);
+    paths.iter().for_each(|p| {
+        let _ = std::fs::remove_file(p);
+    });
+}
+
 #[test]
 fn the_preview_gain_resets_to_minus_six() {
     crate::settings::with_temp_config_home(|| {

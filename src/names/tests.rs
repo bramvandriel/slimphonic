@@ -141,3 +141,20 @@ fn a_typed_file_name_is_refused_for_what_other_systems_forbid() {
         assert!(refuse_as_file_name(fine).is_ok(), "{fine:?}");
     }
 }
+
+#[test]
+fn a_name_ending_in_a_lowercase_letter_after_a_digit_groups_under_the_name_without_it() {
+    for (name, stem) in [
+        ("Vox take 261207 02b", Some("Vox take 261207 02")),
+        ("sample 03a", Some("sample 03")),
+        ("Loop a", None),
+        ("Kick 1", None),
+        ("Kick 1ab", None),
+        ("02B", None),
+        ("b", None),
+        ("", None),
+        ("Größe 2ä", None),
+    ] {
+        assert_eq!(letter_group(name), stem, "{name:?}");
+    }
+}

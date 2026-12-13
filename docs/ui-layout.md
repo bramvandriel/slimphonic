@@ -99,7 +99,10 @@ conversation, not ad hoc descriptions like "the left panel":
   project's sample clips, or "no project samples yet"; a row's right-click menu has Change color,
   Rename and Delete: Delete is one undo step that removes the clip and its placements and parks
   its WAV in `samples/.cleaned/` as the broom does, a file outside the project's `samples/`
-  being left alone; an icon-only broom pill
+  being left alone; clips named alike up to a final lowercase letter after a digit
+  (`names::letter_group`, two or more: "Vox take 02a", "02b") are one foldable row of the stem at
+  the first one's place, folded at first (egui memory, not saved), its one menu entry Rename
+  renaming every clip and keeping each letter in one undo step; an icon-only broom pill
   right-aligned on its heading cleans up unused WAVs when the project has a folder; a `Sort` pill sits at its far right, and the Clips tab's
   `Project MIDI` heading carries one too),
   then, under one separator, a `Libraries` heading over the libraries (the Filter box of every tab is `widgets::filter_field`: no separator under it; with text it shows a dim X at its right edge inside the field, and a click on it or Escape in the focused field empties it; the Manage plugins filter and the Add menu's search are the same widget); the tab ends in a bottom row with

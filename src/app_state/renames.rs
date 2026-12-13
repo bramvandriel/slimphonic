@@ -24,6 +24,8 @@ pub(crate) struct Renames {
     /// The screen rect of the placement `clip_rename` was opened on: the
     /// popup sits just above it. `None` opens it at its default spot.
     pub(crate) clip_rename_anchor: Option<egui::Rect>,
+    /// The Browser's group of sample clips named alike being renamed in its row, by stem.
+    pub(crate) sample_group_rename: ui::InlineRename<String>,
     /// The section name field (a section's rename, or the loop area's new section), and the
     /// screen rect it sits at: the section's bar or the loop area in the ruler.
     pub(crate) section_name: ui::InlineRename<crate::app_state::SectionName>,
@@ -48,6 +50,7 @@ impl Renames {
             automation_rename: Default::default(),
             clip_rename: Default::default(),
             clip_rename_anchor: None,
+            sample_group_rename: Default::default(),
             section_name: Default::default(),
             section_name_anchor: None,
             section_name_title: "",

@@ -186,5 +186,14 @@ pub(crate) fn make_unique_name(desired: &str, taken: impl Fn(&str) -> bool) -> O
     None
 }
 
+/// The stem a list groups `name` under when it ends in one lowercase ASCII letter directly after
+/// a digit ("Vox take 261207 02b" gives "Vox take 261207 02"); `None` for any other name.
+pub(crate) fn letter_group(name: &str) -> Option<&str> {
+    let [.., digit, letter] = name.as_bytes() else {
+        return None;
+    };
+    (digit.is_ascii_digit() && letter.is_ascii_lowercase()).then(|| &name[..name.len() - 1])
+}
+
 #[cfg(test)]
 mod tests;

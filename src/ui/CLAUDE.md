@@ -216,7 +216,7 @@ Paths are relative to `src/`.
 | `ui/top_bar/folder_picker_escape_tests.rs` | Test-only: Escape closes the folder picker. |
 | `ui/file_browser/pickers_tests.rs` | Test-only: the folder browser's pick and confirm. |
 | `ui/file_browser/sample_search_tests.rs` | Test-only: the Samples search through real frames: the memo, debounce, folder sweep, Rescan and "Indexing…". |
-| `ui/file_browser/samples_tab_tests.rs` | Test-only: the Samples tab's Project section and its place above the filter box. |
+| `ui/file_browser/samples_tab_tests.rs` | Test-only: the Samples tab's Project section and its place above the filter box; the group row's fold and its rename. |
 | `ui/file_browser/sample_libraries_tests.rs` | Test-only: the sample library dialog. |
 | `ui/luthier_ui/canvas.rs` | The Luthier top view's canvas: cabinet, holes, bridge, strings, rattles and mics drawn from the plugin's params. |
 | `ui/luthier_ui/ruler.rs` | The Luthier string ruler under the canvas: the selected string as a strip with centimetre ticks. |
@@ -268,7 +268,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/plugin_rows.rs` | A plugin row and its menu, the tab tree (`draw_plugin_tree`: Native, Discovered, From web, Hidden; the Effects tab's groups by type, MIDI first: `effect_type_groups`), grouping, the Kind and Category menus, the drag hint per resolved kind (`plugin_row_hover`), hidden and unloadable rows, `open_url`, `begin_plugin_drag`. |
 | `ui/file_browser/plugin_tabs.rs` | The Insts and Effects tabs: `draw_plugin_tab`, and the Clips tab's MIDI file browser. |
 | `ui/file_browser/sample_search.rs` | The Samples search: a per-library name index built on a `OneShot` (until it lands the library shows "Indexing…"), ranked results memoized per (query, index version) with display strings ready; `SampleDirCache` owns it, so `clear`, the 4 s idle mtime sweep and Rescan make an index rebuild. The typed query reaches it 200 ms after the last key or at once on Enter/Up/Down (`BrowserFilters::settle_samples`, `applied`). |
-| `ui/file_browser/samples_tab.rs` | The Samples tab body: `draw_samples_tab`, the Project section, sample clip rows in library order; the `Sort` pill (`heading_with_sort`) reorders the library once. |
+| `ui/file_browser/samples_tab.rs` | The Samples tab body: `draw_samples_tab`, the Project section, sample clip rows in library order (clips named alike up to a final letter fold into one row, `draw_sample_group`); the `Sort` pill (`heading_with_sort`) reorders the library once. |
 | `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, the sample-clip colour menu, MIDI, generator and Automation rows; a MIDI or Automation clip wears its first track's colour (`automation_clip_color`: the DAW accent on the Tempo row only, grey unplaced); rows in library order, its own `Sort` pill reorders the MIDI and Automation libraries once. |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
 | `ui/tracks/stretch_grips.rs` | A sample clip's stretch grips in the lower corners: geometry and the drag-to-ratio function (`ClipStretch`), the readout text; hit-tested by `fade_handles.rs`, wired by `lane_gestures.rs`. |

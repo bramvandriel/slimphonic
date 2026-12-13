@@ -1,7 +1,7 @@
 //! The Samples tab body: `draw_samples_tab`, the Project section and the sample clip rows.
 
 use super::*;
-use crate::ui::widgets::MenuUntilClosedExt;
+use crate::ui::widgets::{paint_fold_triangle, MenuUntilClosedExt};
 
 /// Tallest the Samples tab's Project list grows before it scrolls.
 const PROJECT_SAMPLES_MAX_HEIGHT: f32 = 140.0;
@@ -338,7 +338,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// The rows of `draw_project_samples`.
+    /// The rows of `draw_project_samples`: a clip each, except that clips named alike up to a
+    /// final letter (`names::letter_group`, two or more) are one foldable row at the first's place.
     fn draw_sample_clip_rows(
         &mut self,
         ui: &mut egui::Ui,
@@ -350,62 +351,143 @@ impl SlimphonicApp {
             .iter()
             .map(|c| (c.id, c.name.clone()))
             .collect();
-        for (sample_id, _) in entries {
-            let Some(clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
-                continue;
-            };
-            let (name, path, dot_color) = (clip.name.clone(), clip.path.clone(), clip.color());
-            let clip_ref = ClipRef::Sample(sample_id);
-            ui.horizontal(|ui| {
-                let (dot_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                ui.painter().rect_filled(dot_rect, 2.0, dot_color);
-                // Selected and previewed on a click, as a library file is.
-                let is_selected = self.browser_selection.sample.as_deref() == Some(path.as_path());
-                let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                    truncating_label(ui, &name, egui::Sense::click_and_drag())
-                        .on_hover_text(texts::text("browser.sample_row"))
-                });
-                if row_drag_started(&response) {
-                    self.dragging = Some(DragPayload::Wav(path.clone()));
-                    self.stop_sample_preview();
+        for (sample_id, name) in &entries {
+            let stem = crate::names::letter_group(name);
+            let members: Vec<u64> = entries
+                .iter()
+                .filter(|(_, n)| stem.is_some() && crate::names::letter_group(n) == stem)
+                .map(|(id, _)| *id)
+                .collect();
+            match stem {
+                Some(stem) if members.len() > 1 => {
+                    if members[0] == *sample_id {
+                        self.draw_sample_group(ui, stem, &members, color_pick, delete);
+                    }
                 }
-                response.context_menu_until_closed(|ui| {
-                    // Built when the menu opens, not for every row every frame.
-                    if let Some(menu) = clip_color_menu(&self.clip_libraries(), clip_ref) {
-                        if let Some(pick) = change_color_menu(ui, menu) {
-                            *color_pick = Some((clip_ref, pick));
-                        }
-                        ui.separator();
+                _ => self.draw_sample_clip_row(ui, *sample_id, color_pick, delete),
+            }
+        }
+    }
+
+    /// The row of a group of clips named alike: a fold triangle and the stem; the clips' own
+    /// rows under it, indented, while open. Not draggable, no colour, no preview. Its one menu
+    /// entry renames every clip, each keeping its letter.
+    fn draw_sample_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        stem: &str,
+        members: &[u64],
+        color_pick: &mut Option<(ClipRef, ColorPick)>,
+        delete: &mut Option<u64>,
+    ) {
+        let id = ui.make_persistent_id(("sample_group", stem));
+        let mut fold =
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+        if self.renames.sample_group_rename.is(&stem.to_string()) {
+            let event = self.renames.sample_group_rename.show(ui, |ui, edit| {
+                ui.add_sized([ui.available_width(), 20.0], edit)
+            });
+            if let RenameEvent::Confirmed(desired) = event {
+                let _ = self.rename_sample_group(members, &desired);
+                self.renames.sample_group_rename.finish();
+            }
+        } else {
+            let response = ui
+                .horizontal(|ui| {
+                    let (slot, triangle) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::click());
+                    let label = truncating_label(ui, stem, egui::Sense::click());
+                    let open = fold.is_open();
+                    let hovered = triangle.hovered() || label.hovered();
+                    paint_fold_triangle(ui, slot.center(), !open, hovered);
+                    if triangle.clicked() || label.clicked() {
+                        fold.toggle(ui);
                     }
-                    // not a pill: menu entry
-                    if ui.button("Rename").clicked() {
-                        // The same floating dialog as a placement's rename,
-                        // above this row.
-                        self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
-                        ui.close();
-                    }
-                    // not a pill: menu entry
-                    if ui.button("Delete").clicked() {
-                        *delete = Some(sample_id);
-                        ui.close();
-                    }
-                });
-                let click = list_click(
-                    ui,
-                    egui::Id::new(("project_sample_row", sample_id)),
-                    &response,
-                );
-                if click.is_single() {
-                    self.browser_selection.clicked_clip = Some(clip_ref);
-                }
-                if rename_click(ui, click, &response) {
-                    self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
-                } else if click.is_single() {
-                    self.browser_selection.sample = Some(path.clone());
-                    self.preview_sample(&path);
+                    label
+                })
+                .inner;
+            response.context_menu_until_closed(|ui| {
+                // not a pill: menu entry
+                if ui.button("Rename").clicked() {
+                    self.renames
+                        .sample_group_rename
+                        .start_selecting_all(stem.to_string(), stem);
+                    ui.close();
                 }
             });
         }
+        if fold.is_open() {
+            ui.indent(id, |ui| {
+                for &sample_id in members {
+                    self.draw_sample_clip_row(ui, sample_id, color_pick, delete);
+                }
+            });
+        }
+        fold.store(ui.ctx());
+    }
+
+    /// One clip's row: its colour dot and name, with the clip's menu.
+    fn draw_sample_clip_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        sample_id: u64,
+        color_pick: &mut Option<(ClipRef, ColorPick)>,
+        delete: &mut Option<u64>,
+    ) {
+        let Some(clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
+            return;
+        };
+        let (name, path, dot_color) = (clip.name.clone(), clip.path.clone(), clip.color());
+        let clip_ref = ClipRef::Sample(sample_id);
+        ui.horizontal(|ui| {
+            let (dot_rect, _) =
+                ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+            // Selected and previewed on a click, as a library file is.
+            let is_selected = self.browser_selection.sample.as_deref() == Some(path.as_path());
+            let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                truncating_label(ui, &name, egui::Sense::click_and_drag())
+                    .on_hover_text(texts::text("browser.sample_row"))
+            });
+            if row_drag_started(&response) {
+                self.dragging = Some(DragPayload::Wav(path.clone()));
+                self.stop_sample_preview();
+            }
+            response.context_menu_until_closed(|ui| {
+                // Built when the menu opens, not for every row every frame.
+                if let Some(menu) = clip_color_menu(&self.clip_libraries(), clip_ref) {
+                    if let Some(pick) = change_color_menu(ui, menu) {
+                        *color_pick = Some((clip_ref, pick));
+                    }
+                    ui.separator();
+                }
+                // not a pill: menu entry
+                if ui.button("Rename").clicked() {
+                    // The same floating dialog as a placement's rename,
+                    // above this row.
+                    self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
+                    ui.close();
+                }
+                // not a pill: menu entry
+                if ui.button("Delete").clicked() {
+                    *delete = Some(sample_id);
+                    ui.close();
+                }
+            });
+            let click = list_click(
+                ui,
+                egui::Id::new(("project_sample_row", sample_id)),
+                &response,
+            );
+            if click.is_single() {
+                self.browser_selection.clicked_clip = Some(clip_ref);
+            }
+            if rename_click(ui, click, &response) {
+                self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
+            } else if click.is_single() {
+                self.browser_selection.sample = Some(path.clone());
+                self.preview_sample(&path);
+            }
+        });
     }
 }

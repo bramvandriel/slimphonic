@@ -373,6 +373,38 @@ impl SlimphonicApp {
         result
     }
 
+    /// Renames every clip of a Browser group (names equal up to a final letter) to `desired`
+    /// plus its own letter, as one undo step. An empty name or one that changes nothing does
+    /// nothing; if any clip would be refused, none is renamed.
+    pub(crate) fn rename_sample_group(&mut self, ids: &[u64], desired: &str) -> Result<(), ()> {
+        let desired = desired.trim();
+        if desired.is_empty() {
+            return Ok(());
+        }
+        let lib = &self.sample_library;
+        let renamed: Vec<(usize, String)> = lib
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| ids.contains(&c.id))
+            .map(|(i, c)| (i, format!("{desired}{}", &c.name[c.name.len() - 1..])))
+            .filter(|(i, new)| *new != lib[*i].name)
+            .map(|(i, new)| {
+                make_unique_name(&new, |n| {
+                    lib.iter().enumerate().any(|(j, c)| j != i && c.name == n)
+                })
+                .map(|new| (i, new))
+            })
+            .collect::<Option<_>>()
+            .ok_or(())?;
+        if !renamed.is_empty() {
+            self.push_app_undo();
+            for (i, new) in renamed {
+                self.sample_library[i].name = new;
+            }
+        }
+        Ok(())
+    }
+
     /// Swaps a placed sample clip's content without touching its position
     /// or size (a Browser sample dropped onto an existing clip).
     /// `trim_start` resets to 0; `length_beats` stays as sized.
