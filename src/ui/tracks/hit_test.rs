@@ -180,6 +180,20 @@ pub(super) struct CutOverlay<'a> {
     pub grid: crate::span_edit::SnapGrid,
 }
 
+/// Where a cut at screen `x` falls: the pointer's beat, snapped as the control scheme's cut
+/// snap says (the lane overlay's and a take row's cut share it).
+pub(super) fn cut_beat_at(
+    view: TimelineView,
+    lane: egui::Rect,
+    x: f32,
+    snap: bool,
+    grid: crate::span_edit::SnapGrid,
+    mods: &egui::Modifiers,
+) -> f32 {
+    let snap = crate::controls::current().cut_snap(snap, mods);
+    crate::ui::CutLine::cut_beat(view, lane, x, snap, grid)
+}
+
 /// The Cut tool over the lanes: one overlay on the visible rows' span, registered inside the
 /// scroll area after the rows (so it takes every press and the floating scrollbar still wins),
 /// the line at the pointer's cut beat, and on release one `CutAction`: the rows between the
@@ -211,10 +225,7 @@ pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneA
     );
     let (pos, mods) = ctx.input(|i| (i.pointer.interact_pos(), i.modifiers));
     let lane_x = egui::Rect::from_x_y_ranges(o.lanes_area.x_range(), 0.0..=1.0);
-    let beat_at = |x: f32| {
-        let snap = crate::controls::current().cut_snap(o.snap, &mods);
-        crate::ui::CutLine::cut_beat(o.view, lane_x, x, snap, o.grid)
-    };
+    let beat_at = |x: f32| cut_beat_at(o.view, lane_x, x, o.snap, o.grid, &mods);
     let spanned = |y0: f32, y1: f32| -> Vec<(u64, egui::Rect)> {
         let (lo, hi) = (y0.min(y1), y0.max(y1));
         rows.iter()
@@ -257,6 +268,7 @@ pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneA
                 drop_shorter: end.drop_shorter,
                 repeat: crate::controls::current().cut_repeats(&mods),
                 click: end.click,
+                only: None,
             });
             return;
         }

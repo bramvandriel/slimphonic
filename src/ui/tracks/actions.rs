@@ -66,6 +66,8 @@ pub(super) struct CutAction {
     pub repeat: bool,
     /// A click, not a drag: a selected clip under the line takes the whole selection along.
     pub click: bool,
+    /// A take row's cut: only this clip, whatever else the beat is inside.
+    pub only: Option<crate::app_clips::SelectedClipInstance>,
 }
 
 /// Copies of the loaded clip to stamp on one lane: a click is one start, a Paint drag adds the
@@ -315,8 +317,11 @@ impl SlimphonicApp {
         {
             self.refuse_if_frozen(idx);
         }
-        let mut hit = self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat);
-        if cut.click && hit.iter().any(|s| self.clip_selection.contains(s)) {
+        let mut hit = match cut.only {
+            Some(sel) => vec![sel],
+            None => self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat),
+        };
+        if cut.click && cut.only.is_none() && hit.iter().any(|s| self.clip_selection.contains(s)) {
             let owners: Vec<u64> = self
                 .clip_selection
                 .iter()

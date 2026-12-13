@@ -5,7 +5,7 @@ use super::clip_selection_and_rename::shapes_of;
 use super::freeze_links_and_expanded_rows::fold_control;
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::write_test_wav;
-use crate::ui::tracks::cut_tool_tests::press_at;
+use crate::ui::tracks::cut_tool_tests::{press_at, press_drag, LEFT};
 use crate::ui::tracks::header::fold_control_shown;
 
 /// A Samples track with two overlapping clips of different files, laid out until the lane has
@@ -81,13 +81,15 @@ fn the_take_band_takes_no_track_drag_cut_or_box_and_a_click_on_it_selects() {
     let band = egui::pos2(x, lane.bottom() + lane.height() / 2.0);
     let clips = app.tracks[0].sample_instances.len();
 
+    // The lane overlay never reaches the band: a drag across it cuts nothing.
     app.tracks_view.tool = crate::ui::widgets::EditTool::Cut;
     layout_at(&mut app, &ctx, 1200.0); // the overlay must exist before the press
-    press_at(&mut app, &ctx, band, egui::PointerButton::Primary);
+    let drag = (band, band - egui::vec2(0.0, 30.0));
+    press_drag(&mut app, &ctx, drag, LEFT, egui::Modifiers::NONE);
     assert_eq!(
         app.tracks[0].sample_instances.len(),
         clips,
-        "no cut from the band"
+        "no cut by drag"
     );
     app.tracks_view.tool = crate::ui::widgets::EditTool::Edit;
 
@@ -297,6 +299,57 @@ fn row_point(app: &mut SlimphonicApp, ctx: &egui::Context, k: usize, beat: f32) 
         view.beat_to_x(lane, beat),
         lane.bottom() + k as f32 * standard + standard / 2.0,
     )
+}
+
+/// How many clips each take row of the first track holds.
+fn row_sizes(app: &SlimphonicApp) -> Vec<usize> {
+    let list = &app.tracks[0].sample_instances;
+    let resolved =
+        crate::clip_mix::resolve_track(list, &app.sample_library, &app.played_map(), 48_000, false);
+    let samples: Vec<u64> = list.iter().map(|i| i.sample_id).collect();
+    let rows = crate::clip_mix::take_rows(&resolved, &samples).rows;
+    rows.iter().map(Vec::len).collect()
+}
+
+#[test]
+fn the_cut_tool_splits_the_clicked_rows_clip_only_and_its_pieces_stay_on_the_row() {
+    use crate::ui::tracks::cut_tool_tests::RIGHT;
+    let none = egui::Modifiers::NONE;
+    for (button, kept) in [(LEFT, 2), (RIGHT, 1)] {
+        let (mut app, ctx, _dir) = two_takes();
+        app.tracks_view.tool = crate::ui::widgets::EditTool::Cut;
+        let other = app.tracks[0].sample_instances[1].clone();
+        // Empty space on the row, and a drag across the row, cut nothing.
+        let empty = row_point(&mut app, &ctx, 0, 6.0);
+        press_at(&mut app, &ctx, empty, button);
+        let (from, to) = (
+            row_point(&mut app, &ctx, 0, 1.5),
+            row_point(&mut app, &ctx, 0, 2.5),
+        );
+        press_drag(&mut app, &ctx, (from, to), button, none);
+        assert_eq!(row_sizes(&app), [1, 1]);
+
+        let at = row_point(&mut app, &ctx, 0, 2.0);
+        press_at(&mut app, &ctx, at, button);
+        let list = &app.tracks[0].sample_instances;
+        assert_eq!(
+            list.iter()
+                .filter(|c| c.sample_id == other.sample_id)
+                .count(),
+            1
+        );
+        assert_eq!(
+            list.iter()
+                .find(|c| c.id == other.id)
+                .unwrap()
+                .placement
+                .start_beat,
+            1.25
+        );
+        assert_eq!(row_sizes(&app), [kept, 1], "both pieces stay on row 0");
+        app.undo();
+        assert_eq!(row_sizes(&app), [1, 1], "one undo step");
+    }
 }
 
 #[test]

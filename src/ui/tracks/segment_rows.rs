@@ -44,7 +44,8 @@ pub(super) fn draw_segment_rows(
         }
         let rect = layout.rect(origin, width);
         out.row_rects.push((track.id, rect));
-        // The take rows take no cut, box or drop: those see the row without them.
+        // The take rows take no box or drop, and cut through their own gestures: those see the
+        // row without them.
         let lane_part = rect.with_max_y(rect.bottom() - layout.takes_height);
         out.lane_rects.push((track.id, lane_part));
         // A row being renamed stays drawn, so its text field keeps the focus while scrolled

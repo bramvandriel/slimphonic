@@ -1418,11 +1418,57 @@ pub(super) fn lane_drag_continue(
     }
 }
 
+/// The Cut tool on one take row: the cut line at the snapped beat while hovered, and a click
+/// (left, or right to drop the shorter part) over one of the row's clips cuts that clip only.
+fn take_row_cut(
+    ui: &egui::Ui,
+    track: &Track,
+    rect: egui::Rect,
+    response: &egui::Response,
+    row: &mut RowCtx<'_>,
+) {
+    let Some(pos) = response.hover_pos().or(response.interact_pointer_pos()) else {
+        return;
+    };
+    let mods = ui.input(|i| i.modifiers);
+    let beat = super::hit_test::cut_beat_at(
+        row.view,
+        rect,
+        pos.x,
+        row.effective_snap,
+        row.snap_grid(),
+        &mods,
+    );
+    if response.hovered() {
+        let x = row.view.beat_to_x(rect, beat);
+        crate::ui::CutLine::paint(&ui.painter_at(rect), x, rect.top(), rect.bottom());
+    }
+    let drop_shorter = response.secondary_clicked();
+    if !(response.clicked() || drop_shorter) {
+        return;
+    }
+    if let Some(id) = clip_under(track, rect, row, pos) {
+        row.actions.cut = Some(super::actions::CutAction {
+            track_ids: vec![track.id],
+            beat,
+            drop_shorter,
+            repeat: crate::controls::current().cut_repeats(&mods),
+            click: true,
+            only: Some(crate::app_clips::SelectedClipInstance::on_track(
+                track.id,
+                ClipKind::Sample,
+                id,
+            )),
+        });
+    }
+}
+
 /// The lane's own gestures on each of the first `shown` take rows under it: a click selects
 /// the clip drawn in that row, an edge drag trims it, the fade and gain handles work. The row
 /// is one more `lane_rect` with its own response (so its own `LaneIds`) and `row.take_row`
-/// naming its clips; `RowCtx::take_row` is where the refusals a row makes sit. Only under Edit:
-/// the Cut overlay does not reach a row, so the other tools leave it alone. Returns whether a
+/// naming its clips; `RowCtx::take_row` is where the refusals a row makes sit. Under Edit and
+/// Listen as on a lane, under Cut `take_row_cut` (the lane overlay does not reach a row);
+/// Paint leaves a row alone. Returns whether a
 /// row is being dragged and the clip whose gain a row's drag is changing.
 pub(super) fn take_row_gestures(
     ui: &mut egui::Ui,
@@ -1435,8 +1481,9 @@ pub(super) fn take_row_gestures(
     let mut dragged = false;
     let mut gain_active = None;
     use crate::ui::widgets::EditTool;
-    // Cut and Paint leave a row alone; Listen only auditions the clip pressed.
-    if shown == 0 || !matches!(row.tool, EditTool::Edit | EditTool::Listen) {
+    // Paint leaves a row alone; Listen only auditions the clip pressed; Cut splits the clip
+    // clicked (a drag does nothing).
+    if shown == 0 || !matches!(row.tool, EditTool::Edit | EditTool::Listen | EditTool::Cut) {
         return (dragged, gain_active);
     }
     let samples: Vec<u64> = track.sample_instances.iter().map(|c| c.sample_id).collect();
@@ -1464,6 +1511,10 @@ pub(super) fn take_row_gestures(
         );
         if row.tool == EditTool::Listen {
             lane_listen(ui, i, track, rect, &response, row);
+            continue;
+        }
+        if row.tool == EditTool::Cut {
+            take_row_cut(ui, track, rect, &response, row);
             continue;
         }
         let ids = LaneIds::new(&response);
