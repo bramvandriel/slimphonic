@@ -1313,8 +1313,9 @@ pub fn last_saved(dir: &Path) -> Option<std::time::SystemTime> {
 
 /// Every file of the song in `dir`, relative to it and sorted: the pieces, the companion files
 /// their manifests name that exist, and the write-once files in `samples/`. Locks, people,
-/// versions and anything else are not the song's. The package, versions, Clean Up and
-/// Save As all ask this one list.
+/// versions and anything else are not the song's (a package adds its kept versions itself:
+/// `app_versions::kept_version_files`). The package, versions, Clean Up and Save As all ask
+/// this one list.
 pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for name in piece_names(dir, warnings) {

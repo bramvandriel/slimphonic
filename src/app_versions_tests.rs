@@ -563,3 +563,26 @@ fn delete_removes_only_the_selected_version_and_says_so() {
         assert_eq!(app.status.text(), Some(line));
     });
 }
+
+#[test]
+fn keeping_or_deleting_a_kept_version_in_a_package_marks_the_package_behind() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("dialog_package_behind");
+        let mut app = app_with_versions(&rig);
+        app.save.home = crate::app_state::ProjectHome::Package {
+            package: rig.join("song.slimphonic"),
+            working: rig.to_path_buf(),
+        };
+        // Up selects the last row, an automatic one, which F2 keeps; Delete then removes it.
+        let rename = vec![key(Key::ArrowUp), key(Key::F2), Event::Text("a".into())];
+        for events in [
+            [rename, vec![key(Key::Enter)]].concat(),
+            vec![key(Key::Delete)],
+        ] {
+            app.save.mark_packed(app.change_pair());
+            assert!(!app.differs_from_saved());
+            dialog(&mut app, events);
+            assert!(app.differs_from_saved(), "{:?}", app.status.text());
+        }
+    });
+}

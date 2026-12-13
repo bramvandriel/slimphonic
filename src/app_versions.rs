@@ -269,6 +269,35 @@ fn piece_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// What a package carries of the kept versions under `working`, relative to it: each kept
+/// version's own files and the song's state files its pieces name. Automatic versions stay out.
+pub(crate) fn kept_version_files(working: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
+    let root = working.join(VERSIONS_DIR);
+    let mut files = Vec::new();
+    for version in list_dir(&root)
+        .into_iter()
+        .filter(|v| v.why == VersionWhy::Kept)
+    {
+        let Some(folder) = version.path.file_name() else {
+            continue;
+        };
+        let inside = Path::new(VERSIONS_DIR).join(folder);
+        let own = piece_files(&version.path).into_iter().chain(
+            version
+                .path
+                .join(NAME_FILE)
+                .is_file()
+                .then(|| PathBuf::from(NAME_FILE)),
+        );
+        files.extend(own.map(|file| inside.join(file)));
+        match state_files_named_in(&version.path) {
+            Ok(state) => files.extend(state.into_iter().filter(|f| working.join(f).is_file())),
+            Err(()) => warnings.push(format!("{}: cannot be read", version.path.display())),
+        }
+    }
+    files
+}
+
 fn is_state_file(file: &Path) -> bool {
     file.file_name()
         .and_then(|n| n.to_str())
@@ -699,7 +728,10 @@ impl SlimphonicApp {
             }
             Some(VersionsAction::Rename(i, name)) => {
                 match self.keep_version(&dialog.rows[i].version.path, &name, false) {
-                    Ok(path) => dialog.reload(self.version_rows(), Some(&path)),
+                    Ok(path) => {
+                        self.mark_versions_changed();
+                        dialog.reload(self.version_rows(), Some(&path));
+                    }
                     Err(error) => self.status.error(error),
                 }
             }
@@ -710,9 +742,13 @@ impl SlimphonicApp {
                 } else {
                     format!("{} {}", row.label, row.date)
                 };
+                let kept = row.kept;
                 match self.delete_version(&row.version) {
                     Ok(()) => {
                         self.status.info(format!("Deleted version \"{shown}\""));
+                        if kept {
+                            self.mark_versions_changed();
+                        }
                         dialog.reload(self.version_rows(), None);
                     }
                     Err(error) => self.status.error(error),
@@ -720,6 +756,13 @@ impl SlimphonicApp {
             }
         }
         self.dialogs.versions = Some(dialog);
+    }
+
+    /// A rename or delete changed what a package would carry: the next Save packs again.
+    fn mark_versions_changed(&mut self) {
+        if self.save.home.package().is_some() {
+            self.save.mark_package_behind();
+        }
     }
 
     /// Removes the one version folder, whatever its kind; the song's own files stay.

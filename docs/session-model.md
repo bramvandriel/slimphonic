@@ -2346,7 +2346,11 @@ Status says "This version uses a recording that is not saved into the song yet")
 names a file in the machine folder's `takes/`; else `name.txt` by `write_atomic`, then the
 folder renamed to `-kept` (a failing rename reports its own error). Status: `Saved version
 "<name>"`. Refused while a take records, with the Revert's text. A Package home keeps the
-version in its working folder's `versions/` like any other.
+version in its working folder's `versions/` like any other; a pack carries the kept ones
+(`kept_version_files`: each `-kept` folder's pieces, `.mid` files and `name.txt`, plus the state
+files its pieces name; automatic versions never), and a rename or a delete of a kept version in
+a Package home calls `save.mark_package_behind()` (the `*`, the next Save packs). Opening a
+package unpacks them into the working folder's `versions/` with no special step.
 
 ### Data folder housekeeping
 
@@ -2421,13 +2425,16 @@ file name without `.slimphonic`, never the working folder's.
 |---|---|---|
 | Pieces (`song.json`, `master/`, `tracks/`, `clips/`), `samples/` | the project folder | the working folder, and in the package zip |
 | `package.json` `{ "save_serial": n }` | none | the working folder and the package's first entry; `n` counts the package's Saves |
-| Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (never packed); frozen audio, and a take while it records, in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither of those; a take, finished or not, stays in the machine folder's `takes/` until a Save copies it into the working folder's `samples/`, so Quit without saving keeps a take finished since the last save |
+| Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (only the kept ones are packed); frozen audio, and a take while it records, in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither of those; a take, finished or not, stays in the machine folder's `takes/` until a Save copies it into the working folder's `samples/`, so Quit without saving keeps a take finished since the last save |
 | The session marker's `package` field | none | the package path |
 
 What a pack holds is `pieces::song_files(working, warnings)` plus `package.json`: the piece
 files of every live piece, the files each piece's manifest names (plugin states, a clip's
 `.mid`), and the files directly in `samples/` (a subfolder, a link or any other non-file there is
-skipped with a warning, as are `versions/`, `frozen/` and everything else). `crates/project_package`
+skipped with a warning, as are automatic `versions/`, `frozen/` and everything else), plus
+`app_versions::kept_version_files`: the kept versions (`pack_working_folder` sorts and dedups the
+whole list: a state file the song and a version both name is listed once, a name listed twice
+makes the package unopenable). `crates/project_package`
 writes them (`write`, `list`, `read_entry`, `unpack`; unsafe names, links, encrypted and
 duplicate-by-case entries are left out of an unpack and reported once per kind).
 

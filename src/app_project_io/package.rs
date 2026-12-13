@@ -80,6 +80,10 @@ impl SlimphonicApp {
             .map_err(|e| failed("package.json", e))?;
         let packed = {
             let mut files = pieces::song_files(&working, warnings);
+            // A state file the song and a kept version both name is listed once.
+            files.extend(crate::app_versions::kept_version_files(&working, warnings));
+            files.sort();
+            files.dedup();
             files.insert(0, PathBuf::from(PACKAGE_INFO_FILE));
             write_atomic_with(&package, Durability::Synced, |tmp| {
                 project_package::write(tmp, &working, &files)

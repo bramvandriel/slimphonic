@@ -4,6 +4,7 @@
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::write_test_wav;
 use crate::app_state::ProjectHome;
+use crate::app_versions::VersionWhy;
 use crate::project::pieces::{self, is_project_dir};
 use crate::InstrumentKind;
 use eframe::egui;
@@ -1520,4 +1521,53 @@ fn a_recently_saved_package_sorts_among_the_recent_songs() {
         );
         assert!(recent[0].last_saved > recent[1].last_saved);
     });
+}
+
+#[test]
+fn a_package_carries_its_kept_versions_and_the_state_they_name_but_no_automatic_one() {
+    for song_names_it_too in [false, true] {
+        crate::settings::with_temp_config_home(|| {
+            let place = Place::new("kept_versions");
+            let mut app = unsaved_song();
+            let package = place.package("Song");
+            app.save_project_as_package(package.clone(), None).unwrap();
+            let working = working_of(&app);
+            let state = format!("{}.clapstate", "ab".repeat(32));
+            std::fs::write(working.join("master").join(&state), b"state").unwrap();
+            // Names the state file in the master piece of `folder`, as a save's manifest does.
+            let name_it = |folder: &Path| {
+                let file = folder.join("master/master.json");
+                let mut piece: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                piece["manifest"][&state] = "ab".repeat(32).into();
+                std::fs::write(file, piece.to_string()).unwrap();
+            };
+            let mut made = |why| app.write_version(why).unwrap();
+            let (kept, automatic) = (made(VersionWhy::Manual), made(VersionWhy::Timed));
+            name_it(&kept);
+            let kept = app.keep_version(&kept, "mix", true).unwrap();
+            if song_names_it_too {
+                name_it(&working);
+            }
+            app.pack_working_folder(&mut LoadWarnings::default())
+                .expect("a state file both name is listed once");
+            let names = names_in(&package);
+            let inside = |file: &str| format!("versions/{}/{file}", folder_name(&kept));
+            assert!(names.contains(&inside("name.txt")), "{names:?}");
+            assert!(names.contains(&format!("master/{state}")), "{names:?}");
+            assert!(!names.iter().any(|n| n.contains(&folder_name(&automatic))));
+
+            app.release_working_folder();
+            let mut reopened = SlimphonicApp::for_test();
+            reopened.open_path(package).expect("open");
+            let version = reopened.list_versions().remove(0);
+            assert_eq!(version.label(), "mix");
+            reopened.revert_to(&version).unwrap();
+            assert_eq!(reopened.status.text(), Some("Reverted to mix"));
+        });
+    }
+}
+
+fn folder_name(version: &Path) -> String {
+    version.file_name().unwrap().to_string_lossy().into_owned()
 }
