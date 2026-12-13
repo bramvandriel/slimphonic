@@ -191,7 +191,7 @@ impl SlimphonicApp {
         };
         let os_drag = self.take_os_file_drop(ctx);
 
-        egui::CentralPanel::default().show_inside(ui, |ui| {
+        let central = egui::CentralPanel::default().show_inside(ui, |ui| {
             // The pills start at the lanes' left edge, which the ruler below fixes: last
             // frame's value (the title's end on the very first frame).
             let tool = &mut self.tracks_view.tool;
@@ -1135,6 +1135,9 @@ impl SlimphonicApp {
 
             self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
         });
+        if !self.browser_active {
+            super::widgets::keyboard_frame(ui, central.response.rect);
+        }
 
         self.draw_clip_rename_popup(ctx);
         self.draw_section_name_popup(ctx);

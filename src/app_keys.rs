@@ -26,6 +26,7 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
         "Selection",
         &[
             ("Esc", "Drop the clip selection"),
+            ("Tab", "Move the keyboard between the Browser and Tracks"),
             ("{select}", "Toggle one track into or out of the selection"),
             ("{range}", "Select the tracks from the anchor to the click"),
         ],
@@ -100,6 +101,13 @@ impl SlimphonicApp {
 
         if let Some(tool) = crate::ui::widgets::EditTool::pressed(ctx) {
             self.tracks_view.tool = tool;
+        }
+
+        // Tab and Shift+Tab move the keyboard between the two regions. egui turned the same key
+        // into "focus the next widget" before this frame ran; cancel that move.
+        if !add_popup && !mods.command && !mods.alt && pressed(egui::Key::Tab) {
+            self.browser_active = !self.browser_active;
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
 
         // Project.
@@ -1072,6 +1080,25 @@ mod tests {
         press(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
         assert_eq!(app.tracks_view.take_range, None);
         assert_eq!(app.tracks_view.heard_take, None);
+    }
+
+    #[test]
+    fn tab_moves_the_keyboard_between_the_browser_and_tracks() {
+        let (mut app, ctx) = app();
+        app.browser_active = false;
+        let shift = egui::Modifiers::SHIFT;
+        for (modifiers, expected) in [
+            (egui::Modifiers::NONE, true),
+            (egui::Modifiers::NONE, false),
+            (shift, true),
+        ] {
+            let tab = vec![key_event(egui::Key::Tab, true, modifiers)];
+            frame(&mut app, &ctx, tab, modifiers, true);
+            assert_eq!(app.browser_active, expected);
+            // egui's own Tab traversal would have focused a widget of the pane.
+            assert_eq!(ctx.memory(|m| m.focused()), None);
+            frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE, true);
+        }
     }
 
     /// Nothing fires while a text field has the keyboard: Ctrl+A would

@@ -48,6 +48,20 @@ pub(crate) fn top_row_gap(ui: &mut egui::Ui) {
     ui.add_space(TOP_ROW_GAP - ui.spacing().item_spacing.y);
 }
 
+/// The 1 px frame in the selection colour on the region that has the keyboard (Tab moves it
+/// between the Browser and Tracks), painted over the region's content.
+pub(crate) fn keyboard_frame(ui: &egui::Ui, rect: egui::Rect) {
+    ui.painter().rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(
+            crate::theme::BORDER_WIDTH,
+            crate::theme::palette().selection_stroke,
+        ),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// The scroll area a dedicated plugin panel sits in: its window is sized to the panel, so the
 /// area only matters when the screen is smaller, and its scroll bars never show (Bram,
 /// 2026-11-10: egui's floating bars appeared on hover over a sub-pixel overflow). The wheel and
