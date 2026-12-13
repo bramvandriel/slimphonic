@@ -1,6 +1,6 @@
 ---
 name: consistency-review
-description: Slimphonic's whole-codebase hunt for missing abstractions, accumulated exceptions and inconsistent mechanisms, in every layer (engine, threads, backends, plugin hosting, persistence, session model, UI). Produces a ranked list of opportunities with evidence and an effort/impact estimate for Bram; never fixes anything. Load before running such a review or briefing agents for one.
+description: Slimphonic's whole-codebase hunt for missing abstractions, accumulated exceptions and inconsistent mechanisms in every layer. Produces a ranked list with evidence and effort/impact for Bram; never fixes anything. Load before running such a review, when Bram asks where we do something in more than one way, or when briefing agents for one.
 ---
 
 # Consistency review: find what the code does in more than one way
@@ -213,7 +213,7 @@ compares against.
 1. **Baseline.** State the commit (`git rev-parse --short HEAD`). This review builds nothing:
    no agent runs cargo.
 2. **The counting pass,** run by the managing session itself (shell only).
-3. **Wave 1, the hidden layers.** Five fresh read-only reviewers, one area each:
+3. **Wave 1, the hidden layers.** Six fresh read-only reviewers, one area each:
    1. the engine and its thread handoffs (`audio.rs`, `audio/`, `published.rs`, `lock.rs`,
       `live_events.rs`, `thread_pool.rs`, `plugin_readouts.rs`);
    2. backends and device lifecycles (`audio_backend/`, `audio_input*`, MIDI in and out,

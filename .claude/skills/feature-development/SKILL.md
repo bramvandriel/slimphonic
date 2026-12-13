@@ -1,6 +1,6 @@
 ---
 name: feature-development
-description: Slimphonic's protocol for a new feature, from Bram's ask to merged code. The ask, the research (our code, other DAWs, what users like and dislike, audio-engineering practice), the collision with slim code and a clean UI, the plan's shape, then review, decisions, build and close. Load when Bram asks for a new or reworked feature.
+description: Slimphonic's protocol for a new or reworked feature, from Bram's ask to merged code. Quoting the ask, research (our code, other DAWs, users, audio practice), the collision with slim code, the plan's shape, decisions, build and close. Load when Bram describes something to add, change visibly or redesign, before any plan is written; not for bug fixes or exactly-specified tweaks.
 ---
 
 # Developing a new feature

@@ -1,6 +1,6 @@
 ---
 name: plan-review
-description: Slimphonic's protocol for reviewing a plan in plans/ before anything is built from it. Bram's questions, the review lenses, how reviewers are briefed and how findings are folded back into the plan. Load before reviewing a plan or asking agents to review one.
+description: Slimphonic's protocol for reviewing a plan in plans/ before anything is built from it. Bram's questions, review lenses, fact-check stamp, folding findings back. Load whenever a plan is to be reviewed, re-reviewed or declared ready to build, or when asking agents to review one, even if the word review is not used.
 ---
 
 # Reviewing a plan before it is built

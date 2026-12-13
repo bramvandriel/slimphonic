@@ -1,6 +1,6 @@
 ---
 name: subagents-manager
-description: How the managing session delegates Slimphonic work to subagents and merges it back. Load before spawning any implementer or explorer agent, and when deciding whether to delegate at all.
+description: How the managing session delegates Slimphonic work to subagents and merges it back. The brief, the worktree, review, cherry-pick, merge check, benchmarks, stall watch. Load before spawning any implementer, explorer or reviewer agent, before merging an agent's commit, and whenever deciding whether to do a change inline or delegate it.
 ---
 
 # Delegating work in Slimphonic
@@ -129,7 +129,7 @@ positions. Units that only make sense together merge in one push.
    run, so two rituals never play at once.
 5. Check the ritual's "files past 4,000 lines" warning: a file new to the list gets a split
    queued as its own unit (agents never bend code around the limit).
-6. `git push origin master`, then `git worktree remove -f -f .claude/worktrees/agent`
+6. `git push origin master`, then `git worktree remove -f -f .claude/worktrees/agent2`
    and `git branch -D <unit>`; the build folder stays for the next unit. Delete the branch on `origin` too if it was ever pushed.
 7. Report to the user: what changed, where it lives, what was verified, what was left
    out and why. Ask first only for anything risky (a schema change, a plugin-swap lock
