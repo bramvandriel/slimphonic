@@ -24,10 +24,8 @@ pub(super) fn span(
     tight: bool,
     bar_beats: f32,
 ) -> Option<(f32, f32)> {
-    let mut chosen = notes.iter().filter(|n| selected.contains(&n.id)).peekable();
-    chosen.peek()?;
     let (mut from, mut to, mut count) = (f32::MAX, f32::MIN, 0);
-    for n in chosen {
+    for n in notes.iter().filter(|n| selected.contains(&n.id)) {
         from = from.min(n.start_beat);
         to = to.max(n.start_beat + n.length_beats);
         count += 1;

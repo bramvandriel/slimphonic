@@ -744,7 +744,7 @@ pub(super) fn press_move_release(
 }
 
 /// A press and release at `at`, as one click.
-pub(super) fn click_at(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
+fn click_at(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
     h.frame(clip, vec![egui::Event::PointerMoved(at), button(true, at)]);
     h.frame(clip, vec![button(false, at)]);
 }

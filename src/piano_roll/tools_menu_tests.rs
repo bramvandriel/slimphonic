@@ -9,7 +9,7 @@ use super::scale_tab_tests::{rig, C_MAJOR};
 use super::*;
 
 /// Presses `k` with `mods` held, releases it, and settles one frame.
-fn chord(h: &mut Harness, clip: &mut MidiClip, mods: egui::Modifiers, k: egui::Key) {
+pub(super) fn chord(h: &mut Harness, clip: &mut MidiClip, mods: egui::Modifiers, k: egui::Key) {
     h.modifiers = mods;
     let event = |pressed| egui::Event::Key {
         key: k,

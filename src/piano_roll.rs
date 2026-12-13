@@ -1468,13 +1468,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     let cut_line = crate::ui::CutLine::new(ui.id().with("piano_roll_cut_line"));
     // The selection modifier (`controls`): a click toggles a note, a box
     // toggles what it catches.
-    let (toggle_held, precision_held) = ui.input(|i| {
-        let controls = crate::controls::current();
-        (
-            controls.box_adds(&i.modifiers),
-            controls.precision().held(&i.modifiers),
-        )
-    });
+    let toggle_held = ui.input(|i| crate::controls::current().box_adds(&i.modifiers));
 
     // The key column plays its keys. Only its on-screen part counts: the
     // scroll area clips the rest.
@@ -2136,7 +2130,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                         selected_notes.extend(hit_ids);
                     }
                     // The one writer: the box is tight while the selection stays these ids.
-                    *tight_box = precision_held.then(|| selected_notes.clone());
+                    let precision = crate::controls::current().precision().held(&mods);
+                    *tight_box = precision.then(|| selected_notes.clone());
                 }
                 None => select_box.cancel(ui.ctx()),
             }

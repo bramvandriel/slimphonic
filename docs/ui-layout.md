@@ -805,8 +805,9 @@ modifier with Left/Right nudges by `FINE_NUDGE_BEATS` instead of a grid step.
 Two or more selected notes show a faint **selection box** behind them (`piano_roll/selection_box.rs`,
 in every tool, no outline): rounded out to whole bars, or tight around the notes when the box drag
 that made the selection was released with the precision modifier held (`MidiClip::tight_box`, the
-selected ids at that release; the box is tight only while it equals the selection, so a click,
-paste or duplicate gives a bar-rounded box again). It is at least 3 rows high.
+selected ids at that release; the box is tight only while it equals the selection, so
+paste, duplicate or a copy drag (new ids) gives a bar-rounded box again; arrow keys, or Ctrl+A
+over the same notes, keep it tight). It is at least 3 rows high.
 
 **The Recording track's source popup** (`ui/audio_input_ui.rs`, built from the shared `ui/input_source_ui.rs`, which the Bus window reuses): the left column, *Audio source*, is a
 tree in a 480 px scroll area: **Connected tracks** (the roped tracks; a new one comes from pulling a
