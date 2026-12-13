@@ -2,7 +2,8 @@
 
 Its oscillators and the one waveform list are `crates/chaos_osc`
 (`crates/chaos_osc/CLAUDE.md`); the panel is `src/ui/triadic_synth_ui.rs`;
-its presets are `assets/presets/` (see `docs/design-notes.md`, "20260922.
+it has no factory presets (deleted 2026-12-13 ahead of the parameter rework; the preset bar
+and a user's own presets work as for every instrument, `docs/design-notes.md`, "20260922.
 Preset management"). The design, from its record (plan A and later):
 
 - **A. Additive/Triadic Synth overhaul** — the bundled synth became a
@@ -25,8 +26,7 @@ Preset management"). The design, from its record (plan A and later):
   its own detuned modulator(s), so FM/AM stay harmonic, and a stacked
   source modulates as its one-voice self. One voice is bit-identical to
   before. Since
-  2026-10-16 (Bram, a listening build; no backward compatibility, the
-  no factory presets any more): unison is Osc 3's alone (Osc 1 and
+  2026-10-16 (Bram, a listening build; no backward compatibility): unison is Osc 3's alone (Osc 1 and
   2's unison params are gone, ids renumbered), every oscillator has a
   Freedom param, and the Waveform values index `chaos_osc::waveform`'s
   one list (T5, Bram's picks and order): Sine, Triangle, Block, Saw (the
@@ -357,9 +357,7 @@ Preset management"). The design, from its record (plan A and later):
   +12 dB, default -9; no panel control, the Generic tab and automation
   reach it) replaced the fixed -6 dB trim, slewed the same way: the
   default patch's C3-E3-G3-C4 chord at full velocity measures -10.7 LUFS
-  with peaks at -2.2 dBFS (`the_default_patch_s_chord_does_not_clip`), the
-  presets' phrase on it -15.0 LUFS; a three-oscillator patch at Levels
+  with peaks at -2.2 dBFS (`the_default_patch_s_chord_does_not_clip`); a three-oscillator patch at Levels
   0.6/0.45/0.35 -13.2 LUFS, peaks -2.4; three saws at full Level still go
-  over 0 dBFS (+6.8), which Output Gain or the Levels are there for. The
-  Output Gain defaults to -9. Every scenario
+  over 0 dBFS (+6.8), which Output Gain or the Levels are there for. Every scenario
   now differs from a build before this (the trim and the waveform gains).

@@ -427,8 +427,12 @@ pub(crate) fn step_preset(
 /// destination should stay put.
 pub(crate) fn user_preset_dir(plugin_id: &str) -> PathBuf {
     let short = plugin_id.rsplit('.').next().unwrap_or(plugin_id);
-    dirs::document_dir()
-        .or_else(dirs::home_dir)
+    // A test never lists or writes the user's own Documents: it gets the test's settings root.
+    #[cfg(test)]
+    let documents = crate::settings::settings_dir().map(|dir| dir.join("Documents"));
+    #[cfg(not(test))]
+    let documents = dirs::document_dir().or_else(dirs::home_dir);
+    documents
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Slimphonic")
         .join("Presets")
@@ -458,7 +462,7 @@ pub(crate) fn triadic_test_preset(dir: &test_tmp::TestDir, name: &str) -> PathBu
     dir.file(
         format!("{name}.triadic"),
         r#"{"format_version":1,"plugin_id":"com.slimphonic.triadic_synth",
-        "params":{"Osc 1 Level":0.4,"Filter Cutoff":800.0,"Release":900.0}}"#,
+        "params":{"Osc 1 Level":0.4,"Filter Cutoff":800.0,"Filter Resonance":30.0}}"#,
     )
 }
 
@@ -813,6 +817,11 @@ mod tests {
         let b = user_preset_dir("com.slimphonic.some_other_synth");
         assert_ne!(a, b, "each plugin's own User folder must not collide");
         assert_eq!(a.file_name().unwrap(), "User");
+        let real = dirs::document_dir().or_else(dirs::home_dir).unwrap();
+        assert!(
+            !a.starts_with(real),
+            "a test stays out of the user's Documents"
+        );
     }
 
     #[test]
