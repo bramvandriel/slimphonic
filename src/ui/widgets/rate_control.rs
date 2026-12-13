@@ -29,7 +29,7 @@ pub(crate) struct RateSpec {
     /// The label-and-knob column's width.
     pub(crate) column_width: f32,
     /// The small value line under the knob; without it the knob shows its
-    /// value only while dragged or hovered, as any knob does.
+    /// value only while dragged or scrolled, as any knob does.
     pub(crate) readout: bool,
     /// The knob drives a parameter (`KnobFace::parameter`): the Delay's Time, the Triadic
     /// Synth's LFO rate; not the LFO-macher's Rate, a clip setting.

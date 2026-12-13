@@ -248,15 +248,14 @@ fn delay_feedback_and_low_cut_share_one_row_with_feedback_on_one_line() {
         "one row"
     );
     assert_eq!(feedback.height(), delay.height(), "Feedback on one line");
-    // Tape: the other two columns stay where they were, Invert sits in Feedback's column.
+    // Tape: the other two columns stay where they were, Invert sits level with the knobs.
     for text in ["Delay", "Low cut"] {
         assert_eq!(label(&tape, text), label(&clean, text), "{text} in place");
     }
-    let invert = label(&tape, "Invert");
-    assert!(
-        (invert.center().x - feedback.center().x).abs() < 0.5,
-        "Invert in Feedback's column"
-    );
+    // The knob sits under its label: half a knob below the label's foot is above its centre.
+    let above_knob_centre = feedback.bottom() + KnobSize::L.px() / 2.0;
+    let invert = label(&tape, "Invert").center().y;
+    assert!((0.0..8.0).contains(&(invert - above_knob_centre)));
 }
 
 #[test]

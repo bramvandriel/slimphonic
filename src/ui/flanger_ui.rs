@@ -336,8 +336,15 @@ struct Placed {
 /// so a 1 % magnitude is the least that takes the new sign.
 fn feedback_cell(ui: &mut egui::Ui, c: &[effects::EffectControl], (salt, column): (usize, f32)) {
     let knob = |ui: &mut egui::Ui, salt: (usize, &str)| {
-        let format = PERCENT_FORMAT;
-        large_param_knob_in(ui, c, "Feedback", salt, format, FEEDBACK_HELP, column)
+        large_param_knob_in(
+            ui,
+            c,
+            "Feedback",
+            salt,
+            PERCENT_FORMAT,
+            FEEDBACK_HELP,
+            column,
+        )
     };
     let feedback = find(c, "Feedback").filter(|_| is_tape(c));
     let Some(feedback) = feedback else {
@@ -356,7 +363,8 @@ fn feedback_cell(ui: &mut egui::Ui, c: &[effects::EffectControl], (salt, column)
     let width = pill_width_tight(ui, &["Invert"]);
     let mut at = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(cell)
+            // The knob is the cell's last element: the pill sits on the knobs' centre line.
+            .max_rect(cell.with_min_y(cell.bottom() - KnobSize::L.px()))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     at.add_space((cell.width() - width) / 2.0);

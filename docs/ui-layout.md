@@ -1242,7 +1242,7 @@ as one undo step, a right-click resets both. **Tape** has no Feedback amount (it
 polarity): the Feedback knob's cell holds one Invert pill (lit while Feedback is negative; a click
 flips the sign, keeping the magnitude, from 0 setting -1 %, one undo step), the handle moves Delay
 only and a reset resets Delay only. **Sweep** (right, top): Free/Sync, Rate and Depth as large
-knobs (Rate without a value line under it, its value shows on hover and drag), Envelope (the Env
+knobs (Rate without a value line under it, its value shows while dragged or scrolled), Envelope (the Env
 parameter, -100..+100 %, how far the input's level pushes the sweep) and Env release (20 ms to 2 s,
 time taper) as label-left rows; in Tape they take the inactive look, since Tape's sweep ignores Env
 (`crates/flanger/src/sweep.rs`, `read_cell`). **Out** (under Sweep, as wide): Width and Mix; Sweep
