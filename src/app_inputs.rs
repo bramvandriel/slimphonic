@@ -3211,7 +3211,7 @@ pub(crate) mod take_tests {
             let issues = app
                 .save_project(crate::app_state::SaveTier::Manual)
                 .unwrap();
-            app.post_save_result(issues, crate::app_versions::PROJECT_SAVED);
+            app.post_save_result(issues, None);
             assert!(!temporary.exists());
             assert!(app.undo.undo_stack.is_empty() && app.undo.redo_stack.is_empty());
             assert!(app.status.text().unwrap().contains("Undo history cleared"));

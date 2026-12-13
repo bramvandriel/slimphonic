@@ -3,7 +3,6 @@
 
 use crate::app_state::{new_id, AutosaveState, SaveTier, Severity, StateOwner};
 use crate::app_undo::RemovedEffect;
-use crate::app_versions::PROJECT_SAVED;
 use crate::effects::SlotInput;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
@@ -2739,7 +2738,7 @@ impl SlimphonicApp {
     pub(crate) fn collect_samples(&mut self) {
         let before = std::mem::replace(&mut self.save.samples, project::SamplesChoice::Collect);
         match self.save_project(SaveTier::Manual) {
-            Ok(issues) => self.post_save_result(issues, PROJECT_SAVED),
+            Ok(issues) => self.post_save_result(issues, None),
             Err(e) => {
                 self.save.samples = before;
                 self.status.error(format!("Collect samples failed: {e}"));

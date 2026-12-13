@@ -381,8 +381,9 @@ fn save_version_names_the_version_its_save_wrote() {
         // A save's own notes (the save resets this flag itself) follow the sentence.
         app.save.history_cleared = true;
         app.post_saved(None, Some(&AfterSave::KeepVersion("mix".into())));
-        let text = app.status.text().unwrap();
-        assert!(text.starts_with("Saved version \"mix\"") && text.contains("Undo history cleared"));
+        let line =
+            "Saved version \"mix\". Undo history cleared: the recorded takes moved into the song";
+        assert_eq!(app.status.text(), Some(line));
     });
 }
 

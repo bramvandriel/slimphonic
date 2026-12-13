@@ -408,9 +408,6 @@ fn stamp(now: SystemTime) -> Result<String, String> {
     ))
 }
 
-/// An ordinary save's Status line.
-pub(crate) const PROJECT_SAVED: &str = "Project saved.";
-
 /// The name a save keeps its Manual version under: its `then` is a Save Version.
 pub(crate) fn keep_name(then: Option<&AfterSave>) -> Option<String> {
     match then {
@@ -475,6 +472,7 @@ impl SlimphonicApp {
     /// A manual Save keeps its result; an autosave does after 15 minutes of editing.
     /// A Save Version (`save.keep_next_version`) keeps the Manual version this save wrote.
     pub(crate) fn version_after_write(&mut self, tier: SaveTier) {
+        self.save.keep_error = None;
         let (why, keep) = match tier {
             SaveTier::Manual => (VersionWhy::Manual, self.save.keep_next_version.take()),
             _ if self.save.autosave.timed_version_due() => (VersionWhy::Timed, None),
@@ -498,10 +496,8 @@ impl SlimphonicApp {
         if let Some(error) = self.save.keep_error.take() {
             return self.status.error(error);
         }
-        let saved = keep_name(then).map_or(PROJECT_SAVED.to_string(), |name| {
-            format!("Saved version \"{name}\"")
-        });
-        self.post_save_result(issues, &saved);
+        let lead = keep_name(then).map(|name| format!("Saved version \"{name}\""));
+        self.post_save_result(issues, lead.as_deref());
     }
 
     /// The one keep path: makes the version folder `version` a kept one named `name` (its
