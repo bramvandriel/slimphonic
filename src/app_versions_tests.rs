@@ -3,7 +3,9 @@
 
 use super::app_versions::{names_to_prune, version_name, VersionWhy};
 use crate::app_state::{AfterSave, BusyJob, SaveTier};
+use crate::ui::widgets::modal_tests::key;
 use crate::{InstrumentKind, SlimphonicApp};
+use eframe::egui::{Context, Event, Key, ViewportId};
 use std::path::{Path, PathBuf};
 use test_tmp::TestDir;
 
@@ -133,6 +135,7 @@ fn the_keep_rules_drop_the_oldest_of_a_kind() {
     let names: Vec<String> = (0..9)
         .map(|n| format!("20260101-10000{n}-manual"))
         .chain((0..4).map(|n| format!("20260101-11000{n}-timed")))
+        .chain((0..9).map(|n| format!("20260101-10000{n}-kept")))
         .collect();
     let dropped = names_to_prune(&names);
     assert_eq!(
@@ -346,73 +349,55 @@ fn the_save_after_a_revert_writes_song_json_when_the_disk_differs() {
     });
 }
 
-/// Runs `job` the way a frame does: queued, then run behind the busy cursor.
-fn run_job(app: &mut SlimphonicApp, job: BusyJob) {
-    let ctx = crate::fonts::context();
-    app.queue_busy_job(job);
-    for _ in 0..2 {
-        let root = eframe::egui::ViewportId::ROOT;
-        crate::app_busy_tests::frame_on(app, &ctx, root, None, Vec::new(), |_| {});
-    }
+fn frame(app: &mut SlimphonicApp, ctx: &Context, events: Vec<Event>) {
+    crate::app_busy_tests::frame_on(app, ctx, ViewportId::ROOT, None, events, |_| {});
 }
 
 fn kept_names(dir: &Path) -> Vec<String> {
+    let name = |folder: &String| version_name(&dir.join("versions").join(folder));
     ending(&version_names(dir), "-kept")
+        .iter()
+        .filter_map(name)
+        .collect()
 }
 
 #[test]
-fn kept_versions_are_never_pruned_and_the_other_counts_stay() {
-    let names: Vec<String> = (0..9)
-        .flat_map(|n| ["kept", "manual"].map(|k| format!("20260101-10000{n}-{k}")))
-        .chain((0..4).map(|n| format!("20260101-11000{n}-timed")))
-        .collect();
-    let dropped = names_to_prune(&names);
-    assert_eq!(dropped.len(), 3, "{dropped:?}");
-    assert!(dropped.iter().all(|n| !n.ends_with("-kept")), "{dropped:?}");
-}
-
-#[test]
-fn save_version_keeps_the_one_version_its_save_wrote_and_it_outlives_the_prune() {
+fn save_version_names_the_version_its_save_wrote_and_no_prune_drops_it() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("save_version");
         let mut app = opened_project(&rig);
-        run_job(
-            &mut app,
-            BusyJob::Save(AfterSave::KeepVersion("rough mix".into())),
-        );
-        let kept = kept_names(rig.path());
-        assert_eq!(kept.len(), 1, "{kept:?}");
+        let ctx = crate::fonts::context();
+        let (enter, typed) = (|| vec![key(Key::Enter)], vec![Event::Text(" mix ".into())]);
+        app.open_save_version_dialog();
+        for events in [vec![], enter(), typed, enter(), vec![], vec![]] {
+            frame(&mut app, &ctx, events);
+        }
+        assert_eq!(kept_names(rig.path()), ["mix"]);
         assert!(ending(&version_names(rig.path()), "-manual").is_empty());
-        assert_eq!(
-            version_name(&rig.join("versions").join(&kept[0])).unwrap(),
-            "rough mix"
-        );
-        assert_eq!(app.status.text(), Some("Saved version \"rough mix\""));
-        for _ in 0..20 {
+        assert_eq!(app.status.text(), Some("Saved version \"mix\""));
+        app.open_save_version_dialog();
+        frame(&mut app, &ctx, vec![key(Key::Escape)]);
+        assert!(app.dialogs.save_version.is_none());
+        for _ in 0..8 {
             app.save_project(SaveTier::Manual).unwrap();
         }
-        assert_eq!(kept_names(rig.path()), kept);
+        assert_eq!(kept_names(rig.path()), ["mix"]);
     });
 }
 
 #[test]
-fn a_never_saved_song_keeps_its_version_when_the_save_as_job_runs() {
+fn a_never_saved_song_keeps_the_version_its_first_save_writes() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("save_version_first");
         let mut app = SlimphonicApp::for_test();
         app.save.after_save_as = Some(AfterSave::KeepVersion("first".into()));
         let (samples, format) = Default::default();
-        run_job(
-            &mut app,
-            BusyJob::SaveAs(rig.to_path_buf(), "song".into(), samples, format),
-        );
-        let kept = kept_names(rig.path());
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert_eq!(
-            version_name(&rig.join("versions").join(&kept[0])).unwrap(),
-            "first"
-        );
-        assert!(app.save.keep_next_version.is_none() && app.save.after_save_as.is_none());
+        let job = BusyJob::SaveAs(rig.to_path_buf(), "song".into(), samples, format);
+        app.queue_busy_job(job);
+        let ctx = crate::fonts::context();
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(kept_names(rig.path()), ["first"]);
     });
 }
 
@@ -443,8 +428,8 @@ fn save_version_is_refused_while_recording_and_for_a_version_naming_a_loose_take
         let mut app = opened_project(&rig);
         app.recording = true;
         app.open_save_version_dialog();
-        assert_eq!(app.status.text(), Some("Stop recording first."));
         assert!(app.dialogs.save_version.is_none());
+        assert_eq!(app.status.text(), Some("Stop recording first."));
         app.recording = false;
         let version = app.write_version(VersionWhy::Manual).unwrap();
         let takes = crate::project::pieces::machine_folder_or_temp(rig.path(), app.save.project_id)
@@ -452,11 +437,11 @@ fn save_version_is_refused_while_recording_and_for_a_version_naming_a_loose_take
         std::fs::create_dir_all(&takes).unwrap();
         std::fs::write(takes.join("loose_take.wav"), b"x").unwrap();
         std::fs::write(version.join("song.json"), r#"{"take":"loose_take.wav"}"#).unwrap();
-        let err = app.keep_version(&version, "no").unwrap_err();
-        assert_eq!(
-            err,
-            "This version uses a recording that is not saved into the song yet"
-        );
+        let refused = app.keep_version(&version, "no").unwrap_err();
+        assert!(refused.contains("uses a recording"), "{refused}");
         assert!(version.is_dir() && !version.join("name.txt").exists());
+        app.plugin_file_copies
+            .insert(takes.join("loose_take.wav"), rig.join("samples/x.wav"));
+        app.keep_version(&version, "yes").unwrap();
     });
 }

@@ -492,7 +492,7 @@ pub(crate) fn read_saved_state(
         Err(_) if matches!(source, PluginSource::Ladspa { .. }) && path.is_file() => None,
         Err(why) => {
             warnings.push(format!(
-                "{owner}'s saved state file {} is missing or unreadable ({why}); loaded its saved parameter values (File > Revert to… has earlier copies)",
+                "{owner}'s saved state file {} is missing or unreadable ({why}); loaded its saved parameter values (File > Versions… has earlier copies)",
                 path.display()
             ));
             None

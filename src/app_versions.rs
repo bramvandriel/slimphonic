@@ -1,5 +1,5 @@
 //! Versions on disk: the project folder keeps the state it had when opened, after each manual
-//! Save and every 15 minutes of editing, ten in all, and File > Revert to... brings one back.
+//! Save and every 15 minutes of editing, ten in all, and File > Versions… brings one back.
 //! A version is a copy of the song's piece files and note files under `<home>/versions/`;
 //! the write-once state and sample files stay where they are, and a version names them through
 //! its pieces: a state file goes only when neither the song nor any version names it. The hooks run inside `save_project`; the scheduler is
@@ -56,7 +56,7 @@ impl VersionWhy {
             VersionWhy::Opened => "Opened",
             VersionWhy::Manual => "Saved",
             VersionWhy::Timed => "Autosave",
-            VersionWhy::Kept => "Kept",
+            VersionWhy::Kept => "Saved",
         }
     }
 }
@@ -477,14 +477,31 @@ impl SlimphonicApp {
             _ if self.save.autosave.timed_version_due() => (VersionWhy::Timed, None),
             _ => return,
         };
-        let written = self.write_version(why);
         let Some(name) = keep else {
-            return Self::report_version(written);
+            return Self::report_version(self.write_version(why));
         };
-        match written.and_then(|path| self.keep_version(&path, &name)) {
+        // Pruned after the rename, so the kept one no longer counts as manual.
+        let dir = self.save.home.dir().to_path_buf();
+        let kept = free_stamp(&dir.join(VERSIONS_DIR), why)
+            .and_then(|stamp| self.write_version_unpruned(why, &stamp))
+            .and_then(|path| self.keep_version(&path, &name));
+        prune(&dir);
+        match kept {
             Ok(_) => self.status.info(format!("Saved version \"{name}\"")),
             Err(message) => self.status.error(message),
         }
+    }
+
+    /// A Save Version's own Status line stands unless the save has more to say.
+    pub(crate) fn keep_line_stands(
+        &self,
+        then: Option<&AfterSave>,
+        issues: &Option<String>,
+    ) -> bool {
+        matches!(then, Some(AfterSave::KeepVersion(_)))
+            && issues.is_none()
+            && self.save.left_outside == 0
+            && !self.save.history_cleared
     }
 
     /// The one keep path: makes the version folder `version` a kept one named `name` (its
@@ -499,6 +516,8 @@ impl SlimphonicApp {
             .flatten()
             .flatten()
             .map(|entry| entry.path())
+            // Copied into the song by this save, which deletes it next (`retire_copied_takes`).
+            .filter(|take| !self.plugin_file_copies.contains_key(take))
             .collect();
         if !without_files_named_in(version, &song_dir, loose.clone())
             .is_ok_and(|rest| rest.len() == loose.len())
@@ -548,8 +567,9 @@ impl SlimphonicApp {
                             .char_limit(NAME_MAX_CHARS),
                     )
                 });
-                field.request_focus();
+                // Read before the focus is asked for again: that would undo the lost focus.
                 entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                field.request_focus();
             },
         );
         let trimmed = name.trim().to_string();
@@ -571,7 +591,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// File > Revert to...: refuses a version that cannot be read, else keeps the current state as
+    /// File > Versions…: refuses a version that cannot be read, else keeps the current state as
     /// a manual version, puts `version`'s pieces and note files over the folder (the state files
     /// they name are already there) and reopens it.
     pub(crate) fn revert_to(&mut self, version: &Version) -> Result<(), String> {

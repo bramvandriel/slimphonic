@@ -40,8 +40,7 @@ impl SlimphonicApp {
                 let saved = self.save_project(SaveTier::Manual);
                 self.save.keep_next_version = None;
                 match saved {
-                    // The keep wrote its own Status line.
-                    Ok(None) if matches!(then, AfterSave::KeepVersion(_)) => {}
+                    Ok(issues) if self.keep_line_stands(Some(&then), &issues) => {}
                     Ok(issues)
                         if matches!(then, AfterSave::Nothing | AfterSave::KeepVersion(_)) =>
                     {
@@ -66,7 +65,7 @@ impl SlimphonicApp {
                 match (saved, then) {
                     (Ok(_), Some(AfterSave::Quit)) => self.quit_now(ctx),
                     (Ok(_), Some(AfterSave::NewProject)) => self.start_blank_project(),
-                    (Ok(None), Some(AfterSave::KeepVersion(_))) => {}
+                    (Ok(issues), then) if self.keep_line_stands(then.as_ref(), &issues) => {}
                     (Ok(issues), _) => self.post_save_result(issues),
                     (Err(e), _) => self.status.error(format!("Save failed: {e}")),
                 }

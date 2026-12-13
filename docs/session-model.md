@@ -2305,7 +2305,7 @@ every state file; a deleted track's state files go by the same rule). Save As do
 cleared by New and Open; nothing is written while the folder has no `project.json`), a `-manual`
 one after each Manual save, and a `-timed` one after a Full or Model write once 15 minutes of
 editing have passed since the last version (`editing_secs`, counted as the cap counts). At most
-3 timed and 7 opened plus manual stay, oldest of a kind first. File > Revert to… (disabled with
+3 timed and 7 opened plus manual stay, oldest of a kind first. File > Versions… (disabled with
 "No versions yet") lists them newest first as "Opened 14:02", "Saved 14:30", "Autosave 14:45";
 picking one first reads and checks the version as an open does (`read_project_dir`): one this
 build cannot open is refused ("Revert failed: this version cannot be opened by this build of
