@@ -62,6 +62,12 @@ pub(super) fn compute_latency_compensation_with_returns(
     compensation
 }
 
+/// Whether the edge `src` -> `dst` runs forward in the processing order: `dst` renders after
+/// `src`, so it reads `src`'s audio this block. `pos[i]` is track `i`'s place in that order.
+pub(super) fn is_forward_edge(pos: &[usize], src: usize, dst: usize) -> bool {
+    pos[src] < pos[dst]
+}
+
 /// Allocation-free form used per block: the three output slices are
 /// caller-owned and pre-sized; the first two must be zero-filled. Returns
 /// how late the latest path arrives at master.
@@ -119,6 +125,8 @@ pub(super) fn compute_latency_compensation_into(
         effective_latency[i] = own_latency[i]
             .saturating_add(incoming_max_latency[i])
             .saturating_add(sidechain_wait[i]);
+        // This still counts a loop's back edge (old behaviour, pinned by the golden digests);
+        // the waits in `render_track` do not.
         for j in audible(i).chain(returns_to[i]) {
             incoming_max_latency[j] = incoming_max_latency[j].max(effective_latency[i]);
         }

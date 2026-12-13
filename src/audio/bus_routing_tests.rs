@@ -640,8 +640,10 @@ fn input_stage_tap(
     (track, harness, tap)
 }
 
-/// One impulse (1.0 on both channels) on the first frame it renders.
+/// One impulse (1.0 on both channels) on the first frame it renders, or `delay` frames later
+/// (an instrument that is late by that much and reports it).
 struct ImpulseInstrument {
+    delay: usize,
     fired: bool,
 }
 impl Instrument for ImpulseInstrument {
@@ -656,11 +658,17 @@ impl Instrument for ImpulseInstrument {
         gain_r: f32,
         _transport: &crate::instrument::TransportInfo,
     ) {
-        if !self.fired {
-            output[0] += gain_l;
-            output[1] += gain_r;
-            self.fired = true;
+        let frames = output.len() / 2;
+        if self.fired {
+            return;
         }
+        if self.delay >= frames {
+            self.delay -= frames;
+            return;
+        }
+        output[2 * self.delay] += gain_l;
+        output[2 * self.delay + 1] += gain_r;
+        self.fired = true;
     }
     fn reset(&mut self) {}
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -711,7 +719,10 @@ fn latency_slot_wide(latency: u32, channels: usize) -> Arc<crate::effects::Effec
 /// by) `latency` frames.
 fn impulse_track(id: u64, latency: u32) -> Arc<TrackHandle> {
     let track = TrackHandle::new(id);
-    track.set_instrument(Some(Box::new(ImpulseInstrument { fired: false })));
+    track.set_instrument(Some(Box::new(ImpulseInstrument {
+        delay: 0,
+        fired: false,
+    })));
     track.set_output_gain(100.0);
     track.set_pan(50.0);
     if latency > 0 {

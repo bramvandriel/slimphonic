@@ -473,12 +473,22 @@ fn a_track_feeding_a_bus_and_master_is_not_delayed_on_its_direct_path() {
 }
 
 /// A late source (1) cabled into a track with a sound of its own (2), and a third track (3):
-/// each plays its impulse alone and all reach Master at the source's latency, the receiver's own
-/// sound waiting for the cable. Past the delay line's capacity the wait is clamped and counted.
+/// each plays its impulse alone and all reach Master at the source's latency plus the receiver's
+/// instrument latency, the receiver's own sound waiting for the cable and the cabled-in sound for
+/// the instrument. Past the delay line's capacity the wait is clamped and counted.
 #[test]
 fn a_track_receiving_audible_sound_from_a_late_track_waits_with_its_own_sound() {
     use crate::audio::stereo_delay::MAX_ALIGN_FRAMES;
-    for (latency, channels) in [(64, 2), (5120, 2), (64, 1), (5120, 1), (20_000, 2)] {
+    for (latency, channels, instrument) in [
+        (64, 2, 0),
+        (5120, 2, 0),
+        (64, 1, 0),
+        (5120, 1, 0),
+        (20_000, 2, 0),
+        (64, 2, 256),
+        (5120, 2, 256),
+        (256, 2, 256),
+    ] {
         let mut arrivals = Vec::new();
         for audible in 1..=3u64 {
             let source = impulse_track(1, 0);
@@ -486,6 +496,10 @@ fn a_track_receiving_audible_sound_from_a_late_track_waits_with_its_own_sound() 
                 .effects
                 .edit(|slots| slots.push(latency_slot_wide(latency, channels)));
             let receiver = impulse_track(2, 0);
+            receiver.set_instrument(Some(Box::new(ImpulseInstrument {
+                delay: instrument as usize,
+                fired: false,
+            })));
             let third = impulse_track(3, 0);
             source.set_route_targets(vec![(receiver.clone(), 100.0)]);
             source.set_routes_to_master(false);
@@ -496,9 +510,13 @@ fn a_track_receiving_audible_sound_from_a_late_track_waits_with_its_own_sound() 
             if audible != 2 {
                 receiver.set_instrument(None);
             }
+            // After the install above, which resets it: the receiver's plugin reports it.
+            receiver
+                .instrument_latency
+                .store(instrument, Ordering::Relaxed);
             let harness =
                 MixHarness::with_channels(vec![source, receiver.clone(), third], channels);
-            let out = harness.render_frames(latency as usize + 256);
+            let out = harness.render_frames((latency + instrument) as usize + 256);
             arrivals.push(out.chunks(channels).position(|f| f[0].abs() > 1e-6));
             let counted = receiver
                 .effects
@@ -513,8 +531,8 @@ fn a_track_receiving_audible_sound_from_a_late_track_waits_with_its_own_sound() 
         if latency as usize <= MAX_ALIGN_FRAMES {
             assert_eq!(
                 arrivals,
-                vec![Some(latency as usize); 3],
-                "latency {latency}, {channels} channels: source, receiver's own sound, third"
+                vec![Some((latency + instrument) as usize); 3],
+                "latency {latency}, instrument {instrument}, {channels} channels: source, receiver's own sound, third"
             );
         }
     }
@@ -548,4 +566,23 @@ fn a_dry_frozen_receiver_waits_for_a_late_source_like_its_live_sound() {
         Some(64),
         "the file starts when the source's latency has passed"
     );
+}
+
+/// A cable that closes a loop carries no audio (its target renders first), so the target's own
+/// sound does not wait for it.
+#[test]
+fn a_cable_closing_a_loop_does_not_make_its_target_wait() {
+    let arrival = |back_edge: bool| {
+        let first = impulse_track(1, 0);
+        let late = impulse_track(2, 256);
+        late.set_muted(true);
+        first.set_route_targets(vec![(late.clone(), 100.0)]);
+        if back_edge {
+            late.set_route_targets(vec![(first.clone(), 100.0)]);
+        }
+        late.set_routes_to_master(false);
+        let harness = MixHarness::new(vec![first, late]);
+        impulse_frames(&harness.render_frames(512))
+    };
+    assert_eq!(arrival(true), arrival(false));
 }

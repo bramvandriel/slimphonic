@@ -3,6 +3,27 @@
 use super::*;
 use crate::note_log::{TapEvent, TapKind};
 
+/// Delays `buffer` by `frames` through one of the track's preallocated alignment delays. A
+/// wait past the delay's capacity is clamped and counted in `sidechain_misaligned_blocks`,
+/// which counts any alignment wait that had to be clamped (the GUI does not read it).
+fn align_wait(
+    track: &TrackHandle,
+    delay: &Mutex<stereo_delay::StereoDelay>,
+    buffer: &mut [f32],
+    channels: usize,
+    frames: usize,
+) {
+    if frames > stereo_delay::MAX_ALIGN_FRAMES {
+        track
+            .effects
+            .sidechain_misaligned_blocks
+            .fetch_add(1, Ordering::Relaxed);
+    }
+    if let Ok(mut wait) = delay.try_lock_ignore_poison() {
+        wait.process(buffer, channels, frames);
+    }
+}
+
 /// Grid assist's rule for this block: the published division and swing with the block's meter
 /// and cycle, read here once on the callback. None while stopped (a count-in included) or
 /// rendering, and while Grid assist is off.
@@ -1078,7 +1099,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         received.resize(track_scratch.len(), 0.0);
         for &(src, g) in ctx.in_edges[i].iter() {
             let source = &tracks[src];
-            if ctx.pos[src] >= ctx.pos[i] {
+            if !is_forward_edge(ctx.pos, src, i) {
                 continue;
             }
             source.output.read(ctx.block_serial, dropouts, |out| {
@@ -1095,17 +1116,36 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         // part out of `track_scratch` before this delay. A return edge alone (an Input Bus)
         // carries no audio here, and its hardware input already arrives late by the round trip,
         // so waiting again would delay it twice.
-        let wanted = ctx.incoming_max_latency[i] as usize;
-        if wanted > 0 && ctx.in_edges[i].iter().any(|&(_, g)| g > 0.0) {
-            if wanted > crate::audio::stereo_delay::MAX_ALIGN_FRAMES {
-                track
-                    .effects
-                    .sidechain_misaligned_blocks
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            if let Ok(mut wait) = track.own_sound_wait.try_lock_ignore_poison() {
-                wait.process(track_scratch, out_channels, wanted);
-            }
+        // The model is serial (own latency, then the incoming): the cabled-in sum in turn
+        // waits for the instrument's latency, so both reach the chain `instrument + incoming`
+        // late, as `input_late` says. A dry-frozen file has no instrument latency.
+        // What really arrives: audible cables that run forward (a cable closing a loop is
+        // skipped above). `effective_latency` is final once `plan_routing` has run.
+        let forward_audible = || {
+            ctx.in_edges[i]
+                .iter()
+                .filter(|&&(src, g)| g > 0.0 && is_forward_edge(ctx.pos, src, i))
+                .map(|&(src, _)| ctx.effective_latency[src] as usize)
+        };
+        let incoming = forward_audible().max().unwrap_or(0);
+        if incoming > 0 {
+            align_wait(
+                track,
+                &track.own_sound_wait,
+                track_scratch,
+                out_channels,
+                incoming,
+            );
+        }
+        let instrument = track.instrument_latency_in_use() as usize;
+        if instrument > 0 && forward_audible().next().is_some() {
+            align_wait(
+                track,
+                &track.received_wait,
+                received,
+                out_channels,
+                instrument,
+            );
         }
         for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
             *d += *s;
