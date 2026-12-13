@@ -1542,21 +1542,22 @@ fn a_package_carries_its_kept_versions_and_the_state_they_name_but_no_automatic_
                 piece["manifest"][&state] = "ab".repeat(32).into();
                 std::fs::write(file, piece.to_string()).unwrap();
             };
-            let mut made = |why| app.write_version(why).unwrap();
-            let (kept, automatic) = (made(VersionWhy::Manual), made(VersionWhy::Timed));
+            let kept = app.write_version(VersionWhy::Manual).unwrap();
+            let automatic = app.write_version(VersionWhy::Timed).unwrap();
+            let automatic = automatic
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
             name_it(&kept);
-            let kept = app.keep_version(&kept, "mix", true).unwrap();
+            app.keep_version(&kept, "mix", true).unwrap();
             if song_names_it_too {
                 name_it(&working);
             }
             app.pack_working_folder(&mut LoadWarnings::default())
                 .expect("a state file both name is listed once");
-            let names = names_in(&package);
-            let inside = |file: &str| format!("versions/{}/{file}", folder_name(&kept));
-            assert!(names.contains(&inside("name.txt")), "{names:?}");
-            assert!(names.contains(&format!("master/{state}")), "{names:?}");
-            assert!(!names.iter().any(|n| n.contains(&folder_name(&automatic))));
-
+            assert!(!names_in(&package).iter().any(|n| n.contains(&automatic)));
+            // `name.txt` and the state file came back: the label, and nothing reported missing.
             app.release_working_folder();
             let mut reopened = SlimphonicApp::for_test();
             reopened.open_path(package).expect("open");
@@ -1566,8 +1567,4 @@ fn a_package_carries_its_kept_versions_and_the_state_they_name_but_no_automatic_
             assert_eq!(reopened.status.text(), Some("Reverted to mix"));
         });
     }
-}
-
-fn folder_name(version: &Path) -> String {
-    version.file_name().unwrap().to_string_lossy().into_owned()
 }
