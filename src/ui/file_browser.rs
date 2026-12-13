@@ -426,15 +426,14 @@ impl SlimphonicApp {
                 .map(crate::app_clips::LoadedClip::new);
         }
 
-        if self.browser_active {
-            crate::ui::widgets::keyboard_frame(ui, browser_panel_response.response.rect);
-        }
-
         // A click inside the Browser activates it, elsewhere deactivates
         // it; read one frame behind, which is never visible for the bug
         // this fixes.
         if ctx.input(|i| i.pointer.any_click()) {
             self.browser_active = browser_panel_response.response.contains_pointer();
+        }
+        if self.browser_active {
+            crate::ui::widgets::keyboard_frame(ui, browser_panel_response.response.rect);
         }
     }
 
