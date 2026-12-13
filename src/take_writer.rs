@@ -566,7 +566,7 @@ pub(crate) fn next_take_number(
     track_name: &str,
     day: &str,
 ) -> u32 {
-    // A take's sample is named after its file, so the count looks for the file's stem.
+    // A take's sample is named after its file, so the scan looks for the file's stem.
     let prefix = format!("{} take {day} ", crate::names::file_stem(track_name));
     existing_names
         .filter_map(|n| {
@@ -580,29 +580,17 @@ pub(crate) fn next_take_number(
         .map_or(1, |highest| highest + 1)
 }
 
-/// Defends `next_take_number`'s guess against ever silently overwriting
-/// a real, existing take file: keeps incrementing `take_number` while
-/// the filename it would produce already exists (per `exists`, real
-/// caller: `Path::exists`), stopping at the first genuinely free one.
-/// This is deliberately a second, independent check rather than trusting
-/// the sample-library scan alone -- that scan undercounts (and silently
-/// did, until a real bug was found and fixed) whenever a take's stored
-/// display name doesn't actually start with `track_name` for any reason
-/// (a stale/mismatched name, a manual rename, a future bug like this
-/// one), and a `TakeWriter` opening an already-used path truncates and
-/// overwrites it outright -- the actual audio of an earlier take,
-/// destroyed, with the running app still showing/playing whatever was
-/// decoded into memory before the overwrite. Checking the real
-/// filesystem state directly, right before creating the file, is what
-/// actually rules that out, independent of whatever the counting
-/// heuristic above got right or wrong.
+/// Defends `next_take_number`'s guess: increments `take_number` while the file name it would
+/// give already exists (`exists`), since a `TakeWriter` opening a used path truncates it. The
+/// library scan misses a take whose library entry was deleted or whose display name lost its
+/// leading digits (`sample_display_name`), so only the file system rules an overwrite out.
 pub(crate) fn first_unused_take_number(
     mut take_number: u32,
     track_name: &str,
-    date: &str,
+    day: &str,
     exists: impl Fn(&str) -> bool,
 ) -> u32 {
-    while exists(&take_file_name(track_name, take_number, date)) {
+    while exists(&take_file_name(track_name, take_number, day)) {
         take_number += 1;
     }
     take_number
@@ -610,18 +598,17 @@ pub(crate) fn first_unused_take_number(
 
 /// A date ("2026-09-19"), no time-of-day component. No `chrono`/`time` crate, matching this
 /// project's existing convention for the odd timestamp (`main.rs::timestamp_str`'s own
-/// comment) -- a small civil-calendar conversion is simpler than a new dependency. UTC, not
-/// local time: there's no tz database here either.
+/// comment) -- a small civil-calendar conversion is simpler than a new dependency. UTC.
 pub(crate) fn format_date(unix_secs: u64) -> String {
     let days = (unix_secs / 86_400) as i64;
     let (y, mo, d) = civil_from_days(days);
     format!("{y:04}-{mo:02}-{d:02}")
 }
 
-/// The day in a take's file name ("261207", UTC), the same calendar as `format_date`.
-pub(crate) fn take_day(unix_secs: u64) -> String {
-    let (y, mo, d) = civil_from_days((unix_secs / 86_400) as i64);
-    format!("{:02}{mo:02}{d:02}", y % 100)
+/// The day in a take's file name ("261207") from a (year, month, day) on the local clock
+/// (`project::pieces::today`), so a take is named by the date the user sees.
+pub(crate) fn take_day((year, month, day): (i32, u32, u32)) -> String {
+    format!("{:02}{month:02}{day:02}", year % 100)
 }
 
 /// "2026-11-08 14:03:09" (UTC), for names that must sort and stay unique within a day.
@@ -1056,10 +1043,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn take_day_is_the_utc_day_as_yymmdd() {
-        assert_eq!(take_day(0), "700101");
-        assert_eq!(take_day(946_684_800), "000101");
-        assert_eq!(take_day(1_789_852_445), "260919");
+    fn take_day_is_yymmdd() {
+        assert_eq!(take_day((2026, 12, 7)), "261207");
+        assert_eq!(take_day((2000, 1, 1)), "000101");
     }
 
     #[test]
@@ -1076,12 +1062,12 @@ pub(crate) mod tests {
     fn next_take_number_is_the_days_highest_for_the_track_plus_one() {
         let existing = [
             "Vox take 261207 01",
-            "Vox take 261207 03b",
+            "Vox take 261207 05b",
             "Vox take 261206 07",
             "Bass take 261207 09",
             "Other clip",
         ];
-        assert_eq!(next_take_number(existing.iter(), "Vox", "261207"), 4);
+        assert_eq!(next_take_number(existing.iter(), "Vox", "261207"), 6);
         assert_eq!(
             next_take_number(std::iter::empty::<&str>(), "Vox", "261207"),
             1
@@ -1089,35 +1075,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn first_unused_take_number_passes_through_when_nothing_collides() {
-        assert_eq!(
-            first_unused_take_number(1, "M4_1", "2026-09-19", |_| false),
-            1
-        );
-    }
-
-    #[test]
-    fn first_unused_take_number_skips_past_a_file_that_already_exists() {
-        // The exact failure mode this defends: `next_take_number`'s own
-        // count says "1" (undercounted, for whatever reason), but a file
-        // for take 1 on this date already exists -- it must never be
-        // silently overwritten.
-        let taken = take_file_name("M4_1", 1, "2026-09-19");
-        assert_eq!(
-            first_unused_take_number(1, "M4_1", "2026-09-19", |name| name == taken),
-            2
-        );
-    }
-
-    #[test]
-    fn first_unused_take_number_skips_every_consecutive_collision() {
-        let taken: std::collections::HashSet<String> = (1..=3)
-            .map(|n| take_file_name("Record", n, "2026-09-19"))
-            .collect();
-        assert_eq!(
-            first_unused_take_number(1, "Record", "2026-09-19", |name| taken.contains(name)),
-            4
-        );
+    fn first_unused_take_number_skips_every_existing_file() {
+        for (taken, want) in [(0, 1), (1, 2), (3, 4)] {
+            let names: std::collections::HashSet<String> = (1..=taken)
+                .map(|n| take_file_name("Vox", n, "261207"))
+                .collect();
+            assert_eq!(
+                first_unused_take_number(1, "Vox", "261207", |n| names.contains(n)),
+                want
+            );
+        }
     }
 }
 

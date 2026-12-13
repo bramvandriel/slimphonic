@@ -46,7 +46,7 @@ pub(crate) fn sample_display_name(path: &Path) -> String {
         .unwrap_or_default();
     // Digits only, never letters: `is_alphanumeric()` here was the bug --
     // it stripped a real, meaningful leading word too (a take named
-    // "M4_1 take 1 (...)" lost "M4" and came out "_1 take 1 (...)",
+    // "M4_1 take 261207 01" lost "M4" and came out "_1 take 261207 01",
     // exactly like a Freesound-style numeric id prefix would strip
     // "265998" but must never touch "bootstrap193").
     let stripped = file_name.trim_start_matches(|c: char| {
@@ -373,33 +373,30 @@ impl SlimphonicApp {
         result
     }
 
-    /// Renames every clip of a Browser group (names equal up to a final letter) to `desired`
-    /// plus its own letter, as one undo step. An empty name or one that changes nothing does
-    /// nothing; if any clip would be refused, none is renamed.
-    pub(crate) fn rename_sample_group(&mut self, ids: &[u64], desired: &str) -> Result<(), ()> {
+    /// Renames every clip grouped under `stem` (`names::letter_group`) to `desired` plus its own
+    /// letter, as one undo step. Empty or unchanged does nothing; refused, renaming none, when
+    /// any new name is taken.
+    pub(crate) fn rename_sample_group(&mut self, stem: &str, desired: &str) -> Result<(), ()> {
         let desired = desired.trim();
-        if desired.is_empty() {
+        if desired.is_empty() || desired == stem {
             return Ok(());
         }
         let lib = &self.sample_library;
-        let renamed: Vec<(usize, String)> = lib
+        let renamed: Vec<(u64, String)> = lib
             .iter()
-            .enumerate()
-            .filter(|(_, c)| ids.contains(&c.id))
-            .map(|(i, c)| (i, format!("{desired}{}", &c.name[c.name.len() - 1..])))
-            .filter(|(i, new)| *new != lib[*i].name)
-            .map(|(i, new)| {
-                make_unique_name(&new, |n| {
-                    lib.iter().enumerate().any(|(j, c)| j != i && c.name == n)
-                })
-                .map(|new| (i, new))
-            })
-            .collect::<Option<_>>()
-            .ok_or(())?;
-        if !renamed.is_empty() {
-            self.push_app_undo();
-            for (i, new) in renamed {
-                self.sample_library[i].name = new;
+            .filter(|c| crate::names::letter_group(&c.name) == Some(stem))
+            .map(|c| (c.id, format!("{desired}{}", &c.name[stem.len()..])))
+            .collect();
+        if renamed
+            .iter()
+            .any(|(_, n)| lib.iter().any(|c| &c.name == n))
+        {
+            return Err(());
+        }
+        self.push_app_undo();
+        for (id, new) in renamed {
+            if let Some(clip) = self.sample_library.iter_mut().find(|c| c.id == id) {
+                clip.name = new;
             }
         }
         Ok(())
@@ -1232,12 +1229,12 @@ mod sample_display_name_tests {
     #[test]
     pub(crate) fn a_recorded_takes_device_name_prefix_survives() {
         // The exact bug report: a Recording track named "M4_1" produced
-        // a take file "M4_1 take 1 (2026-09-19).wav", and the old
+        // a take file "M4_1 take 261207 01.wav", and the old
         // alphanumeric-strip predicate ate "M4", leaving "_1 take 1
         // (2026-09-19)".
         assert_eq!(
-            sample_display_name(Path::new("M4_1 take 1 (2026-09-19).wav")),
-            "M4_1 take 1 (2026-09-19)"
+            sample_display_name(Path::new("M4_1 take 261207 01.wav")),
+            "M4_1 take 261207 01"
         );
     }
 

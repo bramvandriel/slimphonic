@@ -1331,26 +1331,21 @@ impl SlimphonicApp {
         .join("takes");
         let _ = std::fs::create_dir_all(&dir);
         let samples = crate::project::samples_dir(self.save.home.dir());
-        let date = take_writer::take_day(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        );
+        let day = take_writer::take_day(crate::project::pieces::today());
         let take_number = take_writer::next_take_number(
             self.sample_library.iter().map(|c| c.name.as_str()),
             &track_name,
-            &date,
+            &day,
         );
         // A second, independent guard against ever overwriting a real
         // earlier take -- see `first_unused_take_number`'s own doc
-        // comment for why the sample-library count above isn't trusted
+        // comment for why the sample-library scan above isn't trusted
         // alone.
         let take_number =
-            take_writer::first_unused_take_number(take_number, &track_name, &date, |name| {
+            take_writer::first_unused_take_number(take_number, &track_name, &day, |name| {
                 dir.join(name).exists() || finished_take_exists(&samples, name)
             });
-        let path = dir.join(take_writer::take_file_name(&track_name, take_number, &date));
+        let path = dir.join(take_writer::take_file_name(&track_name, take_number, &day));
 
         // A block the capture had in flight when the previous take
         // stopped can still sit in the ring; it isn't part of this take.

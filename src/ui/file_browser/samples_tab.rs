@@ -388,8 +388,10 @@ impl SlimphonicApp {
                 ui.add_sized([ui.available_width(), 20.0], edit)
             });
             if let RenameEvent::Confirmed(desired) = event {
-                let _ = self.rename_sample_group(members, &desired);
-                self.renames.sample_group_rename.finish();
+                // A refused name leaves the field open for a correction.
+                if self.rename_sample_group(stem, &desired).is_ok() {
+                    self.renames.sample_group_rename.finish();
+                }
             }
         } else {
             let response = ui

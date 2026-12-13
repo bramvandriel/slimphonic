@@ -294,6 +294,10 @@ fn renaming_a_group_renames_every_clip_keeping_its_letter_in_one_undo_step() {
     assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Z 09"));
     app.undo();
     assert_eq!(names(&app), ["A 01a", "A 01b", "B"]);
+    // A taken name renames none: a suffix would break the letter off the name.
+    app.sample_library[2].name = "B 02a".into();
+    assert!(app.rename_sample_group("A 01", "B 02").is_err());
+    assert_eq!(names(&app), ["A 01a", "A 01b", "B 02a"]);
     paths.iter().for_each(|p| {
         let _ = std::fs::remove_file(p);
     });
