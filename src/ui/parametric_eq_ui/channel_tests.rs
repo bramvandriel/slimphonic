@@ -254,6 +254,9 @@ fn each_layout_pill_resets_the_bands_to_its_table_and_lights_alone() {
         }
         assert_eq!(lit_layout(&controls), Some(i), "{label}");
     }
+    // Back on Stereo after the three others: every Q, Slope and Gain is the default again.
+    click_pill(&ctx, &controls, &mut undo, "Stereo");
+    assert_eq!(all_values(&controls), all_values(&probe_controls()));
 }
 
 #[test]
@@ -269,15 +272,6 @@ fn a_layout_click_after_edits_resets_them_and_one_undo_restores_them() {
     assert_eq!(band_control(&controls, 1, SLOT_FREQ).value.get(), 150.0);
     assert!(undo.undo(&controls, None));
     assert_eq!(all_values(&controls), edited);
-}
-
-#[test]
-fn the_stereo_layout_on_a_fresh_eq_changes_no_parameter() {
-    let ctx = crate::fonts::context();
-    let controls = probe_controls();
-    let fresh = all_values(&controls);
-    click_pill(&ctx, &controls, &mut bound_undo(&controls), "Stereo");
-    assert_eq!(all_values(&controls), fresh);
 }
 
 #[test]

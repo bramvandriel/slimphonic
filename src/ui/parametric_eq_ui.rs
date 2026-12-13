@@ -21,8 +21,8 @@ use super::panel_probe::{probe_controls_from, PerScale};
 use super::widgets::db_format;
 use super::widgets::{
     button_pill, drag_axis_value, heat_color, knob_column, knob_control_ui,
-    knob_control_ui_in_range, labeled_knob_control_sized, pill_width_padded, pill_width_tight,
-    widget_state_scope, KnobFormat, KnobSize, WidgetState, BLOCK_GAP,
+    knob_control_ui_in_range, labeled_knob_control_sized, pill_row, pill_width_padded,
+    pill_width_tight, widget_state_scope, KnobFormat, KnobSize, WidgetState, BLOCK_GAP,
 };
 use crate::spectrum::{BandAnalysis, SPECTRUM_LOW_FFT_SIZE};
 
@@ -963,8 +963,8 @@ pub(crate) fn draw_panel(
 }
 
 /// How a layout differs from the plugin's default band: a kind ready on the band (switched on
-/// or off) at a frequency, with that kind's default Q and slope. An Off band keeps no kind in
-/// its Type; the kind is only implied by its Freq, Q and Slope, which the Type menu leaves.
+/// or off) at a frequency, with that kind's default Q and slope. An Off band stores no kind:
+/// only its Freq, Q and Slope are preset, and the Type menu or knob decides what it becomes.
 #[derive(Clone, Copy)]
 struct Swap(FilterKind, bool, f32);
 
@@ -980,39 +980,15 @@ type Layout = (&'static str, [f32; BAND_COUNT], [Option<Swap>; BAND_COUNT]);
 
 /// The layout pills (Bram, 2026-12-13): label, each band's Channel value, and its difference
 /// from the plugin's default layout, which is the first.
+#[rustfmt::skip]
 const LAYOUTS: [Layout; 4] = [
     ("Stereo", [0.0; BAND_COUNT], [None; BAND_COUNT]),
-    (
-        "Mid/side A",
-        [MID, MID, MID, MID, MID, SIDE, SIDE],
-        [
-            None,
-            None,
-            None,
-            None,
-            LOW_PASS_OFF,
-            HIGH_PASS_OFF,
-            AIR_SHELF,
-        ],
-    ),
-    (
-        "Mid/side B",
-        [MID, MID, MID, MID, SIDE, SIDE, SIDE],
-        [
-            None,
-            None,
-            MID_BELL,
-            LOW_PASS_OFF,
-            HIGH_PASS_OFF,
-            PRESENCE_BELL,
-            AIR_SHELF,
-        ],
-    ),
-    (
-        "Stereo + Side",
-        [0.0, 0.0, 0.0, 0.0, 0.0, SIDE, SIDE],
-        [None, None, None, None, None, HIGH_PASS_OFF, AIR_SHELF],
-    ),
+    ("Mid/side A", [MID, MID, MID, MID, MID, SIDE, SIDE],
+        [None, None, None, None, LOW_PASS_OFF, HIGH_PASS_OFF, AIR_SHELF]),
+    ("Mid/side B", [MID, MID, MID, MID, SIDE, SIDE, SIDE],
+        [None, None, MID_BELL, LOW_PASS_OFF, HIGH_PASS_OFF, PRESENCE_BELL, AIR_SHELF]),
+    ("Stereo + Side", [0.0, 0.0, 0.0, 0.0, 0.0, SIDE, SIDE],
+        [None, None, None, None, None, HIGH_PASS_OFF, AIR_SHELF]),
 ];
 
 /// Resets all seven bands to `LAYOUTS[layout]` (Output, Mid and Side Gain stay).
@@ -1073,12 +1049,9 @@ fn draw_layout_pills(ui: &mut egui::Ui, controls: &[EffectControl]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = BLOCK_GAP;
         ui.add_space(8.0);
-        for (i, (label, ..)) in LAYOUTS.iter().enumerate() {
-            let pill = button_pill(ui, label, lit == Some(i), width)
-                .on_hover_text(texts::text("eq.layout"));
-            if pill.clicked() {
-                apply_layout(controls, i);
-            }
+        let tips = [texts::text("eq.layout"); 4];
+        if let Some(picked) = pill_row(ui, &labels, lit, width, &tips) {
+            apply_layout(controls, picked);
         }
     });
 }
