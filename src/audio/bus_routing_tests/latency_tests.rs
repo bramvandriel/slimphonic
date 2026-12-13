@@ -247,19 +247,21 @@ fn the_return_of_a_measured_pair_is_aligned_with_the_dry_path() {
     );
 }
 
-/// The real plugins of a slow track (Chorus, Flanger Tape, Phaser, Zuiver Precise: 96 + 5120
-/// frames) beside a fast track with the Reverb: each plays alone, straight to Master or both
-/// into one Group, and its impulse lands on the frame of the slow track's total latency.
-#[test]
-fn a_track_with_zuiver_precise_and_one_with_the_reverb_reach_master_aligned() {
-    use crate::clap_host::bundled_plugin_tests::{bundled_slot, set_control};
-    let onset = |out: &[f32]| {
-        let peak = out.chunks(2).fold(0.0f32, |m, f| m.max(f[0].abs()));
-        out.chunks(2)
-            .position(|f| f[0].abs() >= peak / 2.0)
-            .expect("an impulse")
-    };
-    let arrival = |audible: u64, grouped: bool| {
+use crate::plugin_host_tests::{bundled_slot, half_rise, precise_zuiver, set_control};
+
+/// The first frame of `out`'s left channel (`channels` interleaved) that half-rises: where an
+/// impulse or a tone starts.
+fn onset(out: &[f32], channels: usize) -> usize {
+    let left: Vec<f32> = out.iter().step_by(channels).copied().collect();
+    assert!(left.iter().any(|s| s.abs() > 1e-6), "silence");
+    half_rise(&left)
+}
+
+/// A slow track (the real Chorus, Flanger Tape, Phaser, Zuiver Precise) and a fast one (the
+/// real Reverb), each playing an impulse alone, straight to Master or both into one Group, on
+/// `channels` output channels: where each impulse lands, and the slow chain's latency.
+fn slow_and_fast_arrivals(grouped: bool, channels: usize) -> (usize, usize, usize) {
+    let arrival = |audible: u64| {
         let [chorus, phaser, reverb] = [
             ("slimphonic_chorus", "chorus.clap"),
             ("slimphonic_phaser", "phaser.clap"),
@@ -273,13 +275,14 @@ fn a_track_with_zuiver_precise_and_one_with_the_reverb_reach_master_aligned() {
         let flanger = bundled_slot("slimphonic_flanger", "flanger.clap", None);
         set_control(&flanger, "Mix", 0.0);
         set_control(&flanger, "Style", 2.0);
-        let zuiver = crate::clap_host::zuiver_hosting_tests::precise_by_parameter();
+        let zuiver = precise_zuiver();
         set_control(&zuiver, "Amount", 0.0);
         let fast = impulse_track(1, 0);
         fast.effects.edit(|slots| slots.push(reverb));
         let slow = impulse_track(2, 0);
         slow.effects
             .edit(|slots| slots.extend([chorus, flanger, phaser, zuiver]));
+        let held = slow.effects.gui_latency_samples() as usize;
         let group = TrackHandle::new(3);
         group.set_output_gain(100.0);
         group.set_pan(50.0);
@@ -292,25 +295,174 @@ fn a_track_with_zuiver_precise_and_one_with_the_reverb_reach_master_aligned() {
         for t in [&fast, &slow] {
             t.set_muted(t.id() != audible);
         }
-        let harness = MixHarness::new(vec![fast, slow, group]);
-        onset(&harness.render_frames(5216 + 4096))
+        let harness = MixHarness::with_channels(vec![fast, slow, group], channels);
+        (onset(&harness.render_frames(held + 4096), channels), held)
     };
+    let ((slow, held), (fast, _)) = (arrival(2), arrival(1));
+    (slow, fast, held)
+}
+
+/// Each impulse lands on the frame of the slow chain's latency, to the frame: the slow track
+/// because its plugins delay it so, the fast one because it waits for it.
+#[test]
+fn a_track_with_zuiver_precise_and_one_with_the_reverb_reach_master_aligned() {
     for grouped in [false, true] {
-        let slow = arrival(2, grouped);
-        let fast = arrival(1, grouped);
-        eprintln!("grouped {grouped}: slow {slow}, fast {fast}");
-        assert_eq!(
-            fast, 5216,
-            "the fast track waits for the slow one (grouped {grouped})"
-        );
-        assert!(
-            slow.abs_diff(5216) <= 48,
-            "slow arrives at {slow} (grouped {grouped})"
-        );
+        let (slow, fast, held) = slow_and_fast_arrivals(grouped, 2);
+        eprintln!("grouped {grouped}: slow {slow}, fast {fast}, held {held}");
+        assert!(held > 5000, "the chain is latent: {held}");
+        assert_eq!((slow, fast), (held, held), "grouped {grouped}");
     }
 }
 
-/// The known limitation (`latency_compensation.rs`, "a known limitation"): a track that feeds a
+/// Characterises today's behaviour, not wanted behaviour: `track_mix.rs` applies the
+/// compensation only on two or more output channels, so on a mono device the fast track is
+/// not held back for the slow one.
+#[test]
+fn on_a_mono_output_the_fast_track_is_not_held_back_for_the_slow_one() {
+    let (slow, fast, held) = slow_and_fast_arrivals(false, 1);
+    eprintln!("mono: slow {slow}, fast {fast}, held {held}");
+    assert_eq!((slow, fast), (held, 0));
+}
+
+/// The real Zuiver on track 1 (muted: only its latency counts), the real Wummsgeber (Sync, one
+/// beat a cycle, full duck on the beat) on track 2, an impulse on track 3 as the rest of the song.
+#[derive(Clone, Copy, Debug)]
+enum Heard {
+    /// Track 2's impulse alone.
+    Impulse2,
+    /// Track 3's impulse alone.
+    Impulse3,
+    /// Track 2's steady tone from a Stop, under the Wummsgeber's pump.
+    Pump,
+}
+
+/// How track 1 is connected to track 2.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Link {
+    Nothing,
+    /// A rope at gain 0 (a sidechain rope), no slot consuming it.
+    Rope,
+    /// The rope, and the Wummsgeber's sidechain source set to track 1.
+    RopeAndPick,
+}
+
+/// The left channel of that song and track 1's latency (0 without a Zuiver).
+fn linked_song(
+    zuiver: Option<Arc<crate::effects::EffectSlot>>,
+    link: Link,
+    heard: Heard,
+) -> (Vec<f32>, usize) {
+    let source = impulse_track(1, 0);
+    source.set_muted(true);
+    if let Some(zuiver) = zuiver {
+        source.effects.edit(|slots| slots.push(zuiver));
+    }
+    let held = source.effects.gui_latency_samples() as usize;
+    let wummsgeber = bundled_slot("slimphonic_wummsgeber", "wummsgeber.clap", None);
+    set_control(&wummsgeber, "Rate", 2.0);
+    set_control(&wummsgeber, "Mix", 12.0);
+    let shape = [(0.0, 0.0), (0.7, 100.0), (0.99, 100.0), (1.0, 0.0)];
+    for (n, (time, level)) in shape.into_iter().enumerate() {
+        set_control(&wummsgeber, &format!("Shape Point {} Time", n + 1), time);
+        set_control(&wummsgeber, &format!("Shape Point {} Level", n + 1), level);
+        set_control(&wummsgeber, &format!("Shape Point {} Tension", n + 1), 0.0);
+    }
+    set_control(&wummsgeber, "Shape Points", shape.len() as f32);
+    let own = impulse_track(2, 0);
+    if matches!(heard, Heard::Pump) {
+        own.set_instrument(Some(Box::new(ConstantInstrument)));
+    }
+    own.effects.edit(|slots| slots.push(wummsgeber.clone()));
+    let rest = impulse_track(3, 0);
+    if link != Link::Nothing {
+        source.set_route_targets(vec![(own.clone(), 0.0)]);
+    }
+    if link == Link::RopeAndPick {
+        wummsgeber.set_live(crate::effects::SlotInput::Sidechain, Some(1));
+    }
+    own.set_muted(matches!(heard, Heard::Impulse3));
+    rest.set_muted(!matches!(heard, Heard::Impulse3));
+    let harness = MixHarness::new(vec![source, own, rest]);
+    harness.song_end_beats.set(32.0);
+    let pump = matches!(heard, Heard::Pump);
+    let frames = if pump {
+        36_000 + 2 * held
+    } else {
+        3 * held + 2048
+    };
+    let mut out = Vec::new();
+    if pump {
+        harness.render_block();
+        harness.playing.store(true, Ordering::Relaxed);
+    }
+    while out.len() < frames * 2 {
+        out.extend(harness.render_frames(512));
+    }
+    (out.iter().step_by(2).copied().collect(), held)
+}
+
+/// The first frame of the deepest duck within a window round beat 1 plus `held`.
+fn dip(left: &[f32], held: usize) -> usize {
+    let (from, to) = (16_000 + held, 33_000 + held);
+    let at = (from..to)
+        .min_by(|&a, &b| left[a].total_cmp(&left[b]))
+        .expect("a window");
+    assert!(left[at] < 0.3, "a duck at {at}: {}", left[at]);
+    at
+}
+
+/// Track 1 with the real Zuiver, linked to track 2 (the real Wummsgeber): the other tracks and
+/// track 2's own audio reach Master where they do unlinked, and the pump's dip stays on its
+/// beat, with Zuiver in Precise (5120 frames) and in Fast.
+#[test]
+#[ignore = "a rope from a latent track leaves track 2's own audio undelayed: it lands at frame 0, \
+            not 5120 (Precise) or 970 (Fast), the rest of the song at 5120 / 970; the pump's dip \
+            lands with the song, 5120 / 970 frames after its own track's beat"]
+fn a_track_linked_from_a_latent_one_keeps_its_arrival_and_its_pump_on_the_beat() {
+    type Make = fn() -> Arc<crate::effects::EffectSlot>;
+    let zuivers: [(&str, Make); 2] = [
+        ("Precise", precise_zuiver),
+        ("Fast", || {
+            bundled_slot("slimphonic_zuiver", "zuiver.clap", None)
+        }),
+    ];
+    let mut moved = Vec::new();
+    for (label, make) in zuivers {
+        let measure = |link| {
+            let arrivals = [Heard::Impulse2, Heard::Impulse3]
+                .map(|heard| onset(&linked_song(Some(make()), link, heard).0, 1));
+            let (pump, held) = linked_song(Some(make()), link, Heard::Pump);
+            (arrivals, dip(&pump, held), held)
+        };
+        let (reference, ref_dip, held) = measure(Link::Nothing);
+        eprintln!(
+            "{label} {:?}: arrivals {reference:?}, dip {ref_dip}, held {held}",
+            Link::Nothing
+        );
+        for link in [Link::Rope, Link::RopeAndPick] {
+            let (arrivals, at, _) = measure(link);
+            eprintln!("{label} {link:?}: arrivals {arrivals:?}, dip {at}, held {held}");
+            if (arrivals, at) != (reference, ref_dip) {
+                moved.push(format!("{label} {link:?}: {arrivals:?}, dip {at}"));
+            }
+        }
+    }
+    assert!(moved.is_empty(), "against the unlinked song: {moved:?}");
+}
+
+/// From a Stop, with Zuiver Precise elsewhere in the song, the pump's dip lands as many frames
+/// after its beat as the song's delay, the dip it makes with no Zuiver in the song.
+#[test]
+fn the_pump_from_a_stop_keeps_its_beat_beside_a_latent_track() {
+    let (alone, _) = linked_song(None, Link::Nothing, Heard::Pump);
+    let (with, held) = linked_song(Some(precise_zuiver()), Link::Nothing, Heard::Pump);
+    let (alone_at, with_at) = (dip(&alone, 0), dip(&with, held));
+    eprintln!("dip alone {alone_at}, with Zuiver {with_at}, held {held}");
+    assert_eq!(with_at, alone_at + held);
+}
+
+/// Characterises today's behaviour, not wanted behaviour. The known limitation
+/// (`latency_compensation.rs`, "a known limitation"): a track that feeds a
 /// Bus and Master is aligned for the Bus only, so its direct output is not delayed. Track 1
 /// (no latency) reaches Master at frame 0 directly and at 64 through the Bus, where track 2's
 /// 64 frames put the song's arrival.

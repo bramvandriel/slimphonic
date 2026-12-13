@@ -174,7 +174,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `plugin_host.rs` | `PluginHost`: the main-thread half and its calls (restart, offline render, state save, latency, GUI-support cache) that `EffectSlot` and `TrackHandle` each own once. | `docs/plugin-hosting.md` |
 | `plugin_channels.rs` | The one channel rule between the track's interleaved stream and a plugin port (`stream_to_port`, `port_to_stream`), shared by CLAP, LADSPA and VST3. | `docs/plugin-hosting.md` |
 | `plugin_channels_tests.rs` | Test-only: the channel rule row by row, and an ignored benchmark against the loops it replaced. | `docs/plugin-hosting.md` |
-| `plugin_host_tests.rs` | Test-only: an effect slot and an instrument track save, restart and close through one host. | `docs/plugin-hosting.md` |
+| `plugin_host_tests.rs` | Test-only: an effect slot and an instrument track save, restart and close through one host; the shared helpers that host a committed bundled `.clap` as an effect slot (`bundled_slot`, `through`, `half_rise`, `precise_zuiver`). | `docs/plugin-hosting.md` |
 | `plugin_key.rs` | `PluginKey`: a plugin's stable identity across formats and install paths (`clap:`, `vst3:`, `ladspa:`). | `docs/plugin-hosting.md` |
 | `plugin_library.rs` | Opening a plugin's shared library for every format, with the module-entry lock. | `docs/plugin-hosting.md` |
 | `plugin_lifecycle.rs` | The format-neutral lifecycle gate: inactive, active, processing, and whether the audio thread may call in. | `docs/plugin-hosting.md` |
