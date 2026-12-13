@@ -45,6 +45,7 @@ pub(super) fn rate_look() -> ParamRateLook {
         free_readout: |hz| format!("{hz:.2} Hz"),
         size: KnobSize::L,
         column_width: l_knob_column_width(),
+        readout: true,
     }
 }
 

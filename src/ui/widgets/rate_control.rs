@@ -207,17 +207,23 @@ pub(crate) fn large_param_knob(
     format: KnobFormat,
     help: &str,
 ) {
+    large_param_knob_in(ui, c, param, salt, format, help, l_knob_column_width());
+}
+
+/// `large_param_knob` in a column `column` wide (a label wider than the usual column needs it).
+pub(crate) fn large_param_knob_in(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    param: &str,
+    salt: impl std::hash::Hash,
+    format: KnobFormat,
+    help: &str,
+    column: f32,
+) {
     if let Some(ctrl) = effects::find_control(c, param) {
-        labeled_knob_control_sized(
-            ui,
-            param,
-            salt,
-            ctrl,
-            KnobSize::L,
-            format,
-            L_KNOB_COLUMN_FACTOR,
-        )
-        .on_hover_text(crate::texts::text(help));
+        let factor = column / KnobSize::L.px();
+        labeled_knob_control_sized(ui, param, salt, ctrl, KnobSize::L, format, factor)
+            .on_hover_text(crate::texts::text(help));
     }
 }
 
@@ -260,6 +266,8 @@ pub(crate) struct ParamRateLook {
     pub(crate) free_readout: fn(f32) -> String,
     pub(crate) size: KnobSize,
     pub(crate) column_width: f32,
+    /// The small value line under the knob (`RateSpec::readout`).
+    pub(crate) readout: bool,
 }
 
 /// A rate knob over two `EffectControl`s: the free one while `synced` is off, the stepped
@@ -285,7 +293,7 @@ pub(crate) fn param_rate_control(
         free_readout: look.free_readout,
         size: look.size,
         column_width: look.column_width,
-        readout: true,
+        readout: look.readout,
         parameter: true,
     };
     let before = RateState {

@@ -1231,8 +1231,9 @@ Style pills Clean, Bucket and Tape across the pane (`style_pills`, three equal p
 graph exactly as wide as the pane's inner width (three large-knob columns; |H| in dB, fixed
 -36..+36, on the EQ's log frequency axis and grid; the curve is `flanger::response`, sampled every
 2 px plus the exact notch frequencies, at most 64; Bucket's low-pass shows, Tape draws the Clean
-comb), then Delay (log, 0.1 to 15 ms) and Feedback as large knobs and Low cut (log, the lowest
-position reads Off) as a label-left row. The curve follows the delay the plugin reports through
+comb), then Delay (log, 0.1 to 15 ms), Feedback and Low cut (log, the lowest position reads Off) as
+one row of three large knobs, each column as wide as the widest of the three labels needs (so
+"Feedback" stays on one line) and the graph as wide as the three. The curve follows the delay the plugin reports through
 `com.slimphonic.sweep` (`PluginReadouts::sweep`, polled after each block, read by the panel outside
 any tap); without it, Delay, also while the flanger sleeps or is bypassed, and a sandboxed flanger
 has no live readout and draws at Delay. One handle sits at 500 / Delay Hz (x: the first notch, a
@@ -1241,7 +1242,8 @@ as one undo step, a right-click resets both. **Tape** has no Feedback amount (it
 polarity): the Feedback knob's cell holds one Invert pill (lit while Feedback is negative; a click
 flips the sign, keeping the magnitude, from 0 setting -1 %, one undo step), the handle moves Delay
 only and a reset resets Delay only. **Sweep** (right, top): Free/Sync, Rate and Depth as large
-knobs, Env (-100..+100 %, how far the input's level pushes the sweep) and Env release (20 ms to 2 s,
+knobs (Rate without a value line under it, its value shows on hover and drag), Envelope (the Env
+parameter, -100..+100 %, how far the input's level pushes the sweep) and Env release (20 ms to 2 s,
 time taper) as label-left rows; in Tape they take the inactive look, since Tape's sweep ignores Env
 (`crates/flanger/src/sweep.rs`, `read_cell`). **Out** (under Sweep, as wide): Width and Mix; Sweep
 and Out together are as tall as Flanger (`PANEL_ROW_GAP` between them). The window is one size in

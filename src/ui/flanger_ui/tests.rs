@@ -62,7 +62,7 @@ fn the_panel_names_every_pane_and_control() {
         "Low cut",
         "Width",
         "Mix",
-        "Env",
+        "Envelope",
         "Env release",
         "Clean",
         "Bucket",
@@ -76,7 +76,11 @@ fn the_panel_names_every_pane_and_control() {
 fn env_looks_inactive_in_tape_where_it_changes_nothing_and_low_cut_does_not() {
     let (_, clean) = lay_out(0.0);
     let (_, tape) = lay_out(2.0);
-    for (label, differs) in [("Env", true), ("Env release", true), ("Low cut", false)] {
+    for (label, differs) in [
+        ("Envelope", true),
+        ("Env release", true),
+        ("Low cut", false),
+    ] {
         let same = label_colours(&clean, label) == label_colours(&tape, label);
         assert_eq!(!same, differs, "{label}");
     }
@@ -225,6 +229,33 @@ fn tapered_knobs_match_the_panel() {
         |ui| {
             draw_panel_contents(ui, &controls, 1, None);
         },
+    );
+}
+
+#[test]
+fn delay_feedback_and_low_cut_share_one_row_with_feedback_on_one_line() {
+    let label = |shapes: &[egui::epaint::ClippedShape], text| find_text(shapes, text).unwrap();
+    let (_, clean) = lay_out(0.0);
+    let (_, tape) = lay_out(2.0);
+    let [delay, feedback, low_cut] = ["Delay", "Feedback", "Low cut"].map(|t| label(&clean, t));
+    assert!(delay.left() < feedback.left() && feedback.left() < low_cut.left());
+    assert!(
+        (delay.center().y - low_cut.center().y).abs() < 0.5,
+        "one row"
+    );
+    assert!(
+        (delay.center().y - feedback.center().y).abs() < 0.5,
+        "one row"
+    );
+    assert_eq!(feedback.height(), delay.height(), "Feedback on one line");
+    // Tape: the other two columns stay where they were, Invert sits in Feedback's column.
+    for text in ["Delay", "Low cut"] {
+        assert_eq!(label(&tape, text), label(&clean, text), "{text} in place");
+    }
+    let invert = label(&tape, "Invert");
+    assert!(
+        (invert.center().x - feedback.center().x).abs() < 0.5,
+        "Invert in Feedback's column"
     );
 }
 

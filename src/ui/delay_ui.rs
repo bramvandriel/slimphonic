@@ -185,6 +185,7 @@ fn time_knob(
         free_readout: |ms| format!("{ms:.0} ms"),
         size: KnobSize::L,
         column_width: l_knob_column_width(),
+        readout: true,
     };
     param_rate_control(
         ui,
