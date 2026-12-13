@@ -2245,9 +2245,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         }
     }
 
-    // In Cut a click on a note cuts it alone, on
-    // every grid line to its end with the cut-repeat modifier; a right-click also drops each
-    // shorter part, unless repeating. A click on empty space does nothing.
+    // In Cut a click on a note cuts it alone, on every grid line to its end with the cut-repeat
+    // modifier; a right-click also drops each shorter part, unless repeating. A click on empty
+    // space does nothing.
     let cut_click = (mode == EditTool::Cut)
         .then(|| {
             let secondary = response.secondary_clicked();

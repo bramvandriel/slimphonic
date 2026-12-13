@@ -308,8 +308,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// The Cut tool's line: every clip the beat is inside on the spanned tracks. Frozen tracks are left alone, the
-    /// first one named on the Status bar.
+    /// The Cut tool's line: every clip the beat is inside on the spanned tracks. Frozen tracks
+    /// are left alone, the first one named on the Status bar.
     fn cut_on_lanes(&mut self, cut: CutAction) {
         if let Some(idx) = self
             .tracks
