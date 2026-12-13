@@ -23,9 +23,9 @@ use crate::clock_drift::{relative_drift, DriftFit, RelativeDrift};
 use crate::names::make_unique_name;
 use crate::take_drift::{self, DeviceTakeMap, DriftCorrection, TakeStopFrame};
 use crate::take_timing::{
-    self, PassStamp, StartAnchor, StopAnchor, TransportStamps, MAX_PASS_STAMPS,
+    self, PassStamp, PassStamps, StartAnchor, StopAnchor, TransportStamps, MAX_PASS_STAMPS,
 };
-use crate::take_writer::{self, TakeWriter};
+use crate::take_writer::{self, TakePart, TakeWriter};
 use crate::{
     ArmState, AudioInputBinding, InputOrigin, RouteTarget, SampleClipInstance, SlimphonicApp,
     Track, TrackKind,
@@ -122,6 +122,10 @@ pub(crate) struct ActiveTake {
     /// While the transport loops over a range: the song beat the latest pass began at and its
     /// first frame in the file, for the growing take box.
     pub(crate) pass: Option<(f64, u64)>,
+    /// Once the stop asked the writer to split the file at its passes: the song beat each part
+    /// starts at (the first is `start_beat`), and whether the take ended where a pass ended
+    /// (the 13th) rather than by hand in the middle of one.
+    pub(crate) parts: Option<(Vec<f32>, bool)>,
 }
 
 impl ActiveTake {
@@ -1378,6 +1382,7 @@ impl SlimphonicApp {
                         latency_noted: false,
                         session_bpm_at_start: self.tempo_row.external_bpm,
                         pass: None,
+                        parts: None,
                     },
                 );
                 self.track_take_in_marker(crate::app_state::TakeEntry {
@@ -1525,6 +1530,7 @@ impl SlimphonicApp {
             .filter(|take| matches!(take.start, TakeStart::Begun { delta: Some(_), .. }))
             .map(|take| take.capture.clock().device)
             .collect();
+        let samples = crate::project::samples_dir(self.save.home.dir());
         let maps = &mut self.takes.take_maps;
         maps.retain(|device, _| mapped.contains(device));
         for take in self.takes.active_takes.values_mut() {
@@ -1637,11 +1643,21 @@ impl SlimphonicApp {
                             take.writer.request_stop();
                             take.stop = Some(TakeStop::Draining);
                         }
-                        Some(Some(ResolvedStop {
-                            frame,
-                            length,
-                            correction,
-                        })) => {
+                        Some(Some(resolved)) => {
+                            let passes = self.audio.as_ref().map(|a| a.pass_stamps());
+                            let split = passes.and_then(|passes| {
+                                split_at_passes(take, &passes, engine?.2, &resolved, &samples)
+                            });
+                            if let Some((parts, beats)) = split {
+                                take.writer.set_parts(parts);
+                                let at_wrap = matches!(anchor, StopAnchor::At { .. });
+                                take.parts = Some((beats, at_wrap));
+                            }
+                            let ResolvedStop {
+                                frame,
+                                length,
+                                correction,
+                            } = resolved;
                             take.capture.end_take(frame);
                             if let Some(length) = length {
                                 take.writer.set_frame_limit(length);
@@ -1740,31 +1756,81 @@ impl SlimphonicApp {
             return;
         }
         self.push_app_undo();
-        // The writer already folded this file's overview live, block by
-        // block, as it wrote -- register it with that overview directly
-        // rather than routing through the background worker for a
-        // decode it doesn't need (`plans/20260919.
-        // WaveformLodAndInlineAutomation.md` Part A).
-        let overview = take.writer.take_overview().unwrap_or_else(|| {
-            let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
-            crate::waveform_overview::WaveformOverview {
-                channels,
-                buckets_per_second: crate::waveform_overview::OVERVIEW_PAIRS_PER_SECOND as f32,
-                buckets: Vec::new(),
-            }
-        });
-        let sample_id = self.register_take_sample_clip(&path, overview);
-        let Some(track_idx) = track_idx else {
-            return;
+        // A split take (`split_at_passes`) is its parts, written and synced before the take was
+        // ready; the original stays on disk, named by nothing (the 30-day cleanup's).
+        let finished = take.writer.take_parts();
+        let split = !finished.is_empty();
+        let mut placed: Vec<PlacedPart> = if split {
+            let beats = take.parts.iter().flat_map(|(beats, _)| beats);
+            finished
+                .into_iter()
+                .zip(beats)
+                .enumerate()
+                .map(|(k, (part, &start_beat))| PlacedPart {
+                    path: part.path,
+                    overview: part.overview,
+                    start_beat,
+                    trim_frames: if k == 0 { take.trim_frames } else { 0 },
+                    frames: part.frames,
+                })
+                .collect()
+        } else {
+            // The writer already folded this file's overview live, block by
+            // block, as it wrote -- register it with that overview directly
+            // rather than routing through the background worker for a
+            // decode it doesn't need (`plans/20260919.
+            // WaveformLodAndInlineAutomation.md` Part A).
+            let overview = take.writer.take_overview().unwrap_or_else(|| {
+                let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
+                crate::waveform_overview::WaveformOverview {
+                    channels,
+                    buckets_per_second: crate::waveform_overview::OVERVIEW_PAIRS_PER_SECOND as f32,
+                    buckets: Vec::new(),
+                }
+            });
+            vec![PlacedPart {
+                path: path.clone(),
+                overview,
+                start_beat: take.start_beat,
+                trim_frames: take.trim_frames,
+                frames,
+            }]
         };
-        self.place_take_clip(
-            track_idx,
-            sample_id,
-            take.start_beat,
-            take.sample_rate,
-            take.trim_frames,
-            frames,
-        );
+        // The last complete pass lies on top: a pass cut short by Stop goes under the one
+        // before it.
+        if let (Some((_, false)), [.., under, over]) = (&take.parts, placed.as_mut_slice()) {
+            std::mem::swap(under, over);
+        }
+        if split {
+            let entries = placed
+                .iter()
+                .map(|part| crate::app_state::TakeEntry {
+                    path: part.path.clone(),
+                    track_id,
+                    start_beat: part.start_beat,
+                    sample_rate: take.sample_rate,
+                    trim_frames: part.trim_frames,
+                })
+                .collect();
+            self.replace_take_in_marker(&path, entries);
+        }
+        for part in placed {
+            let sample_id = self.register_take_sample_clip(&part.path, part.overview);
+            let Some(track_idx) = track_idx else {
+                continue;
+            };
+            self.place_take_clip(
+                track_idx,
+                sample_id,
+                part.start_beat,
+                take.sample_rate,
+                part.trim_frames,
+                part.frames,
+            );
+        }
+        if track_idx.is_none() {
+            return;
+        }
         if error.is_none() {
             let lost = if take.lost_frames_reported > 0 {
                 format!(
@@ -1778,11 +1844,16 @@ impl SlimphonicApp {
                 Some(ppm) => format!("{lost}; input clock {ppm:+.0} ppm, corrected"),
                 None => lost,
             };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let what = match &take.parts {
+                Some((beats, _)) if split => format!("{} passes of {name}", beats.len()),
+                _ => name,
+            };
             self.status.info(format!(
-                "Recording finished: {} ({}ch, {frames} frames{lost})",
-                path.file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default(),
+                "Recording finished: {what} ({}ch, {frames} frames{lost})",
                 take.writer.channels(),
             ));
             self.offer_session_tempo(take.session_bpm_at_start);
@@ -2064,6 +2135,60 @@ fn pass_file_frame(take: &ActiveTake, stamp: &PassStamp, out_rate: u32) -> Optio
         }
         _ => None,
     }
+}
+
+/// What a looped take stopping at `stop` is split into: each part's file, beside the take's own
+/// and lettered by pass, with its start frame in the final file, and each part's start beat.
+/// `None` when no pass began inside the take, its length is not known, or a part's file name is
+/// taken already (the take then lands whole).
+fn split_at_passes(
+    take: &ActiveTake,
+    passes: &PassStamps,
+    out_rate: u32,
+    stop: &ResolvedStop,
+    samples: &std::path::Path,
+) -> Option<(Vec<TakePart>, Vec<f32>)> {
+    let length = match &stop.correction {
+        Some(correction) => correction.out_frames,
+        None => stop.length?,
+    };
+    let (mut starts, mut beats) = (vec![0u64], vec![take.start_beat]);
+    for stamp in passes.filled() {
+        let frame = match &stop.correction {
+            Some(correction) => correction.frame_of(stamp.frame + stamp.lateness),
+            None => pass_file_frame(take, stamp, out_rate),
+        };
+        if let Some(frame) = frame.filter(|&f| f > starts[starts.len() - 1] && f < length) {
+            starts.push(frame);
+            beats.push(stamp.beat as f32);
+        }
+    }
+    if starts.len() < 2 {
+        return None;
+    }
+    let original = take.writer.path();
+    let dir = original.parent()?;
+    let name = original.file_name()?.to_str()?;
+    let parts = starts
+        .iter()
+        .enumerate()
+        .map(|(pass, &start_frame)| {
+            let part_name = take_writer::part_file_name(name, pass)?;
+            let path = dir.join(&part_name);
+            (!path.exists() && !finished_take_exists(samples, &part_name))
+                .then_some(TakePart { path, start_frame })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((parts, beats))
+}
+
+/// One file of a finished take, as `complete_take` places it.
+struct PlacedPart {
+    path: std::path::PathBuf,
+    overview: crate::waveform_overview::WaveformOverview,
+    start_beat: f32,
+    trim_frames: u64,
+    frames: u64,
 }
 
 /// Where a take stops (`stop_frame_for`).
@@ -2789,6 +2914,7 @@ pub(crate) mod take_tests {
                 latency_noted: false,
                 session_bpm_at_start: None,
                 pass: None,
+                parts: None,
             },
         );
     }
@@ -3046,6 +3172,7 @@ pub(crate) mod take_tests {
                 latency_noted: false,
                 session_bpm_at_start: None,
                 pass: None,
+                parts: None,
             },
         );
         app.update_recording();

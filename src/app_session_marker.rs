@@ -108,6 +108,14 @@ impl SlimphonicApp {
         self.sync_session_marker();
     }
 
+    /// A split take's parts are on disk: one write lists them, in the order their clips are
+    /// placed, where the original's entry was. The original file is no longer listed.
+    pub(crate) fn replace_take_in_marker(&mut self, original: &Path, parts: Vec<TakeEntry>) {
+        self.save.marker.takes.retain(|t| t.path != original);
+        self.save.marker.takes.extend(parts);
+        self.sync_session_marker();
+    }
+
     /// A running take's start is resolved after it began: its entry follows, once per change.
     pub(crate) fn refresh_marker_takes(&mut self) {
         let mut changed = false;

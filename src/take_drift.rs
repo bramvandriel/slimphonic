@@ -313,6 +313,23 @@ impl DriftCorrection {
         interpolate(self.trim.len(), |i| self.trim[i], k)
     }
 
+    /// The corrected file's frame for output frame `out_frame` as heard: the project frame it
+    /// lies at, the output offset plus the trim's gain there (what `position` undoes). `None`
+    /// before the take's start. At the take's stop this is `out_frames`.
+    pub(crate) fn frame_of(&self, out_frame: u64) -> Option<u64> {
+        let offset = out_frame.checked_sub(self.out_start)? as f64;
+        if self.trim.is_empty() {
+            return Some(offset as u64);
+        }
+        // Each knot is (project frame, gain): the output offset it lies at is project - gain.
+        let project = interpolate(
+            self.trim.len(),
+            |i| (self.trim[i].0 - self.trim[i].1, self.trim[i].0),
+            offset,
+        );
+        Some(project.round().max(0.0) as u64)
+    }
+
     /// The input position file frame `frame - out_start` reads, split into a whole frame
     /// relative to the take's first input frame and a fraction. Computed
     /// from the absolute position, so two takes on one map read a shared

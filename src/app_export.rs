@@ -503,6 +503,9 @@ pub(crate) struct ExportPass {
     pub(crate) secs: u64,
     /// The undo history before the pass made any take track.
     undo_mark: crate::app_state::UndoMark,
+    /// Whether the song's loop was on before the pass turned it off: an audio take wraps at the
+    /// loop range, and the pass must run on to its stop beat.
+    loop_was_on: bool,
 }
 
 enum PassPhase {
@@ -578,6 +581,7 @@ impl SlimphonicApp {
             abort: None,
             secs: 0,
             undo_mark,
+            loop_was_on: self.song_loop.enabled,
         })
     }
 
@@ -633,6 +637,10 @@ impl SlimphonicApp {
     /// Arms every take track for one take and plays from the range start. No count-in: it
     /// would only lengthen a pass nobody listens to.
     fn start_pass_recording(&mut self, run: &mut PassRun) {
+        self.song_loop.enabled = false;
+        if let Some(audio) = &self.audio {
+            self.push_song_loop(audio);
+        }
         self.seek_transport(run.start_beats as f32);
         for take in &run.pass.takes {
             if let Some(idx) = self.tracks.iter().position(|t| t.id == take.track_id) {
@@ -721,6 +729,10 @@ impl SlimphonicApp {
     /// Puts every take track back (Mute, arm) and removes the pass's takes and their files, and
     /// the take tracks it made, undo history included.
     fn end_export_pass(&mut self, pass: ExportPass) {
+        self.song_loop.enabled = pass.loop_was_on;
+        if let Some(audio) = &self.audio {
+            self.push_song_loop(audio);
+        }
         let made_tracks = pass.takes.iter().any(|t| t.created);
         for take in pass.takes {
             let new = self.new_take_clips(&take);

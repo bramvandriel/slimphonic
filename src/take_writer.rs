@@ -123,14 +123,12 @@ pub(crate) struct TakeWriter {
 /// One span of the finished take to copy into `path`: from `start_frame` (a frame of the final
 /// file, after the length cut and the drift correction) to the next part's start, the last
 /// one to the file's end.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct TakePart {
     pub(crate) path: PathBuf,
     pub(crate) start_frame: u64,
 }
 
 /// A `TakePart` that is on disk, synced, with its own overview.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct FinishedPart {
     pub(crate) path: PathBuf,
     pub(crate) frames: u64,
@@ -239,14 +237,12 @@ impl TakeWriter {
     }
 
     /// The finished take is to be copied into these parts (see `parts`). Before `request_stop`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_parts(&self, parts: Vec<TakePart>) {
         *self.parts.lock_ignore_poison() = parts;
     }
 
     /// The parts, once `is_ready`; empty when none were asked for or one failed (the take is
     /// then its one original file, `error` says why).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn take_parts(&self) -> Vec<FinishedPart> {
         std::mem::take(&mut *self.finished_parts.lock_ignore_poison())
     }
@@ -545,6 +541,15 @@ pub(crate) fn frames_to_local_beats(
 pub(crate) fn take_file_name(track_name: &str, take_number: u32, timestamp: &str) -> String {
     let stem = crate::names::file_stem(track_name);
     format!("{stem} take {take_number} ({timestamp}).wav")
+}
+
+/// The file name of pass `pass` (0 is "a") of the take file `original`: its take number gets
+/// the pass letter, "<stem> take 3 (<date>).wav" -> "<stem> take 3b (<date>).wav". `None` for a
+/// name that is not a take's. A take has at most 13 passes.
+pub(crate) fn part_file_name(original: &str, pass: usize) -> Option<String> {
+    let letter = char::from(b'a' + pass as u8);
+    let at = original.rfind(" (")?;
+    Some(format!("{}{letter}{}", &original[..at], &original[at..]))
 }
 
 /// How many existing library samples already look like a take of
@@ -1016,6 +1021,19 @@ pub(crate) mod tests {
                 .abs()
                 < 1e-4
         );
+    }
+
+    #[test]
+    fn a_pass_letter_follows_the_take_number() {
+        for (pass, wanted) in [
+            (0, Some("Vox take 3a (2026-09-19).wav")),
+            (12, Some("Vox take 3m (2026-09-19).wav")),
+        ] {
+            assert_eq!(
+                part_file_name("Vox take 3 (2026-09-19).wav", pass).as_deref(),
+                wanted
+            );
+        }
     }
 
     #[test]

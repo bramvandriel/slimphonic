@@ -170,6 +170,16 @@ impl Drop for Rig {
     fn drop(&mut self) {
         for clip in &self.app.sample_library {
             let _ = std::fs::remove_file(&clip.path);
+            // A split take's original lies beside its parts, named by no clip.
+            let siblings = clip
+                .path
+                .parent()
+                .and_then(|dir| std::fs::read_dir(dir).ok());
+            for file in siblings.into_iter().flatten().flatten() {
+                if file.file_name().to_string_lossy().contains(&self.tag) {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
         }
     }
 }
@@ -372,6 +382,30 @@ impl Rig {
             .map(|b| f32::from_le_bytes(*b))
             .collect();
         (instance.placement.start_beat, samples)
+    }
+
+    /// The clips on `track_id` in lane order (the last is on top): start beat, samples in the
+    /// file and file name.
+    fn placed(&self, track_id: u64) -> Vec<(f32, u64, String)> {
+        let track = self.app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        track
+            .sample_instances
+            .iter()
+            .map(|instance| {
+                let clip = (self.app.sample_library.iter())
+                    .find(|c| c.id == instance.sample_id)
+                    .unwrap();
+                let bytes = std::fs::metadata(&clip.path).unwrap().len();
+                let samples = (bytes - wav_writer::WAV_HEADER_LEN) / 4;
+                let name = clip
+                    .path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                (instance.placement.start_beat, samples, name)
+            })
+            .collect()
     }
 
     fn device(&self, id: &str) -> &Device {
@@ -777,7 +811,7 @@ fn a_take_started_just_before_the_range_end_loops_over_the_range() {
     assert!((1.0..2.0).contains(&at), "wrapped into the range: {at}");
     assert_eq!(rig.app.takes.active_takes.len(), 1);
     rig.stop();
-    rig.take(track);
+    assert_eq!(rig.placed(track).len(), 2, "the wrap began a second pass");
 }
 
 /// A quarter beat at 120 BPM and 48 kHz.
@@ -800,9 +834,102 @@ fn a_looped_take_ends_at_the_13th_wrap_and_stops_the_transport() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(!rig.app.playing, "the transport stopped");
-    let (start, samples) = rig.take(track);
-    assert_eq!(start, 1.0);
-    assert_eq!(samples.len() as u64, 13 * PASS_FRAMES);
+    // Every pass is complete: the passes lie in order, the 13th on top.
+    let placed = rig.placed(track);
+    assert_eq!(placed.len(), 13);
+    for (k, (beat, samples, name)) in placed.iter().enumerate() {
+        assert_eq!((*beat, *samples), (1.0, PASS_FRAMES), "pass {k}");
+        assert!(
+            name.contains(&format!("1{} (", char::from(b'a' + k as u8))),
+            "{name}"
+        );
+    }
+}
+
+/// Stopped by hand in the middle of the 4th pass: one clip per pass from its own file, the
+/// cut-short last pass under the 3rd (the last complete pass is on top), the original file kept
+/// and named by nothing, one marker write's worth of entries and one undo step.
+#[test]
+fn a_looped_take_stopped_by_hand_lands_as_one_clip_per_pass() {
+    let mut rig = Rig::new("range split", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    set_range(&mut rig, 1.0, 1.25);
+    rig.app.seek_transport(1.0);
+    rig.record_from_stopped();
+    let original = rig.app.takes.active_takes[&track]
+        .writer
+        .path()
+        .to_path_buf();
+    for _ in 0..2500 {
+        if rig.engine().pass_stamps().wraps >= 3 {
+            break;
+        }
+        rig.advance(1);
+    }
+    rig.advance(3);
+    let undo_steps = rig.app.undo.undo_stack.len();
+    rig.stop();
+    let placed = rig.placed(track);
+    let total = (std::fs::metadata(&original).unwrap().len() - wav_writer::WAV_HEADER_LEN) / 4;
+    let sizes: Vec<u64> = placed.iter().map(|p| p.1).collect();
+    let rest = total - 3 * PASS_FRAMES;
+    assert_eq!(
+        sizes,
+        [PASS_FRAMES, PASS_FRAMES, rest, PASS_FRAMES],
+        "a, b, d, c"
+    );
+    assert!(original.exists(), "the original stays");
+    assert!(rig.app.sample_library.iter().all(|c| c.path != original));
+    let marked: Vec<_> = rig
+        .app
+        .save
+        .marker
+        .takes
+        .iter()
+        .map(|t| t.path.clone())
+        .collect();
+    let placed_paths: Vec<_> = (rig.app.sample_library.iter())
+        .map(|c| c.path.clone())
+        .collect();
+    assert_eq!(
+        marked, placed_paths,
+        "the parts replace the original, in placed order"
+    );
+    assert_eq!(
+        rig.app.undo.undo_stack.len(),
+        undo_steps + 1,
+        "one undo step"
+    );
+    rig.app.undo();
+    assert!(rig.placed(track).is_empty(), "one undo removes every pass");
+}
+
+/// A part's file name taken already: nothing is split, the one original lands whole.
+#[test]
+fn a_looped_take_whose_part_name_is_taken_lands_whole() {
+    let mut rig = Rig::new("range taken", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    set_range(&mut rig, 1.0, 1.25);
+    rig.app.seek_transport(1.0);
+    rig.record_from_stopped();
+    let original = rig.app.takes.active_takes[&track]
+        .writer
+        .path()
+        .to_path_buf();
+    let name = original.file_name().unwrap().to_str().unwrap();
+    let taken = original.with_file_name(take_writer::part_file_name(name, 1).unwrap());
+    std::fs::write(&taken, b"x").unwrap();
+    for _ in 0..2500 {
+        if rig.engine().pass_stamps().wraps >= 2 {
+            break;
+        }
+        rig.advance(1);
+    }
+    rig.stop();
+    let placed = rig.placed(track);
+    assert_eq!(placed.len(), 1, "one clip");
+    assert_eq!(rig.app.sample_library[0].path, original);
+    assert_eq!(rig.app.save.marker.takes.len(), 1);
 }
 
 /// Mid-recording the take box shows only the pass being recorded.
@@ -2209,6 +2336,32 @@ fn sine_m4() -> Device {
         sine_hz: Some(440.0),
         ..m4()
     }
+}
+
+/// The pass runs on through the range end to its stop beat with the song's loop off, and puts
+/// the loop back.
+#[test]
+fn the_real_time_pass_does_not_wrap_at_the_loop_range() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export nowrap", vec![sine_m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let out = TestDir::new("slimphonic-eh-nowrap");
+        let (_, take) = rig.export_setup(&out);
+        let range = rig.app.song_loop.active().expect("a loop range");
+        let (mut wraps, mut frames) = (0, 0);
+        let _ = rig.run_export_with(|rig| {
+            wraps = wraps.max(rig.engine().pass_stamps().wraps);
+            if let Some(t) = rig.app.takes.active_takes.get(&take) {
+                frames = frames.max(t.writer.frames_written());
+            }
+        });
+        assert_eq!(wraps, 0, "the transport ran on");
+        assert!(
+            frames > 2 * 24_000 - 1_000,
+            "range plus tail: {frames} frames"
+        );
+        assert_eq!(rig.app.song_loop.active(), Some(range), "the loop is back");
+    });
 }
 
 #[test]

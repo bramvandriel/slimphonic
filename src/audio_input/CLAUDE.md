@@ -109,6 +109,17 @@ robustness".
   take (`DriftCorrection::with_trim`): the same pass also stretches the file to the project
   time it covers, and a take with no trim is left bit for bit; a take recorded from an
   internal route is not corrected
+- **A looped take's end** (`app_inputs.rs`, `split_at_passes`, `complete_take`): where the stop is
+  applied, each stored pass stamp inside the take becomes a start frame in the FINAL file
+  (`pass_file_frame` for an uncorrected or rope take, `DriftCorrection::frame_of` for a corrected
+  one), and `writer.set_parts` gets one `TakePart` per pass, named beside the original with a pass
+  letter (`take_writer::part_file_name`; a part name that exists means no split, the take lands
+  whole). The writer writes and syncs every part before the take is ready. Only then does
+  `complete_take` replace the original's marker entry by one per part (`replace_take_in_marker`,
+  one write), register the parts and place them as one undo step, the passes in order and the
+  last complete pass on top (after a manual stop the cut-short last pass goes under the one
+  before it). The original file is never deleted or registered: the 30-day cleanup takes it. A
+  crash before the marker write recovers the original whole; after it, the parts in stack order.
 
 ## Input gain
 

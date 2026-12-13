@@ -340,6 +340,29 @@ fn a_constant_trim_stretches_a_take_to_its_project_time_and_onto_the_grid() {
     }
 }
 
+/// A heard output frame maps to the file frame the corrected take holds it at: the start to 0,
+/// the stop to the file's length, and in between ever later.
+#[test]
+fn a_heard_frame_maps_to_its_frame_in_the_corrected_file() {
+    let (start, span) = (1_000, 1_000_000);
+    for steps in [
+        vec![],
+        vec![(start, 100e-6)],
+        vec![(start, 100e-6), (start + 400_000, -80e-6)],
+    ] {
+        let correction = linear(start, 0, span, 0.0).with_trim(&track(&steps));
+        assert_eq!(correction.frame_of(start), Some(0), "{steps:?}");
+        assert_eq!(
+            correction.frame_of(start + span),
+            Some(correction.out_frames)
+        );
+        let mapped: Vec<u64> = (0..=10)
+            .map(|k| correction.frame_of(start + k * span / 10).unwrap())
+            .collect();
+        assert!(mapped.windows(2).all(|w| w[0] < w[1]), "{mapped:?}");
+    }
+}
+
 #[test]
 fn a_trim_that_changes_during_the_take_keeps_every_third_on_the_grid() {
     let third = FIVE_MINUTES / 3;
