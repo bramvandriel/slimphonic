@@ -1214,21 +1214,26 @@ cut tapers are declared in `tapered_knob_format`.
 
 ## The Flanger's panel
 
-`ui/flanger_ui.rs` (`BundledEffectKind::Flanger`, no tap): the Chorus's way, three panes in signal
-order. **Sweep**: the live comb graph (|H| in dB, fixed -36..+36, on the EQ's log frequency axis
-and grid; the curve is `flanger::response`, sampled every 2 px plus the exact notch frequencies,
-at most 64) over Free/Sync (above Rate), then Manual (log, 0.1 to 15 ms), Depth and Rate. The curve
-follows the delay the plugin reports through `com.slimphonic.sweep` (`PluginReadouts::sweep`,
-polled after each block, read by the panel outside any tap); without it, Manual, also while the
-flanger sleeps or is bypassed, and a sandboxed flanger has no live readout and draws at Manual. A second knob row
-under them holds Env (-100..+100 %, how far the input's level pushes the sweep) and Env release (20 ms to 2 s,
-time taper; `draw_sweep_pane` takes both rows). One handle sits
-at 500 / Manual Hz (x: the first notch, a peak below zero Feedback) and at Feedback (y, -95..+95 % over the graph's height): a drag
-sets both as one undo step, a right-click resets both. **Feedback**: Feedback and Low cut (log,
-the lowest position reads Off) as label-left rows, the Tape pill, and under them the Style pills
-Clean and Bucket (`control_pill_row`, the pane as wide as the pills need through `draw_row_pane`'s
-`min_row`; the graph passes the Style to `flanger::response`, so Bucket's low-pass shows).
-**Out**: Width and Mix. The window is fixed (`measure_panel_size`); the tapers are in `tapered_knob_format`.
+`ui/flanger_ui.rs` (`BundledEffectKind::Flanger`, no tap): two columns. **Flanger** (left): the
+Style pills Clean, Bucket and Tape across the pane (`style_pills`, three equal pills), the live comb
+graph exactly as wide as the pane's inner width (three large-knob columns; |H| in dB, fixed
+-36..+36, on the EQ's log frequency axis and grid; the curve is `flanger::response`, sampled every
+2 px plus the exact notch frequencies, at most 64; Bucket's low-pass shows, Tape draws the Clean
+comb), then Delay (log, 0.1 to 15 ms) and Feedback as large knobs and Low cut (log, the lowest
+position reads Off) as a label-left row. The curve follows the delay the plugin reports through
+`com.slimphonic.sweep` (`PluginReadouts::sweep`, polled after each block, read by the panel outside
+any tap); without it, Delay, also while the flanger sleeps or is bypassed, and a sandboxed flanger
+has no live readout and draws at Delay. One handle sits at 500 / Delay Hz (x: the first notch, a
+peak below zero Feedback) and at Feedback (y, -95..+95 % over the graph's height): a drag sets both
+as one undo step, a right-click resets both. **Tape** has no Feedback amount (its sign is the
+polarity): the Feedback knob's cell holds one Invert pill (lit while Feedback is negative; a click
+flips the sign, keeping the magnitude, from 0 setting -1 %, one undo step), the handle moves Delay
+only and a reset resets Delay only. **Sweep** (right, top): Free/Sync, Rate and Depth as large
+knobs, Env (-100..+100 %, how far the input's level pushes the sweep) and Env release (20 ms to 2 s,
+time taper) as label-left rows; in Tape they take the inactive look, since Tape's sweep ignores Env
+(`crates/flanger/src/sweep.rs`, `read_cell`). **Out** (under Sweep, as wide): Width and Mix; Sweep
+and Out together are as tall as Flanger (`PANEL_ROW_GAP` between them). The window is one size in
+every Style and fixed (`measure_panel_size`); the tapers are in `tapered_knob_format`.
 
 ## The Phaser's panel
 

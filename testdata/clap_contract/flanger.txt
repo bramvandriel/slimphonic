@@ -8,8 +8,8 @@ audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=4294967295
 latency 96
 tail 13249
-params 13
-  #0 id=0 name="Manual" module="" min=0.1 max=15.0 flags=0x20
+params 12
+  #0 id=0 name="Delay" module="" min=0.1 max=15.0 flags=0x20
   #1 id=1 name="Depth" module="" min=0.0 max=100.0 flags=0x20
   #2 id=2 name="Rate" module="" min=0.02 max=10.0 flags=0x20
   #3 id=3 name="Sync" module="" min=0.0 max=1.0 flags=0x21
@@ -17,10 +17,9 @@ params 13
   #5 id=5 name="Feedback" module="" min=-95.0 max=95.0 flags=0x20
   #6 id=6 name="Low cut" module="" min=19.0 max=1000.0 flags=0x20
   #7 id=7 name="Width" module="" min=0.0 max=100.0 flags=0x20
-  #8 id=8 name="Tape" module="" min=0.0 max=1.0 flags=0x21
-  #9 id=9 name="Mix" module="" min=0.0 max=100.0 flags=0x20
-  #10 id=10 name="Env" module="" min=-100.0 max=100.0 flags=0x20
-  #11 id=11 name="Env release" module="" min=20.0 max=2000.0 flags=0x20
-  #12 id=12 name="Style" module="" min=0.0 max=1.0 flags=0x21
+  #8 id=8 name="Mix" module="" min=0.0 max=100.0 flags=0x20
+  #9 id=9 name="Env" module="" min=-100.0 max=100.0 flags=0x20
+  #10 id=10 name="Env release" module="" min=20.0 max=2000.0 flags=0x20
+  #11 id=11 name="Style" module="" min=0.0 max=2.0 flags=0x21
 process(silence) 3
 process(silence) after reset 3

@@ -31,7 +31,7 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 
 // Parameters (ids are saved state: never reorder)
 
-const PARAM_MANUAL: u32 = 0;
+const PARAM_DELAY: u32 = 0;
 const PARAM_DEPTH: u32 = 1;
 const PARAM_RATE: u32 = 2;
 const PARAM_SYNC: u32 = 3;
@@ -39,23 +39,23 @@ const PARAM_DIVISION: u32 = 4;
 const PARAM_FEEDBACK: u32 = 5;
 const PARAM_LOW_CUT: u32 = 6;
 const PARAM_WIDTH: u32 = 7;
-const PARAM_TAPE: u32 = 8;
-const PARAM_MIX: u32 = 9;
-const PARAM_ENV: u32 = 10;
-const PARAM_ENV_RELEASE: u32 = 11;
-const PARAM_STYLE: u32 = 12;
-const PARAM_COUNT: u32 = 13;
+const PARAM_MIX: u32 = 8;
+const PARAM_ENV: u32 = 9;
+const PARAM_ENV_RELEASE: u32 = 10;
+const PARAM_STYLE: u32 = 11;
+const PARAM_COUNT: u32 = 12;
 
-/// Style's choices, in `flanger::Style` order.
-const STYLE_LABELS: &[&str] = &["Clean", "Bucket"];
+/// Style's choices: `flanger::Style` order, then Tape (through-zero, the Clean loop style).
+const STYLE_LABELS: &[&str] = &["Clean", "Bucket", "Tape"];
+const STYLE_TAPE: f32 = 2.0;
 
 /// Default "1 bar".
 const DEFAULT_DIVISION: usize = 2;
 
-/// Manual, Rate and Low cut are logarithmic knobs, linear here: the taper is the panel's
+/// Delay, Rate and Low cut are logarithmic knobs, linear here: the taper is the panel's
 /// business. Low cut's lowest value, 19, is Off: anything under its 20 Hz floor reads as Off.
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
-    ParamSpec::new("Manual", 0.1, 15.0, 2.0),
+    ParamSpec::new("Delay", 0.1, 15.0, 2.0),
     ParamSpec::new("Depth", 0.0, 100.0, 60.0),
     ParamSpec::new("Rate", 0.02, 10.0, 0.25),
     ParamSpec::switch("Sync", false),
@@ -63,7 +63,6 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Feedback", -95.0, 95.0, 50.0),
     ParamSpec::new("Low cut", 19.0, 1000.0, 100.0),
     ParamSpec::new("Width", 0.0, 100.0, 50.0),
-    ParamSpec::switch("Tape", false),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
     ParamSpec::new("Env", -100.0, 100.0, 0.0),
     ParamSpec::new("Env release", 20.0, 2000.0, 250.0),
@@ -130,7 +129,7 @@ impl PluginParams for Shared {
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         Some(match id {
-            PARAM_MANUAL => format!("{value:.2} ms"),
+            PARAM_DELAY => format!("{value:.2} ms"),
             PARAM_RATE => format!("{value:.2} Hz"),
             PARAM_DEPTH | PARAM_WIDTH | PARAM_MIX => format!("{value:.0}%"),
             PARAM_FEEDBACK | PARAM_ENV => format!("{value:+.0}%"),
@@ -206,17 +205,17 @@ impl AudioState {
         };
         let low_cut = p(PARAM_LOW_CUT);
         self.flanger.set(&FlangerSettings {
-            manual_ms: p(PARAM_MANUAL),
+            manual_ms: p(PARAM_DELAY),
             depth: p(PARAM_DEPTH) / 100.0,
             rate_hz,
             feedback: p(PARAM_FEEDBACK) / 100.0,
             low_cut_hz: (low_cut >= LOW_CUT_RANGE_HZ.0).then_some(low_cut),
             width: p(PARAM_WIDTH) / 100.0,
             mix: p(PARAM_MIX) / 100.0,
-            tape: p(PARAM_TAPE) >= 0.5,
+            tape: p(PARAM_STYLE) >= STYLE_TAPE,
             env: p(PARAM_ENV) / 100.0,
             env_release_ms: p(PARAM_ENV_RELEASE),
-            style: if p(PARAM_STYLE) >= 0.5 {
+            style: if (0.5..STYLE_TAPE).contains(&p(PARAM_STYLE)) {
                 Style::Bucket
             } else {
                 Style::Clean
@@ -258,9 +257,9 @@ impl AudioState {
     fn tail(&self, shared: &Shared) -> u32 {
         let p = |id: u32| shared.params[id as usize].get() as f64;
         let g = self.flanger.loop_gain() as f64;
-        // The sweep's far end: Manual, moved down by Env's reach, x k, which never passes MAX_MS.
+        // The sweep's far end: Delay, moved down by Env's reach, x k, which never passes MAX_MS.
         let reach = (flanger::ENV_REACH_OCT as f64 * p(PARAM_ENV).abs() / 100.0).exp2();
-        let manual = (p(PARAM_MANUAL) * reach).clamp(MIN_MS as f64, MAX_MS as f64);
+        let manual = (p(PARAM_DELAY) * reach).clamp(MIN_MS as f64, MAX_MS as f64);
         let longest_s = (manual * (1.0 + 3.0 * p(PARAM_DEPTH) / 100.0))
             .min(MAX_MS as f64)
             .min(manual * manual / MIN_MS as f64)
@@ -295,7 +294,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         tail: TailCell::default(),
         render: RenderMode::default(),
         latency: LatencyCell::default(),
-        sweep_ms: AtomicF32::new(PARAM_SPECS[PARAM_MANUAL as usize].default as f32),
+        sweep_ms: AtomicF32::new(PARAM_SPECS[PARAM_DELAY as usize].default as f32),
     };
     Instance::new(host, shared, AudioState::new(48_000.0))
 }

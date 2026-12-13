@@ -762,14 +762,14 @@
   "flanger": {
     "rate": "Rate: how fast the flanger sweeps; with Sync on, the length of one sweep in note values.",
     "mix": "Mix: blends the flanged sound with the dry input. At 100 % the effect is strongest.",
-    "manual": "Where the comb sits: the centre of the sweep",
+    "delay": "Where the comb sits: the centre of the sweep",
     "depth": "How far the sweep moves; at 0 the comb stands still",
     "feedback": "Resonance of the comb; below zero it turns hollow",
     "low_cut": "Keeps the bass out of the effect",
     "width": "Sweeps left and right apart",
-    "tape": "Through-zero: the sweep crosses the dry signal, as two tape machines did",
-    "graph": "Drag: left and right Manual, up and down Feedback",
-    "style": "Clean is an exact digital comb. Bucket is an analog pedal: darker as the delay gets longer, and high Feedback growls.",
+    "invert": "Flips the polarity of the delayed signal",
+    "graph": "Drag: left and right Delay, up and down Feedback",
+    "style": "Clean: an exact digital comb. Bucket: an analog pedal, darker, growls at high Feedback. Tape: through-zero, as two tape machines.",
     "env": "How far the sound's level pushes the sweep, on top of the Rate's movement. Right of centre: louder is higher; left: lower.",
     "env_release": "How quickly the sweep falls back when the sound gets quieter."
   },

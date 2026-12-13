@@ -93,7 +93,7 @@ mod shared_checks {
     #[test]
     fn a_param_step_lands_on_its_own_frame() {
         for (id, value) in [
-            (PARAM_MANUAL, 9.0),
+            (PARAM_DELAY, 9.0),
             (PARAM_FEEDBACK, -60.0),
             (PARAM_MIX, 50.0),
         ] {
@@ -103,7 +103,7 @@ mod shared_checks {
 }
 
 #[test]
-fn the_descriptor_and_the_thirteen_parameters_are_as_specified() {
+fn the_descriptor_and_the_twelve_parameters_are_as_specified() {
     assert_eq!(PLUGIN_INFO.name, c"Slim Flanger");
     for feature in [c"audio-effect", c"flanger", c"stereo"] {
         assert!(PLUGIN_INFO.features.contains(&feature));
@@ -118,7 +118,6 @@ fn the_descriptor_and_the_thirteen_parameters_are_as_specified() {
         (50.0, "+50%"),
         (100.0, "100 Hz"),
         (50.0, "50%"),
-        (0.0, "Off"),
         (100.0, "100%"),
         (0.0, "+0%"),
         (250.0, "250 ms"),
@@ -169,7 +168,7 @@ fn reset_returns_to_the_start_up_state() {
     let p = plugin();
     // Something else first: another sound, gliding parameters, a sweep far from its start.
     let other = at_start(&[
-        (PARAM_MANUAL, 9.0),
+        (PARAM_DELAY, 9.0),
         (PARAM_FEEDBACK, -90.0),
         (PARAM_MIX, 100.0),
     ]);
@@ -198,9 +197,12 @@ fn offline_render_equals_realtime() {
         assert!(((*ptr).start_processing)(ptr));
     }
     assert!(render(&p, &x, &events, &[500]) == realtime);
-    // Tape is automatable and changes neither the reported latency (D0, 96 at 48 kHz) nor asks
-    // for a restart.
-    render(&p, &noise(1, 2000), &at_start(&[(PARAM_TAPE, 1.0)]), &[]);
+    // Style Tape is automatable and changes neither the reported latency (D0, 96 at 48 kHz) nor
+    // asks for a restart, and it sounds unlike the two comb styles.
+    let tape_out = render(&p, &x, &at_start(&[(PARAM_STYLE, 2.0)]), &[]);
+    for comb in [0.0, 1.0] {
+        assert!(tape_out != render(&plugin(), &x, &at_start(&[(PARAM_STYLE, comb)]), &[]));
+    }
     assert_eq!(p.latency(), Some(96));
     assert_eq!(p.restart_requests(), 0);
 }
@@ -213,7 +215,7 @@ fn whole_and_split_bits_equal() {
     let events: Vec<_> = at_start(&[(PARAM_SYNC, 0.0), (PARAM_MIX, 100.0)])
         .into_iter()
         .chain([
-            TimedEvent::Param(3000, PARAM_MANUAL, 9.0),
+            TimedEvent::Param(3000, PARAM_DELAY, 9.0),
             TimedEvent::Param(5001, PARAM_FEEDBACK, -80.0),
             TimedEvent::Param(7000, PARAM_LOW_CUT, 0.0),
             TimedEvent::Param(9000, PARAM_DEPTH, 100.0),
@@ -337,7 +339,7 @@ fn the_reported_tail_covers_the_ring_out() {
     x[0] = 1.0;
     let values = [
         (PARAM_FEEDBACK, 95.0),
-        (PARAM_MANUAL, 15.0),
+        (PARAM_DELAY, 15.0),
         (PARAM_DEPTH, 100.0),
         (PARAM_MIX, 100.0),
     ];
@@ -365,7 +367,7 @@ fn the_tail_counts_the_env_reach_as_manual_two_octaves_longer() {
         let p = plugin();
         let values = [
             (PARAM_FEEDBACK, 95.0),
-            (PARAM_MANUAL, manual),
+            (PARAM_DELAY, manual),
             (PARAM_DEPTH, 0.0),
             (PARAM_ENV, env),
         ];
@@ -411,7 +413,7 @@ fn the_sweep_extension_serves_the_live_delay() {
     let p = plugin();
     let ext = unsafe { p.extension::<ClapPluginSweep>(CLAP_EXT_SWEEP) }.expect("offered");
     let read = || unsafe { (ext.get)(p.ptr()) };
-    let events = at_start(&[(PARAM_MANUAL, 4.0), (PARAM_DEPTH, 100.0), (PARAM_RATE, 2.0)]);
+    let events = at_start(&[(PARAM_DELAY, 4.0), (PARAM_DEPTH, 100.0), (PARAM_RATE, 2.0)]);
     let x = noise(21, 24_000);
     let mut seen = Vec::new();
     render_with(&p, &x, &events, &every(2400, x.len()), |_, _| {

@@ -1,9 +1,10 @@
-//! Slim Flanger's editor panel: one row of three panes in signal order, Sweep (the live comb graph
-//! with one handle, Manual, Depth and Rate over its Free/Sync pills), Feedback (Feedback and Low
-//! cut, the Tape pill, the Clean / Bucket Style pills) and Out (Width, Mix). Built from the
-//! Chorus panel's own calls; the graph draws `flanger::response`, the comb's own magnitude (the
-//! Style's low-pass in it), at the delay the plugin reports (`PluginReadouts::sweep`, Manual
-//! without it), so the picture and the sound agree.
+//! Slim Flanger's editor panel: two columns. Flanger (the Style pills Clean / Bucket / Tape, the
+//! live comb graph as wide as the pane with its one handle, Delay and Feedback under it, Low cut)
+//! and, beside it, Sweep (Free/Sync, Rate, Depth, Env, Env release) over Out (Width, Mix), the two
+//! together as tall as Flanger. In Tape the Feedback knob's cell holds an Invert pill (Feedback's
+//! sign) and the handle moves Delay only. Built from the Chorus panel's own calls; the graph draws
+//! `flanger::response`, the comb's own magnitude (the Style's low-pass in it), at the delay the
+//! plugin reports (`PluginReadouts::sweep`, Delay without it), so the picture and the sound agree.
 
 use std::sync::Arc;
 
@@ -16,22 +17,22 @@ use super::effects_ui::face_with_knobs;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::parametric_eq_ui::{freq_to_x, x_to_freq};
 use super::widgets::{
-    control_pill_row, indexed_pills, l_knob_column_width, label_knob_row_width,
+    button_pill, control_pill_row, indexed_pills, l_knob_column_width, label_knob_row_width,
     label_knob_row_with, large_param_knob, ms_time_format, pane_horizontal_margins,
     panel_scroll_area, param_rate_control, pill_width_tight, response_graph, sync_pills,
-    titled_pane, titled_pane_inner_width, toggle_pill, GraphEdit, KnobFormat, KnobSize, PillSpec,
-    PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
+    titled_pane, titled_pane_inner_width, widget_state_scope, GraphEdit, KnobFormat, KnobSize,
+    PillSpec, WidgetState, PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
 };
 use crate::effects;
 use crate::parameters::apply_user_edit;
 use crate::texts;
 
-const MANUAL_HELP: &str = "flanger.manual";
+const DELAY_HELP: &str = "flanger.delay";
 const DEPTH_HELP: &str = "flanger.depth";
 const FEEDBACK_HELP: &str = "flanger.feedback";
 const LOW_CUT_HELP: &str = "flanger.low_cut";
 const WIDTH_HELP: &str = "flanger.width";
-const TAPE_HELP: &str = "flanger.tape";
+const INVERT_HELP: &str = "flanger.invert";
 const GRAPH_HELP: &str = "flanger.graph";
 const RATE_HELP: &str = "flanger.rate";
 const MIX_HELP: &str = "flanger.mix";
@@ -39,9 +40,11 @@ const ENV_HELP: &str = "flanger.env";
 const ENV_RELEASE_HELP: &str = "flanger.env_release";
 const STYLE_HELP: &str = "flanger.style";
 /// The Style pills, in the plugin's order.
-const STYLE_LABELS: [&str; 2] = ["Clean", "Bucket"];
+const STYLE_LABELS: [&str; 3] = ["Clean", "Bucket", "Tape"];
+/// Style's value for Tape (the plugin's `STYLE_TAPE`).
+const STYLE_TAPE: f32 = 2.0;
 
-const MANUAL_FORMAT: KnobFormat = KnobFormat::LogRaw {
+const DELAY_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 2,
     suffix: " ms",
 };
@@ -62,15 +65,6 @@ const MAX_NOTCH_POINTS: usize = 64;
 /// The most notch candidates looked at (those under the axis are skipped): a bound, so a
 /// delay that makes the series run away can never spin.
 const NOTCH_SEARCH: usize = 1024;
-
-/// The panes left to right: the order the plugin processes the signal.
-#[derive(Clone, Copy)]
-enum Pane {
-    Sweep,
-    Feedback,
-    Out,
-}
-const PANE_ORDER: [Pane; 3] = [Pane::Sweep, Pane::Feedback, Pane::Out];
 
 /// The comb's first notch for a delay of `delay_ms`, in Hz: (2n+1)fs/2D at n = 0, which is where
 /// the handle sits: the first notch, a peak below zero Feedback.
@@ -138,14 +132,14 @@ pub(super) fn curve_point(rect: egui::Rect, f: f32, h: f32) -> egui::Pos2 {
     egui::pos2(freq_to_x(f, rect), rect.bottom() - t * rect.height())
 }
 
-/// The handle: first notch of Manual across, Feedback up and down (0 at the middle).
+/// The handle: first notch of Delay across, Feedback up and down (0 at the middle).
 pub(crate) fn handle_pos(
-    manual: &effects::EffectControl,
+    delay: &effects::EffectControl,
     feedback: &effects::EffectControl,
     rect: egui::Rect,
 ) -> egui::Pos2 {
     egui::pos2(
-        freq_to_x(first_notch_hz(manual.value.get()), rect),
+        freq_to_x(first_notch_hz(delay.value.get()), rect),
         feedback_y(feedback, rect),
     )
 }
@@ -180,48 +174,64 @@ pub(super) fn handle_edit<'a>(
     }
 }
 
-/// Draws the graph, moves Manual and Feedback by the handle's drag, resets both on a right-click.
-/// `live_ms` is the delay the plugin reports now; the curve follows it, the handle stays on Manual.
+/// Whether the Style control reads Tape.
+fn is_tape(c: &[effects::EffectControl]) -> bool {
+    find(c, "Style").is_some_and(|style| style.value.get() >= STYLE_TAPE)
+}
+
+/// Draws the graph, moves Delay and Feedback by the handle's drag, resets them on a right-click
+/// (Delay alone in Tape). `live_ms` is the delay the plugin
+/// reports now; the curve follows it, the handle stays on Delay. Returns the graph's rect.
 fn draw_graph(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     live_ms: Option<f32>,
     size: egui::Vec2,
-) {
-    let (Some(manual), Some(feedback), Some(low_cut), Some(mix), Some(style)) = (
-        find(c, "Manual"),
+) -> egui::Rect {
+    let (Some(delay), Some(feedback), Some(low_cut), Some(mix), Some(style)) = (
+        find(c, "Delay"),
         find(c, "Feedback"),
         find(c, "Low cut"),
         find(c, "Mix"),
         find(c, "Style"),
     ) else {
-        return;
+        return egui::Rect::NOTHING;
     };
-    let style = if style.value.get() >= 0.5 {
+    let tape = is_tape(c);
+    let style = if style.value.get().round() == 1.0 {
         flanger::Style::Bucket
     } else {
         flanger::Style::Clean
     };
     let low_cut_hz =
         (low_cut.value.get() >= flanger::LOW_CUT_RANGE_HZ.0).then(|| low_cut.value.get());
+    let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+    // Tape has no Feedback amount to drag: the dot moves Delay only, and a reset resets only it.
+    let mut edit = handle_edit(delay, |hz| 500.0 / hz, feedback);
+    let edit = move |graph_edit| match (tape, graph_edit) {
+        (true, GraphEdit::Drag { hz, .. }) => edit(GraphEdit::Drag { hz, height: None }),
+        (true, GraphEdit::Reset) => apply_user_edit(delay, delay.default()),
+        (false, graph_edit) => edit(graph_edit),
+    };
     response_graph(
         ui,
         egui::Id::new((salt, "flanger_graph")),
         size,
         texts::text(GRAPH_HELP),
-        |rect| handle_pos(manual, feedback, rect),
+        |rect| handle_pos(delay, feedback, rect),
         |rect| {
             graph_points(
-                live_ms.unwrap_or(manual.value.get()),
+                live_ms.unwrap_or(delay.value.get()),
                 feedback.value.get() / 100.0,
                 low_cut_hz,
                 (mix.value.get() / 100.0, style),
                 rect,
             )
         },
-        handle_edit(manual, |hz| 500.0 / hz, feedback),
+        edit,
     );
+    rect
 }
 
 /// One large knob of the Sweep pane: `(param, salt key, format, help)`.
@@ -302,43 +312,162 @@ pub(super) fn knob_row(
     }
 }
 
-fn draw_feedback_pane(
+/// Where the panel drew its parts: the measuring pass reads the heights, the tests the places.
+#[derive(Debug)]
+struct Placed {
+    flanger: egui::Rect,
+    #[cfg_attr(not(test), allow(dead_code))] // the tests read it
+    graph: egui::Rect,
+    sweep: egui::Rect,
+    out: egui::Rect,
+}
+
+/// The Feedback knob's cell: the knob, or in Tape (no Feedback amount) an Invert pill on the same
+/// cell, which flips Feedback's sign: its magnitude stays, and from 0 the sign alone cannot show,
+/// so a 1 % magnitude is the least that takes the new sign.
+fn feedback_cell(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+    let knob = |ui: &mut egui::Ui, salt: (usize, &str)| {
+        large_param_knob(ui, c, "Feedback", salt, PERCENT_FORMAT, FEEDBACK_HELP)
+    };
+    let feedback = find(c, "Feedback").filter(|_| is_tape(c));
+    let Some(feedback) = feedback else {
+        return knob(ui, (salt, "feedback"));
+    };
+    // The knob drawn unseen gives the cell its size, so the pane is one size in every Style.
+    let mut unseen = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ui.available_rect_before_wrap())
+            .layout(*ui.layout())
+            .invisible(),
+    );
+    knob(&mut unseen, (salt, "feedback_cell"));
+    let (cell, _) = ui.allocate_exact_size(unseen.min_rect().size(), egui::Sense::hover());
+    let negative = feedback.value.get() < 0.0;
+    let width = pill_width_tight(ui, &["Invert"]);
+    let mut at = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(cell)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    at.add_space((cell.width() - width) / 2.0);
+    let pill = button_pill(&mut at, "Invert", negative, width);
+    if pill.on_hover_text(texts::text(INVERT_HELP)).clicked() {
+        let magnitude = feedback.value.get().abs();
+        let flipped = if negative {
+            magnitude
+        } else {
+            -magnitude.max(1.0)
+        };
+        apply_user_edit(feedback, flipped);
+    }
+}
+
+/// The Flanger pane: the Style pills, the graph as wide as the pane (three large-knob columns),
+/// Delay and Feedback under it, Low cut.
+fn draw_flanger_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    (salt, live_ms): (usize, Option<f32>),
+    min_height: f32,
+) -> (egui::Rect, egui::Rect) {
+    let inner = 3.0 * l_knob_column_width() + 2.0 * ui.spacing().item_spacing.x;
+    let mut graph = egui::Rect::NOTHING;
+    let (pane, ()) = titled_pane(
+        ui,
+        "Flanger",
+        min_height,
+        Some(inner + pane_horizontal_margins()),
+        |ui| {
+            style_pills(ui, c, (&STYLE_LABELS, STYLE_HELP), inner);
+            graph = draw_graph(ui, c, salt, live_ms, egui::vec2(inner, GRAPH_HEIGHT));
+            ui.horizontal(|ui| {
+                large_param_knob(ui, c, "Delay", (salt, "delay"), DELAY_FORMAT, DELAY_HELP);
+                feedback_cell(ui, c, salt);
+            });
+            let low_cut = ("Low cut", (salt, "lowcut"), LOW_CUT_FORMAT, LOW_CUT_HELP);
+            knob_row(ui, c, inner, low_cut);
+        },
+    );
+    (pane, graph)
+}
+
+/// The right column: Sweep over Out, both `inner` wide; `out_min` the Out pane's least height.
+fn draw_sweep_over_out(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
-    min_height: f32,
-) -> egui::Rect {
-    let pills_row = style_pills_width(ui, &STYLE_LABELS);
-    draw_row_pane(
+    out_min: f32,
+) -> (egui::Rect, egui::Rect) {
+    let column = l_knob_column_width();
+    let rows = ["Env", "Env release", "Width", "Mix"];
+    let wanted = (2.0 * column + ui.spacing().item_spacing.x).max(label_knob_row_width(
         ui,
-        "Feedback",
-        (&["Feedback", "Low cut"], pills_row),
-        min_height,
-        |ui, row| {
-            knob_row(
-                ui,
-                c,
-                row,
-                (
-                    "Feedback",
-                    (salt, "feedback"),
-                    PERCENT_FORMAT,
-                    FEEDBACK_HELP,
-                ),
-            );
-            knob_row(
-                ui,
-                c,
-                row,
-                ("Low cut", (salt, "lowcut"), LOW_CUT_FORMAT, LOW_CUT_HELP),
-            );
-            if let Some(tape) = find(c, "Tape") {
-                toggle_pill(ui, tape, "Tape", pill_width_tight(ui, &["Tape"]))
-                    .on_hover_text(texts::text(TAPE_HELP));
-            }
-            style_pills(ui, c, (&STYLE_LABELS, STYLE_HELP), row);
+        &rows,
+        KnobSize::S,
+    ));
+    let inner = titled_pane_inner_width(ui, "Sweep", wanted);
+    let (Some(sync), Some(rate), Some(division)) =
+        (find(c, "Sync"), find(c, "Rate"), find(c, "Rate Division"))
+    else {
+        return (egui::Rect::NOTHING, egui::Rect::NOTHING);
+    };
+    let (sweep, ()) = titled_pane(
+        ui,
+        "Sweep",
+        0.0,
+        Some(inner + pane_horizontal_margins()),
+        |ui| {
+            sync_pills(ui, sync, inner);
+            ui.horizontal(|ui| {
+                let synced = sync.value.get() >= 0.5;
+                let rate_salt = (salt, "rate");
+                param_rate_control(ui, rate_salt, "Rate", rate, division, synced, &rate_look())
+                    .on_hover_text(texts::text(RATE_HELP));
+                large_param_knob(ui, c, "Depth", (salt, "depth"), PERCENT_FORMAT, DEPTH_HELP);
+            });
+            // Env does not move Tape's sweep (`crates/flanger`'s `read_cell`).
+            let state = WidgetState::active_if(!is_tape(c));
+            widget_state_scope(ui, state, |ui| {
+                let env = ("Env", (salt, "env"), PERCENT_FORMAT, ENV_HELP);
+                knob_row(ui, c, inner, env);
+                let release = (
+                    "Env release",
+                    (salt, "env_release"),
+                    ENV_RELEASE_FORMAT,
+                    ENV_RELEASE_HELP,
+                );
+                knob_row(ui, c, inner, release);
+            });
         },
-    )
+    );
+    let out = draw_row_pane(ui, "Out", (&["Width", "Mix"], inner), out_min, |ui, row| {
+        let width = ("Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP);
+        knob_row(ui, c, row, width);
+        knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
+    });
+    (sweep, out)
+}
+
+/// Both columns: Flanger at `min_height`, Sweep over Out beside it, Out at least `out_min`.
+fn draw_columns(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    state: (usize, Option<f32>),
+    (min_height, out_min): (f32, f32),
+) -> Placed {
+    ui.horizontal_top(|ui| {
+        let (flanger, graph) = draw_flanger_pane(ui, c, state, min_height);
+        let (sweep, out) = ui
+            .vertical(|ui| draw_sweep_over_out(ui, c, state.0, out_min))
+            .inner;
+        Placed {
+            flanger,
+            graph,
+            sweep,
+            out,
+        }
+    })
+    .inner
 }
 
 /// The Style choice as one row of equal pills `row` wide (the Flanger's and the Phaser's):
@@ -352,7 +481,8 @@ pub(super) fn style_pills(
     let Some(style) = find(c, "Style") else {
         return;
     };
-    let width = (row - PILL_SPACING) / 2.0;
+    let count = labels.len() as f32;
+    let width = (row - (count - 1.0) * PILL_SPACING) / count;
     let help = texts::text(help);
     let pills: Vec<PillSpec> = indexed_pills(labels)
         .into_iter()
@@ -361,65 +491,10 @@ pub(super) fn style_pills(
     control_pill_row(ui, style, &pills, width, PILL_SPACING);
 }
 
-/// The width the two Style pills need (`style_pills`'s row, at least).
+/// The width the Style pills need, equal and `PILL_SPACING` apart (`style_pills`'s row, at least).
 pub(super) fn style_pills_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    2.0 * pill_width_tight(ui, labels) + PILL_SPACING
-}
-
-fn draw_out_pane(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    salt: usize,
-    min_height: f32,
-) -> egui::Rect {
-    draw_row_pane(
-        ui,
-        "Out",
-        (&["Width", "Mix"], 0.0),
-        min_height,
-        |ui, row| {
-            knob_row(
-                ui,
-                c,
-                row,
-                ("Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP),
-            );
-            knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
-        },
-    )
-}
-
-/// Draws `pane` at `min_height`; returns its rect.
-fn draw_pane(
-    ui: &mut egui::Ui,
-    pane: Pane,
-    c: &[effects::EffectControl],
-    (salt, live_ms): (usize, Option<f32>),
-    min_height: f32,
-) -> egui::Rect {
-    match pane {
-        Pane::Sweep => {
-            let first = [
-                ("Manual", "manual", MANUAL_FORMAT, MANUAL_HELP),
-                ("Depth", "depth", PERCENT_FORMAT, DEPTH_HELP),
-            ];
-            let second = [
-                ("Env", "env", PERCENT_FORMAT, ENV_HELP),
-                (
-                    "Env release",
-                    "env_release",
-                    ENV_RELEASE_FORMAT,
-                    ENV_RELEASE_HELP,
-                ),
-            ];
-            let rows = (&first[..], &second[..]);
-            draw_sweep_pane(ui, c, salt, min_height, rows, RATE_HELP, |ui, width| {
-                draw_graph(ui, c, salt, live_ms, egui::vec2(width, GRAPH_HEIGHT))
-            })
-        }
-        Pane::Feedback => draw_feedback_pane(ui, c, salt, min_height),
-        Pane::Out => draw_out_pane(ui, c, salt, min_height),
-    }
+    let count = labels.len() as f32;
+    count * pill_width_tight(ui, labels) + (count - 1.0) * PILL_SPACING
 }
 
 /// What the plugin reports now (the delay here, Hz for the Phaser). A sleeping or bypassed effect
@@ -439,7 +514,7 @@ pub(super) fn live_sweep(ui: &egui::Ui, slot: &effects::EffectSlot) -> Option<f3
 
 /// The face's knobs: param, label, format (the panel's own).
 const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
-    ("Manual", "MAN", MANUAL_FORMAT),
+    ("Delay", "DEL", DELAY_FORMAT),
     ("Depth", "DEP", PERCENT_FORMAT),
     ("Feedback", "FBK", PERCENT_FORMAT),
     ("Width", "WID", PERCENT_FORMAT),
@@ -448,50 +523,46 @@ const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
 /// The slot's embedded face: the live comb graph at the left, four of the panel's knobs at the right.
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let salt = Arc::as_ptr(slot) as usize;
-    let square =
-        |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
+    let square = |ui: &mut egui::Ui, side| {
+        draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
+    };
     face_with_knobs(ui, salt, &slot.controls, square, FACE_KNOBS, |_| false);
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let live_ms = live_sweep(ui, slot);
-    draw_panel_contents(ui, &slot.controls, Arc::as_ptr(slot) as usize, live_ms)
+    draw_panel_contents(ui, &slot.controls, Arc::as_ptr(slot) as usize, live_ms).0
 }
 
-/// Split out so `measure_panel_size` can lay it out against `probe_controls`.
+/// Split out so `measure_panel_size` can lay it out against `probe_controls`: the content size and
+/// where the parts went. An invisible pass finds the natural heights, then the columns are drawn
+/// at one height, Out taking what Sweep leaves.
 fn draw_panel_contents(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     live_ms: Option<f32>,
-) -> egui::Vec2 {
+) -> (egui::Vec2, Placed) {
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-    let probe_c = probe_controls();
-    let height = PANE_ORDER
-        .into_iter()
-        .map(|pane| {
-            let mut probe = invisible_probe(ui, "flanger_probe");
-            let probe_state = (salt.wrapping_add(PROBE_SALT), None);
-            draw_pane(&mut probe, pane, &probe_c, probe_state, 0.0).height()
-        })
-        .fold(0.0, f32::max);
-    panel_scroll_area()
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-            ui.horizontal(|ui| {
-                for pane in PANE_ORDER {
-                    draw_pane(ui, pane, c, (salt, live_ms), height);
-                }
-            });
-        })
-        .content_size
+    let mut probe = invisible_probe(ui, "flanger_probe");
+    let probe_state = (salt.wrapping_add(PROBE_SALT), None);
+    let natural = draw_columns(&mut probe, &probe_controls(), probe_state, (0.0, 0.0));
+    let right = natural.sweep.height() + PANEL_ROW_GAP + natural.out.height();
+    let height = natural.flanger.height().max(right);
+    let out_min = height - PANEL_ROW_GAP - natural.sweep.height();
+    let mut placed = None;
+    let area = panel_scroll_area().show(ui, |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+        placed = Some(draw_columns(ui, c, (salt, live_ms), (height, out_min)));
+    });
+    (area.content_size, placed.expect("the scroll area draws"))
 }
 
 /// One control per name this panel looks up, with the plugin's ranges and defaults; the fixture
 /// for `measure_panel_size` and the tests.
 pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
-        ("Manual", 0.1, 15.0, 2.0),
+        ("Delay", 0.1, 15.0, 2.0),
         ("Depth", 0.0, 100.0, 60.0),
         ("Rate", 0.02, 10.0, 0.25),
         ("Sync", 0.0, 1.0, 0.0),
@@ -499,11 +570,10 @@ pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
         ("Feedback", -95.0, 95.0, 50.0),
         ("Low cut", 19.0, 1000.0, 100.0),
         ("Width", 0.0, 100.0, 50.0),
-        ("Tape", 0.0, 1.0, 0.0),
         ("Mix", 0.0, 100.0, 100.0),
         ("Env", -100.0, 100.0, 0.0),
         ("Env release", 20.0, 2000.0, 250.0),
-        ("Style", 0.0, 1.0, 0.0),
+        ("Style", 0.0, 2.0, 0.0),
     ])
 }
 
@@ -511,7 +581,7 @@ pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
 /// the knobs drawn above (`tapered_knobs_match_the_panel` checks it).
 pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
     match name {
-        "Manual" => Some(MANUAL_FORMAT),
+        "Delay" => Some(DELAY_FORMAT),
         "Rate" => Some(rate_look().free_format),
         "Low cut" => Some(LOW_CUT_FORMAT),
         "Env release" => Some(ENV_RELEASE_FORMAT),
@@ -523,7 +593,7 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 /// the effect editor's default size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
-    MEASURED.measure(|ui| draw_panel_contents(ui, &probe_controls(), 1, None))
+    MEASURED.measure(|ui| draw_panel_contents(ui, &probe_controls(), 1, None).0)
 }
 
 #[cfg(test)]

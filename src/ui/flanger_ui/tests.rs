@@ -1,17 +1,47 @@
-//! Test-only: the Slim Flanger panel headless: its panes and controls, the graph's curve at the
-//! live delay, the handle's drag and reset as one undo step each, the Style pills, the tapers and
-//! the probe against the bundled plugin.
+//! Test-only: the Slim Flanger panel headless: its panes and controls, their places, the graph's
+//! curve at the live delay, the handle's drag and reset as one undo step each, Tape's Invert, the
+//! Style pills, the tapers and the probe against the bundled plugin.
 
 use super::*;
 use crate::ui::panel_probe::{
-    drag_through_undo, graph_frame, painted_shapes, painted_texts, probe_effect_slot,
-    secondary_click,
+    drag_through_undo, find_text, graph_frame, painted_shapes, painted_texts, probe_effect_slot,
+    secondary_click, shape_colours, walk,
 };
 
 const GRAPH_WIDTH: f32 = 300.0;
 
 fn value(c: &[effects::EffectControl], name: &str) -> f32 {
     find(c, name).unwrap().value.get()
+}
+
+/// The panel at Style `style`: its size, where its parts went and what it painted.
+fn lay_out(style: f32) -> (egui::Vec2, Placed, Vec<egui::epaint::ClippedShape>) {
+    let c = probe_controls();
+    find(&c, "Style").unwrap().value.set(style);
+    let mut laid = None;
+    let shapes = painted_shapes(|ui| laid = Some(draw_panel_contents(ui, &c, 1, None)));
+    let shapes = shapes
+        .into_iter()
+        .map(|shape| egui::epaint::ClippedShape {
+            clip_rect: egui::Rect::EVERYTHING,
+            shape,
+        })
+        .collect();
+    let (size, placed) = laid.unwrap();
+    (size, placed, shapes)
+}
+
+/// The colours `label` is drawn in.
+fn label_colours(shapes: &[egui::epaint::ClippedShape], label: &str) -> Vec<egui::Color32> {
+    let mut found = Vec::new();
+    for clipped in shapes {
+        walk(&clipped.shape, &mut |shape| {
+            if matches!(shape, egui::Shape::Text(t) if t.galley.text() == label) {
+                found.extend(shape_colours(shape));
+            }
+        });
+    }
+    found
 }
 
 #[test]
@@ -21,10 +51,10 @@ fn the_panel_names_every_pane_and_control() {
         draw_panel_contents(ui, &c, 1, None);
     });
     for label in [
+        "FLANGER",
         "SWEEP",
-        "FEEDBACK",
         "OUT",
-        "Manual",
+        "Delay",
         "Depth",
         "Rate",
         "Free",
@@ -32,15 +62,78 @@ fn the_panel_names_every_pane_and_control() {
         "Feedback",
         "Low cut",
         "Width",
-        "Tape",
         "Mix",
         "Env",
         "Env release",
         "Clean",
         "Bucket",
+        "Tape",
     ] {
         assert!(texts.iter().any(|t| t == label), "{label} in {texts:?}");
     }
+}
+
+#[test]
+fn the_graph_is_as_wide_as_the_flanger_pane_and_its_knobs_lie_inside_it() {
+    let (_, placed, shapes) = lay_out(0.0);
+    let inner = placed.flanger.width() - pane_horizontal_margins();
+    assert!((placed.graph.width() - inner).abs() < 0.5, "{placed:?}");
+    for label in ["Delay", "Feedback", "Low cut"] {
+        let at = find_text(&shapes, label).unwrap();
+        assert!(placed.flanger.contains_rect(at), "{label} in {placed:?}");
+    }
+}
+
+#[test]
+fn the_panel_is_one_size_in_every_style() {
+    let sizes: Vec<_> = [0.0, 1.0, 2.0].map(|style| lay_out(style).0).into();
+    assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
+}
+
+#[test]
+fn env_looks_inactive_in_tape_where_it_changes_nothing_and_low_cut_does_not() {
+    let (_, _, clean) = lay_out(0.0);
+    let (_, _, tape) = lay_out(2.0);
+    for (label, differs) in [("Env", true), ("Env release", true), ("Low cut", false)] {
+        let same = label_colours(&clean, label) == label_colours(&tape, label);
+        assert_eq!(!same, differs, "{label}");
+    }
+}
+
+#[test]
+fn in_tape_invert_takes_the_feedback_knobs_cell_and_flips_its_sign_in_one_undo_step() {
+    let (_, placed, shapes) = lay_out(2.0);
+    let invert = find_text(&shapes, "Invert").unwrap();
+    assert!(placed.flanger.contains_rect(invert));
+    assert!(
+        find_text(&shapes, "Feedback").is_none(),
+        "no Feedback knob in Tape"
+    );
+
+    let ctx = crate::fonts::context();
+    let c = probe_controls();
+    find(&c, "Style").unwrap().value.set(2.0);
+    let draw = |ui: &mut egui::Ui| {
+        draw_panel_contents(ui, &c, 1, None);
+    };
+    let mut undo = crate::param_undo::ParamUndo::default();
+    undo.bind(&c);
+    let mut click = || {
+        let frame = |events| graph_frame(&ctx, events, egui::Vec2::ZERO, draw);
+        drag_through_undo(&c, &mut undo, (invert.center(), egui::Vec2::ZERO), frame);
+    };
+    click();
+    assert_eq!(value(&c, "Feedback"), -50.0);
+    click();
+    assert_eq!(value(&c, "Feedback"), 50.0);
+    find(&c, "Feedback").unwrap().value.set(0.0);
+    click();
+    assert_eq!(
+        value(&c, "Feedback"),
+        -1.0,
+        "from 0 the least that shows a sign"
+    );
+    assert_eq!(undo.pushed(), 3, "one step per click");
 }
 
 #[test]
@@ -63,8 +156,8 @@ fn the_style_pills_pick_one_and_undo_as_one_step() {
 }
 
 #[test]
-fn without_a_readout_the_graph_draws_at_manual_and_a_readout_moves_it() {
-    // A sleeping flanger's last reading is stale: the panel draws at Manual.
+fn without_a_readout_the_graph_draws_at_delay_and_a_readout_moves_it() {
+    // A sleeping flanger's last reading is stale: the panel draws at Delay.
     let slot = probe_effect_slot("Slim Flanger", probe_controls());
     let panel = |ui: &mut egui::Ui| {
         draw_panel(ui, &slot);
@@ -80,48 +173,64 @@ fn without_a_readout_the_graph_draws_at_manual_and_a_readout_moves_it() {
     assert_eq!(
         slot_at_manual,
         format!("{:?}", painted_shapes(panel)),
-        "asleep: back at Manual"
+        "asleep: back at Delay"
     );
 }
 
 #[test]
-fn dragging_the_handle_sets_manual_and_feedback_in_one_undo_step_and_a_right_click_resets() {
-    let ctx = crate::fonts::context();
-    let c = probe_controls();
-    let (manual, feedback) = (find(&c, "Manual").unwrap(), find(&c, "Feedback").unwrap());
-    let frame = |events| {
-        let draw =
-            |ui: &mut egui::Ui| draw_graph(ui, &c, 1, None, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
-        graph_frame(&ctx, events, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT), draw)
-    };
-    let rect = frame(vec![]);
-    let mut undo = crate::param_undo::ParamUndo::default();
-    undo.bind(&c);
-    // One whole drag of the handle by `by`, a frame per event, through the undo gesture.
-    let mut drag = |by| {
-        let start = handle_pos(manual, feedback, rect);
-        drag_through_undo(&c, &mut undo, (start, by), frame);
-    };
-    let manual_before = value(&c, "Manual");
-    drag(egui::vec2(0.0, -15.0));
-    assert_eq!(
-        value(&c, "Manual").to_bits(),
-        manual_before.to_bits(),
-        "vertical only"
-    );
-    assert!(value(&c, "Feedback") > 0.0 && value(&c, "Feedback") != 50.0);
+fn dragging_the_handle_sets_delay_and_feedback_in_one_undo_step_and_a_right_click_resets() {
+    // In Tape the dot moves Delay alone: Feedback is a sign there, not an amount.
+    for tape in [false, true] {
+        let ctx = crate::fonts::context();
+        let c = probe_controls();
+        find(&c, "Style")
+            .unwrap()
+            .value
+            .set(if tape { 2.0 } else { 0.0 });
+        let (delay, feedback) = (find(&c, "Delay").unwrap(), find(&c, "Feedback").unwrap());
+        let frame = |events| {
+            let size = egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT);
+            let draw = |ui: &mut egui::Ui| {
+                draw_graph(ui, &c, 1, None, size);
+            };
+            graph_frame(&ctx, events, size, draw)
+        };
+        let rect = frame(vec![]);
+        let mut undo = crate::param_undo::ParamUndo::default();
+        undo.bind(&c);
+        // One whole drag of the handle by `by`, a frame per event, through the undo gesture.
+        let mut drag = |by| {
+            let start = handle_pos(delay, feedback, rect);
+            drag_through_undo(&c, &mut undo, (start, by), frame);
+        };
+        let before = (value(&c, "Delay"), value(&c, "Feedback"));
+        drag(egui::vec2(0.0, -15.0));
+        assert_eq!(value(&c, "Delay"), before.0, "vertical only");
+        assert_eq!(
+            value(&c, "Feedback") != before.1,
+            !tape,
+            "up moves Feedback"
+        );
 
-    drag(egui::vec2(60.0, 20.0));
-    assert!(
-        value(&c, "Manual") < 2.0,
-        "right is a shorter delay: a higher notch"
-    );
-    assert!(value(&c, "Feedback") < 50.0, "down lowers Feedback");
-    assert_eq!(undo.pushed(), 2, "one step per drag, both parameters in it");
+        drag(egui::vec2(60.0, 20.0));
+        assert!(value(&c, "Delay") < before.0, "right: a higher notch");
+        assert_eq!(
+            value(&c, "Feedback") < before.1,
+            !tape,
+            "down lowers Feedback"
+        );
+        let steps = if tape { 1 } else { 2 };
+        assert_eq!(undo.pushed(), steps, "tape {tape}: one step per drag");
 
-    secondary_click(rect.center(), frame);
-    assert_eq!(value(&c, "Manual"), 2.0);
-    assert_eq!(value(&c, "Feedback"), 50.0);
+        feedback.value.set(20.0);
+        secondary_click(rect.center(), frame);
+        assert_eq!(value(&c, "Delay"), 2.0, "tape {tape}: reset Delay");
+        assert_eq!(
+            value(&c, "Feedback") == 50.0,
+            !tape,
+            "tape {tape}: reset Feedback"
+        );
+    }
 }
 
 #[test]

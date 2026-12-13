@@ -1204,13 +1204,13 @@ mod face_slot {
     #[test]
     fn the_flanger_and_phaser_boxes_show_their_graph_and_four_knobs() {
         use crate::ui::{flanger_ui, phaser_ui};
-        let all = ["MAN", "CTR", "DEP", "FBK", "WID"];
+        let all = ["DEL", "CTR", "DEP", "FBK", "WID"];
         let kinds = [
             (
                 "Flanger",
                 crate::BUNDLED_FLANGER_ID,
                 flanger_ui::probe_controls(),
-                "MAN",
+                "DEL",
             ),
             (
                 "Phaser",
@@ -1228,10 +1228,16 @@ mod face_slot {
             if name == "Flanger" {
                 let feedback = control(&slot, "Feedback");
                 let before = feedback.value.get();
-                let handle = flanger_ui::handle_pos(control(&slot, "Manual"), feedback, square);
+                let handle = flanger_ui::handle_pos(control(&slot, "Delay"), feedback, square);
                 drag_up(&ctx, &slot, &mut selected, handle);
                 assert_ne!(feedback.value.get(), before, "the handle moved Feedback");
                 assert_eq!(selected, None);
+                // In Tape the same upward drag leaves Feedback alone.
+                control(&slot, "Style").value.set(2.0);
+                let before = feedback.value.get();
+                let handle = flanger_ui::handle_pos(control(&slot, "Delay"), feedback, square);
+                drag_up(&ctx, &slot, &mut selected, handle);
+                assert_eq!(feedback.value.get(), before, "no vertical drag in Tape");
             }
         }
     }
