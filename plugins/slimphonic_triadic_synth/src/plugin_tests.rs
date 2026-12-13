@@ -19,6 +19,11 @@ pub(super) fn param(id: usize, value: f64) -> TimedEvent {
     TimedEvent::Param(0, id as u32, value)
 }
 
+/// Envelope param `field` (`ENV_*`) of every oscillator set to `value`.
+pub(super) fn env_all(field: usize, value: f64) -> [TimedEvent; NUM_OSC] {
+    std::array::from_fn(|o| param(osc_env(o, field), value))
+}
+
 const NOISE_WAVE: f64 = wave_value(OscWave::Basic(BasicWave::Noise));
 
 const FRAMES: usize = 256;
@@ -28,7 +33,7 @@ const FRAMES: usize = 256;
 /// the Filter LFO on pitch, filter and amp, and the LFO -> Osc on every
 /// row.
 fn busy_patch() -> Vec<TimedEvent> {
-    vec![
+    let mut patch = vec![
         param(osc_level(1), 0.8),
         param(osc_level(2), 0.6),
         param(osc_wave(1), 2.0),
@@ -50,7 +55,6 @@ fn busy_patch() -> Vec<TimedEvent> {
         param(PARAM_LFO_PITCH_DEPTH, 40.0),
         param(PARAM_LFO_FILTER_DEPTH, 30.0),
         param(PARAM_LFO_AMP_DEPTH, 50.0),
-        param(PARAM_RELEASE, 20.0),
         param(osc_freedom(0), 0.5),
         param(osc_freedom(1), 0.3),
         // The LFO -> Osc on every row, Free, with a phase-in and -out.
@@ -67,7 +71,9 @@ fn busy_patch() -> Vec<TimedEvent> {
         param(osc_lfo_depth(2), 50.0),
         param(PARAM_OSC_LFO_JITTER, 0.8),
         param(PARAM_FILTER_CHAOS, 0.7),
-    ]
+    ];
+    patch.extend(env_all(ENV_RELEASE, 20.0));
+    patch
 }
 
 /// 120 blocks of the busy patch: notes on and off (past 16 voices, so
@@ -252,7 +258,7 @@ fn param_defaults_come_from_the_table() {
 /// settled: +12 against the default -9 is 21 dB louder.
 #[test]
 fn output_gain_scales_the_mix_by_its_db() {
-    let patch = [param(PARAM_SUSTAIN, 1.0)];
+    let patch = [param(osc_env(0, ENV_SUSTAIN), 1.0)];
     let (quiet, _) = hold_c3(&new_synth(), &patch, 40);
     let mut loud_patch = patch.to_vec();
     loud_patch.push(param(PARAM_OUTPUT_GAIN, 12.0));
@@ -270,7 +276,7 @@ fn an_output_gain_jump_does_not_step() {
     let synth = new_synth();
     let patch = [
         param(osc_wave(0), SINE_WAVE),
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
         param(PARAM_OUTPUT_GAIN, -24.0),
     ];
     let (l, _) = hold_c3(&synth, &patch, 20);
@@ -608,14 +614,18 @@ fn unison_patch(voices: f64, extra: &[TimedEvent]) -> Vec<TimedEvent> {
         param(osc_level(0), 0.0),
         param(osc_level(2), 1.0),
         param(PARAM_UNISON_VOICES, voices),
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(2, ENV_SUSTAIN), 1.0),
     ];
     patch.extend_from_slice(extra);
     patch
 }
 
 /// `blocks` of a C3 held from the first, on `synth`, as (left, right).
-fn hold_c3(synth: &TestPlugin, patch: &[TimedEvent], blocks: usize) -> (Vec<f32>, Vec<f32>) {
+pub(super) fn hold_c3(
+    synth: &TestPlugin,
+    patch: &[TimedEvent],
+    blocks: usize,
+) -> (Vec<f32>, Vec<f32>) {
     let mut first = patch.to_vec();
     first.push(TimedEvent::On(0, 48, 1.0));
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
@@ -741,7 +751,7 @@ fn noise_freedom_slopes_the_noise_in_the_synth_at_one_loudness() {
         let patch = [
             param(osc_wave(0), NOISE_WAVE),
             param(osc_freedom(0), freedom),
-            param(PARAM_SUSTAIN, 1.0),
+            param(osc_env(0, ENV_SUSTAIN), 1.0),
         ];
         let (l, r) = hold_c3(&new_synth(), &patch, 200);
         assert_eq!(l, r, "Osc 1 at the centre is mono");
@@ -788,7 +798,7 @@ fn chaos_patch(kind: usize, freedom: f64) -> Vec<TimedEvent> {
     vec![
         param(osc_wave(0), chaos_wave(kind)),
         param(osc_freedom(0), freedom),
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
     ]
 }
 
@@ -971,7 +981,7 @@ fn chaos_notes_start_somewhere_new_each_time() {
     let play = |kind: usize| {
         let synth = new_synth();
         let mut patch = chaos_patch(kind, 0.0);
-        patch.push(param(PARAM_RELEASE, 1.0));
+        patch.extend(env_all(ENV_RELEASE, 1.0));
         let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
         synth.process_events(None, &mut l, &mut r, &EventList::new(&patch));
         let mut openings = Vec::new();
@@ -1081,7 +1091,8 @@ fn chaos_under_fm(kind: usize, amount: f64, modulator: BasicWave, skew: f64) -> 
         param(osc_level(2), 0.0),
         param(mod_type(0), MOD_FM as f64),
         param(mod_amount(0), amount),
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
+        param(osc_env(1, ENV_SUSTAIN), 1.0),
     ]
 }
 
@@ -1248,7 +1259,7 @@ fn sounding_keys_after(synth: &TestPlugin, events: &[TimedEvent]) -> Vec<u8> {
     let mut keys: Vec<u8> = audio
         .voices
         .iter()
-        .filter(|v| !v.env.is_idle())
+        .filter(|v| v.alive)
         .map(|v| v.note)
         .collect();
     keys.sort_unstable();
@@ -1264,11 +1275,7 @@ fn a_wildcard_note_off_releases_every_voice_of_that_key() {
     );
     sounding_keys_after(&synth, &[TimedEvent::Off(0, -1)]);
     let audio = unsafe { Plugin::audio_of(synth.ptr()) };
-    let released = audio
-        .voices
-        .iter()
-        .filter(|v| v.env.stage() == envelope::Stage::Release)
-        .count();
+    let released = audio.voices.iter().filter(|v| v.released).count();
     assert_eq!(released, 2, "a key of -1 addresses every key");
 }
 
@@ -1318,7 +1325,7 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         ],
         vec![
             TimedEvent::On(3, 48, 1.0),
-            param(PARAM_RELEASE, 30.0).at(3),
+            param(osc_env(0, ENV_RELEASE), 30.0).at(3),
             param(osc_level(0), 0.4).at(130),
             TimedEvent::Off(130, 72),
             TimedEvent::Off(131, 48),
@@ -1331,7 +1338,7 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         out.extend_from_slice(&r);
     }
     assert!(out.iter().any(|s| s.abs() > 0.001), "the block sounds");
-    assert_eq!(hash_bits(&out), 0xcbbc_66b5_dfc8_677e);
+    assert_eq!(hash_bits(&out), 0x0eae_cd13_eeef_f46f);
 }
 
 /// Every note-on of a dense block has its note-off in the same block: no event is dropped, so
@@ -1341,7 +1348,7 @@ fn ten_thousand_events_in_one_block_leave_no_voice_sounding() {
     let synth = new_synth();
     let frames = 4096;
     let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
-    let mut events = vec![param(PARAM_RELEASE, 5.0)];
+    let mut events = env_all(ENV_RELEASE, 5.0).to_vec();
     for i in 0..5_000u32 {
         let key = 36 + (i % 60) as i16;
         let frame = i * 3 / 10;

@@ -85,7 +85,7 @@ fn free_chaos(kind: Kind) -> Vec<TimedEvent> {
     vec![
         param(osc_wave(0), wave_value(OscWave::Chaos(kind))),
         param(osc_freedom(0), 1.0),
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
     ]
 }
 
@@ -151,7 +151,7 @@ fn harmonics_db(x: &[f32], f0: f64) -> Vec<f64> {
 fn a_saw_passes_c1_at_unity() {
     const NOTE: i16 = 48;
     let f0 = note_hz(NOTE);
-    let sustain = [param(PARAM_SUSTAIN, 1.0)];
+    let sustain = [param(osc_env(0, ENV_SUSTAIN), 1.0)];
     let dry = harmonics_db(&hold(&sustain, NOTE, 400), f0);
     for value in [FILTER_C1, FILTER_C1_TWICE] {
         for resonance in [50.0, 75.0] {
@@ -211,7 +211,7 @@ fn the_fades_sweep_the_combs_base_frequency() {
     let f0 = note_hz(NOTE);
     let patch = |semitones: f64| {
         let setup = [
-            param(PARAM_SUSTAIN, 1.0),
+            param(osc_env(0, ENV_SUSTAIN), 1.0),
             param(PARAM_FILTER_CUTOFF, 1000.0),
             param(PARAM_FILTER_FADE_IN_SEMITONES, semitones),
             param(PARAM_FILTER_FADE_IN_TIME, 400.0),
@@ -296,7 +296,8 @@ fn click_take(setup: &[TimedEvent], events: &[TimedEvent]) -> (Vec<f32>, usize) 
         param(osc_wave(1), SINE_WAVE),
         param(osc_level(1), 0.7),
         param(osc_coarse(1), 7.0),
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(1, ENV_SUSTAIN), 1.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
     ];
     patch.extend_from_slice(setup);
     const AT: usize = 56;

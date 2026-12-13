@@ -8,74 +8,87 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=1 preferred=1 name="Notes In"
 note_ports out 0
-params 68
+params 81
   #0 id=0 name="Osc 1 Waveform" module="Osc 1" min=0.0 max=8.0 flags=0x21
   #1 id=1 name="Osc 1 Level" module="Osc 1" min=0.0 max=1.0 flags=0x20
   #2 id=2 name="Osc 2 Waveform" module="Osc 2" min=0.0 max=8.0 flags=0x21
   #3 id=3 name="Osc 2 Level" module="Osc 2" min=0.0 max=1.0 flags=0x20
   #4 id=4 name="Osc 3 Waveform" module="Osc 3" min=0.0 max=4.0 flags=0x21
   #5 id=5 name="Osc 3 Level" module="Osc 3" min=0.0 max=1.0 flags=0x20
-  #6 id=6 name="Attack" module="Amp envelope" min=0.0 max=32000.0 flags=0x20
-  #7 id=7 name="Attack Tension" module="Amp envelope" min=-1.0 max=1.0 flags=0x20
-  #8 id=8 name="Hold" module="Amp envelope" min=0.0 max=4000.0 flags=0x20
-  #9 id=9 name="Decay" module="Amp envelope" min=0.0 max=32000.0 flags=0x20
-  #10 id=10 name="Decay Tension" module="Amp envelope" min=-1.0 max=1.0 flags=0x20
-  #11 id=11 name="Sustain" module="Amp envelope" min=0.0 max=1.0 flags=0x20
-  #12 id=12 name="Release" module="Amp envelope" min=0.0 max=32000.0 flags=0x20
-  #13 id=13 name="Release Tension" module="Amp envelope" min=-1.0 max=1.0 flags=0x20
-  #14 id=14 name="Osc 1 Coarse" module="Osc 1" min=-24.0 max=24.0 flags=0x21
-  #15 id=15 name="Osc 1 Fine" module="Osc 1" min=-100.0 max=100.0 flags=0x20
-  #16 id=16 name="Osc 1 Pan" module="Osc 1" min=-1.0 max=1.0 flags=0x20
-  #17 id=17 name="Osc 2 Coarse" module="Osc 2" min=-24.0 max=24.0 flags=0x21
-  #18 id=18 name="Osc 2 Fine" module="Osc 2" min=-100.0 max=100.0 flags=0x20
-  #19 id=19 name="Osc 2 Pan" module="Osc 2" min=-1.0 max=1.0 flags=0x20
-  #20 id=20 name="Osc 3 Coarse" module="Osc 3" min=-24.0 max=24.0 flags=0x21
-  #21 id=21 name="Osc 3 Fine" module="Osc 3" min=-100.0 max=100.0 flags=0x20
-  #22 id=22 name="Osc 3 Pan" module="Osc 3" min=-1.0 max=1.0 flags=0x20
-  #23 id=23 name="Osc 3 Unison Voices" module="Osc 3" min=1.0 max=7.0 flags=0x21
-  #24 id=24 name="Osc 3 Unison Detune" module="Osc 3" min=0.0 max=100.0 flags=0x20
-  #25 id=25 name="Osc 3 Unison Width" module="Osc 3" min=0.0 max=100.0 flags=0x20
-  #26 id=26 name="Mod Osc 1 -> Osc 2 Type" module="Mix" min=0.0 max=3.0 flags=0x21
-  #27 id=27 name="Mod Osc 1 -> Osc 2 Amount" module="Mix" min=0.0 max=1.0 flags=0x20
-  #28 id=28 name="Mod Osc 1 -> Osc 2 Mod Wheel" module="Mix" min=0.0 max=1.0 flags=0x21
-  #29 id=29 name="Mod Osc 2 -> Osc 3 Type" module="Mix" min=0.0 max=3.0 flags=0x21
-  #30 id=30 name="Mod Osc 2 -> Osc 3 Amount" module="Mix" min=0.0 max=1.0 flags=0x20
-  #31 id=31 name="Mod Osc 2 -> Osc 3 Mod Wheel" module="Mix" min=0.0 max=1.0 flags=0x21
-  #32 id=32 name="Filter Type" module="Filter" min=0.0 max=7.0 flags=0x21
-  #33 id=33 name="Filter Cutoff" module="Filter" min=20.0 max=20000.0 flags=0x20
-  #34 id=34 name="Filter Resonance" module="Filter" min=0.0 max=100.0 flags=0x20
-  #35 id=35 name="Filter Keytrack" module="Filter" min=0.0 max=100.0 flags=0x20
-  #36 id=36 name="Filter Fade In Time" module="Filter" min=0.0 max=32000.0 flags=0x20
-  #37 id=37 name="Filter Fade In Semitones" module="Filter" min=-48.0 max=48.0 flags=0x21
-  #38 id=38 name="Filter Fade Out Time" module="Filter" min=0.0 max=32000.0 flags=0x20
-  #39 id=39 name="Filter Fade Out Semitones" module="Filter" min=-48.0 max=48.0 flags=0x21
-  #40 id=40 name="LFO Rate" module="Filter LFO" min=0.05 max=20.0 flags=0x20
-  #41 id=41 name="LFO Pitch Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
-  #42 id=42 name="LFO Filter Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
-  #43 id=43 name="LFO Amp Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
-  #44 id=44 name="Osc 1 Freedom" module="Osc 1" min=0.0 max=1.0 flags=0x20
-  #45 id=45 name="Osc 2 Freedom" module="Osc 2" min=0.0 max=1.0 flags=0x20
-  #46 id=46 name="Osc 3 Freedom" module="Osc 3" min=0.0 max=1.0 flags=0x20
-  #47 id=47 name="Voices" module="Voice" min=1.0 max=16.0 flags=0x21
-  #48 id=48 name="Filter Mix" module="Filter" min=0.0 max=100.0 flags=0x20
-  #49 id=49 name="Glide" module="Voice" min=0.0 max=2000.0 flags=0x20
-  #50 id=50 name="Voice Mode" module="Voice" min=0.0 max=2.0 flags=0x21
-  #51 id=51 name="Output Gain" module="Output" min=-24.0 max=12.0 flags=0x20
-  #52 id=52 name="Osc LFO Shape" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
-  #53 id=53 name="Osc LFO Rate" module="LFO→Osc" min=0.05 max=20.0 flags=0x20
-  #54 id=54 name="Osc LFO Retrig" module="LFO→Osc" min=0.0 max=1.0 flags=0x21
-  #55 id=55 name="Osc LFO Phase In" module="LFO→Osc" min=0.0 max=32000.0 flags=0x20
-  #56 id=56 name="Osc LFO Phase Out" module="LFO→Osc" min=0.0 max=32000.0 flags=0x20
-  #57 id=57 name="Osc 1 LFO Target" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
-  #58 id=58 name="Osc 2 LFO Target" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
-  #59 id=59 name="Osc 3 LFO Target" module="LFO→Osc" min=0.0 max=6.0 flags=0x21
-  #60 id=60 name="Osc 1 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
-  #61 id=61 name="Osc 2 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
-  #62 id=62 name="Osc 3 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
-  #63 id=63 name="Osc LFO Jitter" module="LFO→Osc" min=0.0 max=1.0 flags=0x20
-  #64 id=64 name="Osc LFO Sync" module="LFO→Osc" min=0.0 max=1.0 flags=0x21
-  #65 id=65 name="Osc LFO Division" module="LFO→Osc" min=0.0 max=17.0 flags=0x21
-  #66 id=66 name="Filter Chaos" module="Filter" min=0.0 max=1.0 flags=0x20
-  #67 id=67 name="Osc LFO Phase" module="LFO→Osc" min=-50.0 max=50.0 flags=0x20
+  #6 id=6 name="Osc 1 Attack" module="Osc 1" min=0.0 max=32000.0 flags=0x20
+  #7 id=7 name="Osc 1 Attack Tension" module="Osc 1" min=-1.0 max=1.0 flags=0x20
+  #8 id=8 name="Osc 1 Decay" module="Osc 1" min=0.0 max=32000.0 flags=0x20
+  #9 id=9 name="Osc 1 Decay Tension" module="Osc 1" min=-1.0 max=1.0 flags=0x20
+  #10 id=10 name="Osc 1 Sustain" module="Osc 1" min=0.0 max=1.0 flags=0x20
+  #11 id=11 name="Osc 1 Release" module="Osc 1" min=0.0 max=32000.0 flags=0x20
+  #12 id=12 name="Osc 1 Release Tension" module="Osc 1" min=-1.0 max=1.0 flags=0x20
+  #13 id=13 name="Osc 2 Attack" module="Osc 2" min=0.0 max=32000.0 flags=0x20
+  #14 id=14 name="Osc 2 Attack Tension" module="Osc 2" min=-1.0 max=1.0 flags=0x20
+  #15 id=15 name="Osc 2 Decay" module="Osc 2" min=0.0 max=32000.0 flags=0x20
+  #16 id=16 name="Osc 2 Decay Tension" module="Osc 2" min=-1.0 max=1.0 flags=0x20
+  #17 id=17 name="Osc 2 Sustain" module="Osc 2" min=0.0 max=1.0 flags=0x20
+  #18 id=18 name="Osc 2 Release" module="Osc 2" min=0.0 max=32000.0 flags=0x20
+  #19 id=19 name="Osc 2 Release Tension" module="Osc 2" min=-1.0 max=1.0 flags=0x20
+  #20 id=20 name="Osc 3 Attack" module="Osc 3" min=0.0 max=32000.0 flags=0x20
+  #21 id=21 name="Osc 3 Attack Tension" module="Osc 3" min=-1.0 max=1.0 flags=0x20
+  #22 id=22 name="Osc 3 Decay" module="Osc 3" min=0.0 max=32000.0 flags=0x20
+  #23 id=23 name="Osc 3 Decay Tension" module="Osc 3" min=-1.0 max=1.0 flags=0x20
+  #24 id=24 name="Osc 3 Sustain" module="Osc 3" min=0.0 max=1.0 flags=0x20
+  #25 id=25 name="Osc 3 Release" module="Osc 3" min=0.0 max=32000.0 flags=0x20
+  #26 id=26 name="Osc 3 Release Tension" module="Osc 3" min=-1.0 max=1.0 flags=0x20
+  #27 id=27 name="Osc 1 Coarse" module="Osc 1" min=-24.0 max=24.0 flags=0x21
+  #28 id=28 name="Osc 1 Fine" module="Osc 1" min=-100.0 max=100.0 flags=0x20
+  #29 id=29 name="Osc 1 Pan" module="Osc 1" min=-1.0 max=1.0 flags=0x20
+  #30 id=30 name="Osc 2 Coarse" module="Osc 2" min=-24.0 max=24.0 flags=0x21
+  #31 id=31 name="Osc 2 Fine" module="Osc 2" min=-100.0 max=100.0 flags=0x20
+  #32 id=32 name="Osc 2 Pan" module="Osc 2" min=-1.0 max=1.0 flags=0x20
+  #33 id=33 name="Osc 3 Coarse" module="Osc 3" min=-24.0 max=24.0 flags=0x21
+  #34 id=34 name="Osc 3 Fine" module="Osc 3" min=-100.0 max=100.0 flags=0x20
+  #35 id=35 name="Osc 3 Pan" module="Osc 3" min=-1.0 max=1.0 flags=0x20
+  #36 id=36 name="Osc 3 Unison Voices" module="Osc 3" min=1.0 max=7.0 flags=0x21
+  #37 id=37 name="Osc 3 Unison Detune" module="Osc 3" min=0.0 max=100.0 flags=0x20
+  #38 id=38 name="Osc 3 Unison Width" module="Osc 3" min=0.0 max=100.0 flags=0x20
+  #39 id=39 name="Mod Osc 1 -> Osc 2 Type" module="Mix" min=0.0 max=3.0 flags=0x21
+  #40 id=40 name="Mod Osc 1 -> Osc 2 Amount" module="Mix" min=0.0 max=1.0 flags=0x20
+  #41 id=41 name="Mod Osc 1 -> Osc 2 Mod Wheel" module="Mix" min=0.0 max=1.0 flags=0x21
+  #42 id=42 name="Mod Osc 2 -> Osc 3 Type" module="Mix" min=0.0 max=3.0 flags=0x21
+  #43 id=43 name="Mod Osc 2 -> Osc 3 Amount" module="Mix" min=0.0 max=1.0 flags=0x20
+  #44 id=44 name="Mod Osc 2 -> Osc 3 Mod Wheel" module="Mix" min=0.0 max=1.0 flags=0x21
+  #45 id=45 name="Filter Type" module="Filter" min=0.0 max=7.0 flags=0x21
+  #46 id=46 name="Filter Cutoff" module="Filter" min=20.0 max=20000.0 flags=0x20
+  #47 id=47 name="Filter Resonance" module="Filter" min=0.0 max=100.0 flags=0x20
+  #48 id=48 name="Filter Keytrack" module="Filter" min=0.0 max=100.0 flags=0x20
+  #49 id=49 name="Filter Fade In Time" module="Filter" min=0.0 max=32000.0 flags=0x20
+  #50 id=50 name="Filter Fade In Semitones" module="Filter" min=-48.0 max=48.0 flags=0x21
+  #51 id=51 name="Filter Fade Out Time" module="Filter" min=0.0 max=32000.0 flags=0x20
+  #52 id=52 name="Filter Fade Out Semitones" module="Filter" min=-48.0 max=48.0 flags=0x21
+  #53 id=53 name="LFO Rate" module="Filter LFO" min=0.05 max=20.0 flags=0x20
+  #54 id=54 name="LFO Pitch Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
+  #55 id=55 name="LFO Filter Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
+  #56 id=56 name="LFO Amp Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
+  #57 id=57 name="Osc 1 Freedom" module="Osc 1" min=0.0 max=1.0 flags=0x20
+  #58 id=58 name="Osc 2 Freedom" module="Osc 2" min=0.0 max=1.0 flags=0x20
+  #59 id=59 name="Osc 3 Freedom" module="Osc 3" min=0.0 max=1.0 flags=0x20
+  #60 id=60 name="Voices" module="Voice" min=1.0 max=16.0 flags=0x21
+  #61 id=61 name="Filter Mix" module="Filter" min=0.0 max=100.0 flags=0x20
+  #62 id=62 name="Glide" module="Voice" min=0.0 max=2000.0 flags=0x20
+  #63 id=63 name="Voice Mode" module="Voice" min=0.0 max=2.0 flags=0x21
+  #64 id=64 name="Output Gain" module="Output" min=-24.0 max=12.0 flags=0x20
+  #65 id=65 name="Osc LFO Shape" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
+  #66 id=66 name="Osc LFO Rate" module="LFO→Osc" min=0.05 max=20.0 flags=0x20
+  #67 id=67 name="Osc LFO Retrig" module="LFO→Osc" min=0.0 max=1.0 flags=0x21
+  #68 id=68 name="Osc LFO Phase In" module="LFO→Osc" min=0.0 max=32000.0 flags=0x20
+  #69 id=69 name="Osc LFO Phase Out" module="LFO→Osc" min=0.0 max=32000.0 flags=0x20
+  #70 id=70 name="Osc 1 LFO Target" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
+  #71 id=71 name="Osc 2 LFO Target" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
+  #72 id=72 name="Osc 3 LFO Target" module="LFO→Osc" min=0.0 max=6.0 flags=0x21
+  #73 id=73 name="Osc 1 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
+  #74 id=74 name="Osc 2 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
+  #75 id=75 name="Osc 3 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
+  #76 id=76 name="Osc LFO Jitter" module="LFO→Osc" min=0.0 max=1.0 flags=0x20
+  #77 id=77 name="Osc LFO Sync" module="LFO→Osc" min=0.0 max=1.0 flags=0x21
+  #78 id=78 name="Osc LFO Division" module="LFO→Osc" min=0.0 max=17.0 flags=0x21
+  #79 id=79 name="Filter Chaos" module="Filter" min=0.0 max=1.0 flags=0x20
+  #80 id=80 name="Osc LFO Phase" module="LFO→Osc" min=-50.0 max=50.0 flags=0x20
 process(silence) 4
 process(silence) after reset 4

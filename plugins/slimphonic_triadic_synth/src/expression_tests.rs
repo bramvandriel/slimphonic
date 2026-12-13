@@ -38,7 +38,7 @@ fn low_pass() -> Vec<TimedEvent> {
         param(PARAM_FILTER_TYPE, LOW_PASS),
         param(PARAM_FILTER_CUTOFF, 1000.0),
         param(PARAM_FILTER_KEYTRACK, 100.0),
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
     ]
 }
 
@@ -104,7 +104,7 @@ fn tuning_an_octave_up_at_the_note_on_is_the_key_an_octave_higher() {
 
 #[test]
 fn brightness_moves_the_cutoff_and_does_nothing_with_the_filter_off() {
-    let off = [param(PARAM_SUSTAIN, 1.0)];
+    let off = [param(osc_env(0, ENV_SUSTAIN), 1.0)];
     let plain = render(&off, KEY, &[]);
     for value in [0.0, 1.0] {
         let got = render(&off, KEY, &[Expression(0, KEY, BRIGHTNESS, value)]);
@@ -173,8 +173,8 @@ fn dense_expression_events_allocate_nothing() {
 #[test]
 fn pressure_swells_by_six_decibels_and_holds_through_the_release_tail() {
     let patch = [
-        param(PARAM_SUSTAIN, 1.0),
-        param(PARAM_RELEASE, 60.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
+        param(osc_env(0, ENV_RELEASE), 60.0),
         param(PARAM_FILTER_TYPE, 0.0),
     ];
     let plain = render(&patch, KEY, &[Off(2000, KEY)]);
@@ -202,7 +202,10 @@ fn pressure_swells_by_six_decibels_and_holds_through_the_release_tail() {
 
 #[test]
 fn a_key_only_expression_reaches_the_newest_voice_of_the_key_and_not_one_in_its_release() {
-    let patch = [param(PARAM_SUSTAIN, 1.0), param(PARAM_RELEASE, 400.0)];
+    let patch = [
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
+        param(osc_env(0, ENV_RELEASE), 400.0),
+    ];
     let first = [On(0, KEY, 1.0), Off(300, KEY)];
     let mut events = patch.to_vec();
     events.extend_from_slice(&first);
@@ -222,7 +225,10 @@ fn a_key_only_expression_reaches_the_newest_voice_of_the_key_and_not_one_in_its_
 
 #[test]
 fn an_expression_sent_after_the_note_off_still_reaches_a_lone_releasing_voice() {
-    let patch = [param(PARAM_SUSTAIN, 1.0), param(PARAM_RELEASE, 200.0)];
+    let patch = [
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
+        param(osc_env(0, ENV_RELEASE), 200.0),
+    ];
     let plain = render(&patch, KEY, &[Off(500, KEY)]);
     let swelled = render(
         &patch,
@@ -250,7 +256,10 @@ const MONO: f64 = 1.0;
 
 /// Key A held, key B over it at `B_AT`, in `mode`, with `first` as A's own expressions.
 fn overlap(mode: f64, first: &[(i32, f64)]) -> (Vec<f32>, Vec<f32>) {
-    let mut events = vec![param(PARAM_VOICE_MODE, mode), param(PARAM_SUSTAIN, 1.0)];
+    let mut events = vec![
+        param(PARAM_VOICE_MODE, mode),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
+    ];
     events.push(On(0, KEY, 1.0));
     events.extend(first.iter().map(|&(id, v)| Expression(0, KEY, id, v)));
     events.push(On(B_AT, B_KEY, 1.0));
@@ -290,7 +299,10 @@ fn mono_gliding_back_to_a_held_key_plays_it_neutral() {
     // A, then B over it (mono), then B off at 2200: the voice returns to A, which plays neutral
     // whatever its own note-on said.
     let run_back = |first: &[(i32, f64)]| {
-        let mut events = vec![param(PARAM_VOICE_MODE, MONO), param(PARAM_SUSTAIN, 1.0)];
+        let mut events = vec![
+            param(PARAM_VOICE_MODE, MONO),
+            param(osc_env(0, ENV_SUSTAIN), 1.0),
+        ];
         events.push(On(0, KEY, 1.0));
         events.push(On(B_AT, B_KEY, 1.0));
         events.extend(first.iter().map(|&(id, v)| Expression(B_AT, B_KEY, id, v)));

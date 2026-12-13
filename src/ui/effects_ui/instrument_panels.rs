@@ -79,12 +79,9 @@ pub(crate) fn panel_knob_formats(
     let effect = plugin_id
         .filter(|_| !is_instrument)
         .and_then(effects::BundledEffectKind::from_plugin_id);
-    // Only the two bundled panels with an envelope cluster draw one; the
+    // Only the bundled panel with an envelope cluster draws one; the
     // generic panel matches nothing by name.
-    let draws_adsr_cluster = matches!(
-        instrument,
-        Some(BundledInstrumentKind::TriadicSynth | BundledInstrumentKind::Sampler)
-    );
+    let draws_adsr_cluster = matches!(instrument, Some(BundledInstrumentKind::Sampler));
     if draws_adsr_cluster {
         let slots = adsr_indices(controls);
         for (slot, index) in slots.into_iter().flatten().enumerate() {

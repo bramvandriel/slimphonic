@@ -53,72 +53,75 @@ pub(crate) const MOD_RM: i32 = 3;
 
 pub(crate) const PARAM_OSC1_WAVE: usize = 0;
 pub(crate) const PARAM_OSC1_LEVEL: usize = 1;
-pub(crate) const PARAM_ATTACK: usize = 6;
-pub(crate) const PARAM_ATTACK_TENSION: usize = 7;
-pub(crate) const PARAM_HOLD: usize = 8;
-pub(crate) const PARAM_DECAY: usize = 9;
-pub(crate) const PARAM_DECAY_TENSION: usize = 10;
-pub(crate) const PARAM_SUSTAIN: usize = 11;
-pub(crate) const PARAM_RELEASE: usize = 12;
-pub(crate) const PARAM_RELEASE_TENSION: usize = 13;
+/// One envelope per oscillator, seven params each in the oscillator's module, in this order
+/// (`ENV_*`; no Hold): the block ends at `PARAM_OSC1_COARSE`.
+pub(crate) const PARAM_OSC1_ENV: usize = 6;
+pub(crate) const ENV_ATTACK: usize = 0;
+pub(crate) const ENV_ATTACK_TENSION: usize = 1;
+pub(crate) const ENV_DECAY: usize = 2;
+pub(crate) const ENV_DECAY_TENSION: usize = 3;
+pub(crate) const ENV_SUSTAIN: usize = 4;
+pub(crate) const ENV_RELEASE: usize = 5;
+pub(crate) const ENV_RELEASE_TENSION: usize = 6;
+pub(crate) const ENV_PARAMS: usize = 7;
 /// Coarse, Fine, Pan per oscillator.
-pub(crate) const PARAM_OSC1_COARSE: usize = 14;
+pub(crate) const PARAM_OSC1_COARSE: usize = 27;
 /// Osc 3's Unison Voices, Detune, Width.
-pub(crate) const PARAM_UNISON_VOICES: usize = 23;
-pub(crate) const PARAM_UNISON_DETUNE: usize = 24;
-pub(crate) const PARAM_UNISON_WIDTH: usize = 25;
+pub(crate) const PARAM_UNISON_VOICES: usize = 36;
+pub(crate) const PARAM_UNISON_DETUNE: usize = 37;
+pub(crate) const PARAM_UNISON_WIDTH: usize = 38;
 /// Type, Amount, Mod Wheel per slot (1 -> 2, then 2 -> 3).
-pub(crate) const PARAM_MOD1_TYPE: usize = 26;
-pub(crate) const PARAM_FILTER_TYPE: usize = 32;
-pub(crate) const PARAM_FILTER_CUTOFF: usize = 33;
-pub(crate) const PARAM_FILTER_RESONANCE: usize = 34;
-pub(crate) const PARAM_FILTER_KEYTRACK: usize = 35;
-pub(crate) const PARAM_FILTER_FADE_IN_TIME: usize = 36;
-pub(crate) const PARAM_FILTER_FADE_IN_SEMITONES: usize = 37;
-pub(crate) const PARAM_FILTER_FADE_OUT_TIME: usize = 38;
-pub(crate) const PARAM_FILTER_FADE_OUT_SEMITONES: usize = 39;
-pub(crate) const PARAM_LFO_RATE: usize = 40;
-pub(crate) const PARAM_LFO_PITCH_DEPTH: usize = 41;
-pub(crate) const PARAM_LFO_FILTER_DEPTH: usize = 42;
-pub(crate) const PARAM_LFO_AMP_DEPTH: usize = 43;
+pub(crate) const PARAM_MOD1_TYPE: usize = 39;
+pub(crate) const PARAM_FILTER_TYPE: usize = 45;
+pub(crate) const PARAM_FILTER_CUTOFF: usize = 46;
+pub(crate) const PARAM_FILTER_RESONANCE: usize = 47;
+pub(crate) const PARAM_FILTER_KEYTRACK: usize = 48;
+pub(crate) const PARAM_FILTER_FADE_IN_TIME: usize = 49;
+pub(crate) const PARAM_FILTER_FADE_IN_SEMITONES: usize = 50;
+pub(crate) const PARAM_FILTER_FADE_OUT_TIME: usize = 51;
+pub(crate) const PARAM_FILTER_FADE_OUT_SEMITONES: usize = 52;
+pub(crate) const PARAM_LFO_RATE: usize = 53;
+pub(crate) const PARAM_LFO_PITCH_DEPTH: usize = 54;
+pub(crate) const PARAM_LFO_FILTER_DEPTH: usize = 55;
+pub(crate) const PARAM_LFO_AMP_DEPTH: usize = 56;
 /// Freedom per oscillator: the chaos generators' tuning, the basic five's
 /// analog character (Chaos), Noise's spectral slope (white, pink at 0.5, brown at 1).
-pub(crate) const PARAM_OSC1_FREEDOM: usize = 44;
+pub(crate) const PARAM_OSC1_FREEDOM: usize = 57;
 /// How many voices may sound at once (see the top of this file).
-pub(crate) const PARAM_VOICES: usize = 47;
+pub(crate) const PARAM_VOICES: usize = 60;
 /// Dry (0) to filtered (100 %), for every filter type.
-pub(crate) const PARAM_FILTER_MIX: usize = 48;
+pub(crate) const PARAM_FILTER_MIX: usize = 61;
 /// The glide (portamento) time in ms: how long a voice takes to slide to
 /// its note, whatever the distance (see `voice.rs`).
-pub(crate) const PARAM_GLIDE: usize = 49;
+pub(crate) const PARAM_GLIDE: usize = 62;
 /// Poly, Mono or Legato (`VoiceMode`).
-pub(crate) const PARAM_VOICE_MODE: usize = 50;
+pub(crate) const PARAM_VOICE_MODE: usize = 63;
 /// The finished mix's gain in dB (`balance::DEFAULT_OUTPUT_GAIN_DB`): no
 /// panel control, the Generic tab and automation reach it.
-pub(crate) const PARAM_OUTPUT_GAIN: usize = 51;
+pub(crate) const PARAM_OUTPUT_GAIN: usize = 64;
 /// The LFO -> Osc: its shape (`lfo::LfoShape`), rate in Hz, Retrig (1) or
 /// Free (0), and its phase-in and phase-out times in ms (`lfo.rs`).
-pub(crate) const PARAM_OSC_LFO_SHAPE: usize = 52;
-pub(crate) const PARAM_OSC_LFO_RATE: usize = 53;
-pub(crate) const PARAM_OSC_LFO_RETRIG: usize = 54;
-pub(crate) const PARAM_OSC_LFO_PHASE_IN: usize = 55;
-pub(crate) const PARAM_OSC_LFO_PHASE_OUT: usize = 56;
+pub(crate) const PARAM_OSC_LFO_SHAPE: usize = 65;
+pub(crate) const PARAM_OSC_LFO_RATE: usize = 66;
+pub(crate) const PARAM_OSC_LFO_RETRIG: usize = 67;
+pub(crate) const PARAM_OSC_LFO_PHASE_IN: usize = 68;
+pub(crate) const PARAM_OSC_LFO_PHASE_OUT: usize = 69;
 /// Per oscillator, the row's destination (`lfo::OscTarget`), then its
 /// depth (-100..100 %).
-pub(crate) const PARAM_OSC1_LFO_TARGET: usize = 57;
-pub(crate) const PARAM_OSC1_LFO_DEPTH: usize = 60;
+pub(crate) const PARAM_OSC1_LFO_TARGET: usize = 70;
+pub(crate) const PARAM_OSC1_LFO_DEPTH: usize = 73;
 /// How far each voice's and row's LFO runs apart (0..1, `lfo::VoiceLfo`).
-pub(crate) const PARAM_OSC_LFO_JITTER: usize = 63;
+pub(crate) const PARAM_OSC_LFO_JITTER: usize = 76;
 /// Sync (1) runs the LFO -> Osc at a note division of the song tempo
 /// (`LFO_DIVISIONS`), Free (0) at its Rate in Hz.
-pub(crate) const PARAM_OSC_LFO_SYNC: usize = 64;
-pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 65;
+pub(crate) const PARAM_OSC_LFO_SYNC: usize = 77;
+pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 78;
 /// Filter Chaos (0..1): the filter's analog imperfections
 /// (`filter_chaos.rs`), 0 the clean filter.
-pub(crate) const PARAM_FILTER_CHAOS: usize = 66;
+pub(crate) const PARAM_FILTER_CHAOS: usize = 79;
 /// The LFO -> Osc's phase offset, -50..50 % of a cycle.
-pub(crate) const PARAM_OSC_LFO_PHASE: usize = 67;
-pub(crate) const PARAM_COUNT: usize = 68;
+pub(crate) const PARAM_OSC_LFO_PHASE: usize = 80;
+pub(crate) const PARAM_COUNT: usize = 81;
 
 /// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
 /// short, straight, dotted and triplet. The panel's division control lists
@@ -280,6 +283,10 @@ pub(crate) const fn osc_fine(o: usize) -> usize {
 pub(crate) const fn osc_pan(o: usize) -> usize {
     PARAM_OSC1_COARSE + 3 * o + 2
 }
+/// Oscillator `o`'s envelope param `field` (`ENV_*`).
+pub(crate) const fn osc_env(o: usize, field: usize) -> usize {
+    PARAM_OSC1_ENV + ENV_PARAMS * o + field
+}
 pub(crate) const fn osc_freedom(o: usize) -> usize {
     PARAM_OSC1_FREEDOM + o
 }
@@ -293,7 +300,7 @@ pub(crate) const fn mod_wheel_enabled(slot: usize) -> usize {
     PARAM_MOD1_TYPE + 3 * slot + 2
 }
 
-/// Attack/Decay/Release (and the fades) top out at 32 s and Hold at 4 s:
+/// Attack/Decay/Release (and the fades) top out at 32 s:
 /// the host's AHDSR knob drag curve is tuned against these maxima.
 pub(crate) const MAX_STAGE_MS: f64 = 32_000.0;
 /// Unison Detune is the outer voices' offset in cents. The default is
@@ -328,14 +335,27 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
         DEFAULT_WAVE.index(),
     ),
     ParamSpec::in_module("Osc 3", "Osc 3 Level", 0.0, 1.0, 0.0),
-    ParamSpec::in_module("Amp envelope", "Attack", 0.0, MAX_STAGE_MS, 5.0),
-    ParamSpec::in_module("Amp envelope", "Attack Tension", -1.0, 1.0, 0.0),
-    ParamSpec::in_module("Amp envelope", "Hold", 0.0, 4000.0, 0.0),
-    ParamSpec::in_module("Amp envelope", "Decay", 0.0, MAX_STAGE_MS, 150.0),
-    ParamSpec::in_module("Amp envelope", "Decay Tension", -1.0, 1.0, 0.0),
-    ParamSpec::in_module("Amp envelope", "Sustain", 0.0, 1.0, 0.7),
-    ParamSpec::in_module("Amp envelope", "Release", 0.0, MAX_STAGE_MS, 200.0),
-    ParamSpec::in_module("Amp envelope", "Release Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 1", "Osc 1 Attack", 0.0, MAX_STAGE_MS, 5.0),
+    ParamSpec::in_module("Osc 1", "Osc 1 Attack Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 1", "Osc 1 Decay", 0.0, MAX_STAGE_MS, 150.0),
+    ParamSpec::in_module("Osc 1", "Osc 1 Decay Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 1", "Osc 1 Sustain", 0.0, 1.0, 0.7),
+    ParamSpec::in_module("Osc 1", "Osc 1 Release", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::in_module("Osc 1", "Osc 1 Release Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 2", "Osc 2 Attack", 0.0, MAX_STAGE_MS, 5.0),
+    ParamSpec::in_module("Osc 2", "Osc 2 Attack Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 2", "Osc 2 Decay", 0.0, MAX_STAGE_MS, 150.0),
+    ParamSpec::in_module("Osc 2", "Osc 2 Decay Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 2", "Osc 2 Sustain", 0.0, 1.0, 0.7),
+    ParamSpec::in_module("Osc 2", "Osc 2 Release", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::in_module("Osc 2", "Osc 2 Release Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 3", "Osc 3 Attack", 0.0, MAX_STAGE_MS, 5.0),
+    ParamSpec::in_module("Osc 3", "Osc 3 Attack Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 3", "Osc 3 Decay", 0.0, MAX_STAGE_MS, 150.0),
+    ParamSpec::in_module("Osc 3", "Osc 3 Decay Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 3", "Osc 3 Sustain", 0.0, 1.0, 0.7),
+    ParamSpec::in_module("Osc 3", "Osc 3 Release", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::in_module("Osc 3", "Osc 3 Release Tension", -1.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 1", "Osc 1 Coarse", -24.0, 24.0, 0.0).stepped(),
     ParamSpec::in_module("Osc 1", "Osc 1 Fine", -100.0, 100.0, 0.0),
     ParamSpec::in_module("Osc 1", "Osc 1 Pan", -1.0, 1.0, 0.0),

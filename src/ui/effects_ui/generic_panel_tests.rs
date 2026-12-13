@@ -54,11 +54,18 @@ fn triadic_names() -> Vec<String> {
         names.push(format!("Osc {n} Waveform"));
         names.push(format!("Osc {n} Level"));
     }
-    names.extend(
-        super::super::widgets::ADSR_PARAM_NAMES
-            .iter()
-            .map(|n| n.to_string()),
-    );
+    names.extend((1..=3).flat_map(|n| {
+        [
+            "Attack",
+            "Attack Tension",
+            "Decay",
+            "Decay Tension",
+            "Sustain",
+            "Release",
+            "Release Tension",
+        ]
+        .map(|param| format!("Osc {n} {param}"))
+    }));
     names.push("Filter Cutoff".to_string());
     names
 }
@@ -84,7 +91,6 @@ fn the_triadic_synth_s_generic_tab_groups_its_parameters_under_modules() {
             "Osc 1",
             "Osc 2",
             "Osc 3",
-            "Amp envelope",
             "Mix",
             "Filter",
             "Filter LFO",

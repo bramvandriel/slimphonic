@@ -134,7 +134,7 @@ fn the_default_patch_s_chord_does_not_clip() {
 #[test]
 fn a_resonance_jump_slews_the_makeup() {
     let patch = [
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
         param(osc_wave(0), OscWave::Basic(BasicWave::Sine).index() as f64),
         param(PARAM_FILTER_TYPE, FILTER_C1 as f64),
         param(PARAM_FILTER_RESONANCE, 50.0),

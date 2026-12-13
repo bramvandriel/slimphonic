@@ -161,8 +161,8 @@ pub(crate) fn triadic_synth_pitch_bend_raises_pitch_when_bent_up() {
             .set(v);
     };
     set(&app, "Osc 1 Waveform", 0.0); // Sine, for a clean crossing count
-    set(&app, "Attack", 0.0);
-    set(&app, "Sustain", 1.0);
+    set(&app, "Osc 1 Attack", 0.0);
+    set(&app, "Osc 1 Sustain", 1.0);
     app.tracks[idx].track.note_on(60, 127);
 
     let zero_crossings = |app: &SlimphonicApp, bend_14bit: u16| -> u32 {
@@ -218,8 +218,10 @@ pub(crate) fn triadic_synth_mod_wheel_toggle_scales_modulation_by_the_wheel() {
             };
             for (name, v) in [
                 ("Osc 1 Waveform", 0.0), // Sine
-                ("Attack", 0.0),
-                ("Sustain", 1.0),
+                ("Osc 1 Attack", 0.0),
+                ("Osc 1 Sustain", 1.0),
+                ("Osc 2 Attack", 0.0),
+                ("Osc 2 Sustain", 1.0),
                 ("Osc 2 Level", 1.0),
                 ("Mod Osc 1 -> Osc 2 Type", 1.0), // MOD_FM
                 ("Mod Osc 1 -> Osc 2 Amount", 1.0),
@@ -284,8 +286,10 @@ pub(crate) fn triadic_synth_mod_wheel_toggle_off_ignores_the_wheel() {
             };
             for (name, v) in [
                 ("Osc 1 Waveform", 0.0), // Sine
-                ("Attack", 0.0),
-                ("Sustain", 1.0),
+                ("Osc 1 Attack", 0.0),
+                ("Osc 1 Sustain", 1.0),
+                ("Osc 2 Attack", 0.0),
+                ("Osc 2 Sustain", 1.0),
                 ("Osc 2 Level", 1.0),
                 ("Mod Osc 1 -> Osc 2 Type", 1.0), // MOD_FM
                 ("Mod Osc 1 -> Osc 2 Amount", 1.0),

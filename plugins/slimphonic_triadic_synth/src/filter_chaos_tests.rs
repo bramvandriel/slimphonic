@@ -16,7 +16,7 @@ fn saw_lp(res: f64, chaos: f64) -> Vec<TimedEvent> {
         param(PARAM_FILTER_CUTOFF, 1000.0),
         param(PARAM_FILTER_RESONANCE, res),
         param(PARAM_FILTER_CHAOS, chaos),
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
         TimedEvent::On(0, 57, 1.0),
     ]
 }

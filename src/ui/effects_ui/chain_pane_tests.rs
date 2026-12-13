@@ -132,6 +132,30 @@ fn the_adsr_cluster_tapers_its_time_knobs_on_any_instrument() {
     );
 }
 
+/// The Triadic Synth's oscillators each have an envelope whose three times take the AHDSR time
+/// taper on the Generic tab, whatever the panel draws.
+#[test]
+fn the_triadic_synth_s_envelope_times_are_tapered() {
+    for o in 1..=3 {
+        let names: Vec<String> = ["Attack", "Attack Tension", "Decay", "Sustain", "Release"]
+            .iter()
+            .map(|name| format!("Osc {o} {name}"))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(
+            seeded(Some(crate::BUNDLED_TRIADIC_SYNTH_ID), true, &names),
+            [
+                Taper::AdsrTime,
+                Taper::Linear,
+                Taper::AdsrTime,
+                Taper::Linear,
+                Taper::AdsrTime
+            ],
+            "Osc {o}"
+        );
+    }
+}
+
 /// Every bundled effect in the MIDI and audio effects pane: its knobs keep
 /// the tapers the plugin's panel declared at load.
 #[test]

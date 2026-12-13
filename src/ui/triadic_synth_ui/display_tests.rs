@@ -783,12 +783,10 @@ fn the_osc_rows_end_level_with_the_output_pane() {
             let mut probe = crate::ui::panel_probe::invisible_probe(ui, "level_probe");
             let output = draw_output_box(
                 &mut probe,
-                &h.handle,
                 &h.handle.controls,
                 salt.wrapping_add(1),
                 rows,
-                layout.envelope_width,
-                layout.pane_height,
+                layout.output_width,
             );
             heights = Some((output.height(), rows));
         });

@@ -205,21 +205,25 @@ fn measure_sized(
     }
 }
 
-/// An effect in a one-slot chain, fed `noise`; `moving` wiggles every
-/// control each block. `preset` sets named controls once, up front.
-fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
-    let info = plugin_info(path);
-    let (mut effect, controls) = instantiate(&info, 48_000, FRAMES).expect("effect loads");
+/// Sets the `preset`'s controls; a baseline `.clap` at `path` may predate one, and skips it.
+fn set_preset(controls: &[EffectControl], path: &Path, preset: &[(&str, f32)]) {
     for &(name, value) in preset {
         match controls.iter().find(|c| c.has_name(name)) {
             Some(c) => c.value.set(value),
-            // A baseline `.clap` may predate a preset control.
             None => assert!(
                 std::env::var_os("SLIMPHONIC_BENCH_BASELINE").is_some_and(|b| path.starts_with(b)),
                 "preset control {name} exists"
             ),
         }
     }
+}
+
+/// An effect in a one-slot chain, fed `noise`; `moving` wiggles every
+/// control each block. `preset` sets named controls once, up front.
+fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
+    let info = plugin_info(path);
+    let (mut effect, controls) = instantiate(&info, 48_000, FRAMES).expect("effect loads");
+    set_preset(&controls, path, preset);
     if preset.iter().any(|(name, _)| *name == "Mode") {
         // A Mode change reaches the plugin in a block, then the host restarts it.
         let mut block = vec![0.0f32; FRAMES * 2];
@@ -280,7 +284,7 @@ fn set_control(controls: &[EffectControl], name: &str, value: f32) {
 /// A TriadicSynth patch with every oscillator, 5 unison voices on Osc 3,
 /// FM then RM cross-mod, a resonant keytracked low-pass with both fades
 /// and the LFO on pitch, filter and amp: its most expensive settings.
-const SYNTH_FULL_PATCH: [(&str, f32); 20] = [
+const SYNTH_FULL_PATCH: [(&str, f32); 22] = [
     ("Osc 2 Level", 0.8),
     ("Osc 3 Level", 0.6),
     ("Osc 2 Waveform", 2.0),
@@ -300,7 +304,9 @@ const SYNTH_FULL_PATCH: [(&str, f32); 20] = [
     ("LFO Pitch Depth", 40.0),
     ("LFO Filter Depth", 30.0),
     ("LFO Amp Depth", 50.0),
-    ("Release", 50.0),
+    ("Osc 1 Release", 50.0),
+    ("Osc 2 Release", 50.0),
+    ("Osc 3 Release", 50.0),
 ];
 
 /// Three saws, Osc 3 a 7-voice stack fed FM by Osc 2, itself FM'd by
@@ -345,9 +351,7 @@ fn stacked_fm_at(chaos: f32) -> Vec<(&'static str, f32)> {
 fn synth_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
     let info = plugin_info(path);
     let (mut synth, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("synth loads");
-    for &(name, value) in preset {
-        set_control(&controls, name, value);
-    }
+    set_preset(&controls, path, preset);
     let transport = transport();
     Box::new(move |block, out| {
         if block % 64 == 0 {
@@ -953,6 +957,16 @@ fn synth16_subject(
 /// its restrike period, if a burst, and how many keys it strikes.
 type VoicesPatch = (&'static str, Vec<(&'static str, f32)>, Option<usize>, u8);
 
+/// A `VoicesPatch` timed against a twin of itself with the controls `.2` instead, in the new
+/// build (a row with a feature no baseline has).
+type TwinPatch = (
+    &'static str,
+    Vec<(&'static str, f32)>,
+    Vec<(&'static str, f32)>,
+    Option<usize>,
+    u8,
+);
+
 /// The TriadicSynth at 16 voices, from C3 and from C6, over the patches
 /// the 2026-10-17 review priced, plus note-on bursts, as µs per block and
 /// share of the block's 5333 µs. Against a baseline build when
@@ -1116,7 +1130,25 @@ fn bench_triadic_synth_voices() {
         ("burst: Duffing 1+2", chaos(Kind::Duffing), Some(96), 16),
         // The 17th key steals: one voice fading out beside 16.
         ("burst: 17-note saw", Vec::new(), Some(96), 17),
+        // A tap every 8 blocks (note-off after 4, the 200 ms release still ringing at the next
+        // strike): the strikes steal released voices, so it also measures the steal fades.
+        ("burst: tap saw", Vec::new(), Some(8), 16),
     ];
+    // Rows with a new feature: timed against a twin of themselves in the new build, whose
+    // preset is the second element after the label.
+    let tensions: Vec<(&str, f32)> = vec![
+        ("Osc 1 Attack Tension", 0.5),
+        ("Osc 1 Decay Tension", 0.5),
+        ("Osc 1 Release Tension", 0.5),
+        ("Osc 2 Attack Tension", -0.5),
+        ("Osc 2 Decay Tension", -0.5),
+        ("Osc 2 Release Tension", -0.5),
+        ("Osc 3 Attack Tension", 0.9),
+        ("Osc 3 Decay Tension", -0.9),
+        ("Osc 3 Release Tension", 0.9),
+    ];
+    let twin_patches: Vec<TwinPatch> =
+        vec![("burst: 3 tensions", tensions, Vec::new(), Some(96), 16)];
     let budget = FRAMES as f64 / 48_000.0 * 1e6;
     println!(
         "[bench] triadic 16 voices, µs per {FRAMES}-frame block (median of 5 x 400){}",
@@ -1124,11 +1156,23 @@ fn bench_triadic_synth_voices() {
             .map_or(String::new(), |p| format!(", baseline {}", p.display()))
     );
     for (lowest, from) in [(48u8, "C3"), (84, "C6")] {
-        for (label, preset, restrike, keys) in &patches {
+        let plain = patches
+            .iter()
+            .map(|(label, preset, restrike, keys)| (label, preset, None, restrike, keys));
+        let twinned = twin_patches
+            .iter()
+            .map(|(label, preset, twin, restrike, keys)| {
+                (label, preset, Some(twin), restrike, keys)
+            });
+        for (label, preset, twin, restrike, keys) in plain.chain(twinned) {
             let make = |p: &Path| synth16_subject(p, preset, lowest, *restrike, *keys);
             // A baseline from before a patch's params existed has no row.
             let baseline = old.as_deref().filter(|p| knows_every_control(p, preset));
-            let m = measure_sized(FRAMES, 5, 400, make(&current), baseline.map(make), compare);
+            let second = match twin {
+                Some(twin) => Some(synth16_subject(&current, twin, lowest, *restrike, *keys)),
+                None => baseline.map(make),
+            };
+            let m = measure_sized(FRAMES, 5, 400, make(&current), second, compare);
             let mut line = format!(
                 "[bench] {label:<20} {from} {:>8.1} µs {:>5.1} % (worst {:>6.0})",
                 m.current.median,
@@ -1137,7 +1181,8 @@ fn bench_triadic_synth_voices() {
             );
             if let Some(b) = m.baseline {
                 line += &format!(
-                    " | baseline {:>8.1} µs {:>5.1} % (worst {:>6.0}) | {:.2}x",
+                    " | {} {:>8.1} µs {:>5.1} % (worst {:>6.0}) | {:.2}x",
+                    if twin.is_some() { "twin" } else { "baseline" },
                     b.median,
                     b.median / budget * 100.0,
                     b.worst,

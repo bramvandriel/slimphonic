@@ -1414,7 +1414,9 @@ packed atomic each), `triadic_synth_ui.rs` (with `triadic_synth_ui/scope.rs`: wh
 an oscillator's display shows, a basic waveform's or Noise's still
 `StaticTrace` and the live `ChaosScope`, which drops from 30 to 10 fps while
 `audio_load::is_busy`: the CPU light's reading, published by the light each
-frame into the context's memory, busy from 70 % until under 50 %),
+frame into the context's memory, busy from 70 % until under 50 %; its Output pane is the Filter
+and the voice controls: the Amp Envelope section is gone, each oscillator has its own envelope,
+whose 2x2 grid per Osc row comes next, so for now only the Generic tab shows them),
 `wummsgeber_ui.rs` — each dispatched by plugin
 id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
 and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin

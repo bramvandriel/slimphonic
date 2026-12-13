@@ -582,7 +582,7 @@ fn a_crashed_instrument_is_silent_shows_on_its_pill_refuses_freezing_and_restart
         };
         assert!(sandboxed(), "the pref sends it out of process");
         let controls = &rig.app.tracks[idx].slot.handle().unwrap().controls;
-        control(controls, "Sustain").value.set(0.55);
+        control(controls, "Osc 1 Sustain").value.set(0.55);
         // A note on every beat, so one starts soon after the restart.
         let notes = (0..1_000).map(|beat| crate::audio::PlacedMidiNote {
             note: 60,
@@ -675,7 +675,11 @@ fn a_crashed_instrument_is_silent_shows_on_its_pill_refuses_freezing_and_restart
         assert_eq!(handle.instrument_failure(), None, "a new instance");
         assert!(sandboxed(), "the pref still sends it out of process");
         let back = &rig.app.tracks[idx].slot.handle().unwrap().controls;
-        assert_eq!(control(back, "Sustain").value.get(), 0.55, "as it was");
+        assert_eq!(
+            control(back, "Osc 1 Sustain").value.get(),
+            0.55,
+            "as it was"
+        );
         let started = Instant::now();
         while rig.driver.output().iter().all(|s| s.abs() < 0.001) {
             assert!(

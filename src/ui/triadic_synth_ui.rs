@@ -8,7 +8,7 @@
 //! then that row's own "extra" section inline in the same pane: Osc 1
 //! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison, in the
 //! same pane, since they belong to that oscillator. Right column: one
-//! Output pane with the Amp Envelope beside row 1 and the Filter under it
+//! Output pane with the Filter
 //! (type pills, C1/C2 comb buttons, Cut/Res/Key/Mix, the Fade in/out rows, the LFO row,
 //! then the voice controls set apart at the bottom, `voices_row`: the
 //! Poly/Mono/Legato pills, Glide and the Voices cap). Every pane uses
@@ -27,16 +27,16 @@ use super::pace::repaint_delay_for;
 use super::panel_probe::{invisible_probe, PerScale};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
-    adsr_indices, control_choice_pill, control_cycle_pill, control_pill_scrollbar, control_pills,
-    heard_shown, indexed_pills, label_and_right_knobs, paint_phosphor_xy, paint_trace,
-    scope_screen, CycleValues, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
+    control_choice_pill, control_cycle_pill, control_pill_scrollbar, control_pills, heard_shown,
+    indexed_pills, label_and_right_knobs, paint_phosphor_xy, paint_trace, scope_screen,
+    CycleValues, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
-    pane_heading_width, percent_of_control, pill_button_look_font, pill_width_padded,
-    push_to_floor, right_aligned_knob, step_fine_knobs, styled_pane, text_width, top_row_gap,
-    with_full_name, AdsrLabels, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PANEL_ROW_GAP,
-    PILL_HEIGHT, PILL_SPACING, PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
+    knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading, pane_heading_width,
+    percent_of_control, pill_button_look_font, pill_width_padded, push_to_floor,
+    right_aligned_knob, step_fine_knobs, styled_pane, text_width, top_row_gap, with_full_name,
+    KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING,
+    PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
 };
 use crate::{effects, parameters, texts, InstrumentHandle};
 
@@ -110,7 +110,6 @@ const SCOPE_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 const SCOPE_FRAME_BUSY: std::time::Duration = std::time::Duration::from_millis(100);
 /// Salts for the invisible measurement passes, so their widget ids never
 /// collide with the real draws of the same content.
-const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
 const BLOCK_PROBE_SALT: usize = 0x2545_F491;
 const OSC_MOD_PROBE_SALT: usize = 0xC2B2_AE35;
 const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
@@ -184,7 +183,7 @@ pub(crate) fn draw_triadic_synth_panel(
         block_side,
         osc_row_width,
         pane_height,
-        envelope_width,
+        output_width,
     } = panel_layout(ui, handle, salt);
 
     let scroll_size = crate::ui::widgets::panel_scroll_area()
@@ -212,12 +211,10 @@ pub(crate) fn draw_triadic_synth_panel(
                 // two gaps between them.
                 draw_output_box(
                     ui,
-                    handle,
                     c,
                     salt,
                     pane_height * 3.0 + PANEL_ROW_GAP * 2.0,
-                    envelope_width,
-                    pane_height,
+                    output_width,
                 );
             });
         })
@@ -243,7 +240,7 @@ struct PanelLayout {
     block_side: f32,
     osc_row_width: f32,
     pane_height: f32,
-    envelope_width: f32,
+    output_width: f32,
 }
 
 /// The panel's `PanelLayout`, measured on its first frame and kept in
@@ -295,15 +292,6 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
             block_side,
         );
     });
-    let mut probe = invisible_probe(ui, "probe");
-    let (envelope_rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
-        envelope_contents(
-            ui,
-            handle,
-            "Amp Envelope",
-            salt.wrapping_add(WIDTH_PROBE_SALT),
-        );
-    });
     // The filter's two natural-width rows (the rest right-align to the
     // pane, whatever its width).
     let mut filter_probe = invisible_probe(ui, "filter_probe");
@@ -313,32 +301,27 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
             filter_knob_row(ui, c, salt.wrapping_add(FILTER_PROBE_SALT));
         });
     });
-    // The Amp Envelope's knob row or the filter's type buttons, the wider,
-    // set the Output column's width.
-    let envelope_width = envelope_rect.width().max(filter_rect.width());
+    let output_width = filter_rect.width();
     // Unison's own height, the taller of the two. `styled_pane` treats
     // `min_height` as a floor, never a clip, so a taller Mod would only
     // grow its row, never lose anything.
     let unison_height = unison_rect.height();
     // The Output pane laid out at that row height: if its content needs
     // more than the three rows give it, every row grows by the same share
-    // so the columns still end level (the envelope's part grows with a
-    // row too, hence half the shortfall).
+    // so the columns still end level (hence a third of the shortfall each).
     let mut output_probe = invisible_probe(ui, "output_probe");
     let output = draw_output_box(
         &mut output_probe,
-        handle,
         c,
         salt.wrapping_add(OUTPUT_PROBE_SALT),
         0.0,
-        envelope_width,
-        unison_height,
+        output_width,
     );
     PanelLayout {
         block_side,
         osc_row_width: mod_rect.width().max(unison_rect.width()),
-        pane_height: unison_height + output_shortfall(output.height(), unison_height) / 2.0,
-        envelope_width,
+        pane_height: unison_height + output_shortfall(output.height(), unison_height) / 3.0,
+        output_width,
     }
 }
 
@@ -350,14 +333,18 @@ fn output_shortfall(output_height: f32, row_height: f32) -> f32 {
         .ceil()
 }
 
-/// The panel's non-linear knobs outside the amp envelope (which follows
-/// `widgets::adsr_cluster_format`), by param name, for
-/// `effects_ui::panel_knob_formats`; `tapered_knobs_match_the_panel`
-/// checks it against the knobs drawn.
+/// The panel's non-linear knobs by param name (the oscillators' envelope times among them), for
+/// `effects_ui::panel_knob_formats`; `tapered_knobs_match_the_panel` checks it against the knobs
+/// drawn.
 pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
+    let envelope_time = name
+        .strip_prefix("Osc ")
+        .and_then(|rest| rest.get(2..))
+        .is_some_and(|param| matches!(param, "Attack" | "Decay" | "Release"));
     match name {
         "Filter Cutoff" => Some(KnobFormat::Frequency),
         "Filter Fade In Time" | "Filter Fade Out Time" | "Glide" => Some(KnobFormat::SecondsFromMs),
+        _ if envelope_time => Some(KnobFormat::SecondsFromMs),
         _ => None,
     }
 }
@@ -828,51 +815,23 @@ fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usi
     });
 }
 
-/// The merged Output pane: Amp Envelope and Filter as two subsections of
-/// one card, so the card itself reads as "this works on the combined
-/// output of all three Osc rows," per its own doubled left-hand gap from
-/// the Osc column (`draw_triadic_synth_panel`). `envelope_height` bounds
-/// the Envelope subsection to its own budget (an `allocate_ui_with_
-/// layout` child, same technique `styled_pane` itself uses to bound a
-/// whole pane) so its own `push_to_floor` lands at the Envelope
-/// subsection's own floor, not the card's -- without that bound, the
-/// Envelope's cluster would push almost all the way to the bottom of the
-/// whole card, leaving Filter almost no room. Filter gets whatever's left
-/// after the separator, unbounded, since it already ends in its own
-/// `push_to_floor` calls (`fade_row`'s knobs) that only need `ui`'s own
-/// remaining height, not a second nested budget.
+/// The Output pane: the Filter and the voice controls, which work on the combined output of all
+/// three Osc rows, hence its doubled left-hand gap from the Osc column
+/// (`draw_triadic_synth_panel`). The envelopes belong to the Osc rows.
 fn draw_output_box(
     ui: &mut egui::Ui,
-    handle: &Arc<InstrumentHandle>,
     c: &[effects::EffectControl],
     salt: usize,
     min_height: f32,
     fixed_width: f32,
-    envelope_height: f32,
 ) -> egui::Rect {
     let (rect, headings) = styled_pane(ui, min_height, Some(fixed_width), |ui| {
-        // `styled_pane`'s own `content_ui` inherits the *layout
-        // direction* of whatever `Ui` built it, never resets to a fresh
-        // top-down default (`StyleGuideAndTips.md`'s own documented
-        // pitfall) -- here that's the horizontal row
-        // `draw_triadic_synth_panel` lays the Osc column and this pane
-        // out in. Wrapping the whole body in `ui.vertical` (the guide's
-        // own fix, same shape `unison_contents` already uses) forces it
-        // back, so the bare `ui.separator()` between Amp Envelope and
-        // Filter draws as the horizontal rule it should be, not a
-        // stray vertical one.
+        // `styled_pane`'s content inherits the horizontal row the panel lays this pane out in,
+        // so the body is wrapped in `ui.vertical` to stack top-down.
         ui.vertical(|ui| {
-            let envelope = ui
-                .allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), envelope_height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| envelope_contents(ui, handle, "Amp Envelope", salt),
-                )
-                .inner;
-            ui.separator();
             let filter = filter_contents(ui, c, salt);
             voices_row(ui, c, salt);
-            [envelope, filter]
+            [filter]
         })
         .inner
     });
@@ -880,26 +839,6 @@ fn draw_output_box(
         heading.finish_in_pane(ui, rect);
     }
     rect
-}
-
-/// One AHDSR cluster's contents, shared by the real boxes and the width
-/// probe; its heading's rule is the pane's to finish.
-fn envelope_contents(
-    ui: &mut egui::Ui,
-    handle: &Arc<InstrumentHandle>,
-    title: &str,
-    salt: usize,
-) -> PaneHeading {
-    ui.vertical(|ui| {
-        let heading = pane_heading(ui, title);
-        if let Some(indices) = adsr_indices(&handle.controls) {
-            // Right under the title, not pushed to a floor: the Envelope
-            // sits above the Filter in one tall pane.
-            draw_adsr_knob_cluster(ui, handle, &indices, salt, AdsrLabels::Short, 1.0);
-        }
-        heading
-    })
-    .inner
 }
 
 /// Filter controls: the title, the Off/LP/HP/BP and C1/C2 pills under it,
@@ -1408,20 +1347,9 @@ mod pane_height_regression_probe {
 mod output_pane_regression_probe {
     use super::*;
 
-    /// Every control both `envelope_contents` and `filter_contents` look
-    /// up, at the plugin's own ranges -- one handle for the merged Output
-    /// pane, replacing the two separate pre-merge fixtures.
+    /// Every control `filter_contents` and the voice row look up, at the plugin's own ranges.
     fn output_controls() -> Vec<effects::EffectControl> {
-        let amp_env = super::super::widgets::ADSR_PARAM_NAMES.iter().map(|name| {
-            effects::EffectControl::new(
-                name.to_string(),
-                Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
-                0.0,
-                1.0,
-                0.0,
-            )
-        });
-        let filter = [
+        [
             ("Filter Type", 0.0, 7.0, 0.0),
             ("Filter Cutoff", 20.0, 20000.0, 20000.0),
             ("Filter Resonance", 0.0, 100.0, 0.0),
@@ -1448,8 +1376,8 @@ mod output_pane_regression_probe {
                 max,
                 default,
             )
-        });
-        amp_env.chain(filter).collect()
+        })
+        .collect()
     }
 
     fn synthetic_handle(controls: Vec<effects::EffectControl>) -> Arc<InstrumentHandle> {
@@ -1464,36 +1392,22 @@ mod output_pane_regression_probe {
         })
     }
 
-    /// The merged Output pane (Amp Envelope + Filter as two subsections
-    /// of one card, `draw_output_box`) must fit inside the three-Osc-
-    /// rows-combined height it's given, the Envelope subsection bounded
-    /// to its own one-row budget so its `push_to_floor` can't eat into
-    /// Filter's own space -- replaces the two separate pre-merge probes
-    /// (`amp_envelope_box_height_never_exceeds_its_target_min_height`,
-    /// `filter_box_fits_the_two_row_height_it_is_given`) now that both
-    /// live in one pane. The rows grow as `measure_layout` grows them
-    /// (`output_shortfall`) when the Output pane needs more.
+    /// The Output pane (`draw_output_box`) must fit inside the three-Osc-rows-combined height
+    /// it's given. The rows grow as `measure_layout` grows them (`output_shortfall`) when the
+    /// Output pane needs more.
     #[test]
     fn output_box_fits_the_three_row_height_it_is_given() {
         let handle = synthetic_handle(output_controls());
         let ctx = crate::fonts::context();
         let target_width = 200.0_f32;
-        let draw = |min_height: f32, pane_height: f32| {
+        let draw = |min_height: f32| {
             let mut height = 0.0_f32;
             let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.set_height(600.0);
                     height = ui
                         .horizontal(|ui| {
-                            draw_output_box(
-                                ui,
-                                &handle,
-                                &handle.controls,
-                                1,
-                                min_height,
-                                target_width,
-                                pane_height,
-                            )
+                            draw_output_box(ui, &handle.controls, 1, min_height, target_width)
                         })
                         .response
                         .rect
@@ -1503,15 +1417,14 @@ mod output_pane_regression_probe {
             height
         };
         let unison_height = 97.0_f32;
-        let natural = draw(0.0, unison_height);
-        let pane_height = unison_height + output_shortfall(natural, unison_height) / 2.0;
+        let natural = draw(0.0);
+        let pane_height = unison_height + output_shortfall(natural, unison_height) / 3.0;
         let target_min_height = pane_height * 3.0 + PANEL_ROW_GAP * 2.0;
-        let height = draw(target_min_height, pane_height);
+        let height = draw(target_min_height);
         assert!(height <= target_min_height, "Output box grew to {height}px, taller than the {target_min_height}px target (three Osc rows combined, incl. gaps)");
     }
 
-    /// The amp envelope's and the filter's knobs against
-    /// `panel_knob_formats`.
+    /// The filter's knobs against `panel_knob_formats`.
     #[test]
     fn tapered_knobs_match_the_panel() {
         let handle = synthetic_handle(output_controls());
@@ -1520,9 +1433,7 @@ mod output_pane_regression_probe {
             true,
             &handle.controls,
             |ui| {
-                ui.horizontal(|ui| {
-                    draw_output_box(ui, &handle, &handle.controls, 1, 300.0, 200.0, 97.0)
-                });
+                ui.horizontal(|ui| draw_output_box(ui, &handle.controls, 1, 300.0, 200.0));
             },
         );
     }
@@ -1563,9 +1474,8 @@ mod measure_panel_size_regression {
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             super::draw_triadic_synth_panel(ui, handle, &track, &mut false, None);
         });
-        // LFO -> Osc and its Targets, Mod -> Osc 2, Mod -> Osc 3, Unison,
-        // Amp Envelope, Filter.
-        assert_eq!(rules, 7);
+        // LFO -> Osc and its Targets, Mod -> Osc 2, Mod -> Osc 3, Unison, Filter.
+        assert_eq!(rules, 6);
     }
 
     /// The shared preset bar (Init / Load / Save) sits at the panel's top.

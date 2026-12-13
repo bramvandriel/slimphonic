@@ -7,7 +7,7 @@
 use chaos_osc::basic::BasicWave;
 use chaos_osc::waveform::OscWave;
 use chaos_osc::{ChaosOsc, Kind};
-use envelope::{AdsrParams, Envelope};
+use envelope::{AdsrParams, CurveExponents, Envelope};
 
 use crate::balance;
 use crate::comb::{CombKind, CombSettings, VoiceLines};
@@ -59,7 +59,9 @@ const FILTER_SETTLE: f64 = 0.4;
 /// `dsp::unison_voice`; one voice is exactly the oscillator's own tune and
 /// pan, with no loudness penalty.
 pub(crate) struct BlockSettings {
-    adsr: AdsrParams,
+    /// Per oscillator, with the curve exponents worked out once for the block.
+    adsr: [AdsrParams; NUM_OSC],
+    exps: [CurveExponents; NUM_OSC],
     fade: FadeSettings,
     sr: f64,
     dt: f32,
@@ -203,7 +205,7 @@ impl AudioState {
             filter_lfo: &filter_lfo_buf[..lfo_frames],
         };
         for (idx, voice) in voices.iter_mut().enumerate() {
-            if voice.env.is_idle() {
+            if !voice.alive {
                 continue;
             }
             voice.ensure_generators(&block, chaos_rng, *calibrations);
@@ -325,7 +327,7 @@ impl AudioState {
         ]
         .iter()
         .any(|&id| p[id] != 0.0)
-            && self.voices.iter().any(|v| !v.env.is_idle());
+            && self.voices.iter().any(|v| v.alive);
         let step = lfo_rate / sr;
         if !read {
             for _ in 0..frames {
@@ -345,7 +347,7 @@ impl AudioState {
     /// they depend on the frame alone. Filled only while a voice sounds,
     /// the cutoff only with the filter on.
     fn fill_frame_ratios(&mut self, frames: usize, block: &BlockSettings) {
-        if !self.voices.iter().any(|v| !v.env.is_idle()) {
+        if !self.voices.iter().any(|v| v.alive) {
             return;
         }
         let depths = LfoDepths::new(self);
@@ -362,7 +364,7 @@ impl AudioState {
             || self
                 .voices
                 .iter()
-                .any(|v| !v.env.is_idle() && v.filter_kind.is_comb());
+                .any(|v| v.alive && v.filter_kind.is_comb());
         if filter_heard {
             fill_lfo_ratios(
                 &mut self.filter_lfo_buf[..frames],
@@ -382,18 +384,19 @@ impl AudioState {
         // Read live every block, so a knob moved during a held note is
         // heard at once.
         let secs = |ms: f64| (ms / 1000.0) as f32;
-        let adsr = AdsrParams {
+        let adsr: [AdsrParams; NUM_OSC] = std::array::from_fn(|o| AdsrParams {
             delay_secs: 0.0,
             fall: envelope::Fall::Linear,
-            attack_secs: secs(p[PARAM_ATTACK]),
-            attack_tension: p[PARAM_ATTACK_TENSION] as f32,
-            hold_secs: secs(p[PARAM_HOLD]),
-            decay_secs: secs(p[PARAM_DECAY]),
-            decay_tension: p[PARAM_DECAY_TENSION] as f32,
-            sustain_level: p[PARAM_SUSTAIN] as f32,
-            release_secs: secs(p[PARAM_RELEASE]),
-            release_tension: p[PARAM_RELEASE_TENSION] as f32,
-        };
+            attack_secs: secs(p[osc_env(o, ENV_ATTACK)]),
+            attack_tension: p[osc_env(o, ENV_ATTACK_TENSION)] as f32,
+            hold_secs: 0.0,
+            decay_secs: secs(p[osc_env(o, ENV_DECAY)]),
+            decay_tension: p[osc_env(o, ENV_DECAY_TENSION)] as f32,
+            sustain_level: p[osc_env(o, ENV_SUSTAIN)] as f32,
+            release_secs: secs(p[osc_env(o, ENV_RELEASE)]),
+            release_tension: p[osc_env(o, ENV_RELEASE_TENSION)] as f32,
+        });
+        let exps = adsr.map(|a| a.exponents());
         let depths = LfoDepths::new(self);
 
         let freedom: [f64; NUM_OSC] = std::array::from_fn(|o| p[osc_freedom(o)]);
@@ -524,6 +527,7 @@ impl AudioState {
         });
         BlockSettings {
             adsr,
+            exps,
             fade: self.fade_settings(),
             sr,
             dt: 1.0f32 / sr as f32,
@@ -678,6 +682,7 @@ impl Voice {
             analog: [false; NUM_OSC],
             unison: block.unison,
             unison_lfo: None,
+            env: [1.0; NUM_OSC],
         };
         // A Chaos, Detune or Width row's settings as its last grid point
         // left them.
@@ -700,7 +705,7 @@ impl Voice {
         };
 
         for f in 0..out_l.len() {
-            if self.env.is_idle() {
+            if !self.alive {
                 break;
             }
             if self.glide_frames > 0 {
@@ -714,7 +719,14 @@ impl Voice {
             if self.velocity_left > 0 {
                 self.step_velocity();
             }
-            let level = self.env.advance(block.dt, &block.adsr);
+            for (o, env) in self.env.iter_mut().enumerate() {
+                chain.env[o] = env.advance_with(block.dt, &block.adsr[o], &block.exps[o]);
+            }
+            // The voice finishes with its last envelope after the note-off, and fades out over
+            // the steal fade, which a steal or a re-strike never restarts or lengthens.
+            if self.released && self.steal_left == 0 && self.env.iter().all(Envelope::is_idle) {
+                self.steal_left = block.steal_frames as u32;
+            }
             let lfo_value = frames.lfo.get(f).copied().unwrap_or(0.0);
             let vibrato_ratio = frames.vibrato.get(f).copied().unwrap_or(block.vibrato_rest);
 
@@ -847,8 +859,8 @@ impl Voice {
                 sample_r = dry_r + gate * (sample_r - dry_r);
             }
 
-            let mut voice_l = sample_l * level * self.velocity;
-            let mut voice_r = sample_r * level * self.velocity;
+            let mut voice_l = sample_l * self.velocity;
+            let mut voice_r = sample_r * self.velocity;
             if block.lfo_amp_depth_frac != 0.0 {
                 // Tremolo: 1 at the LFO's peak, 1 - depth at its trough
                 // (exactly 1 at depth 0, so skipped there).
@@ -864,7 +876,8 @@ impl Voice {
                 voice_r *= fade;
                 self.steal_left -= 1;
                 if self.steal_left == 0 {
-                    self.env = Envelope::default();
+                    self.env = [Envelope::default(); NUM_OSC];
+                    self.alive = false;
                 }
             }
             if gains_on {
@@ -875,9 +888,6 @@ impl Voice {
             }
             out_l[f] += voice_l;
             out_r[f] += voice_r;
-        }
-        if self.env.is_idle() {
-            self.steal_left = 0;
         }
     }
 
@@ -998,23 +1008,30 @@ impl Voice {
         };
         for o in 0..NUM_OSC {
             let modulator = if o > 0 { osc_raw[o - 1] } else { 0.0 };
-            osc_raw[o] = match block.wave[o] {
-                OscWave::Chaos(_) => {
-                    self.chaos_osc_sample(o, block, chain, modulator, freq, vibrato_ratio, &mut out)
-                }
-                OscWave::Basic(wave) if block.basic_runs[o] => {
-                    let osc = BasicOsc {
+            osc_raw[o] = chain.env[o]
+                * match block.wave[o] {
+                    OscWave::Chaos(_) => self.chaos_osc_sample(
                         o,
-                        wave,
-                        temperature,
-                    };
-                    self.basic_osc_sample(osc, block, chain, modulator, vibrato_ratio, &mut out)
-                }
-                OscWave::Basic(_) => {
-                    self.skip_basic_osc(o, block, chain, vibrato_ratio);
-                    0.0
-                }
-            };
+                        block,
+                        chain,
+                        modulator,
+                        freq,
+                        vibrato_ratio,
+                        &mut out,
+                    ),
+                    OscWave::Basic(wave) if block.basic_runs[o] => {
+                        let osc = BasicOsc {
+                            o,
+                            wave,
+                            temperature,
+                        };
+                        self.basic_osc_sample(osc, block, chain, modulator, vibrato_ratio, &mut out)
+                    }
+                    OscWave::Basic(_) => {
+                        self.skip_basic_osc(o, block, chain, vibrato_ratio);
+                        0.0
+                    }
+                };
         }
         out
     }
@@ -1140,7 +1157,7 @@ impl Voice {
         let (x, y) = generator.next();
         let g = CHAOS_GAIN * am_rm_scale;
         let (x, y) = (x as f64 * g, y as f64 * g);
-        let lvl = block.osc_levels[o] + chain.mods.level_offset[o];
+        let lvl = (block.osc_levels[o] + chain.mods.level_offset[o]) * chain.env[o] as f64;
         if lvl > 0.0 {
             let (bl, br) = chain.mods.balance[o];
             out.0 += (x * lvl * block.chaos_pan[o].0 * bl) as f32;
@@ -1170,7 +1187,8 @@ impl Voice {
         if chain.active[o] && !stacked {
             (phase_mod, am_rm_scale) = chain.terms(o, modulator);
         }
-        let lvl = block.basic_out_gain[o] + block.wave_gain[o] * chain.mods.level_offset[o];
+        let lvl = (block.basic_out_gain[o] + block.wave_gain[o] * chain.mods.level_offset[o])
+            * chain.env[o] as f64;
         // The LFO's balance folded into the Level per channel: at rest both
         // are the Level itself, bit for bit.
         let (bl, br) = chain.mods.balance[o];
@@ -1317,6 +1335,9 @@ pub(crate) struct ModChain {
     unison: [UnisonSpread; NUM_OSC],
     /// That row's Osc 3 voices at the last and the next grid point.
     unison_lfo: Option<(UnisonSpread, UnisonSpread)>,
+    /// Each oscillator's envelope this frame: it scales what the oscillator sends as
+    /// cross-modulation (its stack copies' too) and what is heard of it.
+    env: [f32; NUM_OSC],
 }
 
 /// One oscillator's unison voices: each one's pitch ratio and pan gains.
@@ -1416,7 +1437,7 @@ impl ModChain {
                 // Noise state).
                 let terms = if self.active[src] || self.shape[0].keeps_state(wave) {
                     let m = self.shape[0].sample(wave, phases[0], dt, &mut noise[0]);
-                    self.terms(src, m)
+                    self.terms(src, m * self.env[0])
                 } else {
                     (0.0, 1.0)
                 };
@@ -1431,7 +1452,7 @@ impl ModChain {
         let dt = self.osc_dt[src] * rate;
         let m = self.shape[src].sample(wave, phases[src] + phase_mod, dt, &mut noise[src]);
         phases[src] += dt;
-        m * am_rm_scale as f32
+        m * self.env[src] * am_rm_scale as f32
     }
 
     /// What [`Self::stacked`] does to `phases`, drawing nothing: for a

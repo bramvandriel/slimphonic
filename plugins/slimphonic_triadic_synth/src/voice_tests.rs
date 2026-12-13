@@ -3,7 +3,6 @@
 use super::plugin_tests::{new_synth, param};
 use super::*;
 use clap_test_host::{EventList, TestPlugin, TimedEvent};
-use envelope::Stage;
 
 const FRAMES: usize = 256;
 
@@ -26,11 +25,7 @@ fn sounding(synth: &TestPlugin) -> Vec<u8> {
 
 /// How many slots hold any sound at all, fading ones included.
 fn busy(synth: &TestPlugin) -> usize {
-    audio(synth)
-        .voices
-        .iter()
-        .filter(|v| !v.env.is_idle())
-        .count()
+    audio(synth).voices.iter().filter(|v| v.alive).count()
 }
 
 /// One block per entry, each entry's events at their frames; the left
@@ -160,14 +155,14 @@ fn a_key_holds_one_voice_and_its_release_rings_on() {
             vec![TimedEvent::On(0, 60, 1.0)],
         ],
     );
-    let stages: Vec<Stage> = audio(&synth)
+    let released: Vec<bool> = audio(&synth)
         .voices
         .iter()
         .filter(|v| v.is_sounding())
-        .map(|v| v.env.stage())
+        .map(|v| v.released)
         .collect();
-    assert_eq!(stages.len(), 2, "{stages:?}");
-    assert!(stages.contains(&Stage::Release));
+    assert_eq!(released.len(), 2, "{released:?}");
+    assert!(released.contains(&true));
 }
 
 /// `steal`'s output minus the same render without the stolen notes: the

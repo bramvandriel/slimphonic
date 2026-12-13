@@ -2,7 +2,7 @@
 //! summed, in LUFS: `chaos_osc::loudness::KWeighting`): render a patch, hold or play notes,
 //! read the level.
 
-use super::plugin_tests::{new_synth, param};
+use super::plugin_tests::{env_all, new_synth, param};
 use super::*;
 use chaos_osc::loudness::KWeighting;
 use chaos_osc::waveform::OscWave;
@@ -50,7 +50,7 @@ pub(super) fn render(
 /// `note` held from frame 0 for `secs` at full velocity, Sustain 1 (so the
 /// level is steady), `patch` over that.
 pub(super) fn hold(patch: &[TimedEvent], note: i16, secs: f64) -> (Vec<f32>, Vec<f32>) {
-    let mut full = vec![param(PARAM_SUSTAIN, 1.0)];
+    let mut full = env_all(ENV_SUSTAIN, 1.0).to_vec();
     full.extend_from_slice(patch);
     render(&full, &[(0, TimedEvent::On(0, note, 1.0))], secs)
 }

@@ -67,8 +67,8 @@ fn pitch_hz(pitch: f64) -> f64 {
 fn sine_patch(mode: f64, glide_ms: f64) -> Vec<TimedEvent> {
     vec![
         param(osc_wave(0), SINE_WAVE),
-        param(PARAM_ATTACK, 0.0),
-        param(PARAM_SUSTAIN, 1.0),
+        param(osc_env(0, ENV_ATTACK), 0.0),
+        param(osc_env(0, ENV_SUSTAIN), 1.0),
         param(PARAM_VOICE_MODE, mode),
         param(PARAM_GLIDE, glide_ms),
     ]
@@ -200,20 +200,22 @@ fn mono_glides_on_every_note_and_after_a_release_from_where_it_was() {
     ];
     run(&synth, &patch, FRAMES);
     idle(&synth, 40);
-    assert_eq!(the_voice(&synth).env.stage(), Stage::Sustain);
-    let level = the_voice(&synth).env.level();
+    assert_eq!(the_voice(&synth).env[0].stage(), Stage::Sustain);
+    let level = the_voice(&synth).env[0].level();
     run(&synth, &[TimedEvent::On(0, 64, 0.8)], 1);
     let v = the_voice(&synth);
-    assert_eq!((v.pitch, v.note, v.env.stage()), (60.0, 64, Stage::Attack));
-    assert!(v.env.level() >= level, "rises from {level}, not from 0");
+    assert_eq!((v.pitch, v.note), (60.0, 64));
+    // All three envelopes start their attack again, from where each was.
+    assert!(v.env.iter().all(|e| e.stage() == Stage::Attack));
+    assert!(v.env[0].level() >= level, "rises from {level}, not from 0");
     assert_eq!(sounding(&synth), 1);
     idle(&synth, 40);
     assert_eq!(the_voice(&synth).pitch, 64.0);
     // Letting go of a key that isn't sounding changes nothing.
     run(&synth, &[TimedEvent::Off(0, 60)], FRAMES);
-    assert_eq!(the_voice(&synth).env.stage(), Stage::Sustain);
+    assert!(!the_voice(&synth).released);
     run(&synth, &[TimedEvent::Off(0, 64)], FRAMES);
-    assert_eq!(the_voice(&synth).env.stage(), Stage::Release);
+    assert!(the_voice(&synth).released);
     idle(&synth, 60);
     assert_eq!(sounding(&synth), 0);
     run(&synth, &[TimedEvent::On(0, 67, 1.0)], 1);
@@ -233,16 +235,16 @@ fn legato_glides_only_on_overlap_and_keeps_the_envelope_running() {
         &[
             param(PARAM_VOICE_MODE, LEGATO),
             param(PARAM_GLIDE, 50.0),
-            param(PARAM_DECAY, 400.0),
+            param(osc_env(0, ENV_DECAY), 400.0),
             TimedEvent::On(0, 60, 1.0),
         ],
         FRAMES,
     );
     idle(&synth, 4);
     let v = the_voice(&synth);
-    assert_eq!(v.env.stage(), Stage::Decay);
-    // The amp envelope over the overlap: one decay, uninterrupted.
-    let mut levels = vec![v.env.level()];
+    assert_eq!(v.env[0].stage(), Stage::Decay);
+    // The envelope over the overlap: one decay, uninterrupted.
+    let mut levels = vec![v.env[0].level()];
     for k in 0..4800 {
         run(
             &synth,
@@ -254,8 +256,8 @@ fn legato_glides_only_on_overlap_and_keeps_the_envelope_running() {
             1,
         );
         let v = the_voice(&synth);
-        assert_ne!(v.env.stage(), Stage::Attack, "frame {k}");
-        levels.push(v.env.level());
+        assert_ne!(v.env[0].stage(), Stage::Attack, "frame {k}");
+        levels.push(v.env[0].level());
     }
     assert!(
         levels.windows(2).all(|w| w[1] <= w[0]),
@@ -270,17 +272,20 @@ fn legato_glides_only_on_overlap_and_keeps_the_envelope_running() {
         &[TimedEvent::Off(0, 60), TimedEvent::Off(0, 67)],
         FRAMES,
     );
-    assert_eq!(the_voice(&synth).env.stage(), Stage::Release);
+    assert!(the_voice(&synth).released);
     idle(&synth, 4);
-    let tail = the_voice(&synth).env.level();
+    let tail = the_voice(&synth).env[0].level();
     assert!(tail > 0.05, "{tail}");
     run(&synth, &[TimedEvent::On(0, 64, 0.9)], 1);
     let v = the_voice(&synth);
     assert_eq!(
-        (v.pitch, v.glide_frames, v.env.stage()),
+        (v.pitch, v.glide_frames, v.env[0].stage()),
         (64.0, 0, Stage::Attack)
     );
-    assert!(v.env.level() >= tail, "picks the tail up, doesn't cut it");
+    assert!(
+        v.env[0].level() >= tail,
+        "picks the tail up, doesn't cut it"
+    );
     assert_eq!(sounding(&synth), 1);
     // And after silence, too.
     run(&synth, &[TimedEvent::Off(0, 64)], FRAMES);
@@ -288,7 +293,7 @@ fn legato_glides_only_on_overlap_and_keeps_the_envelope_running() {
     run(&synth, &[TimedEvent::On(0, 65, 0.9)], 1);
     let v = the_voice(&synth);
     assert_eq!(
-        (v.pitch, v.glide_frames, v.env.stage()),
+        (v.pitch, v.glide_frames, v.env[0].stage()),
         (65.0, 0, Stage::Attack)
     );
 }
@@ -308,10 +313,10 @@ fn the_note_stack_returns_to_the_newest_held_key_without_retriggering() {
                 run(&synth, &[TimedEvent::On(0, key, 1.0)], FRAMES);
                 idle(&synth, 30);
             }
-            assert_eq!(the_voice(&synth).env.stage(), Stage::Sustain, "{what}");
+            assert_eq!(the_voice(&synth).env[0].stage(), Stage::Sustain, "{what}");
             run(&synth, &[TimedEvent::Off(0, 67)], 1);
             let v = the_voice(&synth);
-            assert_eq!((v.note, v.env.stage()), (64, Stage::Sustain), "{what}");
+            assert_eq!((v.note, v.env[0].stage()), (64, Stage::Sustain), "{what}");
             let expected = if glide > 0.0 { 67.0 } else { 64.0 };
             assert_eq!(v.pitch, expected, "{what}: the first frame");
             idle(&synth, 12);
@@ -319,9 +324,9 @@ fn the_note_stack_returns_to_the_newest_held_key_without_retriggering() {
             // 60 is held but not sounding: nothing happens.
             run(&synth, &[TimedEvent::Off(0, 60)], FRAMES);
             let v = the_voice(&synth);
-            assert_eq!((v.note, v.env.stage()), (64, Stage::Sustain), "{what}");
+            assert_eq!((v.note, v.env[0].stage()), (64, Stage::Sustain), "{what}");
             run(&synth, &[TimedEvent::Off(0, 64)], FRAMES);
-            assert_eq!(the_voice(&synth).env.stage(), Stage::Release, "{what}");
+            assert!(the_voice(&synth).released, "{what}");
             assert_eq!(sounding(&synth), 1, "{what}");
         }
     }
@@ -431,7 +436,10 @@ fn a_mono_retrigger_does_not_click() {
         with(
             sine_patch(MONO, 0.0),
             &[
-                &[param(PARAM_ATTACK, 20.0), param(PARAM_SUSTAIN, 0.8)][..],
+                &[
+                    param(osc_env(0, ENV_ATTACK), 20.0),
+                    param(osc_env(0, ENV_SUSTAIN), 0.8),
+                ][..],
                 more,
             ]
             .concat(),
@@ -483,8 +491,8 @@ fn switching_voice_mode_releases_the_voices_without_a_click() {
     assert!(audio(&synth)
         .voices
         .iter()
-        .filter(|v| !v.env.is_idle())
-        .all(|v| v.env.stage() == Stage::Release));
+        .filter(|v| v.alive)
+        .all(|v| v.released));
     let mut after = l.clone();
     after.extend(idle(&synth, 4));
     assert!(
@@ -499,15 +507,11 @@ fn switching_voice_mode_releases_the_voices_without_a_click() {
     run(&synth, &[param(PARAM_VOICE_MODE, LEGATO)], FRAMES);
     let a = audio(&synth);
     assert!(a.mono_voice.is_none() && a.note_stack.is_empty());
-    assert!(a
-        .voices
-        .iter()
-        .filter(|v| !v.env.is_idle())
-        .all(|v| v.env.stage() == Stage::Release));
+    assert!(a.voices.iter().filter(|v| v.alive).all(|v| v.released));
     // A note now is fresh, on its pitch, whatever was held before.
     run(&synth, &[TimedEvent::On(0, 69, 0.5)], 1);
     let v = the_voice(&synth);
-    assert_eq!((v.pitch, v.env.stage()), (69.0, Stage::Attack));
+    assert_eq!((v.pitch, v.env[0].stage()), (69.0, Stage::Attack));
 }
 
 /// Mono ignores Voices: at Voices 1 a mode switch's release tails ring
@@ -529,7 +533,7 @@ fn mono_ignores_the_voices_cap() {
     run(&synth, &[TimedEvent::On(0, 67, 0.5)], FRAMES);
     let a = audio(&synth);
     assert_eq!(a.voices.iter().filter(|v| v.steal_left > 0).count(), 0);
-    assert_eq!(a.voices.iter().filter(|v| !v.env.is_idle()).count(), 3);
+    assert_eq!(a.voices.iter().filter(|v| v.alive).count(), 3);
 }
 
 /// Notes on and off in every mode with Glide on, the mode switched

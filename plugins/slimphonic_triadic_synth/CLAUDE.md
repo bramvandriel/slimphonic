@@ -361,3 +361,22 @@ Preset management"). The design, from its record (plan A and later):
   0.6/0.45/0.35 -13.2 LUFS, peaks -2.4; three saws at full Level still go
   over 0 dBFS (+6.8), which Output Gain or the Levels are there for. Every scenario
   now differs from a build before this (the trim and the waveform gains).
+  One envelope per oscillator (2026-12-13, Bram: "remove the central one and give each triadic
+  its own adsr curve (no hold)", tension kept, "before Modulation so it can shape that too";
+  plan `20261213.TriadicEnvelopes.md`): ids 6-26 are "Osc n Attack/Attack Tension/Decay/Decay
+  Tension/Sustain/Release/Release Tension" (`osc_env(o, ENV_*)`, module "Osc n"); the Amp
+  envelope is gone, and every id after it moved up 13 (the parameter numbers quoted above are
+  from before). `Voice::env` is three `Envelope`s, advanced per frame with the block's
+  `CurveExponents` (`advance_with`); `ModChain::env` is each one's level this frame and scales
+  both what the oscillator sends as cross-modulation (`osc_raw`, a stacked Osc 3's modulator
+  copies too) and what is heard of it (its Level), before the filter; the voice after the filter
+  keeps velocity only. So a sender at envelope 0 leaves an FM target unmodulated, an AM target at
+  full level and silences an RM target, and at the default Sustain 0.7 a held FM or AM patch is
+  0.7 as deep (no make-up). `Voice::released` (set by a note-off, cleared by a note-on or
+  retrigger) is the only test of "the key is up"; no code outside `Voice` reads an envelope's
+  stage. `Voice::alive` is the slot in use: a voice finishes on the frame its last envelope goes
+  idle after a note-off, which starts the 3 ms steal fade (`steal_left`, never restarted or
+  lengthened); the fade's end idles the envelopes and frees the slot, so a ring (a resonant filter
+  or comb) longer than the longest Release is shortened to it. A held note never finishes, an
+  envelope at Sustain 0 staying in Sustain; stealing takes the loudest of the three envelopes
+  times the velocity. Mono retriggers all three, Legato none. `envelope_tests.rs` has the proofs.

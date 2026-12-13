@@ -550,7 +550,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         shared.request_voice_info_report();
         // With every voice idle the output is exact silence until the next
         // note: the host may stop calling `process` until then.
-        if inst.voices.iter().all(|v| v.env.is_idle()) {
+        if inst.voices.iter().all(|v| !v.alive) {
             CLAP_PROCESS_SLEEP
         } else {
             CLAP_PROCESS_CONTINUE
@@ -643,6 +643,9 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 
 #[cfg(test)]
 mod plugin_tests;
+
+#[cfg(test)]
+mod envelope_tests;
 
 #[cfg(test)]
 mod filter_tests;

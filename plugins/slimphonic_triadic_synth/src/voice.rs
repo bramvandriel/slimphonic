@@ -34,7 +34,7 @@
 use analog_character::{Draws, Drift};
 use chaos_osc::analog::AnalogOsc;
 use chaos_osc::{AnyChaos, Calibrations, ChaosOsc};
-use envelope::{Envelope, Stage};
+use envelope::Envelope;
 use note_expression::{Kind as ExpressionKind, NoteExpressions};
 use xorshift::XorShift64Star;
 
@@ -110,7 +110,16 @@ pub(crate) struct Voice {
     /// Per unison voice of the one oscillator that stacks (Osc 3), the
     /// slope states of its own copies of Osc 1 and Osc 2 (`mod_phases`).
     pub(crate) mod_noise: [[NoiseState; 2]; MAX_UNISON],
-    pub(crate) env: Envelope,
+    /// One envelope per oscillator, before the modulation and the filter.
+    pub(crate) env: [Envelope; NUM_OSC],
+    /// The key is up: the only test of it (set by a note-off, cleared by a note-on or a
+    /// retrigger); no code outside `Voice` reads an envelope's stage.
+    pub(crate) released: bool,
+    /// The slot is in use: from the note-on until the end of its fade-out. A voice finishes on
+    /// the frame its last envelope goes idle after a note-off, which starts the steal fade
+    /// (`steal_left`); the fade's end frees the slot. A ring longer than the longest Release is
+    /// shortened to it by that 3 ms fade (accepted).
+    pub(crate) alive: bool,
     pub(crate) fade: CutoffFade,
     /// Left, right: the LP/HP/BP filter, and a comb's low-pass after it.
     pub(crate) filter: [dsp::Svf; 2],
@@ -196,12 +205,14 @@ impl Voice {
 
     /// Counts against the Voices cap: sounding and not being stolen.
     pub(crate) fn is_sounding(&self) -> bool {
-        !self.env.is_idle() && self.steal_left == 0
+        self.alive && self.steal_left == 0
     }
 
-    /// How loud it is now, for picking the quietest released voice.
+    /// How loud it is now, for picking the quietest released voice: the largest of its
+    /// envelopes.
     pub(crate) fn loudness(&self) -> f32 {
-        self.env.level() * self.velocity
+        let level = self.env.iter().map(Envelope::level).fold(0.0, f32::max);
+        level * self.velocity
     }
 
     /// Makes the chaos generators this block needs that the voice doesn't
@@ -318,7 +329,7 @@ impl AudioState {
                 .filter(|(_, v)| v.is_sounding())
         };
         let released = sounding()
-            .filter(|(_, v)| v.env.stage() == Stage::Release)
+            .filter(|(_, v)| v.released)
             .min_by(|(_, a), (_, b)| {
                 a.loudness()
                     .total_cmp(&b.loudness())
@@ -379,7 +390,7 @@ impl AudioState {
     /// sends no note id).
     pub(crate) fn express(&mut self, key: Option<u8>, kind: ExpressionKind, value: f64) {
         let Some(key) = key else {
-            for voice in self.voices.iter_mut().filter(|v| !v.env.is_idle()) {
+            for voice in self.voices.iter_mut().filter(|v| v.alive) {
                 voice.expressions.set(kind, value);
             }
             return;
@@ -387,7 +398,7 @@ impl AudioState {
         let newest = self
             .voices
             .iter_mut()
-            .filter(|v| !v.env.is_idle() && v.note == key)
+            .filter(|v| v.alive && v.note == key)
             .max_by_key(|v| v.age);
         if let Some(voice) = newest {
             voice.expressions.set(kind, value);
@@ -416,7 +427,7 @@ impl AudioState {
                     self.note_stack.clear();
                     if let Some(idx) = self.mono_voice {
                         let v = &self.voices[idx];
-                        if v.is_sounding() && v.env.stage() != Stage::Release {
+                        if v.is_sounding() && !v.released {
                             self.release_voice(idx);
                         }
                     }
@@ -453,7 +464,8 @@ impl AudioState {
     fn release_voice(&mut self, idx: usize) {
         let fade = self.fade_settings();
         let voice = &mut self.voices[idx];
-        voice.env.release();
+        voice.env.iter_mut().for_each(Envelope::release);
+        voice.released = true;
         voice.fade.release(&fade);
         voice.lfo.release();
     }
@@ -462,7 +474,7 @@ impl AudioState {
     fn poly_note_on(&mut self, key: u8, velocity: f64) {
         // Glide from the last note while anything still sounds.
         let frames = self.glide_frames();
-        let anything_sounds = self.voices.iter().any(|v| !v.env.is_idle());
+        let anything_sounds = self.voices.iter().any(|v| v.alive);
         let glide_from = self
             .poly_glide_from
             .filter(|_| frames > 0 && anything_sounds)
@@ -470,7 +482,7 @@ impl AudioState {
         // One held voice per key (see the top of this file).
         for idx in 0..VOICE_SLOTS {
             let v = &self.voices[idx];
-            if v.is_sounding() && v.note == key && v.env.stage() != Stage::Release {
+            if v.is_sounding() && v.note == key && !v.released {
                 self.steal(idx);
             }
         }
@@ -488,8 +500,7 @@ impl AudioState {
         match self.mono_voice.filter(|&i| self.voices[i].is_sounding()) {
             Some(idx) => {
                 let voice = &mut self.voices[idx];
-                let legato =
-                    mode == VoiceMode::Legato && others_held && voice.env.stage() != Stage::Release;
+                let legato = mode == VoiceMode::Legato && others_held && !voice.released;
                 let glide = if mode == VoiceMode::Mono || legato {
                     frames
                 } else {
@@ -525,7 +536,7 @@ impl AudioState {
             return;
         };
         let voice = &self.voices[idx];
-        if !voice.is_sounding() || voice.note != key || voice.env.stage() == Stage::Release {
+        if !voice.is_sounding() || voice.note != key || voice.released {
             return;
         }
         match self.note_stack.top() {
@@ -552,7 +563,8 @@ impl AudioState {
         let fade_raw = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / 12.0;
         let frames = self.steal_frames();
         let voice = &mut self.voices[idx];
-        voice.env.retrigger();
+        voice.env.iter_mut().for_each(Envelope::retrigger);
+        voice.released = false;
         voice.fade.start(fade_from, fade_raw);
         voice.lfo.restart();
         voice.comb_onset = 0.0;
@@ -577,7 +589,7 @@ impl AudioState {
         let idx = self
             .voices
             .iter()
-            .position(|v| v.env.is_idle())
+            .position(|v| !v.alive)
             .or_else(|| {
                 (0..VOICE_SLOTS)
                     .filter(|&i| self.voices[i].steal_left > 0)
@@ -632,7 +644,9 @@ impl AudioState {
         // A fresh generator per note, made at the voice's next render.
         voice.chaos = [None; NUM_CHAOS_OSC];
         voice.fm_mean = [[1.0; 2]; NUM_CHAOS_OSC];
-        voice.env.trigger();
+        voice.env.iter_mut().for_each(Envelope::trigger);
+        voice.released = false;
+        voice.alive = true;
         voice.fade.start(fade_from, fade_raw);
         // The filter as it is set, fully in from the start: no switch.
         voice.filter_kind = filter_mode.kind();
