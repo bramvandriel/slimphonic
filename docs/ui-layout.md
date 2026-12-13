@@ -608,9 +608,11 @@ conversation, not ad hoc descriptions like "the left panel":
   edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
   with the window's background (the open one's label in the accent), bar
   labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel.
-  No window is narrower than its bar: 503 pt for the full bar (`MIN_WRAPPER_WIDTH`, measured 495,
-  Pin included), 375 pt (`MIN_SHORT_WRAPPER_WIDTH`, measured 367) for a bundled effect with no
-  source picker (`effect_bar_floor`); both measured by `the_narrowest_wrapper_holds_its_bar_without_overlap`.
+  No window is narrower than its bar (`BarHolds::floor`, from what the bar draws: native GUI pills,
+  Mix knob, source pickers; a third-party plugin keeps at least the full bar for its failure,
+  not-responding and Retry items): 353 pt tabs, undo/redo and Pin (an instrument without a GUI,
+  measured 345), +22 the Mix knob (effect, 367), +128 the GUI pills (full bar 503, measured 495),
+  +197 each picker (one: 572, measured 564); all measured by `the_narrowest_wrapper_holds_its_bar_without_overlap`.
   A **Pin** toggle sits at the bar's right edge on instrument and effect windows (`pin_toggle`, hover
   "Keep this window open"); `EditorPins` (`app_state/editor_pins.rs`, runtime only, never saved) holds
   the pinned windows and `SlimphonicApp::editor_may_close` is the one question every close path asks:

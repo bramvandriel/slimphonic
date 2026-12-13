@@ -88,6 +88,18 @@ pub(super) fn one_status_line(first: Option<String>, second: Option<String>) -> 
     first.or(second)
 }
 
+/// The narrowest an instrument window may be: its bar's width from what it draws (`BarHolds`):
+/// no Mix knob, no source picker.
+pub(super) fn instrument_bar_floor(gui: bool, bundled: bool) -> f32 {
+    BarHolds {
+        gui,
+        mix: false,
+        pickers: 0,
+        notices: !bundled,
+    }
+    .floor()
+}
+
 /// One track's instrument editor: its OS window (kept alive, invisible,
 /// while the plugin's native GUI is), the wrapper bar, the native GUI or
 /// panel, drag-and-drop onto it, and its keyboard passthrough.
@@ -197,6 +209,7 @@ fn draw_instrument_window(
     } else {
         None
     };
+    let bar_floor = instrument_bar_floor(gui_supported, bundled_kind.is_some());
     // The bundled panel's own size and fact, when the instrument has one.
     let dedicated: Option<PanelWindow> = match (&track.slot, bundled_kind) {
         (InstrumentSlot::Plugin(handle), Some(kind)) => {
@@ -242,7 +255,7 @@ fn draw_instrument_window(
             };
             Some(PanelWindow {
                 size: content.map_or(generic_default, |c| {
-                    wrapper_window_size(c, MIN_WRAPPER_WIDTH).into()
+                    wrapper_window_size(c, bar_floor).into()
                 }),
                 resize,
             })
@@ -280,7 +293,7 @@ fn draw_instrument_window(
             ))
             .with_drag_and_drop(true),
         default_size,
-        MIN_WRAPPER_WIDTH,
+        bar_floor,
     );
     // The Sampler never shrinks below its measured size: the waveform takes any room above it.
     if bundled_kind == Some(BundledInstrumentKind::Sampler) {

@@ -418,7 +418,7 @@ pub(super) fn destroy_native_gui_for_rescale(
 /// plus the `CentralPanel` margin on every side (a measured panel probes
 /// inside one, so without it the window insets the content twice) and
 /// the wrapper bar, never narrower than `min_width`, the bar's own need
-/// (`MIN_WRAPPER_WIDTH`, or `MIN_SHORT_WRAPPER_WIDTH` for `effect_bar_floor`'s short bar).
+/// (`BarHolds::floor`).
 pub(in crate::ui) fn wrapper_window_size(content: egui::Vec2, min_width: f32) -> egui::Vec2 {
     let size = content + wrapper_chrome();
     egui::vec2(size.x.max(min_width), size.y)
@@ -432,15 +432,52 @@ fn wrapper_chrome() -> egui::Vec2 {
     )
 }
 
-/// The narrowest wrapper window: the widest bar a wrapper draws without overlap (tabs, "Size:
-/// 125 %", the keys pill, undo/redo, the Mix knob and Pin), measured at 495 pt by
-/// `the_narrowest_wrapper_holds_its_bar_without_overlap`, plus slack for the pickers and buttons
-/// that come and go. Instrument windows draw Pin without the Mix knob and use it too.
-pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 = 503.0;
+/// The parts of a wrapper bar's width, from what
+/// `the_narrowest_wrapper_holds_its_bar_without_overlap` measures (a bar's need plus 8 pt of
+/// slack): the tabs, undo/redo and Pin every bar draws, the Mix knob an effect adds, the scale
+/// and keyboard pills a native GUI adds, and each source picker's label and 110 pt dropdown.
+pub(in crate::ui) const BAR_BASE_WIDTH: f32 = 353.0;
+const BAR_MIX_WIDTH: f32 = 22.0;
+const BAR_GUI_PILLS_WIDTH: f32 = 128.0;
+const BAR_PICKER_WIDTH: f32 = 197.0;
 
-/// The narrowest short bar (tabs, undo/redo, the Mix knob, Pin): measured at 367 pt by the same
-/// test, plus the same slack.
-pub(in crate::ui) const MIN_SHORT_WRAPPER_WIDTH: f32 = 375.0;
+/// The full bar, a native GUI's with the Mix knob: the narrowest a native GUI's wrapper is.
+pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 =
+    BAR_BASE_WIDTH + BAR_MIX_WIDTH + BAR_GUI_PILLS_WIDTH;
+
+/// The short bar, an effect's without a native GUI or a picker (what the tests compare with).
+#[cfg(test)]
+pub(in crate::ui) const MIN_SHORT_WRAPPER_WIDTH: f32 = BAR_BASE_WIDTH + BAR_MIX_WIDTH;
+
+/// What a wrapper bar draws that costs width: the window's narrowest follows from it
+/// (`floor`), as the bar draws from the same facts (`picker_inputs`, `gui_supported`).
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct BarHolds {
+    /// A native GUI: the scale and keyboard pills.
+    pub(in crate::ui) gui: bool,
+    /// The header (Mix) knob: an effect's bar, never an instrument's.
+    pub(in crate::ui) mix: bool,
+    /// Source pickers: the sidechain's and the MIDI in's, at most two.
+    pub(in crate::ui) pickers: usize,
+    /// A third-party plugin's bar can add the failure, not-responding and Retry items (a
+    /// sandboxed plugin, a web-installed file), as wide as the plugin's name: it keeps at
+    /// least the full bar's width. Bundled plugins never show them.
+    pub(in crate::ui) notices: bool,
+}
+
+impl BarHolds {
+    pub(in crate::ui) fn floor(self) -> f32 {
+        let parts = BAR_BASE_WIDTH
+            + if self.mix { BAR_MIX_WIDTH } else { 0.0 }
+            + if self.gui { BAR_GUI_PILLS_WIDTH } else { 0.0 }
+            + self.pickers as f32 * BAR_PICKER_WIDTH;
+        if self.notices {
+            parts.max(MIN_WRAPPER_WIDTH)
+        } else {
+            parts
+        }
+    }
+}
 
 /// The wrapper bar's button for a plugin whose GUI is a window of its own
 /// (`NativeGui::external_window`): it opens and closes that window, and

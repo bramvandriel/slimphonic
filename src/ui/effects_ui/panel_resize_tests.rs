@@ -53,7 +53,7 @@ fn a_fixed_window_is_not_resizable_a_width_only_one_keeps_its_height_and_both_ch
 
     let both = Both.apply(base(), size, bar);
     assert_eq!(resizable_of(&both), Some(true));
-    assert_eq!(both.min_inner_size, None);
+    assert_eq!(both.min_inner_size.map(|v| v.x), Some(bar));
     assert_eq!(both.max_inner_size, None);
 }
 

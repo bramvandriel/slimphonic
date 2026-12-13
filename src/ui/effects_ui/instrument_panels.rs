@@ -297,7 +297,7 @@ pub(super) fn draw_instrument_panel(
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::InnerSize(wrapper_window_size(
                         content,
-                        MIN_WRAPPER_WIDTH,
+                        BAR_BASE_WIDTH,
                     )));
             }
             // Keep the readouts live while notes sound, even with the

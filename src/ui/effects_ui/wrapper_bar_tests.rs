@@ -411,15 +411,13 @@ mod gui_scale {
         dir
     }
 
-    /// The effect wrapper's bar, `width` wide, as `draw_effect_editor_window` lays it out: the
-    /// tabs, for the `full` bar (a native GUI shown) the scale pill and the keyboard pill,
-    /// undo/redo, and the Mix knob and Pin flush right. Returns the rects left to right: the
-    /// tabs (short bar only), the pills (full bar only), undo/redo's and the right-hand cluster's.
-    fn bar_rects(width: f32, full: bool) -> Vec<egui::Rect> {
-        let slot = probe_effect_slot(
-            "Fx",
-            probe_controls_from([("Drive", 0.0, 1.0, 0.5), ("Mix", 0.0, 1.0, 0.5)]),
-        );
+    /// A wrapper's bar, `width` wide, as the windows lay it out: the tabs, with `holds.gui` the
+    /// scale pill and the keyboard pill, the source pickers, undo/redo, and Pin flush right with
+    /// the Mix knob when `holds.mix`. Returns the rects left to right: the tabs (no native GUI),
+    /// the pills (native GUI), the pickers', undo/redo's and the right-hand cluster's.
+    fn bar_rects(width: f32, holds: BarHolds) -> Vec<egui::Rect> {
+        let full = holds.gui;
+        let (slot, picks) = sidechain_setup();
         let ctx = crate::fonts::context();
         let mut rects = None;
         for _ in 0..2 {
@@ -474,6 +472,26 @@ mod gui_scale {
                                 rects_here = vec![pill.rect, keys];
                                 ui.add_space(WRAPPER_BAR_GAP);
                             }
+                            for kind in [SlotInput::Sidechain, SlotInput::Midi]
+                                .into_iter()
+                                .take(holds.pickers)
+                            {
+                                let start = ui.cursor().left();
+                                draw_slot_source_picker(
+                                    ui,
+                                    &slot,
+                                    RouteTarget::Track(1),
+                                    &picks,
+                                    BarLayer::Plain,
+                                    kind,
+                                    &mut Vec::new(),
+                                );
+                                rects_here.push(egui::Rect::from_min_max(
+                                    egui::pos2(start, row.top()),
+                                    egui::pos2(ui.cursor().left(), row.bottom()),
+                                ));
+                                ui.add_space(WRAPPER_BAR_GAP);
+                            }
                             let undo_start = ui.cursor().left();
                             super::super::super::widgets::undo_redo_request(ui, true, true);
                             rects_here.push(egui::Rect::from_min_max(
@@ -484,13 +502,15 @@ mod gui_scale {
                                 .with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        draw_header_knob(
-                                            ui,
-                                            &slot,
-                                            Some(egui::Color32::RED),
-                                            BarLayer::Plain,
-                                        )
-                                        .expect("the Mix knob");
+                                        if holds.mix {
+                                            draw_header_knob(
+                                                ui,
+                                                &slot,
+                                                Some(egui::Color32::RED),
+                                                BarLayer::Plain,
+                                            )
+                                            .expect("the Mix knob");
+                                        }
                                         pin_toggle(ui, BarLayer::Plain, false);
                                     },
                                 )
@@ -512,7 +532,13 @@ mod gui_scale {
     #[test]
     fn the_scale_pill_keyboard_pill_and_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
         let width = wrapper_size_for_native((480, 320), 1.5).x;
-        let [pill, keys, undo, knob] = bar_rects(width, true)[..] else {
+        let full = BarHolds {
+            gui: true,
+            mix: true,
+            pickers: 0,
+            notices: false,
+        };
+        let [pill, keys, undo, knob] = bar_rects(width, full)[..] else {
             panic!("four items");
         };
         for (left, right) in [(pill, keys), (keys, undo), (undo, knob)] {
@@ -1433,21 +1459,36 @@ mod gui_scale {
     /// from the left: each bar's floor (its measured need plus slack) covers it.
     #[test]
     fn the_narrowest_wrapper_holds_its_bar_without_overlap() {
-        for (full, floor) in [(true, MIN_WRAPPER_WIDTH), (false, MIN_SHORT_WRAPPER_WIDTH)] {
+        let bar = |gui, mix, pickers| BarHolds {
+            gui,
+            mix,
+            pickers,
+            notices: false,
+        };
+        for (name, holds) in [
+            ("instrument", bar(false, false, 0)),
+            ("instrument with a GUI", bar(true, false, 0)),
+            ("short effect", bar(false, true, 0)),
+            ("full", bar(true, true, 0)),
+            ("one picker", bar(false, true, 1)),
+            ("two pickers", bar(false, true, 2)),
+        ] {
             let fits = |w: f32| {
-                bar_rects(w, full)
+                bar_rects(w, holds)
                     .windows(2)
                     .all(|pair| pair[0].right() + 4.0 <= pair[1].left())
             };
-            let needed = (100..800)
+            let floor = holds.floor();
+            let needed = (100..900)
                 .find(|w| fits(*w as f32))
                 .expect("some width fits");
             assert!(
-                floor >= needed as f32 + 8.0,
-                "the {} bar needs {needed} pt, the floor is {floor}",
-                if full { "full" } else { "short" }
+                // Never wider than the need's slack: a picker costs the Sidechain label's 197,
+                // so a MIDI in picker (a shorter label) leaves 16 more.
+                (needed as f32 + 8.0..=needed as f32 + 24.0).contains(&floor),
+                "the {name} bar needs {needed} pt, the floor is {floor}"
             );
-            assert!(fits(floor), "full: {full}");
+            assert!(fits(floor), "{name}");
         }
     }
 }

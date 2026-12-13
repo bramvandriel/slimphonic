@@ -13,19 +13,20 @@ fn picker_inputs(
         .filter_map(move |kind| owner.filter(|_| slot.has_input(kind)).map(|o| (kind, o)))
 }
 
-/// The narrowest an effect window may be: the short bar's width for a bundled effect with no
-/// source picker, else the full bar's. The failure, not-responding and retry items are left
-/// out: they belong to sandboxed or third-party plugins, which never get the short bar.
+/// The narrowest an effect window may be: its bar's width from what it draws (`BarHolds`).
 pub(super) fn effect_bar_floor(
     slot: &effects::EffectSlot,
     owner: Option<crate::RouteTarget>,
     bundled: bool,
+    gui: bool,
 ) -> f32 {
-    if !bundled || picker_inputs(slot, owner).next().is_some() {
-        MIN_WRAPPER_WIDTH
-    } else {
-        MIN_SHORT_WRAPPER_WIDTH
+    BarHolds {
+        gui,
+        mix: true,
+        pickers: picker_inputs(slot, owner).count(),
+        notices: !bundled,
     }
+    .floor()
 }
 
 /// A bundled effect's default editor-window size, wrapper bar included.
@@ -137,7 +138,7 @@ pub(super) fn draw_effect_editor_window(
     } else {
         None
     };
-    let bar_floor = effect_bar_floor(slot, owner, bundled.is_some());
+    let bar_floor = effect_bar_floor(slot, owner, bundled.is_some(), gui_supported);
     let dedicated = bundled.map(|kind| dedicated_effect_window_size(kind, bar_floor));
     let size = if let Some(native_size) = native_size_hint {
         let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
