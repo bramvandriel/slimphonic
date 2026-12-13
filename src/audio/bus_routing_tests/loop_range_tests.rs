@@ -4,6 +4,7 @@
 //! throughout: one beat is 24 000 samples.
 
 use super::*;
+use crate::take_timing::MAX_PASS_STAMPS;
 
 const BEAT: u64 = 24_000;
 
@@ -219,7 +220,7 @@ fn a_wrap_ends_notes_at_its_frame_and_starts_and_chases_the_range_start() {
 /// the range start.
 #[test]
 fn recording_plays_past_the_range_and_the_song_end_until_it_stops() {
-    let harness = playing(16.0, 4.0, 8.0, 6.0);
+    let harness = playing(16.0, 4.0, 8.0, 9.0);
     harness.audio_take.store(true, Ordering::Relaxed);
     let mut last = playhead(&harness);
     while playhead(&harness) < 20 * BEAT {
@@ -232,108 +233,164 @@ fn recording_plays_past_the_range_and_the_song_end_until_it_stops() {
     assert_eq!(playhead(&harness), 4 * BEAT + 4096);
 }
 
-/// The wrap rule for every combination of takes and where a MIDI take began.
+/// The wrap rule: only a recording that began outside the range runs on.
 #[test]
 fn no_wrap_rule() {
-    for bits in 0..8u8 {
-        let (audio, midi, in_range) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
-        let expected = match (audio, midi, in_range) {
-            (true, _, _) => true,
-            (false, true, false) => true,
-            (false, true, true) => false,
-            (false, false, _) => false,
-        };
-        assert_eq!(no_wrap(audio, midi, in_range), expected, "{bits:03b}");
+    for (recording, in_range, expected) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        assert_eq!(
+            no_wrap(recording, in_range),
+            expected,
+            "{recording} {in_range}"
+        );
     }
 }
 
-/// An audio take plays on past the range and the song end, with or
-/// without a MIDI take beside it.
+fn take_flag(harness: &MixHarness, audio: bool) -> &AtomicBool {
+    if audio {
+        &harness.audio_take
+    } else {
+        &harness.midi_take
+    }
+}
+
+/// Renders 4096-frame blocks until beat 20 and returns the frame where song time wrapped
+/// from, the first time it did.
+fn wrap_before_beat_20(harness: &MixHarness) -> Option<u64> {
+    while playhead(harness) < 20 * BEAT {
+        let before = playhead(harness);
+        harness.render_frames(4096);
+        let after = playhead(harness);
+        if after < before + 4096 {
+            return Some(before + 4 * BEAT + 4096 - after);
+        }
+    }
+    None
+}
+
+/// A take of either kind loops over the range it began in (or before: a lead-in), pass
+/// after pass, and never wraps anywhere else: not past the range, not at the song end
+/// without one.
 #[test]
-fn audio_take_never_wraps() {
-    for midi in [false, true] {
-        let harness = playing(16.0, 4.0, 8.0, 5.0);
-        harness.audio_take.store(true, Ordering::Relaxed);
-        harness.midi_take.store(midi, Ordering::Relaxed);
-        let mut last = playhead(&harness);
-        while playhead(&harness) < 20 * BEAT {
-            harness.render_frames(4096);
-            assert_eq!(playhead(&harness), last + 4096, "midi take: {midi}");
-            last = playhead(&harness);
+fn a_take_wraps_only_inside_the_range_it_started_in() {
+    for audio in [true, false] {
+        // (song end, range start, range end, start), where the wrap lands.
+        for (song_end, rs, re, start, wraps_at) in [
+            (16.0, 4.0, 8.0, 5.0, Some(8 * BEAT)),
+            (16.0, 4.0, 8.0, 2.0, Some(8 * BEAT)),
+            (16.0, 4.0, 8.0, 10.0, None),
+            (16.0, 0.0, 16.0, 0.0, None),
+        ] {
+            let harness = playing(song_end, rs, re, start);
+            take_flag(&harness, audio).store(true, Ordering::Relaxed);
+            let first = wrap_before_beat_20(&harness);
+            assert_eq!(first, wraps_at, "audio {audio}, start {start}");
+            if wraps_at.is_some() {
+                assert_eq!(wrap_before_beat_20(&harness), wraps_at, "second pass");
+            }
         }
     }
 }
 
-/// A MIDI-only take overdubs inside the range it began in, and never
-/// wraps anywhere else: not past the range, not at the song end without
-/// one, not once an audio take joins.
+/// A take of the other kind joining a running one leaves the judgement alone: one that began
+/// in the range keeps looping, one that began past it does not start to because the playhead
+/// was moved into the range.
 #[test]
-fn midi_take_wraps_only_inside_the_range_it_started_in() {
-    // Began inside the range: wraps at its end, pass after pass.
-    let harness = playing(16.0, 4.0, 8.0, 5.0);
-    harness.midi_take.store(true, Ordering::Relaxed);
-    let (from, to) = first_wrap(&harness, 4096, 4 * BEAT, 200);
-    assert_eq!(from, 8 * BEAT);
-    assert!(to < 5 * BEAT);
-    let (from, _) = first_wrap(&harness, 4096, 4 * BEAT, 200);
-    assert_eq!(from, 8 * BEAT, "the second pass wraps too");
+fn a_take_joining_a_running_one_does_not_judge_the_range_again() {
+    for first_audio in [true, false] {
+        let harness = playing(16.0, 4.0, 8.0, 5.0);
+        take_flag(&harness, first_audio).store(true, Ordering::Relaxed);
+        harness.render_frames(256);
+        take_flag(&harness, !first_audio).store(true, Ordering::Relaxed);
+        assert_eq!(
+            wrap_before_beat_20(&harness),
+            Some(8 * BEAT),
+            "began in the range"
+        );
 
-    // An audio take joining ends the overdub: on past the range.
-    harness.audio_take.store(true, Ordering::Relaxed);
-    let mut last = playhead(&harness);
-    while playhead(&harness) < 20 * BEAT {
-        harness.render_frames(4096);
-        assert_eq!(playhead(&harness), last + 4096, "audio joined");
-        last = playhead(&harness);
-    }
-
-    // Began past the range: plays on, never into the range.
-    let harness = playing(16.0, 4.0, 8.0, 10.0);
-    harness.midi_take.store(true, Ordering::Relaxed);
-    let mut last = playhead(&harness);
-    while playhead(&harness) < 20 * BEAT {
-        harness.render_frames(4096);
-        assert_eq!(playhead(&harness), last + 4096, "started past the range");
-        last = playhead(&harness);
-    }
-
-    // No range: not even at the song end.
-    let harness = playing(16.0, 0.0, 16.0, 0.0);
-    harness.midi_take.store(true, Ordering::Relaxed);
-    let mut last = playhead(&harness);
-    while playhead(&harness) < 20 * BEAT {
-        harness.render_frames(4096);
-        assert_eq!(playhead(&harness), last + 4096, "no range");
-        last = playhead(&harness);
+        let harness = playing(16.0, 4.0, 8.0, 10.0);
+        take_flag(&harness, first_audio).store(true, Ordering::Relaxed);
+        harness.render_frames(256);
+        harness.post_seek(5.0);
+        take_flag(&harness, !first_audio).store(true, Ordering::Relaxed);
+        harness.render_frames(256);
+        assert_eq!(wrap_before_beat_20(&harness), None, "began past the range");
     }
 }
 
 /// The memory of where a take began ends with the take.
 #[test]
-fn a_new_midi_take_judges_the_range_afresh() {
+fn a_new_take_judges_the_range_afresh() {
+    for audio in [true, false] {
+        let harness = playing(16.0, 4.0, 8.0, 5.0);
+        let flag = take_flag(&harness, audio);
+        flag.store(true, Ordering::Relaxed);
+        assert_eq!(wrap_before_beat_20(&harness), Some(8 * BEAT));
+        flag.store(false, Ordering::Relaxed);
+        harness.render_frames(256);
+        harness.post_seek(10.0);
+        flag.store(true, Ordering::Relaxed);
+        harness.render_frames(256);
+        assert_eq!(wrap_before_beat_20(&harness), None, "audio {audio}");
+    }
+}
+
+/// The callback stamps each wrap of an audio take: the output frame it fell on (mid-block and
+/// on a block's first frame), the range start it went to; a 14th wrap is counted, not kept.
+#[test]
+fn the_callback_stamps_each_wrap_of_an_audio_take() {
+    for (frames, start) in [(4096usize, 5.0f32), (6000, 4.0)] {
+        let harness = playing(16.0, 4.0, 8.0, start);
+        harness.audio_take.store(true, Ordering::Relaxed);
+        let (mut rendered, mut expected) = (0u64, vec![]);
+        while expected.len() < 14 {
+            let before = playhead(&harness);
+            harness.render_frames(frames);
+            if playhead(&harness) < before + frames as u64 {
+                expected.push(rendered + 8 * BEAT - before);
+            }
+            rendered += frames as u64;
+        }
+        let stamps = harness.pass_stamps.read();
+        assert_eq!(stamps.wraps, 14);
+        assert_eq!(stamps.filled().len(), MAX_PASS_STAMPS);
+        for (stamp, frame) in stamps.filled().iter().zip(&expected) {
+            assert_eq!(
+                (stamp.frame, stamp.beat),
+                (*frame, 4.0),
+                "{frames}-frame blocks"
+            );
+        }
+    }
+}
+
+/// A MIDI-only take loops without stamps; the next audio take starts its count at zero.
+#[test]
+fn only_an_audio_take_stamps_and_each_take_counts_afresh() {
     let harness = playing(16.0, 4.0, 8.0, 5.0);
     harness.midi_take.store(true, Ordering::Relaxed);
-    first_wrap(&harness, 4096, 4 * BEAT, 200);
+    wrap_before_beat_20(&harness).unwrap();
+    assert_eq!(harness.pass_stamps.read().wraps, 0);
     harness.midi_take.store(false, Ordering::Relaxed);
+    harness.audio_take.store(true, Ordering::Relaxed);
+    wrap_before_beat_20(&harness).unwrap();
+    assert_eq!(harness.pass_stamps.read().wraps, 1);
+    harness.audio_take.store(false, Ordering::Relaxed);
     harness.render_frames(256);
-    harness.post_seek(10.0);
-    harness.midi_take.store(true, Ordering::Relaxed);
-    let mut last = {
-        harness.render_frames(256);
-        playhead(&harness)
-    };
-    while playhead(&harness) < 20 * BEAT {
-        harness.render_frames(4096);
-        assert_eq!(playhead(&harness), last + 4096);
-        last = playhead(&harness);
-    }
+    harness.audio_take.store(true, Ordering::Relaxed);
+    harness.render_frames(256);
+    assert_eq!(harness.pass_stamps.read().wraps, 0);
 }
 
 /// A take stopping between the range end and the song end: on to the song
 /// end, then the range.
 #[test]
 fn a_take_stopping_past_the_range_end_plays_on_to_the_song_end() {
-    let harness = playing(16.0, 4.0, 8.0, 6.0);
+    let harness = playing(16.0, 4.0, 8.0, 9.0);
     harness.audio_take.store(true, Ordering::Relaxed);
     while playhead(&harness) < 10 * BEAT {
         harness.render_frames(4096);
@@ -459,7 +516,8 @@ fn wrap_plan_covers_every_case() {
     }
 }
 
-/// A wrap to a range start that chases a note allocates nothing.
+/// A wrap to a range start that chases a note allocates nothing, stamping an audio take's wrap
+/// included.
 #[test]
 fn a_range_wrap_with_a_chase_does_not_allocate() {
     let track = TrackHandle::new(0);
@@ -478,6 +536,7 @@ fn a_range_wrap_with_a_chase_does_not_allocate() {
     harness.song_end_beats.set(4.0);
     harness.loop_range.store(1.0, 2.0);
     harness.playing.store(true, Ordering::Relaxed);
+    harness.audio_take.store(true, Ordering::Relaxed);
     let before_end = 2 * BEAT - 100;
     harness
         .playhead_samples

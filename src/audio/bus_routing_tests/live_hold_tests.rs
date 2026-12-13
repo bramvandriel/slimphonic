@@ -1038,6 +1038,11 @@ fn a_target_past_the_loop_end_sounds_on_the_wrap_and_with_an_audio_take_running_
         // The range ends off the grid, at 1.9; 1.8 is early for the line at 2.0.
         rig.harness.loop_range.store(0.0, 1.9);
         rig.harness.audio_take.store(take, Ordering::Relaxed);
+        if take {
+            // Begun past the range, so the take runs on when the key's seek moves into it.
+            rig.harness.post_seek(3.0);
+            rig.render();
+        }
         let (start, heard) = key_at(&rig, &track, &calls, 1.8, 20);
         let (held, playhead_after) = if take {
             // Nothing wraps: the target is simply 2.0's frame.
@@ -1247,8 +1252,11 @@ fn the_block_clock_exports_the_cycle_exactly_when_the_transport_wraps() {
             Some((0.0, 16.0)),
         ),
         (
-            "an audio take",
-            |s| s.audio_take.store(true, Ordering::Relaxed),
+            "an audio take begun past the range",
+            |s| {
+                s.audio_take.store(true, Ordering::Relaxed);
+                s.post_seek(3.0);
+            },
             None,
         ),
         (

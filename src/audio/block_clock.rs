@@ -318,12 +318,13 @@ pub(super) fn begin_block<'a>(
     let rendering = shared.render.is_active();
     let started = is_playing && !routing_scratch.was_playing;
     let range_key = loop_samples.valid.then(|| loop_range.load_bits());
-    // The pass a MIDI take begins in decides whether it may loop: only a
+    // The pass a recording begins in decides whether it may loop: only a
     // range it started inside, with the pass heading for the range end.
+    // A second take joining a running one does not re-judge.
     // The latch is judged as the re-decision below would leave it.
     if !recording {
         routing_scratch.started_in_range = false;
-    } else if midi_take && !routing_scratch.was_midi_take {
+    } else if !routing_scratch.was_recording {
         let relatch = seeked || started || routing_scratch.last_loop_range != Some(range_key);
         let latched = if relatch {
             base_sample < loop_samples.end
@@ -335,9 +336,8 @@ pub(super) fn begin_block<'a>(
             && !(loop_samples.start == 0 && loop_samples.end == loop_samples.song_end);
         routing_scratch.started_in_range = real_range && latched;
     }
-    routing_scratch.was_midi_take = midi_take;
-    let no_wrap =
-        schedule::no_wrap(audio_take, midi_take, routing_scratch.started_in_range) || rendering;
+    routing_scratch.was_recording = recording;
+    let no_wrap = schedule::no_wrap(recording, routing_scratch.started_in_range) || rendering;
     // Where this pass ends is latched (`wrap_to_range`), and re-decided
     // from the playhead only when the playhead or the range moved for
     // another reason than playing on.

@@ -407,7 +407,7 @@ fn the_loop_flag_and_range_follow_the_engine_and_the_record_flag_follows_a_take(
 /// With a loop range the probe gets the cycle the engine performs from
 /// the block's position: the range while before its end, the range start
 /// to the song end once seeked past it, and no active loop while a take
-/// records (the engine plays on then), its range still carried.
+/// that began past the range records (the engine plays on then).
 #[test]
 fn the_probe_sees_the_engines_cycle_and_no_active_loop_while_recording() {
     let in_range = transport_record(crate::audio::test_block_transport(
@@ -438,7 +438,7 @@ fn the_probe_sees_the_engines_cycle_and_no_active_loop_while_recording() {
     let recording = transport_record(crate::audio::test_block_transport(
         32.0,
         (4.0, 8.0),
-        5.0,
+        12.0,
         true,
     ));
     assert_eq!(recording.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
@@ -448,7 +448,7 @@ fn the_probe_sees_the_engines_cycle_and_no_active_loop_while_recording() {
             beats(recording.loop_range[0]),
             beats(recording.loop_range[1])
         ),
-        (4.0, 8.0)
+        (4.0, 32.0)
     );
 }
 

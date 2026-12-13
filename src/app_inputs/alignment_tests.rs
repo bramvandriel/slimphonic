@@ -757,10 +757,10 @@ fn set_range(rig: &mut Rig, start: f32, end: f32) {
 }
 
 /// An armed track and Play just before the range end: the recording
-/// flag is up before the first block, so even that block doesn't wrap,
-/// though the take itself starts only at the next GUI frame.
+/// flag is up before the first block, which judges the range (inside it)
+/// and wraps, though the take itself starts only at the next GUI frame.
 #[test]
-fn a_take_started_just_before_the_range_end_does_not_wrap() {
+fn a_take_started_just_before_the_range_end_loops_over_the_range() {
     let mut rig = Rig::new("range play", vec![m4()]);
     let track = rig.add_track("m4", 0);
     set_range(&mut rig, 1.0, 2.0);
@@ -772,7 +772,7 @@ fn a_take_started_just_before_the_range_end_does_not_wrap() {
     assert!(rig.engine().is_recording(), "up before the first block");
     rig.advance(4);
     let at = rig.engine().playhead_beats();
-    assert!(at > 2.0, "played on past the range end: {at}");
+    assert!((1.0..2.0).contains(&at), "wrapped into the range: {at}");
     assert_eq!(rig.app.takes.active_takes.len(), 1);
     rig.stop();
     rig.take(track);

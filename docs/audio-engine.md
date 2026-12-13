@@ -45,10 +45,15 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   song end. A range that is NaN, negative, empty or shorter than the
   block in samples is ignored (`LoopSamples::resolve`). After a wrap
   the scheduler chases notes and sample clips that span the range
-  start (`schedule_block`). While an audio take runs, or a MIDI take that
-  began outside the loop range, the transport never wraps (`set_take_flags(audio, midi)`,
-  `schedule::no_wrap(audio, midi, started_in_range)`, `started_in_range` needing a real
-  range); a MIDI take that began inside it overdubs and the loop keeps wrapping.
+  start (`schedule_block`). While a take of either kind runs that began outside the loop
+  range, the transport never wraps (`set_take_flags(audio, midi)`,
+  `schedule::no_wrap(recording, started_in_range)`, `started_in_range` judged once on the
+  first block after no take ran, needing a real range; a lead-in before the range counts as
+  inside, a second take joining does not re-judge); a take that began inside it loops over
+  the range and the transport keeps wrapping. The callback stamps each wrap of an audio take
+  (`take_timing::PassStampCell`, written beside the transport stamp in `mix_callback`): the
+  wrap count, reset when the audio take rises, and for the first 13 wraps the output frame
+  it fell on, the range-start beat it went to and the block's lateness.
   Plugins get the cycle this block plays (`TransportInfo::
   loop_start_beats`/`loop_end_beats`: the range, or its start to the
   song end past it), reported inactive while the transport does not wrap

@@ -24,6 +24,8 @@ pub(super) struct CallbackScratch {
     /// The output frame (`FrameClock`) of the next `mix_callback` block:
     /// set per backend block, advanced per rendered block.
     pub(super) next_out_frame: u64,
+    /// The previous block ran with an audio take: its rise resets the pass stamps.
+    pub(super) was_audio_take: bool,
     /// When this callback's first frame is heard, for the one Link tick the callback's first
     /// block makes once its clock is known, and the callback's whole period; `None` for a render
     /// and after the tick.
@@ -104,6 +106,7 @@ impl CallbackScratch {
             ab: ab_stage::AbStage::new(),
             clock_out: Default::default(),
             next_out_frame: 0,
+            was_audio_take: false,
             link_heard_ns: None,
             phases: None,
             cost: cost_log::CostChunks::new(),
@@ -307,12 +310,12 @@ pub(super) struct RoutingScratch {
     pub(super) last_loop_range: Option<Option<u64>>,
     /// The previous block ran with a take (no wrap).
     pub(super) was_no_wrap: bool,
-    /// A MIDI take began while a loop range was set and the pass was
-    /// heading for its end: the take may keep wrapping there. Cleared when
+    /// A take (audio or MIDI) began while a loop range was set and the pass was
+    /// heading for its end: the recording may keep wrapping there. Cleared when
     /// no take runs.
     pub(super) started_in_range: bool,
-    /// The previous block ran with a MIDI take.
-    pub(super) was_midi_take: bool,
+    /// The previous block ran with a take of either kind.
+    pub(super) was_recording: bool,
 }
 
 impl RoutingScratch {
@@ -368,7 +371,7 @@ impl RoutingScratch {
             last_loop_range: None,
             was_no_wrap: false,
             started_in_range: false,
-            was_midi_take: false,
+            was_recording: false,
         }
     }
 

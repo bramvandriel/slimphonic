@@ -756,8 +756,8 @@ pub(crate) fn wrap_plan(
 }
 
 /// Whether the engine runs on past the loop (`wrap_plan`'s `no_wrap`) for
-/// the takes that run: an audio take always does; a MIDI take does unless
-/// it began inside the loop range, where it overdubs.
-pub(crate) fn no_wrap(audio_take: bool, midi_take: bool, started_in_range: bool) -> bool {
-    audio_take || (midi_take && !started_in_range)
+/// the takes that run: a take of either kind does unless it began inside the
+/// loop range, where it loops over it.
+pub(crate) fn no_wrap(recording: bool, started_in_range: bool) -> bool {
+    recording && !started_in_range
 }

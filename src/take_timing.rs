@@ -171,6 +171,78 @@ impl TransportStampCell {
     }
 }
 
+/// How many wraps keep their stamp; later ones are only counted.
+pub(crate) const MAX_PASS_STAMPS: usize = 13;
+
+/// Where the transport wrapped while an audio take ran, as the callback saw it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PassStamp {
+    /// The output frame of the wrap: the block's first frame plus the wrap's offset in it.
+    pub frame: u64,
+    /// The song beat the transport wrapped to (the range start).
+    pub beat: f64,
+    /// The block's lateness, in output frames (`BlockStamp::lateness`).
+    pub lateness: u64,
+}
+
+/// The wraps of the running audio take: how many, and the first [`MAX_PASS_STAMPS`] stamps.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PassStamps {
+    pub wraps: u32,
+    pub stamps: [PassStamp; MAX_PASS_STAMPS],
+}
+
+impl PassStamps {
+    /// The stamps written so far.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn filled(&self) -> &[PassStamp] {
+        &self.stamps[..(self.wraps as usize).min(MAX_PASS_STAMPS)]
+    }
+}
+
+/// [`PassStamps`] in a [`SeqCell`], with the same one writer (the callback) and no lock or
+/// allocation; words: the count, then three per stamp.
+#[derive(Default)]
+pub(crate) struct PassStampCell(SeqCell<{ 1 + 3 * MAX_PASS_STAMPS }>);
+
+impl PassStampCell {
+    /// Audio thread: a take began, forget the last one's wraps.
+    pub(crate) fn reset(&self) {
+        if self.0.last_written()[0] != 0 {
+            self.0.write([0; 1 + 3 * MAX_PASS_STAMPS]);
+        }
+    }
+
+    /// Audio thread: the transport wrapped at output `frame` back to song `beat`.
+    pub(crate) fn push(&self, frame: u64, beat: f64, lateness: u64) {
+        let mut words = self.0.last_written();
+        let wraps = words[0] as usize;
+        if wraps < MAX_PASS_STAMPS {
+            words[1 + 3 * wraps..4 + 3 * wraps].copy_from_slice(&[frame, beat.to_bits(), lateness]);
+        }
+        words[0] += 1;
+        self.0.write(words);
+    }
+
+    /// Any thread: a consistent snapshot.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn read(&self) -> PassStamps {
+        let words = self.0.read_spin();
+        let mut out = PassStamps {
+            wraps: words[0] as u32,
+            ..Default::default()
+        };
+        for (stamp, w) in out.stamps.iter_mut().zip(words[1..].chunks(3)) {
+            *stamp = PassStamp {
+                frame: w[0],
+                beat: f64::from_bits(w[1]),
+                lateness: w[2],
+            };
+        }
+        out
+    }
+}
+
 fn decode(v: [u64; FIELDS]) -> TransportStamps {
     TransportStamps {
         latest_frame: v[0],

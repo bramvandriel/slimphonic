@@ -5,7 +5,7 @@ use crate::audio_backend::{
 };
 use crate::lock::{AudioMutex, LockIgnorePoison, RwLockIgnorePoison};
 use crate::published::Published;
-use crate::take_timing::{TransportStampCell, TransportStamps};
+use crate::take_timing::{PassStampCell, TransportStampCell, TransportStamps};
 use crate::tempo_map::{SongClock, TempoMap};
 use crate::time_signature::TimeSignature;
 use std::path::Path;
@@ -294,6 +294,8 @@ pub(crate) struct EngineShared {
     /// started and stopped, in output frames, for frame-exact take starts
     /// and stops (`take_timing`). Written by the callback only.
     transport_stamps: TransportStampCell,
+    /// Where the transport wrapped while an audio take ran. Written by the callback only.
+    pass_stamps: PassStampCell,
     /// `transport_stamps`' play-start count when the GUI last started the
     /// transport: the start a take armed with it waits for.
     play_request_base: AtomicU64,
@@ -494,6 +496,7 @@ impl EngineShared {
             output_timing: FrameTiming::default(),
             output_latency_ns: AtomicU64::new(0),
             transport_stamps: TransportStampCell::default(),
+            pass_stamps: PassStampCell::default(),
             play_request_base: AtomicU64::new(0),
             audio_take: AtomicBool::new(false),
             midi_take: AtomicBool::new(false),
@@ -2020,10 +2023,11 @@ pub(crate) fn test_block_transport(
     let mut routing = RoutingScratch::new();
     shared.song_end_beats.set(song_end);
     shared.loop_range.store(range.0, range.1);
-    shared.audio_take.store(recording, Ordering::Relaxed);
     shared.playing.store(true, Ordering::Relaxed);
     let map = TempoMap::flat(DEFAULT_BPM);
     begin_block(&shared, &mut routing, 48_000, 256, 0, &map, false);
+    // The take begins at the seek's position, which is where its range is judged.
+    shared.audio_take.store(recording, Ordering::Relaxed);
     shared.post_seek(seek_beats);
     begin_block(&shared, &mut routing, 48_000, 256, 256, &map, false).transport
 }
@@ -2156,6 +2160,7 @@ fn mix_callback(
         installed,
     );
     scratch.phase_end(timer, |p| &mut p.begin_block);
+    let lateness = heard_lateness(shared);
     shared
         .transport_stamps
         .publish_block(crate::take_timing::BlockStamp {
@@ -2164,10 +2169,20 @@ fn mix_callback(
             song_sample: clock.effective_base,
             song_beat: clock.song_pos_beats,
             playing: clock.is_playing,
-            lateness: heard_lateness(shared),
+            lateness,
             block_start_ns: clock.transport.system_time_ns as u64,
             beats_played: clock.beats_played,
         });
+    let audio_take = shared.audio_take.load(Ordering::Relaxed);
+    if audio_take && !scratch.was_audio_take {
+        shared.pass_stamps.reset();
+    }
+    scratch.was_audio_take = audio_take;
+    // A wrap only happens inside a looping pass, whose `cycle` starts at the range start.
+    if let (true, Some(w), Some((range_start, _))) = (audio_take, clock.wrap_at, clock.cycle) {
+        let at = scratch.next_out_frame + w as u64;
+        shared.pass_stamps.push(at, range_start, lateness);
+    }
     scratch.next_out_frame += frame_count as u64;
     if let Some((heard_ns, period_ns)) = scratch.link_heard_ns.take() {
         // Asked only once an align is taken: a seek posted since this block began is not in
