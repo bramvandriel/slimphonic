@@ -3715,3 +3715,31 @@ something any box can hold. Shipped, E1 to E4e:
   CEI knob is beside it); a box's level dot asks for no repaint of its own.
 - Not built: short labels for third-party plugins, a face for the Saturation, Delay, Reverb,
   Chorus, De-esser, Zuiver or Meter Bridge.
+
+## Modulation round 2 (`plans/20261212.ModulationRound2.md`, 2026-12-13)
+
+Bram's ear after the Flanger and the Phaser: Mix at 100 % should be the full effect, and both
+want an envelope and an analog character. Shipped, M1 to M4, on both effects:
+
+- **Mix** is `dry + mix x wet`: 100 % is the deepest notch (it was 50 %). A level gain in closed
+  form keeps white noise at its Feedback 0 level, so Feedback no longer changes the loudness.
+- **Env and Env release:** the input's level (`sweep_clock::Follower`, read per cell) moves the
+  centre of the sweep up to two octaves, either way, with its own slope limit; nothing is added
+  at Env 0, bit for bit.
+- **Style** (a stepped parameter, two pills; Clean is bit for bit the old sound, pinned by a
+  hash taken before the code changed). The Flanger's **Bucket**: a 2-pole low-pass on the
+  loop's read (9 kHz, falling with the delay above 11.4 ms), a driven cubic clip and a 1 ms
+  delay floor. The Phaser's **Vintage**: stage factors within 6 %, the same driven clip, and a
+  sweep that falls for 55 % of its cycle (`LogSweep`'s skew). A switch morphs the one loop over
+  20 ms. The clip is a raw cubic, not ADAA, on purpose: ADAA's half-sample memory detunes a
+  comb and breaks a loop solved in closed form.
+- **Panels:** Tape moved to the Flanger's Feedback pane and Width to the Phaser's Out pane, so
+  both read Sweep, the loop's pane with the Style pills, Out (Width, Mix).
+- **Cost** (offline host bench, power-saver, old and new in one process, µs per 256-frame
+  block, still / moving): Flanger 13.0 / 20.7 against 12.2 / 17.8; Phaser 19.1 / 28.8 against
+  14.3 / 20.4. "Moving" wiggles Style too; "still" is Clean alone.
+- **Open, for Bram's ear:** the Phaser's stage factors at 6 % sound like a 3.5 % detune of
+  Centre (a reviewer's model: within 0.07 dB of a uniform shift) and are what Clean's extra
+  third costs: widen the spread or take them out. Bucket's darkening is only above 11.4 ms of
+  delay; Style does nothing while Tape is on.
+- Not built: Style-specific ranges, a drive knob, presets.
