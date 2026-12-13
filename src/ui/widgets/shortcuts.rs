@@ -45,9 +45,8 @@ pub(crate) fn shortcuts_window<R, K, D>(
         *open = false;
         return;
     }
-    // Computed here: nothing may call `ctx.*` inside an egui closure.
     let screen = ctx.content_rect();
-    let max_width = (0.7 * screen.width()).min(MAX_WIDTH);
+    let max_width = (0.7 * screen.width()).min(MAX_WIDTH) - FRAME_AND_SCROLLBAR;
     let max_height = 0.8 * screen.height() - TITLE_BAR;
     let response = egui::Window::new(title)
         .id(egui::Id::new((salt, "shortcuts_window")))
@@ -56,18 +55,20 @@ pub(crate) fn shortcuts_window<R, K, D>(
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
+            // Room for the whole limit: a window that cannot be resized would stay at egui's
+            // default width. It still shrinks to its text.
+            ui.set_max_width(max_width);
             egui::ScrollArea::vertical()
                 .max_height(max_height)
                 .show(ui, |ui| {
                     egui::Grid::new((salt, "shortcuts"))
                         .num_columns(2)
                         // Each column gets at most half of the limit, so both always fit.
-                        .max_col_width((max_width - FRAME_AND_SCROLLBAR - COLUMN_GAP) / 2.0)
+                        .max_col_width((max_width - COLUMN_GAP) / 2.0)
                         .spacing([COLUMN_GAP, 4.0])
                         .show(ui, |ui| {
                             for (i, (group, rows)) in groups.iter().enumerate() {
                                 if i > 0 {
-                                    ui.allocate_space(egui::vec2(0.0, 8.0));
                                     ui.end_row();
                                 }
                                 ui.label(egui::RichText::new(*group).strong());

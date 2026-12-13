@@ -4,16 +4,16 @@ use super::shortcuts_window;
 use crate::ui::panel_probe::find_text;
 use eframe::egui;
 
-/// Draws the window on a 1000 x 700 screen until it has sized itself; returns the last frame's
+/// Draws the window on an app `width` wide until it has sized itself; returns the last frame's
 /// shapes and the window's rect.
-fn show(rows: &[(&str, Vec<(&str, String)>)]) -> (egui::FullOutput, egui::Rect) {
+fn show(width: f32, rows: &[(&str, Vec<(&str, String)>)]) -> (egui::FullOutput, egui::Rect) {
     let ctx = crate::fonts::context();
     let mut out = None;
     for _ in 0..3 {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1000.0, 700.0),
+                egui::vec2(width, 700.0),
             )),
             ..Default::default()
         };
@@ -33,19 +33,24 @@ fn every_group_shares_one_key_column() {
         ("One", vec![("A", "short".to_string())]),
         ("Two", vec![("Ctrl + Shift + R / F9", "long".to_string())]),
     ];
-    let (out, _) = show(&rows);
+    let (out, window) = show(1000.0, &rows);
+    assert!(
+        window.width() < 350.0,
+        "short rows keep the window narrow: {window:?}"
+    );
     let short = find_text(&out.shapes, "short").expect("short");
     let long = find_text(&out.shapes, "long").expect("long");
     assert_eq!(short.min.x, long.min.x, "{short:?} {long:?}");
 }
 
 #[test]
-fn the_window_stays_inside_seventy_percent_of_the_app_and_a_long_text_wraps() {
-    let (_, window) = show(&[("G", vec![("A", "word ".repeat(60))])]);
-    let (_, one_line) = show(&[("G", vec![("A", "word".to_string())])]);
-    assert!(window.width() <= 700.0, "{window:?}");
-    assert!(
-        window.height() > one_line.height(),
-        "{window:?} {one_line:?}"
-    );
+fn a_long_text_widens_the_window_but_never_past_1400_px_or_seventy_percent_of_the_app() {
+    // (app width, the least and the most the window may be): 70 % of 1000, then the 1400 cap.
+    for (app, least, most) in [(1000.0, 330.0, 700.0), (2400.0, 600.0, 1400.0)] {
+        let (_, window) = show(app, &[("G", vec![("A", "word ".repeat(60))])]);
+        assert!(
+            (least..=most).contains(&window.width()),
+            "{app}: {window:?}"
+        );
+    }
 }
