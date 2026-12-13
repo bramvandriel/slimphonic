@@ -596,48 +596,10 @@ pub(crate) fn first_unused_take_number(
     take_number
 }
 
-/// A date ("2026-09-19"), no time-of-day component. No `chrono`/`time` crate, matching this
-/// project's existing convention for the odd timestamp (`main.rs::timestamp_str`'s own
-/// comment) -- a small civil-calendar conversion is simpler than a new dependency. UTC.
-pub(crate) fn format_date(unix_secs: u64) -> String {
-    let days = (unix_secs / 86_400) as i64;
-    let (y, mo, d) = civil_from_days(days);
-    format!("{y:04}-{mo:02}-{d:02}")
-}
-
 /// The day in a take's file name ("261207") from a (year, month, day) on the local clock
 /// (`project::pieces::today`), so a take is named by the date the user sees.
 pub(crate) fn take_day((year, month, day): (i32, u32, u32)) -> String {
     format!("{:02}{month:02}{day:02}", year % 100)
-}
-
-/// "2026-11-08 14:03:09" (UTC), for names that must sort and stay unique within a day.
-pub(crate) fn format_date_time(unix_secs: u64) -> String {
-    let secs = unix_secs % 86_400;
-    format!(
-        "{} {:02}:{:02}:{:02}",
-        format_date(unix_secs),
-        secs / 3600,
-        secs % 3600 / 60,
-        secs % 60
-    )
-}
-
-/// Days since the Unix epoch to a proleptic-Gregorian (year, month,
-/// day). Howard Hinnant's `civil_from_days`:
-/// <http://howardhinnant.github.io/date_algorithms.html#civil_from_days>
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64; // [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; // [1, 12]
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d)
 }
 
 #[cfg(test)]
@@ -1046,16 +1008,6 @@ pub(crate) mod tests {
     fn take_day_is_yymmdd() {
         assert_eq!(take_day((2026, 12, 7)), "261207");
         assert_eq!(take_day((2000, 1, 1)), "000101");
-    }
-
-    #[test]
-    fn format_date_matches_known_dates() {
-        assert_eq!(format_date(0), "1970-01-01");
-        // 2000-01-01 00:00:00 UTC -- a century-leap-year boundary, the
-        // trickiest case for `civil_from_days`' own calendar math.
-        assert_eq!(format_date(946_684_800), "2000-01-01");
-        // 2026-09-19 21:14:05 UTC, truncated to its date.
-        assert_eq!(format_date(1_789_852_445), "2026-09-19");
     }
 
     #[test]

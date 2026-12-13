@@ -4,15 +4,15 @@
 use super::*;
 use test_tmp::TestDir;
 
-fn at(day: u32, hour: u32) -> Option<LocalTime> {
-    Some(LocalTime {
+fn at(day: u32, hour: u32) -> LocalTime {
+    LocalTime {
         year: 2026,
         month: 10,
         day,
         hour,
         minute: 0,
         second: 0,
-    })
+    }
 }
 
 /// A scratch directory removed on drop, so a failing assert leaves nothing behind.
@@ -108,7 +108,6 @@ fn a_stream_without_a_terminal_copy_reaches_only_the_log() {
 fn the_header_names_the_local_start_time() {
     let header = session_header(at(1, 7));
     assert_eq!(header, "=== Slimphonic started 2026-10-01 07:00 ===\n");
-    assert_eq!(session_header(None), "=== Slimphonic started ===\n");
 }
 
 /// Set to a log path, the ignored test below is the child of the next ones.

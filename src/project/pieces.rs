@@ -150,8 +150,8 @@ pub fn working_folder_of(package: &Path, date: (i32, u32, u32)) -> PathBuf {
 
 /// Today's date on the local clock.
 pub fn today() -> (i32, u32, u32) {
-    crate::platform::stdout::local_time(std::time::SystemTime::now())
-        .map_or((1970, 1, 1), |t| (t.year, t.month, t.day))
+    let t = crate::platform::stdout::local_time(std::time::SystemTime::now());
+    (t.year, t.month, t.day)
 }
 
 /// The package a working folder (`<package file name>_<8 digits>.slimphonic-open`) belongs to,

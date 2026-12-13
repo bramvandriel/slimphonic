@@ -36,13 +36,9 @@ pub(crate) struct Downloads {
     today: fn() -> String,
 }
 
-/// Today's date, `yyyy-mm-dd` (UTC, as a take's file name has it).
+/// Today's date on the local clock, `yyyy-mm-dd`.
 pub(crate) fn today() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    crate::take_writer::format_date(secs)
+    crate::platform::stdout::local_time(std::time::SystemTime::now()).date_string()
 }
 
 /// Whether `name` is a day folder's name, `yyyy-mm-dd`.

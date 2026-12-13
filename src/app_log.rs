@@ -35,14 +35,11 @@ pub(crate) fn log_path() -> Option<PathBuf> {
 }
 
 /// "=== Slimphonic started 2026-10-31 21:14 ===".
-pub(crate) fn session_header(now: Option<LocalTime>) -> String {
-    match now {
-        Some(t) => format!(
-            "=== Slimphonic started {}-{:02}-{:02} {:02}:{:02} ===\n",
-            t.year, t.month, t.day, t.hour, t.minute
-        ),
-        None => "=== Slimphonic started ===\n".to_string(),
-    }
+pub(crate) fn session_header(t: LocalTime) -> String {
+    format!(
+        "=== Slimphonic started {}-{:02}-{:02} {:02}:{:02} ===\n",
+        t.year, t.month, t.day, t.hour, t.minute
+    )
 }
 
 /// The log file, appended to across sessions and rotated to `<name>.1` before a write would

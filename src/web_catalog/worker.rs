@@ -342,7 +342,8 @@ fn run(jobs: Receiver<Job>, replies: Sender<Reply>) {
                     let work = images::cache_dir()
                         .and_then(|d| d.parent().map(|p| p.join("github")))
                         .ok_or("there is no cache folder")?;
-                    let today = crate::take_writer::format_date(unix_now());
+                    let today = crate::platform::stdout::local_time(std::time::SystemTime::now())
+                        .date_string();
                     github::fetch_snapshot(&ctx, &work, &owner, &repo, &today)
                 }));
                 let _ = replies.send(match result {
@@ -430,10 +431,4 @@ fn run(jobs: Receiver<Job>, replies: Sender<Reply>) {
             }
         }
     }
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }

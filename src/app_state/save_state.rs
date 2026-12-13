@@ -38,10 +38,6 @@ pub(crate) enum SaveFormat {
 impl ProjectHome {
     /// A fresh hidden folder for a new session (not created until something is written).
     pub(crate) fn new_unsaved() -> Self {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
         // A second folder in the same second (File > New, or a test's second app) must not
         // share the first's.
         static SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -50,7 +46,10 @@ impl ProjectHome {
             0 => std::process::id().to_string(),
             n => format!("{}.{n}", std::process::id()),
         };
-        let name = crate::settings::unsaved_folder_name(secs, &session);
+        let name = crate::settings::unsaved_folder_name(
+            crate::platform::stdout::local_time(std::time::SystemTime::now()),
+            &session,
+        );
         let root = crate::settings::unsaved_root().unwrap_or_else(std::env::temp_dir);
         ProjectHome::Unsaved(root.join(name))
     }

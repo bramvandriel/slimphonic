@@ -52,9 +52,9 @@ fn park(sessions: &Path, mut marker: SessionMarker) {
 }
 
 /// "14:03" on the local clock.
-fn clock_label(time: std::time::SystemTime) -> Option<String> {
-    let t = crate::platform::stdout::local_time(time)?;
-    Some(format!("{:02}:{:02}", t.hour, t.minute))
+fn clock_label(time: std::time::SystemTime) -> String {
+    let t = crate::platform::stdout::local_time(time);
+    format!("{:02}:{:02}", t.hour, t.minute)
 }
 
 impl SlimphonicApp {
@@ -332,7 +332,7 @@ impl SlimphonicApp {
             park(&sessions, marker);
             return;
         }
-        let at = crate::project::pieces::last_saved(&dir).and_then(clock_label);
+        let at = crate::project::pieces::last_saved(&dir).map(clock_label);
         self.save.marker.stale.push(path);
         // The working folder: `open_target` leads a package song to its package when that still
         // exists, and a package renamed since the crash does not break the reopen.

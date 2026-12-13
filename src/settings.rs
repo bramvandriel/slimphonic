@@ -767,12 +767,15 @@ pub(crate) fn is_unsaved_dir(dir: &Path) -> bool {
     unsaved_root().is_some_and(|root| dir.parent() == Some(&root))
 }
 
-/// An unsaved project's folder name: the UTC start time and the process id (with a counter after the first
+/// An unsaved project's folder name: the local start time and the process id (with a counter after the first
 /// folder of a process), so two sessions never share one.
-pub(crate) fn unsaved_folder_name(unix_secs: u64, session: &str) -> String {
-    let stamp = crate::take_writer::format_date_time(unix_secs);
-    let digits: String = stamp.chars().filter(char::is_ascii_digit).collect();
-    format!("{}-{}-{session}", &digits[..8], &digits[8..])
+// On the night the clock goes back two folders can carry the same local time; the session part
+// keeps them apart, only their order within that hour can be off (accepted, Bram 2026-12-13).
+pub(crate) fn unsaved_folder_name(t: crate::platform::stdout::LocalTime, session: &str) -> String {
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}-{session}",
+        t.year, t.month, t.day, t.hour, t.minute, t.second
+    )
 }
 
 /// "Unsaved 2026-11-08 14:03" for a folder named by `unsaved_folder_name`.

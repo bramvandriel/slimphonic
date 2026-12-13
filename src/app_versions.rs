@@ -432,13 +432,10 @@ fn free_stamp(root: &Path, why: VersionWhy) -> Result<String, String> {
 }
 
 fn stamp(now: SystemTime) -> Result<String, String> {
-    let t = crate::platform::stdout::local_time(now).ok_or("the local time is unknown")?;
-    let secs = now
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() % 60);
+    let t = crate::platform::stdout::local_time(now);
     Ok(format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
-        t.year, t.month, t.day, t.hour, t.minute, secs
+        t.year, t.month, t.day, t.hour, t.minute, t.second
     ))
 }
 

@@ -2066,13 +2066,15 @@ impl SlimphonicApp {
     }
 }
 
-/// A Unix-epoch timestamp for a log line (no time crate for a few
-/// watchdog lines).
+/// "hh:mm:ss.mmm" on the local clock, for a log line.
 fn timestamp_str() -> String {
-    let now = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now();
+    let t = platform::stdout::local_time(now);
+    let millis = now
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("{}.{:03}", now.as_secs(), now.subsec_millis())
+        .unwrap_or_default()
+        .subsec_millis();
+    format!("{:02}:{:02}:{:02}.{millis:03}", t.hour, t.minute, t.second)
 }
 
 /// The longest name a user can give a track, clip or library entry.

@@ -4,7 +4,7 @@
 use std::time::SystemTime;
 
 /// A moment on the local clock, to the second.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LocalTime {
     pub year: i32,
     pub month: u32,
@@ -12,6 +12,13 @@ pub(crate) struct LocalTime {
     pub hour: u32,
     pub minute: u32,
     pub second: u32,
+}
+
+impl LocalTime {
+    /// "2026-11-08".
+    pub(crate) fn date_string(&self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
 }
 
 /// Which of the process's output streams to move.
@@ -171,38 +178,45 @@ pub(crate) fn stream_into_pipe(_stream: Stream) -> std::io::Result<Redirected> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-/// `time` on the local clock, or `None` when the OS cannot say.
-#[cfg(target_os = "linux")]
-pub(crate) fn local_time(time: SystemTime) -> Option<LocalTime> {
-    let secs = time.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
-    let secs = libc::time_t::try_from(secs).ok()?;
+/// `time` on the local clock (a time before 1970 reads as 1970). The OS call failing cannot
+/// happen for a real clock; the all-zero time stands in.
+#[cfg(unix)]
+pub(crate) fn local_time(time: SystemTime) -> LocalTime {
+    let secs = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let secs = libc::time_t::try_from(secs).unwrap_or_default();
     // SAFETY: an all-zero `tm` is valid; localtime_r only writes it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers are to live locals.
     if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
-        return None;
+        return LocalTime::default();
     }
-    Some(LocalTime {
+    let field = |v: libc::c_int| u32::try_from(v).unwrap_or_default();
+    LocalTime {
         year: tm.tm_year + 1900,
-        month: u32::try_from(tm.tm_mon + 1).ok()?,
-        day: u32::try_from(tm.tm_mday).ok()?,
-        hour: u32::try_from(tm.tm_hour).ok()?,
-        minute: u32::try_from(tm.tm_min).ok()?,
+        month: field(tm.tm_mon + 1),
+        day: field(tm.tm_mday),
+        hour: field(tm.tm_hour),
+        minute: field(tm.tm_min),
         // tm_sec reaches 60 on a leap second.
-        second: u32::try_from(tm.tm_sec).ok()?,
-    })
+        second: field(tm.tm_sec),
+    }
 }
 
 /// `time` on the local clock: UTC as a `FILETIME` (100 ns ticks since 1601), converted to
 /// the current time zone with its daylight-saving rule for that date.
 #[cfg(windows)]
-pub(crate) fn local_time(time: SystemTime) -> Option<LocalTime> {
+pub(crate) fn local_time(time: SystemTime) -> LocalTime {
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
-    let since_unix = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-    let ticks =
-        UNIX_EPOCH_AS_FILETIME.checked_add(u64::try_from(since_unix.as_nanos() / 100).ok()?)?;
+    let since_unix = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let ticks = UNIX_EPOCH_AS_FILETIME
+        .saturating_add(u64::try_from(since_unix.as_nanos() / 100).unwrap_or_default());
     let file_time = FILETIME {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
@@ -214,22 +228,18 @@ pub(crate) fn local_time(time: SystemTime) -> Option<LocalTime> {
         if FileTimeToSystemTime(&file_time, &mut utc) == 0
             || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0
         {
-            return None;
+            // Cannot happen for a real clock.
+            return LocalTime::default();
         }
     }
-    Some(LocalTime {
+    LocalTime {
         year: i32::from(local.wYear),
         month: u32::from(local.wMonth),
         day: u32::from(local.wDay),
         hour: u32::from(local.wHour),
         minute: u32::from(local.wMinute),
         second: u32::from(local.wSecond),
-    })
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-pub(crate) fn local_time(_time: SystemTime) -> Option<LocalTime> {
-    None
+    }
 }
 
 #[cfg(test)]
@@ -238,7 +248,7 @@ mod tests {
 
     #[test]
     fn the_local_time_of_now_is_a_real_date() {
-        let now = local_time(SystemTime::now()).expect("the OS knows the time");
+        let now = local_time(SystemTime::now());
         assert!(now.year >= 2026);
         assert!((1..=12).contains(&now.month) && (1..=31).contains(&now.day));
         assert!(now.hour < 24 && now.minute < 60 && now.second < 61);
