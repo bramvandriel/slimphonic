@@ -104,11 +104,6 @@ impl Version {
         let time = &self.when[9..];
         format!("{} {}:{}", self.why.word(), &time[0..2], &time[2..4])
     }
-
-    /// The Versions list's label: the kept name, else the kind's word (the date has its column).
-    pub(crate) fn row_label(&self) -> String {
-        version_name(&self.path).unwrap_or_else(|| self.why.word().to_string())
-    }
 }
 
 /// The name in the version folder `version`'s `name.txt`. The file is untrusted: a bounded
@@ -517,7 +512,8 @@ impl SlimphonicApp {
     /// `name.txt`, then the folder renamed to `-kept`). Refused, nothing changed, when it names
     /// a recording that still sits in the machine folder's `takes/`, which the next Save
     /// deletes once it is copied into the song. `copied_now`: the call is the save's own, whose
-    /// copies of takes (`plugin_file_copies`) do not count as loose; an old version's do.
+    /// copies of takes (`plugin_file_copies`) do not count as loose; an old version's do. A kept
+    /// folder is renamed onto itself, so this also renames one.
     pub(crate) fn keep_version(
         &self,
         version: &Path,
@@ -682,7 +678,7 @@ impl SlimphonicApp {
         kept.into_iter()
             .chain(automatic)
             .map(|version| VersionRow {
-                label: version.row_label(),
+                label: version_name(&version.path).unwrap_or_else(|| version.why.word().into()),
                 date: date_text(&version.when, &today, &yesterday),
                 kept: version.why == VersionWhy::Kept,
                 version,
@@ -702,7 +698,7 @@ impl SlimphonicApp {
                 return self.queue_busy_job(BusyJob::Revert(dialog.rows[i].version.clone()));
             }
             Some(VersionsAction::Rename(i, name)) => {
-                match self.rename_version(&dialog.rows[i].version, &name) {
+                match self.keep_version(&dialog.rows[i].version.path, &name, false) {
                     Ok(path) => dialog.reload(self.version_rows(), Some(&path)),
                     Err(error) => self.status.error(error),
                 }
@@ -724,22 +720,6 @@ impl SlimphonicApp {
             }
         }
         self.dialogs.versions = Some(dialog);
-    }
-
-    /// Names `version`: an automatic one becomes a kept one (the folder's new path), a kept one
-    /// gets a new `name.txt`.
-    fn rename_version(&self, version: &Version, name: &str) -> Result<PathBuf, String> {
-        if version.why != VersionWhy::Kept {
-            return self.keep_version(&version.path, name, false);
-        }
-        self.writable_song_dir()?;
-        write_atomic(
-            &version.path.join(NAME_FILE),
-            name.as_bytes(),
-            Durability::Unsynced,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(version.path.clone())
     }
 
     /// Removes the one version folder, whatever its kind; the song's own files stay.

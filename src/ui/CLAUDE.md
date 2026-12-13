@@ -57,7 +57,6 @@ Paths are relative to `src/`.
 | `ui/link_ui.rs` | Ableton Link's Top menu texts as a pure view (`link_view`: the sync menu's entry, the BPM field's peer marker and tooltip with the 10 s no-peers hint). |
 | `ui/link_ui/tests.rs` | Test-only: the labels, marker and tooltip strings, and the "Ableton Link, never Link alone" wording audit. |
 | `ui/links_ui.rs` | The controller-link UI: the Status bar readout, the Links dialog and Ctrl+L; formats, draws, returns `LinkAction`s. |
-| `ui/versions_ui.rs` | The Versions dialog (File > Versions…): `VersionsDialog` (rows read from disk once, selection, the rename in progress), `draw_versions_dialog` returning a `VersionsAction` (Revert, Rename, Delete, Close), `date_text`; applied by `app_versions.rs`. |
 | `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`) and the scheme's rename click (`rename_click`, `rename_shift_click`). |
 | `ui/luthier_ui.rs` | Slim Luthier's dedicated panel: walnut and brass variant of the Triadic Synth vocabulary. |
 | `ui/missing_plugin_ui.rs` | A missing plugin's look and dialogs: the ⚠ Missing slot body, the action pills in the wrapper window, the slot menu items, the Locate file picker and the Replace dialog (actions in `app_missing.rs`); the same warning with Restart for a sandboxed plugin whose child died (`failed_notice`, in the slot and the wrapper bar). |
@@ -96,6 +95,7 @@ Paths are relative to `src/`.
 | `ui/tracks.rs` | The Tracks pane: `draw_central_panel`, the clip rename popup, the shared timeline bars and the module declarations; everything else is in `ui/tracks/`. |
 | `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
 | `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. A double-click on Cutoff alternates 20 kHz and C4 (261.63 Hz). |
+| `ui/versions_ui.rs` | The Versions dialog (File > Versions…): `VersionsDialog` (rows read from disk once, selection, the rename in progress), `draw_versions_dialog` returning a `VersionsAction` (Revert, Rename, Delete, Close), `date_text`; applied by `app_versions.rs`. |
 | `ui/web_inspector.rs` | The Web catalogue inspector: one entry's details in its own OS window. |
 | `ui/web_tab.rs` | The catalogue rows the plugin tabs' From web section draws (`draw_one`, `from_web_rows`), their state labels and actions, the install question (`draw_download_confirm`, once a frame from `update`: a large download and, for a free closed-source entry, its vendor licence with an "Accept and install" button, remembered per entry and licence URL in `settings.json`); acting only through `WebCatalog` mutators. |
 | `ui/web_tab/licence_tests.rs` | Test-only: the licence question through the row action and the real dialog frames. |

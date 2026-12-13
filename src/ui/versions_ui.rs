@@ -26,7 +26,6 @@ pub(crate) struct VersionRow {
 }
 
 /// What the dialog asked for; the index is into `VersionsDialog::rows`.
-#[derive(Debug, PartialEq)]
 pub(crate) enum VersionsAction {
     Revert(usize),
     Rename(usize, String),
@@ -141,17 +140,19 @@ pub(crate) fn draw_versions_dialog(
                         ui.separator();
                     }
                     if let Some((_, text)) = rename.as_mut().filter(|(at, _)| *at == i) {
+                        let id = egui::Id::new(("version_name", i));
+                        // Asked for before the field exists, so its first frame takes the typing.
+                        ui.memory_mut(|m| m.request_focus(id));
                         let field = flat_field(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(text)
+                                    .id(id)
                                     .desired_width(f32::INFINITY)
                                     .char_limit(NAME_MAX_CHARS),
                             )
                         });
-                        // Read before the focus is asked for again: that would undo the lost focus.
                         let entered =
                             field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        field.request_focus();
                         if entered && !text.trim().is_empty() {
                             action = Some(VersionsAction::Rename(i, text.trim().to_string()));
                         }
@@ -199,14 +200,12 @@ pub(crate) fn draw_versions_dialog(
     });
     if let Some(i) = begin_rename {
         let row = &dialog.rows[i];
-        rename = Some((
-            i,
-            if row.kept {
-                row.label.clone()
-            } else {
-                String::new()
-            },
-        ));
+        let text = if row.kept {
+            row.label.clone()
+        } else {
+            String::new()
+        };
+        rename = Some((i, text));
         select = Some(i);
     }
     if matches!(action, Some(VersionsAction::Rename(..))) {
@@ -226,16 +225,21 @@ fn draw_row(ui: &mut egui::Ui, row: &VersionRow) -> egui::Response {
         egui::Sense::click(),
     );
     let color = ui.visuals().text_color();
-    let painter = ui.painter();
-    let left = rect.left_center() + egui::vec2(4.0, 0.0);
-    painter.text(
-        left,
-        egui::Align2::LEFT_CENTER,
-        &row.label,
-        font.clone(),
-        color,
-    );
-    let right = rect.right_center() - egui::vec2(4.0, 0.0);
-    painter.text(right, egui::Align2::RIGHT_CENTER, &row.date, font, color);
+    let inset = egui::vec2(4.0, 0.0);
+    let ends = [
+        (
+            rect.left_center() + inset,
+            egui::Align2::LEFT_CENTER,
+            &row.label,
+        ),
+        (
+            rect.right_center() - inset,
+            egui::Align2::RIGHT_CENTER,
+            &row.date,
+        ),
+    ];
+    for (at, align, text) in ends {
+        ui.painter().text(at, align, text, font.clone(), color);
+    }
     response
 }

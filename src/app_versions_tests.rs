@@ -162,11 +162,7 @@ fn revert_leaves_a_beforerevert_version_of_the_current_state_and_reloads_the_cho
             Some(format!("Reverted to {}", chosen.label()).as_str())
         );
         let names = version_names(rig.path());
-        assert_eq!(
-            manual_versions(&app).len(),
-            1,
-            "no new manual version: {names:?}"
-        );
+        assert_eq!(manual_versions(&app).len(), 1, "{names:?}");
         let before = ending(&names, "-beforerevert");
         assert_eq!(before.len(), 1, "{names:?}");
         let current =
@@ -483,7 +479,7 @@ fn app_with_versions(rig: &TestDir) -> SlimphonicApp {
 }
 
 /// Opens the Versions dialog if it is closed, then runs each event in a frame of its own, an
-/// empty frame after it (a name field takes its focus a frame after it opens).
+/// empty frame after it (a queued Revert runs in the frame after its key).
 fn dialog(app: &mut SlimphonicApp, events: Vec<Event>) {
     let ctx = crate::fonts::context();
     if app.dialogs.versions.is_none() {
@@ -544,8 +540,19 @@ fn delete_removes_only_the_selected_version_and_says_so() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("dialog_delete");
         let mut app = app_with_versions(&rig);
+        let clip = app.create_kept_midi_clip(Some(0));
+        app.create_midi_instance(0, clip, 0.0);
+        let inst = app.tracks[0].midi_instances[0].id;
+        let on = crate::app_clips::SelectedClipInstance::on_track;
+        app.clip_selection
+            .single(on(app.tracks[0].id, crate::ClipKind::Midi, inst));
         let before = folder_bytes(rig.path());
         dialog(&mut app, vec![key(Key::ArrowUp), key(Key::Delete)]);
+        assert_eq!(
+            app.tracks[0].midi_instances.len(),
+            1,
+            "Delete reached Tracks"
+        );
         let gone = rig.join("versions/20260101-100001-timed");
         let expected: Vec<_> = before.keys().filter(|p| !p.starts_with(&gone)).collect();
         assert_eq!(
