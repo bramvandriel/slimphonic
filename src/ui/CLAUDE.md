@@ -165,8 +165,8 @@ Paths are relative to `src/`.
 | File | Owns |
 |---|---|
 | `piano_roll/edit_ops.rs` | The piano roll's pure note operations (quantize, glue, legato, chop, paste, duplicate, shift, resize, placing a note, the paint drag's slots live in `span_edit::PaintRun`). |
-| `piano_roll/selection_box.rs` | The faint box behind two or more selected notes: its beat span (bar-rounded or tight, `MidiClip::tight_box`), its rows (at least 3), its drawing and its border handles' strip hit test (the stretch drag itself is `DragState::Stretch`). |
-| `piano_roll/selection_box_tests.rs` | Test-only: the box's span, its rows, its fill in a frame and the tight flag's writer. |
+| `piano_roll/selection_box.rs` | The faint box behind two or more selected notes: its beat span (bar-rounded or tight, `MidiClip::tight_box`), its rows (at least 3), its drawing and its border handles' strip hit test, where a dragged border goes (`moved`) (the stretch drag itself is `DragState::Stretch`). |
+| `piano_roll/selection_box_tests.rs` | Test-only: the box's span, its rows, its fill in a frame, the tight flag's writer and the stretch drag through a frame. |
 | `piano_roll/tests.rs` | Test-only: the piano roll's core helpers and editing behaviour. |
 | `piano_roll/pointer_and_key_tests.rs` | Test-only: piano roll pointer and key handling through a real frame, including the editor and loop rulers. |
 | `piano_roll/cut_mode_tests.rs` | Test-only: the piano roll's Cut mode through real frames: a click splits a note at the snapped beat, a right-click drops the shorter part, a selected note takes the selection along, the cut-repeat modifier, the cut line (both buttons), one undo step each, no menu or eraser, the hover line. |

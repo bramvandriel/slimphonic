@@ -1,5 +1,5 @@
 use super::edit_ops::tests::note;
-use super::paint_mode_tests::{at, click};
+use super::paint_mode_tests::at;
 use super::pointer_and_key_tests::{
     button, holding, key, press_move_release, two_clicked_notes, undo_depth, Harness,
 };
@@ -75,10 +75,10 @@ fn only_a_box_released_with_precision_is_tight_and_new_ids_round_it_again() {
     assert_ne!(clip.tight_box.as_ref(), Some(&clip.selected_notes));
 }
 
-/// Two selected notes (0.5 to 1.5 and 2 to 3) in the bar-rounded box from beat 0 to 4, drawn.
-fn boxed_pair(h: &mut Harness) -> MidiClip {
-    let mut clip = MidiClip::new(1, "Box".to_string());
-    *clip.notes = vec![note(1, 60, 0.5, 1.0), note(2, 64, 2.0, 1.0)];
+/// Two selected notes `len` long at beats 0 and 0.5, in the bar-rounded box 0..4, drawn.
+fn boxed_pair(h: &mut Harness, len: f32) -> MidiClip {
+    let mut clip = MidiClip::new(1, String::new());
+    *clip.notes = vec![note(1, 60, 0.0, len), note(2, 64, 0.5, len)];
     clip.selected_notes = [1, 2].into();
     h.frame(&mut clip, Vec::new());
     h.frame(&mut clip, Vec::new());
@@ -104,87 +104,66 @@ fn spans(clip: &MidiClip) -> Vec<(f32, f32)> {
 }
 
 #[test]
-fn a_press_on_a_border_strip_stretches_the_notes_and_one_outside_it_still_boxes() {
+fn a_border_strip_stretches_the_selection_and_a_click_or_a_press_beside_it_does_not() {
     let mut h = Harness::new();
-    // (press beat, px right of it, release beat, the notes' (start, length) after)
+    let none = egui::Modifiers::NONE;
+    let fine = holding(crate::controls::current().precision());
+    // (held, note length, press beat, px right of it, release beat, (start, length) after,
+    // notes still selected)
     let table = [
-        // the right border to 6: about the left one
-        (4.0, 3.0, 6.0, vec![(0.75, 1.5), (3.0, 1.5)]),
-        // the left border at beat 0 has its strip inside it; to 2: about the right one
-        (0.0, 3.0, 2.0, vec![(2.25, 0.5), (3.0, 0.5)]),
-        // 7 px outside the right border: a rubber band, nothing moves
-        (4.0, 7.0, 6.0, vec![(0.5, 1.0), (2.0, 1.0)]),
+        // the ask's example: two 2-step notes, the right border from 1 bar to 2
+        (none, 0.5, 4.0, 3.0, 8.0, [(0.0, 1.0), (1.0, 1.0)], 2),
+        // a border at beat 0 has its strip inside; dragged to 2, about the right border
+        (none, 0.5, 0.0, 3.0, 2.0, [(2.0, 0.25), (2.25, 0.25)], 2),
+        // beat 6.08 snaps to 6, or stays with precision held
+        (none, 0.5, 4.0, 3.0, 6.08, [(0.0, 0.75), (0.75, 0.75)], 2),
+        (fine, 0.5, 4.0, 3.0, 6.08, [(0.0, 0.76), (0.76, 0.76)], 2),
+        // notes already shorter than the smallest length do not jump at the press
+        (none, 0.01, 4.0, 3.0, 2.0, [(0.0, 0.01), (0.5, 0.01)], 2),
+        // a click on the strip keeps the selection; a press 7 px out starts a rubber band
+        (none, 0.5, 4.0, 3.0, 4.0, [(0.0, 0.5), (0.5, 0.5)], 2),
+        (none, 0.5, 4.0, 7.0, 6.0, [(0.0, 0.5), (0.5, 0.5)], 0),
     ];
-    for (from, dx, to, expected) in table {
-        let mut clip = boxed_pair(&mut h);
-        let original = spans(&clip);
+    for (held, len, from, dx, to, expected, selected) in table {
+        h.modifiers = held;
+        let mut clip = boxed_pair(&mut h, len);
+        let before = spans(&clip);
         stretch_drag(&mut h, &mut clip, (from, dx), to);
-        assert_eq!(spans(&clip), expected, "{from} {dx}");
-        let stretched = expected != original;
-        assert_eq!(undo_depth(&clip), stretched as usize, "{from} {dx}");
-        assert_eq!(clip.selected_notes.len(), if stretched { 2 } else { 0 });
+        let got = spans(&clip);
+        let off: f32 = got
+            .iter()
+            .zip(expected)
+            .map(|(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs())
+            .sum();
+        assert!(off < 0.005, "{from} {dx} {to}: {got:?}");
+        assert_eq!(undo_depth(&clip), (got != before) as usize, "{to}");
+        assert_eq!(clip.selected_notes.len(), selected, "{from} {dx} {to}");
     }
+    h.modifiers = none;
 }
 
 #[test]
-fn a_note_under_the_pointer_wins_over_the_strip_and_a_click_on_it_keeps_the_selection() {
+fn a_note_under_the_pointer_wins_over_the_strip() {
     let mut h = Harness::new();
-    let mut clip = boxed_pair(&mut h);
+    let mut clip = boxed_pair(&mut h, 0.5);
     clip.notes.push(note(3, 62, 3.9, 1.0));
-    h.frame(&mut clip, Vec::new());
-    let before = spans(&clip);
     stretch_drag(&mut h, &mut clip, (4.0, 3.0), 6.0);
-    assert_eq!(
-        spans(&clip)[..2],
-        before[..2],
-        "the note moved, the selected pair did not"
-    );
-    assert!(clip.notes[2].start_beat > 3.9);
-    let mut clip = boxed_pair(&mut h);
-    let strip = p(&h, 4.0, 3.0);
-    click(&mut h, &mut clip, strip);
-    assert_eq!(
-        (
-            clip.selected_notes.len(),
-            clip.notes.len(),
-            undo_depth(&clip)
-        ),
-        (2, 2, 0)
-    );
+    assert_eq!(spans(&clip)[..2], [(0.0, 0.5), (0.5, 0.5)]);
+    assert!(clip.notes[2].start_beat > 3.9, "the note moved instead");
 }
 
 #[test]
-fn a_stretch_snaps_unless_precision_is_held_keeps_short_notes_still_and_escape_restores() {
+fn escape_mid_stretch_restores_the_notes_with_no_undo_step() {
     let mut h = Harness::new();
-    let mut clip = boxed_pair(&mut h);
-    let (from, original) = (p(&h, 4.0, 3.0), spans(&clip));
-    // The handle at beat 5.1: on the grid (5), or exactly there with precision held.
-    for (modifiers, end) in [
-        (egui::Modifiers::NONE, 3.75),
-        (holding(crate::controls::current().precision()), 3.825),
-    ] {
-        h.modifiers = modifiers;
-        let mut clip = boxed_pair(&mut h);
-        stretch_drag(&mut h, &mut clip, (4.0, 3.0), 5.1);
-        let last = clip.notes[1].start_beat + clip.notes[1].length_beats;
-        assert!((last - end).abs() < 0.01, "{last} for {end}");
-    }
-    h.modifiers = egui::Modifiers::NONE;
-    // Escape in mid-drag: the notes are back and no undo step was taken.
+    let mut clip = boxed_pair(&mut h, 0.5);
+    let (from, to, before) = (p(&h, 4.0, 3.0), p(&h, 6.0, 0.0), spans(&clip));
     h.frame(
         &mut clip,
         vec![egui::Event::PointerMoved(from), button(true, from)],
     );
-    let to = p(&h, 6.0, 0.0);
     h.frame(&mut clip, vec![egui::Event::PointerMoved(to)]);
-    assert_ne!(spans(&clip), original);
+    assert_ne!(spans(&clip), before);
     h.frame(&mut clip, vec![key(egui::Key::Escape)]);
-    h.frame(&mut clip, vec![button(false, from)]);
-    assert_eq!((spans(&clip), undo_depth(&clip)), (original, 0));
-    // Notes already shorter than the smallest length do not jump when the handle moves in.
-    let mut clip = boxed_pair(&mut h);
-    clip.notes.iter_mut().for_each(|n| n.length_beats = 0.01);
-    let tiny = spans(&clip);
-    stretch_drag(&mut h, &mut clip, (4.0, 3.0), 2.0);
-    assert_eq!(spans(&clip), tiny);
+    h.frame(&mut clip, vec![button(false, to)]);
+    assert_eq!((spans(&clip), undo_depth(&clip)), (before, 0));
 }

@@ -1313,18 +1313,13 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     let stretching = match ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
         Some(Some(DragState::Stretch {
             span, edge, handle, ..
-        })) => Some((edge, span, handle)),
+        })) => Some((edge, selection_box::moved(span, edge, handle))),
         _ => None,
     };
-    let box_span = match stretching {
-        Some((ResizeEdge::Left, (_, to), handle)) => Some((handle, to)),
-        Some((ResizeEdge::Right, (from, _), handle)) => Some((from, handle)),
-        None => selection_box::current_span(
-            notes,
-            (selected_notes, tight_box.as_ref()),
-            meter.bar_beats(),
-        ),
-    };
+    let box_span = stretching.map(|(_, span)| span).or_else(|| {
+        let tight = tight_box.as_ref() == Some(&*selected_notes);
+        selection_box::span(notes, selected_notes, tight, meter.bar_beats())
+    });
     let box_rect = box_span.map(|span| {
         let x_of = |beat| view.beat_to_x(grid_rect, beat);
         selection_box::rect(span, notes, selected_notes, axis, x_of, full_rect.top())
@@ -1913,7 +1908,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     }
 
     if response.dragged() && primary_drag {
-        if let Some(Some(state)) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
+        if let Some(Some(mut state)) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
+        {
             if let (Some(press), Some(cur)) = (
                 ui.input(|i| i.pointer.press_origin()),
                 ui.input(|i| i.pointer.interact_pos()),
@@ -1949,52 +1945,31 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                         );
                     }
                     DragState::Stretch {
-                        originals,
+                        ref originals,
                         span,
                         edge,
+                        ref mut handle,
                         limits,
-                        ..
                     } => {
-                        // The pointer's beat on the grid (or free with precision held); the
-                        // border's own start also counts as a grid line, to return to it.
+                        // The pointer's beat on the grid unless precision is held; the border's
+                        // own start also counts as a grid line, to return to it.
                         let beat = view.x_to_beat(grid_rect, cur.x);
                         let start = if edge == ResizeEdge::Left {
                             span.0
                         } else {
                             span.1
                         };
-                        let snapped = snap(beat, snap_grid);
-                        let on_grid = (start - beat).abs() >= (snapped - beat).abs();
-                        let beat = if !effective_snap {
-                            beat
-                        } else if on_grid {
-                            snapped
-                        } else {
-                            start
-                        };
-                        let handle = beat.max(limits.0).min(limits.1);
-                        let new = match edge {
-                            ResizeEdge::Left => (handle, span.1),
-                            ResizeEdge::Right => (span.0, handle),
-                        };
+                        let snapped = crate::span_edit::snap(beat, snap_grid, effective_snap);
+                        let near_start = (start - beat).abs() < (snapped - beat).abs();
+                        let to = if near_start { start } else { snapped };
+                        *handle = to.max(limits.0).min(limits.1);
                         edit_notes_if_changed(
                             notes,
-                            stretch(&originals, span, new)
+                            stretch(originals, span, selection_box::moved(span, edge, *handle))
                                 .into_iter()
                                 .map(|n| (n.id, move |m: &mut MidiNote| *m = n)),
                         );
-                        ui.memory_mut(|m| {
-                            m.data.insert_temp(
-                                drag_id,
-                                Some(DragState::Stretch {
-                                    originals,
-                                    span,
-                                    edge,
-                                    handle,
-                                    limits,
-                                }),
-                            )
-                        });
+                        ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
                     }
                     DragState::Value {
                         originals,

@@ -704,34 +704,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn stretch_scales_the_notes_about_the_border_that_stays() {
-        let pair = [note(1, 60, 0.0, 0.5), note(2, 64, 0.5, 0.5)];
-        let when = |notes: &[MidiNote]| {
-            notes
-                .iter()
-                .map(|n| (n.start_beat, n.length_beats))
-                .collect()
-        };
-        // (new span of the box 0..4, expected (start, length) per note)
-        let table = [
-            // two 2-step notes in a 1-bar box, right border to 2 bars: two 4-step notes
-            ((0.0, 8.0), vec![(0.0, 1.0), (1.0, 1.0)]),
-            // the left border dragged, the right one is the anchor
-            ((2.0, 4.0), vec![(2.0, 0.25), (2.25, 0.25)]),
-            ((0.0, 4.0), when(&pair)),
-        ];
-        for (new, expected) in table {
-            assert_eq!(when(&stretch(&pair, (0.0, 4.0), new)), expected, "{new:?}");
-        }
+    fn stretch_lands_ends_on_the_new_border_and_scales_curve_points() {
         // 3 bars to 4: the last end lands on the new bar line, so the box stays 4 bars.
         let ends_on_bar = [note(1, 60, 0.0, 1.0), note(2, 60, 8.0, 4.0)];
         let wide = stretch(&ends_on_bar, (0.0, 12.0), (0.0, 16.0));
-        let ids = wide.iter().map(|n| n.id).collect();
-        assert_eq!(
-            super::super::selection_box::span(&wide, &ids, false, 4.0),
-            Some((0.0, 16.0))
-        );
-        // Curve points scale with the note and come back from the originals.
+        assert_eq!(wide[1].start_beat + wide[1].length_beats, 16.0);
+        // Curve points scale with the note; an unmoved border gives the note back bit for bit.
         let mut curved = note(1, 60, 1.0, 2.0);
         curved.expressions = vec![NoteExpression {
             kind: crate::midi_clip::NoteExpressionKind::Pan,

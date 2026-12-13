@@ -64,13 +64,12 @@ pub(super) fn rows(lo: f32, hi: f32, total: f32) -> (f32, f32) {
     (lo, hi)
 }
 
-/// The box's beat span for the clip's two sets `(selected, tight_box)`.
-pub(super) fn current_span(
-    notes: &[MidiNote],
-    (selected, tight_box): (&HashSet<u64>, Option<&HashSet<u64>>),
-    bar_beats: f32,
-) -> Option<(f32, f32)> {
-    span(notes, selected, tight_box == Some(selected), bar_beats)
+/// `span` with its `edge` border moved to `handle`.
+pub(super) fn moved((from, to): (f32, f32), edge: ResizeEdge, handle: f32) -> (f32, f32) {
+    match edge {
+        ResizeEdge::Left => (handle, to),
+        ResizeEdge::Right => (from, handle),
+    }
 }
 
 /// The box's rect over the beats `from..to` and the rows of the `selected` notes; `grid_top` is
