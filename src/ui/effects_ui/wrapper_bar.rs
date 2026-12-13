@@ -418,10 +418,33 @@ pub(super) fn destroy_native_gui_for_rescale(
 /// plus the `CentralPanel` margin on every side (a measured panel probes
 /// inside one, so without it the window insets the content twice) and
 /// the wrapper bar.
-/// Never narrower than the bar needs (`MIN_WRAPPER_WIDTH`).
+/// Never narrower than the full bar needs (`BarFloor::Full`).
 pub(super) fn wrapper_window_size(content: egui::Vec2) -> egui::Vec2 {
-    let size = content + wrapper_chrome();
-    egui::vec2(size.x.max(MIN_WRAPPER_WIDTH), size.y)
+    BarFloor::Full.window_size(content)
+}
+
+/// Which bar a wrapper window holds, and so how narrow it may get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum BarFloor {
+    /// The widest bar: tabs, GUI scale and keys pills, source pickers, undo/redo, Mix knob.
+    Full,
+    /// A bundled effect's bar with no native GUI and no source picker (`BarFloor::for_effect`).
+    Short,
+}
+
+impl BarFloor {
+    pub(in crate::ui) fn width(self) -> f32 {
+        match self {
+            Self::Full => MIN_WRAPPER_WIDTH,
+            Self::Short => MIN_SHORT_WRAPPER_WIDTH,
+        }
+    }
+
+    /// `wrapper_window_size` for this bar.
+    pub(in crate::ui) fn window_size(self, content: egui::Vec2) -> egui::Vec2 {
+        let size = content + wrapper_chrome();
+        egui::vec2(size.x.max(self.width()), size.y)
+    }
 }
 
 /// What the window adds around its content: the panel margins and the bar.
@@ -437,6 +460,10 @@ fn wrapper_chrome() -> egui::Vec2 {
 /// `the_narrowest_wrapper_holds_its_bar_without_overlap`, plus slack for the pickers and buttons
 /// that come and go.
 pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 = 450.0;
+
+/// The narrowest short bar (tabs, undo/redo, the Mix knob, Pin): measured at 367 pt by the same
+/// test, plus the same slack.
+pub(in crate::ui) const MIN_SHORT_WRAPPER_WIDTH: f32 = 375.0;
 
 /// The wrapper bar's button for a plugin whose GUI is a window of its own
 /// (`NativeGui::external_window`): it opens and closes that window, and

@@ -2,11 +2,43 @@
 
 use super::*;
 
+/// The inputs of `slot` whose source pickers its bar draws on `owner`'s chain: the one
+/// predicate for drawing them and for sizing the window (`BarFloor::for_effect`).
+fn picker_inputs(
+    slot: &effects::EffectSlot,
+    owner: Option<crate::RouteTarget>,
+) -> impl Iterator<Item = (SlotInput, crate::RouteTarget)> + '_ {
+    [SlotInput::Sidechain, SlotInput::Midi]
+        .into_iter()
+        .filter_map(move |kind| owner.filter(|_| slot.has_input(kind)).map(|o| (kind, o)))
+}
+
+impl BarFloor {
+    /// The bar an effect window draws: the short one for a bundled effect with no native GUI
+    /// and no source picker. The failure, not-responding and retry items are left out: they
+    /// belong to sandboxed or third-party plugins, which never get the short bar.
+    pub(super) fn for_effect(
+        slot: &effects::EffectSlot,
+        owner: Option<crate::RouteTarget>,
+        bundled: bool,
+        gui_supported: bool,
+    ) -> Self {
+        if !bundled || gui_supported || picker_inputs(slot, owner).next().is_some() {
+            Self::Full
+        } else {
+            Self::Short
+        }
+    }
+}
+
 /// A bundled effect's default editor-window size, wrapper bar included.
 /// Measured panels lay out inside a probe `CentralPanel`, so its margin
 /// is added back once here; otherwise the real window insets the content
 /// a second time (~12px too small, `StyleGuideAndTips.md` section 5, step 5).
-pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> PanelWindow {
+pub(super) fn dedicated_effect_window_size(
+    kind: effects::BundledEffectKind,
+    bar: BarFloor,
+) -> PanelWindow {
     use effects::BundledEffectKind as K;
     use PanelResize::{Fixed, Width};
     let (content, resize) = match kind {
@@ -39,7 +71,7 @@ pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> 
         K::MeterBridge => (super::super::meter_bridge_ui::measure_panel_size(), Width),
     };
     PanelWindow {
-        size: wrapper_window_size(content).into(),
+        size: bar.window_size(content).into(),
         resize,
     }
 }
@@ -108,7 +140,8 @@ pub(super) fn draw_effect_editor_window(
     } else {
         None
     };
-    let dedicated = bundled.map(dedicated_effect_window_size);
+    let bar_floor = BarFloor::for_effect(slot, owner, bundled.is_some(), gui_supported);
+    let dedicated = bundled.map(|kind| dedicated_effect_window_size(kind, bar_floor));
     let size = if let Some(native_size) = native_size_hint {
         let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
         [v.x, v.y]
@@ -133,6 +166,7 @@ pub(super) fn draw_effect_editor_window(
     let mut builder = resize.apply(
         plugin_wrapper_builder(viewport_id, slot.display_name.clone()).with_drag_and_drop(true),
         size,
+        bar_floor,
     );
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
@@ -235,10 +269,7 @@ pub(super) fn draw_effect_editor_window(
                     ui.add_space(WRAPPER_BAR_GAP);
                     not_responding_notice(ui, &slot.display_name);
                 }
-                for kind in [SlotInput::Sidechain, SlotInput::Midi] {
-                    let Some(owner) = owner.filter(|_| slot.has_input(kind)) else {
-                        continue;
-                    };
+                for (kind, owner) in picker_inputs(slot, owner) {
                     ui.add_space(WRAPPER_BAR_GAP);
                     if let Some(source) = draw_slot_source_picker(
                         ui,

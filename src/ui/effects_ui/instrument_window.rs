@@ -278,6 +278,7 @@ fn draw_instrument_window(
             ))
             .with_drag_and_drop(true),
         default_size,
+        BarFloor::Full,
     );
     // The Sampler never shrinks below its measured size: the waveform takes any room above it.
     if bundled_kind == Some(BundledInstrumentKind::Sampler) {

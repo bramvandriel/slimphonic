@@ -250,17 +250,21 @@ impl PanelResize {
     }
 
     /// Applies the fact to a wrapper's builder, `size` being the window's inner size
-    /// (a width-only window keeps its height).
+    /// (a width-only window keeps its height); a `Fixed` or `Width` window is no narrower than
+    /// its `bar` needs, `Both` keeps the builder's full-bar minimum.
     pub(in crate::ui) fn apply(
         self,
         builder: egui::ViewportBuilder,
         size: [f32; 2],
+        bar: BarFloor,
     ) -> egui::ViewportBuilder {
         match self {
-            Self::Fixed => builder.with_resizable(false),
+            Self::Fixed => builder
+                .with_resizable(false)
+                .with_min_inner_size([bar.width(), WRAPPER_BAR_HEIGHT]),
             Self::Width => builder
                 .with_resizable(true)
-                .with_min_inner_size([MIN_WRAPPER_WIDTH, size[1]])
+                .with_min_inner_size([bar.width(), size[1]])
                 .with_max_inner_size([f32::INFINITY, size[1]]),
             Self::Both => builder.with_resizable(true),
         }

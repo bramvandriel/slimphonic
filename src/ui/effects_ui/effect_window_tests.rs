@@ -500,13 +500,13 @@ mod wrapper_consistency {
     }
 
     /// A bundled effect on a track with its editor open, drawn like the app does.
-    fn bundled_effect_slot() -> Arc<effects::EffectSlot> {
-        let path = crate::plugin_library::bundled_clap("slimphonic_wummsgeber", "wummsgeber.clap");
+    fn bundled_effect_slot(dir: &str, file: &str) -> Arc<effects::EffectSlot> {
+        let path = crate::plugin_library::bundled_clap(dir, file);
         let info = crate::clap_host::plugins_in_file(&path)
             .unwrap_or_default()
             .into_iter()
             .next()
-            .expect("the bundled Wummsgeber");
+            .expect("the bundled plugin");
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let track = app.add_track_with_name("Bass".into());
         let handle = app.tracks[track].track.clone();
@@ -556,9 +556,36 @@ mod wrapper_consistency {
         texts(&out.unwrap()).into_iter().map(|(t, _)| t).collect()
     }
 
+    /// The short bar's narrower window is for a bundled effect that draws no source picker: the
+    /// Flanger is its panel plus the chrome; the Gate, whose sidechain picker shows on a track's
+    /// chain, keeps the full floor, and gets the short one where no picker is drawn (no owner).
+    #[test]
+    fn a_bundled_effect_without_a_source_picker_gets_a_window_as_narrow_as_its_panel() {
+        let track = Some(crate::RouteTarget::Master);
+        let flanger = bundled_effect_slot("slimphonic_flanger", "flanger.clap");
+        let gate = bundled_effect_slot("slimphonic_gate", "gate.clap");
+        assert!(gate.has_sidechain_port() && !flanger.has_input(SlotInput::Sidechain));
+        let kind = |slot: &effects::EffectSlot| slot.source.bundled_kind().unwrap();
+        for (slot, owner, bar) in [
+            (&flanger, track, BarFloor::Short),
+            (&gate, track, BarFloor::Full),
+            (&gate, None, BarFloor::Short),
+        ] {
+            assert_eq!(BarFloor::for_effect(slot, owner, true, false), bar);
+            let width = dedicated_effect_window_size(kind(slot), bar).size[0];
+            assert!(width >= bar.width(), "{bar:?} {width}");
+        }
+        let panel = super::super::super::flanger_ui::measure_panel_size().x;
+        let size = dedicated_effect_window_size(kind(&flanger), BarFloor::Short).size;
+        assert_eq!(size[0], panel + 2.0 * CENTRAL_PANEL_MARGIN);
+        assert!(size[0] < MIN_WRAPPER_WIDTH, "{size:?}");
+        let gate_size = dedicated_effect_window_size(kind(&gate), BarFloor::Full).size;
+        assert!(gate_size[0] >= MIN_WRAPPER_WIDTH, "{gate_size:?}");
+    }
+
     #[test]
     fn a_bundled_effect_gets_slimphonic_and_generic_tabs_and_no_bypass() {
-        let slot = bundled_effect_slot();
+        let slot = bundled_effect_slot("slimphonic_wummsgeber", "wummsgeber.clap");
         let facts = PluginFacts {
             format: "CLAP",
             version: Some("9.9".into()),

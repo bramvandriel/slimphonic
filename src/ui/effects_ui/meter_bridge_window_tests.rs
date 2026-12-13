@@ -206,7 +206,8 @@ fn the_window_resizes_in_width_only_from_640() {
         wide.widest
     );
     assert_eq!(
-        dedicated_effect_window_size(effects::BundledEffectKind::MeterBridge).resize,
+        dedicated_effect_window_size(effects::BundledEffectKind::MeterBridge, BarFloor::Full)
+            .resize,
         PanelResize::Width
     );
 }

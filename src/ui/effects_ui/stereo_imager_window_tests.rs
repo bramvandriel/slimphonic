@@ -70,7 +70,8 @@ fn the_effect_window_shows_the_imagers_panel_and_not_the_generic_one() {
             assert!(texts.iter().any(|t| t == title), "{title} in {texts:?}");
         }
         assert_eq!(
-            dedicated_effect_window_size(effects::BundledEffectKind::StereoImager).resize,
+            dedicated_effect_window_size(effects::BundledEffectKind::StereoImager, BarFloor::Full)
+                .resize,
             PanelResize::Fixed
         );
     });

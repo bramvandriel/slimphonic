@@ -411,11 +411,13 @@ mod gui_scale {
         dir
     }
 
-    /// The effect wrapper's bar with a native GUI shown, `width` wide: the tabs,
-    /// the scale pill, the keyboard pill and the Mix knob flush right, as
-    /// `draw_effect_editor_window` lays them out, undo/redo between the pills and the knob.
-    /// Returns the scale pill's, the keyboard pill's, undo/redo's and the knob's rects.
-    fn native_bar(width: f32) -> [egui::Rect; 4] {
+    /// The effect wrapper's bar, `width` wide, as `draw_effect_editor_window` lays it out: the
+    /// tabs, for `Full` (a native GUI shown) the scale pill and the keyboard pill, undo/redo,
+    /// and the Mix knob flush right (and, for `Short`, Pin: `Full`'s 450 was measured without
+    /// it). Returns the rects left to right: the tabs (`Short` only), the pills (`Full` only),
+    /// undo/redo's and the right-hand cluster's.
+    fn bar_rects(width: f32, floor: BarFloor) -> Vec<egui::Rect> {
+        let full = floor == BarFloor::Full;
         let slot = probe_effect_slot(
             "Fx",
             probe_controls_from([("Drive", 0.0, 1.0, 0.5), ("Mix", 0.0, 1.0, 0.5)]),
@@ -437,28 +439,50 @@ mod gui_scale {
                     wrapper_bar_panel(ctx, "bar").show_inside(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.add_space(4.0);
+                            let tabs_start = ui.cursor().left();
+                            let first = if full { "Native" } else { "Slimphonic" };
                             wrapper_tab_strip(
                                 ui,
-                                Some("Native"),
+                                Some(first),
                                 crate::WrapperTab::Native,
                                 egui::Color32::RED,
                             );
+                            let row = ui.max_rect();
+                            let tabs = egui::Rect::from_min_max(
+                                egui::pos2(tabs_start, row.top()),
+                                egui::pos2(ui.cursor().left(), row.bottom()),
+                            );
+                            let mut rects_here = vec![tabs];
                             ui.add_space(WRAPPER_BAR_GAP);
-                            let pill =
-                                gui_scale_pill(ui, 1u64, true, BarLayer::Plain, Some(125), false)
-                                    .unwrap();
-                            let keys =
-                                keyboard_pill(ui, true, BarLayer::Plain, true, egui::Color32::RED)
-                                    .unwrap()
-                                    .rect;
-                            ui.add_space(WRAPPER_BAR_GAP);
+                            if full {
+                                let pill = gui_scale_pill(
+                                    ui,
+                                    1u64,
+                                    true,
+                                    BarLayer::Plain,
+                                    Some(125),
+                                    false,
+                                )
+                                .unwrap();
+                                let keys = keyboard_pill(
+                                    ui,
+                                    true,
+                                    BarLayer::Plain,
+                                    true,
+                                    egui::Color32::RED,
+                                )
+                                .unwrap()
+                                .rect;
+                                rects_here = vec![pill.rect, keys];
+                                ui.add_space(WRAPPER_BAR_GAP);
+                            }
                             let undo_start = ui.cursor().left();
                             super::super::super::widgets::undo_redo_request(ui, true, true);
-                            let undo = egui::Rect::from_min_max(
-                                egui::pos2(undo_start, keys.top()),
-                                egui::pos2(ui.cursor().left(), keys.bottom()),
-                            );
-                            let knob = ui
+                            rects_here.push(egui::Rect::from_min_max(
+                                egui::pos2(undo_start, row.top()),
+                                egui::pos2(ui.cursor().left(), row.bottom()),
+                            ));
+                            let right = ui
                                 .with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -468,11 +492,16 @@ mod gui_scale {
                                             Some(egui::Color32::RED),
                                             BarLayer::Plain,
                                         )
+                                        .expect("the Mix knob");
+                                        if !full {
+                                            pin_toggle(ui, BarLayer::Plain, false);
+                                        }
                                     },
                                 )
-                                .inner
-                                .expect("the Mix knob");
-                            rects = Some([pill.rect, keys, undo, knob]);
+                                .response
+                                .rect;
+                            rects_here.push(right);
+                            rects = Some(rects_here);
                         });
                     });
                 },
@@ -487,7 +516,9 @@ mod gui_scale {
     #[test]
     fn the_scale_pill_keyboard_pill_and_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
         let width = wrapper_size_for_native((480, 320), 1.5).x;
-        let [pill, keys, undo, knob] = native_bar(width);
+        let [pill, keys, undo, knob] = bar_rects(width, BarFloor::Full)[..] else {
+            panic!("four items");
+        };
         for (left, right) in [(pill, keys), (keys, undo), (undo, knob)] {
             assert!(left.right() + 4.0 <= right.left(), "{left:?} {right:?}");
         }
@@ -1403,24 +1434,26 @@ mod gui_scale {
     }
 
     /// The narrowest width at which the bar's items keep a 4 pt gap, measured whole points up
-    /// from the left: `MIN_WRAPPER_WIDTH` (the bar's measured need plus slack) covers it, one
-    /// minimum for every wrapper.
+    /// from the left: each bar's floor (its measured need plus slack) covers it.
     #[test]
     fn the_narrowest_wrapper_holds_its_bar_without_overlap() {
         assert_eq!(MIN_WRAPPER_WIDTH, 450.0);
-        let fits = |w: f32| {
-            native_bar(w)
-                .windows(2)
-                .all(|pair| pair[0].right() + 4.0 <= pair[1].left())
-        };
-        let needed = (200..800)
-            .find(|w| fits(*w as f32))
-            .expect("some width fits");
-        assert!(
-            MIN_WRAPPER_WIDTH >= needed as f32 + 8.0,
-            "the bar needs {needed} pt, the floor is {MIN_WRAPPER_WIDTH}"
-        );
-        assert!(fits(MIN_WRAPPER_WIDTH));
+        for floor in [BarFloor::Full, BarFloor::Short] {
+            let fits = |w: f32| {
+                bar_rects(w, floor)
+                    .windows(2)
+                    .all(|pair| pair[0].right() + 4.0 <= pair[1].left())
+            };
+            let needed = (100..800)
+                .find(|w| fits(*w as f32))
+                .expect("some width fits");
+            assert!(
+                floor.width() >= needed as f32 + 8.0,
+                "the {floor:?} bar needs {needed} pt, the floor is {}",
+                floor.width()
+            );
+            assert!(fits(floor.width()), "{floor:?}");
+        }
     }
 }
 
