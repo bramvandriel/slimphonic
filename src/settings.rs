@@ -770,7 +770,7 @@ pub(crate) fn is_unsaved_dir(dir: &Path) -> bool {
 /// An unsaved project's folder name: the local start time and the process id (with a counter after the first
 /// folder of a process), so two sessions never share one.
 // On the night the clock goes back two folders can carry the same local time; the session part
-// keeps them apart, only their order within that hour can be off (accepted, Bram 2026-12-13).
+// keeps them apart, only their order within that hour can be off (an accepted edge case).
 pub(crate) fn unsaved_folder_name(t: crate::platform::stdout::LocalTime, session: &str) -> String {
     format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}-{session}",
@@ -1692,6 +1692,22 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsaved_folder_name_reads_back_as_its_label() {
+        let t = crate::platform::stdout::LocalTime {
+            year: 2026,
+            month: 11,
+            day: 8,
+            hour: 14,
+            minute: 3,
+            second: 9,
+        };
+        assert_eq!(
+            unsaved_label(&unsaved_folder_name(t, "123.1")),
+            "Unsaved 2026-11-08 14:03"
+        );
+    }
 
     #[test]
     fn a_test_never_reaches_the_users_real_settings() {

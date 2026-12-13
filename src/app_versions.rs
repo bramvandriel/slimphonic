@@ -129,6 +129,8 @@ pub(crate) fn version_name(version: &Path) -> Option<String> {
 /// kind first, `KEEP_TIMED` timed and `KEEP_OPENED_AND_MANUAL` opened plus manual stay, a kept
 /// version never goes.
 pub(crate) fn names_to_prune(names: &[String]) -> Vec<String> {
+    // Names carry the local time: in the hour a clock change repeats, the order within that
+    // hour can be off (an accepted edge case).
     let mut sorted: Vec<&String> = names.iter().collect();
     sorted.sort();
     let mut dropped = Vec::new();
@@ -423,7 +425,7 @@ fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Re
 fn free_stamp(root: &Path, why: VersionWhy) -> Result<String, String> {
     let now = SystemTime::now();
     for extra in 0..120 {
-        let stamp = stamp(now + std::time::Duration::from_secs(extra))?;
+        let stamp = stamp(now + std::time::Duration::from_secs(extra));
         if !root.join(format!("{stamp}-{}", why.suffix())).exists() {
             return Ok(stamp);
         }
@@ -431,12 +433,12 @@ fn free_stamp(root: &Path, why: VersionWhy) -> Result<String, String> {
     Err("no free version name".to_string())
 }
 
-fn stamp(now: SystemTime) -> Result<String, String> {
+fn stamp(now: SystemTime) -> String {
     let t = crate::platform::stdout::local_time(now);
-    Ok(format!(
+    format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
         t.year, t.month, t.day, t.hour, t.minute, t.second
-    ))
+    )
 }
 
 /// The name a save keeps its Manual version under: its `then` is a Save Version.
@@ -759,9 +761,9 @@ impl SlimphonicApp {
     }
 }
 
-/// `yyyymmdd` of `now` and of the day before, on the local clock; empty when the OS cannot say.
+/// `yyyymmdd` of `now` and of the day before, on the local clock.
 fn day_stamps(now: SystemTime) -> (String, String) {
-    let day = |t| stamp(t).map(|s| s[..8].to_string()).unwrap_or_default();
+    let day = |t| stamp(t)[..8].to_string();
     (
         day(now),
         day(now - std::time::Duration::from_secs(24 * 3600)),
