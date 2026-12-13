@@ -1701,7 +1701,10 @@ impl SlimphonicApp {
                 trim.state
                     .snapped_travel(pointer.delta_beats, pointer.grid, pointer.snap, map);
             for (owner, kind, state) in &plan.members {
-                let state = state.following(pointer.grid, pointer.snap);
+                let mut state = state.following(pointer.grid, pointer.snap);
+                if *kind == ClipKind::Sample {
+                    state.max_length = self.sample_audio_end_length(owner, state.instance_id);
+                }
                 self.with_placement_mut(owner, *kind, state.instance_id, |p| {
                     // The travel is already snapped.
                     if *kind == ClipKind::Sample {
@@ -1713,6 +1716,19 @@ impl SlimphonicApp {
             }
         }
         self.tracks_view.clip_trim = Some(plan);
+    }
+
+    /// How far a sample clip's right edge may reach (`f32::MAX` for none). A clip already longer
+    /// than its audio (a tempo change after the fact) stays so until its edge is dragged.
+    fn sample_audio_end_length(&self, owner: &LaneOwner, id: u64) -> f32 {
+        let LaneOwner::Track(idx) = owner else {
+            return f32::MAX;
+        };
+        let libs = self.clip_libraries();
+        (self.tracks.get(*idx))
+            .and_then(|t| t.sample_instances.iter().find(|c| c.id == id))
+            .and_then(|c| c.audio_end_length(libs.sample, &libs.map))
+            .unwrap_or(f32::MAX)
     }
 
     /// The trimmed clip, plus the rest of the selection when it is one of it (a clip on a frozen

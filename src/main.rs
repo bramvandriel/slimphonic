@@ -458,18 +458,35 @@ impl SampleClipInstance {
     /// The length the lane draws, in map beats: the stored (or natural) length is beats at the
     /// tempo of the clip's start, fixed in seconds, so on a ramp it spans more or fewer beats.
     fn length_beats(&self, sample_library: &[SampleLibraryClip], map: &tempo_map::TempoMap) -> f32 {
-        let local_bpm = map.bpm_at(f64::from(self.placement.start_beat)) as f32;
-        let natural = sample_library
-            .iter()
-            .find(|c| c.id == self.sample_id)
-            .map(|c| {
-                let ratio = self.stretch.ratio(c.tempo_bpm, local_bpm);
-                c.natural_length_beats(ratio, local_bpm)
-            });
-        let local = self
-            .placement
-            .effective_length_of(natural, clip_placement::MISSING_CLIP_BEATS);
+        let local = self.placement.effective_length_of(
+            self.natural_beats(sample_library, map),
+            clip_placement::MISSING_CLIP_BEATS,
+        );
         map.drawn_len_beats(f64::from(self.placement.start_beat), f64::from(local)) as f32
+    }
+
+    /// The most the right edge may drag this clip to, in map beats: the audio from the trim
+    /// to its end, drawn as `length_beats` draws it (none while the sample is missing).
+    fn audio_end_length(
+        &self,
+        sample_library: &[SampleLibraryClip],
+        map: &tempo_map::TempoMap,
+    ) -> Option<f32> {
+        let left = self.natural_beats(sample_library, map)? - self.placement.trim_start;
+        let start = f64::from(self.placement.start_beat);
+        Some(map.drawn_len_beats(start, f64::from(left.max(0.0))) as f32)
+    }
+
+    /// The whole sample's length in beats at the tempo of the clip's start, stretch included.
+    fn natural_beats(
+        &self,
+        sample_library: &[SampleLibraryClip],
+        map: &tempo_map::TempoMap,
+    ) -> Option<f32> {
+        let local_bpm = map.bpm_at(f64::from(self.placement.start_beat)) as f32;
+        let c = sample_library.iter().find(|c| c.id == self.sample_id)?;
+        let ratio = self.stretch.ratio(c.tempo_bpm, local_bpm);
+        Some(c.natural_length_beats(ratio, local_bpm))
     }
 }
 

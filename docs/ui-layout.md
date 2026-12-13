@@ -810,7 +810,9 @@ Dragging a clip of a set of two or more draws `RowCtx::set_drag`
 member is hidden on its row and its shadow drawn at `start + delta`, every
 lane is a drop target and the cursor-row preview is suppressed. Trimming an edge of a selected clip moves
 the same edge of every selected clip by the trimmed clip's snapped travel, each clamped by its own
-limits, one undo step (`SlimphonicApp::trim_clips`, any kind, any track). Ctrl+C/X/V sit
+limits, one undo step (`SlimphonicApp::trim_clips`, any kind, any track). A sample clip's right edge
+never passes the end of its audio (`InstanceDragState::max_length`, from `SampleClipInstance::audio_end_length`,
+the length the lane draws); a clip already longer keeps it until its edge is dragged. Ctrl+C/X/V sit
 beside Ctrl+D in `ui/tracks.rs` (they read the Copy/Cut/Paste events through
 `timeline::clipboard_events`, as the piano roll does; a copy also writes the marker text "Slimphonic clips" to the OS clipboard, since egui-winit sends Paste only with text there), all behind `i.focused` and the same
 text-edit guards. In the piano roll the box is the same widget; the arrow

@@ -205,6 +205,9 @@ pub(crate) struct InstanceDragState {
     /// generator whose fades fill that much, so no edge shortens it below
     /// what it needs. A clip already shorter keeps its length at most.
     pub min_length: f32,
+    /// The longest the right edge may stretch this clip, in the drawn beats of the drag
+    /// (`f32::MAX` for none): a sample clip's audio end. Ignored without content bounds.
+    pub max_length: f32,
 }
 
 impl InstanceDragState {
@@ -245,6 +248,7 @@ impl InstanceDragState {
             orig_length: length,
             content_bounded: true,
             min_length: 0.0,
+            max_length: f32::MAX,
         }
     }
 
@@ -368,8 +372,8 @@ pub(crate) fn resize_right_result(
 
 /// Applies one frame of a resize drag to the instance `state` names:
 /// left trims start and offset together, right extends or shrinks; both
-/// pin the length. Every kind is free to stretch past its content (the
-/// extra plays silence / holds the last value).
+/// pin the length. A clip stretches past its content (the extra plays silence / holds the
+/// last value) unless its `state.max_length` says otherwise (a sample clip's audio end).
 pub(crate) fn apply_resize<T: PlacedClip>(
     instances: &mut [T],
     state: &InstanceDragState,
@@ -398,7 +402,8 @@ pub(crate) fn resize_placement(
             p.length = PlacementLength::Pinned(length);
         }
         InstanceDragKind::ResizeRight => {
-            let length = resize_right_result(state, delta_beats, grid, snap_enabled, f32::MAX);
+            let length =
+                resize_right_result(state, delta_beats, grid, snap_enabled, state.max_length);
             p.length = PlacementLength::Pinned(length);
         }
     }
@@ -428,8 +433,13 @@ pub(crate) fn resize_placement_on_map(
                 orig_length: drawn,
                 ..*state
             };
-            let wanted =
-                resize_right_result(&drawn_state, delta_beats, grid, snap_enabled, f32::MAX);
+            let wanted = resize_right_result(
+                &drawn_state,
+                delta_beats,
+                grid,
+                snap_enabled,
+                state.max_length,
+            );
             let end = f64::from(state.orig_start_beat + wanted);
             p.length = PlacementLength::Pinned(map.local_len_beats(start, end) as f32);
         }
@@ -682,6 +692,7 @@ mod placement_tests {
             orig_length: length,
             content_bounded: true,
             min_length: 0.0,
+            max_length: f32::MAX,
         }
     }
 
@@ -713,6 +724,33 @@ mod placement_tests {
     fn resize_right_extend_is_capped_at_max_length_without_a_loop() {
         let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 4.0);
         assert_eq!(resize_right_result(&s, 100.0, g(2), true, 4.0), 4.0);
+    }
+
+    #[test]
+    fn a_state_max_length_limits_the_right_edge_by_the_audio_that_is_left() {
+        // (snap, delta, max_length, want) from length 2; max_length is the audio's length less
+        // the trim (4; 4 - 1 trimmed = 3; 4 stretched by 2 = 8).
+        let table = [
+            (false, 1.0, 4.0, 3.0),
+            (false, 5.0, 4.0, 4.0),
+            (false, 5.0, 3.0, 3.0),
+            (false, 7.0, 8.0, 8.0),
+            // Snap on, the limit between grid lines: the limit wins.
+            (true, 1.6, 3.7, 3.7),
+        ];
+        for (snap, delta, max_length, want) in table {
+            let s = InstanceDragState {
+                max_length,
+                ..state(InstanceDragKind::ResizeRight, 0.0, 0.0, 2.0)
+            };
+            let mut p = Placement::at(0.0);
+            resize_placement(&mut p, &s, delta, g(1), snap);
+            assert_eq!(
+                p.length,
+                PlacementLength::Pinned(want),
+                "{delta} {max_length}"
+            );
+        }
     }
 
     #[test]

@@ -126,7 +126,7 @@ fn dragging_a_clip_edge_is_one_undo_step_that_restores_the_length() {
         let (mut app, path) = populated_app();
         let ctx = crate::fonts::context();
         let before = placement_spans(&mut app, &ctx);
-        let right_edge = placement_edge_points(&mut app, &ctx)[3];
+        let right_edge = placement_edge_points(&mut app, &ctx)[1];
         let depth = app.undo.undo_stack.len();
         drag(
             &mut app,
@@ -136,13 +136,55 @@ fn dragging_a_clip_edge_is_one_undo_step_that_restores_the_length() {
             0.2,
         );
         let after = placement_spans(&mut app, &ctx);
-        assert!(after[1].1 > before[1].1 + 10.0, "the right edge moved out");
+        assert!(after[0].1 > before[0].1 + 10.0, "the right edge moved out");
         assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         let restored = placement_spans(&mut app, &ctx);
         assert_eq!(restored, before, "undo restores the length, others stay");
         let _ = std::fs::remove_file(path);
     });
+}
+
+/// A sample clip pinned to `pinned` beats, its right edge dragged `dx` points: the length it
+/// ends at and the length of its audio.
+fn sample_right_edge_drag(pinned: f32, dx: f32) -> (f32, f32) {
+    let mut ends = (0.0, 0.0);
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let inst = &mut app.tracks[2].sample_instances[0];
+        inst.placement.length = crate::clip_placement::PlacementLength::Pinned(pinned);
+        let edge = placement_edge_points(&mut app, &ctx)[3];
+        drag(&mut app, &ctx, edge, edge + egui::vec2(dx, 0.0), 0.2);
+        let (lib, map) = (&app.sample_library, app.played_map());
+        let inst = &app.tracks[2].sample_instances[0];
+        ends = (
+            inst.length_beats(lib, &map),
+            inst.audio_end_length(lib, &map).unwrap(),
+        );
+        let _ = std::fs::remove_file(path);
+    });
+    ends
+}
+
+#[test]
+fn a_sample_clips_right_edge_stops_at_the_end_of_its_audio() {
+    let (length, audio) = sample_right_edge_drag(1.0, 600.0);
+    assert!(
+        (length - audio).abs() < 1e-3,
+        "length {length}, audio {audio}"
+    );
+    assert!(audio > 1.0, "the clip did grow to its audio: {audio}");
+}
+
+#[test]
+fn a_sample_clip_longer_than_its_audio_comes_back_to_it_on_the_first_drag() {
+    // 5 beats is well past the test sample's audio (about 2 beats).
+    let (length, audio) = sample_right_edge_drag(5.0, 30.0);
+    assert!(
+        (length - audio).abs() < 1e-3,
+        "length {length}, audio {audio}"
+    );
 }
 
 #[test]
@@ -1207,10 +1249,13 @@ fn a_selection_across_tracks_and_kinds_trims_together() {
             0.2,
         );
         let after = placement_spans(&mut app, &ctx);
-        for (was, now) in before.iter().zip(&after) {
-            assert!(
+        for (i, (was, now)) in before.iter().zip(&after).enumerate() {
+            // The two sample clips (1 and 2) already end at their audio's end.
+            let grew = !(1..=2).contains(&i);
+            assert_eq!(
                 now.1 > was.1 + 10.0,
-                "every right edge moved out: {was:?} -> {now:?}"
+                grew,
+                "right edge {i}: {was:?} -> {now:?}"
             );
             assert_eq!(now.0, was.0, "no left edge moved");
         }
