@@ -56,7 +56,7 @@ const VINTAGE_SKEW: f32 = 0.55;
 /// The phaser's character.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Style {
-    /// Even, exact stages.
+    /// The plain phaser: a clean loop, an even sweep.
     #[default]
     Clean,
     /// An analog pedal: a driven loop, a lopsided sweep.

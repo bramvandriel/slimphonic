@@ -782,7 +782,7 @@
     "width": "Sweeps left and right apart",
     "mix": "Mix: blends the phased sound with the dry input. At 100 % the effect is strongest.",
     "graph": "Drag: left and right Centre, up and down Feedback",
-    "style": "Clean has even, exact notches. Vintage is an analog pedal: a soft growl at high Feedback, a lopsided sweep.",
+    "style": "Clean is the plain phaser. Vintage is an analog pedal: a soft growl at high Feedback, a lopsided sweep.",
     "env": "How far the sound's level pushes the sweep, on top of the Rate's movement. Right of centre: louder is higher; left: lower.",
     "env_release": "How quickly the sweep falls back when the sound gets quieter."
   },

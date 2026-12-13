@@ -3736,9 +3736,10 @@ want an envelope and an analog character. Shipped, M1 to M4, on both effects:
   both read Sweep, the loop's pane with the Style pills, Out (Width, Mix).
 - **Cost** (offline host bench, power-saver, old and new in one process, µs per 256-frame
   block, still / moving): Flanger 13.0 / 20.7 against 12.2 / 17.8; Phaser 19.1 / 28.8 against
-  14.3 / 20.4. "Moving" wiggles Style too; "still" is Clean alone.
-- **Open, for Bram's ear:** Bucket's darkening is only above 11.4 ms of delay; Style does
-  nothing while Tape is on. (The Phaser's stage factors are gone, Bram 2026-12-13.)
+  14.3 / 20.4. "Moving" wiggles Style too; "still" is Clean alone. Without the stage factors
+  (2026-12-13, the crate's own bench, separate processes): 4 stages 18.5 to 13.4, 12 stages
+  moving 42.0 to 30.8.
+- **Open, for Bram's ear:** Bucket's darkening is only above 11.4 ms of delay. (The Phaser's stage factors are gone, Bram 2026-12-13.)
 - Not built: Style-specific ranges, a drive knob, presets.
 
 ## Repaint only when something changed (`plans/20261212.Repaint.md`, 2026-12-12)
