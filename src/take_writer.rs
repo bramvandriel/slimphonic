@@ -478,8 +478,12 @@ fn write_parts(
     let ch = channels.max(1) as usize;
     let mut file = std::fs::File::open(src)?;
     let mut raw = vec![0u8; POLL_CHUNK_FRAMES * ch * 4];
-    let mut bytes = Vec::new();
+    let (mut bytes, mut samples) = (Vec::new(), Vec::new());
     for (i, part) in parts.iter().enumerate() {
+        // A part never replaces a file: the take itself, another take, an earlier part.
+        if part.path.exists() {
+            return Err(std::io::Error::other("a part's file exists"));
+        }
         let end = parts
             .get(i + 1)
             .map_or(total, |next| next.start_frame.min(total));
@@ -497,12 +501,14 @@ fn write_parts(
             while left > 0 {
                 let n = left.min((raw.len() / 4) as u64) as usize;
                 file.read_exact(&mut raw[..n * 4])?;
-                let samples: Vec<f32> = raw[..n * 4]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| f32::from_le_bytes(*b))
-                    .collect();
+                samples.clear();
+                samples.extend(
+                    raw[..n * 4]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b)),
+                );
                 out.append_samples(&samples, &mut bytes)?;
                 waveform_overview::fold_chunk(
                     &mut fold,
@@ -864,10 +870,7 @@ pub(crate) mod tests {
             let mut one_shot = OverviewFoldState::new(8_000, 2);
             waveform_overview::fold_chunk(&mut one_shot, &samples);
             let expected = one_shot.finish();
-            assert_eq!(part.overview.buckets.len(), expected.buckets.len());
-            for (a, b) in part.overview.buckets.iter().zip(&expected.buckets) {
-                assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5));
-            }
+            assert_eq!(part.overview.buckets, expected.buckets);
             joined.extend(samples);
         }
         assert_eq!(joined, ramp);
@@ -894,6 +897,20 @@ pub(crate) mod tests {
         assert!(writer.take_parts().is_empty());
         assert!(!dir.join("part0.wav").exists());
         assert_eq!(floats_of(&path), ramp);
+    }
+
+    /// A part named as a file that exists (the take itself here) is refused, the file kept.
+    #[test]
+    fn a_part_never_replaces_a_file() {
+        let dir = test_tmp::TestDir::new("take_parts_exists");
+        let path = dir.join("take.wav");
+        wav_writer::write_wav_f32(&path, 1, 8_000, &[0.25; 64]).unwrap();
+        let parts = [TakePart {
+            path: path.clone(),
+            start_frame: 0,
+        }];
+        assert!(write_parts(&path, 1, 8_000, 64, &parts, &mut Vec::new()).is_err());
+        assert_eq!(floats_of(&path), [0.25; 64]);
     }
 
     /// A full disk ends the take on its own, keeps exactly what was
