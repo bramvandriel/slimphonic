@@ -88,18 +88,6 @@ pub(super) fn one_status_line(first: Option<String>, second: Option<String>) -> 
     first.or(second)
 }
 
-/// The narrowest an instrument window may be: its bar's width from what it draws (`BarHolds`):
-/// no Mix knob, no source picker.
-pub(super) fn instrument_bar_floor(gui: bool, bundled: bool) -> f32 {
-    BarHolds {
-        gui,
-        mix: false,
-        pickers: 0,
-        notices: !bundled,
-    }
-    .floor()
-}
-
 /// One track's instrument editor: its OS window (kept alive, invisible,
 /// while the plugin's native GUI is), the wrapper bar, the native GUI or
 /// panel, drag-and-drop onto it, and its keyboard passthrough.
@@ -209,7 +197,8 @@ fn draw_instrument_window(
     } else {
         None
     };
-    let bar_floor = instrument_bar_floor(gui_supported, bundled_kind.is_some());
+    // An instrument's bar has no Mix knob and no source picker.
+    let bar_floor = bar_floor(gui_supported, false, 0);
     // The bundled panel's own size and fact, when the instrument has one.
     let dedicated: Option<PanelWindow> = match (&track.slot, bundled_kind) {
         (InstrumentSlot::Plugin(handle), Some(kind)) => {
@@ -255,7 +244,7 @@ fn draw_instrument_window(
             };
             Some(PanelWindow {
                 size: content.map_or(generic_default, |c| {
-                    wrapper_window_size(c, bar_floor).into()
+                    wrapper_window_size(c, resize.min_width(bar_floor)).into()
                 }),
                 resize,
             })
@@ -651,6 +640,7 @@ fn draw_instrument_window(
                                         out: &mut groovebox_out,
                                         track_name: groovebox_track_name,
                                         track_id,
+                                        bar_floor,
                                     },
                                     Some(&mut |ui: &mut egui::Ui| {
                                         generic_claim_action = draw_claim_picker(

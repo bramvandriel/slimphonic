@@ -108,7 +108,7 @@ fn fit_commands(
         ..Default::default()
     };
     let out = crate::headless_frame::run_frame(ctx, input, |ui| {
-        fit_window_on_change(ui, "test_fit", 7, content, resize);
+        fit_window_on_change(ui, "test_fit", 7, content, resize, MIN_WRAPPER_WIDTH);
     });
     out.viewport_output[&egui::ViewportId::ROOT]
         .commands

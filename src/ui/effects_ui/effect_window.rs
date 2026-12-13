@@ -13,20 +13,13 @@ fn picker_inputs(
         .filter_map(move |kind| owner.filter(|_| slot.has_input(kind)).map(|o| (kind, o)))
 }
 
-/// The narrowest an effect window may be: its bar's width from what it draws (`BarHolds`).
+/// The narrowest an effect window may be: its bar's width from what it draws (`bar_floor`).
 pub(super) fn effect_bar_floor(
     slot: &effects::EffectSlot,
     owner: Option<crate::RouteTarget>,
-    bundled: bool,
     gui: bool,
 ) -> f32 {
-    BarHolds {
-        gui,
-        mix: true,
-        pickers: picker_inputs(slot, owner).count(),
-        notices: !bundled,
-    }
-    .floor()
+    bar_floor(gui, true, picker_inputs(slot, owner).count())
 }
 
 /// A bundled effect's default editor-window size, wrapper bar included.
@@ -138,7 +131,7 @@ pub(super) fn draw_effect_editor_window(
     } else {
         None
     };
-    let bar_floor = effect_bar_floor(slot, owner, bundled.is_some(), gui_supported);
+    let bar_floor = effect_bar_floor(slot, owner, gui_supported);
     let dedicated = bundled.map(|kind| dedicated_effect_window_size(kind, bar_floor));
     let size = if let Some(native_size) = native_size_hint {
         let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
@@ -420,6 +413,7 @@ pub(super) fn draw_effect_editor_window(
                                         slot.id as usize,
                                         wanted,
                                         PanelResize::Width,
+                                        bar_floor,
                                     );
                                 }
                                 K::Zuiver => {

@@ -46,7 +46,7 @@ impl Rig {
         slot.show_editor.store(true, Ordering::Relaxed);
         let size = dedicated_effect_window_size(
             effects::BundledEffectKind::Arpeggiatore,
-            MIN_SHORT_WRAPPER_WIDTH,
+            bar_floor(false, true, 0),
         )
         .size;
         let mut rig = Self {
@@ -435,7 +435,7 @@ fn the_panel_fits_its_window_at_the_measured_size() {
         let measured = super::super::arpeggiatore_ui::measure_panel_size();
         assert_eq!(
             rig.screen.size(),
-            wrapper_window_size(measured, MIN_SHORT_WRAPPER_WIDTH)
+            wrapper_window_size(measured, bar_floor(false, true, 0))
         );
         let gate = rig.knob_under("Gate");
         for r in [

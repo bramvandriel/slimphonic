@@ -249,15 +249,25 @@ impl PanelResize {
         }
     }
 
+    /// The narrowest this window may be, given its bar's `floor` (`bar_floor`): a freely
+    /// resizable window keeps at least the full bar's width.
+    pub(in crate::ui) fn min_width(self, floor: f32) -> f32 {
+        match self {
+            Self::Both => floor.max(MIN_WRAPPER_WIDTH),
+            Self::Fixed | Self::Width => floor,
+        }
+    }
+
     /// Applies the fact to a wrapper's builder, `size` being the window's inner size
     /// (a width-only window keeps its height); no window is narrower than its bar needs
-    /// (`min_width`).
+    /// (`min_width` of the bar's `floor`).
     pub(in crate::ui) fn apply(
         self,
         builder: egui::ViewportBuilder,
         size: [f32; 2],
-        min_width: f32,
+        floor: f32,
     ) -> egui::ViewportBuilder {
+        let min_width = self.min_width(floor);
         match self {
             Self::Fixed => builder
                 .with_resizable(false)
@@ -282,13 +292,15 @@ pub(super) const MAX_WRAPPER_WIDTH: f32 = 16384.0;
 /// size sent is kept per window (`key`, `window`) in `ui.memory`. A `Width` window pins its
 /// height by minimum and maximum, so those follow the new height too, or the window would
 /// clamp the inner size back, and its minimum width is the content's own width (the panel's
-/// design width). `true` when it sent.
+/// design width). `bar_floor` is the floor the window opened with, so a fit never jumps.
+/// `true` when it sent.
 pub(in crate::ui) fn fit_window_on_change(
     ui: &egui::Ui,
     key: &'static str,
     window: usize,
     content: egui::Vec2,
     resize: PanelResize,
+    bar_floor: f32,
 ) -> bool {
     let sent_id = egui::Id::new((key, window));
     let previous = ui.memory(|m| m.data.get_temp::<egui::Vec2>(sent_id));
@@ -296,12 +308,13 @@ pub(in crate::ui) fn fit_window_on_change(
         return false;
     }
     ui.memory_mut(|m| m.data.insert_temp(sent_id, content));
-    let size = wrapper_window_size(content, MIN_WRAPPER_WIDTH);
+    let min_width = resize.min_width(bar_floor);
+    let size = wrapper_window_size(content, min_width);
     if resize == PanelResize::Width {
         let min = egui::ViewportCommand::MinInnerSize(size);
         let max = egui::ViewportCommand::MaxInnerSize(egui::vec2(MAX_WRAPPER_WIDTH, size.y));
         // The minimum never passes the maximum, not even between two commands.
-        let growing = previous.is_none_or(|p| wrapper_window_size(p, MIN_WRAPPER_WIDTH).y < size.y);
+        let growing = previous.is_none_or(|p| wrapper_window_size(p, min_width).y < size.y);
         let (first, second) = if growing { (max, min) } else { (min, max) };
         ui.ctx().send_viewport_cmd(first);
         ui.ctx().send_viewport_cmd(second);

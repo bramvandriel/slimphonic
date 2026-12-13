@@ -187,6 +187,8 @@ pub(crate) struct GrooveboxPanelIo<'a> {
     /// The track's name, the header's default for the baked clip's.
     pub(super) track_name: &'a str,
     pub(super) track_id: u64,
+    /// The window's bar floor, which its fit to the pattern keeps (`fit_window_on_change`).
+    pub(super) bar_floor: f32,
 }
 
 /// Picks the dedicated panel for a bundled instrument by exact plugin
@@ -274,6 +276,7 @@ pub(super) fn draw_instrument_panel(
                 Arc::as_ptr(handle) as usize,
                 wanted,
                 PanelResize::Fixed,
+                groovebox.bar_floor,
             );
             *groovebox.out = Some(out);
         }
@@ -297,7 +300,7 @@ pub(super) fn draw_instrument_panel(
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::InnerSize(wrapper_window_size(
                         content,
-                        BAR_BASE_WIDTH,
+                        MIN_WRAPPER_WIDTH,
                     )));
             }
             // Keep the readouts live while notes sound, even with the

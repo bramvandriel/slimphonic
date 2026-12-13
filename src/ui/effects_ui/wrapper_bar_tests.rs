@@ -411,12 +411,12 @@ mod gui_scale {
         dir
     }
 
-    /// A wrapper's bar, `width` wide, as the windows lay it out: the tabs, with `holds.gui` the
-    /// scale pill and the keyboard pill, the source pickers, undo/redo, and Pin flush right with
-    /// the Mix knob when `holds.mix`. Returns the rects left to right: the tabs (no native GUI),
+    /// A wrapper's bar, `width` wide, as the windows lay it out: the tabs, with `gui` the
+    /// scale pill and the keyboard pill, `pickers` source pickers, undo/redo, and Pin flush right
+    /// with the Mix knob when `mix`. Returns the rects left to right: the tabs (no native GUI),
     /// the pills (native GUI), the pickers', undo/redo's and the right-hand cluster's.
-    fn bar_rects(width: f32, holds: BarHolds) -> Vec<egui::Rect> {
-        let full = holds.gui;
+    fn bar_rects(width: f32, gui: bool, mix: bool, pickers: usize) -> Vec<egui::Rect> {
+        let full = gui;
         let (slot, picks) = sidechain_setup();
         let ctx = crate::fonts::context();
         let mut rects = None;
@@ -474,7 +474,7 @@ mod gui_scale {
                             }
                             for kind in [SlotInput::Sidechain, SlotInput::Midi]
                                 .into_iter()
-                                .take(holds.pickers)
+                                .take(pickers)
                             {
                                 let start = ui.cursor().left();
                                 draw_slot_source_picker(
@@ -502,7 +502,7 @@ mod gui_scale {
                                 .with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if holds.mix {
+                                        if mix {
                                             draw_header_knob(
                                                 ui,
                                                 &slot,
@@ -532,13 +532,7 @@ mod gui_scale {
     #[test]
     fn the_scale_pill_keyboard_pill_and_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
         let width = wrapper_size_for_native((480, 320), 1.5).x;
-        let full = BarHolds {
-            gui: true,
-            mix: true,
-            pickers: 0,
-            notices: false,
-        };
-        let [pill, keys, undo, knob] = bar_rects(width, full)[..] else {
+        let [pill, keys, undo, knob] = bar_rects(width, true, true, 0)[..] else {
             panic!("four items");
         };
         for (left, right) in [(pill, keys), (keys, undo), (undo, knob)] {
@@ -1459,26 +1453,20 @@ mod gui_scale {
     /// from the left: each bar's floor (its measured need plus slack) covers it.
     #[test]
     fn the_narrowest_wrapper_holds_its_bar_without_overlap() {
-        let bar = |gui, mix, pickers| BarHolds {
-            gui,
-            mix,
-            pickers,
-            notices: false,
-        };
-        for (name, holds) in [
-            ("instrument", bar(false, false, 0)),
-            ("instrument with a GUI", bar(true, false, 0)),
-            ("short effect", bar(false, true, 0)),
-            ("full", bar(true, true, 0)),
-            ("one picker", bar(false, true, 1)),
-            ("two pickers", bar(false, true, 2)),
+        for (name, gui, mix, pickers) in [
+            ("instrument", false, false, 0),
+            ("instrument with a GUI", true, false, 0),
+            ("short effect", false, true, 0),
+            ("full", true, true, 0),
+            ("one picker", false, true, 1),
+            ("two pickers", false, true, 2),
         ] {
             let fits = |w: f32| {
-                bar_rects(w, holds)
+                bar_rects(w, gui, mix, pickers)
                     .windows(2)
                     .all(|pair| pair[0].right() + 4.0 <= pair[1].left())
             };
-            let floor = holds.floor();
+            let floor = bar_floor(gui, mix, pickers);
             let needed = (100..900)
                 .find(|w| fits(*w as f32))
                 .expect("some width fits");

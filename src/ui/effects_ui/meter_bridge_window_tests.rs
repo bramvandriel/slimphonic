@@ -83,7 +83,14 @@ impl Rig {
                         }]
                     };
                     let wanted = draw_panel(ui, &self.slot, RATE, None, &channels);
-                    fit_window_on_change(ui, "meter_bridge_test", 1, wanted, PanelResize::Width);
+                    fit_window_on_change(
+                        ui,
+                        "meter_bridge_test",
+                        1,
+                        wanted,
+                        PanelResize::Width,
+                        MIN_WRAPPER_WIDTH,
+                    );
                     wanted
                 })
                 .inner

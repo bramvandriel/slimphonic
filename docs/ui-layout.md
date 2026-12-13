@@ -608,9 +608,10 @@ conversation, not ad hoc descriptions like "the left panel":
   edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
   with the window's background (the open one's label in the accent), bar
   labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel.
-  No window is narrower than its bar (`BarHolds::floor`, from what the bar draws: native GUI pills,
-  Mix knob, source pickers; a third-party plugin keeps at least the full bar for its failure,
-  not-responding and Retry items): 353 pt tabs, undo/redo and Pin (an instrument without a GUI,
+  No window is narrower than its bar (`bar_floor(gui, mix, pickers)`, from what the bar draws: native
+  GUI pills, Mix knob, source pickers; a third-party plugin gets the same computed floor, and a
+  failure, not-responding or Retry notice is not covered by it), and a freely resizable window
+  (`PanelResize::Both`, `min_width`) keeps at least 503: 353 pt tabs, undo/redo and Pin (an instrument without a GUI,
   measured 345), +22 the Mix knob (effect, 367), +128 the GUI pills (full bar 503, measured 495),
   +197 each picker (one: 572, measured 564); all measured by `the_narrowest_wrapper_holds_its_bar_without_overlap`.
   A **Pin** toggle sits at the bar's right edge on instrument and effect windows (`pin_toggle`, hover

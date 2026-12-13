@@ -558,8 +558,8 @@ mod wrapper_consistency {
 
     /// A window's bar floor follows what its bar draws: a bundled effect is its panel plus the
     /// chrome (the Flanger) unless a source picker (the Gate's, on a track's chain) widens the
-    /// bar; a third-party effect keeps the full bar for its notices; a bundled instrument
-    /// without a GUI has no Mix knob, so the Piano is its panel plus the chrome.
+    /// bar; a third-party effect without a GUI gets the same computed floor; a bundled
+    /// instrument without a GUI has no Mix knob, so the Piano is its panel plus the chrome.
     #[test]
     fn a_window_s_bar_floor_follows_what_the_bar_holds() {
         let track = Some(crate::RouteTarget::Master);
@@ -567,37 +567,23 @@ mod wrapper_consistency {
         let gate = bundled_effect_slot("slimphonic_gate", "gate.clap");
         let third_party = probe_effect_slot("Fx", probe_controls_from([("Mix", 0.0, 1.0, 0.5)]));
         assert!(gate.has_sidechain_port() && !flanger.has_input(SlotInput::Sidechain));
-        let one_picker = BarHolds {
-            gui: false,
-            mix: true,
-            pickers: 1,
-            notices: false,
-        };
-        let with_picker = one_picker.floor();
-        for (slot, owner, bundled, floor) in [
-            (&flanger, track, true, MIN_SHORT_WRAPPER_WIDTH),
-            (&gate, None, true, MIN_SHORT_WRAPPER_WIDTH),
-            (&gate, track, true, with_picker),
-            (&third_party, track, false, MIN_WRAPPER_WIDTH),
+        for (slot, owner, floor) in [
+            (&flanger, track, bar_floor(false, true, 0)),
+            (&gate, None, bar_floor(false, true, 0)),
+            (&gate, track, bar_floor(false, true, 1)),
+            (&third_party, track, bar_floor(false, true, 0)),
         ] {
-            assert_eq!(effect_bar_floor(slot, owner, bundled, false), floor);
+            assert_eq!(effect_bar_floor(slot, owner, false), floor);
         }
-        assert!(with_picker > MIN_WRAPPER_WIDTH);
-        let size = |slot: &effects::EffectSlot, floor| {
-            dedicated_effect_window_size(slot.source.bundled_kind().unwrap(), floor).size[0]
-        };
         let panel = super::super::super::flanger_ui::measure_panel_size().x;
-        assert_eq!(
-            size(&flanger, MIN_SHORT_WRAPPER_WIDTH),
-            panel + 2.0 * CENTRAL_PANEL_MARGIN
+        let flanger_window = dedicated_effect_window_size(
+            flanger.source.bundled_kind().unwrap(),
+            bar_floor(false, true, 0),
         );
-        assert!(size(&gate, with_picker) >= with_picker);
+        assert_eq!(flanger_window.size[0], panel + 2.0 * CENTRAL_PANEL_MARGIN);
 
         let piano = super::super::super::piano_ui::measure_panel_size();
-        let piano_window = wrapper_window_size(
-            piano,
-            super::super::instrument_window::instrument_bar_floor(false, true),
-        );
+        let piano_window = wrapper_window_size(piano, bar_floor(false, false, 0));
         assert_eq!(
             piano_window.x,
             piano.x + 2.0 * CENTRAL_PANEL_MARGIN,
