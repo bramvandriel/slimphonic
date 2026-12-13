@@ -436,13 +436,12 @@ fn wrapper_chrome() -> egui::Vec2 {
 /// `the_narrowest_wrapper_holds_its_bar_without_overlap` measures (a bar's need plus 8 pt of
 /// slack): the tabs, undo/redo and Pin every bar draws, the Mix knob an effect adds, the scale
 /// and keyboard pills a native GUI adds, and each source picker's label and 110 pt dropdown.
-pub(in crate::ui) const BAR_BASE_WIDTH: f32 = 353.0;
+const BAR_BASE_WIDTH: f32 = 353.0;
 const BAR_MIX_WIDTH: f32 = 22.0;
 const BAR_GUI_PILLS_WIDTH: f32 = 128.0;
 const BAR_PICKER_WIDTH: f32 = 197.0;
 
-/// The full bar: GUI pills and Mix knob, no source picker. A freely resizable window
-/// (`PanelResize::Both`) is never narrower than this.
+/// The full bar: GUI pills and Mix knob, no source picker.
 pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 =
     BAR_BASE_WIDTH + BAR_MIX_WIDTH + BAR_GUI_PILLS_WIDTH;
 

@@ -198,7 +198,7 @@ fn draw_instrument_window(
         None
     };
     // An instrument's bar has no Mix knob and no source picker.
-    let bar_floor = bar_floor(gui_supported, false, 0);
+    let floor = bar_floor(gui_supported, false, 0);
     // The bundled panel's own size and fact, when the instrument has one.
     let dedicated: Option<PanelWindow> = match (&track.slot, bundled_kind) {
         (InstrumentSlot::Plugin(handle), Some(kind)) => {
@@ -243,9 +243,7 @@ fn draw_instrument_window(
                 }
             };
             Some(PanelWindow {
-                size: content.map_or(generic_default, |c| {
-                    wrapper_window_size(c, resize.min_width(bar_floor)).into()
-                }),
+                size: content.map_or(generic_default, |c| wrapper_window_size(c, floor).into()),
                 resize,
             })
         }
@@ -282,7 +280,7 @@ fn draw_instrument_window(
             ))
             .with_drag_and_drop(true),
         default_size,
-        bar_floor,
+        floor,
     );
     // The Sampler never shrinks below its measured size: the waveform takes any room above it.
     if bundled_kind == Some(BundledInstrumentKind::Sampler) {
@@ -640,7 +638,7 @@ fn draw_instrument_window(
                                         out: &mut groovebox_out,
                                         track_name: groovebox_track_name,
                                         track_id,
-                                        bar_floor,
+                                        bar_floor: floor,
                                     },
                                     Some(&mut |ui: &mut egui::Ui| {
                                         generic_claim_action = draw_claim_picker(

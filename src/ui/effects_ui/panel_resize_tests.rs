@@ -55,11 +55,11 @@ fn a_fixed_window_is_not_resizable_a_width_only_one_keeps_its_height_and_both_ch
     assert_eq!(resizable_of(&both), Some(true));
     assert_eq!(both.min_inner_size.map(|v| v.x), Some(bar));
     assert_eq!(both.max_inner_size, None);
-    // A freely resizable window keeps the full bar's width even where its bar needs less.
+    // Every kind takes its bar's floor, a narrow one too.
     let narrow = bar_floor(false, false, 0);
     assert_eq!(
         Both.apply(base(), size, narrow).min_inner_size.map(|v| v.x),
-        Some(MIN_WRAPPER_WIDTH)
+        Some(narrow)
     );
     assert_eq!(
         Width
