@@ -1061,7 +1061,7 @@ impl SlimphonicApp {
     /// transport at once, with no count-in whatever the setting says: stopped it
     /// starts from the playhead, during a count-in it cancels that and starts now,
     /// playing it leaves the transport as it is. The take starts on the next
-    /// `update_recording` and runs until Stop (or its 13th loop pass), which also disarms the track
+    /// `update_recording` and runs until Stop (or the end of its 13th loop pass), which also disarms the track
     /// (`settle_record_now`).
     pub(crate) fn record_now(&mut self, track_idx: usize) {
         if self.refuse_if_frozen(track_idx) || self.refuse_if_read_only() {
@@ -1119,8 +1119,8 @@ impl SlimphonicApp {
     /// record button demand, grows every running take's `frames_
     /// written` readout, and ends a take whose input has died (a
     /// vanished device). Called once per frame from `update()`. A take
-    /// runs on the capture clock, not the song's -- it stops on a
-    /// song loop only at the 13th pass and may outgrow the song
+    /// runs on the capture clock, not the song's -- it ends at a
+    /// loop wrap only at the 13th and, when it does not loop, may outgrow the song
     /// (`plans/20260919.AudioInput.md`).
     pub(crate) fn update_recording(&mut self) {
         // First: a count-in that ended must have started the transport before the arms

@@ -838,7 +838,7 @@ leaves a new capture's first 300 ms (before the saved Gain lands) out of its pea
 which also takes this app's own JACK client. An empty category keeps its header and a weak hint; fold
 state is egui memory, not saved, and starts over at every opening (`open_epoch` in the folder ids). The arm pills and "Go wild" share one width (the widest label plus 12 px
 each side); Disconnect has its own width with the same padding. "Go wild: record now!" starts
-the transport at once with no count-in (a running count-in is cancelled), records until Stop (or its 13th pass inside a loop range) and
+the transport at once with no count-in (a running count-in is cancelled), records until Stop (or the end of its 13th pass over the loop range) and
 keeps the dialog open: its pill reads "Stop recording" meanwhile and is the main window's Stop; a
 click outside still closes the dialog. The Bus window's pane follows the same rule.
 

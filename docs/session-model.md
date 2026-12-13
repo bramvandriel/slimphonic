@@ -99,7 +99,7 @@ Paths are relative to `src/`.
 | `app_inputs/alignment_tests/jack_live.rs` | Test-only, ignored (`SLIMPHONIC_JACK_LIVE=1`): the whole app on a silent JACK engine records the built-in microphone on two tracks (sample-identical) and a software loopback (lands on the grid). |
 | `app_inputs/track_input_tests.rs` | Test-only: a Recording track's input from a rope, whole app on the fake backend: placement on the beat, the rope rule, the project file, the dialog's offers. |
 | `app_inputs/take_name_tests.rs` | Test-only: a take on a track named "AC/DC" or "../../x" records into `samples/` under a safe stem. |
-| `app_inputs/go_wild_tests.rs` | Test-only: "Go wild: record now!" starts at once with no count-in, records until Stop (or its 13th pass inside a loop range), and a finished count-in never disarms it. |
+| `app_inputs/go_wild_tests.rs` | Test-only: "Go wild: record now!" starts at once with no count-in, records until Stop, and a finished count-in never disarms it. |
 | `app_inputs/take_tempo_offer_tests.rs` | Test-only: a take recorded under a sync tempo offers it on the Status bar; taking the offer is one undo step that leaves the take on the grid. |
 | `app_inputs/release_input_tests.rs` | Test-only: an undo that drops or removes a track's input ends its take; autosave resumes; Save As is refused during a take and the File menu greys it. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove; `place_new_midi_clip` (a new clip placed for one pass, one undo step: Groovebox Bake MIDI and the Slicer's Create MIDI clip), `slice_clip_notes` and `slices_to_midi_clip`. |

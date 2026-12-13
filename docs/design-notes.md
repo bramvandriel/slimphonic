@@ -294,7 +294,7 @@ Letters are chronological. **Done** (`plans/done/`):
   Stop, at the song position its first frame was heard at (frame-
   stamped since 2026-10-02, see the JACK entry). Default name "Record"; its header
   keeps its Input gain / Input pan knobs (drawn while an input is bound, with the VU disc; hiding them was tried and reverted the same day, Bram 2026-11-28: the track's Input gain after the source Gain is useful and carries the input VU). A Bus has them in the model whatever its Kind (drawn only for Kind Input, always automation targets, values never reset: the simpler rule, Bram 2026-11-28); only a Samples track has none and loads them neutral, with a load warning;
-  "Record now" (Go wild) always starts the transport at once, with no count-in, and records until Stop (or its 13th pass over a loop range), its dialog staying open; a take that started outside the loop range never loops the song. Desktop/application audio (a step 6 the plan documents but
+  "Record now" (Go wild) always starts the transport at once, with no count-in, and records until Stop (or the end of its 13th pass over the loop range), its dialog staying open; a take that started outside the loop range never loops the song. Desktop/application audio (a step 6 the plan documents but
   doesn't build) is still open; the live waveform and loss reporting
   shipped since (see the JACK entry under Open).
 - **20260919.RecordingTrackSplit** — `TrackKind::Recording` split out
@@ -875,7 +875,7 @@ Letters are chronological. **Done** (`plans/done/`):
   seek, Play, a range change or when recording stops; `schedule::
   wrap_plan`), since a block ending exactly on the range end otherwise
   played on to the song end. Notes and sample clips spanning the range
-  start are chased each pass. A take started outside the range never wraps the song (the
+  start are chased each pass. A take begun past the range end (or with no range) never wraps the song (the
   recording flag raised before Play; one started in it wraps at the range), and plugins see the loop inactive then.
   Snapping: the bar lines are always in the grid (`span_edit::SnapGrid`),
   for every site, so a 7/8 range snaps to 3.5 on a quarter grid. Built on
@@ -1691,7 +1691,7 @@ Added the same evening: a `manual-link` entry
   FL's "link the last tweaked" is the one Bram likes for knobs.
   Decided: the focus track records, no arm button, and the first event
   instantiates the clip; the loop overdubs while only MIDI records and the
-  transport stops wrapping once audio does (changed 2026-12-13: a recording loops over the range it started in); bounds round to bars; the take is
+  transport stops wrapping once audio does (changed 2026-12-13: a recording of either kind loops over a range it began before the end of, and never otherwise); bounds round to bars; the take is
   placed and stays; every unlinked controller goes to clip lanes; several
   devices share a pool that follows the focus, and a track may claim a device
   (once `<Device> all/keys/pads`) from the wrapper bar's "Claim MIDI"; linking

@@ -12,7 +12,7 @@
 //! `schedule::wrap_plan`), the song's loop range while this pass ends at
 //! its end, else the range start to the song end (no range: 0 to the song
 //! end); an empty one means the engine isn't looping, and a take that
-//! started past the range never wraps, so the loop is reported inactive then
+//! started past the range, or with none set, never wraps: the loop is reported inactive then
 //! (its range still carried). A block that starts at or past the loop end
 //! already carries the wrapped position, so nothing here wraps.
 //!
@@ -139,8 +139,8 @@ mod tests {
     }
 
     /// The loop is active exactly while the engine wraps: inactive while
-    /// an audio take runs (its range still carried), active while only a
-    /// MIDI take runs inside its range, both of which are `recording`.
+    /// a take runs past its range (its range still carried), active while a
+    /// take loops in its range, both of which are `recording`.
     #[test]
     fn looping_follows_no_wrap() {
         let t = TransportInfo {
@@ -157,7 +157,7 @@ mod tests {
             ..t
         }
         .musical_fields();
-        assert!(m.looping && m.recording, "a MIDI take looping in its range");
+        assert!(m.looping && m.recording, "a take looping in its range");
         let m = TransportInfo {
             recording: false,
             ..t

@@ -72,7 +72,7 @@ impl Takes {
     }
 
     /// Whether a take runs (not yet stopping) on any track: the transport
-    /// loops only over the range the take started in or before.
+    /// then wraps only at a loop range the take began before the end of.
     pub(crate) fn take_running(&self) -> bool {
         self.active_takes.values().any(|take| take.stop.is_none())
     }
