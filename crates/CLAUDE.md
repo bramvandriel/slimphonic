@@ -280,7 +280,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   no widget shows it yet) waits before the Attack at the level the Attack
   starts from (silence, or a retrigger's level); at 0 the Delay stage is
   never entered, bit for bit as before. A caller with several envelopes per voice computes
-  `AdsrParams::exponents` once per block and calls `Envelope::advance_with`; tension 0 costs no
+  `AdsrParams::exponents` once per block and calls `Envelope::advance_with` (plain `advance` works out only the exponent of the curve it is following, none in Sustain); tension 0 costs no
   `powf`. A new instrument uses this.
 - `fft` — hand-rolled radix-2 FFT (the Parametric EQ's spectrum analyzer,
   the spectrum analyzers).

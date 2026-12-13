@@ -321,12 +321,19 @@ impl Envelope {
     /// Advances by `dt` seconds and returns the new level (0..1).
     #[inline]
     pub fn advance(&mut self, dt: f32, p: &AdsrParams) -> f32 {
-        self.advance_with(dt, p, &p.exponents())
+        self.step(dt, p, None)
     }
 
-    /// [`Self::advance`] with `exps` (from `p.exponents()`) given.
+    /// [`Self::advance`] with `exps` given; they must come from this `p` (`p.exponents()`).
     #[inline]
     pub fn advance_with(&mut self, dt: f32, p: &AdsrParams, exps: &CurveExponents) -> f32 {
+        self.step(dt, p, Some(exps))
+    }
+
+    /// One step. Without `exps` only the curve being followed works its exponent out, so a
+    /// plain `advance` costs no more than one exponent per curve, and nothing in Sustain.
+    #[inline(always)]
+    fn step(&mut self, dt: f32, p: &AdsrParams, exps: Option<&CurveExponents>) -> f32 {
         if self.delay_pending {
             self.delay_pending = false;
             if p.delay_secs > 0.0 && self.stage == Stage::Attack {
@@ -339,7 +346,9 @@ impl Envelope {
                 let release_s = falling_stage_secs(p.release_secs, p.fall);
                 self.elapsed += dt;
                 let t = (self.elapsed / release_s).min(1.0);
-                self.level = self.release_start_level * release_factor_with(t, p, exps.release);
+                let exponent =
+                    exps.map_or_else(|| curve_exponent(p.release_tension), |e| e.release);
+                self.level = self.release_start_level * release_factor_with(t, p, exponent);
                 let mut held_silent = false;
                 if self.held_stage != Stage::Idle {
                     let held = advance_held(
@@ -386,7 +395,7 @@ fn advance_held(
     attack_from: f32,
     dt: f32,
     p: &AdsrParams,
-    exps: &CurveExponents,
+    exps: Option<&CurveExponents>,
 ) -> f32 {
     match *stage {
         // Holds where the Attack will start from, so a retrigger's delay
@@ -403,7 +412,8 @@ fn advance_held(
             let attack_s = min_stage_secs(p.attack_secs);
             *elapsed += dt;
             let t = (*elapsed / attack_s).min(1.0);
-            let curve = curve(t, p.attack_tension, exps.attack);
+            let exponent = exps.map_or_else(|| curve_exponent(p.attack_tension), |e| e.attack);
+            let curve = curve(t, p.attack_tension, exponent);
             // From 0 (every plain trigger) exactly the curve, bit for bit.
             let level = if attack_from == 0.0 {
                 curve
@@ -428,7 +438,8 @@ fn advance_held(
             let decay_s = decay_stage_secs(p);
             *elapsed += dt;
             let t = (*elapsed / decay_s).min(1.0);
-            let level = decay_level_with(t, p, exps.decay);
+            let exponent = exps.map_or_else(|| curve_exponent(p.decay_tension), |e| e.decay);
+            let level = decay_level_with(t, p, exponent);
             if *elapsed >= decay_s {
                 *stage = Stage::Sustain;
                 *elapsed = 0.0;
