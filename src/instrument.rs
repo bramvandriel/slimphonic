@@ -24,8 +24,8 @@ pub struct TransportInfo {
     pub loop_end_beats: f64,
     /// A take is being recorded.
     pub recording: bool,
-    /// The engine runs on past the loop range and the song end (an audio
-    /// take, or a MIDI take outside its range); `false` while a loop plays,
+    /// The engine runs on past the loop range and the song end (a take
+    /// that began outside the loop range); `false` while a loop plays,
     /// whatever `recording` says.
     pub no_wrap: bool,
     /// Song position in samples at the start of this block (what

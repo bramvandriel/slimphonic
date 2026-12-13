@@ -434,9 +434,9 @@ impl SlimphonicApp {
 }
 
 /// Whether the transport button row says "Overdub": a MIDI take runs in
-/// an active loop range and no audio take makes the engine run on past it.
-pub(crate) fn overdub_label_shown(midi_take: bool, loop_active: bool, audio_take: bool) -> bool {
-    midi_take && loop_active && !audio_take
+/// an active loop range.
+pub(crate) fn overdub_label_shown(midi_take: bool, loop_active: bool) -> bool {
+    midi_take && loop_active
 }
 
 #[cfg(test)]

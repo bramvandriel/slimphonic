@@ -308,7 +308,7 @@ pub(super) struct RoutingScratch {
     /// The loop range the previous block saw (its packed bits, `None` when
     /// unusable or before the first block), to spot a change.
     pub(super) last_loop_range: Option<Option<u64>>,
-    /// The previous block ran with a take (no wrap).
+    /// The previous block ran without wrapping (`no_wrap`).
     pub(super) was_no_wrap: bool,
     /// A take (audio or MIDI) began while a loop range was set and the pass was
     /// heading for its end: the recording may keep wrapping there. Cleared when

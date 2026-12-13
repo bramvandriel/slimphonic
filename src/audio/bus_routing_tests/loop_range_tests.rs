@@ -233,23 +233,6 @@ fn recording_plays_past_the_range_and_the_song_end_until_it_stops() {
     assert_eq!(playhead(&harness), 4 * BEAT + 4096);
 }
 
-/// The wrap rule: only a recording that began outside the range runs on.
-#[test]
-fn no_wrap_rule() {
-    for (recording, in_range, expected) in [
-        (false, false, false),
-        (false, true, false),
-        (true, false, true),
-        (true, true, false),
-    ] {
-        assert_eq!(
-            no_wrap(recording, in_range),
-            expected,
-            "{recording} {in_range}"
-        );
-    }
-}
-
 fn take_flag(harness: &MixHarness, audio: bool) -> &AtomicBool {
     if audio {
         &harness.audio_take

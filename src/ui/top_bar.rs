@@ -380,7 +380,6 @@ impl SlimphonicApp {
                     if crate::app_midi_record::overdub_label_shown(
                         self.takes.midi_take_running(),
                         self.song_loop.active().is_some(),
-                        !self.takes.active_takes.is_empty(),
                     ) {
                         ui.weak("Overdub")
                             .on_hover_text(texts::text("transport.overdub"));

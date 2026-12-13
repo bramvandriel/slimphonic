@@ -301,11 +301,10 @@ pub(crate) struct EngineShared {
     play_request_base: AtomicU64,
     /// An audio take is running (written by the GUI's `update_recording`,
     /// read once per block into the plugins' transport as `IS_RECORDING`).
-    /// The transport never wraps while it is set: it plays on past the loop
-    /// range and the song end until Stop.
+    /// The transport wraps only at a loop range the recording started inside
+    /// (`schedule::no_wrap`).
     audio_take: AtomicBool,
-    /// A MIDI take is running. It wraps only at a loop range it started
-    /// inside (`schedule::no_wrap`).
+    /// A MIDI take is running.
     midi_take: AtomicBool,
     /// Live events a recordable device produced, as delivered to a track
     /// (`live_events::CapturedEvent`): the audio thread pushes, the GUI drains.
@@ -2173,7 +2172,7 @@ fn mix_callback(
             block_start_ns: clock.transport.system_time_ns as u64,
             beats_played: clock.beats_played,
         });
-    let audio_take = shared.audio_take.load(Ordering::Relaxed);
+    let audio_take = clock.audio_take;
     if audio_take && !scratch.was_audio_take {
         shared.pass_stamps.reset();
     }
