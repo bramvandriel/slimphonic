@@ -970,8 +970,10 @@ struct Swap(FilterKind, bool, f32);
 
 const MID: f32 = 1.0;
 const SIDE: f32 = 2.0;
-const HIGH_PASS_OFF: Option<Swap> = Some(Swap(FilterKind::HighPass, false, 100.0));
-const LOW_PASS_OFF: Option<Swap> = Some(Swap(FilterKind::LowPass, false, 20_000.0));
+// A group's cut filters start switched on and fully open (Bram, 2026-12-13: "open as flat,
+// not off"): a band that is on stores its kind, an Off band none.
+const HIGH_PASS_OPEN: Option<Swap> = Some(Swap(FilterKind::HighPass, true, 20.0));
+const LOW_PASS_OPEN: Option<Swap> = Some(Swap(FilterKind::LowPass, true, 20_000.0));
 const AIR_SHELF: Option<Swap> = Some(Swap(FilterKind::HighShelf, true, 10_000.0));
 const PRESENCE_BELL: Option<Swap> = Some(Swap(FilterKind::Peaking, true, 3_000.0));
 const MID_BELL: Option<Swap> = Some(Swap(FilterKind::Peaking, true, 1_000.0));
@@ -984,11 +986,11 @@ type Layout = (&'static str, [f32; BAND_COUNT], [Option<Swap>; BAND_COUNT]);
 const LAYOUTS: [Layout; 4] = [
     ("Stereo", [0.0; BAND_COUNT], [None; BAND_COUNT]),
     ("Mid/side A", [MID, MID, MID, MID, MID, SIDE, SIDE],
-        [None, None, None, None, LOW_PASS_OFF, HIGH_PASS_OFF, AIR_SHELF]),
+        [None, None, None, None, LOW_PASS_OPEN, HIGH_PASS_OPEN, AIR_SHELF]),
     ("Mid/side B", [MID, MID, MID, MID, SIDE, SIDE, SIDE],
-        [None, None, MID_BELL, LOW_PASS_OFF, HIGH_PASS_OFF, PRESENCE_BELL, AIR_SHELF]),
+        [None, None, MID_BELL, LOW_PASS_OPEN, HIGH_PASS_OPEN, PRESENCE_BELL, AIR_SHELF]),
     ("Stereo + Side", [0.0, 0.0, 0.0, 0.0, 0.0, SIDE, SIDE],
-        [None, None, None, None, None, HIGH_PASS_OFF, AIR_SHELF]),
+        [None, None, None, None, None, HIGH_PASS_OPEN, AIR_SHELF]),
 ];
 
 /// Resets all seven bands to `LAYOUTS[layout]` (Output, Mid and Side Gain stay).
