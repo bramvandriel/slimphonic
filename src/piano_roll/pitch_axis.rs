@@ -138,6 +138,11 @@ impl PitchAxis {
         (to.row_of(self.pitch_at_row(row.floor() as i32)) + row.fract()) * ROW_H
     }
 
+    /// The y, from the grid's top, of the top edge of row `row` (fractions allowed).
+    pub(super) fn y_of_row(row: f32) -> f32 {
+        row * ROW_H
+    }
+
     /// How many rows a vertical pointer travel of `dy` points moves, to the nearest.
     pub(super) fn rows_in(self, dy: f32) -> i32 {
         (dy / ROW_H).round() as i32

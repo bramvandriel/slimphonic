@@ -363,6 +363,9 @@ pub struct MidiClip {
     pub next_note_id: u64,
     /// Selected note ids; transient, stale ids are harmless.
     pub selected_notes: HashSet<u64>,
+    /// The selected ids at the release of a box drag made with precision held; the selection
+    /// box is tight only while it equals `selected_notes`. Transient, not an undo step.
+    pub tight_box: Option<HashSet<u64>>,
     /// How other tracks' parallel clips show as ghost outlines.
     pub ghost_notes: GhostNotes,
     /// The tab the piano roll opens on; saved in the project, never an undo step.
@@ -591,6 +594,7 @@ impl MidiClip {
             history: crate::edit_history::EditHistory::new(),
             next_note_id: self.next_note_id,
             selected_notes: self.selected_notes.clone(),
+            tight_box: self.tight_box.clone(),
             ghost_notes: self.ghost_notes,
             pitch_view: self.pitch_view,
             show_played_view: self.show_played_view,
@@ -634,6 +638,7 @@ impl MidiClip {
             history: crate::edit_history::EditHistory::new(),
             next_note_id: 1,
             selected_notes: HashSet::new(),
+            tight_box: None,
             ghost_notes: GhostNotes::default(),
             pitch_view: PitchView::default(),
             show_played_view: true,

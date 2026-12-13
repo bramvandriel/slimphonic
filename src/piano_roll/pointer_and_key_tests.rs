@@ -322,7 +322,7 @@ pub(super) fn button(pressed: bool, pos: egui::Pos2) -> egui::Event {
     }
 }
 
-fn holding(m: crate::controls::Modifier) -> egui::Modifiers {
+pub(super) fn holding(m: crate::controls::Modifier) -> egui::Modifiers {
     use crate::controls::Modifier;
     egui::Modifiers {
         shift: m == Modifier::Shift,
@@ -744,7 +744,7 @@ pub(super) fn press_move_release(
 }
 
 /// A press and release at `at`, as one click.
-fn click_at(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
+pub(super) fn click_at(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
     h.frame(clip, vec![egui::Event::PointerMoved(at), button(true, at)]);
     h.frame(clip, vec![button(false, at)]);
 }

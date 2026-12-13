@@ -14,6 +14,7 @@ mod pitch_axis;
 mod pitch_tabs;
 mod played_view;
 mod quantize_dialog;
+mod selection_box;
 mod tools_menu;
 
 use crate::midi_clip::{
@@ -1114,6 +1115,7 @@ struct NoteGridCtx<'a> {
     axis: PitchAxis,
     notes: &'a mut crate::versioned::Versioned<Vec<MidiNote>>,
     selected_notes: &'a mut HashSet<u64>,
+    tight_box: &'a mut Option<HashSet<u64>>,
     history: &'a mut crate::edit_history::EditHistory<UndoSnapshot>,
     default_length: &'a mut f32,
     default_velocity: &'a mut u8,
@@ -1163,6 +1165,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         axis,
         notes,
         selected_notes,
+        tight_box,
         history,
         default_length,
         default_velocity,
@@ -1291,6 +1294,16 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
             );
         }
     }
+
+    selection_box::draw(
+        &grid_painter,
+        notes,
+        (selected_notes, tight_box.as_ref()),
+        axis,
+        |beat| view.beat_to_x(grid_rect, beat),
+        full_rect.top(),
+        meter.bar_beats(),
+    );
 
     let y_to_note = |y: f32| axis.pitch_at_y(y - full_rect.top());
     // A note's rect: from `start` for `length` beats, on the rows of `pitch`.
@@ -1455,7 +1468,13 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     let cut_line = crate::ui::CutLine::new(ui.id().with("piano_roll_cut_line"));
     // The selection modifier (`controls`): a click toggles a note, a box
     // toggles what it catches.
-    let toggle_held = ui.input(|i| crate::controls::current().box_adds(&i.modifiers));
+    let (toggle_held, precision_held) = ui.input(|i| {
+        let controls = crate::controls::current();
+        (
+            controls.box_adds(&i.modifiers),
+            controls.precision().held(&i.modifiers),
+        )
+    });
 
     // The key column plays its keys. Only its on-screen part counts: the
     // scroll area clips the rest.
@@ -2116,6 +2135,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                         selected_notes.clear();
                         selected_notes.extend(hit_ids);
                     }
+                    // The one writer: the box is tight while the selection stays these ids.
+                    *tight_box = precision_held.then(|| selected_notes.clone());
                 }
                 None => select_box.cancel(ui.ctx()),
             }
@@ -3465,6 +3486,7 @@ pub fn draw_panel(
         history,
         next_note_id,
         selected_notes,
+        tight_box,
         ghost_notes,
         loop_start,
         loop_end,
@@ -3725,6 +3747,7 @@ pub fn draw_panel(
                         axis,
                         notes: &mut *notes,
                         selected_notes: &mut *selected_notes,
+                        tight_box: &mut *tight_box,
                         history: &mut *history,
                         default_length: &mut *default_length,
                         default_velocity: &mut *default_velocity,
@@ -3788,6 +3811,9 @@ mod pointer_and_key_tests;
 
 #[cfg(test)]
 mod scale_tab_tests;
+
+#[cfg(test)]
+mod selection_box_tests;
 
 #[cfg(test)]
 mod tools_menu_tests;
