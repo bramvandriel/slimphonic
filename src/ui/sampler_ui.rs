@@ -33,12 +33,13 @@ use super::widgets::{
     control_choice_pill, control_pills, db_format, drag_gesture_edge, draw_adsr_knob_cluster,
     dropdown, envelope_curve_overlay_ui, envelope_curve_points, fine_scale, inactive_look,
     label_knob_row_width, label_knob_row_with, labeled_knob_control_sized, percent_of_control,
-    piano_strip, pill_width_for, push_to_floor, stretch_last, text_width, titled_pane,
+    piano_strip, pill_width_for, push_to_floor, split_hold, stretch_last, text_width, titled_pane,
     titled_pane_with_switch, toggle_pill, top_row_gap, waveform_peaks_ui, waveform_playhead_ui,
     waveform_region_ui, waveform_rms_ui, waveform_scrollbar, widget_state_scope,
-    widget_state_scope_why, AdsrLabels, BrowseDialog, DragField, DropdownOpts, IntKnob, KnobFormat,
-    KnobSize, MarkerBand, PillSpec, ValueKnob, WaveView, WidgetState, ADSR_KNOB_SPACING, BLOCK_GAP,
-    FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT, WAVEFORM_EDITOR_HEIGHT,
+    widget_state_scope_why, AdsrLabels, AdsrLayout, BrowseDialog, DragField, DropdownOpts, IntKnob,
+    KnobFormat, KnobSize, MarkerBand, PillSpec, ValueKnob, WaveView, WidgetState,
+    ADSR_KNOB_SPACING, BLOCK_GAP, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    WAVEFORM_EDITOR_HEIGHT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -1021,10 +1022,13 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
                 if let Some(indices) = adsr_indices(&p.handle.controls) {
+                    let (stages, hold) = split_hold(&indices);
                     draw_adsr_knob_cluster(
                         ui,
-                        p.handle,
-                        &indices,
+                        &p.handle.controls,
+                        &stages,
+                        hold,
+                        AdsrLayout::Row,
                         salt,
                         AdsrLabels::Full,
                         SAMPLER_KNOB_WIDTH_FACTOR,

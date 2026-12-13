@@ -14,7 +14,6 @@ use crate::name_color;
 use crate::parameters;
 use crate::taper::Taper;
 use crate::theme;
-use crate::InstrumentHandle;
 use dynamics_core::{amount_to_ratio, ratio_to_amount, GainComputer, GainMode};
 
 mod inline_rename;

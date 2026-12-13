@@ -2408,78 +2408,109 @@ impl AdsrLabels {
 /// labelled knobs meant to line up with it.
 pub(crate) const ADSR_KNOB_SPACING: f32 = 3.0;
 
+/// Where `draw_adsr_knob_cluster` puts its knobs.
+#[derive(Clone, Copy)]
+pub(crate) enum AdsrLayout {
+    /// One line: Attack, Hold (if any), Decay, Sustain, Release.
+    Row,
+    /// Two lines of two: Attack and Decay, then Sustain and Release.
+    Grid2x2,
+}
+
+/// The seven stage indices (not Hold) of `adsr_indices`' eight, in order, and Hold's own.
+pub(crate) fn split_hold(all: &[usize]) -> ([usize; 7], Option<usize>) {
+    let stages = [all[0], all[1], all[3], all[4], all[5], all[6], all[7]];
+    (stages, Some(all[2]))
+}
+
 /// Attack, Hold, Decay, Sustain, Release as labeled knobs, packed tight
 /// (not `ui.columns`, which stretched across the whole panel). Attack,
 /// Decay and Release carry a nested tension knob; Hold and Sustain are
-/// flat stages with nothing to shape. `indices` point into
-/// `handle.controls` in `ADSR_PARAM_NAMES` order.
+/// flat stages with nothing to shape. `stages` point into
+/// `controls`: Attack, Attack Tension, Decay, Decay Tension, Sustain,
+/// Release, Release Tension. `hold` is drawn between Attack and Decay in a
+/// `Row` and nowhere in a `Grid2x2`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_adsr_knob_cluster(
     ui: &mut egui::Ui,
-    handle: &Arc<InstrumentHandle>,
-    indices: &[usize],
+    controls: &[effects::EffectControl],
+    stages: &[usize; 7],
+    hold: Option<usize>,
+    layout: AdsrLayout,
     salt: usize,
     labels: AdsrLabels,
     width_factor: f32,
 ) {
-    let tension_size = KnobSize::S;
     let words = labels.words();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
-        nested_knob_control(
-            ui,
-            words[0],
-            (salt, "atk"),
-            &handle.controls[indices[0]],
-            "Attack Tension",
-            (salt, "atten"),
-            &handle.controls[indices[1]],
-            tension_size,
-            true,
-            width_factor,
-        );
-        labeled_knob_control_sized(
-            ui,
-            words[1],
-            (salt, "hold"),
-            &handle.controls[indices[2]],
-            KnobSize::L,
-            KnobFormat::SecondsFromMs,
-            width_factor,
-        );
-        nested_knob_control(
-            ui,
-            words[2],
-            (salt, "dec"),
-            &handle.controls[indices[3]],
-            "Decay Tension",
-            (salt, "dten"),
-            &handle.controls[indices[4]],
-            tension_size,
-            false,
-            width_factor,
-        );
+    let control = |slot: usize| &controls[stages[slot]];
+    let time =
+        |ui: &mut egui::Ui, word: &str, key: &'static str, tkey: &'static str, slot, tension| {
+            let name = ["Attack Tension", "Decay Tension", "Release Tension"][tension];
+            nested_knob_control(
+                ui,
+                word,
+                (salt, key),
+                control(slot),
+                name,
+                (salt, tkey),
+                control(slot + 1),
+                KnobSize::S,
+                tension == 0,
+                width_factor,
+            );
+        };
+    let attack = |ui: &mut egui::Ui| time(ui, words[0], "atk", "atten", 0, 0);
+    let decay = |ui: &mut egui::Ui| time(ui, words[2], "dec", "dten", 2, 1);
+    let release = |ui: &mut egui::Ui| time(ui, words[4], "rel", "rten", 5, 2);
+    let sustain = |ui: &mut egui::Ui| {
         labeled_knob_control_sized(
             ui,
             words[3],
             (salt, "sus"),
-            &handle.controls[indices[5]],
+            control(4),
             KnobSize::L,
-            percent_of_control(&handle.controls[indices[5]]),
+            percent_of_control(control(4)),
             width_factor,
         );
-        nested_knob_control(
-            ui,
-            words[4],
-            (salt, "rel"),
-            &handle.controls[indices[6]],
-            "Release Tension",
-            (salt, "rten"),
-            &handle.controls[indices[7]],
-            tension_size,
-            false,
-            width_factor,
-        );
-    });
+    };
+    let line = |ui: &mut egui::Ui, add: &dyn Fn(&mut egui::Ui)| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
+            add(ui);
+        });
+    };
+    match layout {
+        AdsrLayout::Row => line(ui, &|ui| {
+            attack(ui);
+            if let Some(hold) = hold {
+                labeled_knob_control_sized(
+                    ui,
+                    words[1],
+                    (salt, "hold"),
+                    &controls[hold],
+                    KnobSize::L,
+                    KnobFormat::SecondsFromMs,
+                    width_factor,
+                );
+            }
+            decay(ui);
+            sustain(ui);
+            release(ui);
+        }),
+        AdsrLayout::Grid2x2 => {
+            ui.vertical(|ui| {
+                line(ui, &|ui| {
+                    attack(ui);
+                    decay(ui);
+                });
+                line(ui, &|ui| {
+                    sustain(ui);
+                    release(ui);
+                });
+            })
+            .inner
+        }
+    }
 }
 
 /// `KnobFormat::Percent` referenced to `control`'s own max, for a param
@@ -2737,7 +2768,7 @@ mod width_ballooning_regression_probe {
     fn adsr_cluster_does_not_balloon_in_an_ultra_wide_container() {
         let handle = synthetic_adsr_handle();
         let ctx = crate::fonts::context();
-        let indices: Vec<usize> = (0..8).collect();
+        let (stages, hold) = split_hold(&(0..8).collect::<Vec<usize>>());
         let mut width = 0.0_f32;
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             // A huge central panel: the unbounded width an Osc card hands down.
@@ -2745,7 +2776,16 @@ mod width_ballooning_regression_probe {
                 ui.set_width(3000.0);
                 width = ui
                     .horizontal(|ui| {
-                        draw_adsr_knob_cluster(ui, &handle, &indices, 1, AdsrLabels::Short, 1.0);
+                        draw_adsr_knob_cluster(
+                            ui,
+                            &handle.controls,
+                            &stages,
+                            hold,
+                            AdsrLayout::Row,
+                            1,
+                            AdsrLabels::Short,
+                            1.0,
+                        );
                     })
                     .response
                     .rect

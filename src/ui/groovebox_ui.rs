@@ -1210,10 +1210,13 @@ fn envelope_dialog(
                 ui.visuals().selection.bg_fill,
             );
             ui.allocate_ui(egui::vec2(ENV_VIEW_SIZE.x, 0.0), |ui| {
+                let (stages, hold) = super::widgets::split_hold(&envelope_indices(pad));
                 super::widgets::draw_adsr_knob_cluster(
                     ui,
-                    handle,
-                    &envelope_indices(pad),
+                    &handle.controls,
+                    &stages,
+                    hold,
+                    super::widgets::AdsrLayout::Row,
                     salt ^ (pad << 8),
                     super::widgets::AdsrLabels::Short,
                     1.0,

@@ -32,11 +32,11 @@ use super::widgets::{
     CycleValues, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
-    knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading, pane_heading_width,
-    percent_of_control, pill_button_look_font, pill_width_padded, push_to_floor,
-    right_aligned_knob, step_fine_knobs, styled_pane, text_width, top_row_gap, with_full_name,
-    KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING,
-    PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
+    draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
+    pane_heading_width, percent_of_control, pill_button_look_font, pill_width_padded,
+    push_to_floor, right_aligned_knob, step_fine_knobs, styled_pane, text_width, top_row_gap,
+    with_full_name, AdsrLabels, AdsrLayout, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING,
+    PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
 };
 use crate::{effects, parameters, texts, InstrumentHandle};
 
@@ -650,6 +650,8 @@ fn osc_row_contents(
                 }
             });
         });
+        ui.add_space((OSC_KNOB_GAP - KNOB_SPACING).max(0.0));
+        envelope_grid(ui, c, osc_num, salt);
         // Perpendicular to this horizontal row, so a plain vertical
         // line spanning the row's height -- the boundary between
         // this row's own osc content and its Mod/Unison section.
@@ -660,6 +662,39 @@ fn osc_row_contents(
             unison_contents(ui, c, osc_num, salt);
         }
     });
+}
+
+/// The oscillator's own envelope (no Hold) as a 2x2 grid of knobs, tensions nested in the times.
+fn envelope_grid(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
+    let names = [
+        "Attack",
+        "Attack Tension",
+        "Decay",
+        "Decay Tension",
+        "Sustain",
+        "Release",
+        "Release Tension",
+    ];
+    let found: Option<Vec<usize>> = names
+        .iter()
+        .map(|n| {
+            c.iter()
+                .position(|x| x.has_name(&format!("Osc {osc_num} {n}")))
+        })
+        .collect();
+    let Some(stages) = found.and_then(|v| <[usize; 7]>::try_from(v).ok()) else {
+        return;
+    };
+    draw_adsr_knob_cluster(
+        ui,
+        c,
+        &stages,
+        None,
+        AdsrLayout::Grid2x2,
+        salt.wrapping_add(osc_num),
+        AdsrLabels::Short,
+        1.0,
+    );
 }
 
 /// The Mod/Unison column's shared width: the widest of Mod's content

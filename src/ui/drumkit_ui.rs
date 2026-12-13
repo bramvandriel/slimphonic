@@ -21,7 +21,10 @@ use eframe::egui;
 use super::effects_ui::AppDrag;
 use super::list_click::{rename_click, ListClick};
 use super::widgets::db_format;
-use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, ADSR_PARAM_NAMES};
+use super::widgets::{
+    adsr_cluster_format, draw_adsr_knob_cluster, split_hold, AdsrLabels, AdsrLayout,
+    ADSR_PARAM_NAMES,
+};
 use super::widgets::{
     button_pill, control_pill_row, flat_field, top_row_gap, widget_state_scope_why, BrowseDialog,
     PillSpec, PILL_SPACING,
@@ -1291,10 +1294,13 @@ fn pad_settings_contents(
             if !envelope {
                 ui.set_invisible();
             }
+            let (stages, hold) = split_hold(&envelope_indices(pad));
             draw_adsr_knob_cluster(
                 ui,
-                handle,
-                &envelope_indices(pad),
+                &handle.controls,
+                &stages,
+                hold,
+                AdsrLayout::Row,
                 salt.value() as usize,
                 AdsrLabels::Short,
                 1.0,

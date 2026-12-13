@@ -47,7 +47,10 @@ fn drawn(out: &egui::FullOutput) -> Drawn {
                     }
                 }
             }
-            egui::Shape::Circle(c) if c.fill == egui::Color32::BLACK && c.radius > 5.0 => {
+            // The M knobs: not the envelope grid's L knobs and S tensions.
+            egui::Shape::Circle(c)
+                if c.fill == egui::Color32::BLACK && (7.0..10.0).contains(&c.radius) =>
+            {
                 d.knobs.push(egui::Rect::from_center_size(
                     c.center,
                     egui::Vec2::splat(KnobSize::M.px()),
@@ -1252,4 +1255,153 @@ fn an_oscillator_display_draws_the_heard_freedom_and_returns_to_the_set_one() {
     assert_ne!(heard, at_base, "the freedom moved the picture");
     assert_eq!(heard, at_heard, "to the heard freedom's picture");
     assert_eq!(later, at_base, "back at the set freedom");
+}
+
+/// Every painted `text` in `out`, top to bottom.
+fn text_rects(out: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
+    let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+    let mut found = Vec::new();
+    while let Some(shape) = walk.pop() {
+        match shape {
+            egui::Shape::Vec(v) => walk.extend(v),
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                found.push(egui::Rect::from_min_size(
+                    t.pos + t.galley.rect.min.to_vec2(),
+                    t.galley.size(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    found
+}
+
+/// Each oscillator row's envelope is a grid of two lines of two (atk, dec / sus, rel) at the same
+/// columns in every row at one row pitch; each knob, and the tension in a time knob's centre,
+/// edits its own oscillator's parameter alone, as one undo step.
+#[test]
+fn each_osc_row_has_its_own_envelope_as_a_2x2_grid() {
+    let mut h = Harness::new();
+    let out = {
+        h.frame(vec![]);
+        h.frame(vec![])
+    };
+    let [atk, dec, sus, rel] = ["atk", "dec", "sus", "rel"].map(|l| text_rects(&out, l));
+    for labels in [&atk, &dec, &sus, &rel] {
+        assert_eq!(labels.len(), 3, "one label per oscillator row");
+    }
+    for row in 0..3 {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        assert!(
+            near(atk[row].center().y, dec[row].center().y),
+            "atk and dec on one line"
+        );
+        assert!(
+            near(sus[row].center().y, rel[row].center().y),
+            "sus and rel on one line"
+        );
+        assert!(sus[row].top() > atk[row].bottom(), "sus under atk");
+        assert!(atk[row].left() < dec[row].left(), "atk left of dec");
+        assert!(
+            near(atk[row].center().x, sus[row].center().x),
+            "sus under atk"
+        );
+        assert!(
+            near(dec[row].center().x, rel[row].center().x),
+            "rel under dec"
+        );
+        assert!(
+            near(atk[row].center().x, atk[0].center().x),
+            "the same column in every row"
+        );
+        assert!(
+            near(dec[row].center().x, dec[0].center().x),
+            "the same column in every row"
+        );
+    }
+    let pitch = |i: usize| atk[i + 1].top() - atk[i].top();
+    assert!(
+        (pitch(0) - pitch(1)).abs() < 0.5,
+        "the rows share one height"
+    );
+
+    let circles: Vec<(egui::Pos2, f32)> = {
+        let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+        let mut found = Vec::new();
+        while let Some(shape) = walk.pop() {
+            match shape {
+                egui::Shape::Vec(v) => walk.extend(v),
+                egui::Shape::Circle(c) if c.fill == egui::Color32::BLACK => {
+                    found.push((c.center, c.radius))
+                }
+                _ => {}
+            }
+        }
+        found
+    };
+    let names: Vec<String> = (1..=3)
+        .flat_map(|n| {
+            [
+                "Attack",
+                "Attack Tension",
+                "Decay",
+                "Decay Tension",
+                "Sustain",
+                "Release",
+            ]
+            .into_iter()
+            .chain(["Release Tension"])
+            .map(move |p| format!("Osc {n} {p}"))
+        })
+        .collect();
+    // (label, parameter, grabbing the face's lower rim: the time knob, not its tension)
+    let knobs = [
+        (&atk, "Attack", true),
+        (&atk, "Attack Tension", false),
+        (&dec, "Decay", true),
+        (&dec, "Decay Tension", false),
+        (&sus, "Sustain", false),
+        (&rel, "Release", true),
+        (&rel, "Release Tension", false),
+    ];
+    for (row, n) in (1..=3).enumerate() {
+        for (labels, param, rim) in knobs {
+            let label = labels[row];
+            // The biggest black face under the label, in its column.
+            let (centre, _) = circles
+                .iter()
+                .copied()
+                .filter(|(c, _)| (c.x - label.center().x).abs() < 1.0 && c.y > label.bottom())
+                .min_by(|a, b| a.0.y.total_cmp(&b.0.y).then(b.1.total_cmp(&a.1)))
+                .expect("a knob under its label");
+            let name = format!("Osc {n} {param}");
+            let control = h.control(&name);
+            let up = control.value.get() < (control.min() + control.max()) / 2.0;
+            let from = centre
+                + egui::vec2(
+                    0.0,
+                    if rim {
+                        KnobSize::L.px() / 2.0 - 2.0
+                    } else {
+                        0.0
+                    },
+                );
+            let before: Vec<f32> = names.iter().map(|p| h.control(p).value.get()).collect();
+            h.drag(from, from + egui::vec2(0.0, if up { -30.0 } else { 30.0 }));
+            let changed: Vec<&String> = names
+                .iter()
+                .zip(&before)
+                .filter(|(p, b)| h.control(p).value.get() != **b)
+                .map(|(p, _)| p)
+                .collect();
+            assert_eq!(changed, [&name], "a drag on row {n}'s {param} knob");
+            let controls = &h.handle.controls;
+            assert!(h.undo.undo(controls, None), "{name}: one step");
+            assert_eq!(
+                h.control(&name).value.get(),
+                before[names.iter().position(|p| *p == name).unwrap()]
+            );
+        }
+    }
 }

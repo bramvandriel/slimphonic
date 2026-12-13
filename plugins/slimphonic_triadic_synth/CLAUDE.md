@@ -233,7 +233,9 @@ Preset management"). The design, from its record (plan A and later):
   Filter pane's LFO row reads "Filter LFO", as its params' module does;
   the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
-  since presets store them by name.
+  since presets store them by name. Each Osc row carries its own envelope (no Hold) as a 2x2 grid
+  of knobs (atk, dec / sus, rel; tensions nested in the times) between the pitch knobs and the
+  Mod/Unison section (`envelope_grid`); it fits the row's height, so the panel is 75 pt wider.
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a
