@@ -48,6 +48,7 @@ Letters are chronological. **Done** (`plans/done/`):
   Since 2026-11-23 the graph splits into Mid and Side halves (heading pills, a full graph each,
   per-lane curve, spectra and tokens) whenever a Channel or Mid/Side Gain base leaves Stereo/0
   (`parametric_eq_ui/split_tests.rs`; `SpectrumTap::copy_latest_mid_side` feeds the Side lane).
+  The per-band Channel knob left the panel on 2026-12-13 for four layout pills (the param stays: Generic tab, automation).
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
   interpolation, AHDSR with the same tension curve as the Triadic
   Synth's) and

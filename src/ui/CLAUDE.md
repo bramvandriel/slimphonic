@@ -67,7 +67,7 @@ Paths are relative to `src/`.
 | `ui/mod.rs` | The `ui` module root: declares each panel's submodule. |
 | `ui/pace.rs` | The one repaint pace: `keep_moving(ctx, Pace::Motion or Live)` asks for the next frame of what moves (60 a second, 20 under high audio load, `audio_load`), `repaint_delay_for` adds egui's predicted frame back to a wait; no loop calls `request_repaint()`. |
 | `ui/panel_probe.rs` | What bundled panels measure themselves with: synthetic control lists, throwaway effect slots, headless sizing, `PerScale` (a measured size kept per display scale; `measure` adds the safety margin, `SafetyMargin::with_margin` is its one home). |
-| `ui/parametric_eq_ui.rs` | The Parametric EQ's panel: response graph with a draggable token per band, readout, Output Gain. |
+| `ui/parametric_eq_ui.rs` | The Parametric EQ's panel: response graph with a draggable token per band, readout, Output Gain; the four layout pills on top (`LAYOUTS`: a pick resets the seven bands, the Channel param has no knob). |
 | `ui/piano_ui.rs` | The Slim Piano's panel (`BundledInstrumentKind::Piano`, found by plugin id however the plugin was loaded): the Grand / Upright / Electric pills (their tooltips carry the set's credit and licence, the Upright's both sources and CC0) one weak credit line, six knobs in row one and, only while the sound is Electric, Tremolo / Chorus / Drive in row two under the first three columns (no preset bar); a failed set load (the plugin's last `clap.log` error, `plugin_log::last_error_of`) shows one line in place of the knobs; `PianoView` in (`piano_view`), `PianoAction::SetSound` out; the window is one fixed size for all three sounds (two knob rows); in full: `docs/ui-layout.md`, "The Piano's panel". |
 | `ui/piano_ui/tests.rs` | Test-only: the Piano panel headless: the view's texts, the electric knobs, the three pills and the selector's one action, the failure line, the one window size, the size sent once per switch. |
 | `ui/point_menu.rs` | The menu on a free-drawn curve point ("Set value…" through a `ValueAxis`, "Delete" on interior points), shared by `edit_curve_points` and the automation lane gestures. |
@@ -235,7 +235,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/effects_ui_tests.rs` | Test-only: undo events from the effects pane, and a pane knob's drag as one main-window undo step. |
 | `ui/effects_ui/native_gui_service_tests.rs` | Test-only: the native GUI service. |
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
-| `ui/parametric_eq_ui/channel_tests.rs` | Test-only: the EQ's Channel and Mid/Side Gain knobs sit beside Type and Out, and the split-graph rule. |
+| `ui/parametric_eq_ui/channel_tests.rs` | Test-only: the EQ's layout pills (each pick's bands, one undo step, the lit pill, one line) and Mid/Side Gain knobs beside Out, and the split-graph rule. |
 | `ui/parametric_eq_ui/heard_tests.rs` | Test-only: the EQ draws a band's heard value while an Add/Multiply lane is current, falls back to the set value after, and a token drag edits from the base. |
 | `ui/parametric_eq_ui/heatmap_tests.rs` | Test-only: the EQ heatmap's image is rebuilt per row, not per frame, and a removed slot frees it. |
 | `ui/parametric_eq_ui/lane.rs` | One graph of the EQ panel (`Lane`: the single graph, the Mid half or the Side half; `GraphLane`: its bands, gain and analyzer data). |

@@ -21,8 +21,8 @@ use super::panel_probe::{probe_controls_from, PerScale};
 use super::widgets::db_format;
 use super::widgets::{
     button_pill, drag_axis_value, heat_color, knob_column, knob_control_ui,
-    knob_control_ui_in_range, labeled_knob_control_sized, pill_width_padded, widget_state_scope,
-    KnobFormat, KnobSize, WidgetState,
+    knob_control_ui_in_range, labeled_knob_control_sized, pill_width_padded, pill_width_tight,
+    widget_state_scope, KnobFormat, KnobSize, WidgetState, BLOCK_GAP,
 };
 use crate::spectrum::{BandAnalysis, SPECTRUM_LOW_FFT_SIZE};
 
@@ -42,8 +42,6 @@ const BAND_KNOB_WIDTH_FACTOR: f32 = 1.3;
 /// Column width for the Type and Slope knobs, whose titles are the
 /// current setting ("High Shelf", "-48 dB/oct").
 const NAMED_KNOB_WIDTH_FACTOR: f32 = 2.6;
-/// Column width for the Channel knob ("Channel" over "Stereo", measured).
-const CHANNEL_KNOB_WIDTH_FACTOR: f32 = 2.0;
 /// `KnobFormat::StepLabels` tables for the Type knob (indexed by the
 /// param value: 0 = Off, then `FILTER_KIND_ORDER`) and the Slope knob
 /// (indexed by stage count, so index 0 is never shown).
@@ -57,8 +55,6 @@ const TYPE_LABELS: [&str; 8] = [
     "Low Shelf",
     "High Shelf",
 ];
-/// The Channel knob's steps (the parameter's values 0, 1, 2).
-const CHANNEL_LABELS: [&str; 3] = ["Stereo", "Mid", "Side"];
 const SLOPE_LABELS: [&str; 5] = ["", "-12 dB/oct", "-24 dB/oct", "-36 dB/oct", "-48 dB/oct"];
 
 pub(in crate::ui) const FREQ_MIN_HZ: f32 = 20.0;
@@ -899,6 +895,8 @@ pub(crate) fn draw_panel(
         .memory(|m| m.data.get_temp(selected_band_id(slot_id)))
         .unwrap_or(0);
 
+    draw_layout_pills(ui, controls);
+
     // --- spectrum analyzer: I/O monitor + display-mode selectors, then the analysis ---
     let split = graph_is_split(controls);
     if spectrum_tap.is_some() {
@@ -962,6 +960,127 @@ pub(crate) fn draw_panel(
     draw_band_readout(ui, slot_id, controls, selected, bands[selected]);
     ui.add_space(6.0);
     ui.cursor().top() - top
+}
+
+/// How a layout differs from the plugin's default band: a kind ready on the band (switched on
+/// or off) at a frequency, with that kind's default Q and slope. An Off band keeps no kind in
+/// its Type; the kind is only implied by its Freq, Q and Slope, which the Type menu leaves.
+#[derive(Clone, Copy)]
+struct Swap(FilterKind, bool, f32);
+
+const MID: f32 = 1.0;
+const SIDE: f32 = 2.0;
+const HIGH_PASS_OFF: Option<Swap> = Some(Swap(FilterKind::HighPass, false, 100.0));
+const LOW_PASS_OFF: Option<Swap> = Some(Swap(FilterKind::LowPass, false, 20_000.0));
+const AIR_SHELF: Option<Swap> = Some(Swap(FilterKind::HighShelf, true, 10_000.0));
+const PRESENCE_BELL: Option<Swap> = Some(Swap(FilterKind::Peaking, true, 3_000.0));
+const MID_BELL: Option<Swap> = Some(Swap(FilterKind::Peaking, true, 1_000.0));
+
+type Layout = (&'static str, [f32; BAND_COUNT], [Option<Swap>; BAND_COUNT]);
+
+/// The layout pills (Bram, 2026-12-13): label, each band's Channel value, and its difference
+/// from the plugin's default layout, which is the first.
+const LAYOUTS: [Layout; 4] = [
+    ("Stereo", [0.0; BAND_COUNT], [None; BAND_COUNT]),
+    (
+        "Mid/side A",
+        [MID, MID, MID, MID, MID, SIDE, SIDE],
+        [
+            None,
+            None,
+            None,
+            None,
+            LOW_PASS_OFF,
+            HIGH_PASS_OFF,
+            AIR_SHELF,
+        ],
+    ),
+    (
+        "Mid/side B",
+        [MID, MID, MID, MID, SIDE, SIDE, SIDE],
+        [
+            None,
+            None,
+            MID_BELL,
+            LOW_PASS_OFF,
+            HIGH_PASS_OFF,
+            PRESENCE_BELL,
+            AIR_SHELF,
+        ],
+    ),
+    (
+        "Stereo + Side",
+        [0.0, 0.0, 0.0, 0.0, 0.0, SIDE, SIDE],
+        [None, None, None, None, None, HIGH_PASS_OFF, AIR_SHELF],
+    ),
+];
+
+/// Resets all seven bands to `LAYOUTS[layout]` (Output, Mid and Side Gain stay).
+fn apply_layout(controls: &[EffectControl], layout: usize) {
+    let (_, channels, swaps) = LAYOUTS[layout];
+    for band in 0..BAND_COUNT {
+        let default = |slot| band_control(controls, band, slot).default();
+        let [kind, freq, q, slope] = match swaps[band] {
+            None => [SLOT_TYPE, SLOT_FREQ, SLOT_Q, SLOT_SLOPE].map(default),
+            Some(Swap(kind, on, hz)) => {
+                let ty = if on {
+                    BandType::Filter(kind)
+                } else {
+                    BandType::Off
+                };
+                let slope = if BandType::Filter(kind).uses_slope() {
+                    2.0
+                } else {
+                    1.0
+                };
+                [ty.to_param_value(), hz, biquad::eq_default_q(kind), slope]
+            }
+        };
+        let values = [
+            (SLOT_TYPE, kind),
+            (SLOT_FREQ, freq),
+            (SLOT_GAIN, 0.0),
+            (SLOT_Q, q),
+            (SLOT_SLOPE, slope),
+            (SLOT_CHANNEL, channels[band]),
+        ];
+        for (slot, value) in values {
+            crate::parameters::apply_user_edit(band_control(controls, band, slot), value);
+        }
+    }
+}
+
+/// The layout whose Channel values the bands hold now; none after the Generic tab or
+/// automation set another pattern.
+fn lit_layout(controls: &[EffectControl]) -> Option<usize> {
+    let current: [f32; BAND_COUNT] = std::array::from_fn(|band| {
+        band_control(controls, band, SLOT_CHANNEL)
+            .value
+            .get()
+            .round()
+    });
+    LAYOUTS
+        .iter()
+        .position(|(_, channels, _)| *channels == current)
+}
+
+/// The row of layout pills on top of the panel.
+fn draw_layout_pills(ui: &mut egui::Ui, controls: &[EffectControl]) {
+    let lit = lit_layout(controls);
+    let labels = LAYOUTS.map(|(label, ..)| label);
+    let width = pill_width_tight(ui, &labels);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = BLOCK_GAP;
+        ui.add_space(8.0);
+        for (i, (label, ..)) in LAYOUTS.iter().enumerate() {
+            let pill = button_pill(ui, label, lit == Some(i), width)
+                .on_hover_text(texts::text("eq.layout"));
+            if pill.clicked() {
+                apply_layout(controls, i);
+            }
+        }
+    });
 }
 
 /// How often the panel and the effects row's face ask for a repaint while the analyzer runs.
@@ -1672,7 +1791,7 @@ fn band_label_column(ui: &mut egui::Ui, band: usize, kind: BandType) {
 }
 
 /// The selected band's control row: "Band N", a Type knob whose title
-/// is the current type, a Channel knob (Stereo, Mid, Side), a Slope knob (Low/High Pass only, its column
+/// is the current type, a Slope knob (Low/High Pass only, its column
 /// kept so the row doesn't reflow) titled with the current slope, then
 /// Freq/Gain/Q, then Mid and Side Gain and the plugin's Output Gain ("Out") on the far right.
 /// Every knob reads its control each frame, so a token drag on the graph
@@ -1711,19 +1830,6 @@ fn draw_band_readout(
             if type_resp.changed() && new_kind != values.kind {
                 reseed_q_after_type_change(controls, band, values.kind, new_kind);
             }
-
-            // Always live, whatever the Type: an Off band's Channel still splits the graph
-            // (`graph_is_split`), so it must stay the way back.
-            labeled_column(ui, "Channel", CHANNEL_KNOB_WIDTH_FACTOR, |ui| {
-                knob_control_ui(
-                    ui,
-                    egui::Id::new(("eq_band_channel", band)),
-                    band_control(controls, band, SLOT_CHANNEL),
-                    KnobSize::L,
-                    KnobFormat::StepLabels(&CHANNEL_LABELS),
-                )
-            })
-            .on_hover_text(texts::text("eq.channel"));
 
             let slope_control = band_control(controls, band, SLOT_SLOPE);
             let slope_label = SLOPE_LABELS[values.slope_stages.min(SLOPE_LABELS.len() - 1)];
@@ -2274,7 +2380,7 @@ mod polish_tests {
     fn no_knob_moves_when_the_type_turns() {
         let at = |kind| {
             let shapes = readout_shapes(kind);
-            ["Type", "Channel", "Freq", "Gain", "Q", "Mid", "Side", "Out"].map(|t| {
+            ["Type", "Freq", "Gain", "Q", "Mid", "Side", "Out"].map(|t| {
                 text_rect(&shapes, t)
                     .unwrap_or_else(|| panic!("{t}"))
                     .center()
@@ -2348,7 +2454,12 @@ mod taper_tests {
                 },
             );
         }
-        for control in &controls {
+        // A band's Channel is set by the layout pills, not by a knob.
+        let knobs = controls
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % SLOTS_PER_BAND != SLOT_CHANNEL || *i >= PARAM_OUTPUT_GAIN_INDEX);
+        for (_, control) in knobs {
             assert!(
                 control.range.declared_taper().is_some(),
                 "'{}': every control is a knob, and every knob declares its taper",

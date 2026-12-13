@@ -1,4 +1,4 @@
-//! The Channel knob, the Mid and Side Gain knobs, and the rule that splits the graph.
+//! The layout pills, the Mid and Side Gain knobs, and the rule that splits the graph.
 
 use super::*;
 
@@ -46,48 +46,6 @@ fn knob_under(shapes: &[egui::Shape], label: &str) -> egui::Pos2 {
     )
 }
 
-/// The wheel turned `points` over `at` in `band`'s row.
-fn wheel(
-    ctx: &egui::Context,
-    controls: &[EffectControl],
-    band: usize,
-    at: egui::Pos2,
-    points: f32,
-) {
-    row_frame(ctx, controls, band, vec![egui::Event::PointerMoved(at)]);
-    row_frame(
-        ctx,
-        controls,
-        band,
-        vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, points),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-        }],
-    );
-}
-
-#[test]
-fn each_band_has_a_channel_control_beside_type() {
-    let ctx = crate::fonts::context();
-    let controls = probe_controls();
-    for band in 0..BAND_COUNT {
-        let shapes = row_frame(&ctx, &controls, band, vec![]);
-        let ty = text_rect(&shapes, "Type").expect("Type");
-        let channel = text_rect(&shapes, "Channel").expect("Channel");
-        let slope = text_rect(&shapes, "Slope");
-        assert!((ty.top() - channel.top()).abs() < 1.0, "band {band}");
-        assert!(
-            channel.left() > ty.right(),
-            "band {band}: beside, to Type's right"
-        );
-        if let Some(slope) = slope {
-            assert!(channel.right() < slope.left(), "band {band}");
-        }
-    }
-}
-
 #[test]
 fn mid_and_side_gain_sit_beside_output_gain() {
     let ctx = crate::fonts::context();
@@ -116,39 +74,6 @@ fn mid_and_side_gain_sit_beside_output_gain() {
         readouts.iter().all(|r| (r - readouts[0]).abs() < 1.0),
         "{readouts:?}"
     );
-}
-
-#[test]
-fn the_channel_control_selects_stereo_mid_side() {
-    let ctx = crate::fonts::context();
-    let controls = probe_controls();
-    let channel = band_control(&controls, 1, SLOT_CHANNEL);
-    let at = knob_under(&row_frame(&ctx, &controls, 1, vec![]), "Channel");
-    let mut seen = vec![channel.value.get()];
-    for _ in 0..2 {
-        wheel(&ctx, &controls, 1, at, 500.0);
-        seen.push(channel.value.get());
-    }
-    assert_eq!(seen, [0.0, 1.0, 2.0]);
-    wheel(&ctx, &controls, 1, at, -500.0);
-    assert_eq!(channel.value.get(), 1.0);
-}
-
-#[test]
-fn an_off_bands_channel_can_be_turned_and_un_splits_the_graph() {
-    let ctx = crate::fonts::context();
-    let controls = probe_controls();
-    // Band 1 is Off in the probe: its Channel still splits the graph, so it must still turn.
-    let channel = band_control(&controls, 0, SLOT_CHANNEL);
-    channel.value.set(2.0);
-    assert!(graph_is_split(&controls));
-    let at = knob_under(&row_frame(&ctx, &controls, 0, vec![]), "Channel");
-    wheel(&ctx, &controls, 0, at, 500.0);
-    assert_eq!(channel.value.get(), 2.0, "already at the last step");
-    wheel(&ctx, &controls, 0, at, -500.0);
-    wheel(&ctx, &controls, 0, at, -500.0);
-    assert_eq!(channel.value.get(), 0.0);
-    assert!(!graph_is_split(&controls));
 }
 
 #[test]
@@ -250,4 +175,129 @@ fn automation_moving_a_channel_does_not_flip_the_rule_mid_pass() {
     // Only the base value counts: a user edit of the base flips it.
     channel.value.set(2.0);
     assert!(graph_is_split(&controls));
+}
+
+type Band = (f32, f32, f32);
+
+/// Per band (Type value, Freq, Channel) after each pill, written from Bram's table of
+/// 2026-12-13: Type 0 Off, 5 Peaking, 7 High Shelf.
+#[rustfmt::skip]
+const LAYOUT_TABLE: [(&str, [Band; BAND_COUNT]); 4] = [
+    ("Stereo", [(0., 20., 0.), (5., 150., 0.), (5., 350., 0.), (5., 1000., 0.), (5., 3000., 0.), (7., 5000., 0.), (0., 20000., 0.)]),
+    ("Mid/side A", [(0., 20., 1.), (5., 150., 1.), (5., 350., 1.), (5., 1000., 1.), (0., 20000., 1.), (0., 100., 2.), (7., 10000., 2.)]),
+    ("Mid/side B", [(0., 20., 1.), (5., 150., 1.), (5., 1000., 1.), (0., 20000., 1.), (0., 100., 2.), (5., 3000., 2.), (7., 10000., 2.)]),
+    ("Stereo + Side", [(0., 20., 0.), (5., 150., 0.), (5., 350., 0.), (5., 1000., 0.), (5., 3000., 0.), (0., 100., 2.), (7., 10000., 2.)]),
+];
+
+/// One frame of the whole panel; the shapes of it.
+fn panel_frame(
+    ctx: &egui::Context,
+    controls: &[EffectControl],
+    events: Vec<egui::Event>,
+) -> Vec<egui::epaint::ClippedShape> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    crate::headless_frame::run_frame(ctx, input, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            ui.set_width(PANEL_WIDTH);
+            draw_panel(ui, 0, controls, 48_000, None);
+        });
+    })
+    .shapes
+}
+
+/// A click on the pill `label`, one undo gesture.
+fn click_pill(
+    ctx: &egui::Context,
+    controls: &[EffectControl],
+    undo: &mut crate::param_undo::ParamUndo,
+    label: &str,
+) {
+    let at = crate::ui::panel_probe::find_text(&panel_frame(ctx, controls, vec![]), label)
+        .unwrap_or_else(|| panic!("the '{label}' pill"))
+        .center();
+    crate::ui::panel_probe::drag_through_undo(controls, undo, (at, egui::Vec2::ZERO), |events| {
+        panel_frame(ctx, controls, events);
+        egui::Rect::NOTHING
+    });
+}
+
+fn bound_undo(controls: &[EffectControl]) -> crate::param_undo::ParamUndo {
+    let mut undo = crate::param_undo::ParamUndo::default();
+    undo.bind(controls);
+    undo
+}
+
+fn all_values(controls: &[EffectControl]) -> Vec<f32> {
+    controls.iter().map(|c| c.value.get()).collect()
+}
+
+#[test]
+fn each_layout_pill_resets_the_bands_to_its_table_and_lights_alone() {
+    let ctx = crate::fonts::context();
+    let controls = probe_controls();
+    let mut undo = bound_undo(&controls);
+    // Each pick starts from the previous layout: a full reset, not a patch.
+    for (i, (label, bands)) in LAYOUT_TABLE.iter().enumerate() {
+        click_pill(&ctx, &controls, &mut undo, label);
+        for (band, want) in bands.iter().enumerate() {
+            let got = [SLOT_TYPE, SLOT_FREQ, SLOT_CHANNEL]
+                .map(|slot| band_control(&controls, band, slot).value.get());
+            assert_eq!(got, [want.0, want.1, want.2], "{label}, band {}", band + 1);
+            assert_eq!(read_band(&controls, band).gain_db, 0.0, "{label}");
+        }
+        assert_eq!(lit_layout(&controls), Some(i), "{label}");
+    }
+}
+
+#[test]
+fn a_layout_click_after_edits_resets_them_and_one_undo_restores_them() {
+    let ctx = crate::fonts::context();
+    let controls = probe_controls();
+    band_control(&controls, 1, SLOT_GAIN).value.set(5.0);
+    band_control(&controls, 1, SLOT_FREQ).value.set(400.0);
+    let edited = all_values(&controls);
+    let mut undo = bound_undo(&controls);
+    click_pill(&ctx, &controls, &mut undo, "Mid/side A");
+    assert_eq!(band_control(&controls, 1, SLOT_GAIN).value.get(), 0.0);
+    assert_eq!(band_control(&controls, 1, SLOT_FREQ).value.get(), 150.0);
+    assert!(undo.undo(&controls, None));
+    assert_eq!(all_values(&controls), edited);
+}
+
+#[test]
+fn the_stereo_layout_on_a_fresh_eq_changes_no_parameter() {
+    let ctx = crate::fonts::context();
+    let controls = probe_controls();
+    let fresh = all_values(&controls);
+    click_pill(&ctx, &controls, &mut bound_undo(&controls), "Stereo");
+    assert_eq!(all_values(&controls), fresh);
+}
+
+#[test]
+fn a_channel_pattern_no_layout_has_lights_no_pill() {
+    let controls = probe_controls();
+    assert_eq!(lit_layout(&controls), Some(0));
+    set_channel(&controls, 3, 1.0);
+    assert_eq!(lit_layout(&controls), None);
+}
+
+#[test]
+fn the_layout_pills_share_one_line_and_fit_the_panel() {
+    let ctx = crate::fonts::context();
+    let shapes = panel_frame(&ctx, &probe_controls(), vec![]);
+    let rects = LAYOUT_TABLE.map(|(label, _)| {
+        crate::ui::panel_probe::find_text(&shapes, label).unwrap_or_else(|| panic!("{label}"))
+    });
+    for pair in rects.windows(2) {
+        assert!((pair[0].center().y - pair[1].center().y).abs() < 0.5);
+        assert!(pair[0].right() < pair[1].left());
+    }
+    assert!(rects[3].right() < PANEL_WIDTH, "{:?}", rects[3]);
 }

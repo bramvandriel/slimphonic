@@ -678,7 +678,7 @@
     "incomplete": "incomplete since Reset"
   },
   "eq": {
-    "channel": "Stereo: both sides. Mid: only the centre. Side: only the stereo difference.",
+    "layout": "A starting layout for the seven bands: picking one resets them. Mid/side shares the bands between centre (Mid) and sides (Side).",
     "mid_gain": "Level of what left and right share.",
     "side_gain": "Level of the difference between left and right: the stereo width."
   },
