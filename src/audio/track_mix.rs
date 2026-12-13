@@ -1208,17 +1208,18 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // `ctx.compensation[i]` so it lines up with the slowest path.
     // `read_int(1)` is the sample just written, so `n + 1` delays by
     // exactly `n`; a longer delay clamps to the line's capacity.
-    if out_channels >= 2 {
-        if let (Ok(mut delay_l), Ok(mut delay_r)) = (
-            track.compensation_delay_l.try_lock_ignore_poison(),
-            track.compensation_delay_r.try_lock_ignore_poison(),
-        ) {
-            let comp = (ctx.compensation[i] as usize).saturating_add(1);
-            for frame in 0..(track_scratch.len() / out_channels) {
-                let base = frame * out_channels;
-                delay_l.write(track_scratch[base]);
+    // A mono output has only the left line.
+    if let (Ok(mut delay_l), Ok(mut delay_r)) = (
+        track.compensation_delay_l.try_lock_ignore_poison(),
+        track.compensation_delay_r.try_lock_ignore_poison(),
+    ) {
+        let comp = (ctx.compensation[i] as usize).saturating_add(1);
+        for frame in 0..(track_scratch.len() / out_channels) {
+            let base = frame * out_channels;
+            delay_l.write(track_scratch[base]);
+            track_scratch[base] = delay_l.read_int(comp);
+            if out_channels >= 2 {
                 delay_r.write(track_scratch[base + 1]);
-                track_scratch[base] = delay_l.read_int(comp);
                 track_scratch[base + 1] = delay_r.read_int(comp);
             }
         }

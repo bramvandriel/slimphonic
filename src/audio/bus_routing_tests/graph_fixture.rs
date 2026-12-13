@@ -370,15 +370,16 @@ const BLOCKS: usize = 16;
 /// from the engine; a change here means the mix is no longer bit-identical.
 /// Re-recorded when a track that had not rendered this block (a sidechain
 /// cycle the fixture builds, a muted source) began to read as silence
-/// instead of its last block.
+/// instead of its last block; the mono rows again when a mono output began to be
+/// latency-compensated (the stereo and four-channel rows did not move).
 const GOLDEN: [(usize, usize, u64); 9] = [
-    (64, 1, 0x094c2d79d787cc62),
+    (64, 1, 0xb8c3cf0cb94b2236),
     (64, 2, 0x8d60978313733419),
     (64, 4, 0x52acf1e39ffea078),
-    (256, 1, 0x24ebd94f2ac515e8),
+    (256, 1, 0x90198b6fafd7193c),
     (256, 2, 0xda3c7b8ff773d4c5),
     (256, 4, 0xb18d7e751488d5fb),
-    (3000, 1, 0x4297aac78707d05e),
+    (3000, 1, 0xafd0c365856ea518),
     (3000, 2, 0xc021f71a173b6942),
     (3000, 4, 0x0cbee67f14385b92),
 ];

@@ -314,14 +314,11 @@ fn a_track_with_zuiver_precise_and_one_with_the_reverb_reach_master_aligned() {
     }
 }
 
-/// Characterises today's behaviour, not wanted behaviour: `track_mix.rs` applies the
-/// compensation only on two or more output channels, so on a mono device the fast track is
-/// not held back for the slow one.
+/// On a one-channel output the fast track is held back for the slow one, as on stereo.
 #[test]
-fn on_a_mono_output_the_fast_track_is_not_held_back_for_the_slow_one() {
+fn on_a_mono_output_the_fast_track_arrives_with_the_slow_one() {
     let (slow, fast, held) = slow_and_fast_arrivals(false, 1);
-    eprintln!("mono: slow {slow}, fast {fast}, held {held}");
-    assert_eq!((slow, fast), (held, 0));
+    assert_eq!((slow, fast), (held, held));
 }
 
 /// The real Zuiver on track 1 (muted: only its latency counts), the real Wummsgeber (Sync, one
@@ -432,14 +429,9 @@ fn a_track_linked_from_a_latent_one_keeps_its_arrival_and_its_pump_on_the_beat()
             let (pump, held) = linked_song(Some(make()), link, Heard::Pump);
             (arrivals, dip(&pump, held), held)
         };
-        let (reference, ref_dip, held) = measure(Link::Nothing);
-        eprintln!(
-            "{label} {:?}: arrivals {reference:?}, dip {ref_dip}, held {held}",
-            Link::Nothing
-        );
+        let (reference, ref_dip, _) = measure(Link::Nothing);
         for link in [Link::Rope, Link::RopeAndPick] {
             let (arrivals, at, _) = measure(link);
-            eprintln!("{label} {link:?}: arrivals {arrivals:?}, dip {at}, held {held}");
             if (arrivals, at) != (reference, ref_dip) {
                 moved.push(format!("{label} {link:?}: {arrivals:?}, dip {at}"));
             }

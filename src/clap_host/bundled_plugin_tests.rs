@@ -779,23 +779,24 @@ mod wummsgeber_hosting_tests {
         engine.gain_linear_at_phase(phase)
     }
 
+    /// Full depth at the cycle start, a straight rise to unity by 70 %, back down at the very end
+    /// (the ends share one level).
+    const SHAPE: [(f32, f32, f32); 4] = [
+        (0.0, 0.0, 0.0),
+        (0.7, 100.0, 0.0),
+        (0.99, 100.0, 0.0),
+        (1.0, 0.0, 0.0),
+    ];
+
     /// The ducking envelope must follow song position and repeat every
     /// cycle.
     #[test]
     fn envelope_follows_song_position_and_repeats_every_cycle() {
         let (mut effect, controls) = hosted();
-        // Full depth at the cycle start, a straight rise to unity by 70 %,
-        // back down at the very end (the ends share one level).
-        let shape = [
-            (0.0, 0.0, 0.0),
-            (0.7, 100.0, 0.0),
-            (0.99, 100.0, 0.0),
-            (1.0, 0.0, 0.0),
-        ];
-        set_shape(&controls, &shape);
+        set_shape(&controls, &SHAPE);
         let mut read = |start: f64| {
             let (gain, phase) = gain_at(&mut effect, start);
-            let expected = expected_gain(&shape, phase);
+            let expected = expected_gain(&SHAPE, phase);
             assert!(
                 (gain - expected).abs() < 0.01,
                 "phase {phase}: gain {gain}, expected {expected}"
@@ -856,26 +857,13 @@ mod wummsgeber_hosting_tests {
     #[test]
     fn the_gain_follows_the_song_position_from_a_stop_and_after_another() {
         let (mut effect, controls) = hosted();
-        let shape = [
-            (0.0, 0.0, 0.0),
-            (0.7, 100.0, 0.0),
-            (0.99, 100.0, 0.0),
-            (1.0, 0.0, 0.0),
-        ];
-        set_shape(&controls, &shape);
-        let stopped = |effect: &mut Box<dyn Effect>| {
-            effect.set_transport(&crate::instrument::TransportInfo::default(), 0);
-            let mut block = vec![1.0f32; 512 * 2];
-            effect.process(&mut block, 2, 48_000);
-            block[READ_FRAME * 2]
-        };
+        set_shape(&controls, &SHAPE);
         let mut gains = Vec::new();
         for start in [0.37, 2.81] {
-            eprintln!("stopped: gain {}", stopped(&mut effect));
+            effect.set_transport(&crate::instrument::TransportInfo::default(), 0);
+            effect.process(&mut vec![1.0f32; 512 * 2], 2, 48_000);
             let (gain, phase) = gain_at(&mut effect, start);
-            let expected = expected_gain(&shape, phase);
-            eprintln!("from {start}: gain {gain}, expected {expected}");
-            gains.push((gain - expected).abs());
+            gains.push((gain - expected_gain(&SHAPE, phase)).abs());
         }
         assert!(gains.iter().all(|d| *d < 0.01), "{gains:?}");
     }
