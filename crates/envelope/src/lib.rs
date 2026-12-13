@@ -75,8 +75,13 @@ pub fn decay_stage_secs(p: &AdsrParams) -> f32 {
 /// under the -78 dB floor counts as the floor).
 #[inline]
 pub fn decay_level(u: f32, p: &AdsrParams) -> f32 {
+    decay_level_with(u, p, curve_exponent(p.decay_tension))
+}
+
+#[inline]
+fn decay_level_with(u: f32, p: &AdsrParams, exponent: f32) -> f32 {
     let sustain = p.sustain_level.clamp(0.0, 1.0);
-    let shaped = envelope_curve(u, p.decay_tension);
+    let shaped = curve(u, p.decay_tension, exponent);
     match p.fall {
         Fall::Linear => 1.0 - shaped * (1.0 - sustain),
         Fall::Exponential => {
@@ -119,7 +124,12 @@ pub fn stage_secs_to_sfz_decay(stage_secs: f32, sustain: f32, tension: f32) -> f
 /// `u` in `0..=1`; it ends at `u == 1` either way.
 #[inline]
 pub fn release_factor(u: f32, p: &AdsrParams) -> f32 {
-    let shaped = envelope_curve(u, p.release_tension);
+    release_factor_with(u, p, curve_exponent(p.release_tension))
+}
+
+#[inline]
+fn release_factor_with(u: f32, p: &AdsrParams, exponent: f32) -> f32 {
+    let shaped = curve(u, p.release_tension, exponent);
     match p.fall {
         Fall::Linear => 1.0 - shaped,
         Fall::Exponential => (-EXP_DEPTH * shaped).exp(),
@@ -155,9 +165,49 @@ pub const MAX_TENSION: f32 = 1.5;
 /// `t == 0` (heard and seen as a hard corner at the start of a stage).
 #[inline]
 pub fn envelope_curve(t: f32, tension: f32) -> f32 {
+    curve(t, tension, curve_exponent(tension))
+}
+
+/// `k = 2^(3|tension|)` of a stage's tension; exactly 1 at tension 0.
+#[inline]
+fn curve_exponent(tension: f32) -> f32 {
+    if tension == 0.0 {
+        return 1.0;
+    }
+    2f32.powf(tension.clamp(-MAX_TENSION, MAX_TENSION).abs() * 3.0)
+}
+
+/// The curve exponents of the three curved stages, worked out once per
+/// block by [`AdsrParams::exponents`] for [`Envelope::advance_with`].
+#[derive(Clone, Copy, Debug)]
+pub struct CurveExponents {
+    attack: f32,
+    decay: f32,
+    release: f32,
+}
+
+impl AdsrParams {
+    /// For a caller that advances several envelopes per sample on the
+    /// same params: compute this once per block, not per envelope.
+    pub fn exponents(&self) -> CurveExponents {
+        CurveExponents {
+            attack: curve_exponent(self.attack_tension),
+            decay: curve_exponent(self.decay_tension),
+            release: curve_exponent(self.release_tension),
+        }
+    }
+}
+
+/// [`envelope_curve`] with the exponent given. Tension 0 (-0.0 too) takes
+/// the `>= 0` branch where `t.powf(1.0)` is exactly `t`; testing the
+/// exponent instead would change the bits of a tiny negative tension.
+#[inline]
+fn curve(t: f32, tension: f32, exponent: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
+    if tension == 0.0 {
+        return t;
+    }
     let tension = tension.clamp(-MAX_TENSION, MAX_TENSION);
-    let exponent = 2f32.powf(tension.abs() * 3.0);
     if tension >= 0.0 {
         t.powf(exponent)
     } else {
@@ -271,6 +321,12 @@ impl Envelope {
     /// Advances by `dt` seconds and returns the new level (0..1).
     #[inline]
     pub fn advance(&mut self, dt: f32, p: &AdsrParams) -> f32 {
+        self.advance_with(dt, p, &p.exponents())
+    }
+
+    /// [`Self::advance`] with `exps` (from `p.exponents()`) given.
+    #[inline]
+    pub fn advance_with(&mut self, dt: f32, p: &AdsrParams, exps: &CurveExponents) -> f32 {
         if self.delay_pending {
             self.delay_pending = false;
             if p.delay_secs > 0.0 && self.stage == Stage::Attack {
@@ -283,7 +339,7 @@ impl Envelope {
                 let release_s = falling_stage_secs(p.release_secs, p.fall);
                 self.elapsed += dt;
                 let t = (self.elapsed / release_s).min(1.0);
-                self.level = self.release_start_level * release_factor(t, p);
+                self.level = self.release_start_level * release_factor_with(t, p, exps.release);
                 let mut held_silent = false;
                 if self.held_stage != Stage::Idle {
                     let held = advance_held(
@@ -292,6 +348,7 @@ impl Envelope {
                         self.attack_from,
                         dt,
                         p,
+                        exps,
                     );
                     if held < self.level {
                         self.level = held;
@@ -305,8 +362,14 @@ impl Envelope {
                 }
             }
             _ => {
-                self.level =
-                    advance_held(&mut self.stage, &mut self.elapsed, self.attack_from, dt, p)
+                self.level = advance_held(
+                    &mut self.stage,
+                    &mut self.elapsed,
+                    self.attack_from,
+                    dt,
+                    p,
+                    exps,
+                )
             }
         }
         self.level
@@ -323,6 +386,7 @@ fn advance_held(
     attack_from: f32,
     dt: f32,
     p: &AdsrParams,
+    exps: &CurveExponents,
 ) -> f32 {
     match *stage {
         // Holds where the Attack will start from, so a retrigger's delay
@@ -339,7 +403,7 @@ fn advance_held(
             let attack_s = min_stage_secs(p.attack_secs);
             *elapsed += dt;
             let t = (*elapsed / attack_s).min(1.0);
-            let curve = envelope_curve(t, p.attack_tension);
+            let curve = curve(t, p.attack_tension, exps.attack);
             // From 0 (every plain trigger) exactly the curve, bit for bit.
             let level = if attack_from == 0.0 {
                 curve
@@ -364,7 +428,7 @@ fn advance_held(
             let decay_s = decay_stage_secs(p);
             *elapsed += dt;
             let t = (*elapsed / decay_s).min(1.0);
-            let level = decay_level(t, p);
+            let level = decay_level_with(t, p, exps.decay);
             if *elapsed >= decay_s {
                 *stage = Stage::Sustain;
                 *elapsed = 0.0;
@@ -886,6 +950,51 @@ mod tests {
         b.retrigger();
         for _ in 0..20_000 {
             assert_eq!(a.advance(DT, &p).to_bits(), b.advance(DT, &p).to_bits());
+        }
+    }
+
+    #[test]
+    fn the_curve_and_advance_with_keep_the_bits_of_the_plain_power_formula() {
+        let reference = |t: f32, tension: f32| {
+            let t = t.clamp(0.0, 1.0);
+            let tension = tension.clamp(-MAX_TENSION, MAX_TENSION);
+            let exponent = 2f32.powf(tension.abs() * 3.0);
+            if tension >= 0.0 {
+                t.powf(exponent)
+            } else {
+                1.0 - (1.0 - t).powf(exponent)
+            }
+        };
+        for tension in [0.0, -0.0, 1e-9, -1e-9, 0.3, -0.3, 1.0, -1.0] {
+            for i in 0..=40 {
+                let t = i as f32 / 40.0;
+                let (got, want) = (envelope_curve(t, tension), reference(t, tension));
+                assert_eq!(got.to_bits(), want.to_bits(), "t={t} tension={tension}");
+            }
+        }
+        for tension in [0.0, 0.4, -0.7] {
+            let p = AdsrParams {
+                attack_secs: 0.01,
+                decay_secs: 0.02,
+                release_secs: 0.03,
+                sustain_level: 0.5,
+                attack_tension: tension,
+                decay_tension: -tension,
+                release_tension: tension,
+                ..plucky()
+            };
+            let exps = p.exponents();
+            for release_at in [100, 700, 3000] {
+                let (mut a, mut b) = (Envelope::triggered(), Envelope::triggered());
+                for n in 0..6000 {
+                    if n == release_at {
+                        a.release();
+                        b.release();
+                    }
+                    let (plain, with) = (a.advance(DT, &p), b.advance_with(DT, &p, &exps));
+                    assert_eq!(plain.to_bits(), with.to_bits(), "n={n} tension={tension}");
+                }
+            }
         }
     }
 }

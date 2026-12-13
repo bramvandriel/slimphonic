@@ -279,7 +279,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `trigger` is bit for bit as before. `delay_secs` (SFZ's `ampeg_delay`,
   no widget shows it yet) waits before the Attack at the level the Attack
   starts from (silence, or a retrigger's level); at 0 the Delay stage is
-  never entered, bit for bit as before. A new instrument uses this.
+  never entered, bit for bit as before. A caller with several envelopes per voice computes
+  `AdsrParams::exponents` once per block and calls `Envelope::advance_with`; tension 0 costs no
+  `powf`. A new instrument uses this.
 - `fft` — hand-rolled radix-2 FFT (the Parametric EQ's spectrum analyzer,
   the spectrum analyzers).
 - `idf` / `sfz` — importers for two third-party drum-kit/instrument
