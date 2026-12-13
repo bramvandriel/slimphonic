@@ -88,26 +88,38 @@ impl SlimphonicApp {
     /// Every action key of the main window (`actions::ROWS`) and the keys that stay fixed
     /// (the tool keys, the arrows, Escape, A/B), once per frame.
     pub(crate) fn handle_fixed_keys(&mut self, ctx: &egui::Context) {
+        let mods = ctx.input(|i| i.modifiers);
+        let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
+        // The add-track popup answers Up / Down and Esc itself.
+        let add_popup = crate::ui::tracks::add_track_popup_open(ctx);
+        // Tab only moves the keyboard between the regions, whatever has focus; egui's own
+        // traversal would step into the rows.
+        if !add_popup && !mods.command && !mods.alt && pressed(egui::Key::Tab) {
+            self.browser_active = !self.browser_active;
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+                m.move_focus(egui::FocusDirection::None);
+            });
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let mods = ctx.input(|i| i.modifiers);
         let plain = !mods.command && !mods.shift && !mods.alt;
-        let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
         let key = |action| crate::actions::pressed(ctx, action);
         use crate::actions::Action;
-        // The add-track popup answers Up / Down and Esc itself.
-        let add_popup = crate::ui::tracks::add_track_popup_open(ctx);
-
         if let Some(tool) = crate::ui::widgets::EditTool::pressed(ctx) {
             self.tracks_view.tool = tool;
         }
 
-        // Tab and Shift+Tab move the keyboard between the two regions. egui turned the same key
-        // into "focus the next widget" before this frame ran; cancel that move.
-        if !add_popup && !mods.command && !mods.alt && pressed(egui::Key::Tab) {
-            self.browser_active = !self.browser_active;
-            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        if self.browser_active {
+            for (action, steps) in [(Action::BrowserTabPrev, -1), (Action::BrowserTabNext, 1)] {
+                if key(action) {
+                    self.left_tab = self.left_tab.stepped(steps);
+                }
+            }
         }
 
         // Project.
@@ -1102,6 +1114,117 @@ mod tests {
             assert_eq!(ctx.memory(|m| m.focused()), None);
             frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE, true);
         }
+    }
+
+    #[test]
+    fn ctrl_page_down_and_up_step_the_browser_tabs_only_while_it_has_the_keyboard() {
+        use crate::ui::LeftTab;
+        let (mut app, ctx) = app();
+        app.left_tab = LeftTab::Samples;
+        for (key, expected) in [
+            (egui::Key::PageDown, [1, 2, 3, 0]),
+            (egui::Key::PageUp, [3, 2, 1, 0]),
+        ] {
+            app.browser_active = true;
+            for at in expected {
+                press(&mut app, &ctx, key, CTRL);
+                assert_eq!(app.left_tab, LeftTab::ALL[at]);
+            }
+        }
+        app.browser_active = false;
+        press(&mut app, &ctx, egui::Key::PageDown, CTRL);
+        assert_eq!(app.left_tab, LeftTab::Samples);
+    }
+
+    /// Tab from the Browser's Filter box only moves the keyboard between the regions: egui's own
+    /// traversal would step into the sample rows (the arrows do that).
+    #[test]
+    fn tab_in_the_filter_box_moves_the_region_and_no_row_focus() {
+        let dir = test_tmp::TestDir::new("slimphonic_tab_samples");
+        for name in ["a.wav", "b.wav"] {
+            crate::app_samples::sample_clip_instance_tests::write_test_wav(
+                &dir.join(name),
+                44100,
+                441,
+            );
+        }
+        let (mut app, ctx) = app();
+        app.left_tab = crate::ui::LeftTab::Samples;
+        app.sample_libraries = vec![crate::ui::SampleLibrary::new(
+            "Drums".into(),
+            dir.path().to_path_buf(),
+        )];
+        app.browser_active = true;
+        app.left_tab_prev = crate::ui::LeftTab::Clips;
+        app.browser_selection.sample = Some(dir.join("a.wav"));
+        // The first frames leave the Filter box focused, as a tab switch does.
+        for _ in 0..3 {
+            both_regions_frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(
+            ctx.memory(|m| m.focused()).is_some(),
+            "the filter box is focused"
+        );
+        for expected_active in [false, true, false] {
+            for pressed in [true, false] {
+                let tab = key_event(egui::Key::Tab, pressed, egui::Modifiers::NONE);
+                both_regions_frame(&mut app, &ctx, vec![tab]);
+            }
+            assert_eq!(ctx.memory(|m| m.focused()), None);
+            assert_eq!(app.browser_active, expected_active);
+            assert_eq!(app.browser_selection.sample, Some(dir.join("a.wav")));
+        }
+    }
+
+    /// One frame of the keys, the Browser and the Tracks pane side by side.
+    fn both_regions_frame(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        crate::headless_frame::run_frame(ctx, input, |ui| {
+            app.handle_fixed_keys(&ui.ctx().clone());
+            app.draw_file_browser(ui);
+            app.draw_central_panel(ui);
+        })
+    }
+
+    /// The black keyboard frame of whichever region has the keyboard lies inside that region:
+    /// the Browser's ends where its separator line begins, the Tracks' starts where the line ends.
+    #[test]
+    fn the_keyboard_frame_is_black_and_inside_its_region() {
+        let (mut app, ctx) = app();
+        let frame_rect = |app: &mut SlimphonicApp, browser_active: bool| {
+            app.browser_active = browser_active;
+            both_regions_frame(app, &ctx, Vec::new());
+            let out = both_regions_frame(app, &ctx, Vec::new());
+            let mut found = Vec::new();
+            for clipped in &out.shapes {
+                crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+                    if let egui::Shape::Rect(r) = shape {
+                        if r.stroke.color == egui::Color32::BLACK && r.stroke.width == 1.0 {
+                            found.push(r.rect);
+                        }
+                    }
+                });
+            }
+            assert_eq!(found.len(), 1, "one black frame: {found:?}");
+            found[0]
+        };
+        let browser = frame_rect(&mut app, true);
+        let tracks = frame_rect(&mut app, false);
+        assert_eq!(browser.min, egui::Pos2::ZERO);
+        assert_eq!(
+            browser.max.x + 1.0,
+            tracks.min.x,
+            "the separator's pixel lies between"
+        );
     }
 
     /// Nothing fires while a text field has the keyboard: Ctrl+A would

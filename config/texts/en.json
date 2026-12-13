@@ -814,6 +814,7 @@
     "reset_view": "Reset the view: zoom and track heights",
     "grid_steps": "Finer / coarser grid",
     "grid_triplet": "Triplet grid on or off",
+    "browser_tabs": "Previous / next Browser tab",
     "new_track": "Add a track",
     "group": "Group / ungroup the selected tracks",
     "link_controller": "Link the last tweaked knob and controller",

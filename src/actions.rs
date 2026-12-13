@@ -71,6 +71,8 @@ actions! {
     GridFiner, "grid_finer", "View", "keys.grid_steps", ["Ctrl+1"];
     GridCoarser, "grid_coarser", "View", "keys.grid_steps", ["Ctrl+2"];
     GridTriplet, "grid_triplet", "View", "keys.grid_triplet", ["Ctrl+3"];
+    BrowserTabPrev, "browser_tab_prev", "View", "keys.browser_tabs", ["Ctrl+PageUp"];
+    BrowserTabNext, "browser_tab_next", "View", "keys.browser_tabs", ["Ctrl+PageDown"];
     NewTrack, "new_track", "View", "keys.new_track", ["Ctrl+T"];
     Group, "group", "View", "keys.group", ["Ctrl+G"];
     Ungroup, "ungroup", "View", "keys.group", ["Ctrl+Shift+G"];

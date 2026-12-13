@@ -169,6 +169,22 @@ pub(crate) enum LeftTab {
     Clips,
 }
 
+impl LeftTab {
+    /// The tabs left to right, as the strip draws them (`BROWSER_TAB_LABELS` in step).
+    pub(crate) const ALL: [LeftTab; 4] = [
+        LeftTab::Samples,
+        LeftTab::Instruments,
+        LeftTab::Effects,
+        LeftTab::Clips,
+    ];
+
+    /// The tab `steps` places along `ALL` (negative: back), wrapping at the ends.
+    pub(crate) fn stepped(self, steps: isize) -> LeftTab {
+        let at = Self::ALL.iter().position(|t| *t == self).unwrap_or(0) as isize;
+        Self::ALL[(at + steps).rem_euclid(Self::ALL.len() as isize) as usize]
+    }
+}
+
 /// How long the Samples query rests after the last keystroke before the search runs on it.
 pub(crate) const SEARCH_DEBOUNCE_SECS: f64 = 0.2;
 
@@ -309,12 +325,7 @@ impl SlimphonicApp {
             .size_range(BROWSER_MIN_WIDTH..=400.0)
             .frame(side_panel_frame)
             .show_inside(ui, |ui| {
-                let tabs = [
-                    LeftTab::Samples,
-                    LeftTab::Instruments,
-                    LeftTab::Effects,
-                    LeftTab::Clips,
-                ];
+                let tabs = LeftTab::ALL;
                 let selected = tabs.iter().position(|t| *t == self.left_tab).unwrap_or(0);
                 let (_, strip) = browser_heading_and_tabs(ui, selected);
                 strip.responses[0].clone().context_menu_until_closed(|ui| {
@@ -433,7 +444,11 @@ impl SlimphonicApp {
             self.browser_active = browser_panel_response.response.contains_pointer();
         }
         if self.browser_active {
-            crate::ui::widgets::keyboard_frame(ui, browser_panel_response.response.rect);
+            // The panel's separator line is the last pixel column of its rect; the frame ends
+            // where the line begins.
+            let mut visible = browser_panel_response.response.rect;
+            visible.max.x -= ui.visuals().widgets.noninteractive.bg_stroke.width;
+            crate::ui::widgets::keyboard_frame(ui, visible);
         }
     }
 

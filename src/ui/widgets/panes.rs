@@ -48,15 +48,15 @@ pub(crate) fn top_row_gap(ui: &mut egui::Ui) {
     ui.add_space(TOP_ROW_GAP - ui.spacing().item_spacing.y);
 }
 
-/// The 1 px frame in the selection colour on the region that has the keyboard (Tab moves it
-/// between the Browser and Tracks), painted over the region's content.
+/// The 1 px black frame on the region that has the keyboard (Tab moves it between the Browser
+/// and Tracks), painted over the region's content. `rect` is the region's visible bounds.
 pub(crate) fn keyboard_frame(ui: &egui::Ui, rect: egui::Rect) {
-    let stroke = (
-        crate::theme::BORDER_WIDTH,
-        crate::theme::palette().selection_stroke,
+    ui.painter().rect_stroke(
+        rect,
+        0.0,
+        (crate::theme::BORDER_WIDTH, egui::Color32::BLACK),
+        egui::StrokeKind::Inside,
     );
-    ui.painter()
-        .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
 }
 
 /// The scroll area a dedicated plugin panel sits in: its window is sized to the panel, so the

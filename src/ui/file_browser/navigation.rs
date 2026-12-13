@@ -122,16 +122,16 @@ pub(super) fn handle_list_navigation<T: PartialEq + Clone>(
     (enter, moved)
 }
 
-/// The selected-row fill: a subtle grey while the Browser is active, a
-/// fainter one once the user clicked elsewhere. The selection itself stays.
-pub(crate) fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
-    // A grey just above the panel's (Bram, 2026-10-31: the blue cursor was too loud):
-    // the panes' grey with the keyboard, halfway to the panel without it.
-    let pane = crate::theme::palette().pane_fill;
+/// The selected-row fill: a grey while the Browser is active, the panes' grey once the user
+/// clicked elsewhere. The selection itself stays.
+pub(crate) fn selected_row_fill(active: bool) -> egui::Color32 {
+    // Greys, not the accent: Bram found the blue cursor too loud (2026-10-31) and the first
+    // grey too muted (2026-12-13), so the active row is the panes' outline grey.
+    let palette = crate::theme::palette();
     if active {
-        pane
+        palette.plugin_pane_stroke
     } else {
-        ui.visuals().panel_fill.lerp_to_gamma(pane, 0.5)
+        palette.pane_fill
     }
 }
 
@@ -149,7 +149,7 @@ pub(in crate::ui) fn selectable_row(
     let background = ui.painter().add(egui::Shape::Noop);
     let response = add(ui);
     if selected {
-        let fill = selected_row_fill(ui, active);
+        let fill = selected_row_fill(active);
         ui.painter().set(
             background,
             egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, fill),
