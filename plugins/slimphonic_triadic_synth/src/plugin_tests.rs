@@ -1080,7 +1080,12 @@ fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
 
 /// Osc 2 alone on chaos generator `kind` at Freedom 0, frequency-modulated
 /// at `amount` by a silent Osc 1 playing `modulator` at `skew`.
-fn chaos_under_fm(kind: usize, amount: f64, modulator: BasicWave, skew: f64) -> Vec<TimedEvent> {
+pub(super) fn chaos_under_fm(
+    kind: usize,
+    amount: f64,
+    modulator: BasicWave,
+    skew: f64,
+) -> Vec<TimedEvent> {
     vec![
         param(osc_wave(0), wave_value(OscWave::Basic(modulator))),
         param(osc_freedom(0), skew),
@@ -1323,13 +1328,15 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
             TimedEvent::Expression(200, 67, 1, 0.3),
             TimedEvent::Off(255, 67),
         ],
-        vec![
-            TimedEvent::On(3, 48, 1.0),
-            param(osc_env(0, ENV_RELEASE), 30.0).at(3),
-            param(osc_level(0), 0.4).at(130),
-            TimedEvent::Off(130, 72),
-            TimedEvent::Off(131, 48),
-        ],
+        [TimedEvent::On(3, 48, 1.0)]
+            .into_iter()
+            .chain(env_all(ENV_RELEASE, 30.0).map(|e| e.at(3)))
+            .chain([
+                param(osc_level(0), 0.4).at(130),
+                TimedEvent::Off(130, 72),
+                TimedEvent::Off(131, 48),
+            ])
+            .collect(),
     ];
     let mut out = Vec::new();
     for events in &blocks {

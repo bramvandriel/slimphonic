@@ -208,7 +208,12 @@ fn measure_sized(
 /// Sets the `preset`'s controls; a baseline `.clap` at `path` may predate one, and skips it.
 fn set_preset(controls: &[EffectControl], path: &Path, preset: &[(&str, f32)]) {
     for &(name, value) in preset {
-        match controls.iter().find(|c| c.has_name(name)) {
+        // A baseline synth from before one envelope per oscillator has a single "Release"
+        // for the three "Osc n Release"; left at its default 200 ms, more voices would overlap.
+        let old_release = (name.starts_with("Osc ") && name.ends_with(" Release"))
+            .then(|| controls.iter().find(|c| c.has_name("Release")))
+            .flatten();
+        match controls.iter().find(|c| c.has_name(name)).or(old_release) {
             Some(c) => c.value.set(value),
             None => assert!(
                 std::env::var_os("SLIMPHONIC_BENCH_BASELINE").is_some_and(|b| path.starts_with(b)),

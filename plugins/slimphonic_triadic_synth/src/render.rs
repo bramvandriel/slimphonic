@@ -146,8 +146,6 @@ pub(crate) struct BlockSettings {
     /// Per chaos target under FM, the bend's peak in octaves (at a
     /// modulator of ±1), 0 without FM.
     fm_octaves: [f64; NUM_OSC],
-    /// I0(fm_octaves·ln 2): the mean bend under a full-scale sine.
-    fm_sine_mean: [f64; NUM_OSC],
     /// The one-poles' step toward the bend (`FM_MEAN_SECS`).
     fm_mean_coef: f64,
 }
@@ -573,7 +571,6 @@ impl AudioState {
             mod_active,
             stack_keeps_state,
             fm_octaves,
-            fm_sine_mean: fm_octaves.map(|c| bessel_i0(c * std::f64::consts::LN_2)),
             fm_mean_coef: smoothing::one_pole_gain_secs(FM_MEAN_SECS, sr),
         }
     }
@@ -602,6 +599,11 @@ pub(crate) fn bessel_i0(x: f64) -> f64 {
     for k in 1..20 {
         term *= quarter_x2 / (k * k) as f64;
         sum += term;
+        // Below half an ulp of the sum: nothing more to add (a quiet sender
+        // stops after a term or two).
+        if term < 1e-17 {
+            break;
+        }
     }
     sum
 }
@@ -1138,8 +1140,10 @@ impl Voice {
             // averages sharp (for a sine, by I0(c·ln 2): +33 cents at
             // Amount 0.2, +200 at 0.5). Dividing by the bend's own mean
             // keeps the average pitch on the note for any modulator: first
-            // by the mean a full-scale sine gives, exactly (so a sine needs
-            // nothing more, and a mod-wheel sweep is followed at once), then
+            // by the mean a sine as loud as the sender's envelope gives,
+            // exactly (so a sine needs nothing more, a mod-wheel sweep is
+            // followed at once, and a sender's Attack or Release is no
+            // scoop), then
             // by what two slow one-poles measure is left (an analog or
             // non-sine waveform, noise, a chaos source, whose means differ
             // and which may carry DC). A linear law, 1 + k·m, would be
@@ -1147,7 +1151,9 @@ impl Voice {
             // floor where k·m reaches -1 (a chaos generator's time runs
             // forward only); this keeps the exponential's ±2 octaves and a
             // rate that is never zero or negative.
-            let ratio = (bend * CHAOS_FM_OCTAVES_PER_CYCLE).exp2() / block.fm_sine_mean[o];
+            let sine_mean =
+                bessel_i0(block.fm_octaves[o] * std::f64::consts::LN_2 * chain.env[o - 1] as f64);
+            let ratio = (bend * CHAOS_FM_OCTAVES_PER_CYCLE).exp2() / sine_mean;
             let mean = &mut self.fm_mean[o];
             mean[0] += block.fm_mean_coef * (ratio - mean[0]);
             mean[1] += block.fm_mean_coef * (mean[0] - mean[1]);

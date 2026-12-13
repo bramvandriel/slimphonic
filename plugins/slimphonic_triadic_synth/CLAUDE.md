@@ -48,7 +48,8 @@ Preset management"). The design, from its record (plan A and later):
   by I0(c·ln 2), its exact mean under a full-scale sine, then by what two
   20 ms one-poles measure is left (any other modulator, DC included), so
   the average pitch stays within ±5 cents of the note at any Amount
-  (`fm_into_a_chaos_target_keeps_the_note_s_pitch`, measured within 1.5).
+  (`fm_into_a_chaos_target_keeps_the_note_s_pitch`, measured within 1.5); the I0 takes the sender's
+  envelope as the sine's amplitude, per frame, so a slow Attack or a Release is no pitch scoop.
   The plugin's source is `params.rs` (ids, `PARAM_SPECS`, what a Waveform
   value plays, what a Filter Type value selects), `comb.rs` (the combs),
   `voice.rs` (note-on/off, stealing, the chaos lifecycle),
