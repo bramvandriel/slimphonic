@@ -605,6 +605,7 @@ impl SlimphonicApp {
         });
         // A lost device that is still missing is said once; its retries stay quiet.
         let mut said = true;
+        let failed = rebuilt.is_err();
         match rebuilt {
             Ok(()) => {
                 eprintln!(
@@ -632,8 +633,12 @@ impl SlimphonicApp {
                     timestamp_str()
                 );
                 if !device_lost {
-                    self.status
-                        .error(format!("Audio stream stalled and could not reconnect: {e}"));
+                    if self.perf.watchdog_failures == 0 {
+                        self.status
+                            .error(format!("Audio stream stalled and could not reconnect: {e}"));
+                    } else {
+                        said = false;
+                    }
                 } else if !std::mem::replace(&mut self.perf.output_device_lost, true) {
                     self.status
                         .warn("Audio output device was lost; no output device found.");
@@ -654,8 +659,8 @@ impl SlimphonicApp {
         // timeout, not every frame.
         self.perf.audio_last_heartbeat = audio.heartbeat();
         self.perf.audio_last_heartbeat_seen_at = self.ui_time;
-        if self.perf.output_device_lost {
-            // No device to open yet: each failed retry doubles the wait before the next.
+        if failed {
+            // Nothing could be opened: each failed retry doubles the wait before the next.
             self.perf.watchdog_failures = self.perf.watchdog_failures.saturating_add(1);
         } else if device_lost {
             // A device opened again: a stall of the new stream gets the first timeout.

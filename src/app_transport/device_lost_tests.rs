@@ -73,6 +73,29 @@ fn a_lost_device_with_none_to_open_is_said_once_and_retried_with_the_back_off() 
 }
 
 #[test]
+fn a_stall_that_cannot_reconnect_is_said_once_and_retried_with_the_back_off() {
+    let (mut app, driver) = app();
+    let opens = driver.requests().len();
+    driver.fail_next_open("server gone");
+    driver.reset_requested("server reset");
+    frame_at(&mut app, 1.0);
+    assert_eq!(driver.requests().len(), opens + 1);
+    assert_eq!(
+        app.status.text(),
+        Some("Audio stream stalled and could not reconnect: server gone")
+    );
+    app.status.clear();
+    driver.fail_next_open("server gone");
+    frame_at(&mut app, 4.9);
+    assert_eq!(driver.requests().len(), opens + 1, "still waiting");
+    frame_at(&mut app, 5.0);
+    assert_eq!(driver.requests().len(), opens + 2, "retried");
+    assert_eq!(app.status.text(), None, "not said again");
+    frame_at(&mut app, 12.9);
+    assert_eq!(driver.requests().len(), opens + 2, "the wait doubled");
+}
+
+#[test]
 fn an_ordinary_stream_error_counts_and_rebuilds_nothing() {
     let (mut app, driver) = app();
     let opens = driver.requests().len();
