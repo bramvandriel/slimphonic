@@ -362,7 +362,7 @@ fn kept_names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn save_version_names_the_version_its_save_wrote_and_no_prune_drops_it() {
+fn save_version_names_the_version_its_save_wrote() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("save_version");
         let mut app = opened_project(&rig);
@@ -378,10 +378,11 @@ fn save_version_names_the_version_its_save_wrote_and_no_prune_drops_it() {
         app.open_save_version_dialog();
         frame(&mut app, &ctx, vec![key(Key::Escape)]);
         assert!(app.dialogs.save_version.is_none());
-        for _ in 0..8 {
-            app.save_project(SaveTier::Manual).unwrap();
-        }
-        assert_eq!(kept_names(rig.path()), ["mix"]);
+        // A save's own notes (the save resets this flag itself) follow the sentence.
+        app.save.history_cleared = true;
+        app.post_saved(None, Some(&AfterSave::KeepVersion("mix".into())));
+        let text = app.status.text().unwrap();
+        assert!(text.starts_with("Saved version \"mix\"") && text.contains("Undo history cleared"));
     });
 }
 

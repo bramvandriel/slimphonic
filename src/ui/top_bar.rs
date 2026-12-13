@@ -6,6 +6,7 @@ use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
 use super::play_helpers_ui::draw_play_helpers;
 use super::widgets::popup_title;
 use crate::app_state::{AfterSave, BusyJob, Notice, ProjectHome, Severity, StatusAction};
+use crate::app_versions::PROJECT_SAVED;
 use crate::edit_history::GestureEdge;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -686,8 +687,9 @@ impl SlimphonicApp {
         }
     }
 
-    /// A save that worked: its load-safety issues as a Warn, else "Project saved.".
-    pub(crate) fn post_save_result(&mut self, issues: Option<String>) {
+    /// A save that worked: its load-safety issues as a Warn, else `saved` (an ordinary save's
+    /// "Project saved." gives way to the notes, any other leads them).
+    pub(crate) fn post_save_result(&mut self, issues: Option<String>, saved: &str) {
         let outside = match self.save.left_outside {
             0 => None,
             1 => Some(format!("1 sample stays {OUTSIDE_NOTE}")),
@@ -705,8 +707,9 @@ impl SlimphonicApp {
         match (issues, notes.is_empty()) {
             (Some(issues), false) => self.status.warn(format!("{issues} {notes}")),
             (Some(issues), true) => self.status.warn(issues),
-            (None, false) => self.status.info(notes),
-            (None, true) => self.status.info("Project saved."),
+            (None, false) if saved == PROJECT_SAVED => self.status.info(notes),
+            (None, false) => self.status.info(format!("{saved}. {notes}")),
+            (None, true) => self.status.info(saved),
         }
     }
 

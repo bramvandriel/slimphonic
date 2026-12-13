@@ -121,6 +121,8 @@ pub(crate) struct SaveState {
     /// One-shot: the next Manual save keeps the version it writes under this name
     /// (`version_after_write`).
     pub(crate) keep_next_version: Option<String>,
+    /// Why that keep failed, for the save's Status line (`post_saved`).
+    pub(crate) keep_error: Option<String>,
     /// The user chose to quit: the next close goes through unasked.
     pub(crate) quit_allowed: bool,
     /// `ui_time` of the last dirty-flag recomputation — see `update`.
@@ -172,6 +174,7 @@ impl SaveState {
             home: ProjectHome::new_unsaved(),
             after_save_as: None,
             keep_next_version: None,
+            keep_error: None,
             quit_allowed: false,
             last_dirty_check: f64::NEG_INFINITY,
             dirty: false,

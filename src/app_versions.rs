@@ -408,6 +408,9 @@ fn stamp(now: SystemTime) -> Result<String, String> {
     ))
 }
 
+/// An ordinary save's Status line.
+pub(crate) const PROJECT_SAVED: &str = "Project saved.";
+
 /// The name a save keeps its Manual version under: its `then` is a Save Version.
 pub(crate) fn keep_name(then: Option<&AfterSave>) -> Option<String> {
     match then {
@@ -486,22 +489,19 @@ impl SlimphonicApp {
             .and_then(|stamp| self.write_version_unpruned(why, &stamp))
             .and_then(|path| self.keep_version(&path, &name));
         prune(&dir);
-        match kept {
-            Ok(_) => self.status.info(format!("Saved version \"{name}\"")),
-            Err(message) => self.status.error(message),
-        }
+        self.save.keep_error = kept.err();
     }
 
-    /// A Save Version's own Status line stands unless the save has more to say.
-    pub(crate) fn keep_line_stands(
-        &self,
-        then: Option<&AfterSave>,
-        issues: &Option<String>,
-    ) -> bool {
-        matches!(then, Some(AfterSave::KeepVersion(_)))
-            && issues.is_none()
-            && self.save.left_outside == 0
-            && !self.save.history_cleared
+    /// The Status line of a save that worked: a failed keep's error alone, else the save's
+    /// own sentence with its notes.
+    pub(crate) fn post_saved(&mut self, issues: Option<String>, then: Option<&AfterSave>) {
+        if let Some(error) = self.save.keep_error.take() {
+            return self.status.error(error);
+        }
+        let saved = keep_name(then).map_or(PROJECT_SAVED.to_string(), |name| {
+            format!("Saved version \"{name}\"")
+        });
+        self.post_save_result(issues, &saved);
     }
 
     /// The one keep path: makes the version folder `version` a kept one named `name` (its
