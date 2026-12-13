@@ -107,7 +107,7 @@ const KNOBS: [KnobSpec; 17] = [
 
 /// The face's labels for `SHOWN[mode][0]`, in order.
 const FACE_LABELS: [&[&str]; 3] = [
-    &["BAL", "WID", "MID", "SID"],
+    &["BAL", "WID", "MID", "SID", "STZ"],
     &["L", "R"],
     &["POS", "SPR", "TIM", "SHD"],
 ];
@@ -123,8 +123,14 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, samp
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
     let mode = mode(c);
+    // Balance's fifth row, Stereoize, is the first of its Width row.
+    let stereoize = SHOWN[mode]
+        .get(1)
+        .filter(|_| mode == BALANCE)
+        .map(|row| &row[3]);
     let knobs = SHOWN[mode][0]
         .iter()
+        .chain(stereoize)
         .zip(FACE_LABELS[mode])
         .filter_map(|(&name, &label)| {
             let (_, format, _) = KNOBS.iter().find(|spec| spec.0 == name)?;

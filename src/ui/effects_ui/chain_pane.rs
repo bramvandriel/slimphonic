@@ -160,7 +160,7 @@ fn chain_row_width(ui: &egui::Ui, slots: &[Arc<effects::EffectSlot>]) -> f32 {
 }
 
 /// The group frame's margin and stroke around the generic box's inner size.
-fn slot_frame_margin(style: &egui::Style) -> egui::Vec2 {
+pub(super) fn slot_frame_margin(style: &egui::Style) -> egui::Vec2 {
     egui::Frame::group(style).total_margin().sum()
 }
 
@@ -208,10 +208,13 @@ fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
     .then_some(kind)
 }
 
-/// The side of a face's square drawing, at most (the body's height caps it).
-const FACE_GRAPH_MAX_SIDE: f32 = 95.0;
+/// What a face adds under the heading's rule before its square (the rule's own 3 px gap, then
+/// these, make 6), and the gap it leaves under the square: equal above and below.
+const FACE_TOP_EXTRA: f32 = 3.0;
+const FACE_GAP: f32 = 6.0;
 
-/// A face's body: `square` draws the graph (given its side), then a column of knobs, each a
+/// A face's body: `square` draws the graph (given its side, the body's height less the two
+/// gaps), then a column of knobs level with its top, each a
 /// three-letter label and a `KnobSize::S` knob at the standard rows' height; a pan, or a parameter
 /// `centred` names, draws from the centre. `knobs` are (parameter, label, format); a parameter
 /// `controls` lacks is left out.
@@ -223,8 +226,9 @@ pub(crate) fn face_with_knobs<'a>(
     knobs: impl IntoIterator<Item = (&'a str, &'a str, KnobFormat)>,
     centred: impl Fn(&str) -> bool,
 ) {
+    ui.add_space(FACE_TOP_EXTRA);
     ui.horizontal_top(|ui| {
-        let side = egui::Vec2::splat(ui.available_height().min(FACE_GRAPH_MAX_SIDE));
+        let side = egui::Vec2::splat(ui.available_height() - FACE_GAP);
         square(ui, side);
         ui.vertical(|ui| {
             let (width, row_height) = (ui.available_width(), slot_param_row_height(ui));
@@ -240,7 +244,7 @@ pub(crate) fn face_with_knobs<'a>(
                 let (drawn, _) = label_knob_row_with(
                     &mut row,
                     label,
-                    (salt, "face", label),
+                    (salt, "face", name),
                     control,
                     KnobSize::S,
                     format,

@@ -157,14 +157,15 @@ fn draw_scope(ui: &mut egui::Ui, slot: &effects::EffectSlot, salt: usize, height
 
 /// The face's knobs: parameter and label; the format and the centre-origin flag are the
 /// panel's own `Row`'s.
-const FACE_KNOBS: [(&str, &str); 4] = [
+const FACE_KNOBS: [(&str, &str); 5] = [
     ("Transient gain", "TRN"),
     ("Tail gain", "TAI"),
     ("Sensitivity", "SNS"),
+    ("Transient length", "LEN"),
     ("Output", "OUT"),
 ];
 
-/// The slot's embedded face: the panel's scope in the square, four of the panel's knobs right of it.
+/// The slot's embedded face: the panel's scope in the square, five of the panel's knobs right of it.
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let salt = Arc::as_ptr(slot) as usize;
     let row_of = |name: &str| {

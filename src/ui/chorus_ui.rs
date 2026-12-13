@@ -48,6 +48,22 @@ pub(super) fn rate_look() -> ParamRateLook {
     }
 }
 
+/// A face's Rate row (parameter, label, format): the free Rate, or with Sync on the division
+/// the plugin hears instead, as `param_rate_control` shows them.
+pub(super) fn rate_face_row(
+    c: &[effects::EffectControl],
+) -> (&'static str, &'static str, KnobFormat) {
+    if find(c, "Sync").is_some_and(|sync| sync.value.get() >= 0.5) {
+        (
+            "Rate Division",
+            "RAT",
+            KnobFormat::StepLabels(rate_look().labels),
+        )
+    } else {
+        ("Rate", "RAT", RATE_FORMAT)
+    }
+}
+
 /// The panes left to right: the order the plugin processes the signal.
 #[derive(Clone, Copy)]
 enum Pane {

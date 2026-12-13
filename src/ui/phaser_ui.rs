@@ -12,7 +12,7 @@ use eframe::egui;
 use crate::effects;
 use crate::effects::find_control as find;
 
-use super::chorus_ui::rate_look;
+use super::chorus_ui::{rate_face_row, rate_look};
 use super::effects_ui::face_with_knobs;
 use super::flanger_ui::{
     curve_point, draw_row_pane, draw_sweep_pane, feedback_y, handle_edit, knob_row, live_sweep,
@@ -218,12 +218,14 @@ fn draw_pane(
 }
 
 /// The face's knobs: param, label, format (the panel's own).
-const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
-    ("Centre", "CTR", CENTRE_FORMAT),
-    ("Depth", "DEP", PERCENT_FORMAT),
-    ("Feedback", "FBK", PERCENT_FORMAT),
-    ("Width", "WID", PERCENT_FORMAT),
-];
+fn face_knobs(c: &[effects::EffectControl]) -> [(&'static str, &'static str, KnobFormat); 4] {
+    [
+        rate_face_row(c),
+        ("Depth", "DEP", PERCENT_FORMAT),
+        ("Stages", "STG", KnobFormat::StepLabels(&STAGE_LABELS)),
+        ("Width", "WID", PERCENT_FORMAT),
+    ]
+}
 
 /// The slot's embedded face: the live response graph at the left, four of the panel's knobs at
 /// the right.
@@ -231,7 +233,8 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let salt = Arc::as_ptr(slot) as usize;
     let square =
         |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
-    face_with_knobs(ui, salt, &slot.controls, square, FACE_KNOBS, |_| false);
+    let knobs = face_knobs(&slot.controls);
+    face_with_knobs(ui, salt, &slot.controls, square, knobs, |_| false);
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {

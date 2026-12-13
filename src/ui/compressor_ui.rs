@@ -126,7 +126,7 @@ fn compressor_graph(
 
 /// The face's knobs: param, label, format (the panel's own).
 const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
-    ("Amount", "AMT", AMOUNT_FORMAT),
+    ("Knee", "KNE", db_format(1)),
     ("Attack", "ATK", ATTACK_FORMAT),
     ("Release", "REL", RELEASE_FORMAT),
     ("Output", "OUT", db_format(1)),

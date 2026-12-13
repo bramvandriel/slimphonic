@@ -95,7 +95,7 @@ fn limiter_graph(c: &[effects::EffectControl], size: egui::Vec2) -> Option<Dynam
 /// The face's knobs: param, label, format (the panel's own).
 const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
     ("Gain", "GAI", db_format(1)),
-    ("Ceiling", "CEI", db_format(2)),
+    ("Knee", "KNE", db_format(1)),
     ("Release", "REL", RELEASE_FORMAT),
     ("Lookahead", "AHD", ms_format(1)),
 ];

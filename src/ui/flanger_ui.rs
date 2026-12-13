@@ -12,7 +12,7 @@ use eframe::egui;
 
 use crate::effects::find_control as find;
 
-use super::chorus_ui::rate_look;
+use super::chorus_ui::{rate_face_row, rate_look};
 use super::effects_ui::face_with_knobs;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::parametric_eq_ui::{freq_to_x, x_to_freq};
@@ -507,19 +507,22 @@ pub(super) fn live_sweep(ui: &egui::Ui, slot: &effects::EffectSlot) -> Option<f3
 }
 
 /// The face's knobs: param, label, format (the panel's own).
-const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
-    ("Delay", "DEL", DELAY_FORMAT),
-    ("Depth", "DEP", PERCENT_FORMAT),
-    ("Feedback", "FBK", PERCENT_FORMAT),
-    ("Width", "WID", PERCENT_FORMAT),
-];
+fn face_knobs(c: &[effects::EffectControl]) -> [(&'static str, &'static str, KnobFormat); 4] {
+    [
+        rate_face_row(c),
+        ("Depth", "DEP", PERCENT_FORMAT),
+        ("Low cut", "LOW", LOW_CUT_FORMAT),
+        ("Width", "WID", PERCENT_FORMAT),
+    ]
+}
 
 /// The slot's embedded face: the live comb graph at the left, four of the panel's knobs at the right.
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let salt = Arc::as_ptr(slot) as usize;
     let square =
         |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
-    face_with_knobs(ui, salt, &slot.controls, square, FACE_KNOBS, |_| false);
+    let knobs = face_knobs(&slot.controls);
+    face_with_knobs(ui, salt, &slot.controls, square, knobs, |_| false);
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {

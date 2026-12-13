@@ -921,31 +921,34 @@ strip and the parameter rows; the drawing is the panel's own, never a second one
 drag, drop, the slot menu and the double-click that opens the editor are the standard box's. A missing
 or failed slot and every other effect keep the standard rows. The Compressor
 (`compressor_ui::draw_face`): its transfer curve at the left, the panel's `dynamics_graph` with both
-handles and the level dot, a square of the body's height capped at 95 px (`FACE_GRAPH_MAX_SIDE`), and
-at its right one column of four knobs (`FACE_KNOBS`: AMT, ATK, REL, OUT, no values) drawn by
+handles and the level dot, a square with a gap of 6 px (`FACE_TOP_EXTRA` and `FACE_GAP`) between the
+heading's rule and it and the same under it, taking the body's whole height otherwise, and
+at its right, level with its top, one column of four or five knobs (`FACE_KNOBS`: KNE, ATK, REL, OUT, no values) drawn by
 `face_with_knobs` (the one skeleton of a face: it hands the square drawing its side, then draws the Body-font
 three-letter labels and `KnobSize::S` knobs at the standard rows' height and gap, a pan from its centre),
-which later kinds call too. The Limiter's and the Gate's boxes (`limiter_ui::draw_face`,
+which later kinds call too. A face shows no knob the drawing (its handles) or the box's heading knob
+already sets. The Limiter's and the Gate's boxes (`limiter_ui::draw_face`,
 `gate_ui::draw_face`, one box wide) draw the same way from their panels' graph builders
-(`limiter_graph`, `gate_graph`), all three through `dynamics_face` (curve and knobs): GAI, CEI,
-REL, AHD and THR, RNG, ATK, REL. The Parametric EQ's box is two boxes and the gap wide (336 x 144 px)
+(`limiter_graph`, `gate_graph`), all three through `dynamics_face` (curve and knobs): GAI, KNE,
+REL, AHD and RNG, KNE, ATK, HLD, REL. The Parametric EQ's box is two boxes and the gap wide (336 x 144 px)
 and its face (`parametric_eq_ui::draw_face`) is the panel's graph across the whole body (322 x 106 px,
 `GraphStyle::face`: 12 px tokens, no zone pills or axis labels, a split Mid/Side graph as two halves) with
 the spectrum behind the curve from the panel's analyzer state (`analyze_lanes`, advanced once per
 pass), its gestures in place (a right-click on a token is the band's type menu, not the slot's),
 repainting every 50 ms (the panel's 16 ms); no knob column. The Stereo Imager's box
 (`stereo_imager_ui::draw_face`, one box wide) shows the panel's vectorscope (the same `draw_scope` on the
-same `Readouts`, in a 95 px square) at the left and at the right the current
-mode's knobs through `face_with_knobs` (`FACE_LABELS` beside `SHOWN[mode][0]`: BAL, WID, MID, SID; L, R; POS, SPR, TIM, SHD); it repaints only while audible
+same `Readouts`, in the face's square) at the left and at the right the current
+mode's knobs through `face_with_knobs` (`FACE_LABELS` beside `SHOWN[mode][0]`: BAL, WID, MID, SID, STZ (Stereoize); L, R; POS, SPR, TIM, SHD); it repaints only while audible
 audio arrives. The Wummsgeber's box (`wummsgeber_ui::draw_face`, one box wide) is the panel's own
 `draw_cycle_view` across the whole body (curve editable, live waveform and phase line, the Tracks pane's
 grid handed down in `RowPlugins`), no knob column, with a waveform memory of its own beside the open
 editor's. The Flanger's and the Phaser's boxes (`flanger_ui::draw_face`, `phaser_ui::draw_face`, one box
-wide) show the panel's live response graph with its handle (the Phaser's without the Stages bar) in a 95 px
-square and four knobs through `face_with_knobs` (MAN, DEP, FBK, WID; CTR, DEP, FBK, WID); the graph repaints
+wide) show the panel's live response graph with its handle (the Phaser's without the Stages bar) in the face's
+square and four knobs through `face_with_knobs` (RAT, DEP, LOW, WID; RAT, DEP, STG, WID; with Sync on RAT
+is the synced division, `chorus_ui::rate_face_row`); the graph repaints
 every 33 ms, only while the plugin reports a live sweep. The Transient Shaper's box
 (`transient_shaper_ui::draw_face`, one box wide) shows the panel's scrolling scope (`draw_scope`, the
-history shared with the open editor) in a 95 px square and four knobs (TRN, TAI, SNS, OUT)
+history shared with the open editor) in the face's square and five knobs (TRN, TAI, SNS, LEN, OUT)
 through `face_with_knobs`, its bipolar rows from the centre. Every face label shows its
 parameter's full name on hover.
 

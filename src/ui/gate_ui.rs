@@ -93,14 +93,15 @@ fn gate_graph(c: &[effects::EffectControl], size: egui::Vec2) -> Option<Dynamics
 }
 
 /// The face's knobs: param, label, format (the panel's own).
-const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
-    ("Threshold", "THR", db_format(1)),
+const FACE_KNOBS: [(&str, &str, KnobFormat); 5] = [
     ("Range", "RNG", db_format(1)),
+    ("Knee", "KNE", db_format(1)),
     ("Attack", "ATK", ATTACK_FORMAT),
+    ("Hold", "HLD", HOLD_FORMAT),
     ("Release", "REL", RELEASE_FORMAT),
 ];
 
-/// The slot's embedded face: the panel's transfer curve at the left, four knobs at the right.
+/// The slot's embedded face: the panel's transfer curve at the left, five knobs at the right.
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     dynamics_face(ui, slot, gate_graph, &FACE_KNOBS);
 }

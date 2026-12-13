@@ -916,22 +916,6 @@ mod face_slot {
         effects::find_control(&slot.controls, name).unwrap()
     }
 
-    /// The standard box, the 95 px square at the left, and of `all` exactly `shown`, right of it.
-    fn assert_square_and_labels(
-        ctx: &egui::Context,
-        shapes: &[egui::Shape],
-        shown: &[&str],
-        all: &[&str],
-    ) -> egui::Rect {
-        assert_eq!(slot_rect(ctx).size(), OUTER);
-        let square = square_graph(shapes);
-        for label in all {
-            let right = text_rect(shapes, label).map(|at| at.left() > square.right());
-            assert_eq!(right, shown.contains(label).then_some(true), "{label}");
-        }
-        square
-    }
-
     /// A 12 px drag upward from `at` through a `ParamUndo`, the pane drawing `slot`.
     fn drag_up(
         ctx: &egui::Context,
@@ -1047,7 +1031,7 @@ mod face_slot {
             assert_eq!(slot_rect(&ctx).size(), OUTER);
             assert!(!has_fill(&shapes, ACCENT), "no pane plate");
             assert!(text_rect(&shapes, "COMPRESSOR").is_none());
-            for label in ["AMT", "ATK", "REL", "OUT"] {
+            for label in ["KNE", "ATK", "REL", "OUT"] {
                 assert_eq!(text_rect(&shapes, label).is_some(), face, "{label}");
             }
             assert!(text_rect(&shapes, "Threshold").is_none(), "no generic rows");
@@ -1056,7 +1040,7 @@ mod face_slot {
                 // The knobs: one column right of the graph, one row pitch apart.
                 let graph = square_graph(&shapes);
                 let out = accent_frame(&ctx, vec![], &mut |ui| draw(ui, &slot, &mut None));
-                let knobs = ["AMT", "ATK", "REL", "OUT"].map(|label| {
+                let knobs = ["KNE", "ATK", "REL", "OUT"].map(|label| {
                     knob_beside(&out.shapes, find_text(&out.shapes, label).unwrap()).unwrap()
                 });
                 let mut pitch = 0.0;
@@ -1088,46 +1072,33 @@ mod face_slot {
         slot
     }
 
-    /// The Stereo Imager's box is the standard size with a 95 px square at the left and, right of
-    /// it, one column of exactly the labels of the current mode; its pan draws from the centre.
+    /// The Stereo Imager's box is the standard size; its pan draws from the centre.
     #[test]
-    fn the_stereo_imager_face_shows_the_labels_of_its_mode() {
-        let modes: [&[&str]; 3] = [
-            &["BAL", "WID", "MID", "SID"],
-            &["L", "R"],
-            &["POS", "SPR", "TIM", "SHD"],
-        ];
-        let all = modes.concat();
-        for (mode, labels) in modes.iter().enumerate() {
-            let slot = imager(mode);
-            let ctx = crate::fonts::context();
-            let shapes = frame(&ctx, &slot, &mut None, vec![]);
-            assert_square_and_labels(&ctx, &shapes, labels, &all);
-            if mode == 0 {
-                // No accent arc at the centre, one off it.
-                control(&slot, "Balance pan").value.set(100.0);
-                let off_centre = frame(&ctx, &slot, &mut None, vec![]);
-                assert_eq!(
-                    arc_count(&off_centre, ACCENT),
-                    arc_count(&shapes, ACCENT) + 1
-                );
-            }
-        }
+    fn the_stereo_imager_face_draws_its_pan_from_the_centre() {
+        let slot = imager(0);
+        let ctx = crate::fonts::context();
+        let shapes = frame(&ctx, &slot, &mut None, vec![]);
+        assert_eq!(slot_rect(&ctx).size(), OUTER);
+        // No accent arc at the centre, one off it.
+        control(&slot, "Balance pan").value.set(100.0);
+        let off_centre = frame(&ctx, &slot, &mut None, vec![]);
+        assert_eq!(
+            arc_count(&off_centre, ACCENT),
+            arc_count(&shapes, ACCENT) + 1
+        );
     }
 
-    /// The Transient Shaper's box is the standard size with the scope's square and its four
-    /// labels; Transient gain off zero draws its arc from the centre.
+    /// The Transient Shaper's Transient gain off zero draws its arc from the centre.
     #[test]
-    fn the_transient_shaper_face_shows_its_scope_and_four_knobs() {
+    fn the_transient_shaper_face_draws_its_gain_from_the_centre() {
         let controls = crate::ui::transient_shaper_ui::probe_controls();
         let slot = bundled(
             "Transient Shaper",
             crate::BUNDLED_TRANSIENT_SHAPER_ID,
             controls,
         );
-        let (ctx, labels) = (crate::fonts::context(), ["TRN", "TAI", "SNS", "OUT"]);
+        let ctx = crate::fonts::context();
         let shapes = frame(&ctx, &slot, &mut None, vec![]);
-        assert_square_and_labels(&ctx, &shapes, &labels, &labels);
         control(&slot, "Transient gain").value.set(50.0);
         let arcs = |s: &[egui::Shape]| arc_count(s, ACCENT);
         assert_eq!(
@@ -1136,9 +1107,11 @@ mod face_slot {
         );
     }
 
-    /// A face's square: the one 95 px rect (the body's height capped).
+    /// A face's square: the one square rect over 90 px a side.
     fn square_graph(shapes: &[egui::Shape]) -> egui::Rect {
-        let is_square = |r: &egui::epaint::RectShape| r.rect.size() == egui::Vec2::splat(95.0);
+        let is_square = |r: &egui::epaint::RectShape| {
+            r.rect.width() > 90.0 && (r.rect.width() - r.rect.height()).abs() < 0.01
+        };
         shapes
             .iter()
             .rev()
@@ -1147,6 +1120,192 @@ mod face_slot {
                 _ => None,
             })
             .expect("the graph's frame")
+    }
+
+    /// Every face's rows, in order, as (label, parameter): a parameter the plugin lacks draws no
+    /// row and fails here; none is the heading's knob.
+    #[test]
+    fn every_face_draws_its_rows_in_order_and_none_the_heading_sets() {
+        use crate::ui::{flanger_ui, gate_ui, limiter_ui, phaser_ui, transient_shaper_ui};
+        type Rows = &'static [(&'static str, &'static str)];
+        let bal: Rows = &[
+            ("BAL", "Balance pan"),
+            ("WID", "Width"),
+            ("MID", "Mid gain"),
+            ("SID", "Side gain"),
+            ("STZ", "Stereoize"),
+        ];
+        let lr: Rows = &[("L", "Pan L"), ("R", "Pan R")];
+        let pos: Rows = &[
+            ("POS", "Position pan"),
+            ("SPR", "Spread"),
+            ("TIM", "Time"),
+            ("SHD", "Shadow"),
+        ];
+        const RATE: (&str, &str) = ("RAT", "Rate");
+        let table: [(Arc<effects::EffectSlot>, Rows); 9] = [
+            (
+                compressor(),
+                &[
+                    ("KNE", "Knee"),
+                    ("ATK", "Attack"),
+                    ("REL", "Release"),
+                    ("OUT", "Output"),
+                ],
+            ),
+            (
+                bundled("Gate", crate::BUNDLED_GATE_ID, gate_ui::probe_controls()),
+                &[
+                    ("RNG", "Range"),
+                    ("KNE", "Knee"),
+                    ("ATK", "Attack"),
+                    ("HLD", "Hold"),
+                    ("REL", "Release"),
+                ],
+            ),
+            (
+                bundled(
+                    "Limiter",
+                    crate::BUNDLED_LIMITER_ID,
+                    limiter_ui::probe_controls(),
+                ),
+                &[
+                    ("GAI", "Gain"),
+                    ("KNE", "Knee"),
+                    ("REL", "Release"),
+                    ("AHD", "Lookahead"),
+                ],
+            ),
+            (
+                bundled(
+                    "Flanger",
+                    crate::BUNDLED_FLANGER_ID,
+                    flanger_ui::probe_controls(),
+                ),
+                &[RATE, ("DEP", "Depth"), ("LOW", "Low cut"), ("WID", "Width")],
+            ),
+            (
+                bundled(
+                    "Phaser",
+                    crate::BUNDLED_PHASER_ID,
+                    phaser_ui::probe_controls(),
+                ),
+                &[RATE, ("DEP", "Depth"), ("STG", "Stages"), ("WID", "Width")],
+            ),
+            (
+                bundled(
+                    "Transient Shaper",
+                    crate::BUNDLED_TRANSIENT_SHAPER_ID,
+                    transient_shaper_ui::probe_controls(),
+                ),
+                &[
+                    ("TRN", "Transient gain"),
+                    ("TAI", "Tail gain"),
+                    ("SNS", "Sensitivity"),
+                    ("LEN", "Transient length"),
+                    ("OUT", "Output"),
+                ],
+            ),
+            (imager(0), bal),
+            (imager(1), lr),
+            (imager(2), pos),
+        ];
+        let every_label: Vec<&str> = table
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|r| r.0))
+            .collect();
+        for (slot, rows) in table {
+            let ctx = crate::fonts::context();
+            let shapes = frame(&ctx, &slot, &mut None, vec![]);
+            let square = square_graph(&shapes);
+            let heading =
+                header_knob_index(&slot.controls).map(|i| slot.controls[i].name().to_string());
+            let mut ys = Vec::new();
+            for (label, param) in rows {
+                let at = text_rect(&shapes, label).unwrap_or_else(|| {
+                    panic!("{} draws no {label} for {param}", slot.display_name)
+                });
+                assert!(at.left() > square.right(), "{label} right of the square");
+                assert_ne!(
+                    heading.as_deref(),
+                    Some(*param),
+                    "{param} is the heading's knob"
+                );
+                ys.push(at.center().y);
+            }
+            assert!(ys.windows(2).all(|w| w[0] < w[1]), "{rows:?} in order");
+            for label in every_label
+                .iter()
+                .filter(|l| !rows.iter().any(|r| r.0 == **l))
+            {
+                assert!(
+                    text_rect(&shapes, label).is_none(),
+                    "{label} is not a row of {rows:?}"
+                );
+            }
+        }
+    }
+
+    /// The square sits as far under the heading's rule as the box's inner bottom is under it,
+    /// 3 px more than the old gap, and a five-row column ends inside the square's height.
+    #[test]
+    fn the_square_has_equal_gaps_above_and_below_and_five_rows_fit_beside_it() {
+        let gate = bundled(
+            "Gate",
+            crate::BUNDLED_GATE_ID,
+            crate::ui::gate_ui::probe_controls(),
+        );
+        let ctx = crate::fonts::context();
+        let out = accent_frame(&ctx, vec![], &mut |ui| draw(ui, &gate, &mut None));
+        let mut shapes = Vec::new();
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| shapes.push(shape.clone()));
+        }
+        let square = square_graph(&shapes);
+        let rule = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::LineSegment { points, .. } if points[1].x - points[0].x > 120.0 => {
+                    Some(points[0].y)
+                }
+                _ => None,
+            })
+            .expect("the heading's rule");
+        let margin = slot_frame_margin(&ctx.global_style()).y / 2.0;
+        let (above, below) = (
+            square.top() - rule,
+            slot_rect(&ctx).bottom() - margin - square.bottom(),
+        );
+        assert!(
+            (above - 6.0).abs() < 0.5 && (below - above).abs() < 0.5,
+            "{above} / {below}"
+        );
+        assert_eq!(square.size(), egui::Vec2::splat(square.width()));
+        let release = find_text(&out.shapes, "REL").unwrap();
+        let knob = knob_beside(&out.shapes, release).unwrap();
+        assert!(
+            knob.bottom() <= square.bottom() + 0.5,
+            "five rows end inside the square"
+        );
+    }
+
+    /// The Rate row is the free Rate, or with Sync on the division the plugin hears.
+    #[test]
+    fn the_flanger_and_phaser_rate_row_follows_sync() {
+        for controls in [
+            crate::ui::flanger_ui::probe_controls(),
+            crate::ui::phaser_ui::probe_controls(),
+        ] {
+            let rate = |controls: &[effects::EffectControl]| {
+                crate::ui::chorus_ui::rate_face_row(controls).0
+            };
+            assert_eq!(rate(&controls), "Rate");
+            effects::find_control(&controls, "Sync")
+                .unwrap()
+                .value
+                .set(1.0);
+            assert_eq!(rate(&controls), "Rate Division");
+        }
     }
 
     /// A press on the face's background selects and a double-click opens the editor; a press
@@ -1199,62 +1358,20 @@ mod face_slot {
         assert_eq!(selected, None);
     }
 
-    /// The Flanger's and the Phaser's boxes: the graph square and exactly their four labels; a
-    /// drag of the Flanger's handle edits Feedback and does not select the box.
+    /// A drag of the Flanger's handle edits Feedback and does not select the box.
     #[test]
-    fn the_flanger_and_phaser_boxes_show_their_graph_and_four_knobs() {
-        use crate::ui::{flanger_ui, phaser_ui};
-        let all = ["DEL", "CTR", "DEP", "FBK", "WID"];
-        let kinds = [
-            (
-                "Flanger",
-                crate::BUNDLED_FLANGER_ID,
-                flanger_ui::probe_controls(),
-                "DEL",
-            ),
-            (
-                "Phaser",
-                crate::BUNDLED_PHASER_ID,
-                phaser_ui::probe_controls(),
-                "CTR",
-            ),
-        ];
-        for (name, id, controls, sweep) in kinds {
-            let (ctx, mut selected) = (crate::fonts::context(), None);
-            let slot = bundled(name, id, controls);
-            let shapes = frame(&ctx, &slot, &mut selected, vec![]);
-            let shown = [sweep, "DEP", "FBK", "WID"];
-            let square = assert_square_and_labels(&ctx, &shapes, &shown, &all);
-            if name == "Flanger" {
-                let feedback = control(&slot, "Feedback");
-                let before = feedback.value.get();
-                let handle = flanger_ui::handle_pos(control(&slot, "Delay"), feedback, square);
-                drag_up(&ctx, &slot, &mut selected, handle);
-                assert_ne!(feedback.value.get(), before, "the handle moved Feedback");
-                assert_eq!(selected, None);
-            }
-        }
-    }
-
-    #[test]
-    fn the_limiter_and_gate_boxes_show_their_transfer_curve_and_four_knobs() {
-        use crate::ui::{gate_ui, limiter_ui};
-        let kinds = [
-            (
-                "Limiter",
-                crate::BUNDLED_LIMITER_ID,
-                limiter_ui::probe_controls(),
-            ),
-            ("Gate", crate::BUNDLED_GATE_ID, gate_ui::probe_controls()),
-        ];
-        let all = ["GAI", "CEI", "REL", "AHD", "THR", "RNG", "ATK"];
-        let shown = [["GAI", "CEI", "REL", "AHD"], ["THR", "RNG", "ATK", "REL"]];
-        for ((name, id, controls), shown) in kinds.into_iter().zip(shown) {
-            let (ctx, mut selected) = (crate::fonts::context(), None);
-            let slot = bundled(name, id, controls);
-            let shapes = frame(&ctx, &slot, &mut selected, vec![]);
-            assert_square_and_labels(&ctx, &shapes, &shown, &all);
-        }
+    fn a_drag_of_the_flanger_handle_edits_feedback_and_does_not_select() {
+        use crate::ui::flanger_ui;
+        let (ctx, mut selected) = (crate::fonts::context(), None);
+        let controls = flanger_ui::probe_controls();
+        let slot = bundled("Flanger", crate::BUNDLED_FLANGER_ID, controls);
+        let square = square_graph(&frame(&ctx, &slot, &mut selected, vec![]));
+        let feedback = control(&slot, "Feedback");
+        let before = feedback.value.get();
+        let handle = flanger_ui::handle_pos(control(&slot, "Delay"), feedback, square);
+        drag_up(&ctx, &slot, &mut selected, handle);
+        assert_ne!(feedback.value.get(), before, "the handle moved Feedback");
+        assert_eq!(selected, None);
     }
 
     /// Bypassed, the box greys like any other and stays editable: it still selects and its
@@ -1272,9 +1389,9 @@ mod face_slot {
         assert_eq!(selected, Some(slot.id));
 
         let out = accent_frame(&ctx, vec![], &mut |ui| draw(ui, &slot, &mut selected));
-        let label = find_text(&out.shapes, "AMT").unwrap();
+        let label = find_text(&out.shapes, "ATK").unwrap();
         let knob = knob_beside(&out.shapes, label).unwrap().center();
-        let amount = effects::find_control(&slot.controls, "Amount").unwrap();
+        let amount = effects::find_control(&slot.controls, "Attack").unwrap();
         let before = amount.value.get();
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
