@@ -1027,7 +1027,7 @@ impl SlimphonicApp {
     /// A sample track's "Remove covered takes": the placements `ids` (computed at the click
     /// from the lane, `clip_mix::removable_ids`) go as one undo step; their files stay.
     pub(crate) fn remove_covered_takes(&mut self, track_idx: usize, ids: &[u64]) {
-        if ids.is_empty() || self.refuse_if_frozen(track_idx) {
+        if self.refuse_if_frozen(track_idx) {
             return;
         }
         self.as_one_undo_step(|app| {

@@ -1112,7 +1112,8 @@ mod tests {
         // (clips bottom first as (start, length), the ids removable)
         type Case = (&'static [(f64, f64)], &'static [u64]);
         let table: [Case; 5] = [
-            (&[(2.0, 2.0), (0.0, 8.0)], &[1]),
+            // Picks butting without the lead leave 20 ms heard.
+            (&[(0.0, 10.0), (0.0, 5.0), (5.0, 5.0)], &[]),
             // Passes of one span stacked on each other.
             (&[(1.0, 3.0), (1.0, 3.0), (1.0, 3.0)], &[1, 2]),
             // Two picks meeting at a join (a 10 ms lead) hide the take under them.
