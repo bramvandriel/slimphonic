@@ -230,7 +230,6 @@ Paths are relative to `src/`.
 | `plugin_key.rs` | `PluginKey`, a plugin's stable identity across formats and install paths (`clap:`, `vst3:`, `ladspa:`). |
 | `plugin_prefs.rs` | Per-plugin preferences keyed by `PluginKey`: hidden-by sources and category overrides, with format aliasing; and the Sampler's remembered Slicer method and knobs (`remembered_slicing`, `remember_slicing` on a Method or Knobs edit, written to `settings.json`'s `sampler_slicing` once it has rested 0.5 s, `write_rested_slicing` every frame; a test without `with_temp_config_home` reads none). |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
-| `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
 | `project.rs` | The on-disk project format: `song.json` and its pieces, `samples/`; the hand-written leaf schema types (`InstrumentData`, `MidiInstanceData`, ...), `SongRead` (the pieces a load applies), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
 | `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): Song, Master, Sound, Lane, Clip and the per-machine rest, which Save builds directly (`write_project_with`, every piece a full struct literal; `check_unique_ids` refuses a repeated id, `order_key` makes the lane and clip keys) and the load applies as they are (`tracks`, `libraries` and `tempo_row` do the pairing, dedupe, tombstones, order and the two merges; `TrackPieces` is a track's three pieces), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all` (fills the manifests), `sha256_hex`, `write_content_named` (the one write-once content-named writer), `is_project_dir`. Save and Load go through it. |
 | `project/presence.rs` | The people files `people/<session as 16 hex>.json` (`{host, boot_id, counter}`, written with `write_atomic`), `others` (untrusted: oversized, unparsable or oddly named is one warning and counts as gone), and `Watch`, the pure judgement of what the files say (`Seen`). |
@@ -716,9 +715,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   save/open. A user's preset load, editor undo of a state or Drum Kit
   pad load counts as a change (`ClapPluginCore::host_changed_state`); about 170 µs
   for 32 tracks with 35 000 params.
-  The Triadic Synth's factory presets (`assets/presets/triadic_synth/`)
-  are Bram's: the generator in `presets/triadic_factory.rs` only adds new
-  ones and missing params, never overwriting or deleting a file.
+  The Triadic Synth has no factory presets (deleted 2026-12-13).
 - `app_eraser.rs` — the right-drag eraser: `update_eraser` computes this
   frame's stroke once before the panes draw; the Tracks pane's lanes
   (placed clips, interior automation points), the Mixer (cables) and the

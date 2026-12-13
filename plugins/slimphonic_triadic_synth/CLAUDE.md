@@ -26,14 +26,13 @@ Preset management"). The design, from its record (plan A and later):
   source modulates as its one-voice self. One voice is bit-identical to
   before. Since
   2026-10-16 (Bram, a listening build; no backward compatibility, the
-  factory presets to be regenerated): unison is Osc 3's alone (Osc 1 and
+  no factory presets any more): unison is Osc 3's alone (Osc 1 and
   2's unison params are gone, ids renumbered), every oscillator has a
   Freedom param, and the Waveform values index `chaos_osc::waveform`'s
   one list (T5, Bram's picks and order): Sine, Triangle, Block, Saw (the
   default), Saw-Block on all three, then on Osc 1 and 2 Rössler, Duffing,
   Hénon and Noise last (Lorenz and Logistic followed Chua and the Standard map out in the Wilco feedback round, 2026-10-23: the list
-  renumbered, saved songs shift, the factory presets using them are voiced on
-  Rössler and Hénon). A chaos generator is one per voice, X left and Y right (levelled
+  renumbered, saved songs shift). A chaos generator is one per voice, X left and Y right (levelled
   to the middle, Duffing's turned 45°: `crates/chaos_osc`), Pan equal-power
   (`dsp::pan_gains`; only the LFO's Pan row is a balance), feeding cross-mod with its mid; Freedom is its tuned-to-free
   blend, and a basic waveform's Chaos, its analog character (since
@@ -56,8 +55,7 @@ Preset management"). The design, from its record (plan A and later):
   `render.rs` (`BlockSettings` once per block, then per voice
   `Voice::render` over `oscillators`, which hands each to
   `chaos_osc_sample` or `basic_osc_sample`) and `lib.rs` (the audio
-  state, the CLAP glue). The factory presets were remade for this synth on
-  2026-10-16 (see "20260922. Preset management"). The panel (C3): per
+  state, the CLAP glue). The panel (C3): per
   oscillator a display block as tall as the Unison column, the same
   geometry in all three panes (`osc_block_side`, measured): a flat black
   scope screen, the Waveform as a stepped pill scrollbar under it (11
@@ -244,8 +242,7 @@ Preset management"). The design, from its record (plan A and later):
   heaviest basic patch (Osc 3 unison 7 fed by stacked FM, all skewed)
   is about 36 % of a 256-frame block in power-saver (33 % balanced). Voices (review
   T4, Bram: a Voices param, no per-voice cost budget): a "Voices" param
-  (1-16, default 8 since the 2026-10-17 speed pass, the factory presets
-  keeping their own; the panel's "max voices" knob under the LFO) caps
+  (1-16, default 8 since the 2026-10-17 speed pass; the panel's "max voices" knob under the LFO) caps
   how many sound; a note past it steals the quietest released voice,
   else the oldest held one, and the stolen voice fades out over 3 ms
   (`STEAL_FADE_SECS`) in its own slot (32 slots for 16 voices) while
@@ -280,15 +277,7 @@ Preset management"). The design, from its record (plan A and later):
   grow when the Output pane's content (now with the pills row) needs
   more than three of them give it, so the two columns end level
   (`output_shortfall`, measured once with the layout).
-  `glide_tests.rs` holds the proofs. Factory presets added with it (by
-  parameter name in `src/presets/triadic_factory.rs`, nobody's ears yet):
-  Organic Piano, Wooden Cello, Clear Clarinet (Legato), Theremin (Mono,
-  always gliding), Spooky Strings and 808 Glide (Legato; the synth has no
-  pitch envelope, so its drop is a slide), and Sub Bass became Legato
-  with a 70 ms glide.
-  Bram owns the presets and tunes them by ear: the generator only adds new
-  ones (a file that exists is kept) and, in its migration mode
-  (`add_missing_params_to_triadic_presets`), params missing from a file.
+  `glide_tests.rs` holds the proofs. There are no factory presets now.
   Speed pass (2026-10-17, Bram's list): a section that does nothing runs
   no code, bit for bit as before (0 differing samples
   in all 38 scenarios, three of which switch Levels, Amounts, LFO depths
@@ -372,6 +361,5 @@ Preset management"). The design, from its record (plan A and later):
   presets' phrase on it -15.0 LUFS; a three-oscillator patch at Levels
   0.6/0.45/0.35 -13.2 LUFS, peaks -2.4; three saws at full Level still go
   over 0 dBFS (+6.8), which Output Gain or the Levels are there for. The
-  factory presets were not compensated (Bram re-tunes them by ear); the
-  migration gave each Output Gain at -9. Every scenario
+  Output Gain defaults to -9. Every scenario
   now differs from a build before this (the trim and the waveform gains).

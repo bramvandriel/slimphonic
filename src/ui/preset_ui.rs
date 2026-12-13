@@ -1296,11 +1296,10 @@ mod tests {
         assert!(detaching >= 2, "the bowed presets shape their velocity");
     }
 
-    /// Every Triadic Synth factory preset loads through Load with nothing
-    /// to report and sets every control to the value its file holds (each
-    /// file names every param, so none keeps what the last one left).
+    /// Init puts every control of a Triadic Synth (no factory folder, presets carry no state)
+    /// back to its own default, whatever a loaded preset left.
     #[test]
-    fn triadic_factory_presets_load_without_warnings() {
+    fn init_puts_every_triadic_param_back_to_its_default() {
         let (_app, handle, track) = track_with(
             &crate::bundled_triadic_synth_path(),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
@@ -1311,22 +1310,13 @@ mod tests {
             controls: &handle.controls,
             host: Some(&host),
         };
-        let dir = presets::factory_preset_dir(handle.plugin_id()).expect("factory presets");
-        let files = presets::listed_presets(handle.plugin_id(), &dir);
-        assert!(files.len() >= 14, "{files:?}");
-        for path in files {
-            let preset = presets::read_preset(&path, handle.plugin_id()).unwrap();
-            assert!(load(&path, &target), "{path:?}");
-            assert!(host.status.take().is_none(), "{path:?}: nothing to report");
-            for control in target.controls {
-                let value = preset.params.get(&*control.name());
-                assert_eq!(
-                    value,
-                    Some(&control.value.get()),
-                    "{path:?}: {}",
-                    control.name()
-                );
-            }
+        let dir = test_tmp::TestDir::new("triadic_init");
+        assert!(load(&presets::triadic_test_preset(&dir, "Lead"), &target));
+        let cutoff = find_control(target.controls, "Filter Cutoff").expect("a cutoff");
+        assert_eq!(cutoff.value.get(), 800.0, "the preset moved it");
+        init(&target);
+        for control in target.controls {
+            assert_eq!(control.value.get(), control.default(), "{}", control.name());
         }
     }
 
@@ -1607,11 +1597,6 @@ mod tests {
         undo.absorb(scope.finish(), controls, input);
     }
 
-    fn factory_path(name: &str) -> PathBuf {
-        let dir = presets::default_load_dir(crate::BUNDLED_TRIADIC_SYNTH_ID);
-        dir.join(format!("{name}.triadic"))
-    }
-
     /// A Triadic Synth preset load and Init each take the bar's name with them on undo
     /// and bring it back on redo (the CLAP-state path); a later param edit's undo leaves
     /// the name alone.
@@ -1639,7 +1624,8 @@ mod tests {
         step(&mut undo, &|_, _, _| {});
         assert_eq!(bar_name(&ctx), "");
 
-        let warm = factory_path("Warm Pad");
+        let files = test_tmp::TestDir::new("triadic_undo");
+        let warm = presets::triadic_test_preset(&files, "Warm Pad");
         step(&mut undo, &|ui, t, id| {
             assert!(load_preset_file(ui, &warm, t, id));
         });

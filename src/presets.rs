@@ -452,8 +452,15 @@ pub(crate) fn save_target_dir(plugin_id: &str, loaded_from: Option<&Path>) -> Pa
     user_preset_dir(plugin_id)
 }
 
+/// A small Triadic Synth preset file in `dir`, for tests that need some preset to load.
 #[cfg(test)]
-mod triadic_factory;
+pub(crate) fn triadic_test_preset(dir: &test_tmp::TestDir, name: &str) -> PathBuf {
+    dir.file(
+        format!("{name}.triadic"),
+        r#"{"format_version":1,"plugin_id":"com.slimphonic.triadic_synth",
+        "params":{"Osc 1 Level":0.4,"Filter Cutoff":800.0,"Release":900.0}}"#,
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -809,9 +816,8 @@ mod tests {
     }
 
     #[test]
-    fn the_triadic_factory_folder_is_found_under_its_new_id() {
-        let dir = factory_preset_dir("com.slimphonic.triadic_synth").unwrap();
-        assert!(dir.ends_with("triadic_synth"));
-        assert!(factory_preset_dir("com.slimphonic.triwave_synth").is_none());
+    fn the_triadic_synth_has_no_factory_folder_while_the_schrittmacher_has_one() {
+        assert!(factory_preset_dir(crate::BUNDLED_TRIADIC_SYNTH_ID).is_none());
+        assert!(factory_preset_dir(crate::midi_generator::SCHRITTMACHER_PRESET_ID).is_some());
     }
 }

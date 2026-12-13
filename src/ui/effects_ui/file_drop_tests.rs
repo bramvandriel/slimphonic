@@ -652,9 +652,7 @@ fn a_triadic_preset_dropped_on_the_triadic_synth_loads_through_the_preset_bar() 
         assert_eq!(name(&ctx), "");
 
         let dir = TestDir::new("our_preset");
-        let factory = crate::presets::default_load_dir(crate::BUNDLED_TRIADIC_SYNTH_ID)
-            .join("Warm Pad.triadic");
-        let dropped = dir.file("Dropped Pad.triadic", std::fs::read(factory).unwrap());
+        let dropped = crate::presets::triadic_test_preset(&dir, "Dropped Pad");
         let controls = app.tracks[idx].slot.handle().unwrap().controls.clone();
         let values = |controls: &[effects::EffectControl]| {
             controls.iter().map(|c| c.value.get()).collect::<Vec<_>>()
