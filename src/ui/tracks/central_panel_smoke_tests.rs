@@ -36,18 +36,22 @@ pub(super) fn populated_app() -> (SlimphonicApp, std::path::PathBuf) {
     (app, path)
 }
 
-pub(super) fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+pub(super) fn frame(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
     let input = egui::RawInput {
         screen_rect: Some(screen),
         events,
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+    crate::headless_frame::run_frame(ctx, input, |ui| {
         let ctx = &ui.ctx().clone();
         app.update_eraser(ctx);
         app.draw_central_panel(ui);
-    });
+    })
 }
 
 pub(super) fn click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {

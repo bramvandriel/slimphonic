@@ -78,6 +78,8 @@ fn a_double_click_on_the_empty_lane_makes_a_section_at_its_bar_and_opens_its_nam
     click(&mut app, &ctx, spot);
     click(&mut app, &ctx, spot);
     assert_eq!(spans(&app)[1].0, 12.0, "the bar line before the click");
+    let out = frame(&mut app, &ctx, Vec::new());
+    assert!(drawn_text(&out).contains(&"New Section".to_string()));
     let anchor = app.renames.section_name_anchor.expect("anchored");
     assert_eq!(anchor.center().x, spot.x, "over the click");
     let id = app.sections.list[1].id;
@@ -235,7 +237,12 @@ enum Way {
 }
 
 /// Opens the loop area's name field by `way`, over a loop area `range`.
-fn open_loop_name(app: &mut SlimphonicApp, ctx: &egui::Context, way: Way, range: (f32, f32)) {
+fn open_loop_name(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    way: Way,
+    range: (f32, f32),
+) -> egui::FullOutput {
     app.song_loop.range = LoopRange::new(range.0, range.1);
     let probe = layout_at(app, ctx, 1200.0);
     let (ruler, view) = (probe.ruler, view_of(app));
@@ -249,16 +256,34 @@ fn open_loop_name(app: &mut SlimphonicApp, ctx: &egui::Context, way: Way, range:
             egui::PointerButton::Primary,
             egui::Modifiers::SHIFT,
         ),
-        Way::F2 => assert!(app.rename_selection()),
+        Way::F2 => {
+            assert!(app.rename_selection());
+            frame(app, ctx, Vec::new());
+        }
     }
-    frame(app, ctx, Vec::new());
+    frame(app, ctx, Vec::new())
+}
+
+/// The text the frame drew, the popup's title among it.
+fn drawn_text(out: &egui::FullOutput) -> Vec<String> {
+    flat_shapes(&out.shapes)
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
 fn each_way_to_name_the_loop_area_opens_one_field_and_enter_makes_the_section() {
     for way in [Way::PlusButton, Way::RenameGesture, Way::F2] {
         let (mut app, ctx) = app_with(&[]);
-        open_loop_name(&mut app, &ctx, way, (4.0, 20.0));
+        let out = open_loop_name(&mut app, &ctx, way, (4.0, 20.0));
+        assert!(
+            drawn_text(&out).contains(&"New Section".to_string()),
+            "{way:?}"
+        );
         assert!(
             app.renames.section_name.is(&SectionName::LoopArea),
             "{way:?}"
@@ -306,12 +331,17 @@ fn the_rename_gesture_or_f2_on_a_section_opens_its_name_and_enter_renames_it_in_
             app.select_section(Some(id));
             frame(&mut app, &ctx, Vec::new());
             assert!(app.rename_selection());
+            frame(&mut app, &ctx, Vec::new());
         } else {
             let spot = at(&app, &probe, 4.0, 0.0);
             let shift = egui::Modifiers::SHIFT;
             click_with(&mut app, &ctx, spot, egui::PointerButton::Primary, shift);
         }
-        frame(&mut app, &ctx, Vec::new());
+        let out = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            drawn_text(&out).contains(&"Rename Section".to_string()),
+            "f2: {f2}"
+        );
         assert!(
             app.renames.section_name.is(&SectionName::Section(id)),
             "f2: {f2}"

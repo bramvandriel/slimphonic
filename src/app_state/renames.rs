@@ -28,6 +28,8 @@ pub(crate) struct Renames {
     /// screen rect it sits at: the section's bar or the loop area in the ruler.
     pub(crate) section_name: ui::InlineRename<crate::app_state::SectionName>,
     pub(crate) section_name_anchor: Option<egui::Rect>,
+    /// Whether that field makes a section (titled "New Section") rather than renaming one.
+    pub(crate) section_name_is_new: bool,
     /// The sample file or folder being renamed inline (confirming renames
     /// it on disk).
     pub(crate) sample_rename: ui::InlineRename<PathBuf>,
@@ -48,6 +50,7 @@ impl Renames {
             clip_rename_anchor: None,
             section_name: Default::default(),
             section_name_anchor: None,
+            section_name_is_new: false,
             sample_rename: Default::default(),
             sample_library_rename: Default::default(),
             typed_names: ui::widgets::TypedNames::new(ctx),

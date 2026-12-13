@@ -321,10 +321,15 @@ impl SlimphonicApp {
             return;
         }
         let anchor = self.renames.section_name_anchor;
-        let popup =
-            self.renames
-                .section_name
-                .popup(ctx, "section_name_popup", "Rename Section", anchor);
+        let title = if self.renames.section_name_is_new {
+            "New Section"
+        } else {
+            "Rename Section"
+        };
+        let popup = self
+            .renames
+            .section_name
+            .popup(ctx, "section_name_popup", title, anchor);
         if let Some(typed) = popup {
             self.confirm_section_name(target, typed.trim());
         }
