@@ -303,11 +303,7 @@ fn row_point(app: &mut SlimphonicApp, ctx: &egui::Context, k: usize, beat: f32) 
 
 /// How many clips each take row of the first track holds.
 fn row_sizes(app: &SlimphonicApp) -> Vec<usize> {
-    let list = &app.tracks[0].sample_instances;
-    let resolved =
-        crate::clip_mix::resolve_track(list, &app.sample_library, &app.played_map(), 48_000, false);
-    let samples: Vec<u64> = list.iter().map(|i| i.sample_id).collect();
-    let rows = crate::clip_mix::take_rows(&resolved, &samples).rows;
+    let rows = crate::app_clips::cut_tests::take_rows_of(app, 0);
     rows.iter().map(Vec::len).collect()
 }
 
@@ -317,6 +313,7 @@ fn the_cut_tool_splits_the_clicked_rows_clip_only_and_its_pieces_stay_on_the_row
     let none = egui::Modifiers::NONE;
     for (button, kept) in [(LEFT, 2), (RIGHT, 1)] {
         let (mut app, ctx, _dir) = two_takes();
+        app.add_track(InstrumentKind::Sample);
         app.tracks_view.tool = crate::ui::widgets::EditTool::Cut;
         let other = app.tracks[0].sample_instances[1].clone();
         // Empty space on the row, and a drag across the row, cut nothing.

@@ -317,11 +317,9 @@ impl SlimphonicApp {
         {
             self.refuse_if_frozen(idx);
         }
-        let mut hit = match cut.only {
-            Some(sel) => vec![sel],
-            None => self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat),
-        };
-        if cut.click && cut.only.is_none() && hit.iter().any(|s| self.clip_selection.contains(s)) {
+        let mut hit = self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat);
+        hit.retain(|s| cut.only.is_none_or(|only| only == *s));
+        if cut.click && hit.iter().any(|s| self.clip_selection.contains(s)) {
             let owners: Vec<u64> = self
                 .clip_selection
                 .iter()

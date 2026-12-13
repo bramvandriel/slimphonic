@@ -1427,7 +1427,7 @@ fn take_row_cut(
     response: &egui::Response,
     row: &mut RowCtx<'_>,
 ) {
-    let Some(pos) = response.hover_pos().or(response.interact_pointer_pos()) else {
+    let Some(pos) = response.hover_pos() else {
         return;
     };
     let mods = ui.input(|i| i.modifiers);
@@ -1441,7 +1441,8 @@ fn take_row_cut(
     );
     if response.hovered() {
         let x = row.view.beat_to_x(rect, beat);
-        crate::ui::CutLine::paint(&ui.painter_at(rect), x, rect.top(), rect.bottom());
+        let painter = super::hit_test::cut_line_painter(ui.ctx(), rect);
+        crate::ui::CutLine::paint(&painter, x, rect.top(), rect.bottom());
     }
     let drop_shorter = response.secondary_clicked();
     if !(response.clicked() || drop_shorter) {
@@ -1453,7 +1454,7 @@ fn take_row_cut(
             beat,
             drop_shorter,
             repeat: crate::controls::current().cut_repeats(&mods),
-            click: true,
+            click: false,
             only: Some(crate::app_clips::SelectedClipInstance::on_track(
                 track.id,
                 ClipKind::Sample,

@@ -2118,7 +2118,7 @@ impl SlimphonicApp {
 }
 
 #[cfg(test)]
-mod cut_tests;
+pub(crate) mod cut_tests;
 
 #[cfg(test)]
 mod placement_tests;

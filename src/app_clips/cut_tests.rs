@@ -525,6 +525,17 @@ fn an_empty_or_unknown_take_span_copies_nothing() {
     assert_eq!(app.tracks[track].sample_instances.len(), 1);
 }
 
+/// The instance indices of each take row of one track.
+pub(crate) fn take_rows_of(app: &SlimphonicApp, track: usize) -> Vec<Vec<usize>> {
+    let list = &app.tracks[track].sample_instances;
+    let resolved = resolve_track(list, &app.sample_library, &app.played_map(), 48_000, false);
+    let samples: Vec<u64> = list.iter().map(|i| i.sample_id).collect();
+    let rows = crate::clip_mix::take_rows(&resolved, &samples).rows;
+    rows.iter()
+        .map(|r| r.iter().map(|&(i, _)| i).collect())
+        .collect()
+}
+
 #[test]
 fn a_copied_take_span_and_its_take_are_one_take_row() {
     let mut app = SlimphonicApp::for_test();
@@ -533,16 +544,8 @@ fn a_copied_take_span_and_its_take_are_one_take_row() {
     app.create_sample_instance(track, &other, 2.0);
     let _ = std::fs::remove_file(&other);
     app.copy_take_span(track, take, 4.0, 6.0, track).unwrap();
-    let list = &app.tracks[track].sample_instances;
-    let resolved = resolve_track(list, &app.sample_library, &app.played_map(), 48_000, false);
-    let samples: Vec<u64> = list.iter().map(|i| i.sample_id).collect();
-    let rows = crate::clip_mix::take_rows(&resolved, &samples).rows;
     // The take and its copy share one row; the other file has its own.
-    let indices: Vec<Vec<usize>> = rows
-        .iter()
-        .map(|r| r.iter().map(|&(i, _)| i).collect())
-        .collect();
-    assert_eq!(indices, vec![vec![0, 2], vec![1]]);
+    assert_eq!(take_rows_of(&app, track), vec![vec![0, 2], vec![1]]);
 }
 
 #[test]
