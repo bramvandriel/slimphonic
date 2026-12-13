@@ -356,10 +356,12 @@ fn a_heard_frame_maps_to_its_frame_in_the_corrected_file() {
             correction.frame_of(start + span),
             Some(correction.out_frames)
         );
-        let mapped: Vec<u64> = (0..=10)
-            .map(|k| correction.frame_of(start + k * span / 10).unwrap())
-            .collect();
-        assert!(mapped.windows(2).all(|w| w[0] < w[1]), "{mapped:?}");
+        // The inverse of the file's own map: frame k is heard at `k - gain(k)`.
+        for k in (0..=10).map(|i| i * correction.out_frames / 10) {
+            let heard = start + (k as f64 - correction.gain_at(k as f64)).round() as u64;
+            let got = correction.frame_of(heard).unwrap();
+            assert!(got.abs_diff(k) <= 1, "{steps:?}: {k} -> {got}");
+        }
     }
 }
 

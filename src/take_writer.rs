@@ -1025,13 +1025,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_pass_letter_follows_the_take_number() {
-        for (pass, wanted) in [
-            (0, Some("Vox take 3a (2026-09-19).wav")),
-            (12, Some("Vox take 3m (2026-09-19).wav")),
-        ] {
+        for (stem, pass, letter) in [("Vox", 0, 'a'), ("Vox", 12, 'm'), ("Vox (dry)", 1, 'b')] {
             assert_eq!(
-                part_file_name("Vox take 3 (2026-09-19).wav", pass).as_deref(),
-                wanted
+                part_file_name(&format!("{stem} take 3 (2026-09-19).wav"), pass),
+                Some(format!("{stem} take 3{letter} (2026-09-19).wav"))
             );
         }
     }

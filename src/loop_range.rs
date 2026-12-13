@@ -92,8 +92,8 @@ impl PlacedClip for LoopRange {
     }
 }
 
-/// The song's loop: an optional range and whether it is on. Nothing in
-/// the UI turns it off yet, so `enabled` stays true.
+/// The song's loop: an optional range and whether it is on (only the export's real-time pass
+/// turns it off).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct SongLoop {
     pub range: Option<LoopRange>,
