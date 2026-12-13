@@ -461,6 +461,13 @@ pub(super) fn draw_track_lane(
     // take's ids follow the rows only then too: a drag hides its clip from them.
     if !(lane_response.dragged() || row_dragged || row.dragging.is_some() || row.set_drag.is_some())
     {
+        // A folded track whose last take row went has nothing left to fold: the next take
+        // would vanish into it.
+        let members = row.fold_members.get(&track.id).copied().unwrap_or(0);
+        if track.folded && found == 0 && track.view.take_rows > 0 && members == track.view.take_rows
+        {
+            row.actions.unfold.push(track.id);
+        }
         track.view.take_rows = found;
         if row.actions.hear_take.is_none() {
             row.actions.hear_take = hear_upkeep;

@@ -268,6 +268,27 @@ fn a_folded_track_with_clips_stays_folded_before_its_lane_has_found_its_take_row
     assert!(app.tracks[0].folded);
 }
 
+#[test]
+fn a_folded_track_unfolds_when_its_last_take_row_goes() {
+    let (mut app, ctx, _dir) = two_takes();
+    let standard = app.tracks_view.track_layout_config.standard_height;
+    let (id, clip) = (app.tracks[0].id, app.tracks[0].sample_instances[1].id);
+    assert!(app.toggle_fold(id));
+    app.remove_clip_instance(
+        &crate::lane_owner::LaneOwner::Track(0),
+        crate::ClipKind::Sample,
+        clip,
+    );
+    for time in [300.0, 300.1] {
+        frame_at(&mut app, &ctx, time, Vec::new());
+    }
+    assert!(!app.tracks[0].folded);
+    assert_eq!(
+        layout_at(&mut app, &ctx, 1200.0).rows[0].0.height(),
+        standard
+    );
+}
+
 /// The middle of `two_takes`' take row `k` at `beat`.
 fn row_point(app: &mut SlimphonicApp, ctx: &egui::Context, k: usize, beat: f32) -> egui::Pos2 {
     let standard = app.tracks_view.track_layout_config.standard_height;

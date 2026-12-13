@@ -91,6 +91,8 @@ pub(super) struct TracksPaneActions {
     /// A take row's speaker was clicked, or the lit row's clips changed or vanished: the new
     /// `TracksView::heard_take` (`Some(None)` clears it).
     pub hear_take: Option<Option<crate::app_state::HeardTake>>,
+    /// Folded tracks whose lane found no take row left and have nothing else to fold.
+    pub unfold: Vec<u64>,
     /// The eraser's hits this frame, in stroke order.
     pub eraser_hits: Vec<EraserHit>,
     /// A right-click on a placement opened its menu.
@@ -358,6 +360,7 @@ impl SlimphonicApp {
             clear_clip_selection,
             take_range,
             hear_take,
+            unfold,
             eraser_hits,
             clip_menu,
             point_menu_opened: _,
@@ -684,6 +687,12 @@ impl SlimphonicApp {
         }
         if let Some(heard) = hear_take {
             self.tracks_view.heard_take = heard;
+        }
+        if !unfold.is_empty() {
+            for track in self.tracks.iter_mut().filter(|t| unfold.contains(&t.id)) {
+                track.folded = false;
+            }
+            self.sync_fold_heights();
         }
         if eraser_suppressed {
             self.suppress_eraser();
