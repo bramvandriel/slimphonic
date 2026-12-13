@@ -10,6 +10,14 @@ use eframe::egui;
 pub(crate) type ShortcutGroups =
     &'static [(&'static str, &'static [(&'static str, &'static str)])];
 
+/// The window's width: at most 70 % of the app and 1400 px (Bram, 2026-12-13).
+const MAX_WIDTH: f32 = 1400.0;
+/// What the window frame, its margins and the scroll bar take off the text's width.
+const FRAME_AND_SCROLLBAR: f32 = 40.0;
+/// The title bar's height, off the window's 80 % of the app's height.
+const TITLE_BAR: f32 = 40.0;
+const COLUMN_GAP: f32 = 16.0;
+
 /// Draws the help window `title` for `groups` while `open` (a `ShortcutGroups`, or rows built
 /// at run time); `salt` keeps one window's state apart from another's.
 pub(crate) fn shortcuts_window<R, K, D>(
@@ -37,35 +45,46 @@ pub(crate) fn shortcuts_window<R, K, D>(
         *open = false;
         return;
     }
+    // Computed here: nothing may call `ctx.*` inside an egui closure.
+    let screen = ctx.content_rect();
+    let max_width = (0.7 * screen.width()).min(MAX_WIDTH);
+    let max_height = 0.8 * screen.height() - TITLE_BAR;
     let response = egui::Window::new(title)
         .id(egui::Id::new((salt, "shortcuts_window")))
         .order(crate::ui::widgets::DIALOG_ORDER)
         .open(open)
         .collapsible(false)
-        .resizable(true)
-        .default_width(460.0)
+        .resizable(false)
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (group, rows) in groups {
-                    ui.label(egui::RichText::new(*group).strong());
-                    egui::Grid::new((salt, "shortcut_group", *group))
+            egui::ScrollArea::vertical()
+                .max_height(max_height)
+                .show(ui, |ui| {
+                    egui::Grid::new((salt, "shortcuts"))
                         .num_columns(2)
-                        .spacing([16.0, 4.0])
+                        // Each column gets at most half of the limit, so both always fit.
+                        .max_col_width((max_width - FRAME_AND_SCROLLBAR - COLUMN_GAP) / 2.0)
+                        .spacing([COLUMN_GAP, 4.0])
                         .show(ui, |ui| {
-                            for (keys, desc) in rows.as_ref() {
-                                ui.label(
-                                    egui::RichText::new(crate::controls::shortcut_keys(
-                                        keys.as_ref(),
-                                    ))
-                                    .monospace(),
-                                );
-                                ui.label(desc.as_ref());
+                            for (i, (group, rows)) in groups.iter().enumerate() {
+                                if i > 0 {
+                                    ui.allocate_space(egui::vec2(0.0, 8.0));
+                                    ui.end_row();
+                                }
+                                ui.label(egui::RichText::new(*group).strong());
                                 ui.end_row();
+                                for (keys, desc) in rows.as_ref() {
+                                    ui.label(
+                                        egui::RichText::new(crate::controls::shortcut_keys(
+                                            keys.as_ref(),
+                                        ))
+                                        .monospace(),
+                                    );
+                                    ui.label(desc.as_ref());
+                                    ui.end_row();
+                                }
                             }
                         });
-                    ui.add_space(8.0);
-                }
-            });
+                });
         });
     // Dismiss on a click outside, once open for at least one frame.
     if was_open_last_frame {

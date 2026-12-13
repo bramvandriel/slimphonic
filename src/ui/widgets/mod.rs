@@ -75,6 +75,8 @@ mod rate_control;
 mod response_graph;
 mod select_box;
 mod shortcuts;
+#[cfg(test)]
+mod shortcuts_tests;
 mod smooth_curve;
 #[cfg(test)]
 mod smooth_curve_tests;
