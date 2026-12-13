@@ -225,21 +225,16 @@ fn draw_row(ui: &mut egui::Ui, row: &VersionRow) -> egui::Response {
         egui::Sense::click(),
     );
     let color = ui.visuals().text_color();
-    let inset = egui::vec2(4.0, 0.0);
-    let ends = [
-        (
-            rect.left_center() + inset,
-            egui::Align2::LEFT_CENTER,
-            &row.label,
-        ),
-        (
-            rect.right_center() - inset,
-            egui::Align2::RIGHT_CENTER,
-            &row.date,
-        ),
-    ];
-    for (at, align, text) in ends {
-        ui.painter().text(at, align, text, font.clone(), color);
-    }
+    let painter = ui.painter();
+    let left = rect.left_center() + egui::vec2(4.0, 0.0);
+    painter.text(
+        left,
+        egui::Align2::LEFT_CENTER,
+        &row.label,
+        font.clone(),
+        color,
+    );
+    let right = rect.right_center() - egui::vec2(4.0, 0.0);
+    painter.text(right, egui::Align2::RIGHT_CENTER, &row.date, font, color);
     response
 }
