@@ -319,8 +319,9 @@ graph" below):
   driver didn't cleanly recover from) and rebuilds the stream. A backend's own request
   (`StreamEvents::shutdown`/`reset_requested`) skips the heartbeat timeout: the next pass
   rebuilds. Every failed rebuild doubles the wait before the next (`watchdog_wait_secs`) and
-  is said once in the Status bar. A render postpones every rebuild (the request stays pending until it ends); a
-  running take is finished first, keeping what it recorded.
+  is said once per run of failures in the Status bar. A render postpones every rebuild (the
+  request stays pending until it ends); a running take is finished first, keeping what it
+  recorded.
 - `playhead_samples` has exactly one writer: the callback itself. A GUI-side
   `stop()`/`seek()` posts a request (`pending_seek`) instead of writing the
   atomic directly; two direct writers used to race, with visibly
