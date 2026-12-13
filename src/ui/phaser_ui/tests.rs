@@ -4,9 +4,10 @@
 
 use super::*;
 use crate::ui::panel_probe::{
-    drag_through_undo, graph_frame, painted_shapes, painted_texts, probe_effect_slot,
+    drag_through_undo, find_text, graph_frame, painted_shapes, painted_texts, probe_effect_slot,
     secondary_click,
 };
+use crate::ui::sweep_panel::GRAPH_HEIGHT;
 
 const GRAPH_WIDTH: f32 = 300.0;
 
@@ -41,8 +42,8 @@ fn the_panel_names_every_pane_and_control() {
         draw_panel_contents(ui, &c, 1, None);
     });
     for label in [
+        "PHASER",
         "SWEEP",
-        "NOTCHES",
         "OUT",
         "Centre",
         "Depth",
@@ -50,9 +51,10 @@ fn the_panel_names_every_pane_and_control() {
         "Free",
         "Sync",
         "Feedback",
+        "Stages",
         "Width",
         "Mix",
-        "Env",
+        "Envelope",
         "Env release",
         "Clean",
         "Vintage",
@@ -62,21 +64,58 @@ fn the_panel_names_every_pane_and_control() {
 }
 
 #[test]
-fn a_click_at_the_stages_bars_end_picks_twelve_stages() {
-    let ctx = crate::fonts::context();
+fn centre_feedback_and_stages_share_one_row_and_stages_shows_its_count_in_the_knob() {
     let c = probe_controls();
-    let draw = |ui: &mut egui::Ui| {
-        draw_graph(ui, &c, 1, None, graph_size());
-        draw_stages_bar(ui, &c, 1, GRAPH_WIDTH);
+    let shapes_at = |index: f32| {
+        find(&c, "Stages").unwrap().value.set(index);
+        painted_shapes(|ui| {
+            draw_panel_contents(ui, &c, 1, None);
+        })
+        .into_iter()
+        .map(|shape| egui::epaint::ClippedShape {
+            clip_rect: egui::Rect::EVERYTHING,
+            shape,
+        })
+        .collect::<Vec<_>>()
     };
-    let rect = graph_frame(&ctx, vec![], graph_size(), draw);
-    // The bar sits under the graph, one item spacing below it.
-    let at = egui::pos2(
-        rect.right() - 1.0,
-        rect.bottom() + 3.0 + SCROLLBAR_THICKNESS / 2.0,
+    let shapes = shapes_at(1.0);
+    let label = |text| find_text(&shapes, text).unwrap();
+    let [centre, feedback, stages] = ["Centre", "Feedback", "Stages"].map(label);
+    assert!(centre.left() < feedback.left() && feedback.left() < stages.left());
+    for other in [feedback, stages] {
+        assert!(
+            (centre.center().y - other.center().y).abs() < 0.5,
+            "one row"
+        );
+    }
+    // The count is written in the knob: under the label, on its column's centre line, and the
+    // widest one ("12") fits clear of the pointer's start.
+    for (index, count) in [(1.0, "4"), (5.0, "12")] {
+        let shapes = shapes_at(index);
+        let digits = find_text(&shapes, count).unwrap();
+        assert!(
+            (digits.center().x - stages.center().x).abs() < 0.5,
+            "{count} centred"
+        );
+        let under_label = stages.bottom()..stages.bottom() + KnobSize::L.px();
+        assert!(
+            under_label.contains(&digits.center().y),
+            "{count} in the knob, {digits:?}"
+        );
+        assert!(
+            digits.width() < 0.7 * KnobSize::L.px(),
+            "{count} is {} wide",
+            digits.width()
+        );
+    }
+}
+
+#[test]
+fn the_panel_is_as_wide_as_the_flangers() {
+    assert_eq!(
+        measure_panel_size().x,
+        super::super::flanger_ui::measure_panel_size().x
     );
-    crate::ui::panel_probe::hover_and_click(&ctx, at, &mut { draw });
-    assert_eq!(value(&c, "Stages"), 5.0);
 }
 
 #[test]

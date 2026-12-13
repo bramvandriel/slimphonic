@@ -7,6 +7,7 @@ use crate::ui::panel_probe::{
     drag_through_undo, find_text, graph_frame, painted_shapes, painted_texts, probe_effect_slot,
     secondary_click, shape_colours, walk,
 };
+use crate::ui::sweep_panel::GRAPH_HEIGHT;
 
 const GRAPH_WIDTH: f32 = 300.0;
 
@@ -90,7 +91,7 @@ fn env_looks_inactive_in_tape_where_it_changes_nothing_and_low_cut_does_not() {
 fn in_tape_invert_takes_the_feedback_knobs_cell_and_flips_its_sign_in_one_undo_step() {
     let (placed, shapes) = lay_out(2.0);
     let invert = find_text(&shapes, "Invert").unwrap();
-    assert!(placed.flanger.contains_rect(invert));
+    assert!(placed.left.contains_rect(invert));
     assert!(
         find_text(&shapes, "Feedback").is_none(),
         "no Feedback knob in Tape"

@@ -951,7 +951,7 @@ audio arrives. The Wummsgeber's box (`wummsgeber_ui::draw_face`, one box wide) i
 `draw_cycle_view` across the whole body (curve editable, live waveform and phase line, the Tracks pane's
 grid handed down in `RowPlugins`), no knob column, with a waveform memory of its own beside the open
 editor's. The Flanger's and the Phaser's boxes (`flanger_ui::draw_face`, `phaser_ui::draw_face`, one box
-wide) show the panel's live response graph with its handle (the Phaser's without the Stages bar) in the face's
+wide) show the panel's live response graph with its handle in the face's
 square and four knobs through `face_with_knobs` (RAT, DEP, LOW, WID; RAT, DEP, STG, WID; with Sync on RAT
 is the synced division, `chorus_ui::rate_face_row`); the graph repaints
 every 33 ms, only while the plugin reports a live sweep. The Transient Shaper's box
@@ -1256,19 +1256,19 @@ every Style and fixed (`measure_panel_size`); the tapers are in `tapered_knob_fo
 
 ## The Phaser's panel
 
-`ui/phaser_ui.rs` (`BundledEffectKind::Phaser`, no tap): the Flanger's way, three panes in signal
-order. **Sweep**: the response graph (`widgets::response_graph`, the curve `phaser::response` at
-the Mix control's value with the level gain, sampled every 2 px) at the frequency the plugin reports through
+`ui/phaser_ui.rs` (`BundledEffectKind::Phaser`, no tap): the Flanger's layout, the same two columns
+at the same width (`ui/sweep_panel.rs`'s `SweepPanel`, one layout the two panels are given their
+words and cells for). **Phaser** (left): the Clean / Vintage Style pills, the response graph
+(`widgets::response_graph`, the curve `phaser::response` at the Mix control's value with the level
+gain, sampled every 2 px) as wide as the pane, at the frequency the plugin reports through
 `com.slimphonic.sweep` (`PluginReadouts::sweep`, Hz here), Centre while it sleeps, is bypassed or
-sandboxed; under it the Stages bar (`control_pill_scrollbar`, stepped 2 to 12, the graph's width;
-its hover names the current step), then Free/Sync over the Rate column, then Depth and Rate, and
-a second row of Env and Env release (the Flanger's, same knobs and texts).
+sandboxed, and under it one row of three large knobs: Centre (log), Feedback and Stages (stepped
+2 to 12, the stage count in the knob's centre, `knob_control_ui_value_in_centre`).
 One handle sits at Centre (x) and Feedback (y, -90..+90 % over the graph's height): a drag sets
-both as one undo step, a right-click resets both. **Notches**: Centre (log) and Feedback as
-label-left rows, under them the Clean / Vintage Style pills (`flanger_ui::style_pills`, the
-Flanger's too; the graph draws `response` in the picked style). **Out**: Width and Mix. The Sweep pane, the handle's edit and the live readout are the
-Flanger's (`flanger_ui::draw_sweep_pane`, `handle_edit`, `live_sweep`). The window is fixed (`measure_panel_size`); the tapers are in
-`tapered_knob_format`.
+both as one undo step, a right-click resets both. **Sweep** (right, top): Free/Sync, Rate without
+a value line, Depth, Envelope and Env release. **Out** (right, bottom): Width and Mix. The handle's
+edit and the live readout are the Flanger's (`flanger_ui::handle_edit`, `live_sweep`). The window
+is fixed (`measure_panel_size`), as wide as the Flanger's; the tapers are in `tapered_knob_format`.
 
 ## The De-esser's panel
 

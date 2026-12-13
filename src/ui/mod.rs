@@ -46,6 +46,7 @@ mod phaser_ui;
 mod piano_ui;
 pub(crate) mod point_menu;
 mod stereo_imager_ui;
+mod sweep_panel;
 pub(crate) mod versions_ui;
 pub(crate) use mixer::MasterMeterState;
 pub(crate) mod online_libraries_ui;

@@ -1,48 +1,53 @@
-//! Slim Flanger's editor panel: two columns. Flanger (the Style pills Clean / Bucket / Tape, the
-//! live comb graph as wide as the pane with its one handle, Delay, Feedback and Low cut under it)
-//! and, beside it, Sweep (Free/Sync, Rate, Depth, Envelope, Env release) over Out (Width, Mix), the two
-//! together as tall as Flanger. In Tape the Feedback knob's cell holds an Invert pill (Feedback's
-//! sign) and the handle moves Delay only. Built from the Chorus panel's own calls; the graph draws
-//! `flanger::response`, the comb's own magnitude (the Style's low-pass in it), at the delay the
-//! plugin reports (`PluginReadouts::sweep`, Delay without it), so the picture and the sound agree.
+//! Slim Flanger's editor panel, laid out by `sweep_panel`: Flanger (the Style pills Clean / Bucket /
+//! Tape, the live comb graph as wide as the pane with its one handle, Delay, Feedback and Low cut
+//! under it) beside Sweep over Out. In Tape the Feedback knob's cell holds an Invert pill
+//! (Feedback's sign) and the handle moves Delay only. The graph draws `flanger::response`, the
+//! comb's own magnitude (the Style's low-pass in it), at the delay the plugin reports
+//! (`PluginReadouts::sweep`, Delay without it), so the picture and the sound agree.
 
 use std::sync::Arc;
 
 use eframe::egui;
 
 use crate::effects::find_control as find;
-use crate::fonts::text_breathing_room;
 
 use super::chorus_ui::{rate_face_row, rate_look};
 use super::effects_ui::face_with_knobs;
-use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
+use super::panel_probe::{probe_controls_from, PerScale};
 use super::parametric_eq_ui::{freq_to_x, x_to_freq};
+use super::sweep_panel::{Placed, SweepHelp, SweepPanel, ENV_RELEASE_FORMAT};
 use super::widgets::{
-    button_pill, control_pill_row, indexed_pills, l_knob_column_width, label_knob_row_width,
-    label_knob_row_with, large_param_knob, large_param_knob_in, ms_time_format,
-    pane_horizontal_margins, panel_scroll_area, param_rate_control, pill_width_padded,
-    pill_width_tight, response_graph, sync_pills, titled_pane, titled_pane_inner_width,
-    widget_state_scope, GraphEdit, KnobFormat, KnobSize, ParamRateLook, PillSpec, WidgetState,
-    PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
+    button_pill, large_param_knob_in, pill_width_tight, response_graph, GraphEdit, KnobFormat,
+    KnobSize, PERCENT_FORMAT,
 };
 use crate::effects;
 use crate::parameters::apply_user_edit;
 use crate::texts;
 
 const DELAY_HELP: &str = "flanger.delay";
-const DEPTH_HELP: &str = "flanger.depth";
 const FEEDBACK_HELP: &str = "flanger.feedback";
 const LOW_CUT_HELP: &str = "flanger.low_cut";
-const WIDTH_HELP: &str = "flanger.width";
 const INVERT_HELP: &str = "flanger.invert";
 const GRAPH_HELP: &str = "flanger.graph";
-const RATE_HELP: &str = "flanger.rate";
-const MIX_HELP: &str = "flanger.mix";
-const ENV_HELP: &str = "flanger.env";
-const ENV_RELEASE_HELP: &str = "flanger.env_release";
-const STYLE_HELP: &str = "flanger.style";
-/// The Style pills, in the plugin's order.
-const STYLE_LABELS: [&str; 3] = ["Clean", "Bucket", "Tape"];
+/// What the shared layout is given: the Flanger's words and cells.
+const PANEL: SweepPanel = SweepPanel {
+    title: "Flanger",
+    style: (&["Clean", "Bucket", "Tape"], "flanger.style"),
+    labels: ["Delay", "Feedback", "Low cut"],
+    graph: draw_graph,
+    knobs: draw_knobs,
+    // Env does not move Tape's sweep (`crates/flanger`'s `read_cell`).
+    env_active: |c| !is_tape(c),
+    help: SweepHelp {
+        rate: "flanger.rate",
+        depth: "flanger.depth",
+        env: "flanger.env",
+        env_release: "flanger.env_release",
+        width: "flanger.width",
+        mix: "flanger.mix",
+    },
+    probe_controls,
+};
 /// Style's value for Tape (the plugin's `STYLE_TAPE`).
 const STYLE_TAPE: f32 = 2.0;
 
@@ -55,9 +60,8 @@ const LOW_CUT_FORMAT: KnobFormat = KnobFormat::FrequencyOff {
     off_below: flanger::LOW_CUT_RANGE_HZ.0,
 };
 
-/// The graph: fixed vertical range in dB, and its height.
+/// The graph's fixed vertical range in dB.
 const GRAPH_DB: f32 = 36.0;
-pub(super) const GRAPH_HEIGHT: f32 = 90.0;
 /// The picture's own rate (the Phaser's too): the notches stand at `500 / delay_ms` Hz whatever
 /// the real rate is.
 pub(super) const GRAPH_RATE: f32 = 48_000.0;
@@ -244,103 +248,6 @@ fn draw_graph(
     );
 }
 
-/// One large knob of the Sweep pane: `(param, salt key, format, help)`.
-pub(super) type SweepKnob<'a> = (&'a str, &'a str, KnobFormat, &'a str);
-
-/// Env release's travel: a time in ms from 20, like the other time knobs (the Phaser's too).
-pub(super) const ENV_RELEASE_FORMAT: KnobFormat = ms_time_format(0, 20.0);
-
-/// The graph over three columns: a row of knobs, then Rate with Free/Sync over its column in the
-/// same row, and a second row of knobs under them (the Phaser's pane too). `graph` draws the
-/// graph at the width given.
-pub(super) fn draw_sweep_pane(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    salt: usize,
-    min_height: f32,
-    (first_row, second_row): (&[SweepKnob], &[SweepKnob]),
-    rate_help: &str,
-    graph: impl FnOnce(&mut egui::Ui, f32),
-) -> egui::Rect {
-    titled_pane(ui, "Sweep", min_height, None, |ui| {
-        let column = l_knob_column_width();
-        let gap = ui.spacing().item_spacing.x;
-        let cols = first_row.len() as f32 + 1.0;
-        graph(ui, cols * column + (cols - 1.0) * gap);
-        let (Some(sync), Some(rate), Some(division)) =
-            (find(c, "Sync"), find(c, "Rate"), find(c, "Rate Division"))
-        else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.add_space(first_row.len() as f32 * (column + gap));
-            sync_pills(ui, sync, column);
-        });
-        let synced = sync.value.get() >= 0.5;
-        let knob_row = |ui: &mut egui::Ui, row: &[SweepKnob]| {
-            for &(param, key, format, help) in row {
-                large_param_knob(ui, c, param, (salt, key), format, help);
-            }
-        };
-        ui.horizontal(|ui| {
-            knob_row(ui, first_row);
-            let rate_salt = (salt, "rate");
-            param_rate_control(ui, rate_salt, "Rate", rate, division, synced, &rate_look())
-                .on_hover_text(texts::text(rate_help));
-        });
-        ui.horizontal(|ui| knob_row(ui, second_row));
-    })
-    .0
-}
-
-/// A pane of label-left small-knob rows, as wide as its widest label needs (or `min_row`, for a
-/// row of pills); `add` draws the contents given the row width.
-pub(super) fn draw_row_pane(
-    ui: &mut egui::Ui,
-    title: &str,
-    (labels, min_row): (&[&str], f32),
-    min_height: f32,
-    add: impl FnOnce(&mut egui::Ui, f32),
-) -> egui::Rect {
-    let wanted = label_knob_row_width(ui, labels, KnobSize::S).max(min_row);
-    let row = titled_pane_inner_width(ui, title, wanted);
-    let width = Some(row + pane_horizontal_margins());
-    titled_pane(ui, title, min_height, width, |ui| add(ui, row)).0
-}
-
-/// One label-left small-knob row for `param`, labelled with its name.
-pub(super) fn knob_row(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    row: f32,
-    spec: (&str, (usize, &str), KnobFormat, &str),
-) {
-    knob_row_labelled(ui, c, row, spec.0, spec);
-}
-
-/// `knob_row` with a `label` that is not the parameter's name.
-fn knob_row_labelled(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    row: f32,
-    label: &str,
-    (param, salt, format, help): (&str, (usize, &str), KnobFormat, &str),
-) {
-    if let Some(ctrl) = find(c, param) {
-        let (_, response) =
-            label_knob_row_with(ui, label, salt, ctrl, KnobSize::S, format, row, false);
-        response.on_hover_text(texts::text(help));
-    }
-}
-
-/// Where the panel drew its panes: the measuring pass reads the heights, the tests the places.
-#[derive(Debug)]
-struct Placed {
-    flanger: egui::Rect,
-    sweep: egui::Rect,
-    out: egui::Rect,
-}
-
 /// The Feedback knob's cell: the knob, or in Tape (no Feedback amount) an Invert pill on the same
 /// cell, which flips Feedback's sign: its magnitude stays, and from 0 the sign alone cannot show,
 /// so a 1 % magnitude is the least that takes the new sign.
@@ -390,151 +297,14 @@ fn feedback_cell(ui: &mut egui::Ui, c: &[effects::EffectControl], (salt, column)
     }
 }
 
-/// The Flanger pane: the Style pills, the graph as wide as the pane (three large-knob columns),
-/// Delay, Feedback and Low cut under it.
-fn draw_flanger_pane(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    (salt, live_ms): (usize, Option<f32>),
-    min_height: f32,
-) -> egui::Rect {
-    // The knob columns are as wide as the widest label needs, so "Feedback" stays on one line.
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let column = pill_width_padded(
-        ui,
-        &["Delay", "Feedback", "Low cut"],
-        &font,
-        text_breathing_room(ui.ctx(), &font),
-        l_knob_column_width(),
-    );
-    let inner = 3.0 * column + 2.0 * ui.spacing().item_spacing.x;
-    titled_pane(
-        ui,
-        "Flanger",
-        min_height,
-        Some(inner + pane_horizontal_margins()),
-        |ui| {
-            style_pills(ui, c, (&STYLE_LABELS, STYLE_HELP), inner);
-            draw_graph(ui, c, salt, live_ms, egui::vec2(inner, GRAPH_HEIGHT));
-            ui.horizontal(|ui| {
-                let (delay, low_cut) = ((salt, "delay"), (salt, "lowcut"));
-                large_param_knob_in(ui, c, "Delay", delay, DELAY_FORMAT, DELAY_HELP, column);
-                feedback_cell(ui, c, (salt, column));
-                let format = LOW_CUT_FORMAT;
-                large_param_knob_in(ui, c, "Low cut", low_cut, format, LOW_CUT_HELP, column);
-            });
-        },
-    )
-    .0
-}
-
-/// The right column: Sweep over Out, both `inner` wide; `out_min` the Out pane's least height.
-fn draw_sweep_over_out(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    salt: usize,
-    out_min: f32,
-) -> (egui::Rect, egui::Rect) {
-    let column = l_knob_column_width();
-    let rows = ["Envelope", "Env release", "Width", "Mix"];
-    let wanted = (2.0 * column + ui.spacing().item_spacing.x).max(label_knob_row_width(
-        ui,
-        &rows,
-        KnobSize::S,
-    ));
-    let inner = titled_pane_inner_width(ui, "Sweep", wanted);
-    let (Some(sync), Some(rate), Some(division)) =
-        (find(c, "Sync"), find(c, "Rate"), find(c, "Rate Division"))
-    else {
-        return (egui::Rect::NOTHING, egui::Rect::NOTHING);
-    };
-    let (sweep, ()) = titled_pane(
-        ui,
-        "Sweep",
-        0.0,
-        Some(inner + pane_horizontal_margins()),
-        |ui| {
-            sync_pills(ui, sync, inner);
-            ui.horizontal(|ui| {
-                let synced = sync.value.get() >= 0.5;
-                let rate_salt = (salt, "rate");
-                let look = ParamRateLook {
-                    readout: false,
-                    ..rate_look()
-                };
-                param_rate_control(ui, rate_salt, "Rate", rate, division, synced, &look)
-                    .on_hover_text(texts::text(RATE_HELP));
-                large_param_knob(ui, c, "Depth", (salt, "depth"), PERCENT_FORMAT, DEPTH_HELP);
-            });
-            // Env does not move Tape's sweep (`crates/flanger`'s `read_cell`).
-            let state = WidgetState::active_if(!is_tape(c));
-            widget_state_scope(ui, state, |ui| {
-                let env = ("Env", (salt, "env"), PERCENT_FORMAT, ENV_HELP);
-                knob_row_labelled(ui, c, inner, "Envelope", env);
-                let release = (
-                    "Env release",
-                    (salt, "env_release"),
-                    ENV_RELEASE_FORMAT,
-                    ENV_RELEASE_HELP,
-                );
-                knob_row(ui, c, inner, release);
-            });
-        },
-    );
-    let out = draw_row_pane(ui, "Out", (&["Width", "Mix"], inner), out_min, |ui, row| {
-        let width = ("Width", (salt, "width"), PERCENT_FORMAT, WIDTH_HELP);
-        knob_row(ui, c, row, width);
-        knob_row(ui, c, row, ("Mix", (salt, "mix"), PERCENT_FORMAT, MIX_HELP));
-    });
-    (sweep, out)
-}
-
-/// Both columns: Flanger at `min_height`, Sweep over Out beside it, Out at least `out_min`.
-fn draw_columns(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    state: (usize, Option<f32>),
-    (min_height, out_min): (f32, f32),
-) -> Placed {
-    ui.horizontal_top(|ui| {
-        let flanger = draw_flanger_pane(ui, c, state, min_height);
-        let (sweep, out) = ui
-            .vertical(|ui| draw_sweep_over_out(ui, c, state.0, out_min))
-            .inner;
-        Placed {
-            flanger,
-            sweep,
-            out,
-        }
-    })
-    .inner
-}
-
-/// The Style choice as one row of equal pills `row` wide (the Flanger's and the Phaser's):
-/// `labels` in the plugin's order, each with the hover text `help`.
-pub(super) fn style_pills(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    (labels, help): (&[&str], &str),
-    row: f32,
-) {
-    let Some(style) = find(c, "Style") else {
-        return;
-    };
-    let count = labels.len() as f32;
-    let width = (row - (count - 1.0) * PILL_SPACING) / count;
-    let help = texts::text(help);
-    let pills: Vec<PillSpec> = indexed_pills(labels)
-        .into_iter()
-        .map(|pill| pill.with_hover(help))
-        .collect();
-    control_pill_row(ui, style, &pills, width, PILL_SPACING);
-}
-
-/// The width the Style pills need, equal and `PILL_SPACING` apart (`style_pills`'s row, at least).
-pub(super) fn style_pills_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    let count = labels.len() as f32;
-    count * pill_width_tight(ui, labels) + (count - 1.0) * PILL_SPACING
+/// The three knob cells under the graph: Delay, Feedback (an Invert pill in Tape), Low cut, each
+/// in a column `column` wide.
+fn draw_knobs(ui: &mut egui::Ui, c: &[effects::EffectControl], (salt, column): (usize, f32)) {
+    let (delay, low_cut) = ((salt, "delay"), (salt, "lowcut"));
+    large_param_knob_in(ui, c, "Delay", delay, DELAY_FORMAT, DELAY_HELP, column);
+    feedback_cell(ui, c, (salt, column));
+    let format = LOW_CUT_FORMAT;
+    large_param_knob_in(ui, c, "Low cut", low_cut, format, LOW_CUT_HELP, column);
 }
 
 /// What the plugin reports now (the delay here, Hz for the Phaser). A sleeping or bypassed effect
@@ -572,27 +342,14 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 }
 
 /// Split out so `measure_panel_size` can lay it out against `probe_controls`: the content size and
-/// where the parts went. An invisible pass finds the natural heights, then the columns are drawn
-/// at one height, Out taking what Sweep leaves.
+/// where the parts went.
 fn draw_panel_contents(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     live_ms: Option<f32>,
 ) -> (egui::Vec2, Placed) {
-    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-    let mut probe = invisible_probe(ui, "flanger_probe");
-    let probe_state = (salt.wrapping_add(PROBE_SALT), None);
-    let natural = draw_columns(&mut probe, &probe_controls(), probe_state, (0.0, 0.0));
-    let right = natural.sweep.height() + PANEL_ROW_GAP + natural.out.height();
-    let height = natural.flanger.height().max(right);
-    let out_min = height - PANEL_ROW_GAP - natural.sweep.height();
-    let mut placed = None;
-    let area = panel_scroll_area().show(ui, |ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-        placed = Some(draw_columns(ui, c, (salt, live_ms), (height, out_min)));
-    });
-    (area.content_size, placed.expect("the scroll area draws"))
+    PANEL.draw_contents(ui, c, salt, live_ms)
 }
 
 /// One control per name this panel looks up, with the plugin's ranges and defaults; the fixture

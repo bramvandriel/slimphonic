@@ -3646,8 +3646,9 @@ now shared, with the sweep pane and the handle's drag).
   where the formula puts them, and stay full at Mix 100 % (50 % before Modulation round 2) for every Feedback (the mathematics:
   `crates/phaser/src/lib.rs` header; a reviewer redid it by simulation before any code, which
   moved the soft clip onto the loop term alone and the loop high-pass to positive Feedback).
-- **Stages** is a choice of the even counts, drawn as the Triadic's stepped bar under the
-  graph (Bram); a change dips the loop for 5 ms and swaps at the bottom.
+- **Stages** is a choice of the even counts, a large knob with the count in its centre in the
+  Flanger's two-column layout (`ui/sweep_panel.rs`, shared; Bram 2026-12-13, first a stepped bar
+  under the graph); a change dips the loop for 5 ms and swaps at the bottom.
 - **The panel** draws the crate's own `response` at the frequency the sweep has now
   (`com.slimphonic.sweep`, unit-free: the Flanger sends ms, the Phaser Hz).
 - **Dropped:** a shared helper for the plugins' cell-by-cell loop: built, measured as more
