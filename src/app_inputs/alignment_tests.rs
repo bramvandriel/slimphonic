@@ -840,7 +840,7 @@ fn a_looped_take_ends_at_the_13th_wrap_and_stops_the_transport() {
     for (k, (beat, samples, name)) in placed.iter().enumerate() {
         assert_eq!((*beat, *samples), (1.0, PASS_FRAMES), "pass {k}");
         assert!(
-            name.contains(&format!("1{} (", char::from(b'a' + k as u8))),
+            name.ends_with(&format!(" 01{}.wav", char::from(b'a' + k as u8))),
             "{name}"
         );
     }
@@ -917,7 +917,7 @@ fn a_looped_take_whose_part_name_is_taken_lands_whole() {
         .path()
         .to_path_buf();
     let name = original.file_name().unwrap().to_str().unwrap();
-    let taken = original.with_file_name(take_writer::part_file_name(name, 1).unwrap());
+    let taken = original.with_file_name(take_writer::part_file_name(name, 1));
     std::fs::write(&taken, b"x").unwrap();
     for _ in 0..2500 {
         if rig.engine().pass_stamps().wraps >= 2 {

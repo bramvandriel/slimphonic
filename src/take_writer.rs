@@ -542,36 +542,42 @@ pub(crate) fn frames_to_local_beats(
     crate::time::beat_at_seconds(secs, map.bpm_at(start_beat)) as f32
 }
 
-/// "<track> take N (<timestamp>).wav" (`plans/20260919.AudioInput.md`'s
-/// Decided section), the track name made a safe file stem.
-pub(crate) fn take_file_name(track_name: &str, take_number: u32, timestamp: &str) -> String {
+/// "<track> take <YYMMDD> <NN>.wav" (`take_day`), the track name made a safe file stem.
+pub(crate) fn take_file_name(track_name: &str, take_number: u32, day: &str) -> String {
     let stem = crate::names::file_stem(track_name);
-    format!("{stem} take {take_number} ({timestamp}).wav")
+    format!("{stem} take {day} {take_number:02}.wav")
 }
 
-/// The file name of pass `pass` (0 is "a") of the take file `original`: its take number gets
-/// the pass letter, "<stem> take 3 (<date>).wav" -> "<stem> take 3b (<date>).wav". `None` for a
-/// name that is not a take's. A take has at most 13 passes.
-pub(crate) fn part_file_name(original: &str, pass: usize) -> Option<String> {
+/// The file name of pass `pass` (0 is "a") of the take file `original`: the pass letter ends
+/// the stem, "<stem> take <YYMMDD> 02.wav" -> "<stem> take <YYMMDD> 02b.wav". A take has at
+/// most 13 passes.
+pub(crate) fn part_file_name(original: &str, pass: usize) -> String {
     let letter = char::from(b'a' + pass as u8);
-    let at = original.rfind(" (")?;
-    Some(format!("{}{letter}{}", &original[..at], &original[at..]))
+    let at = original.rfind('.').unwrap_or(original.len());
+    format!("{}{letter}{}", &original[..at], &original[at..])
 }
 
-/// How many existing library samples already look like a take of
-/// `track_name`, so the next one continues the count rather than
-/// restarting it -- no separate persisted counter (see the module's
-/// callers).
+/// One more than the highest number any existing library sample already carries as a take of
+/// `track_name` on `day` ("<stem> take <day> <NN>", a pass letter after the digits ignored), 1
+/// when there is none -- no separate persisted counter. A split take's parts are in the library
+/// under their letters, so their number counts as used even once the unlettered file is gone.
 pub(crate) fn next_take_number(
     existing_names: impl Iterator<Item = impl AsRef<str>>,
     track_name: &str,
+    day: &str,
 ) -> u32 {
     // A take's sample is named after its file, so the count looks for the file's stem.
-    let prefix = format!("{} take ", crate::names::file_stem(track_name));
+    let prefix = format!("{} take {day} ", crate::names::file_stem(track_name));
     existing_names
-        .filter(|n| n.as_ref().starts_with(&prefix))
-        .count() as u32
-        + 1
+        .filter_map(|n| {
+            let digits = n.as_ref().strip_prefix(&prefix)?;
+            let end = digits
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(digits.len());
+            digits[..end].parse::<u32>().ok()
+        })
+        .max()
+        .map_or(1, |highest| highest + 1)
 }
 
 /// Defends `next_take_number`'s guess against ever silently overwriting
@@ -602,21 +608,20 @@ pub(crate) fn first_unused_take_number(
     take_number
 }
 
-/// A take's filename date ("2026-09-19"), no time-of-day component. No
-/// `chrono`/`time` crate, matching this project's existing convention
-/// for the odd timestamp (`main.rs::timestamp_str`'s own comment) -- a
-/// small civil-calendar conversion is simpler than a new dependency for
-/// one filename. UTC, not local time: there's no tz database here
-/// either. Deliberately date-only, not a full "date + time of day"
-/// stamp: recorded-track filenames were reported as "really long," and
-/// the clock time was pure length with no disambiguating value once the
-/// take number is already in the name (`next_take_number` already makes
-/// "take N" unique per track; two takes on the same day just get
-/// different N's).
+/// A date ("2026-09-19"), no time-of-day component. No `chrono`/`time` crate, matching this
+/// project's existing convention for the odd timestamp (`main.rs::timestamp_str`'s own
+/// comment) -- a small civil-calendar conversion is simpler than a new dependency. UTC, not
+/// local time: there's no tz database here either.
 pub(crate) fn format_date(unix_secs: u64) -> String {
     let days = (unix_secs / 86_400) as i64;
     let (y, mo, d) = civil_from_days(days);
     format!("{y:04}-{mo:02}-{d:02}")
+}
+
+/// The day in a take's file name ("261207", UTC), the same calendar as `format_date`.
+pub(crate) fn take_day(unix_secs: u64) -> String {
+    let (y, mo, d) = civil_from_days((unix_secs / 86_400) as i64);
+    format!("{:02}{mo:02}{d:02}", y % 100)
 }
 
 /// "2026-11-08 14:03:09" (UTC), for names that must sort and stay unique within a day.
@@ -1033,21 +1038,28 @@ pub(crate) mod tests {
     fn a_pass_letter_follows_the_take_number() {
         for (stem, pass, letter) in [("Vox", 0, 'a'), ("Vox", 12, 'm'), ("Vox (dry)", 1, 'b')] {
             assert_eq!(
-                part_file_name(&format!("{stem} take 3 (2026-09-19).wav"), pass),
-                Some(format!("{stem} take 3{letter} (2026-09-19).wav"))
+                part_file_name(&format!("{stem} take 261207 02.wav"), pass),
+                format!("{stem} take 261207 02{letter}.wav")
             );
         }
     }
 
     #[test]
-    fn take_file_name_matches_the_decided_convention() {
-        // The date-only string `start_take` actually passes in
-        // (`format_date`, not `format_timestamp`) -- see `format_date`'s
-        // own test for why the clock time was dropped.
-        assert_eq!(
-            take_file_name("M4_1+2", 3, "2026-09-19"),
-            "M4_1+2 take 3 (2026-09-19).wav"
-        );
+    fn take_file_name_is_track_take_day_and_two_digit_number() {
+        for (track, number, name) in [
+            ("Vox", 2, "Vox take 261207 02.wav"),
+            ("Vox", 12, "Vox take 261207 12.wav"),
+            ("Vox (dry)", 2, "Vox (dry) take 261207 02.wav"),
+        ] {
+            assert_eq!(take_file_name(track, number, "261207"), name);
+        }
+    }
+
+    #[test]
+    fn take_day_is_the_utc_day_as_yymmdd() {
+        assert_eq!(take_day(0), "700101");
+        assert_eq!(take_day(946_684_800), "000101");
+        assert_eq!(take_day(1_789_852_445), "260919");
     }
 
     #[test]
@@ -1061,10 +1073,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn next_take_number_continues_an_existing_count() {
-        let existing = vec!["Record take 1 (x)", "Record take 2 (y)", "Other clip"];
-        assert_eq!(next_take_number(existing.into_iter(), "Record"), 3);
-        assert_eq!(next_take_number(std::iter::empty::<&str>(), "Record"), 1);
+    fn next_take_number_is_the_days_highest_for_the_track_plus_one() {
+        let existing = [
+            "Vox take 261207 01",
+            "Vox take 261207 03b",
+            "Vox take 261206 07",
+            "Bass take 261207 09",
+            "Other clip",
+        ];
+        assert_eq!(next_take_number(existing.iter(), "Vox", "261207"), 4);
+        assert_eq!(
+            next_take_number(std::iter::empty::<&str>(), "Vox", "261207"),
+            1
+        );
     }
 
     #[test]

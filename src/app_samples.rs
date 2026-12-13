@@ -194,7 +194,7 @@ impl SlimphonicApp {
         let natural_length_secs = duration_secs_from_overview(&overview);
         let id = match self.existing_sample_clip_id(path) {
             // A take's path is always freshly generated (`take_writer::
-            // take_file_name` bakes in a timestamp and take number), so
+            // take_file_name` bakes in the day and a take number), so
             // this branch shouldn't run in practice -- kept only so a
             // second call for the same path still ends up correct rather
             // than silently discarding the fresher overview.

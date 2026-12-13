@@ -113,7 +113,7 @@ robustness".
   applied, each stored pass stamp inside the take becomes a start frame in the FINAL file
   (`pass_file_frame` for an uncorrected or rope take, `DriftCorrection::frame_of` for a corrected
   one), and `writer.set_parts` gets one `TakePart` per pass, named beside the original with a pass
-  letter (`take_writer::part_file_name`; a part name that exists means no split, the take lands
+  letter ending the stem ("Vox take 261207 02b.wav", `take_writer::part_file_name`; a part name that exists means no split, the take lands
   whole). The writer writes and syncs every part before the take is ready. Only then does
   `complete_take` replace the original's marker entry by one per part (`replace_take_in_marker`,
   one write), register the parts and place them as one undo step, the passes in order and the

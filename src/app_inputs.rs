@@ -1331,15 +1331,16 @@ impl SlimphonicApp {
         .join("takes");
         let _ = std::fs::create_dir_all(&dir);
         let samples = crate::project::samples_dir(self.save.home.dir());
-        let take_number = take_writer::next_take_number(
-            self.sample_library.iter().map(|c| c.name.as_str()),
-            &track_name,
-        );
-        let date = take_writer::format_date(
+        let date = take_writer::take_day(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
+        );
+        let take_number = take_writer::next_take_number(
+            self.sample_library.iter().map(|c| c.name.as_str()),
+            &track_name,
+            &date,
         );
         // A second, independent guard against ever overwriting a real
         // earlier take -- see `first_unused_take_number`'s own doc
@@ -2182,7 +2183,7 @@ fn split_at_passes(
         .iter()
         .enumerate()
         .map(|(pass, &start_frame)| {
-            let part_name = take_writer::part_file_name(name, pass)?;
+            let part_name = take_writer::part_file_name(name, pass);
             let path = dir.join(&part_name);
             (!path.exists() && !finished_take_exists(samples, &part_name))
                 .then_some(TakePart { path, start_frame })
@@ -2783,12 +2784,13 @@ pub(crate) mod take_tests {
                     .nth(1)
                     .unwrap()
                     .split(' ')
-                    .next()
+                    .nth(1)
                     .unwrap()
+                    .trim_end_matches(".wav")
                     .to_string()
             };
-            assert_eq!(number(&first), "1");
-            assert_eq!(number(&second), "2");
+            assert_eq!(number(&first), "01");
+            assert_eq!(number(&second), "02");
             app.takes.finish_takes_for_exit();
             app.takes.active_takes.clear();
             app.remove_session_marker();
