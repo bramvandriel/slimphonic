@@ -3787,3 +3787,38 @@ gave no free ratio and no answer to "what is stretched, about which point".
   beat 0, the end of the grid as drawn, the smallest note length. One undo step, Escape cancels.
 - Left out: a box or stretch for clips in Tracks, vertical handles, quantize after a stretch.
 - Not tested: the limit at the grid's end; a selection that changes during the drag.
+
+## Named versions (`plans/20261210.Versions.md`, 2026-12-13)
+
+Bram's ask: Ctrl+Alt+S saves a named version that is never pruned, and File > Versions… lists
+the named ones first. The simplest alternative, "Save As under another name", makes a second
+song with its own samples and no way back from inside the first.
+
+- **A kept version is a fourth kind, not a second store** (`VersionWhy::Kept`, folder
+  `<stamp>-kept`, the name in a one-line `name.txt` read as untrusted input, `version_name`).
+  `names_to_prune` never drops one; the existing "any version names it" rules keep its state
+  files and samples alive.
+- **One keep path** (`keep_version`): `name.txt` written atomically, then the folder renamed. It
+  serves Save Version, "Rename and keep" on an automatic row and the rename of a kept row (a
+  folder renamed onto itself). It refuses a version that names a recording still in the machine
+  folder's `takes/`; from the save itself (`copied_now`) the takes that save just copied are
+  left out, since the save deletes them next.
+- **Save Version is the Manual save with a one-shot slot** (`save.keep_next_version`, taken by
+  `version_after_write`), so one Save Version writes one version and the keep happens before a
+  package is packed. A never-saved song carries the name through the folder picker as
+  `AfterSave::KeepVersion`. The prune runs after the rename.
+- **One place composes a save's Status line** (`post_saved`, `post_save_result(issues, lead)`):
+  `Saved version "{name}"` leads the save's own notes; an ordinary save's texts are unchanged.
+- **The Versions dialog** (`ui/versions_ui.rs`) is a modal list read once at opening and after
+  each rename or delete: kept rows, a separator, automatic rows; nothing selected at opening, so
+  picking a row and then Revert is the question; F2 or the rename gesture names a row, Delete
+  removes one folder. The state before a revert is its own kind (`-beforerevert`).
+- **A package carries its kept versions** (`kept_version_files`, added to the pack's list before
+  its dedup); automatic ones never. A rename, keep or delete of a kept version marks the
+  package behind.
+
+Not built: a note per version, comparing two versions, automatic versions in a package. Up and
+Down in the dialog are its own few lines (the Browser's list navigation starts at the first row
+on Up, the dialog at the last). Known and left: "Yesterday" is the date 24 hours ago, wrong for
+an hour on a daylight-saving day; a revert's own save can prune the chosen version when it is the
+oldest of a full group (the revert then fails, nothing lost).
