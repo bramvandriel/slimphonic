@@ -64,8 +64,6 @@ pub(super) struct CutAction {
     pub drop_shorter: bool,
     /// The cut-repeat modifier: cut on every grid line after the beat too.
     pub repeat: bool,
-    /// A click, not a drag: a selected clip under the line takes the whole selection along.
-    pub click: bool,
     /// A take row's cut: only this clip, whatever else the beat is inside.
     pub only: Option<crate::app_clips::SelectedClipInstance>,
 }
@@ -310,8 +308,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// The Cut tool's line: every clip the beat is inside on the spanned tracks, or on a click
-    /// on a selected clip, every selected clip it is inside. Frozen tracks are left alone, the
+    /// The Cut tool's line: every clip the beat is inside on the spanned tracks. Frozen tracks are left alone, the
     /// first one named on the Status bar.
     fn cut_on_lanes(&mut self, cut: CutAction) {
         if let Some(idx) = self
@@ -323,15 +320,6 @@ impl SlimphonicApp {
         }
         let mut hit = self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat);
         hit.retain(|s| cut.only.is_none_or(|only| only == *s));
-        if cut.click && hit.iter().any(|s| self.clip_selection.contains(s)) {
-            let owners: Vec<u64> = self
-                .clip_selection
-                .iter()
-                .filter_map(|s| s.track_id())
-                .collect();
-            hit = self.clips_in_beats(&owners, false, cut.beat, cut.beat);
-            hit.retain(|s| self.clip_selection.contains(s));
-        }
         let (grid, libs) = (self.snap_grid(), self.clip_libraries());
         let targets: Vec<_> = hit
             .into_iter()

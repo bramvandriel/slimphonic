@@ -7,9 +7,6 @@ use eframe::egui;
 use crate::span_edit::{self, SnapGrid};
 use crate::ui::TimelineView;
 
-/// How far the pointer must travel for a release to count as a drag, not a click.
-const MIN_TRAVEL: f32 = 8.0;
-
 /// A cut line being dragged: where it was pressed and whether the right button did it.
 #[derive(Clone, Copy)]
 pub(crate) struct CutPress {
@@ -17,15 +14,12 @@ pub(crate) struct CutPress {
     pub drop_shorter: bool,
 }
 
-/// A finished press: where it started and ended, as a click or a drag.
+/// A finished press: where it started and ended.
 #[derive(Clone, Copy)]
 pub(crate) struct CutEnd {
     pub anchor: egui::Pos2,
     pub at: egui::Pos2,
     pub drop_shorter: bool,
-    /// Read by the Tracks pane, where a click cuts the clip under it; the piano roll cuts on
-    /// either.
-    pub click: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -66,7 +60,6 @@ impl CutLine {
             anchor: press.anchor,
             at: cur,
             drop_shorter: press.drop_shorter,
-            click: press.anchor.distance(cur) < MIN_TRAVEL,
         })
     }
 

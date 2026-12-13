@@ -70,7 +70,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("1", "Edit: a drag on empty space box-selects"),
             ("2", "Paint: a drag on empty space lays notes back to back, each with the length and velocity of the last clicked or edited note, on the row the drag began on; a note of that pitch in the way is skipped, never removed"),
             ("{paint_long}", "In Paint: a drag draws one note whose length follows the pointer"),
-            ("3", "Cut: a click on a note splits it at the pointer (every selected note there, when it is selected); a right-click also deletes the shorter part; a drag up or down draws a line that splits every note it crosses (the right button drops each shorter part)"),
+            ("3", "Cut: a click on a note splits it at the pointer; a right-click also deletes the shorter part; a drag up or down draws a line that splits every note it crosses (the right button drops each shorter part)"),
             ("{cut_repeat}", "In Cut: split the note on every grid line from the click to its end"),
             ("4", "Listen: press a note to hear it; press empty space and move to scrub"),
         ],
@@ -2245,7 +2245,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         }
     }
 
-    // In Cut a click on a note cuts it (and every selected note there when it is selected), on
+    // In Cut a click on a note cuts it alone, on
     // every grid line to its end with the cut-repeat modifier; a right-click also drops each
     // shorter part, unless repeating. A click on empty space does nothing.
     let cut_click = (mode == EditTool::Cut)
@@ -2262,23 +2262,22 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         if let Some((pos, idx)) = hit {
             let beat = cut_beat_at(pos.x, &mods);
             let repeat = crate::controls::current().cut_repeats(&mods);
-            let cuts: Vec<(u64, Vec<f32>)> =
-                click_cut_targets(notes, selected_notes, notes[idx].id, beat)
-                    .into_iter()
-                    .filter_map(|id| notes.iter().find(|n| n.id == id))
-                    .map(|n| {
-                        let beats = if repeat {
-                            crate::span_edit::repeat_cut_beats(
-                                n.start_beat + n.length_beats,
-                                beat,
-                                snap_grid,
-                            )
-                        } else {
-                            vec![beat]
-                        };
-                        (n.id, beats)
-                    })
-                    .collect();
+            let cuts: Vec<(u64, Vec<f32>)> = Some(&notes[idx])
+                .filter(|n| cuts_inside(n, beat))
+                .map(|n| {
+                    let beats = if repeat {
+                        crate::span_edit::repeat_cut_beats(
+                            n.start_beat + n.length_beats,
+                            beat,
+                            snap_grid,
+                        )
+                    } else {
+                        vec![beat]
+                    };
+                    (n.id, beats)
+                })
+                .into_iter()
+                .collect();
             if !cuts.is_empty() {
                 cut_with_undo(
                     notes,

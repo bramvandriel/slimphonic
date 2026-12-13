@@ -1,5 +1,4 @@
-//! The cut line: the snap only when asked, a press without travel is a click, the right
-//! button drops the shorter part.
+//! The cut line: the snap only when asked, the right button drops the shorter part.
 
 use eframe::egui;
 
@@ -25,13 +24,13 @@ fn the_cut_beat_snaps_only_when_asked() {
 }
 
 #[test]
-fn a_press_without_travel_is_a_click_and_the_right_button_drops_shorter() {
+fn the_right_button_drops_shorter() {
     let ctx = egui::Context::default();
     let line = CutLine::new(egui::Id::new("cut_line_test"));
     let start = egui::pos2(50.0, 10.0);
     line.press(&ctx, start, false);
     let click = line.release(&ctx, start).expect("a press was made");
-    assert!(click.click && !click.drop_shorter);
+    assert!(!click.drop_shorter);
     assert!(
         line.release(&ctx, start).is_none(),
         "release clears the press"
@@ -39,5 +38,5 @@ fn a_press_without_travel_is_a_click_and_the_right_button_drops_shorter() {
 
     line.press(&ctx, start, true);
     let drag = line.release(&ctx, egui::pos2(90.0, 10.0)).unwrap();
-    assert!(!drag.click && drag.drop_shorter);
+    assert!(drag.drop_shorter);
 }

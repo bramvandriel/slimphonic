@@ -1,5 +1,5 @@
 //! Cut mode through real frames: a click splits a note, a right-click drops the shorter part,
-//! a selected note takes the selection along, the cut-repeat modifier cuts on every grid line,
+//! a click cutting only the note under it, the cut-repeat modifier cuts on every grid line,
 //! a drag draws a cut line, and each gesture is one undo step that rings nothing.
 
 use super::edit_ops::tests::note;
@@ -128,46 +128,28 @@ fn a_right_click_in_cut_deletes_the_shorter_part() {
 }
 
 #[test]
-fn a_cut_on_a_selected_note_cuts_every_selected_note_spanning_the_beat_and_leaves_the_others() {
-    let mut h = Harness::new();
-    let mut clip = cutting(&mut h);
-    clip.notes.push(note(2, 60, 1.0, 2.0));
-    clip.notes.push(note(3, 62, 0.0, 2.0));
-    clip.notes.push(note(4, 67, 0.0, 1.0));
-    clip.selected_notes = [1, 2, 4].into_iter().collect();
-    let before = Vec::clone(&clip.notes);
-    let p = at(&h, &clip, 1.5, 64);
-    click(&mut h, &mut clip, p);
-    assert_eq!(spans(&clip, 64), vec![(0.0, 1.5), (1.5, 0.5)]);
-    assert_eq!(spans(&clip, 60), vec![(1.0, 0.5), (1.5, 1.5)]);
-    assert_eq!(spans(&clip, 62), vec![(0.0, 2.0)], "not selected");
-    assert_eq!(spans(&clip, 67), vec![(0.0, 1.0)], "ends before the beat");
-    let mut selected: Vec<(u8, f32)> = clip
-        .notes
-        .iter()
-        .filter(|n| clip.selected_notes.contains(&n.id))
-        .map(|n| (n.note, n.start_beat))
-        .collect();
-    selected.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    assert_eq!(
-        selected,
-        vec![(60, 1.0), (60, 1.5), (64, 0.0), (64, 1.5), (67, 0.0)],
-        "both halves of each selected note, and the uncut one"
-    );
-    undoes_in_one_step(&mut clip, &before);
-}
-
-#[test]
-fn a_cut_on_an_unselected_note_cuts_it_alone_and_leaves_the_selection() {
-    let mut h = Harness::new();
-    let mut clip = cutting(&mut h);
-    clip.notes.push(note(2, 60, 0.0, 2.0));
-    clip.selected_notes = [2].into_iter().collect();
-    let p = at(&h, &clip, 1.0, 64);
-    click(&mut h, &mut clip, p);
-    assert_eq!(spans(&clip, 64).len(), 2);
-    assert_eq!(spans(&clip, 60), vec![(0.0, 2.0)]);
-    assert_eq!(clip.selected_notes, [2].into_iter().collect());
+fn a_cut_cuts_only_the_note_under_the_pointer_whatever_is_selected() {
+    for (selected, kept) in [(vec![1, 2], 3), (vec![2], 1)] {
+        let mut h = Harness::new();
+        let mut clip = cutting(&mut h);
+        clip.notes.push(note(2, 60, 1.0, 2.0));
+        clip.selected_notes = selected.iter().copied().collect();
+        let before = Vec::clone(&clip.notes);
+        let p = at(&h, &clip, 1.5, 64);
+        click(&mut h, &mut clip, p);
+        assert_eq!(spans(&clip, 64), vec![(0.0, 1.5), (1.5, 0.5)]);
+        assert_eq!(
+            spans(&clip, 60),
+            vec![(1.0, 2.0)],
+            "{selected:?}: untouched"
+        );
+        assert_eq!(
+            clip.selected_notes.len(),
+            kept,
+            "{selected:?}: parts of a selected note"
+        );
+        undoes_in_one_step(&mut clip, &before);
+    }
 }
 
 #[test]

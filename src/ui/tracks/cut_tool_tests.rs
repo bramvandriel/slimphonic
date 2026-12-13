@@ -1,5 +1,5 @@
 //! The Cut tool in the Tracks pane through real frames: the overlay that takes the press, a
-//! click, a selected set, a drag across lanes, the right button, cut-repeat and Escape.
+//! click (a selected clip alone), a drag across lanes, the right button, cut-repeat and Escape.
 
 use super::central_panel_smoke_tests::{clips_on_three_tracks, layout_at, midi_starts, view_of};
 use super::*;
@@ -177,7 +177,7 @@ fn a_click_on_a_clip_cuts_it_at_the_snapped_beat_one_undo_step() {
 }
 
 #[test]
-fn a_click_on_a_selected_clip_cuts_every_selected_clip() {
+fn a_click_on_a_selected_clip_cuts_that_clip_only() {
     let (mut app, ctx, sels) = rig(&[(0, 0.0), (1, 0.0), (2, 0.0)]);
     let view = view_of(&app);
     app.clip_selection.extend([sels[0], sels[1]]);
@@ -185,10 +185,10 @@ fn a_click_on_a_selected_clip_cuts_every_selected_clip() {
     assert_eq!(sorted_starts(&app, 0), [0.0, 1.0]);
     assert_eq!(
         sorted_starts(&app, 1),
-        [0.0, 1.0],
-        "the other selected clip is cut too"
+        [0.0],
+        "the other selected clip is not cut"
     );
-    assert_eq!(sorted_starts(&app, 2), [0.0], "an unselected clip is not");
+    assert_eq!(sorted_starts(&app, 2), [0.0]);
 }
 
 /// A temp file removed when it goes out of scope, a failing assert included.

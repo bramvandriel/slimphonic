@@ -68,7 +68,7 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
         &[
             ("1", "Edit: select, move and trim clips"),
             ("2", "Paint: with a clip picked up, a drag from empty space stamps copies end to start (one undo step); copies skip clips in the way"),
-            ("3", "Cut: a click on a clip cuts it at the line; a click on a selected clip cuts every selected clip there; a drag from one lane to another cuts every clip the line crosses (frozen tracks and the tempo row are left alone); the right button also removes each shorter part; Esc drops the line"),
+            ("3", "Cut: a click on a clip cuts it at the line; a drag from one lane to another cuts every clip the line crosses (frozen tracks and the tempo row are left alone); the right button also removes each shorter part; Esc drops the line"),
             ("{cut_repeat}", "In Cut: cut on every grid line from the click to the clip's end"),
             ("4", "Listen: press and hold on a lane to hear the song from the grid line at or left of the pointer; letting go stops it and puts the playhead back; nothing is edited"),
         ],

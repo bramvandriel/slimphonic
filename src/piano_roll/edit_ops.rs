@@ -390,32 +390,6 @@ pub(super) fn cut_notes(
     changed
 }
 
-/// The notes a Cut click on `hit` at `beat` cuts: every selected note the beat falls inside
-/// when `hit` is selected, else `hit` alone (when the beat falls inside it).
-pub(super) fn click_cut_targets(
-    notes: &[MidiNote],
-    selected: &HashSet<u64>,
-    hit: u64,
-    beat: f32,
-) -> Vec<u64> {
-    let reached = |n: &&MidiNote| cuts_inside(n, beat);
-    if selected.contains(&hit) {
-        notes
-            .iter()
-            .filter(|n| selected.contains(&n.id))
-            .filter(reached)
-            .map(|n| n.id)
-            .collect()
-    } else {
-        notes
-            .iter()
-            .filter(|n| n.id == hit)
-            .filter(reached)
-            .map(|n| n.id)
-            .collect()
-    }
-}
-
 /// The notes a cut line at `beat` crosses: those on a row in `rows` the beat falls inside.
 pub(super) fn line_cut_targets(
     notes: EditableNotes<'_>,

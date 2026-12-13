@@ -1454,7 +1454,6 @@ fn take_row_cut(
             beat,
             drop_shorter,
             repeat: crate::controls::current().cut_repeats(&mods),
-            click: false,
             only: Some(crate::app_clips::SelectedClipInstance::on_track(
                 track.id,
                 ClipKind::Sample,
