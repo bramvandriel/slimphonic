@@ -257,7 +257,8 @@ Luthier's residual table). What each returns, and why:
   would have taken them. The host keeps every plugin awake a second
   after any wake, which settles the short knob glides (5-15 ms).
 - **Wummsgeber, Transient Shaper: `CONTINUE`** always: the
-  Wummsgeber's cycle runs (and draws) on with or without input, and the
+  Wummsgeber's cycle runs (and draws) on with or without input while the song plays or in Audio
+  mode (stopped in Sync it rests at gain 1 and could sleep; it does not yet), and the
   Transient Shaper's level
   followers and 300 ms Link average have no simple rest to wait for.
   `test_probe` is a fixture and continues.

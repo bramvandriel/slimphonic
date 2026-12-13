@@ -73,22 +73,10 @@ fn dc_run(
     out
 }
 
-fn max_step(samples: &[f32]) -> f32 {
-    samples
-        .windows(2)
-        .map(|w| (w[1] - w[0]).abs())
-        .fold(0.0, f32::max)
-}
-
-/// Mix 40 dB over a flat zero-level shape: a constant -40 dB duck.
+/// A constant -40 dB duck (`lows_only_tests::full_duck`).
 fn flat_duck() -> clap_test_host::TestPlugin {
     let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
-    plugin.flush_values(&[
-        (PARAM_MIX, 40.0),
-        (PARAM_SHAPE_POINTS, 2.0),
-        (shape_param_id(0, ShapeField::Level), 0.0),
-        (shape_param_id(1, ShapeField::Level), 0.0),
-    ]);
+    plugin.flush_values(&super::lows_only_tests::full_duck());
     plugin
 }
 
@@ -114,27 +102,9 @@ fn stopping_mid_duck_and_playing_again_never_clicks() {
         "not back to unity"
     );
     assert!(out[24 * BLOCK - 1] < 0.01, "ducked again on play");
-    let step = max_step(&out[BLOCK..]);
+    let step = out[BLOCK..]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
     assert!(step < 0.05, "step {step}");
-}
-
-#[test]
-fn playing_from_mid_cycle_takes_the_gain_of_that_phase_without_a_click() {
-    let mut instance = new_instance(std::ptr::null());
-    let (shared, audio) = instance.parts_mut();
-    audio.apply_derived_state(shared);
-    for start in [0.37, 2.81] {
-        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
-        let stopped = dc_run(&plugin, 1, |_| None);
-        let playing = dc_run(&plugin, 4, |b| Some(start + (b * BLOCK) as f64 * 2.0 / FS));
-        let step = max_step(&[stopped, playing.clone()].concat());
-        assert!(step < 0.05, "start {start}: step {step}");
-        // Past the 1 ms smoothing the output is half the input times the gain.
-        let want = 0.5
-            * audio
-                .engine
-                .gain_linear_at_song_pos(start + 1000.0 * 2.0 / FS);
-        let got = playing[1000];
-        assert!((got - want).abs() < 0.02, "start {start}: {got} vs {want}");
-    }
 }

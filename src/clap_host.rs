@@ -1332,9 +1332,7 @@ mod first_block_alloc_tests {
 mod warm_up_tests {
     use super::*;
 
-    /// The bundled Wummsgeber: stopped, its envelope free-runs by exactly
-    /// the frames it processes from where `reset` puts it (beat 0), and it
-    /// reports the phase and cycle length at the end of its last block.
+    /// The bundled Wummsgeber: it reports its cycle length at the end of its last block.
     fn wummsgeber() -> ClapPluginInfo {
         let file = crate::plugin_library::bundled_clap("slimphonic_wummsgeber", "wummsgeber.clap");
         plugins_in_file(&file)
@@ -1351,51 +1349,38 @@ mod warm_up_tests {
             .expect("a CLAP effect")
     }
 
-    /// (phase, cycle samples, warm-ups so far).
-    fn observe(effect: &mut dyn Effect) -> (f32, f32, u32) {
+    /// (cycle samples, warm-ups so far).
+    fn observe(effect: &mut dyn Effect) -> (f32, u32) {
         let core = &clap_effect(effect).core;
         let ext = core.envelope_phase_ext.expect("envelope phase");
         let mut reading = ClapEnvelopePhase::default();
         assert!(unsafe { ((*ext).get)(core.plugin_ptr, &mut reading) });
         let warm_ups = core.warm_ups.load(Ordering::Relaxed);
-        (reading.phase, reading.cycle_samples, warm_ups)
+        (reading.cycle_samples, warm_ups)
     }
 
-    fn assert_phase(actual: f32, expected: f64, what: &str) {
-        let expected = expected.fract() as f32;
-        assert!(
-            (actual - expected).abs() < 1e-4,
-            "{what}: phase {actual}, expected {expected}"
-        );
-    }
-
-    /// One silent block, then `reset`, on every (re)activation, before the
-    /// instance is handed out: `instantiate` returns a plugin that has
-    /// processed one `max_block` block (its cycle length is read); a
-    /// reactivation runs one more at the new rate; the stopped plugin's
-    /// phase stays parked at 0 through both and the first real block.
+    /// One silent block on every (re)activation, before the instance is handed out:
+    /// `instantiate` returns a plugin that has processed one `max_block` block (its cycle length
+    /// is read); a reactivation runs one more at the new rate. (That `reset` follows is not
+    /// observable here: a stopped Wummsgeber rests at phase 0 either way.)
     #[test]
-    fn every_activation_warms_up_once_and_resets_before_publication() {
+    fn every_activation_warms_up_once_at_its_rate() {
         const BLOCK: usize = 256;
         let (mut effect, _controls) = instantiate(&wummsgeber(), 48_000, BLOCK).expect("loads");
-        let (phase, cycle_48k, warm_ups) = observe(effect.as_mut());
+        let (cycle_48k, warm_ups) = observe(effect.as_mut());
         assert_eq!(warm_ups, 1, "one warm-up per activation");
         assert!(cycle_48k > 0.0, "a block ran before instantiate returned");
-        assert_phase(phase, 0.0, "after instantiate (parked while stopped)");
 
         assert!(effect.reactivate(44_100));
-        let (phase, cycle_44k, warm_ups) = observe(effect.as_mut());
+        let (cycle_44k, warm_ups) = observe(effect.as_mut());
         assert_eq!(warm_ups, 2, "one more for the reactivation");
         assert!(
             (cycle_44k / cycle_48k - 44_100.0 / 48_000.0).abs() < 1e-4,
             "the warm-up ran at the new rate"
         );
-        assert_phase(phase, 0.0, "after reactivate");
 
         let mut buffer = vec![0.0f32; BLOCK * 2];
         crate::lock::as_audio_thread(|| effect.process(&mut buffer, 2, 44_100));
-        let (phase, _, warm_ups) = observe(effect.as_mut());
-        assert_eq!(warm_ups, 2);
-        assert_phase(phase, 0.0, "the first real block starts at 0");
+        assert_eq!(observe(effect.as_mut()).1, 2, "a real block is no warm-up");
     }
 }

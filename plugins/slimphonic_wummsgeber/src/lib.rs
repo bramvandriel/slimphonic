@@ -915,7 +915,7 @@ mod lows_only_tests {
     }
 
     /// Mix 40 dB over a flat zero-level shape: a constant -40 dB duck.
-    fn full_duck() -> Vec<(u32, f64)> {
+    pub(super) fn full_duck() -> Vec<(u32, f64)> {
         vec![
             (PARAM_MIX, 40.0),
             (PARAM_SHAPE_POINTS, 2.0),

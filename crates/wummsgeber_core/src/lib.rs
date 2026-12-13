@@ -305,8 +305,8 @@ impl TransientTrigger {
     }
 }
 
-/// One instance's live state: shape/rate/depth plus the free-running
-/// phase clock; everything `process()` and the GUI need.
+/// One instance's live state: shape/rate/depth and the audio-triggered cycle; everything
+/// `process()` and the GUI need.
 #[derive(Clone)]
 pub struct WummsgeberEngine {
     pub cycle_beats: f32,
