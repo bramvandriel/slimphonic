@@ -1464,6 +1464,58 @@ fn take_row_cut(
     }
 }
 
+/// The edge lines of a take row's in-use spans (`picks`, instance ids): within the edge grab
+/// of one the cursor is the resize one, and a primary drag from it moves that join
+/// (`take_join` frames, the press opening the undo step). True while such a drag owns the
+/// row, so no other gesture runs.
+fn take_join_gesture(
+    ui: &egui::Ui,
+    i: usize,
+    track: &Track,
+    rect: egui::Rect,
+    response: &egui::Response,
+    picks: &[u64],
+    row: &mut RowCtx<'_>,
+) -> bool {
+    let edge_at = |pos: egui::Pos2| {
+        picks
+            .iter()
+            .filter_map(|&id| track.sample_instances.iter().find(|c| c.id == id))
+            .flat_map(|c| {
+                let end = c.start_beat + c.length_beats(row.libs.sample, &row.libs.map);
+                [(c.id, false, c.start_beat), (c.id, true, end)]
+            })
+            .map(|(id, right, beat)| (id, right, (row.view.beat_to_x(rect, beat) - pos.x).abs()))
+            .filter(|e| e.2 <= super::hit_test::EDGE_GRAB_MAX_PX)
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(id, right, _)| (id, right))
+    };
+    let key = response.id.with("take_join");
+    let primary = egui::PointerButton::Primary;
+    if response.drag_started_by(primary) {
+        let grab = ui.input(|inp| inp.pointer.press_origin()).and_then(edge_at);
+        ui.memory_mut(|m| m.data.insert_temp(key, grab));
+        row.actions.clip_resize_begun |= grab.is_some();
+        return grab.is_some();
+    }
+    if response.dragged_by(primary) {
+        let grab = ui.memory(|m| m.data.get_temp::<Option<(u64, bool)>>(key));
+        let Some(Some((id, right))) = grab else {
+            return false;
+        };
+        if let Some(cur) = ui.input(|inp| inp.pointer.interact_pos()) {
+            let beat = row.view.x_to_beat(rect, cur.x);
+            let beat = crate::span_edit::snap(beat, row.snap_grid(), row.effective_snap);
+            row.actions.take_join = Some((i, id, right, beat));
+        }
+        return true;
+    }
+    if response.hover_pos().and_then(edge_at).is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    false
+}
+
 /// The lane's own gestures on each of the first `shown` take rows under it: a click selects
 /// the clip drawn in that row, an edge drag trims it, the fade and gain handles work. The row
 /// is one more `lane_rect` with its own response (so its own `LaneIds`) and `row.take_row`
@@ -1504,12 +1556,16 @@ pub(super) fn take_row_gestures(
             ui.id().with(("take_row", i, k)),
             egui::Sense::click_and_drag(),
         );
-        row.take_row = Some(
-            members
-                .iter()
-                .filter_map(|&(at, _)| track.sample_instances.get(at).map(|c| c.id))
-                .collect(),
-        );
+        // An in-use span (a pick over its take) is never the clip a row gesture edits.
+        let in_use = takes.in_use.get(k).map_or(&[][..], Vec::as_slice);
+        let (picks, clips): (Vec<_>, Vec<_>) = members
+            .iter()
+            .zip(in_use)
+            .filter_map(|(&(at, _), &pick)| Some((track.sample_instances.get(at)?.id, pick)))
+            .partition(|&(_, pick)| pick);
+        let ids_of = |v: Vec<(u64, bool)>| v.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let picks = ids_of(picks);
+        row.take_row = Some(ids_of(clips));
         if row.tool == EditTool::Listen {
             lane_listen(ui, i, track, rect, &response, row);
             continue;
@@ -1520,6 +1576,10 @@ pub(super) fn take_row_gestures(
         }
         let ids = LaneIds::new(&response);
         lane_hover_cursor(ui, track, rect, &response, &ids, row);
+        if take_join_gesture(ui, i, track, rect, &response, &picks, row) {
+            dragged = true;
+            continue;
+        }
         lane_clicks(ui, i, track, rect, &response, None, row);
         lane_eraser(i, track, rect, row);
         lane_drag_start(ui, i, track, rect, &response, &ids, row);

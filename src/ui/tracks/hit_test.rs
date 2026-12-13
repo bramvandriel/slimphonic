@@ -335,7 +335,7 @@ pub(crate) enum EdgeGrab {
 }
 
 /// Widest an edge's grab zone inside an item gets, in pixels.
-const EDGE_GRAB_MAX_PX: f32 = 4.0;
+pub(super) const EDGE_GRAB_MAX_PX: f32 = 4.0;
 /// An edge zone's share of the item's width, so a short item stays
 /// mostly body: moving is the common gesture, trimming the rare one.
 const EDGE_GRAB_FRACTION: f32 = 0.2;

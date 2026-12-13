@@ -157,6 +157,8 @@ pub(super) struct TracksPaneActions {
     pub clip_resize_begun: bool,
     /// A frame of a clip edge trim: applied to the whole selection the clip belongs to.
     pub clip_trim: Option<crate::app_clips::ClipTrim>,
+    /// A frame of a take join drag: `(track index, the pick, its right edge, the beat)`.
+    pub take_join: Option<(usize, u64, bool, f32)>,
     /// A click-type fade gesture (double-click toggle, right-click reset) on the track
     /// with this id; applying it pushes its own undo step.
     pub fade_edit: Option<(u64, super::fade_handles::FadeEdit)>,
@@ -393,6 +395,7 @@ impl SlimphonicApp {
             automation_point_edit,
             clip_resize_begun,
             clip_trim,
+            take_join,
             fade_edit,
             fade_status,
             gain_edit,
@@ -742,6 +745,9 @@ impl SlimphonicApp {
         }
         if let Some(trim) = clip_trim {
             self.trim_clips(trim);
+        }
+        if let Some((track_idx, pick, right, beat)) = take_join {
+            self.move_take_join(track_idx, pick, right, beat);
         }
         if let Some((track_id, edit)) = fade_edit {
             self.apply_sample_fade_edit(track_id, edit);

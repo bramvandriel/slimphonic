@@ -278,6 +278,9 @@ pub(crate) struct TakeRows {
     /// overlap by at most half a clip, so two spans may touch or share a sliver; each keeps
     /// its own clips, nothing is merged.
     pub spans: Vec<(f64, f64)>,
+    /// Per row entry like `rows`: whether it is an in-use span, a pick copied up to the lane
+    /// (`take_rows` says which).
+    pub in_use: Vec<Vec<bool>>,
 }
 
 /// The stacks of takes on a lane and the rows they need. A stack is the transitive closure of
@@ -362,6 +365,29 @@ pub(crate) fn take_rows(resolved: &[ResolvedClip], samples: &[u64]) -> TakeRows 
     for row in &mut out.rows {
         row.sort_unstable();
     }
+    // A clip of a row is an in-use span when a clip below it in the lane, of the same take,
+    // covers it: the copy `copy_take_span` stacks over its take. Without the take it is an
+    // ordinary clip, as are two pieces side by side.
+    let span = |at: usize| {
+        let r = resolved.iter().find(|r| r.input_index == at)?;
+        Some((r.start_beat, r.end_beat))
+    };
+    const EPS: f64 = 1e-4;
+    out.in_use = out
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&(at, _)| {
+                    let (s, e) = span(at).unwrap_or_default();
+                    row.iter().any(|&(below, _)| {
+                        below < at
+                            && span(below).is_some_and(|(bs, be)| bs <= s + EPS && be >= e - EPS)
+                    })
+                })
+                .collect()
+        })
+        .collect();
     out
 }
 
@@ -904,6 +930,34 @@ mod tests {
             rows_of(&lane).rows,
             vec![vec![(0, 0), (3, 1)], vec![(1, 0), (4, 1)], vec![(2, 0)]]
         );
+    }
+
+    #[test]
+    fn a_clip_over_its_own_take_is_an_in_use_span_and_nothing_else_is() {
+        // (clips as (id, sample, start, trim, length) bottom first, the flags per row entry);
+        // sample 10 is the take, 20 another take that makes the stack.
+        let other = (5, 20, 0.0, 0.0, 4.0);
+        let cases = [
+            (
+                vec![(1, 10, 0.0, 0.0, 4.0), other, (3, 10, 1.0, 1.0, 2.0)],
+                vec![vec![false, true], vec![false]],
+            ),
+            (
+                vec![other, (3, 10, 1.0, 1.0, 2.0)],
+                vec![vec![false], vec![false]],
+            ),
+            (
+                vec![(1, 10, 0.0, 0.0, 2.0), other, (3, 10, 2.0, 2.0, 2.0)],
+                vec![vec![false, false], vec![false]],
+            ),
+            (
+                vec![(3, 10, 1.0, 1.0, 2.0), (1, 10, 0.0, 0.0, 4.0), other],
+                vec![vec![false, false], vec![false]],
+            ),
+        ];
+        for (lane, flags) in cases {
+            assert_eq!(rows_of(&lane).in_use, flags, "{lane:?}");
+        }
     }
 
     #[test]

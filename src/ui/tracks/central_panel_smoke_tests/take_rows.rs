@@ -643,3 +643,102 @@ fn a_vertical_drag_from_a_take_row_copies_the_range_or_the_whole_clip_to_the_lan
         }
     }
 }
+
+/// `two_takes` with a pick of each take (a.wav 1.5..2, b.wav 2..3) and a track below.
+fn two_takes_with_picks(both: bool) -> (SlimphonicApp, egui::Context, test_tmp::TestDir, [u64; 3]) {
+    let (mut app, ctx, dir) = two_takes();
+    app.add_track(InstrumentKind::Sample);
+    app.grid_division = 4;
+    let take = app.tracks[0].sample_instances[0].id;
+    let other = app.tracks[0].sample_instances[1].id;
+    let first = app.copy_take_span(0, take, 1.5, 2.0, 0).unwrap();
+    let second = if both {
+        app.copy_take_span(0, other, 2.0, 3.0, 0).unwrap()
+    } else {
+        0
+    };
+    layout_at(&mut app, &ctx, 1200.0);
+    layout_at(&mut app, &ctx, 1200.0);
+    (app, ctx, dir, [take, first, second])
+}
+
+/// Every clip of the first track as `(start, end)`, by id.
+fn spans_of(app: &SlimphonicApp) -> Vec<(u64, f32, f32)> {
+    let libs = app.clip_libraries();
+    let track = &app.tracks[0];
+    (track.sample_instances.iter())
+        .map(|c| {
+            let (start, len) = libs.span(track, crate::ClipKind::Sample, c.id).unwrap();
+            (c.id, start, start + len)
+        })
+        .collect()
+}
+
+#[test]
+fn a_press_on_a_take_row_inside_a_pick_reaches_the_take_under_it() {
+    use crate::ui::widgets::EditTool;
+    for tool in [EditTool::Edit, EditTool::Cut] {
+        let (mut app, ctx, _dir, [take, pick, _]) = two_takes_with_picks(false);
+        app.tracks_view.tool = tool;
+        let before = spans_of(&app);
+        let at = row_point(&mut app, &ctx, 0, 1.75);
+        press_at(&mut app, &ctx, at, LEFT);
+        match tool {
+            EditTool::Edit => {
+                let picked = crate::app_clips::SelectedClipInstance::on_track(
+                    app.tracks[0].id,
+                    crate::ClipKind::Sample,
+                    take,
+                );
+                assert!(app.clip_selection.contains(&picked) && app.clip_selection.len() == 1);
+            }
+            _ => {
+                let after = spans_of(&app);
+                assert_eq!(after.len(), before.len() + 1, "the take was cut");
+                assert!(after.contains(before.iter().find(|c| c.0 == pick).unwrap()));
+            }
+        }
+    }
+}
+
+#[test]
+fn dragging_a_picks_edge_line_moves_the_join_and_the_clip_that_meets_it() {
+    // (the second take has a pick too, the beat dragged to, where the first pick then ends:
+    // the take's end stops the far drag)
+    let cases = [
+        (true, 2.5, 2.5),
+        (false, 2.5, 2.5),
+        (true, 3.5, 3.0),
+        (false, 3.5, 3.0),
+    ];
+    for (both, to, end) in cases {
+        let (mut app, ctx, _dir, [_, first, second]) = two_takes_with_picks(both);
+        let before = spans_of(&app);
+        let mark = app.undo_mark();
+        let (from, to_pos) = (
+            row_point(&mut app, &ctx, 0, 2.0),
+            row_point(&mut app, &ctx, 0, to),
+        );
+        drag(&mut app, &ctx, from, to_pos, 0.5);
+        // The pick's end goes to `end`, the neighbour's start (its lead before the join, 1.98)
+        // by the same amount; nothing else moves.
+        let mut expected = before.clone();
+        for (id, start, stop) in &mut expected {
+            if *id == first {
+                *stop = end;
+            } else if *id == second {
+                *start += end - 2.0;
+            }
+        }
+        let after = spans_of(&app);
+        let near = |a: &[(u64, f32, f32)], b: &[(u64, f32, f32)]| {
+            a.iter()
+                .zip(b)
+                .all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 0.001 && (a.2 - b.2).abs() < 0.001)
+        };
+        assert!(near(&after, &expected), "{both} {to}: {after:?}");
+        assert!(app.made_step_since(mark));
+        app.undo();
+        assert_eq!(spans_of(&app), before, "one undo step restores both");
+    }
+}

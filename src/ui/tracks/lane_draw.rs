@@ -644,9 +644,12 @@ pub(super) fn draw_take_rows(
                 );
             }
         }
+        let in_use = |n: usize| takes.in_use[k][n];
         let instances: Vec<SampleClipInstance> = members
             .iter()
-            .map(|&(at, _)| clips.instances[at].clone())
+            .enumerate()
+            .filter(|&(n, _)| !in_use(n))
+            .map(|(_, &(at, _))| clips.instances[at].clone())
             .collect();
         let resolved: Vec<crate::clip_mix::ResolvedClip> = instances
             .iter()
@@ -676,6 +679,36 @@ pub(super) fn draw_take_rows(
                 ..*clips
             },
         );
+        // A pick is not a second body: the stretch of the take it covers is washed and edged.
+        let palette = theme::palette();
+        for &(at, _) in members
+            .iter()
+            .enumerate()
+            .filter(|&(n, _)| in_use(n))
+            .map(|(_, m)| m)
+        {
+            let Some(pick) = clips
+                .resolved
+                .iter()
+                .find(|r| r.id == clips.instances[at].id)
+            else {
+                continue;
+            };
+            let span = egui::Rect::from_x_y_ranges(
+                view.beat_to_x(rect, pick.start_beat as f32)
+                    ..=view.beat_to_x(rect, pick.end_beat as f32),
+                rect.y_range(),
+            );
+            painter.rect_filled(span, 0.0, palette.selection_fill);
+            // line, not a border: an in-use span's edge
+            for x in [span.left(), span.right()] {
+                painter.vline(
+                    x,
+                    rect.y_range(),
+                    egui::Stroke::new(theme::BORDER_WIDTH, palette.selection_stroke),
+                );
+            }
+        }
         if let Some((_, lo, hi)) = clips
             .take_range
             .filter(|(id, ..)| instances.iter().any(|c| c.id == *id))
@@ -684,7 +717,6 @@ pub(super) fn draw_take_rows(
                 view.beat_to_x(rect, lo)..=view.beat_to_x(rect, hi),
                 rect.y_range(),
             );
-            let palette = theme::palette();
             painter.rect_filled(band, 0.0, palette.selection_fill);
             // line, not a border: the range's two edges
             for x in [band.left(), band.right()] {
