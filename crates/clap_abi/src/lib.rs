@@ -759,13 +759,14 @@ pub struct ClapPluginEnvelopePhase {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapEnvelopePhase) -> bool,
 }
 
-// com.slimphonic.sweep: the Flanger's current delay, for its panel's live comb graph.
+// com.slimphonic.sweep: where the sweep is now, for the panel's live response graph. Unit-free:
+// the Flanger sends its delay in ms, the Phaser its centre in Hz.
 
 pub const CLAP_EXT_SWEEP: &[u8] = b"com.slimphonic.sweep\0";
 
 #[repr(C)]
 pub struct ClapPluginSweep {
-    /// The left channel's delay in ms after the last block. `[thread-safe]`: one atomic.
+    /// The left channel's value after the last block. `[thread-safe]`: one atomic.
     pub get: unsafe extern "C" fn(*const ClapPlugin) -> f32,
 }
 

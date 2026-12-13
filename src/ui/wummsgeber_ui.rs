@@ -359,6 +359,13 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, grid
     );
 }
 
+/// The colours the cycle view's grid is drawn in: the DAW's own, the
+/// Tracks lanes' grey lines. The plugin panel's stroke colour is the
+/// panes' near-black border, which vanished on the view's dark ground.
+fn cycle_grid_visuals() -> egui::Visuals {
+    crate::theme::daw_visuals()
+}
+
 /// One Rate period of the level curve over that cycle's audio: the
 /// output light grey in front of a dark grey backdrop, which is the
 /// sidechain signal whenever one is connected, in either trigger mode
@@ -367,13 +374,6 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, grid
 /// overwritten when the next cycle (a new beat in Sync mode, a new
 /// detected transient in Audio mode) reaches it. The curve on top is the
 /// shape editor (`draw_shape_editor`).
-/// The colours the cycle view's grid is drawn in: the DAW's own, the
-/// Tracks lanes' grey lines. The plugin panel's stroke colour is the
-/// panes' near-black border, which vanished on the view's dark ground.
-fn cycle_grid_visuals() -> egui::Visuals {
-    crate::theme::daw_visuals()
-}
-
 fn draw_cycle_view(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
