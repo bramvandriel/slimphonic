@@ -181,14 +181,14 @@ fn is_tape(c: &[effects::EffectControl]) -> bool {
 
 /// Draws the graph, moves Delay and Feedback by the handle's drag, resets them on a right-click
 /// (Delay alone in Tape). `live_ms` is the delay the plugin
-/// reports now; the curve follows it, the handle stays on Delay. Returns the graph's rect.
+/// reports now; the curve follows it, the handle stays on Delay.
 fn draw_graph(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     live_ms: Option<f32>,
     size: egui::Vec2,
-) -> egui::Rect {
+) {
     let (Some(delay), Some(feedback), Some(low_cut), Some(mix), Some(style)) = (
         find(c, "Delay"),
         find(c, "Feedback"),
@@ -196,7 +196,7 @@ fn draw_graph(
         find(c, "Mix"),
         find(c, "Style"),
     ) else {
-        return egui::Rect::NOTHING;
+        return;
     };
     let tape = is_tape(c);
     let style = if style.value.get().round() == 1.0 {
@@ -206,7 +206,6 @@ fn draw_graph(
     };
     let low_cut_hz =
         (low_cut.value.get() >= flanger::LOW_CUT_RANGE_HZ.0).then(|| low_cut.value.get());
-    let rect = egui::Rect::from_min_size(ui.cursor().min, size);
     // Tape has no Feedback amount to drag: the dot moves Delay only, and a reset resets only it.
     let mut edit = handle_edit(delay, |hz| 500.0 / hz, feedback);
     let edit = move |graph_edit| match (tape, graph_edit) {
@@ -231,7 +230,6 @@ fn draw_graph(
         },
         edit,
     );
-    rect
 }
 
 /// One large knob of the Sweep pane: `(param, salt key, format, help)`.
@@ -312,12 +310,10 @@ pub(super) fn knob_row(
     }
 }
 
-/// Where the panel drew its parts: the measuring pass reads the heights, the tests the places.
+/// Where the panel drew its panes: the measuring pass reads the heights, the tests the places.
 #[derive(Debug)]
 struct Placed {
     flanger: egui::Rect,
-    #[cfg_attr(not(test), allow(dead_code))] // the tests read it
-    graph: egui::Rect,
     sweep: egui::Rect,
     out: egui::Rect,
 }
@@ -369,17 +365,16 @@ fn draw_flanger_pane(
     c: &[effects::EffectControl],
     (salt, live_ms): (usize, Option<f32>),
     min_height: f32,
-) -> (egui::Rect, egui::Rect) {
+) -> egui::Rect {
     let inner = 3.0 * l_knob_column_width() + 2.0 * ui.spacing().item_spacing.x;
-    let mut graph = egui::Rect::NOTHING;
-    let (pane, ()) = titled_pane(
+    titled_pane(
         ui,
         "Flanger",
         min_height,
         Some(inner + pane_horizontal_margins()),
         |ui| {
             style_pills(ui, c, (&STYLE_LABELS, STYLE_HELP), inner);
-            graph = draw_graph(ui, c, salt, live_ms, egui::vec2(inner, GRAPH_HEIGHT));
+            draw_graph(ui, c, salt, live_ms, egui::vec2(inner, GRAPH_HEIGHT));
             ui.horizontal(|ui| {
                 large_param_knob(ui, c, "Delay", (salt, "delay"), DELAY_FORMAT, DELAY_HELP);
                 feedback_cell(ui, c, salt);
@@ -387,8 +382,8 @@ fn draw_flanger_pane(
             let low_cut = ("Low cut", (salt, "lowcut"), LOW_CUT_FORMAT, LOW_CUT_HELP);
             knob_row(ui, c, inner, low_cut);
         },
-    );
-    (pane, graph)
+    )
+    .0
 }
 
 /// The right column: Sweep over Out, both `inner` wide; `out_min` the Out pane's least height.
@@ -456,13 +451,12 @@ fn draw_columns(
     (min_height, out_min): (f32, f32),
 ) -> Placed {
     ui.horizontal_top(|ui| {
-        let (flanger, graph) = draw_flanger_pane(ui, c, state, min_height);
+        let flanger = draw_flanger_pane(ui, c, state, min_height);
         let (sweep, out) = ui
             .vertical(|ui| draw_sweep_over_out(ui, c, state.0, out_min))
             .inner;
         Placed {
             flanger,
-            graph,
             sweep,
             out,
         }
@@ -523,9 +517,8 @@ const FACE_KNOBS: [(&str, &str, KnobFormat); 4] = [
 /// The slot's embedded face: the live comb graph at the left, four of the panel's knobs at the right.
 pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let salt = Arc::as_ptr(slot) as usize;
-    let square = |ui: &mut egui::Ui, side| {
-        draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
-    };
+    let square =
+        |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
     face_with_knobs(ui, salt, &slot.controls, square, FACE_KNOBS, |_| false);
 }
 

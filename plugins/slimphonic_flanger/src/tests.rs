@@ -199,10 +199,10 @@ fn offline_render_equals_realtime() {
     assert!(render(&p, &x, &events, &[500]) == realtime);
     // Style Tape is automatable and changes neither the reported latency (D0, 96 at 48 kHz) nor
     // asks for a restart, and it sounds unlike the two comb styles.
-    let tape_out = render(&p, &x, &at_start(&[(PARAM_STYLE, 2.0)]), &[]);
-    for comb in [0.0, 1.0] {
-        assert!(tape_out != render(&plugin(), &x, &at_start(&[(PARAM_STYLE, comb)]), &[]));
-    }
+    render(&p, &x, &at_start(&[(PARAM_STYLE, 2.0)]), &[]);
+    let style = |s| render(&plugin(), &x, &at_start(&[(PARAM_STYLE, s)]), &[]);
+    let tape_out = style(2.0);
+    assert!(tape_out != style(0.0) && tape_out != style(1.0));
     assert_eq!(p.latency(), Some(96));
     assert_eq!(p.restart_requests(), 0);
 }

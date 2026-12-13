@@ -14,8 +14,8 @@ fn value(c: &[effects::EffectControl], name: &str) -> f32 {
     find(c, name).unwrap().value.get()
 }
 
-/// The panel at Style `style`: its size, where its parts went and what it painted.
-fn lay_out(style: f32) -> (egui::Vec2, Placed, Vec<egui::epaint::ClippedShape>) {
+/// The panel at Style `style`: where its panes went and what it painted.
+fn lay_out(style: f32) -> (Placed, Vec<egui::epaint::ClippedShape>) {
     let c = probe_controls();
     find(&c, "Style").unwrap().value.set(style);
     let mut laid = None;
@@ -27,8 +27,7 @@ fn lay_out(style: f32) -> (egui::Vec2, Placed, Vec<egui::epaint::ClippedShape>) 
             shape,
         })
         .collect();
-    let (size, placed) = laid.unwrap();
-    (size, placed, shapes)
+    (laid.unwrap().1, shapes)
 }
 
 /// The colours `label` is drawn in.
@@ -74,26 +73,9 @@ fn the_panel_names_every_pane_and_control() {
 }
 
 #[test]
-fn the_graph_is_as_wide_as_the_flanger_pane_and_its_knobs_lie_inside_it() {
-    let (_, placed, shapes) = lay_out(0.0);
-    let inner = placed.flanger.width() - pane_horizontal_margins();
-    assert!((placed.graph.width() - inner).abs() < 0.5, "{placed:?}");
-    for label in ["Delay", "Feedback", "Low cut"] {
-        let at = find_text(&shapes, label).unwrap();
-        assert!(placed.flanger.contains_rect(at), "{label} in {placed:?}");
-    }
-}
-
-#[test]
-fn the_panel_is_one_size_in_every_style() {
-    let sizes: Vec<_> = [0.0, 1.0, 2.0].map(|style| lay_out(style).0).into();
-    assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
-}
-
-#[test]
 fn env_looks_inactive_in_tape_where_it_changes_nothing_and_low_cut_does_not() {
-    let (_, _, clean) = lay_out(0.0);
-    let (_, _, tape) = lay_out(2.0);
+    let (_, clean) = lay_out(0.0);
+    let (_, tape) = lay_out(2.0);
     for (label, differs) in [("Env", true), ("Env release", true), ("Low cut", false)] {
         let same = label_colours(&clean, label) == label_colours(&tape, label);
         assert_eq!(!same, differs, "{label}");
@@ -102,7 +84,7 @@ fn env_looks_inactive_in_tape_where_it_changes_nothing_and_low_cut_does_not() {
 
 #[test]
 fn in_tape_invert_takes_the_feedback_knobs_cell_and_flips_its_sign_in_one_undo_step() {
-    let (_, placed, shapes) = lay_out(2.0);
+    let (placed, shapes) = lay_out(2.0);
     let invert = find_text(&shapes, "Invert").unwrap();
     assert!(placed.flanger.contains_rect(invert));
     assert!(

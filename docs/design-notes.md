@@ -3622,12 +3622,12 @@ phase-chasing clock, moved out and shared), `crates/flanger`, `plugins/slimphoni
 
 - **The comb** is Dattorro's form, so the notches stay full at every Feedback; below zero they
   move to DC and its multiples, the hollow sound (full text: `crates/flanger/src/lib.rs` header).
-- **The sweep** is a triangle in the logarithm of the delay around Manual. Sync locks it to the
+- **The sweep** is a triangle in the logarithm of the delay around Delay. Sync locks it to the
   song's beat while playing; Free mode free-runs (the host sends no song seconds).
 - **Tape** (through-zero) delays the input by a constant 2 ms, reported as latency with Tape on
   or off: the switch needs no restart and can be automated (same header).
 - **The panel** draws the crate's own `response` at the delay the sweep has now, read through
-  a new readout extension, `com.slimphonic.sweep`; one handle sets Manual and Feedback.
+  a new readout extension, `com.slimphonic.sweep`; one handle sets Delay and Feedback.
 - **Cost** (offline host bench, power-saver, µs per 256-frame block): still 17.8, moving 23.3;
   the Chorus 15.8 and 48.9, the Delay 20.0 and 33.1.
 - Not built, offered: an envelope follower, an embedded face in the effects row.

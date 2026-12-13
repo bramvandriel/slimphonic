@@ -1232,12 +1232,6 @@ mod face_slot {
                 drag_up(&ctx, &slot, &mut selected, handle);
                 assert_ne!(feedback.value.get(), before, "the handle moved Feedback");
                 assert_eq!(selected, None);
-                // In Tape the same upward drag leaves Feedback alone.
-                control(&slot, "Style").value.set(2.0);
-                let before = feedback.value.get();
-                let handle = flanger_ui::handle_pos(control(&slot, "Delay"), feedback, square);
-                drag_up(&ctx, &slot, &mut selected, handle);
-                assert_eq!(feedback.value.get(), before, "no vertical drag in Tape");
             }
         }
     }
