@@ -221,10 +221,18 @@ fn automation_on_a_slot_after_a_latent_effect_steps_on_the_beat() {
 /// A track keyed from a source with latency lines the keyed signal up
 /// with the source's own audio at Master: the consumer's input waits for
 /// the source, and a consumer with latency of its own before the slot
-/// waits only for the difference.
+/// waits only for the difference. With the source's gain-0 route into the consumer, as the app
+/// makes it, the consumer and the rest of the song (track 3) reach Master with the source too.
 #[test]
 fn a_sidechain_lines_up_with_a_source_that_has_latency() {
-    for (source_latency, consumer_latency) in [(480u32, 0u32), (480, 128), (100, 300)] {
+    for (source_latency, consumer_latency, rope) in [
+        (480u32, 0u32, false),
+        (480, 128, false),
+        (100, 300, false),
+        (480, 0, true),
+        (480, 128, true),
+        (100, 300, true),
+    ] {
         let source = impulse_track(1, source_latency);
         let mut slots = Vec::new();
         if consumer_latency > 0 {
@@ -235,14 +243,17 @@ fn a_sidechain_lines_up_with_a_source_that_has_latency() {
         slots.push(copy);
         let consumer = chain_track(2, slots);
         let chain = consumer.clone();
-        // The source feeds nothing else, so its own audio is the reference.
-        let harness = MixHarness::new(vec![source, consumer]);
+        if rope {
+            source.set_route_targets(vec![(consumer.clone(), 0.0)]);
+        }
+        // The source's own audio is the reference.
+        let harness = MixHarness::new(vec![source, consumer, impulse_track(3, 0)]);
         let frames = impulse_frames(&play(&harness, 2048));
         let expected = source_latency.max(consumer_latency) as usize;
         assert_eq!(
             frames,
             vec![expected],
-            "source {source_latency}, consumer {consumer_latency}: the key and the source share a frame"
+            "source {source_latency}, consumer {consumer_latency}, rope {rope}: the key, the source and the song share a frame"
         );
         assert_eq!(
             chain

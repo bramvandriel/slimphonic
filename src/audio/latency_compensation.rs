@@ -41,6 +41,10 @@ pub(super) fn compute_latency_compensation_with_returns(
         own_latency,
         order,
         out_edges,
+        &out_edges
+            .iter()
+            .map(|edges| vec![1.0; edges.len()])
+            .collect::<Vec<_>>(),
         to_master,
         returns_to,
         &mut incoming_max_latency,
@@ -78,6 +82,7 @@ pub(super) fn compute_latency_compensation_into(
     own_latency: &[u32],
     order: &[usize],
     out_edges: &[Vec<usize>],
+    out_gains: &[Vec<f32>],
     to_master: &[bool],
     returns_to: &[Option<usize>],
     incoming_max_latency: &mut [u32],
@@ -87,6 +92,15 @@ pub(super) fn compute_latency_compensation_into(
     wait_for: &mut dyn FnMut(usize, u32, &[u32]) -> u32,
     ignores_input: &dyn Fn(usize) -> bool,
 ) -> u32 {
+    // A route at gain 0 (a sidechain rope, a notes-only route) carries no audio, so the
+    // track it reaches is not late for it; a slot that listens waits through `wait_for`.
+    let audible = |i: usize| {
+        out_edges[i]
+            .iter()
+            .zip(&out_gains[i])
+            .filter(|&(_, &gain)| gain > 0.0)
+            .map(|(&j, _)| j)
+    };
     for &i in order {
         // A wet-frozen track folds nothing in: what routes to it is not
         // part of its lateness.
@@ -97,16 +111,15 @@ pub(super) fn compute_latency_compensation_into(
         effective_latency[i] = own_latency[i]
             .saturating_add(incoming_max_latency[i])
             .saturating_add(sidechain_wait[i]);
-        for &j in out_edges[i].iter().chain(&returns_to[i]) {
+        for j in audible(i).chain(returns_to[i]) {
             incoming_max_latency[j] = incoming_max_latency[j].max(effective_latency[i]);
         }
     }
     let mut master_arrival = 0;
-    for (i, edges) in out_edges.iter().enumerate().take(compensation.len()) {
-        compensation[i] = edges
-            .iter()
-            .chain(&returns_to[i])
-            .map(|&j| incoming_max_latency[j].saturating_sub(effective_latency[i]))
+    for i in 0..compensation.len().min(out_edges.len()) {
+        compensation[i] = audible(i)
+            .chain(returns_to[i])
+            .map(|j| incoming_max_latency[j].saturating_sub(effective_latency[i]))
             .max()
             .unwrap_or(0);
         if to_master[i] {
@@ -114,8 +127,8 @@ pub(super) fn compute_latency_compensation_into(
                 master_arrival.max(effective_latency[i].saturating_add(compensation[i]));
         }
     }
-    for (i, edges) in out_edges.iter().enumerate().take(compensation.len()) {
-        if edges.is_empty() && returns_to[i].is_none() {
+    for i in 0..compensation.len().min(out_edges.len()) {
+        if audible(i).next().is_none() && returns_to[i].is_none() {
             compensation[i] = master_arrival.saturating_sub(effective_latency[i]);
         }
     }

@@ -154,6 +154,7 @@ pub(super) fn plan_routing(
         own_latency,
         order,
         out_edges,
+        out_gains,
         direct_to_master,
         returns_to,
         incoming_max_latency,

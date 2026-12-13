@@ -172,7 +172,8 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   is 32-bit float, so there is no master-bus dither.
 - A slot behind latency sees the song position its audio carries: the
   chain gets the input's lateness (instrument + `incoming_max_latency` +
-  sidechain wait) and shifts the transport per slot
+  sidechain wait; only a route with gain above 0 makes its target late, a sidechain rope or
+  notes-only route at 0 does not) and shifts the transport per slot
   (`TransportInfo::delayed`, also the automation read for a slot's
   parameter). A sidechain tap is as late as its source's effective
   latency; the consumer's input waits for a slower source

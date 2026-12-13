@@ -340,7 +340,8 @@ enum Heard {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Link {
     Nothing,
-    /// A rope at gain 0 (a sidechain rope), no slot consuming it.
+    /// A rope at gain 0 (a sidechain rope, or a notes-only route: the same edge), no slot
+    /// consuming it.
     Rope,
     /// The rope, and the Wummsgeber's sidechain source set to track 1.
     RopeAndPick,
@@ -415,9 +416,6 @@ fn dip(left: &[f32], held: usize) -> usize {
 /// track 2's own audio reach Master where they do unlinked, and the pump's dip stays on its
 /// beat, with Zuiver in Precise (5120 frames) and in Fast.
 #[test]
-#[ignore = "a rope from a latent track leaves track 2's own audio undelayed: it lands at frame 0, \
-            not 5120 (Precise) or 970 (Fast), the rest of the song at 5120 / 970; the pump's dip \
-            lands with the song, 5120 / 970 frames after its own track's beat"]
 fn a_track_linked_from_a_latent_one_keeps_its_arrival_and_its_pump_on_the_beat() {
     type Make = fn() -> Arc<crate::effects::EffectSlot>;
     let zuivers: [(&str, Make); 2] = [
