@@ -85,7 +85,9 @@ fn graph_points(
     tape: bool,
     rect: egui::Rect,
 ) -> Vec<egui::Pos2> {
-    // The readout is signed in Tape; the comb's magnitude is the same for -D.
+    // The readout is signed in Tape (the wet ahead of the dry): the notch spacing takes its
+    // magnitude, Tape's response its sign, since the Low cut's phase makes -D another curve.
+    let signed_samples = delay_ms * GRAPH_RATE / 1000.0;
     let delay_ms = delay_ms.abs();
     let (lo, hi) = (
         super::parametric_eq_ui::FREQ_MIN_HZ,
@@ -116,7 +118,7 @@ fn graph_points(
             // Tape has no loop: only Feedback's sign is heard, as the wet's polarity.
             let h = if tape {
                 let negative = feedback < 0.0;
-                flanger::tape_response(delay_samples, negative, low_cut_hz, GRAPH_RATE, f, mix)
+                flanger::tape_response(signed_samples, negative, low_cut_hz, GRAPH_RATE, f, mix)
             } else {
                 flanger::response(
                     delay_samples,

@@ -156,6 +156,12 @@ fn tapes_curve_ignores_feedbacks_amount_and_keeps_its_sign() {
     assert_eq!(at(0.9, true), at(0.1, true), "no loop gain in Tape");
     assert_ne!(at(0.5, true), at(-0.5, true), "the polarity is kept");
     assert_ne!(at(0.9, false), at(0.1, false), "Clean still resonates");
+    // With the Low cut on, the wet ahead of the dry is another curve than the wet behind it.
+    let low_cut = |delay| {
+        let style = (1.0, flanger::Style::Clean);
+        graph_points(delay, 0.5, Some(1000.0), style, true, rect)
+    };
+    assert_ne!(low_cut(2.0), low_cut(-2.0));
 }
 
 #[test]
