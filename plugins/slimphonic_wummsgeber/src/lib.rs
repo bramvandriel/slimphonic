@@ -264,7 +264,6 @@ impl PluginParams for Shared {
 struct AudioState {
     sample_rate: f32,
     engine: WummsgeberEngine,
-    was_playing: bool,
     /// Chases the engine's raw gain one sample at a time: the curve jumps
     /// to full reduction instantly at each cycle start (the sound this
     /// plugin is for), but applied raw that discontinuity is a periodic
@@ -381,7 +380,6 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         AudioState {
             sample_rate,
             engine: WummsgeberEngine::new(),
-            was_playing: false,
             gain_smoother: OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, sample_rate),
             lows_l: Lr4Crossover::new(LOWS_FREQ_DEFAULT_HZ as f32, sample_rate),
             lows_r: Lr4Crossover::new(LOWS_FREQ_DEFAULT_HZ as f32, sample_rate),
@@ -420,9 +418,7 @@ unsafe extern "C" fn plugin_activate(
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
         let inst = Plugin::audio_of(plugin);
-        inst.engine.sync_free_running_to(0.0);
         inst.engine.trigger.reset();
-        inst.was_playing = false;
         // Back to unity, as on activate: a reset is a fresh start.
         inst.gain_smoother = OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, inst.sample_rate);
         inst.lows_l.reset();
@@ -453,12 +449,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // ends, at any buffer size.
         let transport = clap_plugin_support::host_transport(process);
         let is_playing = transport.playing;
-        let song_pos_beats = transport.song_pos_beats.unwrap_or(0.0);
         let sr = inst.sample_rate as f64;
         // The tempo's beats per sample at the block's start (the cycle
         // readout), and the beats between two frames along the ramp, the
-        // loop left out (the audio-triggered cycle and the free clock run on
-        // through a wrap).
+        // loop left out (the audio-triggered cycle runs on through a wrap).
         let beats_per_sample = transport.tempo_bpm.unwrap_or(FALLBACK_BPM) / 60.0 / sr;
         let unlooped = clap_plugin_support::HostTransport {
             loop_beats: None,
@@ -467,17 +461,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let beats_between = |from: usize, to: usize| {
             unlooped.beat_at(to as f64, sr, FALLBACK_BPM)
                 - unlooped.beat_at(from as f64, sr, FALLBACK_BPM)
-        };
-
-        // On play (or a seek), lock the envelope to the real song position.
-        if is_playing && !inst.was_playing {
-            inst.engine.sync_free_running_to(song_pos_beats);
-        }
-        inst.was_playing = is_playing;
-        let block_start_beats = if is_playing {
-            song_pos_beats
-        } else {
-            inst.engine.free_song_pos_beats()
         };
 
         let outputs = port_channels(proc.audio_outputs, proc.audio_outputs_count, 0, 2)
@@ -521,46 +504,39 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 }
             } else {
                 for i in segment.frames {
-                    let song_pos = if is_playing {
-                        transport.beat_at(i as f64, sr, FALLBACK_BPM)
+                    // Stopped, the song-synced cycle rests: unducked, and the
+                    // smoother carries the edge both ways.
+                    let (target, reduction_db) = if is_playing {
+                        let phase =
+                            inst.engine
+                                .phase_at(transport.beat_at(i as f64, sr, FALLBACK_BPM));
+                        (
+                            inst.engine.gain_linear_at_phase(phase),
+                            inst.engine.reduction_db_at_phase(phase),
+                        )
                     } else {
-                        block_start_beats + beats_between(0, i)
+                        (1.0, 0.0)
                     };
-                    let phase = inst.engine.phase_at(song_pos);
-                    inst.gain_smoother
-                        .set_target(inst.engine.gain_linear_at_phase(phase));
+                    inst.gain_smoother.set_target(target);
                     let gain = inst.gain_smoother.tick();
-                    shared
-                        .last_gain_reduction_db
-                        .set(inst.engine.reduction_db_at_phase(phase));
+                    shared.last_gain_reduction_db.set(reduction_db);
                     (out_l[i], out_r[i]) = inst.duck(in_l[i], in_r[i], gain);
                 }
             }
         }
 
-        let block_end_beats = if is_playing {
-            transport.beat_at(frame_count as f64, sr, FALLBACK_BPM)
-        } else {
-            block_start_beats + beats_between(0, frame_count)
-        };
         let end_phase = if shared.audio_trigger_mode() {
             inst.engine.audio_triggered_phase()
+        } else if is_playing {
+            inst.engine
+                .phase_at(transport.beat_at(frame_count as f64, sr, FALLBACK_BPM))
         } else {
-            inst.engine.phase_at(block_end_beats)
+            0.0
         };
         shared.last_phase.set(end_phase);
         shared
             .last_cycle_samples
             .set((inst.engine.cycle_beats as f64 / beats_per_sample) as f32);
-
-        if is_playing {
-            inst.engine.sync_free_running_to(block_end_beats);
-        } else {
-            // The block's own beats, a ramp included, spread over its frames.
-            let block_beats_per_sample = beats_between(0, frame_count) / frame_count as f64;
-            inst.engine
-                .advance_free_running(frame_count, block_beats_per_sample);
-        }
 
         CLAP_PROCESS_CONTINUE
     })
@@ -892,7 +868,9 @@ mod standard_tests {
     clap_test_host::standard_plugin_tests! {
         entry: &super::clap_entry, id: super::PLUGIN_ID, instrument: false,
         shared: super::Shared,
-        step: (super::PARAM_MIX, 40.0),
+        tempo: 120.0,
+        // Stopped the pump rests, but Lows only still changes the bits (the LR4 all-pass).
+        step: (super::PARAM_LOWS_ONLY, 1.0),
     }
 }
 
@@ -901,7 +879,7 @@ mod lows_only_tests {
     use super::*;
 
     const BLOCK: usize = 512;
-    const PINNED_DEFAULT_HASH: u64 = 14_730_314_023_985_157_046;
+    const PINNED_DEFAULT_HASH: u64 = 17_463_085_373_945_133_653;
 
     fn sine(hz: f32, start: usize, out: &mut [f32]) {
         for (i, s) in out.iter_mut().enumerate() {
@@ -927,6 +905,8 @@ mod lows_only_tests {
                 .into_iter()
                 .map(|(id, v)| clap_test_host::param_event(0, id, v))
                 .collect();
+            // The cycle rests while the song is stopped: play at 120 BPM.
+            plugin.set_transport((b * BLOCK) as f64 * 2.0 / 48_000.0, 120.0, 0.0);
             plugin.process_params(Some((&input, &input)), &mut l, &mut r, &events);
             all_in.extend_from_slice(&input);
             all_out.extend_from_slice(&l);

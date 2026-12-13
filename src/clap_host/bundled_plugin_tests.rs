@@ -851,8 +851,8 @@ mod wummsgeber_hosting_tests {
         );
     }
 
-    /// A block with the transport stopped, then playing from a position, stopped again and
-    /// playing from another: the gain follows the phase of the song position each time.
+    /// A block with the transport stopped (unducked), then playing from a position, stopped
+    /// again and playing from another: the gain follows the phase of the song position each time.
     #[test]
     fn the_gain_follows_the_song_position_from_a_stop_and_after_another() {
         let (mut effect, controls) = hosted();
@@ -860,7 +860,12 @@ mod wummsgeber_hosting_tests {
         let mut gains = Vec::new();
         for start in [0.37, 2.81] {
             effect.set_transport(&crate::instrument::TransportInfo::default(), 0);
-            effect.process(&mut vec![1.0f32; 512 * 2], 2, 48_000);
+            let mut stopped = vec![1.0f32; 512 * 2];
+            effect.process(&mut stopped, 2, 48_000);
+            assert!(
+                (stopped[511 * 2] - 1.0).abs() < 1e-4,
+                "stopped, not unducked"
+            );
             let (gain, phase) = gain_at(&mut effect, start);
             gains.push((gain - expected_gain(&SHAPE, phase)).abs());
         }

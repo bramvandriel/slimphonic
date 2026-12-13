@@ -231,7 +231,7 @@ Letters are chronological. **Done** (`plans/done/`):
   effect gets the dropdown too, listing the tracks routed to Master; the
   Mixer's Master connector has the same right-click "Route/Sidechain to
   Master" menu as a track's.
-- **Q. Wummsgeber** — single band, Sync and Audio trigger. The shape is
+- **Q. Wummsgeber** — rests while the song is stopped (unducked, no stopped clock; Bram 2026-12-13). Single band, Sync and Audio trigger. The shape is
   a free-drawn level curve (2-16 points), stored as plain params ("Shape
   Points" plus a Time/Level/Tension triple per slot) and edited on the
   cycle view with the automation clip editor's own gesture function

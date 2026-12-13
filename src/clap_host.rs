@@ -1371,9 +1371,9 @@ mod warm_up_tests {
 
     /// One silent block, then `reset`, on every (re)activation, before the
     /// instance is handed out: `instantiate` returns a plugin that has
-    /// processed one `max_block` block from beat 0; a reactivation runs
-    /// one more at the new rate, again from beat 0; and the first real
-    /// block starts from beat 0 too, so neither warm-up moved it on.
+    /// processed one `max_block` block (its cycle length is read); a
+    /// reactivation runs one more at the new rate; the stopped plugin's
+    /// phase stays parked at 0 through both and the first real block.
     #[test]
     fn every_activation_warms_up_once_and_resets_before_publication() {
         const BLOCK: usize = 256;
@@ -1381,7 +1381,7 @@ mod warm_up_tests {
         let (phase, cycle_48k, warm_ups) = observe(effect.as_mut());
         assert_eq!(warm_ups, 1, "one warm-up per activation");
         assert!(cycle_48k > 0.0, "a block ran before instantiate returned");
-        assert_phase(phase, BLOCK as f64 / cycle_48k as f64, "after instantiate");
+        assert_phase(phase, 0.0, "after instantiate (parked while stopped)");
 
         assert!(effect.reactivate(44_100));
         let (phase, cycle_44k, warm_ups) = observe(effect.as_mut());
@@ -1390,13 +1390,12 @@ mod warm_up_tests {
             (cycle_44k / cycle_48k - 44_100.0 / 48_000.0).abs() < 1e-4,
             "the warm-up ran at the new rate"
         );
-        let one_block = BLOCK as f64 / cycle_44k as f64;
-        assert_phase(phase, one_block, "after reactivate (reset back to 0)");
+        assert_phase(phase, 0.0, "after reactivate");
 
         let mut buffer = vec![0.0f32; BLOCK * 2];
         crate::lock::as_audio_thread(|| effect.process(&mut buffer, 2, 44_100));
         let (phase, _, warm_ups) = observe(effect.as_mut());
         assert_eq!(warm_ups, 2);
-        assert_phase(phase, one_block, "the first real block starts at 0");
+        assert_phase(phase, 0.0, "the first real block starts at 0");
     }
 }

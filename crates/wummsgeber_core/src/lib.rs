@@ -320,9 +320,6 @@ pub struct WummsgeberEngine {
     /// The curve's delay as a fraction of the cycle (`0.0..=0.5`): the
     /// whole curve plays that much later, in both trigger modes.
     pub offset_cycles: f32,
-    /// A virtual song position (beats) kept advancing while stopped; see
-    /// `advance_free_running`.
-    free_song_pos_beats: f64,
     /// "Audio" trigger mode's detector; unused while `Sync` is active.
     pub trigger: TransientTrigger,
     /// Beats since `trigger` last fired, not wrapped: Audio mode plays one
@@ -352,7 +349,6 @@ impl WummsgeberEngine {
             point_count,
             mix_db: DEFAULT_MIX_DB,
             offset_cycles: 0.0,
-            free_song_pos_beats: 0.0,
             trigger: TransientTrigger::new(),
             audio_triggered_elapsed_beats: f64::MAX / 2.0, // starts "long since recovered"
         }
@@ -461,21 +457,6 @@ impl WummsgeberEngine {
     /// Convenience: `gain_linear_at_phase(phase_at(song_pos_beats))`.
     pub fn gain_linear_at_song_pos(&self, song_pos_beats: f64) -> f32 {
         self.gain_linear_at_phase(self.phase_at(song_pos_beats))
-    }
-
-    /// Advances the free-running clock by `frames` while the transport is
-    /// stopped, so auditioning still pumps instead of freezing;
-    /// `sync_free_running_to` re-syncs on play with no jump.
-    pub fn advance_free_running(&mut self, frames: usize, beats_per_sample: f64) {
-        self.free_song_pos_beats += frames as f64 * beats_per_sample;
-    }
-
-    pub fn sync_free_running_to(&mut self, song_pos_beats: f64) {
-        self.free_song_pos_beats = song_pos_beats;
-    }
-
-    pub fn free_song_pos_beats(&self) -> f64 {
-        self.free_song_pos_beats
     }
 }
 
@@ -694,15 +675,6 @@ mod tests {
             e
         };
         assert!((engine.level_at_phase(0.0) - engine.level_at_phase(1.0)).abs() < 1e-6);
-    }
-
-    #[test]
-    fn free_running_clock_advances_and_resyncs() {
-        let mut engine = WummsgeberEngine::new();
-        engine.advance_free_running(1000, 0.001);
-        assert!((engine.free_song_pos_beats() - 1.0).abs() < 1e-6);
-        engine.sync_free_running_to(4.0);
-        assert_eq!(engine.free_song_pos_beats(), 4.0);
     }
 
     #[test]
