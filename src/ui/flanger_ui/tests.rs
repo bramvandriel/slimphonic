@@ -126,11 +126,36 @@ fn in_tape_invert_takes_the_feedback_knobs_cell_and_flips_its_sign_in_one_undo_s
 fn a_negative_delay_draws_the_curve_of_its_magnitude() {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
     for feedback in [0.5, -0.5] {
-        assert_eq!(
-            graph_points(-2.0, feedback, None, (1.0, flanger::Style::Clean), rect),
-            graph_points(2.0, feedback, None, (1.0, flanger::Style::Clean), rect)
-        );
+        let at = |delay| {
+            graph_points(
+                delay,
+                feedback,
+                None,
+                (1.0, flanger::Style::Clean),
+                false,
+                rect,
+            )
+        };
+        assert_eq!(at(-2.0), at(2.0));
     }
+}
+
+#[test]
+fn tapes_curve_ignores_feedbacks_amount_and_keeps_its_sign() {
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
+    let at = |feedback, tape| {
+        graph_points(
+            2.0,
+            feedback,
+            None,
+            (1.0, flanger::Style::Clean),
+            tape,
+            rect,
+        )
+    };
+    assert_eq!(at(0.9, true), at(0.1, true), "no loop gain in Tape");
+    assert_ne!(at(0.5, true), at(-0.5, true), "the polarity is kept");
+    assert_ne!(at(0.9, false), at(0.1, false), "Clean still resonates");
 }
 
 #[test]

@@ -534,6 +534,52 @@ pub fn response(
     mix: f32,
     style: Style,
 ) -> f32 {
+    let polarity = if feedback < 0.0 { -1.0 } else { 1.0 };
+    comb_response(
+        delay_samples,
+        (feedback, polarity),
+        low_cut_hz,
+        sample_rate,
+        freq_hz,
+        mix,
+        style,
+    )
+}
+
+/// Tape's magnitude response: the dry plus the delayed input crossed with it, no loop, so
+/// Feedback's sign is all that is left (`negative` flips the wet). The same arguments as
+/// [`response`] otherwise; Tape has no Bucket.
+pub fn tape_response(
+    delay_samples: f32,
+    negative: bool,
+    low_cut_hz: Option<f32>,
+    sample_rate: f32,
+    freq_hz: f32,
+    mix: f32,
+) -> f32 {
+    let polarity = if negative { -1.0 } else { 1.0 };
+    comb_response(
+        delay_samples,
+        (0.0, polarity),
+        low_cut_hz,
+        sample_rate,
+        freq_hz,
+        mix,
+        Style::Clean,
+    )
+}
+
+/// The one body of [`response`] and [`tape_response`]: Feedback `g` and polarity `s` given
+/// apart, so a comb without a loop can still have a negative wet.
+fn comb_response(
+    delay_samples: f32,
+    (feedback, polarity): (f32, f32),
+    low_cut_hz: Option<f32>,
+    sample_rate: f32,
+    freq_hz: f32,
+    mix: f32,
+    style: Style,
+) -> f32 {
     let w = std::f64::consts::TAU * f64::from(freq_hz) / f64::from(sample_rate);
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
     // A section's complex response at `w`.
@@ -556,10 +602,10 @@ pub fn response(
     let u = (-w * f64::from(delay_samples)).sin_cos();
     let hu = mul(hp, (u.1, u.0));
     let g = f64::from(feedback);
-    let s = if feedback < 0.0 { -1.0 } else { 1.0 };
+    let s = f64::from(polarity);
     let b = f64::from(mix) * (g + s) - g;
     let (num, den) = ((1.0 + b * hu.0, b * hu.1), (1.0 - g * hu.0, -g * hu.1));
-    level_gain(feedback, s as f32, mix) * (num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
+    level_gain(feedback, polarity, mix) * (num.0.hypot(num.1) / den.0.hypot(den.1)) as f32
 }
 
 #[cfg(test)]

@@ -31,18 +31,6 @@ pub(crate) fn draw_drag_ghost(
     });
 }
 
-/// [`draw_drag_ghost`] led by `icon` (a drawn one cannot sit inside the text).
-pub(crate) fn draw_icon_drag_ghost(
-    ctx: &egui::Context,
-    pos: Option<egui::Pos2>,
-    icon: impl Into<icons::RowIcon>,
-    text: &str,
-) {
-    draw_ghost_with(ctx, pos, |ui| {
-        icon_label(ui, icon, text, egui::Sense::hover());
-    });
-}
-
 fn draw_ghost_with(
     ctx: &egui::Context,
     pos: Option<egui::Pos2>,

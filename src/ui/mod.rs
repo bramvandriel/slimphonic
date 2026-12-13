@@ -101,8 +101,7 @@ pub(crate) use widgets::{
     ShortcutGroups,
 };
 pub(crate) use widgets::{
-    draw_drag_ghost, draw_icon_drag_ghost, flat_field, picker_popup, CutLine, InlineRename,
-    SelectBox,
+    draw_drag_ghost, flat_field, picker_popup, CutLine, InlineRename, SelectBox,
 };
 // Most `widgets` items are reached by sibling `ui` submodules directly
 // (`super::widgets::{...}`) rather than through this re-export —

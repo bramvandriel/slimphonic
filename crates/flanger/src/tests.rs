@@ -595,6 +595,18 @@ fn mix_at_100_is_the_deepest_notch() {
 }
 
 #[test]
+fn tapes_response_has_no_loop_and_its_polarity_swaps_notch_and_peak() {
+    // 96 samples: 250 Hz is where the wet arrives in antiphase.
+    let tape = |negative| tape_response(96.0, negative, None, SR, 250.0, 1.0);
+    assert!(tape(false) < 1e-3, "a positive wet notches there");
+    assert!((tape(true) - 2.0).abs() < 1e-3, "a negative one doubles");
+    for hz in [100.0, 250.0, 1234.0] {
+        let comb = response(96.0, 0.0, None, SR, hz, 0.7, Style::Clean);
+        assert_eq!(tape_response(96.0, false, None, SR, hz, 0.7), comb);
+    }
+}
+
+#[test]
 fn the_compensation_matches_the_closed_form() {
     // A whole delay, so the mean over the circle is the mean over the samples of a period.
     const N: usize = 20_000;

@@ -58,6 +58,9 @@ pub(crate) const REORDER: &str = "↕";
 pub(crate) const LEADS_TO: &str = "→";
 /// "Comes from": a MIDI take track's header names the port it records.
 pub(crate) const COMES_FROM: &str = "←";
+/// A route or automation link: two rings joined by a diagonal line, in the drag ghost beside
+/// the pointer (Bram's pick of four DejaVu glyphs, 2026-12-13).
+pub(crate) const LINK: &str = "☍";
 /// The last-MIDI-event readout for a note on.
 pub(crate) const KEY_DOWN: &str = "↓";
 /// The last-MIDI-event readout for a note off.
@@ -99,7 +102,7 @@ fn power_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
 }
 
 /// A drawn icon. The fonts have no Pause, Stop or Record glyph, so the transport faces are
-/// drawn (which also gives them one visual weight); `Plug`, `Link` and `Folder` are Bram's own
+/// drawn (which also gives them one visual weight); `Plug` and `Folder` are Bram's own
 /// drawings for rows of text ([`RowIcon`]); `Pen`, `Brush`, `Knife` and `Speaker` face the Edit,
 /// Paint, Cut and Listen pills.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -110,8 +113,6 @@ pub(crate) enum PaintedIcon {
     Record,
     /// A plugin file: a plug seen at an angle, filled.
     Plug,
-    /// A route or automation link: two interlocking chain links, outlined.
-    Link,
     /// A folder: an open folder, outlined in one stroke.
     Folder,
     /// A pencil, tip at the lower left: the piano roll's Edit mode.
@@ -195,7 +196,6 @@ fn icon_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec
             ]
         }
         PaintedIcon::Plug
-        | PaintedIcon::Link
         | PaintedIcon::Folder
         | PaintedIcon::Pen
         | PaintedIcon::Brush
@@ -210,27 +210,6 @@ enum Part {
     Disc(egui::Pos2, f32),
     Line(Vec<egui::Pos2>),
     Outline(Vec<egui::Pos2>),
-}
-
-/// A rounded rectangle's outline: centre `c`, half sides `half`, corner radius `r`, turned by
-/// `turn` radians.
-fn rounded_rect(c: egui::Pos2, half: egui::Vec2, r: f32, turn: f32) -> Vec<egui::Pos2> {
-    use std::f32::consts::FRAC_PI_2;
-    const STEPS: usize = 4;
-    let (sin, cos) = turn.sin_cos();
-    let mut points = Vec::new();
-    for (corner, (sx, sy)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
-        .into_iter()
-        .enumerate()
-    {
-        let centre = egui::vec2(sx * (half.x - r), sy * (half.y - r));
-        for i in 0..=STEPS {
-            let a = (corner as f32 + i as f32 / STEPS as f32) * FRAC_PI_2;
-            let p = centre + r * egui::vec2(a.cos(), a.sin());
-            points.push(c + egui::vec2(p.x * cos - p.y * sin, p.x * sin + p.y * cos));
-        }
-    }
-    points
 }
 
 fn plug_parts() -> (Vec<Part>, f32) {
@@ -262,20 +241,6 @@ fn plug_parts() -> (Vec<Part>, f32) {
         pos2(-PRONG, 0.62),
     ]));
     (parts, 40f32.to_radians())
-}
-
-fn link_parts() -> (Vec<Part>, f32) {
-    use egui::{pos2, vec2};
-    // Two rounded links lying along the rising diagonal, overlapping at their ends.
-    let turn = -std::f32::consts::FRAC_PI_4;
-    let half = vec2(0.32, 0.15);
-    (
-        vec![
-            Part::Outline(rounded_rect(pos2(0.3, 0.7), half, 0.12, turn)),
-            Part::Outline(rounded_rect(pos2(0.7, 0.3), half, 0.12, turn)),
-        ],
-        0.0,
-    )
 }
 
 fn folder_parts() -> (Vec<Part>, f32) {
@@ -392,7 +357,6 @@ fn drawing_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> 
     use egui::{pos2, vec2, Shape};
     let (parts, turn) = match icon {
         PaintedIcon::Plug => plug_parts(),
-        PaintedIcon::Link => link_parts(),
         PaintedIcon::Pen => pen_parts(),
         PaintedIcon::Brush => brush_parts(),
         PaintedIcon::Knife => knife_parts(),
@@ -556,7 +520,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 26] = [
+    const ALL: [&str; 27] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -583,6 +547,7 @@ mod tests {
         KEY_UP,
         EXTERNAL_WINDOW,
         SNOWFLAKE,
+        LINK,
     ];
 
     /// The power symbol stays inside the rect it is given, whatever its size.
@@ -619,7 +584,7 @@ mod tests {
         ] {
             let rect = egui::Rect::from_min_size(egui::pos2(5.0, 7.0), size);
             for icon in [
-                Play, Pause, Stop, Record, Plug, Link, Folder, Pen, Brush, Knife, Speaker, Info,
+                Play, Pause, Stop, Record, Plug, Folder, Pen, Brush, Knife, Speaker, Info,
             ] {
                 let bounds = icon_shapes(rect, icon, egui::Color32::WHITE)
                     .iter()
@@ -630,7 +595,7 @@ mod tests {
                     rect.expand(0.01).contains_rect(bounds),
                     "{icon:?} {size:?}: {bounds:?}"
                 );
-                if matches!(icon, Plug | Link | Folder | Pen | Brush | Knife | Speaker) {
+                if matches!(icon, Plug | Folder | Pen | Brush | Knife | Speaker) {
                     let side = size.x.min(size.y);
                     assert!(
                         bounds.width().max(bounds.height()) > side * 0.9,
@@ -639,45 +604,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// The route ghost draws the chain links, then the name beside them.
-    #[test]
-    fn the_drag_label_shows_the_link_icon_and_the_name() {
-        let ctx = crate::fonts::context();
-        // An area is hidden for the frame that sizes it.
-        let mut output = Default::default();
-        for _ in 0..2 {
-            output = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-                let ctx = &ui.ctx().clone();
-                crate::ui::draw_icon_drag_ghost(
-                    ctx,
-                    Some(egui::pos2(50.0, 50.0)),
-                    PaintedIcon::Link,
-                    "Route",
-                );
-            });
-        }
-        fn walk(shape: &egui::Shape, texts: &mut Vec<egui::Rect>, paths: &mut Vec<egui::Rect>) {
-            match shape {
-                egui::Shape::Text(t) => {
-                    assert_eq!(t.galley.text(), "Route");
-                    texts.push(t.galley.rect.translate(t.pos.to_vec2()));
-                }
-                egui::Shape::Path(p) => paths.push(p.visual_bounding_rect()),
-                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, texts, paths)),
-                _ => {}
-            }
-        }
-        let (mut texts, mut paths) = (Vec::new(), Vec::new());
-        output
-            .shapes
-            .iter()
-            .for_each(|c| walk(&c.shape, &mut texts, &mut paths));
-        assert_eq!(texts.len(), 1, "the name");
-        let links = paths.iter().filter(|r| r.width() > 4.0).count();
-        assert_eq!(links, 2, "two chain links: {paths:?}");
-        assert!(paths.iter().all(|r| r.center().x < texts[0].center().x));
     }
 
     /// The broom stays inside the rect it is given, whatever its size.

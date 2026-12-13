@@ -1235,8 +1235,8 @@ cut tapers are declared in `tapered_knob_format`.
 Style pills Clean, Bucket and Tape across the pane (`style_pills`, three equal pills), the live comb
 graph exactly as wide as the pane's inner width (three large-knob columns; |H| in dB, fixed
 -36..+36, on the EQ's log frequency axis and grid; the curve is `flanger::response`, sampled every
-2 px plus the exact notch frequencies, at most 64; Bucket's low-pass shows, Tape draws the Clean
-comb), then Delay (log, 0.1 to 15 ms), Feedback and Low cut (log, the lowest position reads Off) as
+2 px plus the exact notch frequencies, at most 64; Bucket's low-pass shows; Tape draws `flanger::tape_response`, the
+comb with no loop gain and only Feedback's sign as the wet's polarity: a drawing shows only what is heard), then Delay (log, 0.1 to 15 ms), Feedback and Low cut (log, the lowest position reads Off) as
 one row of three large knobs, each column as wide as the widest of the three labels needs (so
 "Feedback" stays on one line) and the graph as wide as the three. The curve follows the delay the plugin reports through
 `com.slimphonic.sweep` (`PluginReadouts::sweep`, polled after each block, read by the panel outside

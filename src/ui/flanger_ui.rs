@@ -82,6 +82,7 @@ fn graph_points(
     feedback: f32,
     low_cut_hz: Option<f32>,
     (mix, style): (f32, flanger::Style),
+    tape: bool,
     rect: egui::Rect,
 ) -> Vec<egui::Pos2> {
     // The readout is signed in Tape; the comb's magnitude is the same for -D.
@@ -112,15 +113,21 @@ fn graph_points(
     freqs
         .into_iter()
         .map(|f| {
-            let h = flanger::response(
-                delay_samples,
-                feedback,
-                low_cut_hz,
-                GRAPH_RATE,
-                f,
-                mix,
-                style,
-            );
+            // Tape has no loop: only Feedback's sign is heard, as the wet's polarity.
+            let h = if tape {
+                let negative = feedback < 0.0;
+                flanger::tape_response(delay_samples, negative, low_cut_hz, GRAPH_RATE, f, mix)
+            } else {
+                flanger::response(
+                    delay_samples,
+                    feedback,
+                    low_cut_hz,
+                    GRAPH_RATE,
+                    f,
+                    mix,
+                    style,
+                )
+            };
             curve_point(rect, f, h)
         })
         .collect()
@@ -227,6 +234,7 @@ fn draw_graph(
                 feedback.value.get() / 100.0,
                 low_cut_hz,
                 (mix.value.get() / 100.0, style),
+                tape,
                 rect,
             )
         },

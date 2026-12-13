@@ -2425,7 +2425,6 @@ impl eframe::App for SlimphonicApp {
         // pads call the same function with their own locally-resolved
         // text, from inside `drumkit_ui::draw_panel`).
         if let Some(payload) = &self.dragging {
-            let mut icon = None;
             let text = match payload {
                 DragPayload::Wav(wav) => format!(
                     "{} {}",
@@ -2469,8 +2468,7 @@ impl eframe::App for SlimphonicApp {
                 }
                 | DragPayload::AutomationFromLibrary(_)
                 | DragPayload::NewLfoMacher => {
-                    icon = Some(icons::PaintedIcon::Link);
-                    self.dragged_automation_name(payload)
+                    format!("{} {}", icons::LINK, self.dragged_automation_name(payload))
                 }
                 DragPayload::Plugin(plugin)
                     if self.web_catalog.prefs.kind_of(plugin) == HostedKind::Instrument =>
@@ -2489,15 +2487,11 @@ impl eframe::App for SlimphonicApp {
                     format!("{} {verb} {name}", icons::EFFECT)
                 }
                 DragPayload::RouteConnection { .. } => {
-                    icon = Some(icons::PaintedIcon::Link);
-                    "Route".to_string()
+                    format!("{} Route", icons::LINK)
                 }
                 DragPayload::TrackReorder { .. } => format!("{} Reorder", icons::REORDER),
             };
-            match icon {
-                Some(icon) => ui::draw_icon_drag_ghost(ctx, pointer_pos, icon, &text),
-                None => ui::draw_drag_ghost(ctx, pointer_pos, text),
-            }
+            ui::draw_drag_ghost(ctx, pointer_pos, text);
         }
 
         self.perf.frame_trace.mark("pre-draw");
