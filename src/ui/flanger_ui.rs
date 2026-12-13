@@ -33,7 +33,6 @@ const GRAPH_HELP: &str = "flanger.graph";
 const PANEL: SweepPanel = SweepPanel {
     title: "Flanger",
     style: (&["Clean", "Bucket", "Tape"], "flanger.style"),
-    labels: ["Delay", "Feedback", "Low cut"],
     graph: draw_graph,
     knobs: draw_knobs,
     // Env does not move Tape's sweep (`crates/flanger`'s `read_cell`).

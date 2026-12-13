@@ -33,7 +33,6 @@ const GRAPH_HELP: &str = "phaser.graph";
 const PANEL: SweepPanel = SweepPanel {
     title: "Phaser",
     style: (&["Clean", "Vintage"], "phaser.style"),
-    labels: ["Centre", "Feedback", "Stages"],
     graph: draw_graph,
     knobs: draw_knobs,
     env_active: |_| true,

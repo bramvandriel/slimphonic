@@ -49,8 +49,6 @@ pub(super) struct SweepPanel {
     pub title: &'static str,
     /// The Style pills' labels in the plugin's order, and their hover key.
     pub style: (&'static [&'static str], &'static str),
-    /// The three knob cells' labels: their column is as wide as the widest needs.
-    pub labels: [&'static str; 3],
     /// Draws the graph: controls, salt, the live reading, the size.
     pub graph: fn(&mut egui::Ui, &[effects::EffectControl], usize, Option<f32>, egui::Vec2),
     /// Draws the three knob cells in a row: controls, (salt, column width).
@@ -64,6 +62,9 @@ pub(super) struct SweepPanel {
 
 /// The graph's height; its width is the three knob columns.
 pub(super) const GRAPH_HEIGHT: f32 = 90.0;
+
+/// The knob cells' labels of the Flanger and the Phaser: one column width for both panels.
+const KNOB_LABELS: [&str; 5] = ["Delay", "Feedback", "Low cut", "Centre", "Stages"];
 
 /// The Style choice as one row of equal pills `row` wide: `labels` in the plugin's order, each
 /// with the hover text `help`.
@@ -134,10 +135,11 @@ impl SweepPanel {
         (salt, live): (usize, Option<f32>),
         min_height: f32,
     ) -> egui::Rect {
-        // The knob columns are as wide as the widest label needs, so "Feedback" stays on one line.
+        // The knob columns are as wide as the widest label of BOTH effects needs, so "Feedback"
+        // stays on one line and the two panels are one width whatever a label becomes.
         let font = egui::TextStyle::Body.resolve(ui.style());
         let breathing = text_breathing_room(ui.ctx(), &font);
-        let column = pill_width_padded(ui, &self.labels, &font, breathing, l_knob_column_width());
+        let column = pill_width_padded(ui, &KNOB_LABELS, &font, breathing, l_knob_column_width());
         let inner = 3.0 * column + 2.0 * ui.spacing().item_spacing.x;
         let width = Some(inner + pane_horizontal_margins());
         titled_pane(ui, self.title, min_height, width, |ui| {
