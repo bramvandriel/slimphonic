@@ -187,7 +187,8 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   audible forward in-edges, through `TrackHandle::own_sound_wait` (a `StereoDelay`, up to
   `MAX_ALIGN_FRAMES`, longer counted in `sidechain_misaligned_blocks`), and the received sum
   by the track's instrument latency (`received_wait`, only with such an edge), so both reach
-  the chain `instrument + incoming` late. The Master has neither delay. A track whose only cables to other tracks carry no
+  the chain `instrument + incoming` late. An Input Bus with a hardware return skips the own-sound
+  wait: its return is already lined up with what feeds it. The Master has neither delay. A track whose only cables to other tracks carry no
   audio is aligned to the Master arrival; a Master edge at gain 0 (a Reference's computed cable)
   still counts. Dragging an audible cable from a late track to exactly 0 drops the receiver's
   latency at that instant, a step as any latency change.

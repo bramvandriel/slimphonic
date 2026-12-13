@@ -176,7 +176,7 @@ pub(super) fn forward_roped_notes(
     scratch: &mut Vec<TapEvent>,
 ) {
     for &(src, _) in ctx.in_edges[i].iter() {
-        if ctx.pos[src] >= ctx.pos[i] {
+        if !is_forward_edge(ctx.pos, src, i) {
             continue;
         }
         let Some(late) =

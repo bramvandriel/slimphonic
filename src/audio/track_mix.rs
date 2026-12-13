@@ -1097,10 +1097,20 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         // The fold runs even with no sources: `x + 0.0` turns -0.0 into +0.0.
         received.clear();
         received.resize(track_scratch.len(), 0.0);
+        // The latest audible cable that really arrives (a cable closing a loop is skipped).
+        // `effective_latency` is final once `plan_routing` has run.
+        let mut incoming: Option<usize> = None;
         for &(src, g) in ctx.in_edges[i].iter() {
             let source = &tracks[src];
             if !is_forward_edge(ctx.pos, src, i) {
                 continue;
+            }
+            if g > 0.0 {
+                incoming = Some(
+                    incoming
+                        .unwrap_or(0)
+                        .max(ctx.effective_latency[src] as usize),
+                );
             }
             source.output.read(ctx.block_serial, dropouts, |out| {
                 if out.len() == received.len() {
@@ -1110,42 +1120,32 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 }
             });
         }
-        // The own sound (instrument, clip player, dry-frozen file, live input) is early against
-        // audible cables from a late track by that track's latency, so it waits as long. Live
-        // monitoring on such a track is late by design; an exemption would move the live-input
-        // part out of `track_scratch` before this delay. A return edge alone (an Input Bus)
-        // carries no audio here, and its hardware input already arrives late by the round trip,
-        // so waiting again would delay it twice.
-        // The model is serial (own latency, then the incoming): the cabled-in sum in turn
-        // waits for the instrument's latency, so both reach the chain `instrument + incoming`
-        // late, as `input_late` says. A dry-frozen file has no instrument latency.
-        // What really arrives: audible cables that run forward (a cable closing a loop is
-        // skipped above). `effective_latency` is final once `plan_routing` has run.
-        let forward_audible = || {
-            ctx.in_edges[i]
-                .iter()
-                .filter(|&&(src, g)| g > 0.0 && is_forward_edge(ctx.pos, src, i))
-                .map(|&(src, _)| ctx.effective_latency[src] as usize)
-        };
-        let incoming = forward_audible().max().unwrap_or(0);
-        if incoming > 0 {
-            align_wait(
-                track,
-                &track.own_sound_wait,
-                track_scratch,
-                out_channels,
-                incoming,
-            );
-        }
-        let instrument = track.instrument_latency_in_use() as usize;
-        if instrument > 0 && forward_audible().next().is_some() {
-            align_wait(
-                track,
-                &track.received_wait,
-                received,
-                out_channels,
-                instrument,
-            );
+        // The model is serial: the own sound (instrument, clip player, dry-frozen file, live
+        // input) waits for the cable's latency and the cabled-in sum for the instrument's, so
+        // both reach the chain `instrument + incoming` late, as `input_late` says. Live
+        // monitoring on such a track is late by design; an exemption would move the live input
+        // out of `track_scratch` first. An Input Bus's hardware return is already lined up with
+        // what feeds it (`return_latency`), so its own sound does not wait again.
+        if let Some(incoming) = incoming {
+            if incoming > 0 && track.return_latency() == 0 {
+                align_wait(
+                    track,
+                    &track.own_sound_wait,
+                    track_scratch,
+                    out_channels,
+                    incoming,
+                );
+            }
+            let instrument = track.instrument_latency_in_use() as usize;
+            if instrument > 0 {
+                align_wait(
+                    track,
+                    &track.received_wait,
+                    received,
+                    out_channels,
+                    instrument,
+                );
+            }
         }
         for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
             *d += *s;
@@ -1562,7 +1562,7 @@ fn hand_rope_to_input(
         return;
     };
     let source = &ctx.tracks[src];
-    if ctx.pos[src] >= ctx.pos[i] {
+    if !is_forward_edge(ctx.pos, src, i) {
         capture.push_routed(block(shape, None));
         return;
     }
