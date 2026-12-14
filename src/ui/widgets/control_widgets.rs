@@ -81,29 +81,32 @@ impl CycleValues {
         }
     }
 
-    fn lit(self, current: i32) -> PillLit {
+    /// 0 off, 1 once, 2 twice.
+    fn state(self, current: i32) -> usize {
         if current == self.once as i32 {
-            PillLit::Selected
+            1
         } else if current == self.twice as i32 {
-            PillLit::Bright
+            2
         } else {
-            PillLit::Off
+            0
         }
     }
 }
 
 /// A pill cycling the stepped `ctrl` through `values` (off, once, twice):
 /// unlit while it holds neither, lit like any selected pill at `once`,
-/// bright at `twice`.
+/// bright at `twice`, showing that state's word from `labels`.
 pub(crate) fn control_cycle_pill(
     ui: &mut egui::Ui,
     ctrl: &EffectControl,
-    label: &str,
+    labels: [&str; 3],
     values: CycleValues,
     width: f32,
 ) -> egui::Response {
     let current = ctrl.value.get().round() as i32;
-    let response = pill_button_lit(ui, label, values.lit(current), width);
+    let state = values.state(current);
+    let lit = [PillLit::Off, PillLit::Selected, PillLit::Bright][state];
+    let response = pill_button_lit(ui, labels[state], lit, width);
     if response.clicked() {
         parameters::apply_user_edit(ctrl, values.next(current) as f32);
     }

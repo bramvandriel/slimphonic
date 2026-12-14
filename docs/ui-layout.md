@@ -1411,9 +1411,16 @@ an oscillator's display shows, a basic waveform's or Noise's still
 `StaticTrace` and the live `ChaosScope`, which drops from 30 to 10 fps while
 `audio_load::is_busy`: the CPU light's reading, published by the light each
 frame into the context's memory, busy from 70 % until under 50 %; its Output pane is the Filter,
-the Filter LFO and the Gain knob (the Pitch block, with the voice mode pills and Glide,
-sits atop the left pane as wide as the Output pane): the Amp Envelope section is gone, each oscillator has its own envelope
-(no Hold), drawn as a 2x2 grid in its Osc row (`envelope_grid`)),
+the Filter LFO and, under its own "Out" heading, the Gain knob (the Pitch block sits atop the left
+pane as wide as the Output pane: one Poly / Legato / Mono cycle pill over Voice Mode (values 0, 2, 1;
+one width for the widest word, the hover the state's text) with the Glide knob right, unlabelled and
+active in every state, then "bend in" and "bend out"; under it LFO -> Osc: four shape pills filling the
+width, then the clock block, Free / Sync / Retrig stacked at one width beside rate / phase / jitter
+rows (label left, knob flush right, each on its button's line), then a plain "Targets" label and
+the target rows): the Amp Envelope section is gone, each oscillator has its own envelope
+(no Hold), the second of two lines of four large knobs in its Osc row (level, pan, step, fine over
+atk, dec, sus, rel, one column width, `tuning_row`, `envelope_row`); the Filter's fades read "cutoff fade-in"
+and "cutoff fade-out"),
 `wummsgeber_ui.rs` — each dispatched by plugin
 id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
 and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin

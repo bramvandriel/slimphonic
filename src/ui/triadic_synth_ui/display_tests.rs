@@ -26,6 +26,8 @@ struct Drawn {
     freedom_bars: Vec<egui::Rect>,
     /// Knob faces, as their allocated `KnobSize::M` squares.
     knobs: Vec<egui::Rect>,
+    /// The same for the `KnobSize::L` faces (the Osc rows' two lines of four).
+    large: Vec<egui::Rect>,
     /// Each Osc pane's heading label's top-left.
     headings: Vec<egui::Pos2>,
 }
@@ -47,7 +49,15 @@ fn drawn(out: &egui::FullOutput) -> Drawn {
                     }
                 }
             }
-            // The M knobs: not the envelope grid's L knobs and S tensions.
+            egui::Shape::Circle(c)
+                if c.fill == egui::Color32::BLACK && (11.0..14.0).contains(&c.radius) =>
+            {
+                d.large.push(egui::Rect::from_center_size(
+                    c.center,
+                    egui::Vec2::splat(KnobSize::L.px()),
+                ));
+            }
+            // The M knobs: not the L knobs and S tensions.
             egui::Shape::Circle(c)
                 if c.fill == egui::Color32::BLACK && (7.0..10.0).contains(&c.radius) =>
             {
@@ -233,7 +243,7 @@ fn the_three_display_blocks_share_one_geometry_and_line_up_with_the_pane() {
             d.headings[row].y
         );
         let column: Vec<egui::Rect> = d
-            .knobs
+            .large
             .iter()
             .copied()
             .filter(|k| {
@@ -243,7 +253,7 @@ fn the_three_display_blocks_share_one_geometry_and_line_up_with_the_pane() {
                     && k.bottom() <= wf.bottom() + 2.0
             })
             .collect();
-        assert_eq!(column.len(), 4, "row {row}: level, pan, step, fine");
+        assert_eq!(column.len(), 8, "row {row}: level .. fine over atk .. rel");
         let floor = column.iter().map(|k| k.bottom()).fold(f32::MIN, f32::max);
         assert!(
             (floor - wf.bottom()).abs() <= 1.0,
@@ -672,47 +682,130 @@ fn knob_on_line(d: &Drawn, label: egui::Rect, n: usize) -> egui::Rect {
     row[n]
 }
 
-/// The left pane reads top to bottom: Pitch, one row of the mode pills and Glide (one centre,
-/// lesson 26; a pill sets Voice Mode), "start", "end", then LFO -> Osc.
+/// The left pane reads top to bottom: Pitch, one row of the Poly / Legato / Mono pill and the
+/// Glide knob (one centre, lesson 26, no "glide" label), "bend in", "bend out", then LFO -> Osc.
 #[test]
-fn the_left_pane_reads_pitch_start_end_then_the_lfo() {
+fn the_left_pane_reads_pitch_bend_in_bend_out_then_the_lfo() {
     let mut h = Harness::new();
     h.frame(vec![]);
     let out = h.frame(vec![]);
     let d = drawn(&out);
     let at = |text: &str| text_rect(&out, text).unwrap_or_else(|| panic!("{text}"));
-    let (poly, mono, legato) = (at("Poly"), at("Mono"), at("Legato"));
-    let glide = at("glide");
-    let knob = knob_on_line(&d, glide, 0);
-    let centre = poly.center().y;
-    for y in [
-        mono.center().y,
-        legato.center().y,
-        glide.center().y,
-        knob.center().y,
-    ] {
-        assert!(
-            (y - centre).abs() <= 1.0,
-            "one centre: {y} against {centre}"
-        );
-    }
-    assert!(poly.right() < mono.left() && mono.right() < legato.left());
-    assert!(legato.right() < glide.left() && glide.right() < knob.left());
-    // Equal pills a gap apart: the label centres are one step apart.
+    let poly = at("Poly");
     assert!(
-        ((mono.center().x - poly.center().x) - (legato.center().x - mono.center().x)).abs() < 0.5
+        text_rect(&out, "glide").is_none(),
+        "the glide label is gone"
+    );
+    let knob = knob_on_line(&d, poly, 0);
+    let centre = poly.center().y;
+    assert!(
+        (knob.center().y - centre).abs() <= 1.0,
+        "one centre: {} against {centre}",
+        knob.center().y
     );
     let order = [
         at("PITCH").top(),
         centre,
-        at("start").center().y,
-        at("end").center().y,
+        at("bend in").center().y,
+        at("bend out").center().y,
         at(&format!("LFO{}OSC", LEADS_TO)).top(),
     ];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
-    assert_eq!(h.control("Voice Mode").value.get(), 0.0);
-    h.click(mono.center());
-    assert_eq!(h.control("Voice Mode").value.get(), 1.0);
+    for label in ["bend in", "bend out", "cutoff fade-in", "cutoff fade-out"] {
+        assert!(at(label).height() < 16.0, "{label} wraps");
+        let knob = knob_on_line(&d, at(label), 0);
+        assert!(
+            at(label).right() < knob.left(),
+            "{label} runs into its knobs"
+        );
+    }
+}
+
+/// The four shape pills are one width and fill the pane's content width; below them Free, Sync
+/// and Retrig stack at one width, each on the line of its row's label (rate, phase, jitter) and
+/// knob, the knobs flush right on the pane's content edge.
+#[test]
+fn the_shape_pills_fill_the_pane_and_the_clock_block_is_three_rows_of_two() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let d = drawn(&out);
+    let at = |text: &str| text_rect(&out, text).unwrap_or_else(|| panic!("{text}"));
+    let face = |text: &str| pill_face(&out, at(text).center()).expect(text).0;
+    let shapes = ["TRI", "SAW", "SQR", "RND"].map(face);
+    assert!(shapes
+        .iter()
+        .all(|r| (r.width() - shapes[0].width()).abs() < 0.01));
+    let content = shapes[3].right();
+    let buttons = ["Free", "Sync", "Retrig"];
+    let faces = buttons.map(face);
+    assert!(faces
+        .iter()
+        .all(|r| (r.width() - faces[0].width()).abs() < 0.01));
+    assert!(
+        (faces[0].left() - shapes[0].left()).abs() < 0.5,
+        "flush left"
+    );
+    for (button, label) in buttons.iter().zip(["rate", "phase", "jitter"]) {
+        let (button, label) = (at(button), at(label));
+        let knob = knob_on_line(&d, label, 0);
+        assert!(
+            button.right() < label.left(),
+            "the label right of {button:?}"
+        );
+        let line = button.center().y;
+        assert!(
+            (label.center().y - line).abs() <= 0.5,
+            "{label:?} on {button:?}"
+        );
+        // The knob's drawn face sits a pixel under its allocation's middle in every row.
+        assert!(
+            (knob.center().y - line).abs() <= 1.0,
+            "{knob:?} on {button:?}"
+        );
+        assert!((knob.right() - content).abs() <= 1.0, "knob at the edge");
+    }
+}
+
+/// The Voice Mode pill shows Poly (off look), Legato (lit) and Mono (bright) in one width,
+/// a click cycling the plugin's values 0 -> 2 -> 1 -> 0, and its hover is the state's own text.
+#[test]
+fn the_voice_mode_pill_cycles_poly_legato_mono_in_one_width() {
+    let mut widths = vec![];
+    // (value, word, hover, the value a click sets): a fresh panel per state, since egui shows
+    // a tooltip again only after a pointer rest of its own.
+    for (mode, word, hover, next) in [
+        (0.0, "Poly", "triadic.voice.poly", 2.0),
+        (2.0, "Legato", "triadic.voice.legato", 1.0),
+        (1.0, "Mono", "triadic.voice.mono", 0.0),
+    ] {
+        let mut h = Harness::new();
+        h.control("Voice Mode").value.set(mode);
+        h.frame(vec![]);
+        let out = h.frame(vec![]);
+        let pos = text_rect(&out, word).expect(word).center();
+        let accent = h.ctx.global_style().visuals.selection.bg_fill;
+        let (rect, fill) = pill_face(&out, pos).expect("the pill");
+        widths.push(rect.width());
+        match word {
+            "Poly" => assert_ne!(fill, accent, "off look"),
+            "Legato" => assert_eq!(fill, accent, "lit"),
+            _ => assert!(fill.r() > 200 && fill.g() > 200, "bright, {fill:?}"),
+        }
+        h.frame(vec![egui::Event::PointerMoved(pos)]);
+        for _ in 0..3 {
+            h.time += 1.0;
+            h.frame(vec![]);
+        }
+        let out = h.frame(vec![]);
+        assert!(
+            text_rect(&out, crate::texts::text(hover)).is_some(),
+            "the hover {hover} in mode {mode}"
+        );
+        h.click(pos);
+        assert_eq!(h.control("Voice Mode").value.get(), next, "after {word}");
+    }
+    assert!(widths.windows(2).all(|w| w[0] == w[1]), "{widths:?}");
 }
 
 /// Each pitch knob and the Gain knob moves its own parameter, as one undo step.
@@ -723,10 +816,10 @@ fn each_pitch_knob_and_the_gain_knob_moves_its_parameter_in_one_undo_step() {
     let out = h.frame(vec![]);
     let d = drawn(&out);
     for (label, n, name) in [
-        ("start", 0, "Pitch Start Time"),
-        ("start", 1, "Pitch Start Semitones"),
-        ("end", 0, "Pitch End Time"),
-        ("end", 1, "Pitch End Semitones"),
+        ("bend in", 0, "Pitch Start Time"),
+        ("bend in", 1, "Pitch Start Semitones"),
+        ("bend out", 0, "Pitch End Time"),
+        ("bend out", 1, "Pitch End Semitones"),
         ("Gain", 0, "Output Gain"),
     ] {
         let knob = knob_on_line(&d, text_rect(&out, label).expect(label), n);
@@ -798,22 +891,27 @@ fn text_rect(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
     None
 }
 
-/// The fill of the pill under `at` in `out`.
-fn pill_fill(out: &egui::FullOutput, at: egui::Pos2) -> Option<egui::Color32> {
+/// The face (rect and fill) of the pill under `at` in `out`.
+fn pill_face(out: &egui::FullOutput, at: egui::Pos2) -> Option<(egui::Rect, egui::Color32)> {
     let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
-    let mut fill = None;
+    let mut face = None;
     while let Some(shape) = walk.pop() {
         match shape {
             egui::Shape::Vec(v) => walk.extend(v),
             egui::Shape::Rect(r)
                 if r.rect.contains(at) && (r.rect.height() - PILL_HEIGHT).abs() < 0.01 =>
             {
-                fill = Some(r.fill);
+                face = Some((r.rect, r.fill));
             }
             _ => {}
         }
     }
-    fill
+    face
+}
+
+/// The fill of the pill under `at` in `out`.
+fn pill_fill(out: &egui::FullOutput, at: egui::Pos2) -> Option<egui::Color32> {
+    pill_face(out, at).map(|(_, fill)| fill)
 }
 
 /// The comb buttons sit after Off/LP/HP/BP; each click on one steps Filter
@@ -886,7 +984,7 @@ fn the_fade_rows_are_active_in_a_comb_mode() {
         while let Some(shape) = walk.pop() {
             match shape {
                 egui::Shape::Vec(v) => walk.extend(v),
-                egui::Shape::Text(t) if t.galley.text() == "fade in" => {
+                egui::Shape::Text(t) if t.galley.text() == "cutoff fade-in" => {
                     colour = t.galley.job.sections.first().map(|s| s.format.color);
                 }
                 _ => {}
@@ -1265,55 +1363,22 @@ fn text_rects(out: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
     found
 }
 
-/// Each oscillator row's envelope is a grid of two lines of two (atk, dec / sus, rel) at the same
-/// columns in every row at one row pitch; each knob, and the tension in a time knob's centre,
-/// edits its own oscillator's parameter alone, as one undo step.
+/// Each oscillator row's knobs are two lines of four (level, pan, step, fine over atk, dec, sus,
+/// rel), the pairs on one column centre, all large, at the same columns in every row at one row
+/// pitch; each knob, and the tension in a time knob's centre, edits its own oscillator's
+/// parameter alone, as one undo step.
 #[test]
-fn each_osc_row_has_its_own_envelope_as_a_2x2_grid() {
+fn each_osc_row_has_two_lines_of_four_large_knobs() {
     let mut h = Harness::new();
     let out = {
         h.frame(vec![]);
         h.frame(vec![])
     };
     let [atk, dec, sus, rel] = ["atk", "dec", "sus", "rel"].map(|l| text_rects(&out, l));
-    for labels in [&atk, &dec, &sus, &rel] {
+    let tops = ["level", "pan", "step", "fine"].map(|l| text_rects(&out, l));
+    for labels in tops.iter().chain([&atk, &dec, &sus, &rel]) {
         assert_eq!(labels.len(), 3, "one label per oscillator row");
     }
-    for row in 0..3 {
-        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-        assert!(
-            near(atk[row].center().y, dec[row].center().y),
-            "atk and dec on one line"
-        );
-        assert!(
-            near(sus[row].center().y, rel[row].center().y),
-            "sus and rel on one line"
-        );
-        assert!(sus[row].top() > atk[row].bottom(), "sus under atk");
-        assert!(atk[row].left() < dec[row].left(), "atk left of dec");
-        assert!(
-            near(atk[row].center().x, sus[row].center().x),
-            "sus under atk"
-        );
-        assert!(
-            near(dec[row].center().x, rel[row].center().x),
-            "rel under dec"
-        );
-        assert!(
-            near(atk[row].center().x, atk[0].center().x),
-            "the same column in every row"
-        );
-        assert!(
-            near(dec[row].center().x, dec[0].center().x),
-            "the same column in every row"
-        );
-    }
-    let pitch = |i: usize| atk[i + 1].top() - atk[i].top();
-    assert!(
-        (pitch(0) - pitch(1)).abs() < 0.5,
-        "the rows share one height"
-    );
-
     let circles: Vec<(egui::Pos2, f32)> = {
         let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
         let mut found = Vec::new();
@@ -1328,6 +1393,54 @@ fn each_osc_row_has_its_own_envelope_as_a_2x2_grid() {
         }
         found
     };
+    let envelope = [&atk, &dec, &sus, &rel];
+    for row in 0..3 {
+        // Text snaps to whole pixels, so label centres differ by up to a pixel.
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        for (col, (top, bottom)) in tops.iter().zip(envelope).enumerate() {
+            let (top, bottom) = (top[row], bottom[row]);
+            assert!(
+                near(top.center().x, bottom.center().x),
+                "column {col} aligned"
+            );
+            assert!(
+                bottom.top() > top.bottom(),
+                "the envelope under the tuning row"
+            );
+            assert!(
+                near(top.center().x, tops[col][0].center().x),
+                "same column in every row"
+            );
+            // The biggest face under each label is a large knob.
+            for label in [top, bottom] {
+                let radius = circles
+                    .iter()
+                    .filter(|(c, _)| near(c.x, label.center().x) && c.y > label.bottom())
+                    .map(|(_, r)| *r)
+                    .fold(0.0, f32::max);
+                assert!(
+                    (radius - KnobSize::L.px() / 2.0).abs() < 2.0,
+                    "a large knob under its label, radius {radius}"
+                );
+            }
+        }
+        for line in [tops.each_ref().map(|t| t[row]), envelope.map(|e| e[row])] {
+            assert!(
+                line.iter().all(|l| near(l.center().y, line[0].center().y)),
+                "one line"
+            );
+            assert!(
+                line.windows(2).all(|w| w[0].right() < w[1].left()),
+                "left to right"
+            );
+        }
+    }
+    let pitch = |i: usize| atk[i + 1].top() - atk[i].top();
+    assert!(
+        (pitch(0) - pitch(1)).abs() < 0.5,
+        "the rows share one height"
+    );
+
     let names: Vec<String> = (1..=3)
         .flat_map(|n| {
             [

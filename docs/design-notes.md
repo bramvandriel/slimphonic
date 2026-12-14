@@ -2316,6 +2316,15 @@ Added the same evening: a `manual-link` entry
   kinds to the row and knob clips to the selected track by `AutomationClipKind::fits`). Not built:
   everything in the plan's section 10 (audio stretching, rubato, meter changes
   along the song, per-track tempo, tempo from plugins).
+- **20261214. Triadic Synth panel round** (Bram's look at the panel; panel code only, no plugin or
+  parameter change). Decided: "Targets" a plain label; Voice Mode one cycle pill, the word per state
+  (Poly off look, Legato lit, Mono bright; `control_cycle_pill` takes the three words, width from the
+  widest), the Glide knob right, unlabelled and active in every state (Poly keeps its glide); the
+  Pitch rows "bend in" / "bend out"; the Filter's fades "cutoff fade-in" / "cutoff fade-out"; each
+  Osc row two lines of four large knobs (level, pan, step, fine over the envelope; `AdsrLayout::NoHold`);
+  "Out" a main heading over Gain; the LFO shape pills fill the pane's width; the clock block two
+  columns (Free / Sync / Retrig stacked, rate / phase / jitter label-left rows). Nothing of the panel is
+  open.
 - **20261102. Triadic Synth update** (`plans/done/20261102_TriadicSynthUpdate.md` v1.5, reviewed three
   times; built 2026-11-02..04 in units U1, U2, U3a-U3d, U4, U5, U6). Bram's scope rule: the Triadic
   files only (plus the shared widgets, `crates/analog_character` and one transport helper). Decided:

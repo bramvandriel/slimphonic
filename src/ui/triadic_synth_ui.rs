@@ -4,13 +4,13 @@
 //! oscillator (`draw_osc_row`/`osc_row_contents`) — the display block
 //! (`osc_display_block`: an XY scope of the waveform, the Waveform
 //! scrollbar under it, the Freedom/Chaos scrollbar beside it), the
-//! Lvl/Pan/Step/Fine 2x2 knob matrix, a vertical separator,
+//! two lines of four large knobs (level/pan/step/fine over the envelope), a vertical separator,
 //! then that row's own "extra" section inline in the same pane: Osc 1
 //! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison, in the
 //! same pane, since they belong to that oscillator. Right column: one
 //! Output pane with the Filter
 //! (type pills, C1/C2 comb buttons, Cut/Res/Key/Mix, the Fade in/out rows, the LFO row,
-//! then the Gain knob under a separator). Every pane uses
+//! then the Gain knob under its Out heading). Every pane uses
 //! `widgets::styled_pane`; their shared sizes are measured once per panel
 //! (`panel_layout`), the Osc rows made tall enough that the three of them
 //! end level with the taller of the two side columns.
@@ -31,11 +31,12 @@ use super::widgets::{
     CycleValues, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
-    pane_heading_width, percent_of_control, pill_button_look_font, pill_width_padded,
-    push_to_floor, right_aligned_knob, step_fine_knobs, styled_pane, text_width, top_row_gap,
-    with_full_name, AdsrLabels, AdsrLayout, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING,
-    PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
+    draw_adsr_knob_cluster, knob_column, knob_control_ui, labeled_knob_width, on_floor,
+    pan_knob_control_ui, pane_heading, pane_heading_width, percent_of_control,
+    pill_button_look_font, pill_width_padded, push_to_floor, right_aligned_knob, styled_pane,
+    text_width, top_row_gap, with_full_name, AdsrLabels, AdsrLayout, KnobFormat, KnobSize,
+    PaneHeading, ADSR_KNOB_SPACING, FINE_FORMAT, KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT,
+    PILL_SPACING, PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
 };
 use crate::{effects, parameters, texts, InstrumentHandle};
 
@@ -46,14 +47,6 @@ use chaos_osc::waveform::{self, OscWave};
 use scope::{StaticTrace, STATIC_POINTS};
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
-/// Voice Mode's pills, by the plugin's values (0 Poly, 1 Mono, 2 Legato).
-fn voice_mode_pills() -> [PillSpec<'static>; 3] {
-    [
-        PillSpec::new(0, "Poly").with_hover(texts::text("triadic.voice.poly")),
-        PillSpec::new(1, "Mono").with_hover(texts::text("triadic.voice.mono")),
-        PillSpec::new(2, "Legato").with_hover(texts::text("triadic.voice.legato")),
-    ]
-}
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
 /// The comb buttons after them, each cycling off, once, twice. Filter
 /// Type's values as the plugin's `params.rs` has them: 4 C1, 5 C1 twice,
@@ -582,8 +575,8 @@ fn osc_display_block(
     block
 }
 
-/// One oscillator's row: the display block, a 2x2 grid of mid-sized
-/// knobs (Lvl/Pan, Step/Fine) bottom-aligned, a vertical separator, then
+/// One oscillator's row: the display block, two lines of four large
+/// knobs (level, pan, step, fine; the envelope) on its floor, a vertical separator, then
 /// that row's own "extra" section inline in the same pane -- Mod for
 /// oscillators 1 and 2, Unison for oscillator 3 (see `osc_row_contents`).
 /// `fixed_width`: forced to `osc_row_width` at every real call site;
@@ -629,43 +622,15 @@ fn osc_row_contents(
         // the name-strip/display gap, so the knob column (spelled-out
         // labels now) reads as clearly its own column.
         ui.add_space((OSC_KNOB_GAP - KNOB_SPACING).max(0.0));
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            // Bottom-up stacking flips add order: Step/Fine (lower)
-            // is added first, Level/Pan (upper) after.
-            ui.horizontal(|ui| {
-                step_fine_knobs(
-                    ui,
-                    (salt, "tune", osc_num),
-                    find(c, &format!("Osc {osc_num} Coarse")),
-                    find(c, &format!("Osc {osc_num} Fine")),
-                    KnobSize::M,
-                );
-            });
-            ui.horizontal(|ui| {
-                if let Some(ctrl) = find(c, &format!("Osc {osc_num} Level")) {
-                    labeled_knob(
-                        ui,
-                        "level",
-                        (salt, "lvl", osc_num),
-                        ctrl,
-                        percent_of_control(ctrl),
-                        false,
-                    );
-                }
-                if let Some(ctrl) = find(c, &format!("Osc {osc_num} Pan")) {
-                    labeled_knob(
-                        ui,
-                        "pan",
-                        (salt, "pan", osc_num),
-                        ctrl,
-                        crate::ui::BIPOLAR_PAN_FORMAT,
-                        true,
-                    );
-                }
+        // The two knob lines end on the display block's floor (not `Layout::bottom_up`: it
+        // over-reports its height).
+        ui.vertical(|ui| {
+            ui.set_max_height(block_side);
+            on_floor(ui, salt, |ui, salt| {
+                tuning_row(ui, c, osc_num, salt);
+                envelope_row(ui, c, osc_num, salt);
             });
         });
-        ui.add_space((OSC_KNOB_GAP - KNOB_SPACING).max(0.0));
-        envelope_grid(ui, c, osc_num, salt);
         // Perpendicular to this horizontal row, so a plain vertical
         // line spanning the row's height -- the boundary between
         // this row's own osc content and its Mod/Unison section.
@@ -678,8 +643,38 @@ fn osc_row_contents(
     });
 }
 
-/// The oscillator's own envelope (no Hold) as a 2x2 grid of knobs, tensions nested in the times.
-fn envelope_grid(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
+/// Level, pan, step and fine as one row of large knobs, in the envelope row's columns.
+fn tuning_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
+        let width = labeled_knob_width(KnobSize::L);
+        let knobs = [
+            ("level", "Level", None, false),
+            ("pan", "Pan", Some(crate::ui::BIPOLAR_PAN_FORMAT), true),
+            ("step", "Coarse", Some(STEP_FORMAT), true),
+            ("fine", "Fine", Some(FINE_FORMAT), true),
+        ];
+        for (label, name, format, centered) in knobs {
+            let Some(ctrl) = find(c, &format!("Osc {osc_num} {name}")) else {
+                continue;
+            };
+            let format = format.unwrap_or_else(|| percent_of_control(ctrl));
+            let id = egui::Id::new((salt, label, osc_num));
+            knob_column(ui, label, width, |ui| {
+                let knob = if centered {
+                    pan_knob_control_ui(ui, id, ctrl, KnobSize::L, format)
+                } else {
+                    knob_control_ui(ui, id, ctrl, KnobSize::L, format)
+                };
+                with_full_name(knob, label);
+            });
+        }
+    });
+}
+
+/// The oscillator's own envelope (no Hold) as one row of knobs, tensions nested in the times,
+/// in columns as wide as the row of level / pan / step / fine above it.
+fn envelope_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     let names = [
         "Attack",
         "Attack Tension",
@@ -703,10 +698,10 @@ fn envelope_grid(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize
         ui,
         c,
         &stages,
-        AdsrLayout::Grid2x2,
+        AdsrLayout::NoHold,
         salt.wrapping_add(osc_num),
         AdsrLabels::Short,
-        1.0,
+        labeled_knob_width(KnobSize::L) / KnobSize::L.px(),
     );
 }
 
@@ -878,8 +873,9 @@ fn draw_output_box(
         // so the body is wrapped in `ui.vertical` to stack top-down.
         ui.vertical(|ui| {
             let filter = filter_contents(ui, c, salt);
+            let mut out = None;
             if let Some(gain) = find(c, "Output Gain") {
-                ui.separator();
+                out = Some(pane_heading(ui, "Out"));
                 let format = KnobFormat::Raw {
                     decimals: 1,
                     suffix: " dB",
@@ -893,7 +889,7 @@ fn draw_output_box(
                 };
                 knob_row(ui, "Gain", salt, &[knob]);
             }
-            [filter]
+            std::iter::once(filter).chain(out).collect::<Vec<_>>()
         })
         .inner
     });
@@ -918,7 +914,7 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             ui,
             c,
             salt,
-            "fade in",
+            "cutoff fade-in",
             "Filter Fade In",
             ["triadic.fade_in_time", "triadic.fade_in_semitones"],
         );
@@ -926,7 +922,7 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             ui,
             c,
             salt,
-            "fade out",
+            "cutoff fade-out",
             "Filter Fade Out",
             ["triadic.fade_out_time", "triadic.fade_out_semitones"],
         );
@@ -977,7 +973,8 @@ fn filter_type_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
         ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
         control_pills(ui, ty, &indexed_pills(&FILTER_TYPE_LABELS), PILL_WIDTH);
         for (label, values, hover) in COMB_PILLS {
-            control_cycle_pill(ui, ty, label, values, PILL_WIDTH).on_hover_text(texts::text(hover));
+            control_cycle_pill(ui, ty, [label; 3], values, PILL_WIDTH)
+                .on_hover_text(texts::text(hover));
         }
     });
 }
@@ -1039,30 +1036,41 @@ fn filter_knob_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
     });
 }
 
-/// The Pitch block of the left pane: its heading, one row of the Voice Mode
-/// pills with Glide right-aligned, then where a note's pitch starts and ends.
+/// The Pitch block of the left pane: its heading, one row of the Mono switch
+/// (Poly, Legato, Mono) with Glide right-aligned, then where a note's pitch starts and ends.
 fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     pane_heading(ui, "Pitch").finish(ui, ui.max_rect().right());
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = MOD_GRID_GAP;
         if let Some(mode) = find(c, "Voice Mode") {
-            // One width, the widest label ("Legato") with no side margin: measured at the pane's
-            // 176 pt, three pills, their gaps, "glide" and its knob leave under 0.1 pt over.
-            let pills = voice_mode_pills();
-            let labels: Vec<&str> = pills.iter().map(|p| p.label).collect();
-            let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-            let width = pill_width_padded(ui, &labels, &font, 0.0, 0.0);
-            for pill in &pills {
-                control_choice_pill(ui, mode, pill.value, pill.label, width)
-                    .on_hover_text(pill.hover.unwrap_or(pill.label));
-            }
+            // Off is Poly, lit Legato, bright Mono (the plugin's 0, 2, 1), one width for the
+            // widest word.
+            let labels = ["Poly", "Legato", "Mono"];
+            let width = pill_width_padded(
+                ui,
+                &labels,
+                &egui::FontId::proportional(crate::UI_FONT_SIZE),
+                2.0 * MOD_PILL_PAD,
+                0.0,
+            )
+            .ceil();
+            let hover = match mode.value.get().round() as i32 {
+                1 => "triadic.voice.mono",
+                2 => "triadic.voice.legato",
+                _ => "triadic.voice.poly",
+            };
+            let values = CycleValues {
+                off: 0,
+                once: 2,
+                twice: 1,
+            };
+            control_cycle_pill(ui, mode, labels, values, width).on_hover_text(texts::text(hover));
         }
+        // Active in all three states: Poly keeps its glide (Bram, 2026-12-14).
         if let Some(glide) = find(c, "Glide") {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let id = egui::Id::new((salt, "glide"));
                 knob_control_ui(ui, id, glide, KnobSize::M, KnobFormat::SecondsFromMs)
                     .on_hover_text(texts::text("triadic.glide"));
-                ui.label("glide");
             });
         }
     });
@@ -1070,7 +1078,7 @@ fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
         ui,
         c,
         salt,
-        "start",
+        "bend in",
         "Pitch Start",
         ["triadic.pitch_start_time", "triadic.pitch_start_semitones"],
     );
@@ -1078,7 +1086,7 @@ fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
         ui,
         c,
         salt,
-        "end",
+        "bend out",
         "Pitch End",
         ["triadic.pitch_end_time", "triadic.pitch_end_semitones"],
     );
@@ -1209,7 +1217,7 @@ mod osc_row_width_regression_probe {
             });
         });
         assert!(
-            width < 300.0,
+            width < 400.0, // measured 312 with the four large knob columns
             "Osc row ballooned to the row's width instead of its own content: {width}px"
         );
     }
@@ -1253,37 +1261,27 @@ mod osc_row_width_regression_probe {
         );
     }
 
-    /// Bounding the column to the knob's diameter wrapped "step"/"fine";
-    /// a single knob+label column must render one text line high.
+    /// The row of large knobs needs no more than the display block gives it (one text line
+    /// above each knob; a wrapped label would grow the row).
     #[test]
-    fn step_label_does_not_wrap_onto_two_lines() {
+    fn the_osc_row_is_no_taller_than_its_display_block_needs() {
         let controls = osc1_controls();
         let ctx = crate::fonts::context();
         let mut height = 0.0_f32;
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                if let Some(ctrl) = find(&controls, "Osc 1 Coarse") {
-                    height = ui
-                        .horizontal(|ui| {
-                            labeled_knob(
-                                ui,
-                                "step",
-                                (1usize, "probe"),
-                                ctrl,
-                                KnobFormat::Raw {
-                                    decimals: 0,
-                                    suffix: " st",
-                                },
-                                true,
-                            )
-                        })
-                        .response
-                        .rect
-                        .height();
-                }
+                height = ui
+                    .horizontal(|ui| draw_osc_row(ui, &controls, 1, 1, 0.0, None, 48.0))
+                    .response
+                    .rect
+                    .height();
             });
         });
-        assert!(height < 45.0, "\"Step\" label wrapped onto a second line (knob + one text line should be well under 45px): {height}px");
+        // Measured 60: the 48 pt block, the pane's margins; a wrapped label would add a line.
+        assert!(
+            height < 65.0,
+            "the knob line outgrew its display block: {height}px"
+        );
     }
 }
 
@@ -1519,8 +1517,17 @@ mod measure_panel_size_regression {
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             super::draw_triadic_synth_panel(ui, handle, &track, &mut false, None);
         });
-        // Pitch, LFO -> Osc and its Targets, Mod -> Osc 2, Mod -> Osc 3, Unison, Filter.
+        // Pitch, LFO -> Osc, Mod -> Osc 2, Mod -> Osc 3, Unison, Filter, Out.
         assert_eq!(rules, 7);
+        // "Targets" is a plain label, "Out" a heading of the Output pane.
+        let c = &handle.controls;
+        let left = crate::ui::panel_probe::heading_rules_in(None, |ui| {
+            super::lfo_pane::left_column(ui, c, 1, 0.0, 200.0);
+        });
+        let output = crate::ui::panel_probe::heading_rules_in(None, |ui| {
+            super::draw_output_box(ui, c, 2, 0.0, 200.0);
+        });
+        assert_eq!((left, output), (2, 2));
     }
 
     /// The shared preset bar (Init / Load / Save) sits at the panel's top.

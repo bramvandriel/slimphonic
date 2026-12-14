@@ -2409,8 +2409,8 @@ pub(crate) const ADSR_KNOB_SPACING: f32 = 3.0;
 pub(crate) enum AdsrLayout {
     /// One line: Attack, Hold (its index into `controls`), Decay, Sustain, Release.
     Row { hold: usize },
-    /// Two lines of two: Attack and Decay, then Sustain and Release.
-    Grid2x2,
+    /// One line without Hold: Attack, Decay, Sustain, Release.
+    NoHold,
 }
 
 /// The seven stage indices (not Hold) of `adsr_indices`' eight, in order, and Hold's own.
@@ -2488,19 +2488,12 @@ pub(crate) fn draw_adsr_knob_cluster(
             sustain(ui);
             release(ui);
         }),
-        AdsrLayout::Grid2x2 => {
-            ui.vertical(|ui| {
-                line(ui, &|ui| {
-                    attack(ui);
-                    decay(ui);
-                });
-                line(ui, &|ui| {
-                    sustain(ui);
-                    release(ui);
-                });
-            })
-            .inner
-        }
+        AdsrLayout::NoHold => line(ui, &|ui| {
+            attack(ui);
+            decay(ui);
+            sustain(ui);
+            release(ui);
+        }),
     }
 }
 
@@ -2582,7 +2575,9 @@ pub(crate) fn knob_column<R>(
 ) -> R {
     let desired = egui::vec2(width, ui.available_height());
     ui.allocate_ui_with_layout(desired, egui::Layout::top_down(egui::Align::Center), |ui| {
-        ui.label(label);
+        if !label.is_empty() {
+            ui.label(label);
+        }
         add(ui)
     })
     .inner
@@ -2799,18 +2794,6 @@ mod width_ballooning_regression_probe {
 /// their own default (each is symmetric around 0) and growing outward
 /// toward either extreme; Lvl alone keeps the ordinary sweep-from-one-
 /// end `knob_control_ui`, since its own range (0..1) isn't bipolar.
-pub(crate) fn labeled_knob(
-    ui: &mut egui::Ui,
-    label: &str,
-    salt: impl std::hash::Hash,
-    control: &effects::EffectControl,
-    format: KnobFormat,
-    centered: bool,
-) {
-    labeled_knob_sized(ui, label, salt, control, format, centered, KnobSize::M);
-}
-
-/// [`labeled_knob`] at `size`.
 pub(crate) fn labeled_knob_sized(
     ui: &mut egui::Ui,
     label: &str,

@@ -3,7 +3,7 @@
 //! LFO -> Osc (Bram's layout, 2026-11-03): the heading;
 //! the shape row (TRI SAW SQR RND, the Mod section's small pills); a
 //! separator; Free / Sync left and Retrig right; rate, phase and jitter as
-//! labelled knobs an equal distance apart; a separator; "Targets", then one row per
+//! labelled knobs an equal distance apart; a separator; a plain "Targets" label (no heading rule), then one row per
 //! oscillator: its name, the target dropdown and the depth knob, evenly
 //! apart. A level line across the gap joins each row that does something
 //! to the middle of its Osc pane ([`ropes`]), display only.
@@ -11,7 +11,7 @@
 use super::*;
 use crate::ui::widgets::{
     commit_control_edit, declare_knob_taper, draw_link_marker, dropdown, heard_rate_state,
-    knob_column, rate_control_shown, toggle_pill, DropdownOpts, RateSpec, RateState,
+    rate_control_shown, toggle_pill, DropdownOpts, RateSpec, RateState,
 };
 
 /// The shape pills, by the plugin's Shape values (`lfo::LfoShape::OSC_ROW`:
@@ -95,29 +95,15 @@ pub(super) fn left_column(
             pane_heading(ui, lfo_heading()).finish(ui, ui.max_rect().right());
             shape_row(ui, c);
             ui.separator();
-            clock_row(ui, c);
-            knob_rows(ui, c, salt, width);
+            clock_block(ui, c, salt);
             ui.separator();
-            pane_heading(ui, "Targets").finish(ui, ui.max_rect().right());
+            ui.label("Targets");
             for (o, heard) in heard.iter_mut().enumerate() {
                 *heard = target_row(ui, c, salt, o, width);
             }
         });
     });
     (heard, pane)
-}
-
-/// The shape row's cell: its widest label with the Mod pills' padding.
-fn shape_cell(ui: &egui::Ui) -> f32 {
-    let labels: Vec<&str> = shape_pills().iter().map(|p| p.label).collect();
-    pill_width_padded(
-        ui,
-        &labels,
-        &egui::FontId::proportional(crate::UI_FONT_SIZE),
-        2.0 * MOD_PILL_PAD,
-        0.0,
-    )
-    .ceil()
 }
 
 /// The target dropdown's width: its widest entry, the plugin panels'
@@ -134,56 +120,68 @@ fn target_dropdown_width(ui: &egui::Ui) -> f32 {
 /// `widgets::dropdown`'s horizontal padding inside a plugin panel.
 const PLUGIN_DROPDOWN_PAD_X: f32 = 3.0;
 
-/// TRI SAW SQR RND in one row, the Mod section's small pills close together.
+/// TRI SAW SQR RND in one row, four equal pills filling the pane's content width.
 fn shape_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     let Some(shape) = find(c, "Osc LFO Shape") else {
         return;
     };
-    let cell = shape_cell(ui);
+    let pills = shape_pills();
+    let cell =
+        (ui.available_width() - (pills.len() - 1) as f32 * MOD_GRID_GAP) / pills.len() as f32;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = MOD_GRID_GAP;
-        for pill in &shape_pills() {
+        for pill in &pills {
             control_choice_pill(ui, shape, pill.value, pill.label, cell)
                 .on_hover_text(pill.hover.unwrap_or(pill.label));
         }
     });
 }
 
-/// Free / Sync at the left, Retrig at the right, the Mod section's small
-/// pills.
-fn clock_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = MOD_GRID_GAP;
-        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-        let pill = pill_width_padded(ui, &["Free", "Sync"], &font, 2.0 * MOD_PILL_PAD, 0.0).ceil();
-        if let Some(sync) = find(c, "Osc LFO Sync") {
-            control_choice_pill(ui, sync, 0, "Free", pill)
-                .on_hover_text(texts::text("triadic.lfo.free"));
-            control_choice_pill(ui, sync, 1, "Sync", pill)
-                .on_hover_text(texts::text("triadic.lfo.sync"));
+/// The clock block, two columns of three rows: Free, Sync and Retrig stacked at one width, each
+/// centred on the line of its row to the right: a label with its knob flush right (rate, phase,
+/// jitter).
+fn clock_block(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    let pill = pill_width_padded(
+        ui,
+        &["Free", "Sync", "Retrig"],
+        &font,
+        2.0 * MOD_PILL_PAD,
+        0.0,
+    )
+    .ceil();
+    let row_height = KnobSize::M.px().max(ui.spacing().interact_size.y);
+    let row = |ui: &mut egui::Ui,
+               button: &mut dyn FnMut(&mut egui::Ui),
+               label: &str,
+               knob: &mut dyn FnMut(&mut egui::Ui)| {
+        ui.horizontal(|ui| {
+            let centred = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(egui::vec2(pill, row_height), centred, button);
+            let size = egui::vec2(ui.available_width(), row_height);
+            ui.allocate_ui_with_layout(size, centred, |ui| {
+                label_and_right_knobs(ui, label, None, knob)
+            });
+        });
+    };
+    let sync = find(c, "Osc LFO Sync");
+    let choice = |ui: &mut egui::Ui, value: usize, label: &str, hover: &str| {
+        if let Some(sync) = sync {
+            control_choice_pill(ui, sync, value, label, pill).on_hover_text(texts::text(hover));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(retrig) = find(c, "Osc LFO Retrig") {
-                let width =
-                    pill_width_padded(ui, &["Retrig"], &font, 2.0 * MOD_PILL_PAD, 0.0).ceil();
-                toggle_pill(ui, retrig, "Retrig", width)
-                    .on_hover_text(texts::text("triadic.lfo.retrig"));
-            }
-        });
-    });
-}
-
-/// Rate, phase and jitter in three equal columns; each label centred over
-/// its knob.
-fn knob_rows(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, width: f32) {
-    let column = (width - 2.0 * ui.spacing().item_spacing.x) / 3.0;
-    ui.horizontal_top(|ui| {
-        let centred = egui::Layout::top_down(egui::Align::Center);
-        ui.allocate_ui_with_layout(egui::vec2(column, 0.0), centred, |ui| {
-            rate_knob(ui, c, salt, column);
-        });
-        if let Some(phase) = find(c, "Osc LFO Phase") {
-            knob_column(ui, "phase", column, |ui| {
+    };
+    row(
+        ui,
+        &mut |ui| choice(ui, 0, "Free", "triadic.lfo.free"),
+        "rate",
+        &mut |ui| rate_knob(ui, c, salt),
+    );
+    row(
+        ui,
+        &mut |ui| choice(ui, 1, "Sync", "triadic.lfo.sync"),
+        "phase",
+        &mut |ui| {
+            if let Some(phase) = find(c, "Osc LFO Phase") {
                 let format = KnobFormat::Raw {
                     decimals: 0,
                     suffix: " %",
@@ -191,22 +189,31 @@ fn knob_rows(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, width
                 let id = egui::Id::new((salt, "lfo_phase"));
                 pan_knob_control_ui(ui, id, phase, KnobSize::M, format)
                     .on_hover_text(texts::text("triadic.lfo.phase"));
-            });
-        }
-        if let Some(jitter) = find(c, "Osc LFO Jitter") {
-            knob_column(ui, "jitter", column, |ui| {
+            }
+        },
+    );
+    row(
+        ui,
+        &mut |ui| {
+            if let Some(retrig) = find(c, "Osc LFO Retrig") {
+                toggle_pill(ui, retrig, "Retrig", pill)
+                    .on_hover_text(texts::text("triadic.lfo.retrig"));
+            }
+        },
+        "jitter",
+        &mut |ui| {
+            if let Some(jitter) = find(c, "Osc LFO Jitter") {
                 let id = egui::Id::new((salt, "lfo_jitter"));
                 knob_control_ui(ui, id, jitter, KnobSize::M, percent_of_control(jitter))
                     .on_hover_text(texts::text("triadic.lfo.jitter"));
-            });
-        }
-    });
+            }
+        },
+    );
 }
 
-/// The rate knob, labelled above and without a value line: Hz while free,
-/// the division while synced, through the one `rate_control` the Delay and
-/// the LFO-macher use (its value shows while dragged or hovered).
-fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, column: f32) {
+/// The rate knob without a value line: Hz while free, the division while synced, through the one
+/// `rate_control` the Delay and the LFO-macher use (its value shows while dragged or hovered).
+fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     let (Some(rate), Some(division), Some(sync)) = (
         find(c, "Osc LFO Rate"),
         find(c, "Osc LFO Division"),
@@ -228,7 +235,7 @@ fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, colum
         free_format: hz,
         free_readout: |hz| format!("{hz:.2} Hz"),
         size: KnobSize::M,
-        column_width: column,
+        column_width: KnobSize::M.px(),
         readout: false,
         parameter: true,
     };
@@ -247,7 +254,7 @@ fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, colum
     let out = rate_control_shown(
         ui,
         egui::Id::new((salt, "lfo_rate")),
-        "rate",
+        "",
         before,
         Some(shown),
         &spec,
