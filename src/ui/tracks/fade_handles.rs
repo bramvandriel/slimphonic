@@ -35,10 +35,6 @@ pub(super) const MIN_GAIN_CLIP_PX: f32 = 2.0 * GAIN_GRAB;
 /// Gain per point of vertical drag, and with the control scheme's fine modifier held.
 const GAIN_DB_PER_PX: f32 = 0.25;
 const GAIN_DB_PER_PX_FINE: f32 = 0.02;
-/// The covered-clip strip along the lane's bottom edge: drawn height, and the grab height
-/// (a little taller, the strip is thin).
-pub(crate) const STRIP_HEIGHT: f32 = 4.0;
-const STRIP_GRAB: f32 = 7.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FadeSide {
@@ -274,29 +270,6 @@ pub(crate) fn gain_text(db: f32) -> String {
         ""
     };
     format!("Gain {sign}{:.1} dB", db.abs())
-}
-
-/// The covered clip whose strip lies under `pos` (the one drawn on top wins): a fully
-/// covered clip is a thin strip along the lane's bottom edge, the only part a press can
-/// reach, so this looks at y as `hit_test_body` cannot.
-pub(crate) fn covered_strip_at(
-    view: TimelineView,
-    lane_rect: egui::Rect,
-    resolved: &[ResolvedClip],
-    pos: egui::Pos2,
-) -> Option<u64> {
-    if pos.y < lane_rect.bottom() - STRIP_GRAB || pos.y > lane_rect.bottom() {
-        return None;
-    }
-    resolved
-        .iter()
-        .rev()
-        .filter(|r| r.fully_covered)
-        .find_map(|r| {
-            let x0 = view.beat_to_x(lane_rect, r.start_beat as f32);
-            let x1 = view.beat_to_x(lane_rect, r.end_beat as f32);
-            (x0..=x1).contains(&pos.x).then_some(r.id)
-        })
 }
 
 /// The status line of a fade being dragged.
@@ -918,43 +891,6 @@ mod tests {
             super::linear_to_db(resolved[0].gain),
             crate::clip_mix::MIN_GAIN_DB
         );
-    }
-
-    /// A clip 8 beats long at beat 0 and a longer one over it, 10 points per beat.
-    fn covered_pair() -> Vec<ResolvedClip> {
-        let input = |id, start_beat, length_beats| ClipInput {
-            id,
-            start_beat,
-            length_beats,
-            trim_beats: 0.0,
-            source_secs: 100.0,
-            fade_in: ClipFade::default(),
-            fade_out: ClipFade::default(),
-            gain_db: 0.0,
-        };
-        resolve_clips(
-            &[input(1, 2.0, 8.0), input(2, 0.0, 16.0)],
-            &MixSettings {
-                map: &crate::tempo_map::TempoMap::flat(120.0),
-                rate: 44_100,
-                declick: true,
-            },
-        )
-    }
-
-    #[test]
-    fn a_fully_covered_clip_gets_a_strip_that_selects_it() {
-        let (view, lane) = view_and_lane();
-        let resolved = covered_pair();
-        assert!(resolved[0].fully_covered && !resolved[1].fully_covered);
-        let on_strip = egui::pos2(50.0, lane.bottom() - 2.0);
-        assert_eq!(covered_strip_at(view, lane, &resolved, on_strip), Some(1));
-        // The same beat higher up is the clip above's body.
-        let above = egui::pos2(50.0, lane.bottom() - 30.0);
-        assert_eq!(covered_strip_at(view, lane, &resolved, above), None);
-        // Along the strip but outside the covered clip's span.
-        let beyond = egui::pos2(150.0, lane.bottom() - 2.0);
-        assert_eq!(covered_strip_at(view, lane, &resolved, beyond), None);
     }
 
     #[test]

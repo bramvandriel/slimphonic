@@ -250,7 +250,7 @@ conversation, not ad hoc descriptions like "the left panel":
   a right-drag starting there erases nothing. The **gain semicircle** on the
   lower edge drags the clip's gain in dB (every selected clip moves together;
   a clip under 48 px has none). Where a clip crosses one below, the lane also
-  draws the **crossfade complement** line (the top fade turned round in time, `curve::sine_fade_mirror`, what the engine plays). Overlapping clips are drawn at the lane's full height in stacking order, the top one covering the rest (the part a clip above covers is dimmed), and a press picks the topmost clip under the pointer; a clip another covers completely is a thin **covered strip** along the lane's bottom edge, which a press selects and moves. A grip in each lower corner (`ui/tracks/stretch_grips.rs`)
+  draws the **crossfade complement** line (the top fade turned round in time, `curve::sine_fade_mirror`, what the engine plays). Overlapping clips are drawn at the lane's full height in stacking order, the top one covering the rest (the part a clip above covers is dimmed), and a press picks the topmost clip under the pointer; a clip another covers completely is not drawn until it is selected (a rubber band or Ctrl+A selects it; selected, it draws whole). A grip in each lower corner (`ui/tracks/stretch_grips.rs`)
   stretches the clip to a new length: the clip redraws at once, the end snaps to the grid
   while Snap is on, a readout names ratio, tempo and bars, and the drop is one
   undo step; the clip's edge still crops. The Play menu's "Declick clip edges" switch is the

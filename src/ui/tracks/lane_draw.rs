@@ -469,7 +469,6 @@ pub(super) fn draw_sample_clips(
     } = *clips;
     // Placed sample clips: track-hued background, sample-name border,
     // and that color lightened as the overview waveform.
-    let mut covered_strips: Vec<(f32, f32, egui::Color32)> = Vec::new();
     // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
     // later would otherwise paint its fill over the curves of one below.
     let mut curve_clips: Vec<(egui::Rect, &crate::clip_mix::ResolvedClip)> = Vec::new();
@@ -495,11 +494,9 @@ pub(super) fn draw_sample_clips(
             .unwrap_or_else(|| name_color::color_for_name(name));
         let clip_rect = clip_box(rect, x0, x1);
         let resolved = resolved_clips.iter().find(|r| r.id == inst.id);
-        // A clip a clip above plays over entirely is a thin strip at the lane's bottom
-        // edge, drawn after the rest; selected, it draws whole (its handles show).
+        // A clip a clip above plays over entirely is not drawn; selected, it draws whole.
         let selected_here = selected_instances.contains(&(ClipKind::Sample, inst.id));
         if resolved.is_some_and(|r| r.fully_covered) && !selected_here && show_content {
-            covered_strips.push((x0, x1, border));
             continue;
         }
         painter.rect_filled(clip_rect, 2.0, track_bg_color.gamma_multiply(0.35));
@@ -612,13 +609,6 @@ pub(super) fn draw_sample_clips(
         );
     }
 
-    for (x0, x1, color) in covered_strips {
-        let strip = egui::Rect::from_x_y_ranges(
-            x0..=x1,
-            (rect.bottom() - fade_handles::STRIP_HEIGHT)..=rect.bottom(),
-        );
-        painter.rect_filled(strip, 1.0, color.gamma_multiply(0.8));
-    }
     for handles in &fade_handles.clips {
         if resolved_clips
             .iter()
