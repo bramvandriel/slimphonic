@@ -1,5 +1,6 @@
-//! The LFO -> Osc pane, left of the three Osc rows and as tall as they are
-//! together, one narrow column (Bram's layout, 2026-11-03): the heading;
+//! The left pane, left of the three Osc rows, as tall as they are together
+//! and as wide as the Output pane: the Pitch block (`pitch_contents`), then
+//! LFO -> Osc (Bram's layout, 2026-11-03): the heading;
 //! the shape row (TRI SAW SQR RND, the Mod section's small pills); a
 //! separator; Free / Sync left and Retrig right; rate, phase and jitter as
 //! labelled knobs an equal distance apart; a separator; "Targets", then one row per
@@ -67,8 +68,6 @@ pub(super) const DIVISION_LABELS: [&str; 18] = [
 const ROPE_WIDTH: f32 = 2.0;
 /// One row per oscillator.
 const NUM_ROWS: usize = 3;
-/// The knob labels; the three columns are as wide as the widest.
-const KNOB_LABELS: [&str; 3] = ["rate", "phase", "jitter"];
 
 /// "LFO→Osc" with the arrow glyph, the pane's heading.
 fn lfo_heading() -> String {
@@ -77,19 +76,22 @@ fn lfo_heading() -> String {
 /// The row labels.
 const ROW_LABELS: [&str; NUM_ROWS] = ["Osc 1", "Osc 2", "Osc 3"];
 
-/// The pane, `height` tall (the three Osc rows and their gaps). Returns
-/// which rows do something (a target and a depth) and the pane's rect.
-pub(super) fn lfo_pane(
+/// The left pane, `height` tall (the three Osc rows and their gaps) and `width` wide (the Output
+/// pane's): the Pitch block, then LFO -> Osc. Returns which rows do something (a target and a
+/// depth) and the pane's rect.
+pub(super) fn left_column(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     height: f32,
+    width: f32,
 ) -> ([bool; NUM_ROWS], egui::Rect) {
     let mut heard = [false; NUM_ROWS];
-    let (pane, ()) = styled_pane(ui, height, None, |ui| {
+    let (pane, ()) = styled_pane(ui, height, Some(width), |ui| {
         ui.vertical(|ui| {
-            let width = column_width(ui);
-            ui.set_width(width);
+            let width = ui.available_width();
+            pitch_contents(ui, c, salt);
+            ui.separator();
             pane_heading(ui, lfo_heading()).finish(ui, ui.max_rect().right());
             shape_row(ui, c);
             ui.separator();
@@ -118,15 +120,6 @@ fn shape_cell(ui: &egui::Ui) -> f32 {
     .ceil()
 }
 
-/// One knob column: the widest label, never narrower than the knob.
-fn knob_column_width(ui: &egui::Ui) -> f32 {
-    KNOB_LABELS
-        .iter()
-        .map(|l| text_width(ui, l, egui::TextStyle::Body))
-        .fold(KnobSize::M.px(), f32::max)
-        .ceil()
-}
-
 /// The target dropdown's width: its widest entry, the plugin panels'
 /// padding and the arrow.
 fn target_dropdown_width(ui: &egui::Ui) -> f32 {
@@ -140,26 +133,6 @@ fn target_dropdown_width(ui: &egui::Ui) -> f32 {
 
 /// `widgets::dropdown`'s horizontal padding inside a plugin panel.
 const PLUGIN_DROPDOWN_PAD_X: f32 = 3.0;
-
-/// The column's width: the widest of the heading, the shape row, the
-/// three knob columns and a target row.
-fn column_width(ui: &egui::Ui) -> f32 {
-    let gap = ui.spacing().item_spacing.x;
-    let shapes = 4.0 * shape_cell(ui) + 3.0 * MOD_GRID_GAP;
-    let knobs = 3.0 * knob_column_width(ui) + 2.0 * gap;
-    let row = ROW_LABELS
-        .iter()
-        .map(|l| text_width(ui, l, egui::TextStyle::Body))
-        .fold(0.0, f32::max)
-        + target_dropdown_width(ui)
-        + KnobSize::M.px()
-        + 2.0 * gap;
-    pane_heading_width(ui, &lfo_heading())
-        .max(shapes)
-        .max(knobs)
-        .max(row)
-        .ceil()
-}
 
 /// TRI SAW SQR RND in one row, the Mod section's small pills close together.
 fn shape_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {

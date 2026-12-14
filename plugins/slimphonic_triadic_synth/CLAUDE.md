@@ -213,8 +213,11 @@ Preset management"). The design, from its record (plan A and later):
   of it runs, bit for bit as before; `filter_chaos_tests.rs`. The panel's
   filter row gained a fifth knob, "chaos".
   The panel (U4, reworked to Bram's layout 2026-11-03 and 2026-11-04,
-  `src/ui/triadic_synth_ui/lfo_pane.rs`): the LFO→Osc pane left of the
-  Osc rows, one narrow column: the shape row TRI SAW SQR RND (RND smooth
+  `src/ui/triadic_synth_ui/lfo_pane.rs`): the left pane left of the
+  Osc rows, as wide as the Filter column (T6, 2026-12-14): a Pitch block (the
+  Poly / Mono / Legato pills with Glide right-aligned on one row, then the
+  "start" and "end" rows of the pitch time and semitone knobs), then LFO→Osc:
+  the shape row TRI SAW SQR RND (RND smooth
   noise); Free / Sync left and Retrig
   right on one row; rate (Hz or the division through
   `widgets::rate_control`, no value line, `DIVISION_LABELS` mirroring the
@@ -227,8 +230,9 @@ Preset management"). The design, from its record (plan A and later):
   the target from its setting, left lowers it), the dropdown
   as far from both; a level line across the gap from each heard row's
   pane edge to the middle of its Osc row, none at depth 0. The three
-  columns (LFO→Osc, Osc rows, Output) are one `COLUMN_GAP` (18) apart;
-  the panel is 814 x 374 pt. The
+  columns (left pane, Osc rows, Output) are one `COLUMN_GAP` (18) apart;
+  the panel is 852 x 377 pt (the left pane decides the height). The right
+  column is Filter, Filter LFO, a separator and the Gain knob ("Output Gain"). The
   Filter pane's LFO row reads "Filter LFO", as its params' module does;
   the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
@@ -243,7 +247,7 @@ Preset management"). The design, from its record (plan A and later):
   heaviest basic patch (Osc 3 unison 7 fed by stacked FM, all skewed)
   is about 36 % of a 256-frame block in power-saver (33 % balanced). Voices (review
   T4, Bram: a Voices param, no per-voice cost budget): a "Voices" param
-  (1-16, default 8 since the 2026-10-17 speed pass; the panel's "max voices" knob under the LFO) caps
+  (1-16, default 8 since the 2026-10-17 speed pass; no knob on the panel, only the Generic tab) caps
   how many sound; a note past it steals the quietest released voice,
   else the oldest held one, and the stolen voice fades out over 3 ms
   (`STEAL_FADE_SECS`) in its own slot (32 slots for 16 voices) while
@@ -261,8 +265,8 @@ Preset management"). The design, from its record (plan A and later):
   delay and the filter's keytrack all follow the gliding pitch (frame by
   frame, only while a glide runs: off a glide the pitch is the note and
   every scenario renders as before, bit for bit). Voice Mode (a stepped
-  param, the panel's Poly/Mono/Legato pills under the LFO, beside Glide
-  and "max voices", which greys out in Mono and Legato): Poly allocates
+  param, the panel's Poly/Mono/Legato pills in the Pitch block, on one row
+  with Glide): Poly allocates
   and steals as before, and with Glide a new voice slides from the last
   note played while anything still sounds (after silence a note starts
   on pitch); Mono is one voice that glides on every note, also after a

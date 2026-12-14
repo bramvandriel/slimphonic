@@ -660,148 +660,118 @@ fn the_waveform_list_follows_the_plugin() {
     assert_eq!(waveform::names(true).last(), Some(&"Noise"));
 }
 
-/// The Voices knob ("max voices", under the LFO) sits in the Output
-/// pane's spare room: it ends no lower than the Osc rows' knobs, so the
-/// panel keeps its height, and inside the measured size. A drag on it
-/// sets Voices, in whole voices.
-#[test]
-fn the_voices_knob_fits_the_output_pane_and_steps_whole_voices() {
-    let mut h = Harness::new();
-    h.frame(vec![]);
-    let out = h.frame(vec![]);
-    let d = drawn(&out);
-    let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
-    let mut label = None;
-    while let Some(shape) = walk.pop() {
-        match shape {
-            egui::Shape::Vec(v) => walk.extend(v),
-            egui::Shape::Text(t) if t.galley.text() == "max voices" => {
-                label = Some(egui::Rect::from_min_size(
-                    t.pos + t.galley.rect.min.to_vec2(),
-                    t.galley.size(),
-                ));
-            }
-            _ => {}
-        }
-    }
-    let label = label.expect("the voices row's label");
-    // Its knob: the one on the label's line, right of it.
-    let voices = d
+/// The `n`th knob (from 0) right of `label` on its line.
+fn knob_on_line(d: &Drawn, label: egui::Rect, n: usize) -> egui::Rect {
+    let mut row: Vec<egui::Rect> = d
         .knobs
         .iter()
         .copied()
         .filter(|k| k.left() > label.right() && (k.center().y - label.center().y).abs() < 12.0)
-        .min_by(|a, b| a.left().total_cmp(&b.left()))
-        .expect("the Voices knob");
-    let lowest = d.knobs.iter().map(|k| k.bottom()).fold(f32::MIN, f32::max);
-    assert!(
-        voices.bottom() <= lowest + 1.0,
-        "Voices ends at {}, the Osc rows' knobs at {lowest}",
-        voices.bottom()
-    );
-    let size = measure_panel_size(&h.handle, &h.track);
-    let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, size + egui::Vec2::splat(8.0));
-    assert!(panel.contains_rect(voices), "{voices:?} outside {panel:?}");
-
-    let control = h.control("Voices");
-    assert_eq!(control.value.get(), 8.0);
-    // A drag down turns it down, to a whole number of voices.
-    h.drag(voices.center(), voices.center() + egui::vec2(0.0, 40.0));
-    let value = h.control("Voices").value.get();
-    assert!((1.0..8.0).contains(&value), "{value}");
-    assert_eq!(value, value.round(), "whole voices");
+        .collect();
+    row.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    row[n]
 }
 
-/// The voice controls under the LFO: the Poly/Mono/Legato pills set Voice
-/// Mode, Glide sits on the "max voices" line, left of it, and the Voices
-/// knob is greyed and inert in Mono and Legato, live again in Poly.
+/// The left pane reads top to bottom: Pitch, one row of the mode pills and Glide (one centre,
+/// lesson 26; a pill sets Voice Mode), "start", "end", then LFO -> Osc.
 #[test]
-fn the_voice_mode_pills_glide_and_a_greyed_voices_knob() {
+fn the_left_pane_reads_pitch_start_end_then_the_lfo() {
     let mut h = Harness::new();
     h.frame(vec![]);
     let out = h.frame(vec![]);
     let d = drawn(&out);
-    let on_line = |label: egui::Rect| {
-        let mut knobs: Vec<egui::Rect> = d
-            .knobs
-            .iter()
-            .copied()
-            .filter(|k| (k.center().y - label.center().y).abs() < 12.0)
-            .collect();
-        knobs.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        knobs
-    };
-    let glide_label = text_rect(&out, "glide").expect("the glide label");
-    let voices_label = text_rect(&out, "max voices").expect("the voices label");
-    // Both labels on the knobs' line (text snaps to whole pixels).
-    assert!(
-        (glide_label.center().y - voices_label.center().y).abs() <= 1.0,
-        "one row"
-    );
-    let row = on_line(voices_label);
-    let glide = *row
-        .iter()
-        .find(|k| k.left() > glide_label.right())
-        .expect("the glide knob");
-    let voices = *row.last().unwrap();
-    assert!(glide.right() < voices_label.left() && voices.left() > voices_label.right());
-    assert_eq!(h.control("Glide").default(), 0.0);
-
-    let mono = text_rect(&out, "Mono").expect("the Mono pill");
-    let legato = text_rect(&out, "Legato").expect("the Legato pill");
-    let poly = text_rect(&out, "Poly").expect("the Poly pill");
-    assert!(
-        poly.bottom() < glide_label.top(),
-        "the pills above the knobs"
-    );
+    let at = |text: &str| text_rect(&out, text).unwrap_or_else(|| panic!("{text}"));
+    let (poly, mono, legato) = (at("Poly"), at("Mono"), at("Legato"));
+    let glide = at("glide");
+    let knob = knob_on_line(&d, glide, 0);
+    let centre = poly.center().y;
+    for y in [
+        mono.center().y,
+        legato.center().y,
+        glide.center().y,
+        knob.center().y,
+    ] {
+        assert!(
+            (y - centre).abs() <= 1.0,
+            "one centre: {y} against {centre}"
+        );
+    }
     assert!(poly.right() < mono.left() && mono.right() < legato.left());
+    assert!(legato.right() < glide.left() && glide.right() < knob.left());
+    let order = [
+        at("PITCH").top(),
+        centre,
+        at("start").center().y,
+        at("end").center().y,
+        at(&format!("LFO{}OSC", LEADS_TO)).top(),
+    ];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
     assert_eq!(h.control("Voice Mode").value.get(), 0.0);
     h.click(mono.center());
     assert_eq!(h.control("Voice Mode").value.get(), 1.0);
-    // Greyed and inert: a drag leaves Voices alone.
-    h.drag(voices.center(), voices.center() + egui::vec2(0.0, 40.0));
-    assert_eq!(h.control("Voices").value.get(), 8.0);
-    h.click(legato.center());
-    assert_eq!(h.control("Voice Mode").value.get(), 2.0);
-    h.click(poly.center());
-    assert_eq!(h.control("Voice Mode").value.get(), 0.0);
-    h.drag(voices.center(), voices.center() + egui::vec2(0.0, 40.0));
-    assert!(h.control("Voices").value.get() < 8.0);
 }
 
-/// The Output pane's content, voice controls included, fits the three Osc
-/// rows the layout measured: the columns end level, the rows grown by the
-/// same share when the Output pane needs more than they gave it.
+/// Each pitch knob and the Gain knob moves its own parameter, as one undo step.
 #[test]
-fn the_osc_rows_end_level_with_the_output_pane() {
+fn each_pitch_knob_and_the_gain_knob_moves_its_parameter_in_one_undo_step() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let d = drawn(&out);
+    for (label, n, name) in [
+        ("start", 0, "Pitch Start Time"),
+        ("start", 1, "Pitch Start Semitones"),
+        ("end", 0, "Pitch End Time"),
+        ("end", 1, "Pitch End Semitones"),
+        ("Gain", 0, "Output Gain"),
+    ] {
+        let knob = knob_on_line(&d, text_rect(&out, label).expect(label), n);
+        let before = h.control(name).value.get();
+        h.drag(knob.center(), knob.center() + egui::vec2(0.0, -40.0));
+        assert_ne!(h.control(name).value.get(), before, "{name}");
+        let controls = &h.handle.controls;
+        assert!(h.undo.undo(controls, None), "{name}");
+        assert_eq!(h.control(name).value.get(), before, "{name} undone");
+        assert!(!h.undo.undo(controls, None), "{name}: one step");
+    }
+}
+
+/// The left pane is as wide as the Output pane (the Filter column), and both end where the
+/// three Osc rows do: the rows grown by the same share when a pane needs more than they gave it.
+#[test]
+fn the_side_columns_are_as_wide_and_end_level_with_the_osc_rows() {
     let h = Harness::new();
     let salt = Arc::as_ptr(&h.handle) as usize;
     let ctx = crate::fonts::context();
-    let mut heights = None;
+    let mut sizes = None;
     let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             let layout = measure_layout(ui, &h.handle, salt);
             let rows = 3.0 * layout.pane_height + 2.0 * PANEL_ROW_GAP;
+            let c = &h.handle.controls;
             let mut probe = crate::ui::panel_probe::invisible_probe(ui, "level_probe");
-            let output = draw_output_box(
-                &mut probe,
-                &h.handle.controls,
-                salt.wrapping_add(1),
-                rows,
-                layout.output_width,
-            );
-            heights = Some((output.height(), rows));
+            let output = draw_output_box(&mut probe, c, salt + 1, rows, layout.output_width);
+            let mut probe = crate::ui::panel_probe::invisible_probe(ui, "left_level_probe");
+            let (_, left) =
+                lfo_pane::left_column(&mut probe, c, salt + 2, rows, layout.output_width);
+            sizes = Some((output, left, rows));
         });
     });
-    let (output, rows) = heights.unwrap();
-    assert!((output - rows).abs() < 0.5, "Output {output}, rows {rows}");
+    let (output, left, rows) = sizes.unwrap();
+    assert!(
+        (left.width() - output.width()).abs() < 0.5,
+        "{left:?} against {output:?}"
+    );
+    for pane in [output, left] {
+        assert!((pane.height() - rows).abs() < 0.5, "{pane:?}, rows {rows}");
+    }
     assert_eq!(
-        output_shortfall(3.0 * 100.0 + 2.0 * PANEL_ROW_GAP, 100.0),
+        column_shortfall(3.0 * 100.0 + 2.0 * PANEL_ROW_GAP, 100.0),
         0.0
     );
     assert_eq!(
-        output_shortfall(3.0 * 100.0 + 2.0 * PANEL_ROW_GAP + 5.5, 100.0),
+        column_shortfall(3.0 * 100.0 + 2.0 * PANEL_ROW_GAP + 5.5, 100.0),
         6.0
     );
 }
@@ -930,7 +900,7 @@ fn the_fade_rows_are_active_in_a_comb_mode() {
 }
 
 /// The filter's rows fit the Output pane: the C2 button and the Mix knob
-/// end inside its right edge (where the right-aligned Voices knob ends),
+/// end inside its right edge (where the right-aligned Gain knob ends),
 /// and Mix sits on Cut/Res/Key's line.
 #[test]
 fn the_filter_rows_fit_the_output_pane() {
@@ -938,16 +908,7 @@ fn the_filter_rows_fit_the_output_pane() {
     h.frame(vec![]);
     let out = h.frame(vec![]);
     let d = drawn(&out);
-    let on_line_after = |label: egui::Rect| {
-        d.knobs
-            .iter()
-            .copied()
-            .filter(|k| k.left() > label.right() && (k.center().y - label.center().y).abs() < 12.0)
-            .min_by(|a, b| a.left().total_cmp(&b.left()))
-    };
-    let edge = on_line_after(text_rect(&out, "max voices").unwrap())
-        .expect("the Voices knob")
-        .right();
+    let edge = knob_on_line(&d, text_rect(&out, "Gain").unwrap(), 0).right();
     let under = |label: egui::Rect| {
         d.knobs
             .iter()

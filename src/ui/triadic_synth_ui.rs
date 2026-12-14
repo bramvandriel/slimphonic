@@ -1,5 +1,5 @@
-//! TriadicSynth's dedicated editor panel. Leftmost, the LFO -> Osc pane
-//! (`lfo_pane.rs`), one narrow column, joined by a level line to the Osc
+//! TriadicSynth's dedicated editor panel. Leftmost, the Pitch and LFO -> Osc pane
+//! (`lfo_pane.rs`), as wide as the Output pane, joined by a level line to the Osc
 //! rows its targets move. Then the Osc column: one wider pane per
 //! oscillator (`draw_osc_row`/`osc_row_contents`) — the display block
 //! (`osc_display_block`: an XY scope of the waveform, the Waveform
@@ -10,8 +10,7 @@
 //! same pane, since they belong to that oscillator. Right column: one
 //! Output pane with the Filter
 //! (type pills, C1/C2 comb buttons, Cut/Res/Key/Mix, the Fade in/out rows, the LFO row,
-//! then the voice controls set apart at the bottom, `voices_row`: the
-//! Poly/Mono/Legato pills, Glide and the Voices cap). Every pane uses
+//! then the Gain knob under a separator). Every pane uses
 //! `widgets::styled_pane`; their shared sizes are measured once per panel
 //! (`panel_layout`), the Osc rows made tall enough that the three of them
 //! end level with the Output pane.
@@ -115,6 +114,7 @@ const OSC_MOD_PROBE_SALT: usize = 0xC2B2_AE35;
 const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
 const FILTER_PROBE_SALT: usize = 0x27D4_EB2F;
 const OUTPUT_PROBE_SALT: usize = 0x1656_67B1;
+const LEFT_PROBE_SALT: usize = 0x85EB_CA6B;
 /// The room either side of a label in Mod's type pills and its wheel
 /// toggle: every pill is the widest label plus this twice, so the four
 /// read as one matrix of equal cells.
@@ -190,12 +190,13 @@ pub(crate) fn draw_triadic_synth_panel(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             ui.horizontal(|ui| {
-                // Three columns, the LFO -> Osc pane, the Osc rows and the
-                // Output pane, one `COLUMN_GAP` apart: wider than the gaps
-                // between the Osc rows, since each column works on all three.
+                // Three columns, the Pitch and LFO -> Osc pane (as wide as the
+                // Output pane), the Osc rows and the Output pane, one `COLUMN_GAP`
+                // apart: wider than the gaps between the Osc rows, since each
+                // column works on all three.
                 let top = ui.cursor().top();
                 let rows_height = pane_height * 3.0 + PANEL_ROW_GAP * 2.0;
-                let (heard, lfo) = lfo_pane::lfo_pane(ui, c, salt, rows_height);
+                let (heard, lfo) = lfo_pane::left_column(ui, c, salt, rows_height, output_width);
                 ui.add_space(COLUMN_GAP - PANEL_ROW_GAP);
                 let osc_rows = ui.vertical(|ui| {
                     draw_osc_row(ui, c, 1, salt, pane_height, Some(osc_row_width), block_side);
@@ -306,7 +307,7 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
     // `min_height` as a floor, never a clip, so a taller Mod would only
     // grow its row, never lose anything.
     let unison_height = unison_rect.height();
-    // The Output pane laid out at that row height: if its content needs
+    // The Output pane and the left pane laid out at that row height: if either needs
     // more than the three rows give it, every row grows by the same share
     // so the columns still end level (hence a third of the shortfall each).
     let mut output_probe = invisible_probe(ui, "output_probe");
@@ -317,18 +318,28 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
         0.0,
         output_width,
     );
+    let mut left_probe = invisible_probe(ui, "left_probe");
+    let (_, left) = lfo_pane::left_column(
+        &mut left_probe,
+        c,
+        salt.wrapping_add(LEFT_PROBE_SALT),
+        0.0,
+        output_width,
+    );
+    let shortfall = column_shortfall(output.height(), unison_height)
+        .max(column_shortfall(left.height(), unison_height));
     PanelLayout {
         block_side,
         osc_row_width: mod_rect.width().max(unison_rect.width()),
-        pane_height: unison_height + output_shortfall(output.height(), unison_height) / 3.0,
+        pane_height: unison_height + shortfall / 3.0,
         output_width,
     }
 }
 
 /// How much taller than three Osc rows of `row_height` (and their two gaps)
-/// the Output pane's `output_height` is, 0 if it fits.
-fn output_shortfall(output_height: f32, row_height: f32) -> f32 {
-    (output_height - (3.0 * row_height + 2.0 * PANEL_ROW_GAP))
+/// a side column's `column_height` is, 0 if it fits.
+fn column_shortfall(column_height: f32, row_height: f32) -> f32 {
+    (column_height - (3.0 * row_height + 2.0 * PANEL_ROW_GAP))
         .max(0.0)
         .ceil()
 }
@@ -343,7 +354,11 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
         .is_some_and(|param| matches!(param, "Attack" | "Decay" | "Release"));
     match name {
         "Filter Cutoff" => Some(KnobFormat::Frequency),
-        "Filter Fade In Time" | "Filter Fade Out Time" | "Glide" => Some(KnobFormat::SecondsFromMs),
+        "Filter Fade In Time"
+        | "Filter Fade Out Time"
+        | "Pitch Start Time"
+        | "Pitch End Time"
+        | "Glide" => Some(KnobFormat::SecondsFromMs),
         _ if envelope_time => Some(KnobFormat::SecondsFromMs),
         _ => None,
     }
@@ -864,7 +879,21 @@ fn draw_output_box(
         // so the body is wrapped in `ui.vertical` to stack top-down.
         ui.vertical(|ui| {
             let filter = filter_contents(ui, c, salt);
-            voices_row(ui, c, salt);
+            if let Some(gain) = find(c, "Output Gain") {
+                ui.separator();
+                let format = KnobFormat::Raw {
+                    decimals: 1,
+                    suffix: " dB",
+                };
+                let knob = RowKnob {
+                    tag: "gain",
+                    control: gain,
+                    format,
+                    hover: texts::text("triadic.gain"),
+                    centered: false,
+                };
+                knob_row(ui, "Gain", salt, &[knob]);
+            }
             [filter]
         })
         .inner
@@ -886,8 +915,22 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         filter_type_row(ui, c);
         filter_knob_row(ui, c, salt);
         ui.separator();
-        fade_row(ui, c, salt, "fade in", "In");
-        fade_row(ui, c, salt, "fade out", "Out");
+        fade_row(
+            ui,
+            c,
+            salt,
+            "fade in",
+            "Filter Fade In",
+            ["triadic.fade_in_time", "triadic.fade_in_semitones"],
+        );
+        fade_row(
+            ui,
+            c,
+            salt,
+            "fade out",
+            "Filter Fade Out",
+            ["triadic.fade_out_time", "triadic.fade_out_semitones"],
+        );
         // The LFO last, set apart: it is not a filter setting.
         ui.separator();
         let lfo: Vec<RowKnob> = [
@@ -997,70 +1040,47 @@ fn filter_knob_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
     });
 }
 
-/// The voice controls, set apart under the LFO: the Voice Mode pills, then
-/// one row with Glide on the left and the Voices cap (a stepped knob, 1-16)
-/// on the right, greyed out in Mono and Legato, which have one voice.
-fn voices_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    let mode = find(c, "Voice Mode");
-    let glide = find(c, "Glide");
-    let voices = find(c, "Voices");
-    if mode.is_none() && glide.is_none() && voices.is_none() {
-        return;
-    }
-    ui.separator();
-    if let Some(mode) = mode {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
-            let width = voice_mode_pill_width(ui);
-            control_pills(ui, mode, &voice_mode_pills(), width);
-        });
-    }
-    let one_voice = mode.is_some_and(|m| m.value.get().round() as i32 != 0);
+/// The Pitch block of the left pane: its heading, one row of the Voice Mode
+/// pills with Glide right-aligned, then where a note's pitch starts and ends.
+fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+    pane_heading(ui, "Pitch").finish(ui, ui.max_rect().right());
     ui.horizontal(|ui| {
-        if let Some(control) = glide {
-            ui.label("glide");
-            knob_control_ui(
-                ui,
-                egui::Id::new((salt, "glide")),
-                control,
-                KnobSize::M,
-                KnobFormat::SecondsFromMs,
-            )
-            .on_hover_text(texts::text("triadic.glide"));
+        ui.spacing_mut().item_spacing.x = MOD_GRID_GAP;
+        if let Some(mode) = find(c, "Voice Mode") {
+            // Each pill as wide as its own label: the row shares the pane's width with Glide.
+            let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+            for pill in &voice_mode_pills() {
+                let width =
+                    pill_width_padded(ui, &[pill.label], &font, 2.0 * MOD_PILL_PAD, 0.0).ceil();
+                control_choice_pill(ui, mode, pill.value, pill.label, width)
+                    .on_hover_text(pill.hover.unwrap_or(pill.label));
+            }
         }
-        if let Some(control) = voices {
+        if let Some(glide) = find(c, "Glide") {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Greyed and inert in place (this child alone), not hidden,
-                // so the row keeps its shape.
-                if one_voice {
-                    ui.disable();
-                }
-                knob_control_ui(
-                    ui,
-                    egui::Id::new((salt, "max_voices")),
-                    control,
-                    KnobSize::M,
-                    KnobFormat::Steps { suffix: "" },
-                )
-                .on_hover_text(texts::text("triadic.max_voices"));
-                ui.label("max voices");
+                let id = egui::Id::new((salt, "glide"));
+                knob_control_ui(ui, id, glide, KnobSize::M, KnobFormat::SecondsFromMs)
+                    .on_hover_text(texts::text("triadic.glide"));
+                ui.label("glide");
             });
         }
     });
-}
-
-/// One Voice Mode pill's width: the widest label plus `MOD_PILL_PAD` either
-/// side, like Mod's type pills, so the three share one size.
-fn voice_mode_pill_width(ui: &egui::Ui) -> f32 {
-    let labels = voice_mode_pills().map(|p| p.label);
-    pill_width_padded(
+    fade_row(
         ui,
-        &labels,
-        &egui::FontId::proportional(crate::UI_FONT_SIZE),
-        2.0 * MOD_PILL_PAD,
-        PILL_WIDTH,
-    )
-    .ceil()
+        c,
+        salt,
+        "start",
+        "Pitch Start",
+        ["triadic.pitch_start_time", "triadic.pitch_start_semitones"],
+    );
+    fade_row(
+        ui,
+        c,
+        salt,
+        "end",
+        "Pitch End",
+        ["triadic.pitch_end_time", "triadic.pitch_end_semitones"],
+    );
 }
 
 /// One unlabeled mid-sized knob in a `knob_row`. `centered`: a bipolar
@@ -1095,47 +1115,34 @@ fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) 
 /// the top (0 st, no fade): fade in starts that many semitones above or
 /// below the set cutoff and glides to it; fade out is the same, for where
 /// the cutoff heads after release; a comb's tuning sweeps the same way.
-/// `which` is "In"/"Out", the param names' own middle word.
+/// `prefix` is the params' common name ("Filter Fade In", "Pitch Start"), `hovers` the time
+/// and semitone knobs' text keys (also their widget ids).
 fn fade_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     label: &str,
-    which: &str,
+    prefix: &str,
+    hovers: [&'static str; 2],
 ) {
-    let time = find(c, &format!("Filter Fade {which} Time"));
-    let amount = find(c, &format!("Filter Fade {which} Semitones"));
+    let time = find(c, &format!("{prefix} Time"));
+    let amount = find(c, &format!("{prefix} Semitones"));
     let (Some(time), Some(amount)) = (time, amount) else {
         return;
     };
-    let (time_tag, amount_tag, time_hover, amount_hover) = if which == "In" {
-        (
-            "fadet_in",
-            "fadea_in",
-            "triadic.fade_in_time",
-            "triadic.fade_in_semitones",
-        )
-    } else {
-        (
-            "fadet_out",
-            "fadea_out",
-            "triadic.fade_out_time",
-            "triadic.fade_out_semitones",
-        )
-    };
     let knobs = [
         RowKnob {
-            tag: time_tag,
+            tag: hovers[0],
             control: time,
             format: KnobFormat::SecondsFromMs,
-            hover: texts::text(time_hover),
+            hover: texts::text(hovers[0]),
             centered: false,
         },
         RowKnob {
-            tag: amount_tag,
+            tag: hovers[1],
             control: amount,
             format: STEP_FORMAT,
-            hover: texts::text(amount_hover),
+            hover: texts::text(hovers[1]),
             centered: true,
         },
     ];
@@ -1399,7 +1406,11 @@ mod output_pane_regression_probe {
             ("Filter Fade Out Semitones", -48.0, 48.0, 0.0),
             ("Voice Mode", 0.0, 2.0, 0.0),
             ("Glide", 0.0, 2000.0, 0.0),
-            ("Voices", 1.0, 16.0, 8.0),
+            ("Pitch Start Time", 0.0, 32000.0, 30.0),
+            ("Pitch Start Semitones", -48.0, 48.0, 0.0),
+            ("Pitch End Time", 0.0, 32000.0, 200.0),
+            ("Pitch End Semitones", -48.0, 48.0, 0.0),
+            ("Output Gain", -24.0, 12.0, -9.0),
         ]
         .into_iter()
         .map(|(name, min, max, default)| {
@@ -1452,7 +1463,7 @@ mod output_pane_regression_probe {
         };
         let unison_height = 97.0_f32;
         let natural = draw(0.0);
-        let pane_height = unison_height + output_shortfall(natural, unison_height) / 3.0;
+        let pane_height = unison_height + column_shortfall(natural, unison_height) / 3.0;
         let target_min_height = pane_height * 3.0 + PANEL_ROW_GAP * 2.0;
         let height = draw(target_min_height);
         assert!(height <= target_min_height, "Output box grew to {height}px, taller than the {target_min_height}px target (three Osc rows combined, incl. gaps)");
@@ -1468,6 +1479,7 @@ mod output_pane_regression_probe {
             &handle.controls,
             |ui| {
                 ui.horizontal(|ui| draw_output_box(ui, &handle.controls, 1, 300.0, 200.0));
+                ui.vertical(|ui| pitch_contents(ui, &handle.controls, 2));
             },
         );
     }
@@ -1508,8 +1520,8 @@ mod measure_panel_size_regression {
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             super::draw_triadic_synth_panel(ui, handle, &track, &mut false, None);
         });
-        // LFO -> Osc and its Targets, Mod -> Osc 2, Mod -> Osc 3, Unison, Filter.
-        assert_eq!(rules, 6);
+        // Pitch, LFO -> Osc and its Targets, Mod -> Osc 2, Mod -> Osc 3, Unison, Filter.
+        assert_eq!(rules, 7);
     }
 
     /// The shared preset bar (Init / Load / Save) sits at the panel's top.
