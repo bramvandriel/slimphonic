@@ -26,31 +26,35 @@ impl SlimphonicApp {
         let ProjectHome::Saved(dir) = &save.home else {
             return;
         };
-        if save.read_only.is_some() || save.presence.wrote_in.as_ref() != Some(dir) {
+        // A read-only window has not written its people file.
+        if save.presence.wrote_in.as_ref() != Some(dir) {
             return;
         }
+        // Taken out: a look that did not run leaves no list to go through again.
+        let changed = std::mem::take(&mut save.pieces.changed);
         let locks = &mut save.locks;
-        if save
-            .pieces
-            .changed
-            .iter()
-            .all(|piece| locks.file.holds(piece))
-        {
+        if changed.iter().all(|piece| locks.file.holds(piece)) {
             return;
         }
         let me = locks.me();
         let mut warnings = LoadWarnings::default();
         // No cap on the number of files: a cap could hide a live person's file behind junk.
         let mut files = locks::read(dir, &mut locks.warned, &mut warnings);
+        let on_disk = files.get(&me).cloned();
         locks::prune(&mut files, me);
-        for piece in &save.pieces.changed {
+        for piece in &changed {
             locks::take(&mut files, me, piece);
         }
         let mut mine = files.remove(&me).unwrap_or_default();
         mine.host = save.presence.host.clone();
-        // Only a written file replaces the cache, so a failed write is tried again by the
-        // piece's next listing.
-        match locks::write(dir, me, &mine) {
+        // Only a file that is on disk replaces the cache, so a failed write is tried again by
+        // the piece's next listing; another holder's piece, edited on, writes nothing.
+        let written = if on_disk.as_ref() == Some(&mine) {
+            Ok(())
+        } else {
+            locks::write(dir, me, &mine)
+        };
+        match written {
             Ok(()) => locks.file = mine,
             Err(e) => self
                 .status

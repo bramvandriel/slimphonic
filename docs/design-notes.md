@@ -4040,4 +4040,4 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 - **Decided by the manager:** a persistent id per installation in `settings.json`, not the session
   nonce; locks follow presence, no `collab_mode`; "complete locally" waits for stage D; `Nobody`
   and `Gate` come with C6a; another holder's piece that I edited is left alone, still saved; no
-  display name in the file; a pieces folder is read once per first take, no cap on file count.
+  display name in the file; the `locks/` folder is read once per first take, no cap on file count.

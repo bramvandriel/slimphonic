@@ -2244,15 +2244,17 @@ time. The GUI never holds an audio lock while a tier runs (a plugin's state is f
 the existing main-thread path).
 
 The piece watch (`app_pieces_watch.rs`, `collab/piece_watch.rs`) rides the same poll: when the change
-pair moved in a saved or packed, writable song with no export or freeze running, `watch_pieces`
+pair moved in a saved or packed song with no export or freeze running (a read-only window: only
+for its baseline, so what it edits is listed once it becomes the writer), `look_at_pieces`
 builds every piece the way a save does (`build_all_pieces`, nothing written, no plugin asked),
 hashes the encoded pieces and keeps in `save.pieces.changed` the names whose hash differs from the
 last look's. A look leaves out what the plugin hash skips (automated and read-only controls, an
 automated strip knob at its default) and the piano roll's tab, hashes a Sound's and the Master's
 plugin dirty epochs with its bytes, and encodes a `.mid` again only when its clip's
 `expansion_key` moved. New, Open and a Save As into another folder reset it (the next look is the
-baseline and lists nothing); a Manual save (a Save As into the same folder too) makes a forced look
-before, and after it re-baselines, since it rewrites media paths with no undo step; a retracted step
+baseline and lists nothing); every save into the song's own folder looks first (`watch_pieces`: the look, then the
+locks), forced for a Manual save (a Save As into the same folder too), which re-baselines
+after, since it rewrites media paths with no undo step; a retracted step
 that a look had seen winds the revision back as always and forces the next look (`force_next`), so
 a retraction never reads as an edit.
 It requests no repaint: an edit made while idle is found within about 1.25 s.

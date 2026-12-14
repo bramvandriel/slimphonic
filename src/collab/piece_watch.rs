@@ -15,8 +15,8 @@ pub(crate) struct PieceWatch {
     pub(crate) mids: HashMap<u64, (u64, String)>,
     /// The change pair at the last look; `None` until the first look after a reset.
     pub(crate) pair: Option<ChangePair>,
-    /// The pieces the last look found changed, sorted: replaced by every look, so nothing
-    /// accumulates until a reader (the lock unit) takes it.
+    /// The pieces the last look found changed, sorted: replaced by every look, and taken out
+    /// by the lock unit where it takes (`take_listed_pieces`).
     pub(crate) changed: Vec<String>,
     /// A step was retracted after a look: the next look runs whatever the pair says.
     pub(crate) force_next: bool,

@@ -2609,7 +2609,6 @@ impl eframe::App for SlimphonicApp {
         // A plugin calling `exit` from here on ends the user's quit, not a crash to restart.
         platform::signals::mark_run_closing();
         // A plain close with nothing unsaved reaches neither `quit_now` nor a home change.
-        // A plain close with nothing unsaved reaches neither `quit_now` nor a home change.
         self.leave_presence();
         if let Some(audio) = &self.audio {
             audio.stop_at(self.transport_start.start_beat);

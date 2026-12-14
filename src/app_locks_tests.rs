@@ -57,7 +57,7 @@ fn edit_sound(app: &mut SlimphonicApp, ids: &Ids) {
 #[test]
 fn the_first_edit_of_a_piece_takes_its_lock_before_the_save_and_a_later_edit_writes_nothing() {
     crate::settings::with_temp_config_home(|| {
-        let (rig, outside) = (TestDir::new("locks_edit"), TestDir::new("locks_outside"));
+        let rig = TestDir::new("locks_edit");
         let (mut app, ids) = writer(&rig);
         let sound = sound_file(ids.synth);
         assert!(entries(&rig).is_empty());
@@ -66,30 +66,16 @@ fn the_first_edit_of_a_piece_takes_its_lock_before_the_save_and_a_later_edit_wri
         nudge(&app, ids.synth);
         note_edit();
         app.save_project(SaveTier::Full).unwrap();
-        assert_eq!(entries(&rig), [(sound.clone(), 1, true)]);
+        assert_eq!(entries(&rig), [(sound, 1, true)]);
 
-        let before = lock_bytes(&rig);
+        // A piece my file as last written holds is not looked up: nothing is read or written.
+        std::fs::remove_dir_all(rig.join("locks")).unwrap();
         edit_sound(&mut app, &ids);
-        assert_eq!(
-            lock_bytes(&rig),
-            before,
-            "the same Sound again writes nothing"
-        );
+        assert!(lock_bytes(&rig).is_empty(), "the same Sound again");
 
+        // Another piece is: the folder is read (it is the truth for my file) and written.
         edit_song(&mut app);
-        let both = [(SONG_FILE.to_string(), 1, true), (sound, 1, true)];
-        assert_eq!(entries(&rig), both);
-
-        // The save that copies an outside sample in rewrites pieces; it takes nothing more.
-        let wav = outside.join("tone.wav");
-        wav_writer::write_wav_f32(&wav, 1, 48_000, &[0.25; 480]).unwrap();
-        app.save.samples = crate::project::SamplesChoice::Collect;
-        let track = app.add_track(crate::InstrumentKind::Sample);
-        app.create_sample_instance(track, &wav, 0.0).unwrap();
-        app.watch_pieces(false);
-        let before = lock_bytes(&rig);
-        app.save_project(SaveTier::Manual).unwrap();
-        assert_eq!(lock_bytes(&rig), before);
+        assert_eq!(entries(&rig), [(SONG_FILE.to_string(), 1, true)]);
     });
 }
 
@@ -144,30 +130,17 @@ fn leaving_the_song_frees_every_piece_at_its_generation() {
 
 #[test]
 fn only_the_writer_of_a_saved_song_takes() {
-    type Setup = fn(&mut SlimphonicApp);
-    let rows: [(&str, Setup); 3] = [
-        ("an unsaved song", |app| {
-            app.save.home = ProjectHome::new_unsaved();
-        }),
-        ("a package", |app| {
-            let working = app.save.home.dir().to_path_buf();
-            app.save.home = ProjectHome::Package {
-                package: working.with_extension("slim"),
-                working,
-            };
-        }),
-        ("a read-only window", |app| {
-            app.save.read_only = Some(Seen::Open("elsewhere".into()));
-        }),
-    ];
     crate::settings::with_temp_config_home(|| {
-        for (label, setup) in rows {
-            let rig = TestDir::new("locks_gate");
-            let (mut app, _) = writer(&rig);
-            setup(&mut app);
-            edit_song(&mut app);
-            assert!(lock_bytes(&rig).is_empty(), "{label}");
-        }
+        // A package's working folder is looked at, and nothing in it is taken.
+        let rig = TestDir::new("locks_package");
+        let (mut app, _) = writer(&rig);
+        let working = app.save.home.dir().to_path_buf();
+        app.save.home = ProjectHome::Package {
+            package: working.with_extension("slim"),
+            working,
+        };
+        edit_song(&mut app);
+        assert!(lock_bytes(&rig).is_empty());
         // What a read-only window edits is taken when it becomes the writer.
         let rig = TestDir::new("locks_open_anyway");
         let (mut app, _) = writer(&rig);

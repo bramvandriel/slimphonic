@@ -106,10 +106,10 @@ pub(crate) fn holder(piece: &str, me: u64, files: &BTreeMap<u64, LockFile>) -> H
     }
 }
 
-/// Gives me `piece` held, one generation above the highest seen, if it is free; whether it did.
-pub(crate) fn take(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &str) -> bool {
+/// Gives me `piece` held, one generation above the highest seen, if it is free.
+pub(crate) fn take(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &str) {
     if holder(piece, me, files) != Holder::Free {
-        return false;
+        return;
     }
     let highest = files
         .values()
@@ -125,7 +125,6 @@ pub(crate) fn take(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &str) ->
         .or_default()
         .pieces
         .insert(piece.to_string(), entry);
-    true
 }
 
 /// Drops my entries that a strictly higher generation elsewhere has beaten (a tie is C12's).
@@ -133,7 +132,7 @@ pub(crate) fn prune(files: &mut BTreeMap<u64, LockFile>, me: u64) {
     let Some(mine) = files.get(&me) else {
         return;
     };
-    let beaten: Vec<String> = (mine.pieces.iter())
+    let beaten: BTreeSet<String> = (mine.pieces.iter())
         .filter(|(piece, mine)| {
             (files.iter())
                 .filter(|(id, _)| **id != me)

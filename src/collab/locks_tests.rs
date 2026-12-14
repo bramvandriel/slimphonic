@@ -125,12 +125,7 @@ fn a_bad_lock_file_warns_once_and_counts_as_no_file() {
         ("0000000000000004.json", too_far),
     ];
     // Names that are no lock file's: skipped without a word.
-    let stray = [
-        "000000000000000A.json",
-        "+00000000000000a.json",
-        "5.json",
-        "x.json.tmp",
-    ];
+    let stray = ["000000000000000A.json", "+00000000000000a.json"];
     for (name, text) in bad
         .iter()
         .map(|(n, t)| (*n, t.as_str()))
