@@ -3810,3 +3810,74 @@ Down in the dialog are its own few lines (the Browser's list navigation starts a
 on Up, the dialog at the last). Known and left: "Yesterday" is the date 24 hours ago, wrong for
 an hour on a daylight-saving day; a revert's own save can prune the chosen version when it is the
 oldest of a full group (the revert then fails, nothing lost).
+
+## Takes: record passes, see the stack, combine the best parts (`plans/20261207.Comping.md`, 2026-12-07 to 12-13)
+
+Bram's ask: "how to do comping in our DAW in an untuitive way", after a look at how other DAWs
+do it. The interface says "takes", never "comping". The groundwork is the take tracking above
+(`complete_take`, the 30-day rule for unused takes), which this entry does not repeat.
+
+- **Takes are ordinary clips stacked on a lane; the take rows are a view of the stack.** No
+  mark on a clip, no silent clips, no flatten: what sounds is what the lane's top-wins rule
+  says, so a hand-stacked clip and a recorded pass are the same thing. Other DAWs keep a hidden
+  comp state beside the clips, which loses sync after an edit.
+- **A looped audio recording makes one clip per pass.** With a loop range the take no longer
+  stops the transport from wrapping (`schedule::no_wrap(recording, started_in_range)`, one latch
+  for audio and MIDI takes); `PassStampCell` records the wrap count and, per wrap, the output
+  frame, range-start beat and lateness. After 13 passes ("still more than enough") every
+  running take ends exactly where pass 14 would begin (`StopAnchor::At`, `follow_loop_passes`).
+  At Stop the writer thread splits the drift-corrected file into one lettered file per pass
+  (`set_parts`, `write_parts`), each with its overview and fsynced, before the take is ready;
+  the original is not deleted, so a crash before the marker swap recovers it whole. The last
+  complete pass lies on top; the first pass's lead-in sounds.
+- **Names** are `<Track> take <YYMMDD> <NN><letter>` with the local day (`take_file_name`,
+  `first_unused_take_number`); an unlooped take has no letter.
+- **The stack is drawn stepped** on every sample lane: a clip's top edge steps down 3 px per
+  clip below it, its bottom edge up per clip above, at most two steps, so buried clips peek out.
+  One function serves the painter and the hit test. A selected clip keeps its top step (Bram,
+  12-11), so the older takes still peek out. A click selects; a click on a selected clip opens
+  the rows. A move, paste or duplicate keeps the relative stacking order (`selection_members`).
+- **Take rows** lie under a track, below the lane and above its linked rows (`clip_mix::take_rows`,
+  `TrackView::take_rows`, `RowLayout::takes_height`), opened by the existing fold triangle
+  (`draw_fold_control`): no control of their own, one fold state per track. Two clips form a
+  stack when they overlap by more than half the shorter one (a whole-song pass under punch-ins
+  joins one stack; Bram kept the rule). Instances group by sample and the song position of the
+  file's frame 0; separate stacks share rows. A row is the samples lane with no horizontal move
+  and no stretch, drawn through `draw_sample_clips`; rows are one standard lane height and are
+  recomputed only while no drag is active, so they never jump under the pointer. The row menu
+  offers only Remove and Bring to front.
+- **Picking** is a gesture on a row: a horizontal drag selects a range
+  (`TracksView::take_range`), dragging it up copies it to any sample lane
+  (`DragPayload::TakeSpan`, `copy_take_span`). The copy starts 10 ms before the piece where the
+  take has audio, so with the lane's 10 ms inside-another-clip fade both joins are complete; one
+  undo step. The Cut tool works on a row (`take_row_cut`). A pick shows on its take as an "in
+  use" span (`TakeRows::in_use`); dragging a span's edge moves the join, the abutting pick
+  following (`move_take_join`).
+- **Each row has a header**: a name pill (the postfix of a generated name, else the clip's name)
+  and a speaker toggle "Hear this take in the song" (`HeardTake`, applied in
+  `publish_clip_schedules`; not saved, ends on Escape). Bram reopened this on 12-11 after
+  using the rows. The Listen tool also works on rows.
+- **"Remove covered takes"** in the track menu deletes clips heard only inside the 10 ms
+  crossfades of the clips above them (`ResolvedClip::removable`, `clip_mix::removable_ids`,
+  `remove_covered_takes`, one undo step). The strict "fully covered" test missed a take hidden
+  under picks that meet at a join, hence the tolerance. Their files fall under the 30-day rule.
+- **The Browser's Samples tab** folds names equal up to a final letter after a number
+  (`names::letter_group`, two or more), so the passes show as one entry "Vox take 261207 02";
+  renaming the group renames every take and keeps each postfix (`draw_sample_clip_rows`). The
+  Browser knows nothing about takes.
+
+Shipped, by unit (commits in the backlog): K0 stacking order, K3 stepped drawing, K4a
+`take_rows`, K4b rows and fold triangle, K5a to K5e (copy, live rows, range drag, Cut, in-use
+spans and join, row header and hear toggle), K6 Remove covered takes, K1a engine passes, K1b
+stop at 13 and the live box, K2a writer split and one clip per pass, K2b names, K7 Browser
+grouping.
+
+Left out: MIDI takes (a looped MIDI take still overdubs into one clip), picking across several
+tracks at once, a comp editor window, snapping cuts to zero crossings or transients, more than
+13 passes, take rating, A/B comp alternatives, swapping the take under a pick by key (G3, later).
+Limits: the engine plays 64 clips per block and buried clips count, so three full 13-pass
+recordings on one span exceed it (stated, not solved); a crash during a looped recording
+recovers one long unsplit clip; the transport stops a GUI frame into pass 14 (heard, not
+recorded); on cpal a pass may sit under 8 frames off the range start. Known and left: removal
+can lengthen a remaining clip's automatic fade; an unreadable pick file still counts as
+covering; a join move ignores a tempo ramp across the join.
