@@ -635,27 +635,3 @@ fn a_placed_automation_clip_is_drawn_in_the_colour_it_is_given() {
     }
     assert!(found, "the clip's border carries the given colour");
 }
-
-#[test]
-fn a_stepped_clip_box_loses_three_points_per_overlapping_clip_and_a_short_lane_none() {
-    let lane =
-        |height| egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(800.0, height));
-    // (lane height, (below, above), expected (top, bottom) below the lane's top)
-    for (height, depth, expected) in [
-        (40.0, (0, 0), (2.0, 39.0)),
-        // The owner's two clips: the lower keeps its top and loses 3 at the bottom, the
-        // upper loses 3 at the top and keeps its bottom.
-        (40.0, (0, 1), (2.0, 36.0)),
-        (40.0, (1, 0), (5.0, 39.0)),
-        (40.0, (2, 2), (8.0, 33.0)),
-        (11.0, (2, 2), (0.0, 11.0)),
-        (12.0, (2, 2), (2.0, 11.0)),
-    ] {
-        let rect = stepped_clip_box(lane(height), 10.0, 90.0, depth);
-        assert_eq!(
-            (rect.top() - 100.0, rect.bottom() - 100.0),
-            expected,
-            "lane {height}, depth {depth:?}"
-        );
-    }
-}

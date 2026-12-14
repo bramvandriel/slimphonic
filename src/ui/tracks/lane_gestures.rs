@@ -2,9 +2,9 @@
 
 use super::actions::StampAction;
 use super::fade_handles::{
-    bend_tension, clip_at, drag_status, dragged_fade_secs_on_map, gain_delta_db, hit_fade,
-    hit_gain, hit_stretch, selected_last, set_manual_secs, FadeDrag, FadeEdit, FadeEditKind,
-    FadeGrab, FadeHandles, FadeSide, GainEdit, GainEditKind,
+    bend_tension, covered_strip_at, drag_status, dragged_fade_secs_on_map, gain_delta_db, hit_fade,
+    hit_gain, hit_stretch, set_manual_secs, FadeDrag, FadeEdit, FadeEditKind, FadeGrab,
+    FadeHandles, FadeSide, GainEdit, GainEditKind,
 };
 use super::row::{selection_click, RowCtx};
 use super::stretch_grips::{self, StretchDrag};
@@ -37,26 +37,6 @@ impl LaneIds {
     }
 }
 
-/// The placements selected on `track`.
-fn selected_on(track: &Track, row: &RowCtx<'_>) -> Vec<(ClipKind, u64)> {
-    row.selected_instance
-        .iter()
-        .filter(|sel| sel.track_id() == Some(track.id))
-        .map(|sel| (sel.kind, sel.instance_id))
-        .collect()
-}
-
-/// `track`'s sample clips as `clip_mix` resolves them.
-fn resolved_clips(track: &Track, row: &RowCtx<'_>) -> Vec<crate::clip_mix::ResolvedClip> {
-    crate::clip_mix::resolve_track(
-        &track.sample_instances,
-        row.libs.sample,
-        &row.libs.map,
-        row.mix_rate,
-        row.declick_clip_edges,
-    )
-}
-
 /// The fade handles of `track`'s sample clips that show with the pointer at `pointer`.
 /// One builder for the press, the clicks, the cursor and the painting, so they agree.
 fn track_fade_handles(
@@ -68,8 +48,19 @@ fn track_fade_handles(
     if track.lane_clip_kind() != ClipKind::Sample {
         return (FadeHandles::default(), Vec::new());
     }
-    let resolved = resolved_clips(track, row);
-    let selected = selected_on(track, row);
+    let resolved = crate::clip_mix::resolve_track(
+        &track.sample_instances,
+        row.libs.sample,
+        &row.libs.map,
+        row.mix_rate,
+        row.declick_clip_edges,
+    );
+    let selected: Vec<(ClipKind, u64)> = row
+        .selected_instance
+        .iter()
+        .filter(|sel| sel.track_id() == Some(track.id))
+        .map(|sel| (sel.kind, sel.instance_id))
+        .collect();
     let handles = FadeHandles::build(
         row.view,
         lane_rect,
@@ -109,77 +100,22 @@ fn fade_click_edit(
     ))
 }
 
-/// The sample clip whose drawn (stepped) box holds `pos`: a buried clip's peek belongs to it,
-/// where the beat-only body test names the clip above.
-fn clip_under(
+/// The covered clip whose strip lies under `pos`, as a hit the click and the press take
+/// before the beat-only body test (the clip above it owns every other pixel).
+fn covered_strip_hit(
     track: &Track,
     lane_rect: egui::Rect,
     row: &RowCtx<'_>,
     pos: egui::Pos2,
 ) -> Option<u64> {
-    if track.lane_clip_kind() != ClipKind::Sample {
+    if track.lane_clip_kind() != ClipKind::Sample
+        || track.is_frozen()
+        || !crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
+    {
         return None;
     }
-    let resolved = resolved_clips(track, row);
-    clip_at(
-        row.view,
-        lane_rect,
-        &resolved,
-        &selected_on(track, row),
-        pos,
-    )
-}
-
-/// The placement under `pos`: the one drawn there (`clip_under`), else the beat-only hit. Every
-/// gesture that acts on a clip under the pointer asks this, so they agree with the painter.
-fn placement_under(
-    track: &Track,
-    lane_rect: egui::Rect,
-    row: &RowCtx<'_>,
-    pos: egui::Pos2,
-) -> Option<(u64, ClipRef)> {
-    let drawn = clip_under(track, lane_rect, row, pos).and_then(|id| {
-        let inst = track.sample_instances.iter().find(|c| c.id == id)?;
-        Some((id, ClipRef::Sample(inst.sample_id)))
-    });
-    drawn.or_else(|| {
-        let beat = row.view.x_to_beat(lane_rect, pos.x);
-        row.libs.hit(track, track.lane_clip_kind(), beat)
-    })
-}
-
-/// What a press at `press_pos` on a sample lane starts: `classify_press` over the clips in
-/// drawing order, but a press in a buried clip's peek moves that clip, not the one above.
-/// The hover cursor asks this too, so it shows what the press does.
-fn sample_press(
-    track: &Track,
-    lane_rect: egui::Rect,
-    row: &RowCtx<'_>,
-    press_pos: Option<egui::Pos2>,
-) -> Option<PressAction> {
-    let clips = &track.sample_instances;
-    let order = selected_last(clips.iter().map(|c| c.id), &selected_on(track, row));
-    let ordered: Vec<_> = order.into_iter().map(|i| clips[i].clone()).collect();
-    let action = classify_press(
-        &ordered,
-        |inst| inst.length_beats(row.libs.sample, &row.libs.map),
-        |_| None,
-        row.view,
-        lane_rect,
-        press_pos,
-    );
-    let pos = press_pos?;
-    match clip_under(track, lane_rect, row, pos) {
-        Some(id) if action.as_ref().is_some_and(|a| a.id() != id) => {
-            let inst = track.sample_instances.iter().find(|c| c.id == id)?;
-            Some(PressAction::Body {
-                id,
-                grab_offset_beats: row.view.x_to_beat(lane_rect, pos.x)
-                    - inst.placement().start_beat,
-            })
-        }
-        _ => action,
-    }
+    let (_, resolved) = track_fade_handles(track, lane_rect, row, Some(pos));
+    covered_strip_at(row.view, lane_rect, &resolved, pos)
 }
 
 /// Right-click reset of the handle under `pos`, if any: a fade triangle returns to auto,
@@ -237,34 +173,35 @@ pub(super) fn lane_hover_cursor(
         || (lane_response
             .hover_pos()
             .map(|pos| {
-                let is_edge = |hit| {
-                    matches!(
-                        hit,
-                        Some(InstanceHit::LeftEdge(_)) | Some(InstanceHit::RightEdge(_))
-                    )
-                };
-                if is_automation_track {
-                    is_edge(hit_test_edges(
+                let hit = if is_automation_track {
+                    hit_test_edges(
                         &track.automation_instances,
                         |inst| inst.effective_length(row.libs.automation),
                         row.view,
                         lane_rect,
                         pos,
-                    ))
+                    )
                 } else if is_sample_track {
-                    matches!(
-                        sample_press(track, lane_rect, row, Some(pos)),
-                        Some(PressAction::Resize(_))
+                    hit_test_edges(
+                        &track.sample_instances,
+                        |inst| inst.length_beats(row.libs.sample, &row.libs.map),
+                        row.view,
+                        lane_rect,
+                        pos,
                     )
                 } else {
-                    is_edge(hit_test_edges(
+                    hit_test_edges(
                         &track.midi_instances,
                         |inst| inst.effective_length(row.libs.midi, row.beats_per_bar),
                         row.view,
                         lane_rect,
                         pos,
-                    ))
-                }
+                    )
+                };
+                matches!(
+                    hit,
+                    Some(InstanceHit::LeftEdge(_)) | Some(InstanceHit::RightEdge(_))
+                )
             })
             .unwrap_or(false));
     // On a sample lane the handles decide: a fade-length handle keeps the normal pointer
@@ -480,13 +417,10 @@ pub(super) fn lane_listen(
     let pointer_beat = row.view.x_to_beat(lane_rect, press.x).max(0.0);
     let beat = crate::span_edit::snap_floor(pointer_beat, row.snap_grid(), row.effective_snap);
     // A frozen track's clips are locked: it plays the song, as the empty lane does.
-    let sample = clip_under(track, lane_rect, row, press)
-        .or_else(|| {
-            hit_test_body(&track.sample_instances, pointer_beat, |inst| {
-                inst.length_beats(row.libs.sample, &row.libs.map)
-            })
-        })
-        .map(|id| (i, ClipKind::Sample, id));
+    let sample = hit_test_body(&track.sample_instances, pointer_beat, |inst| {
+        inst.length_beats(row.libs.sample, &row.libs.map)
+    })
+    .map(|id| (i, ClipKind::Sample, id));
     let midi = hit_test_body(&track.midi_instances, pointer_beat, |inst| {
         inst.effective_length(row.libs.midi, row.beats_per_bar)
     })
@@ -569,10 +503,15 @@ pub(super) fn lane_clicks(
         let beat = lane_response
             .interact_pointer_pos()
             .map(|pos| row.view.x_to_beat(lane_rect, pos.x));
-        let under = lane_response
+        // A covered clip's strip is clickable though a clip above owns its beats.
+        let strip = lane_response
             .interact_pointer_pos()
-            .and_then(|pos| placement_under(track, lane_rect, row, pos));
-        match under {
+            .and_then(|pos| covered_strip_hit(track, lane_rect, row, pos))
+            .and_then(|id| {
+                let inst = track.sample_instances.iter().find(|c| c.id == id)?;
+                Some((id, ClipRef::Sample(inst.sample_id)))
+            });
+        match strip.or_else(|| beat.and_then(|beat| row.libs.hit(track, lane_kind, beat))) {
             Some((instance_id, clip)) => {
                 *row.loaded_clip = Some(LoadedClip::from_placement(
                     clip,
@@ -603,9 +542,10 @@ pub(super) fn lane_clicks(
     // the Shift+click form applies here (F2, Ctrl+R and the menu always
     // rename).
     if edits && rename_shift_click(ui, lane_response) {
-        let hit = lane_response
-            .interact_pointer_pos()
-            .and_then(|pos| placement_under(track, lane_rect, row, pos));
+        let hit = lane_response.interact_pointer_pos().and_then(|pos| {
+            row.libs
+                .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
+        });
         if let Some((instance_id, clip)) = hit {
             if let Some(rect) = placement_screen_rect(row, track, lane_kind, instance_id, lane_rect)
             {
@@ -640,7 +580,8 @@ pub(super) fn lane_clicks(
             if handle_reset(track, lane_rect, row, pos) {
                 return MenuHit::Handled;
             }
-            match placement_under(track, lane_rect, row, pos) {
+            let beat = row.view.x_to_beat(lane_rect, pos.x);
+            match row.libs.hit(track, lane_kind, beat) {
                 Some((instance_id, clip)) => MenuHit::Clip {
                     instance_id,
                     clip,
@@ -685,7 +626,10 @@ pub(super) fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &
         if !lane_rect.contains(pos) {
             continue;
         }
-        if let Some((instance_id, _)) = placement_under(track, lane_rect, row, pos) {
+        if let Some((instance_id, _)) =
+            row.libs
+                .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
+        {
             row.actions.eraser_hits.push(EraserHit::Instance {
                 owner: LaneOwner::Track(i),
                 kind: lane_kind,
@@ -894,7 +838,27 @@ pub(super) fn lane_drag_start(
         // One classifier for every kind (`classify_press`): a body press starts a
         // cross-track drag (copy modifier: of a fresh copy), an edge press a resize.
         let action = match lane_kind {
-            ClipKind::Sample => sample_press(track, lane_rect, row, press_pos),
+            ClipKind::Sample => press_pos
+                .and_then(|pos| {
+                    // A covered clip's strip moves that clip, not the one above.
+                    let id = covered_strip_hit(track, lane_rect, row, pos)?;
+                    let inst = track.sample_instances.iter().find(|c| c.id == id)?;
+                    Some(PressAction::Body {
+                        id,
+                        grab_offset_beats: row.view.x_to_beat(lane_rect, pos.x)
+                            - inst.placement().start_beat,
+                    })
+                })
+                .or_else(|| {
+                    classify_press(
+                        &track.sample_instances,
+                        |inst| inst.length_beats(row.libs.sample, &row.libs.map),
+                        |_| None,
+                        row.view,
+                        lane_rect,
+                        press_pos,
+                    )
+                }),
             _ => classify_press(
                 &track.midi_instances,
                 |inst| inst.effective_length(row.libs.midi, row.beats_per_bar),

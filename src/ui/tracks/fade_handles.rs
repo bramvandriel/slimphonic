@@ -35,6 +35,11 @@ pub(super) const MIN_GAIN_CLIP_PX: f32 = 2.0 * GAIN_GRAB;
 /// Gain per point of vertical drag, and with the control scheme's fine modifier held.
 const GAIN_DB_PER_PX: f32 = 0.25;
 const GAIN_DB_PER_PX_FINE: f32 = 0.02;
+/// The covered-clip strip along the lane's bottom edge: drawn height, and the grab height
+/// (a little taller, the strip is thin).
+pub(crate) const STRIP_HEIGHT: f32 = 4.0;
+const STRIP_GRAB: f32 = 7.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FadeSide {
     In,
@@ -271,60 +276,27 @@ pub(crate) fn gain_text(db: f32) -> String {
     format!("Gain {sign}{:.1} dB", db.abs())
 }
 
-/// Each resolved clip's drawn box, in `resolved`'s order: stepped by the clips it overlaps; a
-/// selected clip keeps the steps of the clips below it but takes its whole bottom. The
-/// painter, the handles and the hit test all read these.
-pub(crate) fn clip_rects(
+/// The covered clip whose strip lies under `pos` (the one drawn on top wins): a fully
+/// covered clip is a thin strip along the lane's bottom edge, the only part a press can
+/// reach, so this looks at y as `hit_test_body` cannot.
+pub(crate) fn covered_strip_at(
     view: TimelineView,
     lane_rect: egui::Rect,
     resolved: &[ResolvedClip],
-    selected: &[(crate::ClipKind, u64)],
-) -> Vec<egui::Rect> {
-    crate::clip_mix::stack_depths(resolved)
-        .into_iter()
-        .zip(resolved)
-        .map(|((below, above), r)| {
-            let above = if selected.contains(&(crate::ClipKind::Sample, r.id)) {
-                0
-            } else {
-                above
-            };
-            let x0 = view.beat_to_x(lane_rect, r.start_beat as f32);
-            let x1 = view.beat_to_x(lane_rect, r.end_beat as f32);
-            super::stepped_clip_box(lane_rect, x0, x1, (below, above))
-        })
-        .collect()
-}
-
-/// The indices of a lane's clips (given by id, in stacking order) in drawing order: the
-/// selected ones last, drawn over the rest and the first a press reaches.
-pub(crate) fn selected_last(
-    ids: impl Iterator<Item = u64>,
-    selected: &[(crate::ClipKind, u64)],
-) -> Vec<usize> {
-    let (mut order, last): (Vec<_>, Vec<_>) = ids
-        .map(|id| selected.contains(&(crate::ClipKind::Sample, id)))
-        .enumerate()
-        .partition(|&(_, is_selected)| !is_selected);
-    order.extend(last);
-    order.into_iter().map(|(i, _)| i).collect()
-}
-
-/// The clip whose drawn box holds `pos`, the one drawn last winning: a press on a buried
-/// clip's peek reaches it, which the beat-only hit test cannot see.
-pub(crate) fn clip_at(
-    view: TimelineView,
-    lane_rect: egui::Rect,
-    resolved: &[ResolvedClip],
-    selected: &[(crate::ClipKind, u64)],
     pos: egui::Pos2,
 ) -> Option<u64> {
-    let rects = clip_rects(view, lane_rect, resolved, selected);
-    selected_last(resolved.iter().map(|r| r.id), selected)
-        .into_iter()
+    if pos.y < lane_rect.bottom() - STRIP_GRAB || pos.y > lane_rect.bottom() {
+        return None;
+    }
+    resolved
+        .iter()
         .rev()
-        .find(|&i| rects[i].contains(pos))
-        .map(|i| resolved[i].id)
+        .filter(|r| r.fully_covered)
+        .find_map(|r| {
+            let x0 = view.beat_to_x(lane_rect, r.start_beat as f32);
+            let x1 = view.beat_to_x(lane_rect, r.end_beat as f32);
+            (x0..=x1).contains(&pos.x).then_some(r.id)
+        })
 }
 
 /// The status line of a fade being dragged.
@@ -447,8 +419,6 @@ pub(crate) struct ClipHandles {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FadeHandles {
     pub clips: Vec<ClipHandles>,
-    /// Every resolved clip's drawn box (`clip_rects`), worked out once for the lane's painter.
-    pub rects: Vec<egui::Rect>,
     /// The clip whose gain is being dragged: its readout stays up wherever the pointer is.
     pub gain_active: Option<u64>,
 }
@@ -462,13 +432,12 @@ impl FadeHandles {
         pointer: Option<egui::Pos2>,
         show_content: bool,
     ) -> Self {
-        let rects = clip_rects(view, lane_rect, resolved, selected);
-        let clips = selected_last(resolved.iter().map(|r| r.id), selected)
-            .into_iter()
-            .filter_map(|i| {
-                let (r, clip_rect) = (&resolved[i], rects[i]);
+        let clips = resolved
+            .iter()
+            .filter_map(|r| {
                 let x_start = view.beat_to_x(lane_rect, r.start_beat as f32);
                 let x_end = view.beat_to_x(lane_rect, r.end_beat as f32);
+                let clip_rect = super::super::tracks::clip_box(lane_rect, x_start, x_end);
                 let is_selected = selected.contains(&(crate::ClipKind::Sample, r.id));
                 handles_visible(show_content, clip_rect, is_selected, pointer).then(|| {
                     let side = |side, edge_x, foot_x, tension| SideGeometry {
@@ -517,7 +486,6 @@ impl FadeHandles {
             .collect();
         Self {
             clips,
-            rects,
             gain_active: None,
         }
     }
@@ -975,30 +943,18 @@ mod tests {
     }
 
     #[test]
-    fn a_buried_clips_peek_belongs_to_it_and_a_selected_clip_owns_its_box_down_to_the_bottom() {
+    fn a_fully_covered_clip_gets_a_strip_that_selects_it() {
         let (view, lane) = view_and_lane();
         let resolved = covered_pair();
         assert!(resolved[0].fully_covered && !resolved[1].fully_covered);
-        let sample = crate::ClipKind::Sample;
-        // The lower clip (id 1) keeps its top at 2 and the upper's starts at 5.
-        let at = |x, y, selected: &[(crate::ClipKind, u64)]| {
-            clip_at(view, lane, &resolved, selected, egui::pos2(x, y))
-        };
-        assert_eq!(at(50.0, 3.5, &[]), Some(1), "the peek");
-        assert_eq!(at(50.0, 10.0, &[]), Some(2), "the clip above");
-        assert_eq!(
-            at(150.0, 3.5, &[]),
-            None,
-            "beyond the lower clip, over the upper's top"
-        );
-        let low = lane.bottom() - 2.0;
-        assert_eq!(at(50.0, low, &[]), Some(2), "the lower clip ends above");
-        assert_eq!(
-            at(50.0, low, &[(sample, 1)]),
-            Some(1),
-            "selected: to the bottom"
-        );
-        assert_eq!(at(50.0, 3.5, &[(sample, 2)]), Some(1), "the peek stays");
+        let on_strip = egui::pos2(50.0, lane.bottom() - 2.0);
+        assert_eq!(covered_strip_at(view, lane, &resolved, on_strip), Some(1));
+        // The same beat higher up is the clip above's body.
+        let above = egui::pos2(50.0, lane.bottom() - 30.0);
+        assert_eq!(covered_strip_at(view, lane, &resolved, above), None);
+        // Along the strip but outside the covered clip's span.
+        let beyond = egui::pos2(150.0, lane.bottom() - 2.0);
+        assert_eq!(covered_strip_at(view, lane, &resolved, beyond), None);
     }
 
     #[test]
