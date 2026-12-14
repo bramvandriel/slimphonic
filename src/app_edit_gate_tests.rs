@@ -3,12 +3,20 @@
 //! says Unfreeze, and the table of holders follows the lock files. The lane gestures are in
 //! `ui/tracks/cut_tool_tests.rs` and `listen_tool_tests.rs`.
 
-use crate::app_clips::SelectedClipInstance;
+use crate::app_clips::{ClipTrim, SelectedClipInstance, TrimPointer};
 use crate::app_locks_tests::{edit_song, writer};
+use crate::app_midi_links::AutomationTake;
+use crate::app_samples::sample_clip_instance_tests::write_test_wav;
+use crate::clip_placement::{InstanceDragKind, InstanceDragState};
 use crate::collab::locks::{self, Entry, LockFile, State};
+use crate::lane_owner::LaneOwner;
+use crate::parameters::{list_parameters, ParameterId, ParameterOwner};
 use crate::project::pieces::{lane_file, PieceName};
 use crate::project::presence::{self, Seen};
-use crate::{ClipKind, SlimphonicApp};
+use crate::ui::automation_targets_ui::AutomationTargetsAction;
+use crate::ui::tracks::fade_handles::GainEditKind;
+use crate::ui::tracks::GainEdit;
+use crate::{ClipKind, DragPayload, InstrumentKind, SlimphonicApp};
 use test_tmp::TestDir;
 
 /// Another installation: any id that is not mine (mine is random and far above this).
@@ -28,66 +36,208 @@ fn plant(rig: &TestDir, track: u64, state: State) {
     locks::write(rig.path(), OTHER, &file).unwrap();
 }
 
-/// A writer of a saved song whose synth's Lane `held` says another holds: planted, then read
-/// by the take of an edit, as the app reads. The synth's row and its clip, selected.
-fn rig(rig: &TestDir, held: bool) -> (SlimphonicApp, usize) {
+/// The rows of the fixture: a synth with a MIDI clip, a Sample track with a clip and an
+/// Automation track driving the synth's first parameter.
+#[derive(Clone, Copy)]
+struct Lanes {
+    synth: usize,
+    sample: usize,
+    auto: usize,
+}
+
+/// A writer of a saved song with those three lanes; `held` names the one whose Lane another
+/// installation holds: planted, then read by the take of an edit, as the app reads.
+fn rig(rig: &TestDir, held: Option<fn(&Lanes) -> usize>) -> (SlimphonicApp, Lanes) {
     let (mut app, ids) = writer(rig);
-    if held {
-        plant(rig, ids.synth, State::Held);
+    let sample = app.add_track(InstrumentKind::Sample);
+    let wav = rig.join("clip.wav");
+    write_test_wav(&wav, 44100, 44100);
+    app.create_sample_instance(sample, &wav, 1.0);
+    let sample = app.tracks[sample].id;
+    // Under the synth, where a knob take of its parameter lands.
+    let auto = app.add_automation_for(ids.synth, false).unwrap();
+    let first = synth_params(&app, ids.synth)[0];
+    let idx = app.tracks.iter().position(|t| t.id == auto).unwrap();
+    assert!(app.add_automation_target(idx, first));
+    // Adding tracks moves rows: the indices are looked up last.
+    let at = |id| app.tracks.iter().position(|t| t.id == id).unwrap();
+    let lanes = Lanes {
+        synth: at(ids.synth),
+        sample: at(sample),
+        auto: at(auto),
+    };
+    if let Some(held) = held {
+        plant(rig, app.tracks[held(&lanes)].id, State::Held);
     }
     edit_song(&mut app);
-    let idx = app.tracks.iter().position(|t| t.id == ids.synth).unwrap();
-    let inst = app.tracks[idx].midi_instances[0].id;
-    let clip = SelectedClipInstance::on_track(ids.synth, ClipKind::Midi, inst);
-    app.clip_selection.single(clip);
-    (app, idx)
+    (app, lanes)
+}
+
+/// The parameters of track `id`'s instrument.
+fn synth_params(app: &SlimphonicApp, id: u64) -> Vec<ParameterId> {
+    let all = list_parameters(&app.tracks, None).into_iter();
+    all.map(|p| p.id)
+        .filter(|ParameterId::PluginParam(owner, _)| *owner == ParameterOwner::Instrument(id))
+        .collect()
+}
+
+/// The selection of the placed clip with `kind` on track `idx` (its first).
+fn clip_on(app: &SlimphonicApp, idx: usize, kind: ClipKind) -> SelectedClipInstance {
+    let track = &app.tracks[idx];
+    let id = match kind {
+        ClipKind::Midi => track.midi_instances[0].id,
+        _ => track.sample_instances[0].id,
+    };
+    SelectedClipInstance::on_track(track.id, kind, id)
 }
 
 /// What a Lane edit would change.
-fn lane_of(app: &SlimphonicApp, idx: usize) -> String {
-    let track = &app.tracks[idx];
-    let starts: Vec<f32> = (track.midi_instances.iter())
-        .map(|i| i.placement.start_beat)
+fn lane_of(app: &SlimphonicApp, id: u64) -> String {
+    let t = app.tracks.iter().find(|t| t.id == id).unwrap();
+    let midi: Vec<_> = (t.midi_instances.iter())
+        .map(|i| (i.placement.start_beat, i.placement.length))
         .collect();
-    format!("{:?}", (&track.name, track.color_override, starts))
+    let samples: Vec<_> = (t.sample_instances.iter())
+        .map(|i| (i.placement.start_beat, i.placement.length, i.gain_db))
+        .collect();
+    let auto = (t.automation_instances.len(), t.automation_targets.len());
+    format!("{:?}", (&t.name, midi, samples, auto))
 }
 
-type Edit = fn(&mut SlimphonicApp, usize);
+fn synth(l: &Lanes) -> usize {
+    l.synth
+}
+fn sample(l: &Lanes) -> usize {
+    l.sample
+}
+fn auto(l: &Lanes) -> usize {
+    l.auto
+}
+
+type Edit = fn(&mut SlimphonicApp, &Lanes);
+/// What each row does: its name, the lane held, whether the path posts the text, the edit.
+type Row = (&'static str, fn(&Lanes) -> usize, bool, Edit);
 
 #[test]
 fn a_lane_another_holds_refuses_its_edits_with_the_holders_name() {
     crate::settings::with_temp_config_home(|| {
-        // Calls the app function of each edit directly: the lane gate and the Cut tool, which
-        // need a laid-out pane, are in the Tracks tests.
-        let rows: [(&str, Edit); 4] = [
-            ("delete the selection", |app, _| {
-                app.delete_selected_clips();
-            }),
-            ("cut the selection", |app, _| {
+        // Each row: the lane held, what it does, whether the path posts the text. The app
+        // functions are called directly; the lane gate and the Cut tool are in the Tracks tests.
+        let rows: [Row; 8] = [
+            ("cut the selection", synth, true, |app, l| {
+                app.clip_selection
+                    .single(clip_on(app, l.synth, ClipKind::Midi));
                 app.cut_selected_clips();
             }),
-            ("duplicate the selection", |app, _| {
-                app.duplicate_selected_clip();
+            ("paste", synth, true, |app, l| {
+                app.clip_selection
+                    .single(clip_on(app, l.synth, ClipKind::Midi));
+                app.copy_selected_clips();
+                app.select_track(l.synth);
+                app.playhead_beats = 4.0;
+                app.paste_clips_at_playhead();
             }),
-            ("rename", |app, idx| app.rename_tracks(&[idx], "Renamed")),
+            ("a Browser drop", synth, true, |app, l| {
+                let clip = app.midi_library[0].id;
+                app.drop_on_track(l.synth, DragPayload::MidiFromLibrary(clip), 4.0, false);
+            }),
+            (
+                "the gain shift over a selection",
+                sample,
+                false,
+                |app, l| {
+                    let clip = clip_on(app, l.sample, ClipKind::Sample);
+                    app.clip_selection.single(clip);
+                    let (track, instance_id) = (app.tracks[l.sample].id, clip.instance_id);
+                    let kind = GainEditKind::Shift(3.0);
+                    app.apply_sample_gain_edit(track, GainEdit { instance_id, kind });
+                },
+            ),
+            ("the trim plan", sample, false, |app, l| {
+                app.clip_selection
+                    .single(clip_on(app, l.sample, ClipKind::Sample));
+                app.clip_selection
+                    .extend([clip_on(app, l.synth, ClipKind::Midi)]);
+                let inst = &app.tracks[l.synth].midi_instances[0];
+                let state = InstanceDragState::of_placement(
+                    inst.id,
+                    &inst.placement,
+                    InstanceDragKind::ResizeRight,
+                    2.0,
+                );
+                let owner = LaneOwner::Track(l.synth);
+                let trim = |pointer| ClipTrim {
+                    owner,
+                    kind: ClipKind::Midi,
+                    state,
+                    pointer,
+                };
+                app.trim_clips(trim(None));
+                let grid = app.snap_grid();
+                let (delta_beats, snap) = (-0.5, false);
+                app.trim_clips(trim(Some(TrimPointer {
+                    delta_beats,
+                    grid,
+                    snap,
+                })));
+            }),
+            ("an OS file drop", sample, true, |app, l| {
+                app.select_track(l.sample);
+                let wav =
+                    std::env::temp_dir().join(format!("edit_gate_{}.wav", std::process::id()));
+                write_test_wav(&wav, 44100, 22050);
+                app.land_os_file_drop(vec![wav.clone()]);
+                let _ = std::fs::remove_file(wav);
+            }),
+            ("a knob take", auto, true, |app, l| {
+                let target = app.tracks[l.auto].automation_targets[0].id.unwrap();
+                let control = app.tracks[l.synth].slot.handle().unwrap().controls[0].clone();
+                let samples = vec![(0.0, 10.0), (1.0, 60.0)];
+                let take = AutomationTake {
+                    pre_take_percent: 0.0,
+                    samples,
+                    control,
+                    last_beat: 2.0,
+                };
+                app.takes.automation_takes.insert(target, take);
+                let (_, warnings) = app.finish_automation_takes();
+                warnings.into_iter().for_each(|w| app.status.warn(w));
+            }),
+            ("the automation targets edit", auto, true, |app, l| {
+                let second = synth_params(app, app.tracks[l.synth].id)[1];
+                let track = app.tracks[l.auto].id;
+                app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(second));
+            }),
         ];
-        for (n, (what, edit)) in rows.into_iter().enumerate() {
+        for (n, (what, held, posts, edit)) in rows.into_iter().enumerate() {
             let dir = TestDir::new(&format!("edit_gate_held_{n}"));
-            let (mut app, idx) = rig(&dir, true);
-            let before = lane_of(&app, idx);
-            edit(&mut app, idx);
+            let (mut app, lanes) = rig(&dir, Some(held));
+            let at = app.tracks[held(&lanes)].id;
+            let before = lane_of(&app, at);
+            edit(&mut app, &lanes);
             assert_eq!(
-                lane_of(&app, idx),
+                lane_of(&app, at),
                 before,
                 "{what}: a held Lane is left alone"
             );
-            assert_eq!(app.status.text(), Some(HOLDER_TEXT), "{what}");
+            if posts {
+                let held_text = app
+                    .status
+                    .text()
+                    .is_some_and(|t| t.contains("holds this track's Lane"));
+                assert!(
+                    held_text,
+                    "{what}: names the holder, not {:?}",
+                    app.status.text()
+                );
+            }
 
             let dir = TestDir::new(&format!("edit_gate_mine_{n}"));
-            let (mut app, idx) = rig(&dir, false);
-            let before = lane_of(&app, idx);
-            edit(&mut app, idx);
-            assert_ne!(lane_of(&app, idx), before, "{what}: my Lane is edited");
+            let (mut app, lanes) = rig(&dir, None);
+            let at = app.tracks[held(&lanes)].id;
+            let before = lane_of(&app, at);
+            edit(&mut app, &lanes);
+            assert_ne!(lane_of(&app, at), before, "{what}: my Lane is edited");
         }
     });
 }
@@ -96,7 +246,8 @@ fn a_lane_another_holds_refuses_its_edits_with_the_holders_name() {
 fn a_frozen_lane_still_says_unfreeze_and_a_held_lane_still_plays() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("edit_gate_frozen");
-        let (mut app, idx) = rig(&dir, false);
+        let (mut app, lanes) = rig(&dir, None);
+        let idx = lanes.synth;
         app.tracks[idx].frozen = Some(crate::Frozen::stub());
         let ids = [app.tracks[idx].id];
         assert!(app.refuse_lane_edit(idx));
@@ -107,13 +258,20 @@ fn a_frozen_lane_still_says_unfreeze_and_a_held_lane_still_plays() {
         );
         assert!(app.clips_in_beats(&ids, false, 0.0, 1.0).is_empty());
 
-        // A held Lane is no frozen one: its clips still select (box select, Ctrl+A, copy).
+        // A held Lane is no frozen one: its clips still select (box select, Ctrl+A, copy), and
+        // a MIDI take stays away from it, silently, as from a frozen one.
         let dir = TestDir::new("edit_gate_held_plays");
-        let (mut app, idx) = rig(&dir, true);
-        let ids = [app.tracks[idx].id];
-        assert!(app.refuse_lane_edit(idx));
+        let (mut app, lanes) = rig(&dir, Some(synth));
+        let ids = [app.tracks[lanes.synth].id];
+        app.select_track(lanes.synth);
+        assert!(app.refuse_lane_edit(lanes.synth));
         assert_eq!(app.status.text(), Some(HOLDER_TEXT));
         assert_eq!(app.clips_in_beats(&ids, false, 0.0, 1.0).len(), 1);
+        assert!(!app.midi_lane_is_target(ids[0]));
+        let dir = TestDir::new("edit_gate_mine_records");
+        let (mut app, lanes) = rig(&dir, None);
+        app.select_track(lanes.synth);
+        assert!(app.midi_lane_is_target(app.tracks[lanes.synth].id));
     });
 }
 

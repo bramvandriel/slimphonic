@@ -13,6 +13,7 @@ use crate::midi_links::{
     clamp_delta, percent_for_absolute, step_percent, ControllerLink, LastMovedCc, LinkMode,
 };
 use crate::parameters::{self, LastTouchedParameter, ParameterId, ParameterOwner};
+use crate::project::pieces::PieceName;
 use crate::{AutomationClipInstance, ClipRef, SlimphonicApp, TrackKind};
 
 /// One linked knob's moves during the running take (Latch, plan 5.4): kept
@@ -446,6 +447,13 @@ impl SlimphonicApp {
             }
         }
         let mut exact_tracks = exact(self);
+        let held = exact_tracks
+            .iter()
+            .find_map(|&i| self.edit_refusal(PieceName::Lane(self.tracks[i].id)));
+        if let Some(text) = held {
+            warnings.push(text);
+            return false;
+        }
         let home = exact_tracks
             .iter()
             .copied()

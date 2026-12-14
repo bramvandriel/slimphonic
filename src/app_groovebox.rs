@@ -130,6 +130,9 @@ impl SlimphonicApp {
         let Some(idx) = self.groovebox_track(track_id) else {
             return;
         };
+        if self.refuse_if_lane_held(idx) {
+            return;
+        }
         let Some(groovebox) = self.tracks[idx].groovebox.as_ref() else {
             return;
         };

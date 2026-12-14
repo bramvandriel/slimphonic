@@ -2444,7 +2444,8 @@ through `holder` for each Song, Master, Sound, Lane and Clip the song has) is re
 files read at a take, at becoming the writer (`look_at`, `open_anyway`) and, only while it is not
 empty, every `presence::POLL_SECS` in `presence_frame`; it never resolves or makes an id. A held
 Lane refuses what a frozen track refuses of the Lane (`refuse_lane_edit`: its clips, arm and
-record, the lane's gestures, an OS file drop, rename, colour) with `edit_refusal`'s text
+record, the lane's gestures, an OS file drop, rename, colour, a MIDI take (silently, as a frozen
+lane's), a knob-automation take, Bake MIDI, Create MIDI clip, an automation lane's targets) with `edit_refusal`'s text
 ("<host> holds this track's Lane") in the Status bar; Listen, live MIDI and a frozen lane's dimmed
 automation stay frozen-only. Frozen is unchanged; the Sound, Song, Master and Clip texts exist,
 their gates come with C6b and C6c.

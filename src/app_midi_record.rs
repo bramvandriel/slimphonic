@@ -8,6 +8,7 @@ use crate::app_state::new_id;
 use crate::live_events::{CapturedEvent, LiveEvent};
 use crate::midi_clip::{MidiAutomationTarget, MidiNote};
 use crate::midi_take::{wants_midi_take, MidiTake, RecordQuantize};
+use crate::project::pieces::PieceName;
 use crate::{automation, AutomationClipInstance, SlimphonicApp};
 
 /// Shortest note a take keeps: a release in the same tick as its press.
@@ -36,7 +37,10 @@ impl SlimphonicApp {
     /// Whether `lane` records MIDI when the Record button is on: the focus
     /// track or a claimed device's.
     pub(crate) fn midi_lane_is_target(&self, lane: u64) -> bool {
-        if self.frozen_record_blocker(lane).is_some() {
+        // Refused silently, as a frozen lane is: no take starts, nothing is posted.
+        if self.frozen_record_blocker(lane).is_some()
+            || self.edit_refusal(PieceName::Lane(lane)).is_some()
+        {
             return false;
         }
         self.selection.focus() == Some(lane) || self.lane_has_active_claim(lane)

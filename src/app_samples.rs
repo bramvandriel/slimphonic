@@ -667,12 +667,16 @@ impl SlimphonicApp {
                         .filter_map(|s| Some((s.track_id()?, s.instance_id)))
                         .collect();
                 }
+                let held: Vec<u64> = (self.tracks.iter())
+                    .filter(|t| self.edit_refusal(PieceName::Lane(t.id)).is_some())
+                    .map(|t| t.id)
+                    .collect();
                 for (target_track, instance_id) in targets {
-                    let held = &self.save.locks.others;
-                    let Some(track) = self.tracks.iter_mut().find(|t| {
-                        let free = !held.contains_key(&PieceName::Lane(t.id));
-                        t.id == target_track && !t.is_frozen() && free
-                    }) else {
+                    let Some(track) = self
+                        .tracks
+                        .iter_mut()
+                        .find(|t| t.id == target_track && !t.is_frozen() && !held.contains(&t.id))
+                    else {
                         continue;
                     };
                     if let Some(inst) = track

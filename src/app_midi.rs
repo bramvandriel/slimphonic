@@ -700,6 +700,9 @@ impl SlimphonicApp {
         let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
             return;
         };
+        if self.refuse_if_lane_held(idx) {
+            return;
+        }
         if source.slices.is_empty() {
             self.status.warn("Create MIDI clip: no active slices");
             return;

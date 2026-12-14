@@ -281,12 +281,12 @@ fn a_lane_another_holds_is_not_cut_or_dragged_and_the_holder_is_named() {
     assert_eq!(sorted_starts(&app, 0), [0.0], "the held lane");
     assert_eq!(sorted_starts(&app, 1), [0.0, 0.5], "the free lane");
     assert_eq!(app.status.text(), Some("studio-pc holds this track's Lane"));
-    // Under Edit the same lane grabs nothing: a clip dragged off it stays.
+    // Under Edit the same lane grabs nothing: the clip's right edge dragged in stays put.
     app.tracks_view.tool = EditTool::Edit;
     layout_at(&mut app, &ctx, 1200.0);
-    let (clip, away) = (point(view, &ctx, 0, 1.0), point(view, &ctx, 0, 5.0));
-    press_drag(&mut app, &ctx, (clip, away), LEFT, egui::Modifiers::NONE);
-    assert_eq!(sorted_starts(&app, 0), [0.0], "the clip stayed");
+    let (edge, inward) = (point(view, &ctx, 0, 1.98), point(view, &ctx, 0, 1.0));
+    press_drag(&mut app, &ctx, (edge, inward), LEFT, egui::Modifiers::NONE);
+    assert_eq!(length_of(&app, 0, 0.0), 2.0, "the clip was not trimmed");
 }
 
 #[test]

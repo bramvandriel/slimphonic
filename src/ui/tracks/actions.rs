@@ -231,6 +231,9 @@ impl SlimphonicApp {
         let Some(lane) = self.tracks.iter().position(|t| t.id == track_id) else {
             return;
         };
+        if self.refuse_lane_edit(lane) {
+            return;
+        }
         let track = &self.tracks[lane];
         let changes = match action {
             A::Add(id) => {
