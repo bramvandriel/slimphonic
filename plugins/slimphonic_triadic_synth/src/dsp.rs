@@ -234,10 +234,20 @@ impl CutoffFade {
     /// Where the fade heads (octaves off the cutoff), and how far along it
     /// is (0..1).
     fn target_and_progress(&self, s: &FadeSettings) -> (f64, f64) {
-        let (to, ms) = if self.releasing {
-            (fade_octaves(s.cutoff, s.fade_out_semitones), s.fade_out_ms)
+        let to = if self.releasing {
+            fade_octaves(s.cutoff, s.fade_out_semitones)
         } else {
-            (0.0, s.fade_in_ms)
+            0.0
+        };
+        (to, self.progress(s))
+    }
+
+    /// How far along the fade is (0..1); needs no cutoff.
+    fn progress(&self, s: &FadeSettings) -> f64 {
+        let ms = if self.releasing {
+            s.fade_out_ms
+        } else {
+            s.fade_in_ms
         };
         let mut progress = if ms > 0.0 {
             self.elapsed as f64 * 1000.0 / ms
@@ -247,7 +257,7 @@ impl CutoffFade {
         if progress > 1.0 {
             progress = 1.0;
         }
-        (to, progress)
+        progress
     }
 
     /// [`Self::current_hz`], then advances by `dt` seconds.
@@ -279,14 +289,13 @@ impl CutoffFade {
     /// returns once the fade has landed (the pitch fade is evaluated once
     /// a block then, and a caller just [`Self::advance`]s).
     pub fn landed_ratio(&self, s: &FadeSettings) -> Option<f64> {
-        let (_, progress) = self.target_and_progress(s);
-        (progress == 1.0).then(|| self.ratio(s))
+        (self.progress(s) == 1.0).then(|| self.ratio(s))
     }
 
     /// The offset now in octaves, unclamped: the comb's own sweep (see
     /// `from_raw_oct`); Fade Out's target is its semitones as octaves.
     fn offset_raw_oct(&self, s: &FadeSettings) -> f64 {
-        let (_, progress) = self.target_and_progress(s);
+        let progress = self.progress(s);
         let to = if self.releasing {
             s.fade_out_semitones / 12.0
         } else {

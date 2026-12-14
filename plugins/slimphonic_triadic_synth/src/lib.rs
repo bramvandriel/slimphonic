@@ -335,7 +335,8 @@ impl AudioState {
         }
     }
 
-    /// The Pitch module's fade, which only reads the raw octave offset: no cutoff.
+    /// The Pitch module's fade, which reads only the raw octave offset and the progress; the
+    /// cutoff is a placeholder that only the filter's clamped offset would read.
     fn pitch_fade_settings(&self) -> FadeSettings {
         FadeSettings {
             cutoff: 1000.0,
