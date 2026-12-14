@@ -11,9 +11,7 @@ use crate::missing_plugin::MissingPlugin;
 use crate::platform::fs::Durability;
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
-use crate::project::pieces::{
-    Lane, Machine, Master, Pieces, Song, Sound, TempoRowView, TrackMachine, TrackPieces,
-};
+use crate::project::pieces::{Lane, Machine, Master, Song, Sound, TrackMachine, TrackPieces};
 use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -875,6 +873,10 @@ impl SlimphonicApp {
         if result.is_ok() {
             self.leave_safe_mode();
             self.undo.clear_history();
+            // Another folder is another song: the next look is its baseline.
+            if !is_current {
+                self.save.pieces = Default::default();
+            }
         }
         match (&result, hidden) {
             // Everything was copied or moved in by the save.
@@ -986,6 +988,7 @@ impl SlimphonicApp {
     /// other's leftovers.
     fn clear_previous_project(&mut self) {
         self.save.autosave.forget_files();
+        self.save.pieces = Default::default();
         self.save.autosave.versioned_open = false;
         // Editors first: a plugin editor is hidden before its plugin drops. Pinned ones go
         // too: the project they belong to is gone.
@@ -2603,6 +2606,12 @@ impl SlimphonicApp {
             _ => self.save.home.dir().to_path_buf(),
         };
         self.version_before_write();
+        // The save copies outside media in and rewrites the paths with no undo step: the edits
+        // so far are looked at before, and the rewritten pieces are the new baseline after.
+        let looks = tier == SaveTier::Manual && previous.is_none();
+        if looks {
+            self.watch_pieces(false);
+        }
         let started = std::time::Instant::now();
         let durability = durability_of(tier);
         // Decided once. Under "Keep references" a user's own file elsewhere stays put; a file
@@ -2643,6 +2652,9 @@ impl SlimphonicApp {
         written?;
         if let Some(failure) = files.take_failure() {
             return Err(failure);
+        }
+        if looks {
+            self.rebaseline_pieces();
         }
         if tier == SaveTier::Manual {
             self.save.left_outside = self.samples_outside(&dir, files.named_files());
@@ -2868,85 +2880,24 @@ impl SlimphonicApp {
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;
 
         // A piece names files, so they come first: a save that stops half-way still loads.
-        let (track_keys, keys) = self.order_keys_for_save(&w.autosave.borrow().order_keys);
-        let mut clips = Vec::new();
-        // The hash of each `.mid` written, for its clip's manifest.
-        let mut notes_hashes = std::collections::HashMap::new();
-        for index in 0..self.midi_library.len() {
-            let (clip, notes, lost) = self.build_midi_clip(index, &keys);
-            let id = self.midi_library[index].id;
-            let path = dir.join(project::pieces::clip_notes_file(id));
-            w.write_if_changed(&path, &notes)
-                .map_err(|e| e.to_string())?;
-            if let Some(lost) = lost {
-                crate::plugin_files::warn(lost);
-            }
-            notes_hashes.insert(id, project::pieces::sha256_hex(&notes));
-            clips.push(clip);
-        }
         self.write_plugin_states(w);
-
-        let paths = w.fresh_paths.borrow();
-        clips
-            .extend((0..self.sample_library.len()).map(|i| self.build_sample_clip(i, &dir, &keys)));
-        clips.extend(
-            self.automation_indices(false)
-                .map(|i| self.build_automation_clip(i, &keys)),
+        let built = self.build_all_pieces(
+            &dir,
+            &w.fresh_paths.borrow(),
+            &w.autosave.borrow().order_keys,
+            None,
         );
-        let mut sounds = Vec::with_capacity(self.tracks.len());
-        let mut lanes = Vec::with_capacity(self.tracks.len());
-        let mut machine_tracks = Vec::with_capacity(self.tracks.len());
-        for index in 0..self.tracks.len() {
-            let (sound, lane, machine) = self.build_track(index, &dir, &paths, &track_keys);
-            sounds.push(sound);
-            lanes.push(lane);
-            machine_tracks.push(machine);
+        for (id, bytes) in &built.files {
+            let path = dir.join(project::pieces::clip_notes_file(*id));
+            w.write_if_changed(&path, bytes)
+                .map_err(|e| e.to_string())?;
         }
-        let tempo_row =
-            (self.tempo_row.shown || !self.tempo_row.instances.is_empty()).then(|| TempoRowView {
-                shown: self.tempo_row.shown,
-                height: height_to_data(self.tempo_row.height),
-            });
-        let machine = Machine {
-            grid_division: self.grid_division,
-            snap_enabled: self.snap_enabled,
-            count_in: project::CountInData {
-                on_record: self.count_in.on_record,
-                on_play: self.count_in.on_play,
-                bars: self.count_in.bars,
-            },
-            follow: self.tracks_view.follow.to_key().to_string(),
-            loop_range: self.song_loop.range.map(|r| project::LoopRangeData {
-                start: r.start(),
-                end: r.end(),
-            }),
-            // A link whose target does not resolve now is saved by its identity all the same.
-            links: self
-                .links
-                .iter()
-                .map(|link| project::ControllerLinkData {
-                    device: link.device.as_str().to_string(),
-                    channel: link.channel,
-                    cc: link.cc,
-                    target: link.saved.clone(),
-                    mode: link.mode.id().to_string(),
-                    mode_overridden: link.mode_overridden,
-                })
-                .collect(),
-            tempo_row,
-            tracks: machine_tracks,
-        };
-        let pieces = Pieces {
-            song: self.build_song(&keys),
-            master: self.build_master(&paths),
-            sounds,
-            lanes,
-            clips,
-            machine,
-        };
-        drop(paths);
+        for lost in built.lost {
+            crate::plugin_files::warn(lost);
+        }
+        let pieces = built.pieces;
         project::pieces::check_unique_ids(&pieces)?;
-        w.write_pieces(&dir, &pieces, &notes_hashes)?;
+        w.write_pieces(&dir, &pieces, &built.notes)?;
         // Only after the Song names the new files; the Model tier names files it did not
         // write, so it cannot tell which are unused.
         if w.tier != SaveTier::Model {

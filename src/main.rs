@@ -54,6 +54,9 @@ mod app_midi_record;
 mod app_midi_sync;
 mod app_missing;
 mod app_online_libraries;
+mod app_pieces_watch;
+#[cfg(test)]
+mod app_pieces_watch_tests;
 mod app_plugin_host;
 mod app_presence;
 #[cfg(test)]
@@ -2385,6 +2388,7 @@ impl eframe::App for SlimphonicApp {
             self.save.dirty = self.save.kept_baseline() != Some(pair);
             self.check_frozen_stale(self.change_key_with(pair.1));
             self.autosave_tick(pair);
+            self.watch_pieces(false);
         }
         self.perf.frame_trace.mark("autosave");
         let suffix = self.title_suffix();

@@ -7,12 +7,16 @@ use super::{
     stretch_to_data,
 };
 use crate::app_state::{StateOwner, StatePaths};
+use crate::app_undo::{is_users_value, AutomatedCells};
 use crate::effects::{EffectChain, EffectControl, EffectSlot, SlotInput};
 use crate::lock::LockIgnorePoison;
 use crate::midi_performance::Performance;
 use crate::missing_plugin::MissingPlugin;
 use crate::plugin_source::{PluginSource, SavedPluginState};
-use crate::project::pieces::{order_keys, Clip, ClipBody, Lane, Master, Song, Sound, TrackMachine};
+use crate::project::pieces::{
+    order_keys, Clip, ClipBody, Lane, Machine, Master, Pieces, Song, Sound, TempoRowView,
+    TrackMachine,
+};
 use crate::{
     automation, midi_clip, midi_file, name_color, project, InstrumentHandle, InstrumentSlot,
     RouteEdge, RouteTarget, SlimphonicApp, Track,
@@ -63,11 +67,13 @@ impl Held<'_> {
         }
     }
 
-    /// The plugin's record, its state file the one `paths` holds for it.
-    fn data(&self, paths: &StatePaths) -> project::PluginData {
+    /// The plugin's record, its state file the one `paths` holds for it. A look (`steady`)
+    /// leaves out the controls `is_users_value` refuses; a save writes every live value.
+    fn data(&self, paths: &StatePaths, steady: Option<&AutomatedCells>) -> project::PluginData {
         let params = |controls: &[EffectControl]| {
             controls
                 .iter()
+                .filter(|ctl| steady.is_none_or(|automated| is_users_value(ctl, automated)))
                 .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                 .collect()
         };
@@ -97,6 +103,19 @@ pub(super) fn state_path(
         .get(&owner)
         .filter(|(kept, _)| kept == source)
         .map(|(_, path)| path.clone())
+}
+
+/// What `build_all_pieces` made of the song.
+pub(crate) struct Built {
+    pub(crate) pieces: Pieces,
+    /// The SHA-256 of each MIDI clip's `.mid`, by clip id, as its manifest names it.
+    pub(crate) notes: HashMap<u64, String>,
+    /// The `expansion_key` each of those was built at.
+    pub(crate) expansion: HashMap<u64, u64>,
+    /// The `.mid` files encoded this time, by clip id.
+    pub(crate) files: Vec<(u64, Vec<u8>)>,
+    /// What the format could not hold, worded.
+    pub(crate) lost: Vec<String>,
 }
 
 fn placed(order: &HashMap<u64, String>, id: u64, body: ClipBody) -> Clip {
@@ -131,13 +150,17 @@ fn route_targets_data(route_targets: &[RouteEdge]) -> Vec<project::RouteEdgeData
         .collect()
 }
 
-fn effect_chain_data(chain: &EffectChain, paths: &StatePaths) -> Vec<project::EffectSlotData> {
+fn effect_chain_data(
+    chain: &EffectChain,
+    paths: &StatePaths,
+    steady: Option<&AutomatedCells>,
+) -> Vec<project::EffectSlotData> {
     chain
         .snapshot()
         .iter()
         .map(|slot| project::EffectSlotData {
             id: Some(slot.id),
-            plugin: Held::of_slot(slot).data(paths),
+            plugin: Held::of_slot(slot).data(paths, steady),
             bypassed: slot.is_bypassed(),
             sidechain_source_track_id: slot.chosen(SlotInput::Sidechain),
             midi_source_track_id: slot.chosen(SlotInput::Midi),
@@ -149,7 +172,7 @@ fn effect_chain_data(chain: &EffectChain, paths: &StatePaths) -> Vec<project::Ef
 impl SlimphonicApp {
     /// The `order` keys of this save, the tracks' and the clips' (a track and a clip may share
     /// an id): what did not move keeps the key the files hold.
-    pub(super) fn order_keys_for_save(
+    fn order_keys_for_save(
         &self,
         old: &HashMap<u64, String>,
     ) -> (HashMap<u64, String>, HashMap<u64, String>) {
@@ -169,32 +192,35 @@ impl SlimphonicApp {
         (order_keys(&tracks, old), clips)
     }
 
-    /// The `index`th library MIDI clip, the bytes of the `.mid` its manifest names, and what
-    /// the format could not hold (already worded).
-    pub(super) fn build_midi_clip(
-        &self,
-        index: usize,
-        order: &HashMap<u64, String>,
-    ) -> (Clip, Vec<u8>, Option<String>) {
+    /// The bytes of the `index`th library MIDI clip's `.mid` and what the format could not
+    /// hold (already worded).
+    fn midi_clip_bytes(&self, index: usize) -> (Vec<u8>, Option<String>) {
         let clip = &self.midi_library[index];
+        // A generator's notes and loop are rendered in the song's meter: its settings are
+        // the content, so its file is the empty clip, whatever the meter.
+        let (notes, loop_beats): (Vec<midi_file::SmfNote>, _) = if clip.generator.is_some() {
+            (Vec::new(), None)
+        } else {
+            let notes = clip.notes.iter().map(midi_file::SmfNote::of).collect();
+            (notes, clip.loop_region().map(|r| (r.start, r.end)))
+        };
+        let (bytes, lost) = midi_file::smf_bytes(&notes, loop_beats);
+        (bytes, lost.map(|lost| format!("{}: {lost}", clip.name)))
+    }
+
+    /// The `index`th library MIDI clip's piece. A look (`steady`) leaves out the piano roll's
+    /// tab: view state, saved with the clip, that moves no undo step.
+    fn build_midi_clip(&self, index: usize, order: &HashMap<u64, String>, steady: bool) -> Clip {
+        let clip = &self.midi_library[index];
+        // The id each note has after a reload (see `NoteExpressionData`).
         let smf_notes: Vec<midi_file::SmfNote> =
             clip.notes.iter().map(midi_file::SmfNote::of).collect();
-        // The id each note has after a reload (see `NoteExpressionData`).
         let mut load_order: Vec<usize> = (0..smf_notes.len()).collect();
         load_order.sort_by_key(|&i| midi_file::order_key(&smf_notes[i]));
         let mut loaded_id = std::collections::HashMap::new();
         for (rank, &i) in load_order.iter().enumerate() {
             loaded_id.insert(clip.notes[i].id, rank as u64 + 1);
         }
-        // A generator's notes and loop are rendered in the song's meter: its settings are
-        // the content, so its file is the empty clip, whatever the meter.
-        let (written, loop_beats): (&[midi_file::SmfNote], _) = if clip.generator.is_some() {
-            (&[], None)
-        } else {
-            (&smf_notes, clip.loop_region().map(|r| (r.start, r.end)))
-        };
-        let (bytes, lost) = midi_file::smf_bytes(written, loop_beats);
-        let lost = lost.map(|lost| format!("{}: {lost}", clip.name));
         let automation_lanes = clip
             .automation_lanes
             .iter()
@@ -213,7 +239,7 @@ impl SlimphonicApp {
                 instances: instances(&lane.instances),
             })
             .collect();
-        let piece = placed(
+        placed(
             order,
             clip.id,
             ClipBody::Midi(project::MidiLibraryData {
@@ -232,19 +258,13 @@ impl SlimphonicApp {
                     && clip.performance != Performance::new(clip.id))
                 .then(|| project::performance_to_data(&clip.performance)),
                 skips_midi_effects: clip.skips_midi_effects,
-                pitch_view: (clip.pitch_view == midi_clip::PitchView::Scale)
+                pitch_view: (!steady && clip.pitch_view == midi_clip::PitchView::Scale)
                     .then(|| "scale".to_string()),
             }),
-        );
-        (piece, bytes, lost)
+        )
     }
 
-    pub(super) fn build_sample_clip(
-        &self,
-        index: usize,
-        dir: &Path,
-        order: &HashMap<u64, String>,
-    ) -> Clip {
+    fn build_sample_clip(&self, index: usize, dir: &Path, order: &HashMap<u64, String>) -> Clip {
         let clip = &self.sample_library[index];
         placed(
             order,
@@ -261,13 +281,13 @@ impl SlimphonicApp {
     }
 
     /// The library indices of the tempo clips (the Song's) or of the knob clips (the clip files').
-    pub(super) fn automation_indices(&self, tempo: bool) -> impl Iterator<Item = usize> + '_ {
+    fn automation_indices(&self, tempo: bool) -> impl Iterator<Item = usize> + '_ {
         (0..self.automation_library.len()).filter(move |&i| {
             (self.automation_library[i].domain == automation::ClipDomain::Tempo) == tempo
         })
     }
 
-    pub(super) fn build_automation_clip(&self, index: usize, order: &HashMap<u64, String>) -> Clip {
+    fn build_automation_clip(&self, index: usize, order: &HashMap<u64, String>) -> Clip {
         let clip = &self.automation_library[index];
         placed(
             order,
@@ -329,12 +349,12 @@ impl SlimphonicApp {
         held
     }
 
-    pub(super) fn build_master(&self, paths: &StatePaths) -> Master {
+    fn build_master(&self, paths: &StatePaths, steady: Option<&AutomatedCells>) -> Master {
         Master {
             master_effects: self
                 .audio
                 .as_ref()
-                .map(|a| effect_chain_data(&a.master_effects, paths))
+                .map(|a| effect_chain_data(&a.master_effects, paths, steady))
                 .unwrap_or_default(),
             master_effects_off: self
                 .audio
@@ -347,12 +367,13 @@ impl SlimphonicApp {
 
     /// The `index`th track's Sound and Lane, and its half for this machine. A device binding
     /// and a hardware port are per machine, so they leave the Sound.
-    pub(super) fn build_track(
+    fn build_track(
         &self,
         index: usize,
         dir: &Path,
         paths: &StatePaths,
         order: &HashMap<u64, String>,
+        steady: Option<&AutomatedCells>,
     ) -> (Sound, Lane, TrackMachine) {
         let track = &self.tracks[index];
         let midi_instances = track
@@ -383,11 +404,12 @@ impl SlimphonicApp {
                 plugin,
                 sample_path,
             } => project::InstrumentData::Plugin {
-                plugin: Held::Missing(StateOwner::Instrument(track.id), plugin.clone()).data(paths),
+                plugin: Held::Missing(StateOwner::Instrument(track.id), plugin.clone())
+                    .data(paths, steady),
                 sample_path: sample_path.as_ref().map(|p| project::relative_to(dir, p)),
             },
             InstrumentSlot::Plugin(handle) => project::InstrumentData::Plugin {
-                plugin: Held::Instrument(track, handle).data(paths),
+                plugin: Held::Instrument(track, handle).data(paths, steady),
                 sample_path: handle
                     .sample_path
                     .lock_ignore_poison()
@@ -406,19 +428,24 @@ impl SlimphonicApp {
             .hardware()
             .map(crate::app_bus_hardware::hardware_to_data);
         let hardware_port = hardware.as_mut().and_then(|h| h.port.take());
+        // A strip control an automation lane drives is written at its default in a look.
+        let strip = |ctl: &EffectControl| match steady {
+            Some(automated) if !is_users_value(ctl, automated) => ctl.default(),
+            _ => ctl.value.get(),
+        };
         let sound = Sound {
             id: track.id,
             deleted: false,
             kind: track.kind.as_project_str().to_string(),
             instrument,
-            effects: effect_chain_data(&track.track.effects, paths),
+            effects: effect_chain_data(&track.track.effects, paths, steady),
             effects_off: !track.track.effects.is_enabled(),
-            midi_effects: effect_chain_data(&track.track.midi_effects, paths),
+            midi_effects: effect_chain_data(&track.track.midi_effects, paths, steady),
             midi_effects_off: !track.track.midi_effects.is_enabled(),
-            input_volume: track.track.input_gain(),
-            input_pan: track.track.input_pan(),
-            output_volume: track.track.output_gain(),
-            pan: track.track.pan(),
+            input_volume: strip(&track.track.input_gain_control),
+            input_pan: strip(&track.track.input_pan_control),
+            output_volume: strip(&track.track.volume_control),
+            pan: strip(&track.track.pan_control),
             muted: track.muted,
             route_targets: route_targets_data(&track.route_targets),
             audio_input,
@@ -466,8 +493,109 @@ impl SlimphonicApp {
         (sound, lane, machine)
     }
 
+    /// Every piece of the song, built once: the one whole-song build the save and the piece
+    /// watch share. `old_keys` are the `order` keys the files hold, `paths` the state files the
+    /// plugins' records name. `look` is the watch's (`Some` holds the `.mid` hashes it cached
+    /// by clip id and `expansion_key`): the controls the plugin hash skips and the piano roll's
+    /// tab are left out, and a clip whose key is cached is not encoded again.
+    pub(crate) fn build_all_pieces(
+        &self,
+        dir: &Path,
+        paths: &StatePaths,
+        old_keys: &HashMap<u64, String>,
+        look: Option<&HashMap<u64, (u64, String)>>,
+    ) -> Built {
+        let automated = look.map(|_| self.automated_cells());
+        let steady = automated.as_ref();
+        let (track_keys, keys) = self.order_keys_for_save(old_keys);
+        let (mut notes, mut expansion) = (HashMap::new(), HashMap::new());
+        let (mut files, mut lost) = (Vec::new(), Vec::new());
+        let mut clips = Vec::new();
+        for (index, clip) in self.midi_library.iter().enumerate() {
+            clips.push(self.build_midi_clip(index, &keys, look.is_some()));
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            clip.expansion_key(self.key, &mut hasher);
+            let key = std::hash::Hasher::finish(&hasher);
+            let cached = look.and_then(|cache| cache.get(&clip.id));
+            let hash = match cached.filter(|(was, _)| *was == key) {
+                Some((_, hash)) => hash.clone(),
+                None => {
+                    let (bytes, unfit) = self.midi_clip_bytes(index);
+                    lost.extend(unfit);
+                    let hash = project::pieces::sha256_hex(&bytes);
+                    files.push((clip.id, bytes));
+                    hash
+                }
+            };
+            expansion.insert(clip.id, key);
+            notes.insert(clip.id, hash);
+        }
+        clips.extend((0..self.sample_library.len()).map(|i| self.build_sample_clip(i, dir, &keys)));
+        clips.extend(
+            self.automation_indices(false)
+                .map(|i| self.build_automation_clip(i, &keys)),
+        );
+        let mut sounds = Vec::with_capacity(self.tracks.len());
+        let mut lanes = Vec::with_capacity(self.tracks.len());
+        let mut machine_tracks = Vec::with_capacity(self.tracks.len());
+        for index in 0..self.tracks.len() {
+            let (sound, lane, machine) = self.build_track(index, dir, paths, &track_keys, steady);
+            sounds.push(sound);
+            lanes.push(lane);
+            machine_tracks.push(machine);
+        }
+        let tempo_row =
+            (self.tempo_row.shown || !self.tempo_row.instances.is_empty()).then(|| TempoRowView {
+                shown: self.tempo_row.shown,
+                height: height_to_data(self.tempo_row.height),
+            });
+        let machine = Machine {
+            grid_division: self.grid_division,
+            snap_enabled: self.snap_enabled,
+            count_in: project::CountInData {
+                on_record: self.count_in.on_record,
+                on_play: self.count_in.on_play,
+                bars: self.count_in.bars,
+            },
+            follow: self.tracks_view.follow.to_key().to_string(),
+            loop_range: self.song_loop.range.map(|r| project::LoopRangeData {
+                start: r.start(),
+                end: r.end(),
+            }),
+            // A link whose target does not resolve now is saved by its identity all the same.
+            links: self
+                .links
+                .iter()
+                .map(|link| project::ControllerLinkData {
+                    device: link.device.as_str().to_string(),
+                    channel: link.channel,
+                    cc: link.cc,
+                    target: link.saved.clone(),
+                    mode: link.mode.id().to_string(),
+                    mode_overridden: link.mode_overridden,
+                })
+                .collect(),
+            tempo_row,
+            tracks: machine_tracks,
+        };
+        Built {
+            pieces: Pieces {
+                song: self.build_song(&keys),
+                master: self.build_master(paths, steady),
+                sounds,
+                lanes,
+                clips,
+                machine,
+            },
+            notes,
+            expansion,
+            files,
+            lost,
+        }
+    }
+
     /// The Song: the settings of the whole piece of music, the tempo row's clips and placements.
-    pub(super) fn build_song(&self, order: &HashMap<u64, String>) -> Song {
+    fn build_song(&self, order: &HashMap<u64, String>) -> Song {
         Song {
             format_version: project::pieces::FORMAT_VERSION,
             project_id: self.save.project_id,

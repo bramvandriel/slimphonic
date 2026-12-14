@@ -4002,3 +4002,23 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 - **Proposed for the archives, not decided:** the package puts data under share and links it, the
   app keeping one root.
 - **Waiting on Bram:** a domain for the app id, a signing key, the repository host.
+
+## Collaboration C3: which pieces changed (`plans/20261207.C3.ChangedPieces.md`, 2026-12-14)
+
+- **For:** the lock unit (C4) needs to know which piece an edit touched. No user-visible change, no
+  audio-thread code, no file written.
+- **The look:** every 0.25 s poll that finds the change pair moved builds all pieces with
+  `build_all_pieces` (the save's own builder, nothing written), hashes the encoded pieces and keeps
+  the names that differ from the last look in `save.pieces.changed`. The baseline is the last
+  look, never the disk: New, Open and a Save As into another folder reset it (that look lists
+  nothing).
+- **`steady` (the look only; the save writes every live value):** automated and read-only controls
+  and an automated strip knob (written at its default) are left out, as `plugin_hash` skips them;
+  `pitch_view` (the piano roll's tab, no undo step) is not written; a `.mid` is encoded again only
+  when its clip's `expansion_key` moved; a Sound's and the Master's hash also takes the plugins'
+  dirty epochs.
+- **A Manual save** copies media in with no undo step: it looks before (pending edits stay listed)
+  and re-baselines after.
+- **Delay:** the look rides the poll's frames and requests none, so an edit made while idle is found
+  within about 1.25 s.
+- **Not built:** deriving "unsaved changes" from the pieces (Bram dropped it).

@@ -821,11 +821,11 @@ impl SlimphonicApp {
         self.retract_revision(mark.revision);
     }
 
-    /// Takes the edit revision back to `revision` after a retracted step, unless a write
-    /// since holds the retracted state: the retraction is then an edit of its own, as
-    /// winding back would let a later edit reach the written number.
+    /// Takes the edit revision back to `revision` after a retracted step, unless a write or a
+    /// look of the piece watch since holds the retracted state: the retraction is then an edit
+    /// of its own, as winding back would let a later edit reach the number they saw.
     fn retract_revision(&mut self, revision: u64) {
-        if self.save.autosave.written_past(revision) {
+        if self.save.autosave.written_past(revision) || self.save.pieces.looked_past(revision) {
             crate::edit_history::note_edit();
         } else {
             crate::edit_history::wind_back(revision);
@@ -1736,11 +1736,20 @@ pub(crate) fn hash_plugin_state(
 ) {
     hasher.write_usize(controls.len());
     for control in controls {
-        if !control.flags().read_only() && !automated.contains(&Arc::as_ptr(&control.value)) {
+        if is_users_value(control, automated) {
             hasher.write_u32(control.value.get().to_bits());
         }
     }
     hasher.write_u64(dirty_epoch);
+}
+
+/// Whether a control's value is the user's work: not a plugin's output (a meter) and not
+/// driven by an automation lane. The one rule of the plugin hash and of the piece watch.
+pub(crate) fn is_users_value(
+    control: &crate::effects::EffectControl,
+    automated: &AutomatedCells,
+) -> bool {
+    !control.flags().read_only() && !automated.contains(&Arc::as_ptr(&control.value))
 }
 
 /// An effect chain's share of the plugin hash, the same for a

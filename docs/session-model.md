@@ -125,7 +125,7 @@ Paths are relative to `src/`.
 | `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |
 | `app_project_io/bus_hardware_tests.rs` | Test-only: a Bus's hardware through the project file: the round trip, a vanished port, hardware on a non-Bus. |
 | `app_project_io/package.rs` | Save as package: the pack step after a user's save of a Package home (serial, `song_files` plus `package.json`, temp and rename), and Save As into a `<name>.slimphonic` file. |
-| `app_project_io/piece_build.rs` | The pieces of a save built from the session alone, one function per piece kind: no file written, no plugin asked; the plugin walk and the state-path lookup they share. |
+| `app_project_io/piece_build.rs` | The pieces of a save built from the session alone: `build_all_pieces` is the one whole-song build the save and the piece watch share (a look passes its `.mid` cache and gets the steady build); no file written, no plugin asked; the plugin walk and the state-path lookup they share. |
 | `app_project_io/pieces_io.rs` | Save's half of the piece format: every piece through `SaveWriter::write_if_changed` (an unchanged piece is not rewritten), tombstones for the tracks and clips that are gone. |
 | `app_project_io/pieces_io_tests.rs` | Test-only: a song as pieces: saved and reopened equal, a change rewrites only its own piece, tombstones, half-arrived tracks, an old `project.json` refused, Save As's new id, versions. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
@@ -238,6 +238,7 @@ Paths are relative to `src/`.
 | `project/pieces_tests.rs` | Test-only: the `rich()` pieces fixture, `tracks`, `libraries` and `tempo_row`'s rules, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `project/pieces_prune_tests.rs` | Test-only: `prune_old_machine_folders` (age, the 30-day rule for takes, symlinks, layout shape). |
 | `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
+| `collab/piece_watch.rs` | `PieceWatch` (Collaboration C3): the last look's piece hashes, the `.mid` cache by clip id and `expansion_key`, the change pair and `changed`; `compare` is pure. |
 | `collab/resolve_tests.rs` | Test-only: waiting, removed and refused references, loop cuts in any track order. |
 | `collab/rig_tests.rs` | Test-only: the rig for several machines (Collaboration stage C0). `Rig::new(n)`: n whole apps, each on its own thread (own settings root, random ids, own thread-locals) with its own copy of one saved song folder; `Machine::run` is lockstep, `settle` runs frames until the busy queue is empty; `Rig::frame(n, secs, events)` advances one simulated clock (`RawInput::time`); `Rig::deliver(Order)` copies changed files (writes and deletes) between the song folders in the chosen order (`Written`, `Reversed`, `LocksFirst`, `LocksLast`, `PiecesBeforeStates`, `Seeded`, `Withhold`); `conflicted_copy` leaves a sync service's clash file. The machine file and folder stay under each settings root. |
 | `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
@@ -2238,6 +2239,18 @@ exception: `autosave_hook_take_started` writes a Model save before its first blo
 is shown once per cause in the Status bar ("Autosave failed: ...") and retried after the quiet
 time. The GUI never holds an audio lock while a tier runs (a plugin's state is fetched through
 the existing main-thread path).
+
+The piece watch (`app_pieces_watch.rs`, `collab/piece_watch.rs`) rides the same poll: when the change
+pair moved in a saved or packed, writable song with no export or freeze running, `watch_pieces`
+builds every piece the way a save does (`build_all_pieces`, nothing written, no plugin asked),
+hashes the encoded pieces and keeps in `save.pieces.changed` the names whose hash differs from the
+last look's. A look leaves out what the plugin hash skips (automated and read-only controls, an
+automated strip knob at its default) and the piano roll's tab, hashes a Sound's and the Master's
+plugin dirty epochs with its bytes, and encodes a `.mid` again only when its clip's
+`expansion_key` moved. New, Open and a Save As into another folder reset it (the next look is the
+baseline and lists nothing); a Manual save looks before, and after it re-baselines, since it
+rewrites media paths with no undo step; `retract_to` counts the last look's revision as written.
+It requests no repaint: an edit made while idle is found within about 1.25 s.
 
 ### The questions
 

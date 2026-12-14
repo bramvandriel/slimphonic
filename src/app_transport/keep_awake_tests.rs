@@ -94,12 +94,9 @@ fn nothing_running_needs_no_hold() {
     assert_eq!(keep_awake_reason(true, false, true), Some("Exporting"));
 }
 
-#[test]
-fn a_running_export_holds_the_system_awake_until_it_ends() {
+/// An export render that runs until the dialog is abandoned (`abandon_export`).
+pub(crate) fn start_export(app: &mut SlimphonicApp, scratch: &TestDir) {
     use crate::ui::export_ui::{ExportDialog, RenderRun, Stage};
-    let scratch = TestDir::new("slimphonic-keep-awake-export");
-    let lock = FakeLock::default();
-    let mut app = app_with(&lock);
     let progress = app
         .audio
         .as_mut()
@@ -108,7 +105,7 @@ fn a_running_export_holds_the_system_awake_until_it_ends() {
             start_beats: 0.0,
             end_beats: 100_000.0,
             tail: crate::audio::TailMode::Cut,
-            temp_dir: crate::audio::render_temp_dir(&scratch),
+            temp_dir: crate::audio::render_temp_dir(scratch),
             master: true,
             stems: Vec::new(),
             stems_through_master: false,
@@ -135,6 +132,14 @@ fn a_running_export_holds_the_system_awake_until_it_ends() {
         pass: None,
     });
     app.export_dialog = Some(dlg);
+}
+
+#[test]
+fn a_running_export_holds_the_system_awake_until_it_ends() {
+    let scratch = TestDir::new("slimphonic-keep-awake-export");
+    let lock = FakeLock::default();
+    let mut app = app_with(&lock);
+    start_export(&mut app, &scratch);
     frames(&mut app, 5);
     assert_eq!(lock.calls(), ["take Exporting"]);
     assert!(app.abandon_export(), "the render ends");

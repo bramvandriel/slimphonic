@@ -59,6 +59,9 @@ fn bench_save_project_cost() {
             app.save_project(crate::app_state::SaveTier::Manual)
                 .expect("save");
         });
+        // The first look encodes every clip; the poll pays what the second does.
+        app.watch_pieces(true);
+        timed("a look", &mut || app.watch_pieces(true));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&wav).ok();
     });

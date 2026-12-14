@@ -1396,35 +1396,13 @@ fn song_with_missing_plugins() -> SlimphonicApp {
 
 /// Every piece of `app` built alone from the state paths of the last Full or Manual write.
 fn pieces_built_alone(app: &SlimphonicApp, dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let paths = &app.save.autosave.state_paths;
-    let (track_keys, keys) = app.order_keys_for_save(&app.save.autosave.order_keys);
-    let mut notes = std::collections::HashMap::new();
-    let mut clips = Vec::new();
-    for index in 0..app.midi_library.len() {
-        let (clip, bytes, _) = app.build_midi_clip(index, &keys);
-        notes.insert(app.midi_library[index].id, pieces::sha256_hex(&bytes));
-        clips.push(clip);
-    }
-    clips.extend((0..app.sample_library.len()).map(|i| app.build_sample_clip(i, dir, &keys)));
-    clips.extend(
-        app.automation_indices(false)
-            .map(|i| app.build_automation_clip(i, &keys)),
+    let built = app.build_all_pieces(
+        dir,
+        &app.save.autosave.state_paths,
+        &app.save.autosave.order_keys,
+        None,
     );
-    let (mut sounds, mut lanes) = (Vec::new(), Vec::new());
-    for index in 0..app.tracks.len() {
-        let (sound, lane, _) = app.build_track(index, dir, paths, &track_keys);
-        sounds.push(sound);
-        lanes.push(lane);
-    }
-    let built = pieces::Pieces {
-        song: app.build_song(&keys),
-        master: app.build_master(paths),
-        sounds,
-        lanes,
-        clips,
-        machine: Default::default(),
-    };
-    pieces::encode_all(&built, &notes).unwrap()
+    pieces::encode_all(&built.pieces, &built.notes).unwrap()
 }
 
 #[test]

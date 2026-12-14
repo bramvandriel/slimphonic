@@ -165,6 +165,8 @@ pub(crate) struct SaveState {
     pub(crate) presence: crate::project::presence::Watch,
     /// Set while another session has the song open: nothing is written into its folder.
     pub(crate) read_only: Option<crate::project::presence::Seen>,
+    /// Which pieces of the song changed since the last look (`app_pieces_watch.rs`).
+    pub(crate) pieces: crate::collab::piece_watch::PieceWatch,
 }
 
 impl SaveState {
@@ -191,6 +193,7 @@ impl SaveState {
             project_id: super::id_counters::new_project_id(),
             presence: Default::default(),
             read_only: None,
+            pieces: Default::default(),
         }
     }
 

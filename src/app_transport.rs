@@ -963,7 +963,7 @@ mod output_links_tests;
 mod device_lost_tests;
 
 #[cfg(test)]
-mod keep_awake_tests;
+pub(crate) mod keep_awake_tests;
 
 #[cfg(test)]
 mod watchdog_wait_tests {
