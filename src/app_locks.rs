@@ -2,8 +2,8 @@
 //! installation's lock file as held, before the piece is saved (`collab/locks.rs` holds the
 //! rule); leaving the song frees everything. The pieces another installation holds are kept
 //! in `MyLocks::others` and asked through `edit_refusal`; a Lane, a Sound and the Master refuse
-//! an edit so far (`refuse_lane_edit`, `refuse_if_held`), and a held piece edited anyway is still saved (the keep-before-write
-//! comes with C8).
+//! an edit so far (`refuse_lane_edit`, `refuse_if_held`), and a held piece edited anyway is
+//! still saved (the keep-before-write comes with C8).
 //!
 //! Accepted: the look can be about 1.25 s late while the app idles, so can the lock; a damaged
 //! `settings.json`, or two first launches at the same moment, can leave one orphaned lock file

@@ -72,17 +72,24 @@ fn a_sound_or_the_master_another_holds_refuses_its_edits() {
         // A track's MIDI chain is the same piece as its audio chain (`EffectChainId::piece`),
         // so one row per edit family on the audio chain stands for both.
         assert_eq!(EffectChainId::TrackMidi(5).piece(), PieceName::Sound(5));
-        let rows: [Row; 13] = [
+        // The Master's chain takes the same refusal line with its own piece.
+        assert_eq!(EffectChainId::Master.piece(), PieceName::Master);
+        // No edit on a held chain posts nothing: this runs every frame for every chain.
+        let mut r = rig();
+        let i = ids(&mut r);
+        for held in [sound0(&i), master(&i)] {
+            r.app.save.locks.others.insert(held, HOLDER.into());
+        }
+        let said = r.app.status.text().map(str::to_owned);
+        for chain in [EffectChainId::Track(i.t0), EffectChainId::Master] {
+            r.app.apply_chain_edits(chain, ChainEdits::default());
+        }
+        assert_eq!(r.app.status.text().map(str::to_owned), said);
+        let rows: [Row; 9] = [
             ("an effect added to a track", sound0, |r, i| {
                 let picked = Some((delay(), None));
                 let e = edits(|e| e.picked = picked);
                 r.app.apply_chain_edits(EffectChainId::Track(i.t0), e);
-                r.app.run_busy_jobs(&r.ctx);
-            }),
-            ("an effect added to Master", master, |r, _| {
-                let picked = Some((delay(), None));
-                r.app
-                    .apply_chain_edits(EffectChainId::Master, edits(|e| e.picked = picked));
                 r.app.run_busy_jobs(&r.ctx);
             }),
             ("an effect removed from a track", sound0, |r, i| {
@@ -90,20 +97,10 @@ fn a_sound_or_the_master_another_holds_refuses_its_edits() {
                 let e = edits(|e| e.removed = Some(first));
                 r.app.apply_chain_edits(EffectChainId::Track(i.t0), e);
             }),
-            ("an effect removed from Master", master, |r, _| {
-                let first = slot_ids(r, EffectChainId::Master)[0];
-                let e = edits(|e| e.removed = Some(first));
-                r.app.apply_chain_edits(EffectChainId::Master, e);
-            }),
             ("a track's chain reordered", sound0, |r, i| {
                 let before = slot_ids(r, EffectChainId::Track(i.t0));
                 let e = edits(|e| e.reordered_from = Some(before));
                 r.app.apply_chain_edits(EffectChainId::Track(i.t0), e);
-            }),
-            ("Master's chain reordered", master, |r, _| {
-                let before = slot_ids(r, EffectChainId::Master);
-                let e = edits(|e| e.reordered_from = Some(before));
-                r.app.apply_chain_edits(EffectChainId::Master, e);
             }),
             (
                 "an effect added to the current track chain",
@@ -146,11 +143,6 @@ fn a_sound_or_the_master_another_holds_refuses_its_edits() {
                     EffectChainId::Track(i.t1),
                 );
             }),
-            ("a slot moved out of Master", master, |r, i| {
-                let first = slot_ids(r, EffectChainId::Master)[0];
-                r.app
-                    .move_effect_to(EffectChainId::Master, first, EffectChainId::Track(i.t1));
-            }),
             ("a slot moved into Master", master, |r, i| {
                 let first = slot_ids(r, EffectChainId::Track(i.t0))[0];
                 r.app
@@ -161,17 +153,7 @@ fn a_sound_or_the_master_another_holds_refuses_its_edits() {
             let mut r = rig();
             let i = ids(&mut r);
             r.app.save.locks.others.insert(held(&i), HOLDER.into());
-            // No edit on a held chain posts nothing: this runs every frame for every chain.
-            let (before, said) = (shape(&r, &i), r.app.status.text().map(str::to_owned));
-            r.app
-                .apply_chain_edits(EffectChainId::Track(i.t0), ChainEdits::default());
-            r.app
-                .apply_chain_edits(EffectChainId::Master, ChainEdits::default());
-            assert_eq!(
-                r.app.status.text().map(str::to_owned),
-                said,
-                "{what}: no edit, no text"
-            );
+            let before = shape(&r, &i);
             edit(&mut r, &i);
             assert_eq!(shape(&r, &i), before, "{what}: a held piece is left alone");
             let text = r.app.status.text().unwrap_or_default();
@@ -337,7 +319,41 @@ fn the_held_controls_are_greyed_with_the_reason() {
             assert_eq!(after, before, "{}: a held control is greyed", c.name);
         }
 
-        // Around the greyed controls: Solo, the Mixer's connector and a slot's menu answer.
+        // A free slot's box opens its menu on a right-click; a greyed one opens none.
+        let menu = egui::Id::new(super::EFFECT_SLOT_MENU_PROBE_ID);
+        let right = egui::PointerButton::Secondary;
+        let none = egui::Modifiers::NONE;
+        let mut r = rig();
+        let i = ids(&mut r);
+        for held in [false, true] {
+            if held {
+                let sound = PieceName::Sound(i.t0);
+                r.app.save.locks.others.insert(sound, HOLDER.into());
+                r.frame(Vec::new(), none);
+            }
+            let at = probed(&r, egui::Id::new(EFFECT_SLOT_BYPASS_PROBE_ID)).left_bottom()
+                + egui::vec2(2.0, 12.0);
+            r.frame(
+                vec![egui::Event::PointerMoved(at), button(at, right, true)],
+                none,
+            );
+            r.frame(vec![button(at, right, false)], none);
+            r.ctx.data_mut(|d| d.remove::<u64>(menu));
+            r.frame(Vec::new(), none);
+            let opened = r.ctx.data(|d| d.get_temp::<u64>(menu)).is_some();
+            assert_eq!(opened, !held, "the slot's menu, held: {held}");
+            // Escape closes an open menu before the next pass.
+            let escape = egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: none,
+            };
+            r.frame(vec![escape], none);
+        }
+
+        // Around the greyed controls: Solo and the Mixer's connector answer.
         let mut r = rig();
         let i = ids(&mut r);
         r.app
