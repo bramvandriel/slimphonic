@@ -1260,29 +1260,6 @@ mod osc_row_width_regression_probe {
             "OSC starts at {name_top}, the display at {grid_top}"
         );
     }
-
-    /// The row of large knobs needs no more than the display block gives it (one text line
-    /// above each knob; a wrapped label would grow the row).
-    #[test]
-    fn the_osc_row_is_no_taller_than_its_display_block_needs() {
-        let controls = osc1_controls();
-        let ctx = crate::fonts::context();
-        let mut height = 0.0_f32;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
-                height = ui
-                    .horizontal(|ui| draw_osc_row(ui, &controls, 1, 1, 0.0, None, 48.0))
-                    .response
-                    .rect
-                    .height();
-            });
-        });
-        // Measured 60: the 48 pt block, the pane's margins; a wrapped label would add a line.
-        assert!(
-            height < 65.0,
-            "the knob line outgrew its display block: {height}px"
-        );
-    }
 }
 
 #[cfg(test)]

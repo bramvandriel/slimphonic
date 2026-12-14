@@ -1,9 +1,9 @@
 //! The left pane, left of the three Osc rows, as tall as they are together
 //! and as wide as the Output pane: the Pitch block (`pitch_contents`), then
 //! LFO -> Osc (Bram's layout, 2026-11-03): the heading;
-//! the shape row (TRI SAW SQR RND, the Mod section's small pills); a
-//! separator; Free / Sync left and Retrig right; rate, phase and jitter as
-//! labelled knobs an equal distance apart; a separator; a plain "Targets" label (no heading rule), then one row per
+//! the shape row (TRI SAW SQR RND, four equal pills filling the width); a
+//! separator; the clock block (Free / Sync / Retrig stacked beside rate / phase / jitter
+//! rows, knobs flush right); a separator; a plain "Targets" label (no heading rule), then one row per
 //! oscillator: its name, the target dropdown and the depth knob, evenly
 //! apart. A level line across the gap joins each row that does something
 //! to the middle of its Osc pane ([`ropes`]), display only.

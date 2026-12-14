@@ -218,31 +218,30 @@ Preset management"). The design, from its record (plan A and later):
   filter row gained a fifth knob, "chaos".
   The panel (U4, reworked to Bram's layout 2026-11-03 and 2026-11-04,
   `src/ui/triadic_synth_ui/lfo_pane.rs`): the left pane left of the
-  Osc rows, as wide as the Filter column (T6, 2026-12-14): a Pitch block (the
-  Poly / Mono / Legato pills with Glide right-aligned on one row, then the
-  "start" and "end" rows of the pitch time and semitone knobs), then LFO→Osc:
-  the shape row TRI SAW SQR RND (RND smooth
-  noise); Free / Sync left and Retrig
-  right on one row; rate (Hz or the division through
-  `widgets::rate_control`, no value line, `DIVISION_LABELS` mirroring the
-  plugin), phase (param 78, "Osc LFO Phase", -50..50 % of a cycle
-  from the shape's start, so ±50 % starts at the far end,
-  `OscLfoSettings::phase`) and jitter in three equal columns, each label centred over its knob
-  (`widgets::knob_column`); "Targets": Osc 1-3, each its name, a target
+  Osc rows, as wide as the Filter column (T6, 2026-12-14): a Pitch block (one
+  Poly / Legato / Mono cycle pill, values 0, 2, 1, with the unlabelled Glide knob
+  right-aligned on its row, then the "bend in" and "bend out" rows of the pitch time and
+  semitone knobs), then LFO→Osc: the shape row TRI SAW SQR RND (RND smooth noise), four
+  equal pills filling the width; Free / Sync / Retrig stacked beside the label-left rows
+  rate (Hz or the division through `widgets::rate_control`, no value line,
+  `DIVISION_LABELS` mirroring the plugin), phase (param 78, "Osc LFO Phase", -50..50 % of
+  a cycle from the shape's start, so ±50 % starts at the far end,
+  `OscLfoSettings::phase`) and jitter, their knobs flush right; a plain "Targets"
+  label: Osc 1-3, each its name, a target
   dropdown (its label lit in the accent while the row does something,
   `DropdownOpts::lit`) and a signed depth knob at the right (right raises
   the target from its setting, left lowers it), the dropdown
   as far from both; a level line across the gap from each heard row's
   pane edge to the middle of its Osc row, none at depth 0. The three
   columns (left pane, Osc rows, Output) are one `COLUMN_GAP` (18) apart;
-  the panel is 852 x 377 pt (the left pane decides the height). The right
-  column is Filter, Filter LFO, a separator and the Gain knob ("Output Gain"). The
+  the panel is 854 x 380 pt (the left pane decides the height). The right
+  column is Filter, Filter LFO, then an "Out" heading over the Gain knob ("Output Gain"). The
   Filter pane's LFO row reads "Filter LFO", as its params' module does;
   the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
-  since presets store them by name. Each Osc row carries its own envelope (no Hold) as a 2x2 grid
-  of knobs (atk, dec / sus, rel; tensions nested in the times) between the pitch knobs and the
-  Mod/Unison section (`envelope_grid`); it fits the row's height.
+  since presets store them by name. Each Osc row is two lines of four large knobs between the
+  display block and the Mod/Unison section: level, pan, step, fine over its own envelope (no
+  Hold: atk, dec, sus, rel; tensions nested in the times; `tuning_row`, `envelope_row`).
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a
@@ -269,7 +268,7 @@ Preset management"). The design, from its record (plan A and later):
   delay and the filter's keytrack all follow the gliding pitch (frame by
   frame, only while a glide runs: off a glide the pitch is the note and
   every scenario renders as before, bit for bit). Voice Mode (a stepped
-  param, the panel's Poly/Mono/Legato pills in the Pitch block, on one row
+  param, the panel's Poly / Legato / Mono cycle pill in the Pitch block, on one row
   with Glide): Poly allocates
   and steals as before, and with Glide a new voice slides from the last
   note played while anything still sounds (after silence a note starts
