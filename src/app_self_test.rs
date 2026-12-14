@@ -21,15 +21,17 @@ const RENDER_DEADLINE: Duration = Duration::from_secs(60);
 /// removes its folder and returns the exit code.
 pub(crate) fn run_and_report() -> i32 {
     let scratch = std::env::temp_dir().join(format!("slimphonic-self-test-{}", std::process::id()));
-    // `create_dir`, not `_all`: an existing folder or link of that name is a failure.
+    // `create_dir`, not `_all`: an existing folder or link of that name is a failure, and only
+    // a folder this run made is removed again.
     let outcome = std::fs::create_dir(&scratch)
         .map_err(|e| format!("cannot make {}: {e}", scratch.display()))
         .and_then(|()| {
             isolate_from_the_user(&scratch);
-            std::panic::catch_unwind(|| run(&scratch))
-                .unwrap_or_else(|_| Err("the self-test panicked".to_string()))
+            let outcome = std::panic::catch_unwind(|| run(&scratch))
+                .unwrap_or_else(|_| Err("the self-test panicked".to_string()));
+            let _ = std::fs::remove_dir_all(&scratch);
+            outcome
         });
-    let _ = std::fs::remove_dir_all(&scratch);
     match outcome {
         Ok((plugins, seconds, peak_db)) => {
             eprintln!(
