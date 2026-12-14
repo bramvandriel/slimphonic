@@ -7,11 +7,12 @@
 
 use crate::load_safety::LoadWarnings;
 use crate::platform;
+use crate::project::pieces::PieceName;
 use crate::project::presence::{id_files, IdFiles};
 use serde::de::{Deserializer, Error};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 const LOCKS: IdFiles = IdFiles {
@@ -77,6 +78,9 @@ pub(crate) struct MyLocks {
     pub(crate) file: LockFile,
     /// Names of unreadable lock files already warned about.
     pub(crate) warned: BTreeSet<String>,
+    /// The pieces another installation holds, with its host label: what an edit asks
+    /// (`edit_refusal`). Rebuilt whenever `locks/` is read; empty for a read-only window.
+    pub(crate) others: HashMap<PieceName, String>,
 }
 
 impl MyLocks {
@@ -104,6 +108,24 @@ pub(crate) fn holder(piece: &str, me: u64, files: &BTreeMap<u64, LockFile>) -> H
         }
         _ => Holder::Free,
     }
+}
+
+/// Each of `pieces` that another installation holds, with that installation's host label. With
+/// no id of mine (nothing taken yet) every held entry is another's.
+pub(crate) fn held_by_others(
+    files: &BTreeMap<u64, LockFile>,
+    me: Option<u64>,
+    pieces: impl IntoIterator<Item = PieceName>,
+) -> HashMap<PieceName, String> {
+    // Ids stay below 2^53, so this never equals one.
+    let me = me.unwrap_or(u64::MAX);
+    pieces
+        .into_iter()
+        .filter_map(|piece| match holder(&piece.file(), me, files) {
+            Holder::Other(id) => Some((piece, files[&id].host.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Gives me `piece` held, one generation above the highest seen, if it is free.

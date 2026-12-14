@@ -33,9 +33,15 @@ impl SlimphonicApp {
             if now - watch.last_beat >= presence::HEARTBEAT_SECS {
                 self.write_people_file();
             }
-            Some(
-                (presence::HEARTBEAT_SECS - (self.ui_time - self.save.presence.last_beat)).max(0.0),
-            )
+            let mut due = presence::HEARTBEAT_SECS - (self.ui_time - self.save.presence.last_beat);
+            // Only while another installation holds something: a solo user never polls.
+            if !self.save.locks.others.is_empty() {
+                if self.ui_time - self.save.presence.last_poll >= presence::POLL_SECS {
+                    self.reread_others();
+                }
+                due = due.min(presence::POLL_SECS - (self.ui_time - self.save.presence.last_poll));
+            }
+            Some(due.max(0.0))
         }
     }
 
@@ -109,6 +115,7 @@ impl SlimphonicApp {
                 let was = self.save.read_only.take();
                 self.status.unpin(READ_ONLY_NOTICE);
                 self.write_people_file();
+                self.reread_others();
                 if let Some(was) = was {
                     self.status.info(format!(
                         "The song is no longer open {}: you can edit",
@@ -158,6 +165,7 @@ impl SlimphonicApp {
         if self.save.read_only.take().is_some() {
             self.status.unpin(READ_ONLY_NOTICE);
             self.write_people_file();
+            self.reread_others();
         }
     }
 

@@ -2168,6 +2168,11 @@ impl SlimphonicApp {
             .collect();
         targets.sort_unstable();
         targets.dedup();
+        // The whole action, the first holder named; C8a will act on the rest and say what was
+        // skipped.
+        if targets.iter().any(|&i| self.refuse_if_lane_held(i)) {
+            return;
+        }
         let names = crate::track_selection::multi_rename_names(base, targets.len(), |candidate| {
             self.tracks
                 .iter()

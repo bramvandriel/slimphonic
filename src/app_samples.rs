@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::load_safety::LoadWarnings;
 use crate::names::make_unique_name;
+use crate::project::pieces::PieceName;
 use crate::{
     audio, waveform_overview, InstrumentKind, InstrumentSlot, SampleClipInstance,
     SampleLibraryClip, SlimphonicApp, TrackKind,
@@ -475,7 +476,7 @@ impl SlimphonicApp {
     /// (the end of `sample_instances`), one undo step; nothing to do, nothing pushed,
     /// when it is on top already.
     pub(crate) fn bring_sample_instance_to_front(&mut self, track_idx: usize, instance_id: u64) {
-        if self.refuse_if_frozen(track_idx) {
+        if self.refuse_lane_edit(track_idx) {
             return;
         }
         let on_top = self
@@ -496,7 +497,7 @@ impl SlimphonicApp {
     /// there is nothing to follow, so nothing happens.
     pub(crate) fn toggle_stretch_to_tempo(&mut self, track_idx: usize, instance_id: u64) {
         use crate::clip_mix::ClipStretch;
-        if self.refuse_if_frozen(track_idx) {
+        if self.refuse_lane_edit(track_idx) {
             return;
         }
         let Some(inst) = self
@@ -592,7 +593,7 @@ impl SlimphonicApp {
         let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
             return;
         };
-        if self.refuse_if_frozen(idx) {
+        if self.refuse_lane_edit(idx) {
             return;
         }
         let changes = self.tracks[idx]
@@ -638,7 +639,7 @@ impl SlimphonicApp {
         };
         match edit.kind {
             GainEditKind::Reset => {
-                if before == 0.0 || self.refuse_if_frozen(idx) {
+                if before == 0.0 || self.refuse_lane_edit(idx) {
                     return;
                 }
                 self.push_app_undo();
@@ -667,11 +668,11 @@ impl SlimphonicApp {
                         .collect();
                 }
                 for (target_track, instance_id) in targets {
-                    let Some(track) = self
-                        .tracks
-                        .iter_mut()
-                        .find(|t| t.id == target_track && !t.is_frozen())
-                    else {
+                    let held = &self.save.locks.others;
+                    let Some(track) = self.tracks.iter_mut().find(|t| {
+                        let free = !held.contains_key(&PieceName::Lane(t.id));
+                        t.id == target_track && !t.is_frozen() && free
+                    }) else {
                         continue;
                     };
                     if let Some(inst) = track

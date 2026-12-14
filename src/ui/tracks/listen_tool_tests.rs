@@ -58,6 +58,30 @@ fn a_held_press_on_a_lane_plays_from_its_snapped_beat_and_the_release_puts_every
 }
 
 #[test]
+fn a_press_on_a_lane_another_holds_still_plays() {
+    let (mut app, ctx) = rig(EditTool::Listen, &[(0, 0.0)]);
+    let held = crate::project::pieces::PieceName::Lane(app.tracks[0].id);
+    app.save.locks.others.insert(held, "studio-pc".into());
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
+    app.audio = Some(crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap());
+    // Past its clip: the song plays from there, as on a free lane.
+    let at = point(view_of(&app), &ctx, 0, 6.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: LEFT,
+        pressed,
+        modifiers: NONE,
+    };
+    let t = ctx.input(|i| i.time) + 1.0;
+    let press = vec![egui::Event::PointerMoved(at), button(true)];
+    frame(&mut app, &ctx, t, NONE, press);
+    driver.pump(256);
+    frame(&mut app, &ctx, t + 0.1, NONE, Vec::new());
+    assert!(app.playing, "Listen is no edit");
+    frame(&mut app, &ctx, t + 0.2, NONE, vec![button(false)]);
+}
+
+#[test]
 fn under_listen_no_primary_press_selects_moves_or_stamps() {
     let (mut app, ctx) = rig(EditTool::Listen, &[(0, 0.0)]);
     app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(

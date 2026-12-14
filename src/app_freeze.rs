@@ -13,6 +13,7 @@
 //! names, and points `dir` at the project. Freeze and Unfreeze act on the
 //! menu's whole selection as one render and one undo step.
 
+use crate::project::pieces::PieceName;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -63,7 +64,8 @@ pub(crate) fn unfreeze_to_edit_message(track_name: &str) -> String {
 
 impl SlimphonicApp {
     /// Whether track `idx` is frozen; if so the Status bar says why an edit
-    /// was refused. Every edit that would change a frozen track asks here.
+    /// was refused. Only what is not the Lane's (an input connect, a MIDI claim) asks here
+    /// directly; a Lane edit asks `refuse_lane_edit`.
     pub(crate) fn refuse_if_frozen(&mut self, idx: usize) -> bool {
         let Some(track) = self.tracks.get(idx).filter(|t| t.is_frozen()) else {
             return false;
@@ -108,22 +110,39 @@ impl SlimphonicApp {
         })
     }
 
-    /// `refuse_if_frozen` for the track with this id.
-    pub(crate) fn refuse_if_track_frozen(&mut self, track_id: u64) -> bool {
+    /// Whether the Lane of track `idx` may not be edited here: another installation holds it
+    /// (its text goes to the Status bar), or the track is frozen. Every edit of a track's name,
+    /// colour or placed clips asks here.
+    pub(crate) fn refuse_lane_edit(&mut self, idx: usize) -> bool {
+        self.refuse_if_lane_held(idx) || self.refuse_if_frozen(idx)
+    }
+
+    /// Whether another installation holds the Lane of track `idx`; if so the Status bar names
+    /// it. For the Lane edits a frozen track still allows (its name and colour).
+    pub(crate) fn refuse_if_lane_held(&mut self, idx: usize) -> bool {
+        let held = (self.tracks.get(idx)).and_then(|t| self.edit_refusal(PieceName::Lane(t.id)));
+        if let Some(text) = &held {
+            self.status.warn(text.clone());
+        }
+        held.is_some()
+    }
+
+    /// `refuse_lane_edit` for the track with this id.
+    pub(crate) fn refuse_track_lane_edit(&mut self, track_id: u64) -> bool {
         match self.tracks.iter().position(|t| t.id == track_id) {
-            Some(idx) => self.refuse_if_frozen(idx),
+            Some(idx) => self.refuse_lane_edit(idx),
             None => false,
         }
     }
 
-    /// `refuse_if_frozen` for the tracks the clip selection sits on.
-    pub(crate) fn refuse_if_selection_frozen(&mut self) -> bool {
+    /// `refuse_lane_edit` for the tracks the clip selection sits on.
+    pub(crate) fn refuse_selection_edit(&mut self) -> bool {
         let ids: Vec<u64> = self
             .clip_selection
             .iter()
             .filter_map(|s| s.track_id())
             .collect();
-        ids.into_iter().any(|id| self.refuse_if_track_frozen(id))
+        ids.into_iter().any(|id| self.refuse_track_lane_edit(id))
     }
 }
 

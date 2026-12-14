@@ -1023,7 +1023,7 @@ impl SlimphonicApp {
     /// Sets `track_idx`'s arm mode (from the name pill's right-click
     /// menu). Not undo-able: arm state is transient, never persisted.
     pub(crate) fn set_track_arm(&mut self, track_idx: usize, arm: ArmState) {
-        if arm != ArmState::Off && (self.refuse_if_frozen(track_idx) || self.refuse_if_read_only())
+        if arm != ArmState::Off && (self.refuse_lane_edit(track_idx) || self.refuse_if_read_only())
         {
             return;
         }
@@ -1064,7 +1064,7 @@ impl SlimphonicApp {
     /// `update_recording` and runs until Stop (or the end of its 13th loop pass), which also disarms the track
     /// (`settle_record_now`).
     pub(crate) fn record_now(&mut self, track_idx: usize) {
-        if self.refuse_if_frozen(track_idx) || self.refuse_if_read_only() {
+        if self.refuse_lane_edit(track_idx) || self.refuse_if_read_only() {
             return;
         }
         self.set_track_arm(track_idx, ArmState::RecordNow);

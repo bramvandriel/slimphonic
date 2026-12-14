@@ -25,6 +25,8 @@ mod app_clips;
 mod app_command_line;
 #[cfg(test)]
 mod app_command_line_tests;
+#[cfg(test)]
+mod app_edit_gate_tests;
 mod app_effect_move;
 mod app_eraser;
 mod app_export;

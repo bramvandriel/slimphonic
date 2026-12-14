@@ -271,6 +271,25 @@ fn cut_line_spans_rows_cuts_folded_skips_frozen_and_tempo_row() {
 }
 
 #[test]
+fn a_lane_another_holds_is_not_cut_or_dragged_and_the_holder_is_named() {
+    let (mut app, ctx, _) = rig(&[(0, 0.0), (1, 0.0)]);
+    let view = view_of(&app);
+    let held = crate::project::pieces::PieceName::Lane(app.tracks[0].id);
+    app.save.locks.others.insert(held, "studio-pc".into());
+    let (from, to) = (point(view, &ctx, 0, 0.5), point(view, &ctx, 1, 0.5));
+    press_drag(&mut app, &ctx, (from, to), LEFT, egui::Modifiers::NONE);
+    assert_eq!(sorted_starts(&app, 0), [0.0], "the held lane");
+    assert_eq!(sorted_starts(&app, 1), [0.0, 0.5], "the free lane");
+    assert_eq!(app.status.text(), Some("studio-pc holds this track's Lane"));
+    // Under Edit the same lane grabs nothing: a clip dragged off it stays.
+    app.tracks_view.tool = EditTool::Edit;
+    layout_at(&mut app, &ctx, 1200.0);
+    let (clip, away) = (point(view, &ctx, 0, 1.0), point(view, &ctx, 0, 5.0));
+    press_drag(&mut app, &ctx, (clip, away), LEFT, egui::Modifiers::NONE);
+    assert_eq!(sorted_starts(&app, 0), [0.0], "the clip stayed");
+}
+
+#[test]
 fn a_collapsed_track_is_cut_by_a_line_dragged_across_it() {
     let (mut app, ctx, _) = rig(&[(0, 0.0), (1, 0.0)]);
     let view = view_of(&app);

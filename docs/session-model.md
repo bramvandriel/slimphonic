@@ -240,6 +240,7 @@ Paths are relative to `src/`.
 | `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
 | `collab/locks.rs` | Lock files (Collaboration C4): `LockFile`, `Entry`, `holder` (highest generation, a tie to the lower id), `take`, `prune`, `free_all`, `read`, `write`, `MyLocks` (`save.locks`). Pure rule over data. |
 | `collab/locks_tests.rs` | Test-only: the holder table, taking one generation above, bad lock files warn once. |
+| `app_edit_gate_tests.rs` | Test-only: a Lane another holds refuses its edits with the holder's name, a frozen lane still says Unfreeze, the holder table follows the lock files. |
 | `app_locks_tests.rs` | Test-only: the first edit takes before the save, leaving frees, only a saved song's writer takes. |
 | `collab/piece_watch.rs` | `PieceWatch` (Collaboration C3): the last look's piece hashes, the `.mid` cache by clip id and `expansion_key`, the change pair and `changed`; `compare` is pure. |
 | `collab/resolve_tests.rs` | Test-only: waiting, removed and refused references, loop cuts in any track order. |
@@ -2438,7 +2439,15 @@ saved song (not read-only, not a package) reads `locks/` once and takes every li
 free, one generation above the highest seen; a piece its file as last written holds costs nothing.
 A save into the song's own folder looks first, so the lock is written before the piece. Leaving the
 song (`leave_presence`: home moved, quit, `on_exit`) turns every held entry free at its
-generation. Nothing refuses an edit yet.
+generation. `MyLocks::others` (piece -> the holder's host label, `locks::held_by_others`, built
+through `holder` for each Song, Master, Sound, Lane and Clip the song has) is rebuilt from the
+files read at a take, at becoming the writer (`look_at`, `open_anyway`) and, only while it is not
+empty, every `presence::POLL_SECS` in `presence_frame`; it never resolves or makes an id. A held
+Lane refuses what a frozen track refuses of the Lane (`refuse_lane_edit`: its clips, arm and
+record, the lane's gestures, an OS file drop, rename, colour) with `edit_refusal`'s text
+("<host> holds this track's Lane") in the Status bar; Listen, live MIDI and a frozen lane's dimmed
+automation stay frozen-only. Frozen is unchanged; the Sound, Song, Master and Clip texts exist,
+their gates come with C6b and C6c.
 
 ### What a crash loses
 

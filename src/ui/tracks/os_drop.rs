@@ -31,10 +31,11 @@ impl SlimphonicApp {
             self.add_drum_kit_track_with_kit(kit);
         }
         let mark = self.undo_mark();
-        // A frozen track takes no new clip: the drop goes to a new track instead.
-        let focus = self
-            .focus_track_idx()
-            .filter(|&i| !self.tracks[i].is_frozen());
+        // A frozen track, or one whose Lane another holds, takes no new clip: the drop goes to
+        // a new track instead (the holder is named, so the redirect is not silent).
+        let focus = self.focus_track_idx();
+        let held = focus.is_some_and(|i| self.refuse_if_lane_held(i));
+        let focus = focus.filter(|&i| !held && !self.tracks[i].is_frozen());
         let start = self.playhead_beats;
         // Where the next audio / MIDI file goes: track index and beat.
         let mut audio_at = focus

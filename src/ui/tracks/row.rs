@@ -53,6 +53,11 @@ impl RowCtx<'_> {
         self.row_visuals.get(&id).copied().unwrap_or_default()
     }
 
+    /// Whether another installation holds this track's Lane.
+    pub(super) fn lane_held(&self, track_id: u64) -> bool {
+        (self.held_pieces).contains_key(&crate::project::pieces::PieceName::Lane(track_id))
+    }
+
     /// The lane's snap: the main grid plus the meter's bars, in song beats.
     pub(super) fn snap_grid(&self) -> crate::span_edit::SnapGrid {
         crate::span_edit::SnapGrid::new(self.grid_division, self.meter)
@@ -80,6 +85,9 @@ pub(super) struct RowCtx<'a> {
     pub groovebox_play: Option<(u64, f32)>,
     /// The tracks whose lanes' placed MIDI clips the running pattern silences.
     pub pattern_silenced: &'a [u64],
+    /// The pieces another installation holds (`MyLocks::others`): a held Lane is gated as a
+    /// frozen one is, and still plays.
+    pub held_pieces: &'a HashMap<crate::project::pieces::PieceName, String>,
     /// The Groovebox tracks that play their pattern through the song (`app_groovebox_song`).
     pub song_patterns: &'a [(u64, crate::app_groovebox_song::SongPattern)],
     pub grid_division: u32,
@@ -372,8 +380,8 @@ pub(super) fn draw_track_lane(
     let lane_size = egui::vec2(ui.available_width(), row.row_height);
     let (lane_rect, lane_response) =
         ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
-    if track.is_frozen() {
-        // The one gate for every gesture on a frozen lane: nothing is
+    if track.is_frozen() || row.lane_held(track.id) {
+        // The one gate for every gesture on a frozen or held lane: nothing is
         // grabbed, trimmed, erased or opened; the Status bar says why.
         let edits = row.tool.edits();
         if edits && lane_response.clicked() {
@@ -555,7 +563,8 @@ fn draw_lane_contents(
         &selected_here,
         row.pointer_pos,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
-            && !track.is_frozen(),
+            && !track.is_frozen()
+            && !row.lane_held(track.id),
     );
     fade_handles.gain_active = gain_active;
     // A running Groovebox Play silences the placed clips of every lane whose whole MIDI

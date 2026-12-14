@@ -4041,3 +4041,13 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   nonce; locks follow presence, no `collab_mode`; "complete locally" waits for stage D; `Nobody`
   and `Gate` come with C6a; another holder's piece that I edited is left alone, still saved; no
   display name in the file; the `locks/` folder is read once per first take, no cap on file count.
+
+### C6a: a Lane another installation holds cannot be edited (`plans/20261214.C6.EditGate.md`)
+
+- **For:** the Lane (name, colour, placed clips) of a track another installation holds refuses
+  the edits a frozen track refuses, naming the holder's host in the Status bar. Frozen tracks
+  behave as before; one machine sees nothing.
+- **How:** `MyLocks::others` read at a take, at becoming the writer and every 5 s while it is not
+  empty; `edit_refusal(piece)` answers; `refuse_lane_edit` replaces `refuse_if_frozen` at the Lane
+  sites, the lane's one gate (`row.rs`) and the Cut tool, an OS drop and rename and colour ask it.
+- **Not yet:** Sound, Master (C6b), Song and Clip (C6c), reorder, delete, take-over.

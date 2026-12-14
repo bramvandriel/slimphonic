@@ -18,6 +18,7 @@ use crate::clip_placement::{
 use crate::lane_owner::LaneOwner;
 use crate::midi_clip::MidiClip;
 use crate::name_color;
+use crate::project::pieces::PieceName;
 use crate::track_selection::ClickMods;
 use crate::ui::tracks::hit_test_body;
 use crate::{
@@ -1008,7 +1009,7 @@ impl SlimphonicApp {
     /// placement (never its library clip), as one undo step. False if
     /// nothing is selected.
     pub(crate) fn delete_selected_clips(&mut self) -> bool {
-        if self.refuse_if_selection_frozen() {
+        if self.refuse_selection_edit() {
             return false;
         }
         let members = self.selection_members();
@@ -1031,7 +1032,7 @@ impl SlimphonicApp {
     /// "abutting its end"). The copies become the selection, as one undo
     /// step. False if nothing is selected.
     pub(crate) fn duplicate_selected_clip(&mut self) -> bool {
-        if self.refuse_if_selection_frozen() {
+        if self.refuse_selection_edit() {
             return false;
         }
         let members = self.selection_members();
@@ -1080,7 +1081,7 @@ impl SlimphonicApp {
     /// each, as one undo step; the new clips become the selection. False, and nothing
     /// changed, when no track has two to join or the selection is frozen.
     pub(crate) fn join_selected_clips(&mut self) -> bool {
-        if self.refuse_if_selection_frozen() {
+        if self.refuse_selection_edit() {
             return false;
         }
         let mut groups: Vec<(usize, ClipKind, Vec<u64>)> = Vec::new();
@@ -1340,7 +1341,7 @@ impl SlimphonicApp {
     /// Ctrl+X: copy, then remove the originals (one undo step). Returns
     /// how many were cut.
     pub(crate) fn cut_selected_clips(&mut self) -> usize {
-        if self.refuse_if_selection_frozen() {
+        if self.refuse_selection_edit() {
             return 0;
         }
         let count = self.copy_selected_clips();
@@ -1404,7 +1405,7 @@ impl SlimphonicApp {
             .iter()
             .flatten()
             .filter_map(LaneOwner::track_idx)
-            .any(|row| self.refuse_if_frozen(row))
+            .any(|row| self.refuse_lane_edit(row))
         {
             return (0, 0);
         }
@@ -1498,7 +1499,7 @@ impl SlimphonicApp {
         plan.members
             .iter()
             .filter_map(|(owner, _, _)| owner.track_idx())
-            .any(|idx| self.refuse_if_frozen(idx))
+            .any(|idx| self.refuse_lane_edit(idx))
     }
 
     /// Puts every member of `plan` at its planned start plus `delta` (never before beat 0).
@@ -1538,7 +1539,7 @@ impl SlimphonicApp {
         let touches_frozen = members
             .iter()
             .filter_map(|(owner, _)| owner.track_idx())
-            .any(|idx| self.refuse_if_frozen(idx));
+            .any(|idx| self.refuse_lane_edit(idx));
         if touches_frozen {
             return None;
         }
@@ -1655,7 +1656,7 @@ impl SlimphonicApp {
     }
 
     /// The trimmed clip, plus the rest of the selection when it is one of it (a clip on a frozen
-    /// track stays as it is).
+    /// track or on a Lane another installation holds stays as it is).
     fn plan_clip_trim(&self, trim: &ClipTrim) -> ClipTrimPlan {
         let selected = self.selection_members();
         let is_trimmed = |owner: &LaneOwner, sel: &SelectedClipInstance| {
@@ -1669,10 +1670,11 @@ impl SlimphonicApp {
             .any(|(owner, sel, _)| is_trimmed(owner, sel))
         {
             for (owner, sel, placement) in &selected {
-                let frozen = owner
-                    .track_idx()
-                    .is_some_and(|i| self.tracks[i].is_frozen());
-                if is_trimmed(owner, sel) || frozen {
+                let kept = owner.track_idx().is_some_and(|i| {
+                    let track = &self.tracks[i];
+                    track.is_frozen() || self.edit_refusal(PieceName::Lane(track.id)).is_some()
+                });
+                if is_trimmed(owner, sel) || kept {
                     continue;
                 }
                 let Some((_, length)) = self.member_span(owner, sel.kind, sel.instance_id) else {
@@ -1789,7 +1791,7 @@ impl SlimphonicApp {
         if skipped {
             self.status.warn(NOT_THERE_YET.to_string());
         }
-        if plan.is_empty() || plan.iter().any(|(idx, ..)| self.refuse_if_frozen(*idx)) {
+        if plan.is_empty() || plan.iter().any(|(idx, ..)| self.refuse_lane_edit(*idx)) {
             return false;
         }
         self.as_one_undo_step(|app| {
@@ -1826,7 +1828,7 @@ impl SlimphonicApp {
     /// grid (nearest line, never before beat 0); one undo step. False when
     /// nothing is selected or all are on the grid already.
     pub(crate) fn quantize_selected_clips_start(&mut self) -> bool {
-        if self.refuse_if_selection_frozen() {
+        if self.refuse_selection_edit() {
             return false;
         }
         let grid = self.snap_grid();
@@ -1855,7 +1857,7 @@ impl SlimphonicApp {
     /// snap; all-or-nothing, so none passes beat 0; one undo step. False
     /// when nothing is selected or the move does not fit.
     pub(crate) fn nudge_selected_clips(&mut self, delta: f32) -> bool {
-        if self.refuse_if_selection_frozen() {
+        if self.refuse_selection_edit() {
             return false;
         }
         let members = self.selection_members();

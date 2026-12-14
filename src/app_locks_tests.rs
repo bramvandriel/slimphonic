@@ -13,7 +13,7 @@ use eframe::App;
 use test_tmp::TestDir;
 
 /// A saved song held by this window: its people file is written and its first look taken.
-fn writer(rig: &TestDir) -> (SlimphonicApp, Ids) {
+pub(crate) fn writer(rig: &TestDir) -> (SlimphonicApp, Ids) {
     let (mut app, ids) = saved_song(rig);
     app.presence_frame();
     (app, ids)
@@ -42,7 +42,7 @@ fn lock_bytes(rig: &TestDir) -> Vec<Vec<u8>> {
 }
 
 /// A tempo change: one edit of the Song piece, then the frame's look.
-fn edit_song(app: &mut SlimphonicApp) {
+pub(crate) fn edit_song(app: &mut SlimphonicApp) {
     app.tempo_bpm += 1.0;
     note_edit();
     app.watch_pieces(false);

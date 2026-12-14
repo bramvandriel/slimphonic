@@ -5,6 +5,7 @@
 //! section 16).
 
 use crate::lane_owner::LaneOwner;
+use crate::project::pieces::PieceName;
 use eframe::egui;
 
 use super::{
@@ -293,15 +294,18 @@ impl SlimphonicApp {
     }
 
     /// The Cut tool's line: every clip the beat is inside on the spanned tracks. Frozen tracks
-    /// are left alone, the first one named on the Status bar.
-    fn cut_on_lanes(&mut self, cut: CutAction) {
+    /// and Lanes another installation holds are left alone, the first one named on the Status
+    /// bar.
+    fn cut_on_lanes(&mut self, mut cut: CutAction) {
+        let held = |app: &Self, id: u64| app.edit_refusal(PieceName::Lane(id)).is_some();
         if let Some(idx) = self
             .tracks
             .iter()
-            .position(|t| t.is_frozen() && cut.track_ids.contains(&t.id))
+            .position(|t| (t.is_frozen() || held(self, t.id)) && cut.track_ids.contains(&t.id))
         {
-            self.refuse_if_frozen(idx);
+            self.refuse_lane_edit(idx);
         }
+        cut.track_ids.retain(|&id| !held(self, id));
         let hit = self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat);
         let (grid, libs) = (self.snap_grid(), self.clip_libraries());
         let targets: Vec<_> = hit
@@ -592,7 +596,7 @@ impl SlimphonicApp {
             self.add_automation_for(parent, true);
         }
         if let Some(idx) = frozen_refused {
-            self.refuse_if_frozen(idx);
+            self.refuse_lane_edit(idx);
         }
         // Only the press itself starts it: a held button that was refused stays refused.
         if let Some(press) = listen_press.filter(|_| ctx.input(|i| i.pointer.primary_pressed())) {
@@ -689,7 +693,10 @@ impl SlimphonicApp {
                 .into_iter()
                 .filter(|&i| self.tracks[i].color_override != color)
                 .collect();
-            if !targets.is_empty() {
+            // The whole action, the first holder named; C8a will act on the rest and say what
+            // was skipped.
+            let refused = targets.iter().any(|&i| self.refuse_if_lane_held(i));
+            if !targets.is_empty() && !refused {
                 self.as_one_undo_step(|app| {
                     for idx in targets {
                         app.set_track_color(idx, color);
@@ -1004,7 +1011,7 @@ impl SlimphonicApp {
                 .is_some(),
             _ => false,
         };
-        if !is_set_move && self.refuse_if_frozen(idx) {
+        if !is_set_move && self.refuse_lane_edit(idx) {
             return;
         }
         match payload {
