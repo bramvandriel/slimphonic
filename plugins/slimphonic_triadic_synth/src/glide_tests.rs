@@ -663,7 +663,8 @@ fn the_glide_and_voice_mode_params() {
     assert_eq!(glide_frames(f64::NAN, SR), 0);
 }
 
-/// The key's voice's Osc 1 phase step per frame over its note's own, for frames 1..=`frames` (`events` land on frame 0: a step needs the frame before).
+/// The key's voice's Osc 1 phase step per frame over its note's own, for frames 1..=`frames`
+/// (`events` land on frame 0: a step needs the frame before).
 fn pitch_ratios(synth: &TestPlugin, events: &[TimedEvent], frames: usize, key: u8) -> Vec<f64> {
     run(synth, events, 1);
     let mut before = voice_on(synth, key).phases[0][0];
