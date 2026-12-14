@@ -39,11 +39,7 @@ impl Lane {
     /// Whether a band with this Channel value draws its token here: a Stereo band's only in
     /// the Mid half (its curve is in both, its token manipulates both), so no band shows twice.
     pub(super) fn shows_token(self, channel: f32) -> bool {
-        match self {
-            Lane::Whole => true,
-            Lane::Mid => channel == 0.0 || channel == 1.0,
-            Lane::Side => channel == 2.0,
-        }
+        self.hears(channel) && !(self == Lane::Side && channel == 0.0)
     }
 
     /// The control whose gain this graph adds to its curve.

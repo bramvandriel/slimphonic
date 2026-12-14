@@ -1249,7 +1249,7 @@ as one undo step, a right-click resets both. **Tape** has no Feedback amount (it
 polarity): the Feedback knob's cell holds one Invert pill (lit while Feedback is negative; a click
 flips the sign, keeping the magnitude, from 0 setting -1 %, one undo step), the handle moves Delay
 only and a reset resets Delay only. **Sweep** (right, top): Free/Sync, Rate and Depth as large
-knobs (Rate without a value line under it, its value shows while dragged or scrolled), Envelope (the Env
+knobs (Rate with its value in the knob's centre: the division's label, or the number without its unit), Envelope (the Env
 parameter, -100..+100 %, how far the input's level pushes the sweep) and Env release (20 ms to 2 s,
 time taper) as label-left rows; in Tape they take the inactive look, since Tape's sweep ignores Env
 (`crates/flanger/src/sweep.rs`, `read_cell`). **Out** (under Sweep, as wide): Width and Mix; Sweep
@@ -1267,8 +1267,8 @@ gain, sampled every 2 px) as wide as the pane, at the frequency the plugin repor
 sandboxed, and under it one row of three large knobs: Centre (log), Feedback and Stages (stepped
 2 to 12, the stage count in the knob's centre, `knob_control_ui_value_in_centre`).
 One handle sits at Centre (x) and Feedback (y, -90..+90 % over the graph's height): a drag sets
-both as one undo step, a right-click resets both. **Sweep** (right, top): Free/Sync, Rate without
-a value line, Depth, Envelope and Env release. **Out** (right, bottom): Width and Mix. The handle's
+both as one undo step, a right-click resets both. **Sweep** (right, top): Free/Sync, Rate with its
+value in the knob's centre, Depth, Envelope and Env release. **Out** (right, bottom): Width and Mix. The handle's
 edit and the live readout are the Flanger's (`flanger_ui::handle_edit`, `live_sweep`). The window
 is fixed (`measure_panel_size`), as wide as the Flanger's; the tapers are in `tapered_knob_format`.
 

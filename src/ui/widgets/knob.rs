@@ -181,25 +181,6 @@ impl KnobFormat {
         matches!(self, KnobFormat::StepLabels(_) | KnobFormat::Steps { .. })
     }
 
-    /// The same format without its unit suffix (a value written in a knob's centre).
-    pub(crate) fn unitless(self) -> Self {
-        match self {
-            KnobFormat::Raw { decimals, .. } => KnobFormat::Raw {
-                decimals,
-                suffix: "",
-            },
-            KnobFormat::LogRaw { decimals, .. } => KnobFormat::LogRaw {
-                decimals,
-                suffix: "",
-            },
-            KnobFormat::EaseRaw { decimals, .. } => KnobFormat::EaseRaw {
-                decimals,
-                suffix: "",
-            },
-            other => other,
-        }
-    }
-
     /// The manual-entry box's initial text — same number as `display`,
     /// no unit suffix (the user types a bare number back).
     fn editable(self, value: f32) -> String {

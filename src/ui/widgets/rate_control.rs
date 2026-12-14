@@ -21,7 +21,7 @@ pub(crate) enum RateReadout {
     Under,
     /// Nowhere: the knob shows its value only while dragged or scrolled, as any knob does.
     None,
-    /// In the knob's centre: the division's label, or the free number without its unit.
+    /// In the knob's centre: the division's label, or the free value as `free_format` writes it.
     Centre,
 }
 
@@ -176,11 +176,7 @@ pub(crate) fn rate_control_shown(
                 spec.free_max,
                 spec.size,
                 spec.free_default,
-                if face.value_in_centre {
-                    spec.free_format.unitless()
-                } else {
-                    spec.free_format
-                },
+                spec.free_format,
                 face,
             );
             out.free = free;

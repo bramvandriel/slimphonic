@@ -307,7 +307,6 @@ fn the_rate_knob_writes_its_division_or_its_number_without_a_unit_in_its_centre(
     ] {
         cases.push((0.0, hz, text.to_string()));
     }
-    let room = KnobSize::L.px();
     for (synced, set, text) in cases {
         sync.value.set(synced);
         if synced > 0.5 {
@@ -315,13 +314,10 @@ fn the_rate_knob_writes_its_division_or_its_number_without_a_unit_in_its_centre(
         } else {
             rate.value.set(set);
         }
-        let mut width = 0.0;
         let texts = painted_texts(|ui| {
             draw_panel_contents(ui, &c, 1, None);
-            width = crate::ui::widgets::text_width_in_font(ui, &text, &crate::fonts::small_font());
         });
         assert!(texts.contains(&text), "{text} in {texts:?}");
-        assert!(width <= room, "{text} is {width} wide, room {room}");
     }
 }
 

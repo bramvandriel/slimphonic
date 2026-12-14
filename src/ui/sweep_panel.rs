@@ -1,8 +1,8 @@
 //! The layout Slim Flanger and Slim Phaser share, so the two siblings are one shape at one width:
 //! two columns. At the left a pane of the effect's name (the Style pills, the live graph as wide as
 //! the pane, a row of three large knobs under it) and, beside it, Sweep (Free/Sync, Rate with its
-//! value in the knob's centre, Depth, Envelope, Env release) over Out (Width, Mix), together as tall as the left
-//! pane. What differs between the effects (title, Style labels, graph, knob cells, which texts) is
+//! value in the knob's centre, Depth, Envelope, Env release) over Out (Width, Mix), together as
+//! tall as the left pane. What differs between the effects (title, Style labels, graph, knob cells, which texts) is
 //! what a `SweepPanel` is given.
 
 use eframe::egui;
@@ -117,10 +117,15 @@ fn knob_row(
     }
 }
 
-/// The Rate knob's look with its value in the knob's centre, no line under it.
+/// The Rate knob's look with its value in the knob's centre, no line under it: the free rate as
+/// the number alone (Bram: no "Hz" there), on `rate_look`'s travel.
 fn rate_look_in_centre() -> ParamRateLook {
     ParamRateLook {
         readout: RateReadout::Centre,
+        free_format: KnobFormat::LogRaw {
+            decimals: 2,
+            suffix: "",
+        },
         ..rate_look()
     }
 }
