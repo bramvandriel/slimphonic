@@ -3892,8 +3892,8 @@ passes; a Stop in the same GUI frame as the 13th wrap leaves a few ms of pass 14
 
 ## Triadic Synth: an envelope per oscillator, a slimmer LFO→Osc, a pitch start and end (`plans/20261213.TriadicEnvelopes.md`, 2026-12-13 to 12-14)
 
-**The ask** (Bram, 2026-12-13, spelling kept): "i want to change triadic to make it both simpler and
-more powerful: instead of one ahdsr curve, remove the central one and give each triadic it's own
+**The ask** (Bram, 2026-12-13, abridged, spelling kept): "i want to change triadic to make it both
+simpler and more powerful: instead of one ahdsr curve, remove the central one and give each triadic it's own
 adsr curve (no hold), knobs in a 2x2 grid in each osc row; simplify the main lfo, reduce options
 (only tri, saw, rand), remove fade-in and fade-out; add tone frequency controls above the lfo
 panel that work like the cutoff-freq-controls in the last pane (tones can quickly drop at start to
@@ -3910,40 +3910,41 @@ detailed description; this is the why):
   an AM target plays at full level, an RM target is silent (ring modulation multiplies by the
   sender). At the default Sustain 0.7 a held FM or AM patch is 0.7 as deep as before; no make-up.
 - **When a voice ends.** Only after note-off, on the frame the last *contributing* oscillator's
-  envelope is idle (an oscillator contributes when it is heard or modulates one that does; a Level
-  raised after the finish does not revive the note). The filter now sits after the envelopes, so
-  the voice then fades over the existing 3 ms steal fade, and a ring (resonance, comb) lasts
-  through the longest Release (Bram: "filter rings as long as longest delay"). A longer ring is
-  shortened to it: accepted, commented.
+  envelope is idle, at once if none contributes (an oscillator contributes when it is heard or
+  modulates one that does). The voice then fades over the 3 ms steal fade, so a ring (resonance,
+  comb) lasts through the longest Release (Bram: "filter rings as long as longest delay"); a
+  longer ring is shortened to it: accepted, commented.
 - **A non-contributing oscillator pays no curve**: its tensions count as 0 for the block (Bram: "do
-  investigate if we can avoid calculating curves if level of an oscillator is 0"). Accepted edge
-  (Bram: "it is fine to miss the release tail if a level gets raised mid-note; just comment").
-- **LFO→Osc keeps four shapes**, TRI SAW SQR RND (smooth random, Bram's "Random LFO: smooth");
-  Sine and the stepped random left it, Square was put back on 2026-12-14 ("squareis the one to
-  put back"). The depth's fade-in and fade-out are deleted. Retrig and Phase stay, and so does
-  jitter, first to go, then kept ("I still like jitter and there seems to be room for it"). The
-  Filter LFO is untouched, and the two LFOs stay two. No Sustain target ("Agree, no new target").
+  investigate if we can avoid calculating curves if level of an oscillator is 0"). Accepted edge:
+  a note-off during such an oscillator's Attack or Decay releases from the straight-line level,
+  heard only if its Level is raised then (Bram: "it is fine to miss the release tail if a level
+  gets raised mid-note; just comment").
+- **LFO→Osc has four shapes**, TRI SAW SQR RND in that order, default Triangle (was Sine); RND is
+  the smooth random (Bram's "Random LFO: smooth"; "squareis the one to put back"). Sine and the
+  stepped random left it, and the depth's fade-in and fade-out are deleted. Retrig, Phase and
+  jitter stay ("I still like jitter and there seems to be room for it"). The Filter LFO is
+  untouched, and the two LFOs stay two. No Sustain target ("Agree, no new target").
 - **One pitch start and end for all three oscillators**, "Pitch Start/End Time/Semitones" (time
   0..32 s, -48..+48 semitones). Start: the note begins that far off and lands on it after the
-  time (default 30 ms). End: from note-off it moves that far away. It follows what follows the
-  note's pitch: the three oscillators, a unison stack's modulator copies, an unheard oscillator,
-  the chaos generators' tuned part, a comb's tuning (trailing a fast fade by its 3 ms slew). It
-  does not move the filter's keytrack. Both amounts 0 is bit-identical to no fade.
+  time (default 30 ms). End: from note-off it moves that far away. Everything that follows the
+  note's pitch follows it (the plugin's `CLAUDE.md` lists it); the filter's keytrack does not.
+  Mono restarts the start on every note, Legato only on a detached one; glide and the pitch start
+  multiply. Both amounts 0 is bit-identical to no fade.
 - **The panel**: left column "Pitch" (Poly Mono Legato and glide in one row, then the "start" and
   "end" rows) over LFO→Osc, as wide as the Filter column; right column Filter, Filter LFO, a light
   separator, Gain (Output Gain keeps -24..+12 dB, default -9). "max voices" has no control; the
   Voices parameter stays on the Generic tab. Legato stays a pill, glide is not coupled to it.
 - **No factory presets**: the 33 files and their generator are deleted; Init resets to defaults.
 
-**What shipped** (merged 2026-12-13 to 12-14; ranges are the backlog's, not every commit is one
-unit's):
+**What shipped** (merged 2026-12-13 to 12-14):
 
 - T0 `0ae26e82`, T1 `c66f9748`, `a6401e08` (in `78c5d4ba..3525cfda`): the presets and
   `triadic_factory.rs` go; `crates/envelope` returns `t` at tension 0 without `powf`,
   `AdsrParams::exponents()` / `CurveExponents` once per block and `Envelope::advance_with`.
 - T2 `6511614c` + review commits, T4 `e467f3b5` + review commits (`6e56ad74..f9af6e18`): the
-  `Voice` holds three envelopes, `Voice::released()` and `alive()` replace the single envelope's
-  stage and idle tests, the per-frame `ModChain` carries each sender's envelope; the panel's 2x2
+  `Voice` holds three envelopes, the flags `Voice::released` and `Voice::alive` replace the
+  single envelope's stage and idle tests, `ModChain` (a voice's cross-mod settings for a block)
+  carries each sender's envelope level per frame (`env`); the panel's 2x2
   grid is `widgets::draw_adsr_knob_cluster` with `AdsrLayout` (Row or Grid2x2).
 - T3 `299f7da2` + two review commits (`f93082c7..caad7347`): `BlockSettings::contributes`, copied
   once per render call to `Voice::contributes`, read by the finish and `Voice::loudness`.
@@ -3952,10 +3953,12 @@ unit's):
 - T5b `bbb65721` + `344e1f07`, T6 `5f523c72` + review (`5ec6c3bc..c3a1195b`): the "Pitch" module
   (params 79 to 83), a second `dsp::CutoffFade` per voice multiplying the per-voice pitch ratio,
   `landed_ratio`; the panel's `left_column`, `pitch_contents`, `fade_row` and `column_shortfall`
-  (panel 814 x 374 to 852 x 377).
+  (panel 814 x 374 to 852 x 377; open for Bram's eye: the mode pills are as wide as their labels,
+  and a separator sits between the Pitch block and the LFO→Osc heading).
 
 **Measured** (offline bench, power-saver, 16 voices, µs per 256-frame block, new against old
-unless a twin is named; sound identical on every row that names no new parameter):
+unless a twin is named; 0 differing samples on the old rows of T1, T3 and T5b; T5a's LFO→Osc rows
+differ, its default shape went from Sine to Triangle; T2 changes the sound by design):
 
 - T1: burst rows 1.24-1.26x faster ("burst saw" 143.8 to 114.2), sustained rows 0.97-1.06x.
 - T2 (gate tripped, Bram: "merge as measured"): default saw 140.6 vs 119.7 (+17 %), "burst tap
@@ -3969,8 +3972,7 @@ unless a twin is named; sound identical on every row that names no new parameter
   pitch (not proven by its own row). Bram: "I accept the +38% change".
 
 **Decided against and left out:** a lookup table for the curves ("OK, drop the look-up-table-idea";
-at most about 3 % of a block, about 45 lines); merging the two LFOs; a Sustain target; a pitch
-fade per oscillator; new LFO targets; remaking presets; folding Legato into glide.
+at most about 3 % of a block, about 45 lines); a pitch fade per oscillator; new LFO targets.
 
 **Open:** the five hover texts are proposed, not confirmed by Bram (`pitch_start_time`,
 `pitch_start_semitones`, `pitch_end_time`, `pitch_end_semitones`, `gain`). An LFO→Mod amount row
