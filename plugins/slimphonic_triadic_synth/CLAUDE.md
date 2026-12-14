@@ -171,7 +171,7 @@ Preset management"). The design, from its record (plan A and later):
   restarts the voice's cursor at note-on and on a Mono/Legato retrigger;
   Free reads one shared cursor as base + frames × step from its last
   rate change (`AudioState::osc_lfo_*`), so any buffer size renders the
-  same; the depth is not faded and the LFO runs on through the release. A Chaos
+  same (Retrig is off in a fresh Init, Bram 2026-12-14); the depth is not faded and the LFO runs on through the release. A Chaos
   row remakes the oscillator's `AnalogSettings` (or a generator's
   Freedom) per grid point (`Voice::apply_lfo_chaos`; `ensure_generators`
   reads the same offset); Noise ignores it. With no row heard (every

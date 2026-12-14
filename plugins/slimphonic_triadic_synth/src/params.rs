@@ -426,7 +426,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ),
     ParamSpec::choice_in("LFO→Osc", "Osc LFO Shape", &LFO_SHAPE_LABELS, 0),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Rate", 0.05, 20.0, 2.0),
-    ParamSpec::choice_in("LFO→Osc", "Osc LFO Retrig", &["Free", "Retrig"], 1),
+    ParamSpec::choice_in("LFO→Osc", "Osc LFO Retrig", &["Free", "Retrig"], 0),
     ParamSpec::choice_in("LFO→Osc", "Osc 1 LFO Target", &MOD_ROW_TARGET_LABELS, 0),
     ParamSpec::choice_in("LFO→Osc", "Osc 2 LFO Target", &MOD_ROW_TARGET_LABELS, 0),
     // Osc 3 sends no cross-mod; it has Detune and Width instead.
