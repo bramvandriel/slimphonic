@@ -662,3 +662,178 @@ fn the_glide_and_voice_mode_params() {
     assert_eq!(glide_frames(100.0, SR), 4800);
     assert_eq!(glide_frames(f64::NAN, SR), 0);
 }
+
+/// The newest sounding voice's Osc `o`, unison voice `u` phase step per frame over its note's
+/// own, for frames 1..=`frames` (`events` land on frame 0: a step needs the frame before).
+fn pitch_ratios(
+    synth: &TestPlugin,
+    events: &[TimedEvent],
+    frames: usize,
+    o: usize,
+    u: usize,
+) -> Vec<f64> {
+    let newest = |synth: &TestPlugin| {
+        audio(synth)
+            .voices
+            .iter()
+            .filter(|v| v.is_sounding())
+            .max_by_key(|v| v.age)
+            .map(|v| (v.phases[o][u], v.pitch))
+    };
+    run(synth, events, 1);
+    let mut before = newest(synth).expect("a voice").0;
+    (1..=frames)
+        .map(|_| {
+            run(synth, &[], 1);
+            let (phase, pitch) = newest(synth).expect("a voice");
+            let step = (phase - before).rem_euclid(1.0);
+            before = phase;
+            step / (pitch_hz(pitch) / SR)
+        })
+        .collect()
+}
+
+fn pitch_patch(extra: &[TimedEvent]) -> Vec<TimedEvent> {
+    with(
+        sine_patch(0.0, 0.0),
+        &[&[param(osc_env(0, ENV_RELEASE), 2000.0)], extra].concat(),
+    )
+}
+
+/// Both Semitones at 0 leave the render bit for bit what it is without the module, whatever the times.
+#[test]
+fn a_pitch_fade_of_zero_semitones_is_the_plain_note_at_any_time() {
+    let render = |extra: &[TimedEvent]| {
+        let synth = new_synth();
+        let mut out = run(
+            &synth,
+            &with(pitch_patch(extra), &[TimedEvent::On(0, 60, 1.0)]),
+            FRAMES,
+        );
+        out.extend(idle(&synth, 20));
+        out.extend(run(&synth, &[TimedEvent::Off(0, 60)], FRAMES));
+        out.extend(idle(&synth, 40));
+        out
+    };
+    let timed = [
+        param(PARAM_PITCH_START_TIME, 777.0),
+        param(PARAM_PITCH_END_TIME, 123.0),
+    ];
+    assert_eq!(render(&[]), render(&timed));
+}
+
+/// The pitch starts `semitones` off and lands linearly in octaves over 30 ms, then is the note.
+#[test]
+fn a_pitch_start_lands_on_the_note_over_its_time() {
+    let n = SR * 0.030;
+    for semitones in [24.0, -12.0] {
+        let synth = new_synth();
+        run(
+            &synth,
+            &pitch_patch(&[param(PARAM_PITCH_START_SEMITONES, semitones)]),
+            1,
+        );
+        let ratios = pitch_ratios(&synth, &[TimedEvent::On(0, 60, 1.0)], frames_of(60.0), 0, 0);
+        for (i, ratio) in ratios.iter().enumerate() {
+            let k = (i + 1) as f64;
+            let want = (semitones / 12.0 * (1.0 - k / n).max(0.0)).exp2();
+            let cents = chaos_osc::analysis::cents(*ratio, want);
+            assert!(
+                cents.abs() < 2.0,
+                "{semitones:+} st, frame {k}: {cents:+.2} cents"
+            );
+        }
+        let at_35_ms = chaos_osc::analysis::cents(ratios[frames_of(35.0)], 1.0);
+        assert!(
+            at_35_ms.abs() < 5.0,
+            "{semitones:+} st at 35 ms: {at_35_ms:+.2} cents"
+        );
+    }
+}
+
+/// From the note-off the pitch moves 12 semitones down over 200 ms, while the Release sounds.
+#[test]
+fn a_pitch_end_moves_away_from_the_note_after_the_note_off() {
+    let synth = new_synth();
+    let patch = with(
+        pitch_patch(&[param(PARAM_PITCH_END_SEMITONES, -12.0)]),
+        &[TimedEvent::On(0, 60, 1.0)],
+    );
+    run(&synth, &patch, FRAMES);
+    idle(&synth, 20);
+    let held = pitch_ratios(&synth, &[], 100, 0, 0);
+    assert!(
+        held.iter().all(|r| (r - 1.0).abs() < 1e-9),
+        "the note is on pitch while held"
+    );
+    let ratios = pitch_ratios(&synth, &[TimedEvent::Off(0, 60)], frames_of(220.0), 0, 0);
+    let near_end = chaos_osc::analysis::cents(ratios[frames_of(199.0)], 0.5);
+    let half = chaos_osc::analysis::cents(ratios[frames_of(100.0)], 0.5f64.sqrt());
+    assert!(near_end.abs() < 20.0, "near the end: {near_end:+.1} cents");
+    assert!(half.abs() < 5.0, "halfway: {half:+.1} cents");
+    let landed = chaos_osc::analysis::cents(ratios[frames_of(215.0)], 0.5);
+    assert!(landed.abs() < 1.0, "landed: {landed:+.2} cents");
+}
+
+/// Every oscillator and every unison voice follows the fade together: their step ratios to the
+/// note's hold at every frame of it (a stack's detune and FM stay harmonic).
+#[test]
+fn a_pitch_fade_moves_every_oscillator_and_unison_voice_together() {
+    let synth = new_synth();
+    let patch = pitch_patch(&[
+        param(PARAM_PITCH_START_SEMITONES, 24.0),
+        param(osc_wave(1), SINE_WAVE),
+        param(osc_level(1), 0.5),
+        param(osc_level(2), 0.5),
+        param(PARAM_UNISON_VOICES, 3.0),
+    ]);
+    run(&synth, &patch, 1);
+    let events = [TimedEvent::On(0, 60, 1.0)];
+    let reference = pitch_ratios(&synth, &events, frames_of(60.0), 0, 0);
+    assert!(reference[0] > 3.0, "the fade runs: {}", reference[0]);
+    for (o, u) in [(1, 0), (2, 0), (2, 1), (2, 2)] {
+        let synth = new_synth();
+        run(&synth, &patch, 1);
+        let got = pitch_ratios(&synth, &events, frames_of(60.0), o, u);
+        let settled = got[got.len() - 1] / reference[reference.len() - 1];
+        for (k, (g, r)) in got.iter().zip(&reference).enumerate() {
+            assert!(
+                (g / r / settled - 1.0).abs() < 1e-6,
+                "osc {o} voice {u}, frame {k}"
+            );
+        }
+    }
+}
+
+/// Mono restarts the Start fade on every note, Legato only on a detached one.
+#[test]
+fn mono_restarts_the_pitch_start_on_each_note_and_legato_only_on_a_detached_one() {
+    for (mode, overlapped, restarts) in [
+        (MONO, false, true),
+        (MONO, true, true),
+        (LEGATO, false, true),
+        (LEGATO, true, false),
+    ] {
+        let synth = new_synth();
+        let patch = with(
+            sine_patch(mode, 0.0),
+            &[
+                param(osc_env(0, ENV_RELEASE), 2000.0),
+                param(PARAM_PITCH_START_SEMITONES, 24.0),
+                TimedEvent::On(0, 60, 1.0),
+            ],
+        );
+        run(&synth, &patch, FRAMES);
+        idle(&synth, 40);
+        if !overlapped {
+            run(&synth, &[TimedEvent::Off(0, 60)], FRAMES);
+        }
+        let ratios = pitch_ratios(&synth, &[TimedEvent::On(0, 64, 1.0)], 1, 0, 0);
+        let restarted = ratios[0] > 3.0;
+        assert_eq!(
+            restarted, restarts,
+            "mode {mode}, overlapped {overlapped}: {}",
+            ratios[0]
+        );
+    }
+}

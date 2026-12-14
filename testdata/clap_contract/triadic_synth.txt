@@ -8,7 +8,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=1 preferred=1 name="Notes In"
 note_ports out 0
-params 79
+params 83
   #0 id=0 name="Osc 1 Waveform" module="Osc 1" min=0.0 max=8.0 flags=0x21
   #1 id=1 name="Osc 1 Level" module="Osc 1" min=0.0 max=1.0 flags=0x20
   #2 id=2 name="Osc 2 Waveform" module="Osc 2" min=0.0 max=8.0 flags=0x21
@@ -88,5 +88,9 @@ params 79
   #76 id=76 name="Osc LFO Division" module="LFO→Osc" min=0.0 max=17.0 flags=0x21
   #77 id=77 name="Filter Chaos" module="Filter" min=0.0 max=1.0 flags=0x20
   #78 id=78 name="Osc LFO Phase" module="LFO→Osc" min=-50.0 max=50.0 flags=0x20
+  #79 id=79 name="Pitch Start Time" module="Pitch" min=0.0 max=32000.0 flags=0x20
+  #80 id=80 name="Pitch Start Semitones" module="Pitch" min=-48.0 max=48.0 flags=0x21
+  #81 id=81 name="Pitch End Time" module="Pitch" min=0.0 max=32000.0 flags=0x20
+  #82 id=82 name="Pitch End Semitones" module="Pitch" min=-48.0 max=48.0 flags=0x21
 process(silence) 4
 process(silence) after reset 4

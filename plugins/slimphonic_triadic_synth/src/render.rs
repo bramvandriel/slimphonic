@@ -66,6 +66,7 @@ pub(crate) struct BlockSettings {
     /// decide when a released voice ends and how loud it counts for stealing.
     contributes: [bool; NUM_OSC],
     fade: FadeSettings,
+    pitch_fade: FadeSettings,
     sr: f64,
     dt: f32,
     steal_frames: f32,
@@ -527,6 +528,7 @@ impl AudioState {
             exps,
             contributes,
             fade: self.fade_settings(),
+            pitch_fade: self.pitch_fade_settings(),
             sr,
             dt: 1.0f32 / sr as f32,
             steal_frames: self.steal_frames() as f32,
@@ -706,6 +708,8 @@ impl Voice {
             _ => None,
         };
 
+        let landed_pitch = self.pitch_fade.landed_ratio(&block.pitch_fade);
+
         self.contributes = block.contributes;
         for f in 0..out_l.len() {
             if !self.alive {
@@ -735,7 +739,18 @@ impl Voice {
                 self.steal_left = block.steal_frames as u32;
             }
             let lfo_value = frames.lfo.get(f).copied().unwrap_or(0.0);
-            let vibrato_ratio = frames.vibrato.get(f).copied().unwrap_or(block.vibrato_rest);
+            // The pitch fade multiplies every consumer of the vibrato ratio (not the keytrack,
+            // which reads `self.pitch`). At offset 0 its ratio is exactly 1.0 and `x * 1.0 == x`
+            // bit for bit in f64, so the Pitch module at 0 semitones changes nothing.
+            let pitch_ratio = match landed_pitch {
+                Some(ratio) => {
+                    self.pitch_fade.advance(block.dt);
+                    ratio
+                }
+                None => self.pitch_fade.next_ratio(&block.pitch_fade, block.dt),
+            };
+            let vibrato_ratio =
+                frames.vibrato.get(f).copied().unwrap_or(block.vibrato_rest) * pitch_ratio;
 
             // With no row heard the LFO -> Osc runs no code at all; a row
             // heard again picks its clock up where it stopped.

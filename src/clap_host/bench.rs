@@ -1168,6 +1168,31 @@ fn bench_triadic_synth_voices() {
             Some(96),
             16,
         ),
+        // The pitch fade against the same patch with both Semitones at 0 (the times alone).
+        (
+            "burst: pitch fade",
+            vec![
+                ("Pitch Start Semitones", 24.0),
+                ("Pitch Start Time", 30.0),
+                ("Pitch End Semitones", -12.0),
+                ("Pitch End Time", 200.0),
+            ],
+            vec![("Pitch Start Time", 30.0), ("Pitch End Time", 200.0)],
+            Some(96),
+            16,
+        ),
+        // A long fade the restrike keeps running: the per-frame ratio on chaos generators.
+        (
+            "Rössler 1+2, pitch +36",
+            [
+                chaos(Kind::Rossler),
+                vec![("Pitch Start Semitones", 36.0), ("Pitch Start Time", 500.0)],
+            ]
+            .concat(),
+            [chaos(Kind::Rossler), vec![("Pitch Start Time", 500.0)]].concat(),
+            Some(96),
+            16,
+        ),
     ];
     let budget = FRAMES as f64 / 48_000.0 * 1e6;
     println!(

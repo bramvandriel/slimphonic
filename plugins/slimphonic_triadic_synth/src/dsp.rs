@@ -261,13 +261,26 @@ impl CutoffFade {
     /// the cutoff), then advances by `dt`. A comb applies it to its tuning
     /// the way an SVF applies [`Self::next_hz`] to its cutoff.
     pub fn next_ratio(&mut self, s: &FadeSettings, dt: f32) -> f64 {
-        let oct = self.offset_raw_oct(s);
+        let ratio = self.ratio(s);
         self.elapsed += dt;
+        ratio
+    }
+
+    fn ratio(&self, s: &FadeSettings) -> f64 {
+        let oct = self.offset_raw_oct(s);
         if oct == 0.0 {
             1.0
         } else {
             oct.exp2()
         }
+    }
+
+    /// [`Self::landed_hz`] for [`Self::next_ratio`]: the ratio every call
+    /// returns once the fade has landed (the pitch fade is evaluated once
+    /// a block then, and a caller just [`Self::advance`]s).
+    pub fn landed_ratio(&self, s: &FadeSettings) -> Option<f64> {
+        let (_, progress) = self.target_and_progress(s);
+        (progress == 1.0).then(|| self.ratio(s))
     }
 
     /// The offset now in octaves, unclamped: the comb's own sweep (see

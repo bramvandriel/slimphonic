@@ -335,6 +335,16 @@ impl AudioState {
         }
     }
 
+    /// The Pitch module's fade, which only reads the raw octave offset: no cutoff.
+    fn pitch_fade_settings(&self) -> FadeSettings {
+        FadeSettings {
+            cutoff: 1000.0,
+            fade_in_ms: self.p[PARAM_PITCH_START_TIME],
+            fade_out_ms: self.p[PARAM_PITCH_END_TIME],
+            fade_out_semitones: self.p[PARAM_PITCH_END_SEMITONES],
+        }
+    }
+
     /// A comb's settings, if `mode` is one.
     fn comb_settings(&self, mode: FilterMode) -> Option<CombSettings> {
         match mode {

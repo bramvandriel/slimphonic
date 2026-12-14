@@ -124,6 +124,8 @@ pub(crate) struct Voice {
     /// Release is shortened to it by that 3 ms fade (accepted).
     pub(crate) alive: bool,
     pub(crate) fade: CutoffFade,
+    /// The Pitch module's fade, the same type: only its ratio is read.
+    pub(crate) pitch_fade: CutoffFade,
     /// Left, right: the LP/HP/BP filter, and a comb's low-pass after it.
     pub(crate) filter: [dsp::Svf; 2],
     /// The filter this voice runs. It follows Filter Type at once between
@@ -469,10 +471,12 @@ impl AudioState {
     /// now, mid-fade-in or not, the cutoff fade.
     fn release_voice(&mut self, idx: usize) {
         let fade = self.fade_settings();
+        let pitch_fade = self.pitch_fade_settings();
         let voice = &mut self.voices[idx];
         voice.env.iter_mut().for_each(Envelope::release);
         voice.released = true;
         voice.fade.release(&fade);
+        voice.pitch_fade.release(&pitch_fade);
     }
 
     /// Poly: a voice per note, under the Voices cap.
@@ -566,11 +570,13 @@ impl AudioState {
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );
         let fade_raw = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / 12.0;
+        let pitch_raw = self.p[PARAM_PITCH_START_SEMITONES] / 12.0;
         let frames = self.steal_frames();
         let voice = &mut self.voices[idx];
         voice.env.iter_mut().for_each(Envelope::retrigger);
         voice.released = false;
         voice.fade.start(fade_from, fade_raw);
+        voice.pitch_fade.start(pitch_raw, pitch_raw);
         voice.lfo.restart();
         voice.comb_onset = 0.0;
         voice.ramp_velocity(velocity as f32, frames);
@@ -585,6 +591,7 @@ impl AudioState {
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );
         let fade_raw = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / 12.0;
+        let pitch_raw = self.p[PARAM_PITCH_START_SEMITONES] / 12.0;
         let filter_mix = filter_mix_fraction(self.p[PARAM_FILTER_MIX]);
         let filter_mode = FilterMode::from_value(self.p[PARAM_FILTER_TYPE]);
         let filter_makeup = self.filter_makeup(filter_mode);
@@ -654,6 +661,7 @@ impl AudioState {
         voice.released = false;
         voice.alive = true;
         voice.fade.start(fade_from, fade_raw);
+        voice.pitch_fade.start(pitch_raw, pitch_raw);
         // The filter as it is set, fully in from the start: no switch.
         voice.filter_kind = filter_mode.kind();
         voice.filter_gate = 1.0;

@@ -390,3 +390,17 @@ Preset management"). The design, from its record (plan A and later):
   The LFO→Osc lost its depth fades (Phase In, Phase Out) and two shapes (Sine, sample-and-hold)
   on 2026-12-14 (Bram: "simplify the main lfo … remove fade-in and fade-out"; Square and jitter
   kept): Shape is TRI, SAW, SQR, RND, and every id after Retrig moved down 2.
+  Pitch fade (2026-12-14, Bram: "tones can quickly drop at start to mimic the tick of an 808
+  kick"): module "Pitch", ids 79-82 appended: "Pitch Start Time" (default 30 ms), "Pitch Start
+  Semitones" (-48..48, 0), "Pitch End Time" (200 ms), "Pitch End Semitones" (0). A note starts
+  Start Semitones off its pitch and lands on it linearly in octaves over the time; from the
+  note-off it moves End Semitones away over its time. `Voice::pitch_fade` is a second
+  `dsp::CutoffFade` (its raw octave offset only), started, retriggered and released at the
+  filter fade's three sites, so Mono restarts the Start fade on every note, Legato on a detached
+  note only, and Glide and the fade multiply. Its ratio multiplies the per-frame `vibrato_ratio`
+  in `Voice::render`, so all three oscillators, a unison stack's modulator copies, an unheard
+  oscillator's phase, the chaos generators' tuned part and the comb's tuning follow (the comb's
+  3 ms slew trails a fast fade slightly); the filter's keytrack reads `self.pitch` and does not.
+  At 0 semitones the ratio is exactly 1.0 and `x * 1.0 == x` in f64, so the output is bit for
+  bit the build before at any time; a landed fade is read once a block (`landed_ratio`).
+  Proofs: `glide_tests.rs`.

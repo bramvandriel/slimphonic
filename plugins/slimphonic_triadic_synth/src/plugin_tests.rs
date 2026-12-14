@@ -177,6 +177,8 @@ fn every_choice_shows_a_name_not_a_number() {
             "Filter Fade In Semitones",
             "Filter Fade Out Semitones",
             "Voices",
+            "Pitch Start Semitones",
+            "Pitch End Semitones",
         ]
     );
 }

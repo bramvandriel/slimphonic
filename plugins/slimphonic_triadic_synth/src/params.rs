@@ -119,7 +119,13 @@ pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 76;
 pub(crate) const PARAM_FILTER_CHAOS: usize = 77;
 /// The LFO -> Osc's phase offset, -50..50 % of a cycle.
 pub(crate) const PARAM_OSC_LFO_PHASE: usize = 78;
-pub(crate) const PARAM_COUNT: usize = 79;
+/// The Pitch module: a note's pitch starts `Start Semitones` off the note and lands on it
+/// over `Start Time`; from the note-off it moves `End Semitones` away over `End Time`.
+pub(crate) const PARAM_PITCH_START_TIME: usize = 79;
+pub(crate) const PARAM_PITCH_START_SEMITONES: usize = 80;
+pub(crate) const PARAM_PITCH_END_TIME: usize = 81;
+pub(crate) const PARAM_PITCH_END_SEMITONES: usize = 82;
+pub(crate) const PARAM_COUNT: usize = 83;
 
 /// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
 /// short, straight, dotted and triplet. The panel's division control lists
@@ -436,6 +442,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ),
     ParamSpec::in_module("Filter", "Filter Chaos", 0.0, 1.0, 0.0),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Phase", -50.0, 50.0, 0.0),
+    ParamSpec::in_module("Pitch", "Pitch Start Time", 0.0, MAX_STAGE_MS, 30.0),
+    ParamSpec::in_module("Pitch", "Pitch Start Semitones", -48.0, 48.0, 0.0).stepped(),
+    ParamSpec::in_module("Pitch", "Pitch End Time", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::in_module("Pitch", "Pitch End Semitones", -48.0, 48.0, 0.0).stepped(),
 ];
 
 // The choices' words, the ones the panel shows (`ui/triadic_synth_ui.rs`, `lfo_pane.rs`: its
