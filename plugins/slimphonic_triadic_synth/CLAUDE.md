@@ -50,7 +50,10 @@ Preset management"). The design, from its record (plan A and later):
   the average pitch stays within ±5 cents of the note at any Amount
   (`fm_into_a_chaos_target_keeps_the_note_s_pitch`, measured within 1.5); the I0 takes the sender's
   envelope as the sine's amplitude and the frame's Mod amount (an LFO→Osc "Mod amt" row included,
-  also from a knob at 0), per frame, so a slow Attack or a Release is no pitch scoop.
+  also from a knob at 0), per frame, so a slow Attack or a Release is no pitch scoop. A stepped
+  Amount (a SQR row's edge) leaves the pitch up to about 10 cents off for some 80 ms, sharp or
+  flat with the sender's phase at the step: the one-poles' answer to the ripple growing at once
+  (accepted, Bram 2026-12-14).
   The plugin's source is `params.rs` (ids, `PARAM_SPECS`, what a Waveform
   value plays, what a Filter Type value selects), `comb.rs` (the combs),
   `voice.rs` (note-on/off, stealing, the chaos lifecycle),

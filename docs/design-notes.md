@@ -3975,4 +3975,7 @@ differ, its default shape went from Sine to Triangle; T2 changes the sound by de
 at most about 3 % of a block, about 45 lines); a pitch fade per oscillator; new LFO targets.
 
 **Open:** the five hover texts are proposed, not confirmed by Bram (`pitch_start_time`,
-`pitch_start_semitones`, `pitch_end_time`, `pitch_end_semitones`, `gain`).
+`pitch_start_semitones`, `pitch_end_time`, `pitch_end_semitones`, `gain`). An LFO→Mod amount row
+into a chaos target: the I0 reads the frame's amount since 2026-12-14; a square edge still
+leaves up to about 10 cents for some 80 ms (the one-poles' answer to the ripple's step),
+accepted by Bram.

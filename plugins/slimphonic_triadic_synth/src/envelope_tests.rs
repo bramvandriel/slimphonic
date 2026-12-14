@@ -140,9 +140,11 @@ fn fm_into_a_chaos_target_stays_on_the_note_while_the_sender_fades() {
 
 /// The pitch correction reads the Mod amount the frame really uses, the LFO -> Osc row's offset
 /// included, also from a knob at 0: a square row raises the Amount at half a cycle (0.5 s), and
-/// the 80 ms after the jump (before the one-poles could catch up) stay near the note. Measured:
-/// +10.4 and +10.7 cents, the one-poles' residual for the new amount, falling to +1.5 within
-/// 250 ms; with the knob's amount in the I0 the pitch was off by 50 cents and more.
+/// the 80 ms after the jump stay near the note. Measured: +10.4 and +10.7 cents. The two 20 ms
+/// one-poles see the bend's ripple at the sender's frequency grow at once and answer with a
+/// decaying offset whose sign follows the sender's phase at the step (the same jump 92, 183 and
+/// 275 frames later: +4.6, -5.6, -6.0 cents; +1.1 from 4,000 frames after it). With the knob's
+/// amount in the I0 the pitch was off by 50 cents and more.
 #[test]
 fn fm_into_a_chaos_target_stays_on_the_note_while_an_lfo_row_moves_the_amount() {
     let mod_amount_row = OscTarget::MOD_ROW
