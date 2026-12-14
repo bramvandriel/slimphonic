@@ -249,8 +249,7 @@ impl OscTarget {
         }
     }
 
-    /// The row's applied value for a signed depth `d` (depth times the
-    /// phase-in/out level, -1..1), the LFO at `u` (0..1, [`unipolar`]) and
+    /// The row's applied value for a signed depth `d` (-1..1), the LFO at `u` (0..1, [`unipolar`]) and
     /// the target's own setting `base`: the target moves to `base + d · u
     /// · span`, kept in its range, so a positive depth only ever raises it
     /// and a negative one only lowers it. The value is that move as an

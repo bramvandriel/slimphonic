@@ -1095,6 +1095,9 @@ fn the_shape_pills_are_one_row_and_each_sets_its_value() {
         h.click(rect.center());
         assert_eq!(h.control("Osc LFO Shape").value.get(), i as f32);
     }
+    // One undo step per click: the last one (to TRI) back to SAW.
+    assert!(h.undo.undo(&h.handle.controls, None));
+    assert_eq!(h.control("Osc LFO Shape").value.get(), 1.0);
 }
 
 /// The ropes: none while no target row does something; one per row that

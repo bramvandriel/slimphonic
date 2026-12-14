@@ -31,8 +31,7 @@ fn one_row(target: OscTarget, depth: f64, retrig: bool) -> Vec<TimedEvent> {
     ]
 }
 
-/// Every row busy: Osc 1 Level, Osc 2 Pan, Osc 3 Fine (a unison stack),
-/// a phase-in, a chord.
+/// Every row busy: Osc 1 Level, Osc 2 Pan, Osc 3 Fine (a unison stack), a chord.
 fn every_row(retrig: bool, shape: f64) -> Vec<TimedEvent> {
     vec![
         param(PARAM_OSC_LFO_JITTER, if retrig { 0.0 } else { 0.9 }),

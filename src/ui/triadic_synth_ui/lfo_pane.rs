@@ -105,7 +105,7 @@ pub(super) fn lfo_pane(
     (heard, pane)
 }
 
-/// The shape matrix's cell: its widest label with the Mod pills' padding.
+/// The shape row's cell: its widest label with the Mod pills' padding.
 fn shape_cell(ui: &egui::Ui) -> f32 {
     let labels: Vec<&str> = shape_pills().iter().map(|p| p.label).collect();
     pill_width_padded(
@@ -141,11 +141,11 @@ fn target_dropdown_width(ui: &egui::Ui) -> f32 {
 /// `widgets::dropdown`'s horizontal padding inside a plugin panel.
 const PLUGIN_DROPDOWN_PAD_X: f32 = 3.0;
 
-/// The column's width: the widest of the heading, the shape matrix, the
+/// The column's width: the widest of the heading, the shape row, the
 /// three knob columns and a target row.
 fn column_width(ui: &egui::Ui) -> f32 {
     let gap = ui.spacing().item_spacing.x;
-    let matrix = 4.0 * shape_cell(ui) + 3.0 * MOD_GRID_GAP;
+    let shapes = 4.0 * shape_cell(ui) + 3.0 * MOD_GRID_GAP;
     let knobs = 3.0 * knob_column_width(ui) + 2.0 * gap;
     let row = ROW_LABELS
         .iter()
@@ -155,7 +155,7 @@ fn column_width(ui: &egui::Ui) -> f32 {
         + KnobSize::M.px()
         + 2.0 * gap;
     pane_heading_width(ui, &lfo_heading())
-        .max(matrix)
+        .max(shapes)
         .max(knobs)
         .max(row)
         .ceil()

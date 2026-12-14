@@ -218,7 +218,7 @@ Preset management"). The design, from its record (plan A and later):
   noise); Free / Sync left and Retrig
   right on one row; rate (Hz or the division through
   `widgets::rate_control`, no value line, `DIVISION_LABELS` mirroring the
-  plugin), phase (param 67, "Osc LFO Phase", -50..50 % of a cycle
+  plugin), phase (param 78, "Osc LFO Phase", -50..50 % of a cycle
   from the shape's start, so ±50 % starts at the far end,
   `OscLfoSettings::phase`) and jitter in three equal columns, each label centred over its knob
   (`widgets::knob_column`); "Targets": Osc 1-3, each its name, a target

@@ -58,7 +58,7 @@ fn busy_patch() -> Vec<TimedEvent> {
         param(osc_freedom(0), 0.5),
         param(osc_freedom(1), 0.3),
         // The LFO -> Osc on every row, Free.
-        param(PARAM_OSC_LFO_SHAPE, 4.0),
+        param(PARAM_OSC_LFO_SHAPE, 3.0),
         param(PARAM_OSC_LFO_RATE, 6.0),
         param(PARAM_OSC_LFO_RETRIG, 0.0),
         param(osc_lfo_target(0), 1.0),
