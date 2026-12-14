@@ -2380,8 +2380,9 @@ in the title and a Status line counting the kept plugins; Open, New and Save As 
 `HOME` at a fresh temporary folder and drops the `XDG_*` homes (so settings, state, data, cache
 and `~/.clap` all fall in it, deleted at the end), loads every `plugin_library::BUNDLED` file by
 path, builds an app on `audio_backend::offline::HeadlessBackend` (no device; `new_with` skips the
-plugin scan on `CommandLine::self_test`, so no third-party plugin loads), renders the smoke song
-through the engine's own offline render, measures it with the export's check, prints `[self-test]`
+plugin scan on `CommandLine::self_test` and `WebCatalog::new` its start-up sweeps, so no
+third-party plugin loads and no real plugin folder is touched), renders the smoke song through
+the engine's own offline render, takes its peak from the decoded file, prints `[self-test]`
 lines and exits 0 or 1 with `process::exit`.
 
 ### Presence

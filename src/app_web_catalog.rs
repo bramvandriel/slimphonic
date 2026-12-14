@@ -209,8 +209,9 @@ fn scan_quarantine(smoke: bool) -> Option<Quarantine> {
 
 impl WebCatalog {
     /// The embedded catalogue, the saved records and the start-up housekeeping: leftovers of
-    /// an install that died are swept, and the files whose load never finished are noted.
-    pub(crate) fn new(warnings: &mut LoadWarnings) -> Self {
+    /// an install that died are swept (`sweep`; the self-test has not the user's records, so it
+    /// sweeps nothing), and the files whose load never finished are noted.
+    pub(crate) fn new(warnings: &mut LoadWarnings, sweep: bool) -> Self {
         let embedded = Catalog::embedded(warnings);
         // Tests never read the developer's cache nor reach the network.
         let refresh_source = if cfg!(test) {
@@ -241,17 +242,21 @@ impl WebCatalog {
             q.mark_reported(&unreported);
         }
         // Dozens of tests build an app; none should sweep the developer's plugin folders.
-        #[cfg(not(test))]
-        let data_roots = crate::web_catalog::install::data_roots(&catalog);
-        #[cfg(not(test))]
-        crate::web_catalog::install::sweep_leftovers(
-            &PluginFormat::catalogue_formats()
-                .filter_map(|f| f.target_dir().ok())
-                .collect::<Vec<_>>(),
-            &data_roots,
-        );
+        let sweep = sweep && !cfg!(test);
+        let data_roots = if sweep {
+            crate::web_catalog::install::data_roots(&catalog)
+        } else {
+            Vec::new()
+        };
+        if sweep {
+            crate::web_catalog::install::sweep_leftovers(
+                &PluginFormat::catalogue_formats()
+                    .filter_map(|f| f.target_dir().ok())
+                    .collect::<Vec<_>>(),
+                &data_roots,
+            );
+        }
         let records = settings::load_web_installed();
-        #[cfg(not(test))]
         for root in &data_roots {
             let recorded: Vec<PathBuf> = records
                 .iter()

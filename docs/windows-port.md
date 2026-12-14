@@ -120,6 +120,7 @@ first day:
 | `platform/suspend.rs` | `system_locks` (non-Linux arm) | a lock calling `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` to take, `ES_CONTINUOUS` to release |
 | `platform/sleep.rs` | `set_timer_slack_ns` | `timeBeginPeriod(1)` for the process-wide timer resolution |
 | `platform/sleep.rs` | `until_monotonic_ns` | `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` with `SetWaitableTimerEx` and `WaitForSingleObject` |
+| `app_self_test.rs` | `isolate_from_the_user` | the `dirs` crate uses Known Folders on Windows and ignores `HOME`: isolate the config, state, data and cache folders another way (or point the self-test's home through a parameter) |
 | `platform/fd.rs` | `poll_ready` | nothing: no fd support; CLAP `posix_fd_support` and VST3 `IRunLoop` are not offered |
 | `platform/fs.rs` | `set_executable` | nothing: a file runs by its extension |
 | `platform/fs.rs` | `is_hidden` | a name starting with `.` already hides; the `cfg(windows)` arm adds `FILE_ATTRIBUTE_HIDDEN` |

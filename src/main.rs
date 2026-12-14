@@ -1756,7 +1756,8 @@ impl SlimphonicApp {
             settings::load_track_layout(&mut settings_warnings)
         };
         let mut web_warnings = load_safety::LoadWarnings::default();
-        let mut web_catalog = app_web_catalog::WebCatalog::new(&mut web_warnings);
+        let mut web_catalog =
+            app_web_catalog::WebCatalog::new(&mut web_warnings, !command_line.self_test);
         // A self-test loads only the bundled plugins, by path: no foreign code in an install check.
         let plugin_scan = if command_line.self_test {
             Default::default()

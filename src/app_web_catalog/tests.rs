@@ -512,7 +512,7 @@ fn the_notice_names_only_newly_quarantined_files_and_points_at_manage_plugins() 
             .map(|n| record(&n.to_lowercase(), "1", &format!("/x/{n}.clap")))
             .collect();
         settings::save_web_installed(&records, settings::WriteKind::User).unwrap();
-        let start = || WebCatalog::new(&mut LoadWarnings::default()).quarantine_notice();
+        let start = || WebCatalog::new(&mut LoadWarnings::default(), true).quarantine_notice();
         let first = start().unwrap();
         assert!(
             first.starts_with("2 web-installed plugins crashed while loading and were skipped: ")

@@ -3998,6 +3998,6 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   `HeadlessBackend`, a device-free backend only the self-test builds, so the render needs no sound
   server.
 - **Decided:** the route is our own signed apt repository first, then an AppImage. Bram also wants
-  the Debian and Ubuntu archives later (a two-folder layout on Linux): the package will split the
-  data into `share` and link it, so the app keeps one root.
+  the Debian and Ubuntu archives later; proposed for that: the package puts data under share and
+  links it, the app keeping one root.
 - **Waiting on Bram:** a domain for the app id, a signing key, the repository host.

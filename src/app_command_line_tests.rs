@@ -100,10 +100,11 @@ fn version_and_self_test_parse_alone_together_and_beside_safe_mode() {
 fn the_self_test_loads_every_bundled_plugin_and_renders_the_song_audibly() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("self_test");
-        let report = crate::app_self_test::run(rig.path()).expect("the self-test passes");
-        assert_eq!(report.plugins_loaded, crate::plugin_library::BUNDLED.len());
-        assert!(report.seconds >= 4.0, "{}", report.seconds);
-        assert!(report.peak_db > -60.0, "{}", report.peak_db);
+        let (plugins, seconds, peak_db) =
+            crate::app_self_test::run(rig.path()).expect("the self-test passes");
+        assert_eq!(plugins, crate::plugin_library::BUNDLED.len());
+        assert!(seconds >= 4.0, "{seconds}");
+        assert!(peak_db > -60.0, "{peak_db}");
     });
 }
 

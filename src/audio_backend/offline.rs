@@ -203,10 +203,8 @@ impl Drop for OfflineStream {
     }
 }
 
-/// A backend for a run with no sound device (`--self-test`): one "no device" output whose
-/// stream renders a single block and ends. The engine only needs it to exist, since a render
-/// opens its own [`OfflineStream`]. Nothing else constructs it: neither `AutoBackend`, the
-/// Audio popup nor `SLIMPHONIC_BACKEND` offers it.
+/// A backend for a run with no sound device (`--self-test`, and nothing else): its stream
+/// renders one block and ends; a render opens its own [`OfflineStream`].
 pub struct HeadlessBackend;
 
 struct StopAtOnce;
