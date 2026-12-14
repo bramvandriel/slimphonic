@@ -99,28 +99,24 @@ fn a_sender_s_envelope_scales_the_modulation_it_sends() {
 
 /// FM into a chaos target stays on the note while the sender's envelope is small (a slow Attack,
 /// a Release): the pitch correction divides by the mean of the modulation actually sent.
+/// Measured: Amount 0.5 Attack -0.8 cents, Release +0.7; Amount 1 Attack -1.0, Release +3.2
+/// (-51.7 in the Attack at 0.5 with the correction held at full depth).
 #[test]
 fn fm_into_a_chaos_target_stays_on_the_note_while_the_sender_fades() {
-    // The pitch of the mid over frames `from..from + 4096` of C3 held for `held` blocks, then
-    // released, `blocks` in all.
-    let cents = |patch: &[TimedEvent], held: usize, from: usize| {
+    // The pitch of the mid over frames `from..from + 4096` of C3 held for 100 blocks, then
+    // released for 40.
+    let cents = |patch: &[TimedEvent], from: usize| {
         let synth = new_synth();
-        let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-        let mut mid = Vec::new();
-        for b in 0..held + 40 {
-            let mut events = if b == 0 { patch.to_vec() } else { Vec::new() };
-            events.push(match b {
-                0 => TimedEvent::On(0, 48, 1.0),
-                _ => TimedEvent::Off(0, 48),
-            });
-            let events = if b == 0 || b == held {
-                &events[..]
-            } else {
-                &[]
-            };
-            synth.process_events(None, &mut l, &mut r, &EventList::new(events));
-            mid.extend(l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)));
+        let (mut l, mut r) = hold_c3(&synth, patch, 100);
+        let (mut bl, mut br) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        let off = [TimedEvent::Off(0, 48)];
+        for b in 0..40 {
+            let events = EventList::new(if b == 0 { &off[..] } else { &[] });
+            synth.process_events(None, &mut bl, &mut br, &events);
+            l.extend_from_slice(&bl);
+            r.extend_from_slice(&br);
         }
+        let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
         let (period, _) =
             chaos_osc::analysis::measure_period(&mid[from..from + 4096], SR / C3_HZ, 8);
         chaos_osc::analysis::cents(SR / period, C3_HZ)
@@ -131,10 +127,11 @@ fn fm_into_a_chaos_target_stays_on_the_note_while_the_sender_fades() {
         patch.push(param(osc_env(1, ENV_RELEASE), 2000.0));
         // A 500 ms Attack: the first 100 ms of it, the sender near 0.
         let slow = [param(osc_env(0, ENV_ATTACK), 500.0)];
-        let attack = cents(&[&patch[..], &slow].concat(), 100, 600);
-        // A 100 ms Release, from the key up at 100 blocks: from 10 ms after it, the sender near 0.
+        let attack = cents(&[&patch[..], &slow].concat(), 600);
+        // A 100 ms Release, from the key up at 100 blocks: from about 20 ms after it, the sender
+        // fading through the window.
         let fast = [param(osc_env(0, ENV_RELEASE), 100.0)];
-        let release = cents(&[&patch[..], &fast].concat(), 100, 100 * FRAMES + 1000);
+        let release = cents(&[&patch[..], &fast].concat(), 100 * FRAMES + 1000);
         report += &format!("Amount {amount}: Attack {attack:+.1} cents, Release {release:+.1}\n");
         assert!(attack.abs() < 5.0 && release.abs() < 5.0, "{report}");
     }

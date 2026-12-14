@@ -592,7 +592,7 @@ fn keytrack(pitch: f64, block: &BlockSettings) -> f64 {
 }
 
 /// The modified Bessel function I0, by its series: the mean of e^(x·sin θ)
-/// over a cycle. Ample for the bends here (x ≤ 1.4, 14 terms past 1e-17).
+/// over a cycle. Ample for the bends here (x ≤ 1.4: at most 11 terms).
 pub(crate) fn bessel_i0(x: f64) -> f64 {
     let quarter_x2 = 0.25 * x * x;
     let (mut term, mut sum) = (1.0, 1.0);
