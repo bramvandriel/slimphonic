@@ -3997,6 +3997,12 @@ into a chaos target: the I0 reads the frame's amount since 2026-12-14; a square 
 leaves up to about 10 cents for some 80 ms (the one-poles' answer to the ripple's step),
 accepted by Bram.
 
+**Panel round, 2026-12-14 (Bram):** the Voice Mode pill reads Legato (off look), Legato (lit),
+Mono (bright); the rate / phase / jitter labels sit centred between their buttons and knobs; a
+separator above the Out heading; Osc LFO Retrig is off in a fresh Init (the engine default, Free).
+**Drive** is one knob ("drive") under the Filter heading, then a separator (Bram: "build the
+one-knob version, just Drive. Decided"); its hover text is proposed, not confirmed.
+
 ## Distribution groundwork: the installed layout, --version and --self-test (`plans/20261129.Distribution.md`, 2026-12-14)
 
 Bram, 2026-11-29: "prepare to make this a distributable, for now called Slimphonic DAW (alpha). I

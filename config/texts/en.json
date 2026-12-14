@@ -598,6 +598,7 @@
     "cutoff": "Double-click: 20 kHz, again: C4 (261.6 Hz)",
     "glide": "Glide: how long a note slides from the last one, the same at any distance. 0 is off.",
     "gain": "Gain: the synth's output level.",
+    "drive": "Drive: pushes each note into a soft clip before the filter. Lower oscillator Levels stay cleaner; velocity does not change it.",
     "pitch_start_time": "How long the pitch takes to land on the note",
     "pitch_start_semitones": "How many semitones below or above the note the pitch starts",
     "pitch_end_time": "How long the pitch keeps moving after release",

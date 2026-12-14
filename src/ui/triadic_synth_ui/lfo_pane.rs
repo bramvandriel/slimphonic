@@ -157,11 +157,29 @@ fn clock_block(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
                knob: &mut dyn FnMut(&mut egui::Ui)| {
         ui.horizontal(|ui| {
             let centred = egui::Layout::left_to_right(egui::Align::Center);
-            ui.allocate_ui_with_layout(egui::vec2(pill, row_height), centred, button);
+            let button_right = ui
+                .allocate_ui_with_layout(egui::vec2(pill, row_height), centred, button)
+                .response
+                .rect
+                .right();
             let size = egui::vec2(ui.available_width(), row_height);
-            ui.allocate_ui_with_layout(size, centred, |ui| {
-                label_and_right_knobs(ui, label, None, knob)
-            });
+            let knobs = ui.allocate_ui_with_layout(
+                size,
+                egui::Layout::right_to_left(egui::Align::Center),
+                knob,
+            );
+            // The label centred between the button's right edge and the knob's left edge.
+            let knob_left = knobs.response.rect.left();
+            ui.painter().text(
+                egui::pos2(
+                    (button_right + knob_left) / 2.0,
+                    knobs.response.rect.center().y,
+                ),
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
         });
     };
     let sync = find(c, "Osc LFO Sync");

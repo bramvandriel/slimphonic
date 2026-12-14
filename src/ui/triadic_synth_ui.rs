@@ -875,6 +875,7 @@ fn draw_output_box(
             let filter = filter_contents(ui, c, salt);
             let mut out = None;
             if let Some(gain) = find(c, "Output Gain") {
+                ui.separator();
                 out = Some(pane_heading(ui, "Out"));
                 let format = KnobFormat::Raw {
                     decimals: 1,
@@ -907,6 +908,17 @@ fn draw_output_box(
 fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> PaneHeading {
     ui.vertical(|ui| {
         let heading = pane_heading(ui, "Filter");
+        if let Some(drive) = find(c, "Drive") {
+            let knob = RowKnob {
+                tag: "drive",
+                control: drive,
+                format: percent_of_control(drive),
+                hover: texts::text("triadic.drive"),
+                centered: false,
+            };
+            knob_row(ui, "drive", salt, &[knob]);
+            ui.separator();
+        }
         filter_type_row(ui, c);
         filter_knob_row(ui, c, salt);
         ui.separator();
@@ -1042,9 +1054,9 @@ fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
     pane_heading(ui, "Pitch").finish(ui, ui.max_rect().right());
     ui.horizontal(|ui| {
         if let Some(mode) = find(c, "Voice Mode") {
-            // Off is Poly, lit Legato, bright Mono (the plugin's 0, 2, 1), one width for the
-            // widest word.
-            let labels = ["Poly", "Legato", "Mono"];
+            // Off and lit read Legato (the plugin's 0 is Poly and 2 Legato, told apart by the
+            // look), bright Mono (1), one width for the widest word.
+            let labels = ["Legato", "Legato", "Mono"];
             let width = pill_width_padded(
                 ui,
                 &labels,

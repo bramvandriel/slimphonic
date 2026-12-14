@@ -219,11 +219,11 @@ Preset management"). The design, from its record (plan A and later):
   The panel (U4, reworked to Bram's layout 2026-11-03 and 2026-11-04,
   `src/ui/triadic_synth_ui/lfo_pane.rs`): the left pane left of the
   Osc rows, as wide as the Filter column (T6, 2026-12-14): a Pitch block (one
-  Poly / Legato / Mono cycle pill, values 0, 2, 1, with the unlabelled Glide knob
+  cycle pill reading Legato (off look, Poly), Legato (lit) and Mono (bright), values 0, 2, 1, with the unlabelled Glide knob
   right-aligned on its row, then the "bend in" and "bend out" rows of the pitch time and
   semitone knobs), then LFO→Osc: the shape row TRI SAW SQR RND (RND smooth noise), four
   equal pills filling the width; Free / Sync / Retrig stacked beside the label-left rows
-  rate (Hz or the division through `widgets::rate_control`, no value line,
+  rate (the labels centred between the button and the knob; Hz or the division through `widgets::rate_control`, no value line,
   `DIVISION_LABELS` mirroring the plugin), phase (param 78, "Osc LFO Phase", -50..50 % of
   a cycle from the shape's start, so ±50 % starts at the far end,
   `OscLfoSettings::phase`) and jitter, their knobs flush right; a plain "Targets"
@@ -234,8 +234,9 @@ Preset management"). The design, from its record (plan A and later):
   as far from both; a level line across the gap from each heard row's
   pane edge to the middle of its Osc row, none at depth 0. The three
   columns (left pane, Osc rows, Output) are one `COLUMN_GAP` (18) apart;
-  the panel is 854 x 380 pt (the left pane decides the height). The right
-  column is Filter, Filter LFO, then an "Out" heading over the Gain knob ("Output Gain"). The
+  the panel is 854 x 377 pt (the Osc rows decide the height; the drive row and the two separators fit inside it). The right
+  column is Filter (a "drive" knob row under the heading, a separator, then the filter's own
+  rows), Filter LFO, a separator, then an "Out" heading over the Gain knob ("Output Gain"). The
   Filter pane's LFO row reads "Filter LFO", as its params' module does;
   the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",

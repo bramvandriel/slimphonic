@@ -691,7 +691,7 @@ fn the_left_pane_reads_pitch_bend_in_bend_out_then_the_lfo() {
     let out = h.frame(vec![]);
     let d = drawn(&out);
     let at = |text: &str| text_rect(&out, text).unwrap_or_else(|| panic!("{text}"));
-    let poly = at("Poly");
+    let poly = at("Legato");
     assert!(
         text_rect(&out, "glide").is_none(),
         "the glide label is gone"
@@ -747,11 +747,13 @@ fn the_shape_pills_fill_the_pane_and_the_clock_block_is_three_rows_of_two() {
         "flush left"
     );
     for (button, label) in buttons.iter().zip(["rate", "phase", "jitter"]) {
-        let (button, label) = (at(button), at(label));
+        let (button_face, label) = (face(button), at(label));
+        let button = at(button);
         let knob = knob_on_line(&d, label, 0);
+        let middle = (button_face.right() + knob.left()) / 2.0;
         assert!(
-            button.right() < label.left(),
-            "the label right of {button:?}"
+            (label.center().x - middle).abs() <= 1.0,
+            "{label:?} centred between {button_face:?} and {knob:?}"
         );
         let line = button.center().y;
         assert!(
@@ -767,15 +769,16 @@ fn the_shape_pills_fill_the_pane_and_the_clock_block_is_three_rows_of_two() {
     }
 }
 
-/// The Voice Mode pill shows Poly (off look), Legato (lit) and Mono (bright) in one width,
-/// a click cycling the plugin's values 0 -> 2 -> 1 -> 0, and its hover is the state's own text.
+/// The Voice Mode pill reads Legato in the off look (0), Legato lit (2) and Mono bright (1) in
+/// one width, a click cycling the plugin's values 0 -> 2 -> 1 -> 0, and its hover is the state's
+/// own text.
 #[test]
-fn the_voice_mode_pill_cycles_poly_legato_mono_in_one_width() {
+fn the_voice_mode_pill_reads_legato_legato_mono_in_one_width() {
     let mut widths = vec![];
     // (value, word, hover, the value a click sets): a fresh panel per state, since egui shows
     // a tooltip again only after a pointer rest of its own.
     for (mode, word, hover, next) in [
-        (0.0, "Poly", "triadic.voice.poly", 2.0),
+        (0.0, "Legato off", "triadic.voice.poly", 2.0),
         (2.0, "Legato", "triadic.voice.legato", 1.0),
         (1.0, "Mono", "triadic.voice.mono", 0.0),
     ] {
@@ -783,12 +786,13 @@ fn the_voice_mode_pill_cycles_poly_legato_mono_in_one_width() {
         h.control("Voice Mode").value.set(mode);
         h.frame(vec![]);
         let out = h.frame(vec![]);
-        let pos = text_rect(&out, word).expect(word).center();
+        let text = word.trim_end_matches(" off");
+        let pos = text_rect(&out, text).expect(word).center();
         let accent = h.ctx.global_style().visuals.selection.bg_fill;
         let (rect, fill) = pill_face(&out, pos).expect("the pill");
         widths.push(rect.width());
         match word {
-            "Poly" => assert_ne!(fill, accent, "off look"),
+            "Legato off" => assert_ne!(fill, accent, "off look"),
             "Legato" => assert_eq!(fill, accent, "lit"),
             _ => assert!(fill.r() > 200 && fill.g() > 200, "bright, {fill:?}"),
         }
@@ -821,6 +825,7 @@ fn each_pitch_knob_and_the_gain_knob_moves_its_parameter_in_one_undo_step() {
         ("bend out", 0, "Pitch End Time"),
         ("bend out", 1, "Pitch End Semitones"),
         ("Gain", 0, "Output Gain"),
+        ("drive", 0, "Drive"),
     ] {
         let knob = knob_on_line(&d, text_rect(&out, label).expect(label), n);
         let before = h.control(name).value.get();
@@ -831,6 +836,53 @@ fn each_pitch_knob_and_the_gain_knob_moves_its_parameter_in_one_undo_step() {
         assert_eq!(h.control(name).value.get(), before, "{name} undone");
         assert!(!h.undo.undo(controls, None), "{name}: one step");
     }
+}
+
+/// The Filter column reads Filter, the drive row, a separator, then the filter's own rows; the
+/// Out heading has a separator above it, under the Filter LFO row; the drive knob's hover is its
+/// text.
+#[test]
+fn the_drive_row_sits_under_the_filter_heading_and_a_separator_sits_above_out() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let at = |text: &str| text_rect(&out, text).unwrap_or_else(|| panic!("{text}"));
+    let (filter, drive, lfo, out_heading) = (
+        at("FILTER").center().y,
+        at("drive"),
+        at(FILTER_LFO_TITLE).center().y,
+        at("OUT").center().y,
+    );
+    // The y of every horizontal rule drawn in the Filter column.
+    let mut rules: Vec<f32> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::LineSegment { points, .. }
+                if points[0].y == points[1].y && points[0].x > drive.left() - 4.0 =>
+            {
+                Some(points[0].y)
+            }
+            _ => None,
+        })
+        .collect();
+    rules.sort_by(f32::total_cmp);
+    let between = |a: f32, b: f32| rules.iter().filter(|y| (a..b).contains(y)).count();
+    assert!(filter < drive.center().y, "drive under the heading");
+    assert_eq!(
+        between(drive.center().y, at("cut").top()),
+        1,
+        "one rule under drive"
+    );
+    assert_eq!(between(lfo, out_heading), 1, "one rule above Out");
+    let knob = knob_on_line(&drawn(&out), drive, 0);
+    h.frame(vec![egui::Event::PointerMoved(knob.center())]);
+    for _ in 0..3 {
+        h.time += 1.0;
+        h.frame(vec![]);
+    }
+    let hovered = h.frame(vec![]);
+    assert!(text_rect(&hovered, crate::texts::text("triadic.drive")).is_some());
 }
 
 /// The left pane is as wide as the Output pane (the Filter column), and both end where the

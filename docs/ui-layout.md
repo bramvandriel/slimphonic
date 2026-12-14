@@ -1411,12 +1411,13 @@ an oscillator's display shows, a basic waveform's or Noise's still
 `StaticTrace` and the live `ChaosScope`, which drops from 30 to 10 fps while
 `audio_load::is_busy`: the CPU light's reading, published by the light each
 frame into the context's memory, busy from 70 % until under 50 %; its Output pane is the Filter,
-the Filter LFO and, under its own "Out" heading, the Gain knob (the Pitch block sits atop the left
-pane as wide as the Output pane: one Poly / Legato / Mono cycle pill over Voice Mode (values 0, 2, 1;
+the Filter LFO and, under its own "Out" heading (a separator above it), the Gain knob; the Filter
+opens with a "drive" knob row, then a separator (the Pitch block sits atop the left
+pane as wide as the Output pane: one cycle pill reading Legato, Legato, Mono over Voice Mode (values 0, 2, 1, off look, lit, bright;
 one width for the widest word, the hover the state's text) with the Glide knob right, unlabelled and
 active in every state, then "bend in" and "bend out"; under it LFO -> Osc: four shape pills filling the
 width, then the clock block, Free / Sync / Retrig stacked at one width beside rate / phase / jitter
-rows (label left, knob flush right, each on its button's line), then a plain "Targets" label and
+rows (label centred between the button and the knob, knob flush right, each on its button's line), then a plain "Targets" label and
 the target rows): the Amp Envelope section is gone, each oscillator has its own envelope
 (no Hold), the second of two lines of four large knobs in its Osc row (level, pan, step, fine over
 atk, dec, sus, rel, one column width, `tuning_row`, `envelope_row`); the Filter's fades read "cutoff fade-in"
