@@ -97,12 +97,7 @@ fn the_lane_gets_one_plain_clip_at_the_topmost_ones_place_and_one_undo_restores_
     let before = rig.ids();
     let depth = rig.app.undo.undo_stack.len();
     rig.select(&[0, 2]);
-    rig.app.tracks_view.heard_take = Some(crate::app_state::HeardTake {
-        track_id: rig.app.tracks[rig.track].id,
-        instance_ids: vec![before[0]],
-    });
     assert!(rig.app.join_selected_clips());
-    assert_eq!(rig.app.tracks_view.heard_take, None, "the audition ends");
 
     let lane = &rig.app.tracks[rig.track].sample_instances;
     assert_eq!(lane.len(), 2);

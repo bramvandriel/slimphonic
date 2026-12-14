@@ -991,7 +991,6 @@ impl SlimphonicApp {
         // too: the project they belong to is gone.
         self.close_all_editors();
         self.reset_ab();
-        self.tracks_view.heard_take = None;
         // A measurement's ping sits on a Bus about to go.
         self.end_latency_measurement("Latency measurement stopped");
         self.forget_port_lists();

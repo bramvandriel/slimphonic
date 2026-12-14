@@ -202,40 +202,6 @@ pub(super) fn draw_track_context_menu(
     });
 }
 
-/// "Remove covered takes" on a track that holds sample clips: enabled while a clip is
-/// heard only inside the punch crossfades above (the ids are read from the lane at the click) and the track is not frozen.
-pub(super) fn covered_takes_entry(
-    ui: &mut egui::Ui,
-    i: usize,
-    track: &Track,
-    libs: &crate::app_clips::ClipLibraries<'_>,
-    (mix_rate, declick): (u32, bool),
-    action: &mut Option<(usize, Vec<u64>)>,
-) {
-    if !track.kind.supports_sample_clips() {
-        return;
-    }
-    let resolved = crate::clip_mix::resolve_track(
-        &track.sample_instances,
-        libs.sample,
-        &libs.map,
-        mix_rate,
-        declick,
-    );
-    let ids = crate::clip_mix::removable_ids(&resolved);
-    let enabled = !ids.is_empty() && !track.is_frozen();
-    ui.separator();
-    // not a pill: menu entry
-    let entry = ui.add_enabled(enabled, egui::Button::new("Remove covered takes"));
-    if entry
-        .on_hover_text(texts::text("track_menu.remove_covered"))
-        .clicked()
-    {
-        *action = Some((i, ids));
-        ui.close();
-    }
-}
-
 /// What a track's menu offers about freezing and baking; `None` where the
 /// track cannot be frozen.
 #[derive(Clone, Copy)]

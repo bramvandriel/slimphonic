@@ -496,8 +496,7 @@ impl SlimphonicApp {
         let emptied: Vec<u64> = self
             .tracks
             .iter()
-            // A track whose lane was never drawn has not found its take rows yet.
-            .filter(|t| t.folded && t.sample_instances.is_empty())
+            .filter(|t| t.folded)
             .map(|t| t.id)
             .filter(|&id| crate::track_layout::fold_member_count(&self.tracks, id) == 0)
             .collect();

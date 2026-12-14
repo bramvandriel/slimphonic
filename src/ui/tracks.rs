@@ -25,7 +25,6 @@ mod ruler_tests;
 pub(crate) mod sections_lane;
 mod segment_rows;
 pub(crate) mod stretch_grips;
-mod take_row_header;
 mod tempo_row;
 mod track_menus;
 
@@ -505,7 +504,6 @@ impl SlimphonicApp {
                 crate::track_selection::row_visuals(&self.tracks, &self.selection);
             let midi_lanes = crate::track_hierarchy::midi_lane_ids(&self.tracks);
             let mut row = RowCtx {
-                take_row: None,
                 midi_lanes: &midi_lanes,
                 will_record_midi: &will_record_midi,
                 midi_takes: &self.takes.midi_takes,
@@ -541,8 +539,6 @@ impl SlimphonicApp {
                 dragging_clip_len,
                 dragging_grab_offset_beats,
                 dragging_is_move,
-                take_range: self.tracks_view.take_range,
-                heard_take: self.tracks_view.heard_take.as_ref(),
                 row_left: 0.0,
                 dragging_strip_side,
                 set_drag: set_drag_plan.as_ref().map(|plan| {
@@ -817,7 +813,6 @@ impl SlimphonicApp {
                             &mut row,
                         );
                         let row_rects = drawn.row_rects;
-                        let lane_rects = drawn.lane_rects;
                         if let Some(id) = self.tracks_view.scroll_to_track.take() {
                             let layout = &self.tracks_view.track_layout;
                             let row = self.tracks.iter().position(|t| t.id == id).and_then(|i| layout.row(i));
@@ -1007,14 +1002,14 @@ impl SlimphonicApp {
                                     on_screen.y_range(),
                                 )
                                 .intersect(on_screen),
-                                rows: &lane_rects,
+                                rows: &row_rects,
                                 view,
                                 snap: self.snap_enabled,
                                 grid: snap_grid,
                             },
                             row.actions,
                         );
-                        box_rows = lane_rects;
+                        box_rows = row_rects;
                     });
             self.tracks_view.tracks_scroll_y = scroll_output.state.offset.y;
             // The strip's own Cut overlay: a cut line never spans both segments.
@@ -1028,7 +1023,7 @@ impl SlimphonicApp {
                             strip_rect.y_range(),
                         )
                         .intersect(ui.clip_rect()),
-                        rows: &strip_rows.lane_rects,
+                        rows: &strip_rows.row_rects,
                         view,
                         snap: self.snap_enabled,
                         grid: snap_grid,

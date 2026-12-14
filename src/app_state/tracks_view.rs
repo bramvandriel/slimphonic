@@ -38,38 +38,9 @@ pub(crate) struct TracksView {
     pub(crate) lanes_left: Option<f32>,
     /// The A/B switch: the Reference heard instead of the song. Not saved, no undo step.
     pub(crate) ab: crate::app_ab::AbState,
-    /// The range selected on a take row's clip: (instance id, lo, hi) in song beats, at most
-    /// one for the whole app. Not saved, no undo step; Escape, a plain click or another range
-    /// ends it.
-    pub(crate) take_range: Option<(u64, f32, f32)>,
-    /// The take row switched on with its speaker: its clips play on top of the lane's others
-    /// (`publish_clip_schedules`). At most one for the whole app. Not saved, no undo step.
-    pub(crate) heard_take: Option<HeardTake>,
     /// `ui_time` of the Mixer's last frame with a lit meter: the Master chart scrolls for its
     /// window after it, then the Mixer stops asking for frames.
     pub(crate) meter_lit_at: f64,
-}
-
-/// A track's clips (by instance id, so a trim or a copy keeps them) heard on top.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HeardTake {
-    pub track_id: u64,
-    pub instance_ids: Vec<u64>,
-}
-
-impl HeardTake {
-    /// `instances` with the heard clips moved to the end (a stable partition): the stacking
-    /// order puts the last on top.
-    pub(crate) fn on_top<'a>(
-        &self,
-        instances: &'a [crate::SampleClipInstance],
-    ) -> std::borrow::Cow<'a, [crate::SampleClipInstance]> {
-        let (heard, rest): (Vec<_>, Vec<_>) = instances
-            .iter()
-            .cloned()
-            .partition(|inst| self.instance_ids.contains(&inst.id));
-        std::borrow::Cow::Owned([rest, heard].concat())
-    }
 }
 
 impl TracksView {
@@ -91,8 +62,6 @@ impl TracksView {
             listening: None,
             lanes_left: None,
             ab: Default::default(),
-            take_range: None,
-            heard_take: None,
             meter_lit_at: f64::NEG_INFINITY,
         }
     }

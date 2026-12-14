@@ -522,15 +522,6 @@ impl FadeHandles {
         }
     }
 
-    /// The same handles without stretch grips, for a take row: neither a press nor the painter
-    /// finds one.
-    pub(crate) fn without_grips(mut self) -> Self {
-        for clip in &mut self.clips {
-            clip.grips = [None, None];
-        }
-        self
-    }
-
     /// The handle under `pos`: triangles first, then the tension circles, then the gain
     /// semicircle, then the curves; the clip drawn on top wins an overlap.
     pub(crate) fn hit(&self, pos: egui::Pos2) -> Option<InstanceHit> {

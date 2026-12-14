@@ -88,8 +88,7 @@ pub(super) fn track_accepts_clip(
         DragPayload::Instance {
             kind: ClipKind::Sample,
             ..
-        }
-        | DragPayload::TakeSpan { .. } => track_kind.supports_sample_clips(),
+        } => track_kind.supports_sample_clips(),
         DragPayload::Instance {
             kind: ClipKind::Automation,
             ..
@@ -274,7 +273,6 @@ pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneA
                 beat: beat_at(end.at.x),
                 drop_shorter: end.drop_shorter,
                 repeat: crate::controls::current().cut_repeats(&mods),
-                only: None,
             });
             return;
         }

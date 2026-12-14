@@ -442,8 +442,6 @@ pub(super) struct SampleClips<'a> {
     /// The placements waiting for a clip, with the resolver's reasons: drawn as stubs.
     pub waiting: &'a [(ClipKind, u64, String)],
     pub pointer_pos: Option<egui::Pos2>,
-    /// The range selected on a take row's clip: (instance id, lo, hi), painted by `draw_take_rows`.
-    pub take_range: Option<(u64, f32, f32)>,
 }
 
 /// A lane's sample clips: boxes, waveforms, names, then their fade curves, then the fade
@@ -468,7 +466,6 @@ pub(super) fn draw_sample_clips(
         mix_rate,
         waiting,
         pointer_pos,
-        take_range: _,
     } = *clips;
     // Placed sample clips: track-hued background, sample-name border,
     // and that color lightened as the overview waveform.
@@ -610,123 +607,6 @@ pub(super) fn draw_sample_clips(
             hovered.as_ref(),
             fade_handles.gain_active == Some(handles.id),
         );
-    }
-}
-
-/// The first `shown` take rows under a lane, `first_row` the topmost one's rect (the rest
-/// follow below it, as tall): over each stack's span the lane's background `bg` (none while
-/// the row's tint shows through), then the row's clips through `draw_sample_clips`, read-only:
-/// fades and gain as the lane resolved them, nothing covered; a selected or hovered clip shows
-/// its handles, without stretch grips.
-pub(super) fn draw_take_rows(
-    painter: &egui::Painter,
-    first_row: egui::Rect,
-    view: TimelineView,
-    bg: Option<egui::Color32>,
-    takes: &crate::clip_mix::TakeRows,
-    shown: usize,
-    clips: &SampleClips,
-) {
-    let none = std::collections::HashSet::new();
-    for (k, members) in takes.rows.iter().enumerate().take(shown) {
-        let rect = first_row.translate(egui::vec2(0.0, k as f32 * first_row.height()));
-        let painter = painter.with_clip_rect(rect);
-        if let Some(bg) = bg {
-            for &(lo, hi) in &takes.spans {
-                let (x0, x1) = (
-                    view.beat_to_x(rect, lo as f32),
-                    view.beat_to_x(rect, hi as f32),
-                );
-                painter.rect_filled(
-                    egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range()),
-                    2.0,
-                    bg,
-                );
-            }
-        }
-        let in_use = |n: usize| takes.in_use[k][n];
-        let instances: Vec<SampleClipInstance> = members
-            .iter()
-            .enumerate()
-            .filter(|&(n, _)| !in_use(n))
-            .map(|(_, &(at, _))| clips.instances[at].clone())
-            .collect();
-        let resolved: Vec<crate::clip_mix::ResolvedClip> = instances
-            .iter()
-            .filter_map(|inst| clips.resolved.iter().find(|r| r.id == inst.id))
-            .map(|r| r.uncovered())
-            .collect();
-        let mut fade_handles = fade_handles::FadeHandles::build(
-            view,
-            rect,
-            &resolved,
-            clips.selected,
-            clips.pointer_pos,
-            clips.show_content,
-        )
-        .without_grips();
-        fade_handles.gain_active = clips.fade_handles.gain_active;
-        draw_sample_clips(
-            &painter,
-            rect,
-            view,
-            &SampleClips {
-                instances: &instances,
-                resolved: &resolved,
-                fade_handles: &fade_handles,
-                provisional: &none,
-                waiting: &[],
-                ..*clips
-            },
-        );
-        // A pick is not a second body: the stretch of the take it covers is washed and edged.
-        let palette = theme::palette();
-        for &(at, _) in members
-            .iter()
-            .enumerate()
-            .filter(|&(n, _)| in_use(n))
-            .map(|(_, m)| m)
-        {
-            let Some(pick) = clips
-                .resolved
-                .iter()
-                .find(|r| r.id == clips.instances[at].id)
-            else {
-                continue;
-            };
-            let span = egui::Rect::from_x_y_ranges(
-                view.beat_to_x(rect, pick.start_beat as f32)
-                    ..=view.beat_to_x(rect, pick.end_beat as f32),
-                rect.y_range(),
-            );
-            painter.rect_filled(span, 0.0, palette.selection_fill);
-            // line, not a border: an in-use span's edge
-            for x in [span.left(), span.right()] {
-                painter.vline(
-                    x,
-                    rect.y_range(),
-                    egui::Stroke::new(theme::BORDER_WIDTH, palette.selection_stroke),
-                );
-            }
-        }
-        if let Some((_, lo, hi)) = clips
-            .take_range
-            .filter(|(id, ..)| instances.iter().any(|c| c.id == *id))
-        {
-            let band = egui::Rect::from_x_y_ranges(
-                view.beat_to_x(rect, lo)..=view.beat_to_x(rect, hi),
-                rect.y_range(),
-            );
-            painter.rect_filled(band, 0.0, palette.selection_fill);
-            // line, not a border: the range's two edges
-            for x in [band.left(), band.right()] {
-                painter.vline(
-                    x,
-                    rect.y_range(),
-                    egui::Stroke::new(theme::BORDER_WIDTH, palette.selection_stroke),
-                );
-            }
-        }
     }
 }
 

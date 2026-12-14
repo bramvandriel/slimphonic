@@ -299,7 +299,6 @@ impl SlimphonicApp {
         let now = self.ui_time;
         let library = &self.sample_library;
         let declick = self.declick_clip_edges;
-        let heard = self.tracks_view.heard_take.as_ref();
         let audio = &mut self.clip_audio;
         let mut seen: HashSet<u64> = HashSet::new();
         for track in &self.tracks {
@@ -307,14 +306,9 @@ impl SlimphonicApp {
                 continue;
             }
             seen.extend(track.sample_instances.iter().map(|inst| inst.id));
-            // The one place the heard take's clips are moved on top: the key, the resolve and
-            // `input_index` below all read this slice.
-            let instances = match heard.filter(|h| h.track_id == track.id) {
-                Some(h) => h.on_top(&track.sample_instances),
-                None => std::borrow::Cow::Borrowed(&track.sample_instances[..]),
-            };
+            let instances = &track.sample_instances;
             let key = clip_schedule_key(
-                &instances,
+                instances,
                 library,
                 &map,
                 audio,
@@ -326,7 +320,7 @@ impl SlimphonicApp {
                 for inst in instances.iter() {
                     audio.provisional.remove(&inst.id);
                 }
-                let built = audio.build_clips(&instances, library, &map, rate, declick);
+                let built = audio.build_clips(instances, library, &map, rate, declick);
                 let clips = built
                     .into_iter()
                     .map(|b| {
@@ -690,55 +684,6 @@ mod tests {
         let after = builds();
         app.publish_clip_schedules();
         assert_eq!(builds(), after, "{name}: the next frame builds nothing");
-        std::fs::remove_file(path).ok();
-    }
-
-    #[test]
-    fn a_heard_take_plays_on_top_and_each_switch_republishes_once() {
-        let (mut app, path) = app_with_clip("heard");
-        app.create_sample_instance(0, &path, 4.25);
-        app.settle_clip_audio();
-        app.ui_time += 1.0;
-        app.publish_clip_schedules();
-        let ids: Vec<u64> = app.tracks[0]
-            .sample_instances
-            .iter()
-            .map(|c| c.id)
-            .collect();
-        let order = |app: &SlimphonicApp| -> Vec<u64> {
-            schedule_of(app).clips.iter().map(|c| c.clip.id).collect()
-        };
-        assert_eq!(order(&app), ids, "the lane's own stacking order");
-        let lane_order = ids.clone();
-        // Hearing the clip already on top plays what the lane plays: nothing to republish.
-        for (heard, expected, rebuilds) in [
-            (Some(ids[0]), vec![ids[1], ids[0]], 1),
-            (None, lane_order.clone(), 1),
-            (Some(ids[1]), lane_order, 0),
-        ] {
-            let before = builds();
-            app.tracks_view.heard_take = heard.map(|id| crate::app_state::HeardTake {
-                track_id: app.tracks[0].id,
-                instance_ids: vec![id],
-            });
-            app.publish_clip_schedules();
-            app.publish_clip_schedules();
-            assert_eq!(order(&app), expected);
-            assert_eq!(
-                builds(),
-                before + rebuilds,
-                "one rebuild per switch, none per frame"
-            );
-        }
-        assert_eq!(
-            app.tracks[0]
-                .sample_instances
-                .iter()
-                .map(|c| c.id)
-                .collect::<Vec<_>>(),
-            ids,
-            "the lane's own list is untouched"
-        );
         std::fs::remove_file(path).ok();
     }
 

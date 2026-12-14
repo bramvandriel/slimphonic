@@ -58,9 +58,6 @@ pub(crate) struct TrackView {
     /// OurPreset`), loaded by the window's next frame through its preset bar's reader, which
     /// needs the window's own egui state.
     pub(crate) pending_preset_drops: Vec<std::path::PathBuf>,
-    /// How many take rows the lane's stacks of takes need, as the lane's last draw found
-    /// (`clip_mix::take_rows`); the layout reads it, so rows lag a frame. Not saved.
-    pub(crate) take_rows: usize,
 }
 
 impl TrackView {
@@ -84,7 +81,6 @@ impl TrackView {
             input_vu_peak_hold: hold(),
             param_undo: Default::default(),
             pending_preset_drops: Vec::new(),
-            take_rows: 0,
         }
     }
 }

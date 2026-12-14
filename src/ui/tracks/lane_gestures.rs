@@ -24,8 +24,6 @@ pub(super) struct LaneIds {
     pub(super) gain_drag: egui::Id,
     /// A stretch grip press: the `StretchDrag` in progress.
     stretch_drag: egui::Id,
-    /// A take row's range drag: `(instance id, snapped press beat)`.
-    take_range: egui::Id,
 }
 
 impl LaneIds {
@@ -35,7 +33,6 @@ impl LaneIds {
             fade_drag: lane_response.id.with("clip_fade_drag"),
             gain_drag: lane_response.id.with("clip_gain_drag"),
             stretch_drag: lane_response.id.with("clip_stretch_drag"),
-            take_range: lane_response.id.with("take_range_drag"),
         }
     }
 }
@@ -49,24 +46,15 @@ fn selected_on(track: &Track, row: &RowCtx<'_>) -> Vec<(ClipKind, u64)> {
         .collect()
 }
 
-/// `track`'s sample clips as `clip_mix` resolves them; in a take row only that row's, as the
-/// row draws them (`draw_take_rows`).
+/// `track`'s sample clips as `clip_mix` resolves them.
 fn resolved_clips(track: &Track, row: &RowCtx<'_>) -> Vec<crate::clip_mix::ResolvedClip> {
-    let all = crate::clip_mix::resolve_track(
+    crate::clip_mix::resolve_track(
         &track.sample_instances,
         row.libs.sample,
         &row.libs.map,
         row.mix_rate,
         row.declick_clip_edges,
-    );
-    match &row.take_row {
-        Some(ids) => all
-            .iter()
-            .filter(|r| ids.contains(&r.id))
-            .map(|r| r.uncovered())
-            .collect(),
-        None => all,
-    }
+    )
 }
 
 /// The fade handles of `track`'s sample clips that show with the pointer at `pointer`.
@@ -91,12 +79,6 @@ fn track_fade_handles(
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
             && !track.is_frozen(),
     );
-    // A take row takes no stretch.
-    let handles = if row.take_row.is_some() {
-        handles.without_grips()
-    } else {
-        handles
-    };
     (handles, resolved)
 }
 
@@ -160,13 +142,9 @@ fn placement_under(
         let inst = track.sample_instances.iter().find(|c| c.id == id)?;
         Some((id, ClipRef::Sample(inst.sample_id)))
     });
-    // A take row has only the clips drawn in it: no beat-only hit across the whole lane.
     drawn.or_else(|| {
         let beat = row.view.x_to_beat(lane_rect, pos.x);
-        row.take_row
-            .is_none()
-            .then(|| row.libs.hit(track, track.lane_clip_kind(), beat))
-            .flatten()
+        row.libs.hit(track, track.lane_clip_kind(), beat)
     })
 }
 
@@ -179,12 +157,9 @@ fn sample_press(
     row: &RowCtx<'_>,
     press_pos: Option<egui::Pos2>,
 ) -> Option<PressAction> {
-    // The clips the press sees: the lane's, or a take row's own.
-    let in_scope =
-        |c: &&SampleClipInstance| row.take_row.as_ref().is_none_or(|ids| ids.contains(&c.id));
-    let scoped: Vec<_> = track.sample_instances.iter().filter(in_scope).collect();
-    let order = selected_last(scoped.iter().map(|c| c.id), &selected_on(track, row));
-    let ordered: Vec<_> = order.into_iter().map(|i| scoped[i].clone()).collect();
+    let clips = &track.sample_instances;
+    let order = selected_last(clips.iter().map(|c| c.id), &selected_on(track, row));
+    let ordered: Vec<_> = order.into_iter().map(|i| clips[i].clone()).collect();
     let action = classify_press(
         &ordered,
         |inst| inst.length_beats(row.libs.sample, &row.libs.map),
@@ -505,23 +480,16 @@ pub(super) fn lane_listen(
     let pointer_beat = row.view.x_to_beat(lane_rect, press.x).max(0.0);
     let beat = crate::span_edit::snap_floor(pointer_beat, row.snap_grid(), row.effective_snap);
     // A frozen track's clips are locked: it plays the song, as the empty lane does.
-    // A take row hears only its own clips: no beat-only hit across the lane, no MIDI clip.
-    let in_row = row.take_row.is_some();
     let sample = clip_under(track, lane_rect, row, press)
         .or_else(|| {
-            (!in_row)
-                .then(|| {
-                    hit_test_body(&track.sample_instances, pointer_beat, |inst| {
-                        inst.length_beats(row.libs.sample, &row.libs.map)
-                    })
-                })
-                .flatten()
+            hit_test_body(&track.sample_instances, pointer_beat, |inst| {
+                inst.length_beats(row.libs.sample, &row.libs.map)
+            })
         })
         .map(|id| (i, ClipKind::Sample, id));
     let midi = hit_test_body(&track.midi_instances, pointer_beat, |inst| {
         inst.effective_length(row.libs.midi, row.beats_per_bar)
     })
-    .filter(|_| !in_row)
     .map(|id| (i, ClipKind::Midi, id));
     let clip = sample.or(midi).filter(|_| !track.is_frozen());
     row.actions.listen_press = Some(crate::app_listen::ListenPress { beat, clip });
@@ -591,7 +559,6 @@ pub(super) fn lane_clicks(
             }
         }
     } else if click.is_single() {
-        row.actions.take_range = Some(None);
         // Click one: select and load it onto the cursor (the selection
         // modifiers extend or toggle the set; the rename click selects it
         // and renames, below). A press never changed the selection, so a
@@ -621,10 +588,10 @@ pub(super) fn lane_clicks(
             }
             None => {
                 row.selected_instance.clear();
-                if let Some(beat) = beat.filter(|_| row.take_row.is_none()) {
+                if let Some(beat) = beat {
                     stamp_click(i, track, can_place_here, beat, row);
                 }
-                if row.take_row.is_none() && ui.input(|inp| inp.modifiers.is_none()) {
+                if ui.input(|inp| inp.modifiers.is_none()) {
                     row.actions.browser_tab = Some(crate::ui::LeftTab::Clips);
                 }
                 selection_click(ui, i, row);
@@ -685,11 +652,7 @@ pub(super) fn lane_clicks(
     );
     match menu {
         Some(LaneMenuClick::Clip(menu)) => {
-            let on_take_row = row.take_row.is_some();
-            row.actions.clip_menu = Some(crate::ui::tracks::ClipMenu {
-                on_take_row,
-                ..menu
-            });
+            row.actions.clip_menu = Some(menu);
         }
         // Empty space on an Automation lane: the menu that starts a new LFO-macher.
         Some(LaneMenuClick::Empty(pos)) if lane_kind == ClipKind::Automation => {
@@ -716,10 +679,6 @@ pub(super) fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &
     // A press that starts on a handle resets it and erases nothing, this sweep through.
     if row.eraser_first_frame && lane_rect.contains(b) && handle_reset(track, lane_rect, row, b) {
         row.actions.eraser_suppressed = true;
-        return;
-    }
-    // A take row's clips are not erased from it.
-    if row.take_row.is_some() {
         return;
     }
     for pos in crate::app_eraser::stroke_samples(a, b) {
@@ -822,10 +781,6 @@ fn empty_press(
     pos: egui::Pos2,
     row: &mut RowCtx<'_>,
 ) {
-    // A take row has no empty space to press: no box, no stamp.
-    if row.take_row.is_some() {
-        return;
-    }
     let run_id = paint_run_id(ui, i);
     // A run a missed release left behind must not stamp later.
     ui.memory_mut(|m| m.data.remove::<crate::span_edit::PaintRun>(run_id));
@@ -930,7 +885,6 @@ pub(super) fn lane_drag_start(
             m.data.insert_temp(ids.fade_drag, fade_grab);
             m.data.insert_temp(ids.gain_drag, gain_grab);
             m.data.insert_temp(ids.stretch_drag, stretch_grab);
-            m.data.insert_temp(ids.take_range, None::<(u64, f32)>);
         });
         if fade_grab.is_some() || gain_grab.is_some() || stretch_grab.is_some() {
             row.actions.clip_resize_begun = true;
@@ -955,16 +909,8 @@ pub(super) fn lane_drag_start(
                 id,
                 grab_offset_beats,
             }) => {
-                // A row press never reaches the lane's move.
-                if row.take_row.is_some() {
-                    let pressed = track.sample_instances.iter().find(|c| c.id == id);
-                    if let (Some(inst), Some(press)) = (pressed, press_pos) {
-                        start_take_drag(ui, i, inst, lane_rect, ids, press, row);
-                    }
-                } else {
-                    let copy = ui.input(|inp| crate::controls::current().copy_drag(&inp.modifiers));
-                    start_body_drag(i, track, lane_kind, id, grab_offset_beats, copy, row);
-                }
+                let copy = ui.input(|inp| crate::controls::current().copy_drag(&inp.modifiers));
+                start_body_drag(i, track, lane_kind, id, grab_offset_beats, copy, row);
                 None
             }
             Some(PressAction::Resize(state)) => Some(state),
@@ -981,74 +927,6 @@ pub(super) fn lane_drag_start(
         // can't inherit stale resize state.
         ui.memory_mut(|m| m.data.insert_temp(resize_id, resize_state));
     }
-}
-
-/// A body press on a take row's clip, decided once at the first dragged frame by which way
-/// the pointer has travelled since the press: more sideways is a range drag (the beats
-/// `take_range_continue` follows), more vertical a copy drag, carried to a lane as a
-/// `DragPayload::TakeSpan` of the range the press was inside, else of the whole clip.
-fn start_take_drag(
-    ui: &egui::Ui,
-    i: usize,
-    inst: &SampleClipInstance,
-    lane_rect: egui::Rect,
-    ids: &LaneIds,
-    press: egui::Pos2,
-    row: &mut RowCtx<'_>,
-) {
-    let id = inst.id;
-    let (start, end) = (
-        inst.start_beat,
-        inst.start_beat + inst.length_beats(row.libs.sample, &row.libs.map),
-    );
-    let travel = ui
-        .input(|inp| inp.pointer.interact_pos())
-        .map_or(egui::Vec2::ZERO, |cur| cur - press);
-    let beat = row.view.x_to_beat(lane_rect, press.x);
-    if travel.x.abs() >= travel.y.abs() {
-        let from = crate::span_edit::snap(beat, row.snap_grid(), row.effective_snap);
-        ui.memory_mut(|m| {
-            m.data
-                .insert_temp(ids.take_range, Some((id, from.clamp(start, end))))
-        });
-        return;
-    }
-    let (lo, hi) = match row.take_range {
-        Some((range_id, lo, hi)) if range_id == id && (lo..=hi).contains(&beat) => (lo, hi),
-        _ => (start, end),
-    };
-    *row.dragging = Some(DragPayload::TakeSpan {
-        from_track: i,
-        instance_id: id,
-        lo,
-        hi,
-    });
-}
-
-/// One frame of a take row's range drag: from the snapped press beat to the pointer's,
-/// within the clip, either way round; an empty range clears it.
-fn take_range_continue(
-    ui: &egui::Ui,
-    track: &Track,
-    lane_rect: egui::Rect,
-    (id, from): (u64, f32),
-    row: &mut RowCtx<'_>,
-) {
-    let (Some(inst), Some(cur)) = (
-        track.sample_instances.iter().find(|c| c.id == id),
-        ui.input(|inp| inp.pointer.interact_pos()),
-    ) else {
-        return;
-    };
-    let end = inst.start_beat + inst.length_beats(row.libs.sample, &row.libs.map);
-    let to = crate::span_edit::snap(
-        row.view.x_to_beat(lane_rect, cur.x),
-        row.snap_grid(),
-        row.effective_snap,
-    )
-    .clamp(inst.start_beat, end);
-    let (lo, hi) = (from.min(to), from.max(to));
-    row.actions.take_range = Some((hi > lo).then_some((id, lo, hi)));
 }
 
 /// A body press on a clip: the cross-track drag starts (with the copy modifier, of a fresh
@@ -1383,10 +1261,6 @@ pub(super) fn lane_drag_continue(
             if !lane_response.drag_started_by(egui::PointerButton::Primary) {
                 fade_drag_continue(ui, track, lane_rect, drag, row);
             }
-        } else if let Some(Some(range)) =
-            ui.memory(|m| m.data.get_temp::<Option<(u64, f32)>>(ids.take_range))
-        {
-            take_range_continue(ui, track, lane_rect, range, row);
         } else if let Some(state) = ui
             .memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id))
             .flatten()
@@ -1416,180 +1290,4 @@ pub(super) fn lane_drag_continue(
             });
         }
     }
-}
-
-/// The Cut tool on one take row: the cut line at the snapped beat while hovered, and a click
-/// (left, or right to drop the shorter part) over one of the row's clips cuts that clip only.
-fn take_row_cut(
-    ui: &egui::Ui,
-    track: &Track,
-    rect: egui::Rect,
-    response: &egui::Response,
-    row: &mut RowCtx<'_>,
-) {
-    let Some(pos) = response.hover_pos() else {
-        return;
-    };
-    let mods = ui.input(|i| i.modifiers);
-    let beat = super::hit_test::cut_beat_at(
-        row.view,
-        rect,
-        pos.x,
-        row.effective_snap,
-        row.snap_grid(),
-        &mods,
-    );
-    if response.hovered() {
-        let x = row.view.beat_to_x(rect, beat);
-        let painter = super::hit_test::cut_line_painter(ui.ctx(), rect.intersect(ui.clip_rect()));
-        crate::ui::CutLine::paint(&painter, x, rect.top(), rect.bottom());
-    }
-    let drop_shorter = response.secondary_clicked();
-    if !(response.clicked() || drop_shorter) {
-        return;
-    }
-    if let Some(id) = clip_under(track, rect, row, pos) {
-        row.actions.cut = Some(super::actions::CutAction {
-            track_ids: vec![track.id],
-            beat,
-            drop_shorter,
-            repeat: crate::controls::current().cut_repeats(&mods),
-            only: Some(crate::app_clips::SelectedClipInstance::on_track(
-                track.id,
-                ClipKind::Sample,
-                id,
-            )),
-        });
-    }
-}
-
-/// The edge lines of a take row's in-use spans (`picks`, instance ids): within the edge grab
-/// of one the cursor is the resize one, and a primary drag from it moves that join
-/// (`take_join` frames, the press opening the undo step). True while such a drag owns the
-/// row, so no other gesture runs.
-fn take_join_gesture(
-    ui: &egui::Ui,
-    i: usize,
-    track: &Track,
-    rect: egui::Rect,
-    response: &egui::Response,
-    picks: &[u64],
-    row: &mut RowCtx<'_>,
-) -> bool {
-    let edge_at = |pos: egui::Pos2| {
-        picks
-            .iter()
-            .filter_map(|&id| track.sample_instances.iter().find(|c| c.id == id))
-            .flat_map(|c| {
-                let end = c.start_beat + c.length_beats(row.libs.sample, &row.libs.map);
-                [(c.id, false, c.start_beat), (c.id, true, end)]
-            })
-            .map(|(id, right, beat)| (id, right, (row.view.beat_to_x(rect, beat) - pos.x).abs()))
-            .filter(|e| e.2 <= super::hit_test::EDGE_GRAB_MAX_PX)
-            .min_by(|a, b| a.2.total_cmp(&b.2))
-            .map(|(id, right, _)| (id, right))
-    };
-    let key = response.id.with("take_join");
-    let primary = egui::PointerButton::Primary;
-    if response.drag_started_by(primary) {
-        let grab = ui.input(|inp| inp.pointer.press_origin()).and_then(edge_at);
-        ui.memory_mut(|m| m.data.insert_temp(key, grab));
-        row.actions.clip_resize_begun |= grab.is_some();
-        return grab.is_some();
-    }
-    if response.dragged_by(primary) {
-        let grab = ui.memory(|m| m.data.get_temp::<Option<(u64, bool)>>(key));
-        let Some(Some((id, right))) = grab else {
-            return false;
-        };
-        if let Some(cur) = ui.input(|inp| inp.pointer.interact_pos()) {
-            let beat = row.view.x_to_beat(rect, cur.x);
-            let beat = crate::span_edit::snap(beat, row.snap_grid(), row.effective_snap);
-            row.actions.take_join = Some((i, id, right, beat));
-        }
-        return true;
-    }
-    if response.hover_pos().and_then(edge_at).is_some() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
-    false
-}
-
-/// The lane's own gestures on each of the first `shown` take rows under it: a click selects
-/// the clip drawn in that row, an edge drag trims it, the fade and gain handles work. The row
-/// is one more `lane_rect` with its own response (so its own `LaneIds`) and `row.take_row`
-/// naming its clips; `RowCtx::take_row` is where the refusals a row makes sit. Under Edit and
-/// Listen as on a lane, under Cut `take_row_cut` (the lane overlay does not reach a row);
-/// Paint leaves a row alone. Returns whether a
-/// row is being dragged and the clip whose gain a row's drag is changing.
-pub(super) fn take_row_gestures(
-    ui: &mut egui::Ui,
-    i: usize,
-    track: &mut Track,
-    lane_rect: egui::Rect,
-    shown: usize,
-    row: &mut RowCtx<'_>,
-) -> (bool, Option<u64>) {
-    let mut dragged = false;
-    let mut gain_active = None;
-    use crate::ui::widgets::EditTool;
-    // Paint leaves a row alone; Listen only auditions the clip pressed; Cut splits the clip
-    // clicked (a drag does nothing).
-    if shown == 0 || !matches!(row.tool, EditTool::Edit | EditTool::Listen | EditTool::Cut) {
-        return (dragged, gain_active);
-    }
-    let samples: Vec<u64> = track.sample_instances.iter().map(|c| c.sample_id).collect();
-    let takes = crate::clip_mix::take_rows(&resolved_clips(track, row), &samples);
-    let standard = row.layout_config.standard_height;
-    let first = egui::Rect::from_min_size(
-        lane_rect.left_bottom(),
-        egui::vec2(lane_rect.width(), standard),
-    );
-    // Every shown row keeps its response, even one whose stack a trim has just dissolved (no
-    // clips then): a drag that began on it must not end under the pointer.
-    for k in 0..shown {
-        let members = takes.rows.get(k).map_or(&[][..], Vec::as_slice);
-        let rect = first.translate(egui::vec2(0.0, k as f32 * standard));
-        let response = ui.interact(
-            rect,
-            ui.id().with(("take_row", i, k)),
-            egui::Sense::click_and_drag(),
-        );
-        // An in-use span (a pick over its take) is never the clip a row gesture edits.
-        let in_use = takes.in_use.get(k).map_or(&[][..], Vec::as_slice);
-        let (picks, clips): (Vec<_>, Vec<_>) = members
-            .iter()
-            .zip(in_use)
-            .filter_map(|(&(at, _), &pick)| Some((track.sample_instances.get(at)?.id, pick)))
-            .partition(|&(_, pick)| pick);
-        let ids_of = |v: Vec<(u64, bool)>| v.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-        let picks = ids_of(picks);
-        row.take_row = Some(ids_of(clips));
-        if row.tool == EditTool::Listen {
-            lane_listen(ui, i, track, rect, &response, row);
-            continue;
-        }
-        if row.tool == EditTool::Cut {
-            take_row_cut(ui, track, rect, &response, row);
-            continue;
-        }
-        let ids = LaneIds::new(&response);
-        lane_hover_cursor(ui, track, rect, &response, &ids, row);
-        if take_join_gesture(ui, i, track, rect, &response, &picks, row) {
-            dragged = true;
-            continue;
-        }
-        lane_clicks(ui, i, track, rect, &response, None, row);
-        lane_eraser(i, track, rect, row);
-        lane_drag_start(ui, i, track, rect, &response, &ids, row);
-        lane_drag_continue(ui, i, track, rect, &response, &ids, row);
-        let primary = response.dragged_by(egui::PointerButton::Primary);
-        dragged |= response.dragged();
-        gain_active = gain_active.or(ui
-            .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
-            .flatten()
-            .filter(|_| primary));
-    }
-    row.take_row = None;
-    (dragged, gain_active)
 }

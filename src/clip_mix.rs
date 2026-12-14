@@ -244,8 +244,6 @@ pub(crate) struct ResolvedClip {
     pub covered_beats: Vec<(f64, f64)>,
     /// A clip above plays at full level over the whole clip: silent, kept.
     pub fully_covered: bool,
-    /// Heard only inside the punch crossfades of the clips above: "Remove covered takes".
-    pub removable: bool,
 }
 
 /// How many clips an overlapping stack steps a clip in the drawing, per clip of `resolved`:
@@ -262,135 +260,6 @@ pub(crate) fn stack_depths(resolved: &[ResolvedClip]) -> Vec<(usize, usize)> {
         }
     }
     depths
-}
-
-/// Two takes of one recording whose file frame 0 lands this close (song frames) share a row.
-/// Each piece's start and trim are f32 beats rounded to a frame on their own, so late in a
-/// song pieces of one take can differ by about five; the smallest deliberate offset (the fine
-/// nudge, 1/48 beat: 184 frames at 300 bpm and 44.1 kHz) stays well above.
-const SAME_ORIGIN_FRAMES: i64 = 64;
-
-/// The take rows of one sample lane: what the track shows when a stack has two or more rows.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct TakeRows {
-    /// Per track row, the clips it holds as `(index into the lane's slice, index into
-    /// `spans`)`, in lane order. Empty when no stack has two rows: no take rows.
-    pub rows: Vec<Vec<(usize, usize)>>,
-    /// The beat span of each shown stack; its rows are drawn over this only. Shown stacks
-    /// overlap by at most half a clip, so two spans may touch or share a sliver; each keeps
-    /// its own clips, nothing is merged.
-    pub spans: Vec<(f64, f64)>,
-    /// Per row entry like `rows`: whether it is an in-use span, a pick copied up to the lane
-    /// (`take_rows` says which).
-    pub in_use: Vec<Vec<bool>>,
-}
-
-/// The stacks of takes on a lane and the rows they need. A stack is the transitive closure of
-/// "overlaps by more than half the shorter clip"; its rows group clips by `origins`, ordered
-/// by each group's lowest clip id; only a stack with two or more rows is shown, and shown
-/// stacks share track rows (row k holds row k of every stack that has one).
-/// `samples[i]` is lane instance `i`'s sample id, indexed like the slice `resolved` was made
-/// from. The file's frame 0 is found in song frames (`start_frame - source_offset_frames`), the
-/// playback rule itself, so a tempo change between pieces of one take does not split them; a
-/// stretched take's trim counts in its stretched time, so its pieces under one ratio agree too.
-pub(crate) fn take_rows(resolved: &[ResolvedClip], samples: &[u64]) -> TakeRows {
-    let mut parent: Vec<usize> = (0..resolved.len()).collect();
-    fn root(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    let len = |c: &ResolvedClip| c.end_beat - c.start_beat;
-    for (i, clip) in resolved.iter().enumerate() {
-        for o in &clip.above {
-            let shorter = len(clip).min(len(&resolved[o.index]));
-            if (o.end_beat - o.start_beat) * 2.0 > shorter {
-                let (a, b) = (root(&mut parent, i), root(&mut parent, o.index));
-                parent[a] = b;
-            }
-        }
-    }
-    let mut stacks: Vec<Vec<usize>> = Vec::new();
-    let mut slot = vec![usize::MAX; resolved.len()];
-    for i in 0..resolved.len() {
-        let r = root(&mut parent, i);
-        if slot[r] == usize::MAX {
-            slot[r] = stacks.len();
-            stacks.push(Vec::new());
-        }
-        stacks[slot[r]].push(i);
-    }
-
-    // Per shown stack: its span and its rows (member lists, oldest group first).
-    let mut shown: Vec<(f64, f64, Vec<Vec<usize>>)> = Vec::new();
-    for members in stacks {
-        // (sample, frame 0, lowest id, members)
-        let mut groups: Vec<(u64, i64, u64, Vec<usize>)> = Vec::new();
-        for &m in &members {
-            let sample = samples[resolved[m].input_index];
-            let origin = resolved[m].start_frame - resolved[m].source_offset_frames;
-            let id = resolved[m].id;
-            match groups
-                .iter_mut()
-                .find(|g| g.0 == sample && (g.1 - origin).abs() < SAME_ORIGIN_FRAMES)
-            {
-                Some(g) => {
-                    g.2 = g.2.min(id);
-                    g.3.push(m);
-                }
-                None => groups.push((sample, origin, id, vec![m])),
-            }
-        }
-        if groups.len() < 2 {
-            continue;
-        }
-        groups.sort_by_key(|g| g.2);
-        let (lo, hi) = members.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &m| {
-            (lo.min(resolved[m].start_beat), hi.max(resolved[m].end_beat))
-        });
-        shown.push((lo, hi, groups.into_iter().map(|g| g.3).collect()));
-    }
-    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-    let mut out = TakeRows::default();
-    for (stack, (lo, hi, rows)) in shown.into_iter().enumerate() {
-        out.spans.push((lo, hi));
-        for (k, row) in rows.into_iter().enumerate() {
-            if out.rows.len() <= k {
-                out.rows.push(Vec::new());
-            }
-            out.rows[k].extend(row.into_iter().map(|m| (resolved[m].input_index, stack)));
-        }
-    }
-    for row in &mut out.rows {
-        row.sort_unstable();
-    }
-    // A clip of a row is an in-use span when a clip below it in the lane, of the same take,
-    // covers it: the copy `copy_take_span` stacks over its take. Without the take it is an
-    // ordinary clip, as are two pieces side by side.
-    let span = |at: usize| {
-        let r = resolved.iter().find(|r| r.input_index == at)?;
-        Some((r.start_beat, r.end_beat))
-    };
-    const EPS: f64 = 1e-4;
-    out.in_use = out
-        .rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|&(at, _)| {
-                    let (s, e) = span(at).unwrap_or_default();
-                    row.iter().any(|&(below, _)| {
-                        below < at
-                            && span(below).is_some_and(|(bs, be)| bs <= s + EPS && be >= e - EPS)
-                    })
-                })
-                .collect()
-        })
-        .collect();
-    out
 }
 
 struct Span {
@@ -567,7 +436,6 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             above: Vec::new(),
             covered_beats: Vec::new(),
             fully_covered: false,
-            removable: false,
         });
     }
 
@@ -606,15 +474,6 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
         out[i].fully_covered = merged
             .first()
             .is_some_and(|&(lo, hi)| lo <= si + EDGE_EPS_SECS && hi >= ei - EDGE_EPS_SECS);
-        // The longest stretch no clip above has settled over.
-        let mut reached = si;
-        let mut heard = 0.0f64;
-        for &(lo, hi) in &merged {
-            heard = heard.max(lo - reached);
-            reached = reached.max(hi);
-        }
-        out[i].removable =
-            !merged.is_empty() && heard.max(ei - reached) <= PUNCH_CROSSFADE_SECS + 1e-6;
         out[i].covered_beats = merged
             .into_iter()
             .map(|(a, b)| (map.beat_at(a), map.beat_at(b)))
@@ -623,27 +482,7 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
     out
 }
 
-/// The ids of the clips heard only inside the punch crossfades of the clips above.
-pub(crate) fn removable_ids(resolved: &[ResolvedClip]) -> Vec<u64> {
-    resolved
-        .iter()
-        .filter(|r| r.removable)
-        .map(|r| r.id)
-        .collect()
-}
-
 impl ResolvedClip {
-    /// The clip as a take row shows it: nothing above it covers any of it.
-    pub(crate) fn uncovered(&self) -> Self {
-        Self {
-            above: Vec::new(),
-            covered_beats: Vec::new(),
-            fully_covered: false,
-            removable: false,
-            ..self.clone()
-        }
-    }
-
     /// The clip's own envelope `g` (fades times declick, no gain) `frame` frames into a
     /// clip `len_frames` long; 0 outside it. The engine passes the length at the block's
     /// tempo, which a tempo change moves away from `self.len_frames` until the republish.
@@ -827,161 +666,6 @@ mod tests {
         (secs * f64::from(RATE)).round() as i64
     }
 
-    /// The take rows of a lane given as `(id, sample, start, trim, length)`, bottom first.
-    fn rows_of(clips: &[(u64, u64, f64, f64, f64)]) -> TakeRows {
-        rows_on(&TempoMap::flat(60.0), clips)
-    }
-
-    fn rows_on(map: &TempoMap, clips: &[(u64, u64, f64, f64, f64)]) -> TakeRows {
-        let inputs: Vec<ClipInput> = clips
-            .iter()
-            .map(|&(id, _, start, trim, len)| ClipInput {
-                trim_beats: trim,
-                ..clip(id, start, len)
-            })
-            .collect();
-        let samples: Vec<u64> = clips.iter().map(|c| c.1).collect();
-        take_rows(&resolve_on(map, &inputs), &samples)
-    }
-
-    #[test]
-    fn a_stack_needs_an_overlap_over_half_the_shorter_clip_and_chains_through_its_members() {
-        // (clips as (start, length), the shown stacks' spans); every clip a sample of its own.
-        let cases = [
-            (vec![(0.0, 4.0), (2.0, 4.0)], vec![]),
-            (vec![(0.0, 4.0), (1.9, 4.0)], vec![(0.0, 5.9)]),
-            // The outer two overlap by exactly half, the middle one joins them.
-            (vec![(0.0, 4.0), (1.0, 4.0), (2.0, 4.0)], vec![(0.0, 6.0)]),
-            // A chain of crossfaded loops.
-            (vec![(0.0, 4.0), (3.5, 4.0), (7.0, 4.0)], vec![]),
-        ];
-        for (clips, spans) in cases {
-            let lane: Vec<_> = clips
-                .iter()
-                .zip(1..)
-                .map(|(&(start, len), id)| (id, id, start, 0.0, len))
-                .collect();
-            assert_eq!(rows_of(&lane).spans, spans, "{clips:?}");
-        }
-    }
-
-    #[test]
-    fn rows_group_by_sample_and_frame_zero_in_the_order_of_the_oldest_id() {
-        // (clips as (id, sample, start, trim, length), the rows as lane indices)
-        let cases = [
-            // Three passes stacked in another order than their ids.
-            (
-                vec![
-                    (3, 30, 0.0, 0.0, 4.0),
-                    (1, 10, 0.0, 0.0, 4.0),
-                    (2, 20, 0.0, 0.0, 4.0),
-                ],
-                vec![vec![1], vec![2], vec![0]],
-            ),
-            // One take cut in two pieces shares a row.
-            (
-                vec![
-                    (1, 1, 0.0, 0.0, 2.0),
-                    (2, 1, 2.0, 2.0, 2.0),
-                    (3, 2, 0.0, 0.0, 4.0),
-                ],
-                vec![vec![0, 1], vec![2]],
-            ),
-            // The same sample at another offset is its own row.
-            (
-                vec![(1, 1, 0.0, 0.0, 4.0), (2, 1, 0.0, 1.0, 4.0)],
-                vec![vec![0], vec![1]],
-            ),
-            // A dropped (zero-length) clip first leaves the lane indices as they are.
-            (
-                vec![
-                    (9, 9, 0.0, 0.0, 0.0),
-                    (1, 1, 0.0, 0.0, 4.0),
-                    (2, 2, 0.0, 0.0, 4.0),
-                ],
-                vec![vec![1], vec![2]],
-            ),
-            // One row is no stack to show.
-            (vec![(1, 1, 0.0, 0.0, 4.0), (2, 1, 0.0, 0.0, 4.0)], vec![]),
-        ];
-        for (clips, rows) in cases {
-            let got: Vec<Vec<usize>> = rows_of(&clips)
-                .rows
-                .iter()
-                .map(|r| r.iter().map(|&(i, _)| i).collect())
-                .collect();
-            assert_eq!(got, rows, "{clips:?}");
-        }
-    }
-
-    #[test]
-    fn pieces_of_one_take_share_a_row_across_a_tempo_change() {
-        // 120 bpm to beat 8, then 60: the piece at beat 12 has a trim of 6 beats, yet both
-        // pieces start the file at second 2.
-        let seg = |start_beat, end_beat, bpm| crate::tempo_map::Segment {
-            start_beat,
-            end_beat,
-            from_bpm: bpm,
-            to_bpm: bpm,
-            start_secs: 0.0,
-        };
-        let map = TempoMap::new(120.0, vec![seg(0.0, 8.0, 120.0), seg(8.0, 16.0, 60.0)]);
-        let lane = [
-            (1, 1, 4.0, 0.0, 4.0),
-            (2, 1, 12.0, 6.0, 4.0),
-            (3, 2, 4.0, 0.0, 20.0),
-        ];
-        let rows: Vec<Vec<usize>> = rows_on(&map, &lane)
-            .rows
-            .iter()
-            .map(|r| r.iter().map(|&(i, _)| i).collect())
-            .collect();
-        assert_eq!(rows, vec![vec![0, 1], vec![2]]);
-    }
-
-    #[test]
-    fn separate_stacks_share_take_rows_up_to_the_deepest() {
-        let lane = [
-            (1, 1, 0.0, 0.0, 4.0),
-            (2, 2, 0.0, 0.0, 4.0),
-            (3, 3, 0.0, 0.0, 4.0),
-            (4, 1, 10.0, 0.0, 4.0),
-            (5, 2, 10.0, 0.0, 4.0),
-        ];
-        assert_eq!(
-            rows_of(&lane).rows,
-            vec![vec![(0, 0), (3, 1)], vec![(1, 0), (4, 1)], vec![(2, 0)]]
-        );
-    }
-
-    #[test]
-    fn a_clip_over_its_own_take_is_an_in_use_span_and_nothing_else_is() {
-        // (clips as (id, sample, start, trim, length) bottom first, the flags per row entry);
-        // sample 10 is the take, 20 another take that makes the stack.
-        let other = (5, 20, 0.0, 0.0, 4.0);
-        let cases = [
-            (
-                vec![(1, 10, 0.0, 0.0, 4.0), other, (3, 10, 1.0, 1.0, 2.0)],
-                vec![vec![false, true], vec![false]],
-            ),
-            (
-                vec![other, (3, 10, 1.0, 1.0, 2.0)],
-                vec![vec![false], vec![false]],
-            ),
-            (
-                vec![(1, 10, 0.0, 0.0, 2.0), other, (3, 10, 2.0, 2.0, 2.0)],
-                vec![vec![false, false], vec![false]],
-            ),
-            (
-                vec![(3, 10, 1.0, 1.0, 2.0), (1, 10, 0.0, 0.0, 4.0), other],
-                vec![vec![false, false], vec![false]],
-            ),
-        ];
-        for (lane, flags) in cases {
-            assert_eq!(rows_of(&lane).in_use, flags, "{lane:?}");
-        }
-    }
-
     #[test]
     fn the_stack_depths_count_overlapping_clips_below_and_above_up_to_two_each() {
         // (clips as (start, length) bottom first, depths as (below, above) each)
@@ -1104,30 +788,6 @@ mod tests {
         assert!(!r[1].fade_in_crosses);
         for secs in [2.0, 3.0, 3.99] {
             assert_eq!(weights_at(&r, frame(secs))[0], 0.0);
-        }
-    }
-
-    #[test]
-    fn only_clips_heard_inside_the_punch_crossfades_above_are_removable() {
-        // (clips bottom first as (start, length), the ids removable)
-        type Case = (&'static [(f64, f64)], &'static [u64]);
-        let table: [Case; 5] = [
-            // Picks butting without the lead leave 20 ms heard.
-            (&[(0.0, 10.0), (0.0, 5.0), (5.0, 5.0)], &[]),
-            // Passes of one span stacked on each other.
-            (&[(1.0, 3.0), (1.0, 3.0), (1.0, 3.0)], &[1, 2]),
-            // Two picks meeting at a join (a 10 ms lead) hide the take under them.
-            (&[(0.0, 10.0), (0.0, 5.0), (4.99, 5.01)], &[1]),
-            (&[(0.0, 4.0), (2.0, 6.0)], &[]),
-            (&[(0.0, 8.0), (2.0, 2.0)], &[]),
-        ];
-        for (clips, covered) in table {
-            let inputs: Vec<ClipInput> = (1..)
-                .zip(clips)
-                .map(|(id, &(start, len))| clip(id, start, len))
-                .collect();
-            let r = resolve_clips(&inputs, &mix(false));
-            assert_eq!(removable_ids(&r), covered, "{clips:?}");
         }
     }
 

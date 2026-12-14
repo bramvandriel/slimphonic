@@ -1024,25 +1024,6 @@ impl SlimphonicApp {
         true
     }
 
-    /// A sample track's "Remove covered takes": the placements `ids` (computed at the click
-    /// from the lane, `clip_mix::removable_ids`) go as one undo step; their files stay.
-    pub(crate) fn remove_covered_takes(&mut self, track_idx: usize, ids: &[u64]) {
-        if self.refuse_if_frozen(track_idx) {
-            return;
-        }
-        self.as_one_undo_step(|app| {
-            for &id in ids {
-                app.remove_sample_instance(track_idx, id);
-            }
-        });
-        self.prune_clip_selection();
-        self.status.info(if ids.len() == 1 {
-            "Removed 1 covered take".to_string()
-        } else {
-            format!("Removed {} covered takes", ids.len())
-        });
-    }
-
     /// Ctrl+D in the Tracks pane: the selected placements (trim and pinned
     /// length included) copied as a block right after themselves, each on
     /// its own track (or the tempo row) at `start + block length` (the block
@@ -1225,11 +1206,6 @@ impl SlimphonicApp {
         for &id in ids {
             self.remove_clip_instance(&owner, ClipKind::Sample, id);
         }
-        // The song now plays the file; a take audition would reorder the lane under it.
-        let track_id = self.tracks[track_idx].id;
-        if (self.tracks_view.heard_take.as_ref()).is_some_and(|h| h.track_id == track_id) {
-            self.tracks_view.heard_take = None;
-        }
         Some(placed)
     }
 
@@ -1308,56 +1284,6 @@ impl SlimphonicApp {
             .find(|i| i.id == placed)?;
         instance.placement.length = crate::clip_placement::PlacementLength::Pinned(end - start);
         Some(placed)
-    }
-
-    /// A copy of the take `instance_id` of `from_track`, limited to `[lo - lead, hi]` (clamped
-    /// to the take; the lead is `clip_mix::PUNCH_CROSSFADE_SECS` before `lo` at the tempo there,
-    /// or what the take has) and stacked on top of `to_track`'s lane, at the same song position
-    /// so its audio is the take's sample for sample. The cut edges lose the take's fades, so the
-    /// inside-another-clip rule (`clip_mix` auto fades) makes both crossfades complete at `lo`
-    /// and `hi`. One undo step; the copy becomes the selection, as after Ctrl+D. `None` (and
-    /// nothing changed) for a frozen target, an unknown take or an empty span.
-    pub(crate) fn copy_take_span(
-        &mut self,
-        from_track: usize,
-        instance_id: u64,
-        lo: f32,
-        hi: f32,
-        to_track: usize,
-    ) -> Option<u64> {
-        if self.refuse_if_frozen(to_track) {
-            return None;
-        }
-        let owner = LaneOwner::Track(to_track);
-        let whole =
-            self.instance_copy(&LaneOwner::Track(from_track), ClipKind::Sample, instance_id)?;
-        let libs = self.clip_libraries();
-        let start = whole.start_beat();
-        let end = start + whole.drawn_length(&libs);
-        // A range dragged right to left comes in swapped.
-        let (lo, hi) = (lo.min(hi).max(start), lo.max(hi).min(end));
-        if hi <= lo {
-            return None;
-        }
-        let from = (libs
-            .map
-            .beat_before(f64::from(lo), crate::clip_mix::PUNCH_CROSSFADE_SECS)
-            as f32)
-            .max(start);
-        let mut part = whole;
-        if from > start {
-            part = part.split_at(from, &libs)?.1;
-        }
-        if hi < end {
-            part = part.split_at(hi, &libs)?.0;
-        }
-        drop(libs);
-        let id = new_id();
-        let selected =
-            SelectedClipInstance::on_track(self.tracks[to_track].id, ClipKind::Sample, id);
-        self.as_one_undo_step(|app| app.place_copy(&owner, id, part));
-        self.clip_selection.replace(vec![selected]);
-        Some(id)
     }
 
     /// A clone of one placement on `owner`, for a duplicate or the clipboard.
@@ -1765,90 +1691,6 @@ impl SlimphonicApp {
             }
         }
         ClipTrimPlan { members }
-    }
-
-    /// One frame of a take join drag (the undo step is opened by the press): the in-use
-    /// `pick`'s edge moves so the join lands on `beat` (a left join is the pick's start plus its
-    /// crossfade lead), a trim inside the take under it. The topmost pick of another take whose
-    /// facing edge meets this one moves by the same amount; the one delta is cut back to what
-    /// both can take inside their own takes.
-    pub(crate) fn move_take_join(&mut self, idx: usize, pick_id: u64, right: bool, beat: f32) {
-        use crate::clip_placement::{resize_left_result, resize_right_result, InstanceDragKind};
-        type Clip<'a> = (&'a SampleClipInstance, f32, f32);
-        const EPS: f32 = 1e-3;
-        let Some(track) = self.tracks.get(idx).filter(|t| !t.is_frozen()) else {
-            return;
-        };
-        let libs = self.clip_libraries();
-        let grid = self.snap_grid();
-        let clips: Vec<Clip> = (track.sample_instances.iter())
-            .filter_map(|c| {
-                libs.span(track, ClipKind::Sample, c.id)
-                    .map(|(s, l)| (c, s, s + l))
-            })
-            .collect();
-        // The take a pick was copied from: a lower clip of its recording covering it whole.
-        let take_of = |i: usize| {
-            let (c, s, e) = clips[i];
-            (clips[..i].iter())
-                .find(|(o, os, oe)| o.sample_id == c.sample_id && *os <= s + EPS && *oe >= e - EPS)
-                .map(|&(_, ts, te)| (ts, te))
-        };
-        let Some(pi) = clips.iter().position(|(c, ..)| c.id == pick_id) else {
-            return;
-        };
-        let Some(pick_take) = take_of(pi) else {
-            return;
-        };
-        let pick = clips[pi];
-        let edge = if right { pick.2 } else { pick.1 };
-        let punch = crate::clip_mix::PUNCH_CROSSFADE_SECS;
-        let lead = (f64::from(edge) - libs.map.beat_before(f64::from(edge), punch)) as f32;
-        let meets = |&(c, s, e): &Clip| {
-            c.sample_id != pick.0.sample_id
-                && if right {
-                    (edge - lead - EPS..=edge + EPS).contains(&s)
-                } else {
-                    (edge - EPS..=edge + lead + EPS).contains(&e)
-                }
-        };
-        // A pick only: a full take whose edge happens to lie there is not the abutting copy.
-        let neighbour = (0..clips.len())
-            .rev()
-            .filter(|&i| meets(&clips[i]))
-            .find_map(|i| Some((clips[i], take_of(i)?)));
-        let edge_kind = |r: bool| match r {
-            true => InstanceDragKind::ResizeRight,
-            false => InstanceDragKind::ResizeLeft,
-        };
-        let members: Vec<_> = std::iter::once((pick, pick_take, edge_kind(right)))
-            .chain(neighbour.map(|(n, take)| (n, take, edge_kind(!right))))
-            .map(|((c, s, e), take, kind)| {
-                let state = InstanceDragState::of_placement(c.id, &c.placement, kind, e - s);
-                (state.following(grid, false), take)
-            })
-            .collect();
-        // One delta: each limit holds 0, so a later cut only shrinks it.
-        let mut d = beat - if right { edge } else { edge + lead };
-        for (s, (ts, te)) in &members {
-            let at = s.orig_start_beat;
-            d = match s.kind {
-                InstanceDragKind::ResizeLeft => {
-                    (resize_left_result(s, d, grid, false).0 - at).max(ts - at)
-                }
-                InstanceDragKind::ResizeRight => {
-                    resize_right_result(s, d, grid, false, te - at) - s.orig_length
-                }
-            };
-        }
-        let map = libs.map.clone();
-        drop(libs);
-        let owner = LaneOwner::Track(idx);
-        for (state, _) in members {
-            self.with_placement_mut(&owner, ClipKind::Sample, state.instance_id, |p| {
-                resize_placement_on_map(p, &state, d, grid, false, &map)
-            });
-        }
     }
 
     pub(crate) fn with_placement_mut(

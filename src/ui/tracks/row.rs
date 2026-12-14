@@ -61,10 +61,6 @@ impl RowCtx<'_> {
 
 /// Everything one row reads or writes outside its own `Track`.
 pub(super) struct RowCtx<'a> {
-    /// While a take row's gestures run (`take_row_gestures`): the instance ids of the clips
-    /// drawn in that row. The lane's gesture functions then see only those clips and refuse
-    /// what a row does not take (move, stretch, empty-space presses, the eraser's sweep).
-    pub take_row: Option<Vec<u64>>,
     /// The tracks whose lane takes MIDI clips (`track_hierarchy::
     /// midi_lane_ids`): Instrument tracks and Groups holding one.
     pub midi_lanes: &'a std::collections::HashSet<u64>,
@@ -115,10 +111,6 @@ pub(super) struct RowCtx<'a> {
     /// Whether the drag moves an existing placement (nearest-line snap)
     /// rather than placing a new one (left-biased).
     pub dragging_is_move: bool,
-    /// The range selected on a take row's clip (`TracksView::take_range`).
-    pub take_range: Option<(u64, f32, f32)>,
-    /// The take row heard on top (`TracksView::heard_take`): its speaker is lit.
-    pub heard_take: Option<&'a crate::app_state::HeardTake>,
     /// The drawn row's left edge, where its header column starts (`segment_rows`).
     pub row_left: f32,
     /// Where the dragged placement comes from: `Some(true)` the reference strip, `Some(false)`
@@ -306,11 +298,7 @@ pub(super) fn draw_collapsed_lane(
     let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     let has_lane = !track.kind.is_bus_like() || row.midi_lanes.contains(&track.id);
     if has_lane {
-        // A collapsed lane shows no take rows: a take heard on it ends, as on a fold.
-        let (_, hear_upkeep) = draw_lane_contents(ui, 0, track, lane_rect, None, 0, row);
-        if row.actions.hear_take.is_none() {
-            row.actions.hear_take = hear_upkeep;
-        }
+        draw_lane_contents(ui, 0, track, lane_rect, None, row);
     }
     lane_rect
 }
@@ -405,9 +393,7 @@ pub(super) fn draw_track_lane(
         {
             row.actions.frozen_refused = Some(i);
         }
-        let (found, _) =
-            draw_lane_contents(ui, i, track, lane_rect, None, shown_take_rows(track), row);
-        track.view.take_rows = found;
+        draw_lane_contents(ui, i, track, lane_rect, None, row);
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
         return lane_rect;
     }
@@ -434,44 +420,11 @@ pub(super) fn draw_track_lane(
         lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
         lane_drag_continue(ui, i, track, lane_rect, &lane_response, &ids, row);
     }
-    let (row_dragged, row_gain) = super::lane_gestures::take_row_gestures(
-        ui,
-        i,
-        track,
-        lane_rect,
-        shown_take_rows(track),
-        row,
-    );
     let gain_active = ui
         .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
         .flatten()
-        .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary))
-        .or(row_gain);
-    let (found, hear_upkeep) = draw_lane_contents(
-        ui,
-        i,
-        track,
-        lane_rect,
-        gain_active,
-        shown_take_rows(track),
-        row,
-    );
-    // The rows must not jump under a pointer that is dragging a clip, an edge or a fade, on the
-    // lane or in a row (a trim can shrink an overlap until its own row is gone). The heard
-    // take's ids follow the rows only then too: a drag hides its clip from them.
-    if !(lane_response.dragged() || row_dragged || row.dragging.is_some() || row.set_drag.is_some())
-    {
-        // A folded track with no take row and nothing else to fold shows no triangle: the
-        // next take would vanish into it.
-        let members = row.fold_members.get(&track.id).copied().unwrap_or(0);
-        if track.folded && found == 0 && members == track.view.take_rows {
-            row.actions.unfold.push(track.id);
-        }
-        track.view.take_rows = found;
-        if row.actions.hear_take.is_none() {
-            row.actions.hear_take = hear_upkeep;
-        }
-    }
+        .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary));
+    draw_lane_contents(ui, i, track, lane_rect, gain_active, row);
     if edits {
         super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
     } else {
@@ -480,28 +433,16 @@ pub(super) fn draw_track_lane(
     lane_rect
 }
 
-/// How many take rows the track's layout row holds under its lane: none while folded.
-fn shown_take_rows(track: &Track) -> usize {
-    if track.folded {
-        0
-    } else {
-        track.view.take_rows
-    }
-}
-
 /// The lane's painted content: its clips (a dragged one hidden in its old
-/// spot), the first `takes_shown` take rows under it, a live take in progress, and the drop
-/// highlight/landing preview. Returns how many take rows the lane's clips need, and the heard
-/// take's upkeep (`take_row_header::draw_take_row_headers`).
+/// spot), a live take in progress, and the drop highlight/landing preview.
 fn draw_lane_contents(
     ui: &mut egui::Ui,
     i: usize,
     track: &Track,
     lane_rect: egui::Rect,
     gain_active: Option<u64>,
-    takes_shown: usize,
     row: &mut RowCtx<'_>,
-) -> (usize, Option<Option<crate::app_state::HeardTake>>) {
+) {
     // Hide a dragged instance in its old spot; the landing
     // preview under the cursor is the one shadow.
     let dragging_this_instance = match row.dragging.as_ref() {
@@ -657,7 +598,6 @@ fn draw_lane_contents(
         mix_rate: row.mix_rate,
         waiting: row.libs.waiting,
         pointer_pos: row.pointer_pos,
-        take_range: row.take_range,
     };
     draw_lane(
         ui.painter(),
@@ -678,32 +618,6 @@ fn draw_lane_contents(
         row.visuals,
         track.is_frozen() || pattern_wins,
     );
-    let sample_ids: Vec<u64> = lane_sample_instances.iter().map(|c| c.sample_id).collect();
-    let takes = crate::clip_mix::take_rows(&resolved_clips, &sample_ids);
-    let hear_upkeep = super::take_row_header::draw_take_row_headers(
-        ui,
-        i,
-        track,
-        lane_rect,
-        (&takes, takes_shown),
-        &clips,
-        row,
-    );
-    if takes_shown > 0 {
-        let standard = row.layout_config.standard_height;
-        super::lane_draw::draw_take_rows(
-            ui.painter(),
-            egui::Rect::from_min_size(
-                lane_rect.left_bottom(),
-                egui::vec2(lane_rect.width(), standard),
-            ),
-            row.view,
-            (!row.visual(track.id).tinted()).then_some(row.visuals.extreme_bg_color),
-            &takes,
-            takes_shown,
-            &clips,
-        );
-    }
     // A Groovebox with no MIDI plays its pattern through the song: drawn as a faint clip,
     // loop points at each pass; not in the model, so nothing to click.
     if let Some((_, pattern)) = row.song_patterns.iter().find(|(id, _)| *id == track.id) {
@@ -832,7 +746,6 @@ fn draw_lane_contents(
         );
         crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
-    (takes.rows.len(), hear_upkeep)
 }
 
 /// The growing box of a running take on its lane: from `start_beat` to

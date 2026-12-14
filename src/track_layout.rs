@@ -75,16 +75,9 @@ pub(crate) trait LayoutNode: HierarchyNode {
     fn folded(&self) -> bool;
     /// The height a folded track's descendant goes back to on unfold.
     fn height_before_fold(&self) -> Option<TrackHeight>;
-    /// The take rows the track shows under its lane (cached by the lane's last draw).
-    fn take_rows(&self) -> usize {
-        0
-    }
 }
 
 impl LayoutNode for crate::Track {
-    fn take_rows(&self) -> usize {
-        self.view.take_rows
-    }
     fn height(&self) -> TrackHeight {
         self.height
     }
@@ -106,11 +99,7 @@ pub(crate) struct RowLayout {
     /// differ from the track's own: folded away, or following its parent.
     pub(crate) state: HeightState,
     pub(crate) y: f32,
-    /// The row's height, take rows included.
     pub(crate) height: f32,
-    /// The part of `height` the take rows under the lane take (0 when folded, Collapsed
-    /// or without any); the lane is the rest.
-    pub(crate) takes_height: f32,
     /// The rows a press selects this track over: the drawn row, or for a
     /// Collapsed line a band at least the config's click height, centred
     /// on it (plan 2.5).
@@ -293,15 +282,7 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
             let multiple = nodes[height_source(nodes, index)]
                 .height()
                 .expanded_multiple;
-            let lane_height = height_px(state, multiple, config);
-            let takes_height = if node.folded()
-                || !matches!(state, HeightState::Standard | HeightState::Expanded)
-            {
-                0.0
-            } else {
-                node.take_rows() as f32 * config.standard_height
-            };
-            let height = lane_height + takes_height;
+            let height = height_px(state, multiple, config);
             let click = if state == HeightState::Collapsed {
                 let band = height.max(config.collapsed_click_height);
                 let centre = *y + height / 2.0;
@@ -315,7 +296,6 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
                 state,
                 y: *y,
                 height,
-                takes_height,
                 click,
             };
             if state != HeightState::Hidden {
@@ -496,8 +476,7 @@ pub(crate) fn fold_changes<T: LayoutNode>(nodes: &[T]) -> Vec<FoldChange> {
 
 /// How many of track `id`'s tracks its fold hides away: every descendant
 /// (a Group's members, a track's Linked Automation Tracks) that isn't
-/// Hidden, and its take rows. The count a folded header shows, and whether its fold control
-/// does anything at all.
+/// Hidden. The count a folded header shows, and whether its fold control does anything at all.
 pub(crate) fn fold_member_count<T: LayoutNode>(nodes: &[T], id: u64) -> usize {
     track_hierarchy::subtree(nodes, id)
         .into_iter()
@@ -509,10 +488,6 @@ pub(crate) fn fold_member_count<T: LayoutNode>(nodes: &[T], id: u64) -> usize {
                 .is_some_and(|i| effective_state(nodes, i) != HeightState::Hidden)
         })
         .count()
-        + nodes
-            .iter()
-            .find(|n| n.node_id() == id)
-            .map_or(0, |n| n.take_rows())
 }
 
 /// Whether Ctrl+0 (plan 2.5) changes anything: some track is folded or
@@ -535,8 +510,7 @@ pub(crate) fn repair_heights(
     let mut report = Vec::new();
     let empty: Vec<bool> = tracks
         .iter()
-        // Take rows are found by the first draw, so a track with clips may still hold some.
-        .map(|t| fold_member_count(tracks, t.id) == 0 && t.sample_instances.is_empty())
+        .map(|t| fold_member_count(tracks, t.id) == 0)
         .collect();
     for (track, empty) in tracks.iter_mut().zip(empty) {
         if track.folded && empty {
@@ -594,7 +568,6 @@ pub(crate) mod tests {
         height: TrackHeight,
         folded: bool,
         before_fold: Option<TrackHeight>,
-        takes: usize,
     }
 
     impl HierarchyNode for Row {
@@ -625,9 +598,6 @@ pub(crate) mod tests {
         fn height_before_fold(&self) -> Option<TrackHeight> {
             self.before_fold
         }
-        fn take_rows(&self) -> usize {
-            self.takes
-        }
     }
 
     fn row(id: u64, kind: TrackKind, parent: Option<u64>) -> Row {
@@ -639,7 +609,6 @@ pub(crate) mod tests {
             height: TrackHeight::STANDARD,
             folded: false,
             before_fold: None,
-            takes: 0,
         }
     }
 
@@ -1293,33 +1262,5 @@ pub(crate) mod tests {
         // Both start at their stack's top: neither band is cut at a midpoint to the other.
         assert_eq!(a.click, b.click);
         assert!(a.click.max - a.click.min >= config().collapsed_click_height - 0.01);
-    }
-
-    #[test]
-    fn take_rows_add_standard_heights_under_an_open_lane_only() {
-        let c = config();
-        // (state, folded, takes) -> (lane part, takes part)
-        let table = [
-            (Standard, false, 0, 38.0, 0.0),
-            (Standard, false, 2, 38.0, 76.0),
-            (Expanded, false, 2, 76.0, 76.0),
-            (Standard, true, 2, 38.0, 0.0),
-            (Collapsed, false, 2, c.collapsed_height, 0.0),
-        ];
-        for (state, folded, takes, lane, under) in table {
-            let mut rows = vec![
-                row(1, TrackKind::Sample, None),
-                row(2, TrackKind::Sample, None),
-            ];
-            rows[0].height = TrackHeight {
-                state,
-                expanded_multiple: None,
-            };
-            (rows[0].folded, rows[0].takes) = (folded, takes);
-            let layout = compute(&rows, &c);
-            let first = layout.rows()[0];
-            assert_eq!((first.height, first.takes_height), (lane + under, under));
-            assert_eq!(layout.rows()[1].y, first.height + c.track_spacing);
-        }
     }
 }

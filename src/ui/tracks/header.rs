@@ -1017,19 +1017,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             |action| row.actions.group_action = Some((action, group_targets)),
             freeze_menu_for(track),
             |action| row.actions.freeze_action = Some((freeze_targets, action)),
-            // Arm-mode/Record now moved to the left-click
-            // input dialog's own "Arm for recording"
-            // column; only the covered takes entry is left.
-            |ui| {
-                covered_takes_entry(
-                    ui,
-                    i,
-                    track,
-                    row.libs,
-                    (row.mix_rate, row.declick_clip_edges),
-                    &mut row.actions.remove_covered_takes,
-                )
-            },
+            |_ui| {},
         );
         name_response.on_hover_text(match &track.audio_input {
             Some(binding) => {
@@ -1146,14 +1134,6 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             freeze_menu_for(track),
             |action| row.actions.freeze_action = Some((freeze_targets, action)),
             |ui| {
-                covered_takes_entry(
-                    ui,
-                    i,
-                    track,
-                    row.libs,
-                    (row.mix_rate, row.declick_clip_edges),
-                    &mut row.actions.remove_covered_takes,
-                );
                 match track.kind {
                     crate::TrackKind::Instrument => {
                         ui.separator();

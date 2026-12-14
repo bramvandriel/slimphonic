@@ -31,8 +31,6 @@ pub(crate) struct ClipMenu {
     pub clip: ClipRef,
     pub pos: egui::Pos2,
     pub rect: egui::Rect,
-    /// Opened on a take row: the menu offers only Bring to front and Remove.
-    pub on_take_row: bool,
 }
 
 /// The menu of a right-click on an Automation lane's empty space (where
@@ -64,8 +62,6 @@ pub(super) struct CutAction {
     pub drop_shorter: bool,
     /// The cut-repeat modifier: cut on every grid line after the beat too.
     pub repeat: bool,
-    /// A take row's cut: only this clip, whatever else the beat is inside.
-    pub only: Option<crate::app_clips::SelectedClipInstance>,
 }
 
 /// Copies of the loaded clip to stamp on one lane: a click is one start, a Paint drag adds the
@@ -85,14 +81,6 @@ pub(super) struct TracksPaneActions {
     pub cut: Option<CutAction>,
     /// A right-button press in eraser mode landed on a lane: the clip selection ends.
     pub clear_clip_selection: bool,
-    /// A range drag on a take row or a plain click on a lane or row: the new
-    /// `TracksView::take_range` (`Some(None)` clears it).
-    pub take_range: Option<Option<(u64, f32, f32)>>,
-    /// A take row's speaker was clicked, or the lit row's clips changed or vanished: the new
-    /// `TracksView::heard_take` (`Some(None)` clears it).
-    pub hear_take: Option<Option<crate::app_state::HeardTake>>,
-    /// Folded tracks whose lane found no take row left and have nothing else to fold.
-    pub unfold: Vec<u64>,
     /// The eraser's hits this frame, in stroke order.
     pub eraser_hits: Vec<EraserHit>,
     /// A right-click on a placement opened its menu.
@@ -155,8 +143,6 @@ pub(super) struct TracksPaneActions {
     pub clip_resize_begun: bool,
     /// A frame of a clip edge trim: applied to the whole selection the clip belongs to.
     pub clip_trim: Option<crate::app_clips::ClipTrim>,
-    /// A frame of a take join drag: `(track index, the pick, its right edge, the beat)`.
-    pub take_join: Option<(usize, u64, bool, f32)>,
     /// A click-type fade gesture (double-click toggle, right-click reset) on the track
     /// with this id; applying it pushes its own undo step.
     pub fade_edit: Option<(u64, super::fade_handles::FadeEdit)>,
@@ -180,8 +166,6 @@ pub(super) struct TracksPaneActions {
     pub duplicate_set_to_create: Option<crate::app_clips::SelectedClipInstance>,
     pub change_instrument_action: Option<(usize, PickedInstrument)>,
     pub remove_track_idx: Option<usize>,
-    /// "Remove covered takes" on a track: its index and the fully covered clips' ids.
-    pub remove_covered_takes: Option<(usize, Vec<u64>)>,
     /// Uniquifying a committed rename needs every other track's name.
     pub rename_commit: Option<(usize, String)>,
     /// A Bus's "Clear incoming connections" touches every other track.
@@ -318,8 +302,7 @@ impl SlimphonicApp {
         {
             self.refuse_if_frozen(idx);
         }
-        let mut hit = self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat);
-        hit.retain(|s| cut.only.is_none_or(|only| only == *s));
+        let hit = self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat);
         let (grid, libs) = (self.snap_grid(), self.clip_libraries());
         let targets: Vec<_> = hit
             .into_iter()
@@ -353,9 +336,6 @@ impl SlimphonicApp {
     ) {
         let TracksPaneActions {
             clear_clip_selection,
-            take_range,
-            hear_take,
-            unfold,
             eraser_hits,
             clip_menu,
             point_menu_opened: _,
@@ -385,7 +365,6 @@ impl SlimphonicApp {
             automation_point_edit,
             clip_resize_begun,
             clip_trim,
-            take_join,
             fade_edit,
             fade_status,
             gain_edit,
@@ -396,7 +375,6 @@ impl SlimphonicApp {
             duplicate_set_to_create,
             change_instrument_action,
             remove_track_idx,
-            remove_covered_takes,
             rename_commit,
             clear_incoming_connections_for,
             connect_input_action,
@@ -537,9 +515,6 @@ impl SlimphonicApp {
         if let Some(idx) = remove_track_idx {
             let targets = self.menu_targets(idx);
             self.request_delete_tracks(&targets);
-        }
-        if let Some((idx, ids)) = remove_covered_takes {
-            self.remove_covered_takes(idx, &ids);
         }
         if let Some((idx, candidate)) = rename_commit {
             // A menu Rename renames the selection it was opened on; a
@@ -682,18 +657,6 @@ impl SlimphonicApp {
         if clear_clip_selection {
             self.clip_selection.clear();
         }
-        if let Some(range) = take_range {
-            self.tracks_view.take_range = range;
-        }
-        if let Some(heard) = hear_take {
-            self.tracks_view.heard_take = heard;
-        }
-        if !unfold.is_empty() {
-            for track in self.tracks.iter_mut().filter(|t| unfold.contains(&t.id)) {
-                track.folded = false;
-            }
-            self.sync_fold_heights();
-        }
         if eraser_suppressed {
             self.suppress_eraser();
         }
@@ -739,9 +702,6 @@ impl SlimphonicApp {
         }
         if let Some(trim) = clip_trim {
             self.trim_clips(trim);
-        }
-        if let Some((track_idx, pick, right, beat)) = take_join {
-            self.move_take_join(track_idx, pick, right, beat);
         }
         if let Some((track_id, edit)) = fade_edit {
             self.apply_sample_fade_edit(track_id, edit);
@@ -857,7 +817,7 @@ impl SlimphonicApp {
                         pick = Some(ClipMenuPick::Open);
                     }
                     // not a pill: menu entry
-                    if !menu.on_take_row && ui.button("Rename\u{2026}").clicked() {
+                    if ui.button("Rename\u{2026}").clicked() {
                         pick = Some(ClipMenuPick::Rename);
                     }
                     // Only a sample clip has a stacking order that sounds.
@@ -865,7 +825,7 @@ impl SlimphonicApp {
                     if menu.kind == ClipKind::Sample && ui.button("Bring to front").clicked() {
                         pick = Some(ClipMenuPick::BringToFront);
                     }
-                    if let Some((on, tempo, bars)) = stretch_state.filter(|_| !menu.on_take_row) {
+                    if let Some((on, tempo, bars)) = stretch_state {
                         ui.separator();
                         let toggle = ui
                             .add_enabled(
@@ -1048,20 +1008,6 @@ impl SlimphonicApp {
             return;
         }
         match payload {
-            // The copy keeps the take's song position, so the drop beat is not read.
-            DragPayload::TakeSpan {
-                from_track,
-                instance_id,
-                lo,
-                hi,
-            } => {
-                if self
-                    .copy_take_span(from_track, instance_id, lo, hi, idx)
-                    .is_some()
-                {
-                    self.focus_track(idx);
-                }
-            }
             // A Sample track gets a new placed clip at the drop position,
             // or replaces an existing clip's content if dropped on one.
             DragPayload::Wav(path) => {
