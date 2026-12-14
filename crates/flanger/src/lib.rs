@@ -569,9 +569,56 @@ pub fn tape_response(
     )
 }
 
-/// The one body of [`response`] and [`tape_response`]: Feedback `g` and polarity `s` given
-/// apart, so a comb without a loop can still have a negative wet.
-fn comb_response(
+/// What a comb does over the one tooth around `freq_hz` (a delay turns its phase once round in
+/// `sample_rate / delay_samples` Hz, while the Low cut and Bucket's low-pass hardly change):
+/// `(mean, lowest, highest)` of `|H|` (linear, [`response`]'s arguments), the mean as a power
+/// mean. A graph column holding many teeth draws these instead of sampling between them.
+pub fn tooth_envelope(
+    delay_samples: f32,
+    feedback: f32,
+    low_cut_hz: Option<f32>,
+    sample_rate: f32,
+    freq_hz: f32,
+    mix: f32,
+    style: Style,
+) -> (f32, f32, f32) {
+    let polarity = if feedback < 0.0 { -1.0 } else { 1.0 };
+    comb_envelope(
+        delay_samples,
+        (feedback, polarity),
+        low_cut_hz,
+        sample_rate,
+        freq_hz,
+        mix,
+        style,
+    )
+}
+
+/// [`tooth_envelope`] for Tape, as [`tape_response`] is [`response`] for it.
+pub fn tape_tooth_envelope(
+    delay_samples: f32,
+    negative: bool,
+    low_cut_hz: Option<f32>,
+    sample_rate: f32,
+    freq_hz: f32,
+    mix: f32,
+) -> (f32, f32, f32) {
+    let polarity = if negative { -1.0 } else { 1.0 };
+    comb_envelope(
+        delay_samples,
+        (0.0, polarity),
+        low_cut_hz,
+        sample_rate,
+        freq_hz,
+        mix,
+        Style::Clean,
+    )
+}
+
+/// The one body of the two envelopes. With `v = hp u` going round the circle `|v| = rho`:
+/// `|H| = gain |1 + b v| / |1 - g v|`, its extremes on the real axis and its power mean in
+/// closed form (the sum of the series' squared terms).
+fn comb_envelope(
     delay_samples: f32,
     (feedback, polarity): (f32, f32),
     low_cut_hz: Option<f32>,
@@ -579,9 +626,38 @@ fn comb_response(
     freq_hz: f32,
     mix: f32,
     style: Style,
-) -> f32 {
+) -> (f32, f32, f32) {
     let w = std::f64::consts::TAU * f64::from(freq_hz) / f64::from(sample_rate);
-    let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+    let (re, im) = hp_response(delay_samples, low_cut_hz, sample_rate, w, style);
+    let rho = re.hypot(im);
+    let (g, s) = (f64::from(feedback), f64::from(polarity));
+    let b = f64::from(mix) * (g + s) - g;
+    let gain = f64::from(level_gain(feedback, polarity, mix));
+    let mean =
+        ((1.0 + b * b * rho * rho + 2.0 * b * g * rho * rho) / (1.0 - g * g * rho * rho)).sqrt();
+    let at_one = (1.0 + b * rho).abs() / (1.0 - g * rho).abs();
+    let at_minus_one = (1.0 - b * rho).abs() / (1.0 + g * rho).abs();
+    let (lowest, highest) = (at_one.min(at_minus_one), at_one.max(at_minus_one));
+    (
+        (gain * mean) as f32,
+        (gain * lowest) as f32,
+        (gain * highest) as f32,
+    )
+}
+
+fn complex_mul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+}
+
+/// The Low cut's and (Bucket) the low-pass's complex response at `w` rad/sample.
+fn hp_response(
+    delay_samples: f32,
+    low_cut_hz: Option<f32>,
+    sample_rate: f32,
+    w: f64,
+    style: Style,
+) -> (f64, f64) {
+    let mul = complex_mul;
     // A section's complex response at `w`.
     let (z1, z2) = ((w.cos(), -w.sin()), ((2.0 * w).cos(), -(2.0 * w).sin()));
     let section = |c: BiquadCoeffs| {
@@ -594,13 +670,28 @@ fn comb_response(
     let hp = low_cut_hz.map_or((1.0, 0.0), |fc| {
         section(BiquadCoeffs::first_order(true, fc, sample_rate))
     });
-    let hp = match style {
+    match style {
         Style::Clean => hp,
         Style::Bucket => mul(hp, section(bucket_lowpass(delay_samples, sample_rate))),
-    };
+    }
+}
+
+/// The one body of [`response`] and [`tape_response`]: Feedback `g` and polarity `s` given
+/// apart, so a comb without a loop can still have a negative wet.
+fn comb_response(
+    delay_samples: f32,
+    (feedback, polarity): (f32, f32),
+    low_cut_hz: Option<f32>,
+    sample_rate: f32,
+    freq_hz: f32,
+    mix: f32,
+    style: Style,
+) -> f32 {
+    let w = std::f64::consts::TAU * f64::from(freq_hz) / f64::from(sample_rate);
+    let hp = hp_response(delay_samples, low_cut_hz, sample_rate, w, style);
     // hp * u, with u = e^(-j w D).
     let u = (-w * f64::from(delay_samples)).sin_cos();
-    let hu = mul(hp, (u.1, u.0));
+    let hu = complex_mul(hp, (u.1, u.0));
     let g = f64::from(feedback);
     let s = f64::from(polarity);
     let b = f64::from(mix) * (g + s) - g;

@@ -13,15 +13,13 @@ use crate::effects::find_control as find;
 
 use super::chorus_ui::{rate_face_row, rate_look};
 use super::effects_ui::face_with_knobs;
-use super::flanger_ui::{
-    curve_point, feedback_y, handle_edit, live_sweep, GRAPH_RATE, PIXELS_PER_POINT,
-};
+use super::flanger_ui::{feedback_y, handle_edit, live_sweep, GRAPH_RATE};
 use super::panel_probe::{probe_controls_from, PerScale};
-use super::parametric_eq_ui::{freq_to_x, x_to_freq};
+use super::parametric_eq_ui::freq_to_x;
 use super::sweep_panel::{Placed, SweepHelp, SweepPanel, ENV_RELEASE_FORMAT};
 use super::widgets::{
-    knob_column, knob_control_ui_value_in_centre, large_param_knob_in, response_graph, KnobFormat,
-    KnobSize, PERCENT_FORMAT,
+    knob_column, knob_control_ui_value_in_centre, large_param_knob_in, response_graph, sampled,
+    KnobFormat, KnobSize, PERCENT_FORMAT,
 };
 use crate::texts;
 
@@ -54,25 +52,9 @@ const CENTRE_FORMAT: KnobFormat = KnobFormat::LogRaw {
 /// The Stages knob's steps: index `i` is `2 (i + 1)` stages.
 const STAGE_LABELS: [&str; 6] = ["2", "4", "6", "8", "10", "12"];
 
-/// The curve of |H| at `live_hz`: a point per `PIXELS_PER_POINT` in log frequency.
-fn graph_points(
-    live_hz: f32,
-    stages: usize,
-    feedback: f32,
-    mix: f32,
-    rect: egui::Rect,
-) -> Vec<egui::Pos2> {
-    let steps = (rect.width() / PIXELS_PER_POINT).max(2.0) as usize;
-    (0..=steps)
-        .map(|i| {
-            let f = x_to_freq(rect.left() + rect.width() * i as f32 / steps as f32, rect);
-            curve_point(
-                rect,
-                f,
-                phaser::response(live_hz, stages, feedback, GRAPH_RATE, f, mix),
-            )
-        })
-        .collect()
+/// |H| (linear) at a frequency for a sweep at `live_hz`: the graph samples it.
+fn response_at(live_hz: f32, stages: usize, feedback: f32, mix: f32) -> impl Fn(f32) -> f32 {
+    move |f| phaser::response(live_hz, stages, feedback, GRAPH_RATE, f, mix)
 }
 
 /// The handle: Centre across, Feedback up and down (0 at the middle).
@@ -111,15 +93,12 @@ fn draw_graph(
         size,
         texts::text(GRAPH_HELP),
         |rect| handle_pos(centre, feedback, rect),
-        |rect| {
-            graph_points(
-                live_hz.unwrap_or(centre.value.get()),
-                2 * (stages.value.get().round() as usize + 1),
-                feedback.value.get() / 100.0,
-                mix.value.get() / 100.0,
-                rect,
-            )
-        },
+        sampled(response_at(
+            live_hz.unwrap_or(centre.value.get()),
+            2 * (stages.value.get().round() as usize + 1),
+            feedback.value.get() / 100.0,
+            mix.value.get() / 100.0,
+        )),
         handle_edit(centre, |hz| hz, feedback),
     );
 }

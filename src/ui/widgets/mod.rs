@@ -73,6 +73,8 @@ mod pill_scrollbar;
 mod popups;
 mod rate_control;
 mod response_graph;
+#[cfg(test)]
+mod response_graph_tests;
 mod select_box;
 mod shortcuts;
 #[cfg(test)]
@@ -112,7 +114,9 @@ pub(crate) use piano_keys::*;
 pub(crate) use pill_scrollbar::*;
 pub(crate) use popups::*;
 pub(crate) use rate_control::*;
-pub(crate) use response_graph::{response_graph, GraphEdit};
+#[cfg(test)]
+pub(crate) use response_graph::response_columns;
+pub(crate) use response_graph::{blend, response_graph, sampled, GraphEdit, Spread};
 pub(crate) use select_box::*;
 pub(crate) use shortcuts::*;
 pub(crate) use smooth_curve::smooth_through;

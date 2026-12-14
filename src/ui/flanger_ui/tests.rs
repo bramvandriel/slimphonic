@@ -7,7 +7,9 @@ use crate::ui::panel_probe::{
     drag_through_undo, find_text, graph_frame, painted_shapes, painted_texts, probe_effect_slot,
     secondary_click, shape_colours, walk,
 };
+use crate::ui::parametric_eq_ui::x_to_freq;
 use crate::ui::sweep_panel::GRAPH_HEIGHT;
+use crate::ui::widgets::response_columns;
 
 const GRAPH_WIDTH: f32 = 300.0;
 
@@ -128,14 +130,8 @@ fn a_negative_delay_draws_the_curve_of_its_magnitude() {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
     for feedback in [0.5, -0.5] {
         let at = |delay| {
-            graph_points(
-                delay,
-                feedback,
-                None,
-                (1.0, flanger::Style::Clean),
-                false,
-                rect,
-            )
+            let column = column_at(delay, feedback, None, (1.0, flanger::Style::Clean), false);
+            response_columns(rect, column)
         };
         assert_eq!(at(-2.0), at(2.0));
     }
@@ -145,14 +141,8 @@ fn a_negative_delay_draws_the_curve_of_its_magnitude() {
 fn tapes_curve_ignores_feedbacks_amount_and_keeps_its_sign() {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT));
     let at = |feedback, tape| {
-        graph_points(
-            2.0,
-            feedback,
-            None,
-            (1.0, flanger::Style::Clean),
-            tape,
-            rect,
-        )
+        let column = column_at(2.0, feedback, None, (1.0, flanger::Style::Clean), tape);
+        response_columns(rect, column)
     };
     assert_eq!(at(0.9, true), at(0.1, true), "no loop gain in Tape");
     assert_ne!(at(0.5, true), at(-0.5, true), "the polarity is kept");
@@ -160,9 +150,75 @@ fn tapes_curve_ignores_feedbacks_amount_and_keeps_its_sign() {
     // With the Low cut on, the wet ahead of the dry is another curve than the wet behind it.
     let low_cut = |delay| {
         let style = (1.0, flanger::Style::Clean);
-        graph_points(delay, 0.5, Some(1000.0), style, true, rect)
+        response_columns(rect, column_at(delay, 0.5, Some(1000.0), style, true))
     };
     assert_ne!(low_cut(2.0), low_cut(-2.0));
+}
+
+#[test]
+fn past_half_a_tooth_per_column_the_graph_stays_put_as_the_delay_creeps() {
+    let size = egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let db = |y: f32| (rect.bottom() - y) / rect.height() * 72.0 - 36.0;
+    let (base, style) = (20.0, (1.0, flanger::Style::Clean));
+    for feedback in [0.5, 0.9] {
+        let columns =
+            |delay| response_columns(rect, column_at(delay, feedback, None, style, false));
+        let still = columns(base);
+        // Columns that stay in the envelope for every step below (the largest moves the teeth by
+        // 2.5 %): 0.55 teeth at the base delay.
+        let settled = |i: usize| {
+            let (lo, hi) = (
+                x_to_freq(still.line[i].x - 1.0, rect),
+                x_to_freq(still.line[i].x + 1.0, rect),
+            );
+            (hi - lo) * base / 1000.0 >= 0.55
+        };
+        for step in [0.01, 0.05, 0.1, 0.5] {
+            let moved = columns(base + step);
+            for i in (0..still.line.len()).filter(|i| settled(*i)) {
+                for (a, b) in [
+                    (&still.line, &moved.line),
+                    (&still.lowest, &moved.lowest),
+                    (&still.highest, &moved.highest),
+                ] {
+                    let shift = (db(a[i].y) - db(b[i].y)).abs();
+                    assert!(
+                        shift <= 0.5,
+                        "{feedback} {step}: column {i} moved {shift} dB"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_column_is_sampled_at_a_quarter_tooth_and_the_envelope_at_half_a_tooth() {
+    let (delay_ms, feedback, mix) = (20.0, 0.5, 1.0);
+    let style = (mix, flanger::Style::Clean);
+    let column = column_at(delay_ms, feedback, None, style, false);
+    // The teeth are 50 Hz apart.
+    let (lo, quarter, half) = (1000.0, 1012.5, 1025.0);
+    assert_eq!(
+        column(lo, quarter),
+        sampled(response_at(delay_ms, feedback, None, style, false))(lo, quarter)
+    );
+    let (mean, lowest, highest) = flanger::tooth_envelope(
+        delay_ms * GRAPH_RATE / 1000.0,
+        feedback,
+        None,
+        GRAPH_RATE,
+        (lo * half).sqrt(),
+        mix,
+        flanger::Style::Clean,
+    );
+    let want = Spread {
+        mean,
+        lowest,
+        highest,
+    };
+    assert_eq!(column(lo, half), want);
 }
 
 #[test]

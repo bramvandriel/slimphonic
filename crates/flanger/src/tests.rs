@@ -864,3 +864,50 @@ fn a_style_switch_does_not_click() {
         );
     }
 }
+
+#[test]
+fn the_tooth_envelope_matches_a_brute_force_scan_of_one_tooth() {
+    // (Feedback, Mix, Low cut, Style; None is Tape), at 960 samples (a 50 Hz tooth).
+    let rows: [(f32, f32, Option<f32>, Option<Style>); 9] = [
+        (0.5, 1.0, None, Some(Style::Clean)),
+        (-0.5, 1.0, None, Some(Style::Clean)),
+        (0.9, 0.5, None, Some(Style::Clean)),
+        (-0.9, 0.5, Some(3000.0), Some(Style::Clean)),
+        (0.9, 1.0, Some(3000.0), Some(Style::Clean)),
+        (-0.9, 1.0, Some(3000.0), Some(Style::Bucket)),
+        (0.5, 0.5, None, Some(Style::Bucket)),
+        (0.3, 1.0, Some(3000.0), None),
+        (-0.3, 0.5, None, None),
+    ];
+    let (delay, freq, count) = (960.0, 3000.0, 4000);
+    let tooth = SR / delay;
+    for (feedback, mix, low_cut, style) in rows {
+        let at = |f| match style {
+            Some(style) => response(delay, feedback, low_cut, SR, f, mix, style),
+            None => tape_response(delay, feedback < 0.0, low_cut, SR, f, mix),
+        };
+        let (mut power, mut lowest, mut highest) = (0.0_f64, f64::MAX, 0.0_f64);
+        for i in 0..count {
+            let h = f64::from(at(freq - tooth / 2.0 + tooth * i as f32 / count as f32));
+            power += h * h / count as f64;
+            lowest = lowest.min(h);
+            highest = highest.max(h);
+        }
+        let (m, lo, hi) = match style {
+            Some(style) => tooth_envelope(delay, feedback, low_cut, SR, freq, mix, style),
+            None => tape_tooth_envelope(delay, feedback < 0.0, low_cut, SR, freq, mix),
+        };
+        let mut pairs = vec![(power.sqrt(), m), (highest, hi)];
+        // A notch's exact depth is not what a scan lands on: only the ones that are not deep.
+        if f64::from(lo) > 0.05 * highest {
+            pairs.push((lowest, lo));
+        }
+        for (brute, formula) in pairs {
+            let diff = db(brute) - db(f64::from(formula));
+            assert!(
+                diff.abs() < 0.1,
+                "{feedback} {mix} {low_cut:?} {style:?}: {diff:.3} dB"
+            );
+        }
+    }
+}

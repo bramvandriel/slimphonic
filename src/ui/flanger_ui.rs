@@ -14,11 +14,11 @@ use crate::effects::find_control as find;
 use super::chorus_ui::{rate_face_row, rate_look};
 use super::effects_ui::face_with_knobs;
 use super::panel_probe::{probe_controls_from, PerScale};
-use super::parametric_eq_ui::{freq_to_x, x_to_freq};
+use super::parametric_eq_ui::freq_to_x;
 use super::sweep_panel::{Placed, SweepHelp, SweepPanel, ENV_RELEASE_FORMAT};
 use super::widgets::{
-    button_pill, large_param_knob_in, pill_width_tight, response_graph, GraphEdit, KnobFormat,
-    KnobSize, PERCENT_FORMAT,
+    blend, button_pill, large_param_knob_in, pill_width_tight, response_graph, sampled, GraphEdit,
+    KnobFormat, KnobSize, Spread, PERCENT_FORMAT,
 };
 use crate::effects;
 use crate::parameters::apply_user_edit;
@@ -59,17 +59,9 @@ const LOW_CUT_FORMAT: KnobFormat = KnobFormat::FrequencyOff {
     off_below: flanger::LOW_CUT_RANGE_HZ.0,
 };
 
-/// The graph's fixed vertical range in dB.
-const GRAPH_DB: f32 = 36.0;
 /// The picture's own rate (the Phaser's too): the notches stand at `500 / delay_ms` Hz whatever
 /// the real rate is.
 pub(super) const GRAPH_RATE: f32 = 48_000.0;
-/// One curve point per this many pixels, and the most notch points added to them.
-pub(super) const PIXELS_PER_POINT: f32 = 2.0;
-const MAX_NOTCH_POINTS: usize = 64;
-/// The most notch candidates looked at (those under the axis are skipped): a bound, so a
-/// delay that makes the series run away can never spin.
-const NOTCH_SEARCH: usize = 1024;
 
 /// The comb's first notch for a delay of `delay_ms`, in Hz: (2n+1)fs/2D at n = 0, which is where
 /// the handle sits: the first notch, a peak below zero Feedback.
@@ -77,73 +69,100 @@ fn first_notch_hz(delay_ms: f32) -> f32 {
     500.0 / delay_ms
 }
 
-/// The curve of |H| in dB at `delay_ms`: a point per `PIXELS_PER_POINT` in log frequency plus the
-/// exact notch frequencies (g >= 0 at (2n+1)fs/2D, g < 0 at n fs/D), so each notch is drawn at its
-/// true depth.
-fn graph_points(
+/// |H| (linear) at a frequency for a delay of `delay_ms`: the graph samples it.
+fn response_at(
     delay_ms: f32,
     feedback: f32,
     low_cut_hz: Option<f32>,
     (mix, style): (f32, flanger::Style),
     tape: bool,
-    rect: egui::Rect,
-) -> Vec<egui::Pos2> {
-    // The readout is signed in Tape (the wet ahead of the dry): the notch spacing takes its
-    // magnitude, Tape's response its sign, since the Low cut's phase makes -D another curve.
+) -> impl Fn(f32) -> f32 {
+    // The readout is signed in Tape (the wet ahead of the dry): Tape's response takes the sign,
+    // since the Low cut's phase makes -D another curve; the other Styles its magnitude.
     let signed_samples = delay_ms * GRAPH_RATE / 1000.0;
-    let delay_ms = delay_ms.abs();
-    let (lo, hi) = (
-        super::parametric_eq_ui::FREQ_MIN_HZ,
-        super::parametric_eq_ui::FREQ_MAX_HZ,
-    );
-    let steps = (rect.width() / PIXELS_PER_POINT).max(2.0) as usize;
-    let mut freqs: Vec<f32> = (0..=steps)
-        .map(|i| x_to_freq(rect.left() + rect.width() * i as f32 / steps as f32, rect))
-        .collect();
-    let spacing = 1000.0 / delay_ms;
-    let (first, step) = if feedback >= 0.0 {
-        (spacing / 2.0, spacing)
-    } else {
-        (spacing, spacing)
-    };
-    freqs.extend(
-        (0..NOTCH_SEARCH)
-            .map(|n| first + n as f32 * step)
-            .skip_while(|f| *f < lo)
-            .take_while(|f| *f <= hi)
-            .take(MAX_NOTCH_POINTS),
-    );
-    freqs.sort_by(f32::total_cmp);
-    let delay_samples = delay_ms * GRAPH_RATE / 1000.0;
-    freqs
-        .into_iter()
-        .map(|f| {
-            // Tape has no loop: only Feedback's sign is heard, as the wet's polarity.
-            let h = if tape {
-                let negative = feedback < 0.0;
-                flanger::tape_response(signed_samples, negative, low_cut_hz, GRAPH_RATE, f, mix)
-            } else {
-                flanger::response(
-                    delay_samples,
-                    feedback,
-                    low_cut_hz,
-                    GRAPH_RATE,
-                    f,
-                    mix,
-                    style,
-                )
-            };
-            curve_point(rect, f, h)
-        })
-        .collect()
+    let delay_samples = signed_samples.abs();
+    move |f| {
+        // Tape has no loop: only Feedback's sign is heard, as the wet's polarity.
+        if tape {
+            let negative = feedback < 0.0;
+            flanger::tape_response(signed_samples, negative, low_cut_hz, GRAPH_RATE, f, mix)
+        } else {
+            flanger::response(
+                delay_samples,
+                feedback,
+                low_cut_hz,
+                GRAPH_RATE,
+                f,
+                mix,
+                style,
+            )
+        }
+    }
 }
 
-/// The graph's point for magnitude `h` (linear) at `f` Hz, on the fixed -36..+36 dB axis; the
-/// Phaser's graph draws through it too.
-pub(super) fn curve_point(rect: egui::Rect, f: f32, h: f32) -> egui::Pos2 {
-    let db = 20.0 * h.max(1e-6).log10();
-    let t = (db.clamp(-GRAPH_DB, GRAPH_DB) + GRAPH_DB) / (2.0 * GRAPH_DB);
-    egui::pos2(freq_to_x(f, rect), rect.bottom() - t * rect.height())
+/// A column narrower than this many teeth is sampled: its teeth are resolved and the true curve
+/// shows.
+const RESOLVED_TEETH: f32 = 0.25;
+/// From this many teeth per column on only the closed-form envelope is drawn: two columns per tooth
+/// is the least that still draws one, and eight samples cannot hold a column of more.
+const ENVELOPE_TEETH: f32 = 0.5;
+
+/// The graph's `Spread` of the column from `lo` to `hi` Hz: sampled while its teeth are resolved,
+/// the comb's exact envelope past `ENVELOPE_TEETH`, a blend (in dB) between.
+fn column_at(
+    delay_ms: f32,
+    feedback: f32,
+    low_cut_hz: Option<f32>,
+    (mix, style): (f32, flanger::Style),
+    tape: bool,
+) -> impl Fn(f32, f32) -> Spread {
+    let samples = sampled(response_at(
+        delay_ms,
+        feedback,
+        low_cut_hz,
+        (mix, style),
+        tape,
+    ));
+    let delay_samples = delay_ms.abs() * GRAPH_RATE / 1000.0;
+    let envelope = move |lo: f32, hi: f32| {
+        let f = (lo * hi).sqrt();
+        let (mean, lowest, highest) = if tape {
+            flanger::tape_tooth_envelope(
+                delay_samples,
+                feedback < 0.0,
+                low_cut_hz,
+                GRAPH_RATE,
+                f,
+                mix,
+            )
+        } else {
+            flanger::tooth_envelope(
+                delay_samples,
+                feedback,
+                low_cut_hz,
+                GRAPH_RATE,
+                f,
+                mix,
+                style,
+            )
+        };
+        Spread {
+            mean,
+            lowest,
+            highest,
+        }
+    };
+    let spacing = 1000.0 / delay_ms.abs();
+    move |lo, hi| {
+        let t = ((hi - lo) / spacing - RESOLVED_TEETH) / (ENVELOPE_TEETH - RESOLVED_TEETH);
+        if t <= 0.0 {
+            samples(lo, hi)
+        } else if t >= 1.0 {
+            envelope(lo, hi)
+        } else {
+            blend(samples(lo, hi), envelope(lo, hi), t)
+        }
+    }
 }
 
 /// The handle: first notch of Delay across, Feedback up and down (0 at the middle).
@@ -233,16 +252,13 @@ fn draw_graph(
         size,
         texts::text(GRAPH_HELP),
         |rect| handle_pos(delay, feedback, rect),
-        |rect| {
-            graph_points(
-                live_ms.unwrap_or(delay.value.get()),
-                feedback.value.get() / 100.0,
-                low_cut_hz,
-                (mix.value.get() / 100.0, style),
-                tape,
-                rect,
-            )
-        },
+        column_at(
+            live_ms.unwrap_or(delay.value.get()),
+            feedback.value.get() / 100.0,
+            low_cut_hz,
+            (mix.value.get() / 100.0, style),
+            tape,
+        ),
         edit,
     );
 }

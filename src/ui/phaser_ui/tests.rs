@@ -5,9 +5,11 @@
 use super::*;
 use crate::ui::panel_probe::{
     drag_through_undo, find_text, graph_frame, painted_shapes, painted_texts, probe_effect_slot,
-    secondary_click,
+    secondary_click, walk,
 };
+use crate::ui::parametric_eq_ui::x_to_freq;
 use crate::ui::sweep_panel::GRAPH_HEIGHT;
+use crate::ui::widgets::response_columns;
 
 const GRAPH_WIDTH: f32 = 300.0;
 
@@ -26,7 +28,8 @@ fn value(c: &[effects::EffectControl], name: &str) -> f32 {
 /// The deepest notch below 1 kHz of the curve at `live_hz` (4 stages, Feedback 0.35), in Hz.
 fn first_notch_hz(live_hz: f32) -> f32 {
     let rect = graph_rect();
-    graph_points(live_hz, 4, 0.35, 1.0, rect)
+    response_columns(rect, sampled(response_at(live_hz, 4, 0.35, 1.0)))
+        .line
         .into_iter()
         .map(|p| (x_to_freq(p.x, rect), p.y))
         .filter(|(f, _)| *f < 1000.0)
@@ -87,6 +90,33 @@ fn centre_feedback_and_stages_share_one_row_and_stages_shows_its_count_in_the_kn
             (centre.center().y - other.center().y).abs() < 0.5,
             "one row"
         );
+    }
+    // The three knobs are drawn by two different calls: their discs must agree too, each under
+    // its own label.
+    let mut discs = Vec::new();
+    for s in &shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Circle(c) = shape {
+                if c.fill == egui::Color32::BLACK && c.radius > KnobSize::L.px() / 4.0 {
+                    discs.push((c.center, c.radius));
+                }
+            }
+        });
+    }
+    let under = |label: egui::Rect| {
+        let [disc] = discs
+            .iter()
+            .filter(|(at, _)| (at.x - label.center().x).abs() < 1.0 && at.y > label.bottom())
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("one disc under {label:?} in {discs:?}");
+        };
+        *disc
+    };
+    let [first, second, third] = [centre, feedback, stages].map(under);
+    for other in [second, third] {
+        assert!((first.0.y - other.0.y).abs() < 0.5, "one disc row");
+        assert!((first.1 - other.1).abs() < 0.01, "one disc radius");
     }
     // The count is written in the knob: under the label, on its column's centre line, and the
     // widest one ("12") fits clear of the pointer's start.

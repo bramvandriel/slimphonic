@@ -1236,8 +1236,11 @@ cut tapers are declared in `tapered_knob_format`.
 `ui/flanger_ui.rs` (`BundledEffectKind::Flanger`, no tap): two columns. **Flanger** (left): the
 Style pills Clean, Bucket and Tape across the pane (`style_pills`, three equal pills), the live comb
 graph exactly as wide as the pane's inner width (three large-knob columns; |H| in dB, fixed
--36..+36, on the EQ's log frequency axis and grid; the curve is `flanger::response`, sampled every
-2 px plus the exact notch frequencies, at most 64; Bucket's low-pass shows; Tape draws `flanger::tape_response`, the
+-36..+36, on the EQ's log frequency axis and grid; the curve is `flanger::response`, one column per
+2 px, each drawing the power mean of eight samples as the line and a faint band (`widgets::response_graph`, alpha 0.18) from
+its lowest to its highest sample; a column holding half a tooth or more of the comb (`ENVELOPE_TEETH`) draws the comb's
+exact envelope instead, `flanger::tooth_envelope` (mean, lowest, highest over one tooth), blended in over the quarter tooth before
+(`RESOLVED_TEETH`), so the picture does not flicker as the sweep moves; Bucket's low-pass shows; Tape draws `flanger::tape_response`, the
 comb with no loop gain and only Feedback's sign as the wet's polarity: a drawing shows only what is heard), then Delay (log, 0.1 to 15 ms), Feedback and Low cut (log, the lowest position reads Off) as
 one row of three large knobs, each column as wide as the widest of the three labels needs (so
 "Feedback" stays on one line) and the graph as wide as the three. The curve follows the delay the plugin reports through
@@ -1262,7 +1265,7 @@ every Style and fixed (`measure_panel_size`); the tapers are in `tapered_knob_fo
 at the same width (`ui/sweep_panel.rs`'s `SweepPanel`, one layout the two panels are given their
 words and cells for). **Phaser** (left): the Clean / Vintage Style pills, the response graph
 (`widgets::response_graph`, the curve `phaser::response` at the Mix control's value with the level
-gain, sampled every 2 px) as wide as the pane, at the frequency the plugin reports through
+gain, drawn like the Flanger's: a line and a faint band per 2 px column from eight samples) as wide as the pane, at the frequency the plugin reports through
 `com.slimphonic.sweep` (`PluginReadouts::sweep`, Hz here), Centre while it sleeps, is bypassed or
 sandboxed, and under it one row of three large knobs: Centre (log), Feedback and Stages (stepped
 2 to 12, the stage count in the knob's centre, `knob_control_ui_value_in_centre`).
