@@ -2381,8 +2381,9 @@ pub(crate) fn adsr_cluster_format(slot: usize) -> Option<KnobFormat> {
     matches!(slot, 0 | 2 | 3 | 6).then_some(KnobFormat::SecondsFromMs)
 }
 
-/// Which words `draw_adsr_knob_cluster` labels its slots with; `Short`
-/// for TriadicSynth's dense three-cluster layout.
+/// Which words `draw_adsr_knob_cluster` labels its slots with: `Full` for the Sampler, `Short`
+/// (lower case, like every non-heading label there) for the Triadic Synth's Osc rows, the Drum
+/// Kit and the Groovebox.
 #[derive(Clone, Copy)]
 pub(crate) enum AdsrLabels {
     Full,
@@ -2394,11 +2395,6 @@ impl AdsrLabels {
     fn words(self) -> [&'static str; 5] {
         match self {
             AdsrLabels::Full => ["Attack", "Hold", "Decay", "Sustain", "Release"],
-            // Lower case: `Short` is TriadicSynth's own dense layout only
-            // (confirmed by grep — no other `draw_adsr_knob_cluster` caller
-            // passes it), where the user asked for every non-heading label
-            // lower-cased; `Full` (Sampler, the generic fallback panel)
-            // is untouched.
             AdsrLabels::Short => ["atk", "hold", "dec", "sus", "rel"],
         }
     }
@@ -2411,16 +2407,16 @@ pub(crate) const ADSR_KNOB_SPACING: f32 = 3.0;
 /// Where `draw_adsr_knob_cluster` puts its knobs.
 #[derive(Clone, Copy)]
 pub(crate) enum AdsrLayout {
-    /// One line: Attack, Hold (if any), Decay, Sustain, Release.
-    Row,
+    /// One line: Attack, Hold (its index into `controls`), Decay, Sustain, Release.
+    Row { hold: usize },
     /// Two lines of two: Attack and Decay, then Sustain and Release.
     Grid2x2,
 }
 
 /// The seven stage indices (not Hold) of `adsr_indices`' eight, in order, and Hold's own.
-pub(crate) fn split_hold(all: &[usize]) -> ([usize; 7], Option<usize>) {
+pub(crate) fn split_hold(all: &[usize]) -> ([usize; 7], usize) {
     let stages = [all[0], all[1], all[3], all[4], all[5], all[6], all[7]];
-    (stages, Some(all[2]))
+    (stages, all[2])
 }
 
 /// Attack, Hold, Decay, Sustain, Release as labeled knobs, packed tight
@@ -2428,14 +2424,11 @@ pub(crate) fn split_hold(all: &[usize]) -> ([usize; 7], Option<usize>) {
 /// Decay and Release carry a nested tension knob; Hold and Sustain are
 /// flat stages with nothing to shape. `stages` point into
 /// `controls`: Attack, Attack Tension, Decay, Decay Tension, Sustain,
-/// Release, Release Tension. `hold` is drawn between Attack and Decay in a
-/// `Row` and nowhere in a `Grid2x2`.
-#[allow(clippy::too_many_arguments)]
+/// Release, Release Tension.
 pub(crate) fn draw_adsr_knob_cluster(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
     stages: &[usize; 7],
-    hold: Option<usize>,
     layout: AdsrLayout,
     salt: usize,
     labels: AdsrLabels,
@@ -2480,19 +2473,17 @@ pub(crate) fn draw_adsr_knob_cluster(
         });
     };
     match layout {
-        AdsrLayout::Row => line(ui, &|ui| {
+        AdsrLayout::Row { hold } => line(ui, &|ui| {
             attack(ui);
-            if let Some(hold) = hold {
-                labeled_knob_control_sized(
-                    ui,
-                    words[1],
-                    (salt, "hold"),
-                    &controls[hold],
-                    KnobSize::L,
-                    KnobFormat::SecondsFromMs,
-                    width_factor,
-                );
-            }
+            labeled_knob_control_sized(
+                ui,
+                words[1],
+                (salt, "hold"),
+                &controls[hold],
+                KnobSize::L,
+                KnobFormat::SecondsFromMs,
+                width_factor,
+            );
             decay(ui);
             sustain(ui);
             release(ui);
@@ -2780,8 +2771,7 @@ mod width_ballooning_regression_probe {
                             ui,
                             &handle.controls,
                             &stages,
-                            hold,
-                            AdsrLayout::Row,
+                            AdsrLayout::Row { hold },
                             1,
                             AdsrLabels::Short,
                             1.0,

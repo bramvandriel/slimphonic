@@ -689,7 +689,6 @@ fn envelope_grid(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize
         ui,
         c,
         &stages,
-        None,
         AdsrLayout::Grid2x2,
         salt.wrapping_add(osc_num),
         AdsrLabels::Short,
