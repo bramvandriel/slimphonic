@@ -60,11 +60,11 @@ const FILTER_SETTLE: f64 = 0.4;
 /// pan, with no loudness penalty.
 pub(crate) struct BlockSettings {
     /// Per oscillator, with the curve exponents worked out once for the block.
-    pub(crate) adsr: [AdsrParams; NUM_OSC],
+    adsr: [AdsrParams; NUM_OSC],
     exps: [CurveExponents; NUM_OSC],
     /// Per oscillator: heard, or modulating an oscillator that contributes (rule E5). Only these
     /// decide when a released voice ends and how loud it counts for stealing.
-    pub(crate) contributes: [bool; NUM_OSC],
+    contributes: [bool; NUM_OSC],
     fade: FadeSettings,
     sr: f64,
     dt: f32,
@@ -378,7 +378,7 @@ impl AudioState {
 
     /// This block's [`BlockSettings`]; remakes Noise's slope for an
     /// oscillator whose Freedom moved.
-    pub(crate) fn block_settings(&mut self) -> BlockSettings {
+    fn block_settings(&mut self) -> BlockSettings {
         let sr = self.sample_rate_or_default();
         let osc_lfo = self.osc_lfo_settings();
         let p = &self.p;
@@ -721,6 +721,7 @@ impl Voice {
             _ => None,
         };
 
+        self.contributes = block.contributes;
         for f in 0..out_l.len() {
             if !self.alive {
                 break;
@@ -739,7 +740,6 @@ impl Voice {
             for (o, env) in self.env.iter_mut().enumerate() {
                 chain.env[o] = env.advance_with(block.dt, &block.adsr[o], &block.exps[o]);
             }
-            self.contributes = block.contributes;
             // The voice finishes with its last contributing envelope after the note-off (at once
             // when none contributes), and fades out over the steal fade, which a steal or a
             // re-strike never restarts or lengthens.

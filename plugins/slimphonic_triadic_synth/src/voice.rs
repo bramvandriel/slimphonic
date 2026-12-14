@@ -119,9 +119,9 @@ pub(crate) struct Voice {
     /// its one writer is the render, all true before the first block.
     pub(crate) contributes: [bool; NUM_OSC],
     /// The slot is in use: from the note-on until the end of its fade-out. A voice finishes on
-    /// the frame its last contributing envelope goes idle after a note-off, which starts the steal fade
-    /// (`steal_left`); the fade's end frees the slot. A ring longer than the longest Release is
-    /// shortened to it by that 3 ms fade (accepted).
+    /// the frame its last contributing envelope goes idle after a note-off, which starts the
+    /// steal fade (`steal_left`); the fade's end frees the slot. A ring longer than the longest
+    /// Release is shortened to it by that 3 ms fade (accepted).
     pub(crate) alive: bool,
     pub(crate) fade: CutoffFade,
     /// Left, right: the LP/HP/BP filter, and a comb's low-pass after it.

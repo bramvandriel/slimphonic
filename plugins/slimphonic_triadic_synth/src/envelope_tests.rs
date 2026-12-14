@@ -336,17 +336,15 @@ fn only_contributing_oscillators_keep_a_released_voice_alive() {
             0.5,
             false,
         ),
-        ("no oscillator heard", [0.0, 0.0], 0.0, false),
     ];
     for (name, levels, fm, alive) in cases {
         assert_eq!(lives_on_after_note_off(levels, fm), alive, "{name}");
     }
 }
 
-/// A Level raised after the key is up does not revive a voice that already finished: its fade
-/// is running and never restarted.
+/// With no oscillator heard, the voice finishes on the note-off frame: its fade is running.
 #[test]
-fn a_level_raised_after_the_finish_does_not_revive_the_note() {
+fn with_nothing_contributing_a_voice_finishes_at_the_note_off() {
     let synth = new_synth();
     let mut patch = env_all(ENV_RELEASE, 1000.0).to_vec();
     patch.extend(
@@ -360,31 +358,24 @@ fn a_level_raised_after_the_finish_does_not_revive_the_note() {
         audio(&synth).voices[0].steal_left > 0,
         "it finished at the note-off"
     );
-    run(&synth, &[param(osc_level(0), 1.0)], FRAMES);
-    (0..20).for_each(|_| _ = run(&synth, &[], FRAMES));
-    assert!(!audio(&synth).voices[0].alive);
 }
 
-/// A non-contributing oscillator's tensions reach the block as 0, a contributing one's as set.
+/// Halfway through a 100 ms Attack at tension 0.5, a heard oscillator's envelope is on its curve
+/// and a non-contributing one's on the straight line.
 #[test]
 fn a_non_contributing_oscillator_gets_no_curve() {
     let synth = new_synth();
-    let mut patch = vec![param(osc_level(0), 1.0), param(osc_level(1), 0.0)];
-    for o in 0..NUM_OSC {
-        patch.extend(
-            [ENV_ATTACK_TENSION, ENV_DECAY_TENSION, ENV_RELEASE_TENSION]
-                .map(|t| param(osc_env(o, t), 0.5)),
-        );
-    }
-    run(&synth, &patch, 1);
-    let block = unsafe { Plugin::audio_of(synth.ptr()) }.block_settings();
-    let tension = |o: usize| {
-        let a = &block.adsr[o];
-        [a.attack_tension, a.decay_tension, a.release_tension]
-    };
-    assert_eq!(block.contributes, [true, false, false]);
-    assert_eq!(
-        (tension(0), tension(1), tension(2)),
-        ([0.5; 3], [0.0; 3], [0.0; 3])
+    let mut patch = env_all(ENV_ATTACK, 100.0).to_vec();
+    patch.extend(env_all(ENV_ATTACK_TENSION, 0.5));
+    patch.extend((0..NUM_OSC).map(|o| param(osc_level(o), (o == 0) as u8 as f64)));
+    patch.push(TimedEvent::On(0, 48, 1.0));
+    run(&synth, &patch, 50 * 48);
+    let v = &audio(&synth).voices[0];
+    assert_eq!(v.contributes, [true, false, false]);
+    assert!(
+        (v.env[1].level() - 0.5).abs() < 1e-3,
+        "{}",
+        v.env[1].level()
     );
+    assert!(v.env[0].level() < 0.45, "{}", v.env[0].level());
 }

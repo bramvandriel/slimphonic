@@ -378,12 +378,14 @@ Preset management"). The design, from its record (plan A and later):
   0.7 as deep (no make-up). `Voice::released` (set by a note-off, cleared by a note-on or
   retrigger) is the only test of "the key is up"; no code outside `Voice` reads an envelope's
   stage. `Voice::alive` is the slot in use: a voice finishes on the frame its last contributing
-  envelope goes idle after a note-off (at once when none contributes), which starts the 3 ms steal fade (`steal_left`, never restarted or
-  lengthened); the fade's end idles the envelopes and frees the slot, so a ring (a resonant filter
-  or comb) longer than the longest Release is shortened to it. A held note never finishes, an
-  envelope at Sustain 0 staying in Sustain; stealing takes the loudest contributing envelope
+  envelope goes idle after a note-off (at once when none contributes), which starts the 3 ms
+  steal fade (`steal_left`, never restarted or lengthened); the fade's end idles the envelopes
+  and frees the slot, so a ring (a resonant filter or comb) longer than the longest Release is
+  shortened to it. A held note never finishes, an envelope at Sustain 0 staying in Sustain;
+  stealing takes the loudest contributing envelope
   times the velocity. An oscillator contributes when it is heard or modulates one that contributes
   (`BlockSettings::contributes`, copied to `Voice::contributes` by the render); one that does not
   gets its three tensions as 0 for the block, so its envelope keeps its times but runs no `powf`
   (accepted, Bram 2026-12-14: a note-off during its Attack or Decay takes the straight-line level,
-  heard only if its Level is raised during that release). Mono retriggers all three, Legato none. `envelope_tests.rs` has the proofs.
+  heard only if its Level is raised during that release). Mono retriggers all three, Legato none.
+  `envelope_tests.rs` has the proofs.

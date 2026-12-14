@@ -1,6 +1,6 @@
 //! Voice stealing, the Voices cap and `clap.voice-info`.
 
-use super::plugin_tests::{new_synth, param};
+use super::plugin_tests::{env_all, new_synth, param};
 use super::*;
 use clap_test_host::{EventList, TestPlugin, TimedEvent};
 
@@ -103,10 +103,9 @@ fn stealing_weighs_only_the_contributing_envelopes() {
         param(osc_env(0, ENV_RELEASE), 300.0),
         param(osc_env(1, ENV_RELEASE), 5000.0),
     ];
-    setup.extend((0..NUM_OSC).flat_map(|o| {
-        [(ENV_ATTACK, 0.0), (ENV_DECAY, 0.0), (ENV_SUSTAIN, 1.0)]
-            .map(|(f, v)| param(osc_env(o, f), v))
-    }));
+    setup.extend(env_all(ENV_ATTACK, 0.0));
+    setup.extend(env_all(ENV_DECAY, 0.0));
+    setup.extend(env_all(ENV_SUSTAIN, 1.0));
     setup.extend([TimedEvent::On(0, 50, 0.5), TimedEvent::On(0, 51, 0.6)]);
     // 51 is released first and 120 ms later its Osc 1 is at 0.6: 0.36 against 50's 0.5, though
     // Osc 2's near-full envelope would put it ahead (0.59 against 0.5).
