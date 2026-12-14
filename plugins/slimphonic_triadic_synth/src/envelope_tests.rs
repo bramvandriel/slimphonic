@@ -353,11 +353,10 @@ fn with_nothing_contributing_a_voice_finishes_at_the_note_off() {
             .chain([TimedEvent::On(0, 48, 1.0)]),
     );
     run(&synth, &patch, FRAMES);
+    let fade = |synth| audio(synth).voices[0].steal_left;
+    assert_eq!(fade(&synth), 0, "a held note does not finish");
     run(&synth, &[TimedEvent::Off(0, 48)], 1);
-    assert!(
-        audio(&synth).voices[0].steal_left > 0,
-        "it finished at the note-off"
-    );
+    assert!(fade(&synth) > 0, "it finished at the note-off");
 }
 
 /// Halfway through a 100 ms Attack at tension 0.5, a heard oscillator's envelope is on its curve
