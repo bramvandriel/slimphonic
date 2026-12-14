@@ -17,8 +17,7 @@ use super::widgets::{
     control_pill_row, l_knob_column_width, label_knob_row_width, label_knob_row_with,
     large_param_knob, pane_horizontal_margins, panel_scroll_area, param_rate_control,
     pill_width_tight, sync_pills, titled_pane, titled_pane_inner_width, KnobFormat, KnobSize,
-    LabelKnobRow, ParamRateLook, PillSpec, RateReadout, PANEL_ROW_GAP, PERCENT_FORMAT,
-    PILL_SPACING,
+    LabelKnobRow, ParamRateLook, PillSpec, PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
 };
 use crate::effects;
 use crate::texts;
@@ -46,7 +45,7 @@ pub(super) fn rate_look() -> ParamRateLook {
         free_readout: |hz| format!("{hz:.2} Hz"),
         size: KnobSize::L,
         column_width: l_knob_column_width(),
-        readout: RateReadout::Under,
+        readout: true,
     }
 }
 

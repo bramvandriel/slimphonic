@@ -1046,11 +1046,13 @@ fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = MOD_GRID_GAP;
         if let Some(mode) = find(c, "Voice Mode") {
-            // Each pill as wide as its own label: the row shares the pane's width with Glide.
+            // One width, the widest label ("Legato") with no side margin: measured at the pane's
+            // 176 pt, three pills, their gaps, "glide" and its knob leave under 0.1 pt over.
+            let pills = voice_mode_pills();
+            let labels: Vec<&str> = pills.iter().map(|p| p.label).collect();
             let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-            for pill in &voice_mode_pills() {
-                let width =
-                    pill_width_padded(ui, &[pill.label], &font, 2.0 * MOD_PILL_PAD, 0.0).ceil();
+            let width = pill_width_padded(ui, &labels, &font, 0.0, 0.0);
+            for pill in &pills {
                 control_choice_pill(ui, mode, pill.value, pill.label, width)
                     .on_hover_text(pill.hover.unwrap_or(pill.label));
             }

@@ -18,8 +18,8 @@ use super::widgets::{
     button_pill, drag_gesture_edge, envelope_polyline, knob_column, name_field, nearest_envelope,
     nested_knob_ui, pill_width_for, pill_width_padded, pill_width_tight, rate_control,
     tension_after_drag, text_width, titled_pane, undo_redo_request, value_gesture_edge,
-    widget_state_scope, IntKnob, KnobFormat, KnobSize, RateReadout, RateSpec, RateState, ValueKnob,
-    WidgetState, ENVELOPE_GRAB, NAME_FIELD_WIDTH, PANE_MARGIN,
+    widget_state_scope, IntKnob, KnobFormat, KnobSize, RateSpec, RateState, ValueKnob, WidgetState,
+    ENVELOPE_GRAB, NAME_FIELD_WIDTH, PANE_MARGIN,
 };
 use crate::automation::lfo::{Division, LfoGenerator, LfoRate, LfoShape, Polarity, HZ_RANGE};
 use crate::automation::modes::NEUTRAL_PERCENT;
@@ -1081,7 +1081,7 @@ fn rate_spec(ui: &egui::Ui) -> RateSpec {
         free_readout: |hz| format!("{hz:.2} Hz"),
         size: KnobSize::L,
         column_width: (widest + 8.0).max(KnobSize::L.px() + 8.0),
-        readout: RateReadout::Under,
+        readout: true,
         parameter: false,
     }
 }

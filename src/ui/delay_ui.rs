@@ -25,7 +25,7 @@ use super::widgets::{
     cut_knob, cut_knob_column_width, l_knob_column_width, label_knob_row, label_knob_row_width,
     labeled_knob_control_sized, pane_horizontal_margins, param_rate_control, sync_pills,
     titled_pane, titled_pane_inner_width, KnobFormat, KnobSize, LabelKnobRow, ParamRateLook,
-    RateReadout, KNOB_SPACING, L_KNOB_COLUMN_FACTOR, PANEL_ROW_GAP,
+    KNOB_SPACING, L_KNOB_COLUMN_FACTOR, PANEL_ROW_GAP,
 };
 use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -185,7 +185,7 @@ fn time_knob(
         free_readout: |ms| format!("{ms:.0} ms"),
         size: KnobSize::L,
         column_width: l_knob_column_width(),
-        readout: RateReadout::Under,
+        readout: true,
     };
     param_rate_control(
         ui,

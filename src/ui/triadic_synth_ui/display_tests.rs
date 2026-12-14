@@ -698,6 +698,10 @@ fn the_left_pane_reads_pitch_start_end_then_the_lfo() {
     }
     assert!(poly.right() < mono.left() && mono.right() < legato.left());
     assert!(legato.right() < glide.left() && glide.right() < knob.left());
+    // Equal pills a gap apart: the label centres are one step apart.
+    assert!(
+        ((mono.center().x - poly.center().x) - (legato.center().x - mono.center().x)).abs() < 0.5
+    );
     let order = [
         at("PITCH").top(),
         centre,

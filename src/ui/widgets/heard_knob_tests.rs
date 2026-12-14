@@ -331,7 +331,7 @@ fn draw_rate(
         free_readout: |v| format!("{v:.1}"),
         size: KnobSize::L,
         column_width: KnobSize::L.px(),
-        readout: RateReadout::Under,
+        readout: true,
         parameter: true,
     };
     let state = RateState {

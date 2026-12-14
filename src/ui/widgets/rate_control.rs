@@ -14,17 +14,6 @@ pub(crate) struct RateState {
     pub(crate) free: f32,
 }
 
-/// Where a rate knob writes its value.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum RateReadout {
-    /// The small value line under the knob.
-    Under,
-    /// Nowhere: the knob shows its value only while dragged or scrolled, as any knob does.
-    None,
-    /// In the knob's centre: the division's label, or the free value as `free_format` writes it.
-    Centre,
-}
-
 /// What a rate knob offers: the divisions it steps through, the free
 /// range and how the free value is shown.
 pub(crate) struct RateSpec {
@@ -39,7 +28,9 @@ pub(crate) struct RateSpec {
     pub(crate) size: KnobSize,
     /// The label-and-knob column's width.
     pub(crate) column_width: f32,
-    pub(crate) readout: RateReadout,
+    /// The small value line under the knob; without it the knob shows its
+    /// value only while dragged or scrolled, as any knob does.
+    pub(crate) readout: bool,
     /// The knob drives a parameter (`KnobFace::parameter`): the Delay's Time, the Triadic
     /// Synth's LFO rate; not the LFO-macher's Rate, a clip setting.
     pub(crate) parameter: bool,
@@ -132,7 +123,6 @@ pub(crate) fn rate_control_shown(
             fill: PLUGIN_KNOB_FILL,
             ring_accent: Some(ui.visuals().selection.bg_fill),
             parameter: spec.parameter,
-            value_in_centre: spec.readout == RateReadout::Centre,
             ..KnobFace::default()
         };
         let mut out = state;
@@ -158,7 +148,7 @@ pub(crate) fn rate_control_shown(
                 _ => out.division,
             };
             let read = read.min(spec.labels.len().saturating_sub(1));
-            if spec.readout == RateReadout::Under {
+            if spec.readout {
                 ui.label(egui::RichText::new(spec.labels[read]).small());
             }
             response
@@ -184,7 +174,7 @@ pub(crate) fn rate_control_shown(
                 Some(s) if !response.changed() && !response.dragged() => s.free,
                 _ => out.free,
             };
-            if spec.readout == RateReadout::Under {
+            if spec.readout {
                 ui.label(egui::RichText::new((spec.free_readout)(read)).small());
             }
             response
@@ -276,7 +266,8 @@ pub(crate) struct ParamRateLook {
     pub(crate) free_readout: fn(f32) -> String,
     pub(crate) size: KnobSize,
     pub(crate) column_width: f32,
-    pub(crate) readout: RateReadout,
+    /// The small value line under the knob (`RateSpec::readout`).
+    pub(crate) readout: bool,
 }
 
 /// A rate knob over two `EffectControl`s: the free one while `synced` is off, the stepped
@@ -359,7 +350,7 @@ mod tests {
             free_readout: |v| format!("{v:.0} ms"),
             size: KnobSize::L,
             column_width: 60.0,
-            readout: RateReadout::Under,
+            readout: true,
             parameter: false,
         }
     }

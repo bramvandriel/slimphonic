@@ -319,37 +319,6 @@ fn delay_feedback_and_low_cut_share_one_row_with_feedback_on_one_line() {
 }
 
 #[test]
-fn the_rate_knob_writes_its_division_or_its_number_without_a_unit_in_its_centre() {
-    let c = probe_controls();
-    let sync = find(&c, "Sync").unwrap();
-    let rate = find(&c, "Rate").unwrap();
-    let division = find(&c, "Rate Division").unwrap();
-    let mut cases: Vec<(f32, f32, String)> = (0..note_values::CHORUS_LABELS.len())
-        .map(|i| (1.0, i as f32, note_values::CHORUS_LABELS[i].to_string()))
-        .collect();
-    for (hz, text) in [
-        (0.02, "0.02"),
-        (0.25, "0.25"),
-        (9.99, "9.99"),
-        (10.0, "10.00"),
-    ] {
-        cases.push((0.0, hz, text.to_string()));
-    }
-    for (synced, set, text) in cases {
-        sync.value.set(synced);
-        if synced > 0.5 {
-            division.value.set(set);
-        } else {
-            rate.value.set(set);
-        }
-        let texts = painted_texts(|ui| {
-            draw_panel_contents(ui, &c, 1, None);
-        });
-        assert!(texts.contains(&text), "{text} in {texts:?}");
-    }
-}
-
-#[test]
 fn the_probe_matches_the_bundled_plugin() {
     crate::ui::panel_probe::assert_probe_matches_bundled_plugin("Slim Flanger", &probe_controls());
 }
