@@ -4017,8 +4017,10 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   `pitch_view` (the piano roll's tab, no undo step) is not written; a `.mid` is encoded again only
   when its clip's `expansion_key` moved; a Sound's and the Master's hash also takes the plugins'
   dirty epochs.
-- **A Manual save** copies media in with no undo step: it looks before (pending edits stay listed)
-  and re-baselines after.
+- **A Manual save** (a Save As into the same folder too) copies media in with no undo step: it makes
+  a forced look before (pending edits stay listed) and re-baselines after.
+- **A retracted step** after a look: the revision winds back as before and the next look is forced
+  (`force_next`), so a later edit on the reused number is seen and a retraction is no edit.
 - **Delay:** the look rides the poll's frames and requests none, so an edit made while idle is found
   within about 1.25 s.
 - **Not built:** deriving "unsaved changes" from the pieces (Bram dropped it).

@@ -2248,8 +2248,10 @@ last look's. A look leaves out what the plugin hash skips (automated and read-on
 automated strip knob at its default) and the piano roll's tab, hashes a Sound's and the Master's
 plugin dirty epochs with its bytes, and encodes a `.mid` again only when its clip's
 `expansion_key` moved. New, Open and a Save As into another folder reset it (the next look is the
-baseline and lists nothing); a Manual save looks before, and after it re-baselines, since it
-rewrites media paths with no undo step; `retract_to` counts the last look's revision as written.
+baseline and lists nothing); a Manual save (a Save As into the same folder too) makes a forced look
+before, and after it re-baselines, since it rewrites media paths with no undo step; a retracted step
+that a look had seen winds the revision back as always and forces the next look (`force_next`), so
+a retraction never reads as an edit.
 It requests no repaint: an edit made while idle is found within about 1.25 s.
 
 ### The questions

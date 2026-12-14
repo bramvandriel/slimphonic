@@ -2610,7 +2610,7 @@ impl SlimphonicApp {
         // so far are looked at before, and the rewritten pieces are the new baseline after.
         let looks = tier == SaveTier::Manual && previous.is_none();
         if looks {
-            self.watch_pieces(false);
+            self.watch_pieces(true);
         }
         let started = std::time::Instant::now();
         let durability = durability_of(tier);

@@ -18,6 +18,8 @@ pub(crate) struct PieceWatch {
     /// The pieces the last look found changed, sorted: replaced by every look, so nothing
     /// accumulates until a reader (the lock unit) takes it.
     pub(crate) changed: Vec<String>,
+    /// A step was retracted after a look: the next look runs whatever the pair says.
+    pub(crate) force_next: bool,
 }
 
 impl PieceWatch {

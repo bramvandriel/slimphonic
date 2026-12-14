@@ -821,14 +821,17 @@ impl SlimphonicApp {
         self.retract_revision(mark.revision);
     }
 
-    /// Takes the edit revision back to `revision` after a retracted step, unless a write or a
-    /// look of the piece watch since holds the retracted state: the retraction is then an edit
-    /// of its own, as winding back would let a later edit reach the number they saw.
+    /// Takes the edit revision back to `revision` after a retracted step, unless a write
+    /// since holds the retracted state: the retraction is then an edit of its own, as winding
+    /// back would let a later edit reach the written number. A look of the piece watch past
+    /// `revision` has the same problem, but a retraction that changed nothing must not read as
+    /// an edit: the next look is forced instead.
     fn retract_revision(&mut self, revision: u64) {
-        if self.save.autosave.written_past(revision) || self.save.pieces.looked_past(revision) {
+        if self.save.autosave.written_past(revision) {
             crate::edit_history::note_edit();
         } else {
             crate::edit_history::wind_back(revision);
+            self.save.pieces.force_next |= self.save.pieces.looked_past(revision);
         }
     }
 

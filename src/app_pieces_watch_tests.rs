@@ -1,7 +1,8 @@
 //! The piece watch (`app_pieces_watch.rs`): each edit lists exactly its pieces, what the plugin
 //! hash skips lists nothing, a save is not an edit, a render and an unwatched song are not
 //! looked at, and the clip cache and the retract rule do their part. A look is driven by
-//! calling `watch_pieces` after each edit, as the poll does.
+//! calling `watch_pieces` after each edit, as the poll does. The Freeze half of the render
+//! guard is not tested (too heavy a fixture).
 
 use crate::app_state::SaveTier;
 use crate::edit_history::{note_edit, note_view_change};
@@ -216,17 +217,37 @@ fn automation_playing_a_knob_lists_nothing() {
         for target in [
             ParameterId::PluginParam(ParameterOwner::Instrument(ids.synth), 0),
             ParameterId::PluginParam(ParameterOwner::TrackStrip(ids.bus), strip::VOLUME),
+            ParameterId::PluginParam(ParameterOwner::TrackStrip(ids.bus), strip::INPUT_GAIN),
+            ParameterId::PluginParam(ParameterOwner::TrackStrip(ids.bus), strip::INPUT_PAN),
         ] {
             assert!(app.add_automation_target(lane, target));
         }
         listed(&mut app);
-        // The song plays: automation writes both cells, with no edit of the user's.
+        // The song plays: automation writes the cells, with no edit of the user's.
         nudge(&app, ids.synth);
-        app.tracks[at(&app, ids.bus)].track.set_output_gain(37.0);
+        let bus = &app.tracks[at(&app, ids.bus)].track;
+        bus.set_output_gain(37.0);
+        bus.set_input_gain(41.0);
+        bus.set_input_pan(13.0);
         app.watch_pieces(true);
         assert!(app.save.pieces.changed.is_empty());
         app.tempo_bpm = 99.0;
         assert_eq!(listed(&mut app), [SONG_FILE]);
+    });
+}
+
+#[test]
+fn a_reset_makes_the_next_look_a_baseline() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("watch_reset");
+        let other = TestDir::new("watch_reset_other");
+        let (mut app, _) = saved_song(&rig);
+        app.tempo_bpm = 99.0;
+        app.save_project_as(other.to_path_buf()).expect("save as");
+        assert!(listed(&mut app).is_empty(), "Save As into another folder");
+        app.tempo_bpm = 98.0;
+        app.open_project(rig.to_path_buf()).expect("open");
+        assert!(listed(&mut app).is_empty(), "Open");
     });
 }
 
@@ -329,6 +350,7 @@ fn a_retracted_step_does_not_hide_the_next_edit() {
         app.watch_pieces(false);
         app.save.pieces.changed.clear();
         app.retract_to(mark);
+        assert!(!app.differs_from_saved(), "a retraction is not an edit");
         // Without the rule the revision is back where it was and this edit lands on the number
         // the look saw.
         app.rename_tracks(&[track], "Second");

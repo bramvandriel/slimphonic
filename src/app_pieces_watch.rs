@@ -22,6 +22,7 @@ impl SlimphonicApp {
         if self.save.read_only.is_some() || self.export_running() || self.freeze.is_running() {
             return;
         }
+        let force = force || std::mem::take(&mut self.save.pieces.force_next);
         let pair = self.change_pair();
         let watch = &self.save.pieces;
         if !force && watch.pair == Some(pair) {
