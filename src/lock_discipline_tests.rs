@@ -95,8 +95,12 @@ fn hold_render_locks<'scope>(
     held_rx.recv().expect("the holder took every lock");
 }
 
+/// A path waiting on a held lock never returns until the holder lets go, so this only has to
+/// be far beyond what a loaded machine takes (a save ran 2.5 s in a parallel suite).
+const BLOCKED_AFTER: Duration = Duration::from_secs(30);
+
 /// Runs `f`, recording `name` in `blocked` (and releasing the held locks
-/// so the test can finish) if it hasn't returned within 2 s.
+/// so the test can finish) if it hasn't returned within `BLOCKED_AFTER`.
 fn step<R>(
     name: &'static str,
     blocked: &Mutex<Vec<&'static str>>,
@@ -108,7 +112,7 @@ fn step<R>(
         scope.spawn(|| {
             let start = Instant::now();
             while !done.load(Ordering::Acquire) {
-                if start.elapsed() > Duration::from_secs(2) {
+                if start.elapsed() > BLOCKED_AFTER {
                     blocked.lock().unwrap().push(name);
                     let _ = release.send(());
                     return;

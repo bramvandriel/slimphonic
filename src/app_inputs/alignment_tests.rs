@@ -2384,14 +2384,18 @@ fn the_real_time_pass_does_not_wrap_at_the_loop_range() {
         let out = TestDir::new("slimphonic-eh-nowrap");
         let (_, take) = rig.export_setup(&out);
         let range = rig.app.song_loop.active().expect("a loop range");
-        let (mut wraps, mut frames) = (0, 0);
+        let (mut wraps, mut writer) = (0, None);
         let _ = rig.run_export_with(|rig| {
             wraps = wraps.max(rig.engine().pass_stamps().wraps);
             if let Some(t) = rig.app.takes.active_takes.get(&take) {
-                frames = frames.max(t.writer.frames_written());
+                writer = Some(t.writer.clone());
             }
         });
         assert_eq!(wraps, 0, "the transport ran on");
+        // The writer thread runs behind the pass: only after it has joined is the count final.
+        let writer = writer.expect("the take was recording");
+        writer.stop_and_join();
+        let frames = writer.frames_written();
         assert!(
             frames > 2 * 24_000 - 1_000,
             "range plus tail: {frames} frames"
