@@ -402,6 +402,9 @@ fn draw_plugin_error(ui: &mut egui::Ui, readouts: &crate::plugin_readouts::Plugi
 mod chain_pane_tests;
 
 #[cfg(test)]
+mod held_sound_tests;
+
+#[cfg(test)]
 mod control_layout_tests;
 
 #[cfg(test)]

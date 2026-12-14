@@ -807,6 +807,14 @@ impl EffectChainId {
         }
     }
 
+    /// The song piece the chain is part of: its track's Sound, or the Master.
+    pub(crate) fn piece(self) -> project::pieces::PieceName {
+        match self.track_id() {
+            Some(id) => project::pieces::PieceName::Sound(id),
+            None => project::pieces::PieceName::Master,
+        }
+    }
+
     /// What the chain's slots are loaded as.
     pub(crate) fn role(self) -> effects::EffectRole {
         match self {

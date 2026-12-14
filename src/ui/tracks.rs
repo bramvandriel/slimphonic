@@ -520,7 +520,7 @@ impl SlimphonicApp {
                     sections: &section_spans,
                 },
                 pattern_silenced: &pattern_silenced,
-                held_pieces: &self.save.locks.others,
+                locks: &self.save.locks,
                 song_patterns: &song_patterns,
                 groovebox_play: self
                     .groovebox_play

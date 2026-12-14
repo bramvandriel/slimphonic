@@ -55,7 +55,13 @@ impl RowCtx<'_> {
 
     /// Whether another installation holds this track's Lane.
     pub(super) fn lane_held(&self, track_id: u64) -> bool {
-        (self.held_pieces).contains_key(&crate::project::pieces::PieceName::Lane(track_id))
+        (self.locks.others).contains_key(&crate::project::pieces::PieceName::Lane(track_id))
+    }
+
+    /// Why this track's Sound cannot be edited here: the holder's text.
+    pub(super) fn sound_held(&self, track_id: u64) -> Option<String> {
+        self.locks
+            .edit_refusal(crate::project::pieces::PieceName::Sound(track_id))
     }
 
     /// The lane's snap: the main grid plus the meter's bars, in song beats.
@@ -85,9 +91,9 @@ pub(super) struct RowCtx<'a> {
     pub groovebox_play: Option<(u64, f32)>,
     /// The tracks whose lanes' placed MIDI clips the running pattern silences.
     pub pattern_silenced: &'a [u64],
-    /// The pieces another installation holds (`MyLocks::others`): a held Lane is gated as a
-    /// frozen one is, and still plays.
-    pub held_pieces: &'a HashMap<crate::project::pieces::PieceName, String>,
+    /// What another installation holds: a held Lane is gated as a frozen one is, and still
+    /// plays; a held Sound greys the header's knobs and Mute.
+    pub locks: &'a crate::collab::locks::MyLocks,
     /// The Groovebox tracks that play their pattern through the song (`app_groovebox_song`).
     pub song_patterns: &'a [(u64, crate::app_groovebox_song::SongPattern)],
     pub grid_division: u32,

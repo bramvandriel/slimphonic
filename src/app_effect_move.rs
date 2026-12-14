@@ -140,6 +140,9 @@ impl SlimphonicApp {
 
     /// Why chain `id` cannot be edited by a drop, said in the status bar.
     pub(crate) fn refuse_effect_edit(&mut self, id: EffectChainId) -> bool {
+        if self.refuse_if_held(id.piece()) {
+            return true;
+        }
         let Some(track) = id.track_id() else {
             return false;
         };

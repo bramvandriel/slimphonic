@@ -418,7 +418,9 @@ impl SlimphonicApp {
             self.toggle_fold(id);
         }
         if let Some(id) = toggle_mute {
-            if self.tracks.iter().any(|t| t.id == id) {
+            if self.tracks.iter().any(|t| t.id == id)
+                && !self.refuse_if_held(crate::project::pieces::PieceName::Sound(id))
+            {
                 self.push_app_undo();
                 if let Some(t) = self.tracks.iter_mut().find(|t| t.id == id) {
                     t.muted = !t.muted;
@@ -1221,7 +1223,9 @@ impl SlimphonicApp {
                     self.select_track(idx);
                     if let Some(id) = self.tracks.get(idx).map(|c| c.id) {
                         let chain_id = crate::EffectChainId::track(id, role);
-                        if !self.refuse_wrong_block(chain_id, role) {
+                        if !self.refuse_wrong_block(chain_id, role)
+                            && !self.refuse_if_held(chain_id.piece())
+                        {
                             self.run_busy(move |app, _| {
                                 if let Some(chain) = app.effect_chain(chain_id) {
                                     app.add_effect_to_chain(&chain, &plugin);

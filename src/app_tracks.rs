@@ -1734,7 +1734,9 @@ impl SlimphonicApp {
             return;
         };
         if self.selection.is_master() {
-            if self.refuse_wrong_block(crate::EffectChainId::Master, role) {
+            if self.refuse_wrong_block(crate::EffectChainId::Master, role)
+                || self.refuse_if_held(crate::EffectChainId::Master.piece())
+            {
                 return;
             }
             match self.audio.as_ref().map(|a| a.master_effects.clone()) {
@@ -1746,7 +1748,8 @@ impl SlimphonicApp {
             .and_then(|i| self.tracks.get(i))
             .map(|c| (c.id, c.track.clone()))
         {
-            if !self.refuse_wrong_block(crate::EffectChainId::track(id, role), role) {
+            let chain_id = crate::EffectChainId::track(id, role);
+            if !self.refuse_wrong_block(chain_id, role) && !self.refuse_if_held(chain_id.piece()) {
                 self.add_effect_to_chain(track.effect_chain(role), plugin);
             }
         } else {

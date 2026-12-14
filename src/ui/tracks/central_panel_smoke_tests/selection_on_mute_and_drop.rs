@@ -148,3 +148,27 @@ fn a_midi_clip_dragged_to_another_track_selects_that_track() {
     assert_selected(&app, to);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn a_mute_applied_to_a_sound_another_holds_is_refused_with_the_holders_name() {
+    let (mut app, ctx, _) = buses(1);
+    let id = app.tracks[0].id;
+    let mute = |app: &mut SlimphonicApp| {
+        let actions = TracksPaneActions {
+            toggle_mute: Some(id),
+            ..Default::default()
+        };
+        app.apply_tracks_pane_actions(actions, &ctx, view_of(app), None, false);
+    };
+    let piece = crate::project::pieces::PieceName::Sound(id);
+    app.save.locks.others.insert(piece, "studio-pc".into());
+    mute(&mut app);
+    assert!(!app.tracks[0].muted);
+    assert_eq!(
+        app.status.text(),
+        Some("studio-pc holds this track's Sound")
+    );
+    app.save.locks.others.clear();
+    mute(&mut app);
+    assert!(app.tracks[0].muted);
+}

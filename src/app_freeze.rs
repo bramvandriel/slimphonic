@@ -120,7 +120,15 @@ impl SlimphonicApp {
     /// Whether another installation holds the Lane of track `idx`; if so the Status bar names
     /// it. For the Lane edits a frozen track still allows (its name and colour).
     pub(crate) fn refuse_if_lane_held(&mut self, idx: usize) -> bool {
-        let held = (self.tracks.get(idx)).and_then(|t| self.edit_refusal(PieceName::Lane(t.id)));
+        match self.tracks.get(idx).map(|t| t.id) {
+            Some(id) => self.refuse_if_held(PieceName::Lane(id)),
+            None => false,
+        }
+    }
+
+    /// Whether another installation holds `piece`; if so the Status bar names it.
+    pub(crate) fn refuse_if_held(&mut self, piece: PieceName) -> bool {
+        let held = self.edit_refusal(piece);
         if let Some(text) = &held {
             self.status.warn(text.clone());
         }

@@ -60,7 +60,7 @@ fn the_insertion_line_sits_in_the_landing_gap() {
 
 const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
 
-fn bundled(dir: &str, file: &str) -> AnyPluginInfo {
+pub(super) fn bundled(dir: &str, file: &str) -> AnyPluginInfo {
     let path = crate::plugin_library::bundled_clap(dir, file);
     let info = crate::clap_host::plugins_in_file(&path)
         .expect("the bundled plugin scans")
@@ -556,13 +556,13 @@ fn full_frame(
 
 /// A rig: track 0 with a Gate then a Reverb, selected, plus an empty
 /// Instrument track 1 and an Automation track 2.
-struct Rig {
-    app: SlimphonicApp,
-    ctx: egui::Context,
+pub(super) struct Rig {
+    pub(super) app: SlimphonicApp,
+    pub(super) ctx: egui::Context,
     _driver: crate::audio_backend::fake::FakeDriver,
 }
 
-fn rig() -> Rig {
+pub(super) fn rig() -> Rig {
     let ctx = crate::fonts::context();
     let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
@@ -585,7 +585,11 @@ fn rig() -> Rig {
 }
 
 impl Rig {
-    fn frame(&mut self, events: Vec<egui::Event>, mods: egui::Modifiers) -> egui::FullOutput {
+    pub(super) fn frame(
+        &mut self,
+        events: Vec<egui::Event>,
+        mods: egui::Modifiers,
+    ) -> egui::FullOutput {
         full_frame(&mut self.app, &self.ctx, events, mods)
     }
 

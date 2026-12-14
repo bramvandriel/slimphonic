@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::app_effect_move::effect_role_of;
-use crate::ui::widgets::{dynamics_graph, label_knob_row_with, DynamicsGraph, MenuUntilClosedExt};
+use crate::ui::widgets::{
+    dynamics_graph, held_scope, label_knob_row_with, takes_raw_input, DynamicsGraph,
+    MenuUntilClosedExt,
+};
 
 /// Opens (or re-foregrounds) an effect slot's editor: the box's own click
 /// and the name label's click both land here.
@@ -117,12 +120,12 @@ type PickedEffect = (AnyPluginInfo, Option<usize>);
 #[derive(Default)]
 pub(super) struct ChainEdits {
     /// The effect to add, if any, with where it goes.
-    picked: Option<PickedEffect>,
+    pub(super) picked: Option<PickedEffect>,
     /// A slot to remove, by `EffectSlot::id`.
-    removed: Option<u64>,
+    pub(super) removed: Option<u64>,
     /// A reorder drag ended with the chain in a new order: the slot ids as
     /// they were when it started. The drag reorders live, frame by frame.
-    reordered_from: Option<Vec<u64>>,
+    pub(super) reordered_from: Option<Vec<u64>>,
     /// A missing plugin's action from its slot menu: the slot (`EffectSlot::id`) and what.
     missing: Option<(u64, MissingAction)>,
     /// A reorder drag left the pane: the chain is back in its starting order
@@ -346,7 +349,7 @@ fn slot_menu_target(
     slot_rect: egui::Rect,
 ) -> egui::Response {
     let mut target = box_response.clone();
-    let right_click_inside = ui.is_enabled()
+    let right_click_inside = takes_raw_input(ui)
         && ui.input(|i| {
             i.pointer.button_clicked(egui::PointerButton::Secondary)
                 && i.pointer
@@ -1208,6 +1211,9 @@ impl SlimphonicApp {
         } else {
             shown_track_id.map(crate::EffectChainId::Track)
         };
+        // The track's audio and MIDI chains are one piece, its Sound.
+        let held = shown_chain_id.and_then(|id| self.edit_refusal(id.piece()));
+        let held = held.as_deref();
         // A track that plays notes into an instrument, or a Group with instruments below it,
         // shows its MIDI effects at the left.
         let shown_is_group = shown_track
@@ -1340,15 +1346,18 @@ impl SlimphonicApp {
                     };
                     if let Some(chain) = &master_chain {
                         let ms = chain.gui_latency_samples() as f32 * 1000.0 / sample_rate as f32;
-                        if let Some(was) = chain_header(
-                            ui,
-                            "Master",
-                            ms,
-                            (&inputs, "Speakers"),
-                            chain,
-                            (false, None),
-                            slot_selection_accent,
-                        ) {
+                        let header = held_scope(ui, held, |ui| {
+                            chain_header(
+                                ui,
+                                "Master",
+                                ms,
+                                (&inputs, "Speakers"),
+                                chain,
+                                (false, None),
+                                slot_selection_accent,
+                            )
+                        });
+                        if let Some(was) = header {
                             power_step =
                                 Some(EffectStep::ChainPower(crate::EffectChainId::Master, was));
                         }
@@ -1417,15 +1426,18 @@ impl SlimphonicApp {
                             };
                             let ms = (midi + chain.effects.gui_latency_samples()) as f32 * 1000.0
                                 / sample_rate as f32;
-                            if let Some(was) = chain_header(
-                                ui,
-                                &name,
-                                ms,
-                                (&inputs, &outputs),
-                                &chain.effects,
-                                (frozen_wet, frozen_stale.as_deref()),
-                                slot_selection_accent,
-                            ) {
+                            let header = held_scope(ui, held, |ui| {
+                                chain_header(
+                                    ui,
+                                    &name,
+                                    ms,
+                                    (&inputs, &outputs),
+                                    &chain.effects,
+                                    (frozen_wet, frozen_stale.as_deref()),
+                                    slot_selection_accent,
+                                )
+                            });
+                            if let Some(was) = header {
                                 power_step = Some(EffectStep::ChainPower(
                                     crate::EffectChainId::Track(track_id),
                                     was,
@@ -1447,18 +1459,20 @@ impl SlimphonicApp {
                 match &chain_owner {
                     Some(ChainOwner::Master) => match &master_chain {
                         Some(chain) => {
-                            edits = draw_effect_chain_ui(
-                                ui,
-                                chain,
-                                &mut self.selected_effect_slot,
-                                slot_selection_accent,
-                                pane_rect,
-                                in_hand,
-                                pointer_pos,
-                                pointer_released,
-                                &row_plugins(None),
-                                Some(&self.web_catalog.catalog),
-                            );
+                            edits = held_scope(ui, held, |ui| {
+                                draw_effect_chain_ui(
+                                    ui,
+                                    chain,
+                                    &mut self.selected_effect_slot,
+                                    slot_selection_accent,
+                                    pane_rect,
+                                    in_hand,
+                                    pointer_pos,
+                                    pointer_released,
+                                    &row_plugins(None),
+                                    Some(&self.web_catalog.catalog),
+                                )
+                            });
                         }
                         None => {
                             ui.weak("No audio device — effects unavailable.");
@@ -1479,17 +1493,19 @@ impl SlimphonicApp {
                             },
                         ];
                         let block_hover = texts::text("effects.group_midi_block");
-                        let row = draw_effect_row(
-                            ui,
-                            &groups,
-                            &mut self.selected_effect_slot,
-                            slot_selection_accent,
-                            &row_plugins(shown_is_group.then_some(block_hover)),
-                            pane_rect,
-                            pointer_pos,
-                            pointer_released,
-                            Some(&self.web_catalog.catalog),
-                        );
+                        let row = held_scope(ui, held, |ui| {
+                            draw_effect_row(
+                                ui,
+                                &groups,
+                                &mut self.selected_effect_slot,
+                                slot_selection_accent,
+                                &row_plugins(shown_is_group.then_some(block_hover)),
+                                pane_rect,
+                                pointer_pos,
+                                pointer_released,
+                                Some(&self.web_catalog.catalog),
+                            )
+                        });
                         let mut drawn = row.edits.into_iter();
                         midi_edits = drawn.next().unwrap_or_default();
                         edits = drawn.next().unwrap_or_default();
@@ -1501,18 +1517,20 @@ impl SlimphonicApp {
                         }
                     }
                     Some(ChainOwner::Track(track)) => {
-                        edits = draw_effect_chain_ui(
-                            ui,
-                            &track.effects,
-                            &mut self.selected_effect_slot,
-                            slot_selection_accent,
-                            pane_rect,
-                            in_hand,
-                            pointer_pos,
-                            pointer_released,
-                            &row_plugins(None),
-                            Some(&self.web_catalog.catalog),
-                        );
+                        edits = held_scope(ui, held, |ui| {
+                            draw_effect_chain_ui(
+                                ui,
+                                &track.effects,
+                                &mut self.selected_effect_slot,
+                                slot_selection_accent,
+                                pane_rect,
+                                in_hand,
+                                pointer_pos,
+                                pointer_released,
+                                &row_plugins(None),
+                                Some(&self.web_catalog.catalog),
+                            )
+                        });
                     }
                     None => {}
                 }
@@ -1560,7 +1578,7 @@ impl SlimphonicApp {
 
     /// What one block's `draw_effect_chain_ui` returned, applied to chain `chain_id` as
     /// undo steps.
-    fn apply_chain_edits(&mut self, chain_id: crate::EffectChainId, edits: ChainEdits) {
+    pub(super) fn apply_chain_edits(&mut self, chain_id: crate::EffectChainId, edits: ChainEdits) {
         if let Some((slot_id, name)) = edits.hand_off {
             self.dragging = Some(DragPayload::EffectSlot {
                 from: chain_id,
@@ -1569,6 +1587,14 @@ impl SlimphonicApp {
             });
         } else if edits.resumed {
             self.dragging = None;
+        }
+        // Runs every frame: only a real edit asks the holder.
+        let edits_chain = edits.reordered_from.is_some()
+            || edits.removed.is_some()
+            || edits.missing.is_some()
+            || edits.picked.is_some();
+        if edits_chain && self.refuse_if_held(chain_id.piece()) {
+            return;
         }
         if let Some(before) = edits.reordered_from {
             self.effect_chain_reordered(chain_id, &before);

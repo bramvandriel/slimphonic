@@ -36,9 +36,10 @@ pub(crate) const MASTER_PANE_PROBE_ID: &str = "mixer_master_pane_probe";
 #[cfg(test)]
 pub(crate) const MASTER_ENDPOINT_PROBE_ID: &str = "mixer_master_endpoint_probe";
 use super::widgets::{
-    loudness_chart, vu_knob_ui, ExtraSeries, KnobSize, LoudnessChartState, LoudnessMode,
-    LoudnessReadings,
+    held_scope, loudness_chart, vu_knob_ui, ExtraSeries, KnobSize, LoudnessChartState,
+    LoudnessMode, LoudnessReadings,
 };
+use crate::project::pieces::PieceName;
 
 /// VU fill color + clip flag + raw fraction for one channel's held
 /// reading: `hue` at brightness tracking loudness, snapped to literal
@@ -706,6 +707,9 @@ struct MixerFrame {
     master_pane_rect: egui::Rect,
     /// This frame's eraser stroke, checked against the drawn ropes.
     eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
+    /// Why a strip's knobs are greyed: the holder's text per track whose Sound another
+    /// installation holds.
+    held_sounds: std::collections::HashMap<u64, String>,
 }
 
 impl SlimphonicApp {
@@ -794,6 +798,9 @@ impl SlimphonicApp {
         let focus_track_idx: Option<usize> = None;
         let select_master = false;
         let eraser_stroke = self.eraser_stroke;
+        let held_sounds = (self.tracks.iter())
+            .filter_map(|t| Some((t.id, self.edit_refusal(PieceName::Sound(t.id))?)))
+            .collect();
 
         let mut frame = MixerFrame {
             any_vu_signal,
@@ -823,6 +830,7 @@ impl SlimphonicApp {
             select_master,
             master_pane_rect: egui::Rect::NOTHING,
             eraser_stroke,
+            held_sounds,
         };
         // Each strip's row and the part of the list on screen, for a carried effect.
         let mut rows = MixerRows::default();
@@ -1160,63 +1168,67 @@ impl SlimphonicApp {
         let mut master_pan_rect = egui::Rect::NOTHING;
         let mut master_endpoint_rect = egui::Rect::NOTHING;
         let (pan_before, volume_before) = (self.master_pan, self.master_volume);
+        let held = self.edit_refusal(PieceName::Master);
         let master_row_rect = row_frame(
             ui,
             self.tracks_view.track_layout_config.standard_height,
             |ui| {
-                let pan_response = vu_knob_ui(
-                    ui,
-                    egui::Id::new("master_pan"),
-                    &mut self.master_pan,
-                    0.0,
-                    100.0,
-                    KnobSize::L,
-                    crate::DEFAULT_PAN,
-                    crate::ui::HOST_PAN_FORMAT,
-                    Some(master_pan_vu_fill),
-                    master_pan_vu_clipping,
-                    false,
-                    None,
-                );
-                master_pan_rect = pan_response.rect;
-                #[cfg(test)]
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(
-                        egui::Id::new("master_pan").with("test_rect"),
-                        master_pan_rect,
-                    )
+                let (pan_edge, vol_edge) = held_scope(ui, held.as_deref(), |ui| {
+                    let pan_response = vu_knob_ui(
+                        ui,
+                        egui::Id::new("master_pan"),
+                        &mut self.master_pan,
+                        0.0,
+                        100.0,
+                        KnobSize::L,
+                        crate::DEFAULT_PAN,
+                        crate::ui::HOST_PAN_FORMAT,
+                        Some(master_pan_vu_fill),
+                        master_pan_vu_clipping,
+                        false,
+                        None,
+                    );
+                    master_pan_rect = pan_response.rect;
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new("master_pan").with("test_rect"),
+                            master_pan_rect,
+                        )
+                    });
+                    let pan_edge = super::widgets::knob_gesture_edge(
+                        ui,
+                        egui::Id::new("master_pan"),
+                        &pan_response,
+                    );
+                    let vol_response = vu_knob_ui(
+                        ui,
+                        egui::Id::new("master_vol"),
+                        &mut self.master_volume,
+                        0.0,
+                        crate::VOLUME_MAX,
+                        KnobSize::L,
+                        crate::DEFAULT_VOLUME,
+                        crate::ui::HOST_PERCENT_FORMAT,
+                        Some(master_vol_vu_fill),
+                        master_vol_vu_clipping,
+                        false,
+                        None,
+                    );
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new("master_vol").with("test_rect"),
+                            vol_response.rect,
+                        )
+                    });
+                    let vol_edge = super::widgets::knob_gesture_edge(
+                        ui,
+                        egui::Id::new("master_vol"),
+                        &vol_response,
+                    );
+                    (pan_edge, vol_edge)
                 });
-                let pan_edge = super::widgets::knob_gesture_edge(
-                    ui,
-                    egui::Id::new("master_pan"),
-                    &pan_response,
-                );
-                let vol_response = vu_knob_ui(
-                    ui,
-                    egui::Id::new("master_vol"),
-                    &mut self.master_volume,
-                    0.0,
-                    crate::VOLUME_MAX,
-                    KnobSize::L,
-                    crate::DEFAULT_VOLUME,
-                    crate::ui::HOST_PERCENT_FORMAT,
-                    Some(master_vol_vu_fill),
-                    master_vol_vu_clipping,
-                    false,
-                    None,
-                );
-                #[cfg(test)]
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(
-                        egui::Id::new("master_vol").with("test_rect"),
-                        vol_response.rect,
-                    )
-                });
-                let vol_edge = super::widgets::knob_gesture_edge(
-                    ui,
-                    egui::Id::new("master_vol"),
-                    &vol_response,
-                );
                 frame
                     .knob_steps
                     .extend(pan_edge.map(|edge| crate::app_undo::KnobStep {
@@ -1856,23 +1868,26 @@ fn draw_mixer_row(
                 ),
             ]
         };
-        for (salt, (param, control, target), vu, label) in [
-            ("mixer_pan", pan, (pan_vu_fill, pan_vu_clipping), "Pan"),
-            ("mixer_vol", gain, (vol_vu_fill, vol_vu_clipping), "Gain"),
-        ] {
-            let knob = strip_param_knob(
-                ui,
-                egui::Id::new((salt, i)),
-                &param,
-                control,
-                KnobSize::L,
-                Some(vu),
-            );
-            frame.knob_steps.extend(knob.step(target));
-            if reference {
-                knob.response.on_hover_text(label);
+        let held = frame.held_sounds.get(&track.id).map(String::as_str);
+        held_scope(ui, held, |ui| {
+            for (salt, (param, control, target), vu, label) in [
+                ("mixer_pan", pan, (pan_vu_fill, pan_vu_clipping), "Pan"),
+                ("mixer_vol", gain, (vol_vu_fill, vol_vu_clipping), "Gain"),
+            ] {
+                let knob = strip_param_knob(
+                    ui,
+                    egui::Id::new((salt, i)),
+                    &param,
+                    control,
+                    KnobSize::L,
+                    Some(vu),
+                );
+                frame.knob_steps.extend(knob.step(target));
+                if reference {
+                    knob.response.on_hover_text(label);
+                }
             }
-        }
+        });
 
         let already_pulling = frame.dragging_source_id == Some(track.id);
         let gain_before = endpoint_value;

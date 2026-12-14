@@ -1,8 +1,8 @@
 //! Locks in the app: the first edit of a piece of a saved song writes it into this
 //! installation's lock file as held, before the piece is saved (`collab/locks.rs` holds the
 //! rule); leaving the song frees everything. The pieces another installation holds are kept
-//! in `MyLocks::others` and asked through `edit_refusal`; only a Lane refuses an edit so far
-//! (`refuse_lane_edit`), and a held piece edited anyway is still saved (the keep-before-write
+//! in `MyLocks::others` and asked through `edit_refusal`; a Lane, a Sound and the Master refuse
+//! an edit so far (`refuse_lane_edit`, `refuse_if_held`), and a held piece edited anyway is still saved (the keep-before-write
 //! comes with C8).
 //!
 //! Accepted: the look can be about 1.25 s late while the app idles, so can the lock; a damaged
@@ -108,14 +108,7 @@ impl SlimphonicApp {
 
     /// The Status text of an edit of `piece` that another installation's lock refuses.
     pub(crate) fn edit_refusal(&self, piece: PieceName) -> Option<String> {
-        let name = self.save.locks.others.get(&piece)?;
-        Some(match piece {
-            PieceName::Lane(_) => format!("{name} holds this track's Lane"),
-            PieceName::Sound(_) => format!("{name} holds this track's Sound"),
-            PieceName::Clip(_) => format!("{name} holds this clip"),
-            PieceName::Song => format!("{name} holds the Song settings"),
-            PieceName::Master => format!("{name} holds the Master"),
-        })
+        self.save.locks.edit_refusal(piece)
     }
 
     /// Frees every piece this installation holds in the song folder `dir`, which is left.

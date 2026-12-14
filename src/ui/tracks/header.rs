@@ -6,7 +6,7 @@ use crate::track_selection::{ClickMods, RowVisual};
 use crate::ui::automation_targets_ui::why_of;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
-use crate::ui::widgets::{round_step_button, widget_state_scope, WidgetState};
+use crate::ui::widgets::{held_scope, round_step_button, widget_state_scope_why, WidgetState};
 
 /// Width of the dark line between the Tracks pane's headers and its
 /// lanes. Drawn just left of the split, so it never covers beat 0 of a lane.
@@ -632,6 +632,7 @@ fn draw_input_knobs(
     row: &mut RowCtx<'_>,
 ) {
     let (pan_rect, gain_rect) = input_knob_rects(column);
+    let held = row.sound_held(track.id);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(
@@ -669,10 +670,11 @@ fn draw_input_knobs(
     ];
     for (rect, salt, param, control, vu) in knobs {
         let mut knob_area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        // A frozen track's input stage is baked into its file.
-        let knob = widget_state_scope(
+        // A frozen track's input stage is baked into its file; a held Sound is another's.
+        let knob = widget_state_scope_why(
             &mut knob_area,
-            WidgetState::active_if(!track.is_frozen()),
+            WidgetState::active_if(!track.is_frozen() && held.is_none()),
+            held.as_deref().unwrap_or_default(),
             |ui| {
                 crate::ui::mixer::strip_param_knob(
                     ui,
@@ -1232,26 +1234,29 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                 // its takes instead of the live input, and it follows its Bus's Solo.
                 let take = track.is_take_track();
                 let mute_height = if take { KNOB_SIZE } else { MUTE_BTN_HEIGHT };
+                let held = row.sound_held(track.id);
                 ui.vertical(|ui| {
-                    if daw_toggle_button(
-                        ui,
-                        egui::vec2(MUTE_COL_WIDTH, mute_height),
-                        track.effective_muted(),
-                        "M",
-                        Some(MUTE_SOLO_FONT_SIZE),
-                        if track.muted {
-                            theme::palette().mute_active
+                    let mute_clicked = held_scope(ui, held.as_deref(), |ui| {
+                        daw_toggle_button(
+                            ui,
+                            egui::vec2(MUTE_COL_WIDTH, mute_height),
+                            track.effective_muted(),
+                            "M",
+                            Some(MUTE_SOLO_FONT_SIZE),
+                            if track.muted {
+                                theme::palette().mute_active
+                            } else {
+                                theme::palette().mute_by_solo
+                            },
+                        )
+                        .on_hover_text(if take {
+                            texts::text("tracks.mute_takes")
                         } else {
-                            theme::palette().mute_by_solo
-                        },
-                    )
-                    .on_hover_text(if take {
-                        texts::text("tracks.mute_takes")
-                    } else {
-                        texts::text("tracks.mute")
-                    })
-                    .clicked()
-                    {
+                            texts::text("tracks.mute")
+                        })
+                        .clicked()
+                    });
+                    if mute_clicked {
                         row.actions.toggle_mute = Some(track.id);
                     }
                     if !take

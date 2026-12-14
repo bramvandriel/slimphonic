@@ -87,6 +87,18 @@ impl MyLocks {
     pub(crate) fn me(&mut self) -> u64 {
         *self.me.get_or_insert_with(crate::settings::collaborator_id)
     }
+
+    /// The Status text of an edit of `piece` that another installation's lock refuses.
+    pub(crate) fn edit_refusal(&self, piece: PieceName) -> Option<String> {
+        let name = self.others.get(&piece)?;
+        Some(match piece {
+            PieceName::Lane(_) => format!("{name} holds this track's Lane"),
+            PieceName::Sound(_) => format!("{name} holds this track's Sound"),
+            PieceName::Clip(_) => format!("{name} holds this clip"),
+            PieceName::Song => format!("{name} holds the Song settings"),
+            PieceName::Master => format!("{name} holds the Master"),
+        })
+    }
 }
 
 /// The entry of `piece` that decides, with its owner's id.

@@ -2447,8 +2447,16 @@ Lane refuses what a frozen track refuses of the Lane (`refuse_lane_edit`: its cl
 record, the lane's gestures, an OS file drop, rename, colour, a MIDI take (silently, as a frozen
 lane's), a knob-automation take, Bake MIDI, Create MIDI clip, an automation lane's targets) with `edit_refusal`'s text
 ("<host> holds this track's Lane") in the Status bar; Listen, live MIDI and a frozen lane's dimmed
-automation stay frozen-only. Frozen is unchanged; the Sound, Song, Master and Clip texts exist,
-their gates come with C6b and C6c.
+automation stay frozen-only. Frozen is unchanged. A held Sound greys (`held_scope`: inactive, the
+text on hover) the header's input knobs, Mute (not Solo), the Mixer strip's knobs and the effect
+chains' slot rows and power toggle, and refuses (`refuse_if_held`, the text in the Status bar) a
+Mute apply, an effect picked, removed or reordered (`apply_chain_edits`, only when the frame
+carries one of them), the Add paths, a Browser effect dropped on a track row and a slot moved out
+of or into the chain (`refuse_effect_edit`); a held Master greys its two knobs and its chain the
+same way (`EffectChainId::piece`: a track's audio and MIDI chains are its Sound). Left to C7: a
+parameter written by a controller link or automation, the wrapper bar's source pickers, the
+Groovebox panel, presets. The Song and Clip texts exist, their gates come with C6c; cables, the
+instrument swap and group moves with C6b2.
 
 ### What a crash loses
 

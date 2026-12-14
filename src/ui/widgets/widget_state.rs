@@ -130,6 +130,17 @@ pub(crate) fn widget_state_scope_why<R>(
     scope_with_why(ui, state, Some(why), add_contents)
 }
 
+/// [`widget_state_scope_why`] for a piece another installation holds: inactive with the
+/// holder's text on hover while `held` is a reason, active otherwise.
+pub(crate) fn held_scope<R>(
+    ui: &mut egui::Ui,
+    held: Option<&str>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let state = WidgetState::active_if(held.is_none());
+    widget_state_scope_why(ui, state, held.unwrap_or_default(), add_contents)
+}
+
 /// `why`: the hover text of the inactive cover, if any.
 fn scope_with_why<R>(
     ui: &mut egui::Ui,
@@ -153,7 +164,8 @@ fn scope_with_why<R>(
                 // covers sharing it would clash and let clicks through.
                 let id = ui.unique_id().with("inactive_cover");
                 let cover = ui.interact(ui.min_rect(), id, egui::Sense::click_and_drag());
-                if let Some(why) = why {
+                // An empty reason would show an empty tooltip.
+                if let Some(why) = why.filter(|why| !why.is_empty()) {
                     cover.on_hover_text(why);
                 }
                 ret

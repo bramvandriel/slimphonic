@@ -4051,3 +4051,15 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   empty; `edit_refusal(piece)` answers; `refuse_lane_edit` replaces `refuse_if_frozen` at the Lane
   sites, the lane's one gate (`row.rs`) and the Cut tool, an OS drop and rename and colour ask it.
 - **Not yet:** Sound, Master (C6b), Song and Clip (C6c), reorder, delete, take-over.
+
+### C6b1: a Sound or the Master another installation holds (`plans/20261214.C6.EditGate.md`)
+
+- **For:** the header's input knobs, Mute, the Mixer strip's knobs, Master's two knobs and the
+  effect chains' slot rows and power toggle of a held piece are greyed with the holder's text on
+  hover; the effect edits that bypass a widget (apply, Add, a Browser drop, a slot move) are
+  refused in the Status bar. Solo, selection and the Mixer's connector stay.
+- **How:** `MyLocks::edit_refusal` is the text's one home; `held_scope` is the greyed look,
+  `refuse_if_held` the refusal; `EffectChainId::piece` maps a chain to its piece; `RowCtx` holds
+  `&MyLocks`. `apply_chain_edits` runs every frame and asks only when an edit is carried.
+- **Not yet:** cables, the instrument swap, group moves (C6b2); parameter writes, the wrapper
+  bar's pickers, the Groovebox panel (C7).
