@@ -116,9 +116,10 @@ robustness".
   letter ending the stem ("Vox take 261207 02b.wav", `take_writer::part_file_name`; a part name that exists means no split, the take lands
   whole). The writer writes and syncs every part before the take is ready. Only then does
   `complete_take` replace the original's marker entry by one per part (`replace_take_in_marker`,
-  one write), register the parts and place them as one undo step, the passes in order and the
+  one write), register the parts and place them as a second undo step (the first leaves the
+  whole original as one clip), the passes in order and the
   last complete pass on top (after a manual stop the cut-short last pass goes under the one
-  before it). The original file is never deleted or registered: the 30-day cleanup takes it. A
+  before it). The original file is never deleted, and registered only for that first step: the 30-day cleanup takes it. A
   crash before the marker write recovers the original whole; after it, the parts in stack order.
 
 ## Input gain

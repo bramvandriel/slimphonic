@@ -1757,7 +1757,30 @@ impl SlimphonicApp {
         // ready; the original stays on disk, named by nothing (the 30-day cleanup's).
         let finished = take.writer.take_parts();
         let split = !finished.is_empty();
+        // The writer already folded this file's overview live, block by block, as it wrote --
+        // register it with that overview directly rather than routing through the background
+        // worker for a decode it doesn't need.
+        let overview = take.writer.take_overview().unwrap_or_else(|| {
+            let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
+            crate::waveform_overview::WaveformOverview {
+                channels,
+                buckets_per_second: crate::waveform_overview::OVERVIEW_PAIRS_PER_SECOND as f32,
+                buckets: Vec::new(),
+            }
+        });
+        let whole = PlacedPart {
+            path: path.clone(),
+            overview,
+            start_beat: take.start_beat,
+            trim_frames: take.trim_frames,
+            frames,
+        };
         let mut placed: Vec<PlacedPart> = if split {
+            // Undo step one leaves the whole recording as one clip; step two is the split
+            // into passes, which replaces it.
+            let whole_id = self.place_take_part(track_idx, whole, take.sample_rate);
+            self.push_app_undo();
+            self.remove_sample_clip_everywhere(whole_id);
             let beats = take.parts.iter().flat_map(|(beats, _)| beats);
             finished
                 .into_iter()
@@ -1772,26 +1795,7 @@ impl SlimphonicApp {
                 })
                 .collect()
         } else {
-            // The writer already folded this file's overview live, block by
-            // block, as it wrote -- register it with that overview directly
-            // rather than routing through the background worker for a
-            // decode it doesn't need (`plans/20260919.
-            // WaveformLodAndInlineAutomation.md` Part A).
-            let overview = take.writer.take_overview().unwrap_or_else(|| {
-                let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
-                crate::waveform_overview::WaveformOverview {
-                    channels,
-                    buckets_per_second: crate::waveform_overview::OVERVIEW_PAIRS_PER_SECOND as f32,
-                    buckets: Vec::new(),
-                }
-            });
-            vec![PlacedPart {
-                path: path.clone(),
-                overview,
-                start_beat: take.start_beat,
-                trim_frames: take.trim_frames,
-                frames,
-            }]
+            vec![whole]
         };
         // The last complete pass lies on top: a pass cut short by Stop goes under the one
         // before it.
@@ -1812,18 +1816,7 @@ impl SlimphonicApp {
             self.replace_take_in_marker(&path, entries);
         }
         for part in placed {
-            let sample_id = self.register_take_sample_clip(&part.path, part.overview);
-            let Some(track_idx) = track_idx else {
-                continue;
-            };
-            self.place_take_clip(
-                track_idx,
-                sample_id,
-                part.start_beat,
-                take.sample_rate,
-                part.trim_frames,
-                part.frames,
-            );
+            self.place_take_part(track_idx, part, take.sample_rate);
         }
         if track_idx.is_none() {
             return;
@@ -1880,6 +1873,27 @@ impl SlimphonicApp {
             ),
             crate::app_state::StatusAction::AdoptTempo(bpm),
         );
+    }
+
+    /// Registers a take part's file and places it on the track (not when the track is gone).
+    fn place_take_part(
+        &mut self,
+        track_idx: Option<usize>,
+        part: PlacedPart,
+        sample_rate: u32,
+    ) -> u64 {
+        let sample_id = self.register_take_sample_clip(&part.path, part.overview);
+        if let Some(track_idx) = track_idx {
+            self.place_take_clip(
+                track_idx,
+                sample_id,
+                part.start_beat,
+                sample_rate,
+                part.trim_frames,
+                part.frames,
+            );
+        }
+        sample_id
     }
 
     /// Places a take's file as an ordinary sample clip on `track_idx`: from `start_beat`,

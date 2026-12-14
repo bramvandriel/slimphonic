@@ -248,7 +248,10 @@ impl SlimphonicApp {
 
     /// Removes the library clip, every placement and every reference to it (rename, Browser
     /// selection, clip cursor). Returns the clip's file path.
-    fn remove_sample_clip_everywhere(&mut self, sample_id: u64) -> Option<std::path::PathBuf> {
+    pub(crate) fn remove_sample_clip_everywhere(
+        &mut self,
+        sample_id: u64,
+    ) -> Option<std::path::PathBuf> {
         let path = self
             .sample_library
             .iter()

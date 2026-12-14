@@ -897,11 +897,23 @@ fn a_looped_take_stopped_by_hand_lands_as_one_clip_per_pass() {
     );
     assert_eq!(
         rig.app.undo.undo_stack.len(),
-        undo_steps + 1,
-        "one undo step"
+        undo_steps + 2,
+        "two undo steps"
     );
     rig.app.undo();
-    assert!(rig.placed(track).is_empty(), "one undo removes every pass");
+    let whole = rig.placed(track);
+    assert_eq!(whole.len(), 1, "the first undo leaves the whole recording");
+    let original_name = original.file_name().unwrap().to_string_lossy();
+    assert_eq!(
+        (whole[0].0, whole[0].1, &whole[0].2[..]),
+        (1.0, total, &*original_name)
+    );
+    rig.app.undo();
+    assert!(rig.placed(track).is_empty(), "the second undo removes it");
+    rig.app.redo();
+    rig.app.redo();
+    let sizes_again: Vec<u64> = rig.placed(track).iter().map(|p| p.1).collect();
+    assert_eq!(sizes_again, sizes, "two redos bring the passes back");
 }
 
 /// A part's file name taken already: nothing is split, the one original lands whole.
@@ -925,7 +937,13 @@ fn a_looped_take_whose_part_name_is_taken_lands_whole() {
         }
         rig.advance(1);
     }
+    let undo_steps = rig.app.undo.undo_stack.len();
     rig.stop();
+    assert_eq!(
+        rig.app.undo.undo_stack.len(),
+        undo_steps + 1,
+        "one undo step"
+    );
     let placed = rig.placed(track);
     assert_eq!(placed.len(), 1, "one clip");
     assert_eq!(rig.app.sample_library[0].path, original);
