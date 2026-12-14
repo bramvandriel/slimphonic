@@ -3819,8 +3819,8 @@ do it. The interface says "takes", never "comping". The groundwork is the take t
 
 - **Takes are ordinary clips stacked on a lane; the take rows are a view of the stack.** No
   mark on a clip, no silent clips, no flatten: what sounds is what the lane's top-wins rule
-  says, so a hand-stacked clip and a recorded pass are the same thing. Other DAWs keep a hidden
-  comp state beside the clips, which loses sync after an edit.
+  says, so a hand-stacked clip and a recorded pass are the same thing. Logic, Bitwig, Reason
+  and REAPER 7 keep a hidden comp state beside the clips, which loses sync after an edit.
 - **A looped audio recording makes one clip per pass.** With a loop range the take no longer
   stops the transport from wrapping (`schedule::no_wrap(recording, started_in_range)`, one latch
   for audio and MIDI takes); `PassStampCell` records the wrap count and, per wrap, the output
@@ -3835,11 +3835,12 @@ do it. The interface says "takes", never "comping". The groundwork is the take t
 - **The stack is drawn stepped** on every sample lane: a clip's top edge steps down 3 px per
   clip below it, its bottom edge up per clip above, at most two steps, so buried clips peek out.
   One function serves the painter and the hit test. A selected clip keeps its top step (Bram,
-  12-11), so the older takes still peek out. A click selects; a click on a selected clip opens
-  the rows. A move, paste or duplicate keeps the relative stacking order (`selection_members`).
+  12-11), so the older takes still peek out. A click selects. A move, paste or duplicate keeps
+  the relative stacking order (`selection_members`).
 - **Take rows** lie under a track, below the lane and above its linked rows (`clip_mix::take_rows`,
   `TrackView::take_rows`, `RowLayout::takes_height`), opened by the existing fold triangle
-  (`draw_fold_control`): no control of their own, one fold state per track. Two clips form a
+  (`draw_fold_control`) and shown whenever the track is unfolded: no control of their own, one
+  fold state per track. Two clips form a
   stack when they overlap by more than half the shorter one (a whole-song pass under punch-ins
   joins one stack; Bram kept the rule). Instances group by sample and the song position of the
   file's frame 0; separate stacks share rows. A row is the samples lane with no horizontal move
@@ -3853,14 +3854,16 @@ do it. The interface says "takes", never "comping". The groundwork is the take t
   undo step. The Cut tool works on a row (`take_row_cut`). A pick shows on its take as an "in
   use" span (`TakeRows::in_use`); dragging a span's edge moves the join, the abutting pick
   following (`move_take_join`).
-- **Each row has a header**: a name pill (the postfix of a generated name, else the clip's name)
-  and a speaker toggle "Hear this take in the song" (`HeardTake`, applied in
-  `publish_clip_schedules`; not saved, ends on Escape). Bram reopened this on 12-11 after
-  using the rows. The Listen tool also works on rows.
+- **Each row has a header**: a name pill (the postfix of a generated name, else the clip's name;
+  a row holding several takes names its clip at or nearest the playhead) and a speaker toggle
+  "Hear this take in the song" (`HeardTake`, applied in `publish_clip_schedules`; not saved, ends
+  on Escape, a fold, a recording or opening a song). The Listen tool also works on rows.
 - **"Remove covered takes"** in the track menu deletes clips heard only inside the 10 ms
   crossfades of the clips above them (`ResolvedClip::removable`, `clip_mix::removable_ids`,
   `remove_covered_takes`, one undo step). The strict "fully covered" test missed a take hidden
-  under picks that meet at a join, hence the tolerance. Their files fall under the 30-day rule.
+  under picks that meet at a join, hence the tolerance (the manager's choice; Bram has not ruled
+  on it, and the entry's hover still says "fully covered"). Their files fall under the 30-day
+  rule.
 - **The Browser's Samples tab** folds names equal up to a final letter after a number
   (`names::letter_group`, two or more), so the passes show as one entry "Vox take 261207 02";
   renaming the group renames every take and keeps each postfix (`draw_sample_clip_rows`). The
@@ -3873,11 +3876,14 @@ stop at 13 and the live box, K2a writer split and one clip per pass, K2b names, 
 grouping.
 
 Left out: MIDI takes (a looped MIDI take still overdubs into one clip), picking across several
-tracks at once, a comp editor window, snapping cuts to zero crossings or transients, more than
-13 passes, take rating, A/B comp alternatives, swapping the take under a pick by key (G3, later).
-Limits: the engine plays 64 clips per block and buried clips count, so three full 13-pass
-recordings on one span exceed it (stated, not solved); a crash during a looped recording
-recovers one long unsplit clip; the transport stops a GUI frame into pass 14 (heard, not
-recorded); on cpal a pass may sit under 8 frames off the range start. Known and left: removal
-can lengthen a remaining clip's automatic fade; an unreadable pick file still counts as
-covering; a join move ignores a tempo ramp across the join.
+tracks at once, a comp editor window, snapping cuts to zero crossings or transients, more than 13
+passes, take rating, A/B comp alternatives, swapping the take under a pick by key (G3, later), the
+per-recording tint of the plan's design 9 (no decision recorded). Limits: the engine plays 64 clips
+per block and buried clips count, so five full 13-pass recordings on one span exceed it, fewer once
+picks are added (stated, not solved); a crash during a looped recording recovers one long unsplit
+clip; the transport stops a GUI frame into pass 14 (heard, not recorded); on cpal a pass may sit
+under 8 frames off the range start. Known and left: removal can lengthen a remaining clip's
+automatic fade; an unreadable pick file still counts as covering; after a join move across a tempo
+change the pick's 10 ms lead keeps its length in beats from the old position; a wrap before the
+take's first frame still counts toward the 13 (Bram accepted, 2026-12-13), so such a take has 12
+passes; a Stop in the same GUI frame as the 13th wrap leaves a few ms of pass 14 as a tail.
