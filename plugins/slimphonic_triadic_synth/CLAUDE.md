@@ -127,15 +127,15 @@ Preset management"). The design, from its record (plan A and later):
   `lfo::LfoCursor` (phase, cycle count, a salt for its noise values),
   whose shapes are the oscillators' own clean functions (Sine, Triangle,
   Saw, Block as Square, through `chaos_osc::basic::waveform_sample`) and
-  the Noise hash read per cycle (`hash_bipolar`: sample-and-hold;
-  `smooth_noise`: value noise); the old LFO (vibrato, filter, tremolo) is
+  the Noise hash read per cycle (`smooth_noise`: value noise); the old LFO (vibrato, filter, tremolo) is
   one global cursor on Sine, its sleep catch-up `LfoCursor::advance` over
   the slept frames; it changed from the f64 sine only by f32 rounding.
   Its module (the Generic tab's heading) is "Filter LFO" (2026-11-14,
   Bram; it was "LFO→Voice"); the param names stayed, so presets keep
   their values. The LFO -> Osc (U3b):
-  params 52-62 ("Osc LFO Shape/Rate/Retrig/Phase In/Phase Out", "Osc n LFO
-  Target/Depth", module "LFO -> Osc"; each row its own target list,
+  params ("Osc LFO Shape/Rate/Retrig", "Osc n LFO Target/Depth", module
+  "LFO -> Osc"; Shape is TRI, SAW, SQR, RND (smooth noise) through
+  `LfoShape::OSC_ROW`, the Filter LFO playing Sine; each row its own target list,
   `OscTarget::row`: Osc 1 and 2 end in Mod amount, Osc 3 (which sends no
   cross-mod and holds the unison) in Detune and Width);
   `lfo::VoiceLfo` per voice, evaluated every `LFO_GRID` (64) frames from
@@ -167,8 +167,7 @@ Preset management"). The design, from its record (plan A and later):
   restarts the voice's cursor at note-on and on a Mono/Legato retrigger;
   Free reads one shared cursor as base + frames × step from its last
   rate change (`AudioState::osc_lfo_*`), so any buffer size renders the
-  same; phase-in ramps rate and depth from note-on, phase-out from
-  release (a Phase Out of 0 keeps the LFO through the release). A Chaos
+  same; the depth is not faded and the LFO runs on through the release. A Chaos
   row remakes the oscillator's `AnalogSettings` (or a generator's
   Freedom) per grid point (`Voice::apply_lfo_chaos`; `ensure_generators`
   reads the same offset); Noise ignores it. With no row heard (every
@@ -195,7 +194,7 @@ Preset management"). The design, from its record (plan A and later):
   the sub-block's place in the host block, `AudioState::block_offset`, so
   tempo ramps and loop wraps are followed); Free reads the song position
   (wrapped at the loop's end) over the division, Retrig runs at the
-  synced rate from note-on, and only the depth phases in. With the song
+  synced rate from note-on. With the song
   stopped the Free cursor runs at the division's rate at the host's
   tempo (120 BPM whenever the host sends none). Under a ramp the host's per-block positions differ
   in the last bits with the buffer size, so the synced tests hold within
@@ -215,14 +214,13 @@ Preset management"). The design, from its record (plan A and later):
   filter row gained a fifth knob, "chaos".
   The panel (U4, reworked to Bram's layout 2026-11-03 and 2026-11-04,
   `src/ui/triadic_synth_ui/lfo_pane.rs`): the LFO→Osc pane left of the
-  Osc rows, one narrow column: the shape matrix SIN TRI SQR / SAW RND1 RND2
-  (RND1 sample-and-hold, RND2 smooth noise); Free / Sync left and Retrig
+  Osc rows, one narrow column: the shape row TRI SAW SQR RND (RND smooth
+  noise); Free / Sync left and Retrig
   right on one row; rate (Hz or the division through
   `widgets::rate_control`, no value line, `DIVISION_LABELS` mirroring the
   plugin), phase (param 67, "Osc LFO Phase", -50..50 % of a cycle
   from the shape's start, so ±50 % starts at the far end,
-  `OscLfoSettings::phase`) and jitter in three equal columns, fade in and
-  fade out under rate and phase, each label centred over its knob
+  `OscLfoSettings::phase`) and jitter in three equal columns, each label centred over its knob
   (`widgets::knob_column`); "Targets": Osc 1-3, each its name, a target
   dropdown (its label lit in the accent while the row does something,
   `DropdownOpts::lit`) and a signed depth knob at the right (right raises
@@ -230,7 +228,7 @@ Preset management"). The design, from its record (plan A and later):
   as far from both; a level line across the gap from each heard row's
   pane edge to the middle of its Osc row, none at depth 0. The three
   columns (LFO→Osc, Osc rows, Output) are one `COLUMN_GAP` (18) apart;
-  the panel is 831 x 374 pt. The
+  the panel is 814 x 374 pt. The
   Filter pane's LFO row reads "Filter LFO", as its params' module does;
   the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
@@ -389,3 +387,6 @@ Preset management"). The design, from its record (plan A and later):
   (accepted, Bram 2026-12-14: a note-off during its Attack or Decay takes the straight-line level,
   heard only if its Level is raised during that release). Mono retriggers all three, Legato none.
   `envelope_tests.rs` has the proofs.
+  The LFO→Osc lost its depth fades (Phase In, Phase Out) and two shapes (Sine, sample-and-hold)
+  on 2026-12-14 (Bram: "simplify the main lfo … remove fade-in and fade-out"; Square and jitter
+  kept): Shape is TRI, SAW, SQR, RND, and every id after Retrig moved down 2.

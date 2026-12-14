@@ -8,7 +8,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=1 preferred=1 name="Notes In"
 note_ports out 0
-params 81
+params 79
   #0 id=0 name="Osc 1 Waveform" module="Osc 1" min=0.0 max=8.0 flags=0x21
   #1 id=1 name="Osc 1 Level" module="Osc 1" min=0.0 max=1.0 flags=0x20
   #2 id=2 name="Osc 2 Waveform" module="Osc 2" min=0.0 max=8.0 flags=0x21
@@ -74,21 +74,19 @@ params 81
   #62 id=62 name="Glide" module="Voice" min=0.0 max=2000.0 flags=0x20
   #63 id=63 name="Voice Mode" module="Voice" min=0.0 max=2.0 flags=0x21
   #64 id=64 name="Output Gain" module="Output" min=-24.0 max=12.0 flags=0x20
-  #65 id=65 name="Osc LFO Shape" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
+  #65 id=65 name="Osc LFO Shape" module="LFO→Osc" min=0.0 max=3.0 flags=0x21
   #66 id=66 name="Osc LFO Rate" module="LFO→Osc" min=0.05 max=20.0 flags=0x20
   #67 id=67 name="Osc LFO Retrig" module="LFO→Osc" min=0.0 max=1.0 flags=0x21
-  #68 id=68 name="Osc LFO Phase In" module="LFO→Osc" min=0.0 max=32000.0 flags=0x20
-  #69 id=69 name="Osc LFO Phase Out" module="LFO→Osc" min=0.0 max=32000.0 flags=0x20
-  #70 id=70 name="Osc 1 LFO Target" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
-  #71 id=71 name="Osc 2 LFO Target" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
-  #72 id=72 name="Osc 3 LFO Target" module="LFO→Osc" min=0.0 max=6.0 flags=0x21
-  #73 id=73 name="Osc 1 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
-  #74 id=74 name="Osc 2 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
-  #75 id=75 name="Osc 3 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
-  #76 id=76 name="Osc LFO Jitter" module="LFO→Osc" min=0.0 max=1.0 flags=0x20
-  #77 id=77 name="Osc LFO Sync" module="LFO→Osc" min=0.0 max=1.0 flags=0x21
-  #78 id=78 name="Osc LFO Division" module="LFO→Osc" min=0.0 max=17.0 flags=0x21
-  #79 id=79 name="Filter Chaos" module="Filter" min=0.0 max=1.0 flags=0x20
-  #80 id=80 name="Osc LFO Phase" module="LFO→Osc" min=-50.0 max=50.0 flags=0x20
+  #68 id=68 name="Osc 1 LFO Target" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
+  #69 id=69 name="Osc 2 LFO Target" module="LFO→Osc" min=0.0 max=5.0 flags=0x21
+  #70 id=70 name="Osc 3 LFO Target" module="LFO→Osc" min=0.0 max=6.0 flags=0x21
+  #71 id=71 name="Osc 1 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
+  #72 id=72 name="Osc 2 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
+  #73 id=73 name="Osc 3 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 flags=0x20
+  #74 id=74 name="Osc LFO Jitter" module="LFO→Osc" min=0.0 max=1.0 flags=0x20
+  #75 id=75 name="Osc LFO Sync" module="LFO→Osc" min=0.0 max=1.0 flags=0x21
+  #76 id=76 name="Osc LFO Division" module="LFO→Osc" min=0.0 max=17.0 flags=0x21
+  #77 id=77 name="Filter Chaos" module="Filter" min=0.0 max=1.0 flags=0x20
+  #78 id=78 name="Osc LFO Phase" module="LFO→Osc" min=-50.0 max=50.0 flags=0x20
 process(silence) 4
 process(silence) after reset 4

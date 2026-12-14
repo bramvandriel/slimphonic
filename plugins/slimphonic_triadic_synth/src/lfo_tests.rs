@@ -43,7 +43,6 @@ fn every_row(retrig: bool, shape: f64) -> Vec<TimedEvent> {
         param(PARAM_OSC_LFO_SHAPE, shape),
         param(PARAM_OSC_LFO_RATE, 7.3),
         param(PARAM_OSC_LFO_RETRIG, if retrig { 1.0 } else { 0.0 }),
-        param(PARAM_OSC_LFO_PHASE_IN, 150.0),
         param(osc_lfo_target(0), target_value(OscTarget::Chaos)),
         param(osc_lfo_depth(0), 70.0),
         param(osc_lfo_target(1), target_value(OscTarget::Pan)),
@@ -61,7 +60,7 @@ fn every_row(retrig: bool, shape: f64) -> Vec<TimedEvent> {
 /// size, Retrig and Free, smooth and stepped shapes.
 #[test]
 fn the_lfo_does_not_depend_on_the_buffer_size() {
-    for (retrig, shape) in [(true, 0.0), (false, 0.0), (false, 4.0), (true, 5.0)] {
+    for (retrig, shape) in [(true, 0.0), (false, 0.0), (false, 2.0), (true, 3.0)] {
         let patch = every_row(retrig, shape);
         let reference = new_synth().render(&patch, 24_000, 256);
         for block in [64, 1000] {

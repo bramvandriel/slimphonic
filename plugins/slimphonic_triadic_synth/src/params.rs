@@ -99,29 +99,27 @@ pub(crate) const PARAM_VOICE_MODE: usize = 63;
 /// The finished mix's gain in dB (`balance::DEFAULT_OUTPUT_GAIN_DB`): no
 /// panel control, the Generic tab and automation reach it.
 pub(crate) const PARAM_OUTPUT_GAIN: usize = 64;
-/// The LFO -> Osc: its shape (`lfo::LfoShape`), rate in Hz, Retrig (1) or
-/// Free (0), and its phase-in and phase-out times in ms (`lfo.rs`).
+/// The LFO -> Osc: its shape (`lfo::LfoShape::OSC_ROW`), rate in Hz, Retrig (1) or
+/// Free (0) (`lfo.rs`).
 pub(crate) const PARAM_OSC_LFO_SHAPE: usize = 65;
 pub(crate) const PARAM_OSC_LFO_RATE: usize = 66;
 pub(crate) const PARAM_OSC_LFO_RETRIG: usize = 67;
-pub(crate) const PARAM_OSC_LFO_PHASE_IN: usize = 68;
-pub(crate) const PARAM_OSC_LFO_PHASE_OUT: usize = 69;
 /// Per oscillator, the row's destination (`lfo::OscTarget`), then its
 /// depth (-100..100 %).
-pub(crate) const PARAM_OSC1_LFO_TARGET: usize = 70;
-pub(crate) const PARAM_OSC1_LFO_DEPTH: usize = 73;
+pub(crate) const PARAM_OSC1_LFO_TARGET: usize = 68;
+pub(crate) const PARAM_OSC1_LFO_DEPTH: usize = 71;
 /// How far each voice's and row's LFO runs apart (0..1, `lfo::VoiceLfo`).
-pub(crate) const PARAM_OSC_LFO_JITTER: usize = 76;
+pub(crate) const PARAM_OSC_LFO_JITTER: usize = 74;
 /// Sync (1) runs the LFO -> Osc at a note division of the song tempo
 /// (`LFO_DIVISIONS`), Free (0) at its Rate in Hz.
-pub(crate) const PARAM_OSC_LFO_SYNC: usize = 77;
-pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 78;
+pub(crate) const PARAM_OSC_LFO_SYNC: usize = 75;
+pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 76;
 /// Filter Chaos (0..1): the filter's analog imperfections
 /// (`filter_chaos.rs`), 0 the clean filter.
-pub(crate) const PARAM_FILTER_CHAOS: usize = 79;
+pub(crate) const PARAM_FILTER_CHAOS: usize = 77;
 /// The LFO -> Osc's phase offset, -50..50 % of a cycle.
-pub(crate) const PARAM_OSC_LFO_PHASE: usize = 80;
-pub(crate) const PARAM_COUNT: usize = 81;
+pub(crate) const PARAM_OSC_LFO_PHASE: usize = 78;
+pub(crate) const PARAM_COUNT: usize = 79;
 
 /// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
 /// short, straight, dotted and triplet. The panel's division control lists
@@ -421,8 +419,6 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::choice_in("LFO→Osc", "Osc LFO Shape", &LFO_SHAPE_LABELS, 0),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Rate", 0.05, 20.0, 2.0),
     ParamSpec::choice_in("LFO→Osc", "Osc LFO Retrig", &["Free", "Retrig"], 1),
-    ParamSpec::in_module("LFO→Osc", "Osc LFO Phase In", 0.0, MAX_STAGE_MS, 0.0),
-    ParamSpec::in_module("LFO→Osc", "Osc LFO Phase Out", 0.0, MAX_STAGE_MS, 0.0),
     ParamSpec::choice_in("LFO→Osc", "Osc 1 LFO Target", &MOD_ROW_TARGET_LABELS, 0),
     ParamSpec::choice_in("LFO→Osc", "Osc 2 LFO Target", &MOD_ROW_TARGET_LABELS, 0),
     // Osc 3 sends no cross-mod; it has Detune and Width instead.
@@ -453,8 +449,8 @@ pub(crate) const FILTER_TYPE_LABELS: [&str; 8] =
     ["Off", "LP", "HP", "BP", "C1", "C1 x2", "C2", "C2 x2"];
 /// `VoiceMode`'s variants in order.
 pub(crate) const VOICE_MODE_LABELS: [&str; 3] = ["Poly", "Mono", "Legato"];
-/// `lfo::LfoShape::ALL`'s shapes in order.
-pub(crate) const LFO_SHAPE_LABELS: [&str; 6] = ["SIN", "TRI", "SAW", "SQR", "RND1", "RND2"];
+/// `lfo::LfoShape::OSC_ROW`'s shapes in order.
+pub(crate) const LFO_SHAPE_LABELS: [&str; 4] = ["TRI", "SAW", "SQR", "RND"];
 /// `lfo::OscTarget::MOD_ROW` (Osc 1 and 2) and `UNISON_ROW` (Osc 3).
 pub(crate) const MOD_ROW_TARGET_LABELS: [&str; 6] =
     ["None", "Chaos", "Level", "Pan", "Fine", "Mod amt"];

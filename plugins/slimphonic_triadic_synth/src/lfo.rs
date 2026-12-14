@@ -2,13 +2,12 @@
 //! LFO (vibrato, filter, tremolo) is one global cursor; the LFO -> Osc is
 //! built on the same type. Its shapes are the oscillators' own clean
 //! functions (`chaos_osc::basic`, Chaos 0: at LFO rates analog character
-//! cannot be heard), so no second waveform table exists; the two noise
-//! shapes hash the cycle number with the oscillators' Noise hash.
+//! cannot be heard), so no second waveform table exists; the noise
+//! shape hashes the cycle number with the oscillators' Noise hash.
 //!
 //! The LFO -> Osc ([`VoiceLfo`], one per voice): a cursor per voice on
-//! Retrig (from note-on), or the shared Free cursor every voice reads;
-//! phase-in from note-on and phase-out from release grow and shrink both
-//! its rate and its depth. Each oscillator's row sends it to one
+//! Retrig (from note-on), or the shared Free cursor every voice reads.
+//! Each oscillator's row sends it to one
 //! destination ([`OscTarget`]) at a signed depth: the wave read as 0..1
 //! ([`unipolar`]) from its bottom ([`LfoShape::osc_row_start`]) moves the
 //! target from its own setting, up for a positive depth and down for a
@@ -20,7 +19,7 @@
 //! sample (a Detune or Width row's unison voices are worked out at both
 //! ends of the grid step and interpolated the same way).
 
-use chaos_osc::basic::{hash_bipolar, smooth_noise, waveform_sample, BasicWave};
+use chaos_osc::basic::{smooth_noise, waveform_sample, BasicWave};
 use clap_plugin_support::HostTransport;
 use note_values::Length;
 
@@ -54,25 +53,22 @@ pub(crate) enum LfoShape {
     Triangle,
     Saw,
     Square,
-    /// One random value held through each cycle.
-    SampleHold,
     /// Random values joined smoothly cycle to cycle (value noise).
     SmoothNoise,
 }
 
 impl LfoShape {
-    /// In the Shape param's order.
-    pub(crate) const ALL: [LfoShape; 6] = [
-        LfoShape::Sine,
+    /// The LFO -> Osc's shapes in its Shape param's order (the Filter LFO
+    /// plays Sine, which is not among them).
+    pub(crate) const OSC_ROW: [LfoShape; 4] = [
         LfoShape::Triangle,
         LfoShape::Saw,
         LfoShape::Square,
-        LfoShape::SampleHold,
         LfoShape::SmoothNoise,
     ];
 
     pub(crate) fn from_value(value: f64) -> Self {
-        Self::ALL[(value.round().max(0.0) as usize).min(Self::ALL.len() - 1)]
+        Self::OSC_ROW[(value.round().max(0.0) as usize).min(Self::OSC_ROW.len() - 1)]
     }
 
     /// How far into its cycle an LFO -> Osc row reads this shape at its
@@ -84,7 +80,7 @@ impl LfoShape {
         match self {
             LfoShape::Sine | LfoShape::Triangle => 0.75,
             LfoShape::Saw | LfoShape::Square => 0.5,
-            LfoShape::SampleHold | LfoShape::SmoothNoise => 0.0,
+            LfoShape::SmoothNoise => 0.0,
         }
     }
 }
@@ -138,7 +134,6 @@ impl LfoCursor {
             LfoShape::Triangle => waveform_sample(BasicWave::Triangle, self.phase, dt),
             LfoShape::Saw => waveform_sample(BasicWave::Saw, self.phase, dt),
             LfoShape::Square => waveform_sample(BasicWave::Block, self.phase, dt),
-            LfoShape::SampleHold => hash_bipolar(key),
             LfoShape::SmoothNoise => smooth_noise(key, self.phase),
         };
         v as f64
@@ -290,11 +285,6 @@ pub(crate) struct OscLfoSettings {
     /// Cycles per frame at full rate.
     pub(crate) step: f64,
     pub(crate) retrig: bool,
-    /// How far the phase-in and phase-out levels move per grid step: a
-    /// Phase In of 0 is at once (infinite), a Phase Out of 0 none (0, the
-    /// LFO runs on through the release).
-    pub(crate) fade_in_step: f64,
-    pub(crate) fade_out_step: f64,
     pub(crate) target: [OscTarget; NUM_OSC],
     /// -1..1.
     pub(crate) depth: [f64; NUM_OSC],
@@ -416,12 +406,6 @@ pub(crate) struct VoiceLfo {
     salt: u64,
     /// Retrig: the voice's own cursor, one grid step ahead. Free: unused.
     cursor: LfoCursor,
-    /// Free: how many cycles this voice trails the shared cursor (a
-    /// phase-in or phase-out slows it).
-    lag: f64,
-    /// The phase-in/out level, 0..1.
-    fade: f64,
-    released: bool,
     /// Frames to the next grid point.
     countdown: u32,
     /// Each row's applied value at the last and the next grid point.
@@ -432,7 +416,7 @@ pub(crate) struct VoiceLfo {
 }
 
 impl VoiceLfo {
-    /// At note-on: every row at rest, the phase-in from 0; its Jitter
+    /// At note-on: every row at rest; its Jitter
     /// drawn from the note's `seed`, its spread place from `note_count`
     /// (the note-ons since the last Stop).
     pub(crate) fn start(seed: u64, note_count: u64) -> Self {
@@ -478,7 +462,7 @@ impl VoiceLfo {
         cursor.shifted(offset + self.drift[o])
     }
 
-    /// A Mono or Legato retrigger: the cursor and phase-in from the start,
+    /// A Mono or Legato retrigger: the cursor from the start,
     /// the note's Jitter draws kept.
     pub(crate) fn restart(&mut self) {
         *self = Self {
@@ -488,11 +472,6 @@ impl VoiceLfo {
             salt: self.salt,
             ..Self::default()
         };
-    }
-
-    /// The voice was released: the phase-out runs from here.
-    pub(crate) fn release(&mut self) {
-        self.released = true;
     }
 
     /// The Chaos offset row `o` applies this grid step (0 unless its
@@ -537,16 +516,11 @@ impl VoiceLfo {
     /// Moves `from` to `to` and evaluates the next grid point.
     fn next_grid_point(&mut self, set: &OscLfoSettings, frame: usize) {
         self.from = self.to;
-        let fade = if self.released {
-            (self.fade - set.fade_out_step).max(0.0)
-        } else {
-            (self.fade + set.fade_in_step).min(1.0)
-        };
         let grid = LFO_GRID as f64;
         let next = frame as f64 + grid;
         // How far the LFO moved for this voice this grid step (which a
         // jittered row's rate offset scales), and where it is now. Synced,
-        // it follows the song clock and only the depth phases in.
+        // it follows the song clock.
         let (advanced, cursor) = match (&set.sync, set.retrig) {
             (Some(clock), true) => {
                 let advanced = clock.cycles_at(next, false) - clock.cycles_at(frame as f64, false);
@@ -561,19 +535,15 @@ impl VoiceLfo {
                 )
             }
             (None, true) => {
-                let advanced = set.step * fade * grid;
+                let advanced = set.step * grid;
                 self.cursor.advance(advanced);
                 (advanced, self.cursor)
             }
             (None, false) => {
-                self.lag += set.step * (1.0 - fade) * grid;
-                let cursor = set
-                    .free_base
-                    .shifted(set.step * (set.free_frames + next) - self.lag);
-                (set.step * fade * grid, cursor)
+                let cursor = set.free_base.shifted(set.step * (set.free_frames + next));
+                (set.step * grid, cursor)
             }
         };
-        self.fade = fade;
         // Read from the shape's start, so a row begins at its setting, and
         // the Phase knob that much earlier or later.
         let offset = set.shape.osc_row_start() + set.phase;
@@ -599,7 +569,7 @@ impl VoiceLfo {
             }
             let row = self.row_cursor(&cursor, set, o, advanced);
             let u = unipolar(row.value_salted(set.shape, set.step * grid, salt));
-            self.to[o] = target.applied(set.depth[o] * fade, u, set.base[o]);
+            self.to[o] = target.applied(set.depth[o], u, set.base[o]);
         }
         self.countdown = LFO_GRID;
     }
@@ -646,7 +616,7 @@ mod tests {
 
     #[test]
     fn every_shape_stays_in_range() {
-        for shape in LfoShape::ALL {
+        for shape in LfoShape::OSC_ROW {
             for v in run(shape, 0.003, 10_000) {
                 assert!((-1.0..=1.0).contains(&v), "{shape:?}: {v}");
             }
@@ -654,16 +624,19 @@ mod tests {
     }
 
     #[test]
-    fn sample_and_hold_holds_one_value_per_cycle_and_changes_between() {
-        let step = 0.01;
-        let v = run(LfoShape::SampleHold, step, 1000);
-        for cycle in v.chunks(100) {
-            assert!(cycle.iter().all(|&x| x == cycle[0]));
+    fn each_osc_lfo_shape_label_plays_its_shape() {
+        use crate::params::LFO_SHAPE_LABELS;
+        let table = [
+            ("TRI", LfoShape::Triangle),
+            ("SAW", LfoShape::Saw),
+            ("SQR", LfoShape::Square),
+            ("RND", LfoShape::SmoothNoise),
+        ];
+        assert_eq!(LFO_SHAPE_LABELS.len(), table.len());
+        for (i, (label, shape)) in table.into_iter().enumerate() {
+            assert_eq!(LFO_SHAPE_LABELS[i], label);
+            assert_eq!(LfoShape::from_value(i as f64), shape, "{label}");
         }
-        assert!(v
-            .chunks(100)
-            .zip(v.chunks(100).skip(1))
-            .any(|(a, b)| a[0] != b[0]));
     }
 
     #[test]
@@ -709,7 +682,7 @@ mod tests {
 
     #[test]
     fn every_shape_read_as_0_to_1_stays_in_range_and_the_saw_rises_from_0_to_1() {
-        for shape in LfoShape::ALL {
+        for shape in LfoShape::OSC_ROW {
             for u in row_run(shape, 0.003, 10_000) {
                 assert!((0.0..=1.0).contains(&u), "{shape:?}: {u}");
             }
@@ -768,8 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_shapes_are_read_as_they_are() {
-        assert_eq!(LfoShape::SampleHold.osc_row_start(), 0.0);
+    fn the_noise_shape_is_read_as_it_is() {
         assert_eq!(LfoShape::SmoothNoise.osc_row_start(), 0.0);
     }
 
@@ -892,8 +864,6 @@ mod tests {
             shape: LfoShape::Sine,
             step: 3.0 / 48_000.0,
             retrig,
-            fade_in_step: 1.0,
-            fade_out_step: 1.0,
             target: [target; NUM_OSC],
             depth: [depth; NUM_OSC],
             base: [0.0; NUM_OSC],
@@ -1011,27 +981,6 @@ mod tests {
         assert!(offsets[grid] < -0.99, "{}", offsets[grid]);
         let at_0 = level_row(LfoShape::Sine, -1.0, 0.0, 2 * grid);
         assert!(at_0[grid] > -0.01, "{}", at_0[grid]);
-    }
-
-    /// A phase-in grows the depth from 0: early on the row barely moves.
-    #[test]
-    fn a_phase_in_grows_the_depth_from_zero() {
-        let mut set = settings(true, OscTarget::Pan, 1.0);
-        set.fade_in_step = 1.0 / 750.0; // about a second at 48 kHz
-        let mut lfo = VoiceLfo::start(1, 0);
-        let mut early: f64 = 0.0;
-        let mut late: f64 = 0.0;
-        for f in 0..96_000 {
-            lfo.step(&set, f % 256);
-            let pan = lfo.mods().balance[0];
-            let swing = (1.0 - pan.0.min(pan.1)).abs();
-            if f < 4800 {
-                early = early.max(swing);
-            } else if f > 60_000 {
-                late = late.max(swing);
-            }
-        }
-        assert!(early < 0.15 && late > 0.9, "early {early}, late {late}");
     }
 
     /// Two voices' Pan rows over a second on the Free cursor at `jitter`.

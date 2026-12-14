@@ -246,26 +246,11 @@ impl AudioState {
             self.osc_lfo_rate = rate;
         }
         let p = &self.p;
-        // A Phase In of 0 is at once; a Phase Out of 0 is none (the LFO
-        // runs on through the release).
-        let per_grid = |ms: f64| LFO_GRID as f64 / (ms * 0.001 * sr);
-        let phase_in = p[PARAM_OSC_LFO_PHASE_IN];
-        let phase_out = p[PARAM_OSC_LFO_PHASE_OUT];
         let target = std::array::from_fn(|o| OscTarget::from_value(p[osc_lfo_target(o)], o));
         OscLfoSettings {
             shape: LfoShape::from_value(p[PARAM_OSC_LFO_SHAPE]),
             step: rate / sr,
             retrig: p[PARAM_OSC_LFO_RETRIG] >= 0.5,
-            fade_in_step: if phase_in > 0.0 {
-                per_grid(phase_in)
-            } else {
-                f64::INFINITY
-            },
-            fade_out_step: if phase_out > 0.0 {
-                per_grid(phase_out)
-            } else {
-                0.0
-            },
             target,
             depth: std::array::from_fn(|o| p[osc_lfo_depth(o)] / 100.0),
             base: std::array::from_fn(|o| target[o].knob(o).map_or(0.0, |k| p[k])),

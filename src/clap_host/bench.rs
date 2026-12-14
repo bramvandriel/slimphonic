@@ -1055,7 +1055,7 @@ fn bench_triadic_synth_voices() {
         ("+ FM 1>2>3, Chaos .8", stacked_fm_at(0.8), None, 16),
         ("+ FM 1>2>3, Chaos 1", stacked_fm_at(1.0), None, 16),
         // The heaviest patch with every LFO -> Osc row heard: Osc 1 Level,
-        // Osc 2 Pan, Osc 3 (the 7-voice stack) Fine, Free, a phase-in.
+        // Osc 2 Pan, Osc 3 (the 7-voice stack) Fine, Free.
         (
             "+ LFO Level/Pan/Fine",
             [
@@ -1063,7 +1063,6 @@ fn bench_triadic_synth_voices() {
                 vec![
                     ("Osc LFO Rate", 5.0),
                     ("Osc LFO Retrig", 0.0),
-                    ("Osc LFO Phase In", 100.0),
                     ("Osc 1 LFO Target", 2.0),
                     ("Osc 1 LFO Depth", 80.0),
                     ("Osc 2 LFO Target", 3.0),

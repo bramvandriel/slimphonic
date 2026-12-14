@@ -606,11 +606,9 @@
     "fade_out_semitones": "fade out: how many semitones below (left) or above (right) the set cutoff it ends",
     "lfo": {
       "shape": {
-        "sine": "Sine",
         "triangle": "Triangle",
         "square": "Square",
         "saw": "Saw: rises, then drops",
-        "random_held": "Random, held: a new random value each cycle",
         "random_smooth": "Random, smooth: random values joined smoothly"
       },
       "target": {

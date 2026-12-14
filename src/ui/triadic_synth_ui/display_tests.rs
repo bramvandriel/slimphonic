@@ -1065,7 +1065,7 @@ fn a_double_click_on_cutoff_alternates_between_20_khz_and_c4_and_resets_from_els
 fn the_lfo_tables_follow_the_plugin() {
     let h = Harness::new();
     let entries = |name: &str| h.control(name).max() as usize + 1;
-    assert_eq!(entries("Osc LFO Shape"), 6);
+    assert_eq!(entries("Osc LFO Shape"), lfo_pane::shape_pills().len());
     for o in 0..3 {
         let name = format!("Osc {} LFO Target", o + 1);
         assert_eq!(entries(&name), lfo_pane::row_targets(o).len(), "{name}");
@@ -1075,6 +1075,26 @@ fn the_lfo_tables_follow_the_plugin() {
         lfo_pane::DIVISION_LABELS[h.control("Osc LFO Division").default() as usize],
         "1/4"
     );
+}
+
+/// The four Shape pills sit in one row, and each sets its own value.
+#[test]
+fn the_shape_pills_are_one_row_and_each_sets_its_value() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let pills: Vec<egui::Rect> = lfo_pane::shape_pills()
+        .iter()
+        .map(|p| text_rect(&out, p.label).expect(p.label))
+        .collect();
+    assert!(pills
+        .iter()
+        .all(|r| (r.center().y - pills[0].center().y).abs() <= 1.0));
+    assert_eq!(h.control("Osc LFO Shape").value.get(), 0.0);
+    for (i, rect) in pills.iter().enumerate().rev() {
+        h.click(rect.center());
+        assert_eq!(h.control("Osc LFO Shape").value.get(), i as f32);
+    }
 }
 
 /// The ropes: none while no target row does something; one per row that

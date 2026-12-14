@@ -473,7 +473,6 @@ impl AudioState {
         voice.env.iter_mut().for_each(Envelope::release);
         voice.released = true;
         voice.fade.release(&fade);
-        voice.lfo.release();
     }
 
     /// Poly: a voice per note, under the Voices cap.

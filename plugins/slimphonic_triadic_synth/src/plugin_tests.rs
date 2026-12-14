@@ -57,12 +57,10 @@ fn busy_patch() -> Vec<TimedEvent> {
         param(PARAM_LFO_AMP_DEPTH, 50.0),
         param(osc_freedom(0), 0.5),
         param(osc_freedom(1), 0.3),
-        // The LFO -> Osc on every row, Free, with a phase-in and -out.
+        // The LFO -> Osc on every row, Free.
         param(PARAM_OSC_LFO_SHAPE, 4.0),
         param(PARAM_OSC_LFO_RATE, 6.0),
         param(PARAM_OSC_LFO_RETRIG, 0.0),
-        param(PARAM_OSC_LFO_PHASE_IN, 300.0),
-        param(PARAM_OSC_LFO_PHASE_OUT, 200.0),
         param(osc_lfo_target(0), 1.0),
         param(osc_lfo_depth(0), 60.0),
         param(osc_lfo_target(1), 3.0),
@@ -149,7 +147,7 @@ fn every_choice_shows_a_name_not_a_number() {
         UNISON_ROW_TARGET_LABELS.len(),
         lfo::OscTarget::UNISON_ROW.len()
     );
-    assert_eq!(LFO_SHAPE_LABELS.len(), lfo::LfoShape::ALL.len());
+    assert_eq!(LFO_SHAPE_LABELS.len(), lfo::LfoShape::OSC_ROW.len());
     assert_eq!(FILTER_TYPE_LABELS.len(), FILTER_C2_TWICE as usize + 1);
 
     // Every stepped parameter but the plain counts and semitones is a choice with a word per

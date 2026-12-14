@@ -1,9 +1,8 @@
 //! The LFO -> Osc pane, left of the three Osc rows and as tall as they are
 //! together, one narrow column (Bram's layout, 2026-11-03): the heading;
-//! the shape matrix (SIN TRI SQR / SAW RND1 RND2, the Mod section's small
-//! pills); a separator; Free / Sync left and Retrig right; rate, phase
-//! and jitter as labelled knobs an equal distance apart, fade in and fade
-//! out under rate and phase; a separator; "Targets", then one row per
+//! the shape row (TRI SAW SQR RND, the Mod section's small pills); a
+//! separator; Free / Sync left and Retrig right; rate, phase and jitter as
+//! labelled knobs an equal distance apart; a separator; "Targets", then one row per
 //! oscillator: its name, the target dropdown and the depth knob, evenly
 //! apart. A level line across the gap joins each row that does something
 //! to the middle of its Osc pane ([`ropes`]), display only.
@@ -14,22 +13,15 @@ use crate::ui::widgets::{
     knob_column, rate_control_shown, toggle_pill, DropdownOpts, RateReadout, RateSpec, RateState,
 };
 
-/// The shape matrix, by the plugin's Shape values (`lfo::LfoShape::ALL`:
-/// Sine, Triangle, Saw, Square, sample & hold, smooth noise), in Bram's
-/// order.
-fn shape_rows() -> [[PillSpec<'static>; 3]; 2] {
+/// The shape pills, by the plugin's Shape values (`lfo::LfoShape::OSC_ROW`:
+/// Triangle, Saw, Square, smooth noise).
+pub(super) fn shape_pills() -> [PillSpec<'static>; 4] {
     let pill = |value, label, key| PillSpec::new(value, label).with_hover(texts::text(key));
     [
-        [
-            pill(0, "SIN", "triadic.lfo.shape.sine"),
-            pill(1, "TRI", "triadic.lfo.shape.triangle"),
-            pill(3, "SQR", "triadic.lfo.shape.square"),
-        ],
-        [
-            pill(2, "SAW", "triadic.lfo.shape.saw"),
-            pill(4, "RND1", "triadic.lfo.shape.random_held"),
-            pill(5, "RND2", "triadic.lfo.shape.random_smooth"),
-        ],
+        pill(0, "TRI", "triadic.lfo.shape.triangle"),
+        pill(1, "SAW", "triadic.lfo.shape.saw"),
+        pill(2, "SQR", "triadic.lfo.shape.square"),
+        pill(3, "RND", "triadic.lfo.shape.random_smooth"),
     ]
 }
 /// The Target params' entries with their hover keys, by the plugin's values
@@ -76,7 +68,7 @@ const ROPE_WIDTH: f32 = 2.0;
 /// One row per oscillator.
 const NUM_ROWS: usize = 3;
 /// The knob labels; the three columns are as wide as the widest.
-const KNOB_LABELS: [&str; 5] = ["rate", "phase", "jitter", "fade in", "fade out"];
+const KNOB_LABELS: [&str; 3] = ["rate", "phase", "jitter"];
 
 /// "LFO→Osc" with the arrow glyph, the pane's heading.
 fn lfo_heading() -> String {
@@ -99,7 +91,7 @@ pub(super) fn lfo_pane(
             let width = column_width(ui);
             ui.set_width(width);
             pane_heading(ui, lfo_heading()).finish(ui, ui.max_rect().right());
-            shape_matrix(ui, c);
+            shape_row(ui, c);
             ui.separator();
             clock_row(ui, c);
             knob_rows(ui, c, salt, width);
@@ -115,7 +107,7 @@ pub(super) fn lfo_pane(
 
 /// The shape matrix's cell: its widest label with the Mod pills' padding.
 fn shape_cell(ui: &egui::Ui) -> f32 {
-    let labels: Vec<&str> = shape_rows().iter().flatten().map(|p| p.label).collect();
+    let labels: Vec<&str> = shape_pills().iter().map(|p| p.label).collect();
     pill_width_padded(
         ui,
         &labels,
@@ -153,7 +145,7 @@ const PLUGIN_DROPDOWN_PAD_X: f32 = 3.0;
 /// three knob columns and a target row.
 fn column_width(ui: &egui::Ui) -> f32 {
     let gap = ui.spacing().item_spacing.x;
-    let matrix = 3.0 * shape_cell(ui) + 2.0 * MOD_GRID_GAP;
+    let matrix = 4.0 * shape_cell(ui) + 3.0 * MOD_GRID_GAP;
     let knobs = 3.0 * knob_column_width(ui) + 2.0 * gap;
     let row = ROW_LABELS
         .iter()
@@ -169,22 +161,17 @@ fn column_width(ui: &egui::Ui) -> f32 {
         .ceil()
 }
 
-/// SIN TRI SQR over SAW RND1 RND2, the Mod section's small pills close
-/// together.
-fn shape_matrix(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
+/// TRI SAW SQR RND in one row, the Mod section's small pills close together.
+fn shape_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     let Some(shape) = find(c, "Osc LFO Shape") else {
         return;
     };
     let cell = shape_cell(ui);
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(MOD_GRID_GAP, MOD_GRID_GAP);
-        for row in &shape_rows() {
-            ui.horizontal(|ui| {
-                for pill in row {
-                    control_choice_pill(ui, shape, pill.value, pill.label, cell)
-                        .on_hover_text(pill.hover.unwrap_or(pill.label));
-                }
-            });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = MOD_GRID_GAP;
+        for pill in &shape_pills() {
+            control_choice_pill(ui, shape, pill.value, pill.label, cell)
+                .on_hover_text(pill.hover.unwrap_or(pill.label));
         }
     });
 }
@@ -213,8 +200,8 @@ fn clock_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     });
 }
 
-/// Rate, phase and jitter in three equal columns, fade in and fade out
-/// under rate and phase; each label centred over its knob.
+/// Rate, phase and jitter in three equal columns; each label centred over
+/// its knob.
 fn knob_rows(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, width: f32) {
     let column = (width - 2.0 * ui.spacing().item_spacing.x) / 3.0;
     ui.horizontal_top(|ui| {
@@ -239,21 +226,6 @@ fn knob_rows(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, width
                 knob_control_ui(ui, id, jitter, KnobSize::M, percent_of_control(jitter))
                     .on_hover_text(texts::text("triadic.lfo.jitter"));
             });
-        }
-    });
-    ui.horizontal_top(|ui| {
-        for (name, label, tag) in [
-            ("Osc LFO Phase In", "fade in", "lfo_in"),
-            ("Osc LFO Phase Out", "fade out", "lfo_out"),
-        ] {
-            if let Some(ctrl) = find(c, name) {
-                knob_column(ui, label, column, |ui| {
-                    let id = egui::Id::new((salt, tag));
-                    let knob =
-                        knob_control_ui(ui, id, ctrl, KnobSize::M, KnobFormat::SecondsFromMs);
-                    with_full_name(knob, label);
-                });
-            }
         }
     });
 }
