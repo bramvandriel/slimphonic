@@ -1152,8 +1152,24 @@ fn bench_triadic_synth_voices() {
         ("Osc 3 Decay Tension", -0.9),
         ("Osc 3 Release Tension", 0.9),
     ];
-    let twin_patches: Vec<TwinPatch> =
-        vec![("burst: 3 tensions", tensions, Vec::new(), Some(96), 16)];
+    // Osc 2 and 3 heard, so their curves run: the twin has the same Levels and no tensions.
+    let heard: Vec<(&str, f32)> = vec![("Osc 2 Level", 0.5), ("Osc 3 Level", 0.5)];
+    let twin_patches: Vec<TwinPatch> = vec![
+        (
+            "burst: 3 tensions",
+            tensions.clone(),
+            Vec::new(),
+            Some(96),
+            16,
+        ),
+        (
+            "burst: 3 heard, tensions",
+            [heard.clone(), tensions].concat(),
+            heard,
+            Some(96),
+            16,
+        ),
+    ];
     let budget = FRAMES as f64 / 48_000.0 * 1e6;
     println!(
         "[bench] triadic 16 voices, µs per {FRAMES}-frame block (median of 5 x 400){}",

@@ -115,8 +115,11 @@ pub(crate) struct Voice {
     /// The key is up: the only test of it (set by a note-off, cleared by a note-on or a
     /// retrigger); no code outside `Voice` reads an envelope's stage.
     pub(crate) released: bool,
+    /// Which oscillators count for the finish and for `loudness` (`BlockSettings::contributes`);
+    /// its one writer is the render, all true before the first block.
+    pub(crate) contributes: [bool; NUM_OSC],
     /// The slot is in use: from the note-on until the end of its fade-out. A voice finishes on
-    /// the frame its last envelope goes idle after a note-off, which starts the steal fade
+    /// the frame its last contributing envelope goes idle after a note-off, which starts the steal fade
     /// (`steal_left`); the fade's end frees the slot. A ring longer than the longest Release is
     /// shortened to it by that 3 ms fade (accepted).
     pub(crate) alive: bool,
@@ -209,9 +212,12 @@ impl Voice {
     }
 
     /// How loud it is now, for picking the quietest released voice: the largest of its
-    /// envelopes.
+    /// contributing envelopes.
     pub(crate) fn loudness(&self) -> f32 {
-        let level = self.env.iter().map(Envelope::level).fold(0.0, f32::max);
+        let level = (0..NUM_OSC)
+            .filter(|&o| self.contributes[o])
+            .map(|o| self.env[o].level())
+            .fold(0.0, f32::max);
         level * self.velocity
     }
 
@@ -610,6 +616,7 @@ impl AudioState {
         voice.expressions = NoteExpressions::new(rate as f32);
         voice.age = age;
         voice.steal_left = 0;
+        voice.contributes = [true; NUM_OSC];
         // A lone voice starts at phase 0 (silent, click-free); every voice
         // of a stack starts at random. Voices past the count get a random
         // phase too, in case Voices is raised during the note.

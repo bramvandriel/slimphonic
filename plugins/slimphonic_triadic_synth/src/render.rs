@@ -60,8 +60,11 @@ const FILTER_SETTLE: f64 = 0.4;
 /// pan, with no loudness penalty.
 pub(crate) struct BlockSettings {
     /// Per oscillator, with the curve exponents worked out once for the block.
-    adsr: [AdsrParams; NUM_OSC],
+    pub(crate) adsr: [AdsrParams; NUM_OSC],
     exps: [CurveExponents; NUM_OSC],
+    /// Per oscillator: heard, or modulating an oscillator that contributes (rule E5). Only these
+    /// decide when a released voice ends and how loud it counts for stealing.
+    pub(crate) contributes: [bool; NUM_OSC],
     fade: FadeSettings,
     sr: f64,
     dt: f32,
@@ -375,14 +378,14 @@ impl AudioState {
 
     /// This block's [`BlockSettings`]; remakes Noise's slope for an
     /// oscillator whose Freedom moved.
-    fn block_settings(&mut self) -> BlockSettings {
+    pub(crate) fn block_settings(&mut self) -> BlockSettings {
         let sr = self.sample_rate_or_default();
         let osc_lfo = self.osc_lfo_settings();
         let p = &self.p;
         // Read live every block, so a knob moved during a held note is
         // heard at once.
         let secs = |ms: f64| (ms / 1000.0) as f32;
-        let adsr: [AdsrParams; NUM_OSC] = std::array::from_fn(|o| AdsrParams {
+        let mut adsr: [AdsrParams; NUM_OSC] = std::array::from_fn(|o| AdsrParams {
             delay_secs: 0.0,
             fall: envelope::Fall::Linear,
             attack_secs: secs(p[osc_env(o, ENV_ATTACK)]),
@@ -394,7 +397,6 @@ impl AudioState {
             release_secs: secs(p[osc_env(o, ENV_RELEASE)]),
             release_tension: p[osc_env(o, ENV_RELEASE_TENSION)] as f32,
         });
-        let exps = adsr.map(|a| a.exponents());
         let depths = LfoDepths::new(self);
 
         let freedom: [f64; NUM_OSC] = std::array::from_fn(|o| p[osc_freedom(o)]);
@@ -469,6 +471,18 @@ impl AudioState {
             mod_type_into[o] != 0
                 && (mod_amount_into[o] != 0.0 || mod_type_into[o] == MOD_RM || amount_raised(o))
         });
+        let mut contributes = [false; NUM_OSC];
+        for o in (0..NUM_OSC).rev() {
+            contributes[o] =
+                level_heard[o] || (o + 1 < NUM_OSC && mod_active[o + 1] && contributes[o + 1]);
+        }
+        // A non-contributing oscillator's envelope keeps time but not its curve: no powf for a
+        // sound nobody hears. Accepted (Bram, 2026-12-14): a note-off during its Attack or Decay
+        // takes the straight-line level, heard only if its Level is raised during that release.
+        for (a, _) in adsr.iter_mut().zip(contributes).filter(|(_, c)| !c) {
+            (a.attack_tension, a.decay_tension, a.release_tension) = (0.0, 0.0, 0.0);
+        }
+        let exps = adsr.map(|a| a.exponents());
         let mod_silences: [bool; NUM_OSC] = std::array::from_fn(|o| {
             mod_type_into[o] == MOD_RM && mod_amount_into[o] == 0.0 && !amount_raised(o)
         });
@@ -526,6 +540,7 @@ impl AudioState {
         BlockSettings {
             adsr,
             exps,
+            contributes,
             fade: self.fade_settings(),
             sr,
             dt: 1.0f32 / sr as f32,
@@ -724,9 +739,14 @@ impl Voice {
             for (o, env) in self.env.iter_mut().enumerate() {
                 chain.env[o] = env.advance_with(block.dt, &block.adsr[o], &block.exps[o]);
             }
-            // The voice finishes with its last envelope after the note-off, and fades out over
-            // the steal fade, which a steal or a re-strike never restarts or lengthens.
-            if self.released && self.steal_left == 0 && self.env.iter().all(Envelope::is_idle) {
+            self.contributes = block.contributes;
+            // The voice finishes with its last contributing envelope after the note-off (at once
+            // when none contributes), and fades out over the steal fade, which a steal or a
+            // re-strike never restarts or lengthens.
+            if self.released
+                && self.steal_left == 0
+                && (0..NUM_OSC).all(|o| !self.contributes[o] || self.env[o].is_idle())
+            {
                 self.steal_left = block.steal_frames as u32;
             }
             let lfo_value = frames.lfo.get(f).copied().unwrap_or(0.0);

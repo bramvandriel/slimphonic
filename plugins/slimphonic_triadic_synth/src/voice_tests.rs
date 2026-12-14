@@ -90,6 +90,34 @@ fn stealing_takes_the_quietest_released_voice_before_any_held_one() {
     assert_eq!(left.len(), 16);
 }
 
+/// Only the envelopes that contribute count: Osc 2 is silent with a long, full Release, so it
+/// must not make the voice released first (and softer in Osc 1) look louder.
+#[test]
+fn stealing_weighs_only_the_contributing_envelopes() {
+    let synth = new_synth();
+    let mut setup = vec![
+        param(PARAM_VOICES, 2.0),
+        param(osc_level(0), 1.0),
+        param(osc_level(1), 0.0),
+        param(osc_level(2), 0.0),
+        param(osc_env(0, ENV_RELEASE), 300.0),
+        param(osc_env(1, ENV_RELEASE), 5000.0),
+    ];
+    setup.extend((0..NUM_OSC).flat_map(|o| {
+        [(ENV_ATTACK, 0.0), (ENV_DECAY, 0.0), (ENV_SUSTAIN, 1.0)]
+            .map(|(f, v)| param(osc_env(o, f), v))
+    }));
+    setup.extend([TimedEvent::On(0, 50, 0.5), TimedEvent::On(0, 51, 0.6)]);
+    // 51 is released first and 120 ms later its Osc 1 is at 0.6: 0.36 against 50's 0.5, though
+    // Osc 2's near-full envelope would put it ahead (0.59 against 0.5).
+    let mut blocks = vec![setup, vec![TimedEvent::Off(0, 51)]];
+    blocks.extend(empty_blocks(22));
+    blocks.push(vec![TimedEvent::Off(0, 50)]);
+    blocks.push(vec![TimedEvent::On(0, 60, 1.0)]);
+    play(&synth, &blocks);
+    assert_eq!(sounding(&synth), vec![50, 60]);
+}
+
 /// The oldest note goes, whatever slot it sits in, from the new note's
 /// own frame.
 #[test]

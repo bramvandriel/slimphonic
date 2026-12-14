@@ -173,7 +173,10 @@ fn a_short_modulator_envelope_makes_the_carrier_s_spectrum_fall() {
 /// released and alive.
 fn one_long_release() -> Vec<TimedEvent> {
     let mut patch = env_all(ENV_RELEASE, 5.0).to_vec();
-    patch.push(param(osc_env(1, ENV_RELEASE), 4000.0));
+    patch.extend([
+        param(osc_env(1, ENV_RELEASE), 4000.0),
+        param(osc_level(1), 1.0),
+    ]);
     patch
 }
 
@@ -289,4 +292,99 @@ fn a_finish_fade_slot_is_not_reused_and_the_plugin_does_not_sleep_mid_fade() {
     assert_eq!(run(&synth, &[], 40).1, CLAP_PROCESS_CONTINUE);
     assert!(audio(&synth).voices[0].alive);
     assert_eq!(run(&synth, &[], FRAMES).1, CLAP_PROCESS_SLEEP);
+}
+
+/// Osc 1 and 3 release in 5 ms and Osc 2 in 1 s, every envelope at full Sustain; Osc 1 and 3 at
+/// `levels` (Osc 2 silent), Osc 2 into Osc 3 by `fm` Amount (0: no route). Whether the voice is
+/// still alive 100 ms after the key is up.
+fn lives_on_after_note_off(levels: [f64; 2], fm: f64) -> bool {
+    let synth = new_synth();
+    let mut patch = env_all(ENV_RELEASE, 5.0).to_vec();
+    patch.extend(env_all(ENV_ATTACK, 0.0));
+    patch.extend(env_all(ENV_DECAY, 0.0));
+    patch.extend(env_all(ENV_SUSTAIN, 1.0));
+    patch.extend([
+        param(osc_env(1, ENV_RELEASE), 1000.0),
+        param(osc_level(0), levels[0]),
+        param(osc_level(1), 0.0),
+        param(osc_level(2), levels[1]),
+        param(mod_type(1), MOD_FM as f64),
+        param(mod_amount(1), fm),
+    ]);
+    patch.push(TimedEvent::On(0, 48, 1.0));
+    run(&synth, &patch, FRAMES);
+    run(&synth, &[TimedEvent::Off(0, 48)], FRAMES);
+    (0..20).for_each(|_| _ = run(&synth, &[], FRAMES));
+    audio(&synth).voices[0].alive
+}
+
+/// Only an oscillator that is heard, or modulates one that contributes, keeps a released voice
+/// alive.
+#[test]
+fn only_contributing_oscillators_keep_a_released_voice_alive() {
+    let cases = [
+        ("a silent Osc 2 modulating nothing", [1.0, 1.0], 0.0, false),
+        (
+            "a silent Osc 2 modulating a heard Osc 3",
+            [1.0, 1.0],
+            0.5,
+            true,
+        ),
+        (
+            "a silent Osc 2 modulating a silent Osc 3",
+            [1.0, 0.0],
+            0.5,
+            false,
+        ),
+        ("no oscillator heard", [0.0, 0.0], 0.0, false),
+    ];
+    for (name, levels, fm, alive) in cases {
+        assert_eq!(lives_on_after_note_off(levels, fm), alive, "{name}");
+    }
+}
+
+/// A Level raised after the key is up does not revive a voice that already finished: its fade
+/// is running and never restarted.
+#[test]
+fn a_level_raised_after_the_finish_does_not_revive_the_note() {
+    let synth = new_synth();
+    let mut patch = env_all(ENV_RELEASE, 1000.0).to_vec();
+    patch.extend(
+        (0..NUM_OSC)
+            .map(|o| param(osc_level(o), 0.0))
+            .chain([TimedEvent::On(0, 48, 1.0)]),
+    );
+    run(&synth, &patch, FRAMES);
+    run(&synth, &[TimedEvent::Off(0, 48)], 1);
+    assert!(
+        audio(&synth).voices[0].steal_left > 0,
+        "it finished at the note-off"
+    );
+    run(&synth, &[param(osc_level(0), 1.0)], FRAMES);
+    (0..20).for_each(|_| _ = run(&synth, &[], FRAMES));
+    assert!(!audio(&synth).voices[0].alive);
+}
+
+/// A non-contributing oscillator's tensions reach the block as 0, a contributing one's as set.
+#[test]
+fn a_non_contributing_oscillator_gets_no_curve() {
+    let synth = new_synth();
+    let mut patch = vec![param(osc_level(0), 1.0), param(osc_level(1), 0.0)];
+    for o in 0..NUM_OSC {
+        patch.extend(
+            [ENV_ATTACK_TENSION, ENV_DECAY_TENSION, ENV_RELEASE_TENSION]
+                .map(|t| param(osc_env(o, t), 0.5)),
+        );
+    }
+    run(&synth, &patch, 1);
+    let block = unsafe { Plugin::audio_of(synth.ptr()) }.block_settings();
+    let tension = |o: usize| {
+        let a = &block.adsr[o];
+        [a.attack_tension, a.decay_tension, a.release_tension]
+    };
+    assert_eq!(block.contributes, [true, false, false]);
+    assert_eq!(
+        (tension(0), tension(1), tension(2)),
+        ([0.5; 3], [0.0; 3], [0.0; 3])
+    );
 }
