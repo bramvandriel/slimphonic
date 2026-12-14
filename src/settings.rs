@@ -1203,8 +1203,8 @@ pub(crate) fn save_online_libraries(
 }
 
 /// This plugin's own configured preset libraries — never another
-/// plugin's, and never the bundled factory library (that's a
-/// compile-time path, not a setting; see `presets::factory_preset_dir`).
+/// plugin's, and never the bundled factory library (that's the
+/// resources root, not a setting; see `presets::factory_preset_dir`).
 pub(crate) fn load_preset_libraries(plugin_id: &str) -> Vec<PresetLibraryEntry> {
     read_settings_or_default()
         .preset_libraries

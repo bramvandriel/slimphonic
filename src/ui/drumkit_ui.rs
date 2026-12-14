@@ -290,9 +290,7 @@ pub(crate) fn set_pad_name(track: &Arc<crate::audio::TrackHandle>, pad: usize, n
 /// The default folder for "Browse for a Drum Kit…": `assets/drumkits` under the
 /// resources root if it exists, else home, else `.`.
 fn default_drumkit_browse_dir() -> PathBuf {
-    let project_default = crate::plugin_library::resources_root()
-        .0
-        .join("assets/drumkits");
+    let project_default = crate::plugin_library::resources_root().join("assets/drumkits");
     if project_default.is_dir() {
         return project_default;
     }

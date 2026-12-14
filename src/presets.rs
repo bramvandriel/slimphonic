@@ -355,7 +355,6 @@ pub(crate) fn find_existing_preset_case_insensitive(
 pub(crate) fn factory_preset_dir(plugin_id: &str) -> Option<PathBuf> {
     let short = plugin_id.rsplit('.').next().unwrap_or(plugin_id);
     let dir = crate::plugin_library::resources_root()
-        .0
         .join("assets/presets")
         .join(short);
     dir.is_dir().then_some(dir)
@@ -452,7 +451,7 @@ pub(crate) fn save_target_dir(plugin_id: &str, loaded_from: Option<&Path>) -> Pa
     save_target_in(
         plugin_id,
         loaded_from,
-        crate::plugin_library::resources_root().1,
+        crate::plugin_library::resources_root() == Path::new(env!("CARGO_MANIFEST_DIR")),
     )
 }
 

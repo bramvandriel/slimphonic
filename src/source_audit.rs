@@ -391,7 +391,7 @@ fn boolean_env_switches_are_read_through_env_switch() {
 /// `plugins/slimphonic_<x>/<file>.clap` anywhere else would miss the per-target folder.
 #[test]
 fn bundled_plugin_paths_go_through_one_function() {
-    fn walk(dir: &Path, needles: &[String; 2], hits: &mut Vec<String>) {
+    fn walk(dir: &Path, needles: &[String; 3], hits: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -407,7 +407,9 @@ fn bundled_plugin_paths_go_through_one_function() {
                 }
                 // The tree's `plugins/` folder joined by hand, whichever way the line breaks.
                 let flat: String = source.split_whitespace().collect();
-                if !path.ends_with("plugin_library.rs") && flat.contains(&needles[1]) {
+                if !path.ends_with("plugin_library.rs")
+                    && needles[1..].iter().any(|n| flat.contains(n))
+                {
                     hits.push(format!("{} (joins plugins/ itself)", path.display()));
                 }
             }
@@ -415,7 +417,8 @@ fn bundled_plugin_paths_go_through_one_function() {
     }
     let needles = [
         ["plugins/", "slimphonic_"].concat(),
-        ["resources_root().0", ".join(\"plugins\")"].concat(),
+        ["CARGO_MANIFEST_DIR\"))", ".join(\"plugins\")"].concat(),
+        ["resources_root()", ".join(\"plugins\")"].concat(),
     ];
     let mut hits = Vec::new();
     walk(
