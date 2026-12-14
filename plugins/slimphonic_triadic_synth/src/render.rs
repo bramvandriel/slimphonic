@@ -195,8 +195,14 @@ const DRIVE_BLEND_AMOUNT: f32 = 0.05;
 /// Drive's knob glides over this long (ms), once per frame for every voice.
 pub(crate) const DRIVE_SMOOTH_MS: f32 = 20.0;
 
+/// Half of the drive's pre-gain is given back as level (Bram, 2026-12-14: "Half given back"):
+/// the clipped signal is divided by `g^(1 - DRIVE_MAKEUP)`, not `g`. At full drive a quiet patch
+/// is about 12 dB louder and one full-level saw about 6 dB quieter, so loud and quiet are
+/// squeezed towards each other.
+const DRIVE_MAKEUP: f32 = 0.5;
+
 /// Drive's law for one frame, worked out once for all voices: the clip's input scale
-/// `g / H`, its output scale `H / g` (the clipped signal over the pre-gain) and the wet share.
+/// `g / H`, its output scale `H / g^(1 - DRIVE_MAKEUP)` and the wet share.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct DriveFrame {
     scale_in: f32,
@@ -210,7 +216,8 @@ impl DriveFrame {
         let x = (amount / DRIVE_BLEND_AMOUNT).min(1.0);
         Self {
             scale_in: gain / DRIVE_HEADROOM,
-            scale_out: DRIVE_HEADROOM / gain,
+            scale_out: DRIVE_HEADROOM
+                * decibel::db_to_gain(-(1.0 - DRIVE_MAKEUP) * DRIVE_MAX_DB * amount),
             blend: x * x * (3.0 - 2.0 * x),
         }
     }
@@ -404,20 +411,27 @@ impl AudioState {
 
     /// Drive's law for each of the block's first `frames` frames, from the knob smoothed once
     /// per frame (it lands exactly on 0). False while it rests at 0, when nothing is filled and
-    /// no voice runs its stage; with no voice sounding the knob just follows its target.
+    /// no voice runs its stage; while it rests elsewhere the law is worked out once.
     fn fill_drive_frames(&mut self, frames: usize) -> bool {
-        let target = (self.p[PARAM_DRIVE] / 100.0).clamp(0.0, 1.0) as f32;
+        let target = self.drive_target();
         self.drive.set_target(target);
-        if !self.voices.iter().any(|v| v.alive) {
-            self.drive.snap(target);
-        }
         if target == 0.0 && self.drive.value() == 0.0 {
             return false;
         }
-        for slot in &mut self.drive_buf[..frames] {
-            *slot = DriveFrame::at(self.drive.tick_arriving());
+        let slots = &mut self.drive_buf[..frames];
+        if self.drive.value() == target {
+            slots.fill(DriveFrame::at(target));
+        } else {
+            for slot in slots {
+                *slot = DriveFrame::at(self.drive.tick_arriving());
+            }
         }
         true
+    }
+
+    /// The Drive knob as 0..1.
+    pub(crate) fn drive_target(&self) -> f32 {
+        (self.p[PARAM_DRIVE] / 100.0).clamp(0.0, 1.0) as f32
     }
 
     /// This block's [`BlockSettings`]; remakes Noise's slope for an

@@ -416,16 +416,22 @@ Preset management"). The design, from its record (plan A and later):
   channel straight after `oscillators()` and before the dry copy, so Filter Mix, a comb's input
   and Filter Off all take the driven signal; the cross-mod signal never enters it, and velocity
   (applied after the filter) does not change it, the Levels and envelopes do. With `a` the knob,
-  `g` = 24 dB x `a` (`DRIVE_MAX_DB`) and `H` = `DRIVE_HEADROOM`: `wet = (H/g) clip(x g/H)`,
+  `g` = 24 dB x `a` (`DRIVE_MAX_DB`) and `H` = `DRIVE_HEADROOM`:
+  `wet = (H/g) g^0.5 clip(x g/H)`, half of the pre-gain given back as level (`DRIVE_MAKEUP`,
+  Bram 2026-12-14: "Half given back"; at full drive a quiet patch is about 12 dB louder and one
+  full-Level saw about 6 dB quieter, loud and quiet squeezed towards each other),
   `out = x + b (wet - x)`, `clip` = `SoftClipCubic` under `waveshaping::Adaa` (one per channel in
   `Voice`), `b` the Slim Piano's smoothstep over the knob's first 5 % (`DRIVE_BLEND_AMOUNT`) so
   leaving 0 is no step on a hot patch. `H` is 2.4: three centred saws at full Level and Output Gain
   0 dB peak at 2.395 per channel (measured with the loudness helpers, one C3 note), so an ordinary
-  patch starts below the clip. One full-Level saw loses 0.44 dB of peak at 5 %, 1.36 at 30 %, 3.52 at
-  60 % and 6.41 at 100 % (three saws 3.2, 8.5, 11.8, 14.2). Accepted: past the blend the whole voice
+  patch starts below the clip. Steady peak (after the attack) against Drive 0 at 5 / 30 / 60 / 100 %:
+  one full-Level saw +0.15, +1.72, -1.16, -5.96 dB; three saws -4.10, -7.10, -10.70, -15.50 dB; a
+  Level 0.03 sine at 1 kHz +0.58, +3.58, +7.18, +11.94 dB. Accepted: past the blend the whole voice
   goes through first-order ADAA, a two-tap average (-2 dB at 10 kHz, half a sample late); no DC
   blocker for a lopsided wave. The knob is smoothed once per frame (20 ms, `tick_arriving`, exactly
-  0 at rest) into `drive_buf`, beside `vibrato_buf`, so no `powf` runs per voice-sample; at 0
-  nothing is filled and each voice resets its ADAA, so the output is bit for bit the build before.
-  `start_voice` resets the histories, a Mono or Legato retrigger keeps them. Proofs:
+  0 at rest) into `drive_buf`, beside `vibrato_buf`, so no `powf` runs per voice-sample (nor per
+  frame while the knob rests: one law for the block); at 0 nothing is filled and each voice resets
+  its ADAA, so the output is bit for bit the build before. `start_voice` resets the histories and,
+  with nothing sounding, snaps the smoother to the knob (a note on frame 0 is as one on frame 1);
+  a Mono or Legato retrigger keeps the histories. Proofs:
   `drive_tests.rs`.

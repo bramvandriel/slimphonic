@@ -589,6 +589,10 @@ impl AudioState {
     /// room), from `glide`'s pitch over its frames if given; returns the
     /// slot.
     fn start_voice(&mut self, key: u8, velocity: f64, glide: Option<(f64, u32)>) -> usize {
+        // Nothing sounds, so nothing to glide from: a note on frame 0 starts as one on frame 1.
+        if !self.voices.iter().any(|v| v.alive) {
+            self.drive.snap(self.drive_target());
+        }
         let fade_from = dsp::fade_octaves(
             self.p[PARAM_FILTER_CUTOFF],
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],

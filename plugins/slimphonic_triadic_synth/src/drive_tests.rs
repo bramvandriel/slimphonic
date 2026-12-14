@@ -76,10 +76,10 @@ fn drive_at_0_runs_no_stage() {
     );
 }
 
-/// A sine at Level 0.03 stays far under the clip's knee: Drive 100 % only costs the ADAA's
-/// two-tap dulling and the cubic's last hundredth.
+/// A sine at Level 0.03 stays far under the clip's knee, so Drive 100 % only gives back half of
+/// its 24 dB pre-gain as level (`DRIVE_MAKEUP`): +12 dB.
 #[test]
-fn a_quiet_sine_passes_full_drive_at_unity() {
+fn a_quiet_sine_rises_by_half_the_drive() {
     let level_with = |drive: f64| {
         let patch = [
             param(osc_wave(0), SINE_WAVE),
@@ -91,11 +91,12 @@ fn a_quiet_sine_passes_full_drive_at_unity() {
         level_at(&l[SKIP..], hz_of(B5))
     };
     let change = db(level_with(100.0) / level_with(0.0));
-    assert!(change.abs() < 0.1, "{change:.3} dB");
+    assert!((change - 12.0).abs() < 0.1, "{change:.3} dB");
 }
 
-/// One full-Level saw at Drive 100 % is squashed (its peak down by 6 dB at least) and its
-/// third harmonic rises against its second (the odd curve makes odd harmonics, not even ones).
+/// One full-Level saw at Drive 100 % ends about 6 dB under its Drive-0 steady peak (the clip's
+/// ceiling over the half-returned pre-gain) and its third harmonic rises against its second (a
+/// hard-clipped saw tends to a square, which has no even harmonics).
 #[test]
 fn a_full_level_saw_is_squashed_at_full_drive() {
     let play = |drive: f64| {
@@ -106,17 +107,32 @@ fn a_full_level_saw_is_squashed_at_full_drive() {
             level_at(steady, 2.0 * hz_of(C3)),
             level_at(steady, 3.0 * hz_of(C3)),
         );
-        (peak_dbfs(&l, &r), db(h3 / h2))
+        (peak_dbfs(steady, &r[SKIP..]), db(h3 / h2))
     };
     let ((plain_peak, plain_h3), (hot_peak, hot_h3)) = (play(0.0), play(100.0));
-    assert!(
-        hot_peak < plain_peak - 6.0,
-        "{plain_peak:.2} -> {hot_peak:.2} dBFS"
-    );
+    let drop = plain_peak - hot_peak;
+    assert!((5.0..7.0).contains(&drop), "steady peak down {drop:.2} dB");
     assert!(
         hot_h3 > plain_h3,
         "third over second harmonic {plain_h3:.2} -> {hot_h3:.2} dB"
     );
+}
+
+/// With nothing sounding the knob has nothing to glide from: a note on frame 0 sounds as one on
+/// frame 1, a frame later.
+#[test]
+fn a_note_on_frame_0_takes_drive_as_one_on_frame_1_does() {
+    // Output Gain stays at its default: its own slew would tell the two renders apart.
+    let play = |at: usize| {
+        render(
+            &[param(PARAM_DRIVE, 60.0)],
+            &[(at, TimedEvent::On(0, C3, 1.0))],
+            0.1,
+        )
+        .0
+    };
+    let (at_0, at_1) = (play(0), play(1));
+    assert_eq!(at_0[..4_000], at_1[1..4_001]);
 }
 
 /// Drive leaving 0 under a held chord of hot saws blends in: what the move adds to the chord

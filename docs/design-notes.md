@@ -2330,7 +2330,9 @@ Added the same evening: a `manual-link` entry
   intermodulates, and not after the filter, which Slim Saturation in the chain already is); one
   knob labelled `drive`, no curve choice; no compressor ("drop the compressor-idea"). Built: param
   83 "Drive", a soft clip under first-order ADAA between the oscillators and the filter, bit for bit
-  absent at 0; the constants (24 dB, headroom 2.4, blend 5 %) are Bram's ear to move.
+  absent at 0, half of the pre-gain given back as level (Bram: "Half given back"; at full drive a
+  quiet patch about 12 dB louder, one full-level saw about 6 dB quieter); the constants (24 dB,
+  headroom 2.4, blend 5 %, make-up 0.5) are Bram's ear to move.
 - **20261102. Triadic Synth update** (`plans/done/20261102_TriadicSynthUpdate.md` v1.5, reviewed three
   times; built 2026-11-02..04 in units U1, U2, U3a-U3d, U4, U5, U6). Bram's scope rule: the Triadic
   files only (plus the shared widgets, `crates/analog_character` and one transport helper). Decided:
