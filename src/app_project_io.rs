@@ -2608,9 +2608,11 @@ impl SlimphonicApp {
         self.version_before_write();
         // The save copies outside media in and rewrites the paths with no undo step: the edits
         // so far are looked at before, and the rewritten pieces are the new baseline after.
+        // Every save into the song's own folder looks first, so a piece's lock is taken
+        // before the piece is written.
         let looks = tier == SaveTier::Manual && previous.is_none();
-        if looks {
-            self.watch_pieces(true);
+        if previous.is_none() {
+            self.watch_pieces(looks);
         }
         let started = std::time::Instant::now();
         let durability = durability_of(tier);

@@ -9,6 +9,7 @@
 
 use crate::load_safety::LoadWarnings;
 use crate::platform;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -19,8 +20,6 @@ pub(crate) const POLL_SECS: f64 = 5.0;
 pub(crate) const HEARTBEAT_SECS: f64 = 120.0;
 /// One heartbeat and the time a sync service may need to carry it.
 pub(crate) const GONE_SECS: f64 = HEARTBEAT_SECS + 30.0;
-/// A people file is a few dozen bytes; anything bigger is not ours.
-const MAX_BYTES: u64 = 4096;
 
 #[derive(Serialize, Deserialize)]
 struct PersonFile {
@@ -80,26 +79,42 @@ pub(crate) fn remove(dir: &Path, nonce: u64) {
     let _ = std::fs::remove_file(file_of(dir, nonce));
 }
 
-/// The readable people files but `me`'s. A file named like a people file that is oversized or
-/// unparsable is one warning (once per name, `warned`) and counts as gone; a link or any other
-/// name (a sync tool's temp file) is skipped silently.
-pub(crate) fn others(
+/// A folder of `<id as 16 hex>.json` files, one per person or session.
+pub(crate) struct IdFiles {
+    pub(crate) folder: &'static str,
+    /// What one file is called in the warning about it.
+    pub(crate) noun: &'static str,
+    pub(crate) max_bytes: u64,
+}
+
+/// A people file is a few dozen bytes; anything bigger is not ours.
+const PEOPLE: IdFiles = IdFiles {
+    folder: "people",
+    noun: "people file",
+    max_bytes: 4096,
+};
+
+/// The readable files of `kind` in `dir`, by the id in the name. A file named exactly like one
+/// (`{id:016x}.json`) that is oversized or unparsable is one warning (once per name, `warned`)
+/// and counts as gone; a link or any other name (a sync tool's temp or conflicted copy, upper
+/// case, a sign) is skipped silently.
+pub(crate) fn id_files<T: DeserializeOwned>(
     dir: &Path,
-    me: u64,
+    kind: &IdFiles,
     warned: &mut BTreeSet<String>,
     warnings: &mut LoadWarnings,
-) -> Vec<Other> {
+) -> Vec<(u64, T)> {
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir.join("people"))
+    for entry in std::fs::read_dir(dir.join(kind.folder))
         .into_iter()
         .flatten()
         .flatten()
     {
         let shown = entry.file_name().to_string_lossy().into_owned();
-        let Some(nonce) = shown
+        let Some(id) = shown
             .strip_suffix(".json")
-            .filter(|s| s.len() == 16)
             .and_then(|s| u64::from_str_radix(s, 16).ok())
+            .filter(|id| shown == format!("{id:016x}.json"))
         else {
             continue;
         };
@@ -107,26 +122,37 @@ pub(crate) fn others(
         let mut bytes = Vec::new();
         let read = entry.file_type().is_ok_and(|t| t.is_file())
             && std::fs::File::open(entry.path())
-                .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
-                .is_ok_and(|_| bytes.len() as u64 <= MAX_BYTES);
-        match serde_json::from_slice::<PersonFile>(&bytes)
-            .ok()
-            .filter(|_| read)
-        {
-            Some(p) if nonce != me => found.push(Other {
-                nonce,
-                host: p.host,
-                boot_id: p.boot_id,
-                counter: p.counter,
-            }),
-            Some(_) => {}
-            None if warned.insert(shown.clone()) => {
-                warnings.push(format!("people/{shown} is not a readable people file"));
-            }
+                .and_then(|f| f.take(kind.max_bytes + 1).read_to_end(&mut bytes))
+                .is_ok_and(|_| bytes.len() as u64 <= kind.max_bytes);
+        match serde_json::from_slice::<T>(&bytes).ok().filter(|_| read) {
+            Some(file) => found.push((id, file)),
+            None if warned.insert(shown.clone()) => warnings.push(format!(
+                "{}/{shown} is not a readable {}",
+                kind.folder, kind.noun
+            )),
             None => {}
         }
     }
     found
+}
+
+/// The readable people files but `me`'s.
+pub(crate) fn others(
+    dir: &Path,
+    me: u64,
+    warned: &mut BTreeSet<String>,
+    warnings: &mut LoadWarnings,
+) -> Vec<Other> {
+    id_files::<PersonFile>(dir, &PEOPLE, warned, warnings)
+        .into_iter()
+        .filter(|(nonce, _)| *nonce != me)
+        .map(|(nonce, p)| Other {
+            nonce,
+            host: p.host,
+            boot_id: p.boot_id,
+            counter: p.counter,
+        })
+        .collect()
 }
 
 /// A counter first seen, the time it was seen at, and whether it has moved since.

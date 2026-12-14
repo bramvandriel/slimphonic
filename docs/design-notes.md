@@ -4024,3 +4024,20 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 - **Delay:** the look rides the poll's frames and requests none, so an edit made while idle is found
   within about 1.25 s.
 - **Not built:** deriving "unsaved changes" from the pieces (Bram dropped it).
+
+### C4: a lock file per person (`plans/20261214.C4.Locks.md`)
+
+- **For:** the first edit of a piece of a saved song writes it, as held, into this installation's
+  `locks/<id as 16 hex>.json` before the piece is saved; leaving the song (the home moves, quit,
+  `on_exit`) frees everything. No user-visible change; nothing is refused yet (C6 to C8).
+- **The rule** (`collab/locks.rs`): among everybody's entries for a piece the highest generation
+  decides, a tie goes to the lower id; held means its owner, free or no entry means free. A take
+  writes one above the highest seen. Pieces are spelled by file name (`song.json`,
+  `tracks/<id>/sound.json`), the string the watch already lists.
+- **Take before write:** `save_project_from` looks before every write into the song's own folder;
+  the re-baselining look after a Manual save takes nothing. A read-only window takes the baseline
+  look only, so its edits are taken when it becomes the writer.
+- **Decided by the manager:** a persistent id per installation in `settings.json`, not the session
+  nonce; locks follow presence, no `collab_mode`; "complete locally" waits for stage D; `Nobody`
+  and `Gate` come with C6a; another holder's piece that I edited is left alone, still saved; no
+  display name in the file; a pieces folder is read once per first take, no cap on file count.

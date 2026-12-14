@@ -15,6 +15,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_sections.rs` | The song's sections in the session: add at a beat, rename, move or resize through the clamp, colour, remove, select; each one undo step. | `docs/session-model.md` |
 | `app_sections/` | Tests for those actions: undo and redo, the dangling selection, selecting against clips, save and reopen, a bad file. | `docs/session-model.md` |
 | `app_session_marker.rs` | The session marker (a file per running window naming its project): written on a home change, removed on a clean quit, reopens a crashed session's project, the crash-loop guard, the same-folder refusal. | `docs/session-model.md` |
+| `app_locks.rs` | Locks in the app: `take_listed_pieces` writes the pieces the last look listed into this installation's lock file before they are saved, `free_my_locks` frees them on leaving the song. | `docs/session-model.md` |
+| `app_locks_tests.rs` | Test-only: the first edit takes before the save, leaving frees, only a saved song's writer takes. | `docs/session-model.md` |
 | `app_pieces_watch.rs` | The piece watch: `watch_pieces` (from the 0.25 s poll and around a Manual save) looks at which pieces of the song an edit changed, writing no file; `rebaseline_pieces`. | `docs/session-model.md` |
 | `app_pieces_watch_tests.rs` | Test-only: each edit lists exactly its pieces, automation and the piano roll's tab list nothing, a save is not an edit, a render and an unsaved or read-only song are not looked at, the clip cache, the retract rule. | `docs/session-model.md` |
 | `app_presence.rs` | Presence in the app: the people file's write and heartbeat, the 5 s look at the folder, read-only while another session has the song open (the refusals at the write funnels), Open anyway. | `docs/session-model.md` |
@@ -198,7 +200,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `midi_take.rs` | A MIDI take: what one track's recorder collects between its first note-on and Stop, and the pure rules around it, the record Strength's move (`RecordQuantize`) among them. | `docs/session-model.md` |
 | `missing_plugin.rs` | `MissingPlugin`: a plugin that was not found or failed to start, kept in its slot with its saved params and state; a missing instrument is silent, a missing effect passes audio through. | `docs/plugin-hosting.md` |
 | `app_missing.rs` | What the user does with a missing plugin: Retry (also the rescan's automatic retry), Locate, Install, Replace with its confirm, Remove; each one undo step. Restart for a sandboxed plugin whose child died. UI in `ui/missing_plugin_ui.rs`. | `docs/plugin-hosting.md` |
-| `collab.rs` | Collaboration: what the song in memory means whoever holds which piece; today the routing resolver (`collab/resolve.rs`). | `docs/session-model.md` |
+| `collab.rs` | Collaboration: what the song in memory means whoever holds which piece; the routing resolver (`collab/resolve.rs`), the piece watch's state (`collab/piece_watch.rs`) and the lock rule (`collab/locks.rs`). | `docs/session-model.md` |
 | `project.rs` | The on-disk project format: `song.json` and the piece files, `samples/`, `midi/`; per-note expressions as `NoteExpressionData`. | `docs/session-model.md` |
 | `published.rs` | `Published<T>`: GUI-built values handed to the audio thread through a mailbox, with no shared lock. | `src/audio/CLAUDE.md` |
 | `routing_graph.rs` | The routing graph's one cycle check and the reroute a deleted Bus leaves behind. | `docs/session-model.md` |

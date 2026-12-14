@@ -56,6 +56,10 @@ struct SettingsFile {
     /// The folder the Drum Kit's "Export kit..." last wrote into; absent means home.
     #[serde(default)]
     drumkit_export_folder: Option<PathBuf>,
+    /// This installation's id, which names its lock file in a song (`collab/locks.rs`); absent
+    /// until the first lock is taken.
+    #[serde(default)]
+    collaborator_id: Option<u64>,
     /// The control scheme (`controls.rs`); absent means the default.
     #[serde(default)]
     controls: Option<crate::controls::ControlsSetting>,
@@ -1415,6 +1419,21 @@ pub(crate) fn load_samples_choice() -> crate::project::SamplesChoice {
     read_settings_or_default()
         .samples_choice
         .unwrap_or_default()
+}
+
+/// The saved installation id, if a lock was ever taken.
+pub(crate) fn load_collaborator_id() -> Option<u64> {
+    read_settings_or_default().collaborator_id
+}
+
+/// The installation id, made and kept on the first call. A damaged `settings.json` is left
+/// alone, so that app run uses a new id nobody keeps.
+pub(crate) fn collaborator_id() -> u64 {
+    let new = crate::app_state::random_id();
+    let _ = update(WriteKind::Automatic, |file| {
+        file.collaborator_id.get_or_insert(new);
+    });
+    load_collaborator_id().unwrap_or(new)
 }
 
 /// The folder the Drum Kit's "Export kit..." last wrote into, if it was ever used.

@@ -238,6 +238,9 @@ Paths are relative to `src/`.
 | `project/pieces_tests.rs` | Test-only: the `rich()` pieces fixture, `tracks`, `libraries` and `tempo_row`'s rules, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `project/pieces_prune_tests.rs` | Test-only: `prune_old_machine_folders` (age, the 30-day rule for takes, symlinks, layout shape). |
 | `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
+| `collab/locks.rs` | Lock files (Collaboration C4): `LockFile`, `Entry`, `holder` (highest generation, a tie to the lower id), `take`, `prune`, `free_all`, `read`, `write`, `MyLocks` (`save.locks`). Pure rule over data. |
+| `collab/locks_tests.rs` | Test-only: the holder table, taking one generation above, bad lock files warn once. |
+| `app_locks_tests.rs` | Test-only: the first edit takes before the save, leaving frees, only a saved song's writer takes. |
 | `collab/piece_watch.rs` | `PieceWatch` (Collaboration C3): the last look's piece hashes, the `.mid` cache by clip id and `expansion_key`, the change pair and `changed`; `compare` is pure. |
 | `collab/resolve_tests.rs` | Test-only: waiting, removed and refused references, loop cuts in any track order. |
 | `collab/rig_tests.rs` | Test-only: the rig for several machines (Collaboration stage C0). `Rig::new(n)`: n whole apps, each on its own thread (own settings root, random ids, own thread-locals) with its own copy of one saved song folder; `Machine::run` is lockstep, `settle` runs frames until the busy queue is empty; `Rig::frame(n, secs, events)` advances one simulated clock (`RawInput::time`); `Rig::deliver(Order)` copies changed files (writes and deletes) between the song folders in the chosen order (`Written`, `Reversed`, `LocksFirst`, `LocksLast`, `PiecesBeforeStates`, `Seeded`, `Withhold`); `conflicted_copy` leaves a sync service's clash file. The machine file and folder stay under each settings root. |
@@ -2423,7 +2426,17 @@ another boot id and is judged by its counter like another computer's; another co
 gone 150 s (heartbeat plus 30 s) after it was first seen unchanged, and a file judged gone is deleted (a session alive after all rewrites it at its next heartbeat). A read-only window looks every 5 s
 and becomes writable by itself when nobody is left. `main.rs` asks a repaint every 5 s while read-only and at the next heartbeat while writable, so the heartbeat and the poll run in an idle or hidden window (whether a
 minimised window gets those frames is unverified). Files in `people/` not named `<16 hex>.json`
-(sync temp and conflict copies) are ignored; an unreadable one, a link included, warns once. Nothing here locks anything yet.
+(sync temp and conflict copies, upper case, a sign) are ignored; an unreadable one, a link included, warns once. The same folder walk reads `locks/` (`presence::id_files`).
+
+Locks (`collab/locks.rs`, `app_locks.rs`): each installation (an id kept in `settings.json`,
+`settings::collaborator_id`) writes `locks/<id as 16 hex>.json`, `{host, pieces: {<piece file
+name>: {generation, state held|free}}}`. Among everybody's entries for a piece the highest
+generation decides, a tie goes to the lower id. After a look (`watch_pieces`), the writer of a
+saved song (not read-only, not a package) reads `locks/` once and takes every listed piece that is
+free, one generation above the highest seen; a piece its file as last written holds costs nothing.
+A save into the song's own folder looks first, so the lock is written before the piece. Leaving the
+song (`leave_presence`: home moved, quit, `on_exit`) turns every held entry free at its
+generation. Nothing refuses an edit yet.
 
 ### What a crash loses
 

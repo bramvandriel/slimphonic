@@ -14,9 +14,9 @@ use test_tmp::TestDir;
 
 /// The ids of the fixture's tracks and clip, and what a row adds.
 #[derive(Default)]
-struct Ids {
+pub(super) struct Ids {
     bus: u64,
-    synth: u64,
+    pub(super) synth: u64,
     other: u64,
     clip: u64,
     instance: u64,
@@ -29,7 +29,7 @@ fn at(app: &SlimphonicApp, id: u64) -> usize {
 }
 
 /// A saved song (two Buses, a synth with a clip placed) whose first look has been taken.
-fn saved_song(rig: &TestDir) -> (SlimphonicApp, Ids) {
+pub(super) fn saved_song(rig: &TestDir) -> (SlimphonicApp, Ids) {
     let mut app = SlimphonicApp::for_test();
     let [bus, synth, other] = [
         InstrumentKind::Bus,
@@ -64,7 +64,7 @@ fn listed(app: &mut SlimphonicApp) -> Vec<String> {
     std::mem::take(&mut app.save.pieces.changed)
 }
 
-fn nudge(app: &SlimphonicApp, id: u64) {
+pub(super) fn nudge(app: &SlimphonicApp, id: u64) {
     let InstrumentSlot::Plugin(handle) = &app.tracks[at(app, id)].slot else {
         panic!("a plugin instrument");
     };

@@ -167,6 +167,8 @@ pub(crate) struct SaveState {
     pub(crate) read_only: Option<crate::project::presence::Seen>,
     /// Which pieces of the song changed since the last look (`app_pieces_watch.rs`).
     pub(crate) pieces: crate::collab::piece_watch::PieceWatch,
+    /// The pieces this window holds (`app_locks.rs`).
+    pub(crate) locks: crate::collab::locks::MyLocks,
 }
 
 impl SaveState {
@@ -194,6 +196,7 @@ impl SaveState {
             presence: Default::default(),
             read_only: None,
             pieces: Default::default(),
+            locks: Default::default(),
         }
     }
 

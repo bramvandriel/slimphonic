@@ -12,14 +12,17 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 impl SlimphonicApp {
-    /// Looks at the song if it is watched (a saved or packed home, writable, no render running)
-    /// and its change pair moved since the last look (`force`: look anyway). The first look
-    /// after a reset is the baseline: it lists nothing.
-    pub(crate) fn watch_pieces(&mut self, force: bool) {
+    /// Looks at the song if it is watched (a saved or packed home, no render running; a
+    /// read-only window only for its baseline) and its change pair moved since the last look
+    /// (`force`: look anyway). The first look after a reset is the baseline: it lists nothing.
+    pub(crate) fn look_at_pieces(&mut self, force: bool) {
         let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
             return;
         };
-        if self.save.read_only.is_some() || self.export_running() || self.freeze.is_running() {
+        // A read-only window takes the baseline look and no other, so what it edits meanwhile
+        // is listed by the first look after it becomes the writer.
+        let blocked = self.save.read_only.is_some() && self.save.pieces.pair.is_some();
+        if blocked || self.export_running() || self.freeze.is_running() {
             return;
         }
         let force = force || std::mem::take(&mut self.save.pieces.force_next);
@@ -63,11 +66,18 @@ impl SlimphonicApp {
         watch.pair = Some(pair);
     }
 
+    /// A look, then the lock of every piece it listed (`app_locks.rs`).
+    pub(crate) fn watch_pieces(&mut self, force: bool) {
+        self.look_at_pieces(force);
+        self.take_listed_pieces();
+    }
+
     /// A look that lists nothing new: the song's bytes moved with no edit (a save copied
-    /// outside media in), so the pieces it rewrote are the baseline now.
+    /// outside media in), so the pieces it rewrote are the baseline now. It takes no lock: the
+    /// edit that brought the outside file in took its piece already.
     pub(crate) fn rebaseline_pieces(&mut self) {
         let listed = std::mem::take(&mut self.save.pieces.changed);
-        self.watch_pieces(true);
+        self.look_at_pieces(true);
         self.save.pieces.changed = listed;
     }
 

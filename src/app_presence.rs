@@ -62,10 +62,11 @@ impl SlimphonicApp {
         }
     }
 
-    /// Removes this window's people file: the song is closed or left.
+    /// Removes this window's people file and frees its locks: the song is closed or left.
     pub(crate) fn leave_presence(&mut self) {
         if let Some(dir) = self.save.presence.wrote_in.take() {
             presence::remove(&dir, self.save.marker.nonce);
+            self.free_my_locks(&dir);
         }
     }
 

@@ -1,0 +1,179 @@
+//! Who holds a piece of a saved song. Each person writes `locks/<id as 16 hex>.json`, the
+//! pieces (by file name, `PieceName::file()`) they have taken, each with a generation. Among
+//! everybody's entries for a piece the highest generation decides, an equal one goes to the
+//! lower id; that entry says held -> its owner, free or no entry -> nobody. Only the owner
+//! writes a file, so a free entry at a higher generation beats an older holder's stale "held".
+//! The rules here take data, not the app (`app_locks.rs` is the reader and writer).
+
+use crate::load_safety::LoadWarnings;
+use crate::platform;
+use crate::project::presence::{id_files, IdFiles};
+use serde::de::{Deserializer, Error};
+use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+const LOCKS: IdFiles = IdFiles {
+    folder: "locks",
+    noun: "lock file",
+    max_bytes: 1 << 20,
+};
+
+/// A generation at or above this is refused while parsing, so hostile input cannot make a
+/// take overflow. It equals the id bound of `random_id` (2^53).
+const GENERATION_LIMIT: u64 = 1 << 53;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum State {
+    Held,
+    Free,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Entry {
+    #[serde(deserialize_with = "below_the_limit")]
+    pub(crate) generation: u64,
+    pub(crate) state: State,
+}
+
+fn below_the_limit<'de, D: Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
+    let generation = u64::deserialize(from)?;
+    if generation < GENERATION_LIMIT {
+        Ok(generation)
+    } else {
+        Err(D::Error::custom("generation out of range"))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LockFile {
+    pub(crate) host: String,
+    pub(crate) pieces: BTreeMap<String, Entry>,
+}
+
+impl LockFile {
+    pub(crate) fn holds(&self, piece: &str) -> bool {
+        self.pieces
+            .get(piece)
+            .is_some_and(|e| e.state == State::Held)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holder {
+    Me,
+    Other(u64),
+    Free,
+}
+
+/// This window's lock state (`save.locks`).
+#[derive(Default)]
+pub(crate) struct MyLocks {
+    /// This installation's id, resolved at the first take.
+    pub(crate) me: Option<u64>,
+    /// My file as last written: a listed piece it already holds costs no folder read.
+    pub(crate) file: LockFile,
+    /// Names of unreadable lock files already warned about.
+    pub(crate) warned: BTreeSet<String>,
+}
+
+impl MyLocks {
+    pub(crate) fn me(&mut self) -> u64 {
+        *self.me.get_or_insert_with(crate::settings::collaborator_id)
+    }
+}
+
+/// The entry of `piece` that decides, with its owner's id.
+fn deciding<'a>(piece: &str, files: &'a BTreeMap<u64, LockFile>) -> Option<(u64, &'a Entry)> {
+    files
+        .iter()
+        .filter_map(|(id, file)| Some((*id, file.pieces.get(piece)?)))
+        .max_by_key(|(id, entry)| (entry.generation, Reverse(*id)))
+}
+
+pub(crate) fn holder(piece: &str, me: u64, files: &BTreeMap<u64, LockFile>) -> Holder {
+    match deciding(piece, files) {
+        Some((id, entry)) if entry.state == State::Held => {
+            if id == me {
+                Holder::Me
+            } else {
+                Holder::Other(id)
+            }
+        }
+        _ => Holder::Free,
+    }
+}
+
+/// Gives me `piece` held, one generation above the highest seen, if it is free; whether it did.
+pub(crate) fn take(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &str) -> bool {
+    if holder(piece, me, files) != Holder::Free {
+        return false;
+    }
+    let highest = files
+        .values()
+        .filter_map(|f| f.pieces.get(piece))
+        .map(|e| e.generation);
+    let generation = (highest.max().unwrap_or(0) + 1).min(GENERATION_LIMIT - 1);
+    let entry = Entry {
+        generation,
+        state: State::Held,
+    };
+    files
+        .entry(me)
+        .or_default()
+        .pieces
+        .insert(piece.to_string(), entry);
+    true
+}
+
+/// Drops my entries that a strictly higher generation elsewhere has beaten (a tie is C12's).
+pub(crate) fn prune(files: &mut BTreeMap<u64, LockFile>, me: u64) {
+    let Some(mine) = files.get(&me) else {
+        return;
+    };
+    let beaten: Vec<String> = (mine.pieces.iter())
+        .filter(|(piece, mine)| {
+            (files.iter())
+                .filter(|(id, _)| **id != me)
+                .filter_map(|(_, f)| f.pieces.get(*piece))
+                .any(|other| other.generation > mine.generation)
+        })
+        .map(|(piece, _)| piece.clone())
+        .collect();
+    if let Some(mine) = files.get_mut(&me) {
+        mine.pieces.retain(|piece, _| !beaten.contains(piece));
+    }
+}
+
+/// Every held entry becomes free at its generation; whether any was held.
+pub(crate) fn free_all(file: &mut LockFile) -> bool {
+    let mut changed = false;
+    for entry in file.pieces.values_mut().filter(|e| e.state == State::Held) {
+        entry.state = State::Free;
+        changed = true;
+    }
+    changed
+}
+
+/// Every readable lock file of the song in `dir`, mine included, by id.
+pub(crate) fn read(
+    dir: &Path,
+    warned: &mut BTreeSet<String>,
+    warnings: &mut LoadWarnings,
+) -> BTreeMap<u64, LockFile> {
+    id_files(dir, &LOCKS, warned, warnings)
+        .into_iter()
+        .collect()
+}
+
+pub(crate) fn write(dir: &Path, id: u64, file: &LockFile) -> std::io::Result<()> {
+    let json = serde_json::to_vec(file).map_err(std::io::Error::other)?;
+    std::fs::create_dir_all(dir.join(LOCKS.folder))?;
+    platform::fs::write_atomic(
+        &dir.join(LOCKS.folder).join(format!("{id:016x}.json")),
+        &json,
+        platform::fs::Durability::Unsynced,
+    )
+}
