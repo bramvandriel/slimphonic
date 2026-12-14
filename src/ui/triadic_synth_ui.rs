@@ -900,7 +900,7 @@ fn draw_output_box(
     rect
 }
 
-/// Filter controls: the title, the Off/LP/HP/BP and C1/C2 pills under it,
+/// Filter controls: the title, a drive knob row and a separator, the Off/LP/HP/BP and C1/C2 pills,
 /// the Cut/Res/Key/Mix knobs, the cutoff Fade in / Fade out rows, then the LFO
 /// row set apart below a separator -- the last three all `knob_row`s.
 /// Content only (no pane wrapper), same shape as `envelope_contents`,

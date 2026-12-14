@@ -222,7 +222,7 @@ Preset management"). The design, from its record (plan A and later):
   cycle pill reading Legato (off look, Poly), Legato (lit) and Mono (bright), values 0, 2, 1, with the unlabelled Glide knob
   right-aligned on its row, then the "bend in" and "bend out" rows of the pitch time and
   semitone knobs), then LFO→Osc: the shape row TRI SAW SQR RND (RND smooth noise), four
-  equal pills filling the width; Free / Sync / Retrig stacked beside the label-left rows
+  equal pills filling the width; Free / Sync / Retrig stacked beside the rows
   rate (the labels centred between the button and the knob; Hz or the division through `widgets::rate_control`, no value line,
   `DIVISION_LABELS` mirroring the plugin), phase (param 78, "Osc LFO Phase", -50..50 % of
   a cycle from the shape's start, so ±50 % starts at the far end,
