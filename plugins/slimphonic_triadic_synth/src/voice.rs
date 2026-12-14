@@ -36,6 +36,7 @@ use chaos_osc::analog::AnalogOsc;
 use chaos_osc::{AnyChaos, Calibrations, ChaosOsc};
 use envelope::Envelope;
 use note_expression::{Kind as ExpressionKind, NoteExpressions};
+use waveshaping::{Adaa, SoftClipCubic};
 use xorshift::XorShift64Star;
 
 use crate::comb::CombVoice;
@@ -107,6 +108,8 @@ pub(crate) struct Voice {
     pub(crate) filter_slop: f64,
     pub(crate) filter_drift: Drift,
     pub(crate) filter_draws: Draws,
+    /// Drive's clip, one ADAA per channel (`render::DriveFrame`).
+    pub(crate) drive_adaa: [Adaa<SoftClipCubic>; 2],
     /// Per unison voice of the one oscillator that stacks (Osc 3), the
     /// slope states of its own copies of Osc 1 and Osc 2 (`mod_phases`).
     pub(crate) mod_noise: [[NoiseState; 2]; MAX_UNISON],
@@ -638,6 +641,7 @@ impl AudioState {
             }
         }
         voice.filter = Default::default();
+        voice.drive_adaa = Default::default();
         voice.noise = Default::default();
         voice.mod_noise = Default::default();
         // Every note draws its own analog character, the same on every

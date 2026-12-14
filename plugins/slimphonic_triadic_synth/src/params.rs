@@ -125,7 +125,9 @@ pub(crate) const PARAM_PITCH_START_TIME: usize = 79;
 pub(crate) const PARAM_PITCH_START_SEMITONES: usize = 80;
 pub(crate) const PARAM_PITCH_END_TIME: usize = 81;
 pub(crate) const PARAM_PITCH_END_SEMITONES: usize = 82;
-pub(crate) const PARAM_COUNT: usize = 83;
+/// Drive, 0..100 %: a per-voice soft clip between the oscillators and the filter.
+pub(crate) const PARAM_DRIVE: usize = 83;
+pub(crate) const PARAM_COUNT: usize = 84;
 
 /// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
 /// short, straight, dotted and triplet. The panel's division control lists
@@ -446,6 +448,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::in_module("Pitch", "Pitch Start Semitones", -48.0, 48.0, 0.0).stepped(),
     ParamSpec::in_module("Pitch", "Pitch End Time", 0.0, MAX_STAGE_MS, 200.0),
     ParamSpec::in_module("Pitch", "Pitch End Semitones", -48.0, 48.0, 0.0).stepped(),
+    ParamSpec::in_module("Filter", "Drive", 0.0, 100.0, 0.0),
 ];
 
 // The choices' words, the ones the panel shows (`ui/triadic_synth_ui.rs`, `lfo_pane.rs`: its

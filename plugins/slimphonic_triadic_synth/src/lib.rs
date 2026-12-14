@@ -246,6 +246,10 @@ struct AudioState {
     /// while a voice sounds, the second only with the filter on).
     vibrato_buf: Box<[f64]>,
     filter_lfo_buf: Box<[f64]>,
+    /// Drive's knob (0..1), smoothed once per frame, and its law per frame of the current
+    /// block (`render::DriveFrame`, filled only while the knob is off 0).
+    drive: smoothing::OnePoleSmoother,
+    drive_buf: Box<[render::DriveFrame]>,
     /// -1..+1, from MIDI pitch bend; channel-wide, not a param.
     pitch_bend: f64,
     /// 0..1, from MIDI CC 1; channel-wide, not a param.
@@ -297,6 +301,8 @@ impl AudioState {
             lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             vibrato_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             filter_lfo_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
+            drive: smoothing::OnePoleSmoother::new(0.0, render::DRIVE_SMOOTH_MS, 44_100.0),
+            drive_buf: vec![render::DriveFrame::default(); MAX_BLOCK_FRAMES].into_boxed_slice(),
             pitch_bend: 0.0,
             mod_wheel: 0.0,
             rng: XorShift64Star::new(UNISON_PHASE_SEED),
@@ -395,6 +401,7 @@ impl AudioState {
     /// leftover pitch bend, mod wheel or LFO position.
     fn reset(&mut self) {
         self.voices = [Voice::default(); VOICE_SLOTS];
+        self.drive.snap(0.0);
         self.notes_started = 0;
         self.lfo = lfo::LfoCursor::default();
         self.osc_lfo_base = lfo::LfoCursor::default();
@@ -475,6 +482,8 @@ unsafe extern "C" fn plugin_activate(
         let audio = Plugin::audio_of(plugin);
         audio.calibrations = Some(calibrations);
         audio.sample_rate = sample_rate;
+        audio.drive =
+            smoothing::OnePoleSmoother::new(0.0, render::DRIVE_SMOOTH_MS, sample_rate as f32);
         audio.sleep_gap.forget();
         // The combs' lines, here and never in `process` (up to 2 MiB at
         // 48 kHz, 4 at 96).
@@ -684,6 +693,9 @@ mod lfo_tests;
 
 #[cfg(test)]
 mod filter_chaos_tests;
+
+#[cfg(test)]
+mod drive_tests;
 
 /// A panic inside `process` is contained by `clap_abi::guarded_process`
 /// instead of aborting the host.

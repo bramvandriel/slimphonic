@@ -27,6 +27,7 @@ pub trait Waveshaper {
 
 /// Wraps any [`Waveshaper`] with first-order ADAA. One instance per
 /// signal path: it carries a one-sample history.
+#[derive(Clone, Copy, Debug)]
 pub struct Adaa<W> {
     shaper: W,
     x_prev: f32,
@@ -36,6 +37,12 @@ pub struct Adaa<W> {
     /// may have changed (`shaper_mut`) or the last quotient did not need it. The same shaper at
     /// the same point gives the same F, so using it is bit-identical to recomputing.
     anti_prev: Option<f64>,
+}
+
+impl<W: Waveshaper + Default> Default for Adaa<W> {
+    fn default() -> Self {
+        Self::new(W::default())
+    }
 }
 
 impl<W: Waveshaper> Adaa<W> {

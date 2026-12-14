@@ -1153,7 +1153,17 @@ fn bench_triadic_synth_voices() {
     ];
     // Osc 2 and 3 heard, so their curves run: the twin has the same Levels and no tensions.
     let heard: Vec<(&str, f32)> = vec![("Osc 2 Level", 0.5), ("Osc 3 Level", 0.5)];
+    let drive = vec![("Drive", 60.0)];
     let twin_patches: Vec<TwinPatch> = vec![
+        // Drive on the cheapest patch (where the stage weighs most) and the heaviest one.
+        ("default saw, Drive 60", drive.clone(), Vec::new(), None, 16),
+        (
+            "FM 1>2>3, Chaos 1, Drive",
+            [stacked_fm_at(1.0), drive].concat(),
+            stacked_fm_at(1.0),
+            None,
+            16,
+        ),
         (
             "burst: 3 tensions",
             tensions.clone(),

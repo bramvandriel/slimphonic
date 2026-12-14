@@ -8,6 +8,7 @@ use chaos_osc::basic::BasicWave;
 use chaos_osc::waveform::OscWave;
 use chaos_osc::{ChaosOsc, Kind};
 use envelope::{AdsrParams, CurveExponents, Envelope};
+use waveshaping::Adaa;
 
 use crate::balance;
 use crate::comb::{CombKind, CombSettings, VoiceLines};
@@ -177,6 +178,42 @@ struct Frames<'a> {
     lfo: &'a [f64],
     vibrato: &'a [f64],
     filter_lfo: &'a [f64],
+    /// `None` while Drive rests at 0: no voice runs its stage.
+    drive: Option<&'a [DriveFrame]>,
+}
+
+/// Drive's top, in dB of gain into the clip (linear in dB over the knob).
+const DRIVE_MAX_DB: f32 = 24.0;
+/// The per-channel peak of three centred saws at full Level and Output Gain 0 dB, measured
+/// 2.395 (2026-12-14, one C3 note held, Sustain 1) and rounded to 2.4, so the knob starts
+/// below the clip for an ordinary patch and only a hot one is touched at the bottom of its
+/// travel.
+const DRIVE_HEADROOM: f32 = 2.4;
+/// The wet blends in over this first share of the knob (smoothstep, the Slim Piano's value), so
+/// leaving 0 is no step on a hot patch.
+const DRIVE_BLEND_AMOUNT: f32 = 0.05;
+/// Drive's knob glides over this long (ms), once per frame for every voice.
+pub(crate) const DRIVE_SMOOTH_MS: f32 = 20.0;
+
+/// Drive's law for one frame, worked out once for all voices: the clip's input scale
+/// `g / H`, its output scale `H / g` (the clipped signal over the pre-gain) and the wet share.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DriveFrame {
+    scale_in: f32,
+    scale_out: f32,
+    blend: f32,
+}
+
+impl DriveFrame {
+    fn at(amount: f32) -> Self {
+        let gain = decibel::db_to_gain(DRIVE_MAX_DB * amount);
+        let x = (amount / DRIVE_BLEND_AMOUNT).min(1.0);
+        Self {
+            scale_in: gain / DRIVE_HEADROOM,
+            scale_out: DRIVE_HEADROOM / gain,
+            blend: x * x * (3.0 - 2.0 * x),
+        }
+    }
 }
 
 impl AudioState {
@@ -190,6 +227,7 @@ impl AudioState {
         self.advance_lfo(lfo_frames);
         let block = self.block_settings();
         self.fill_frame_ratios(lfo_frames, &block);
+        let drive_on = self.fill_drive_frames(lfo_frames);
 
         let AudioState {
             voices,
@@ -198,6 +236,7 @@ impl AudioState {
             lfo_buf,
             vibrato_buf,
             filter_lfo_buf,
+            drive_buf,
             comb_lines,
             ..
         } = self;
@@ -205,6 +244,7 @@ impl AudioState {
             lfo: &lfo_buf[..lfo_frames],
             vibrato: &vibrato_buf[..lfo_frames],
             filter_lfo: &filter_lfo_buf[..lfo_frames],
+            drive: drive_on.then(|| &drive_buf[..lfo_frames]),
         };
         for (idx, voice) in voices.iter_mut().enumerate() {
             if !voice.alive {
@@ -360,6 +400,24 @@ impl AudioState {
                 |v| depths.filter_lfo_at(v),
             );
         }
+    }
+
+    /// Drive's law for each of the block's first `frames` frames, from the knob smoothed once
+    /// per frame (it lands exactly on 0). False while it rests at 0, when nothing is filled and
+    /// no voice runs its stage; with no voice sounding the knob just follows its target.
+    fn fill_drive_frames(&mut self, frames: usize) -> bool {
+        let target = (self.p[PARAM_DRIVE] / 100.0).clamp(0.0, 1.0) as f32;
+        self.drive.set_target(target);
+        if !self.voices.iter().any(|v| v.alive) {
+            self.drive.snap(target);
+        }
+        if target == 0.0 && self.drive.value() == 0.0 {
+            return false;
+        }
+        for slot in &mut self.drive_buf[..frames] {
+            *slot = DriveFrame::at(self.drive.tick_arriving());
+        }
+        true
     }
 
     /// This block's [`BlockSettings`]; remakes Noise's slope for an
@@ -759,6 +817,19 @@ impl Voice {
             }
 
             let (mut sample_l, mut sample_r) = self.oscillators(block, &chain, freq, vibrato_ratio);
+            // Drive: only what is heard, before the dry copy, so Filter Mix and the comb take
+            // the driven signal. A frame without the stage resets the histories, so the ADAA
+            // never differences across a gap.
+            match frames.drive.and_then(|d| d.get(f)) {
+                Some(d) if d.blend != 0.0 => {
+                    let [adaa_l, adaa_r] = &mut self.drive_adaa;
+                    let wet_l = adaa_l.process(sample_l * d.scale_in) * d.scale_out;
+                    let wet_r = adaa_r.process(sample_r * d.scale_in) * d.scale_out;
+                    sample_l += d.blend * (wet_l - sample_l);
+                    sample_r += d.blend * (wet_r - sample_r);
+                }
+                _ => self.drive_adaa.iter_mut().for_each(Adaa::reset),
+            }
 
             let switching = self.filter_kind != target_kind || self.filter_gate != 1.0;
             if switching && self.step_filter_gate(target_kind, block, lines) {

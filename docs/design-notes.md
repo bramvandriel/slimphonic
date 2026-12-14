@@ -2325,6 +2325,12 @@ Added the same evening: a `manual-link` entry
   "Out" a main heading over Gain; the LFO shape pills fill the pane's width; the clock block two
   columns (Free / Sync / Retrig stacked, rate / phase / jitter label-left rows). Nothing of the panel is
   open.
+  Same day, the Drive (`plans/20261214.TriadicDriveGlue.md`, engine unit D1; the panel row is D2).
+  Bram's decisions: a per-voice drive before the filter (not on the summed voices, where a chord
+  intermodulates, and not after the filter, which Slim Saturation in the chain already is); one
+  knob labelled `drive`, no curve choice; no compressor ("drop the compressor-idea"). Built: param
+  83 "Drive", a soft clip under first-order ADAA between the oscillators and the filter, bit for bit
+  absent at 0; the constants (24 dB, headroom 2.4, blend 5 %) are Bram's ear to move.
 - **20261102. Triadic Synth update** (`plans/done/20261102_TriadicSynthUpdate.md` v1.5, reviewed three
   times; built 2026-11-02..04 in units U1, U2, U3a-U3d, U4, U5, U6). Bram's scope rule: the Triadic
   files only (plus the shared widgets, `crates/analog_character` and one transport helper). Decided:

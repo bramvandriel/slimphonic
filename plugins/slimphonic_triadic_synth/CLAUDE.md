@@ -411,3 +411,21 @@ Preset management"). The design, from its record (plan A and later):
   At 0 semitones the ratio is exactly 1.0 and `x * 1.0 == x` in f64, so the output is bit for
   bit the build before at any time; a landed fade is read once a block (`landed_ratio`).
   Proofs: `glide_tests.rs`.
+  Drive (2026-12-14, param 83 "Drive", 0..100 %, module "Filter"; Bram: per voice before the
+  filter, one knob, no compressor; plan `20261214.TriadicDriveGlue.md`): a soft clip per voice and
+  channel straight after `oscillators()` and before the dry copy, so Filter Mix, a comb's input
+  and Filter Off all take the driven signal; the cross-mod signal never enters it, and velocity
+  (applied after the filter) does not change it, the Levels and envelopes do. With `a` the knob,
+  `g` = 24 dB x `a` (`DRIVE_MAX_DB`) and `H` = `DRIVE_HEADROOM`: `wet = (H/g) clip(x g/H)`,
+  `out = x + b (wet - x)`, `clip` = `SoftClipCubic` under `waveshaping::Adaa` (one per channel in
+  `Voice`), `b` the Slim Piano's smoothstep over the knob's first 5 % (`DRIVE_BLEND_AMOUNT`) so
+  leaving 0 is no step on a hot patch. `H` is 2.4: three centred saws at full Level and Output Gain
+  0 dB peak at 2.395 per channel (measured with the loudness helpers, one C3 note), so an ordinary
+  patch starts below the clip. One full-Level saw loses 0.44 dB of peak at 5 %, 1.36 at 30 %, 3.52 at
+  60 % and 6.41 at 100 % (three saws 3.2, 8.5, 11.8, 14.2). Accepted: past the blend the whole voice
+  goes through first-order ADAA, a two-tap average (-2 dB at 10 kHz, half a sample late); no DC
+  blocker for a lopsided wave. The knob is smoothed once per frame (20 ms, `tick_arriving`, exactly
+  0 at rest) into `drive_buf`, beside `vibrato_buf`, so no `powf` runs per voice-sample; at 0
+  nothing is filled and each voice resets its ADAA, so the output is bit for bit the build before.
+  `start_voice` resets the histories, a Mono or Legato retrigger keeps them. Proofs:
+  `drive_tests.rs`.

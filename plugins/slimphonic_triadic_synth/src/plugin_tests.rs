@@ -412,9 +412,14 @@ fn a_note_starts_on_its_own_frame() {
 fn mid_block_events_match_a_block_split_at_their_frames() {
     let setup = [
         param(PARAM_LFO_PITCH_DEPTH, 40.0),
+        param(PARAM_DRIVE, 60.0),
         TimedEvent::On(0, 57, 0.8),
     ];
-    let events = [TimedEvent::Off(70, 57), param(osc_level(0), 0.3).at(190)];
+    let events = [
+        TimedEvent::Off(70, 57),
+        param(PARAM_DRIVE, 20.0).at(130),
+        param(osc_level(0), 0.3).at(190),
+    ];
     let (whole, split) = whole_and_split(new_synth, &setup, &events);
     assert_eq!(whole, split);
 }
@@ -432,6 +437,7 @@ fn reset_returns_to_the_start_up_state() {
             PARAM_FILTER_MIX,
             PARAM_SPECS[PARAM_FILTER_MIX].default,
         ));
+        events.push(param(PARAM_DRIVE, 60.0));
         events.push(TimedEvent::On(0, 60, 0.9));
         let mut blocks = vec![EventList::new(&events)];
         blocks.extend((0..20).map(|_| EventList::new(&[])));
@@ -448,6 +454,13 @@ fn reset_returns_to_the_start_up_state() {
 
     let used = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    // A raised Drive: the smoother and the voices' clip histories are state a reset restores.
+    used.process_events(
+        None,
+        &mut l,
+        &mut r,
+        &EventList::new(&[param(PARAM_DRIVE, 60.0)]),
+    );
     for events in busy_blocks().iter().take(37) {
         used.process_events(None, &mut l, &mut r, events);
     }
