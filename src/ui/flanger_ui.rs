@@ -126,26 +126,11 @@ fn column_at(
     let delay_samples = delay_ms.abs() * GRAPH_RATE / 1000.0;
     let envelope = move |lo: f32, hi: f32| {
         let f = (lo * hi).sqrt();
-        let (mean, lowest, highest) = if tape {
-            flanger::tape_tooth_envelope(
-                delay_samples,
-                feedback < 0.0,
-                low_cut_hz,
-                GRAPH_RATE,
-                f,
-                mix,
-            )
-        } else {
-            flanger::tooth_envelope(
-                delay_samples,
-                feedback,
-                low_cut_hz,
-                GRAPH_RATE,
-                f,
-                mix,
-                style,
-            )
-        };
+        // Tape has no loop: only Feedback's sign is heard (its style is Clean).
+        let sign = if feedback < 0.0 { -1.0 } else { 1.0 };
+        let pair = if tape { (0.0, sign) } else { (feedback, sign) };
+        let (mean, lowest, highest) =
+            flanger::tooth_envelope(delay_samples, pair, low_cut_hz, GRAPH_RATE, f, mix, style);
         Spread {
             mean,
             lowest,

@@ -893,10 +893,14 @@ fn the_tooth_envelope_matches_a_brute_force_scan_of_one_tooth() {
             lowest = lowest.min(h);
             highest = highest.max(h);
         }
-        let (m, lo, hi) = match style {
-            Some(style) => tooth_envelope(delay, feedback, low_cut, SR, freq, mix, style),
-            None => tape_tooth_envelope(delay, feedback < 0.0, low_cut, SR, freq, mix),
+        let sign = if feedback < 0.0 { -1.0 } else { 1.0 };
+        let pair = if style.is_some() {
+            (feedback, sign)
+        } else {
+            (0.0, sign)
         };
+        let style = style.unwrap_or(Style::Clean);
+        let (m, lo, hi) = tooth_envelope(delay, pair, low_cut, SR, freq, mix, style);
         let mut pairs = vec![(power.sqrt(), m), (highest, hi)];
         // A notch's exact depth is not what a scan lands on: only the ones that are not deep.
         if f64::from(lo) > 0.05 * highest {

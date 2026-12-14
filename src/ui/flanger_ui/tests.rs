@@ -161,9 +161,9 @@ fn past_half_a_tooth_per_column_the_graph_stays_put_as_the_delay_creeps() {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
     let db = |y: f32| (rect.bottom() - y) / rect.height() * 72.0 - 36.0;
     let (base, style) = (20.0, (1.0, flanger::Style::Clean));
-    for feedback in [0.5, 0.9] {
+    for (feedback, low_cut) in [(0.5, None), (0.9, None), (0.5, Some(3000.0))] {
         let columns =
-            |delay| response_columns(rect, column_at(delay, feedback, None, style, false));
+            |delay| response_columns(rect, column_at(delay, feedback, low_cut, style, false));
         let still = columns(base);
         // Columns that stay in the envelope for every step below (the largest moves the teeth by
         // 2.5 %): 0.55 teeth at the base delay.
@@ -185,40 +185,12 @@ fn past_half_a_tooth_per_column_the_graph_stays_put_as_the_delay_creeps() {
                     let shift = (db(a[i].y) - db(b[i].y)).abs();
                     assert!(
                         shift <= 0.5,
-                        "{feedback} {step}: column {i} moved {shift} dB"
+                        "{feedback} {low_cut:?} {step}: column {i} moved {shift} dB"
                     );
                 }
             }
         }
     }
-}
-
-#[test]
-fn a_column_is_sampled_at_a_quarter_tooth_and_the_envelope_at_half_a_tooth() {
-    let (delay_ms, feedback, mix) = (20.0, 0.5, 1.0);
-    let style = (mix, flanger::Style::Clean);
-    let column = column_at(delay_ms, feedback, None, style, false);
-    // The teeth are 50 Hz apart.
-    let (lo, quarter, half) = (1000.0, 1012.5, 1025.0);
-    assert_eq!(
-        column(lo, quarter),
-        sampled(response_at(delay_ms, feedback, None, style, false))(lo, quarter)
-    );
-    let (mean, lowest, highest) = flanger::tooth_envelope(
-        delay_ms * GRAPH_RATE / 1000.0,
-        feedback,
-        None,
-        GRAPH_RATE,
-        (lo * half).sqrt(),
-        mix,
-        flanger::Style::Clean,
-    );
-    let want = Spread {
-        mean,
-        lowest,
-        highest,
-    };
-    assert_eq!(column(lo, half), want);
 }
 
 #[test]

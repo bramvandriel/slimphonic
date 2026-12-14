@@ -100,13 +100,11 @@ pub(crate) fn response_columns(
         let left = rect.left() + width * i as f32;
         let spread = column(x_to_freq(left, rect), x_to_freq(left + width, rect));
         let x = left + width / 2.0;
-        columns.line.push(egui::pos2(x, level_y(rect, spread.mean)));
-        columns
-            .lowest
-            .push(egui::pos2(x, level_y(rect, spread.lowest)));
-        columns
-            .highest
-            .push(egui::pos2(x, level_y(rect, spread.highest)));
+        let [mean, lowest, highest] =
+            [spread.mean, spread.lowest, spread.highest].map(|v| egui::pos2(x, level_y(rect, v)));
+        columns.line.push(mean);
+        columns.lowest.push(lowest);
+        columns.highest.push(highest);
     }
     columns
 }

@@ -572,53 +572,12 @@ pub fn tape_response(
 /// What a comb does over the one tooth around `freq_hz` (a delay turns its phase once round in
 /// `sample_rate / delay_samples` Hz, while the Low cut and Bucket's low-pass hardly change):
 /// `(mean, lowest, highest)` of `|H|` (linear, [`response`]'s arguments), the mean as a power
-/// mean. A graph column holding many teeth draws these instead of sampling between them.
-pub fn tooth_envelope(
-    delay_samples: f32,
-    feedback: f32,
-    low_cut_hz: Option<f32>,
-    sample_rate: f32,
-    freq_hz: f32,
-    mix: f32,
-    style: Style,
-) -> (f32, f32, f32) {
-    let polarity = if feedback < 0.0 { -1.0 } else { 1.0 };
-    comb_envelope(
-        delay_samples,
-        (feedback, polarity),
-        low_cut_hz,
-        sample_rate,
-        freq_hz,
-        mix,
-        style,
-    )
-}
-
-/// [`tooth_envelope`] for Tape, as [`tape_response`] is [`response`] for it.
-pub fn tape_tooth_envelope(
-    delay_samples: f32,
-    negative: bool,
-    low_cut_hz: Option<f32>,
-    sample_rate: f32,
-    freq_hz: f32,
-    mix: f32,
-) -> (f32, f32, f32) {
-    let polarity = if negative { -1.0 } else { 1.0 };
-    comb_envelope(
-        delay_samples,
-        (0.0, polarity),
-        low_cut_hz,
-        sample_rate,
-        freq_hz,
-        mix,
-        Style::Clean,
-    )
-}
-
-/// The one body of the two envelopes. With `v = hp u` going round the circle `|v| = rho`:
+/// mean. A graph column holding many teeth draws these instead of sampling between them. The
+/// Feedback and its sign `polarity` (±1) are given apart as in `comb_response`: Tape is
+/// `(0.0, sign)` with `Style::Clean`. With `v = hp u` going round the circle `|v| = rho`:
 /// `|H| = gain |1 + b v| / |1 - g v|`, its extremes on the real axis and its power mean in
 /// closed form (the sum of the series' squared terms).
-fn comb_envelope(
+pub fn tooth_envelope(
     delay_samples: f32,
     (feedback, polarity): (f32, f32),
     low_cut_hz: Option<f32>,
@@ -657,13 +616,12 @@ fn hp_response(
     w: f64,
     style: Style,
 ) -> (f64, f64) {
-    let mul = complex_mul;
     // A section's complex response at `w`.
     let (z1, z2) = ((w.cos(), -w.sin()), ((2.0 * w).cos(), -(2.0 * w).sin()));
     let section = |c: BiquadCoeffs| {
         let num = (c.b0 + c.b1 * z1.0 + c.b2 * z2.0, c.b1 * z1.1 + c.b2 * z2.1);
         let den = (1.0 + c.a1 * z1.0 + c.a2 * z2.0, c.a1 * z1.1 + c.a2 * z2.1);
-        let n = mul(num, (den.0, -den.1));
+        let n = complex_mul(num, (den.0, -den.1));
         let d = den.0 * den.0 + den.1 * den.1;
         (n.0 / d, n.1 / d)
     };
@@ -672,7 +630,7 @@ fn hp_response(
     });
     match style {
         Style::Clean => hp,
-        Style::Bucket => mul(hp, section(bucket_lowpass(delay_samples, sample_rate))),
+        Style::Bucket => complex_mul(hp, section(bucket_lowpass(delay_samples, sample_rate))),
     }
 }
 
