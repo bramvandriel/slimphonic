@@ -903,7 +903,7 @@ pub(crate) fn draw_panel(
         let mut toggles: AnalyzerToggles = ui
             .memory(|m| m.data.get_temp(analyzer_toggles_id(slot_id)))
             .unwrap_or_default();
-        ui.add_space(4.0);
+        ui.separator();
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.label("Analyzer:");
@@ -1051,8 +1051,7 @@ fn draw_layout_pills(ui: &mut egui::Ui, controls: &[EffectControl]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = BLOCK_GAP;
         ui.add_space(8.0);
-        let tips = [texts::text("eq.layout"); 4];
-        if let Some(picked) = pill_row(ui, &labels, lit, width, &tips) {
+        if let Some(picked) = pill_row(ui, &labels, lit, width, &[]) {
             apply_layout(controls, picked);
         }
     });
@@ -1537,7 +1536,7 @@ fn draw_graph(
     let pointer_pos = ui.ctx().input(|i| i.pointer.interact_pos());
     let mut readout = None;
     for (band, &b) in lane.bands.iter().enumerate() {
-        if !lane.hears[band] {
+        if !lane.tokens[band] {
             continue;
         }
         let x = freq_to_x(b.freq_hz, rect);
@@ -1553,7 +1552,7 @@ fn draw_graph(
             egui::pos2(x, y),
             egui::Vec2::splat(token_size + style.hit_pad),
         );
-        // Lane 0 keeps the single graph's id; a Stereo band's second token has its own.
+        // Lane 0 keeps the single graph's id; the Side half's tokens have their own.
         let id = match lane.lane.index() {
             0 => ui.id().with(("eq_band_token", band)),
             at => ui.id().with(("eq_band_token", band, at)),
@@ -1687,8 +1686,7 @@ fn draw_token_readout(ui: &egui::Ui, pointer: egui::Pos2, b: BandValues) {
     }
 }
 
-/// Right-click (or double-click) a token: type selection plus a Slope
-/// submenu for Low/High Pass.
+/// Right-click (or double-click) a token: the band's Type (the Slope is the band row's knob).
 fn draw_type_menu(
     response: &egui::Response,
     band: usize,
@@ -1708,27 +1706,6 @@ fn draw_type_menu(
             let t = BandType::Filter(kind);
             if ui.selectable_label(current == t, t.label()).clicked() {
                 set_band_type(controls, band, current, t);
-            }
-        }
-        if current.uses_slope() {
-            ui.separator();
-            ui.weak("Slope");
-            let current_stages = band_control(controls, band, SLOT_SLOPE)
-                .value
-                .get()
-                .round()
-                .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32)
-                as usize;
-            for stages in 1..=biquad::MAX_CASCADE_STAGES {
-                if ui
-                    .selectable_label(current_stages == stages, format!("{} dB/oct", stages * 12))
-                    .clicked()
-                {
-                    crate::parameters::apply_user_edit(
-                        band_control(controls, band, SLOT_SLOPE),
-                        stages as f32,
-                    );
-                }
             }
         }
     });

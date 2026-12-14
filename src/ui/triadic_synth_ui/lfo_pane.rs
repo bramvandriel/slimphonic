@@ -11,7 +11,7 @@
 use super::*;
 use crate::ui::widgets::{
     commit_control_edit, declare_knob_taper, draw_link_marker, dropdown, heard_rate_state,
-    knob_column, rate_control_shown, toggle_pill, DropdownOpts, RateSpec, RateState,
+    knob_column, rate_control_shown, toggle_pill, DropdownOpts, RateReadout, RateSpec, RateState,
 };
 
 /// The shape matrix, by the plugin's Shape values (`lfo::LfoShape::ALL`:
@@ -284,7 +284,7 @@ fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, colum
         free_readout: |hz| format!("{hz:.2} Hz"),
         size: KnobSize::M,
         column_width: column,
-        readout: false,
+        readout: RateReadout::None,
         parameter: true,
     };
     let before = RateState {

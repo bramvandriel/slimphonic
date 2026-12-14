@@ -36,6 +36,16 @@ impl Lane {
         }
     }
 
+    /// Whether a band with this Channel value draws its token here: a Stereo band's only in
+    /// the Mid half (its curve is in both, its token manipulates both), so no band shows twice.
+    pub(super) fn shows_token(self, channel: f32) -> bool {
+        match self {
+            Lane::Whole => true,
+            Lane::Mid => channel == 0.0 || channel == 1.0,
+            Lane::Side => channel == 2.0,
+        }
+    }
+
     /// The control whose gain this graph adds to its curve.
     pub(super) fn gain_control(self) -> Option<usize> {
         match self {
@@ -63,8 +73,10 @@ pub(super) struct GraphLane<'a> {
     pub(super) spectrum_pre: Option<&'a [f32]>,
     pub(super) spectrum_post: Option<&'a [f32]>,
     pub(super) heatmap: Option<&'a HeatmapHistory>,
-    /// The bands in this graph: a band outside it has no token and no curve.
+    /// The bands in this graph: a band outside it has no curve.
     pub(super) hears: [bool; BAND_COUNT],
+    /// The bands whose token this graph draws and hit-tests (`Lane::shows_token`).
+    pub(super) tokens: [bool; BAND_COUNT],
     /// Added to the curve (and the tokens, which sit on it), dB.
     pub(super) gain_db: f32,
 }
@@ -76,19 +88,19 @@ impl<'a> GraphLane<'a> {
         controls: &[EffectControl],
         analyzer: LaneAnalyzer<'a>,
     ) -> Self {
+        let channel = |band| {
+            band_control(controls, band, SLOT_CHANNEL)
+                .shown_value()
+                .round()
+        };
         Self {
             lane,
             bands,
             spectrum_pre: analyzer.spectrum_pre,
             spectrum_post: analyzer.spectrum_post,
             heatmap: analyzer.heatmap,
-            hears: std::array::from_fn(|band| {
-                lane.hears(
-                    band_control(controls, band, SLOT_CHANNEL)
-                        .shown_value()
-                        .round(),
-                )
-            }),
+            hears: std::array::from_fn(|band| lane.hears(channel(band))),
+            tokens: std::array::from_fn(|band| lane.shows_token(channel(band))),
             gain_db: lane
                 .gain_control()
                 .map_or(0.0, |i| controls[i].shown_value()),

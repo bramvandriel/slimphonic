@@ -531,7 +531,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             inst.engine
                 .phase_at(transport.beat_at(frame_count as f64, sr, FALLBACK_BPM))
         } else {
-            0.0
+            // Held at the end of the cycle, as Audio mode between hits: the panel places
+            // nothing and draws no playhead while the song is stopped.
+            1.0
         };
         shared.last_phase.set(end_phase);
         shared

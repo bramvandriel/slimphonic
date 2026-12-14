@@ -92,6 +92,20 @@ fn a_stopped_song_passes_the_audio_unducked() {
 }
 
 #[test]
+fn a_stopped_song_holds_the_readout_at_the_end_of_the_cycle() {
+    let plugin = flat_duck();
+    let phase = |plugin: &clap_test_host::TestPlugin| {
+        let mut out = ClapEnvelopePhase::default();
+        assert!(unsafe { envelope_phase_get(plugin.ptr(), &mut out) });
+        out.phase
+    };
+    dc_run(&plugin, 2, |b| Some(b as f64 * 0.1));
+    assert!(phase(&plugin) < 1.0, "playing");
+    dc_run(&plugin, 2, |_| None);
+    assert_eq!(phase(&plugin), 1.0, "stopped");
+}
+
+#[test]
 fn stopping_mid_duck_and_playing_again_never_clicks() {
     let plugin = flat_duck();
     // Playing 8 blocks, stopped 8, playing 8 again.

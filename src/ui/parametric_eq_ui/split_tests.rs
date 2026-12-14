@@ -321,7 +321,8 @@ fn drag_through_undo(
 }
 
 #[test]
-fn a_stereo_band_has_a_token_in_both_halves_and_dragging_either_moves_one_band_in_one_undo_step() {
+fn a_stereo_band_has_its_one_token_in_the_mid_half_and_dragging_it_moves_one_band_in_one_undo_step()
+{
     let ctx = crate::fonts::context();
     let controls = probe_controls();
     set_channel(&controls, 2, 1.0);
@@ -333,36 +334,32 @@ fn a_stereo_band_has_a_token_in_both_halves_and_dragging_either_moves_one_band_i
         &tokens_in(&shapes, left),
         freq_to_x(1000.0, left)
     ));
-    assert!(has_token_at(
-        &tokens_in(&shapes, right),
-        freq_to_x(1000.0, right)
-    ));
+    assert!(
+        !has_token_at(&tokens_in(&shapes, right), freq_to_x(1000.0, right)),
+        "a Stereo band's token is drawn once"
+    );
 
     let mut undo = crate::param_undo::ParamUndo::default();
     undo.bind(&controls);
-    // Drag the Side half's token right, then the Mid half's further: one entry each.
-    let by = egui::vec2(80.0, 0.0);
-    let start = egui::pos2(freq_to_x(1000.0, right), db_to_y(0.0, right));
-    drag_through_undo(&ctx, 9_104, &controls, &mut undo, start, by);
-    assert_eq!(undo.pushed(), 1, "the Side token's drag is one undo step");
-    let after_side = freq.value.get();
-    assert!(after_side > 1000.0);
-    let start = egui::pos2(freq_to_x(after_side, left), db_to_y(0.0, left));
-    drag_through_undo(&ctx, 9_104, &controls, &mut undo, start, by);
-    assert_eq!(undo.pushed(), 2, "the Mid token's drag is one more");
-    assert!(freq.value.get() > after_side);
+    let start = egui::pos2(freq_to_x(1000.0, left), db_to_y(0.0, left));
+    drag_through_undo(
+        &ctx,
+        9_104,
+        &controls,
+        &mut undo,
+        start,
+        egui::vec2(80.0, 0.0),
+    );
+    assert_eq!(undo.pushed(), 1, "the drag is one undo step");
+    assert!(freq.value.get() > 1000.0);
     let (shapes, _) = panel_frame(&ctx, 9_104, &controls, None, vec![]);
     let x = freq.value.get();
     assert!(
         has_token_at(&tokens_in(&shapes, left), freq_to_x(x, left)),
-        "Mid token followed"
-    );
-    assert!(
-        has_token_at(&tokens_in(&shapes, right), freq_to_x(x, right)),
-        "Side token followed"
+        "the token followed"
     );
     assert!(undo.undo(&controls, None));
-    assert_eq!(freq.value.get(), after_side, "undo steps back one drag");
+    assert_eq!(freq.value.get(), 1000.0, "undo steps back the drag");
 }
 
 #[test]
