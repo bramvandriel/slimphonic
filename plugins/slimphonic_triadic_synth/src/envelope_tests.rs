@@ -3,6 +3,7 @@
 
 use super::plugin_tests::{chaos_under_fm, env_all, hold_c3, new_synth, param};
 use super::*;
+use crate::lfo::{LfoShape, OscTarget};
 use chaos_osc::basic::BasicWave;
 use clap_test_host::{EventList, TestPlugin, TimedEvent};
 
@@ -135,6 +136,43 @@ fn fm_into_a_chaos_target_stays_on_the_note_while_the_sender_fades() {
         report += &format!("Amount {amount}: Attack {attack:+.1} cents, Release {release:+.1}\n");
         assert!(attack.abs() < 5.0 && release.abs() < 5.0, "{report}");
     }
+}
+
+/// The pitch correction reads the Mod amount the frame really uses, the LFO -> Osc row's offset
+/// included, also from a knob at 0: a square row raises the Amount at half a cycle (0.5 s), and
+/// the 80 ms after the jump (before the one-poles could catch up) stay near the note. Measured:
+/// +10.4 and +10.7 cents, the one-poles' residual for the new amount, falling to +1.5 within
+/// 250 ms; with the knob's amount in the I0 the pitch was off by 50 cents and more.
+#[test]
+fn fm_into_a_chaos_target_stays_on_the_note_while_an_lfo_row_moves_the_amount() {
+    let mod_amount_row = OscTarget::MOD_ROW
+        .iter()
+        .position(|t| *t == OscTarget::ModAmount)
+        .unwrap() as f64;
+    let square = LfoShape::OSC_ROW
+        .iter()
+        .position(|s| *s == LfoShape::Square)
+        .unwrap() as f64;
+    let jump = (SR * 0.5) as usize;
+    let (mut report, mut failed) = (String::new(), false);
+    for (knob, depth) in [(0.2, 40.0), (0.0, 50.0)] {
+        let mut patch = chaos_under_fm(0, knob, BasicWave::Sine, 0.0);
+        patch.extend([
+            param(PARAM_OSC_LFO_SHAPE, square),
+            param(PARAM_OSC_LFO_RATE, 1.0),
+            param(osc_lfo_target(0), mod_amount_row),
+            param(osc_lfo_depth(0), depth),
+        ]);
+        let synth = new_synth();
+        let (l, r) = hold_c3(&synth, &patch, (jump + 4096) / FRAMES + 1);
+        let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
+        let window = &mid[jump + 100..jump + 100 + 3840];
+        let (period, _) = chaos_osc::analysis::measure_period(window, SR / C3_HZ, 8);
+        let cents = chaos_osc::analysis::cents(SR / period, C3_HZ);
+        report += &format!("Knob {knob}, row {depth} %: {cents:+.1} cents\n");
+        failed |= cents.abs() >= 15.0;
+    }
+    assert!(!failed, "{report}");
 }
 
 /// The share of `x`'s energy within two bins of `f0`.

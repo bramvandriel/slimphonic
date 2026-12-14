@@ -147,9 +147,9 @@ pub(crate) struct BlockSettings {
     /// whose state must move every sample, so the stack draws them even
     /// with its route at 0.
     stack_keeps_state: [bool; NUM_OSC],
-    /// Per chaos target under FM, the bend's peak in octaves (at a
-    /// modulator of ±1), 0 without FM.
-    fm_octaves: [f64; NUM_OSC],
+    /// Per chaos target under an active FM route: its pitch is corrected
+    /// to stay on the note.
+    chaos_fm: [bool; NUM_OSC],
     /// The one-poles' step toward the bend (`FM_MEAN_SECS`).
     fm_mean_coef: f64,
 }
@@ -495,12 +495,8 @@ impl AudioState {
                 || (!mod_silences[o] && (level_heard[o] || read_by_next(o)))
         });
 
-        let fm_octaves: [f64; NUM_OSC] = std::array::from_fn(|o| {
-            if chaos[o].is_some() && mod_type_into[o] == MOD_FM {
-                FM_MOD_INDEX * mod_amount_into[o] * CHAOS_FM_OCTAVES_PER_CYCLE
-            } else {
-                0.0
-            }
+        let chaos_fm: [bool; NUM_OSC] = std::array::from_fn(|o| {
+            chaos[o].is_some() && mod_type_into[o] == MOD_FM && mod_active[o]
         });
         let wave_gain: [f64; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
             OscWave::Basic(w) => balance::basic_gain(w),
@@ -572,7 +568,7 @@ impl AudioState {
             basic_runs,
             mod_active,
             stack_keeps_state,
-            fm_octaves,
+            chaos_fm,
             fm_mean_coef: smoothing::one_pole_gain_secs(FM_MEAN_SECS, sr),
         }
     }
@@ -1155,7 +1151,7 @@ impl Voice {
             (bend, am_rm_scale) = chain.terms(o, modulator);
         }
         let mut f0 = freq * block.osc_ratio[o] * vibrato_ratio * chain.mods.ratio[o];
-        if block.fm_octaves[o] != 0.0 {
+        if block.chaos_fm[o] {
             // FM bends the pitch exponentially, 2^(c·m), and an exponential
             // averages sharp (for a sine, by I0(c·ln 2): +33 cents at
             // Amount 0.2, +200 at 0.5). Dividing by the bend's own mean
@@ -1171,8 +1167,9 @@ impl Voice {
             // floor where k·m reaches -1 (a chaos generator's time runs
             // forward only); this keeps the exponential's ±2 octaves and a
             // rate that is never zero or negative.
+            let fm_octaves = FM_MOD_INDEX * chain.amount[o] * CHAOS_FM_OCTAVES_PER_CYCLE;
             let sine_mean =
-                bessel_i0(block.fm_octaves[o] * std::f64::consts::LN_2 * chain.env[o - 1] as f64);
+                bessel_i0(fm_octaves * std::f64::consts::LN_2 * chain.env[o - 1] as f64);
             let ratio = (bend * CHAOS_FM_OCTAVES_PER_CYCLE).exp2() / sine_mean;
             let mean = &mut self.fm_mean[o];
             mean[0] += block.fm_mean_coef * (ratio - mean[0]);
