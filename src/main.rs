@@ -65,6 +65,7 @@ mod app_samples;
 #[cfg(test)]
 mod app_save_undo_tests;
 mod app_sections;
+mod app_self_test;
 mod app_session_marker;
 #[cfg(test)]
 mod app_session_marker_tests;
@@ -1756,7 +1757,12 @@ impl SlimphonicApp {
         };
         let mut web_warnings = load_safety::LoadWarnings::default();
         let mut web_catalog = app_web_catalog::WebCatalog::new(&mut web_warnings);
-        let plugin_scan = web_catalog.scan_plugins();
+        // A self-test loads only the bundled plugins, by path: no foreign code in an install check.
+        let plugin_scan = if command_line.self_test {
+            Default::default()
+        } else {
+            web_catalog.scan_plugins()
+        };
         let (available_plugins, unloadable_plugins) = (plugin_scan.plugins, plugin_scan.unloadable);
         let adopted_notice = web_catalog.set_scanned(&available_plugins);
         let open = settings::sessions_dir()
@@ -3185,6 +3191,15 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = plugin_sandbox::child_mode_entry() {
         std::process::exit(code);
     }
+    // Read once; `--version` and `--self-test` answer on the terminal, so before the log redirect.
+    let command_line = app_command_line::command_line();
+    if command_line.version {
+        println!("Slimphonic {}", env!("CARGO_PKG_VERSION"));
+        std::process::exit(0);
+    }
+    if command_line.self_test {
+        std::process::exit(app_self_test::run_and_report());
+    }
     app_log::redirect_for_gui_run();
     crash_record::install_for_gui_run();
     let _panic_is_no_exit_call = platform::signals::RunEndsOnUnwind;
@@ -3199,7 +3214,7 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         "Slimphonic",
         native_options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             embedded_gui::keep_foreign_x_errors_from_winit(cc);
             embedded_gui::remember_main_window(cc);
             if smoke {
@@ -3234,12 +3249,8 @@ fn main() -> eframe::Result<()> {
                 }
             };
 
-            let mut app = SlimphonicApp::new_with(
-                cc.egui_ctx.clone(),
-                audio,
-                audio_error,
-                app_command_line::command_line(),
-            );
+            let mut app =
+                SlimphonicApp::new_with(cc.egui_ctx.clone(), audio, audio_error, command_line);
             app.smoke = app_smoke::SmokeRun::from_env();
             if let Some(run) = &app.smoke {
                 run.guard(cc.egui_ctx.clone());

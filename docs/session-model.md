@@ -162,6 +162,7 @@ Paths are relative to `src/`.
 | `app_samples/slicer_settings_tests.rs` | Test-only: Slicer settings that stick: a sample swap keeps them and clears the points in one undo step, a project load keeps every point, a new Sampler starts from the remembered method and knobs. |
 | `app_slice_kit.rs` | Send to Drum Kit from the Sampler's Slicer: `send_slices_to_drum_kit` writes the slice files on a `OneShot` (`slice_export::export_slices`, the job on the Sampler's `TrackView::kit_send`, a second send ignored meanwhile), `poll_kit_sends` lands it each frame, `make_slice_kit` makes in one undo step a Drum Kit track (`add_plugin_track`: no editor, the selection kept) right under the Sampler's, "<sample stem> kit", one pad per slice in order (`drumkit_ui::load_pad_layers`, the slice's gain and pitch in the layer, "Slice NN", the plugin's key) up to 128, and the slice clip on the pad keys (`place_new_midi_clip`); a failed render makes no track. |
 | `app_slice_kit/tests.rs` | Test-only: Send to Drum Kit on the committed Sampler and Drum Kit: forty pads with keys, gain and pitch, a reversed slice's file, the clip on the pad keys, one undo step and redo, a second send, a failed render, a busy Sampler, the Sampler untouched, a Group, the 128-pad guard. |
+| `app_self_test.rs` | `--self-test`: headless install check (bundled plugins load, the smoke song renders offline and is audible), `[self-test]` lines, exit 0 or 1. |
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the `[smoke]` line, closes normally. |
 | `app_tracks.rs` | Track, instrument and effect lifecycle (`add_track_with_plugin`; `add_plugin_track` for a track another window makes, no editor opened); the plugin-editor window lifecycle and one-editor policy (`open_editor`, `close_editor`). |
 | `app_tracks/editor_policy_tests.rs` | Test-only: at most one plugin editor open; closes on a Tracks-pane click, Escape or another editor. |
@@ -2371,6 +2372,17 @@ return the kept-missing form with `MissingReason::SafeMode` instead of instantia
 slot keeps its saved parameters and state and a save writes them back unchanged. It skips
 `recover_crashed_session` (a stale marker stays for the next normal start), shows "(safe mode)"
 in the title and a Status line counting the kept plugins; Open, New and Save As end it.
+
+### `--version` and `--self-test`
+
+`main` reads the command line once (`app_command_line.rs`), before the log redirect.
+`--version` prints `Slimphonic <version>` and exits 0. `--self-test` (`app_self_test.rs`) points
+`HOME` at a fresh temporary folder and drops the `XDG_*` homes (so settings, state, data, cache
+and `~/.clap` all fall in it, deleted at the end), loads every `plugin_library::BUNDLED` file by
+path, builds an app on `audio_backend::offline::HeadlessBackend` (no device; `new_with` skips the
+plugin scan on `CommandLine::self_test`, so no third-party plugin loads), renders the smoke song
+through the engine's own offline render, measures it with the export's check, prints `[self-test]`
+lines and exits 0 or 1 with `process::exit`.
 
 ### Presence
 

@@ -71,8 +71,50 @@ fn safe_app(dir: &Path) -> SlimphonicApp {
         None,
         CommandLine {
             safe_mode: Some(dir.to_path_buf()),
+            ..Default::default()
         },
     )
+}
+
+#[test]
+fn version_and_self_test_parse_alone_together_and_beside_safe_mode() {
+    // (arguments, version, self_test, safe_mode)
+    let cases: [(&[&str], bool, bool, Option<&str>); 5] = [
+        (&[], false, false, None),
+        (&["--version"], true, false, None),
+        (&["--self-test"], false, true, None),
+        (&["--self-test", "--version"], true, true, None),
+        (&["--safe-mode", "x", "--self-test"], false, true, Some("x")),
+    ];
+    for (list, version, self_test, safe) in cases {
+        let expected = CommandLine {
+            safe_mode: safe.map(PathBuf::from),
+            version,
+            self_test,
+        };
+        assert_eq!(parse(args(list)), expected, "{list:?}");
+    }
+}
+
+#[test]
+fn the_self_test_loads_every_bundled_plugin_and_renders_the_song_audibly() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("self_test");
+        let report = crate::app_self_test::run(rig.path()).expect("the self-test passes");
+        assert_eq!(report.plugins_loaded, crate::plugin_library::BUNDLED.len());
+        assert!(report.seconds >= 4.0, "{}", report.seconds);
+        assert!(report.peak_db > -60.0, "{}", report.peak_db);
+    });
+}
+
+#[test]
+fn the_self_test_names_a_plugin_file_that_is_missing() {
+    let missing = PathBuf::from("/nonexistent/slimphonic/missing.clap");
+    let err = crate::app_self_test::load_all(&[missing]).unwrap_err();
+    assert!(
+        err.contains("/nonexistent/slimphonic/missing.clap"),
+        "{err}"
+    );
 }
 
 #[test]

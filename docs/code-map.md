@@ -9,8 +9,9 @@ comment and its public items. "Area" is the document to read before changing it.
 | File | Owns | Area |
 |---|---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound), the LFO-macher's clips (creating one, `refresh_generated_automation` setting the render tempo, `grow_instances_to_minimum`, `apply_lfo_edits`) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
-| `app_command_line.rs` | The command line: `--safe-mode <folder>` (the rest is left for eframe). | `docs/session-model.md` |
-| `app_command_line_tests.rs` | Test-only: the parsing, safe mode's open, save and end. | `docs/session-model.md` |
+| `app_command_line.rs` | The command line: `--safe-mode <folder>`, `--version`, `--self-test` (the rest is left for eframe). | `docs/session-model.md` |
+| `app_command_line_tests.rs` | Test-only: the parsing, safe mode's open, save and end, the self-test run. | `docs/session-model.md` |
+| `app_self_test.rs` | `--self-test`: isolates the process in a temporary home, loads every bundled plugin, renders the smoke song offline on a headless engine, prints `[self-test]` lines. | `docs/session-model.md` |
 | `app_sections.rs` | The song's sections in the session: add at a beat, rename, move or resize through the clamp, colour, remove, select; each one undo step. | `docs/session-model.md` |
 | `app_sections/` | Tests for those actions: undo and redo, the dangling selection, selecting against clips, save and reopen, a bad file. | `docs/session-model.md` |
 | `app_session_marker.rs` | The session marker (a file per running window naming its project): written on a home change, removed on a clean quit, reopens a crashed session's project, the crash-loop guard, the same-folder refusal. | `docs/session-model.md` |

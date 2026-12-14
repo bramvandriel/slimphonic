@@ -20,9 +20,10 @@ use std::time::{Duration, Instant};
 use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
 
 use super::{
-    frames_to_ns, run_block, AudioStream, BlockTiming, ExtraOutputs, FrameClock, Process,
-    StreamCallbacks, StreamFormat, StreamRequest,
+    frames_to_ns, run_block, AudioBackend, AudioStream, BlockTiming, DeviceInfo, ExtraOutputs,
+    FrameClock, Process, StreamCallbacks, StreamFormat, StreamRequest,
 };
+use crate::audio_input::AudioInputBackend;
 
 /// What the sink wants after a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +200,54 @@ impl AudioStream for OfflineStream {
 impl Drop for OfflineStream {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+/// A backend for a run with no sound device (`--self-test`): one "no device" output whose
+/// stream renders a single block and ends. The engine only needs it to exist, since a render
+/// opens its own [`OfflineStream`]. Nothing else constructs it: neither `AutoBackend`, the
+/// Audio popup nor `SLIMPHONIC_BACKEND` offers it.
+pub struct HeadlessBackend;
+
+struct StopAtOnce;
+
+impl OfflineSink for StopAtOnce {
+    fn block(&mut self, _output: &[f32], _out_channels: usize) -> OfflineFlow {
+        OfflineFlow::Stop
+    }
+}
+
+impl AudioBackend for HeadlessBackend {
+    fn name(&self) -> &'static str {
+        "headless"
+    }
+
+    fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
+        Ok(vec![DeviceInfo {
+            name: "no device".to_string(),
+            rates: vec![48_000],
+            preferred_rate: 48_000,
+        }])
+    }
+
+    fn open(
+        &mut self,
+        request: StreamRequest,
+        callbacks: StreamCallbacks,
+    ) -> Result<Box<dyn AudioStream>, String> {
+        Ok(Box::new(OfflineStream::open(
+            request,
+            callbacks,
+            Box::new(StopAtOnce),
+        )))
+    }
+
+    fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>> {
+        None
+    }
+
+    fn startup_buffer(&self) -> Option<u32> {
+        None
     }
 }
 

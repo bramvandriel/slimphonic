@@ -3979,3 +3979,25 @@ at most about 3 % of a block, about 45 lines); a pitch fade per oscillator; new 
 into a chaos target: the I0 reads the frame's amount since 2026-12-14; a square edge still
 leaves up to about 10 cents for some 80 ms (the one-poles' answer to the ripple's step),
 accepted by Bram.
+
+## Distribution groundwork: the installed layout, --version and --self-test (`plans/20261129.Distribution.md`, 2026-12-14)
+
+Bram, 2026-11-29: "prepare to make this a distributable, for now called Slimphonic DAW (alpha). I
+think we need to install Docker and do some tests to make it an apt install. What are other ways of
+easy distribution on the most common Linux versions? Mint has this nice Software Manager."
+
+- **U1, the installed layout:** `plugin_library::resources_root()` is `$SLIMPHONIC_DATA_DIR`, else
+  `<exe folder>/../lib/slimphonic` when it exists, else the checkout. One root that mirrors the
+  checkout (`plugins/`, `assets/presets/`, `assets/drumkits`). A preset loaded from the factory
+  folder is saved back there only from the checkout; from an installed root Save goes to the
+  user's preset folder.
+- **U2, `--version` and `--self-test`:** `slimphonic --version` prints `Slimphonic <version>`.
+  `--self-test` runs headless: the bundled plugins load by path, the smoke song renders offline
+  and must be audible (peak above -60 dBFS), exit 0 or 1. The process points `HOME` at a
+  temporary folder and loads no third-party plugin (the scan is skipped). The engine runs on
+  `HeadlessBackend`, a device-free backend only the self-test builds, so the render needs no sound
+  server.
+- **Decided:** the route is our own signed apt repository first, then an AppImage. Bram also wants
+  the Debian and Ubuntu archives later (a two-folder layout on Linux): the package will split the
+  data into `share` and link it, so the app keeps one root.
+- **Waiting on Bram:** a domain for the app id, a signing key, the repository host.

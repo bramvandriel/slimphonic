@@ -107,7 +107,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/jack/tests.rs` | Test-only: symbol resolution on a fake table, candidates, name rule, the retry decision; the process body's unit tests on fake ports (silence on panic or refusal, no allocation); two ignored live tests (`SLIMPHONIC_JACK_LIVE=1`). |
 | `audio_backend/no_inputs.rs` | `NoInputs`: the input backend where there is no capture yet (lists nothing, `open` errs); selected off Linux. |
 | `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
-| `audio_backend/offline.rs` | A stream with no device: its own thread pumps blocks through the engine into an `OfflineSink` (what `audio::render` renders on). |
+| `audio_backend/offline.rs` | A stream with no device: its own thread pumps blocks through the engine into an `OfflineSink` (what `audio::render` renders on); `HeadlessBackend`, the no-device backend of `--self-test`, built by nothing else. |
 | `audio_backend/worker_context.rs` | `WorkerContext`: what a backend hands the engine so the thread pool's workers can join and leave the stream's real-time class. |
 | `audio_backend/worker_context/tests.rs` | The priority-hint tests: a zero hint keeps the role constants, a set one is requested exactly. |
 | `audio_backend/mod.rs` | The backend seam: `AudioBackend`, `Process`, `DuplexBlock`, `StreamEvents`; nothing else names a platform audio API. `audio_backend/worker_context.rs`: the `WorkerContext` a stream hands the pool's workers to join (and leave) on their own threads. |
