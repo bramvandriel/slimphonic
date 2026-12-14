@@ -8,7 +8,7 @@ whole app needs only X11/Wayland, OpenGL and ALSA (PipeWire's ALSA layer
 works). JACK is optional: with `pipewire-jack` (or any JACK server) installed the app finds
 `libjack.so.0` at run time, with nothing needed to build, and uses it first; without it the app
 plays through ALSA. The Audio popup's Backend row (Auto, JACK, ALSA) chooses, and a script can set
-`SLIMPHONIC_BACKEND=auto|jack|cpal`. Under JACK the app relinks its outputs when all their links
+`SLIMPHONIC_BACKEND=auto|jack|cpal`. `SLIMPHONIC_DATA_DIR=<folder>` names the folder of the bundled plugins, factory presets and drum kits (default: `../lib/slimphonic` beside the executable when it exists, else the source checkout). Under JACK the app relinks its outputs when all their links
 are dropped; `SLIMPHONIC_JACK_AUTO_RECONNECT=0` leaves them unlinked. The real-time audio engine
 and the UI are strictly separated.
 

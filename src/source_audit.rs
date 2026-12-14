@@ -333,7 +333,8 @@ fn the_vst3_bundle_subdir_is_one_literal() {
 /// carry a value are read where they are used.
 #[test]
 fn boolean_env_switches_are_read_through_env_switch() {
-    const VALUES: [&str; 13] = [
+    const VALUES: [&str; 14] = [
+        "DATA_DIR",
         "SMOKE_SECS",
         "BACKEND",
         "COST_LOG",
@@ -414,7 +415,7 @@ fn bundled_plugin_paths_go_through_one_function() {
     }
     let needles = [
         ["plugins/", "slimphonic_"].concat(),
-        ["CARGO_MANIFEST_DIR\"))", ".join(\"plugins\")"].concat(),
+        ["resources_root().0", ".join(\"plugins\")"].concat(),
     ];
     let mut hits = Vec::new();
     walk(

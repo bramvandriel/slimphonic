@@ -102,6 +102,11 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `platform::sleep` | `clock_nanosleep` + `prctl` | high-resolution waitable timer + `timeBeginPeriod` | `platform::sleep` tests, `midi_sync` timing tests |
 | Ableton Link (`link_sync.rs`, `link_sync/shim.cpp`, `build.rs`) | `build.rs` compiles the C++17 shim over the vendored Link and asio headers (`third_party/ableton_link/`) with `LINK_PLATFORM_UNIX=1`, `LINK_PLATFORM_LINUX=1` and links `pthread`; `link_sync::Link` wraps it | a C++17 toolchain (MSVC) on the build machine and the Windows defines in `build.rs`: `LINK_PLATFORM_WINDOWS=1`, `INCL_EXTRA_HTON_FUNCTIONS=1`, `_WIN32_WINNT=0x0601`, and probably `ws2_32` and `iphlpapi` (inferred from Link's own CMake files, not tried). Off Linux `build.rs` does nothing (the Windows check has no MinGW `g++`) and `Link::new` returns the stub's `UNAVAILABLE` ("Ableton Link is not available in this build"), so the sync menu's checkbox reports it and the rest of the app is unaffected. macOS would define `LINK_PLATFORM_MACOSX=1` | `link_sync/fake_tests.rs` (the stub's message), the fake-backed `app_link_sync_tests`; the real-shim tests are `cfg(all(test, target_os = "linux"))` |
 
+The bundled resources (plugins, factory presets, default drum kits) are found under one root,
+`plugin_library::resources_root`: `$SLIMPHONIC_DATA_DIR`, else `<exe folder>/../lib/slimphonic`
+when it exists (the Linux installed layout), else the checkout. Another system's installed
+layout (a folder beside the `.exe`, an app bundle's `Resources`) changes that one second rule.
+
 ## Every `// WINDOWS:` marker
 
 Each stub arm and each table cell the Windows session fills in carries a `// WINDOWS:` comment

@@ -344,20 +344,20 @@ pub(crate) fn find_existing_preset_case_insensitive(
     None
 }
 
-/// The bundled factory presets for `plugin_id` — ships with the app
-/// itself (same convention as Drum Kit's own `assets/drumkits`,
-/// `default_drumkit_browse_dir`'s exact `CARGO_MANIFEST_DIR` pattern).
-/// Editable/overwritable by Save now, on request ("unprotect our
+/// The bundled factory presets for `plugin_id`: `assets/presets/<plugin>` under
+/// `plugin_library::resources_root` (the checkout, or the installed folder).
+/// Run from the checkout, Save overwrites them on request ("unprotect our
 /// factory presets so I can edit them and overwrite them when I feel
-/// they are good to go") — see `save_target_dir`, which resolves back
-/// to this exact folder whenever the preset Save is acting on was
-/// itself loaded from here. `None` if the plugin has no factory folder
-/// (or it doesn't exist in this checkout) — a caller building the
+/// they are good to go") — see `save_target_dir`. `None` if the plugin has
+/// no factory folder (or it doesn't exist under the root) — a caller building the
 /// picker's library list simply omits it then, same as an empty
 /// sample-library list already renders as nothing today.
 pub(crate) fn factory_preset_dir(plugin_id: &str) -> Option<PathBuf> {
     let short = plugin_id.rsplit('.').next().unwrap_or(plugin_id);
-    let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/presets")).join(short);
+    let dir = crate::plugin_library::resources_root()
+        .0
+        .join("assets/presets")
+        .join(short);
     dir.is_dir().then_some(dir)
 }
 
@@ -442,13 +442,24 @@ pub(crate) fn user_preset_dir(plugin_id: &str) -> PathBuf {
 
 /// Where Save actually writes, given the directory the currently loaded
 /// preset (if any) came from: the exact same directory again if it was
-/// the Factory one — so Save-ing a tweaked factory preset overwrites it
-/// in place, the "unprotect factory" request above — else always the
-/// User folder. No folder/library picker any more (removed on request,
+/// the Factory one and the app runs from the checkout — so Save-ing a tweaked
+/// factory preset overwrites it in place, the "unprotect factory" request
+/// above — else always the User folder (an installed factory folder is read-only).
+/// No folder/library picker any more (removed on request,
 /// "it is confusing"); Save resolves to exactly one of these two places
 /// and says which without asking.
 pub(crate) fn save_target_dir(plugin_id: &str, loaded_from: Option<&Path>) -> PathBuf {
-    if let (Some(loaded_from), Some(factory)) = (loaded_from, factory_preset_dir(plugin_id)) {
+    save_target_in(
+        plugin_id,
+        loaded_from,
+        crate::plugin_library::resources_root().1,
+    )
+}
+
+fn save_target_in(plugin_id: &str, loaded_from: Option<&Path>, is_checkout: bool) -> PathBuf {
+    if let (true, Some(loaded_from), Some(factory)) =
+        (is_checkout, loaded_from, factory_preset_dir(plugin_id))
+    {
         if loaded_from == factory {
             return factory;
         }
@@ -799,16 +810,20 @@ mod tests {
     }
 
     #[test]
-    fn save_target_dir_defaults_to_user_with_nothing_loaded() {
-        let id = "com.slimphonic.triadic_synth";
-        assert_eq!(save_target_dir(id, None), user_preset_dir(id));
-    }
-
-    #[test]
-    fn save_target_dir_defaults_to_user_when_loaded_from_somewhere_else() {
-        let id = "com.slimphonic.triadic_synth";
+    fn save_target_is_the_factory_folder_only_from_the_checkout() {
+        let id = "com.slimphonic.schrittmacher";
+        let factory = factory_preset_dir(id).expect("the checkout's factory folder");
         let elsewhere = std::env::temp_dir().join("some_other_preset_folder");
-        assert_eq!(save_target_dir(id, Some(&elsewhere)), user_preset_dir(id));
+        let rows = [
+            (None, true, user_preset_dir(id)),
+            (Some(elsewhere.as_path()), true, user_preset_dir(id)),
+            (Some(factory.as_path()), true, factory.clone()),
+            (Some(factory.as_path()), false, user_preset_dir(id)),
+        ];
+        for (loaded_from, is_checkout, want) in rows {
+            let got = save_target_in(id, loaded_from, is_checkout);
+            assert_eq!(got, want, "{loaded_from:?}, checkout {is_checkout}");
+        }
     }
 
     #[test]

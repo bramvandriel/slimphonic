@@ -481,9 +481,44 @@ const fn bytes_equal(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-/// The `plugins/` folder of the source tree.
+/// Where the bundled resources live and whether that is the source checkout. The root
+/// mirrors the checkout (`plugins/`, `assets/presets/`, `assets/drumkits/`). In order:
+/// `$SLIMPHONIC_DATA_DIR` when not empty, `<exe folder>/../lib/slimphonic` when it exists
+/// (an installed layout), else the checkout.
+fn resolve_resources_root(
+    env_value: Option<&str>,
+    exe: Option<&std::path::Path>,
+    checkout: &std::path::Path,
+) -> (std::path::PathBuf, bool) {
+    if let Some(dir) = env_value.filter(|dir| !dir.is_empty()) {
+        return (dir.into(), false);
+    }
+    let installed = exe
+        .and_then(|exe| exe.parent())
+        .map(|bin| bin.join("../lib/slimphonic"))
+        .filter(|dir| dir.is_dir());
+    match installed {
+        Some(dir) => (dir, false),
+        None => (checkout.to_path_buf(), true),
+    }
+}
+
+/// The resources root and whether it is the source checkout, resolved once per process.
+/// A plugin-host child is the same executable with the same environment, so it agrees.
+pub(crate) fn resources_root() -> &'static (std::path::PathBuf, bool) {
+    static ROOT: std::sync::OnceLock<(std::path::PathBuf, bool)> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        resolve_resources_root(
+            std::env::var("SLIMPHONIC_DATA_DIR").ok().as_deref(),
+            std::env::current_exe().ok().as_deref(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+    })
+}
+
+/// The `plugins/` folder of the resources root.
 pub(crate) fn bundled_plugins_root() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins")
+    resources_root().0.join("plugins")
 }
 
 /// The folder holding one bundled plugin's committed binary for this system:
@@ -621,6 +656,27 @@ mod bundle_tests {
                 plugin.dir,
                 plugin.id
             );
+        }
+    }
+
+    #[test]
+    fn the_resources_root_is_env_then_installed_folder_then_checkout() {
+        let dir = test_tmp::TestDir::new("resources_root");
+        std::fs::create_dir_all(dir.join("lib/slimphonic")).unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let exe = dir.join("bin/slimphonic");
+        let lone_exe = dir.join("lone/bin/slimphonic");
+        let checkout = dir.join("checkout");
+        let installed = dir.join("bin/../lib/slimphonic");
+        let rows = [
+            (Some("/opt/data"), &exe, "/opt/data".into(), false),
+            (Some(""), &exe, installed.clone(), false),
+            (None, &exe, installed, false),
+            (None, &lone_exe, checkout.clone(), true),
+        ];
+        for (env, exe, root, is_checkout) in rows {
+            let got = resolve_resources_root(env, Some(exe), &checkout);
+            assert_eq!(got, (root, is_checkout), "env {env:?}, exe {exe:?}");
         }
     }
 
