@@ -13,7 +13,7 @@
 //! then the Gain knob under a separator). Every pane uses
 //! `widgets::styled_pane`; their shared sizes are measured once per panel
 //! (`panel_layout`), the Osc rows made tall enough that the three of them
-//! end level with the Output pane.
+//! end level with the taller of the two side columns.
 
 use std::sync::Arc;
 
@@ -78,9 +78,8 @@ const COMB_PILLS: [(&str, CycleValues, &str); 2] = [
         "triadic.filter.comb_odd",
     ),
 ];
-/// Between the panel's three columns (LFO -> Osc, the Osc rows, Output):
-/// one width for both gaps (Bram, 2026-11-04), keeping the panel 732 pt
-/// wide as it was with gaps of 24 and 8 and a Free/Sync row 4 pt too wide.
+/// Between the panel's three columns (the left pane, the Osc rows, Output): one width for
+/// both gaps (Bram, 2026-11-04).
 const COLUMN_GAP: f32 = 18.0;
 /// `PILL_SPACING` (`widgets/panes.rs`, shared by every plugin's pill rows)
 /// plus a bit more, for just the Mod-type and Filter-type pill rows —
@@ -1109,12 +1108,10 @@ fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) 
     });
 }
 
-/// One cutoff-fade row: the time knob (the amp Attack knob's own 0-32 s
-/// curve via `KnobFormat::SecondsFromMs`, with no tension knob on it)
-/// and the semitone knob (the oscillators' Step format), which rests at
-/// the top (0 st, no fade): fade in starts that many semitones above or
-/// below the set cutoff and glides to it; fade out is the same, for where
-/// the cutoff heads after release; a comb's tuning sweeps the same way.
+/// One fade row: a time knob (`KnobFormat::SecondsFromMs`, the envelope times' 0-32 s curve)
+/// and a semitone knob (the oscillators' Step format, resting at 0 st: no fade). For the
+/// filter: where the cutoff (or a comb's tuning) starts, and where it heads after release. For
+/// Pitch: where the note's pitch starts, and where it moves after the note-off.
 /// `prefix` is the params' common name ("Filter Fade In", "Pitch Start"), `hovers` the time
 /// and semitone knobs' text keys (also their widget ids).
 fn fade_row(
