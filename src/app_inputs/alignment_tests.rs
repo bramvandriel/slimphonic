@@ -848,7 +848,8 @@ fn a_looped_take_ends_at_the_13th_wrap_and_stops_the_transport() {
 
 /// Stopped by hand in the middle of the 4th pass: one clip per pass from its own file, the
 /// cut-short last pass under the 3rd (the last complete pass is on top), the original file kept
-/// and named by nothing, one marker write's worth of entries and one undo step.
+/// and named by nothing, one marker write's worth of entries and two undo steps: the whole
+/// recording, then the passes.
 #[test]
 fn a_looped_take_stopped_by_hand_lands_as_one_clip_per_pass() {
     let mut rig = Rig::new("range split", vec![m4()]);
@@ -872,6 +873,20 @@ fn a_looped_take_stopped_by_hand_lands_as_one_clip_per_pass() {
     let placed = rig.placed(track);
     let total = (std::fs::metadata(&original).unwrap().len() - wav_writer::WAV_HEADER_LEN) / 4;
     let sizes: Vec<u64> = placed.iter().map(|p| p.1).collect();
+    let names: Vec<String> = placed.iter().map(|p| p.2.clone()).collect();
+    let pinned = |rig: &Rig, i: usize| {
+        let track = rig.app.tracks.iter().find(|t| t.id == track).unwrap();
+        let placement = &track.sample_instances[i].placement;
+        match placement.length {
+            crate::clip_placement::PlacementLength::Pinned(beats) => (placement.trim_start, beats),
+            crate::clip_placement::PlacementLength::FollowsClip => {
+                panic!("a take's clip is pinned")
+            }
+        }
+    };
+    let longest_pass = (0..placed.len())
+        .map(|i| pinned(&rig, i).1)
+        .fold(0.0, f32::max);
     let rest = total - 3 * PASS_FRAMES;
     assert_eq!(
         sizes,
@@ -908,12 +923,15 @@ fn a_looped_take_stopped_by_hand_lands_as_one_clip_per_pass() {
         (whole[0].0, whole[0].1, &whole[0].2[..]),
         (1.0, total, &*original_name)
     );
+    let (trim, beats) = pinned(&rig, 0);
+    assert_eq!(trim, 0.0, "from the recording's first frame");
+    assert!(beats > 3.0 * longest_pass, "all of it: {beats}");
     rig.app.undo();
     assert!(rig.placed(track).is_empty(), "the second undo removes it");
     rig.app.redo();
     rig.app.redo();
-    let sizes_again: Vec<u64> = rig.placed(track).iter().map(|p| p.1).collect();
-    assert_eq!(sizes_again, sizes, "two redos bring the passes back");
+    let names_again: Vec<String> = rig.placed(track).iter().map(|p| p.2.clone()).collect();
+    assert_eq!(names_again, names, "two redos bring the passes back");
 }
 
 /// A part's file name taken already: nothing is split, the one original lands whole.

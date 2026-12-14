@@ -1394,7 +1394,7 @@ An audio take and a MIDI take are one concept with two media:
 | Aligned to | The first frame heard (`take_timing.rs` stamps) | The delivery frame, one block after the key (`CapturedEvent::song_beat`) |
 | Runs | `take_writer` streaming a WAV | Events collected into a `MidiTake`; the clip drawn live |
 | Lives in | `active_takes` | `midi_takes` (keyed by the lane's track id) |
-| Stop | Asynchronous finish (the writer closes), one undo step per take | Synchronous `finish_recording`, one undo step for every take and automation clip together |
+| Stop | Asynchronous finish (the writer closes), one undo step per take (two for a looped take, see Loop) | Synchronous `finish_recording`, one undo step for every take and automation clip together |
 | Loop | Wraps at the range the recording started in, and lands at Stop as one clip per pass, stacked, the last complete pass on top (`complete_take`: the parts, one marker write, two undo steps: the whole recording as one clip, then the passes; the export's real-time pass runs with the song's loop off, so it never wraps); no wrap when it started outside the range | Overdubs inside the range the recording started in; no wrap when it started outside the range |
 | Row | The armed pulse (`RowCtx::will_record`), then the growing take box, for both media | |
 
