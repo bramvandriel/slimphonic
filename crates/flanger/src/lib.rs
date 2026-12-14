@@ -573,8 +573,8 @@ pub fn tape_response(
 /// `sample_rate / delay_samples` Hz, while the Low cut and Bucket's low-pass hardly change):
 /// `(mean, lowest, highest)` of `|H|` (linear, [`response`]'s arguments), the mean as a power
 /// mean. A graph column holding many teeth draws these instead of sampling between them. The
-/// Feedback and its sign `polarity` (±1) are given apart as in `comb_response`: Tape is
-/// `(0.0, sign)` with `Style::Clean`. With `v = hp u` going round the circle `|v| = rho`:
+/// Feedback and its sign `polarity` (±1) are given apart: Tape, which has no loop but keeps the
+/// sign, is `(0.0, sign)` with `Style::Clean`. With `v = hp u` going round the circle `|v| = rho`:
 /// `|H| = gain |1 + b v| / |1 - g v|`, its extremes on the real axis and its power mean in
 /// closed form (the sum of the series' squared terms).
 pub fn tooth_envelope(
