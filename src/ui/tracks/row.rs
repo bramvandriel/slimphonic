@@ -111,8 +111,6 @@ pub(super) struct RowCtx<'a> {
     /// Whether the drag moves an existing placement (nearest-line snap)
     /// rather than placing a new one (left-biased).
     pub dragging_is_move: bool,
-    /// The drawn row's left edge, where its header column starts (`segment_rows`).
-    pub row_left: f32,
     /// Where the dragged placement comes from: `Some(true)` the reference strip, `Some(false)`
     /// a song row (`LaneOwner::in_reference_strip`). It lands on its own side only.
     pub dragging_strip_side: Option<bool>,
@@ -273,11 +271,7 @@ pub(super) fn draw_row_content(
     // header happened to end: at a fractional scale (1.5) the header's
     // widgets round to the pixel grid differently per kind, which put an
     // Instrument or Automation lane a pixel right of a Samples lane.
-    // The lane is the top part of the row; take rows, if any, sit under it.
-    let lane_area = egui::Rect::from_x_y_ranges(
-        row.header_split_x..=rect.right(),
-        rect.top()..=rect.top() + row.row_height,
-    );
+    let lane_area = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     ui.scope_builder(egui::UiBuilder::new().max_rect(lane_area), |ui| {
         draw_track_lane(ui, i, track, row)
     })
@@ -581,24 +575,6 @@ fn draw_lane_contents(
                 .on_hover_text(crate::texts::text("tracks.pattern_wins"));
         }
     }
-    let clips = super::lane_draw::SampleClips {
-        instances: &lane_sample_instances,
-        library: row.libs.sample,
-        map: &row.libs.map,
-        resolved: &resolved_clips,
-        fade_handles: &fade_handles,
-        selected: &selected_here,
-        track_bg_color: track_color(track),
-        show_content: crate::track_layout::shows_clip_content(
-            lane_rect.height(),
-            &row.layout_config,
-        ),
-        provisional: row.provisional_clips,
-        renders: row.clip_renders,
-        mix_rate: row.mix_rate,
-        waiting: row.libs.waiting,
-        pointer_pos: row.pointer_pos,
-    };
     draw_lane(
         ui.painter(),
         lane_rect,
@@ -611,7 +587,24 @@ fn draw_lane_contents(
         row.playing,
         &lane_instances,
         row.libs.midi,
-        &clips,
+        &super::lane_draw::SampleClips {
+            instances: &lane_sample_instances,
+            library: row.libs.sample,
+            map: &row.libs.map,
+            resolved: &resolved_clips,
+            fade_handles: &fade_handles,
+            selected: &selected_here,
+            track_bg_color: track_color(track),
+            show_content: crate::track_layout::shows_clip_content(
+                lane_rect.height(),
+                &row.layout_config,
+            ),
+            provisional: row.provisional_clips,
+            renders: row.clip_renders,
+            mix_rate: row.mix_rate,
+            waiting: row.libs.waiting,
+            pointer_pos: row.pointer_pos,
+        },
         &lane_automation_instances,
         row.libs.automation,
         row.visual(track.id).tinted(),

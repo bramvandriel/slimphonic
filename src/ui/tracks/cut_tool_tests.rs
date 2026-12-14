@@ -8,7 +8,7 @@ use crate::ui::widgets::EditTool;
 use crate::InstrumentKind;
 
 pub(super) const LEFT: egui::PointerButton = egui::PointerButton::Primary;
-pub(super) const RIGHT: egui::PointerButton = egui::PointerButton::Secondary;
+const RIGHT: egui::PointerButton = egui::PointerButton::Secondary;
 
 /// Three tracks with a 2-beat clip at beat 0 each (and `more` clips), Cut selected, laid out.
 fn rig(placements: &[(usize, f32)]) -> (SlimphonicApp, egui::Context, Vec<SelectedClipInstance>) {

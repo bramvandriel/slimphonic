@@ -318,7 +318,8 @@ impl SlimphonicApp {
             let fold_members: std::collections::HashMap<u64, usize> = self
                 .tracks
                 .iter()
-                // A Group's members, a track's Linked Automation Tracks and take rows.
+                // A Group's members, another track's Linked Automation Tracks.
+                .filter(|t| t.kind == crate::TrackKind::Group || t.kind.links_children())
                 .map(|t| {
                     (
                         t.id,
@@ -539,7 +540,6 @@ impl SlimphonicApp {
                 dragging_clip_len,
                 dragging_grab_offset_beats,
                 dragging_is_move,
-                row_left: 0.0,
                 dragging_strip_side,
                 set_drag: set_drag_plan.as_ref().map(|plan| {
                     let cursor_beat = pointer_pos

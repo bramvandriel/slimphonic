@@ -48,7 +48,6 @@ pub(super) fn draw_segment_rows(
             continue;
         }
         row.row_height = rect.height();
-        row.row_left = rect.left();
         let builder = egui::UiBuilder::new()
             .id_salt(("track_row", track.id))
             .max_rect(rect);

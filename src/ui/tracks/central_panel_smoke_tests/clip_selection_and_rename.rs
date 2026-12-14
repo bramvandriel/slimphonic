@@ -894,7 +894,7 @@ fn a_linked_tracks_targets_dialog_lists_only_its_parent() {
 }
 
 /// One frame of the Tracks pane at the test screen size, its shapes.
-pub(super) fn shapes_of(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
+fn shapes_of(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
     let output = crate::headless_frame::run_frame(
         ctx,
         egui::RawInput {
