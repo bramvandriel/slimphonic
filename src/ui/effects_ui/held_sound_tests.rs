@@ -3,10 +3,16 @@
 //! controls with the holder's text; the same on a piece I hold edits. The Lane's gate is
 //! `app_edit_gate_tests.rs`.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use super::chain_pane::ChainEdits;
 use super::effect_drop_tests::{bundled, rig, Rig};
+use crate::app_missing::{MissingAction, MissingTarget};
+use crate::missing_plugin::{MissingPlugin, MissingReason};
 use crate::project::pieces::PieceName;
-use crate::{DragPayload, EffectChainId, Selection};
+use crate::ui::panel_probe::find_text;
+use crate::{DragPayload, EffectChainId, InstrumentSlot, Selection, SlimphonicApp};
 
 const HOLDER: &str = "studio-pc";
 
@@ -377,5 +383,164 @@ fn the_held_controls_are_greyed_with_the_reason() {
         });
         gesture(&mut r, pos.unwrap()[&i.t0].input, false);
         assert_eq!(r.app.focus_track_idx(), Some(0), "the connector answers");
+    });
+}
+
+/// A placeholder whose plugin the catalogue lists (Install is offered) and no file holds.
+fn lost_plugin() -> Arc<MissingPlugin> {
+    let path = PathBuf::from("/nowhere/Dexed.clap");
+    Arc::new(MissingPlugin {
+        source: crate::plugin_source::PluginSource::clap(&path, "com.digital-suburban.dexed"),
+        display_name: "Dexed".to_string(),
+        saved: crate::app_undo::RemovedEffect {
+            params: Vec::new(),
+            state: None,
+        },
+        reason: MissingReason::NotFound { path },
+    })
+}
+
+/// Track 0's chain gets a placeholder slot and its instrument becomes one: the two targets.
+fn lose_plugins(r: &mut Rig, i: &Ids) -> [MissingTarget; 2] {
+    let slot = SlimphonicApp::missing_effect_slot(lost_plugin());
+    let id = slot.id;
+    r.app.tracks[0].track.effects.edit(|slots| slots.push(slot));
+    r.app.tracks[0].slot = InstrumentSlot::Missing {
+        plugin: lost_plugin(),
+        sample_path: None,
+    };
+    [
+        MissingTarget::Effect(EffectChainId::Track(i.t0), id),
+        MissingTarget::Instrument(i.t0),
+    ]
+}
+
+/// Only what concerns this machine passes on a held Sound, from a wrapper window
+/// (`apply_missing_action`) and from the pane (`ChainEdits::missing`).
+#[test]
+fn a_held_sound_allows_restart_retry_and_install_and_refuses_the_rest() {
+    use MissingAction::*;
+    crate::settings::with_temp_config_home(|| {
+        type Apply = fn(&mut Rig, MissingTarget, MissingAction);
+        let direct: Apply = |r, target, action| r.app.apply_missing_action(target, action);
+        let pane: Apply = |r, target, action| {
+            let MissingTarget::Effect(chain, slot) = target else {
+                unreachable!()
+            };
+            let e = edits(|e| e.missing = Some((slot, action)));
+            r.app.apply_chain_edits(chain, e);
+        };
+        let holds = format!("{HOLDER} holds this track's Sound");
+        for (via, target_at) in [(direct, 0), (pane, 0), (direct, 1)] {
+            for action in [Restart, Retry, Locate, Install, Replace, Remove] {
+                for held in [true, false] {
+                    let mut r = rig();
+                    let i = ids(&mut r);
+                    let target = lose_plugins(&mut r, &i)[target_at];
+                    if held {
+                        r.app.save.locks.others.insert(sound0(&i), HOLDER.into());
+                    }
+                    r.app.status.clear();
+                    via(&mut r, target, action);
+                    r.app.run_busy_jobs(&r.ctx);
+                    let said = r.app.status.text().unwrap_or_default().to_owned();
+                    let what = format!("{action:?} on {target:?}, held {held}");
+                    assert_eq!(
+                        said == holds,
+                        held && !action.machine_local(),
+                        "{what}: {said}"
+                    );
+                    // What the action does when it passes (Restart has no placeholder to show).
+                    let done = match action {
+                        Restart => true,
+                        Retry => said.contains("still missing"),
+                        Locate => r.app.missing_dialogs.locate.is_some(),
+                        Install => r.app.web_tab.manager.is_some(),
+                        Replace => r.app.missing_dialogs.replace.is_some(),
+                        Remove => r.app.missing_at(target).is_none(),
+                    };
+                    assert_eq!(done, !held || action.machine_local(), "{what}: done");
+                }
+            }
+        }
+    });
+}
+
+/// A shift-right-click at `at` as the knob menu reads it.
+fn shift_right_click(r: &mut Rig, at: egui::Pos2) -> egui::FullOutput {
+    let shift = egui::Modifiers::SHIFT;
+    let event = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: shift,
+    };
+    r.frame(vec![egui::Event::PointerMoved(at)], shift);
+    r.frame(vec![event(true)], shift);
+    r.frame(vec![event(false)], shift);
+    r.frame(Vec::new(), shift)
+}
+
+/// On a held Sound a strip knob's menu offers the controller link and nothing else.
+#[test]
+fn a_held_strip_knob_offers_the_controller_link_alone() {
+    crate::settings::with_temp_config_home(|| {
+        const LINK: &str = "Link to the last moved hardware knob";
+        for held in [false, true] {
+            let mut r = rig();
+            let i = ids(&mut r);
+            if held {
+                r.app.save.locks.others.insert(sound0(&i), HOLDER.into());
+            }
+            r.frame(Vec::new(), egui::Modifiers::NONE);
+            let at = probed(&r, egui::Id::new(("mixer_vol", 0)).with("test_rect")).center();
+            let menu = shift_right_click(&mut r, at);
+            let type_value = find_text(&menu.shapes, "Type value\u{2026}");
+            let reset = find_text(&menu.shapes, "Reset to default");
+            assert_eq!(
+                type_value.is_some() && reset.is_some(),
+                !held,
+                "held {held}"
+            );
+            let link = find_text(&menu.shapes, LINK).expect("the link entry");
+            gesture(&mut r, link.center(), false);
+            assert!(
+                crate::ui::widgets::take_knob_link_request(&r.ctx),
+                "held {held}"
+            );
+        }
+    });
+}
+
+/// On a held Sound a missing slot's right-click menu offers Retry and Install only.
+#[test]
+fn a_held_missing_slot_menu_offers_retry_and_install_only() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let i = ids(&mut r);
+        lose_plugins(&mut r, &i);
+        r.app.save.locks.others.insert(sound0(&i), HOLDER.into());
+        r.frame(Vec::new(), egui::Modifiers::NONE);
+        let none = egui::Modifiers::NONE;
+        let rects = r.ctx.data(|d| {
+            d.get_temp::<Vec<egui::Rect>>(egui::Id::new(super::EFFECT_SLOT_RECTS_PROBE_ID))
+        });
+        let at = rects.unwrap().last().unwrap().center();
+        let right = egui::PointerButton::Secondary;
+        r.frame(
+            vec![egui::Event::PointerMoved(at), button(at, right, true)],
+            none,
+        );
+        r.frame(vec![button(at, right, false)], none);
+        let shown = r.frame(Vec::new(), none);
+        let entries = [
+            "Retry",
+            "Install",
+            "Locate\u{2026}",
+            "Replace\u{2026}",
+            "Remove",
+        ];
+        let offered = entries.map(|text| find_text(&shown.shapes, text).is_some());
+        assert_eq!(offered, [true, true, false, false, false]);
     });
 }

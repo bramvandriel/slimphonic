@@ -4,7 +4,7 @@
 use super::*;
 use crate::app_effect_move::effect_role_of;
 use crate::ui::widgets::{
-    dynamics_graph, held_scope, label_knob_row_with, takes_raw_input, DynamicsGraph,
+    dynamics_graph, held_scope, label_knob_row_with, takes_raw_input, under_hold, DynamicsGraph,
     MenuUntilClosedExt,
 };
 
@@ -127,7 +127,7 @@ pub(super) struct ChainEdits {
     /// they were when it started. The drag reorders live, frame by frame.
     pub(super) reordered_from: Option<Vec<u64>>,
     /// A missing plugin's action from its slot menu: the slot (`EffectSlot::id`) and what.
-    missing: Option<(u64, MissingAction)>,
+    pub(super) missing: Option<(u64, MissingAction)>,
     /// A reorder drag left the pane: the chain is back in its starting order
     /// and this slot (id, name) is now carried to another track.
     hand_off: Option<(u64, String)>,
@@ -347,9 +347,12 @@ fn slot_menu_target(
     ui: &egui::Ui,
     box_response: &egui::Response,
     slot_rect: egui::Rect,
+    machine_local_menu: bool,
 ) -> egui::Response {
     let mut target = box_response.clone();
-    let right_click_inside = takes_raw_input(ui)
+    // Under a hold the cover takes the click, but a missing or failed slot still opens its
+    // machine-local menu.
+    let right_click_inside = (takes_raw_input(ui) || (under_hold() && machine_local_menu))
         && ui.input(|i| {
             i.pointer.button_clicked(egui::PointerButton::Secondary)
                 && i.pointer
@@ -902,26 +905,34 @@ fn draw_chain_group(
             // The menu answers a right-click anywhere on the box (header,
             // curve, a row's label, empty space), after the content so
             // a knob that took it for its value box keeps it.
-            let menu_target = slot_menu_target(ui, &drag_response, slot_drawn);
+            let machine_local_menu = slot.missing.is_some() || slot.failure().is_some();
+            let menu_target = slot_menu_target(ui, &drag_response, slot_drawn, machine_local_menu);
             menu_target.context_menu_until_closed(|ui| {
                 #[cfg(test)]
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(egui::Id::new(EFFECT_SLOT_MENU_PROBE_ID), slot.id));
+                // Under another installation's hold the menu is the machine-local actions only.
+                let held = under_hold();
                 if let Some(missing) = &slot.missing {
                     let install = catalog
                         .and_then(|c| {
                             super::super::plugin_facts::catalogue_id_of(c, &missing.source)
                         })
                         .is_some();
-                    if let Some(action) = missing_menu_items(ui, missing, install) {
+                    if let Some(action) = missing_menu_items(ui, missing, install, held) {
                         missing_action = Some((slot.id, action));
                         ui.close();
                     }
                     ui.separator();
+                } else if held {
+                    if let Some(action) = restart_menu_item(ui) {
+                        missing_action = Some((slot.id, action));
+                        ui.close();
+                    }
                 }
                 // Right-click for destructive actions, as elsewhere.
                 // not a pill: menu entry
-                if ui.button("Remove").clicked() {
+                if !held && ui.button("Remove").clicked() {
                     remove_idx = Some(i);
                     ui.close();
                 }
@@ -1589,10 +1600,9 @@ impl SlimphonicApp {
             self.dragging = None;
         }
         // Runs every frame: only a real edit asks the holder.
-        let edits_chain = edits.reordered_from.is_some()
-            || edits.removed.is_some()
-            || edits.missing.is_some()
-            || edits.picked.is_some();
+        // A missing-plugin action asks the holder itself (`apply_missing_action`).
+        let edits_chain =
+            edits.reordered_from.is_some() || edits.removed.is_some() || edits.picked.is_some();
         if edits_chain && self.refuse_if_held(chain_id.piece()) {
             return;
         }

@@ -2106,7 +2106,18 @@ fn knob_at_rect(
             i.modifiers.shift,
         )
     });
-    let right_clicked = super::takes_raw_input(ui) && secondary && response.hovered();
+    // Under another installation's hold the cover takes the hover, so the menu gesture of a
+    // parameter knob is read from the pointer and the rect: the menu then offers the link alone.
+    let hold_menu = super::under_hold()
+        && face.parameter
+        && shift
+        && matches!(popups, KnobPopups::Below)
+        && secondary
+        && ui
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| rect.contains(p));
+    let right_clicked =
+        (super::takes_raw_input(ui) && secondary && response.hovered()) || hold_menu;
 
     let editing_id = id.with("editing");
     let buf_id = id.with("buf");
@@ -2151,7 +2162,9 @@ fn knob_at_rect(
         let area = popup_area("menu_area").show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 super::apply_menu_style(ui.style_mut());
-                if ui.button("Type value\u{2026}").clicked() {
+                // A held piece takes no edit: only the link, which is this machine's.
+                let held = super::under_hold();
+                if !held && ui.button("Type value\u{2026}").clicked() {
                     ui.memory_mut(|m| {
                         m.data.insert_temp(editing_id, true);
                         m.data.insert_temp(buf_id, format.editable(*value));
@@ -2159,7 +2172,7 @@ fn knob_at_rect(
                     just_opened = true;
                     close = true;
                 }
-                if ui.button("Reset to default").clicked() {
+                if !held && ui.button("Reset to default").clicked() {
                     *value = default.clamp(min, max);
                     response.mark_changed();
                     close = true;

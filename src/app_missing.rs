@@ -15,6 +15,7 @@ use crate::lock::LockIgnorePoison;
 use crate::missing_plugin::{MissingPlugin, MissingReason};
 use crate::parameters::ParameterOwner;
 use crate::plugin_source::PluginSource;
+use crate::project::pieces::PieceName;
 use crate::{AnyPluginInfo, EffectChainId, InstrumentSlot, SlimphonicApp, TrackKind};
 
 /// Which placeholder an action is about: an instrument slot (by track id) or an
@@ -45,6 +46,16 @@ pub(crate) enum MissingAction {
     Install,
     Replace,
     Remove,
+}
+
+impl MissingAction {
+    /// Whether the action only concerns this machine, so a Sound another installation holds
+    /// still allows it. Locate is not: it rebinds the slot's `PluginSource`, a path saved in
+    /// the song, so it is refused on a held Sound until the owner decides where a located path
+    /// lives.
+    pub(crate) fn machine_local(self) -> bool {
+        matches!(self, Self::Restart | Self::Retry | Self::Install)
+    }
 }
 
 /// The file picker Locate opens: lists folders and plugin files from `dir`.
@@ -128,6 +139,13 @@ impl SlimphonicApp {
 
     /// Does `action` on `target`; Locate and Replace open their dialogs.
     pub(crate) fn apply_missing_action(&mut self, target: MissingTarget, action: MissingAction) {
+        let piece = match target {
+            MissingTarget::Effect(chain, _) => chain.piece(),
+            MissingTarget::Instrument(track) => PieceName::Sound(track),
+        };
+        if !action.machine_local() && self.refuse_if_held(piece) {
+            return;
+        }
         if action == MissingAction::Restart {
             self.run_busy(move |app, _| match target {
                 MissingTarget::Effect(chain, slot) => app.reload_effect(chain, slot),

@@ -89,21 +89,32 @@ thread_local! {
     static INACTIVE_DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Leaves one inactive scope on drop, so a panic can't leave the thread
-/// greyed.
-struct InactiveDepthGuard;
+thread_local! {
+    /// How many [`held_scope`]s that hold are being drawn inside: the cover there is another
+    /// installation's hold, not a state of this one (see [`under_hold`]).
+    static HOLD_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
 
-impl InactiveDepthGuard {
-    fn enter() -> Self {
-        INACTIVE_DEPTH.with(|d| d.set(d.get() + 1));
-        Self
+/// Leaves one scope of a depth counter on drop, so a panic can't leave the thread greyed.
+struct DepthGuard(&'static std::thread::LocalKey<Cell<u32>>);
+
+impl DepthGuard {
+    fn enter(depth: &'static std::thread::LocalKey<Cell<u32>>) -> Self {
+        depth.with(|d| d.set(d.get() + 1));
+        Self(depth)
     }
 }
 
-impl Drop for InactiveDepthGuard {
+impl Drop for DepthGuard {
     fn drop(&mut self) {
-        INACTIVE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        self.0.with(|d| d.set(d.get().saturating_sub(1)));
     }
+}
+
+/// Whether what is drawn now sits under a cover that is another installation's hold: the few
+/// actions that only concern this machine (a knob's controller link) still reach through it.
+pub(crate) fn under_hold() -> bool {
+    HOLD_DEPTH.with(Cell::get) > 0
 }
 
 /// Draws `add_contents` in `state`. Active draws it straight into `ui`.
@@ -138,6 +149,7 @@ pub(crate) fn held_scope<R>(
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let state = WidgetState::active_if(held.is_none());
+    let _hold = held.map(|_| DepthGuard::enter(&HOLD_DEPTH));
     widget_state_scope_why(ui, state, held.unwrap_or_default(), add_contents)
 }
 
@@ -157,7 +169,7 @@ fn scope_with_why<R>(
                     apply_inactive_visuals(ui.visuals_mut());
                 }
                 let ret = {
-                    let _inactive = InactiveDepthGuard::enter();
+                    let _inactive = DepthGuard::enter(&INACTIVE_DEPTH);
                     add_contents(ui)
                 };
                 // `ui.id()` is the same for every scope in one parent; two

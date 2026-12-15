@@ -39,7 +39,7 @@ pub(super) fn failed_notice(
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         warning_line(ui, &format!("{name} {} —", failure.describe()));
-        if pill_button(ui, "Restart")
+        if pill_button(ui, RESTART)
             .on_hover_text(texts::text("plugin.missing_restart"))
             .clicked()
         {
@@ -64,30 +64,39 @@ fn can_locate(missing: &MissingPlugin) -> bool {
 }
 
 /// The actions as a slot menu's items (Remove is the menu's own); the one picked.
-/// `install`: a Web catalogue entry lists the plugin.
+/// `install`: a Web catalogue entry lists the plugin. `machine_only`: on a Sound another
+/// installation holds, only the actions that concern this machine.
 pub(super) fn missing_menu_items(
     ui: &mut egui::Ui,
     missing: &MissingPlugin,
     install: bool,
+    machine_only: bool,
 ) -> Option<MissingAction> {
+    let entries = [
+        (MissingAction::Retry, "Retry", true),
+        (MissingAction::Locate, "Locate…", can_locate(missing)),
+        (MissingAction::Install, "Install", install),
+        (MissingAction::Replace, "Replace…", true),
+    ];
     let mut picked = None;
-    // not a pill: menu entry
-    if ui.button("Retry").clicked() {
-        picked = Some(MissingAction::Retry);
-    }
-    // not a pill: menu entry
-    if can_locate(missing) && ui.button("Locate…").clicked() {
-        picked = Some(MissingAction::Locate);
-    }
-    // not a pill: menu entry
-    if install && ui.button("Install").clicked() {
-        picked = Some(MissingAction::Install);
-    }
-    // not a pill: menu entry
-    if ui.button("Replace…").clicked() {
-        picked = Some(MissingAction::Replace);
+    for (action, label, offered) in entries {
+        // not a pill: menu entry
+        if offered && (!machine_only || action.machine_local()) && ui.button(label).clicked() {
+            picked = Some(action);
+        }
     }
     picked
+}
+
+/// The Restart pill's text, also the held slot's menu entry.
+const RESTART: &str = "Restart";
+
+/// A failed slot's menu while its Sound is held: the Restart entry, its pill being greyed.
+pub(super) fn restart_menu_item(ui: &mut egui::Ui) -> Option<MissingAction> {
+    // not a pill: menu entry
+    ui.button(RESTART)
+        .clicked()
+        .then_some(MissingAction::Restart)
 }
 
 /// A wrapper window's content for a missing plugin, instead of a panel: the reason

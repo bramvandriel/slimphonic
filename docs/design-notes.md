@@ -4164,3 +4164,16 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   `&MyLocks`. `apply_chain_edits` runs every frame and asks only when an edit is carried.
 - **Not yet:** cables, the instrument swap, group moves (C6b2); parameter writes, the wrapper
   bar's pickers, the Groovebox panel (C7).
+
+### C6b1x: machine-local actions on a held Sound (`plans/20261214.C6.EditGate.md`)
+
+- **For:** under a hold, restarting a crashed plugin, retrying or installing a missing one and
+  a strip knob's controller link still work; Replace, Remove and Locate are refused with the
+  holder's text from the pane and from the wrapper windows alike.
+- **How:** the gate moved into `apply_missing_action` (`MissingAction::machine_local`: Restart,
+  Retry, Install); `held_scope` raises a hold depth read by `widget_state::under_hold()`, which
+  lets a parameter knob's Shift+right-click (read from the pointer and the knob's rect, the cover
+  takes the hover) open its menu with the link entry alone, and a missing or failed slot's
+  right-click open a menu of its machine-local actions (`slot_menu_target`).
+- **Not yet:** Locate stays refused: it rebinds a path saved in the song's Sound, so it waits for
+  Bram's decision on a per-machine located path.
