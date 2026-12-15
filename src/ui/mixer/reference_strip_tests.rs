@@ -138,7 +138,9 @@ fn the_pinned_strip_sits_directly_above_the_master_pane() {
     let master = ctx
         .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(MASTER_PANE_PROBE_ID)))
         .unwrap();
-    // `master` is the pane's inside: its margin (8) and the row spacing are all between them.
+    // `master` is the pane's inside: its margin (8), the row spacing and the strip's floor
+    // are all between them.
     let spacing = crate::settings::TrackLayoutConfig::DEFAULT.track_spacing;
-    assert_eq!(row.bottom() + spacing, master.top() - 8.0);
+    let floor = strip_floor(&ctx.global_style());
+    assert_eq!(row.bottom() + spacing + floor, master.top() - 8.0);
 }

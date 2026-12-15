@@ -869,7 +869,7 @@ impl SlimphonicApp {
                         .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)))
                         .resizable(false)
                         .show_separator_line(false)
-                        .exact_size(strip_height)
+                        .exact_size(strip_height + strip_floor(ui.style()))
                         .show_inside(ui, |ui| {
                             let area = ui.max_rect();
                             ui.painter().hline(
@@ -897,29 +897,38 @@ impl SlimphonicApp {
                     .show_inside(ui, |ui| {
                         super::widgets::main_pane_header(ui, "Mixer", None);
 
+                        // The Tracks pane's own row spacing, so the pinned band
+                        // ends where its ruler and sections row do.
+                        ui.spacing_mut().item_spacing.y = config.track_spacing;
+                        // The same `row_frame` call as the ruler, so row 0 lines up
+                        // exactly with the track list: the pinned ruler and sections row
+                        // in one band (`timeline_header_height`).
+                        let header_height = crate::track_layout::timeline_header_height(
+                            sections_height,
+                            config.track_spacing,
+                        );
+                        row_frame(ui, header_height, |ui| {
+                            ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), header_height),
+                                egui::Sense::hover(),
+                            );
+                        });
+
+                        let list_area = ui.available_rect_before_wrap();
                         egui::ScrollArea::vertical()
                             .id_salt("mixer_scroll")
                             .max_height(ui.available_height())
                             .vertical_scroll_offset(self.tracks_view.tracks_scroll_y)
                             .show(ui, |ui| {
-                                // The Tracks pane's own row spacing, so the
-                                // ruler's stand-in ends where its ruler does.
-                                ui.spacing_mut().item_spacing.y = config.track_spacing;
-
-                                // The same `row_frame` call as the ruler, so row 0
-                                // lines up exactly with the track list.
-                                // Ruler, sections row and tempo row in one band (`timeline_header_height`).
-                                let header_height = crate::track_layout::timeline_header_height(
-                                    sections_height,
-                                    tempo_height,
-                                    config.track_spacing,
-                                );
-                                row_frame(ui, header_height, |ui| {
+                                super::tracks::clip_to_list_area(ui, list_area);
+                                // The tempo row scrolls with the list, as the Tracks
+                                // pane's does.
+                                if let Some(h) = tempo_height {
                                     ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), header_height),
+                                        egui::vec2(ui.available_width(), h),
                                         egui::Sense::hover(),
                                     );
-                                });
+                                }
 
                                 // Each strip at its track's row from the layout
                                 // pass the Tracks pane draws from. Every strip
@@ -2049,6 +2058,15 @@ const MASTER_CHART_HEIGHT: f32 = 40.0;
 /// the inset separator line lands level with the effects pane's top
 /// line, which egui draws at that pane's very top edge.
 pub(crate) const MASTER_PANE_LINE_OFFSET: f32 = 8.0 + 3.0;
+
+/// Empty floor under the Mixer's Reference rows, so they are level with the Tracks pane's: that
+/// strip stands on its footer and the pane's own bottom margin, the Mixer's on Master's pane,
+/// which sticks out `MASTER_PANE_LINE_OFFSET` above the effects pane's line.
+fn strip_floor(style: &egui::Style) -> f32 {
+    super::tracks::TRACKS_FOOTER_HEIGHT
+        + f32::from(egui::Frame::central_panel(style).inner_margin.bottom)
+        - MASTER_PANE_LINE_OFFSET
+}
 
 /// The Master loudness chart under the knob row, as wide as the two knobs and the connector
 /// together; a click on it cycles its mode (the widget's own). Returns whether it was clicked.

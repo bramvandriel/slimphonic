@@ -1,7 +1,6 @@
 //! The Mixer's rows of one `track_layout::Segment`, and the Reference tracks' part of it: the
 //! strip pinned directly above the Master pane, row for row level with the Tracks pane's strip
-//! (Tracks pads its strip's floor by `MASTER_PANE_LINE_OFFSET`, the amount Master's pane sticks
-//! out above the effects pane), and the always-drawn rope from a reference's OUT to Master.
+//! (the Mixer pads its strip's floor, `strip_floor`), and the always-drawn rope from a reference's OUT to Master.
 
 use super::{draw_mixer_row, MixerFrame};
 use crate::track_layout::{Segment, TrackLayout};

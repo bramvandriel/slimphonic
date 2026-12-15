@@ -61,10 +61,11 @@ fn the_row_takes_height_only_while_a_section_exists_and_the_mixer_follows() {
         let row = probe.sections_row.expect("one row with one section");
         assert_eq!(Some(row.height()), app.sections_row_height());
         let spacing = app.tracks_view.track_layout_config.track_spacing;
-        let expected = timeline_header_height(app.sections_row_height(), None, spacing)
-            - timeline_header_height(None, None, spacing);
+        let expected = timeline_header_height(app.sections_row_height(), spacing)
+            - timeline_header_height(None, spacing);
         let moved = probe.rows[0].0.top() - bare.rows[0].0.top();
-        assert!((moved - expected).abs() < 0.01, "{moved} vs {expected}");
+        // The scroll area under the header starts on a whole pixel: up to half a pixel off.
+        assert!((moved - expected).abs() <= 0.5, "{moved} vs {expected}");
         let (track, strip) = (probe.rows[0].0.top(), mixer[0].1.top());
         assert!((track - strip).abs() < 0.01, "tempo row: {tempo_row}");
     }

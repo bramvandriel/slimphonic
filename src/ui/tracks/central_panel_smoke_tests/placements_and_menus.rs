@@ -136,9 +136,10 @@ fn tracks_and_mixer_rows_line_up_at_the_standard_pitch() {
     assert_eq!(probe.rows.len(), app.tracks.len());
     assert_eq!(mixer.len(), app.tracks.len());
     let first = probe.rows[0].0.top();
+    // The scroll area starts on a whole pixel, so the gap is 1.5 px rounded up.
     assert_eq!(
         first,
-        probe.ruler.bottom() + 1.5,
+        (probe.ruler.bottom() + 1.5).round(),
         "the first row below the ruler"
     );
     for (i, ((row, lane), (id, strip))) in probe.rows.iter().zip(&mixer).enumerate() {
@@ -216,7 +217,7 @@ fn only_rows_on_screen_are_drawn() {
         probe.rows.len()
     );
     let first = probe.rows[0].0;
-    assert_eq!(first.top(), probe.ruler.bottom() + 1.5);
+    assert_eq!(first.top(), (probe.ruler.bottom() + 1.5).round());
     assert_eq!(
         app.tracks_view.track_layout.content_height(),
         40.0 * (38.0 + 1.5)

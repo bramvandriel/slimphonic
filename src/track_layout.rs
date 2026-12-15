@@ -242,17 +242,11 @@ pub(crate) fn height_px(
     }
 }
 
-/// The height of everything above the first track row: the ruler, and, while they show, the
-/// sections row and the tempo row under it, each with its `spacing` and height. The Tracks pane
-/// stacks them, the Mixer's stand-in row takes this one height, so their track rows start at
-/// the same y.
-pub(crate) fn timeline_header_height(
-    sections_row_height: Option<f32>,
-    tempo_row_height: Option<f32>,
-    spacing: f32,
-) -> f32 {
-    let row = |h: Option<f32>| h.map_or(0.0, |h| spacing + h);
-    crate::RULER_HEIGHT + row(sections_row_height) + row(tempo_row_height)
+/// The height of the pinned header above the scrolling list: the ruler and, while it shows,
+/// the sections row under it with its `spacing`. The Tracks pane stacks them, the Mixer's
+/// stand-in band takes this one height, so their lists start at the same y.
+pub(crate) fn timeline_header_height(sections_row_height: Option<f32>, spacing: f32) -> f32 {
+    crate::RULER_HEIGHT + sections_row_height.map_or(0.0, |h| spacing + h)
 }
 
 /// Whether a clip in a row `height` tall draws its content (notes, a

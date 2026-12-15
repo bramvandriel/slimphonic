@@ -127,6 +127,22 @@ pub(crate) fn tracks_timeline_bars(loop_bars: f32, song_bars: f32) -> f32 {
     (loop_bars + SCROLL_PAST_SONG_BARS).max(song_bars + OVERSCROLL_BARS)
 }
 
+const TRACKS_SCROLLBAR_HEIGHT: f32 = 10.0;
+const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
+/// The footer under the pinned strip holding the horizontal scrollbar; the Mixer's strip floor
+/// reads it (`mixer::mixer_strip_floor`).
+pub(crate) const TRACKS_FOOTER_HEIGHT: f32 =
+    TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0;
+
+/// Cuts a scroll area's content clip to `area`'s own height: egui widens it by
+/// `clip_rect_margin` on the scroll axis, so a row would paint and take presses past the
+/// list's edges, over the pinned rows. Called first inside the scroll area's closure, with the
+/// rect the area was given; the Tracks list and the Mixer's both.
+pub(crate) fn clip_to_list_area(ui: &mut egui::Ui, area: egui::Rect) {
+    let clip = ui.clip_rect();
+    ui.set_clip_rect(clip.intersect(egui::Rect::from_x_y_ranges(clip.x_range(), area.y_range())));
+}
+
 /// Last frame's measured Tracks-pane layout, for tests only.
 #[cfg(test)]
 #[derive(Clone)]
@@ -143,6 +159,8 @@ pub(crate) struct TracksLayoutProbe {
     /// The sections row's rect, while the song has a section.
     pub sections_row: Option<egui::Rect>,
     pub add_slot: egui::Rect,
+    /// The clip the list's rows draw with.
+    pub on_screen: egui::Rect,
     pub footer: egui::Rect,
     /// The Reference drop line, while it shows.
     pub drop_line: Option<egui::Rect>,
@@ -160,6 +178,7 @@ impl Default for TracksLayoutProbe {
             tempo_row: None,
             sections_row: None,
             add_slot: egui::Rect::NOTHING,
+            on_screen: egui::Rect::NOTHING,
             footer: egui::Rect::NOTHING,
             drop_line: None,
         }
@@ -584,19 +603,56 @@ impl SlimphonicApp {
                 actions: &mut actions,
             };
 
-            // The Reference tracks' strip, pinned at the pane's floor below the footer: the same
-            // rows, scroll and zoom as the list above it. Added first, so it sits lowest.
-            // Its floor is padded by what Master's pane sticks out above the effects pane, so
-            // the Mixer's strip (directly above Master) and this one are level row for row.
+            // A draggable indicator of where the view sits in the song. The lowest of the three
+            // bottom panels (added first), so it is pinned to the pane's floor.
+            #[cfg_attr(not(test), allow(unused_variables))] // the layout probe's
+            let footer_rect = egui::Panel::bottom("tracks_scrollbar_panel")
+                .exact_size(TRACKS_FOOTER_HEIGHT)
+                .frame(egui::Frame::new())
+                .show_separator_line(false)
+                .show_inside(ui, |ui| {
+                    // A filled, bordered footer strip so it reads as a fixed
+                    // sub-pane the list scrolls above.
+                    let footer_rect = ui.max_rect();
+                    ui.painter()
+                        .rect_filled(footer_rect, 0.0, ui.visuals().faint_bg_color);
+                    ui.painter().hline(
+                        footer_rect.x_range(),
+                        footer_rect.top(),
+                        egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
+                    );
+                    ui.add_space(TRACKS_SCROLLBAR_PADDING);
+                    row_frame(ui, TRACKS_SCROLLBAR_HEIGHT, |ui| {
+                        row_prefix_spacer(ui, TRACKS_SCROLLBAR_HEIGHT);
+                        let (scrollbar_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), TRACKS_SCROLLBAR_HEIGHT),
+                            egui::Sense::hover(),
+                        );
+                        draw_horizontal_scrollbar(
+                            ui,
+                            scrollbar_rect,
+                            total_bars,
+                            beats_per_bar,
+                            self.tracks_view.tracks_visible_bars,
+                            &mut self.tracks_view.tracks_scroll_beats,
+                        );
+                    });
+                })
+                .response
+                .rect;
+
+            // The Reference tracks' strip, pinned above the footer: the same rows, scroll and
+            // zoom as the list above it. The Mixer's strip stands `TRACKS_FOOTER_HEIGHT` plus
+            // this pane's bottom margin less Master's pane line offset higher, so both are
+            // level row for row (`mixer::mixer_strip_floor`).
             let strip_height = self.tracks_view.track_layout.reference_height();
-            let strip_panel_height = strip_height + super::mixer::MASTER_PANE_LINE_OFFSET;
             let mut strip_rows = segment_rows::SegmentRows::default();
             let mut strip_rect = egui::Rect::NOTHING;
             #[cfg(test)]
             let mut drop_line_rect = None;
             if strip_height > 0.0 {
                 strip_rect = egui::Panel::bottom("tracks_reference_strip")
-                    .exact_size(strip_panel_height)
+                    .exact_size(strip_height)
                     .frame(egui::Frame::new())
                     .show_separator_line(false)
                     .show_inside(ui, |ui| {
@@ -647,110 +703,101 @@ impl SlimphonicApp {
                 }
             }
 
-            // A draggable indicator of where the view sits in the song.
-            // Reserved as a bottom panel before the scroll area so it's pinned
-            // to the pane's floor rather than sitting under the last row.
-            const TRACKS_SCROLLBAR_HEIGHT: f32 = 10.0;
-            const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
-            let footer_rect = egui::Panel::bottom("tracks_scrollbar_panel")
-                .exact_size(TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0)
-                .frame(egui::Frame::new())
-                .show_separator_line(false)
-                .show_inside(ui, |ui| {
-                    // A filled, bordered footer strip so it reads as a fixed
-                    // sub-pane the list scrolls under.
-                    let footer_rect = ui.max_rect();
-                    ui.painter()
-                        .rect_filled(footer_rect, 0.0, ui.visuals().faint_bg_color);
-                    ui.painter().hline(
-                        footer_rect.x_range(),
-                        footer_rect.top(),
-                        egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
-                    );
-                    ui.add_space(TRACKS_SCROLLBAR_PADDING);
-                    row_frame(ui, TRACKS_SCROLLBAR_HEIGHT, |ui| {
-                        row_prefix_spacer(ui, TRACKS_SCROLLBAR_HEIGHT);
-                        let (scrollbar_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), TRACKS_SCROLLBAR_HEIGHT),
-                            egui::Sense::hover(),
-                        );
-                        draw_horizontal_scrollbar(
-                            ui,
-                            scrollbar_rect,
-                            total_bars,
-                            beats_per_bar,
-                            self.tracks_view.tracks_visible_bars,
-                            &mut self.tracks_view.tracks_scroll_beats,
-                        );
-                    });
-                })
-                .response
-                .rect;
+            // The list's floor: what the three bottom panels left.
+            let list_floor = ui.available_rect_before_wrap().bottom();
 
-            // The lanes' left edge, measured from the ruler (laid out with
-            // the same `row_prefix_spacer` columns as every row's header),
-            // so the separator and drop zones follow any column or width
-            // change. Unscrolled, it is exactly beat 0.
-            let mut header_split_x: Option<f32> = None;
-            // The add row and ruler, for the below-the-tracks drop zones,
-            // which reach past the scroll area's content.
+            // The ruler and the sections row are pinned above the scrolling list, so loops and
+            // sections stay reachable at any scroll position. The wheel over them does not
+            // scroll the list (accepted, Bram 2026-12-14). Every gap here is the rows' own
+            // spacing, identical to the Mixer's.
+            ui.spacing_mut().item_spacing.y = config.track_spacing;
+            #[cfg(test)]
+            let mut layout_probe = TracksLayoutProbe::default();
+            // Ruler: reserves the same knob/name/mute width as the rows below so its timeline
+            // starts at the same x.
+            let mut ruler = egui::Rect::NOTHING;
+            row_frame(ui, RULER_HEIGHT, |ui| {
+                row_prefix_spacer(ui, RULER_HEIGHT);
+                let (ruler_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), RULER_HEIGHT),
+                    egui::Sense::hover(),
+                );
+                row.actions.ruler = draw_ruler(
+                    ui,
+                    ruler_rect,
+                    RulerCtx {
+                        meter,
+                        total_bars: total_bars.ceil() as u32,
+                        view,
+                        playhead_beats: self.playhead_beats,
+                        playing: self.playing,
+                        visuals: &visuals,
+                        loop_range: self.song_loop.active(),
+                        grid: snap_grid,
+                        snap: effective_snap,
+                        greyed: &[],
+                        beat_ticks: false,
+                        max_beat: None,
+                        secondary_band,
+                        sections: &section_spans,
+                    },
+                );
+                ruler = ruler_rect;
+            });
+            // The sections row sits under the ruler while the song has a section.
+            let sections_rect = sections_height.map(|h| {
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover())
+                    .0
+            });
+            // The lanes' left edge, measured from the ruler (laid out with the same
+            // `row_prefix_spacer` columns as every row's header), so the separator and drop
+            // zones follow any column or width change. Unscrolled, it is exactly beat 0.
+            let split_x = ruler.left();
+            let sections_lane = sections_rect.map(|rect| {
+                egui::Rect::from_x_y_ranges(split_x..=rect.right(), rect.y_range())
+            });
+            if let Some(lane) = sections_lane {
+                let sections_view = SectionsView {
+                    lane,
+                    view,
+                    sections: &self.sections.list,
+                    selected: self.sections.selected,
+                    bar_beats: beats_per_bar,
+                    grid: snap_grid,
+                    snap: self.snap_enabled,
+                    precision: snap_bypass_held,
+                };
+                row.actions.sections = draw_sections_lane(ui, &sections_view);
+                self.tracks_view.selected_section_rect = self
+                    .sections
+                    .list
+                    .iter()
+                    .find(|s| Some(s.id) == self.sections.selected)
+                    .map(|s| sections_view.bar(&s.placement));
+            }
+            row.header_split_x = split_x;
+            self.tracks_view.lanes_left = Some(split_x);
+            #[cfg(test)]
+            {
+                layout_probe.sections_row = sections_rect;
+                layout_probe.ruler = ruler;
+            }
+
+            // The add row, for the below-the-tracks drop zones, which reach past the scroll
+            // area's content.
             let mut add_row_rect: Option<egui::Rect> = None;
-            let mut ruler_rect = egui::Rect::NOTHING;
             // Every drawn row, for the box to find the tracks it spans.
             let mut box_rows: Vec<(u64, egui::Rect)> = Vec::new();
             let mut box_tempo_row: Option<egui::Rect> = None;
-            #[cfg(test)]
-            let mut layout_probe = TracksLayoutProbe::default();
+            let list_area = ui.available_rect_before_wrap();
             let scroll_output =
                 egui::ScrollArea::vertical()
                     .id_salt("tracks_scroll")
                     .show(ui, |ui| {
-                        // The rows' own spacing, identical to the Mixer's, so
-                        // the ruler and the add row sit where they always have.
-                        ui.spacing_mut().item_spacing.y = config.track_spacing;
-
-                        // Ruler: reserves the same knob/name/mute width as the
-                        // rows below so its timeline starts at the same x.
-                        let mut ruler = egui::Rect::NOTHING;
-                        row_frame(ui, RULER_HEIGHT, |ui| {
-                            row_prefix_spacer(ui, RULER_HEIGHT);
-                            let (ruler_rect, _) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), RULER_HEIGHT),
-                                egui::Sense::hover(),
-                            );
-                            row.actions.ruler = draw_ruler(
-                                ui,
-                                ruler_rect,
-                                RulerCtx {
-                                    meter,
-                                    total_bars: total_bars.ceil() as u32,
-                                    view,
-                                    playhead_beats: self.playhead_beats,
-                                    playing: self.playing,
-                                    visuals: &visuals,
-                                    loop_range: self.song_loop.active(),
-                                    grid: snap_grid,
-                                    snap: effective_snap,
-                                    greyed: &[],
-                                    beat_ticks: false,
-                                    max_beat: None,
-                                    secondary_band,
-                                    sections: &section_spans,
-                                },
-                            );
-                            ruler = ruler_rect;
-                        });
-                        // The sections row sits under the ruler while the song has a section.
-                        let sections_rect = sections_height.map(|h| {
-                            ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), h),
-                                egui::Sense::hover(),
-                            )
-                            .0
-                        });
-                        // The tempo row sits under it; its height is the Mixer's too
-                        // (`timeline_header_height`). Drawn after the rows so its "+" on a
-                        // collapsed line wins the press over its neighbours.
+                        clip_to_list_area(ui, list_area);
+                        // The tempo row scrolls with the list; its height is the Mixer's too.
+                        // Drawn after the rows so its "+" on a collapsed line wins the press
+                        // over its neighbours.
                         let tempo_rect = tempo_height.map(|h| {
                             ui.allocate_exact_size(
                                 egui::vec2(ui.available_width(), h),
@@ -761,45 +808,12 @@ impl SlimphonicApp {
                         #[cfg(test)]
                         {
                             layout_probe.tempo_row = tempo_rect;
-                        }
-                        let split_x = ruler.left();
-                        let sections_lane = sections_rect.map(|rect| {
-                            egui::Rect::from_x_y_ranges(split_x..=rect.right(), rect.y_range())
-                        });
-                        if let Some(lane) = sections_lane {
-                            let sections_view = SectionsView {
-                                lane,
-                                view,
-                                sections: &self.sections.list,
-                                selected: self.sections.selected,
-                                bar_beats: beats_per_bar,
-                                grid: snap_grid,
-                                snap: self.snap_enabled,
-                                precision: snap_bypass_held,
-                            };
-                            row.actions.sections = draw_sections_lane(ui, &sections_view);
-                            self.tracks_view.selected_section_rect = self
-                                .sections
-                                .list
-                                .iter()
-                                .find(|s| Some(s.id) == self.sections.selected)
-                                .map(|s| sections_view.bar(&s.placement));
-                        }
-                        #[cfg(test)]
-                        {
-                            layout_probe.sections_row = sections_rect;
-                        }
-                        row.header_split_x = split_x;
-                        header_split_x = Some(split_x);
-                        self.tracks_view.lanes_left = Some(split_x);
-                        #[cfg(test)]
-                        {
-                            layout_probe.ruler = ruler;
+                            layout_probe.on_screen = ui.clip_rect();
                         }
 
                         // Every row's place comes from the one layout pass the
                         // Mixer reads too (`track_layout`), stacked from just
-                        // below the ruler; only rows on screen are drawn. The
+                        // below the tempo row; only rows on screen are drawn. The
                         // Reference tracks' rows are the pinned strip's.
                         let rows_origin = ui.cursor().min;
                         let rows_width = ui.available_width();
@@ -991,7 +1005,6 @@ impl SlimphonicApp {
                             layout_probe.add_slot = add_rect;
                         }
                         add_row_rect = Some(add_rect);
-                        ruler_rect = ruler;
                         // Last, after the rows (and before the scrollbar the area adds), so the
                         // Cut tool's overlay takes the press from them and not from the bar.
                         finish_cut(
@@ -1014,13 +1027,13 @@ impl SlimphonicApp {
                     });
             self.tracks_view.tracks_scroll_y = scroll_output.state.offset.y;
             // The strip's own Cut overlay: a cut line never spans both segments.
-            if let Some(split_x) = header_split_x.filter(|_| strip_rect.is_positive()) {
+            if strip_rect.is_positive() {
                 finish_cut(
                     ui,
                     CutOverlay {
                         cutting,
                         lanes_area: egui::Rect::from_x_y_ranges(
-                            split_x..=ruler_rect.right(),
+                            split_x..=ruler.right(),
                             strip_rect.y_range(),
                         )
                         .intersect(ui.clip_rect()),
@@ -1036,7 +1049,7 @@ impl SlimphonicApp {
             if matches!(self.dragging, Some(DragPayload::TrackReorder { .. })) {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             }
-            if let (Some(split_x), Some(add_rect)) = (header_split_x, add_row_rect) {
+            if let Some(add_rect) = add_row_rect {
                 draw_below_tracks_drop_zones(
                     ui,
                     self.dragging.as_ref().map(|d| (d, dragged_plugin_kind)),
@@ -1045,10 +1058,10 @@ impl SlimphonicApp {
                         add_row: add_rect,
                         visible: egui::Rect::from_min_max(
                             scroll_output.inner_rect.min,
-                            egui::pos2(scroll_output.inner_rect.right(), footer_rect.top()),
+                            egui::pos2(scroll_output.inner_rect.right(), list_floor),
                         ),
                         split_x,
-                        ruler: ruler_rect,
+                        ruler,
                         select_box,
                     },
                     view,
@@ -1056,9 +1069,7 @@ impl SlimphonicApp {
                     pointer_released,
                 );
             }
-            if let (true, Some(split_x), Some(add_rect)) =
-                (os_drag.hovering, header_split_x, add_row_rect)
-            {
+            if let (true, Some(add_rect)) = (os_drag.hovering, add_row_rect) {
                 self.paint_os_drop_target(
                     ui,
                     os_drag.hovered,
@@ -1066,67 +1077,58 @@ impl SlimphonicApp {
                     &box_rows,
                     egui::Rect::from_min_max(
                         egui::pos2(split_x, add_rect.top()),
-                        egui::pos2(ruler_rect.right(), footer_rect.top()),
+                        egui::pos2(ruler.right(), list_floor),
                     ),
                 );
             }
-            if let Some(split_x) = header_split_x {
-                let lanes_area = egui::Rect::from_min_max(
+            finish_box_select(
+                ctx,
+                select_box,
+                egui::Rect::from_min_max(
                     egui::pos2(split_x, scroll_output.inner_rect.top()),
-                    egui::pos2(ruler_rect.right(), footer_rect.top()),
-                );
-                finish_box_select(
-                    ctx,
-                    select_box,
-                    lanes_area,
-                    &box_rows,
-                    box_tempo_row,
-                    view,
-                    &mut actions,
-                );
-            }
+                    egui::pos2(ruler.right(), list_floor),
+                ),
+                &box_rows,
+                box_tempo_row,
+                view,
+                &mut actions,
+            );
             // Editor windows open halfway between the click and this area.
-            if let Some(split_x) = header_split_x {
-                self.window_placements
-                    .set_lane_area(egui::Rect::from_min_max(
-                        egui::pos2(split_x, scroll_output.inner_rect.top()),
-                        egui::pos2(scroll_output.inner_rect.right(), footer_rect.bottom()),
-                    ));
-            }
+            self.window_placements
+                .set_lane_area(egui::Rect::from_min_max(
+                    egui::pos2(split_x, scroll_output.inner_rect.top()),
+                    egui::pos2(scroll_output.inner_rect.right(), list_floor),
+                ));
 
-            // The dark header/lane separator, from the ruler down to the
-            // top of the footer (it stops short of the scrollbar strip). Painted after the rows, on
+            // The dark header/lane separator, from the pinned ruler's top down to the list's
+            // floor (it stops short of the scrollbar footer). Painted after the rows, on
             // the panel's own layer: above row tints and lanes, below every
             // popup and window. Paint only, so it never takes input.
-            if let Some(split_x) = header_split_x {
-                let separator = tracks_separator_rect(
+            let separator = tracks_separator_rect(
+                split_x,
+                egui::Rangef::new(ruler.top(), list_floor),
+                TRACKS_SEPARATOR_WIDTH,
+                ctx.pixels_per_point(),
+            );
+            ui.painter()
+                .rect_filled(separator, 0.0, theme::palette().tracks_separator);
+            if strip_rect.is_positive() {
+                let strip_separator = tracks_separator_rect(
                     split_x,
-                    egui::Rangef::new(scroll_output.inner_rect.top(), footer_rect.top()),
+                    strip_rect.y_range(),
                     TRACKS_SEPARATOR_WIDTH,
                     ctx.pixels_per_point(),
                 );
                 ui.painter()
-                    .rect_filled(separator, 0.0, theme::palette().tracks_separator);
-                if strip_rect.is_positive() {
-                    let strip_separator = tracks_separator_rect(
-                        split_x,
-                        strip_rect.y_range(),
-                        TRACKS_SEPARATOR_WIDTH,
-                        ctx.pixels_per_point(),
-                    );
-                    ui.painter()
-                        .rect_filled(strip_separator, 0.0, theme::palette().tracks_separator);
-                }
-                #[cfg(test)]
-                {
-                    layout_probe.split_x = split_x;
-                    layout_probe.separator = separator;
-                    layout_probe.footer = footer_rect;
-                    layout_probe.drop_line = drop_line_rect;
-                    ctx.data_mut(|d| {
-                        d.insert_temp(egui::Id::new(TracksLayoutProbe::ID), layout_probe)
-                    });
-                }
+                    .rect_filled(strip_separator, 0.0, theme::palette().tracks_separator);
+            }
+            #[cfg(test)]
+            {
+                layout_probe.split_x = split_x;
+                layout_probe.separator = separator;
+                layout_probe.footer = footer_rect;
+                layout_probe.drop_line = drop_line_rect;
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(TracksLayoutProbe::ID), layout_probe));
             }
 
             self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);

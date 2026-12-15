@@ -123,11 +123,93 @@ fn reference_rows_stay_put_while_tracks_scrolls() {
     }
     let after = TracksLayoutProbe::last(&ctx);
     assert!(app.tracks_view.tracks_scroll_y > 0.0, "the list scrolled");
-    assert!(after.ruler.top() < before.ruler.top(), "its rows moved up");
+    assert!(
+        after.add_slot.top() < before.add_slot.top(),
+        "its rows moved up"
+    );
     assert_eq!(
         after.reference_rows, before.reference_rows,
         "the strip did not"
     );
+}
+
+/// 40 instrument tracks (more than a window shows), a Reference, a section and the tempo row.
+fn long_list_with_header() -> (SlimphonicApp, egui::Context) {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    for _ in 0..40 {
+        app.add_empty_instrument_track();
+    }
+    app.add_track(InstrumentKind::Reference);
+    app.selection = crate::Selection::None;
+    app.add_section_over(0.0, 8.0, None);
+    app.set_tempo_row_shown(true);
+    // A scroll request lands in one frame, not over the animation's time.
+    let ctx = crate::fonts::context();
+    ctx.all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation::none());
+    (app, ctx)
+}
+
+#[test]
+fn the_ruler_and_sections_row_stay_put_while_the_list_scrolls() {
+    let (mut app, ctx) = long_list_with_header();
+    let (before, mixer_before) = both_panes(&mut app, &ctx);
+    app.tracks_view.scroll_to_track = Some(app.tracks[39].id);
+    both_panes(&mut app, &ctx);
+    let (after, mixer_after) = both_panes(&mut app, &ctx);
+    let offset = app.tracks_view.tracks_scroll_y;
+    assert!(offset > 0.0, "the list scrolled");
+    assert_eq!(after.ruler, before.ruler);
+    assert_eq!(after.sections_row, before.sections_row);
+    let moved = |a: egui::Rect, b: egui::Rect| a.top() - b.top();
+    assert_eq!(
+        moved(before.tempo_row.unwrap(), after.tempo_row.unwrap()),
+        offset
+    );
+    assert_eq!(moved(before.add_slot, after.add_slot), offset);
+    // The Mixer's rows stay level with the Tracks rows at both positions.
+    for (probe, mixer) in [(&before, &mixer_before), (&after, &mixer_after)] {
+        for (row, _) in &probe.rows {
+            assert!(mixer
+                .iter()
+                .any(|(_, m)| (m.top() - row.top()).abs() < 0.01));
+        }
+    }
+}
+
+#[test]
+fn the_list_is_clipped_to_exactly_its_own_area() {
+    let (mut app, ctx) = long_list_with_header();
+    layout_at(&mut app, &ctx, 1200.0);
+    app.tracks_view.scroll_to_track = Some(app.tracks[39].id);
+    layout_at(&mut app, &ctx, 1200.0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let sections = probe.sections_row.expect("a section shows");
+    let strip = probe.reference_rows[0].0;
+    assert!(
+        probe.on_screen.top() >= sections.bottom(),
+        "below the header"
+    );
+    assert!(probe.on_screen.bottom() <= strip.top(), "above the strip");
+    assert!(
+        probe.footer.top() >= probe.reference_rows.last().unwrap().0.bottom(),
+        "the footer lies under the strip"
+    );
+    assert!(
+        probe.rows[0].0.top() < probe.on_screen.top(),
+        "a row is scrolled under the header"
+    );
+    // A press just inside the sections row's lower edge, where a row's 3 px of clip margin
+    // would take it, is the sections row's: its double-click makes a section.
+    let lane = egui::Rect::from_x_y_ranges(probe.split_x..=sections.right(), sections.y_range());
+    let spot = egui::pos2(view_of(&app).beat_to_x(lane, 13.0), sections.bottom() - 0.5);
+    click(&mut app, &ctx, spot);
+    click(&mut app, &ctx, spot);
+    assert_eq!(
+        app.sections.list.len(),
+        2,
+        "the sections row took the press"
+    );
+    assert_eq!(app.selection, crate::Selection::None, "no row was selected");
 }
 
 #[test]
@@ -397,16 +479,9 @@ fn tracks_and_mixer_reference_rows_align() {
     assert_eq!(pinned.len(), 3);
     for (tracks, mixer) in strip.iter().zip(&pinned) {
         assert_eq!(tracks.height(), mixer.height());
-        // In the app both strips end level with the effects pane's top line: the Tracks strip
-        // pads its floor by what Master's pane sticks out, the Mixer's sits on Master. This
-        // frame has no effects pane, and the harness's root panel leaves its margin under the
-        // Tracks pane but not under the side panel: that is the whole difference.
-        let root_margin = egui::Frame::central_panel(&ctx.global_style())
-            .inner_margin
-            .bottom;
         assert_eq!(
-            tracks.top() - mixer.top(),
-            crate::ui::effects_ui::effects_pane_height(&ctx) - f32::from(root_margin),
+            tracks.top(),
+            mixer.top(),
             "level with the Tracks pane's row"
         );
     }
@@ -512,8 +587,8 @@ fn dragging_an_audio_file_shows_the_drop_line_when_no_reference_exists() {
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let line = probe.drop_line.expect("an audio file is dragged");
     assert!(
-        line.top() >= probe.footer.bottom(),
-        "under the scrollbar footer"
+        line.bottom() <= probe.footer.top(),
+        "above the scrollbar footer"
     );
     app.dragging = Some(DragPayload::MidiFile(wav.0.clone()));
     assert!(

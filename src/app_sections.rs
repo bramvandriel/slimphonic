@@ -16,7 +16,7 @@ const DEFAULT_BARS: f32 = 8.0;
 
 impl SlimphonicApp {
     /// The sections row's height in pixels, `None` while the song has no section: the one number
-    /// the Tracks pane and the Mixer's stand-in row both lay out from (`timeline_header_height`).
+    /// the Tracks pane and the Mixer's pinned stand-in band both lay out from (`timeline_header_height`).
     pub(crate) fn sections_row_height(&self) -> Option<f32> {
         (!self.sections.list.is_empty()).then_some(ROW_HEIGHT)
     }

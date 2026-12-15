@@ -213,11 +213,16 @@ conversation, not ad hoc descriptions like "the left panel":
   song's rows, wherever they sit in `tracks`: `track_layout::compute` gives every row a `Segment`
   (Main or Reference) by kind and a y within it, and `content_height` (the add row, the drop zones)
   is the Main stack's. They are drawn by the same row functions (`segment_rows::draw_segment_rows`)
-  in a `Panel::bottom("tracks_reference_strip")` pinned at the pane's floor, below the scrollbar
-  footer and above the effects pane, sharing the timeline's horizontal scroll and zoom, the lanes'
+  in a `Panel::bottom("tracks_reference_strip")` pinned at the pane's floor, above the scrollbar
+  footer (`TRACKS_FOOTER_HEIGHT`, the lowest of the three bottom panels, then the strip, then the
+  Reference drop line) and the effects pane, sharing the timeline's horizontal scroll and zoom, the lanes'
   left edge of last frame (`lanes_left`) and every overlay a row paints (playhead, loop range,
-  grid); its floor is padded by `mixer::MASTER_PANE_LINE_OFFSET` so the Mixer's strip lines up row
-  for row. No row limit: it grows by a row per reference, and only Collapsed and Standard exist for
+  grid). The Mixer's strip stands on Master's pane instead, so it carries an empty floor
+  (`mixer::strip_floor`: the footer's height plus the pane's own bottom margin less
+  `MASTER_PANE_LINE_OFFSET`, 13 px) that makes both strips level row for row. The list's floor
+  (`list_floor`) is what those panels leave; the list's content clip is cut to its own area
+  (`tracks::clip_to_list_area`: egui widens it by 3 px, so a row would paint and take presses
+  over the pinned rows and the strip), the Mixer's list too. No row limit: it grows by a row per reference, and only Collapsed and Standard exist for
   such a row (a stored Expanded reads as Standard; `draw_height_buttons` is called with
   `can_grow = false`). A reference skips, by its kind, the row drag (`start_track_drag` only
   selects), Shift ranges (`click_track` ranges within one stack), the rubber band (`empty_press`
@@ -257,8 +262,9 @@ conversation, not ad hoc descriptions like "the left panel":
   project option for the 3 ms edge ramp.
   The **sections lane** (`ui/tracks/sections_lane.rs`, plan `20261210.Sections.md`) is one row between the
   ruler and the tempo row, one ruler-height tall (`app_sections::ROW_HEIGHT`), drawn only while the song has a
-  section (no toggle; the last removal takes it away). Its height joins `track_layout::timeline_header_height`
-  (`sections_row_height`, beside the tempo row's) so the Mixer's rows stay aligned; the header column stays
+  section (no toggle; the last removal takes it away). Like the ruler it is pinned above the scrolling list;
+  its height joins `track_layout::timeline_header_height`
+  (`sections_row_height`) so the Mixer's rows stay aligned; the header column stays
   empty. A section is a bar over its span in `name_color::muted` of its name's colour (`color_for_name`) or its
   override, its name at the left, outlined 1 px when selected. A view goes in, `SectionAction`s come out
   (`apply_section_actions`). A body drag moves and an edge drag resizes through the clips' own `classify_press`
@@ -278,17 +284,17 @@ conversation, not ad hoc descriptions like "the left panel":
   sections, lanes and tempo row) washes each in its muted colour at `theme::SECTION_TINT_ALPHA` under the clips,
   and `timeline::draw_section_lines` draws a 1 px line at each edge over them and in the Tracks ruler; the
   spans are culled to the view once a frame (`sections_lane::visible_spans`).
-  The **Tempo row** (`ui/tracks/tempo_row.rs`, plan `20261101.TempoEffects.md`) sits between the ruler
-  and the first track, outside `tracks`: it shows only while `TempoRowState::shown` is set
+  The **Tempo row** (`ui/tracks/tempo_row.rs`, plan `20261101.TempoEffects.md`) is the first item of the
+  scrolling list, under the pinned ruler and sections row, outside `tracks`: it scrolls out of view with
+  the list. It shows only while `TempoRowState::shown` is set
   (the tempo menu's "Show tempo row"), empty or not; hidden, it is no drop target and takes part in
   nothing. Its header has only the word "Tempo" (`header::draw_tempo_label`: an inert name
   pill, so it sits where an Instrument track's name does); a click on the header selects the row
   (`Selection::TempoRow`, which lights only the row and empties the MIDI and audio effects pane), and a selected
   row shows the standard height buttons (`header::draw_height_buttons`, keyed by `header::RowId`),
   which step only the row. Collapsed, the shared click band (`row::collapsed_row_clicks`) selects it, and
-  a plain click while selected expands it, as for tracks. Its height and the ruler's come from
-  `track_layout::timeline_header_height`, read by this pane and the Mixer's stand-in row, so the track rows
-  stay aligned. The lane is `automation_lane_gestures` with `LaneOwner::TempoRow` (double-click on empty
+  a plain click while selected expands it, as for tracks. The Mixer holds a plain allocation of its
+  height at the top of its own scroll area, so the track rows stay aligned. The lane is `automation_lane_gestures` with `LaneOwner::TempoRow` (double-click on empty
   lane makes a one-bar tempo clip at the tempo there and opens its editor, discarded if closed untouched;
   Ctrl+drag copies; its clips take the clip selection's click, box, selected stroke and placed-clip menu
   like a track lane's, the row's `TempoRowOutput` carrying the click, the clear and the menu), the clips drawn by `draw_automation_instances`, the tempo the song plays as one line
@@ -299,7 +305,9 @@ conversation, not ad hoc descriptions like "the left panel":
   pane's grey over the lane, the name in the inactive text) and inert: no lane gestures, menu,
   drop or start-tempo drag; it still selects and steps its height. The name's hover says why
   (`tempo_row::DISABLED_HOVER`). The map is already flat at the clock's tempo then (`played_map`).
-  Above the rows, the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
+  Above the list, pinned there (the ruler and the sections row are outside the scroll area; the wheel
+  over them does not scroll the list, accepted 2026-12-14; the Mixer's stand-in for both is one band of
+  `timeline_header_height` above its own scroll area), the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
   `RulerOutput` the pane applies after its row loop): a click sets the
   start position and moves the playhead there, snapped while Snap is on (Alt free; no drag-scrub);
   a drag on an empty spot creates the song's loop range (`RangeCreate`,

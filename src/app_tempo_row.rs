@@ -234,7 +234,7 @@ impl SlimphonicApp {
     }
 
     /// The row's height in pixels, `None` while it is not shown: the one number the Tracks
-    /// pane and the Mixer's stand-in row both lay out from (`timeline_header_height`).
+    /// pane's scrolling list and the Mixer's stand-in allocation both start with.
     pub(crate) fn tempo_row_height(&self) -> Option<f32> {
         self.tempo_row_shown().then(|| {
             crate::track_layout::height_px(

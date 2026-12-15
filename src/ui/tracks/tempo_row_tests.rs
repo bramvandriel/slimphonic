@@ -7,7 +7,6 @@ use super::*;
 use crate::automation::tempo::percent_of_bpm;
 use crate::automation::{ClipDomain, ClipMode, ADJUSTMENT_CLIP, TEMPO_CLIP};
 use crate::lane_owner::LaneOwner;
-use crate::track_layout::timeline_header_height;
 use crate::InstrumentKind;
 
 fn app_with_track() -> (SlimphonicApp, egui::Context) {
@@ -176,7 +175,7 @@ fn a_track_click_replaces_the_tempo_row_selection() {
 }
 
 #[test]
-fn the_rows_below_move_down_by_the_header_height_and_the_mixer_follows() {
+fn the_rows_below_move_down_by_the_tempo_row_and_the_mixer_follows() {
     let (mut app, ctx) = app_with_track();
     app.tempo_row.shown = false;
     let (bare, _) = both_panes(&mut app, &ctx);
@@ -185,8 +184,7 @@ fn the_rows_below_move_down_by_the_header_height_and_the_mixer_follows() {
     let spacing = app.tracks_view.track_layout_config.track_spacing;
     let tempo = probe.tempo_row.unwrap();
     let moved = probe.rows[0].0.top() - bare.rows[0].0.top();
-    let expected = timeline_header_height(None, Some(tempo.height()), spacing)
-        - timeline_header_height(None, None, spacing);
+    let expected = spacing + tempo.height();
     assert!((moved - expected).abs() < 0.01, "{moved} vs {expected}");
     assert!((probe.rows[0].0.top() - mixer[0].1.top()).abs() < 0.01);
 }

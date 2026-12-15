@@ -147,7 +147,9 @@ pub(super) fn both_panes(
             ..Default::default()
         };
         let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            // The app's order: the effects pane takes the floor before the Tracks pane does.
             app.draw_mixer(ui);
+            app.draw_bottom_panel(ui);
             app.draw_central_panel(ui);
         });
     }
