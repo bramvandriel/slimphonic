@@ -243,12 +243,13 @@ fn a_trimmed_start_begins_at_the_trim() {
 #[test]
 fn a_start_a_seek_and_a_loop_wrap_inside_a_crossfade_are_exact_after_the_ramp() {
     let (a, b) = (ramp(300_000), constant(300_000, 0.25));
-    // B enters over A's last two beats: the whole overlap is the crossfade.
+    // B enters over A's last two beats: a quarter of the shorter clip, beat 6 to 7, is the
+    // crossfade.
     let set = schedule(
         true,
         &[(input(1, 0.0, 8.0, &a), a), (input(2, 6.0, 4.0, &b), b)],
     );
-    let mid = 7 * BEAT;
+    let mid = 6 * BEAT + BEAT / 2;
     let track = track_with(set.clone());
 
     // A start in the middle of the crossfade.
@@ -280,7 +281,7 @@ fn a_start_a_seek_and_a_loop_wrap_inside_a_crossfade_are_exact_after_the_ramp() 
     // A wrap at the end of a loop whose last frames are inside the crossfade.
     let track = track_with(set.clone());
     let harness = playing_at(&track, mid - 300);
-    harness.loop_range.store(6.0, 7.0);
+    harness.loop_range.store(6.0, 6.5);
     let left = block_left(&harness, &track, BLOCK);
     assert_reference(&set, &left, (mid - 300) as i64, RAMP, "before the wrap");
     let left = block_left(&harness, &track, BLOCK);
@@ -308,7 +309,7 @@ fn render_clips_equals_the_engines_own_tap_through_gains_and_a_crossfade() {
     set.clips[0].clip.gain = 0.7;
     set.clips[1].clip.gain = 1.3;
     let track = track_with(set.clone());
-    let span = 7 * BEAT;
+    let span = 6 * BEAT + BEAT / 2;
     let harness = playing_at(&track, span - BLOCK as u64);
     // The first block is the start-up ramp; the second starts at the span.
     block_left(&harness, &track, BLOCK);
@@ -370,9 +371,15 @@ fn a_punch_in_ducks_the_clip_below_and_lets_it_return() {
     let at = |song: u64| left[(song - (3 * BEAT - 2_000)) as usize];
     assert_eq!(at(3 * BEAT - 1_000), 0.5, "A alone before the punch");
     assert_eq!(at(3 * BEAT + BEAT / 2), 0.25, "B alone inside it");
+    // B's fade is a quarter of its beat, 6000 frames, equal power: 240 frames in, A weighs
+    // cos(a) and B sin(a) with a = pi/2 * 240 / 6000, so 0.5 cos(a) + 0.25 sin(a) = 0.5147
+    // (a mix of two levels, so it may stand above A's own 0.5).
+    let a = std::f32::consts::FRAC_PI_2 * 240.0 / 6_000.0;
+    let want = 0.5 * a.cos() + 0.25 * a.sin();
     assert!(
-        at(3 * BEAT + 240) < 0.5 && at(3 * BEAT + 240) > 0.25,
-        "A ducks under B's edge"
+        (at(3 * BEAT + 240) - want).abs() < 1e-3,
+        "A hands over to B's edge: {} vs {want}",
+        at(3 * BEAT + 240)
     );
     assert_reference(&set, &left, 3 * BEAT as i64 - 2_000, RAMP, "punch-in");
     // Past B's end A is back at its own level.

@@ -342,8 +342,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `Track::sample_instances`, later on top: creating, moving, trimming, pasting
   or "Bring to front" moves a clip to the end, a fade or gain edit does not.
   `clip_mix::resolve_clips` is the one rule for what plays: audible span, auto
-  fades (a partial overlap crossfades over the whole overlap with equal power;
-  a punch-in gets 10 ms at both edges with equal gain), the covered clips, the
+  fades (a handover at an edge lying inside a clip below is the overlap of the two, at most
+  25 % of the shorter, always with equal power, a clip inside another included), the covered clips, the
   3 ms edge declick (the project's "Declick clip edges", in the Play menu). The
   Tracks lane draws from it and `app_clip_audio.rs` publishes it to the engine.
   A saved Sampler on such a track in an old project file is ignored with one

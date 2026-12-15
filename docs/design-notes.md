@@ -2067,7 +2067,10 @@ Added the same evening: a `manual-link` entry
     its law. A partial overlap crossfades over the whole overlap (REAPER/FL), a
     punch-in and a full cover behave as in Cubase/Logic. A fade is auto until the
     user drags it (right-click returns it to auto) and is clamped at resolve time,
-    so a tempo change never rewrites the stored value.
+    so a tempo change never rewrites the stored value. **Superseded 2026-12-15
+    (Bram, 2026-12-14: "One cap: 25 % everywhere"):** every handover is the overlap
+    of the two clips, at most 25 % of the shorter, always equal power; the 10 ms
+    equal-gain punch-in rule is gone (`clip_mix::HANDOVER_SHARE`).
   - **D6 declick:** every edge gets a 3 ms raised-cosine ramp, now the project
     switch "Declick clip edges" (Bram, R8), saved with the project and in the Play
     menu; the discontinuity ramp after a seek stays regardless. **D7:** fade
