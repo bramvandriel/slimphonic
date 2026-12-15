@@ -36,14 +36,12 @@ fn a_track_with_layers_grows_by_its_thin_lines_and_the_mixer_stays_level() {
     };
     let probe = heights(&mut app, [std + 2.0 * (line + gap), std + line + gap]);
     // Folded: a heard clip's line holds a dark box and a lit one, a silent clip's only a dark one.
+    let shapes = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        app.draw_central_panel(ui);
+    });
     for (idx, heard) in [(2, true), (3, false)] {
-        let (lit, row) = (
-            track_color(&app.tracks[idx]).gamma_multiply(0.35),
-            probe.rows[idx].0,
-        );
-        let shapes = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
-            app.draw_central_panel(ui);
-        });
+        let lit = track_color(&app.tracks[idx]).gamma_multiply(0.35);
+        let row = probe.rows[idx].0;
         let fills: Vec<_> = flat_shapes(&shapes.shapes)
             .iter()
             .filter_map(|s| match s {
@@ -91,28 +89,23 @@ fn rows_hold_still_during_a_crop_and_follow_at_the_release() {
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    step(
-        &mut app,
-        vec![egui::Event::PointerMoved(start), button(true)],
-    );
+    let press = vec![egui::Event::PointerMoved(start), button(true)];
+    step(&mut app, press);
     for k in 1..=20 {
         let pos = start + (end - start) * (k as f32 / 20.0);
         step(&mut app, vec![egui::Event::PointerMoved(pos)]);
     }
     assert!(
         app.tracks[2].sample_instances[1].start_beat > 1.0,
-        "the crop moved the start"
+        "cropped"
     );
-    assert_eq!(
-        app.tracks[2].view.layer_rows, held,
-        "held while the button is down"
-    );
+    assert_eq!(app.tracks[2].view.layer_rows, held, "held");
     step(&mut app, vec![button(false)]);
     step(&mut app, Vec::new());
     let first = app.tracks[2].sample_instances[0].id;
     assert!(
         app.tracks[2].view.layer_rows.contains(&(first, 0)),
-        "re-packed at the release"
+        "re-packed"
     );
     let _ = std::fs::remove_file(path);
 }
@@ -142,15 +135,10 @@ fn the_triangle_folds_layers_without_an_undo_step() {
         let before = depth(&app);
         press(&mut app, 2);
         let open = !folded || layers_open;
-        let track = &app.tracks[2];
+        let (t, steps) = (&app.tracks[2], depth(&app) - before);
         assert_eq!(
-            (track.folded, track.view.layers_open),
-            (open, !open),
-            "{folded} {layers_open}"
-        );
-        assert_eq!(
-            depth(&app) - before,
-            usize::from(open == !folded),
+            (t.folded, t.view.layers_open, steps),
+            (open, !open, usize::from(open == !folded)),
             "{folded} {layers_open}"
         );
     }

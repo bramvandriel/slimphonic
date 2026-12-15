@@ -47,8 +47,9 @@ pub(super) fn draw_segment_rows(
         if !on_screen.intersects(rect) && !row.track_rename.is(&track.id) {
             continue;
         }
-        // The lane part: the row less its layer rows, which the lane, the header's band and
-        // the drop targets leave alone (the background keeps the whole row).
+        // The lane part: the row less its layer rows, which the lane, the header's band, the
+        // drop highlight and the landing preview leave alone (the background keeps the whole
+        // row, and the whole row takes a drop).
         let lane_part = egui::Rect::from_min_max(
             rect.min,
             egui::pos2(rect.right(), rect.bottom() - layout.layers_height),

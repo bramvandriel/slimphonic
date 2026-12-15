@@ -439,14 +439,16 @@ impl FadeHandles {
                 let clip_rect = super::super::tracks::clip_box(lane_rect, x_start, x_end);
                 let is_selected = selected.contains(&(crate::ClipKind::Sample, r.id));
                 let visible = handles_visible(show_content, clip_rect, is_selected, pointer);
-                let region = visible
+                let border = clip_shape::border_sides(resolved, i, view, lane_rect);
+                // A border's curve is live from outside the box too, so its clip's region is
+                // needed then as well: a covered clip's border must stay dead.
+                let region = (visible || border.contains(&true))
                     .then(|| clip_shape::region(resolved, r.id, view, lane_rect, clip_rect))
                     .flatten();
                 // A clip another covers completely is not drawn: it has no handles.
                 let covered = region.as_ref().is_some_and(clip_shape::Region::is_empty);
                 let seen = |p| region.as_ref().is_none_or(|g| g.sees(p));
                 let shown = visible && !covered && (is_selected || pointer.is_some_and(seen));
-                let border = clip_shape::border_sides(resolved, i, view, lane_rect);
                 let tall = show_content && clip_rect.height() >= MIN_HANDLE_CLIP_HEIGHT;
                 let side = |side, edge_x, foot_x, tension, border| {
                     let mut s = SideGeometry {

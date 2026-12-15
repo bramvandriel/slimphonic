@@ -1057,7 +1057,8 @@ pub(super) fn draw_row_drop_targets(
     }
     // The refused drop still goes through, for the status line that says why.
     if (target.is_some() || refused_effect) && row.pointer_released {
-        let over = (track.kind.supports_sample_clips())
+        // The whole row takes the drop; only a point on the lane itself is "onto a clip".
+        let over = (track.kind.supports_sample_clips() && lane_rect.contains(pos))
             .then(|| super::lane_gestures::lane_hit(track, row, lane_rect, pos))
             .flatten()
             .map(|(id, _)| id);
