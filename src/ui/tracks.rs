@@ -598,6 +598,7 @@ impl SlimphonicApp {
                 eraser_click,
                 eraser_first_frame,
                 row_height: config.standard_height,
+                lane_clips: LaneClips::Heard,
                 layout_config: config,
                 select_box,
                 tool,

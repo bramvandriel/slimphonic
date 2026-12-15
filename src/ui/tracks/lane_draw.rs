@@ -390,11 +390,11 @@ pub(super) fn draw_lane(
                 let len = c.effective_length(midi_library, bar_beats);
                 (c.start_beat, len)
             }),
-            // A silent clip is not on the lane, selected or not.
+            // A silent clip is not on the lane, selected or not; it is on its row.
             ClipKind::Sample => clips
                 .instances
                 .iter()
-                .find(|c| c.id == id && c.plays)
+                .find(|c| c.id == id && (c.plays || clips.on_row))
                 .map(|c| (c.start_beat, c.length_beats(clips.library, clips.map))),
             ClipKind::Automation => automation_instances
                 .iter()
@@ -443,6 +443,9 @@ pub(super) struct SampleClips<'a> {
     /// The placements waiting for a clip, with the resolver's reasons: drawn as stubs.
     pub waiting: &'a [(ClipKind, u64, String)],
     pub pointer_pos: Option<egui::Pos2>,
+    /// `instances` are one layer row's clips, silent ones too: each is drawn whole and dark,
+    /// then lit where heard.
+    pub on_row: bool,
 }
 
 /// A clip's colour where it is not heard: the same at every row height.
@@ -458,6 +461,21 @@ pub(super) fn draw_sample_clips(
     view: TimelineView,
     clips: &SampleClips,
 ) {
+    if clips.on_row {
+        draw_sample_pass(painter, rect, view, clips, true);
+    }
+    draw_sample_pass(painter, rect, view, clips, false);
+}
+
+/// One pass of `draw_sample_clips`: the clips as the lane draws them, or (`dark_pass`, a layer
+/// row's first) every clip whole, plain and dark.
+fn draw_sample_pass(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: TimelineView,
+    clips: &SampleClips,
+    dark_pass: bool,
+) {
     let SampleClips {
         instances: sample_instances,
         library: sample_library,
@@ -472,13 +490,20 @@ pub(super) fn draw_sample_clips(
         mix_rate,
         waiting,
         pointer_pos,
+        on_row,
     } = *clips;
+    let tone = |colour: egui::Color32| if dark_pass { dark(colour) } else { colour };
     // Placed sample clips: track-hued background, sample-name border,
     // and that color lightened as the overview waveform.
     // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
     // later would otherwise paint its fill over the curves of one below.
     let mut curve_clips: Vec<(egui::Rect, usize, Option<clip_shape::Region>)> = Vec::new();
-    for inst in sample_instances.iter().filter(|inst| inst.plays) {
+    // A row's lit pass leaves out what the resolver left out: `clip_shape::region` answers
+    // `None` for those as for a clip heard whole.
+    let drawn = |inst: &&SampleClipInstance| {
+        dark_pass || (inst.plays && (!on_row || resolved_clips.iter().any(|r| r.id == inst.id)))
+    };
+    for inst in sample_instances.iter().filter(drawn) {
         let clip_rect = clip_shape::instance_box(inst, sample_library, map, view, rect);
         if clip_rect.right() <= rect.left() || clip_rect.left() >= rect.right() {
             continue;
@@ -498,7 +523,7 @@ pub(super) fn draw_sample_clips(
         let resolved = resolved_index.map(|i| &resolved_clips[i]);
         // Only where it is seen; `None` is the whole box (and what a plain row draws). A clip
         // another covers completely has an empty region and is not drawn, selected or not.
-        let region = if show_content {
+        let region = if show_content && !dark_pass {
             clip_shape::region(resolved_clips, inst.id, view, rect, clip_rect)
         } else {
             None
@@ -506,7 +531,7 @@ pub(super) fn draw_sample_clips(
         if region.as_ref().is_some_and(clip_shape::Region::is_empty) {
             continue;
         }
-        let fill = track_bg_color.gamma_multiply(0.35);
+        let fill = tone(track_bg_color.gamma_multiply(0.35));
         match &region {
             None => {
                 painter.rect_filled(clip_rect, 2.0, fill);
@@ -558,6 +583,7 @@ pub(super) fn draw_sample_clips(
                         if provisional_clips.contains(&inst.id) {
                             wave_color = wave_color.gamma_multiply(PROVISIONAL_WAVE_ALPHA);
                         }
+                        let wave_color = tone(wave_color);
                         // The overview is the original audio; a beat of the stretched clip
                         // shows less (or more) of it, so the drawn length is the resolved one.
                         let ratio = inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm);
@@ -597,7 +623,7 @@ pub(super) fn draw_sample_clips(
             }
         }
 
-        let stroke = egui::Stroke::new(theme::BORDER_WIDTH, border);
+        let stroke = egui::Stroke::new(theme::BORDER_WIDTH, tone(border));
         // Where the name starts: the box's corner, or the first column the region is tall enough.
         let name_at = match &region {
             None => {
@@ -621,12 +647,15 @@ pub(super) fn draw_sample_clips(
                 egui::Align2::LEFT_TOP,
                 name,
                 crate::fonts::small_font(),
-                theme::palette().clip_text,
+                tone(theme::palette().clip_text),
             );
         }
         if let Some(i) = resolved_index {
             curve_clips.push((clip_rect, i, region));
         }
+    }
+    if dark_pass {
+        return;
     }
 
     for (clip_rect, i, region) in &curve_clips {

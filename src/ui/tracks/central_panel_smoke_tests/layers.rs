@@ -68,6 +68,141 @@ fn a_track_with_layers_grows_by_its_thin_lines_and_the_mixer_stays_level() {
     let _ = std::fs::remove_file(path);
 }
 
+/// What the Tracks pane paints in one frame, flattened, with the track's lit clip fill and its
+/// layer row `k`'s rect (`layout_at` first, so the probe is current).
+fn unfolded_paint(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    idx: usize,
+) -> (
+    Vec<egui::Shape>,
+    egui::Color32,
+    egui::Rect,
+    impl Fn(usize) -> egui::Rect,
+) {
+    let probe = layout_at(app, ctx, 1200.0);
+    let shapes = crate::headless_frame::run_frame(ctx, egui::RawInput::default(), |ui| {
+        app.draw_central_panel(ui);
+    });
+    let c = &app.tracks_view.track_layout_config;
+    let (std, gap) = (c.standard_height, c.track_spacing);
+    let lane = probe.rows[idx].1;
+    let lit = track_color(&app.tracks[idx]).gamma_multiply(0.35);
+    let row = move |k: usize| {
+        let top = lane.bottom() + gap + k as f32 * (std + gap);
+        egui::Rect::from_x_y_ranges(lane.x_range(), top..=top + std)
+    };
+    (flat_shapes(&shapes.shapes), lit, lane, row)
+}
+
+/// What `area` holds of one clip: its dark box (a rect filled with `dark(lit)`) and the x span
+/// of what is lit (a rect or the columns of a mesh, filled with `lit`). Dark and lit are told
+/// apart by their fill colour alone.
+fn clip_paint(
+    shapes: &[egui::Shape],
+    area: egui::Rect,
+    lit: egui::Color32,
+) -> (Option<egui::Rect>, Option<(f32, f32)>) {
+    let dark = shapes.iter().find_map(|s| match s {
+        egui::Shape::Rect(r)
+            if r.fill == lane_draw::dark(lit) && area.contains(r.rect.center()) =>
+        {
+            Some(r.rect)
+        }
+        _ => None,
+    });
+    let lit_xs: Vec<f32> = shapes
+        .iter()
+        .flat_map(|s| match s {
+            egui::Shape::Rect(r) if r.fill == lit && area.contains(r.rect.center()) => {
+                vec![r.rect.left(), r.rect.right()]
+            }
+            egui::Shape::Mesh(m) => m
+                .vertices
+                .iter()
+                .filter(|v| v.color == lit && area.contains(v.pos))
+                .map(|v| v.pos.x)
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let min = lit_xs.iter().copied().reduce(f32::min);
+    (dark, min.zip(lit_xs.iter().copied().reduce(f32::max)))
+}
+
+#[test]
+fn unfolded_the_lane_is_empty_and_each_clip_is_on_its_row() {
+    let (mut app, ctx, path) = layered();
+    let id = app.tracks[2].id;
+    app.toggle_layers(id);
+    app.refresh_track_layout();
+    let (shapes, lit, lane, row) = unfolded_paint(&mut app, &ctx, 2);
+    assert_eq!(
+        clip_paint(&shapes, lane, lit),
+        (None, None),
+        "no clip on the lane"
+    );
+    for (_, k) in app.tracks[2].view.layer_rows.clone() {
+        assert!(clip_paint(&shapes, row(k), lit).0.is_some(), "row {k}");
+    }
+    // Where a clip used to be: a click selects nothing, a press on its left edge trims nothing.
+    let steps = app.undo.undo_stack.len();
+    let view = view_of(&app);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    click(&mut app, &ctx, lane_point(&view, &probe, 2, 1.5));
+    assert!(
+        app.clip_selection.iter().next().is_none(),
+        "nothing selected"
+    );
+    let edge = lane_point(&view, &probe, 2, 0.5) + egui::vec2(1.5, 0.0);
+    drag_with(
+        &mut app,
+        &ctx,
+        edge,
+        edge + egui::vec2(6.0, 0.0),
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.undo.undo_stack.len(), steps, "nothing trimmed");
+    // Folded again, the lane draws them.
+    app.toggle_layers(id);
+    app.refresh_track_layout();
+    let (shapes, lit, lane, _) = unfolded_paint(&mut app, &ctx, 2);
+    assert!(
+        clip_paint(&shapes, lane, lit).1.is_some(),
+        "lit on the lane"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn the_heard_part_is_lit_and_the_rest_dark() {
+    let (mut app, ctx, path) = layered();
+    for idx in [2, 3] {
+        app.toggle_layers(app.tracks[idx].id);
+    }
+    app.refresh_track_layout();
+    // (track, clip, lit over its whole box, lit anywhere)
+    let table = [
+        (2, 1, true, true),
+        (2, 0, false, true),
+        (3, 0, false, false),
+    ];
+    for (idx, clip, whole, anywhere) in table {
+        let (shapes, lit, _, row) = unfolded_paint(&mut app, &ctx, idx);
+        let id = app.tracks[idx].sample_instances[clip].id;
+        let rows = &app.tracks[idx].view.layer_rows;
+        let k = rows.iter().find_map(|&(c, k)| (c == id).then_some(k));
+        let k = k.unwrap();
+        let (dark, span) = clip_paint(&shapes, row(k), lit);
+        let dark = dark.expect("a dark box");
+        // The lit columns stop a pixel or two inside the box's border.
+        let covers = |(l, r): (f32, f32)| l - dark.left() < 2.5 && dark.right() - r < 2.5;
+        assert_eq!(span.is_some_and(covers), whole, "{idx} {clip} whole");
+        assert_eq!(span.is_some(), anywhere, "{idx} {clip} lit");
+    }
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn rows_hold_still_during_a_crop_and_follow_at_the_release() {
     let (mut app, ctx, path) = layered();

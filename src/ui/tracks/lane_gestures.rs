@@ -58,14 +58,14 @@ pub(super) fn lane_hit(
 }
 
 /// The sample clip of `track` drawn at `pos`, if any.
-fn drawn_sample_clip<'a>(
-    track: &'a Track,
+fn drawn_sample_clip(
+    track: &Track,
     row: &RowCtx<'_>,
     lane_rect: egui::Rect,
     pos: egui::Pos2,
-) -> Option<&'a SampleClipInstance> {
+) -> Option<SampleClipInstance> {
     clip_shape::sample_clip_at(
-        &track.sample_instances,
+        &lane_sample_clips(track, row.lane_clips),
         row.libs.sample,
         &row.libs.map,
         &resolved_clips(track, row),
@@ -73,25 +73,34 @@ fn drawn_sample_clip<'a>(
         lane_rect,
         pos,
     )
+    .cloned()
 }
 
-/// Which of a track's sample clips a lane's gestures see.
-#[derive(Clone, Copy)]
-enum LaneClips {
+/// Which of a track's sample clips a lane part shows and its gestures see.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum LaneClips {
     /// The clips that play: a silent one is neither drawn nor grabbed.
     Heard,
+    /// None: the lane above an unfolded track's layer rows.
+    Empty,
+    /// Every clip on layer row `k`, silent ones too (drawn only so far: a press on a row is the
+    /// next unit's).
+    Layer(usize),
 }
 
 /// The one reader of `track.sample_instances` for what the lane shows and grabs.
-fn lane_sample_clips(track: &Track, mode: LaneClips) -> Vec<SampleClipInstance> {
-    match mode {
-        LaneClips::Heard => track
-            .sample_instances
-            .iter()
-            .filter(|c| c.plays)
-            .cloned()
-            .collect(),
-    }
+pub(super) fn lane_sample_clips(track: &Track, mode: LaneClips) -> Vec<SampleClipInstance> {
+    let on_row = |id: u64, k: usize| track.view.layer_rows.contains(&(id, k));
+    track
+        .sample_instances
+        .iter()
+        .filter(|c| match mode {
+            LaneClips::Heard => c.plays,
+            LaneClips::Empty => false,
+            LaneClips::Layer(k) => on_row(c.id, k),
+        })
+        .cloned()
+        .collect()
 }
 
 /// The sample clips an edge or a press at `pos` may grab: only the one drawn there, or on the
@@ -103,12 +112,16 @@ fn sample_grab_candidates(
     pos: egui::Pos2,
 ) -> Vec<SampleClipInstance> {
     match drawn_sample_clip(track, row, lane_rect, pos) {
-        Some(owner) => vec![owner.clone()],
-        None => lane_sample_clips(track, LaneClips::Heard),
+        Some(owner) => vec![owner],
+        None => lane_sample_clips(track, row.lane_clips),
     }
 }
 
+/// What the lane's gestures resolve: the whole track, none above the layer rows.
 fn resolved_clips(track: &Track, row: &RowCtx<'_>) -> Vec<crate::clip_mix::ResolvedClip> {
+    if row.lane_clips == LaneClips::Empty {
+        return Vec::new();
+    }
     crate::clip_mix::resolve_track(
         &track.sample_instances,
         row.libs.sample,
@@ -882,7 +895,7 @@ pub(super) fn lane_drag_start(
         let action = match lane_kind {
             ClipKind::Sample => classify_press(
                 &press_pos.map_or_else(
-                    || lane_sample_clips(track, LaneClips::Heard),
+                    || lane_sample_clips(track, row.lane_clips),
                     |pos| sample_grab_candidates(track, row, lane_rect, pos),
                 ),
                 |inst| inst.length_beats(row.libs.sample, &row.libs.map),

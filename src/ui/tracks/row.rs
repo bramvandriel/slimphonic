@@ -64,6 +64,15 @@ impl RowCtx<'_> {
             .edit_refusal(crate::project::pieces::PieceName::Sound(track_id))
     }
 
+    /// The selected placements on this track, of every kind.
+    fn selected_on(&self, track_id: u64) -> Vec<(ClipKind, u64)> {
+        self.selected_instance
+            .iter()
+            .filter(|sel| sel.track_id() == Some(track_id))
+            .map(|sel| (sel.kind, sel.instance_id))
+            .collect()
+    }
+
     /// The lane's snap: the main grid plus the meter's bars, in song beats.
     pub(super) fn snap_grid(&self) -> crate::span_edit::SnapGrid {
         crate::span_edit::SnapGrid::new(self.grid_division, self.meter)
@@ -174,6 +183,8 @@ pub(super) struct RowCtx<'a> {
     pub eraser_first_frame: bool,
     /// The row being drawn's height, from the layout pass.
     pub row_height: f32,
+    /// Which of the track's sample clips the lane part being drawn and handled shows and finds.
+    pub lane_clips: super::lane_gestures::LaneClips,
     pub layout_config: crate::settings::TrackLayoutConfig,
     /// The pane's one rubber-band box, armed by a drag from empty lane.
     pub select_box: crate::ui::SelectBox,
@@ -311,16 +322,24 @@ pub(super) fn draw_collapsed_lane(
     lane_rect
 }
 
-/// Under a folded track's lane (`lane_part`), one thin line per layer row: that row's clips
-/// as plain boxes, dark, and lit where each is heard. They take no presses: a press there is
-/// the track row's (accepted). An unfolded track's rows stay empty.
-pub(super) fn draw_thin_layers(
+/// Layer row `k` of a track under its lane part: `height` tall, the row spacing above each.
+fn layer_row_rect(row: &RowCtx<'_>, lane_part: egui::Rect, k: usize, height: f32) -> egui::Rect {
+    let spacing = row.layout_config.track_spacing;
+    let top = lane_part.bottom() + spacing + k as f32 * (height + spacing);
+    egui::Rect::from_x_y_ranges(row.header_split_x..=lane_part.right(), top..=top + height)
+}
+
+/// Under a track's lane part, one row per layer. Folded, a thin line: that row's clips as
+/// plain boxes, dark, and lit where each is heard. Unfolded, a standard row drawn as a lane
+/// whose clips are all dark and lit where heard. They take no presses: a press there is the
+/// track row's (accepted; a row's own presses are the next unit's).
+pub(super) fn draw_layer_rows(
     ui: &egui::Ui,
     track: &Track,
     lane_part: egui::Rect,
     row: &RowCtx<'_>,
 ) {
-    if track.view.layer_rows.is_empty() || track.view.layers_open {
+    if track.view.layer_rows.is_empty() {
         return;
     }
     let resolved = crate::clip_mix::resolve_track(
@@ -330,18 +349,21 @@ pub(super) fn draw_thin_layers(
         row.mix_rate,
         row.declick_clip_edges,
     );
-    let (height, spacing) = (
-        row.layout_config.collapsed_height,
-        row.layout_config.track_spacing,
-    );
-    let (left, right) = (row.header_split_x, lane_part.right());
+    if track.view.layers_open {
+        let rows = track.view.layer_rows.iter().map(|&(_, k)| k + 1).max();
+        for k in 0..rows.unwrap_or(0) {
+            let rect = layer_row_rect(row, lane_part, k, row.layout_config.standard_height);
+            draw_layer_row(ui, track, rect, LaneClips::Layer(k), &resolved, row);
+        }
+        return;
+    }
+    let height = row.layout_config.collapsed_height;
     let painter = ui.painter().with_clip_rect(egui::Rect::from_x_y_ranges(
-        left..=right,
+        row.header_split_x..=lane_part.right(),
         lane_part.bottom()..=f32::MAX,
     ));
     for &(id, k) in &track.view.layer_rows {
-        let top = lane_part.bottom() + spacing + k as f32 * (height + spacing);
-        let line = egui::Rect::from_x_y_ranges(left..=right, top..=top + height);
+        let line = layer_row_rect(row, lane_part, k, height);
         let Some(inst) = track.sample_instances.iter().find(|c| c.id == id) else {
             continue;
         };
@@ -380,6 +402,55 @@ pub(super) fn draw_thin_layers(
             }
         }
     }
+}
+
+/// One unfolded layer row: the lane's own drawing over only that row's clips (`mode`), against
+/// the whole track's `resolved` list so the handovers keep their shape.
+fn draw_layer_row(
+    ui: &egui::Ui,
+    track: &Track,
+    rect: egui::Rect,
+    mode: LaneClips,
+    resolved: &[crate::clip_mix::ResolvedClip],
+    row: &RowCtx<'_>,
+) {
+    super::lane_draw::draw_lane(
+        ui.painter(),
+        rect,
+        row.meter,
+        row.total_bars.ceil() as u32,
+        row.grid_division,
+        row.view,
+        row.overlays,
+        row.playhead_beats,
+        row.playing,
+        &[],
+        row.libs.midi,
+        &super::lane_draw::SampleClips {
+            instances: &lane_sample_clips(track, mode),
+            library: row.libs.sample,
+            map: &row.libs.map,
+            resolved,
+            fade_handles: &FadeHandles::default(),
+            selected: &row.selected_on(track.id),
+            track_bg_color: track_color(track),
+            show_content: crate::track_layout::shows_clip_content(
+                rect.height(),
+                &row.layout_config,
+            ),
+            provisional: row.provisional_clips,
+            renders: row.clip_renders,
+            mix_rate: row.mix_rate,
+            waiting: row.libs.waiting,
+            pointer_pos: row.pointer_pos,
+            on_row: true,
+        },
+        &[],
+        row.libs.automation,
+        row.visual(track.id).tinted(),
+        row.visuals,
+        track.is_frozen(),
+    );
 }
 
 /// A Collapsed row's click band (plan 2.5), `click_rect`, taller than its
@@ -573,6 +644,9 @@ fn draw_lane_contents(
         _ => None,
     };
     let lane_sample_instances: std::borrow::Cow<[SampleClipInstance]> = match dragging_this_sample {
+        _ if row.lane_clips == super::lane_gestures::LaneClips::Empty => {
+            std::borrow::Cow::Borrowed(&[])
+        }
         Some(hide_id) => std::borrow::Cow::Owned(
             track
                 .sample_instances
@@ -620,12 +694,7 @@ fn draw_lane_contents(
             ),
             None => std::borrow::Cow::Borrowed(&track.automation_instances),
         };
-    let selected_here: Vec<(ClipKind, u64)> = row
-        .selected_instance
-        .iter()
-        .filter(|sel| sel.track_id() == Some(track.id))
-        .map(|sel| (sel.kind, sel.instance_id))
-        .collect();
+    let selected_here = row.selected_on(track.id);
     let resolved_clips = crate::clip_mix::resolve_track(
         &lane_sample_instances,
         row.libs.sample,
@@ -690,6 +759,7 @@ fn draw_lane_contents(
             mix_rate: row.mix_rate,
             waiting: row.libs.waiting,
             pointer_pos: row.pointer_pos,
+            on_row: false,
         },
         &lane_automation_instances,
         row.libs.automation,
