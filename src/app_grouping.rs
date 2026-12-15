@@ -10,7 +10,7 @@
 use crate::app_state::new_id;
 use eframe::egui;
 
-use crate::project::pieces::PieceName;
+use crate::project::pieces::{order_keys, PieceName};
 use crate::routing_graph::{membership_routes, LeaveMode, MembershipChange};
 use crate::track_hierarchy::{self, DropSlot, HierarchyEdit, Refusal};
 use crate::{RouteEdge, RouteTarget, Selection, SlimphonicApp, Track, TrackKind};
@@ -189,15 +189,28 @@ impl SlimphonicApp {
     /// Whether a regrouping writes a piece another installation holds, which refuses it as a
     /// whole before anything changes: the Lane of a `moved` track, the Sound of a track whose
     /// routes differ in `routes` (`routes_after`'s result), the Sound of a feeder of a
-    /// `dissolved` Group (it is deleted and its feeders go to its output). A plain reorder
-    /// changes the moved block's Lanes only; when the order keys run out and every Lane is
-    /// renumbered nothing is refused here (C8b's backstop).
+    /// `dissolved` Group (it is deleted and its feeders go to its output). A reorder also
+    /// rewrites the Lane of every track whose order key the save would change
+    /// (`pieces::order_keys` keeps the longest ascending run, so an unmoved neighbour can get
+    /// a new key); when the keys run out and every Lane is renumbered, the moved Lanes alone
+    /// are asked (C8b's backstop).
     fn refuse_regroup(
         &mut self,
         moved: &[u64],
+        order: &[u64],
         routes: &[(u64, Vec<RouteEdge>)],
         dissolved: &[u64],
     ) -> bool {
+        let old = &self.save.autosave.order_keys;
+        let today: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
+        let (before, after) = (order_keys(&today, old), order_keys(order, old));
+        let mut lanes: Vec<u64> = (order.iter().copied())
+            .filter(|id| before.get(id) != after.get(id))
+            .collect();
+        if lanes.len() == order.len() {
+            lanes.clear();
+        }
+        lanes.extend(moved);
         let rerouted = (routes.iter())
             .filter(|(id, edges)| {
                 (self.tracks.iter()).any(|t| t.id == *id && t.route_targets != *edges)
@@ -209,7 +222,7 @@ impl SlimphonicApp {
                     .any(|e| matches!(e.target, RouteTarget::Track(g) if dissolved.contains(&g)))
             })
             .map(|t| t.id);
-        let pieces: Vec<PieceName> = (moved.iter().map(|&id| PieceName::Lane(id)))
+        let pieces: Vec<PieceName> = (lanes.into_iter().map(PieceName::Lane))
             .chain(rerouted.chain(feeders).map(PieceName::Sound))
             .collect();
         pieces.into_iter().any(|piece| self.refuse_if_held(piece))
@@ -290,7 +303,7 @@ impl SlimphonicApp {
             }
         };
         let moved: Vec<u64> = edit.moves.iter().map(|m| m.0).collect();
-        if self.refuse_regroup(&moved, &routes, &[]) {
+        if self.refuse_regroup(&moved, &edit.order, &routes, &[]) {
             return None;
         }
         self.as_one_undo_step(|app| {
@@ -348,7 +361,7 @@ impl SlimphonicApp {
             }
         };
         let moved: Vec<u64> = edit.moves.iter().map(|m| m.0).collect();
-        if self.refuse_regroup(&moved, &routes, &groups) {
+        if self.refuse_regroup(&moved, &edit.order, &routes, &groups) {
             return false;
         }
         self.as_one_undo_step(|app| {
@@ -514,7 +527,7 @@ impl SlimphonicApp {
                 return false;
             }
         };
-        if self.refuse_regroup(&block, &routes, &[]) {
+        if self.refuse_regroup(&block, &edit.order, &routes, &[]) {
             return false;
         }
         let linking: Vec<u64> = edit

@@ -827,9 +827,21 @@ impl SlimphonicApp {
         // A new Kind or Signal names the Bus after what it now is, over any name the user
         // gave it (Bram, 2026-11-08); a port pick keeps the name.
         let new_role = role_of(after.as_ref()) != role_of(before.as_ref());
-        // Kind and Signal are part of the Bus's Sound; port, latency, arm and gain are not.
-        if new_role && self.refuse_if_held(PieceName::Sound(id)) {
-            return;
+        // Kind and Signal are part of the Bus's Sound and the new name its Lane's; an Input Bus
+        // also cuts the plain routes into it, which live in the feeders' Sounds. Port, latency,
+        // arm and gain are per machine.
+        if new_role {
+            let feeders = (self.tracks.iter())
+                .filter(|t| becomes_input && t.linked_to != Some(id))
+                .filter(|t| (t.route_targets.iter()).any(|e| e.target == RouteTarget::Track(id)))
+                .map(|t| PieceName::Sound(t.id));
+            let pieces: Vec<_> = [PieceName::Sound(id), PieceName::Lane(id)]
+                .into_iter()
+                .chain(feeders)
+                .collect();
+            if pieces.into_iter().any(|piece| self.refuse_if_held(piece)) {
+                return;
+            }
         }
         let renamed = new_role
             .then(|| self.unique_name_excluding(bus_default_name(after.as_ref()), Some(idx)));

@@ -11,7 +11,7 @@ use super::chain_pane::ChainEdits;
 use super::effect_drop_tests::{bundled, rig, Rig};
 use crate::app_missing::{MissingAction, MissingTarget};
 use crate::missing_plugin::{MissingPlugin, MissingReason};
-use crate::project::pieces::PieceName;
+use crate::project::pieces::{order_keys, PieceName};
 use crate::ui::panel_probe::find_text;
 use crate::{DragPayload, EffectChainId, InstrumentSlot, Selection, SlimphonicApp};
 
@@ -598,6 +598,9 @@ fn world() -> (Rig, World) {
     r.app
         .connect_track_source(idx, t0, InputChannels::Stereo(0, 1));
     r.app.selection = Selection::single(src);
+    // As a saved song: the order keys its files hold.
+    let ids: Vec<u64> = r.app.tracks.iter().map(|t| t.id).collect();
+    r.app.save.autosave.order_keys = order_keys(&ids, &Default::default());
     let w = World {
         t0,
         t1,
@@ -629,6 +632,33 @@ fn model(r: &Rig) -> String {
     tracks.collect::<Vec<_>>().join("\n")
 }
 
+fn bus_to_output(r: &mut Rig, w: &World) {
+    use crate::app_bus_hardware::HardwareKind;
+    let action = crate::ui::bus_window::BusAction::SetKind(Some(HardwareKind::Output));
+    r.app.apply_bus_action(w.bus, action);
+}
+
+fn swap(r: &mut Rig, w: &World) {
+    let sampler = bundled("slimphonic_sampler", "sampler.clap");
+    let source = sampler.source();
+    r.app.change_instrument_busy(w.t1, source, "Sampler".into());
+    r.app.run_busy_jobs(&r.ctx);
+}
+
+/// A rope with gain 0 (a sidechain) makes no input: the held target's Sound is not asked.
+#[test]
+fn a_sidechain_rope_into_a_held_recording_track_passes() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut r, w) = world();
+        let sound = PieceName::Sound(w.rec);
+        r.app.save.locks.others.insert(sound, HOLDER.into());
+        let before = model(&r);
+        r.app
+            .draw_rope(w.src, crate::RouteTarget::Track(w.rec), 0.0);
+        assert_ne!(model(&r), before);
+    });
+}
+
 #[test]
 fn the_rest_of_a_held_sound_refuses_its_edits() {
     use crate::app_bus_hardware::{HardwareKind, Signal};
@@ -638,16 +668,11 @@ fn the_rest_of_a_held_sound_refuses_its_edits() {
     use crate::RouteTarget::Track as To;
     crate::settings::with_temp_config_home(|| {
         type WorldRow = (&'static str, fn(&World) -> PieceName, fn(&mut Rig, &World));
-        let rows: [WorldRow; 16] = [
+        let rows: [WorldRow; 20] = [
             (
                 "a new route",
                 |w| PieceName::Sound(w.src),
                 |r, w| r.app.draw_rope(w.src, To(w.bus), 100.0),
-            ),
-            (
-                "a sidechain",
-                |w| PieceName::Sound(w.src),
-                |r, w| r.app.draw_rope(w.src, To(w.bus), 0.0),
             ),
             (
                 "an erased route",
@@ -693,15 +718,55 @@ fn the_rest_of_a_held_sound_refuses_its_edits() {
                     r.app.disconnect_track_input(idx);
                 },
             ),
+            ("the instrument swapped", |w| PieceName::Sound(w.t1), swap),
             (
-                "the instrument swapped",
-                |w| PieceName::Sound(w.t1),
+                "the instrument swap renaming a held Lane",
+                |w| PieceName::Lane(w.t1),
+                swap,
+            ),
+            (
+                "a hardware input bound over a rope",
+                |w| PieceName::Sound(w.rec2),
                 |r, w| {
-                    let sampler = bundled("slimphonic_sampler", "sampler.clap");
-                    let source = sampler.source();
-                    r.app.change_instrument_busy(w.t1, source, "Sampler".into());
-                    r.app.run_busy_jobs(&r.ctx);
+                    let idx = r.app.tracks.iter().position(|t| t.id == w.rec2).unwrap();
+                    let source = crate::audio_input::InputSource {
+                        id: "s".to_string(),
+                        display_name: "Test Interface".to_string(),
+                        product_name: None,
+                        mic_port: None,
+                        card: None,
+                        port_description: None,
+                        channels: 2,
+                        kind: crate::audio_input::InputSourceKind::Interface,
+                        monitors_default_output: false,
+                    };
+                    r.app
+                        .connect_track_input(idx, &source, "1+2", InputChannels::Stereo(0, 1));
                 },
+            ),
+            (
+                "a free track moved up past a held Lane",
+                |w| PieceName::Lane(w.rec),
+                |r, w| {
+                    let at = DropSlot::At {
+                        parent: None,
+                        before: Some(w.rec),
+                    };
+                    r.app.drop_tracks(w.rec2, at);
+                },
+            ),
+            (
+                "a Bus made an Input Bus under a held feeder",
+                |w| PieceName::Sound(w.t0),
+                |r, w| {
+                    r.app
+                        .apply_bus_action(w.bus, BusAction::SetKind(Some(HardwareKind::Input)))
+                },
+            ),
+            (
+                "a Bus's Kind renaming a held Lane",
+                |w| PieceName::Lane(w.bus),
+                bus_to_output,
             ),
             (
                 "a drop that reroutes a held track",
@@ -736,14 +801,7 @@ fn the_rest_of_a_held_sound_refuses_its_edits() {
                     r.app.ungroup_tracks(&[w.group], LeaveMode::Reroute);
                 },
             ),
-            (
-                "a Bus's Kind",
-                |w| PieceName::Sound(w.bus),
-                |r, w| {
-                    r.app
-                        .apply_bus_action(w.bus, BusAction::SetKind(Some(HardwareKind::Output)))
-                },
-            ),
+            ("a Bus's Kind", |w| PieceName::Sound(w.bus), bus_to_output),
             (
                 "a Bus's Signal",
                 |w| PieceName::Sound(w.out),
@@ -806,7 +864,16 @@ fn the_endpoint_gain_knob_is_inert_while_the_selected_sources_sound_is_held() {
                     egui::Id::new(crate::ui::mixer::ENDPOINT_PROBE_ID),
                 )
             });
-            gesture(&mut r, pos.unwrap()[&w.bus].input, true);
+            let at = pos.unwrap()[&w.bus].input;
+            r.ctx
+                .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+            let none = egui::Modifiers::NONE;
+            r.frame(vec![egui::Event::PointerMoved(at)], none);
+            let shown = r.frame(Vec::new(), none);
+            let reason = format!("{HOLDER} holds this track's Sound");
+            let said = find_text(&shown.shapes, &reason).is_some();
+            assert_eq!(said, held, "held {held}: the hover says why");
+            gesture(&mut r, at, true);
             assert_eq!(gain(&r, &w) != before, !held, "held {held}");
         }
     });

@@ -160,8 +160,11 @@ enum EndpointVisual {
 /// What a strip's connector pair shows: `visual` for the gain control, and whether
 /// anything is connected at each end.
 #[derive(Clone, Copy)]
-struct ConnectorLook {
+struct ConnectorLook<'a> {
     visual: EndpointVisual,
+    /// The holder's text while the selected source's Sound is held: IN's gain does not turn,
+    /// its needle is drawn inactive and the text shows on hover.
+    held: Option<&'a str>,
     /// Some track (or Master's feed) routes into this strip.
     in_connected: bool,
     /// What OUT shows: a ">" while free, filled in its cable's colour while that cable is drawn,
@@ -280,6 +283,7 @@ fn connector_pair_ui(
     has_out: bool,
     look: ConnectorLook,
 ) -> ConnectorPair {
+    let held = look.held;
     const CABLE_PULL_RADIUS: f32 = 16.0;
     let radius = CONNECTOR_DIAMETER / 2.0;
     let (rect, _) = ui.allocate_exact_size(
@@ -302,7 +306,7 @@ fn connector_pair_ui(
 
     let (press, cur) = ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()));
     let on_in = |p: egui::Pos2| p.distance(in_center) <= radius + 1.0;
-    let gain_drag = needle && press.is_some_and(on_in);
+    let gain_drag = needle && held.is_none() && press.is_some_and(on_in);
     let can_pull = has_out && !look.fixed_out_only;
     let mut pulling_cable = can_pull && already_pulling;
     let value_before = *value;
@@ -317,7 +321,7 @@ fn connector_pair_ui(
             }
         }
     }
-    if needle && !pulling_cable && cur.is_some_and(on_in) {
+    if needle && held.is_none() && !pulling_cable && cur.is_some_and(on_in) {
         let scroll = ui.input(|i| crate::ui::widgets::raw_scroll_delta(i).y);
         if scroll != 0.0 {
             *value = (*value + scroll * 0.1).clamp(0.0, crate::VOLUME_MAX);
@@ -339,7 +343,13 @@ fn connector_pair_ui(
             visuals.widgets.inactive.fg_stroke.color
         }
     };
-    let in_color = color_of(in_center, gain_drag && response.dragged());
+    let in_color = match held {
+        Some(_) => super::widgets::inactive_look(visuals).text,
+        None => color_of(in_center, gain_drag && response.dragged()),
+    };
+    if let Some(text) = held.filter(|_| needle && hovered.is_some_and(on_in)) {
+        response.clone().on_hover_text(text);
+    }
     let painter = ui.painter();
     let stroke = |color| egui::Stroke::new(1.2_f32, color); // line, not a border: the chevron
     let rim = |color| egui::Stroke::new(theme::BORDER_WIDTH, color);
@@ -713,10 +723,11 @@ struct MixerFrame {
 }
 
 impl MixerFrame {
-    /// The selected source's Sound is another installation's: a send gain is part of it, so the
-    /// endpoint knob is greyed (a refusal in the gain loop would warn on every frame of a drag).
-    fn selected_source_held(&self) -> bool {
-        (self.selected_source_id).is_some_and(|id| self.held_sounds.contains_key(&id))
+    /// The holder's text when the selected source's Sound is another installation's: a send
+    /// gain is part of it, so the endpoint knob turns nothing and says why on hover (a refusal
+    /// in the gain loop would warn on every frame of a drag).
+    fn selected_source_hold(&self) -> Option<String> {
+        (self.selected_source_id).and_then(|id| self.held_sounds.get(&id).cloned())
     }
 }
 
@@ -1271,9 +1282,10 @@ impl SlimphonicApp {
                 } else {
                     EndpointVisual::Plain
                 };
+                let hold = frame.selected_source_hold();
                 let editable = matches!(master_visual, EndpointVisual::Knob)
                     && edge_idx.is_some()
-                    && !frame.selected_source_held();
+                    && hold.is_none();
                 let mut endpoint_value = edge_idx
                     .map(|idx| frame.selected_edges[idx].gain)
                     .unwrap_or(100.0);
@@ -1289,6 +1301,7 @@ impl SlimphonicApp {
                         in_connected: frame.routed_targets.contains(&RouteTarget::Master),
                         out: OutLook::Chevron,
                         fixed_out_only: false,
+                        held: hold.as_deref(),
                     },
                 );
                 let endpoint_rect = pair.rect;
@@ -1817,9 +1830,8 @@ fn draw_mixer_row(
     } else {
         EndpointVisual::Plain
     };
-    let editable = matches!(visual, EndpointVisual::Knob)
-        && edge_idx.is_some()
-        && !frame.selected_source_held();
+    let hold = frame.selected_source_hold();
+    let editable = matches!(visual, EndpointVisual::Knob) && edge_idx.is_some() && hold.is_none();
     let mut endpoint_value = edge_idx
         .map(|idx| frame.selected_edges[idx].gain)
         .unwrap_or(100.0);
@@ -1923,6 +1935,7 @@ fn draw_mixer_row(
                 in_connected: frame.routed_targets.contains(&RouteTarget::Track(track.id)),
                 out,
                 fixed_out_only: track.kind.is_outside_mix(),
+                held: hold.as_deref(),
             },
         );
         frame.needles.extend(pair.needle);

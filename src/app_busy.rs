@@ -125,8 +125,12 @@ impl SlimphonicApp {
         source: PluginSource,
         name: String,
     ) {
-        if self.refuse_if_held(crate::project::pieces::PieceName::Sound(track_id)) {
-            return;
+        // The swap names the track after the plugin: its Lane's name.
+        use crate::project::pieces::PieceName;
+        for piece in [PieceName::Sound(track_id), PieceName::Lane(track_id)] {
+            if self.refuse_if_held(piece) {
+                return;
+            }
         }
         self.run_busy(move |app, _| {
             if let Some(idx) = app.tracks.iter().position(|t| t.id == track_id) {

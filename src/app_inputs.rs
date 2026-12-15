@@ -390,7 +390,10 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
-        if !track.accepts_audio_input() || self.refuse_if_frozen(track_idx) {
+        if !track.accepts_audio_input()
+            || self.refuse_if_frozen(track_idx)
+            || self.refuse_if_rope_input_held(track_idx)
+        {
             return;
         }
         let track = &self.tracks[track_idx];
@@ -1005,6 +1008,15 @@ impl SlimphonicApp {
         self.spawn_gain_work(source_id, description, GainJob::Set(db));
     }
 
+    /// Whether track `track_idx` has a rope input (part of its Sound) that another installation
+    /// holds; a bound hardware input is per machine and never refused.
+    fn refuse_if_rope_input_held(&mut self, track_idx: usize) -> bool {
+        let track = &self.tracks[track_idx];
+        let rope = (track.audio_input.as_ref()).and_then(AudioInputBinding::source_track_id);
+        let id = track.id;
+        rope.is_some() && self.refuse_if_held(crate::project::pieces::PieceName::Sound(id))
+    }
+
     /// Disconnects `track_idx`'s input: clears both the model binding and
     /// the live capture. The track's name/color stand as they are -- a
     /// later rename by the user, or a later reconnect, both start from
@@ -1017,13 +1029,7 @@ impl SlimphonicApp {
             return;
         }
         let track_id = track.id;
-        // A rope input is part of the Sound; a bound hardware input is per machine.
-        let rope = track
-            .audio_input
-            .as_ref()
-            .and_then(AudioInputBinding::source_track_id);
-        if rope.is_some() && self.refuse_if_held(crate::project::pieces::PieceName::Sound(track_id))
-        {
+        if self.refuse_if_rope_input_held(track_idx) {
             return;
         }
         // A take in progress is finished (and its audio kept) rather

@@ -4192,8 +4192,16 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   now takes every Bus at once, `change_instrument_busy`, `apply_bus_action` where the role
   changes); the three group edits share `refuse_regroup` (Lanes of the moved tracks, Sounds of
   the tracks whose `routes_after` differ, feeders of a dissolved Group), decided before anything
-  changes. `MixerFrame::selected_source_held` greys the endpoint knob (a refusal there would warn
-  on every frame of a drag).
-- **Not yet:** a full renumbering of the order keys refuses nothing (C8b's backstop); a dissolved
-  Group's own deletion is C9's; `add_slot_route` (the wrapper bar's sidechain picker) writes the
-  source's route without a gate (C7).
+  changes. A reorder asks the Lane of every track whose order key the save would change
+  (`pieces::order_keys` keeps the longest ascending run, so an unmoved neighbour can be rekeyed).
+  A Bus becoming an Input Bus also asks its feeders' Sounds (their routes are cut) and its Lane
+  (the rename); the instrument swap asks the Lane too (the rename). Binding a hardware input
+  over a rope input asks the Sound. The endpoint gain knob (`MixerFrame::selected_source_hold`,
+  `ConnectorLook::held`) does not turn, scroll or take a drag while the source's Sound is held,
+  its needle is drawn inactive and IN says why on hover; a cable still pulls from OUT (a refusal
+  in the gain loop would warn on every frame of a drag).
+- **Not yet:** a full renumbering of the order keys asks the moved Lanes only (C8b's backstop);
+  `add_slot_route` (the wrapper bar's "New sidechain input" pick) writes the source's route
+  without a gate (C7); deleting a track and a dissolved Group's own pieces are C9's, which must
+  ask the Group's pieces in `refuse_regroup` before the step, since `ungroup_tracks(Reroute)`
+  deletes inside `as_one_undo_step`; undo and redo of a routing step is D6's.
