@@ -801,7 +801,10 @@ fn draw_lane_contents(
             ..sample_clips
         };
         let moved = lane_rect.translate(egui::vec2(0.0, lift));
-        super::lane_draw::draw_sample_clips(ui.painter(), moved, row.view, &flying_clips);
+        // Never over the header: a lane's clips are clipped to the lane's width.
+        let lanes = ui.clip_rect().with_min_x(lane_rect.left());
+        let painter = ui.painter().with_clip_rect(lanes);
+        super::lane_draw::draw_sample_clips(&painter, moved, row.view, &flying_clips);
     }
     // A Groovebox with no MIDI plays its pattern through the song: drawn as a faint clip,
     // loop points at each pass; not in the model, so nothing to click.

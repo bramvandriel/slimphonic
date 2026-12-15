@@ -2012,7 +2012,16 @@ impl SlimphonicApp {
         let mut easing = false;
         for (i, track) in self.tracks.iter_mut().enumerate() {
             let view = &mut track.view;
-            let target = layout.row(i).map_or(0.0, |r| r.layers_height);
+            // A row that shows no layers (Collapsed, folded away) forgets its height, so
+            // shown again its layers appear at once: nothing else animates (rule 17).
+            use track_layout::HeightState::{Expanded, Standard};
+            let shown = layout
+                .row(i)
+                .filter(|r| matches!(r.state, Standard | Expanded));
+            let Some(target) = shown.map(|r| r.layers_height) else {
+                (view.layers_target, view.layers_shown) = (None, None);
+                continue;
+            };
             if view.layers_target != Some(target) {
                 view.layers_from = view.layers_height_at(now);
                 // A track new to the layout shows its target at once.
