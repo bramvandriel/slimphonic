@@ -181,12 +181,20 @@ impl Region {
             .is_some_and(|(top, floor)| top <= y && y < floor)
     }
 
-    /// The x span of the columns where the seen part reaches the box's bottom.
+    /// The x span of the widest run of columns where the seen part reaches the box's bottom
+    /// (a clip with another inside it is seen left and right of it: never the span across).
     pub(super) fn bottom_span(&self) -> Option<(f32, f32)> {
         let reach = |c: &Option<(f32, f32)>| c.is_some_and(|(_, f)| f >= self.box_bottom - 0.01);
-        let first = self.cols.iter().position(reach)?;
-        let last = self.cols.iter().rposition(reach)?;
-        Some((self.x0 + first as f32, self.x0 + last as f32 + 1.0))
+        let mut at = 0;
+        self.cols
+            .chunk_by(|a, b| reach(a) == reach(b))
+            .map(|run| {
+                at += run.len();
+                (at - run.len(), run)
+            })
+            .filter(|(_, run)| reach(&run[0]))
+            .max_by_key(|(_, run)| run.len())
+            .map(|(from, run)| (self.x0 + from as f32, self.x0 + (from + run.len()) as f32))
     }
 
     /// The y range seen at `x`.

@@ -1166,7 +1166,7 @@ fn a_border_side_has_no_dot_circle_or_grip_and_a_free_side_keeps_them() {
         ];
         for (case, second, side, border) in cases {
             let (mut app, path) = populated_app();
-            let (_, lane, resolved) = two_clips(&mut app, &path, second, Some(0.25));
+            let (ctx, lane, resolved) = two_clips(&mut app, &path, second, Some(0.25));
             let (view, up) = (view_of(&app), &resolved[1]);
             let rect = super::super::clip_box(lane, 0.0, 1.0);
             let selected = [(crate::ClipKind::Sample, up.id)];
@@ -1186,6 +1186,18 @@ fn a_border_side_has_no_dot_circle_or_grip_and_a_free_side_keeps_them() {
                     matches!(hit, Some(InstanceHit::FadeInTension(id)) if id == up.id),
                     "{case}: {hit:?}"
                 );
+                // A drag from there bends the curve, as one undo step.
+                let tension =
+                    |app: &SlimphonicApp| app.tracks[2].sample_instances[1].fade_in.tension;
+                let before = tension(&app);
+                let down = pos + egui::vec2(0.0, 20.0);
+                drag_with(&mut app, &ctx, pos, down, egui::Modifiers::NONE);
+                assert!(
+                    tension(&app).is_some_and(|t| t < up.fade_in_tension),
+                    "{case}"
+                );
+                app.undo();
+                assert_eq!(tension(&app), before, "{case}: one undo step");
             }
             let _ = std::fs::remove_file(path);
         }
