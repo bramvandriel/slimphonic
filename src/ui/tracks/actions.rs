@@ -298,7 +298,7 @@ impl SlimphonicApp {
 
     /// The Cut tool's line: every clip the beat is inside on the spanned tracks. Frozen tracks
     /// and Lanes another installation holds are left alone, the first one named on the Status
-    /// bar.
+    /// bar. By beats, so an unfolded track's line cuts its clips on every layer row (rule 13).
     fn cut_on_lanes(&mut self, mut cut: CutAction) {
         let held = |app: &Self, id: u64| app.edit_refusal(PieceName::Lane(id)).is_some();
         if let Some(idx) = self

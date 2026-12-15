@@ -66,6 +66,11 @@ pub(crate) struct TrackView {
 }
 
 impl TrackView {
+    /// Whether the track shows its layer rows under an empty lane (open, and with rows).
+    pub(crate) fn layers_unfolded(&self) -> bool {
+        self.layers_open && !self.layer_rows.is_empty()
+    }
+
     pub(crate) fn new() -> Self {
         let hold =
             || metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND);

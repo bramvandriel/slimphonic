@@ -1170,7 +1170,7 @@ fn a_border_side_has_no_dot_circle_or_grip_and_a_free_side_keeps_them() {
             let (view, up) = (view_of(&app), &resolved[1]);
             let rect = super::super::clip_box(lane, 0.0, 1.0);
             let selected = [(crate::ClipKind::Sample, up.id)];
-            let handles = FadeHandles::build(view, lane, &resolved, &selected, None, true);
+            let handles = FadeHandles::build(view, lane, &resolved, &selected, None, true, true);
             let clip = handles.clips.iter().find(|c| c.id == up.id).expect("built");
             let s = &clip.sides[side];
             assert_eq!(s.length_handle().is_some(), !border, "{case}");
@@ -1181,7 +1181,8 @@ fn a_border_side_has_no_dot_circle_or_grip_and_a_free_side_keeps_them() {
                 let level = curve::sine_fade(0.25, up.fade_in_tension);
                 let x = view.beat_to_x(lane, (up.start_beat + up.fade_in_beats / 4.0) as f32);
                 let pos = egui::pos2(x, rect.bottom() - level * rect.height() - 3.0);
-                let hit = FadeHandles::build(view, lane, &resolved, &[], Some(pos), true).hit(pos);
+                let hit =
+                    FadeHandles::build(view, lane, &resolved, &[], Some(pos), true, true).hit(pos);
                 assert!(
                     matches!(hit, Some(InstanceHit::FadeInTension(id)) if id == up.id),
                     "{case}: {hit:?}"

@@ -64,11 +64,17 @@ fn drawn_sample_clip(
     lane_rect: egui::Rect,
     pos: egui::Pos2,
 ) -> Option<SampleClipInstance> {
+    // On a row a clip is drawn whole: its box is the hit, with no region.
+    let regions = if row.lane_clips.on_row() {
+        Vec::new()
+    } else {
+        resolved_clips(track, row)
+    };
     clip_shape::sample_clip_at(
         &lane_sample_clips(track, row.lane_clips),
         row.libs.sample,
         &row.libs.map,
-        &resolved_clips(track, row),
+        &regions,
         row.view,
         lane_rect,
         pos,
@@ -83,9 +89,15 @@ pub(super) enum LaneClips {
     Heard,
     /// None: the lane above an unfolded track's layer rows.
     Empty,
-    /// Every clip on layer row `k`, silent ones too (drawn only so far: a press on a row is the
-    /// next unit's).
+    /// Every clip on layer row `k`, silent ones too: drawn whole and worked on as a clip that
+    /// overlaps nothing (hit by its box, every handle, no border sides).
     Layer(usize),
+}
+
+impl LaneClips {
+    pub(super) fn on_row(self) -> bool {
+        matches!(self, Self::Layer(_))
+    }
 }
 
 /// The one reader of `track.sample_instances` for what the lane shows and grabs.
@@ -118,7 +130,10 @@ fn sample_grab_candidates(
 }
 
 /// What the lane's gestures resolve: the whole track, none above the layer rows.
-fn resolved_clips(track: &Track, row: &RowCtx<'_>) -> Vec<crate::clip_mix::ResolvedClip> {
+pub(super) fn resolved_clips(
+    track: &Track,
+    row: &RowCtx<'_>,
+) -> Vec<crate::clip_mix::ResolvedClip> {
     if row.lane_clips == LaneClips::Empty {
         return Vec::new();
     }
@@ -129,6 +144,20 @@ fn resolved_clips(track: &Track, row: &RowCtx<'_>) -> Vec<crate::clip_mix::Resol
         row.mix_rate,
         row.declick_clip_edges,
     )
+}
+
+/// The resolved clips whose handles this lane part shows: all of the track's on the lane, a
+/// row's own on a row (the resolve itself stays whole, for the handover fades).
+pub(super) fn handled_clips(
+    track: &Track,
+    row: &RowCtx<'_>,
+    mut resolved: Vec<crate::clip_mix::ResolvedClip>,
+) -> Vec<crate::clip_mix::ResolvedClip> {
+    if row.lane_clips.on_row() {
+        let mine = lane_sample_clips(track, row.lane_clips);
+        resolved.retain(|r| mine.iter().any(|c| c.id == r.id));
+    }
+    resolved
 }
 
 /// The fade handles of `track`'s sample clips that show with the pointer at `pointer`.
@@ -142,21 +171,16 @@ fn track_fade_handles(
     if track.lane_clip_kind() != ClipKind::Sample {
         return (FadeHandles::default(), Vec::new());
     }
-    let resolved = resolved_clips(track, row);
-    let selected: Vec<(ClipKind, u64)> = row
-        .selected_instance
-        .iter()
-        .filter(|sel| sel.track_id() == Some(track.id))
-        .map(|sel| (sel.kind, sel.instance_id))
-        .collect();
+    let resolved = handled_clips(track, row, resolved_clips(track, row));
     let handles = FadeHandles::build(
         row.view,
         lane_rect,
         &resolved,
-        &selected,
+        &row.selected_on(track.id),
         pointer,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
             && !track.is_frozen(),
+        !row.lane_clips.on_row(),
     );
     (handles, resolved)
 }
@@ -522,7 +546,7 @@ pub(super) fn lane_clicks(
         automation_click.unwrap_or_else(|| {
             lane_click(
                 ui,
-                ("tracks_lane", track.id),
+                ("tracks_lane", lane_response.id),
                 lane_response,
                 row.view,
                 lane_rect,
@@ -696,11 +720,12 @@ pub(super) fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &
 /// The Status bar's word when Paint has nothing picked up.
 const PICK_UP_HINT: &str = "Click a clip first to pick it up";
 
-/// The loaded clip, when this lane takes it.
+/// The loaded clip, when this lane takes it. A layer row's empty space takes none (R5): the
+/// stamp goes on the empty lane above the rows.
 fn stampable(lane_kind: ClipKind, can_place: bool, row: &RowCtx<'_>) -> Option<LoadedClip> {
     row.loaded_clip
         .clone()
-        .filter(|l| l.clip.kind() == lane_kind && can_place)
+        .filter(|l| l.clip.kind() == lane_kind && can_place && !row.lane_clips.on_row())
 }
 
 /// Every placement's `(start, length)` on the lane: what a Paint slot may not overlap.

@@ -429,6 +429,8 @@ impl FadeHandles {
         selected: &[(crate::ClipKind, u64)],
         pointer: Option<egui::Pos2>,
         show_content: bool,
+        // False on a layer row, where a clip is drawn whole: no region, no border sides.
+        borders: bool,
     ) -> Self {
         let clips = resolved
             .iter()
@@ -439,10 +441,14 @@ impl FadeHandles {
                 let clip_rect = super::super::tracks::clip_box(lane_rect, x_start, x_end);
                 let is_selected = selected.contains(&(crate::ClipKind::Sample, r.id));
                 let visible = handles_visible(show_content, clip_rect, is_selected, pointer);
-                let border = clip_shape::border_sides(resolved, i, view, lane_rect);
+                let border = if borders {
+                    clip_shape::border_sides(resolved, i, view, lane_rect)
+                } else {
+                    [false; 2]
+                };
                 // A border's curve is live from outside the box too, so its clip's region is
                 // needed then as well: a covered clip's border must stay dead.
-                let region = (visible || border.contains(&true))
+                let region = (borders && (visible || border.contains(&true)))
                     .then(|| clip_shape::region(resolved, r.id, view, lane_rect, clip_rect))
                     .flatten();
                 // A clip another covers completely is not drawn: it has no handles.
@@ -782,7 +788,7 @@ mod tests {
         } else {
             Vec::new()
         };
-        FadeHandles::build(view, lane, resolved, &selected, None, show_content)
+        FadeHandles::build(view, lane, resolved, &selected, None, show_content, true)
     }
 
     fn grid() -> SnapGrid {
@@ -924,6 +930,7 @@ mod tests {
             &[],
             Some(egui::pos2(5.0, 30.0)),
             true,
+            true,
         );
         assert!(handles.clips[0].gain.is_none());
     }
@@ -976,6 +983,7 @@ mod tests {
             &resolved,
             &[],
             Some(egui::pos2(50.0, 30.0)),
+            true,
             true,
         );
         assert_eq!(hovered.clips.len(), 1);
@@ -1049,7 +1057,7 @@ mod tests {
             resolved[0].end_beat = end_beat;
             resolved[0].fade_in_beats = fade_beats;
             resolved[0].fade_out_beats = fade_beats;
-            FadeHandles::build(view, lane, &resolved, &[], pointer, true)
+            FadeHandles::build(view, lane, &resolved, &[], pointer, true, true)
         };
         // The thresholds come from the grab radii: two grab diameters.
         assert_eq!(MIN_GAIN_CLIP_PX, 2.0 * GAIN_GRAB);
@@ -1074,7 +1082,7 @@ mod tests {
         resolved[0].end_beat = 3.0;
         resolved[0].fade_in_beats = 1.5;
         resolved[0].fade_out_beats = 1.5;
-        let tall = FadeHandles::build(view, lane, &resolved, &[], pointer, true);
+        let tall = FadeHandles::build(view, lane, &resolved, &[], pointer, true, true);
         assert!(tall.clips[0].sides.iter().all(|s| s.circle().is_some()));
         let tight = FadeHandles::build(
             view,
@@ -1082,6 +1090,7 @@ mod tests {
             &resolved,
             &[],
             Some(egui::pos2(5.0, 12.0)),
+            true,
             true,
         );
         let c = &tight.clips[0];

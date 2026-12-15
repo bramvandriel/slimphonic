@@ -466,9 +466,17 @@ impl SlimphonicApp {
             snap,
         );
         // A moved clip lands on top of what it now overlaps (a cross-track move already
-        // pushed it last); it joins the move's undo step.
+        // pushed it last); it joins the move's undo step. On its own track's open layer rows
+        // a move changes only its place in time, never which clip is heard (rule 14).
+        let in_place = source_idx == target_idx
+            && self
+                .tracks
+                .get(target_idx)
+                .is_some_and(|t| t.view.layers_unfolded());
         if let Some(list) = self.sample_instances_mut(&LaneOwner::Track(target_idx)) {
-            raise_to_top(list, instance_id);
+            if !in_place {
+                raise_to_top(list, instance_id);
+            }
         }
     }
 

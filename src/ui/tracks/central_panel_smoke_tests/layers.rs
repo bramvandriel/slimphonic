@@ -279,3 +279,176 @@ fn the_triangle_folds_layers_without_an_undo_step() {
     }
     let _ = std::fs::remove_file(path);
 }
+
+/// `layered()` with its Samples track (index 2) unfolded and a third clip at beat 6: the clips
+/// are `sample_instances[0]` (1..3, row 1), `[1]` (0.5..2.5, row 0) and `[2]` (6.., row 0).
+fn unfolded() -> (SlimphonicApp, egui::Context, std::path::PathBuf) {
+    let (mut app, ctx, path) = layered();
+    app.create_sample_instance(2, &path, 6.0);
+    app.toggle_layers(app.tracks[2].id);
+    app.refresh_track_layout();
+    (app, ctx, path)
+}
+
+/// A point on layer row `k` of track 2, `y` points from its top, at `beat` plus `nudge` points.
+fn on_row(app: &mut SlimphonicApp, ctx: &egui::Context, k: usize, beat: f32, y: f32) -> egui::Pos2 {
+    let lane = layout_at(app, ctx, 1200.0).rows[2].1;
+    let c = &app.tracks_view.track_layout_config;
+    let top = lane.bottom() + c.track_spacing + k as f32 * (c.standard_height + c.track_spacing);
+    egui::pos2(view_of(app).beat_to_x(lane, beat), top + y)
+}
+
+/// What the gestures change of a clip: start, trim, the fade-in's length and tension.
+fn clip_key(app: &SlimphonicApp, i: usize) -> [f32; 4] {
+    let c = &app.tracks[2].sample_instances[i];
+    let (secs, tension) = (c.fade_in.manual_secs, c.fade_in.tension);
+    [
+        c.start_beat,
+        c.trim_start,
+        secs.unwrap_or(-1.0),
+        tension.unwrap_or(-1.0),
+    ]
+}
+
+#[test]
+fn a_clip_on_a_layer_row_moves_crops_and_fades_like_a_lone_clip() {
+    let (mut app, ctx, path) = unfolded();
+    app.tracks[2].sample_instances[1].fade_in.manual_secs = Some(0.5);
+    let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+    let foot = 0.5 + 0.5 * app.tempo_bpm / 60.0;
+    // The clip [0] lies on row 1 under [1], which a folded lane would cover; [1] is on row 0.
+    // (gesture, clip, the field it changes, from beat, nudge and y in points, beats moved, dy)
+    let table = [
+        ("a body drag moves", 0, 0, 2.5, 0.0, mid, 1.0, 0.0),
+        ("an edge drag crops", 0, 1, 1.0, 1.5, mid, 0.5, 0.0),
+        ("the length dot", 1, 2, foot, 2.0, 5.0, 0.4, 0.0),
+        (
+            "the curve circle",
+            1,
+            3,
+            (0.5 + foot) / 2.0,
+            0.0,
+            mid,
+            0.0,
+            20.0,
+        ),
+    ];
+    for (case, clip, field, beat, nudge, y, beats, dy) in table {
+        let (row, other) = (1 - clip, 1 - clip); // each clip's row is the other's index
+        let from = on_row(&mut app, &ctx, row, beat, y) + egui::vec2(nudge, 0.0);
+        let to = on_row(&mut app, &ctx, row, beat + beats, y) + egui::vec2(nudge, dy);
+        let (before, others) = (clip_key(&app, clip), clip_key(&app, other));
+        let steps = app.undo.undo_stack.len();
+        drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+        assert_ne!(clip_key(&app, clip)[field], before[field], "{case}");
+        assert_eq!(clip_key(&app, other), others, "{case}: only that clip");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "{case}: one step");
+        app.undo();
+        assert_eq!(clip_key(&app, clip), before, "{case}: undone");
+        app.refresh_track_layout();
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_move_on_a_layer_row_keeps_what_is_heard() {
+    let (mut app, ctx, path) = unfolded();
+    let order = |app: &SlimphonicApp| -> Vec<u64> {
+        app.tracks[2]
+            .sample_instances
+            .iter()
+            .map(|c| c.id)
+            .collect()
+    };
+    let before = order(&app);
+    let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+    let row_drag = |app: &mut SlimphonicApp, k, beat, by| {
+        let (from, to) = (
+            on_row(app, &ctx, k, beat, mid),
+            on_row(app, &ctx, k, beat + by, mid),
+        );
+        drag_with(app, &ctx, from, to, egui::Modifiers::NONE);
+    };
+    let start = |app: &SlimphonicApp| {
+        let clips = &app.tracks[2].sample_instances;
+        clips.iter().find(|c| c.id == before[0]).unwrap().start_beat
+    };
+    row_drag(&mut app, 1, 2.5, 1.0);
+    assert_eq!(start(&app), 2.0, "moved");
+    assert_eq!(order(&app), before, "one clip");
+    // A set of the first two, dragged by the clip on row 1 (now 2..4); the third is left.
+    let spots = [(0, 1.0), (1, 3.0)].map(|(k, beat)| on_row(&mut app, &ctx, k, beat, mid));
+    select_placements(&mut app, &ctx, &spots, egui::Modifiers::COMMAND);
+    row_drag(&mut app, 1, 3.0, 1.0);
+    assert_eq!(start(&app), 3.0, "the set moved");
+    assert_eq!(order(&app), before, "a set");
+    // Folded, the same move brings the clip to the end.
+    app.clip_selection.clear();
+    app.toggle_layers(app.tracks[2].id);
+    app.refresh_track_layout();
+    let (view, probe) = (view_of(&app), layout_at(&mut app, &ctx, 1200.0));
+    let (from, to) = (
+        lane_point(&view, &probe, 2, 4.5),
+        lane_point(&view, &probe, 2, 5.5),
+    );
+    drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+    assert_eq!(order(&app).last(), Some(&before[0]), "folded");
+    let _ = std::fs::remove_file(path);
+}
+
+/// Where two clips overlap in time, a press on a row finds only that row's clips.
+#[test]
+fn a_press_on_a_row_never_takes_another_rows_clip() {
+    let (mut app, ctx, path) = unfolded();
+    let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+    let (low, high) = (
+        app.tracks[2].sample_instances[0].id,
+        app.tracks[2].sample_instances[1].id,
+    );
+    let selected = |app: &SlimphonicApp| -> Vec<u64> {
+        app.clip_selection.iter().map(|s| s.instance_id).collect()
+    };
+    // Row 0's clip is drawn at beat 0.7, row 1's is not there yet.
+    let pos = on_row(&mut app, &ctx, 0, 0.7, mid);
+    click(&mut app, &ctx, pos);
+    assert_eq!(selected(&app), [high]);
+    let pos = on_row(&mut app, &ctx, 1, 0.7, mid);
+    click(&mut app, &ctx, pos);
+    assert!(selected(&app).is_empty(), "row 1 has no clip there");
+    // Both are in time at beat 1.8: each row takes its own.
+    for (k, id) in [(1, low), (0, high)] {
+        let pos = on_row(&mut app, &ctx, k, 1.8, mid);
+        click(&mut app, &ctx, pos);
+        assert_eq!(selected(&app), [id], "row {k}");
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn the_unfolded_lane_and_a_rows_empty_space_take_no_clip_and_no_stamp() {
+    let (mut app, ctx, path) = unfolded();
+    let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+    // Pick a clip up on the cursor: a click on it loads it.
+    let pos = on_row(&mut app, &ctx, 0, 2.0, mid);
+    click(&mut app, &ctx, pos);
+    assert!(app.loaded_clip.is_some() && app.clip_selection.iter().next().is_some());
+    let count = |app: &SlimphonicApp| app.tracks[2].sample_instances.len();
+    let before = count(&app);
+    let pos = on_row(&mut app, &ctx, 1, 0.7, mid);
+    click(&mut app, &ctx, pos);
+    assert_eq!(count(&app), before, "no stamp on a row");
+    assert!(
+        app.clip_selection.iter().next().is_none(),
+        "selection cleared"
+    );
+    app.tracks_view.tool = crate::ui::widgets::EditTool::Paint;
+    let start = on_row(&mut app, &ctx, 1, 0.1, mid);
+    drag_with(&mut app, &ctx, start, pos, egui::Modifiers::NONE);
+    assert_eq!(count(&app), before, "no Paint stamp on a row");
+    // The same click on the empty lane above the rows stamps.
+    app.tracks_view.tool = crate::ui::widgets::EditTool::Edit;
+    let (view, probe) = (view_of(&app), layout_at(&mut app, &ctx, 1200.0));
+    click(&mut app, &ctx, lane_point(&view, &probe, 2, 10.0));
+    assert_eq!(count(&app), before + 1, "stamped on the lane");
+    let _ = std::fs::remove_file(path);
+}

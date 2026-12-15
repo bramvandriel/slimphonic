@@ -164,15 +164,11 @@ pub(super) fn sample_clip_at<'a>(
     lane: egui::Rect,
     pos: egui::Pos2,
 ) -> Option<&'a crate::SampleClipInstance> {
-    instances
-        .iter()
-        .rev()
-        .filter(|inst| inst.plays)
-        .find(|inst| {
-            let rect = instance_box(inst, library, map, view, lane);
-            rect.x_range().contains(pos.x)
-                && region(resolved, inst.id, view, lane, rect).is_none_or(|r| r.sees(pos))
-        })
+    instances.iter().rev().find(|inst| {
+        let rect = instance_box(inst, library, map, view, lane);
+        rect.x_range().contains(pos.x)
+            && region(resolved, inst.id, view, lane, rect).is_none_or(|r| r.sees(pos))
+    })
 }
 
 impl Region {

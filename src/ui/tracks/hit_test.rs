@@ -145,6 +145,8 @@ pub(super) fn finish_box_select(
                 .collect();
             let with_row =
                 tempo_row.is_some_and(|r| r.top() < rect.bottom() && r.bottom() > rect.top());
+            // By beats, whichever layer rows the box crossed; a folded track also takes the
+            // silent and buried clips its lane does not draw (accepted, rule 21).
             actions.box_select = Some(super::actions::BoxSelection {
                 track_ids: ids,
                 with_row,

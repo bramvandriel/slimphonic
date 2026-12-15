@@ -57,10 +57,7 @@ pub(super) fn draw_segment_rows(
         );
         row.row_height = lane_part.height();
         // Unfolded layers: the lane above the rows is empty, every clip is on its row.
-        row.lane_clips = if layout.state != HeightState::Collapsed
-            && track.view.layers_open
-            && !track.view.layer_rows.is_empty()
-        {
+        row.lane_clips = if layout.state != HeightState::Collapsed && track.view.layers_unfolded() {
             LaneClips::Empty
         } else {
             LaneClips::Heard
@@ -81,7 +78,7 @@ pub(super) fn draw_segment_rows(
             } else {
                 row::draw_row_background(ui, i, track, rect, click, row);
                 let lane_rect = row::draw_row_content(ui, i, track, lane_part, row);
-                row::draw_layer_rows(ui, track, lane_part, row);
+                row::draw_layer_rows(ui, i, track, lane_part, row);
                 #[cfg(test)]
                 out.drawn.push((rect, lane_rect));
                 row::draw_row_drop_targets(ui, i, track, rect, lane_rect, row);

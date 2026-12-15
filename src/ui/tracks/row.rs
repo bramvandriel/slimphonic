@@ -65,7 +65,7 @@ impl RowCtx<'_> {
     }
 
     /// The selected placements on this track, of every kind.
-    fn selected_on(&self, track_id: u64) -> Vec<(ClipKind, u64)> {
+    pub(super) fn selected_on(&self, track_id: u64) -> Vec<(ClipKind, u64)> {
         self.selected_instance
             .iter()
             .filter(|sel| sel.track_id() == Some(track_id))
@@ -329,17 +329,46 @@ fn layer_row_rect(row: &RowCtx<'_>, lane_part: egui::Rect, k: usize, height: f32
     egui::Rect::from_x_y_ranges(row.header_split_x..=lane_part.right(), top..=top + height)
 }
 
-/// Under a track's lane part, one row per layer. Folded, a thin line: that row's clips as
-/// plain boxes, dark, and lit where each is heard. Unfolded, a standard row drawn as a lane
-/// whose clips are all dark and lit where heard. They take no presses: a press there is the
-/// track row's (accepted; a row's own presses are the next unit's).
-pub(super) fn draw_layer_rows(
-    ui: &egui::Ui,
+/// The unfolded layer rows of a track under its lane part: `(k, rect)`, none while folded.
+fn open_layer_rows(
     track: &Track,
     lane_part: egui::Rect,
     row: &RowCtx<'_>,
+) -> Vec<(usize, egui::Rect)> {
+    let rows = track.view.layer_rows.iter().map(|&(_, k)| k + 1).max();
+    (0..rows.unwrap_or(0))
+        .filter(|_| track.view.layers_open)
+        .map(|k| {
+            let height = row.layout_config.standard_height;
+            (k, layer_row_rect(row, lane_part, k, height))
+        })
+        .collect()
+}
+
+/// Under a track's lane part, one row per layer. Unfolded, each is the lane's own drawing and
+/// gestures over that row's clips (`LaneClips::Layer`), its own widget so a press there never
+/// reaches the track row behind. Folded, a thin line, painter only: that row's clips as plain
+/// boxes, dark, and lit where each is heard; a press there is the track row's (accepted).
+pub(super) fn draw_layer_rows(
+    ui: &mut egui::Ui,
+    i: usize,
+    track: &mut Track,
+    lane_part: egui::Rect,
+    row: &mut RowCtx<'_>,
 ) {
     if track.view.layer_rows.is_empty() {
+        return;
+    }
+    if track.view.layers_open {
+        let (mode, height) = (row.lane_clips, row.row_height);
+        for (k, rect) in open_layer_rows(track, lane_part, row) {
+            (row.lane_clips, row.row_height) = (LaneClips::Layer(k), rect.height());
+            let builder = egui::UiBuilder::new()
+                .id_salt(("layer_row", k))
+                .max_rect(rect);
+            ui.scope_builder(builder, |ui| draw_track_lane(ui, i, track, row));
+        }
+        (row.lane_clips, row.row_height) = (mode, height);
         return;
     }
     let resolved = crate::clip_mix::resolve_track(
@@ -349,14 +378,6 @@ pub(super) fn draw_layer_rows(
         row.mix_rate,
         row.declick_clip_edges,
     );
-    if track.view.layers_open {
-        let rows = track.view.layer_rows.iter().map(|&(_, k)| k + 1).max();
-        for k in 0..rows.unwrap_or(0) {
-            let rect = layer_row_rect(row, lane_part, k, row.layout_config.standard_height);
-            draw_layer_row(ui, track, rect, LaneClips::Layer(k), &resolved, row);
-        }
-        return;
-    }
     let height = row.layout_config.collapsed_height;
     let painter = ui.painter().with_clip_rect(egui::Rect::from_x_y_ranges(
         row.header_split_x..=lane_part.right(),
@@ -402,55 +423,6 @@ pub(super) fn draw_layer_rows(
             }
         }
     }
-}
-
-/// One unfolded layer row: the lane's own drawing over only that row's clips (`mode`), against
-/// the whole track's `resolved` list so the handovers keep their shape.
-fn draw_layer_row(
-    ui: &egui::Ui,
-    track: &Track,
-    rect: egui::Rect,
-    mode: LaneClips,
-    resolved: &[crate::clip_mix::ResolvedClip],
-    row: &RowCtx<'_>,
-) {
-    super::lane_draw::draw_lane(
-        ui.painter(),
-        rect,
-        row.meter,
-        row.total_bars.ceil() as u32,
-        row.grid_division,
-        row.view,
-        row.overlays,
-        row.playhead_beats,
-        row.playing,
-        &[],
-        row.libs.midi,
-        &super::lane_draw::SampleClips {
-            instances: &lane_sample_clips(track, mode),
-            library: row.libs.sample,
-            map: &row.libs.map,
-            resolved,
-            fade_handles: &FadeHandles::default(),
-            selected: &row.selected_on(track.id),
-            track_bg_color: track_color(track),
-            show_content: crate::track_layout::shows_clip_content(
-                rect.height(),
-                &row.layout_config,
-            ),
-            provisional: row.provisional_clips,
-            renders: row.clip_renders,
-            mix_rate: row.mix_rate,
-            waiting: row.libs.waiting,
-            pointer_pos: row.pointer_pos,
-            on_row: true,
-        },
-        &[],
-        row.libs.automation,
-        row.visual(track.id).tinted(),
-        row.visuals,
-        track.is_frozen(),
-    );
 }
 
 /// A Collapsed row's click band (plan 2.5), `click_rect`, taller than its
@@ -643,28 +615,11 @@ fn draw_lane_contents(
         }) if *source == LaneOwner::Track(i) => Some(*instance_id),
         _ => None,
     };
-    let lane_sample_instances: std::borrow::Cow<[SampleClipInstance]> = match dragging_this_sample {
-        _ if row.lane_clips == super::lane_gestures::LaneClips::Empty => {
-            std::borrow::Cow::Borrowed(&[])
-        }
-        Some(hide_id) => std::borrow::Cow::Owned(
-            track
-                .sample_instances
-                .iter()
-                .filter(|inst| inst.id != hide_id && !hidden(ClipKind::Sample, inst.id))
-                .cloned()
-                .collect(),
-        ),
-        None if !set_members.is_empty() => std::borrow::Cow::Owned(
-            track
-                .sample_instances
-                .iter()
-                .filter(|inst| !hidden(ClipKind::Sample, inst.id))
-                .cloned()
-                .collect(),
-        ),
-        None => std::borrow::Cow::Borrowed(&track.sample_instances),
-    };
+    // This lane part's own clips (a dragged one hidden in its old spot).
+    let mut lane_sample_instances = lane_sample_clips(track, row.lane_clips);
+    lane_sample_instances
+        .retain(|inst| Some(inst.id) != dragging_this_sample && !hidden(ClipKind::Sample, inst.id));
+    let on_row = row.lane_clips.on_row();
     let dragging_this_automation = match row.dragging.as_ref() {
         Some(DragPayload::Instance {
             kind: ClipKind::Automation,
@@ -695,22 +650,28 @@ fn draw_lane_contents(
             None => std::borrow::Cow::Borrowed(&track.automation_instances),
         };
     let selected_here = row.selected_on(track.id);
-    let resolved_clips = crate::clip_mix::resolve_track(
-        &lane_sample_instances,
-        row.libs.sample,
-        &row.libs.map,
-        row.mix_rate,
-        row.declick_clip_edges,
-    );
+    // A row resolves the whole track (a row's subset would lose the handover fades).
+    let resolved_clips = if on_row {
+        resolved_clips(track, row)
+    } else {
+        crate::clip_mix::resolve_track(
+            &lane_sample_instances,
+            row.libs.sample,
+            &row.libs.map,
+            row.mix_rate,
+            row.declick_clip_edges,
+        )
+    };
     let mut fade_handles = FadeHandles::build(
         row.view,
         lane_rect,
-        &resolved_clips,
+        &handled_clips(track, row, resolved_clips.clone()),
         &selected_here,
         row.pointer_pos,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
             && !track.is_frozen()
             && !row.lane_held(track.id),
+        !on_row,
     );
     fade_handles.gain_active = gain_active;
     // A running Groovebox Play silences the placed clips of every lane whose whole MIDI
@@ -759,7 +720,7 @@ fn draw_lane_contents(
             mix_rate: row.mix_rate,
             waiting: row.libs.waiting,
             pointer_pos: row.pointer_pos,
-            on_row: false,
+            on_row,
         },
         &lane_automation_instances,
         row.libs.automation,
@@ -794,7 +755,8 @@ fn draw_lane_contents(
         let len = crate::app_groovebox_play::pattern_beats(groovebox);
         draw_groovebox_ghost(ui, row.view, lane_rect, anchor, len, track_color(track));
     }
-    if let Some((_, delta)) = row.set_drag {
+    // The shadows and the take are the lane's, not a row's.
+    if let Some((_, delta)) = row.set_drag.filter(|_| !on_row) {
         for (kind, id) in &set_members {
             if let Some((start, len)) = row.libs.span(track, *kind, *id) {
                 draw_landing_preview(ui, row.view, lane_rect, start + delta, len);
@@ -803,11 +765,15 @@ fn draw_lane_contents(
     }
     // Where F2 / Ctrl+R's clip rename popup goes for the selected
     // placement.
-    if let Some(sel) = row
-        .selected_instance
-        .focus()
-        .filter(|sel| sel.track_id() == Some(track.id))
-    {
+    // On an unfolded track that is the selected clip's row.
+    if let Some(sel) = row.selected_instance.focus().filter(|sel| {
+        sel.track_id() == Some(track.id)
+            && match row.lane_clips {
+                LaneClips::Heard => true,
+                LaneClips::Empty => false,
+                LaneClips::Layer(k) => track.view.layer_rows.contains(&(sel.instance_id, k)),
+            }
+    }) {
         row.actions.selected_clip_rect =
             placement_screen_rect(row, track, sel.kind, sel.instance_id, lane_rect);
     }
@@ -819,7 +785,7 @@ fn draw_lane_contents(
     // 20260919.WaveformLodAndInlineAutomation.md`
     // Part A) -- the same column drawing a placed
     // sample clip's stored overview uses.
-    if let Some(take) = row.active_takes.get(&track.id) {
+    if let Some(take) = row.active_takes.get(&track.id).filter(|_| !on_row) {
         // A looped take shows the pass being recorded; the waveform skips the passes before it.
         let (start_beat, pass_frame, frames) = take.box_span(take.writer.frames_written());
         let start = f64::from(start_beat);
@@ -864,7 +830,7 @@ fn draw_lane_contents(
         );
         crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
-    if let Some(take) = row.midi_takes.get(&track.id) {
+    if let Some(take) = row.midi_takes.get(&track.id).filter(|_| !on_row) {
         let end = midi_take_end_beat(take, row.playhead_beats);
         let rect = take_box_rect(row.view, lane_rect, take.start_bar_beat, end);
         let painter = ui.painter().with_clip_rect(lane_rect);
@@ -1127,11 +1093,19 @@ pub(super) fn draw_row_drop_targets(
     }
     // The refused drop still goes through, for the status line that says why.
     if (target.is_some() || refused_effect) && row.pointer_released {
-        // The whole row takes the drop; only a point on the lane itself is "onto a clip".
-        let over = (track.kind.supports_sample_clips() && lane_rect.contains(pos))
-            .then(|| super::lane_gestures::lane_hit(track, row, lane_rect, pos))
+        // The whole row takes the drop; only a point on the lane or on a layer row is "onto a
+        // clip", the one drawn on the row under the pointer.
+        let own = (row.lane_clips, lane_rect);
+        let (mode, part) = open_layer_rows(track, lane_rect, row)
+            .into_iter()
+            .find(|(_, rect)| rect.contains(pos))
+            .map_or(own, |(k, rect)| (LaneClips::Layer(k), rect));
+        row.lane_clips = mode;
+        let over = (track.kind.supports_sample_clips() && part.contains(pos))
+            .then(|| super::lane_gestures::lane_hit(track, row, part, pos))
             .flatten()
             .map(|(id, _)| id);
+        row.lane_clips = own.0;
         row.actions.drop_target = Some((i, lane_rect, over));
     }
     // A MIDI file let go over a row that takes no MIDI clips says why

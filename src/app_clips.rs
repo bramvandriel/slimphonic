@@ -1503,7 +1503,11 @@ impl SlimphonicApp {
             self.with_placement_mut(owner, sel.kind, sel.instance_id, |p| {
                 p.start_beat = (placement.start_beat + delta).max(0.0)
             });
+            // Not on open layer rows: a move there keeps what is heard (rule 14).
             if let (ClipKind::Sample, LaneOwner::Track(idx)) = (sel.kind, owner) {
+                if self.tracks[*idx].view.layers_unfolded() {
+                    continue;
+                }
                 crate::app_samples::raise_to_top(
                     &mut self.tracks[*idx].sample_instances,
                     sel.instance_id,
