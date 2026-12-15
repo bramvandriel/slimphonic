@@ -84,7 +84,7 @@ fn a_clips_region_per_case() {
         (
             "a handover narrower than 3 px is a straight edge",
             vec![(0.0, 8.0, 99.0, None), (7.95, 4.0, 99.0, None)],
-            vec![(1, 7.97, Want::Whole)],
+            vec![(1, 7.97, Want::Whole), (0, 7.97, Want::Nothing)],
         ),
         (
             "a box cropped past its sample keeps its tail where nothing else plays",
@@ -153,7 +153,7 @@ fn the_waveform_columns_stay_inside_their_ranges() {
         .collect();
     assert!(!bars.is_empty());
     for bar in bars {
-        let (top, floor) = region.range_at(bar.left()).expect("a bar only where seen");
+        let (top, floor) = region.inner_at(bar.left()).expect("a bar only where seen");
         assert!(
             bar.top() >= top - 0.01 && bar.bottom() <= floor + 0.01,
             "{bar:?}"

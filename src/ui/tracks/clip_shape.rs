@@ -12,6 +12,9 @@ pub(super) struct Region {
     cols: Vec<Option<(f32, f32)>>,
     box_top: f32,
     box_bottom: f32,
+    /// The box runs on past the lane's left or right edge: no side is drawn there.
+    cut_left: bool,
+    cut_right: bool,
 }
 
 /// A clip's own level from its two fades (no declick, no gain), `beat` inside its audible span.
@@ -101,6 +104,8 @@ pub(super) fn region(
         cols,
         box_top: top,
         box_bottom: bottom,
+        cut_left: clip_rect.left() < lane.left(),
+        cut_right: clip_rect.right() > lane.right(),
     })
 }
 
@@ -184,18 +189,25 @@ impl Region {
                         floor - shift(k, &|j| run[j].1)
                     }
                 };
-                let last = run.len() - 1;
-                let (left, right) = (x + 0.5, x + run.len() as f32 - 0.5);
-                let mut points = vec![egui::pos2(left, top_y(0))];
-                points.extend((0..run.len()).map(|k| egui::pos2(x + k as f32 + 0.5, top_y(k))));
-                points.push(egui::pos2(right, top_y(last)));
-                points.push(egui::pos2(right, floor_y(last)));
-                points.extend(
-                    (0..run.len())
-                        .rev()
-                        .map(|k| egui::pos2(x + k as f32 + 0.5, floor_y(k))),
-                );
-                points.push(egui::pos2(left, floor_y(0)));
+                // A column's point is its middle; the loop's closing segments are the sides.
+                // Where the box runs on past the lane, the end column's point lies outside the
+                // lane's clip, so no side shows there (a plain box has none either).
+                let end = self.x0 + self.cols.len() as f32;
+                let col_x = |k: usize| {
+                    let at = x + k as f32;
+                    if self.cut_left && k == 0 && x == self.x0 {
+                        at - 1.0
+                    } else if self.cut_right && at + 1.0 >= end {
+                        at + 2.0
+                    } else {
+                        at + 0.5
+                    }
+                };
+                let columns = 0..run.len();
+                let mut points: Vec<egui::Pos2> = (columns.clone())
+                    .map(|k| egui::pos2(col_x(k), top_y(k)))
+                    .collect();
+                points.extend(columns.rev().map(|k| egui::pos2(col_x(k), floor_y(k))));
                 points
             })
             .collect()

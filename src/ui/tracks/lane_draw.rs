@@ -518,8 +518,15 @@ pub(super) fn draw_sample_clips(
             Some(region) => {
                 let mut mesh = egui::Mesh::default();
                 for (x, run) in region.runs() {
-                    for (k, &(top, floor)) in run.iter().enumerate() {
+                    for k in 0..run.len() {
                         let left = x + k as f32;
+                        // Not into a border's 1 px gap, which stays the lane's.
+                        let Some((top, floor)) = region
+                            .inner_at(left + 0.5)
+                            .filter(|(top, floor)| floor > top)
+                        else {
+                            continue;
+                        };
                         let right = (left + 1.0).min(clip_rect.right());
                         mesh.add_colored_rect(
                             egui::Rect::from_min_max(
