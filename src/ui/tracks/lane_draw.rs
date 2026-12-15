@@ -473,12 +473,8 @@ pub(super) fn draw_sample_clips(
     // later would otherwise paint its fill over the curves of one below.
     let mut curve_clips: Vec<(egui::Rect, usize, Option<clip_shape::Region>)> = Vec::new();
     for inst in sample_instances {
-        let x0 = view.beat_to_x(rect, inst.start_beat);
-        let x1 = view.beat_to_x(
-            rect,
-            inst.start_beat + inst.length_beats(sample_library, map),
-        );
-        if x1 <= rect.left() || x0 >= rect.right() {
+        let clip_rect = clip_shape::instance_box(inst, sample_library, map, view, rect);
+        if clip_rect.right() <= rect.left() || clip_rect.left() >= rect.right() {
             continue;
         }
         let lib_clip = sample_library.iter().find(|c| c.id == inst.sample_id);
@@ -492,7 +488,6 @@ pub(super) fn draw_sample_clips(
         let border = lib_clip
             .map(|c| c.color())
             .unwrap_or_else(|| name_color::color_for_name(name));
-        let clip_rect = clip_box(rect, x0, x1);
         let resolved_index = resolved_clips.iter().position(|r| r.id == inst.id);
         let resolved = resolved_index.map(|i| &resolved_clips[i]);
         // A clip a clip above plays over entirely is not drawn; selected, it draws whole.

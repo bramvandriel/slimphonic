@@ -173,7 +173,7 @@ pub(crate) fn draw_sections_lane(ui: &mut egui::Ui, v: &SectionsView<'_>) -> Vec
             v.view,
             v.lane,
             v.grid.division,
-            on_beat,
+            |pos| on_beat(v.view.x_to_beat(v.lane, pos.x)),
         );
         let hit = response.interact_pointer_pos().and_then(under);
         match hit.and_then(|id| v.sections.iter().find(|s| s.id == id)) {

@@ -109,6 +109,44 @@ pub(super) fn region(
     })
 }
 
+/// The screen box of sample placement `inst` on `lane`, as drawn.
+pub(super) fn instance_box(
+    inst: &crate::SampleClipInstance,
+    library: &[crate::SampleLibraryClip],
+    map: &crate::tempo_map::TempoMap,
+    view: TimelineView,
+    lane: egui::Rect,
+) -> egui::Rect {
+    let end = inst.start_beat + inst.length_beats(library, map);
+    super::clip_box(
+        lane,
+        view.beat_to_x(lane, inst.start_beat),
+        view.beat_to_x(lane, end),
+    )
+}
+
+/// The topmost clip (later in `instances` is on top) drawn at `pos`: one whose region is the
+/// whole box (`None`: a stub, a clip the resolver left out, a bare tail) is hit anywhere in its
+/// box, one with an empty region (a clip another covers completely) never.
+pub(super) fn sample_clip_at<'a>(
+    instances: &'a [crate::SampleClipInstance],
+    library: &[crate::SampleLibraryClip],
+    map: &crate::tempo_map::TempoMap,
+    resolved: &[ResolvedClip],
+    view: TimelineView,
+    lane: egui::Rect,
+    pos: egui::Pos2,
+) -> Option<&'a crate::SampleClipInstance> {
+    instances.iter().rev().find(|inst| {
+        let rect = instance_box(inst, library, map, view, lane);
+        rect.contains(pos)
+            && region(resolved, inst.id, view, lane, rect).is_none_or(|r| {
+                r.range_at(pos.x)
+                    .is_some_and(|(top, floor)| top <= pos.y && pos.y < floor)
+            })
+    })
+}
+
 impl Region {
     /// The y range seen at `x`.
     pub(super) fn range_at(&self, x: f32) -> Option<(f32, f32)> {

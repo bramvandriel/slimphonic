@@ -884,12 +884,12 @@ pub(super) fn draw_landing_preview(
 pub(super) fn draw_row_drop_targets(
     ui: &mut egui::Ui,
     i: usize,
-    track_kind: crate::TrackKind,
-    track_id: u64,
+    track: &Track,
     row_rect: egui::Rect,
     lane_rect: egui::Rect,
     row: &mut RowCtx<'_>,
 ) {
+    let (track_kind, track_id) = (track.kind, track.id);
     let Some(pos) = row.pointer_pos else {
         return;
     };
@@ -986,7 +986,11 @@ pub(super) fn draw_row_drop_targets(
     }
     // The refused drop still goes through, for the status line that says why.
     if (target.is_some() || refused_effect) && row.pointer_released {
-        row.actions.drop_target = Some((i, lane_rect));
+        let over = (track.kind.supports_sample_clips())
+            .then(|| super::lane_gestures::lane_hit(track, row, lane_rect, pos))
+            .flatten()
+            .map(|(id, _)| id);
+        row.actions.drop_target = Some((i, lane_rect, over));
     }
     // A MIDI file let go over a row that takes no MIDI clips says why
     // (other refused clips just don't land).

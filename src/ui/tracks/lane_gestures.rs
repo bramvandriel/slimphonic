@@ -37,6 +37,68 @@ impl LaneIds {
     }
 }
 
+/// The placement of `track`'s lane drawn at `pos` (the topmost, and on a sample lane the one
+/// whose region holds `pos`: above a border's curve the clip below), as `(instance id, the
+/// library clip it places)`. The one answer for a click, the menu, rename, the eraser, Listen
+/// and a drop.
+pub(super) fn lane_hit(
+    track: &Track,
+    row: &RowCtx<'_>,
+    lane_rect: egui::Rect,
+    pos: egui::Pos2,
+) -> Option<(u64, ClipRef)> {
+    let kind = track.lane_clip_kind();
+    if kind != ClipKind::Sample {
+        return row
+            .libs
+            .hit(track, kind, row.view.x_to_beat(lane_rect, pos.x));
+    }
+    let inst = drawn_sample_clip(track, row, lane_rect, pos)?;
+    Some((inst.id, ClipRef::Sample(inst.sample_id)))
+}
+
+/// The sample clip of `track` drawn at `pos`, if any.
+fn drawn_sample_clip<'a>(
+    track: &'a Track,
+    row: &RowCtx<'_>,
+    lane_rect: egui::Rect,
+    pos: egui::Pos2,
+) -> Option<&'a SampleClipInstance> {
+    clip_shape::sample_clip_at(
+        &track.sample_instances,
+        row.libs.sample,
+        &row.libs.map,
+        &resolved_clips(track, row),
+        row.view,
+        lane_rect,
+        pos,
+    )
+}
+
+/// The sample clips an edge or a press at `pos` may grab: only the one drawn there, or on the
+/// empty lane all of them, so a free edge is still grabbed from just outside it.
+fn sample_grab_candidates<'a>(
+    track: &'a Track,
+    row: &RowCtx<'_>,
+    lane_rect: egui::Rect,
+    pos: egui::Pos2,
+) -> &'a [SampleClipInstance] {
+    match drawn_sample_clip(track, row, lane_rect, pos) {
+        Some(owner) => std::slice::from_ref(owner),
+        None => &track.sample_instances,
+    }
+}
+
+fn resolved_clips(track: &Track, row: &RowCtx<'_>) -> Vec<crate::clip_mix::ResolvedClip> {
+    crate::clip_mix::resolve_track(
+        &track.sample_instances,
+        row.libs.sample,
+        &row.libs.map,
+        row.mix_rate,
+        row.declick_clip_edges,
+    )
+}
+
 /// The fade handles of `track`'s sample clips that show with the pointer at `pointer`.
 /// One builder for the press, the clicks, the cursor and the painting, so they agree.
 fn track_fade_handles(
@@ -48,13 +110,7 @@ fn track_fade_handles(
     if track.lane_clip_kind() != ClipKind::Sample {
         return (FadeHandles::default(), Vec::new());
     }
-    let resolved = crate::clip_mix::resolve_track(
-        &track.sample_instances,
-        row.libs.sample,
-        &row.libs.map,
-        row.mix_rate,
-        row.declick_clip_edges,
-    );
+    let resolved = resolved_clips(track, row);
     let selected: Vec<(ClipKind, u64)> = row
         .selected_instance
         .iter()
@@ -165,7 +221,7 @@ pub(super) fn lane_hover_cursor(
                     )
                 } else if is_sample_track {
                     hit_test_edges(
-                        &track.sample_instances,
+                        sample_grab_candidates(track, row, lane_rect, pos),
                         |inst| inst.length_beats(row.libs.sample, &row.libs.map),
                         row.view,
                         lane_rect,
@@ -399,15 +455,9 @@ pub(super) fn lane_listen(
     let pointer_beat = row.view.x_to_beat(lane_rect, press.x).max(0.0);
     let beat = crate::span_edit::snap_floor(pointer_beat, row.snap_grid(), row.effective_snap);
     // A frozen track's clips are locked: it plays the song, as the empty lane does.
-    let sample = hit_test_body(&track.sample_instances, pointer_beat, |inst| {
-        inst.length_beats(row.libs.sample, &row.libs.map)
-    })
-    .map(|id| (i, ClipKind::Sample, id));
-    let midi = hit_test_body(&track.midi_instances, pointer_beat, |inst| {
-        inst.effective_length(row.libs.midi, row.beats_per_bar)
-    })
-    .map(|id| (i, ClipKind::Midi, id));
-    let clip = sample.or(midi).filter(|_| !track.is_frozen());
+    let clip = lane_hit(track, row, lane_rect, press)
+        .filter(|(_, clip)| !matches!(clip, ClipRef::Automation(_)) && !track.is_frozen())
+        .map(|(id, clip)| (i, clip.kind(), id));
     row.actions.listen_press = Some(crate::app_listen::ListenPress { beat, clip });
     let x = row.view.beat_to_x(lane_rect, beat);
     crate::ui::CutLine::paint(
@@ -445,7 +495,7 @@ pub(super) fn lane_clicks(
                 row.view,
                 lane_rect,
                 row.grid_division,
-                |beat| row.libs.hit(track, lane_kind, beat).map(|(id, _)| id),
+                |pos| lane_hit(track, row, lane_rect, pos).map(|(id, _)| id),
             )
         })
     } else {
@@ -485,7 +535,10 @@ pub(super) fn lane_clicks(
         let beat = lane_response
             .interact_pointer_pos()
             .map(|pos| row.view.x_to_beat(lane_rect, pos.x));
-        match beat.and_then(|beat| row.libs.hit(track, lane_kind, beat)) {
+        let hit = lane_response
+            .interact_pointer_pos()
+            .and_then(|pos| lane_hit(track, row, lane_rect, pos));
+        match hit {
             Some((instance_id, clip)) => {
                 *row.loaded_clip = Some(LoadedClip::from_placement(
                     clip,
@@ -516,10 +569,9 @@ pub(super) fn lane_clicks(
     // the Shift+click form applies here (F2, Ctrl+R and the menu always
     // rename).
     if edits && rename_shift_click(ui, lane_response) {
-        let hit = lane_response.interact_pointer_pos().and_then(|pos| {
-            row.libs
-                .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
-        });
+        let hit = lane_response
+            .interact_pointer_pos()
+            .and_then(|pos| lane_hit(track, row, lane_rect, pos));
         if let Some((instance_id, clip)) = hit {
             if let Some(rect) = placement_screen_rect(row, track, lane_kind, instance_id, lane_rect)
             {
@@ -554,8 +606,7 @@ pub(super) fn lane_clicks(
             if handle_reset(track, lane_rect, row, pos) {
                 return MenuHit::Handled;
             }
-            let beat = row.view.x_to_beat(lane_rect, pos.x);
-            match row.libs.hit(track, lane_kind, beat) {
+            match lane_hit(track, row, lane_rect, pos) {
                 Some((instance_id, clip)) => MenuHit::Clip {
                     instance_id,
                     clip,
@@ -600,10 +651,7 @@ pub(super) fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &
         if !lane_rect.contains(pos) {
             continue;
         }
-        if let Some((instance_id, _)) =
-            row.libs
-                .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
-        {
+        if let Some((instance_id, _)) = lane_hit(track, row, lane_rect, pos) {
             row.actions.eraser_hits.push(EraserHit::Instance {
                 owner: LaneOwner::Track(i),
                 kind: lane_kind,
@@ -813,7 +861,9 @@ pub(super) fn lane_drag_start(
         // cross-track drag (copy modifier: of a fresh copy), an edge press a resize.
         let action = match lane_kind {
             ClipKind::Sample => classify_press(
-                &track.sample_instances,
+                press_pos.map_or(&track.sample_instances[..], |pos| {
+                    sample_grab_candidates(track, row, lane_rect, pos)
+                }),
                 |inst| inst.length_beats(row.libs.sample, &row.libs.map),
                 |_| None,
                 row.view,

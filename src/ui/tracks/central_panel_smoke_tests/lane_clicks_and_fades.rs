@@ -563,6 +563,21 @@ fn dragging_the_edge_still_crops() {
 }
 
 #[test]
+fn a_free_edge_is_still_grabbed_from_just_outside() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
+        let before = app.tracks[2].sample_instances[0].placement.length;
+        let (start, end) = (egui::pos2(x1 + 2.0, lane.center().y), x1 - 60.0);
+        let none = egui::Modifiers::NONE;
+        drag_with(&mut app, &ctx, start, egui::pos2(end, start.y), none);
+        assert_ne!(app.tracks[2].sample_instances[0].placement.length, before);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
 fn the_grip_needs_a_wide_enough_clip() {
     let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 60.0));
     let clip = |w: f32| egui::Rect::from_min_size(egui::pos2(50.0, 5.0), egui::vec2(w, 50.0));
@@ -1048,6 +1063,65 @@ fn a_lane_emits_a_mesh_only_where_a_clip_is_seen_in_part() {
         meshes(&mut app);
         assert!(meshes(&mut app) >= 1, "a handover");
         let _ = std::fs::remove_file(path);
+    });
+}
+
+/// A click and the press that starts a drag belong to the clip drawn at the point: above a
+/// handover's curve the clip below, under it the clip above.
+#[test]
+fn a_click_belongs_to_the_clip_drawn_there() {
+    crate::settings::with_temp_config_home(|| {
+        // (case, beat, height, upper clip runs past its sample, stub added, drawn clip's place)
+        let cases = [
+            ("above the curve", 2.25, 0.12, false, false, 0),
+            ("below the curve", 2.25, 0.9, false, false, 1),
+            ("a bare tail", 4.5, 0.5, true, false, 1),
+            ("a waiting stub", 7.0, 0.5, false, true, 2),
+        ];
+        for (case, beat, height, tail, stub, drawn) in cases {
+            // A stub is picked, never moved.
+            for drag in [false, true].into_iter().filter(|d| !(*d && stub)) {
+                let (mut app, path) = populated_app();
+                app.create_sample_instance(2, &path, 2.0).expect("placed");
+                let clips = &mut app.tracks[2].sample_instances;
+                if tail {
+                    clips[1].placement.length = crate::clip_placement::PlacementLength::Pinned(3.0);
+                }
+                if stub {
+                    let mut missing = clips[0].clone();
+                    (missing.id, missing.sample_id, missing.placement.start_beat) =
+                        (9_999, 9_999, 6.0);
+                    clips.push(missing);
+                }
+                // Zoomed in, so the handover's handles are far from the pressed points.
+                app.tracks_view.tracks_visible_bars = 2.0;
+                let ctx = crate::fonts::context();
+                let lane = layout_at(&mut app, &ctx, 1200.0).rows[2].1;
+                let x = view_of(&app).beat_to_x(lane, beat);
+                let pos = egui::pos2(x, lane.top() + height * lane.height());
+                let starts = |app: &SlimphonicApp| -> Vec<_> {
+                    (app.tracks[2].sample_instances.iter())
+                        .map(|c| (c.id, c.start_beat))
+                        .collect()
+                };
+                let before = starts(&app);
+                let hit: Vec<u64> = if drag {
+                    // A whole beat to the right (the dragged clip also comes to the top).
+                    let end = pos + egui::vec2(125.0, 0.0);
+                    drag_with(&mut app, &ctx, pos, end, egui::Modifiers::NONE);
+                    let after = starts(&app);
+                    (before.iter().filter(|b| !after.contains(b)))
+                        .map(|b| b.0)
+                        .collect()
+                } else {
+                    click(&mut app, &ctx, pos);
+                    let picked = app.clip_selection_resolved();
+                    picked.iter().map(|(_, s, _)| s.instance_id).collect()
+                };
+                assert_eq!(hit, [before[drawn].0], "{case}, drag {drag}");
+                let _ = std::fs::remove_file(path);
+            }
+        }
     });
 }
 

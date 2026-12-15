@@ -66,7 +66,7 @@ pub(super) fn draw_segment_rows(
                 let lane_rect = row::draw_row_content(ui, i, track, rect, row);
                 #[cfg(test)]
                 out.drawn.push((rect, lane_rect));
-                row::draw_row_drop_targets(ui, i, track.kind, track.id, rect, lane_rect, row);
+                row::draw_row_drop_targets(ui, i, track, rect, lane_rect, row);
                 // Last, over the lane and its clips, so a hovered button wins its gestures.
                 if row.selection.contains(track.id) {
                     // A reference row has the collapsed and the normal height only.

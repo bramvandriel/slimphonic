@@ -238,7 +238,7 @@ impl Lane<'_> {
             g.view,
             g.rect,
             g.grid.division,
-            |beat| self.body_at(beat),
+            |pos| self.body_at(g.view.x_to_beat(g.rect, pos.x)),
         );
         let Some(pos) = self
             .response

@@ -31,8 +31,8 @@ enum LaneClickTarget {
 
 /// Classifies `response`'s primary click on a clip lane. Like
 /// [`list_click`], a double-click counts only when both clicks hit the
-/// same target: the same placed clip (`hit` names the instance under a
-/// beat), or the same grid cell of empty space. egui's own
+/// same target: the same placed clip (`hit` names the instance drawn at a
+/// point), or the same grid cell of empty space. egui's own
 /// `double_clicked` is pointer-global, so a click on one clip then a
 /// quick click elsewhere opened an editor or created a clip there. `lane`
 /// names the lane, unique across lanes.
@@ -43,7 +43,7 @@ pub(crate) fn lane_click(
     view: TimelineView,
     lane_rect: egui::Rect,
     grid_division: u32,
-    hit: impl Fn(f32) -> Option<u64>,
+    hit: impl Fn(egui::Pos2) -> Option<u64>,
 ) -> ListClick {
     let Some(pos) = response
         .interact_pointer_pos()
@@ -52,7 +52,7 @@ pub(crate) fn lane_click(
         return ListClick::None;
     };
     let beat = view.x_to_beat(lane_rect, pos.x);
-    let target = match hit(beat) {
+    let target = match hit(pos) {
         Some(instance_id) => LaneClickTarget::Clip(instance_id),
         None => LaneClickTarget::EmptyCell((beat * grid_division.max(1) as f32).floor() as i64),
     };

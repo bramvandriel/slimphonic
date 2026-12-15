@@ -6,7 +6,7 @@ fn clicks(xs: &[f32]) -> Vec<ListClick> {
     let ctx = crate::fonts::context();
     let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 20.0));
     let view = TimelineView::new(1.0, 0.0, 4.0);
-    let hit = |beat: f32| (beat < 1.0).then_some(7);
+    let hit = |pos: egui::Pos2| (view.x_to_beat(lane, pos.x) < 1.0).then_some(7);
     let mut time = 0.0;
     let mut out = Vec::new();
     for &x in xs {

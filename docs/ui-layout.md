@@ -259,7 +259,7 @@ conversation, not ad hoc descriptions like "the left panel":
   two meet along that fade's curve (the upper clip under it, the clip below above it, the level the
   engine plays), with a 3 px border (each outline 1 px, 1 px between them); under a clip's body the clip
   below is not drawn, and a fade with nothing below is stroked as a curve inside its box. A box cropped
-  past its sample keeps its bare tail only where no other clip plays. A press still picks the topmost clip under the pointer; a clip another covers completely is not drawn until it is selected (a rubber band or Ctrl+A selects it; selected, it draws whole). A grip in each lower corner (`ui/tracks/stretch_grips.rs`)
+  past its sample keeps its bare tail only where no other clip plays. A press, a click and the hover belong to the clip drawn at that point (`clip_shape::sample_clip_at`, through `lane_gestures::lane_hit`: above a border's curve the clip below; a stub, a clip the resolver left out and a bare tail are hit by their whole box): select, the clip menu, rename, the eraser, the Listen press, a file dropped on a clip, the hover cursor and the start of a drag (a press with such an owner looks at its edges only; on the empty lane every clip's free edge is still grabbed from just outside); a clip another covers completely is not drawn until it is selected (a rubber band or Ctrl+A selects it; selected, it draws whole). A grip in each lower corner (`ui/tracks/stretch_grips.rs`)
   stretches the clip to a new length: the clip redraws at once, the end snaps to the grid
   while Snap is on, a readout names ratio, tempo and bars, and the drop is one
   undo step; the clip's edge still crops. The Play menu's "Declick clip edges" switch is the

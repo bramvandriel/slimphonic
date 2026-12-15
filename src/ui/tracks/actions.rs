@@ -8,16 +8,14 @@ use crate::lane_owner::LaneOwner;
 use crate::project::pieces::PieceName;
 use eframe::egui;
 
-use super::{
-    hit_test_body, AutomationPointEdit, ColorPick, EraserHit, NewTrackDrop, PickedInstrument,
-};
+use super::{AutomationPointEdit, ColorPick, EraserHit, NewTrackDrop, PickedInstrument};
 use crate::app_clips::ClipInstanceCopy;
 use crate::audio_input::{InputChannels, InputSource};
 use crate::ui::widgets::menu_dismissed;
 use crate::ui::TimelineView;
 use crate::{
     ArmState, ClipKind, ClipRef, DragPayload, HostedKind, InstrumentKind, InstrumentSlot,
-    SampleClipInstance, SlimphonicApp,
+    SlimphonicApp,
 };
 
 /// A placed clip's right-click menu (where right-click means the menu):
@@ -94,8 +92,8 @@ pub(super) struct TracksPaneActions {
     pub ruler: crate::ui::timeline::RulerOutput,
     /// The sections lane's gestures.
     pub sections: Vec<super::SectionAction>,
-    /// A drop released over a row: `(track_idx, lane rect)`.
-    pub drop_target: Option<(usize, egui::Rect)>,
+    /// A drop released over a row: `(track_idx, lane rect, the clip drawn under the pointer)`.
+    pub drop_target: Option<(usize, egui::Rect, Option<u64>)>,
     /// A `.mid` file released over a row that takes no MIDI clips.
     pub refused_midi_file_drop: Option<usize>,
     pub new_track_slot: Option<PickedInstrument>,
@@ -438,7 +436,7 @@ impl SlimphonicApp {
         }
         self.apply_ruler_output(ruler, effective_snap);
         self.apply_section_actions(sections);
-        if let Some((idx, drop_lane_rect)) = drop_target {
+        if let Some((idx, drop_lane_rect, over)) = drop_target {
             if let Some(DragPayload::EffectSlot { from, .. }) = &self.dragging {
                 // The same kind of chain on the row's track.
                 let role = from.role();
@@ -449,7 +447,10 @@ impl SlimphonicApp {
                 let beat = pointer_pos
                     .map(|p| view.x_to_beat(drop_lane_rect, p.x))
                     .unwrap_or(0.0);
-                self.drop_on_track(idx, payload, beat, effective_snap);
+                match (payload, over) {
+                    (DragPayload::Wav(path), Some(id)) => self.drop_wav_on_clip(idx, id, &path),
+                    (payload, _) => self.drop_on_track(idx, payload, beat, effective_snap),
+                }
             }
         }
         if let Some(idx) = refused_midi_file_drop {
@@ -993,6 +994,15 @@ impl SlimphonicApp {
         true
     }
 
+    /// A sample file dropped on the clip `instance_id` of track `idx` (the one drawn under the
+    /// pointer, `lane_hit`) replaces that clip's content.
+    fn drop_wav_on_clip(&mut self, idx: usize, instance_id: u64, path: &std::path::Path) {
+        if !self.refuse_lane_edit(idx) {
+            self.replace_sample_instance_content(idx, instance_id, path);
+            self.focus_track(idx);
+        }
+    }
+
     /// A drop released on track `idx`'s row; `beat` is the (unsnapped)
     /// song beat under the pointer, on the lane's timeline. A clip that lands there focuses
     /// the track (`focus_track`: a multi-selection holding it stays); a refused drop selects
@@ -1020,36 +1030,21 @@ impl SlimphonicApp {
             return;
         }
         match payload {
-            // A Sample track gets a new placed clip at the drop position,
-            // or replaces an existing clip's content if dropped on one.
+            // A Sample track gets a new placed clip at the drop position (a drop on a clip
+            // is `drop_wav_on_clip`).
             DragPayload::Wav(path) => {
-                if let Some(track) = self
-                    .tracks
-                    .get(idx)
-                    .filter(|t| t.kind.supports_sample_clips())
-                {
-                    if let Some(instance_id) = hit_test_body(
-                        &track.sample_instances,
+                if (self.tracks.get(idx)).is_some_and(|t| t.kind.supports_sample_clips()) {
+                    let snapped = crate::clip_placement::snapped_place(
                         beat,
-                        |inst: &SampleClipInstance| {
-                            inst.length_beats(&self.sample_library, &self.played_map())
-                        },
-                    ) {
-                        self.replace_sample_instance_content(idx, instance_id, &path);
+                        self.snap_grid(),
+                        effective_snap,
+                    );
+                    // A dropped clip loads the cursor, same as clicking one.
+                    if let Some(sample_id) = self.create_sample_instance(idx, &path, snapped) {
                         self.focus_track(idx);
-                    } else {
-                        let snapped = crate::clip_placement::snapped_place(
-                            beat,
-                            self.snap_grid(),
-                            effective_snap,
-                        );
-                        // A dropped clip loads the cursor, same as clicking one.
-                        if let Some(sample_id) = self.create_sample_instance(idx, &path, snapped) {
-                            self.focus_track(idx);
-                            self.loaded_clip = Some(crate::app_clips::LoadedClip::new(
-                                ClipRef::Sample(sample_id),
-                            ));
-                        }
+                        self.loaded_clip = Some(crate::app_clips::LoadedClip::new(
+                            ClipRef::Sample(sample_id),
+                        ));
                     }
                 } else if let Some(track) = self.tracks.get(idx) {
                     // `row_drop_target` never offers this; a sample belongs
