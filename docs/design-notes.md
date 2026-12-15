@@ -2086,7 +2086,9 @@ Added the same evening: a `manual-link` entry
     ignored with one warning), CP3 `7ec32613` (fade triangles, tension circle,
     envelope code shared with the LFO editor), CP4 `268bb090` (gain semicircle,
     crossfade complements, covered strip, the declick switch, right-press resets
-    and the eraser skipping handles).
+    and the eraser skipping handles). The crossfade complements and the covered
+    strip are gone since 2026-12-15 (see "Overlapping sample clips: the handover,
+    the border, layers and the mark").
   - **One curve per fade** (Bram, 2026-10-31): the S/single shapes and the
     equal-power/equal-gain laws gave way to one value per fade, `curve::sine_fade`
     (a window on one sine wave: sin at +100 %, the steepest S at +-50 %, the line at
@@ -3839,7 +3841,9 @@ do it. The interface says "takes", never "comping". The groundwork is the take t
 
 - **Takes are ordinary clips stacked on a lane; the take rows are a view of the stack.** No
   mark on a clip, no silent clips, no flatten: what sounds is what the lane's top-wins rule
-  says, so a hand-stacked clip and a recorded pass are the same thing. Logic, Bitwig, Reason
+  says, so a hand-stacked clip and a recorded pass are the same thing. (Superseded
+  2026-12-15: a clip now plays or is silent, and layers replaced the take rows; see the
+  next entry.) Logic, Bitwig, Reason
   and REAPER 7 keep a hidden comp state beside the clips, which loses sync after an edit.
 - **A looped audio recording makes one clip per pass.** With a loop range the take no longer
   stops the transport from wrapping (`schedule::no_wrap(recording, started_in_range)`, one latch
@@ -3909,6 +3913,77 @@ take's first frame still counts toward the 13 (Bram accepted, 2026-12-13), so su
 passes; a Stop in the same GUI frame as the 13th wrap leaves a few ms of pass 14 as a tail.
 
 2026-12-14: the take rows, their gestures (range pick, copy to the lane, Cut on a row, in-use spans, moving a join), the row header with the "hear this take" toggle and "Remove covered takes" were removed again (Bram: "start with a clean slate"); recording one clip per pass, the names and the Browser grouping stay. The next shape (layers, a mark per piece that plays) is planned separately. The stepped drawing of overlapping clips and its click-through pick went the same day; a lane draws overlapping clips at full height again, the top one covering the rest. A looped take is two undo steps since then: the first undo leaves the whole, unsplit recording as one clip, the second removes it.
+
+## Overlapping sample clips: the handover, the border, layers and the mark (`plans/20261214.TakesLayers.md` section 9, `plans/20261215.LayersAndMarks.md`, 2026-12-14 to 12-15)
+
+Bram's ask, after stopping the first shape of the takes ("a mess"): overlapping clips on a
+Samples track meet along the fade's shape; the track unfolds into its layers, each clip shown
+once; "we cannot postpone revealing the mark (that determines which clip is heard)". He decided
+the shape in Q&A rounds: rows derived and packed by time, lit and dark plus a signal line,
+left-click lights and right-click darkens, "No cuts, last lit wins", small animations when
+rows change, and "I want to test it before iterating further".
+
+- **One rule decides sound and picture.** `clip_mix::resolve_track_with` is the only place
+  that says what a lane plays: among the clips that play, the top of the stack is heard, with
+  a handover to the clip below. The engine, the lane's drawing, the clicks and the signal line
+  all read its result (or `clip_shape`, which is built on it). No engine code changed.
+- **The handover (K1).** Where a clip's edge lies inside a clip below, the automatic fade is
+  the overlap, at most `HANDOVER_SHARE` (25 %) of the shorter clip, always equal power; the
+  10 ms rule for a clip inside another is gone. A fade set by hand still wins. Other DAWs
+  crossfade a join in 4 ms to 500 ms: Bram listens before changing the cap.
+- **A clip is drawn where it is seen (K2a to K2b2).** `ui/tracks/clip_shape.rs` gives a clip's
+  seen region per pixel column; two clips meet along the fade's curve with a 3 px border (each
+  clip's outline, 1 px between), a handover under 3 px is a straight edge. A press, a click and
+  the hover belong to the clip drawn at the point. The border is the handle: a drag up or down
+  bends the curve; a border side has no fade dot, curve circle or stretch grip, and a clip's
+  handles exist only where it is seen. Not built: dropping the crop edge on a border side (the
+  border's curve takes that press on any lane tall enough for handles).
+- **The mark is one saved flag plus the stack (M1, M4).** `SampleClipInstance::plays`, written
+  only when false; a silent clip is not heard, covers nothing and is not on the folded lane.
+  Lighting a clip (`set_sample_heard`) sets the flag and brings it to the front, so "last lit
+  wins" is the stacking order that already existed; the clip menu's "Bring to front" went with
+  it. The schedule key and the freeze hash include the flag. A copy and a cut's halves keep
+  it; a stamp and every new clip play; Listen plays a silent clip alone. No path loses a
+  silent take: every "used" decision works from the whole sample library.
+- **Layers are derived, never stored (M2a).** A track has layers when two clips overlap (by
+  more than `ROW_EPS`) or one is silent. `clip_mix::layer_rows` packs clips by start time into
+  the fewest rows; `refresh_track_layout` is the one writer of `Track::view.layer_rows` and
+  holds them while a mouse button is down, so a row never changes under the pointer. Layer
+  rows are sub-rows inside the track's one row (`RowLayout::layers_height`), so the Mixer,
+  reorder and drop targets keep working per track. Folding is view state (no undo, not saved).
+- **Folded and unfolded (M2a, M2b).** Folded, the lane shows only what is heard and one thin
+  line per layer shows each clip dark, lit where it is heard (the outline carries it on 3 px).
+  Unfolded, the lane is empty and takes no clip gesture; each clip is drawn whole on its row,
+  dark, with the heard part drawn over it as the folded lane would draw it. The rule "a
+  covered clip, selected, draws whole" and `ResolvedClip::fully_covered` are gone.
+- **One set of gestures (M3).** The lane's own gesture functions run once per layer row,
+  restricted to the row's clips through one accessor (`lane_sample_clips`, `LaneClips`); the
+  first shape died of a second set of gestures. On a row a clip is hit by its whole box and has
+  every handle of a lone clip; a move that stays on an unfolded track keeps the stacking order;
+  a row's empty space stamps nothing.
+- **Light and dark (M4).** A plain click on a clip on a row lights it (one undo step, none when
+  it is already heard); a right press on a clip with a heard part darkens it under both
+  Controls settings, through `handle_reset`, the one place both secondary paths ask; a dark
+  clip gets today's right-click. A selection click and the scheme's rename click light nothing.
+- **The signal line (M5).** `clip_shape::signal_y`: per beat, the top clip heard and, inside a
+  fade with a clip below, the crossing by the fade's level; drawn 2 px in the accent on an
+  unfolded track, with a dot at the playhead while playing.
+- **Two animations, one clock (M6).** The layers' height eases in `LAYER_ANIMATION_SECS`
+  (0.15 s, the page jump's `ease_out`, on `ui_time`); a clip dropped on an unfolded track waits
+  on the lane while the rows ease, then eases to its row. Repaints through
+  `pace::keep_moving`; egui's own `animate_*` is not used.
+
+Left out, by Bram's word or as non-goals: picking a time range by dragging across a row (every
+other DAW has it; the first thing to add if whole clips prove too coarse), switching the heard
+row by key while the loop plays, cutting a clip automatically, a handover with a place or
+length of its own, dragging the signal line, a comp lane while unfolded ("the same thing shown
+twice"), saving which tracks are unfolded, "at most two heard" (dropped 2026-12-15: three
+clips may sound where two handovers overlap). Known and left: to hear take A, then B, then A
+again, B must be cut first; the rubber band and Select All on a folded track also select
+silent and buried clips (as buried clips always were); Join renders what is heard, so a chosen
+silent clip is left out and removed; Bake clears a track's silent layers with the rest; with
+three clips a middle one can be heard quietly while the folded lane does not draw it; a
+selected, wholly covered clip still shows its selection outline on the folded lane.
 
 ## Triadic Synth: an envelope per oscillator, a slimmer LFO→Osc, a pitch start and end (`plans/20261213.TriadicEnvelopes.md`, 2026-12-13 to 12-14)
 
