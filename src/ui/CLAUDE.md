@@ -275,7 +275,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, the sample-clip colour menu, MIDI, generator and Automation rows; a MIDI or Automation clip wears its first track's colour (`automation_clip_color`: the DAW accent on the Tempo row only, grey unplaced); rows in library order, its own `Sort` pill reorders the MIDI and Automation libraries once. |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
 | `ui/tracks/stretch_grips.rs` | A sample clip's stretch grips in the lower corners: geometry and the drag-to-ratio function (`ClipStretch`), the readout text; hit-tested by `fade_handles.rs`, wired by `lane_gestures.rs`. |
-| `ui/tracks/fade_handles.rs` | A sample clip's fade triangles, tension circles and gain semicircle in the lane: geometry, hit-testing and gesture-to-data functions, wired by `lane_gestures.rs`, painted by `draw_lane`. |
+| `ui/tracks/fade_handles.rs` | A sample clip's fade triangles, tension circles and gain semicircle in the lane: geometry, hit-testing and gesture-to-data functions, wired by `lane_gestures.rs`, painted by `draw_lane`; handles only where seen; a border side has none, its curve is the handle. |
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
 | `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
 | `ui/tracks/segment_rows.rs` | One stack of track rows (`draw_segment_rows`), the song's in the scrolling list and the Reference tracks' in the pinned strip below it, drawn by the same row painters; `collapsed_band_clicks`. |

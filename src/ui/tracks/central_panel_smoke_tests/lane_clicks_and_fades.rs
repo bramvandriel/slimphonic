@@ -1126,6 +1126,96 @@ fn a_click_belongs_to_the_clip_drawn_there() {
     });
 }
 
+/// Track 2 of the populated app with a second clip placed at `second`, zoomed in to 125 px a
+/// beat, its fades manual at `fades` seconds if given: the context, the lane, the clips.
+fn two_clips(
+    app: &mut SlimphonicApp,
+    path: &std::path::Path,
+    second: f32,
+    fades: Option<f32>,
+) -> (
+    egui::Context,
+    egui::Rect,
+    Vec<crate::clip_mix::ResolvedClip>,
+) {
+    app.create_sample_instance(2, path, second).expect("placed");
+    app.tracks_view.tracks_visible_bars = 2.0;
+    let ctx = crate::fonts::context();
+    let lane = layout_at(app, &ctx, 1200.0).rows[2].1;
+    app.tracks[2].sample_instances[1].fade_in.manual_secs = fades;
+    app.tracks[2].sample_instances[1].fade_out.manual_secs = fades;
+    let resolved = crate::clip_mix::resolve_track(
+        &app.tracks[2].sample_instances,
+        &app.sample_library,
+        &app.played_map(),
+        crate::clip_mix::FALLBACK_RATE,
+        app.declick_clip_edges,
+    );
+    (ctx, lane, resolved)
+}
+
+#[test]
+fn a_border_side_has_no_dot_circle_or_grip_and_a_free_side_keeps_them() {
+    use super::super::fade_handles::FadeHandles;
+    crate::settings::with_temp_config_home(|| {
+        // (case, where the second clip sits, side: 0 fade-in / 1 fade-out, is it a border)
+        let cases = [
+            ("a handover's side", 2.0, 0, true),
+            ("the free side of the same clip", 2.0, 1, false),
+            ("a manual fade over an identical take", 1.0, 0, true),
+        ];
+        for (case, second, side, border) in cases {
+            let (mut app, path) = populated_app();
+            let (_, lane, resolved) = two_clips(&mut app, &path, second, Some(0.25));
+            let (view, up) = (view_of(&app), &resolved[1]);
+            let rect = super::super::clip_box(lane, 0.0, 1.0);
+            let selected = [(crate::ClipKind::Sample, up.id)];
+            let handles = FadeHandles::build(view, lane, &resolved, &selected, None, true);
+            let clip = handles.clips.iter().find(|c| c.id == up.id).expect("built");
+            let s = &clip.sides[side];
+            assert_eq!(s.length_handle().is_some(), !border, "{case}");
+            assert_eq!(s.circle().is_some(), !border, "{case}");
+            assert_eq!(clip.grips[side].is_some(), !border, "{case}");
+            if border {
+                // Above the curve is the lower clip's region, yet the border is the handle.
+                let level = curve::sine_fade(0.25, up.fade_in_tension);
+                let x = view.beat_to_x(lane, (up.start_beat + up.fade_in_beats / 4.0) as f32);
+                let pos = egui::pos2(x, rect.bottom() - level * rect.height() - 3.0);
+                let hit = FadeHandles::build(view, lane, &resolved, &[], Some(pos), true).hit(pos);
+                assert!(
+                    matches!(hit, Some(InstanceHit::FadeInTension(id)) if id == up.id),
+                    "{case}: {hit:?}"
+                );
+            }
+            let _ = std::fs::remove_file(path);
+        }
+    });
+}
+
+#[test]
+fn a_handle_under_another_clips_body_is_not_hit() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        // The lower clip's fade-out dot, at beat 2.75, lies under the upper clip.
+        app.tracks[2].sample_instances[0].fade_out.manual_secs = Some(0.125);
+        let (ctx, lane, resolved) = two_clips(&mut app, &path, 2.0, None);
+        let pos = egui::pos2(view_of(&app).beat_to_x(lane, 2.75), lane.top() + 4.0);
+        let (low, up) = (resolved[0].id, resolved[1].id);
+        drag_with(
+            &mut app,
+            &ctx,
+            pos,
+            pos + egui::vec2(125.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        let clips = &app.tracks[2].sample_instances;
+        let of = |id| clips.iter().find(|c| c.id == id).expect("kept");
+        assert_eq!(of(low).fade_out.manual_secs, Some(0.125), "no fade drag");
+        assert!(of(up).start_beat > 2.0, "the upper clip moved");
+        let _ = std::fs::remove_file(path);
+    });
+}
+
 #[test]
 fn the_lane_plus_glyph_has_the_font_of_the_add_track_label() {
     let (mut app, ctx, _) = synth_with_clip(6.0);

@@ -40,6 +40,33 @@ pub(super) fn has_below(resolved: &[ResolvedClip], me: usize, beat: f64) -> bool
     resolved[..me].iter().any(|o| holds(o, beat))
 }
 
+/// The beats of 3 px on screen: a fade shorter than that is a straight edge, not a border.
+fn min_fade_beats(view: TimelineView, lane: egui::Rect) -> f64 {
+    f64::from(view.x_to_beat(lane, lane.left() + 3.0) - view.x_to_beat(lane, lane.left()))
+}
+
+/// Which sides of `resolved[me]` (fade-in, fade-out) are a border: the fade is at least 3 px
+/// long and a clip below plays somewhere in its span, so the two meet along its curve.
+pub(super) fn border_sides(
+    resolved: &[ResolvedClip],
+    me: usize,
+    view: TimelineView,
+    lane: egui::Rect,
+) -> [bool; 2] {
+    let (r, min) = (&resolved[me], min_fade_beats(view, lane));
+    let side = |from: f64, len: f64| {
+        len > 0.0
+            && len >= min
+            && resolved[..me]
+                .iter()
+                .any(|o| o.start_beat < from + len && o.end_beat > from)
+    };
+    [
+        side(r.start_beat, r.fade_in_beats),
+        side(r.end_beat - r.fade_out_beats, r.fade_out_beats),
+    ]
+}
+
 /// The region of the clip `id` whose box is `clip_rect` on `lane`, or `None` where it is its
 /// whole box (nothing plays under it, the resolver left it out, or every handover is under 3 px).
 /// Accepted edge (Bram, 2026-12-14: "we will only draw two"): with three clips a middle clip
@@ -61,8 +88,7 @@ pub(super) fn region(
     if !resolved.iter().enumerate().any(|(j, o)| others(j, o)) {
         return None;
     }
-    let min_beats =
-        f64::from(view.x_to_beat(lane, lane.left() + 3.0) - view.x_to_beat(lane, lane.left()));
+    let min_beats = min_fade_beats(view, lane);
     let (top, bottom, h) = (clip_rect.top(), clip_rect.bottom(), clip_rect.height());
     let x0 = clip_rect.left().max(lane.left());
     let width = (clip_rect.right().min(lane.right()) - x0).ceil().max(0.0) as usize;
@@ -140,16 +166,29 @@ pub(super) fn sample_clip_at<'a>(
 ) -> Option<&'a crate::SampleClipInstance> {
     instances.iter().rev().find(|inst| {
         let rect = instance_box(inst, library, map, view, lane);
-        let y = pos.y.clamp(rect.top(), rect.bottom() - 0.5);
         rect.x_range().contains(pos.x)
-            && region(resolved, inst.id, view, lane, rect).is_none_or(|r| {
-                r.range_at(pos.x)
-                    .is_some_and(|(top, floor)| top <= y && y < floor)
-            })
+            && region(resolved, inst.id, view, lane, rect).is_none_or(|r| r.sees(pos))
     })
 }
 
 impl Region {
+    /// Whether `pos` lies in the seen part. The box's own edge counts (a zero-length fade's
+    /// dot sits on it), as do the strips of the lane above and below the box.
+    pub(super) fn sees(&self, pos: egui::Pos2) -> bool {
+        let x = pos.x.clamp(self.x0, self.x0 + self.cols.len() as f32 - 0.5);
+        let y = pos.y.clamp(self.box_top, self.box_bottom - 0.5);
+        self.range_at(x)
+            .is_some_and(|(top, floor)| top <= y && y < floor)
+    }
+
+    /// The x span of the columns where the seen part reaches the box's bottom.
+    pub(super) fn bottom_span(&self) -> Option<(f32, f32)> {
+        let reach = |c: &Option<(f32, f32)>| c.is_some_and(|(_, f)| f >= self.box_bottom - 0.01);
+        let first = self.cols.iter().position(reach)?;
+        let last = self.cols.iter().rposition(reach)?;
+        Some((self.x0 + first as f32, self.x0 + last as f32 + 1.0))
+    }
+
     /// The y range seen at `x`.
     pub(super) fn range_at(&self, x: f32) -> Option<(f32, f32)> {
         let k = (x - self.x0).floor();

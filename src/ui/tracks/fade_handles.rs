@@ -5,6 +5,7 @@
 
 use eframe::egui;
 
+use super::clip_shape;
 use super::stretch_grips::{self, GripSide};
 use super::InstanceHit;
 use crate::clip_mix::{ClipFade, ResolvedClip};
@@ -317,11 +318,21 @@ pub(crate) struct SideGeometry {
     top: f32,
     bottom: f32,
     tension: f32,
-    /// False when this dot's grab area would overlap another handle's (`resolve_overlaps`).
+    /// The length dot exists: its point is seen and the side is not a border.
+    length_on: bool,
+    /// The tension dot exists: its point is seen, the side is not a border and its grab area
+    /// would not overlap another handle's (`resolve_overlaps`).
     tension_dot: bool,
+    /// The curve can be grabbed: a free side's while its clip shows handles, a border's
+    /// (`clip_shape::border_sides`, the border itself is the handle) while the pointer is near.
+    curve_live: bool,
 }
 
 impl SideGeometry {
+    fn near_curve(&self, pos: egui::Pos2) -> bool {
+        nearest_envelope(&[((), self.line())], pos, CURVE_GRAB).is_some()
+    }
+
     fn rising(&self) -> bool {
         self.side == FadeSide::In
     }
@@ -343,14 +354,22 @@ impl SideGeometry {
         )
     }
 
-    pub(crate) fn curve(&self) -> Vec<egui::Pos2> {
+    fn line(&self) -> Vec<egui::Pos2> {
         if (self.foot_x - self.edge_x).abs() < 0.5 {
             return Vec::new();
         }
         envelope_polyline(CURVE_STEPS, |u| self.point_at(u))
     }
 
-    fn circle(&self) -> Option<egui::Pos2> {
+    pub(crate) fn curve(&self) -> Vec<egui::Pos2> {
+        if self.curve_live {
+            self.line()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn circle(&self) -> Option<egui::Pos2> {
         (self.tension_dot && (self.foot_x - self.edge_x).abs() >= MIN_CIRCLE_FADE_PX)
             .then(|| self.point_at(0.5))
     }
@@ -360,8 +379,14 @@ impl SideGeometry {
         egui::pos2(self.foot_x, self.top)
     }
 
+    pub(super) fn length_handle(&self) -> Option<egui::Pos2> {
+        self.length_on.then(|| self.length_dot())
+    }
+
     fn near_length_dot(&self, pos: egui::Pos2) -> bool {
-        pos.y >= self.top - 1.0 && (self.length_dot() - pos).length() <= LENGTH_GRAB
+        self.length_on
+            && pos.y >= self.top - 1.0
+            && (self.length_dot() - pos).length() <= LENGTH_GRAB
     }
 }
 
@@ -407,54 +432,94 @@ impl FadeHandles {
     ) -> Self {
         let clips = resolved
             .iter()
-            .filter_map(|r| {
+            .enumerate()
+            .filter_map(|(i, r)| {
                 let x_start = view.beat_to_x(lane_rect, r.start_beat as f32);
                 let x_end = view.beat_to_x(lane_rect, r.end_beat as f32);
                 let clip_rect = super::super::tracks::clip_box(lane_rect, x_start, x_end);
                 let is_selected = selected.contains(&(crate::ClipKind::Sample, r.id));
-                handles_visible(show_content, clip_rect, is_selected, pointer).then(|| {
-                    let side = |side, edge_x, foot_x, tension| SideGeometry {
+                // A clip another covers completely is not drawn: it has no handles.
+                let visible = handles_visible(show_content, clip_rect, is_selected, pointer)
+                    && !r.fully_covered;
+                let region = visible
+                    .then(|| clip_shape::region(resolved, r.id, view, lane_rect, clip_rect))
+                    .flatten();
+                let seen = |p| region.as_ref().is_none_or(|g| g.sees(p));
+                let shown = visible
+                    && !region.as_ref().is_some_and(clip_shape::Region::is_empty)
+                    && (is_selected || pointer.is_some_and(seen));
+                let border = clip_shape::border_sides(resolved, i, view, lane_rect);
+                let tall = show_content && clip_rect.height() >= MIN_HANDLE_CLIP_HEIGHT;
+                let side = |side, edge_x, foot_x, tension, border| {
+                    let mut s = SideGeometry {
                         side,
                         edge_x,
                         foot_x,
                         top: clip_rect.top(),
                         bottom: clip_rect.bottom(),
                         tension,
-                        tension_dot: true,
+                        length_on: false,
+                        tension_dot: false,
+                        curve_live: shown,
                     };
-                    let visible_left = clip_rect.left().max(lane_rect.left());
-                    let visible_right = clip_rect.right().min(lane_rect.right());
-                    let gain = (visible_right - visible_left >= MIN_GAIN_CLIP_PX
-                        && clip_rect.width() >= MIN_GAIN_CLIP_PX)
-                        .then(|| GainGeometry {
-                            center: egui::pos2(
-                                (visible_left + visible_right) / 2.0,
-                                clip_rect.bottom(),
-                            ),
-                            db: linear_to_db(r.gain),
-                        });
-                    let mut handles = ClipHandles {
-                        id: r.id,
-                        gain,
-                        grips: stretch_grips::grip_rects(clip_rect, lane_rect, MIN_GAIN_CLIP_PX),
-                        sides: [
-                            side(
-                                FadeSide::In,
-                                x_start,
-                                view.beat_to_x(lane_rect, (r.start_beat + r.fade_in_beats) as f32),
-                                r.fade_in_tension,
-                            ),
-                            side(
-                                FadeSide::Out,
-                                x_end,
-                                view.beat_to_x(lane_rect, (r.end_beat - r.fade_out_beats) as f32),
-                                r.fade_out_tension,
-                            ),
-                        ],
-                    };
-                    handles.resolve_overlaps();
-                    handles
-                })
+                    if border {
+                        s.curve_live =
+                            tall && !r.fully_covered && pointer.is_some_and(|p| s.near_curve(p));
+                    } else if shown {
+                        s.length_on = seen(s.length_dot());
+                        s.tension_dot = seen(s.point_at(0.5));
+                    }
+                    s
+                };
+                let sides = [
+                    side(
+                        FadeSide::In,
+                        x_start,
+                        view.beat_to_x(lane_rect, (r.start_beat + r.fade_in_beats) as f32),
+                        r.fade_in_tension,
+                        border[0],
+                    ),
+                    side(
+                        FadeSide::Out,
+                        x_end,
+                        view.beat_to_x(lane_rect, (r.end_beat - r.fade_out_beats) as f32),
+                        r.fade_out_tension,
+                        border[1],
+                    ),
+                ];
+                if !shown && !sides.iter().any(|s| s.curve_live) {
+                    return None;
+                }
+                // The gain dot sits mid-way along the bottom edge's seen columns.
+                let seen_bottom = match &region {
+                    Some(g) => g.bottom_span(),
+                    None => Some((
+                        clip_rect.left().max(lane_rect.left()),
+                        clip_rect.right().min(lane_rect.right()),
+                    )),
+                };
+                let gain = seen_bottom
+                    .filter(|&(left, right)| {
+                        shown
+                            && right - left >= MIN_GAIN_CLIP_PX
+                            && clip_rect.width() >= MIN_GAIN_CLIP_PX
+                    })
+                    .map(|(left, right)| GainGeometry {
+                        center: egui::pos2((left + right) / 2.0, clip_rect.bottom()),
+                        db: linear_to_db(r.gain),
+                    });
+                let mut grips = stretch_grips::grip_rects(clip_rect, lane_rect, MIN_GAIN_CLIP_PX);
+                for (k, grip) in grips.iter_mut().enumerate() {
+                    *grip = grip.filter(|g| shown && !border[k] && seen(g.center()));
+                }
+                let mut handles = ClipHandles {
+                    id: r.id,
+                    gain,
+                    grips,
+                    sides,
+                };
+                handles.resolve_overlaps();
+                Some(handles)
             })
             .collect();
         Self {
@@ -537,13 +602,14 @@ impl ClipHandles {
     /// length dot). The length dots always stay.
     fn resolve_overlaps(&mut self) {
         let clash = |a: egui::Pos2, ga: f32, b: egui::Pos2, gb: f32| (a - b).length() < ga + gb;
-        let lengths = [self.sides[0].length_dot(), self.sides[1].length_dot()];
+        let lengths = [self.sides[0].length_handle(), self.sides[1].length_handle()];
         let gain = self.gain.map(|g| g.center);
         let tensions = [self.sides[0].circle(), self.sides[1].circle()];
         for k in 0..2 {
             let Some(t) = tensions[k] else { continue };
             let clashes = lengths
                 .iter()
+                .flatten()
                 .any(|&l| clash(t, CIRCLE_GRAB, l, LENGTH_GRAB))
                 || gain.is_some_and(|g| clash(t, CIRCLE_GRAB, g, GAIN_GRAB))
                 || tensions[1 - k].is_some_and(|o| clash(t, CIRCLE_GRAB, o, CIRCLE_GRAB));
@@ -551,7 +617,9 @@ impl ClipHandles {
                 self.sides[k].tension_dot = false;
             }
         }
-        if gain.is_some_and(|g| lengths.iter().any(|&l| clash(g, GAIN_GRAB, l, LENGTH_GRAB))) {
+        if gain.is_some_and(|g| {
+            (lengths.iter().flatten()).any(|&l| clash(g, GAIN_GRAB, l, LENGTH_GRAB))
+        }) {
             self.gain = None;
         }
         // The gain dot was there first: on a clip too narrow to hold it between the two
@@ -579,7 +647,9 @@ impl ClipHandles {
             .filter(|(id, _, _)| *id == self.id);
         for s in &self.sides {
             let near = |grab| hovered_fade.is_some_and(|(_, side, g)| side == s.side && g == grab);
-            paint_handle_dot(painter, s.length_dot(), near(FadeGrab::Length), color);
+            if let Some(l) = s.length_handle() {
+                paint_handle_dot(painter, l, near(FadeGrab::Length), color);
+            }
             if let Some(c) = s.circle() {
                 paint_handle_dot(painter, c, near(FadeGrab::Tension), color);
             }

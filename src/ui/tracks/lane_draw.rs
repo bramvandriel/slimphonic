@@ -640,33 +640,14 @@ pub(super) fn draw_sample_clips(
             show_content,
         );
     }
-    // The handles go over the curves, a covered clip's over its cover.
+    // The handles go over the curves.
     let hovered = pointer_pos.and_then(|p| fade_handles.hit(p));
     for handles in &fade_handles.clips {
-        if resolved_clips
-            .iter()
-            .any(|r| r.id == handles.id && r.fully_covered)
-        {
-            continue;
-        }
         handles.paint(
             painter,
             hovered.as_ref(),
             fade_handles.gain_active == Some(handles.id),
         );
-    }
-
-    for handles in &fade_handles.clips {
-        if resolved_clips
-            .iter()
-            .any(|r| r.id == handles.id && r.fully_covered)
-        {
-            handles.paint(
-                painter,
-                hovered.as_ref(),
-                fade_handles.gain_active == Some(handles.id),
-            );
-        }
     }
 }
 

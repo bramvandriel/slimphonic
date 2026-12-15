@@ -815,6 +815,7 @@ pub(super) fn lane_drag_start(
             .or_else(|| lane_response.interact_pointer_pos());
         // A fade handle wins over everything under it: remember the gesture, one undo
         // step opened here, and leave the trim and move machinery untouched.
+        // Accepted edge (Bram's rule): a lane under 18 px has no handles, its borders still crop.
         let handle_hit = press_pos
             .filter(|_| lane_kind == ClipKind::Sample)
             .and_then(|pos| {
