@@ -712,6 +712,14 @@ struct MixerFrame {
     held_sounds: std::collections::HashMap<u64, String>,
 }
 
+impl MixerFrame {
+    /// The selected source's Sound is another installation's: a send gain is part of it, so the
+    /// endpoint knob is greyed (a refusal in the gain loop would warn on every frame of a drag).
+    fn selected_source_held(&self) -> bool {
+        (self.selected_source_id).is_some_and(|id| self.held_sounds.contains_key(&id))
+    }
+}
+
 impl SlimphonicApp {
     /// Master's chart: one curve per Reference track, in its track colour, keyed by its id.
     pub(crate) fn reference_chart_series(&self) -> Vec<ExtraSeries> {
@@ -1263,7 +1271,9 @@ impl SlimphonicApp {
                 } else {
                     EndpointVisual::Plain
                 };
-                let editable = matches!(master_visual, EndpointVisual::Knob) && edge_idx.is_some();
+                let editable = matches!(master_visual, EndpointVisual::Knob)
+                    && edge_idx.is_some()
+                    && !frame.selected_source_held();
                 let mut endpoint_value = edge_idx
                     .map(|idx| frame.selected_edges[idx].gain)
                     .unwrap_or(100.0);
@@ -1807,7 +1817,9 @@ fn draw_mixer_row(
     } else {
         EndpointVisual::Plain
     };
-    let editable = matches!(visual, EndpointVisual::Knob) && edge_idx.is_some();
+    let editable = matches!(visual, EndpointVisual::Knob)
+        && edge_idx.is_some()
+        && !frame.selected_source_held();
     let mut endpoint_value = edge_idx
         .map(|idx| frame.selected_edges[idx].gain)
         .unwrap_or(100.0);

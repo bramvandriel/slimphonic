@@ -4,6 +4,7 @@
 //! Break / Cancel and Ungroup / Delete / Cancel dialogs, plan
 //! `20261007-GroupingUngrouping` 1.5, 1.6).
 
+use crate::project::pieces::PieceName;
 use crate::routing_graph::{reroute_around, would_create_cycle, RerouteReport};
 use crate::{RouteEdge, RouteTarget, SlimphonicApp, TrackKind};
 
@@ -261,6 +262,17 @@ impl SlimphonicApp {
     /// an input it becomes that input (`adopt_new_rope_as_input`). The checkpoint is taken
     /// first and pushed only for an accepted rope.
     pub(crate) fn draw_rope(&mut self, source_id: u64, target: RouteTarget, gain: f32) {
+        // The route is the source's Sound; a rope that becomes a track's input writes that
+        // track's Sound too. Decided before anything changes.
+        let adopter = (gain > 0.0)
+            .then(|| self.adopting_track(target))
+            .flatten()
+            .map(|idx| self.tracks[idx].id);
+        for id in [Some(source_id), adopter].into_iter().flatten() {
+            if self.refuse_if_held(PieceName::Sound(id)) {
+                return;
+            }
+        }
         let checkpoint = self.snapshot_tracks();
         if !self.connect_route(source_id, target, gain) {
             // A stored cable that is not in effect says why.

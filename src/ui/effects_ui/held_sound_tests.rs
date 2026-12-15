@@ -1,6 +1,7 @@
 //! Test-only: a Sound or the Master another installation holds refuses the effect edits (the
-//! chain edits, the Add paths, a Browser drop, a slot moved between chains) and greys its
-//! controls with the holder's text; the same on a piece I hold edits. The Lane's gate is
+//! chain edits, the Add paths, a Browser drop, a slot moved between chains), the cables, the
+//! instrument swap, the group moves and a Bus's Kind and Signal, and greys its controls with
+//! the holder's text; the same on a piece I hold edits. The Lane's gate is
 //! `app_edit_gate_tests.rs`.
 
 use std::path::PathBuf;
@@ -542,5 +543,271 @@ fn a_held_missing_slot_menu_offers_retry_and_install_only() {
         ];
         let offered = entries.map(|text| find_text(&shown.shapes, text).is_some());
         assert_eq!(offered, [true, true, false, false, false]);
+    });
+}
+
+/// The tracks the cable, instrument, group and Bus rows edit.
+struct World {
+    t0: u64,
+    t1: u64,
+    src: u64,
+    bus: u64,
+    rec: u64,
+    rec2: u64,
+    out: u64,
+    inp: u64,
+    out2: u64,
+    inp2: u64,
+    group: u64,
+}
+
+/// `t0` routes to `bus` and to `group`, which holds `t1`; `rec2` records from `t0`; the
+/// Output Bus `out` is roped into the Input Bus `inp`, `out2` and `inp2` are not;
+/// `rec` and `src` are free.
+fn world() -> (Rig, World) {
+    use crate::app_bus_hardware::HardwareKind;
+    use crate::audio_input::InputChannels;
+    use crate::ui::bus_window::BusAction;
+    use crate::{InstrumentKind, RouteTarget};
+    let mut r = rig();
+    let (t0, t1) = (r.app.tracks[0].id, r.app.tracks[1].id);
+    let mut add = |kind| {
+        let idx = r.app.add_track(kind);
+        r.app.tracks[idx].id
+    };
+    let bus = add(InstrumentKind::Bus);
+    let (rec, rec2) = (
+        add(InstrumentKind::Recording),
+        add(InstrumentKind::Recording),
+    );
+    let buses = [(); 4].map(|_| add(InstrumentKind::Bus));
+    let [out, inp, out2, inp2] = buses;
+    let src = r.app.add_empty_instrument_track();
+    let src = r.app.tracks[src].id;
+    for (bus, kind) in [(out, HardwareKind::Output), (inp, HardwareKind::Input)]
+        .into_iter()
+        .chain([(out2, HardwareKind::Output), (inp2, HardwareKind::Input)])
+    {
+        r.app.apply_bus_action(bus, BusAction::SetKind(Some(kind)));
+    }
+    r.app.connect_hardware_rope(out, inp).unwrap();
+    let group = r.app.group_tracks(&[t1]).unwrap();
+    assert!(r.app.connect_route(t0, RouteTarget::Track(bus), 100.0));
+    assert!(r.app.connect_route(t0, RouteTarget::Track(group), 100.0));
+    let idx = r.app.tracks.iter().position(|t| t.id == rec2).unwrap();
+    r.app
+        .connect_track_source(idx, t0, InputChannels::Stereo(0, 1));
+    r.app.selection = Selection::single(src);
+    let w = World {
+        t0,
+        t1,
+        src,
+        bus,
+        rec,
+        rec2,
+        out,
+        inp,
+        out2,
+        inp2,
+        group,
+    };
+    (r, w)
+}
+
+/// What the edits below change: every track's routes, order, group, name, input, rope and
+/// hardware, and (apart) the undo depth.
+fn model(r: &Rig) -> String {
+    let tracks = (r.app.tracks.iter()).map(|t| {
+        let input = t.audio_input.is_some();
+        let (route, parent, name) = (&t.route_targets, t.parent_id, &t.name);
+        format!(
+            "{name} {route:?} {parent:?} {input} {:?} {:?}",
+            t.returns_from,
+            t.hardware()
+        )
+    });
+    tracks.collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn the_rest_of_a_held_sound_refuses_its_edits() {
+    use crate::app_bus_hardware::{HardwareKind, Signal};
+    use crate::audio_input::InputChannels;
+    use crate::track_hierarchy::DropSlot;
+    use crate::ui::bus_window::BusAction;
+    use crate::RouteTarget::Track as To;
+    crate::settings::with_temp_config_home(|| {
+        type WorldRow = (&'static str, fn(&World) -> PieceName, fn(&mut Rig, &World));
+        let rows: [WorldRow; 16] = [
+            (
+                "a new route",
+                |w| PieceName::Sound(w.src),
+                |r, w| r.app.draw_rope(w.src, To(w.bus), 100.0),
+            ),
+            (
+                "a sidechain",
+                |w| PieceName::Sound(w.src),
+                |r, w| r.app.draw_rope(w.src, To(w.bus), 0.0),
+            ),
+            (
+                "an erased route",
+                |w| PieceName::Sound(w.t0),
+                |r, w| r.app.erase_route(w.t0, To(w.bus)),
+            ),
+            (
+                "a rope adopted as input",
+                |w| PieceName::Sound(w.rec),
+                |r, w| r.app.draw_rope(w.src, To(w.rec), 100.0),
+            ),
+            (
+                "a hardware rope disconnected",
+                |w| PieceName::Sound(w.inp),
+                |r, w| r.app.disconnect_hardware_rope(w.inp),
+            ),
+            (
+                "a hardware rope connected",
+                |w| PieceName::Sound(w.inp2),
+                |r, w| {
+                    let _ = r.app.connect_hardware_rope(w.out2, w.inp2);
+                },
+            ),
+            (
+                "incoming connections cleared",
+                |w| PieceName::Sound(w.t0),
+                |r, w| r.app.clear_incoming_connections(&[w.bus]),
+            ),
+            (
+                "a track input from a rope",
+                |w| PieceName::Sound(w.rec),
+                |r, w| {
+                    let idx = r.app.tracks.iter().position(|t| t.id == w.rec).unwrap();
+                    r.app
+                        .connect_track_source(idx, w.src, InputChannels::Stereo(0, 1));
+                },
+            ),
+            (
+                "a track input from a rope let go",
+                |w| PieceName::Sound(w.rec2),
+                |r, w| {
+                    let idx = r.app.tracks.iter().position(|t| t.id == w.rec2).unwrap();
+                    r.app.disconnect_track_input(idx);
+                },
+            ),
+            (
+                "the instrument swapped",
+                |w| PieceName::Sound(w.t1),
+                |r, w| {
+                    let sampler = bundled("slimphonic_sampler", "sampler.clap");
+                    let source = sampler.source();
+                    r.app.change_instrument_busy(w.t1, source, "Sampler".into());
+                    r.app.run_busy_jobs(&r.ctx);
+                },
+            ),
+            (
+                "a drop that reroutes a held track",
+                |w| PieceName::Sound(w.src),
+                |r, w| {
+                    r.app.drop_tracks(w.src, DropSlot::Into(w.group));
+                },
+            ),
+            (
+                "a reorder over a held Lane",
+                |w| PieceName::Lane(w.src),
+                |r, w| {
+                    let at = DropSlot::At {
+                        parent: None,
+                        before: Some(w.t0),
+                    };
+                    r.app.drop_tracks(w.src, at);
+                },
+            ),
+            (
+                "a track grouped",
+                |w| PieceName::Sound(w.src),
+                |r, w| {
+                    r.app.group_tracks(&[w.src]);
+                },
+            ),
+            (
+                "a Group dissolved",
+                |w| PieceName::Sound(w.t0),
+                |r, w| {
+                    use crate::routing_graph::LeaveMode;
+                    r.app.ungroup_tracks(&[w.group], LeaveMode::Reroute);
+                },
+            ),
+            (
+                "a Bus's Kind",
+                |w| PieceName::Sound(w.bus),
+                |r, w| {
+                    r.app
+                        .apply_bus_action(w.bus, BusAction::SetKind(Some(HardwareKind::Output)))
+                },
+            ),
+            (
+                "a Bus's Signal",
+                |w| PieceName::Sound(w.out),
+                |r, w| {
+                    r.app
+                        .apply_bus_action(w.out, BusAction::SetSignal(Signal::Midi))
+                },
+            ),
+        ];
+        for (what, held, edit) in rows {
+            let (mut r, w) = world();
+            r.app.save.locks.others.insert(held(&w), HOLDER.into());
+            let reason = r.app.edit_refusal(held(&w)).unwrap();
+            r.app.status.clear();
+            let (before, depth) = (model(&r), r.app.undo.undo_stack.len());
+            edit(&mut r, &w);
+            assert_eq!(model(&r), before, "{what}: a held piece is left alone");
+            assert_eq!(r.app.undo.undo_stack.len(), depth, "{what}: no undo step");
+            assert_eq!(
+                r.app.status.text(),
+                Some(reason.as_str()),
+                "{what}: the text"
+            );
+
+            let (mut r, w) = world();
+            let before = model(&r);
+            edit(&mut r, &w);
+            assert_ne!(model(&r), before, "{what}: my piece is edited");
+        }
+    });
+}
+
+/// The endpoint knob that sets a route's gain turns only while the source's Sound is mine.
+#[test]
+fn the_endpoint_gain_knob_is_inert_while_the_selected_sources_sound_is_held() {
+    crate::settings::with_temp_config_home(|| {
+        let gain = |r: &Rig, w: &World| {
+            let t0 = r.app.tracks.iter().find(|t| t.id == w.t0).unwrap();
+            t0.route_targets
+                .iter()
+                .find(|e| e.target == To(w.bus))
+                .unwrap()
+                .gain
+        };
+        use crate::RouteTarget::Track as To;
+        for held in [false, true] {
+            let (mut r, w) = world();
+            r.app.select_track(0);
+            if held {
+                r.app
+                    .save
+                    .locks
+                    .others
+                    .insert(PieceName::Sound(w.t0), HOLDER.into());
+            }
+            r.frame(Vec::new(), egui::Modifiers::NONE);
+            let before = gain(&r, &w);
+            let pos = r.ctx.data(|d| {
+                d.get_temp::<std::collections::HashMap<u64, crate::ui::mixer::ConnectorPos>>(
+                    egui::Id::new(crate::ui::mixer::ENDPOINT_PROBE_ID),
+                )
+            });
+            gesture(&mut r, pos.unwrap()[&w.bus].input, true);
+            assert_eq!(gain(&r, &w) != before, !held, "held {held}");
+        }
     });
 }

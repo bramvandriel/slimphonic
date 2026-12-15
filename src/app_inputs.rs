@@ -563,21 +563,23 @@ impl SlimphonicApp {
     /// the user plainly wants to record that track (Bram, 2026-11-05). Silent, and part of the
     /// rope's own undo step; a frozen track or one with an input is left alone.
     pub(crate) fn adopt_new_rope_as_input(&mut self, source_id: u64, target: RouteTarget) {
-        let RouteTarget::Track(to) = target else {
-            return;
-        };
-        let Some(track_idx) = self.tracks.iter().position(|t| t.id == to) else {
-            return;
-        };
-        let track = &self.tracks[track_idx];
-        if !track.accepts_audio_input()
-            || track.kind != TrackKind::Recording
-            || track.audio_input.is_some()
-            || track.is_frozen()
-        {
-            return;
+        if let Some(track_idx) = self.adopting_track(target) {
+            self.bind_track_source(track_idx, source_id, InputChannels::Stereo(0, 1));
         }
-        self.bind_track_source(track_idx, source_id, InputChannels::Stereo(0, 1));
+    }
+
+    /// The index of the Recording track a new rope into `target` would become the input of.
+    pub(crate) fn adopting_track(&self, target: RouteTarget) -> Option<usize> {
+        let RouteTarget::Track(to) = target else {
+            return None;
+        };
+        let track_idx = self.tracks.iter().position(|t| t.id == to)?;
+        let track = &self.tracks[track_idx];
+        let takes = track.accepts_audio_input()
+            && track.kind == TrackKind::Recording
+            && track.audio_input.is_none()
+            && !track.is_frozen();
+        takes.then_some(track_idx)
     }
 
     /// The rope is the route: a Recording track's input from another track is connected while
@@ -676,6 +678,10 @@ impl SlimphonicApp {
             return;
         };
         if track.kind != TrackKind::Recording || track.is_take_track() {
+            return;
+        }
+        let id = track.id;
+        if self.refuse_if_held(crate::project::pieces::PieceName::Sound(id)) {
             return;
         }
         self.push_app_undo();
@@ -1011,6 +1017,15 @@ impl SlimphonicApp {
             return;
         }
         let track_id = track.id;
+        // A rope input is part of the Sound; a bound hardware input is per machine.
+        let rope = track
+            .audio_input
+            .as_ref()
+            .and_then(AudioInputBinding::source_track_id);
+        if rope.is_some() && self.refuse_if_held(crate::project::pieces::PieceName::Sound(track_id))
+        {
+            return;
+        }
         // A take in progress is finished (and its audio kept) rather
         // than silently dropped out from under the user.
         self.push_app_undo();

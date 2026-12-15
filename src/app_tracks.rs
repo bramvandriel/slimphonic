@@ -2247,15 +2247,25 @@ impl SlimphonicApp {
         cleared_sidechain_names
     }
 
-    /// A Bus's "Clear incoming connections": unroutes every track feeding
-    /// `track_id`, never rerouting them to Master.
-    pub(crate) fn clear_incoming_connections(&mut self, track_id: u64) {
-        self.push_app_undo();
-        for other in &mut self.tracks {
-            other
-                .route_targets
-                .retain(|e| e.target != RouteTarget::Track(track_id));
+    /// The Buses' "Clear incoming connections", one undo step: unroutes every track feeding
+    /// one of `bus_ids`, never rerouting them to Master. It rewrites the feeders' Sounds, so
+    /// it is refused whole when any of them is held.
+    pub(crate) fn clear_incoming_connections(&mut self, bus_ids: &[u64]) {
+        let feeds = |e: &crate::RouteEdge| matches!(e.target, RouteTarget::Track(b) if bus_ids.contains(&b));
+        let feeders: Vec<u64> = (self.tracks.iter())
+            .filter(|t| t.route_targets.iter().any(feeds))
+            .map(|t| t.id)
+            .collect();
+        for id in feeders {
+            if self.refuse_if_held(crate::project::pieces::PieceName::Sound(id)) {
+                return;
+            }
         }
+        self.as_one_undo_step(|app| {
+            for other in &mut app.tracks {
+                other.route_targets.retain(|e| !feeds(e));
+            }
+        });
     }
 
     /// Winds every plugin down in paced phases (silence, close GUIs,

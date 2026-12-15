@@ -125,6 +125,9 @@ impl SlimphonicApp {
         source: PluginSource,
         name: String,
     ) {
+        if self.refuse_if_held(crate::project::pieces::PieceName::Sound(track_id)) {
+            return;
+        }
         self.run_busy(move |app, _| {
             if let Some(idx) = app.tracks.iter().position(|t| t.id == track_id) {
                 app.change_instrument_to_plugin(idx, &source, &name);

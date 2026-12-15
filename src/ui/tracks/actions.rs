@@ -568,11 +568,7 @@ impl SlimphonicApp {
                 .filter(|&i| self.tracks[i].kind.is_bus_like())
                 .map(|i| self.tracks[i].id)
                 .collect();
-            self.as_one_undo_step(|app| {
-                for id in bus_ids {
-                    app.clear_incoming_connections(id);
-                }
-            });
+            self.clear_incoming_connections(&bus_ids);
         }
         if let Some((idx, source, channel_label, channels)) = connect_input_action {
             self.connect_track_input(idx, &source, &channel_label, channels);

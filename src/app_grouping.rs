@@ -10,9 +10,10 @@
 use crate::app_state::new_id;
 use eframe::egui;
 
+use crate::project::pieces::PieceName;
 use crate::routing_graph::{membership_routes, LeaveMode, MembershipChange};
 use crate::track_hierarchy::{self, DropSlot, HierarchyEdit, Refusal};
-use crate::{RouteEdge, Selection, SlimphonicApp, Track, TrackKind};
+use crate::{RouteEdge, RouteTarget, Selection, SlimphonicApp, Track, TrackKind};
 
 /// A grouping action from a track's menu, on the menu's targets.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -185,6 +186,35 @@ impl SlimphonicApp {
         })
     }
 
+    /// Whether a regrouping writes a piece another installation holds, which refuses it as a
+    /// whole before anything changes: the Lane of a `moved` track, the Sound of a track whose
+    /// routes differ in `routes` (`routes_after`'s result), the Sound of a feeder of a
+    /// `dissolved` Group (it is deleted and its feeders go to its output). A plain reorder
+    /// changes the moved block's Lanes only; when the order keys run out and every Lane is
+    /// renumbered nothing is refused here (C8b's backstop).
+    fn refuse_regroup(
+        &mut self,
+        moved: &[u64],
+        routes: &[(u64, Vec<RouteEdge>)],
+        dissolved: &[u64],
+    ) -> bool {
+        let rerouted = (routes.iter())
+            .filter(|(id, edges)| {
+                (self.tracks.iter()).any(|t| t.id == *id && t.route_targets != *edges)
+            })
+            .map(|(id, _)| *id);
+        let feeders = (self.tracks.iter())
+            .filter(|t| {
+                (t.route_targets.iter())
+                    .any(|e| matches!(e.target, RouteTarget::Track(g) if dissolved.contains(&g)))
+            })
+            .map(|t| t.id);
+        let pieces: Vec<PieceName> = (moved.iter().map(|&id| PieceName::Lane(id)))
+            .chain(rerouted.chain(feeders).map(PieceName::Sound))
+            .collect();
+        pieces.into_iter().any(|piece| self.refuse_if_held(piece))
+    }
+
     pub(crate) fn set_routes(&mut self, routes: Vec<(u64, Vec<RouteEdge>)>) {
         for (id, track_routes) in routes {
             if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
@@ -259,6 +289,10 @@ impl SlimphonicApp {
                 return None;
             }
         };
+        let moved: Vec<u64> = edit.moves.iter().map(|m| m.0).collect();
+        if self.refuse_regroup(&moved, &routes, &[]) {
+            return None;
+        }
         self.as_one_undo_step(|app| {
             let name = app.unique_instrument_name("Group");
             // Published with the reroute below, in one graph.
@@ -313,6 +347,10 @@ impl SlimphonicApp {
                 return false;
             }
         };
+        let moved: Vec<u64> = edit.moves.iter().map(|m| m.0).collect();
+        if self.refuse_regroup(&moved, &routes, &groups) {
+            return false;
+        }
         self.as_one_undo_step(|app| {
             app.set_routes(routes);
             app.apply_hierarchy_edit(&edit);
@@ -476,6 +514,9 @@ impl SlimphonicApp {
                 return false;
             }
         };
+        if self.refuse_regroup(&block, &routes, &[]) {
+            return false;
+        }
         let linking: Vec<u64> = edit
             .moves
             .iter()

@@ -82,7 +82,7 @@ pub(crate) fn clear_incoming_connections_never_reroutes_the_freed_tracks_to_mast
         gain: 100.0,
     }];
 
-    app.clear_incoming_connections(bus_id);
+    app.clear_incoming_connections(&[bus_id]);
 
     assert!(app.tracks[synth_idx].route_targets.is_empty(), "clearing incoming connections must leave the freed track with no route at all, not silently fall back to Master");
 }

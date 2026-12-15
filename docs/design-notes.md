@@ -4177,3 +4177,23 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   right-click open a menu of its machine-local actions (`slot_menu_target`).
 - **Not yet:** Locate stays refused: it rebinds a path saved in the song's Sound, so it waits for
   Bram's decision on a per-machine located path.
+
+### C6b2: cables, the instrument, group moves (`plans/20261214.C6.EditGate.md`)
+
+- **For:** the rest of a held Sound is refused with the holder's text: a new route or sidechain
+  (the source's Sound; a rope that becomes a Recording track's input also the target's), an
+  erased route, a hardware rope (the Input Bus's), a rope input bound or let go, Clear incoming
+  connections, the instrument swap, a group move, grouping or ungrouping that changes a held
+  track's routes or moves a held Lane, and a Bus's Kind and Signal. The Mixer's endpoint gain
+  knob does not turn while the selected source's Sound is held.
+- **How:** each gate sits in the applier before its undo step (`draw_rope` through
+  `adopting_track`, `erase_route`, `connect_hardware_rope`, `disconnect_hardware_rope`,
+  `connect_track_source`, `disconnect_track_input` for a rope source only, `clear_incoming_connections`
+  now takes every Bus at once, `change_instrument_busy`, `apply_bus_action` where the role
+  changes); the three group edits share `refuse_regroup` (Lanes of the moved tracks, Sounds of
+  the tracks whose `routes_after` differ, feeders of a dissolved Group), decided before anything
+  changes. `MixerFrame::selected_source_held` greys the endpoint knob (a refusal there would warn
+  on every frame of a drag).
+- **Not yet:** a full renumbering of the order keys refuses nothing (C8b's backstop); a dissolved
+  Group's own deletion is C9's; `add_slot_route` (the wrapper bar's sidechain picker) writes the
+  source's route without a gate (C7).

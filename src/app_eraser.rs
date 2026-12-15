@@ -169,7 +169,10 @@ impl SlimphonicApp {
             .iter()
             .find(|t| t.id == source_id)
             .is_some_and(|t| t.route_targets.iter().any(|e| e.target == target));
-        if !exists || self.eraser_suppressed() {
+        if !exists
+            || self.eraser_suppressed()
+            || self.refuse_if_held(crate::project::pieces::PieceName::Sound(source_id))
+        {
             return;
         }
         self.erase_in_sweep(|app| {

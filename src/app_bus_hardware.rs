@@ -17,6 +17,7 @@ use crate::hardware_latency::{self, Outcome, PingPlan};
 use crate::midi::note_sender::{NoteOutQueue, NoteSender};
 use crate::midi::DeviceId;
 use crate::one_shot::{JobPoll, OneShot};
+use crate::project::pieces::PieceName;
 use crate::routing_graph::would_create_cycle;
 use crate::ui::bus_window::{BusAction, BusView, InputAudioView, LatencyDirection, LatencyRow};
 use crate::{
@@ -825,7 +826,12 @@ impl SlimphonicApp {
                 .is_some_and(|hw| hw.kind == HardwareKind::Input);
         // A new Kind or Signal names the Bus after what it now is, over any name the user
         // gave it (Bram, 2026-11-08); a port pick keeps the name.
-        let renamed = (role_of(after.as_ref()) != role_of(before.as_ref()))
+        let new_role = role_of(after.as_ref()) != role_of(before.as_ref());
+        // Kind and Signal are part of the Bus's Sound; port, latency, arm and gain are not.
+        if new_role && self.refuse_if_held(PieceName::Sound(id)) {
+            return;
+        }
+        let renamed = new_role
             .then(|| self.unique_name_excluding(bus_default_name(after.as_ref()), Some(idx)));
         self.push_app_undo();
         self.tracks[idx].set_hardware(after);
@@ -1723,6 +1729,10 @@ impl SlimphonicApp {
         if input.returns_from == Some(from) {
             return Ok(());
         }
+        // `returns_from` is part of the Input Bus's Sound.
+        if let Some(why) = self.edit_refusal(PieceName::Sound(to)) {
+            return refuse(self, &why);
+        }
         // v1 is one Output Bus to one Input Bus: delete this check to allow many Input Buses.
         if self.returns_into(from).iter().any(|&other| other != to) {
             return refuse(self, "An Output Bus returns to one Input Bus for now");
@@ -1756,6 +1766,9 @@ impl SlimphonicApp {
             .iter()
             .any(|t| t.id == input_bus && t.returns_from.is_some())
         {
+            return;
+        }
+        if self.refuse_if_held(PieceName::Sound(input_bus)) {
             return;
         }
         self.push_app_undo();
