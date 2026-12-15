@@ -643,10 +643,11 @@ pub(super) fn lane_clicks(
                     instance_id,
                 ));
                 row.actions.focus_track_idx = Some(i);
-                // On a layer row a plain click also lights the clip. A double-click's first
-                // click lights too: accepted.
+                // On a layer row a plain click also lights the clip (never the scheme's rename
+                // click). A double-click's first click lights too: accepted.
                 let plain = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers))
-                    == crate::track_selection::ClickMods::Plain;
+                    == crate::track_selection::ClickMods::Plain
+                    && !rename_shift_click(ui, lane_response);
                 if row.lane_clips.on_row() && plain {
                     row.actions.clip_heard = Some((track.id, instance_id, true));
                 }

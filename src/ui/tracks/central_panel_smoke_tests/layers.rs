@@ -514,6 +514,8 @@ fn a_click_lights_a_piece_as_one_undo_step() {
         (0, true, 1, 1.8, true, true),
         (0, false, 1, 1.8, true, true),
         (2, false, 0, 7.0, false, true),
+        // Not last, yet nothing later overlaps it: already heard, so no step and no reorder.
+        (1, false, 0, 0.7, false, false),
     ];
     for (clip, silent, row, beat, step, last) in cases {
         let (mut app, ctx, path) = unfolded();
@@ -523,6 +525,7 @@ fn a_click_lights_a_piece_as_one_undo_step() {
         let depth = app.undo.undo_stack.len();
         let pos = on_row(&mut app, &ctx, row, beat, mid);
         click(&mut app, &ctx, pos);
+        assert!(app.clip_selection.iter().next().is_some(), "hit a clip");
         assert_eq!(app.undo.undo_stack.len(), depth + usize::from(step));
         assert!(app.tracks[2]
             .sample_instances
@@ -536,8 +539,9 @@ fn a_click_lights_a_piece_as_one_undo_step() {
         }
         let _ = std::fs::remove_file(path);
     }
-    // A click that selects (Shift, Ctrl) lights nothing.
+    // A click that selects, or the rename click (Shift), lights nothing.
     for mods in [
+        egui::Modifiers::SHIFT,
         egui::Modifiers::COMMAND,
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
     ] {
@@ -586,6 +590,23 @@ fn a_right_press_darkens_a_heard_piece_and_is_todays_on_a_dark_one() {
                 assert_eq!(ids(&app).len(), count - 1, "{rmb:?} {shift}");
             } else {
                 assert!(app.dialogs.clip_menu.is_some(), "{rmb:?} {shift}");
+            }
+            let _ = std::fs::remove_file(path);
+            // A clip that plays but lies wholly under another is dark too.
+            let (mut app, ctx, path) = unfolded();
+            let start = app.tracks[2].sample_instances[1].start_beat;
+            app.tracks[2].sample_instances[0].placement.start_beat = start;
+            app.refresh_track_layout();
+            let (id, count) = (app.tracks[2].sample_instances[0].id, ids(&app).len());
+            let rows = app.tracks[2].view.layer_rows.clone();
+            let k = rows.iter().find(|r| r.0 == id).expect("a row").1;
+            let pos = on_row(&mut app, &ctx, k, start + 1.0, mid);
+            right_click_with(&mut app, &ctx, pos, mods);
+            let kept = app.tracks[2].sample_instances.iter().find(|c| c.id == id);
+            if scheme.rmb_deletes(&mods) {
+                assert_eq!((ids(&app).len(), kept.is_none()), (count - 1, true));
+            } else {
+                assert!(app.dialogs.clip_menu.is_some() && kept.is_some_and(|c| c.plays));
             }
             let _ = std::fs::remove_file(path);
         });
