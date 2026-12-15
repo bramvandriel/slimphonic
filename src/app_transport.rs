@@ -67,6 +67,7 @@ impl SlimphonicApp {
                 let midi_ends = track.midi_instances.iter().map(|inst| {
                     inst.start_beat + inst.effective_length(&self.midi_library, beats_per_bar)
                 });
+                // A silent clip still counts: it is content, shown on its layer row.
                 let sample_ends = track
                     .sample_instances
                     .iter()

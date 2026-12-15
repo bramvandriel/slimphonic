@@ -390,10 +390,11 @@ pub(super) fn draw_lane(
                 let len = c.effective_length(midi_library, bar_beats);
                 (c.start_beat, len)
             }),
+            // A silent clip is not on the lane, selected or not.
             ClipKind::Sample => clips
                 .instances
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.id == id && c.plays)
                 .map(|c| (c.start_beat, c.length_beats(clips.library, clips.map))),
             ClipKind::Automation => automation_instances
                 .iter()
