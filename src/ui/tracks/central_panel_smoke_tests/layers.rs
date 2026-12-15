@@ -3,6 +3,7 @@
 //! (plan `20261215.LayersAndMarks`, M2a).
 
 use super::freeze_links_and_expanded_rows::fold_control;
+use super::lane_clicks_and_fades::right_click_with;
 use super::layout_drops_and_row_drag::release_drag_at;
 use super::*;
 
@@ -428,13 +429,16 @@ fn a_press_on_a_row_never_takes_another_rows_clip() {
         assert_eq!(selected(&app), [id], "row {k}");
     }
     // A file dropped there replaces that row's clip and leaves the other row's alone.
-    let sample_of = |app: &SlimphonicApp, i: usize| app.tracks[2].sample_instances[i].sample_id;
-    let (low_was, high_was) = (sample_of(&app, 0), sample_of(&app, 1));
+    let sample_of = |app: &SlimphonicApp, id: u64| {
+        let clips = &app.tracks[2].sample_instances;
+        clips.iter().find(|c| c.id == id).unwrap().sample_id
+    };
+    let (low_was, high_was) = (sample_of(&app, low), sample_of(&app, high));
     let dropped = temp_wav("layers_drop", 44100, 22050);
     let pos = on_row(&mut app, &ctx, 1, 1.8, mid);
     release_drag_at(&mut app, &ctx, DragPayload::Wav(dropped.clone()), pos);
-    assert_ne!(sample_of(&app, 0), low_was, "row 1's clip replaced");
-    assert_eq!(sample_of(&app, 1), high_was, "row 0's clip left alone");
+    assert_ne!(sample_of(&app, low), low_was, "row 1's clip replaced");
+    assert_eq!(sample_of(&app, high), high_was, "row 0's clip left alone");
     let _ = std::fs::remove_file(dropped);
     let _ = std::fs::remove_file(path);
 }
@@ -492,5 +496,124 @@ fn the_unfolded_lane_and_a_rows_empty_space_take_no_clip_and_no_stamp() {
         app.tracks[2].sample_instances.last().unwrap().plays,
         "plays"
     );
+    let _ = std::fs::remove_file(path);
+}
+
+fn ids(app: &SlimphonicApp) -> Vec<u64> {
+    app.tracks[2]
+        .sample_instances
+        .iter()
+        .map(|c| c.id)
+        .collect()
+}
+
+#[test]
+fn a_click_lights_a_piece_as_one_undo_step() {
+    // (clip, silent, its row, a beat on it, a step is pushed, it ends last)
+    let cases = [
+        (0, true, 1, 1.8, true, true),
+        (0, false, 1, 1.8, true, true),
+        (2, false, 0, 7.0, false, true),
+    ];
+    for (clip, silent, row, beat, step, last) in cases {
+        let (mut app, ctx, path) = unfolded();
+        let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+        let (order, id) = (ids(&app), app.tracks[2].sample_instances[clip].id);
+        app.tracks[2].sample_instances[clip].plays = !silent;
+        let depth = app.undo.undo_stack.len();
+        let pos = on_row(&mut app, &ctx, row, beat, mid);
+        click(&mut app, &ctx, pos);
+        assert_eq!(app.undo.undo_stack.len(), depth + usize::from(step));
+        assert!(app.tracks[2]
+            .sample_instances
+            .iter()
+            .any(|c| c.id == id && c.plays));
+        assert_eq!(ids(&app).last() == Some(&id), last, "case {clip} {silent}");
+        if step {
+            app.undo();
+            assert_eq!(ids(&app), order, "undo restores the order");
+            assert_eq!(!app.tracks[2].sample_instances[clip].plays, silent);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    // A click that selects (Shift, Ctrl) lights nothing.
+    for mods in [
+        egui::Modifiers::COMMAND,
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    ] {
+        let (mut app, ctx, path) = unfolded();
+        app.tracks[2].sample_instances[0].plays = false;
+        let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+        let pos = on_row(&mut app, &ctx, 1, 1.8, mid);
+        click_with(&mut app, &ctx, pos, egui::PointerButton::Primary, mods);
+        assert!(!app.tracks[2].sample_instances[0].plays, "{mods:?}");
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn a_right_press_darkens_a_heard_piece_and_is_todays_on_a_dark_one() {
+    use crate::controls::{Controls, RmbAction};
+    let secondary = egui::PointerButton::Secondary;
+    for (rmb, shift) in [
+        (RmbAction::Menu, false),
+        (RmbAction::Menu, true),
+        (RmbAction::Delete, false),
+        (RmbAction::Delete, true),
+    ] {
+        let mut scheme = Controls::default();
+        scheme.set_rmb(rmb);
+        let mods = egui::Modifiers {
+            shift,
+            ..Default::default()
+        };
+        crate::controls::with_scheme(scheme, || {
+            let (mut app, ctx, path) = unfolded();
+            let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+            let (count, depth) = (ids(&app).len(), app.undo.undo_stack.len());
+            // A heard clip goes dark: one step, still there, no menu.
+            let pos = on_row(&mut app, &ctx, 0, 7.0, mid);
+            right_click_with(&mut app, &ctx, pos, mods);
+            assert!(!app.tracks[2].sample_instances[2].plays, "{rmb:?} {shift}");
+            assert_eq!(app.undo.undo_stack.len(), depth + 1);
+            assert_eq!(
+                (ids(&app).len(), app.dialogs.clip_menu.is_some()),
+                (count, false)
+            );
+            // Now dark, the same press does what a right-click does.
+            right_click_with(&mut app, &ctx, pos, mods);
+            if scheme.rmb_deletes(&mods) {
+                assert_eq!(ids(&app).len(), count - 1, "{rmb:?} {shift}");
+            } else {
+                assert!(app.dialogs.clip_menu.is_some(), "{rmb:?} {shift}");
+            }
+            let _ = std::fs::remove_file(path);
+        });
+    }
+    // A right-drag from a heard clip darkens it and erases nothing it crosses.
+    let (mut app, ctx, path) = unfolded();
+    let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+    let (start, end) = (
+        on_row(&mut app, &ctx, 0, 7.0, mid),
+        on_row(&mut app, &ctx, 0, 1.5, mid),
+    );
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(start), press(start, true)],
+    );
+    for k in 1..=4 {
+        let at = start + (end - start) * (k as f32 / 4.0);
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    }
+    frame(&mut app, &ctx, vec![press(end, false)]);
+    assert_eq!(ids(&app).len(), 3, "nothing erased");
+    assert!(!app.tracks[2].sample_instances[2].plays);
     let _ = std::fs::remove_file(path);
 }

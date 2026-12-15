@@ -223,6 +223,26 @@ fn fade_click_edit(
     ))
 }
 
+/// On a layer row, the clip at `pos` when something of it is heard: the resolver kept it and
+/// its region on the row is not empty. A silent or wholly covered clip has none.
+fn heard_clip_on_row(
+    track: &Track,
+    lane_rect: egui::Rect,
+    row: &RowCtx<'_>,
+    pos: egui::Pos2,
+) -> Option<u64> {
+    if !row.lane_clips.on_row() {
+        return None;
+    }
+    let (id, _) = lane_hit(track, row, lane_rect, pos)?;
+    let inst = track.sample_instances.iter().find(|c| c.id == id)?;
+    let resolved = resolved_clips(track, row);
+    let rect = clip_shape::instance_box(inst, row.libs.sample, &row.libs.map, row.view, lane_rect);
+    let region = clip_shape::region(&resolved, id, row.view, lane_rect, rect);
+    let kept = resolved.iter().any(|r| r.id == id);
+    (kept && region.is_none_or(|r| !r.is_empty())).then_some(id)
+}
+
 /// Right-click reset of the handle under `pos`, if any: a fade triangle returns to auto,
 /// its curve or circle to S-curve and no tension, the semicircle to 0 dB. The edit goes
 /// to the actions; `true` when `pos` lies on a handle, whatever the edit would change.
@@ -237,6 +257,11 @@ fn handle_reset(
     }
     let (handles, _) = track_fade_handles(track, lane_rect, row, Some(pos));
     let Some(hit) = handles.hit(pos) else {
+        // On a layer row a press on a clip with a heard part darkens it.
+        if let Some(id) = heard_clip_on_row(track, lane_rect, row, pos) {
+            row.actions.clip_heard = Some((track.id, id, false));
+            return true;
+        }
         return false;
     };
     if let Some(id) = hit_gain(&hit) {
@@ -618,6 +643,13 @@ pub(super) fn lane_clicks(
                     instance_id,
                 ));
                 row.actions.focus_track_idx = Some(i);
+                // On a layer row a plain click also lights the clip. A double-click's first
+                // click lights too: accepted.
+                let plain = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers))
+                    == crate::track_selection::ClickMods::Plain;
+                if row.lane_clips.on_row() && plain {
+                    row.actions.clip_heard = Some((track.id, instance_id, true));
+                }
             }
             None => {
                 row.selected_instance.clear();
@@ -653,10 +685,11 @@ pub(super) fn lane_clicks(
     if erasing_press(ui) && lane_response.hovered() {
         let on_handle = lane_response.hover_pos().is_some_and(|pos| {
             lane_kind == ClipKind::Sample
-                && track_fade_handles(track, lane_rect, row, Some(pos))
+                && (track_fade_handles(track, lane_rect, row, Some(pos))
                     .0
                     .hit(pos)
                     .is_some()
+                    || heard_clip_on_row(track, lane_rect, row, pos).is_some())
         });
         row.actions.clear_clip_selection = !on_handle;
     }

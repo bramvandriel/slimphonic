@@ -344,8 +344,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (`lane_gestures::lane_sample_clips`); a copy and both parts of a cut keep the flag, a new or
   stamped clip plays, the schedule key and the freeze hash include it, Listen plays a silent
   clip as if it played, and it still counts as used by the song. The stacking order is the order of
-  `Track::sample_instances`, later on top: creating, moving, pasting or "Bring to front"
-  moves a clip to the end; a trim, a fade or gain edit does not.
+  `Track::sample_instances`, later on top: creating, moving, pasting or lighting a clip
+  (`set_sample_heard`, the click on a layer row) moves it to the end; a trim, a fade or gain edit does not.
   `clip_mix::resolve_clips` is the one rule for what plays: audible span, auto
   fades (a handover at an edge lying inside a clip below is the overlap of the two, at most
   25 % of the shorter, always with equal power, a clip inside another included), the

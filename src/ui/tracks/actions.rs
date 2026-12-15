@@ -149,8 +149,11 @@ pub(super) struct TracksPaneActions {
     pub fade_status: Option<String>,
     /// A gain drag frame or right-click reset on the track with this id.
     pub gain_edit: Option<(u64, super::fade_handles::GainEdit)>,
-    /// The eraser's press began on a handle: this sweep erases nothing.
+    /// The eraser's press began on a handle or a heard clip on a layer: this sweep erases nothing.
     pub eraser_suppressed: bool,
+    /// A click lit, or a right press darkened, a clip on a layer row: (track id, instance id,
+    /// heard).
+    pub clip_heard: Option<(u64, u64, bool)>,
     /// Long-press a placed instance: rename its library entry, the popup
     /// placed by the instance's screen rect.
     pub start_rename_clip: Option<(ClipRef, String, egui::Rect)>,
@@ -376,6 +379,7 @@ impl SlimphonicApp {
             fade_status,
             gain_edit,
             eraser_suppressed,
+            clip_heard,
             start_rename_clip,
             selected_clip_rect,
             duplicate_to_create,
@@ -676,6 +680,11 @@ impl SlimphonicApp {
         if eraser_suppressed {
             self.suppress_eraser();
         }
+        if let Some((track_id, instance_id, heard)) = clip_heard {
+            if let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) {
+                self.set_sample_heard(idx, instance_id, heard);
+            }
+        }
         for hit in eraser_hits {
             match hit {
                 EraserHit::Instance {
@@ -771,7 +780,6 @@ fn clip_menu_has_open(kind: ClipKind) -> bool {
 enum ClipMenuPick {
     Open,
     Rename,
-    BringToFront,
     ToggleStretch,
     HalveTempo,
     DoubleTempo,
@@ -839,11 +847,6 @@ impl SlimphonicApp {
                     if ui.button("Rename\u{2026}").clicked() {
                         pick = Some(ClipMenuPick::Rename);
                     }
-                    // Only a sample clip has a stacking order that sounds.
-                    // not a pill: menu entry
-                    if menu.kind == ClipKind::Sample && ui.button("Bring to front").clicked() {
-                        pick = Some(ClipMenuPick::BringToFront);
-                    }
                     if let Some((on, tempo, bars)) = stretch_state {
                         ui.separator();
                         let toggle = ui
@@ -909,11 +912,6 @@ impl SlimphonicApp {
             Some(ClipMenuPick::Rename) => {
                 let name = self.clip_libraries().name(menu.clip).unwrap_or_default();
                 self.start_clip_rename(menu.clip, name, Some(menu.rect));
-            }
-            Some(ClipMenuPick::BringToFront) => {
-                if let Some(idx) = track_idx {
-                    self.bring_sample_instance_to_front(idx, menu.instance_id);
-                }
             }
             Some(ClipMenuPick::ToggleStretch) => {
                 if let Some(idx) = track_idx {

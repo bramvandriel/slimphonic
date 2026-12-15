@@ -58,6 +58,11 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
             ),
             ("{menu}", "A clip's menu (Open, Rename, Remove)"),
             (
+                "Click a clip on a layer",
+                "Hear it: it plays and comes to the front",
+            ),
+            ("Right-click a heard clip on a layer", "Silence it"),
+            (
                 "Drag a sample clip's lower corner",
                 "Stretch it (the edge crops)",
             ),

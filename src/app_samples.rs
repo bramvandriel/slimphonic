@@ -480,24 +480,52 @@ impl SlimphonicApp {
         }
     }
 
-    /// The clip menu's Bring to front: the clip becomes the top of its lane's stack
-    /// (the end of `sample_instances`), one undo step; nothing to do, nothing pushed,
-    /// when it is on top already.
-    pub(crate) fn bring_sample_instance_to_front(&mut self, track_idx: usize, instance_id: u64) {
+    /// Lights (`heard`) or darkens a clip, one undo step. Lighting makes it play and brings it
+    /// to the top of the stack (the end of `sample_instances`); nothing is pushed when it
+    /// already plays and no later playing clip overlaps it. Darkening makes it silent.
+    pub(crate) fn set_sample_heard(&mut self, track_idx: usize, instance_id: u64, heard: bool) {
         if self.refuse_lane_edit(track_idx) {
             return;
         }
-        let on_top = self
-            .tracks
-            .get(track_idx)
-            .and_then(|t| t.sample_instances.last())
-            .is_none_or(|last| last.id == instance_id);
-        if on_top {
+        let map = self.played_map();
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        let span = |c: &SampleClipInstance| {
+            let start = f64::from(c.start_beat);
+            (
+                start,
+                start + f64::from(c.length_beats(&self.sample_library, &map)),
+            )
+        };
+        let Some(pos) = track
+            .sample_instances
+            .iter()
+            .position(|c| c.id == instance_id)
+        else {
+            return;
+        };
+        let clip = &track.sample_instances[pos];
+        let (start, end) = span(clip);
+        let covered = track.sample_instances[pos + 1..].iter().any(|later| {
+            let (s, e) = span(later);
+            later.plays && e.min(end) - s.max(start) > crate::clip_mix::ROW_EPS
+        });
+        if clip.plays == heard && (!heard || !covered) {
             return;
         }
         self.push_app_undo();
         if let Some(track) = self.tracks.get_mut(track_idx) {
-            raise_to_top(&mut track.sample_instances, instance_id);
+            if let Some(clip) = track
+                .sample_instances
+                .iter_mut()
+                .find(|c| c.id == instance_id)
+            {
+                clip.plays = heard;
+            }
+            if heard {
+                raise_to_top(&mut track.sample_instances, instance_id);
+            }
         }
     }
 
@@ -1639,16 +1667,26 @@ pub(crate) mod sample_clip_instance_tests {
     }
 
     #[test]
-    fn bring_to_front_moves_a_clip_to_the_top_in_one_undo_step() {
+    fn lighting_a_covered_clip_brings_it_to_the_top_and_darkening_silences_it_each_in_one_step() {
         let (mut app, idx, path, order) = two_clips("stack_front");
-        app.bring_sample_instance_to_front(idx, order[0]);
+        app.tracks[idx].sample_instances[1].start_beat = 0.0;
+        app.set_sample_heard(idx, order[0], true);
         assert_eq!(ids(&app, idx), vec![order[1], order[0]]);
         app.undo();
         assert_eq!(ids(&app, idx), order, "one undo restores the order");
-        // Already on top: no step is pushed.
+        // Heard in full (nothing later overlaps it): no step is pushed.
         let steps = app.undo.undo_stack.len();
-        app.bring_sample_instance_to_front(idx, order[1]);
+        app.set_sample_heard(idx, order[1], true);
         assert_eq!(app.undo.undo_stack.len(), steps);
+        app.set_sample_heard(idx, order[0], false);
+        assert!(!app.tracks[idx].sample_instances[0].plays);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
+        app.set_sample_heard(idx, order[0], false);
+        assert_eq!(
+            app.undo.undo_stack.len(),
+            steps + 1,
+            "already silent: no step"
+        );
         std::fs::remove_file(&path).ok();
     }
 
