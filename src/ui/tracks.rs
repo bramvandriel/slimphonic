@@ -130,7 +130,7 @@ pub(crate) fn tracks_timeline_bars(loop_bars: f32, song_bars: f32) -> f32 {
 const TRACKS_SCROLLBAR_HEIGHT: f32 = 10.0;
 const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
 /// The footer under the pinned strip holding the horizontal scrollbar; the Mixer's strip floor
-/// reads it (`mixer::mixer_strip_floor`).
+/// reads it (`mixer::strip_floor`).
 pub(crate) const TRACKS_FOOTER_HEIGHT: f32 =
     TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0;
 
@@ -644,7 +644,7 @@ impl SlimphonicApp {
             // The Reference tracks' strip, pinned above the footer: the same rows, scroll and
             // zoom as the list above it. The Mixer's strip stands `TRACKS_FOOTER_HEIGHT` plus
             // this pane's bottom margin less Master's pane line offset higher, so both are
-            // level row for row (`mixer::mixer_strip_floor`).
+            // level row for row (`mixer::strip_floor`).
             let strip_height = self.tracks_view.track_layout.reference_height();
             let mut strip_rows = segment_rows::SegmentRows::default();
             let mut strip_rect = egui::Rect::NOTHING;

@@ -166,12 +166,19 @@ fn the_ruler_and_sections_row_stay_put_while_the_list_scrolls() {
         offset
     );
     assert_eq!(moved(before.add_slot, after.add_slot), offset);
-    // The Mixer's rows stay level with the Tracks rows at both positions.
-    for (probe, mixer) in [(&before, &mixer_before), (&after, &mixer_after)] {
+    // Each drawn track's Mixer strip is level with its row at both positions: row `k` of the
+    // list sits `k` pitches under the first, less the scroll offset.
+    let first = before.rows[0].0.top();
+    let pitch = before.rows[1].0.top() - first;
+    for (probe, mixer, offset) in [
+        (&before, &mixer_before, 0.0),
+        (&after, &mixer_after, offset),
+    ] {
         for (row, _) in &probe.rows {
-            assert!(mixer
-                .iter()
-                .any(|(_, m)| (m.top() - row.top()).abs() < 0.01));
+            let k = ((row.top() + offset - first) / pitch).round() as usize;
+            let id = app.tracks[k].id;
+            let strip = mixer.iter().find(|(m, _)| *m == id).expect("a strip").1;
+            assert!((strip.top() - row.top()).abs() < 0.01, "track {k}");
         }
     }
 }
