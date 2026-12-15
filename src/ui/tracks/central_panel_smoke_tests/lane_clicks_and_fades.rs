@@ -569,7 +569,7 @@ fn a_free_edge_is_still_grabbed_from_just_outside() {
         let ctx = crate::fonts::context();
         let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
         let before = app.tracks[2].sample_instances[0].placement.length;
-        let (start, end) = (egui::pos2(x1 + 2.0, lane.center().y), x1 - 60.0);
+        let (start, end) = (egui::pos2(x1 + 1.0, lane.center().y), x1 - 60.0);
         let none = egui::Modifiers::NONE;
         drag_with(&mut app, &ctx, start, egui::pos2(end, start.y), none);
         assert_ne!(app.tracks[2].sample_instances[0].placement.length, before);
@@ -1074,6 +1074,7 @@ fn a_click_belongs_to_the_clip_drawn_there() {
         // (case, beat, height, upper clip runs past its sample, stub added, drawn clip's place)
         let cases = [
             ("above the curve", 2.25, 0.12, false, false, 0),
+            ("the lane's top edge", 2.25, 0.0, false, false, 0),
             ("below the curve", 2.25, 0.9, false, false, 1),
             ("a bare tail", 4.5, 0.5, true, false, 1),
             ("a waiting stub", 7.0, 0.5, false, true, 2),

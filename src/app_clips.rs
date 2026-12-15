@@ -632,15 +632,9 @@ impl ClipLibraries<'_> {
                 let inst = track.midi_instances.iter().find(|c| c.id == id)?;
                 Some((id, ClipRef::Midi(inst.midi_id)))
             }
-            ClipKind::Sample => {
-                let id = hit_test_body(
-                    &track.sample_instances,
-                    beat,
-                    |inst: &SampleClipInstance| inst.length_beats(self.sample, &self.map),
-                )?;
-                let inst = track.sample_instances.iter().find(|c| c.id == id)?;
-                Some((id, ClipRef::Sample(inst.sample_id)))
-            }
+            // A sample lane answers by what is drawn at the point, not by beat
+            // (`ui::tracks::lane_gestures::lane_hit`).
+            ClipKind::Sample => None,
             ClipKind::Automation => {
                 let id = hit_test_body(
                     &track.automation_instances,
@@ -2128,12 +2122,6 @@ mod clip_kind_dispatch_tests {
         let midi_id = app.create_kept_midi_clip(Some(midi_track));
         app.create_midi_instance(midi_track, midi_id, 0.0);
 
-        let sample_track = app.add_track(InstrumentKind::Sample);
-        let path = temp_wav("clip_kind_hit", 44100, 44100);
-        let sample_id = app
-            .create_sample_instance(sample_track, &path, 0.0)
-            .unwrap();
-
         let auto_track = app.add_automation_track();
         let auto_id = app.create_automation_clip(4.0);
         app.create_automation_instance(auto_track, auto_id, 0.0);
@@ -2141,7 +2129,6 @@ mod clip_kind_dispatch_tests {
         let libs = app.clip_libraries();
         let cases = [
             (midi_track, ClipKind::Midi, ClipRef::Midi(midi_id)),
-            (sample_track, ClipKind::Sample, ClipRef::Sample(sample_id)),
             (
                 auto_track,
                 ClipKind::Automation,
@@ -2162,7 +2149,6 @@ mod clip_kind_dispatch_tests {
             );
             assert!(libs.name(expected).is_some_and(|n| !n.is_empty()));
         }
-        let _ = std::fs::remove_file(path);
     }
 
     /// The Tracks pane snaps in song beats with the project's meter: in

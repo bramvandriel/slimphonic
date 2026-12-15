@@ -127,7 +127,8 @@ pub(super) fn instance_box(
 
 /// The topmost clip (later in `instances` is on top) drawn at `pos`: one whose region is the
 /// whole box (`None`: a stub, a clip the resolver left out, a bare tail) is hit anywhere in its
-/// box, one with an empty region (a clip another covers completely) never.
+/// box, one with an empty region (a clip another covers completely) never. The lane's strips
+/// above and below the boxes count as the box's edge, so a press there is still the clip's.
 pub(super) fn sample_clip_at<'a>(
     instances: &'a [crate::SampleClipInstance],
     library: &[crate::SampleLibraryClip],
@@ -139,10 +140,11 @@ pub(super) fn sample_clip_at<'a>(
 ) -> Option<&'a crate::SampleClipInstance> {
     instances.iter().rev().find(|inst| {
         let rect = instance_box(inst, library, map, view, lane);
-        rect.contains(pos)
+        let y = pos.y.clamp(rect.top(), rect.bottom() - 0.5);
+        rect.x_range().contains(pos.x)
             && region(resolved, inst.id, view, lane, rect).is_none_or(|r| {
                 r.range_at(pos.x)
-                    .is_some_and(|(top, floor)| top <= pos.y && pos.y < floor)
+                    .is_some_and(|(top, floor)| top <= y && y < floor)
             })
     })
 }
