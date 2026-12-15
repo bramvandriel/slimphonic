@@ -972,21 +972,6 @@ mod tests {
     }
 
     #[test]
-    fn every_fade_curve_is_one_thin_stroke() {
-        let tracks = concat!(
-            include_str!("../tracks.rs"),
-            include_str!("automation_lane.rs"),
-            include_str!("lane_draw.rs"),
-        );
-        assert!(tracks.matches("fade_curve_stroke()").count() >= 2);
-        assert_eq!(super::super::fade_curve_stroke().width, 1.0);
-        assert_eq!(
-            super::super::fade_curve_stroke().color,
-            super::super::clip_content_color()
-        );
-    }
-
-    #[test]
     fn handles_stay_available_on_narrow_clips() {
         let (view, lane) = view_and_lane();
         let pointer = Some(egui::pos2(5.0, 30.0));

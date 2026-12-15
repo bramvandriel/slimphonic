@@ -10,12 +10,15 @@ use crate::clip_mix::ResolvedClip;
 pub(super) struct Region {
     x0: f32,
     cols: Vec<Option<(f32, f32)>>,
+    box_top: f32,
+    box_bottom: f32,
 }
 
 /// A clip's own level from its two fades (no declick, no gain), `beat` inside its audible span.
-fn level(r: &ResolvedClip, beat: f64) -> f32 {
+/// A fade shorter than `min_beats` (under 3 px on screen) is a straight edge: level 1.
+fn level(r: &ResolvedClip, beat: f64, min_beats: f64) -> f32 {
     let ramp = |into: f64, len: f64, tension: f32| {
-        if len > 0.0 && into < len {
+        if len > 0.0 && len >= min_beats && into < len {
             curve::sine_fade((into / len) as f32, tension)
         } else {
             1.0
@@ -35,7 +38,9 @@ pub(super) fn has_below(resolved: &[ResolvedClip], me: usize, beat: f64) -> bool
 }
 
 /// The region of the clip `id` whose box is `clip_rect` on `lane`, or `None` where it is its
-/// whole box (no other clip plays under it, or the resolver left it out).
+/// whole box (nothing plays under it, the resolver left it out, or every handover is under 3 px).
+/// Accepted edge (Bram, 2026-12-14: "we will only draw two"): with three clips a middle clip
+/// can be heard quietly while its band is empty, the clip above it being nearly at full level.
 pub(super) fn region(
     resolved: &[ResolvedClip],
     id: u64,
@@ -53,6 +58,8 @@ pub(super) fn region(
     if !resolved.iter().enumerate().any(|(j, o)| others(j, o)) {
         return None;
     }
+    let min_beats =
+        f64::from(view.x_to_beat(lane, lane.left() + 3.0) - view.x_to_beat(lane, lane.left()));
     let (top, bottom, h) = (clip_rect.top(), clip_rect.bottom(), clip_rect.height());
     let x0 = clip_rect.left().max(lane.left());
     let width = (clip_rect.right().min(lane.right()) - x0).ceil().max(0.0) as usize;
@@ -68,20 +75,33 @@ pub(super) fn region(
                 return (!played).then_some((top, bottom));
             }
             let upper = if has_below(resolved, me, beat) {
-                bottom - level(r, beat) * h
+                bottom - level(r, beat, min_beats) * h
             } else {
                 top
             };
-            let covering = (r.above.iter())
-                .map(|o| &resolved[o.index])
-                .filter(|o| holds(o, beat))
-                .map(|o| level(o, beat))
-                .fold(0.0, f32::max);
+            let mut covering = 0.0_f32;
+            for o in r.above.iter().map(|o| &resolved[o.index]) {
+                if holds(o, beat) {
+                    covering = covering.max(level(o, beat, min_beats));
+                }
+                if covering >= 1.0 {
+                    break;
+                }
+            }
             let floor = bottom - covering * h;
             (upper < floor).then_some((upper, floor))
         })
-        .collect();
-    Some(Region { x0, cols })
+        .collect::<Vec<_>>();
+    // Every column whole (only handovers too narrow to show): the plain box path.
+    if cols.iter().all(|c| *c == Some((top, bottom))) {
+        return None;
+    }
+    Some(Region {
+        x0,
+        cols,
+        box_top: top,
+        box_bottom: bottom,
+    })
 }
 
 impl Region {
@@ -121,42 +141,61 @@ impl Region {
         ((self.cols.len() - k) as f32 > min_w).then(|| egui::pos2(self.x0 + k as f32, top))
     }
 
+    /// The range at `x` without the 1 px gap of the 3 px border on each side that is a curve
+    /// (not the box's own top or bottom): where the waveform stops.
+    pub(super) fn inner_at(&self, x: f32) -> Option<(f32, f32)> {
+        let (top, floor) = self.range_at(x)?;
+        let gap = |own: bool| if own { 0.0 } else { 1.0 };
+        Some((
+            top + gap(top <= self.box_top + 0.01),
+            floor - gap(floor >= self.box_bottom - 0.01),
+        ))
+    }
+
     /// The closed outline of each run, one pixel inside the seen part along a curve (a side
     /// that is not the box's own top or bottom), so two clips meeting there keep one pixel
-    /// between their outlines: a 3 px border.
-    pub(super) fn outlines(&self, box_top: f32, box_bottom: f32) -> Vec<Vec<egui::Pos2>> {
+    /// between their outlines: a 3 px border. A region-drawn clip has square corners.
+    pub(super) fn outlines(&self) -> Vec<Vec<egui::Pos2>> {
+        let (box_top, box_bottom) = (self.box_top, self.box_bottom);
         self.runs()
             .into_iter()
             .map(|(x, run)| {
-                // One vertical step along the normal: the slope makes it longer on a steep curve.
+                // One vertical step along the normal (longer on a steep curve), never more
+                // than half the column's height so the outline stays inside the box.
                 let shift = |k: usize, y_of: &dyn Fn(usize) -> f32| {
                     let slope =
                         (y_of((k + 1).min(run.len() - 1)) - y_of(k.saturating_sub(1))) / 2.0;
-                    slope.hypot(1.0).min(4.0)
+                    slope.hypot(1.0).min(4.0).min((run[k].1 - run[k].0) / 2.0)
                 };
-                let top_of = |k: usize| run[k].0;
-                let floor_of = |k: usize| run[k].1;
-                let tops = (0..run.len()).map(|k| {
-                    let own = top_of(k) <= box_top + 0.01;
-                    (
-                        x + k as f32 + 0.5,
-                        top_of(k) + if own { 0.0 } else { shift(k, &top_of) },
-                    )
-                });
-                let floors = (0..run.len()).map(|k| {
-                    let own = floor_of(k) >= box_bottom - 0.01;
-                    (
-                        x + k as f32 + 0.5,
-                        floor_of(k) - if own { 0.0 } else { shift(k, &floor_of) },
-                    )
-                });
-                let end = x + run.len() as f32;
-                let mut points = vec![egui::pos2(x, run[0].0)];
-                points.extend(tops.map(|(px, y)| egui::pos2(px, y)));
-                points.push(egui::pos2(end, run[run.len() - 1].0));
-                points.push(egui::pos2(end, run[run.len() - 1].1));
-                points.extend(floors.rev().map(|(px, y)| egui::pos2(px, y)));
-                points.push(egui::pos2(x, run[0].1));
+                // Stroked centred: the box's own sides sit half a pixel in, as `Inside` does.
+                let top_y = |k: usize| {
+                    let top = run[k].0;
+                    if top <= box_top + 0.01 {
+                        box_top + 0.5
+                    } else {
+                        top + shift(k, &|j| run[j].0)
+                    }
+                };
+                let floor_y = |k: usize| {
+                    let floor = run[k].1;
+                    if floor >= box_bottom - 0.01 {
+                        box_bottom - 0.5
+                    } else {
+                        floor - shift(k, &|j| run[j].1)
+                    }
+                };
+                let last = run.len() - 1;
+                let (left, right) = (x + 0.5, x + run.len() as f32 - 0.5);
+                let mut points = vec![egui::pos2(left, top_y(0))];
+                points.extend((0..run.len()).map(|k| egui::pos2(x + k as f32 + 0.5, top_y(k))));
+                points.push(egui::pos2(right, top_y(last)));
+                points.push(egui::pos2(right, floor_y(last)));
+                points.extend(
+                    (0..run.len())
+                        .rev()
+                        .map(|k| egui::pos2(x + k as f32 + 0.5, floor_y(k))),
+                );
+                points.push(egui::pos2(left, floor_y(0)));
                 points
             })
             .collect()

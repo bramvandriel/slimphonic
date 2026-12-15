@@ -607,7 +607,7 @@ pub(super) fn draw_sample_clips(
                 painter.rect_stroke(clip_rect, 2.0, stroke, egui::StrokeKind::Inside);
             }
             Some(region) => {
-                for outline in region.outlines(clip_rect.top(), clip_rect.bottom()) {
+                for outline in region.outlines() {
                     painter.add(egui::Shape::closed_line(outline, stroke));
                 }
             }
@@ -872,7 +872,7 @@ pub(super) fn paint_waveform_columns(
             painter.rect_filled(bar, 0.0, color);
             return;
         };
-        if let Some((top, floor)) = region.range_at(bar.left()) {
+        if let Some((top, floor)) = region.inner_at(bar.left()) {
             let (min_y, max_y) = (bar.top().max(top), bar.bottom().min(floor));
             if max_y > min_y {
                 let cut = egui::Rect::from_x_y_ranges(bar.x_range(), min_y..=max_y);

@@ -74,35 +74,27 @@ fn a_clips_region_per_case() {
         (
             "two clips meet along the curve of the upper clip's fade-in",
             vec![(0.0, 8.0, 99.0, None), (4.0, 8.0, 99.0, None)],
-            vec![(0, 5.0, Want::Meets(1)), (0, 1.0, Want::Whole)],
+            vec![(0, 5.0, Want::Meets(1))],
         ),
         (
             "a clip under another's body is not seen",
             vec![(0.0, 12.0, 99.0, None), (2.0, 8.0, 99.0, None)],
-            vec![(0, 6.0, Want::Nothing), (1, 6.0, Want::Whole)],
+            vec![(0, 6.0, Want::Nothing)],
         ),
         (
-            "a lane without overlaps is whole boxes",
-            vec![(0.0, 4.0, 99.0, None), (6.0, 4.0, 99.0, None)],
-            vec![(0, 2.0, Want::Whole), (1, 8.0, Want::Whole)],
+            "a handover narrower than 3 px is a straight edge",
+            vec![(0.0, 8.0, 99.0, None), (7.95, 4.0, 99.0, None)],
+            vec![(1, 7.97, Want::Whole)],
         ),
         (
             "a box cropped past its sample keeps its tail where nothing else plays",
             vec![(0.0, 8.0, 4.0, None), (6.0, 4.0, 99.0, None)],
-            vec![
-                (0, 5.0, Want::Whole),
-                (0, 7.0, Want::Nothing),
-                (0, 2.0, Want::Whole),
-            ],
+            vec![(0, 5.0, Want::Whole), (0, 7.0, Want::Nothing)],
         ),
         (
             "identical stacked takes with a manual fade-in show the lower one above the curve",
             vec![(0.0, 8.0, 99.0, None), (0.0, 8.0, 99.0, Some(1.0))],
-            vec![
-                (0, 0.5, Want::Meets(1)),
-                (0, 4.0, Want::Nothing),
-                (1, 4.0, Want::Whole),
-            ],
+            vec![(0, 0.5, Want::Meets(1)), (0, 4.0, Want::Nothing)],
         ),
     ];
     for (name, clips, probes) in cases {

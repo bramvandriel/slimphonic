@@ -1021,14 +1021,6 @@ fn drawn_texts(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(String, egu
     out
 }
 
-fn meshes_of(shape: &egui::Shape) -> usize {
-    match shape {
-        egui::Shape::Mesh(_) => 1,
-        egui::Shape::Vec(shapes) => shapes.iter().map(meshes_of).sum(),
-        _ => 0,
-    }
-}
-
 /// The clip painter's one mesh is the fill of a clip seen in part: a lane of plain boxes
 /// emits none, a lane where a clip overlaps another emits one.
 #[test]
@@ -1045,11 +1037,10 @@ fn a_lane_emits_a_mesh_only_where_a_clip_is_seen_in_part() {
             let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
                 app.draw_central_panel(ui);
             });
-            output
-                .shapes
+            super::flat_shapes(&output.shapes)
                 .iter()
-                .map(|s| meshes_of(&s.shape))
-                .sum::<usize>()
+                .filter(|s| matches!(s, egui::Shape::Mesh(_)))
+                .count()
         };
         meshes(&mut app);
         assert_eq!(meshes(&mut app), 0, "plain lanes");

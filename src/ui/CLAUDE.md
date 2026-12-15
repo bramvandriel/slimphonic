@@ -293,6 +293,7 @@ Paths are relative to `src/`.
 | `ui/tracks/header.rs` | A track's header, whole: `draw_row_header`, name button and its menus, input knobs, mute/solo, fold triangle, height buttons, row colours, armed pulse, separator, instrument picker. |
 | `ui/tracks/hit_test.rs` | What a press lands on: `lane_click`, `hit_test_body`/`hit_test_edges`, `classify_press`, edge grabs, `select_or_open`, `finish_box_select`. |
 | `ui/tracks/lane_draw.rs` | A track's timeline lane: `draw_lane`, note silhouettes, the performed mark (`performed_mark`), sample clips drawn by their region, fade curves, clip waveforms. |
+| `ui/tracks/clip_shape.rs` | Where a sample clip is seen on its lane (`region`: per screen column the y range not covered by a clip above and not shown by one below, the two meeting along a fade's curve; `Region`'s runs, outlines with the 3 px border, name place; `has_below`); pure, no painting; drawn by `lane_draw.rs`. |
 | `ui/tracks/piano_roll_windows.rs` | The piano-roll pop-out windows (`draw_piano_roll_windows`) and the ghost clips they show. |
 | `ui/tracks/track_menus.rs` | The track context menu and its colour, freeze, bake and group entries, plus the voices readout. |
 | `ui/tracks/armed_pulse_tests.rs` | Test-only: the armed-track pulse period and its bar timing. |
@@ -313,7 +314,6 @@ Paths are relative to `src/`.
 | `ui/tracks/paint_tool_tests.rs` | Test-only: the Paint tool in the Tracks pane through real frames: a drag stamping end to start (rightwards and leftwards, skipping an occupied slot, one undo step), a click and a press keeping the source's offset from the grid, a click stamping once, a fast drag filling every slot, a drag whose first slot is skipped as its own undo step, a one-bar clip on the bars of 7/8, snap off, an automation lane and a sample clip, the hint with nothing loaded (none for a clip of the wrong kind), Paint on a clip as Edit, copies sharing the library clip. |
 | `ui/tracks/tracks_tool_tests.rs` | Test-only: the Tracks header's tool pills (at the lanes' left edge, a click switches) and keys 1 / 2 / 3. |
 | `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |
-| `ui/tracks/clip_shape.rs` | Where a sample clip is seen on its lane (`region`: per screen column the y range not covered by a clip above and not shown by one below, the two meeting along a fade's curve; `Region`'s runs, outlines with the 3 px border, name place; `has_below`); pure, no painting; drawn by `lane_draw.rs`. |
 | `ui/tracks/clip_shape_tests.rs` | Test-only: a clip's region per case on plain numbers, and the waveform columns cut to it. |
 | `ui/tracks/waveform_law_tests.rs` | Test-only: every waveform painter draws its heights through `waveform_scale` (quiet peaks by the square root, gain before the law, the law as a parameter). |
 | `ui/tracks/groovebox_pattern_wins_tests.rs` | Test-only: a Groovebox track's clips draw dimmed while its Play runs. |
