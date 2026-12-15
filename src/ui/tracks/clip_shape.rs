@@ -109,7 +109,7 @@ pub(super) fn region(
                 top
             };
             let mut covering = 0.0_f32;
-            for o in r.above.iter().map(|o| &resolved[o.index]) {
+            for o in r.above.iter().map(|&j| &resolved[j]) {
                 if holds(o, beat) {
                     covering = covering.max(level(o, beat, min_beats));
                 }

@@ -478,10 +478,11 @@ Tracks lane draws from too), pairs each with its decoded buffer and publishes a
   loop wrap into runs of consecutive song frames; the clip player and the frozen
   player both play per run, from song time, never from `playhead_samples`.
 - **Top-down weights.** Active clips are walked topmost first: `w = g * R`, then
-  `R *= complement(g)` (`ResolvedClip::envelope_in`, `complement_in`; the law is
-  tagged per crossfade by `resolve_clips`). A block is split into runs where no
-  clip is in a fade, declick or ramp, so a run is a copy times a constant per
-  clip, and a clip in its body ends the walk. Only fade runs evaluate curves.
+  `R *= complement(g)` (`ResolvedClip::envelope_in`, `complement_in`): each clip plays its
+  own fades and the mirror of the clips above it, with no per-crossfade law tag. A block
+  is split into runs where no clip is in a fade, declick or ramp, so a run is a copy
+  times a constant per clip, and a clip in its body ends the walk. Only fade runs evaluate
+  curves.
 - **The discontinuity ramp.** After a start, seek, loop wrap or tempo rescale
   the output ramps in over 3 ms. Its state is two atomics on the `TrackHandle`,
   counted in frames, so a render and a playback give the same samples at any

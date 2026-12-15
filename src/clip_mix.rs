@@ -191,15 +191,6 @@ pub(crate) struct MixSettings<'a> {
     pub declick: bool,
 }
 
-/// Where a clip above covers this one.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Overlap {
-    /// Index into the resolved list.
-    pub index: usize,
-    pub start_beat: f64,
-    pub end_beat: f64,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ResolvedClip {
     pub id: u64,
@@ -225,18 +216,13 @@ pub(crate) struct ResolvedClip {
     pub declick_frames: i64,
     pub fade_in_secs: f32,
     pub fade_out_secs: f32,
-    pub fade_in_auto: bool,
-    pub fade_out_auto: bool,
     /// Each fade's curve (`curve::sine_fade`): the user's, else the automatic one.
     pub fade_in_tension: f32,
     pub fade_out_tension: f32,
-    /// Whether each edge crossfades over a clip below.
-    pub fade_in_crosses: bool,
-    pub fade_out_crosses: bool,
     /// Linear clip gain (kept out of the envelope and of the complements).
     pub gain: f32,
-    /// The clips above this one that overlap it.
-    pub above: Vec<Overlap>,
+    /// Indices into the resolved list of the clips above this one that overlap it.
+    pub above: Vec<usize>,
     /// A clip above plays at full level over the whole clip: silent, kept.
     pub fully_covered: bool,
 }
@@ -399,8 +385,6 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             declick_frames,
             fade_in_secs: fin as f32,
             fade_out_secs: fout as f32,
-            fade_in_auto: in_auto,
-            fade_out_auto: out_auto,
             fade_in_tension: c
                 .fade_in
                 .tension
@@ -409,8 +393,6 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
                 .fade_out
                 .tension
                 .unwrap_or(curve_out.unwrap_or(AUTO_PLAIN_CURVE)),
-            fade_in_crosses: curve_in.is_some(),
-            fade_out_crosses: curve_out.is_some(),
             gain: gain_linear(c.gain_db),
             above: Vec::new(),
             fully_covered: false,
@@ -427,12 +409,7 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             if sj >= ei - EDGE_EPS_SECS || ej <= si + EDGE_EPS_SECS {
                 continue;
             }
-            let (lo, hi) = (sj.max(si), ej.min(ei));
-            out[i].above.push(Overlap {
-                index: j,
-                start_beat: map.beat_at(lo),
-                end_beat: map.beat_at(hi),
-            });
+            out[i].above.push(j);
             let body = (
                 (sj + f64::from(out[j].fade_in_secs)).max(si),
                 (ej - f64::from(out[j].fade_out_secs)).min(ei),
@@ -657,21 +634,10 @@ mod tests {
                 &mix(false),
             );
             let (end, mid) = (top.0 + top.1, top.0 + top.1 / 2.0);
-            for (secs, crosses, from, to) in [
-                (
-                    r[1].fade_in_secs,
-                    r[1].fade_in_crosses,
-                    top.0,
-                    top.0 + fade_in,
-                ),
-                (
-                    r[1].fade_out_secs,
-                    r[1].fade_out_crosses,
-                    end - fade_out,
-                    end,
-                ),
+            for (secs, from, to) in [
+                (r[1].fade_in_secs, top.0, top.0 + fade_in),
+                (r[1].fade_out_secs, end - fade_out, end),
             ] {
-                assert_eq!(crosses, secs > 0.0, "{lower:?} {top:?}");
                 for i in 0..4 * u8::from(secs > 0.0) {
                     let w = weights_at(&r, frame(from + (to - from) * f64::from(i) / 4.0 + 0.001));
                     assert!(
@@ -691,7 +657,6 @@ mod tests {
             ] {
                 assert!(secs == 0.0 || tension == AUTO_CROSSFADE_CURVE);
             }
-            assert!(r[1].fade_in_auto);
             assert!(near(weights_at(&r, frame(mid))[1], 1.0));
             if lower.0 + lower.1 > end + 0.5 {
                 assert!(near(weights_at(&r, frame(end + 0.5))[0], 1.0));
@@ -730,8 +695,6 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert!(r[0].fully_covered && !r[1].fully_covered);
         assert_eq!(r[0].above.len(), 1);
-        // The top clip takes nothing from the covered one: no crossfade against it.
-        assert!(!r[1].fade_in_crosses);
         for secs in [2.0, 3.0, 3.99] {
             assert_eq!(weights_at(&r, frame(secs))[0], 0.0);
         }
@@ -754,14 +717,8 @@ mod tests {
         let mut b = clip(2, 1.0, 6.0);
         b.fade_in = manual(2.0);
         let r = resolve_clips(&[clip(1, 0.0, 12.0), b, c], &mix(false));
-        assert_eq!(
-            (r[2].fade_in_tension, r[2].fade_in_crosses),
-            (AUTO_CROSSFADE_CURVE, true)
-        );
-        assert_eq!(
-            (r[1].fade_in_tension, r[1].fade_in_crosses),
-            (AUTO_CROSSFADE_CURVE, true)
-        );
+        assert_eq!(r[2].fade_in_tension, AUTO_CROSSFADE_CURVE);
+        assert_eq!(r[1].fade_in_tension, AUTO_CROSSFADE_CURVE);
         let w = weights_at(&r, frame(2.5));
         let gb = r[1].envelope_at(frame(2.5) - r[1].start_frame);
         let gc = r[2].envelope_at(frame(2.5) - r[2].start_frame);
@@ -780,11 +737,11 @@ mod tests {
         let mut top = clip(2, 3.0, 4.0);
         top.fade_in = manual(0.25);
         let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
-        assert!(near(r[1].fade_in_secs, 0.25) && !r[1].fade_in_auto);
+        assert!(near(r[1].fade_in_secs, 0.25));
         // Reset to auto: the overlap length again; and none once nothing lies below.
         top.fade_in = ClipFade::default();
         let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
-        assert!(near(r[1].fade_in_secs, 1.0) && r[1].fade_in_auto);
+        assert!(near(r[1].fade_in_secs, 1.0));
         top.start_beat = 9.0;
         let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
         assert_eq!(r[1].fade_in_secs, 0.0);
@@ -1161,10 +1118,7 @@ mod tests {
         let over = placed(2, 1.0, ClipStretch::Ratio(0.5), follows());
         let resolved = resolve_track(&[under, over], &library, &TempoMap::flat(60.0), RATE, false);
         assert_eq!(resolved.len(), 2);
-        assert_eq!(
-            (resolved[1].fade_in_tension, resolved[1].fade_in_crosses),
-            (AUTO_CROSSFADE_CURVE, true)
-        );
+        assert_eq!(resolved[1].fade_in_tension, AUTO_CROSSFADE_CURVE);
         assert!((resolved[1].fade_in_secs - 0.5).abs() < 1e-6);
         assert_eq!(resolved[1].len_frames, 2 * 48_000);
     }

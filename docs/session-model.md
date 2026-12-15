@@ -337,10 +337,10 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `Empty`: the engine plays their clips itself (`audio/clip_player.rs`,
   `src/audio/CLAUDE.md`), so tune, reverse, loop and normalize live on the
   Sampler on an Instrument track. A `SampleClipInstance` carries its two fades
-  (seconds, auto until dragged, a shape and a tension each) and a gain in dB
+  (a length in seconds, auto until dragged, and a curve tension each) and a gain in dB
   next to its `Placement`. The stacking order is the order of
-  `Track::sample_instances`, later on top: creating, moving, trimming, pasting
-  or "Bring to front" moves a clip to the end, a fade or gain edit does not.
+  `Track::sample_instances`, later on top: creating, moving, pasting or "Bring to front"
+  moves a clip to the end; a trim, a fade or gain edit does not.
   `clip_mix::resolve_clips` is the one rule for what plays: audible span, auto
   fades (a handover at an edge lying inside a clip below is the overlap of the two, at most
   25 % of the shorter, always with equal power, a clip inside another included), the covered clips, the
