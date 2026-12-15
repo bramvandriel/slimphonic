@@ -44,6 +44,32 @@ pub(crate) struct TracksView {
     /// A mouse button is down or a clip drag runs: every track's `layer_rows` stay as they are
     /// until the release, so a row never changes under the pointer (`Track::view.layer_rows`).
     pub(crate) layers_held: bool,
+    /// Clips dropped on an unfolded track, still on their way to their rows (rule 16).
+    pub(crate) in_flight: Option<ClipsInFlight>,
+}
+
+/// Dropped sample clips of one track: held at the lane while its rows ease, then eased down.
+pub(crate) struct ClipsInFlight {
+    pub(crate) track_id: u64,
+    pub(crate) ids: Vec<u64>,
+    /// The lane part's y range at the drop: the landing preview's place.
+    pub(crate) lane_y: egui::Rangef,
+    pub(crate) started: f64,
+}
+
+impl ClipsInFlight {
+    /// The share of the way from the row up to the lane the clips are still at: 1 held at the
+    /// lane, 0 on their row. They start down once the track's rows have eased, or at the drop
+    /// when it changed no row (a change at or after the drop is this drop's).
+    pub(crate) fn remaining(&self, layers_changed_at: f64, now: f64) -> f32 {
+        let secs = app_follow::LAYER_ANIMATION_SECS;
+        let lands = if layers_changed_at >= self.started {
+            layers_changed_at + secs
+        } else {
+            self.started
+        };
+        1.0 - app_follow::ease_out(now - lands, secs)
+    }
 }
 
 impl TracksView {
@@ -67,6 +93,7 @@ impl TracksView {
             ab: Default::default(),
             meter_lit_at: f64::NEG_INFINITY,
             layers_held: false,
+            in_flight: None,
         }
     }
 }

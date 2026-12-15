@@ -2002,8 +2002,37 @@ impl SlimphonicApp {
                 track.view.layer_rows = rows;
             }
         }
-        self.tracks_view.track_layout =
-            track_layout::compute(&self.tracks, &self.tracks_view.track_layout_config);
+        // Rule 15: a layers' height that changed eases from where it was; the layout is
+        // computed again with the eased heights.
+        let (config, now) = (&self.tracks_view.track_layout_config, self.ui_time);
+        self.tracks
+            .iter_mut()
+            .for_each(|t| t.view.layers_shown = None);
+        let mut layout = track_layout::compute(&self.tracks, config);
+        let mut easing = false;
+        for (i, track) in self.tracks.iter_mut().enumerate() {
+            let view = &mut track.view;
+            let target = layout.row(i).map_or(0.0, |r| r.layers_height);
+            if view.layers_target != Some(target) {
+                view.layers_from = view.layers_height_at(now);
+                // A track new to the layout shows its target at once.
+                let new = view.layers_target.is_none();
+                view.layers_changed_at = if new { f64::NEG_INFINITY } else { now };
+                view.layers_target = Some(target);
+            }
+            view.layers_shown = view.layers_easing(now).then(|| view.layers_height_at(now));
+            easing |= view.layers_shown.is_some();
+        }
+        if easing {
+            layout = track_layout::compute(&self.tracks, config);
+        }
+        self.tracks_view.track_layout = layout;
+        self.tracks_view.in_flight.take_if(|f| {
+            let track = self.tracks.iter().find(|t| t.id == f.track_id);
+            track.is_none_or(|t| {
+                !t.view.layers_unfolded() || f.remaining(t.view.layers_changed_at, now) <= 0.0
+            })
+        });
     }
 
     /// Refreshes the layout if the track list changed since it was
@@ -2551,7 +2580,10 @@ impl eframe::App for SlimphonicApp {
         self.hold_layer_rows(ctx);
         self.refresh_track_layout();
         self.follow_playhead_view();
-        if self.tracks_view.follow_animation.is_some() {
+        if self.tracks_view.follow_animation.is_some()
+            || self.tracks_view.in_flight.is_some()
+            || self.tracks.iter().any(|t| t.view.layers_shown.is_some())
+        {
             ui::pace::keep_moving(ctx, ui::pace::Pace::Motion);
         }
         self.update_eraser(ctx);

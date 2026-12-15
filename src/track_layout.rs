@@ -79,9 +79,16 @@ pub(crate) trait LayoutNode: HierarchyNode {
     fn layers(&self) -> (usize, bool) {
         (0, false)
     }
+    /// The layers' height while it eases, instead of the one the rows need.
+    fn layers_shown(&self) -> Option<f32> {
+        None
+    }
 }
 
 impl LayoutNode for crate::Track {
+    fn layers_shown(&self) -> Option<f32> {
+        self.view.layers_shown
+    }
     fn layers(&self) -> (usize, bool) {
         let rows = self.view.layer_rows.iter().map(|&(_, row)| row + 1).max();
         (rows.unwrap_or(0), self.view.layers_open)
@@ -292,7 +299,8 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
             let each = [config.collapsed_height, config.standard_height][usize::from(open)];
             let shown = matches!(state, HeightState::Standard | HeightState::Expanded);
             let layers_height = if shown {
-                rows as f32 * (each + config.track_spacing)
+                let target = rows as f32 * (each + config.track_spacing);
+                node.layers_shown().unwrap_or(target)
             } else {
                 0.0
             };

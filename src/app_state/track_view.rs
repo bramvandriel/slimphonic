@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use crate::app_follow::{ease_out, LAYER_ANIMATION_SECS};
 use crate::{audio, embedded_gui, metering, ui, WrapperTab};
 
 pub(crate) struct TrackView {
@@ -63,9 +64,27 @@ pub(crate) struct TrackView {
     pub(crate) layer_rows: Vec<(u64, usize)>,
     /// Whether the layer rows under the lane are unfolded (the triangle, no undo step).
     pub(crate) layers_open: bool,
+    /// The layers' height ease (rule 15), written only by `refresh_track_layout`: the height
+    /// shown when the target last changed, when, that target (`None`: new to the layout, which
+    /// shows it at once) and the eased height the layout uses while the ease runs.
+    pub(crate) layers_from: f32,
+    pub(crate) layers_changed_at: f64,
+    pub(crate) layers_target: Option<f32>,
+    pub(crate) layers_shown: Option<f32>,
 }
 
 impl TrackView {
+    /// The layers' height at `now`, eased from where the last change found it.
+    pub(crate) fn layers_height_at(&self, now: f64) -> f32 {
+        let to = self.layers_target.unwrap_or(self.layers_from);
+        let eased = ease_out(now - self.layers_changed_at, LAYER_ANIMATION_SECS);
+        self.layers_from + (to - self.layers_from) * eased
+    }
+
+    pub(crate) fn layers_easing(&self, now: f64) -> bool {
+        now < self.layers_changed_at + LAYER_ANIMATION_SECS
+    }
+
     /// Whether the track shows its layer rows under an empty lane (open, and with rows).
     pub(crate) fn layers_unfolded(&self) -> bool {
         self.layers_open && !self.layer_rows.is_empty()
@@ -93,6 +112,10 @@ impl TrackView {
             pending_preset_drops: Vec::new(),
             layer_rows: Vec::new(),
             layers_open: false,
+            layers_from: 0.0,
+            layers_changed_at: f64::NEG_INFINITY,
+            layers_target: None,
+            layers_shown: None,
         }
     }
 }

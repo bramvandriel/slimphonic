@@ -65,6 +65,18 @@ impl CountIn {
 /// How long a page jump eases, in seconds of `ui_time`.
 pub(crate) const PAGE_SECONDS: f64 = 0.15;
 
+/// How long layer rows ease and a dropped clip flies to its row (the page jump's time); 0 is off.
+pub(crate) const LAYER_ANIMATION_SECS: f64 = PAGE_SECONDS;
+
+/// The shared ease-out: how far along (0 to 1) an animation of `secs` is `elapsed` seconds in.
+pub(crate) fn ease_out(elapsed: f64, secs: f64) -> f32 {
+    if elapsed >= secs {
+        return 1.0;
+    }
+    let t = (elapsed / secs).max(0.0) as f32;
+    t * (2.0 - t)
+}
+
 /// A running page-jump ease of the scroll.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FollowAnimation {
@@ -118,12 +130,11 @@ impl SlimphonicApp {
                     });
                 }
                 if let Some(anim) = &mut self.tracks_view.follow_animation {
-                    let t = ((self.ui_time - anim.started) / PAGE_SECONDS).clamp(0.0, 1.0) as f32;
-                    let eased = t * (2.0 - t);
-                    let value = anim.from + (anim.to - anim.from) * eased;
+                    let elapsed = self.ui_time - anim.started;
+                    let value = anim.from + (anim.to - anim.from) * ease_out(elapsed, PAGE_SECONDS);
                     anim.last_written = value;
                     self.tracks_view.tracks_scroll_beats = value;
-                    if t >= 1.0 {
+                    if elapsed >= PAGE_SECONDS {
                         self.tracks_view.follow_animation = None;
                     }
                 }

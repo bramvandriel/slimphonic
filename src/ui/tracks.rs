@@ -599,6 +599,7 @@ impl SlimphonicApp {
                 eraser_first_frame,
                 row_height: config.standard_height,
                 lane_clips: LaneClips::Heard,
+                in_flight: self.tracks_view.in_flight.as_ref(),
                 layout_config: config,
                 select_box,
                 tool,

@@ -7,6 +7,12 @@ use super::lane_clicks_and_fades::right_click_with;
 use super::layout_drops_and_row_drag::release_drag_at;
 use super::*;
 
+/// Lays out again after the layers' ease (`LAYER_ANIMATION_SECS`) has run out.
+fn settle(app: &mut SlimphonicApp) {
+    app.ui_time += 1.0;
+    app.refresh_track_layout();
+}
+
 /// `populated_app`'s Samples track (index 2) with a second clip over its first, its Recording
 /// track (index 3) with its one clip silent; laid out.
 fn layered() -> (SlimphonicApp, egui::Context, std::path::PathBuf) {
@@ -61,11 +67,12 @@ fn a_track_with_layers_grows_by_its_thin_lines_and_the_mixer_stays_level() {
     for idx in [2, 3] {
         app.toggle_layers(app.tracks[idx].id);
     }
+    settle(&mut app);
     heights(&mut app, [std + 2.0 * (std + gap), std + std + gap]);
     for track in &mut app.tracks[2..4] {
         track.height.state = HeightState::Collapsed;
     }
-    app.refresh_track_layout();
+    settle(&mut app);
     heights(&mut app, [line, line]);
     let _ = std::fs::remove_file(path);
 }
@@ -137,7 +144,7 @@ fn unfolded_the_lane_is_empty_and_each_clip_is_on_its_row() {
     let (mut app, ctx, path) = layered();
     let id = app.tracks[2].id;
     app.toggle_layers(id);
-    app.refresh_track_layout();
+    settle(&mut app);
     let (shapes, lit, lane, row) = unfolded_paint(&mut app, &ctx, 2);
     assert_eq!(
         clip_paint(&shapes, lane, lit),
@@ -167,7 +174,7 @@ fn unfolded_the_lane_is_empty_and_each_clip_is_on_its_row() {
     assert_eq!(placed(&app), before, "nothing trimmed");
     // Folded again, the lane draws them.
     app.toggle_layers(id);
-    app.refresh_track_layout();
+    settle(&mut app);
     let (shapes, lit, lane, _) = unfolded_paint(&mut app, &ctx, 2);
     assert!(
         clip_paint(&shapes, lane, lit).1.is_some(),
@@ -182,7 +189,7 @@ fn the_heard_part_is_lit_and_the_rest_dark() {
     for idx in [2, 3] {
         app.toggle_layers(app.tracks[idx].id);
     }
-    app.refresh_track_layout();
+    settle(&mut app);
     // (track, clip, lit over its whole box, lit anywhere)
     let table = [
         (2, 1, true, true),
@@ -218,7 +225,7 @@ fn rows_hold_still_during_a_crop_and_follow_at_the_release() {
     let step = |app: &mut SlimphonicApp, events| {
         frame(app, &ctx, events);
         app.hold_layer_rows(&ctx);
-        app.refresh_track_layout();
+        settle(app);
     };
     let button = |pressed| egui::Event::PointerButton {
         pos: start,
@@ -268,7 +275,7 @@ fn the_triangle_folds_layers_without_an_undo_step() {
     for (folded, layers_open) in [(false, false), (true, false), (false, true), (true, true)] {
         app.tracks[2].folded = folded;
         app.tracks[2].view.layers_open = layers_open;
-        app.refresh_track_layout();
+        settle(&mut app);
         let before = depth(&app);
         press(&mut app, 2);
         let open = !folded || layers_open;
@@ -288,7 +295,7 @@ fn unfolded() -> (SlimphonicApp, egui::Context, std::path::PathBuf) {
     let (mut app, ctx, path) = layered();
     app.create_sample_instance(2, &path, 6.0);
     app.toggle_layers(app.tracks[2].id);
-    app.refresh_track_layout();
+    settle(&mut app);
     (app, ctx, path)
 }
 
@@ -355,7 +362,7 @@ fn a_clip_on_a_layer_row_moves_crops_and_fades_like_a_lone_clip() {
         assert_eq!(app.undo.undo_stack.len(), steps + 1, "{case}: one step");
         app.undo();
         assert_eq!(clip_key(&app, clip), before, "{case}: undone");
-        app.refresh_track_layout();
+        settle(&mut app);
     }
     let _ = std::fs::remove_file(path);
 }
@@ -378,6 +385,7 @@ fn a_move_on_a_layer_row_keeps_what_is_heard() {
             on_row(app, &ctx, k, beat + by, mid),
         );
         drag_with(app, &ctx, from, to, egui::Modifiers::NONE);
+        settle(app); // the dropped clip has flown to its row
     };
     let start = |app: &SlimphonicApp| {
         let clips = &app.tracks[2].sample_instances;
@@ -395,7 +403,7 @@ fn a_move_on_a_layer_row_keeps_what_is_heard() {
     // Folded, the same move brings the clip to the end.
     app.clip_selection.clear();
     app.toggle_layers(app.tracks[2].id);
-    app.refresh_track_layout();
+    settle(&mut app);
     let (view, probe) = (view_of(&app), layout_at(&mut app, &ctx, 1200.0));
     let (from, to) = (
         lane_point(&view, &probe, 2, 4.5),
@@ -596,7 +604,7 @@ fn a_right_press_darkens_a_heard_piece_and_is_todays_on_a_dark_one() {
             let (mut app, ctx, path) = unfolded();
             let start = app.tracks[2].sample_instances[1].start_beat;
             app.tracks[2].sample_instances[0].placement.start_beat = start;
-            app.refresh_track_layout();
+            settle(&mut app);
             let (id, count) = (app.tracks[2].sample_instances[0].id, ids(&app).len());
             let rows = app.tracks[2].view.layer_rows.clone();
             let k = rows.iter().find(|r| r.0 == id).expect("a row").1;
@@ -654,7 +662,7 @@ fn the_dot_sits_on_the_line_at_the_playhead_while_playing() {
         app.playing = playing;
         if folded {
             app.toggle_layers(app.tracks[2].id);
-            app.refresh_track_layout();
+            settle(&mut app);
         }
         let (shapes, _, lane, row) = unfolded_paint(&mut app, &ctx, 2);
         let paths = shapes.iter().filter(
@@ -676,11 +684,133 @@ fn the_dot_sits_on_the_line_at_the_playhead_while_playing() {
 }
 
 #[test]
+fn the_layers_ease_to_their_height() {
+    let secs = crate::app_follow::LAYER_ANIMATION_SECS;
+    let (mut app, ctx, path) = layered();
+    // A track new to the layout shows its height at once.
+    let c = &app.tracks_view.track_layout_config;
+    let (std, line, gap) = (c.standard_height, c.collapsed_height, c.track_spacing);
+    let heights = |app: &mut SlimphonicApp, time: f64| {
+        app.ui_time = time;
+        app.refresh_track_layout();
+        let (probe, mixer) = both_panes(app, &ctx);
+        for (t, (row, _)) in app.tracks.iter().zip(&probe.rows) {
+            let strip = mixer.iter().find(|(id, _)| *id == t.id).unwrap().1;
+            assert!((row.top() - strip.top()).abs() + (row.height() - strip.height()).abs() < 0.01);
+        }
+        let (row, below) = (probe.rows[2].0, probe.rows[3].0);
+        assert!(
+            (below.top() - row.bottom() - gap).abs() < 0.01,
+            "the next row follows"
+        );
+        row.height()
+    };
+    let folded = std + 2.0 * (line + gap);
+    assert!((heights(&mut app, 0.0) - folded).abs() < 0.01, "at once");
+    app.toggle_layers(app.tracks[2].id);
+    let open = std + 2.0 * (std + gap);
+    let [start, half, end] = [0.0, secs / 2.0, secs].map(|after| heights(&mut app, after));
+    assert!(
+        (start - folded).abs() < 0.01 && (end - open).abs() < 0.01,
+        "{start} {end}"
+    );
+    assert!(half > folded + 1.0 && half < open - 1.0, "{half}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_dropped_clip_waits_for_the_rows_then_eases_to_its_row() {
+    let secs = crate::app_follow::LAYER_ANIMATION_SECS;
+    // (case, Ctrl+drag, the clip's new start, whether a row appears)
+    let table = [
+        ("a move", false, 2.0, true),
+        ("a copy", true, 2.0, true),
+        ("a drop that changes no row", false, 8.0, false),
+    ];
+    for (case, copy, start, appears) in table {
+        let (mut app, ctx, path) = unfolded();
+        app.ui_time = 10.0;
+        let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+        let from = on_row(&mut app, &ctx, 0, 6.5, mid);
+        let to = on_row(&mut app, &ctx, 0, start + 0.5, mid);
+        let mods = if copy {
+            egui::Modifiers::COMMAND
+        } else {
+            egui::Modifiers::NONE
+        };
+        drag_with(&mut app, &ctx, from, to, mods);
+        let id = app.tracks_view.in_flight.as_ref().expect(case).ids[0];
+        // The next frame: the rows follow the release.
+        app.refresh_track_layout();
+        // The y of every dark box over the clip's beat, the lane's and the clip's row's middle.
+        let boxes = |app: &mut SlimphonicApp, time: f64| {
+            app.ui_time = time;
+            app.refresh_track_layout();
+            let k = app.tracks[2]
+                .view
+                .layer_rows
+                .iter()
+                .find(|r| r.0 == id)
+                .unwrap()
+                .1;
+            let (shapes, lit, lane, row) = unfolded_paint(app, &ctx, 2);
+            let x = view_of(app).beat_to_x(lane, start + 0.1);
+            let dark = lane_draw::dark(lit);
+            let ys: Vec<f32> = (shapes.iter())
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r)
+                        if r.fill == dark
+                            && r.rect.x_range().contains(x)
+                            && r.rect.center().y < row(k).bottom() =>
+                    {
+                        Some(r.rect.center().y)
+                    }
+                    _ => None,
+                })
+                .collect();
+            (
+                ys,
+                lane.center().y,
+                row(k).center().y,
+                app.tracks_view.in_flight.is_some(),
+            )
+        };
+        // Held while the rows ease (when a row appears), half way down, and landed.
+        let lands = if appears { 10.0 + secs } else { 10.0 };
+        let [held, half, (end, _, row_y, flying)] =
+            [lands - secs / 2.0, lands + secs / 2.0, lands + secs]
+                .map(|time| boxes(&mut app, time.max(10.0)));
+        assert!(
+            !flying && end.iter().any(|y| (y - row_y).abs() < 2.0),
+            "{case}: landed"
+        );
+        // The clip's own box: the one that is not where it ends up.
+        let flown = |(ys, ..): &(Vec<f32>, f32, f32, bool)| {
+            let own: Vec<f32> = (ys.iter())
+                .copied()
+                .filter(|y| !end.iter().any(|e| (e - y).abs() < 0.5))
+                .collect();
+            let drawn = (own.len(), ys.len());
+            assert_eq!(drawn, (1, end.len()), "{case}: once: {ys:?} {end:?}");
+            own[0]
+        };
+        assert!(held.3 && half.3, "{case}: in flight");
+        assert!(
+            (flown(&held) - held.1).abs() < 2.0,
+            "{case}: held at the lane"
+        );
+        let y = flown(&half);
+        assert!(held.1 + 1.0 < y && y < row_y - 1.0, "{case}: half way, {y}");
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
 fn a_silent_clip_on_its_row_gets_its_fade_curve_painted_dark() {
     let (mut app, ctx, path) = layered();
     app.tracks[3].sample_instances[0].fade_in.manual_secs = Some(0.5);
     app.toggle_layers(app.tracks[3].id);
-    app.refresh_track_layout();
+    settle(&mut app);
     let (shapes, _, _, row) = unfolded_paint(&mut app, &ctx, 3);
     let stroke = lane_draw::fade_curve_stroke();
     let dark = egui::epaint::ColorMode::Solid(lane_draw::dark(stroke.color));

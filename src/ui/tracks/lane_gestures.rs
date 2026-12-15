@@ -71,7 +71,7 @@ fn drawn_sample_clip(
         resolved_clips(track, row)
     };
     clip_shape::sample_clip_at(
-        &lane_sample_clips(track, row.lane_clips),
+        &lane_sample_clips(track, row),
         row.libs.sample,
         &row.libs.map,
         &regions,
@@ -101,18 +101,24 @@ impl LaneClips {
 }
 
 /// The one reader of `track.sample_instances` for what the lane shows and grabs.
-pub(super) fn lane_sample_clips(track: &Track, mode: LaneClips) -> Vec<SampleClipInstance> {
+pub(super) fn lane_sample_clips(track: &Track, row: &RowCtx<'_>) -> Vec<SampleClipInstance> {
     let on_row = |id: u64, k: usize| track.view.layer_rows.contains(&(id, k));
     track
         .sample_instances
         .iter()
-        .filter(|c| match mode {
+        .filter(|c| match row.lane_clips {
             LaneClips::Heard => c.plays,
             LaneClips::Empty => false,
-            LaneClips::Layer(k) => on_row(c.id, k),
+            LaneClips::Layer(k) => on_row(c.id, k) && !in_flight(track, row, c.id),
         })
         .cloned()
         .collect()
+}
+
+/// Whether clip `id` of `track` is still on its way to its row (rule 16): not drawn or found there.
+pub(super) fn in_flight(track: &Track, row: &RowCtx<'_>, id: u64) -> bool {
+    row.in_flight
+        .is_some_and(|f| f.track_id == track.id && f.ids.contains(&id))
 }
 
 /// The sample clips an edge or a press at `pos` may grab: only the one drawn there, or on the
@@ -125,7 +131,7 @@ fn sample_grab_candidates(
 ) -> Vec<SampleClipInstance> {
     match drawn_sample_clip(track, row, lane_rect, pos) {
         Some(owner) => vec![owner],
-        None => lane_sample_clips(track, row.lane_clips),
+        None => lane_sample_clips(track, row),
     }
 }
 
@@ -155,7 +161,7 @@ pub(super) fn handled_clips(
     mut resolved: Vec<crate::clip_mix::ResolvedClip>,
 ) -> Vec<crate::clip_mix::ResolvedClip> {
     if row.lane_clips.on_row() {
-        let mine = lane_sample_clips(track, row.lane_clips);
+        let mine = lane_sample_clips(track, row);
         resolved.retain(|r| mine.iter().any(|c| c.id == r.id));
         for mut silent in mine.into_iter().filter(|c| !c.plays) {
             silent.plays = true;
@@ -965,7 +971,7 @@ pub(super) fn lane_drag_start(
         let action = match lane_kind {
             ClipKind::Sample => classify_press(
                 &press_pos.map_or_else(
-                    || lane_sample_clips(track, row.lane_clips),
+                    || lane_sample_clips(track, row),
                     |pos| sample_grab_candidates(track, row, lane_rect, pos),
                 ),
                 |inst| inst.length_beats(row.libs.sample, &row.libs.map),

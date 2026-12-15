@@ -457,6 +457,7 @@ impl SlimphonicApp {
                 let beat = pointer_pos
                     .map(|p| view.x_to_beat(drop_lane_rect, p.x))
                     .unwrap_or(0.0);
+                self.start_clip_flight(idx, &payload, drop_lane_rect);
                 match (payload, over) {
                     (DragPayload::Wav(path), Some(id)) => self.drop_wav_on_clip(idx, id, &path),
                     (payload, _) => self.drop_on_track(idx, payload, beat, effective_snap),
@@ -996,6 +997,37 @@ impl SlimphonicApp {
             move_set(self);
         }
         true
+    }
+
+    /// Rule 16: sample clips dropped on track `idx` with its layers unfolded (a move, a set
+    /// move, a Ctrl+drag copy) wait at `drop_lane` for the rows, then fly to them.
+    fn start_clip_flight(&mut self, idx: usize, payload: &DragPayload, drop_lane: egui::Rect) {
+        let DragPayload::Instance {
+            kind: ClipKind::Sample,
+            source,
+            instance_id,
+            grab_offset_beats,
+        } = payload
+        else {
+            return;
+        };
+        let Some(track) = self.tracks.get(idx).filter(|t| t.view.layers_unfolded()) else {
+            return;
+        };
+        let track_id = track.id;
+        let set = self.dragged_clip_set(ClipKind::Sample, source, *instance_id, *grab_offset_beats);
+        let ids = set.map_or(vec![*instance_id], |plan| {
+            (plan.members.iter())
+                .filter(|(_, sel, _)| sel.track_id() == Some(track_id))
+                .map(|(_, sel, _)| sel.instance_id)
+                .collect()
+        });
+        self.tracks_view.in_flight = Some(crate::app_state::ClipsInFlight {
+            track_id,
+            ids,
+            lane_y: drop_lane.y_range(),
+            started: self.ui_time,
+        });
     }
 
     /// A sample file dropped on the clip `instance_id` of track `idx` (the one drawn under the
