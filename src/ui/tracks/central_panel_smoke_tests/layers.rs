@@ -146,7 +146,11 @@ fn unfolded_the_lane_is_empty_and_each_clip_is_on_its_row() {
         assert!(clip_paint(&shapes, row(k), lit).0.is_some(), "row {k}");
     }
     // Where a clip used to be: a click selects nothing, a press on its left edge trims nothing.
-    let steps = app.undo.undo_stack.len();
+    let placed = |app: &SlimphonicApp| -> Vec<(f32, f32)> {
+        let clips = app.tracks[2].sample_instances.iter();
+        clips.map(|c| (c.start_beat, c.trim_start)).collect()
+    };
+    let before = placed(&app);
     let view = view_of(&app);
     let probe = layout_at(&mut app, &ctx, 1200.0);
     click(&mut app, &ctx, lane_point(&view, &probe, 2, 1.5));
@@ -155,14 +159,10 @@ fn unfolded_the_lane_is_empty_and_each_clip_is_on_its_row() {
         "nothing selected"
     );
     let edge = lane_point(&view, &probe, 2, 0.5) + egui::vec2(1.5, 0.0);
-    drag_with(
-        &mut app,
-        &ctx,
-        edge,
-        edge + egui::vec2(6.0, 0.0),
-        egui::Modifiers::NONE,
-    );
-    assert_eq!(app.undo.undo_stack.len(), steps, "nothing trimmed");
+    // Half a beat in: far past the snap, and a rubber band over one track moves nothing.
+    let beyond = lane_point(&view, &probe, 2, 1.0);
+    drag_with(&mut app, &ctx, edge, beyond, egui::Modifiers::NONE);
+    assert_eq!(placed(&app), before, "nothing trimmed");
     // Folded again, the lane draws them.
     app.toggle_layers(id);
     app.refresh_track_layout();

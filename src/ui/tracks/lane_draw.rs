@@ -641,7 +641,14 @@ fn draw_sample_pass(
                 }
             }
         }
-        if let Some(at) = name_at {
+        // On a row each clip is named once: the dark pass leaves the name to the lit pass
+        // wherever that one will draw it (at its region's first tall column).
+        let lit_names = dark_pass
+            && inst.plays
+            && resolved_index.is_some()
+            && clip_shape::region(resolved_clips, inst.id, view, rect, clip_rect)
+                .is_none_or(|r| r.name_at(9.0, 24.0).is_some());
+        if let Some(at) = name_at.filter(|_| !lit_names) {
             painter.text(
                 at + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,
