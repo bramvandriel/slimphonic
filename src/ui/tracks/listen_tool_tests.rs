@@ -281,6 +281,18 @@ fn a_held_press_on_a_trimmed_sample_clip_plays_its_span_alone_from_the_press_and
 }
 
 #[test]
+fn listen_plays_a_silent_clip_alone() {
+    let (mut app, _ctx, driver) = sample_rig(false);
+    app.tracks[3].sample_instances[0].plays = false;
+    let id = app.tracks[3].sample_instances[0].id;
+    let clip = Some((3, crate::ClipKind::Sample, id));
+    app.start_listening(crate::app_listen::ListenPress { beat: 4.0, clip });
+    driver.pump(256);
+    let span = app.audio.as_ref().unwrap().preview_span();
+    assert_eq!(span.map(|s| (s.0, s.1)), Some((72_000, 120_000)));
+}
+
+#[test]
 fn a_press_on_overlapping_sample_clips_plays_the_one_on_top_and_a_frozen_one_the_song() {
     let (mut app, ctx, driver) = sample_rig(true);
     let span = listen_span((&mut app, &ctx, &driver), 3, 4.1, true);

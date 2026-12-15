@@ -1963,6 +1963,7 @@ impl SlimphonicApp {
                     fade_out,
                     gain_db,
                     stretch,
+                    plays: sd.plays,
                 });
             }
             if invalid_stretches > 0 {

@@ -338,7 +338,12 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `src/audio/CLAUDE.md`), so tune, reverse, loop and normalize live on the
   Sampler on an Instrument track. A `SampleClipInstance` carries its two fades
   (a length in seconds, auto until dragged, and a curve tension each) and a gain in dB
-  next to its `Placement`. The stacking order is the order of
+  next to its `Placement`, and a flag `plays` (saved as `plays: false` only when silent, a
+  file without it plays): a silent clip is left out by `clip_mix::resolve_track_with`, so it is
+  never heard, covers nothing and is neither drawn, hit nor grabbed on the lane
+  (`lane_gestures::lane_sample_clips`); a copy and both parts of a cut keep the flag, a new or
+  stamped clip plays, the schedule key and the freeze hash include it, Listen plays a silent
+  clip as if it played, and it still counts as used by the song. The stacking order is the order of
   `Track::sample_instances`, later on top: creating, moving, pasting or "Bring to front"
   moves a clip to the end; a trim, a fade or gain edit does not.
   `clip_mix::resolve_clips` is the one rule for what plays: audible span, auto

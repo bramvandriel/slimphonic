@@ -440,6 +440,9 @@ struct SampleClipInstance {
     gain_db: f32,
     /// Played-length / original-length, rendered from the original sample.
     stretch: clip_mix::ClipStretch,
+    /// False: a silent clip, never heard, covering nothing and not drawn on the lane
+    /// (`clip_mix::resolve_track_with` leaves it out).
+    plays: bool,
 }
 
 impl SampleLibraryClip {

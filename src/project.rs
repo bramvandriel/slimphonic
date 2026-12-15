@@ -534,6 +534,9 @@ pub struct SampleInstanceData {
     /// Absent means an unstretched clip.
     #[serde(default, skip_serializing_if = "StretchData::is_off")]
     pub stretch: StretchData,
+    /// Written only for a silent clip; absent means it plays.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub plays: bool,
 }
 
 /// Mirrors `clip_mix::ClipStretch`: `"off"`, `"to_tempo"` or `{"ratio": 1.2}`

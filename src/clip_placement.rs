@@ -564,6 +564,7 @@ mod placement_tests {
             fade_out: Default::default(),
             gain_db: 0.0,
             stretch: crate::clip_mix::ClipStretch::Off,
+            plays: true,
         };
         inst.placement.trim_start = trim;
         inst.placement.length = PlacementLength::Pinned(length);

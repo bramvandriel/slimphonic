@@ -1376,3 +1376,31 @@ fn playing_never_asks_for_now_and_a_stopped_idle_app_with_a_plugin_asks_for_a_se
         );
     });
 }
+
+/// A silent clip leaves no name on the lane and a press on its edge trims nothing (neither hit
+/// nor grabbed); the same clip playing is drawn and trimmed.
+#[test]
+fn a_silent_clip_is_not_drawn_hit_or_grabbed_on_the_lane() {
+    crate::settings::with_temp_config_home(|| {
+        for plays in [true, false] {
+            let (mut app, path) = populated_app();
+            app.tracks[2].sample_instances[0].plays = plays;
+            let ctx = crate::fonts::context();
+            let lane = layout_at(&mut app, &ctx, 1200.0).rows[2].1;
+            let placed = app.tracks[2].sample_instances[0].placement;
+            let left = view_of(&app).beat_to_x(lane, placed.start_beat);
+            let shapes = super::clip_selection_and_rename::shapes_of(&mut app, &ctx);
+            let near = |s: &egui::Shape| {
+                matches!(s, egui::Shape::Text(t) if lane.y_range().contains(t.pos.y)
+                    && (t.pos.x - left).abs() < 20.0)
+            };
+            assert_eq!(shapes.iter().any(near), plays, "name drawn, plays {plays}");
+            let edge = egui::pos2(left + 1.5, lane.center().y);
+            let to = edge + egui::vec2(40.0, 0.0);
+            drag_with(&mut app, &ctx, edge, to, egui::Modifiers::NONE);
+            let unmoved = app.tracks[2].sample_instances[0].placement == placed;
+            assert_eq!(unmoved, !plays);
+            let _ = std::fs::remove_file(path);
+        }
+    });
+}

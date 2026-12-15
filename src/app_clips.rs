@@ -404,6 +404,7 @@ impl ClipInstanceCopy {
                 fade_out: Default::default(),
                 gain_db: 0.0,
                 stretch: Default::default(),
+                plays: true,
             }),
             ClipRef::Automation(clip_id) => Self::Automation(AutomationClipInstance {
                 id: 0,

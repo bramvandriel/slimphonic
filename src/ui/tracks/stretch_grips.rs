@@ -289,6 +289,7 @@ mod tests {
             fade_out: Default::default(),
             gain_db: 0.0,
             stretch: ClipStretch::Off,
+            plays: true,
         }
     }
 

@@ -125,6 +125,7 @@ fn halves_keep_the_audio(map: TempoMap) {
             fade_out: Default::default(),
             gain_db: 0.0,
             stretch,
+            plays: true,
         };
         whole.placement.trim_start = 1.0;
         whole.placement.length = pinned(5.0);
@@ -167,6 +168,36 @@ fn halves_keep_the_audio(map: TempoMap) {
         let early = l.start_frame + 100;
         assert!(close(source_at(&l, early), source_at(&o, early)));
     }
+}
+
+#[test]
+fn a_copy_and_a_cuts_halves_keep_the_flag_and_a_stamp_plays() {
+    let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("flag_copies", 44100, 44100);
+    // Paste, duplicate and drag copies share `place_copy`: one of them stands for the three.
+    for cut in [false, true] {
+        let mut app = SlimphonicApp::for_test();
+        let track = app.add_track(InstrumentKind::Sample);
+        app.create_sample_instance(track, &wav, 0.0);
+        app.tracks[track].sample_instances[0].plays = false;
+        let id = app.tracks[track].sample_instances[0].id;
+        let sel = selected(&app, track, ClipKind::Sample, id);
+        app.clip_selection.replace(vec![sel]);
+        if cut {
+            assert!(app.cut_clips(&[(sel, vec![0.5])], false));
+        } else {
+            app.duplicate_selected_clip();
+        }
+        let lane = &mut app.tracks[track].sample_instances;
+        assert!(
+            lane.len() == 2 && lane.iter().all(|c| !c.plays),
+            "cut {cut}"
+        );
+        lane.clear();
+        // A clip stamped from the library plays.
+        app.create_sample_instance(track, &wav, 9.0);
+        assert!(app.tracks[track].sample_instances[0].plays);
+    }
+    std::fs::remove_file(&wav).ok();
 }
 
 #[test]

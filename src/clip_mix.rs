@@ -10,6 +10,7 @@
 //! The rules (plan `20261027.ClipPlayerAndMissingPlugins`, A3 as corrected by R):
 //! - The *audible span* is the placement cut short by the source: a clip padded past its
 //!   sample plays (and covers) only the sample. A clip with no audible length is dropped.
+//! - A silent clip (`SampleClipInstance::plays` false) is never resolved: not heard, covers nothing.
 //! - Where clips overlap, the clip on top plays; a covered clip stays in the list.
 //! - An auto fade is computed against the highest clip below whose audible span contains
 //!   the edge (a clip the top clip covers completely is no such clip): the handover is
@@ -529,7 +530,7 @@ pub(crate) fn resolve_track(
 /// `SampleLibraryClip::source_secs`, `None` for a file that cannot be read, whose clips
 /// then play and cover nothing. Trim and placement stay in the stretched timeline. A
 /// placement whose sample is not in the library (a waiting stub) is left out: it neither plays
-/// nor covers; `input_index` still counts `instances`.
+/// nor covers, and so is a silent clip (`plays` false); `input_index` still counts `instances`.
 pub(crate) fn resolve_track_with(
     instances: &[crate::SampleClipInstance],
     library: &[crate::SampleLibraryClip],
@@ -538,7 +539,9 @@ pub(crate) fn resolve_track_with(
     declick: bool,
     source_secs: impl Fn(&crate::SampleLibraryClip, f64) -> Option<f64>,
 ) -> Vec<ResolvedClip> {
-    let there = |inst: &crate::SampleClipInstance| library.iter().any(|c| c.id == inst.sample_id);
+    let there = |inst: &crate::SampleClipInstance| {
+        inst.plays && library.iter().any(|c| c.id == inst.sample_id)
+    };
     let kept: Vec<usize> = (0..instances.len())
         .filter(|&k| there(&instances[k]))
         .collect();
@@ -919,6 +922,7 @@ mod tests {
             fade_out: ClipFade::default(),
             gain_db: 0.0,
             stretch,
+            plays: true,
         }
     }
 
@@ -936,6 +940,18 @@ mod tests {
             (2.0 * 100.0 / 120.0 * 48_000.0) as i64
         );
         assert!((resolved[0].end_beat - 2.0 * 100.0 / 120.0 * 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_silent_clip_is_not_heard_and_covers_nothing() {
+        let library = [lib(8.0, None)];
+        let on = |id, start| placed(id, start, ClipStretch::Off, follows());
+        let mut clips = [on(1, 0.0), on(2, 2.0), on(3, 9.0)];
+        clips[1].plays = false;
+        let r = resolve_track(&clips, &library, &TempoMap::flat(60.0), RATE, false);
+        assert_eq!(r.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(r[1].input_index, 2);
+        assert_eq!(weights_at(&r, frame(3.0))[0], 1.0);
     }
 
     #[test]

@@ -472,7 +472,7 @@ pub(super) fn draw_sample_clips(
     // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
     // later would otherwise paint its fill over the curves of one below.
     let mut curve_clips: Vec<(egui::Rect, usize, Option<clip_shape::Region>)> = Vec::new();
-    for inst in sample_instances {
+    for inst in sample_instances.iter().filter(|inst| inst.plays) {
         let clip_rect = clip_shape::instance_box(inst, sample_library, map, view, rect);
         if clip_rect.right() <= rect.left() || clip_rect.left() >= rect.right() {
             continue;

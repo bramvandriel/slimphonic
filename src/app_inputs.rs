@@ -1932,6 +1932,7 @@ impl SlimphonicApp {
             fade_out: Default::default(),
             gain_db: 0.0,
             stretch: Default::default(),
+            plays: true,
         });
     }
 

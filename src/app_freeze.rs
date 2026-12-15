@@ -1483,7 +1483,7 @@ impl SlimphonicApp {
             // The variant, not the ratio: ToTempo follows the song tempo on its own.
             format!("{:?}", inst.stretch).hash(h);
             format!("{:?} {:?}", inst.fade_in, inst.fade_out).hash(h);
-            inst.gain_db.to_bits().hash(h);
+            (inst.gain_db.to_bits(), inst.plays).hash(h);
         }
         if !track.sample_instances.is_empty() {
             self.declick_clip_edges.hash(h);
@@ -2898,7 +2898,7 @@ mod tests {
 
     #[test]
     fn a_fade_or_gain_edit_on_a_sample_clip_makes_a_frozen_track_stale() {
-        for edit in 0..3 {
+        for edit in 0..4 {
             let mut r = rig();
             r.app.tracks[r.idx]
                 .sample_instances
@@ -2910,6 +2910,7 @@ mod tests {
                     fade_out: crate::clip_mix::ClipFade::default(),
                     gain_db: 0.0,
                     stretch: crate::clip_mix::ClipStretch::Off,
+                    plays: true,
                 });
             r.freeze(TapPoint::Dry);
             assert!(!goes_stale(&mut r.app, r.id));
@@ -2917,7 +2918,8 @@ mod tests {
             match edit {
                 0 => inst.fade_in.manual_secs = Some(0.5),
                 1 => inst.gain_db = -6.0,
-                _ => r.app.declick_clip_edges = !r.app.declick_clip_edges,
+                2 => r.app.declick_clip_edges = !r.app.declick_clip_edges,
+                _ => inst.plays = false,
             }
             assert!(goes_stale(&mut r.app, r.id), "edit {edit}");
         }

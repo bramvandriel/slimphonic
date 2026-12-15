@@ -75,17 +75,36 @@ fn drawn_sample_clip<'a>(
     )
 }
 
+/// Which of a track's sample clips a lane's gestures see.
+#[derive(Clone, Copy)]
+enum LaneClips {
+    /// The clips that play: a silent one is neither drawn nor grabbed.
+    Heard,
+}
+
+/// The one reader of `track.sample_instances` for what the lane shows and grabs.
+fn lane_sample_clips(track: &Track, mode: LaneClips) -> Vec<SampleClipInstance> {
+    match mode {
+        LaneClips::Heard => track
+            .sample_instances
+            .iter()
+            .filter(|c| c.plays)
+            .cloned()
+            .collect(),
+    }
+}
+
 /// The sample clips an edge or a press at `pos` may grab: only the one drawn there, or on the
 /// empty lane all of them, so a free edge is still grabbed from just outside it.
-fn sample_grab_candidates<'a>(
-    track: &'a Track,
+fn sample_grab_candidates(
+    track: &Track,
     row: &RowCtx<'_>,
     lane_rect: egui::Rect,
     pos: egui::Pos2,
-) -> &'a [SampleClipInstance] {
+) -> Vec<SampleClipInstance> {
     match drawn_sample_clip(track, row, lane_rect, pos) {
-        Some(owner) => std::slice::from_ref(owner),
-        None => &track.sample_instances,
+        Some(owner) => vec![owner.clone()],
+        None => lane_sample_clips(track, LaneClips::Heard),
     }
 }
 
@@ -221,7 +240,7 @@ pub(super) fn lane_hover_cursor(
                     )
                 } else if is_sample_track {
                     hit_test_edges(
-                        sample_grab_candidates(track, row, lane_rect, pos),
+                        &sample_grab_candidates(track, row, lane_rect, pos),
                         |inst| inst.length_beats(row.libs.sample, &row.libs.map),
                         row.view,
                         lane_rect,
@@ -862,9 +881,10 @@ pub(super) fn lane_drag_start(
         // cross-track drag (copy modifier: of a fresh copy), an edge press a resize.
         let action = match lane_kind {
             ClipKind::Sample => classify_press(
-                press_pos.map_or(&track.sample_instances[..], |pos| {
-                    sample_grab_candidates(track, row, lane_rect, pos)
-                }),
+                &press_pos.map_or_else(
+                    || lane_sample_clips(track, LaneClips::Heard),
+                    |pos| sample_grab_candidates(track, row, lane_rect, pos),
+                ),
                 |inst| inst.length_beats(row.libs.sample, &row.libs.map),
                 |_| None,
                 row.view,

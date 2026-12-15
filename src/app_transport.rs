@@ -1339,6 +1339,7 @@ mod song_end_tests {
             fade_out: Default::default(),
             gain_db: 0.0,
             stretch,
+            plays: true,
         });
         app
     }

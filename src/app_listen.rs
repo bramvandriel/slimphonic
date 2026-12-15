@@ -113,8 +113,11 @@ impl SlimphonicApp {
             .sample_library
             .iter()
             .find(|c| c.id == inst.sample_id)?;
+        // A silent clip is auditioned as if it played.
+        let mut as_played = instances.clone();
+        as_played.iter_mut().find(|c| c.id == id)?.plays = true;
         let clip =
-            crate::clip_mix::resolve_track(instances, &self.sample_library, &map, rate, false)
+            crate::clip_mix::resolve_track(&as_played, &self.sample_library, &map, rate, false)
                 .into_iter()
                 .find(|r| r.id == id)?;
         let key = crate::app_clip_audio::ClipAudioKey::of(

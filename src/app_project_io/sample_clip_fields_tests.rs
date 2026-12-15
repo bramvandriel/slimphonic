@@ -74,6 +74,27 @@ fn fades_gain_and_the_declick_flag_round_trip_through_the_project_file() {
 }
 
 #[test]
+fn the_flag_is_saved_only_when_silent_and_a_file_without_it_plays() {
+    crate::settings::with_temp_config_home(|| {
+        let (dir, wav) = saved_project("plays_flag");
+        let mut saved = None;
+        edit_sample_instance(&dir, |inst| saved = Some(inst.get("plays").cloned()));
+        assert_eq!(saved, Some(None), "a playing clip writes no flag");
+        let mut app = SlimphonicApp::for_test();
+        app.open_project(dir.clone()).expect("open");
+        assert!(app.tracks[0].sample_instances[0].plays);
+        app.tracks[0].sample_instances[0].plays = false;
+        app.save_project_as(dir.clone()).expect("save");
+        edit_sample_instance(&dir, |inst| saved = Some(inst.get("plays").cloned()));
+        assert_eq!(saved, Some(Some(serde_json::json!(false))));
+        app.open_project(dir.clone()).expect("open");
+        assert!(!app.tracks[0].sample_instances[0].plays);
+        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_file(wav);
+    });
+}
+
+#[test]
 fn tempo_and_stretch_round_trip() {
     crate::settings::with_temp_config_home(|| {
         let (dir, wav) = saved_project("stretch_round_trip");

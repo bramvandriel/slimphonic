@@ -396,6 +396,7 @@ impl SlimphonicApp {
                 fade_out: clip_fade_to_data(&inst.fade_out),
                 gain_db: inst.gain_db,
                 stretch: stretch_to_data(inst.stretch),
+                plays: inst.plays,
             })
             .collect();
         let instrument = match &track.slot {

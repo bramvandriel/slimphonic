@@ -195,7 +195,7 @@ fn clip_schedule_key(
     )
         .hash(&mut h);
     for inst in instances {
-        (inst.id, inst.sample_id, inst.gain_db.to_bits()).hash(&mut h);
+        (inst.id, inst.sample_id, inst.gain_db.to_bits(), inst.plays).hash(&mut h);
         inst.placement.hash_into(&mut h);
         for fade in [inst.fade_in, inst.fade_out] {
             (
@@ -739,6 +739,11 @@ mod tests {
     #[test]
     fn a_gain_change_republishes_the_schedule() {
         assert_edit_republishes("gain", |app| instance(app).gain_db = -6.0);
+    }
+
+    #[test]
+    fn silencing_a_clip_republishes_the_schedule() {
+        assert_edit_republishes("silence", |app| instance(app).plays = false);
     }
 
     #[test]
