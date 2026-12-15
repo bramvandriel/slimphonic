@@ -638,3 +638,56 @@ fn a_right_press_darkens_a_heard_piece_and_is_todays_on_a_dark_one() {
     assert!(!app.tracks[2].sample_instances[2].plays);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn the_dot_sits_on_the_line_at_the_playhead_while_playing() {
+    let (mut app, ctx, path) = unfolded();
+    app.playhead_beats = 1.7;
+    let accent = theme::palette().daw_accent;
+    let solid = egui::epaint::ColorMode::Solid(accent);
+    // (playing, folded): the line's 2 px paths and the dots' centres.
+    for (playing, folded, lines, dot) in [
+        (true, false, true, true),
+        (false, false, true, false),
+        (true, true, false, false),
+    ] {
+        app.playing = playing;
+        if folded {
+            app.toggle_layers(app.tracks[2].id);
+            app.refresh_track_layout();
+        }
+        let (shapes, _, lane, row) = unfolded_paint(&mut app, &ctx, 2);
+        let paths = shapes.iter().filter(
+            |s| matches!(s, egui::Shape::Path(p) if p.stroke.width == 2.0 && p.stroke.color == solid),
+        );
+        assert_eq!(paths.count() > 0, lines, "{playing} {folded}: line");
+        let dots: Vec<egui::Pos2> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Circle(c) if c.radius == 4.0 && c.fill == accent => Some(c.center),
+                _ => None,
+            })
+            .collect();
+        let want = egui::pos2(view_of(&app).beat_to_x(lane, 1.7), row(0).center().y);
+        assert_eq!(dots.len(), usize::from(dot), "{playing} {folded}: dot");
+        assert!(dots.iter().all(|d| (*d - want).length() < 0.5), "{dots:?}");
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_silent_clip_on_its_row_gets_its_fade_curve_painted_dark() {
+    let (mut app, ctx, path) = layered();
+    app.tracks[3].sample_instances[0].fade_in.manual_secs = Some(0.5);
+    app.toggle_layers(app.tracks[3].id);
+    app.refresh_track_layout();
+    let (shapes, _, _, row) = unfolded_paint(&mut app, &ctx, 3);
+    let stroke = lane_draw::fade_curve_stroke();
+    let dark = egui::epaint::ColorMode::Solid(lane_draw::dark(stroke.color));
+    let curve = shapes.iter().any(|s| {
+        matches!(s, egui::Shape::Path(p) if p.stroke.color == dark
+            && p.points.iter().all(|pt| row(0).contains(*pt)))
+    });
+    assert!(curve, "a dark fade curve on the clip's row");
+    let _ = std::fs::remove_file(path);
+}

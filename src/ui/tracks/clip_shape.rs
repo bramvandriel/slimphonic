@@ -35,9 +35,27 @@ fn holds(r: &ResolvedClip, beat: f64) -> bool {
     r.start_beat <= beat && beat < r.end_beat
 }
 
-/// Whether a clip below `resolved[me]` (earlier in the stacking order) plays at `beat`.
-pub(super) fn has_below(resolved: &[ResolvedClip], me: usize, beat: f64) -> bool {
-    resolved[..me].iter().any(|o| holds(o, beat))
+/// The highest clip below `resolved[me]` (earlier in the stacking order) that plays at `beat`:
+/// the one the engine hands over from and to.
+pub(super) fn below_at(resolved: &[ResolvedClip], me: usize, beat: f64) -> Option<usize> {
+    resolved[..me].iter().rposition(|o| holds(o, beat))
+}
+
+/// The y of the signal line at `beat`: the middle of the row of the top clip heard there
+/// (`row_mid` by clip id), and over the fades of that clip with a clip below it the way from
+/// the lower clip's row middle to its own at the fade's level. `None` where nothing is heard.
+pub(super) fn signal_y(
+    resolved: &[ResolvedClip],
+    row_mid: impl Fn(u64) -> Option<f32>,
+    beat: f64,
+) -> Option<f32> {
+    let top = resolved.iter().rposition(|r| holds(r, beat))?;
+    let y_top = row_mid(resolved[top].id)?;
+    let Some(below) = below_at(resolved, top, beat) else {
+        return Some(y_top);
+    };
+    let y_below = row_mid(resolved[below].id)?;
+    Some(y_below + (y_top - y_below) * level(&resolved[top], beat, 0.0))
 }
 
 /// The beats of 3 px on screen: a fade shorter than that is a straight edge, not a border.
@@ -103,7 +121,7 @@ pub(super) fn region(
                     .any(|(j, o)| j != me && holds(o, beat));
                 return (!played).then_some((top, bottom));
             }
-            let upper = if has_below(resolved, me, beat) {
+            let upper = if below_at(resolved, me, beat).is_some() {
                 bottom - level(r, beat, min_beats) * h
             } else {
                 top

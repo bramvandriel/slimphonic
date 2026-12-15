@@ -345,6 +345,51 @@ fn open_layer_rows(
         .collect()
 }
 
+/// The signal line of an unfolded track (rule 10): one thin line through what is heard, along
+/// the middle of each heard clip's row and across over a handover, and while the transport
+/// plays a dot on it at the playhead. Painted over the rows, handles included (accepted).
+fn draw_signal_line(ui: &egui::Ui, track: &Track, lane_part: egui::Rect, row: &RowCtx<'_>) {
+    let rows = open_layer_rows(track, lane_part, row);
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return;
+    };
+    let area = first.1.union(last.1);
+    if !ui.is_rect_visible(area) {
+        return;
+    }
+    let resolved = resolved_clips(track, row);
+    let row_mid = |id: u64| {
+        let &(_, k) = track.view.layer_rows.iter().find(|&&(c, _)| c == id)?;
+        rows.iter().find(|r| r.0 == k).map(|r| r.1.center().y)
+    };
+    let y_at = |beat: f32| clip_shape::signal_y(&resolved, row_mid, f64::from(beat));
+    let accent = theme::palette().daw_accent;
+    let painter = ui.painter().with_clip_rect(area);
+    let mut runs: Vec<Vec<egui::Pos2>> = Vec::new();
+    let mut joined = false;
+    for column in 0..area.width().ceil() as usize {
+        let x = area.left() + column as f32 + 0.5;
+        let Some(y) = y_at(row.view.x_to_beat(area, x)) else {
+            joined = false;
+            continue;
+        };
+        match runs.last_mut().filter(|_| joined) {
+            Some(run) => run.push(egui::pos2(x, y)),
+            None => runs.push(vec![egui::pos2(x, y)]),
+        }
+        joined = true;
+    }
+    for run in runs.into_iter().filter(|run| run.len() >= 2) {
+        // line, not a border: the signal line
+        painter.add(egui::Shape::line(run, egui::Stroke::new(2.0_f32, accent)));
+    }
+    if let (true, Some(y)) = (row.playing, y_at(row.playhead_beats)) {
+        let at = egui::pos2(row.view.beat_to_x(area, row.playhead_beats), y);
+        painter.circle_filled(at, 7.0, accent.gamma_multiply(0.3));
+        painter.circle_filled(at, 4.0, accent);
+    }
+}
+
 /// Under a track's lane part, one row per layer. Unfolded, each is the lane's own drawing and
 /// gestures over that row's clips (`LaneClips::Layer`), its own widget so a press there never
 /// reaches the track row behind. Folded, a thin line, painter only: that row's clips as plain
@@ -368,6 +413,8 @@ pub(super) fn draw_layer_rows(
                 .max_rect(rect);
             ui.scope_builder(builder, |ui| draw_track_lane(ui, i, track, row));
         }
+        // Still a row's mode: `resolved_clips` resolves the whole track only for a row.
+        draw_signal_line(ui, track, lane_part, row);
         (row.lane_clips, row.row_height) = (mode, height);
         return;
     }
@@ -662,10 +709,15 @@ fn draw_lane_contents(
             row.declick_clip_edges,
         )
     };
+    let handled = handled_clips(track, row, resolved_clips.clone());
+    let silent: Vec<_> = (handled.iter())
+        .filter(|h| !resolved_clips.iter().any(|r| r.id == h.id))
+        .cloned()
+        .collect();
     let mut fade_handles = FadeHandles::build(
         row.view,
         lane_rect,
-        &handled_clips(track, row, resolved_clips.clone()),
+        &handled,
         &selected_here,
         row.pointer_pos,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
@@ -708,6 +760,7 @@ fn draw_lane_contents(
             library: row.libs.sample,
             map: &row.libs.map,
             resolved: &resolved_clips,
+            silent: &silent,
             fade_handles: &fade_handles,
             selected: &selected_here,
             track_bg_color: track_color(track),

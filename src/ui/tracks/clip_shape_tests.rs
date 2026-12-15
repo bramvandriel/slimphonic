@@ -23,7 +23,7 @@ type Clip = (f64, f64, f64, Option<f32>);
 /// A case: its name, its clips and what (clip, beat) shows.
 type Case<'a> = (&'a str, Vec<Clip>, Vec<(usize, f64, Want)>);
 
-fn regions(clips: &[Clip]) -> (Vec<Option<Region>>, egui::Rect) {
+fn resolve(clips: &[Clip]) -> Vec<crate::clip_mix::ResolvedClip> {
     let inputs: Vec<ClipInput> = clips
         .iter()
         .enumerate()
@@ -42,14 +42,18 @@ fn regions(clips: &[Clip]) -> (Vec<Option<Region>>, egui::Rect) {
         })
         .collect();
     let map = crate::tempo_map::TempoMap::flat(120.0);
-    let resolved = resolve_clips(
+    resolve_clips(
         &inputs,
         &MixSettings {
             map: &map,
             rate: 44_100,
             declick: true,
         },
-    );
+    )
+}
+
+fn regions(clips: &[Clip]) -> (Vec<Option<Region>>, egui::Rect) {
+    let resolved = resolve(clips);
     let view = TimelineView::new(4.0, 0.0, 4.0);
     let lane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 60.0));
     let boxes: Vec<egui::Rect> = clips
@@ -118,6 +122,62 @@ fn a_clips_region_per_case() {
                     assert!(other_top > top + 1.0 && other_top < bottom - 1.0, "{at}");
                 }
             }
+        }
+    }
+}
+
+/// The signal line's y at each beat of a case: `None`, or the range it lies in. Clip `i`'s row
+/// middle is `10 + 20 i`.
+#[test]
+fn the_signal_line_follows_what_is_heard() {
+    type Probes = Vec<(f64, Option<(f32, f32)>)>;
+    let cases: Vec<(&str, Vec<Clip>, Probes)> = vec![
+        (
+            "a lone fade-in leaves the line flat on its row",
+            vec![(0.0, 8.0, 99.0, Some(1.0))],
+            vec![(0.5, Some((10.0, 10.0))), (4.0, Some((10.0, 10.0)))],
+        ),
+        (
+            "a handover crosses from the lower row to the upper by the level",
+            vec![(0.0, 8.0, 99.0, None), (4.0, 8.0, 99.0, Some(1.0))],
+            vec![
+                (3.0, Some((10.0, 10.0))),
+                (4.0, Some((10.0, 10.1))),
+                (5.0, Some((10.5, 29.5))),
+                (6.5, Some((30.0, 30.0))),
+            ],
+        ),
+        (
+            "a clip inside another goes down to its row and back",
+            vec![(0.0, 12.0, 99.0, None), (4.0, 2.0, 99.0, None)],
+            vec![
+                (2.0, Some((10.0, 10.0))),
+                (5.0, Some((30.0, 30.0))),
+                (8.0, Some((10.0, 10.0))),
+            ],
+        ),
+        (
+            "clips that touch with no fade step from row to row",
+            vec![(0.0, 4.0, 99.0, None), (4.0, 4.0, 99.0, None)],
+            vec![(3.9, Some((10.0, 10.0))), (4.1, Some((30.0, 30.0)))],
+        ),
+        (
+            "where nothing plays there is no line",
+            vec![(0.0, 2.0, 99.0, None), (6.0, 2.0, 99.0, None)],
+            vec![(4.0, None), (20.0, None)],
+        ),
+    ];
+    for (name, clips, probes) in cases {
+        let resolved = resolve(&clips);
+        for (beat, want) in probes {
+            let y =
+                super::clip_shape::signal_y(&resolved, |id| Some(10.0 + 20.0 * id as f32), beat);
+            let ok = match (y, want) {
+                (None, None) => true,
+                (Some(y), Some((lo, hi))) => lo - 0.01 <= y && y <= hi + 0.01,
+                _ => false,
+            };
+            assert!(ok, "{name}: beat {beat} gave {y:?}, wanted {want:?}");
         }
     }
 }

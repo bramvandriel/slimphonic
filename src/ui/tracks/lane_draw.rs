@@ -428,6 +428,9 @@ pub(super) struct SampleClips<'a> {
     pub map: &'a crate::tempo_map::TempoMap,
     /// As `clip_mix::resolve_clips` decided them this frame (fades, what a clip above covers).
     pub resolved: &'a [crate::clip_mix::ResolvedClip],
+    /// On a row, each silent clip resolved alone as if it played (`handled_clips`): its dark
+    /// waveform at its own gain and its dark fade curves.
+    pub silent: &'a [crate::clip_mix::ResolvedClip],
     pub fade_handles: &'a fade_handles::FadeHandles,
     /// The placements selected on this lane, of every kind.
     pub selected: &'a [(ClipKind, u64)],
@@ -481,6 +484,7 @@ fn draw_sample_pass(
         library: sample_library,
         map,
         resolved: resolved_clips,
+        silent,
         fade_handles,
         selected: _,
         track_bg_color,
@@ -497,7 +501,12 @@ fn draw_sample_pass(
     // and that color lightened as the overview waveform.
     // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
     // later would otherwise paint its fill over the curves of one below.
-    let mut curve_clips: Vec<(egui::Rect, usize, Option<clip_shape::Region>)> = Vec::new();
+    let mut curve_clips: Vec<(
+        egui::Rect,
+        &[crate::clip_mix::ResolvedClip],
+        usize,
+        Option<clip_shape::Region>,
+    )> = Vec::new();
     // A row's lit pass leaves out what the resolver left out: `clip_shape::region` answers
     // `None` for those as for a clip heard whole.
     let drawn = |inst: &&SampleClipInstance| {
@@ -520,7 +529,10 @@ fn draw_sample_pass(
             .map(|c| c.color())
             .unwrap_or_else(|| name_color::color_for_name(name));
         let resolved_index = resolved_clips.iter().position(|r| r.id == inst.id);
-        let resolved = resolved_index.map(|i| &resolved_clips[i]);
+        let lone = silent.iter().position(|r| r.id == inst.id);
+        let resolved = resolved_index
+            .map(|i| &resolved_clips[i])
+            .or(lone.map(|j| &silent[j]));
         // Only where it is seen; `None` is the whole box (and what a plain row draws). A clip
         // another covers completely has an empty region and is not drawn, selected or not.
         let region = if show_content && !dark_pass {
@@ -657,25 +669,31 @@ fn draw_sample_pass(
                 tone(theme::palette().clip_text),
             );
         }
-        if let Some(i) = resolved_index {
-            curve_clips.push((clip_rect, i, region));
+        // The dark pass curves only a silent clip, alone: a heard one's are the lit pass's.
+        match (dark_pass, resolved_index, lone) {
+            (false, Some(i), _) => curve_clips.push((clip_rect, resolved_clips, i, region)),
+            (true, None, Some(j)) => {
+                curve_clips.push((clip_rect, std::slice::from_ref(&silent[j]), 0, region));
+            }
+            _ => {}
         }
     }
-    if dark_pass {
-        return;
-    }
-
-    for (clip_rect, i, region) in &curve_clips {
+    let stroke = fade_curve_stroke();
+    let stroke = egui::Stroke::new(stroke.width, tone(stroke.color));
+    for (clip_rect, all, i, region) in &curve_clips {
         draw_fade_curves(
             painter,
             view,
             rect,
             *clip_rect,
-            *i,
-            resolved_clips,
+            (all, *i),
             region.as_ref(),
             show_content,
+            stroke,
         );
+    }
+    if dark_pass {
+        return;
     }
     // The handles go over the curves.
     let hovered = pointer_pos.and_then(|p| fade_handles.hit(p));
@@ -703,16 +721,15 @@ fn draw_fade_curves(
     view: TimelineView,
     lane_rect: egui::Rect,
     clip_rect: egui::Rect,
-    me: usize,
-    all: &[crate::clip_mix::ResolvedClip],
+    (all, me): (&[crate::clip_mix::ResolvedClip], usize),
     region: Option<&clip_shape::Region>,
     show_content: bool,
+    stroke: egui::Stroke,
 ) {
     if !show_content {
         return;
     }
     let resolved = &all[me];
-    let stroke = fade_curve_stroke();
     let line = |from_beat: f64, beats: f64, tension: f32, rising: bool| {
         if beats <= 0.0 {
             return;
@@ -730,7 +747,7 @@ fn draw_fade_curves(
         .map(|(k, p)| {
             let beat = from_beat + beats * k as f64 / 24.0;
             let seen = region.is_none_or(|region| {
-                !clip_shape::has_below(all, me, beat)
+                clip_shape::below_at(all, me, beat).is_none()
                     && region
                         .range_at(p.x)
                         .is_some_and(|(top, floor)| p.y >= top - 0.5 && p.y <= floor + 0.5)
