@@ -1972,6 +1972,36 @@ impl SlimphonicApp {
         self.settle_ab();
         self.settle_meter_bridges();
         self.settle_reference_meters();
+        // While a button is down or a clip drag runs the rows stay as they were, so none moves
+        // under the pointer. A clip added meanwhile sits on no row until the release (accepted).
+        if !self.tracks_view.layers_held {
+            let map = self.played_map();
+            let library = &self.sample_library;
+            for track in self
+                .tracks
+                .iter_mut()
+                .filter(|t| t.kind.supports_sample_clips())
+            {
+                let spans: Vec<(f64, f64, u64)> = track
+                    .sample_instances
+                    .iter()
+                    .map(|c| {
+                        let start = f64::from(c.start_beat);
+                        (
+                            start,
+                            start + f64::from(c.length_beats(library, &map)),
+                            c.id,
+                        )
+                    })
+                    .collect();
+                let mut rows = clip_mix::layer_rows(&spans);
+                // Layers: two clips overlap, or one is silent.
+                if track.sample_instances.iter().all(|c| c.plays) && rows.iter().all(|r| r.1 == 0) {
+                    rows.clear();
+                }
+                track.view.layer_rows = rows;
+            }
+        }
         self.tracks_view.track_layout =
             track_layout::compute(&self.tracks, &self.tracks_view.track_layout_config);
     }
@@ -2518,6 +2548,7 @@ impl eframe::App for SlimphonicApp {
         }
 
         self.perf.frame_trace.mark("pre-draw");
+        self.hold_layer_rows(ctx);
         self.refresh_track_layout();
         self.follow_playhead_view();
         if self.tracks_view.follow_animation.is_some() {

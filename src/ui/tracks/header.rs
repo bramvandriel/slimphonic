@@ -478,7 +478,7 @@ pub(super) fn draw_row_header(
         // A Group is always top level and has no input knobs: the whole
         // strip left of its name is free.
         draw_fold_control(ui, track, gutter.left(), gutter.union(column), row);
-    } else if track.kind.links_children() {
+    } else if track.kind.links_children() || !track.view.layer_rows.is_empty() {
         // Its Linked Automation Tracks fold the same way. The triangle sits
         // at the Group's x, right of the one indentation bar such a track
         // has inside a Group.
@@ -513,9 +513,13 @@ fn draw_fold_control(
             (area, members, track.folded),
         )
     });
-    if !fold_control_shown(members) {
+    let layers = !track.view.layer_rows.is_empty();
+    if !fold_control_shown(members) && !layers {
         return;
     }
+    // One triangle for both folds: open while either is, a click closes both or opens both.
+    let open_members = members > 0 && !track.folded;
+    let open = open_members || (layers && track.view.layers_open);
     // The Group's x for every kind: `area` may start right of the header's edge.
     let centre = egui::pos2(header_left + FOLD_TRIANGLE_X, area.center().y);
     let response = ui
@@ -524,21 +528,35 @@ fn draw_fold_control(
             egui::Id::new(("fold_control", track.id)),
             egui::Sense::click(),
         )
-        .on_hover_text(
-            match (track.folded, track.kind == crate::TrackKind::Group) {
-                (true, true) => texts::text("tracks.group_unfold"),
-                (false, true) => texts::text("tracks.group_fold"),
-                (true, false) => texts::text("tracks.automation_unfold"),
-                (false, false) => texts::text("tracks.automation_fold"),
+        .on_hover_text(texts::text(
+            match (
+                track.kind == crate::TrackKind::Group,
+                members > 0,
+                layers,
+                open,
+            ) {
+                (true, _, _, false) => "tracks.group_unfold",
+                (true, _, _, true) => "tracks.group_fold",
+                (_, true, true, false) => "tracks.layers_automation_unfold",
+                (_, true, true, true) => "tracks.layers_automation_fold",
+                (_, false, true, false) => "tracks.layers_unfold",
+                (_, false, true, true) => "tracks.layers_fold",
+                (_, _, _, false) => "tracks.automation_unfold",
+                (_, _, _, true) => "tracks.automation_fold",
             },
-        );
+        ));
     if response.clicked() {
-        row.actions.toggle_fold = Some(track.id);
+        if members > 0 && open_members == open {
+            row.actions.toggle_fold = Some(track.id);
+        }
+        if layers && track.view.layers_open == open {
+            row.actions.toggle_layers = Some(track.id);
+        }
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    crate::ui::widgets::paint_fold_triangle(ui, centre, track.folded, response.hovered());
+    crate::ui::widgets::paint_fold_triangle(ui, centre, !open, response.hovered());
 }
 
 /// Only a track whose fold hides tracks has a disclosure triangle.

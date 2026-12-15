@@ -445,6 +445,11 @@ pub(super) struct SampleClips<'a> {
     pub pointer_pos: Option<egui::Pos2>,
 }
 
+/// A clip's colour where it is not heard: the same at every row height.
+pub(super) fn dark(colour: egui::Color32) -> egui::Color32 {
+    colour.gamma_multiply(0.35)
+}
+
 /// A lane's sample clips: boxes, waveforms, names, then their fade curves, then the fade
 /// handles on top. `painter` is already clipped to `rect`.
 pub(super) fn draw_sample_clips(
@@ -459,7 +464,7 @@ pub(super) fn draw_sample_clips(
         map,
         resolved: resolved_clips,
         fade_handles,
-        selected: selected_instances,
+        selected: _,
         track_bg_color,
         show_content,
         provisional: provisional_clips,
@@ -491,14 +496,9 @@ pub(super) fn draw_sample_clips(
             .unwrap_or_else(|| name_color::color_for_name(name));
         let resolved_index = resolved_clips.iter().position(|r| r.id == inst.id);
         let resolved = resolved_index.map(|i| &resolved_clips[i]);
-        // A clip a clip above plays over entirely is not drawn; selected, it draws whole.
-        let selected_here = selected_instances.contains(&(ClipKind::Sample, inst.id));
-        let covered = resolved.is_some_and(|r| r.fully_covered);
-        if covered && !selected_here && show_content {
-            continue;
-        }
-        // Only where it is seen; `None` is the whole box (and what a plain row draws).
-        let region = if show_content && !covered {
+        // Only where it is seen; `None` is the whole box (and what a plain row draws). A clip
+        // another covers completely has an empty region and is not drawn, selected or not.
+        let region = if show_content {
             clip_shape::region(resolved_clips, inst.id, view, rect, clip_rect)
         } else {
             None

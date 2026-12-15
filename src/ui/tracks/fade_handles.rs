@@ -438,16 +438,14 @@ impl FadeHandles {
                 let x_end = view.beat_to_x(lane_rect, r.end_beat as f32);
                 let clip_rect = super::super::tracks::clip_box(lane_rect, x_start, x_end);
                 let is_selected = selected.contains(&(crate::ClipKind::Sample, r.id));
-                // A clip another covers completely is not drawn: it has no handles.
-                let visible = handles_visible(show_content, clip_rect, is_selected, pointer)
-                    && !r.fully_covered;
+                let visible = handles_visible(show_content, clip_rect, is_selected, pointer);
                 let region = visible
                     .then(|| clip_shape::region(resolved, r.id, view, lane_rect, clip_rect))
                     .flatten();
+                // A clip another covers completely is not drawn: it has no handles.
+                let covered = region.as_ref().is_some_and(clip_shape::Region::is_empty);
                 let seen = |p| region.as_ref().is_none_or(|g| g.sees(p));
-                let shown = visible
-                    && !region.as_ref().is_some_and(clip_shape::Region::is_empty)
-                    && (is_selected || pointer.is_some_and(seen));
+                let shown = visible && !covered && (is_selected || pointer.is_some_and(seen));
                 let border = clip_shape::border_sides(resolved, i, view, lane_rect);
                 let tall = show_content && clip_rect.height() >= MIN_HANDLE_CLIP_HEIGHT;
                 let side = |side, edge_x, foot_x, tension, border| {
@@ -463,8 +461,7 @@ impl FadeHandles {
                         curve_live: shown,
                     };
                     if border {
-                        s.curve_live =
-                            tall && !r.fully_covered && pointer.is_some_and(|p| s.near_curve(p));
+                        s.curve_live = tall && !covered && pointer.is_some_and(|p| s.near_curve(p));
                     } else if shown {
                         s.length_on = seen(s.length_dot());
                         s.tension_dot = seen(s.point_at(0.5));

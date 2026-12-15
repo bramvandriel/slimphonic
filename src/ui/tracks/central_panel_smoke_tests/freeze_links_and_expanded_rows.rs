@@ -341,7 +341,7 @@ fn a_waveform_stops_where_a_cropped_longer_clip_stops_playing() {
 
 /// The fold control the last frame drew on track `id`: its area, the
 /// member count and whether the Group was folded.
-fn fold_control(ctx: &egui::Context, id: u64) -> Option<(egui::Rect, usize, bool)> {
+pub(super) fn fold_control(ctx: &egui::Context, id: u64) -> Option<(egui::Rect, usize, bool)> {
     ctx.data(|d| d.get_temp(egui::Id::new(("fold_control_probe", id))))
 }
 

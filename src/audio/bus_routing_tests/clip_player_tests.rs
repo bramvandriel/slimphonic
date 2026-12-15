@@ -393,7 +393,6 @@ fn a_fully_covered_clip_is_silent_and_the_clip_on_top_plays_alone() {
         true,
         &[(input(1, 1.0, 1.0, &a), a), (input(2, 0.0, 4.0, &b), b)],
     );
-    assert!(set.clips[0].clip.fully_covered);
     let track = track_with(set);
     let harness = playing_at(&track, BEAT + 1_000);
     let left = block_left(&harness, &track, BLOCK);

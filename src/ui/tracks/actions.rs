@@ -203,6 +203,8 @@ pub(super) struct TracksPaneActions {
     /// A header's fold triangle clicked (a Group, or a track with Linked
     /// Automation Tracks): fold or unfold it.
     pub toggle_fold: Option<u64>,
+    /// The same triangle, for a track's layers (no undo step).
+    pub toggle_layers: Option<u64>,
     /// Mute clicked on this track id: one undo step, then the flip.
     pub toggle_mute: Option<u64>,
     /// A Reference row's A/B button clicked: hear it, or the song when it was the lit one.
@@ -400,6 +402,7 @@ impl SlimphonicApp {
             height_step,
             expand_collapsed,
             toggle_fold,
+            toggle_layers,
             toggle_mute,
             toggle_ab,
             knob_steps,
@@ -414,6 +417,9 @@ impl SlimphonicApp {
         }
         if let Some(id) = toggle_fold {
             self.toggle_fold(id);
+        }
+        if let Some(id) = toggle_layers {
+            self.toggle_layers(id);
         }
         if let Some(id) = toggle_mute {
             if self.tracks.iter().any(|t| t.id == id)

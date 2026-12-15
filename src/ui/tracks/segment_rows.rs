@@ -47,7 +47,13 @@ pub(super) fn draw_segment_rows(
         if !on_screen.intersects(rect) && !row.track_rename.is(&track.id) {
             continue;
         }
-        row.row_height = rect.height();
+        // The lane part: the row less its layer rows, which the lane, the header's band and
+        // the drop targets leave alone (the background keeps the whole row).
+        let lane_part = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.right(), rect.bottom() - layout.layers_height),
+        );
+        row.row_height = lane_part.height();
         let builder = egui::UiBuilder::new()
             .id_salt(("track_row", track.id))
             .max_rect(rect);
@@ -63,7 +69,8 @@ pub(super) fn draw_segment_rows(
                 out.drawn.push((rect, _lane_rect));
             } else {
                 row::draw_row_background(ui, i, track, rect, click, row);
-                let lane_rect = row::draw_row_content(ui, i, track, rect, row);
+                let lane_rect = row::draw_row_content(ui, i, track, lane_part, row);
+                row::draw_thin_layers(ui, track, lane_part, row);
                 #[cfg(test)]
                 out.drawn.push((rect, lane_rect));
                 row::draw_row_drop_targets(ui, i, track, rect, lane_rect, row);

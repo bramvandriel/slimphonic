@@ -58,6 +58,11 @@ pub(crate) struct TrackView {
     /// OurPreset`), loaded by the window's next frame through its preset bar's reader, which
     /// needs the window's own egui state.
     pub(crate) pending_preset_drops: Vec<std::path::PathBuf>,
+    /// The layer row of each clip (id, row): empty unless two clips overlap or one is silent.
+    /// Written only by `SlimphonicApp::refresh_track_layout`.
+    pub(crate) layer_rows: Vec<(u64, usize)>,
+    /// Whether the layer rows under the lane are unfolded (the triangle, no undo step).
+    pub(crate) layers_open: bool,
 }
 
 impl TrackView {
@@ -81,6 +86,8 @@ impl TrackView {
             input_vu_peak_hold: hold(),
             param_undo: Default::default(),
             pending_preset_drops: Vec::new(),
+            layer_rows: Vec::new(),
+            layers_open: false,
         }
     }
 }

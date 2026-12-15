@@ -224,8 +224,6 @@ pub(crate) struct ResolvedClip {
     pub gain: f32,
     /// Indices into the resolved list of the clips above this one that overlap it.
     pub above: Vec<usize>,
-    /// A clip above plays at full level over the whole clip: silent, kept.
-    pub fully_covered: bool,
 }
 
 struct Span {
@@ -396,42 +394,41 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
                 .unwrap_or(curve_out.unwrap_or(AUTO_PLAIN_CURVE)),
             gain: gain_linear(c.gain_db),
             above: Vec::new(),
-            fully_covered: false,
         });
     }
 
-    // What lies above each clip: every later span that overlaps it, and the part of that
-    // span where the clip above has settled to full level.
-    for i in 0..out.len() {
-        let (si, ei) = (spans[i].s, spans[i].e);
-        let mut covered: Vec<(f64, f64)> = Vec::new();
-        for j in i + 1..out.len() {
-            let (sj, ej) = (spans[j].s, spans[j].e);
-            if sj >= ei - EDGE_EPS_SECS || ej <= si + EDGE_EPS_SECS {
-                continue;
-            }
-            out[i].above.push(j);
-            let body = (
-                (sj + f64::from(out[j].fade_in_secs)).max(si),
-                (ej - f64::from(out[j].fade_out_secs)).min(ei),
-            );
-            if body.1 > body.0 {
-                covered.push(body);
+    // What lies above each clip: every later span that overlaps it.
+    for (i, me) in spans.iter().enumerate() {
+        for (j, other) in spans.iter().enumerate().skip(i + 1) {
+            if other.s < me.e - EDGE_EPS_SECS && other.e > me.s + EDGE_EPS_SECS {
+                out[i].above.push(j);
             }
         }
-        covered.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut merged: Vec<(f64, f64)> = Vec::new();
-        for (lo, hi) in covered {
-            match merged.last_mut() {
-                Some(last) if lo <= last.1 + EDGE_EPS_SECS => last.1 = last.1.max(hi),
-                _ => merged.push((lo, hi)),
-            }
-        }
-        out[i].fully_covered = merged
-            .first()
-            .is_some_and(|&(lo, hi)| lo <= si + EDGE_EPS_SECS && hi >= ei - EDGE_EPS_SECS);
     }
     out
+}
+
+/// Two placement boxes overlap only by more than this (`SlimphonicApp::split_at`'s tolerance).
+pub(crate) const ROW_EPS: f64 = 1e-4;
+
+/// The layer row of each placement box `(start, end, id)` as `(id, row)`, in the order given:
+/// boxes by start beat (ties by id), each on the first row where it overlaps none already placed.
+pub(crate) fn layer_rows(spans: &[(f64, f64, u64)]) -> Vec<(u64, usize)> {
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by(|&a, &b| (spans[a].0.total_cmp(&spans[b].0)).then(spans[a].2.cmp(&spans[b].2)));
+    let mut rows: Vec<(u64, usize)> = spans.iter().map(|s| (s.2, 0)).collect();
+    // The latest end placed on each row: boxes come in start order, so it decides the overlap.
+    let mut ends: Vec<f64> = Vec::new();
+    for i in order {
+        let (start, end, _) = spans[i];
+        let row = ends.iter().position(|&e| e.min(end) - start <= ROW_EPS);
+        match row {
+            Some(row) => ends[row] = ends[row].max(end),
+            None => ends.push(end),
+        }
+        rows[i].1 = row.unwrap_or(ends.len() - 1);
+    }
+    rows
 }
 
 impl ResolvedClip {
@@ -696,7 +693,6 @@ mod tests {
     fn a_fully_covered_clip_is_silent_and_still_listed() {
         let r = resolve_clips(&[clip(1, 2.0, 2.0), clip(2, 0.0, 8.0)], &mix(false));
         assert_eq!(r.len(), 2);
-        assert!(r[0].fully_covered && !r[1].fully_covered);
         assert_eq!(r[0].above.len(), 1);
         for secs in [2.0, 3.0, 3.99] {
             assert_eq!(weights_at(&r, frame(secs))[0], 0.0);
@@ -706,7 +702,6 @@ mod tests {
     #[test]
     fn identical_placements_put_the_later_clip_on_top() {
         let r = resolve_clips(&[clip(1, 1.0, 3.0), clip(2, 1.0, 3.0)], &mix(false));
-        assert!(r[0].fully_covered && !r[1].fully_covered);
         assert_eq!((r[1].fade_in_secs, r[1].fade_out_secs), (0.0, 0.0));
         let w = weights_at(&r, frame(2.0));
         assert_eq!((w[0], w[1]), (0.0, 1.0));
@@ -789,7 +784,6 @@ mod tests {
         top.source_secs = 2.0;
         let r = resolve_clips(&[clip(1, 0.0, 8.0), top], &mix(false));
         assert!(near(r[1].end_beat as f32, 4.0));
-        assert!(!r[0].fully_covered);
         assert_eq!(weights_at(&r, frame(5.0))[0], 1.0);
         assert_eq!(weights_at(&r, frame(3.0))[0], 0.0);
         // The trim eats into the source: 3 s of source, 1 s trimmed, 2 s audible.
@@ -1154,5 +1148,29 @@ mod tests {
         assert_eq!(ClipStretch::Ratio(f32::NAN).ratio(None, 120.0), 1.0);
         assert_eq!(ClipStretch::Ratio(f32::INFINITY).ratio(None, 120.0), 1.0);
         assert_eq!(ClipStretch::ToTempo.ratio(Some(100.0), 0.0), 1.0);
+    }
+
+    #[test]
+    fn rows_are_packed_by_time() {
+        let cases = [
+            // Looped passes of one span: a row each in id order, whatever the input order.
+            (
+                vec![(0.0, 4.0, 3), (0.0, 4.0, 1), (0.0, 4.0, 2)],
+                vec![2, 0, 1],
+            ),
+            // A staircase: the third clip fits back under the first.
+            (
+                vec![(0.0, 4.0, 1), (2.0, 6.0, 2), (5.0, 8.0, 3)],
+                vec![0, 1, 0],
+            ),
+            (vec![(1.0, 2.0, 1)], vec![0]),
+            // A cut's halves overlap by less than `ROW_EPS`; clips that touch, not at all.
+            (vec![(0.0, 4.0, 1), (4.0 - 5e-5, 8.0, 2)], vec![0, 0]),
+            (vec![(0.0, 4.0, 1), (4.0, 8.0, 2)], vec![0, 0]),
+        ];
+        for (spans, want) in cases {
+            let got: Vec<usize> = layer_rows(&spans).iter().map(|r| r.1).collect();
+            assert_eq!(got, want, "{spans:?}");
+        }
     }
 }

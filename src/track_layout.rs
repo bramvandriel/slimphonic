@@ -75,9 +75,17 @@ pub(crate) trait LayoutNode: HierarchyNode {
     fn folded(&self) -> bool;
     /// The height a folded track's descendant goes back to on unfold.
     fn height_before_fold(&self) -> Option<TrackHeight>;
+    /// The track's layer rows (how many) and whether they are unfolded: none for most tracks.
+    fn layers(&self) -> (usize, bool) {
+        (0, false)
+    }
 }
 
 impl LayoutNode for crate::Track {
+    fn layers(&self) -> (usize, bool) {
+        let rows = self.view.layer_rows.iter().map(|&(_, row)| row + 1).max();
+        (rows.unwrap_or(0), self.view.layers_open)
+    }
     fn height(&self) -> TrackHeight {
         self.height
     }
@@ -99,7 +107,10 @@ pub(crate) struct RowLayout {
     /// differ from the track's own: folded away, or following its parent.
     pub(crate) state: HeightState,
     pub(crate) y: f32,
+    /// The whole row, the layers' rows under the lane included.
     pub(crate) height: f32,
+    /// The part of `height` under the lane that its layer rows take.
+    pub(crate) layers_height: f32,
     /// The rows a press selects this track over: the drawn row, or for a
     /// Collapsed line a band at least the config's click height, centred
     /// on it (plan 2.5).
@@ -276,7 +287,16 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
             let multiple = nodes[height_source(nodes, index)]
                 .height()
                 .expanded_multiple;
-            let height = height_px(state, multiple, config);
+            // A thin line per layer row when folded, a standard row when unfolded.
+            let (rows, open) = node.layers();
+            let each = [config.collapsed_height, config.standard_height][usize::from(open)];
+            let shown = matches!(state, HeightState::Standard | HeightState::Expanded);
+            let layers_height = if shown {
+                rows as f32 * (each + config.track_spacing)
+            } else {
+                0.0
+            };
+            let height = height_px(state, multiple, config) + layers_height;
             let click = if state == HeightState::Collapsed {
                 let band = height.max(config.collapsed_click_height);
                 let centre = *y + height / 2.0;
@@ -290,6 +310,7 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
                 state,
                 y: *y,
                 height,
+                layers_height,
                 click,
             };
             if state != HeightState::Hidden {

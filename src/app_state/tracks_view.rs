@@ -41,6 +41,9 @@ pub(crate) struct TracksView {
     /// `ui_time` of the Mixer's last frame with a lit meter: the Master chart scrolls for its
     /// window after it, then the Mixer stops asking for frames.
     pub(crate) meter_lit_at: f64,
+    /// A mouse button is down or a clip drag runs: every track's `layer_rows` stay as they are
+    /// until the release, so a row never changes under the pointer (`Track::view.layer_rows`).
+    pub(crate) layers_held: bool,
 }
 
 impl TracksView {
@@ -63,6 +66,7 @@ impl TracksView {
             lanes_left: None,
             ab: Default::default(),
             meter_lit_at: f64::NEG_INFINITY,
+            layers_held: false,
         }
     }
 }

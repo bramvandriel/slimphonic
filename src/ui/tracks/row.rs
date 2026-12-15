@@ -311,6 +311,77 @@ pub(super) fn draw_collapsed_lane(
     lane_rect
 }
 
+/// Under a folded track's lane (`lane_part`), one thin line per layer row: that row's clips
+/// as plain boxes, dark, and lit where each is heard. They take no presses: a press there is
+/// the track row's (accepted). An unfolded track's rows stay empty.
+pub(super) fn draw_thin_layers(
+    ui: &egui::Ui,
+    track: &Track,
+    lane_part: egui::Rect,
+    row: &RowCtx<'_>,
+) {
+    if track.view.layer_rows.is_empty() || track.view.layers_open {
+        return;
+    }
+    let resolved = crate::clip_mix::resolve_track(
+        &track.sample_instances,
+        row.libs.sample,
+        &row.libs.map,
+        row.mix_rate,
+        row.declick_clip_edges,
+    );
+    let (height, spacing) = (
+        row.layout_config.collapsed_height,
+        row.layout_config.track_spacing,
+    );
+    let (left, right) = (row.header_split_x, lane_part.right());
+    let painter = ui.painter().with_clip_rect(egui::Rect::from_x_y_ranges(
+        left..=right,
+        lane_part.bottom()..=f32::MAX,
+    ));
+    for &(id, k) in &track.view.layer_rows {
+        let top = lane_part.bottom() + spacing + k as f32 * (height + spacing);
+        let line = egui::Rect::from_x_y_ranges(left..=right, top..=top + height);
+        let Some(inst) = track.sample_instances.iter().find(|c| c.id == id) else {
+            continue;
+        };
+        let Some(library) = row.libs.sample.iter().find(|c| c.id == inst.sample_id) else {
+            continue;
+        };
+        let clip_rect =
+            clip_shape::instance_box(inst, row.libs.sample, &row.libs.map, row.view, line);
+        let (outline, fill) = (library.color(), track_color(track).gamma_multiply(0.35));
+        let draw = |rect: egui::Rect, outline: egui::Color32, fill: egui::Color32| {
+            painter.rect_filled(rect, 2.0, fill);
+            painter.rect_stroke(
+                rect,
+                2.0,
+                egui::Stroke::new(theme::BORDER_WIDTH, outline),
+                egui::StrokeKind::Inside,
+            );
+        };
+        draw(
+            clip_rect,
+            super::lane_draw::dark(outline),
+            super::lane_draw::dark(fill),
+        );
+        // A clip the resolver left out is silent: it stays dark.
+        if !resolved.iter().any(|r| r.id == id) {
+            continue;
+        }
+        match clip_shape::region(&resolved, id, row.view, line, clip_rect) {
+            None => draw(clip_rect, outline, fill),
+            Some(region) => {
+                for (x, run) in region.runs() {
+                    let lit =
+                        egui::Rect::from_x_y_ranges(x..=x + run.len() as f32, clip_rect.y_range());
+                    draw(lit, outline, fill);
+                }
+            }
+        }
+    }
+}
+
 /// A Collapsed row's click band (plan 2.5), `click_rect`, taller than its
 /// line and registered after every row so it wins over its neighbours'
 /// edges: hovering names the track; a click selects it and nothing else

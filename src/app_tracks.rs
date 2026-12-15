@@ -529,6 +529,20 @@ impl SlimphonicApp {
         true
     }
 
+    /// Track `id`'s layer rows unfold or fold: view state, no undo step, never saved.
+    pub(crate) fn toggle_layers(&mut self, id: u64) {
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+            track.view.layers_open = !track.view.layers_open;
+            self.refresh_track_layout();
+        }
+    }
+
+    /// Holds the layer rows while a button is down or a clip drag runs (`layers_held`).
+    pub(crate) fn hold_layer_rows(&mut self, ctx: &egui::Context) {
+        self.tracks_view.layers_held =
+            ctx.input(|i| i.pointer.any_down()) || self.dragging.is_some();
+    }
+
     /// Ctrl+0 (plan 2.5): every folded track unfolds and every track goes to
     /// Standard, one undo step; nothing (no undo step) when that is
     /// already so. Returns whether anything changed.
