@@ -688,20 +688,23 @@ fn draw_input_knobs(
     ];
     for (rect, salt, param, control, vu) in knobs {
         let mut knob_area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        // A frozen track's input stage is baked into its file; a held Sound is another's.
+        // A frozen track's input stage is baked into its file; a held Sound is another's
+        // (its own hold scope, so the knob's link menu stays reachable).
         let knob = widget_state_scope_why(
             &mut knob_area,
-            WidgetState::active_if(!track.is_frozen() && held.is_none()),
+            WidgetState::active_if(!track.is_frozen()),
             held.as_deref().unwrap_or_default(),
             |ui| {
-                crate::ui::mixer::strip_param_knob(
-                    ui,
-                    egui::Id::new((salt, track.id)),
-                    &param,
-                    control,
-                    INPUT_KNOB_SIZE,
-                    vu,
-                )
+                held_scope(ui, held.as_deref(), |ui| {
+                    crate::ui::mixer::strip_param_knob(
+                        ui,
+                        egui::Id::new((salt, track.id)),
+                        &param,
+                        control,
+                        INPUT_KNOB_SIZE,
+                        vu,
+                    )
+                })
             },
         );
         let target = if salt == "track_input_pan" {

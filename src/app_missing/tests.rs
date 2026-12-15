@@ -305,6 +305,24 @@ fn a_rescan_that_finds_the_plugin_retries_every_missing_slot() {
 }
 
 #[test]
+fn a_rescan_leaves_a_moved_plugin_missing_on_a_sound_another_holds() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("rescan_held");
+        let mut found = Vec::new();
+        for (real, _) in &rig.libs {
+            found.extend((PluginFormat::Clap.spec().plugins_in_file)(real).unwrap());
+        }
+        let held = crate::project::pieces::PieceName::Sound(rig.bus);
+        rig.app.save.locks.others.insert(held, "studio-pc".into());
+        rig.app.available_plugins = found;
+        rig.app.retry_missing_found_by_scan();
+        // The found file is elsewhere: rebinding would write the held Sound's path.
+        assert!(rig.slots().iter().all(|s| s.missing.is_some()));
+        assert!(rig.app.tracks.iter().all(|t| t.slot.missing().is_none()));
+    });
+}
+
+#[test]
 fn locate_rebinds_the_path_and_keeps_the_state() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("locate");

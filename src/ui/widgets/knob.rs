@@ -2113,9 +2113,7 @@ fn knob_at_rect(
         && shift
         && matches!(popups, KnobPopups::Below)
         && secondary
-        && ui
-            .input(|i| i.pointer.interact_pos())
-            .is_some_and(|p| rect.contains(p));
+        && ui.rect_contains_pointer(rect);
     let right_clicked =
         (super::takes_raw_input(ui) && secondary && response.hovered()) || hold_menu;
 

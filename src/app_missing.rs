@@ -27,6 +27,14 @@ pub(crate) enum MissingTarget {
 }
 
 impl MissingTarget {
+    /// The piece of the song the placeholder is saved in.
+    fn piece(self) -> PieceName {
+        match self {
+            MissingTarget::Effect(chain, _) => chain.piece(),
+            MissingTarget::Instrument(track) => PieceName::Sound(track),
+        }
+    }
+
     /// The owner automation targets and controller links name the plugin by.
     fn owner(self) -> ParameterOwner {
         match self {
@@ -139,11 +147,7 @@ impl SlimphonicApp {
 
     /// Does `action` on `target`; Locate and Replace open their dialogs.
     pub(crate) fn apply_missing_action(&mut self, target: MissingTarget, action: MissingAction) {
-        let piece = match target {
-            MissingTarget::Effect(chain, _) => chain.piece(),
-            MissingTarget::Instrument(track) => PieceName::Sound(track),
-        };
-        if !action.machine_local() && self.refuse_if_held(piece) {
+        if !action.machine_local() && self.refuse_if_held(target.piece()) {
             return;
         }
         if action == MissingAction::Restart {
@@ -375,7 +379,14 @@ impl SlimphonicApp {
                     .available_plugins
                     .iter()
                     .find(|p| p.format() == key.format && p.key_id() == key.id)?;
-                Some((target, scanned.source()))
+                let source = scanned.source();
+                // A file found elsewhere rebinds the slot's path, a write to the song: not on
+                // a piece another installation holds (a retry from the same path writes none).
+                let rebinds = missing.source != source;
+                if rebinds && self.edit_refusal(target.piece()).is_some() {
+                    return None;
+                }
+                Some((target, source))
             })
             .collect();
         if found.is_empty() {
