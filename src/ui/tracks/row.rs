@@ -715,6 +715,7 @@ fn draw_lane_contents(
                             egui::Color32::WHITE.gamma_multiply(0.8),
                             1.0,
                             None,
+                            None,
                         )
                     });
                 }

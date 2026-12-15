@@ -972,53 +972,13 @@ mod tests {
     }
 
     #[test]
-    fn an_overlap_draws_both_curves_at_full_strength() {
-        // Clip 1 under clip 2, which fades in 4 beats over it.
-        let mk = |id, start_beat, length_beats, fade_in: ClipFade| ClipInput {
-            id,
-            start_beat,
-            length_beats,
-            trim_beats: 0.0,
-            source_secs: 100.0,
-            fade_in,
-            fade_out: ClipFade::default(),
-            gain_db: 0.0,
-        };
-        let resolved = resolve_clips(
-            &[
-                mk(1, 0.0, 16.0, ClipFade::default()),
-                mk(
-                    2,
-                    4.0,
-                    16.0,
-                    ClipFade {
-                        manual_secs: Some(2.0),
-                        ..ClipFade::default()
-                    },
-                ),
-            ],
-            &MixSettings {
-                map: &crate::tempo_map::TempoMap::flat(120.0),
-                rate: 44_100,
-                declick: true,
-            },
-        );
-        // The lower clip's complement spans the whole crossfade, 4 to 8 beats.
-        let complements = super::super::crossfade_complements(&resolved[0], &resolved);
-        assert_eq!(complements.len(), 1);
-        let curve = &complements[0];
-        assert!((curve.first().unwrap().0 - 4.0).abs() < 1e-6);
-        assert!((curve.last().unwrap().0 - 8.0).abs() < 1e-6);
-        assert!(curve.first().unwrap().1 > 0.99 && curve.last().unwrap().1 < 0.01);
-        // One stroke draws every fade curve, the complement and the clip's own alike,
-        // thin like the automation curve.
+    fn every_fade_curve_is_one_thin_stroke() {
         let tracks = concat!(
             include_str!("../tracks.rs"),
             include_str!("automation_lane.rs"),
             include_str!("lane_draw.rs"),
         );
         assert!(tracks.matches("fade_curve_stroke()").count() >= 2);
-        assert!(!tracks.contains("complement_stroke"));
         assert_eq!(super::super::fade_curve_stroke().width, 1.0);
         assert_eq!(
             super::super::fade_curve_stroke().color,

@@ -152,6 +152,7 @@ fn a_waveform_fills_a_taller_clip() {
                 egui::Color32::WHITE,
                 1.0,
                 None,
+                None,
             );
         });
         let rects: Vec<egui::Rect> = flat_shapes(&output.shapes)
@@ -214,6 +215,7 @@ fn a_clip_zoomed_in_past_its_overview_draws_its_frames() {
                 egui::Color32::WHITE,
                 1.0,
                 Some(frames),
+                None,
             );
         });
         flat_shapes(&output.shapes)

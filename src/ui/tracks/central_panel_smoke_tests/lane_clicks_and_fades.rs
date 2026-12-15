@@ -1021,6 +1021,45 @@ fn drawn_texts(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(String, egu
     out
 }
 
+fn meshes_of(shape: &egui::Shape) -> usize {
+    match shape {
+        egui::Shape::Mesh(_) => 1,
+        egui::Shape::Vec(shapes) => shapes.iter().map(meshes_of).sum(),
+        _ => 0,
+    }
+}
+
+/// The clip painter's one mesh is the fill of a clip seen in part: a lane of plain boxes
+/// emits none, a lane where a clip overlaps another emits one.
+#[test]
+fn a_lane_emits_a_mesh_only_where_a_clip_is_seen_in_part() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let meshes = |app: &mut SlimphonicApp| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                app.draw_central_panel(ui);
+            });
+            output
+                .shapes
+                .iter()
+                .map(|s| meshes_of(&s.shape))
+                .sum::<usize>()
+        };
+        meshes(&mut app);
+        assert_eq!(meshes(&mut app), 0, "plain lanes");
+        app.create_sample_instance(2, &path, 2.0).expect("placed");
+        meshes(&mut app);
+        assert!(meshes(&mut app) >= 1, "a handover");
+        let _ = std::fs::remove_file(path);
+    });
+}
+
 #[test]
 fn the_lane_plus_glyph_has_the_font_of_the_add_track_label() {
     let (mut app, ctx, _) = synth_with_clip(6.0);

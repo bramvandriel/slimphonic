@@ -8,6 +8,7 @@ use eframe::egui;
 mod actions;
 mod automation_lane;
 mod automation_lane_gestures;
+mod clip_shape;
 mod drop_zones;
 pub(crate) mod fade_handles;
 mod header;
@@ -1250,7 +1251,7 @@ impl SlimphonicApp {
 mod row_drop_target_tests;
 
 #[cfg(test)]
-mod crossfade_drawing_tests;
+mod clip_shape_tests;
 
 #[cfg(test)]
 mod waveform_law_tests;

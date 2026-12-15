@@ -471,7 +471,7 @@ pub(super) fn draw_sample_clips(
     // and that color lightened as the overview waveform.
     // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
     // later would otherwise paint its fill over the curves of one below.
-    let mut curve_clips: Vec<(egui::Rect, &crate::clip_mix::ResolvedClip)> = Vec::new();
+    let mut curve_clips: Vec<(egui::Rect, usize, Option<clip_shape::Region>)> = Vec::new();
     for inst in sample_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
         let x1 = view.beat_to_x(
@@ -493,13 +493,46 @@ pub(super) fn draw_sample_clips(
             .map(|c| c.color())
             .unwrap_or_else(|| name_color::color_for_name(name));
         let clip_rect = clip_box(rect, x0, x1);
-        let resolved = resolved_clips.iter().find(|r| r.id == inst.id);
+        let resolved_index = resolved_clips.iter().position(|r| r.id == inst.id);
+        let resolved = resolved_index.map(|i| &resolved_clips[i]);
         // A clip a clip above plays over entirely is not drawn; selected, it draws whole.
         let selected_here = selected_instances.contains(&(ClipKind::Sample, inst.id));
-        if resolved.is_some_and(|r| r.fully_covered) && !selected_here && show_content {
+        let covered = resolved.is_some_and(|r| r.fully_covered);
+        if covered && !selected_here && show_content {
             continue;
         }
-        painter.rect_filled(clip_rect, 2.0, track_bg_color.gamma_multiply(0.35));
+        // Only where it is seen; `None` is the whole box (and what a plain row draws).
+        let region = if show_content && !covered {
+            clip_shape::region(resolved_clips, inst.id, view, rect, clip_rect)
+        } else {
+            None
+        };
+        if region.as_ref().is_some_and(clip_shape::Region::is_empty) {
+            continue;
+        }
+        let fill = track_bg_color.gamma_multiply(0.35);
+        match &region {
+            None => {
+                painter.rect_filled(clip_rect, 2.0, fill);
+            }
+            Some(region) => {
+                let mut mesh = egui::Mesh::default();
+                for (x, run) in region.runs() {
+                    for (k, &(top, floor)) in run.iter().enumerate() {
+                        let left = x + k as f32;
+                        let right = (left + 1.0).min(clip_rect.right());
+                        mesh.add_colored_rect(
+                            egui::Rect::from_min_max(
+                                egui::pos2(left, top),
+                                egui::pos2(right, floor),
+                            ),
+                            fill,
+                        );
+                    }
+                }
+                painter.add(egui::Shape::mesh(mesh));
+            }
+        }
 
         // The portion of the overview this instance's trim window plays,
         // cropped at the sample's natural length so a stretch past the
@@ -554,42 +587,54 @@ pub(super) fn draw_sample_clips(
                             wave_color,
                             resolved.map_or(1.0, |r| r.gain),
                             frames,
+                            region.as_ref(),
                         );
                     }
                 }
             }
         }
 
-        if let Some(resolved) = resolved {
-            draw_resolved_clip(painter, view, rect, clip_rect, resolved);
-            curve_clips.push((clip_rect, resolved));
+        let stroke = egui::Stroke::new(theme::BORDER_WIDTH, border);
+        // Where the name starts: the box's corner, or the first column the region is tall enough.
+        let name_at = match &region {
+            None => {
+                (clip_rect.width() > 24.0 && clip_rect.height() > 9.0).then(|| clip_rect.left_top())
+            }
+            Some(region) => region.name_at(9.0, 24.0),
+        };
+        match &region {
+            None => {
+                painter.rect_stroke(clip_rect, 2.0, stroke, egui::StrokeKind::Inside);
+            }
+            Some(region) => {
+                for outline in region.outlines(clip_rect.top(), clip_rect.bottom()) {
+                    painter.add(egui::Shape::closed_line(outline, stroke));
+                }
+            }
         }
-
-        painter.rect_stroke(
-            clip_rect,
-            2.0,
-            egui::Stroke::new(theme::BORDER_WIDTH, border),
-            egui::StrokeKind::Inside,
-        );
-        if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
+        if let Some(at) = name_at {
             painter.text(
-                clip_rect.left_top() + egui::vec2(3.0, 1.0),
+                at + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,
                 name,
                 crate::fonts::small_font(),
                 theme::palette().clip_text,
             );
         }
+        if let Some(i) = resolved_index {
+            curve_clips.push((clip_rect, i, region));
+        }
     }
 
-    for (clip_rect, resolved) in curve_clips.iter().copied() {
+    for (clip_rect, i, region) in &curve_clips {
         draw_fade_curves(
             painter,
             view,
             rect,
-            clip_rect,
-            resolved,
+            *clip_rect,
+            *i,
             resolved_clips,
+            region.as_ref(),
             show_content,
         );
     }
@@ -623,131 +668,63 @@ pub(super) fn draw_sample_clips(
     }
 }
 
-/// The lower clip's complement curves in the crossfades of the clips above it, as
-/// `(beat, level)` points: one per fade-in or fade-out of a clip above that lies over
-/// `lower`, only the part inside `lower`'s span.
-pub(super) fn crossfade_complements(
-    lower: &crate::clip_mix::ResolvedClip,
-    all: &[crate::clip_mix::ResolvedClip],
-) -> Vec<Vec<(f64, f32)>> {
-    const STEPS: usize = 24;
-    let mut curves = Vec::new();
-    for overlap in &lower.above {
-        let Some(top) = all.get(overlap.index) else {
-            continue;
-        };
-        let edges = [
-            (
-                top.start_beat,
-                top.fade_in_beats,
-                top.fade_in_tension,
-                top.fade_in_crosses,
-                true,
-            ),
-            (
-                top.end_beat - top.fade_out_beats,
-                top.fade_out_beats,
-                top.fade_out_tension,
-                top.fade_out_crosses,
-                false,
-            ),
-        ];
-        for (from, beats, tension, crosses, rising) in edges {
-            if !crosses || beats <= 0.0 {
-                continue;
-            }
-            // The engine's own mirror of the top fade's level, so what is drawn plays.
-            let points: Vec<(f64, f32)> = (0..=STEPS)
-                .map(|k| {
-                    let t = k as f32 / STEPS as f32;
-                    let g = curve::sine_fade(if rising { t } else { 1.0 - t }, tension);
-                    (
-                        from + beats * f64::from(t),
-                        curve::sine_fade_mirror(g, tension),
-                    )
-                })
-                .filter(|&(beat, _)| {
-                    beat >= lower.start_beat.max(overlap.start_beat)
-                        && beat <= lower.end_beat.min(overlap.end_beat)
-                })
-                .collect();
-            if points.len() >= 2 {
-                curves.push(points);
-            }
-        }
-    }
-    curves
-}
-
-/// What `clip_mix` resolved for a sample clip, read-only: the part a clip above covers,
-/// dimmed.
-fn draw_resolved_clip(
-    painter: &egui::Painter,
-    view: TimelineView,
-    lane_rect: egui::Rect,
-    clip_rect: egui::Rect,
-    resolved: &crate::clip_mix::ResolvedClip,
-) {
-    for &(from, to) in &resolved.covered_beats {
-        let covered = egui::Rect::from_x_y_ranges(
-            view.beat_to_x(lane_rect, from as f32)..=view.beat_to_x(lane_rect, to as f32),
-            clip_rect.y_range(),
-        )
-        .intersect(clip_rect);
-        if covered.is_positive() {
-            painter.rect_filled(covered, 0.0, egui::Color32::from_black_alpha(120));
-        }
-    }
-}
-
-/// The stroke of every fade curve on a sample lane, a clip's own and the complement of the
-/// clip below alike: the automation curve's, thin and the same strength.
+/// The stroke of every fade curve on a sample lane: the automation curve's, thin and the
+/// same strength.
 pub(crate) fn fade_curve_stroke() -> egui::Stroke {
     egui::Stroke::new(1.0_f32, clip_content_color())
 }
 
-/// A sample clip's fade-in and fade-out curves as lines from the clip's bottom edge up to
-/// full level, and, where a clip above fades over it, the complement curves of those
-/// fades in the crossfade's law, all in one stroke.
+/// The fade-in and fade-out curves of the clip `resolved[me]` as lines from its bottom edge
+/// up to full level. A part with a clip below is the border (drawn with the outlines); a
+/// clip seen only in a `region` strokes only what lies inside it.
+#[allow(clippy::too_many_arguments)]
 fn draw_fade_curves(
     painter: &egui::Painter,
     view: TimelineView,
     lane_rect: egui::Rect,
     clip_rect: egui::Rect,
-    resolved: &crate::clip_mix::ResolvedClip,
+    me: usize,
     all: &[crate::clip_mix::ResolvedClip],
+    region: Option<&clip_shape::Region>,
     show_content: bool,
 ) {
     if !show_content {
         return;
     }
+    let resolved = &all[me];
     let stroke = fade_curve_stroke();
     let line = |from_beat: f64, beats: f64, tension: f32, rising: bool| {
         if beats <= 0.0 {
             return;
         }
-        let points = crate::ui::widgets::envelope_polyline(24, |t| {
+        let points: Vec<(egui::Pos2, bool)> = crate::ui::widgets::envelope_polyline(24, |t| {
             let gain = curve::sine_fade(if rising { t } else { 1.0 - t }, tension);
             let beat = from_beat + beats * f64::from(t);
             egui::pos2(
                 view.beat_to_x(lane_rect, beat as f32),
                 clip_rect.bottom() - gain * clip_rect.height(),
             )
-        });
-        painter.add(egui::Shape::line(points, stroke));
+        })
+        .into_iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let beat = from_beat + beats * k as f64 / 24.0;
+            let seen = region.is_none_or(|region| {
+                !clip_shape::has_below(all, me, beat)
+                    && region
+                        .range_at(p.x)
+                        .is_some_and(|(top, floor)| p.y >= top - 0.5 && p.y <= floor + 0.5)
+            });
+            (p, seen)
+        })
+        .collect();
+        for run in points
+            .chunk_by(|a, b| a.1 == b.1)
+            .filter(|run| run[0].1 && run.len() >= 2)
+        {
+            painter.add(egui::Shape::line(run.iter().map(|p| p.0).collect(), stroke));
+        }
     };
-    for points in crossfade_complements(resolved, all) {
-        let points: Vec<egui::Pos2> = points
-            .into_iter()
-            .map(|(beat, gain)| {
-                egui::pos2(
-                    view.beat_to_x(lane_rect, beat as f32),
-                    clip_rect.bottom() - gain * clip_rect.height(),
-                )
-            })
-            .collect();
-        painter.add(egui::Shape::line(points, stroke));
-    }
     line(
         resolved.start_beat,
         resolved.fade_in_beats,
@@ -807,6 +784,7 @@ pub(super) fn draw_clip_waveform(
     color: egui::Color32,
     gain: f32,
     frames: Option<ClipFrames<'_>>,
+    region: Option<&clip_shape::Region>,
 ) {
     let vis_left = clip_rect.left().max(lane_rect.left());
     let vis_right = clip_rect.right().min(lane_rect.right());
@@ -869,6 +847,7 @@ pub(super) fn draw_clip_waveform(
         color,
         gain,
         waveform_scale::signed,
+        region,
     );
 }
 
@@ -876,6 +855,7 @@ pub(super) fn draw_clip_waveform(
 /// line, the left channel rectified upward in the upper half, the right channel rectified
 /// downward in the lower half; mono is one envelope, full height. `gain` scales the peaks
 /// first, then `law` (the app's waveform law, a parameter for the test seam) gives the height.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_waveform_columns(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -884,7 +864,22 @@ pub(super) fn paint_waveform_columns(
     color: egui::Color32,
     gain: f32,
     law: impl Fn(f32) -> f32,
+    region: Option<&clip_shape::Region>,
 ) {
+    // A bar of a clip seen only in part is cut to the y range seen at its column.
+    let put = |bar: egui::Rect| {
+        let Some(region) = region else {
+            painter.rect_filled(bar, 0.0, color);
+            return;
+        };
+        if let Some((top, floor)) = region.range_at(bar.left()) {
+            let (min_y, max_y) = (bar.top().max(top), bar.bottom().min(floor));
+            if max_y > min_y {
+                let cut = egui::Rect::from_x_y_ranges(bar.x_range(), min_y..=max_y);
+                painter.rect_filled(cut, 0.0, color);
+            }
+        }
+    };
     let mid_y = rect.center().y;
     let half_h = (rect.height() * 0.5 - 1.0).max(0.0);
     for (i, bucket) in cols.iter().enumerate() {
@@ -893,28 +888,22 @@ pub(super) fn paint_waveform_columns(
         if channels <= 1 {
             let y_top = mid_y - law(bucket[1] * gain).clamp(-1.0, 1.0) * half_h;
             let y_bot = mid_y - law(bucket[0] * gain).clamp(-1.0, 1.0) * half_h;
-            painter.rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(x0, y_top.min(y_bot)),
-                    egui::pos2(x1, y_top.max(y_bot).max(y_top.min(y_bot) + 0.5)),
-                ),
-                0.0,
-                color,
-            );
+            put(egui::Rect::from_min_max(
+                egui::pos2(x0, y_top.min(y_bot)),
+                egui::pos2(x1, y_top.max(y_bot).max(y_top.min(y_bot) + 0.5)),
+            ));
         } else {
             let l = law(bucket[1].max(bucket[0].abs()) * gain).clamp(0.0, 1.0);
             let r = law(bucket[3].max(bucket[2].abs()) * gain).clamp(0.0, 1.0);
             let (y_up, y_down) = (mid_y - l * half_h, mid_y + r * half_h);
-            painter.rect_filled(
-                egui::Rect::from_min_max(egui::pos2(x0, y_up), egui::pos2(x1, mid_y)),
-                0.0,
-                color,
-            );
-            painter.rect_filled(
-                egui::Rect::from_min_max(egui::pos2(x0, mid_y), egui::pos2(x1, y_down)),
-                0.0,
-                color,
-            );
+            put(egui::Rect::from_min_max(
+                egui::pos2(x0, y_up),
+                egui::pos2(x1, mid_y),
+            ));
+            put(egui::Rect::from_min_max(
+                egui::pos2(x0, mid_y),
+                egui::pos2(x1, y_down),
+            ));
         }
     }
 }

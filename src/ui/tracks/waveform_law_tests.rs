@@ -36,6 +36,7 @@ fn lane_bar(peak: f32, gain: f32, law: impl Fn(f32) -> f32) -> egui::Rect {
             COLOR,
             gain,
             &law,
+            None,
         );
     });
     assert_eq!(rects.len(), 1, "{rects:?}");
@@ -94,7 +95,16 @@ fn a_stereo_lane_column_gives_each_half_its_own_law_height() {
         let painter = ui.ctx().layer_painter(egui::LayerId::background());
         // Left peaks 0.01 (upper half), right peaks 0.1 (lower half).
         let cols = [[-0.01, 0.01, -0.1, 0.1]];
-        paint_waveform_columns(&painter, PLOT, &cols, 2, COLOR, 1.0, waveform_scale::signed);
+        paint_waveform_columns(
+            &painter,
+            PLOT,
+            &cols,
+            2,
+            COLOR,
+            1.0,
+            waveform_scale::signed,
+            None,
+        );
     });
     assert_eq!(rects.len(), 2);
     assert!((up_share(rects[0]) * HALF - 5.0).abs() < 1.0, "{rects:?}");

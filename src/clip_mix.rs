@@ -237,8 +237,6 @@ pub(crate) struct ResolvedClip {
     pub gain: f32,
     /// The clips above this one that overlap it.
     pub above: Vec<Overlap>,
-    /// The stretches (beats) where a clip above plays at full level over this one.
-    pub covered_beats: Vec<(f64, f64)>,
     /// A clip above plays at full level over the whole clip: silent, kept.
     pub fully_covered: bool,
 }
@@ -415,7 +413,6 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             fade_out_crosses: curve_out.is_some(),
             gain: gain_linear(c.gain_db),
             above: Vec::new(),
-            covered_beats: Vec::new(),
             fully_covered: false,
         });
     }
@@ -455,10 +452,6 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
         out[i].fully_covered = merged
             .first()
             .is_some_and(|&(lo, hi)| lo <= si + EDGE_EPS_SECS && hi >= ei - EDGE_EPS_SECS);
-        out[i].covered_beats = merged
-            .into_iter()
-            .map(|(a, b)| (map.beat_at(a), map.beat_at(b)))
-            .collect();
     }
     out
 }

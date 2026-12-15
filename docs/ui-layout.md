@@ -254,8 +254,12 @@ conversation, not ad hoc descriptions like "the left panel":
   control scheme. The eraser's sweep skips the handles, so
   a right-drag starting there erases nothing. The **gain semicircle** on the
   lower edge drags the clip's gain in dB (every selected clip moves together;
-  a clip under 48 px has none). Where a clip crosses one below, the lane also
-  draws the **crossfade complement** line (the top fade turned round in time, `curve::sine_fade_mirror`, what the engine plays). Overlapping clips are drawn at the lane's full height in stacking order, the top one covering the rest (the part a clip above covers is dimmed), and a press picks the topmost clip under the pointer; a clip another covers completely is not drawn until it is selected (a rubber band or Ctrl+A selects it; selected, it draws whole). A grip in each lower corner (`ui/tracks/stretch_grips.rs`)
+  a clip under 48 px has none). Each clip is drawn only where it is seen
+  (`ui/tracks/clip_shape.rs`, per screen column): where a fade of a clip has another clip below it the
+  two meet along that fade's curve (the upper clip under it, the clip below above it, the level the
+  engine plays), with a 3 px border (each outline 1 px, 1 px between them); under a clip's body the clip
+  below is not drawn, and a fade with nothing below is stroked as a curve inside its box. A box cropped
+  past its sample keeps its bare tail only where no other clip plays. A press still picks the topmost clip under the pointer; a clip another covers completely is not drawn until it is selected (a rubber band or Ctrl+A selects it; selected, it draws whole). A grip in each lower corner (`ui/tracks/stretch_grips.rs`)
   stretches the clip to a new length: the clip redraws at once, the end snaps to the grid
   while Snap is on, a readout names ratio, tempo and bars, and the drop is one
   undo step; the clip's edge still crops. The Play menu's "Declick clip edges" switch is the

@@ -110,7 +110,6 @@ impl ClipAudio {
                 let key = ClipAudioKey::of(inst.sample_id, ratio);
                 // The UI draws from `above`; the engine does not read it.
                 clip.above = Vec::new();
-                clip.covered_beats = Vec::new();
                 let buffer = self.cache.get(&key, rate).cloned();
                 let full = buffer.is_some() && !self.pending.contains(&(key, rate));
                 BuiltClip {
