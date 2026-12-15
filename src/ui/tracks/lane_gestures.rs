@@ -147,7 +147,8 @@ pub(super) fn resolved_clips(
 }
 
 /// The resolved clips whose handles this lane part shows: all of the track's on the lane, a
-/// row's own on a row (the resolve itself stays whole, for the handover fades).
+/// row's own on a row (the resolve itself stays whole, for the handover fades), a silent one
+/// resolved alone as if it played: on its row it overlaps nothing and has every handle.
 pub(super) fn handled_clips(
     track: &Track,
     row: &RowCtx<'_>,
@@ -156,6 +157,16 @@ pub(super) fn handled_clips(
     if row.lane_clips.on_row() {
         let mine = lane_sample_clips(track, row.lane_clips);
         resolved.retain(|r| mine.iter().any(|c| c.id == r.id));
+        for mut silent in mine.into_iter().filter(|c| !c.plays) {
+            silent.plays = true;
+            resolved.extend(crate::clip_mix::resolve_track(
+                &[silent],
+                row.libs.sample,
+                &row.libs.map,
+                row.mix_rate,
+                row.declick_clip_edges,
+            ));
+        }
     }
     resolved
 }

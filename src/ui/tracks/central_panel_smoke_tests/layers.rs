@@ -3,6 +3,7 @@
 //! (plan `20261215.LayersAndMarks`, M2a).
 
 use super::freeze_links_and_expanded_rows::fold_control;
+use super::layout_drops_and_row_drag::release_drag_at;
 use super::*;
 
 /// `populated_app`'s Samples track (index 2) with a second clip over its first, its Recording
@@ -313,20 +314,28 @@ fn clip_key(app: &SlimphonicApp, i: usize) -> [f32; 4] {
 #[test]
 fn a_clip_on_a_layer_row_moves_crops_and_fades_like_a_lone_clip() {
     let (mut app, ctx, path) = unfolded();
-    app.tracks[2].sample_instances[1].fade_in.manual_secs = Some(0.5);
+    let clips = &mut app.tracks[2].sample_instances;
+    clips[1].fade_in.manual_secs = Some(0.5);
+    clips[0].fade_in.manual_secs = Some(0.5);
+    // The third clip is silent: on its row it still has every handle.
+    clips[2].fade_in.manual_secs = Some(0.5);
+    clips[2].plays = false;
     let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
-    let foot = 0.5 + 0.5 * app.tempo_bpm / 60.0;
-    // The clip [0] lies on row 1 under [1], which a folded lane would cover; [1] is on row 0.
-    // (gesture, clip, the field it changes, from beat, nudge and y in points, beats moved, dy)
+    let fade = 0.5 * app.tempo_bpm / 60.0;
+    // The clip [0] lies on row 1 under [1], which a folded lane would cover; [1] and [2] are on
+    // row 0. (gesture, clip, the field it changes, from beat, nudge and y in points, beats
+    // moved, dy)
     let table = [
         ("a body drag moves", 0, 0, 2.5, 0.0, mid, 1.0, 0.0),
         ("an edge drag crops", 0, 1, 1.0, 1.5, mid, 0.5, 0.0),
-        ("the length dot", 1, 2, foot, 2.0, 5.0, 0.4, 0.0),
+        ("the lower clip's dot", 0, 2, 1.0 + fade, 2.0, 5.0, 0.8, 0.0),
+        ("the length dot", 1, 2, 0.5 + fade, 2.0, 5.0, 0.4, 0.0),
+        ("a silent clip's dot", 2, 2, 6.0 + fade, 2.0, 5.0, 0.8, 0.0),
         (
             "the curve circle",
             1,
             3,
-            (0.5 + foot) / 2.0,
+            0.5 + fade / 2.0,
             0.0,
             mid,
             0.0,
@@ -334,7 +343,7 @@ fn a_clip_on_a_layer_row_moves_crops_and_fades_like_a_lone_clip() {
         ),
     ];
     for (case, clip, field, beat, nudge, y, beats, dy) in table {
-        let (row, other) = (1 - clip, 1 - clip); // each clip's row is the other's index
+        let (row, other) = (usize::from(clip == 0), usize::from(clip == 0));
         let from = on_row(&mut app, &ctx, row, beat, y) + egui::vec2(nudge, 0.0);
         let to = on_row(&mut app, &ctx, row, beat + beats, y) + egui::vec2(nudge, dy);
         let (before, others) = (clip_key(&app, clip), clip_key(&app, other));
@@ -412,15 +421,21 @@ fn a_press_on_a_row_never_takes_another_rows_clip() {
     let pos = on_row(&mut app, &ctx, 0, 0.7, mid);
     click(&mut app, &ctx, pos);
     assert_eq!(selected(&app), [high]);
-    let pos = on_row(&mut app, &ctx, 1, 0.7, mid);
-    click(&mut app, &ctx, pos);
-    assert!(selected(&app).is_empty(), "row 1 has no clip there");
     // Both are in time at beat 1.8: each row takes its own.
     for (k, id) in [(1, low), (0, high)] {
         let pos = on_row(&mut app, &ctx, k, 1.8, mid);
         click(&mut app, &ctx, pos);
         assert_eq!(selected(&app), [id], "row {k}");
     }
+    // A file dropped there replaces that row's clip and leaves the other row's alone.
+    let sample_of = |app: &SlimphonicApp, i: usize| app.tracks[2].sample_instances[i].sample_id;
+    let (low_was, high_was) = (sample_of(&app, 0), sample_of(&app, 1));
+    let dropped = temp_wav("layers_drop", 44100, 22050);
+    let pos = on_row(&mut app, &ctx, 1, 1.8, mid);
+    release_drag_at(&mut app, &ctx, DragPayload::Wav(dropped.clone()), pos);
+    assert_ne!(sample_of(&app, 0), low_was, "row 1's clip replaced");
+    assert_eq!(sample_of(&app, 1), high_was, "row 0's clip left alone");
+    let _ = std::fs::remove_file(dropped);
     let _ = std::fs::remove_file(path);
 }
 
@@ -441,8 +456,25 @@ fn the_unfolded_lane_and_a_rows_empty_space_take_no_clip_and_no_stamp() {
         app.clip_selection.iter().next().is_none(),
         "selection cleared"
     );
-    app.tracks_view.tool = crate::ui::widgets::EditTool::Paint;
+    // A drag from a row's empty space is the rubber band's: no track drag starts (lesson 19).
     let start = on_row(&mut app, &ctx, 1, 0.1, mid);
+    let button = |at, pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    for _ in 0..2 {
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    assert!(app.dragging.is_none(), "no track drag");
+    frame(&mut app, &ctx, vec![button(pos, false)]);
+    app.tracks_view.tool = crate::ui::widgets::EditTool::Paint;
     drag_with(&mut app, &ctx, start, pos, egui::Modifiers::NONE);
     assert_eq!(count(&app), before, "no Paint stamp on a row");
     // The same click on the empty lane above the rows stamps.
@@ -450,5 +482,15 @@ fn the_unfolded_lane_and_a_rows_empty_space_take_no_clip_and_no_stamp() {
     let (view, probe) = (view_of(&app), layout_at(&mut app, &ctx, 1200.0));
     click(&mut app, &ctx, lane_point(&view, &probe, 2, 10.0));
     assert_eq!(count(&app), before + 1, "stamped on the lane");
+    // A stamp plays, though the clip picked up is silent.
+    app.tracks[2].sample_instances[2].plays = false;
+    let pos = on_row(&mut app, &ctx, 0, 7.0, mid);
+    click(&mut app, &ctx, pos);
+    click(&mut app, &ctx, lane_point(&view, &probe, 2, 14.0));
+    assert_eq!(count(&app), before + 2);
+    assert!(
+        app.tracks[2].sample_instances.last().unwrap().plays,
+        "plays"
+    );
     let _ = std::fs::remove_file(path);
 }

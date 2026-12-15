@@ -702,6 +702,10 @@ impl SlimphonicApp {
                     for &start in starts {
                         let mut copy = loaded.copy.clone();
                         copy.as_placed_mut().placement_mut().start_beat = start.max(0.0);
+                        // A stamp plays, even when the clip picked up is silent (rule 1).
+                        if let ClipInstanceCopy::Sample(s) = &mut copy {
+                            s.plays = true;
+                        }
                         app.place_copy(&owner, new_id(), copy);
                     }
                 })
