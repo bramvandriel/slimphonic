@@ -2093,7 +2093,7 @@ Added the same evening: a `manual-link` entry
     0, the end of a cosine at -100 %), and the clip below follows its mirror in time
     (`sine_fade_mirror`): +100 % is the equal-power crossfade, 0 equal gain, and
     what the lane draws is symmetric and plays. The curve is automatic until dragged
-    (a crossfade's is the sine, a punch-in's and a plain fade's the line; right-press
+    (a crossfade's is the sine, a plain fade's the line; a punch-in's was the line until 2026-12-15; right-press
     resets it); the project stores `curve` (null = automatic) and ignores an older
     file's `shape`/`tension`, so those fades load automatic. Cost: about 18 ns a
     sample for a fade and its mirror against 7.5 for the old law (`bench_sine_fade`,

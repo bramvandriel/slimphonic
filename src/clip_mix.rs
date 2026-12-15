@@ -755,8 +755,7 @@ mod tests {
 
     #[test]
     fn a_three_deep_stack_multiplies_the_complements() {
-        // C (top) runs past B and B lies inside A; the manual lengths only make the numbers
-        // easy, and B's is the line to check the product.
+        // C (top) runs past B and B lies inside A; the manual lengths only make the numbers easy.
         let mut c = clip(3, 2.0, 7.0);
         c.fade_in = manual(1.0);
         let mut b = clip(2, 1.0, 6.0);
@@ -896,7 +895,7 @@ mod tests {
         // Nothing to crossfade against below: the edge is a bare declick on the top clip.
         let both = [clip(1, 0.0, 10.0), top];
         let r = resolve_clips(&both, &mix(true));
-        // Cover the lower clip's side: a top clip without its punch-in fades (manual 0).
+        // Cover the lower clip's side: a top clip without its handover fades (manual 0).
         let mut sharp = top;
         sharp.fade_in = manual(0.0);
         sharp.fade_out = manual(0.0);

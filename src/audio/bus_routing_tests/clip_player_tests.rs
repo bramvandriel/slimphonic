@@ -356,7 +356,7 @@ fn two_overlapping_clips_with_different_samples_both_sound_through_the_crossfade
 }
 
 #[test]
-fn a_punch_in_ducks_the_clip_below_and_lets_it_return() {
+fn a_clip_inside_another_hands_over_and_lets_it_return() {
     let (a, b) = (constant(400_000, 0.5), constant(100_000, 0.25));
     let set = schedule(
         true,

@@ -144,6 +144,7 @@ first day:
 | `plugin_format.rs` | `formats` | LADSPA stays absent (decision 3); nothing to fill in |
 | `web_catalog/mod.rs` | `available_on` | `windows.json` in the catalogue repo (decision 5) |
 | `online_libraries/child/mod.rs` | `NOT_AVAILABLE` | a WebView2 child, the first feature unit after audio |
+| `audio/bus_routing_tests/time_gate_tests.rs` | `AUDIO_HASHES[1]` (the clips project), Windows arm | re-pin from `time_gate_audio_matches`' failure message: the pinned value predates the handover rule of 2026-12-15 |
 
 `platform/rt/stub.rs` and the non-Linux arms of `audio_backend`, `embedded_gui` and `fd_waker`
 carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event waker).
