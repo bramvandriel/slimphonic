@@ -329,7 +329,7 @@ fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
 }
 
 #[test]
-fn the_save_after_a_revert_writes_song_json_when_the_disk_differs() {
+fn the_save_after_a_revert_writes_song_json_when_memory_differs() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("after_revert");
         let mut app = opened_project(&rig);
@@ -337,12 +337,10 @@ fn the_save_after_a_revert_writes_song_json_when_the_disk_differs() {
         let chosen = manual_versions(&app).remove(0);
         app.revert_to(&chosen).unwrap();
         let json = rig.join("song.json");
-        std::fs::write(&json, b"{}").unwrap();
+        let before = std::fs::read(&json).unwrap();
+        app.tempo_bpm += 1.0;
         app.save_project(SaveTier::Full).unwrap();
-        assert!(
-            std::fs::read(&json).unwrap().len() > 2,
-            "memory was written"
-        );
+        assert_ne!(std::fs::read(&json).unwrap(), before, "memory was written");
     });
 }
 

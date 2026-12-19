@@ -1085,6 +1085,10 @@ pub struct SongRead {
     pub live: std::collections::HashSet<pieces::PieceName>,
     /// The `order` keys the files hold.
     pub order_keys: std::collections::HashMap<u64, String>,
+    /// `Pieces::read`: the hash of each file the read found.
+    pub read: std::collections::HashMap<PathBuf, u64>,
+    /// The state files the live Sound and Master pieces name: the ones a sweep may delete.
+    pub state_named: std::collections::HashSet<PathBuf>,
     /// Tracks deleted by a tombstone, which the song's references to them are told apart by.
     pub removed: Vec<u64>,
     /// Clips deleted by a tombstone, which the song's placements of them are told apart by.
@@ -1098,6 +1102,7 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
     let pieces = pieces::read_pieces(dir, &mut warnings)?;
     let live = pieces::live_pieces(&pieces);
     let order_keys = pieces::order_of(&pieces);
+    let state_named = pieces::state_in_use(&pieces);
     let removed = pieces::removed_tracks(&pieces);
     let removed_clips = pieces::removed_clips(&pieces);
     let pieces::Pieces {
@@ -1107,6 +1112,7 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
         lanes,
         clips,
         mut machine,
+        read,
     } = pieces;
     let machines = std::mem::take(&mut machine.tracks);
     let tracks = pieces::tracks(sounds, lanes, machines, &mut warnings);
@@ -1128,6 +1134,8 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
         tempo_row,
         live,
         order_keys,
+        read,
+        state_named,
         removed,
         removed_clips,
         warnings,

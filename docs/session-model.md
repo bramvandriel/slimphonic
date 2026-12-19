@@ -59,7 +59,7 @@ Paths are relative to `src/`.
 | `app_save_undo_tests.rs` | Test-only: Save As out of the hidden folder starts a fresh undo history; undo after a regular save still saves; a missing sample source skips one clip with a warning. |
 | `app_state/session_marker.rs` | `SessionMarker` (project folder, pid, process start time, boot id, `Stage`, takes), its JSON file in `settings::sessions_dir()` and the liveness test; `SessionMarkerState` in `SaveState`. |
 | `app_state/autosave_tests.rs` | Test-only: `due`'s rule (quiet time, cap, playing vs stopped, blocked). |
-| `app_state/written_files.rs` | `WrittenFiles`: hashes of the files the last save wrote, so an unchanged file is not rewritten (memory only; inside `SaveState`). |
+| `app_state/written_files.rs` | `WrittenFiles`: hashes of the files the last save wrote or the open read, so an unchanged file is not rewritten (memory only; inside `SaveState`). |
 | `app_state/save_state.rs` | `SaveState`: the open project folder, saved revision, dirty flag, window title sent and the quit and New-after-save flags. |
 | `app_state/id_counters.rs` | the one id source, `new_id()` (no state, no app handle: effect slots draw from it too). Ids of tracks, library clips, clip instances and effect slots are random, below 2^53, never 0, so two machines adding to one project do not collide; nothing remembers what was handed out. Saved ids load unchanged and nothing is renumbered, so a re-opened project keeps every id and state file name (`clear_previous_project` therefore forgets every piece of state keyed by an id). Placement and effect-slot ids are saved as optional `id` fields (absent: drawn at load, written at the next save; a duplicate saved track id gets a new one and a `LoadWarnings` line, a duplicate placement or slot id a new one). A predicted id (a Ctrl+drag copy) is drawn once, at the press. Tests count from 0 per thread instead (`use_random_ids_on_this_thread` switches to the real source). Default names count names, not ids. |
 | `app_state/input_state.rs` | `InputState`: the audio backend name the inputs were last connected on (a change relists the sources and reconnects the bound tracks), and a test-only input backend override. |
@@ -2163,7 +2163,10 @@ itself. One save path (`save_project(tier)` in `app_project_io.rs`) serves Ctrl+
 autosave, and the questions; every file it writes goes temp + rename
 (`platform::fs::write_atomic`), the sweeps run after the Song piece (`song.json`) and remove only files shaped
 like the project's own, and a file whose bytes are unchanged is not rewritten
-(`app_state/written_files.rs`).
+(`app_state/written_files.rs`). What an open read counts as written: `read_pieces` hashes the bytes
+of every piece file and live clip `.mid` it found (`Pieces::read`) and `apply_project` installs
+them, so the first save after an open writes only what would differ (a repaired value, a recovered
+take, a deleted file, an edit); a read that does not end in `apply_project` installs nothing.
 
 ### The project home
 
@@ -2324,8 +2327,8 @@ first runs `wav_writer::repair_header` on the file, so a crashed take comes back
 `app_versions.rs`: the folder keeps `versions/<yyyymmdd-hhmmss>-opened|manual|timed/`, each a
 copy of the pieces and the `.mid` note files (`piece_files`), never media and never a state file: a version
 names the write-once, content-named state files through its pieces' manifests and they stay in the
-song folder while any version names them (`remove_unused_state`, run only after a Manual or Full save, whose in-memory manifests are what is in use, and at the end of a Revert, never after a prune or a Model write; it reads nothing when no state file is unnamed, then the versions one at a time; an unreadable piece or version or a link keeps
-every state file; a deleted track's state files go by the same rule). Save As does not carry an unsaved song's versions into its first folder. `save_project` writes the
+song folder while any version names them (`remove_unused_state`, run only after a Manual or Full save, whose in-memory manifests are what is in use, and at the end of a Revert, never after a prune or a Model write; it reads nothing when no state file is unnamed, then the pieces on disk and the versions one at a time; an unreadable piece or version or a link keeps
+every state file; a deleted track's state files go by the same rule). A save deletes only a state file the session KNOWS (`AutosaveState::known_state`: those the open's pieces named, plus those each Full or Manual save named), so a file another computer wrote stays; and none while another installation holds a piece (`locks.others`). A Revert sweeps every unnamed one. Save As does not carry an unsaved song's versions into its first folder. `save_project` writes the
 `-opened` one before the session's first write of any tier (`AutosaveState::versioned_open`,
 cleared by New and Open; nothing is written while the folder has no `project.json`), a `-manual`
 one after each Manual save, and a `-timed` one after a Full or Model write once 15 minutes of
@@ -2351,8 +2354,7 @@ revert"). Picking one first reads and checks the version as an open does (`read_
 build cannot open is refused ("Revert failed: this version cannot be opened by this build of
 Slimphonic; nothing was changed") before anything on disk changes, never converted. Then it writes a Full save and a `-beforerevert` version of the current state (so Revert is
 reversible), copies the chosen pieces and `.mid` files over the folder through `write_atomic`, removes the
-pieces and `.mid` files it lacks (no state file is copied or swept; one the version names that is missing from the folder is reported in the Status line and the Revert goes on), forgets what the last save wrote (`WrittenFiles::clear`, so the next save rewrites
-`project.json` from memory), reopens the folder and says "Reverted to <label>". Sample paths survive it (`revert_keeps_sample_paths_intact`). A version that cannot
+pieces and `.mid` files it lacks (no state file is copied or swept; one the version names that is missing from the folder is reported in the Status line and the Revert goes on), forgets what the last save wrote (`WrittenFiles::clear`), reopens the folder and says "Reverted to <label>". Sample paths survive it (`revert_keeps_sample_paths_intact`). A version that cannot
 be written never fails the save (stderr only).
 
 A fourth kind, `-kept` (`VersionWhy::Kept`), is a version the user named with File > Save

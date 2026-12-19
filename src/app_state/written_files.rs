@@ -1,19 +1,13 @@
-//! What the last save wrote, by hash, so the next save skips a file whose bytes are the same.
-//! Memory only: nothing here is saved, and a new or opened project starts empty.
+//! What the last save wrote or the open read, by hash, so the next save skips a file whose bytes
+//! are the same. Memory only: nothing here is saved, and a new project starts empty.
 
+use crate::project::pieces::content_hash as hash_of;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub(crate) struct WrittenFiles {
     hashes: HashMap<PathBuf, u64>,
-}
-
-fn hash_of(bytes: &[u8]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
 }
 
 impl WrittenFiles {
@@ -24,6 +18,11 @@ impl WrittenFiles {
 
     pub(crate) fn record(&mut self, path: &Path, bytes: &[u8]) {
         self.hashes.insert(path.to_path_buf(), hash_of(bytes));
+    }
+
+    /// The open found the file with bytes of this hash.
+    pub(crate) fn learn(&mut self, path: PathBuf, hash: u64) {
+        self.hashes.insert(path, hash);
     }
 
     pub(crate) fn clear(&mut self) {

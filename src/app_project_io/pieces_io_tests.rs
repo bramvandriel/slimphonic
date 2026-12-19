@@ -1168,21 +1168,28 @@ fn an_unreadable_version_keeps_every_state_file() {
         let rig = TestDir::new("version_unreadable");
         let mut app = saved_synth(&rig);
         let synth = nudge_first_control(&app);
-        let junk = |name: &str| {
-            rig.join(format!(
+        // The session knows both files: only a known state file is swept.
+        let mut junk = |name: &str| {
+            let relative = format!(
                 "tracks/{synth}/{}.clapstate",
                 pieces::sha256_hex(name.as_bytes())
-            ))
+            );
+            app.save
+                .autosave
+                .known_state
+                .insert(relative.clone().into());
+            rig.join(relative)
         };
-        std::fs::write(junk("a"), b"x").unwrap();
+        let (junk_a, junk_b) = (junk("a"), junk("b"));
+        std::fs::write(&junk_a, b"x").unwrap();
         app.save_project(SaveTier::Full).expect("full save");
-        assert!(!junk("a").exists(), "an unnamed state file goes");
+        assert!(!junk_a.exists(), "an unnamed state file goes");
 
         let version = app.list_versions().remove(0);
         std::fs::write(version.path.join(pieces::sound_file(synth)), b"{").unwrap();
-        std::fs::write(junk("b"), b"x").unwrap();
+        std::fs::write(&junk_b, b"x").unwrap();
         app.save_project(SaveTier::Full).expect("full save");
-        assert!(junk("b").exists(), "an unreadable version may name it");
+        assert!(junk_b.exists(), "an unreadable version may name it");
     });
 }
 
@@ -1429,4 +1436,146 @@ fn a_piece_built_alone_is_the_piece_the_save_wrote() {
             "no plugin asked"
         );
     });
+}
+
+#[test]
+fn the_first_save_after_an_open_writes_only_what_would_differ() {
+    type Prepare<'a> = &'a dyn Fn(&TestDir);
+    type Edit<'a> = &'a dyn Fn(&mut SlimphonicApp);
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("first_save_after_open");
+        let mut app = busy_song();
+        let clip = app.create_kept_midi_clip(Some(0));
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        drop(app);
+        let lane = track_ids(rig.path())[0];
+        let clip_files = [format!("clips/{clip}.json"), format!("clips/{clip}.mid")];
+        let lane_file = pieces::lane_file(lane);
+        let song = || vec!["song.json".to_string()];
+        let cases: [(&str, Prepare, Edit, Vec<String>); 5] = [
+            ("no edit", &|_| {}, &|_| {}, vec![]),
+            (
+                "one clip edited",
+                &|_| {},
+                &|app| {
+                    let notes = &mut app.midi_library[0].notes;
+                    notes.push(super::atomic_write_tests::note(1, 60));
+                },
+                clip_files.to_vec(),
+            ),
+            (
+                "a tempo the load clamped",
+                &|rig| {
+                    crate::project::edit_piece::<pieces::Song>(&rig.join("song.json"), |s| {
+                        s.tempo_bpm = 99999.0
+                    })
+                },
+                &|_| {},
+                song(),
+            ),
+            (
+                "a piece deleted after the open",
+                &|_| {},
+                &|_| std::fs::remove_file(rig.join(&lane_file)).unwrap(),
+                vec![lane_file.clone()],
+            ),
+            (
+                "an edit before the first look",
+                &|_| {},
+                &|app| app.tempo_bpm += 1.0,
+                song(),
+            ),
+        ];
+        for (name, prepare, edit, written) in cases {
+            prepare(&rig);
+            let mut app = open(&rig);
+            edit(&mut app);
+            let before = snapshot(rig.path());
+            app.save_project(SaveTier::Full).expect("first save");
+            let changed = changed_files(&before, &snapshot(rig.path()));
+            assert_eq!(changed, written, "{name}");
+        }
+    });
+}
+
+#[test]
+fn a_save_keeps_a_state_file_another_computer_wrote() {
+    type Setup = fn(&mut SlimphonicApp, &TestDir, u64) -> PathBuf;
+    // A state file in the synth's folder that the session knows.
+    fn planted(app: &mut SlimphonicApp, rig: &TestDir, synth: u64) -> (PathBuf, String) {
+        let name = format!("{}.clapstate", pieces::sha256_hex(b"newer"));
+        let relative = format!("tracks/{synth}/{name}");
+        std::fs::write(rig.join(&relative), b"x").unwrap();
+        app.save
+            .autosave
+            .known_state
+            .insert(relative.clone().into());
+        (rig.join(relative), name)
+    }
+    fn first_state_file(rig: &TestDir, synth: u64) -> PathBuf {
+        let name = &sound_manifest_on_disk(rig.path(), synth)[0];
+        rig.join(format!("tracks/{synth}/{name}"))
+    }
+    let cases: [(&str, Setup, bool); 5] = [
+        (
+            "named by the Sound on disk, not by my memory",
+            |app, rig, synth| {
+                let (path, name) = planted(app, rig, synth);
+                let piece = rig.join(pieces::sound_file(synth));
+                let mut json: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&piece).unwrap()).unwrap();
+                json["manifest"][name] = "0".into();
+                std::fs::write(&piece, serde_json::to_vec(&json).unwrap()).unwrap();
+                path
+            },
+            true,
+        ),
+        (
+            "unknown to this session",
+            |app, rig, synth| {
+                let (path, _) = planted(app, rig, synth);
+                app.save.autosave.known_state.clear();
+                path
+            },
+            true,
+        ),
+        (
+            "another installation holds something",
+            |app, rig, synth| {
+                let holder = (pieces::PieceName::Sound(synth), "studio-pc".into());
+                app.save.locks.others.extend([holder]);
+                planted(app, rig, synth).0
+            },
+            true,
+        ),
+        (
+            "my own superseded file",
+            |app, rig, synth| {
+                let old = first_state_file(rig, synth);
+                nudge_first_control(app);
+                old
+            },
+            false,
+        ),
+        (
+            "a deleted track's file",
+            |app, rig, synth| {
+                let old = first_state_file(rig, synth);
+                app.delete_tracks(&[synth], false);
+                old
+            },
+            false,
+        ),
+    ];
+    for (name, setup, kept) in cases {
+        crate::settings::with_temp_config_home(|| {
+            let rig = TestDir::new("keeps_foreign_state");
+            let mut app = saved_lone_synth(&rig);
+            let synth = track_ids(rig.path())[0];
+            let watched = setup(&mut app, &rig, synth);
+            std::fs::remove_dir_all(rig.join("versions")).unwrap();
+            app.save_project(SaveTier::Full).expect("full save");
+            assert_eq!(watched.exists(), kept, "{name}");
+        });
+    }
 }

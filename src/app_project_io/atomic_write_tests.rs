@@ -24,7 +24,7 @@ impl Drop for Rig {
     }
 }
 
-fn note(id: u64, pitch: u8) -> MidiNote {
+pub(super) fn note(id: u64, pitch: u8) -> MidiNote {
     MidiNote {
         id,
         note: pitch,
@@ -94,8 +94,11 @@ fn a_foreign_file_beside_the_pieces_survives_a_save_and_a_stale_state_file_goes(
         for file in foreign {
             std::fs::write(rig.0.join(file), b"mine").unwrap();
         }
-        let stale_state = rig.0.join(format!("master/{}.clapstate", "0".repeat(64)));
+        let stale_name = format!("master/{}.clapstate", "0".repeat(64));
+        let stale_state = rig.0.join(&stale_name);
         std::fs::write(&stale_state, b"x").unwrap();
+        // The session wrote it itself earlier: only a known state file is swept.
+        app.save.autosave.known_state.insert(stale_name.into());
 
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("second save");

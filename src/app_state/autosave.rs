@@ -60,6 +60,9 @@ pub(crate) struct AutosaveState {
     pub(crate) live: std::collections::HashSet<crate::project::pieces::PieceName>,
     /// The `order` keys those pieces hold: a track or clip that did not move keeps its key.
     pub(crate) order_keys: std::collections::HashMap<u64, String>,
+    /// The state files (relative to the song) the open's pieces and each Full or Manual save
+    /// named: the only ones a sweep may delete, so another computer's newer file stays.
+    pub(crate) known_state: std::collections::HashSet<std::path::PathBuf>,
     /// The session's first write has already kept the project as it was opened.
     pub(crate) versioned_open: bool,
     /// Seconds of editing since the last version, counted as the cap counts: a change adds the
@@ -75,6 +78,7 @@ pub(crate) struct KnownFiles {
     written: super::WrittenFiles,
     live: std::collections::HashSet<crate::project::pieces::PieceName>,
     order_keys: std::collections::HashMap<u64, String>,
+    known_state: std::collections::HashSet<std::path::PathBuf>,
     failed: Option<String>,
 }
 
@@ -181,6 +185,7 @@ impl AutosaveState {
         self.written.clear();
         self.live.clear();
         self.order_keys = Default::default();
+        self.known_state.clear();
     }
 
     /// What the autosave knows of the folder's files, taken out (a Save As into another folder
@@ -191,6 +196,7 @@ impl AutosaveState {
             written: std::mem::take(&mut self.written),
             live: std::mem::take(&mut self.live),
             order_keys: std::mem::take(&mut self.order_keys),
+            known_state: std::mem::take(&mut self.known_state),
             failed: self.failed.take(),
         }
     }
@@ -200,6 +206,7 @@ impl AutosaveState {
         self.written = files.written;
         self.live = files.live;
         self.order_keys = files.order_keys;
+        self.known_state = files.known_state;
         self.failed = files.failed;
     }
 

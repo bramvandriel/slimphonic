@@ -4332,3 +4332,24 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   open's pair (before a take is recovered into the song) as `saved_pair`. No wake-up of its own:
   the housekeeping tick (`poll_hotplug`) draws a frame a second.
 - **Not yet:** the menu entry "Give back" (C10b), take-over (C11).
+
+### C12a: the first save after an open writes only what differs; a save keeps files it does not know
+
+- **For:** a song in a synced folder: computer B opens it before all of A's files arrived; B's
+  first save must not write old pieces over A's, and its sweep must not delete A's new state file.
+- **How:** `read_pieces` hashes (`pieces::content_hash`, the one `WrittenFiles` uses) the bytes of
+  every piece file it read, tombstones included, and of each live clip's `.mid` (a deleted clip's
+  is not read); `SongRead::read` carries them and `apply_project` installs them into
+  `WrittenFiles` after `clear_previous_project`, so `write_if_changed` skips a file whose bytes
+  are what the open read. Nothing else fills it: a value the load repaired, a recovered take, an
+  edit or a plugin state that differs encodes other bytes and is written as before; a file gone
+  from disk is written (`unchanged` also asks `is_file`). `remove_unused_state` takes the state
+  files the session KNOWS (`AutosaveState::known_state`: `SongRead::state_named` at the open, each
+  Full or Manual save's `in_use`; cleared, taken and restored with `live`) instead of folders, and
+  asks the pieces on disk as a version is asked: a file they name stays, an unreadable piece keeps
+  everything. `write_project_with` does not sweep while `locks.others` holds anything. A Revert
+  still sweeps every unnamed file. A state file the session never saw (a crash's leftover) is
+  never swept now.
+- **Not yet:** who may write a piece, and a file that moved on disk under a piece I changed
+  (C12b): a file the open read and nobody here edited is skipped even if another computer
+  changed it since.

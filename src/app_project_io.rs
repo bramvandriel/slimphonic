@@ -1173,6 +1173,8 @@ impl SlimphonicApp {
             tempo_row,
             live,
             order_keys,
+            read,
+            state_named,
             removed,
             removed_clips,
             warnings: read_warnings,
@@ -1259,6 +1261,10 @@ impl SlimphonicApp {
         self.point_frozen_dir_at(&dir);
         self.save.autosave.live = live;
         self.save.autosave.order_keys = order_keys;
+        self.save.autosave.known_state = state_named;
+        for (file, hash) in read {
+            self.save.autosave.written.learn(dir.join(file), hash);
+        }
         self.tempo_bpm = song_tempo_from_data(tempo_bpm, &mut warnings);
         self.offer_project_tempo_to_link();
         let meter = TimeSignature::new(time_sig_num, time_sig_den);
@@ -2916,8 +2922,17 @@ impl SlimphonicApp {
         // Only after the Song names the new files; the Model tier names files it did not
         // write, so it cannot tell which are unused.
         if w.tier != SaveTier::Model {
-            let (in_use, folders) = project::pieces::state_in_use(&pieces);
-            crate::app_versions::remove_unused_state(&dir, &in_use, Some(&folders));
+            let in_use = project::pieces::state_in_use(&pieces);
+            let mut autosave = w.autosave.borrow_mut();
+            autosave.known_state.extend(in_use.iter().cloned());
+            // Another installation's files may be newer than what this session knows.
+            if self.save.locks.others.is_empty() {
+                crate::app_versions::remove_unused_state(
+                    &dir,
+                    &in_use,
+                    Some(&autosave.known_state),
+                );
+            }
         }
         // A package is remembered once it is packed (`pack_working_folder`).
         if is_users_save && self.save.home.package().is_none() {

@@ -190,6 +190,7 @@ pub(super) fn rich() -> Pieces {
         sounds: tracks.iter().cloned().map(piece).collect(),
         lanes: tracks.iter().cloned().map(piece).collect(),
         clips: clips.into_iter().map(piece).collect(),
+        read: Default::default(),
         machine: piece(json!({
             "grid_division": 32, "snap_enabled": false,
             "count_in": {"on_record": false, "on_play": true, "bars": 2},

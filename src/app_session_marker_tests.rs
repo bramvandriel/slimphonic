@@ -674,6 +674,23 @@ fn a_crashed_sessions_take_is_recovered_at_its_track_and_beat_when_the_song_open
 }
 
 #[test]
+fn a_recovered_take_is_written_by_the_first_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("recovered_written");
+        let (track_id, project) = crashed_with_a_take(&rig);
+        let mut app = SlimphonicApp::for_test();
+        // The first frame forgets the crashed session's marker; a reopen then recovers nothing.
+        app.session_marker_frame();
+        app.save_project(SaveTier::Full).expect("first save");
+        app.remove_session_marker();
+        let mut again = SlimphonicApp::for_test();
+        again.open_project(project).expect("open");
+        let track = again.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert_eq!(track.sample_instances.len(), 1, "the Lane was written");
+    });
+}
+
+#[test]
 fn a_take_waits_and_is_recovered_by_the_next_open_by_hand() {
     // Each case leaves a crashed session's marker as a start does not reopen its song.
     type Break = fn(&Path, SessionMarker) -> Box<dyn FnOnce()>;

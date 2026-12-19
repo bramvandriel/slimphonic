@@ -342,36 +342,25 @@ thread_local! {
     pub(crate) static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether the Sound piece in the track folder `folder` is a tombstone.
-fn is_tombstoned(folder: &Path) -> bool {
-    pieces::read_piece(&folder.join("sound.json"), &mut LoadWarnings::default())
-        .is_some_and(|bytes| pieces::is_tombstone(&bytes))
-}
-
-/// Deletes the state files in the Master's and the tracks' folders (`folders`, and any whose
-/// Sound piece is a tombstone; `None` is every real one) that are not in `in_use` and that no
-/// version names: a replaced plugin's or a
-/// changed state's old file, a deleted track's. Only a Full or Manual save, where every live
-/// slot's file was just written, and a Revert may call it: the Model tier names files it did
-/// not write. An unreadable piece or version, or a link met, keeps them all; nothing is read
+/// Deletes the state files in the Master's and the tracks' folders that are not in `in_use`,
+/// that the session `known` (`None` is every one) and that no piece on disk and no version
+/// names: a replaced plugin's or a changed state's old file, a deleted track's. A file the
+/// session never saw, one another computer wrote, stays. Only a Full or Manual save, where every
+/// live slot's file was just written, and a Revert may call it: the Model tier names files it
+/// did not write. An unreadable piece or version, or a link met, keeps them all; nothing is read
 /// when no state file is left unnamed, and the versions are read one at a time until each
 /// candidate is named. A state file is content-named and written again when a save needs it,
 /// so only a version's plugin state is at risk, and a version names its files. Returns the count.
 pub(crate) fn remove_unused_state(
     dir: &Path,
     in_use: &HashSet<PathBuf>,
-    folders: Option<&HashSet<String>>,
+    known: Option<&HashSet<PathBuf>>,
 ) -> usize {
     let mut warnings = LoadWarnings::default();
     let mut candidates: Vec<PathBuf> = pieces::swept_state_files(dir, &mut warnings)
         .into_iter()
         .filter(|file| !in_use.contains(file))
-        .filter(|file| {
-            folders.is_none_or(|folders| {
-                let folder = file.parent().and_then(|p| p.to_str()).unwrap_or_default();
-                folders.contains(folder) || is_tombstoned(&dir.join(folder))
-            })
-        })
+        .filter(|file| known.is_none_or(|known| known.contains(file)))
         .collect();
     if candidates.is_empty() {
         return 0;
@@ -381,6 +370,11 @@ pub(crate) fn remove_unused_state(
     if !warnings.into_list().is_empty() {
         return 0;
     }
+    // The pieces on disk may name a file this session's memory does not (another computer's).
+    let Ok(on_disk) = state_files_named_in(dir) else {
+        return 0;
+    };
+    candidates.retain(|file| !on_disk.contains(file));
     for version in list_dir(&dir.join(VERSIONS_DIR)) {
         let Ok(named) = state_files_named_in(&version.path) else {
             return 0;

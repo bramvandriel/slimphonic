@@ -694,6 +694,17 @@ pub struct Pieces {
     pub lanes: Vec<Lane>,
     pub clips: Vec<Clip>,
     pub machine: Machine,
+    /// `content_hash` of each piece file and `.mid` a read found, by path relative to the
+    /// song: what a first save may skip. Tombstones are in it, a deleted clip's `.mid` is not.
+    pub read: HashMap<PathBuf, u64>,
+}
+
+/// The hash a save compares a file's bytes by (`WrittenFiles`).
+pub fn content_hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The `order` keys a song's files hold, by track and clip id.
@@ -1043,29 +1054,18 @@ pub fn state_files_in(dir: &Path) -> Vec<PathBuf> {
     swept_state_files(dir, &mut LoadWarnings::default())
 }
 
-/// The state files (relative to the song) the live Sound and Master pieces name, and the
-/// folders of every Sound the session knows, a deleted one included: the folders a sweep may
-/// clear. A track the session did not load keeps its folder.
-pub fn state_in_use(
-    pieces: &Pieces,
-) -> (
-    std::collections::HashSet<PathBuf>,
-    std::collections::HashSet<String>,
-) {
+/// The state files (relative to the song) the live Sound and Master pieces name.
+pub fn state_in_use(pieces: &Pieces) -> std::collections::HashSet<PathBuf> {
     let live = pieces.sounds.iter().filter(|s| !s.deleted);
     let named = std::iter::once((MASTER_FOLDER.to_string(), master_manifest(&pieces.master)))
         .chain(live.map(|s| (sound_folder(s.id), sound_manifest(s))));
-    let in_use = named
+    named
         .flat_map(|(folder, names)| {
             names
                 .into_keys()
                 .map(move |name| Path::new(&folder).join(name))
         })
-        .collect();
-    let folders = std::iter::once(MASTER_FOLDER.to_string())
-        .chain(pieces.sounds.iter().map(|s| sound_folder(s.id)))
-        .collect();
-    (in_use, folders)
+        .collect()
 }
 
 /// A piece from the bytes of the file `name` (relative to the song folder). Refused with one
@@ -1444,11 +1444,13 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
     }
     let (mut song, mut master) = (None, None);
     let (mut sounds, mut lanes, mut clips) = (Vec::new(), Vec::new(), Vec::new());
+    let mut read = HashMap::new();
     for name in piece_names(dir, warnings) {
         let file = name.file();
         let Some(bytes) = read_piece(&dir.join(&file), warnings) else {
             continue;
         };
+        read.insert(PathBuf::from(&file), content_hash(&bytes));
         match name {
             PieceName::Song => song = decode_song(&bytes, warnings),
             PieceName::Master => master = decode::<Master>(&file, &bytes, warnings),
@@ -1461,8 +1463,11 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
         let file = clip_file(clip.piece.id());
         for (name, hash) in &clip.manifest {
             let companion = Path::new(&file).with_file_name(name);
-            let found = std::fs::read(dir.join(&companion)).map(|bytes| sha256_hex(&bytes));
-            if found.is_ok_and(|found| found != *hash) {
+            let found = std::fs::read(dir.join(&companion));
+            if let Ok(bytes) = &found {
+                read.insert(companion.clone(), content_hash(bytes));
+            }
+            if found.is_ok_and(|bytes| sha256_hex(&bytes) != *hash) {
                 warnings.push(format!(
                     "{}: differs from what {file} recorded, the save that wrote it was interrupted",
                     companion.display()
@@ -1485,6 +1490,7 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
         lanes: lanes.into_iter().map(|e| e.piece).collect(),
         clips: clips.into_iter().map(|e| e.piece).collect(),
         machine,
+        read,
     })
 }
 

@@ -587,6 +587,7 @@ impl SlimphonicApp {
                 lanes,
                 clips,
                 machine,
+                read: Default::default(),
             },
             notes,
             expansion,
