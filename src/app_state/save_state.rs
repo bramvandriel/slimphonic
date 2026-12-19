@@ -126,6 +126,9 @@ pub(crate) struct SaveState {
     pub(crate) quit_allowed: bool,
     /// `ui_time` of the last dirty-flag recomputation — see `update`.
     pub(crate) last_dirty_check: f64,
+    /// `ui_time` of the last Full or Manual save that wrote everything: a lock rests only
+    /// once such a save holds its piece's last edit (`rest_pieces`).
+    pub(crate) saved_at: f64,
     pub(crate) dirty: bool,
     /// The main window title last sent (`update`): a viewport command
     /// also requests a repaint, so sending it every frame kept the whole
@@ -180,6 +183,7 @@ impl SaveState {
             keep_error: None,
             quit_allowed: false,
             last_dirty_check: f64::NEG_INFINITY,
+            saved_at: f64::NEG_INFINITY,
             dirty: false,
             sent_window_title: String::new(),
             parked_samples: Vec::new(),

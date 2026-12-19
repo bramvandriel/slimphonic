@@ -1,12 +1,12 @@
 //! Locks in the app (`app_locks.rs`): a piece is taken at its first edit, before the save, and
-//! freed when the song is left.
+//! freed when the song is left, or when it has rested saved.
 
 use crate::app_pieces_watch_tests::{nudge, saved_song, Ids};
 use crate::app_state::{ProjectHome, SaveTier};
 use crate::collab::locks::{self, State};
 use crate::edit_history::note_edit;
 use crate::load_safety::LoadWarnings;
-use crate::project::pieces::{sound_file, SONG_FILE};
+use crate::project::pieces::{sound_file, sound_folder, SONG_FILE};
 use crate::project::presence::{self, Seen};
 use crate::SlimphonicApp;
 use eframe::App;
@@ -152,5 +152,179 @@ fn only_the_writer_of_a_saved_song_takes() {
         app.open_anyway();
         app.watch_pieces(false);
         assert_eq!(entries(&rig), [(SONG_FILE.to_string(), 1, true)]);
+    });
+}
+
+/// `secs` of rest, then the pass that gives pieces back.
+fn rest_after(app: &mut SlimphonicApp, secs: f64) {
+    app.ui_time += secs;
+    app.rest_pieces();
+}
+
+#[test]
+fn a_piece_rests_after_two_minutes_once_it_is_saved() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_rest");
+        let (mut app, ids) = writer(&rig);
+        let (sound, song) = (sound_file(ids.synth), SONG_FILE.to_string());
+        app.ui_time = 1.0;
+        edit_sound(&mut app, &ids);
+        // Not saved, or saved by the Model tier only: held however long.
+        rest_after(&mut app, 1000.0);
+        app.save_project(SaveTier::Model).unwrap();
+        rest_after(&mut app, 1000.0);
+        assert_eq!(entries(&rig), [(sound.clone(), 1, true)]);
+
+        edit_sound(&mut app, &ids);
+        app.save_project(SaveTier::Full).unwrap();
+        rest_after(&mut app, 119.0);
+        assert_eq!(entries(&rig), [(sound.clone(), 1, true)]);
+        rest_after(&mut app, 2.0);
+        assert_eq!(entries(&rig), [(sound.clone(), 1, false)]);
+
+        // Edited again: taken again, one generation higher.
+        edit_sound(&mut app, &ids);
+        assert_eq!(entries(&rig), [(sound.clone(), 2, true)]);
+        app.save_project(SaveTier::Full).unwrap();
+        // One piece rests while another was just edited.
+        rest_after(&mut app, 100.0);
+        edit_song(&mut app);
+        app.save_project(SaveTier::Full).unwrap();
+        rest_after(&mut app, 25.0);
+        assert_eq!(entries(&rig), [(song, 1, true), (sound, 2, false)]);
+    });
+}
+
+#[test]
+fn an_open_editor_keeps_its_piece_until_two_minutes_after_it_closes() {
+    crate::settings::with_temp_config_home(|| {
+        // The window's name, the edit of its piece and its flag (the synth is track 1).
+        type Case = (
+            &'static str,
+            fn(&mut SlimphonicApp, &Ids),
+            fn(&mut SlimphonicApp, bool),
+        );
+        let tempo_clip = |app: &mut SlimphonicApp, _: &Ids| {
+            app.add_tempo_clip_at(0.0);
+            app.watch_pieces(false);
+        };
+        let cases: [Case; 3] = [
+            ("instrument", edit_sound, |app, on| {
+                app.tracks[1].view.show_editor = on
+            }),
+            ("bus", edit_sound, |app, on| {
+                app.tracks[1].view.show_bus_window = on
+            }),
+            ("tempo", tempo_clip, |app, on| {
+                app.automation_library[0].show_editor = on
+            }),
+        ];
+        for (name, edit, window) in cases {
+            let rig = TestDir::new(&format!("locks_rest_{name}"));
+            let (mut app, ids) = writer(&rig);
+            app.ui_time = 1.0;
+            edit(&mut app, &ids);
+            window(&mut app, true);
+            app.save_project(SaveTier::Full).unwrap();
+            rest_after(&mut app, 1000.0);
+            // (The tempo clip's own Lane and Clip pieces rest: only the Song stays.)
+            assert!(entries(&rig).iter().any(|e| e.2), "{name} open");
+            // Closed, and no save after: two minutes later the piece rests.
+            window(&mut app, false);
+            rest_after(&mut app, 119.0);
+            assert!(entries(&rig).iter().any(|e| e.2), "{name} closed 119 s");
+            rest_after(&mut app, 2.0);
+            assert!(entries(&rig).iter().all(|e| !e.2), "{name} closed 121 s");
+        }
+    });
+}
+
+#[test]
+fn nothing_rests_while_recording_or_when_the_save_failed() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_rest_blocked");
+        let (mut app, ids) = writer(&rig);
+        let sound = sound_file(ids.synth);
+        let states = || -> std::collections::BTreeSet<_> {
+            let files = std::fs::read_dir(rig.join(sound_folder(ids.synth))).unwrap();
+            files.flatten().map(|f| f.file_name()).collect()
+        };
+        app.ui_time = 1.0;
+        edit_sound(&mut app, &ids);
+        app.save_project(SaveTier::Full).unwrap();
+        (app.recording, app.playing) = (true, true);
+        rest_after(&mut app, 1000.0);
+        assert_eq!(entries(&rig), [(sound.clone(), 1, true)]);
+        app.recording = false;
+        rest_after(&mut app, 1.0);
+        assert_eq!(entries(&rig), [(sound.clone(), 1, false)]);
+
+        // An edit writes a state file the folder lacks: learn its name, edit back, then put a
+        // folder in the file's place. The write fails and the save goes on without it.
+        let known = states();
+        edit_sound(&mut app, &ids);
+        app.save_project(SaveTier::Full).unwrap();
+        let new = states().difference(&known).next().cloned().unwrap();
+        edit_sound(&mut app, &ids);
+        app.save_project(SaveTier::Full).unwrap();
+        let blocker = rig.join(sound_folder(ids.synth)).join(new);
+        std::fs::create_dir(&blocker).unwrap();
+        app.ui_time += 1.0;
+        edit_sound(&mut app, &ids);
+        app.save_project(SaveTier::Full).unwrap();
+        rest_after(&mut app, 1000.0);
+        assert_eq!(entries(&rig), [(sound.clone(), 2, true)]);
+        std::fs::remove_dir(&blocker).unwrap();
+        app.save_project(SaveTier::Full).unwrap();
+        rest_after(&mut app, 1.0);
+        assert_eq!(entries(&rig), [(sound, 2, false)]);
+    });
+}
+
+#[test]
+fn locks_a_crash_left_rest_too() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_rest_crash");
+        let (mut first, ids) = writer(&rig);
+        let sound = sound_file(ids.synth);
+        // The first window dies holding the Sound: its file says held.
+        edit_sound(&mut first, &ids);
+        first.leave_presence();
+        let me = crate::settings::load_collaborator_id().unwrap();
+        let mut files = locks::read(rig.path(), &mut Default::default(), &mut Default::default());
+        let mine = files.get_mut(&me).unwrap();
+        mine.pieces.get_mut(&sound).unwrap().state = State::Held;
+        locks::write(rig.path(), me, mine).unwrap();
+
+        let mut app = SlimphonicApp::for_test();
+        app.save.marker.nonce = crate::app_state::random_id();
+        app.open_project(rig.to_path_buf()).expect("opens");
+        app.presence_frame();
+        app.watch_pieces(false);
+        rest_after(&mut app, 119.0);
+        assert_eq!(entries(&rig), [(sound.clone(), 1, true)]);
+        rest_after(&mut app, 2.0);
+        assert_eq!(entries(&rig), [(sound, 1, false)]);
+    });
+}
+
+#[test]
+fn the_wake_up_is_the_time_to_the_next_rest_never_zero_for_a_blocked_one() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_rest_wake");
+        let (mut app, ids) = writer(&rig);
+        app.ui_time = 100.0;
+        edit_sound(&mut app, &ids);
+        app.save_project(SaveTier::Full).unwrap();
+        // The heartbeat is due 120 s after this beat, the rest 120 s after the edit.
+        app.ui_time = 150.0;
+        app.presence_frame();
+        app.ui_time = 160.0;
+        assert_eq!(app.presence_frame(), Some(60.0));
+        // Due but blocked: the heartbeat's delay, not an instant repaint.
+        (app.recording, app.playing) = (true, true);
+        app.ui_time = 230.0;
+        app.rest_pieces();
+        assert_eq!(app.presence_frame(), Some(40.0));
     });
 }

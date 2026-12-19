@@ -55,6 +55,12 @@ pub(crate) struct LockFile {
 }
 
 impl LockFile {
+    pub(crate) fn held(&self) -> impl Iterator<Item = &str> {
+        (self.pieces.iter())
+            .filter(|(_, e)| e.state == State::Held)
+            .map(|(piece, _)| piece.as_str())
+    }
+
     pub(crate) fn holds(&self, piece: &str) -> bool {
         self.pieces
             .get(piece)
@@ -69,9 +75,21 @@ pub(crate) enum Holder {
     Free,
 }
 
+/// How long a saved piece goes untouched before it is given back.
+pub(crate) const REST_SECS: f64 = 120.0;
+
+/// When (`ui_time`) a piece of mine was last edited and last open in an editor.
+#[derive(Clone, Copy)]
+pub(crate) struct Touched {
+    pub(crate) edited: f64,
+    pub(crate) used: f64,
+}
+
 /// This window's lock state (`save.locks`).
 #[derive(Default)]
 pub(crate) struct MyLocks {
+    /// By piece file name: what decides when a held piece has rested (`rest_pieces`).
+    pub(crate) touched: HashMap<String, Touched>,
     /// This installation's id, resolved at the first take.
     pub(crate) me: Option<u64>,
     /// My file as last written: a listed piece it already holds costs no folder read.
@@ -84,6 +102,12 @@ pub(crate) struct MyLocks {
 }
 
 impl MyLocks {
+    /// When `piece` has rested, if the save of `saved_at` holds its last edit.
+    pub(crate) fn rests_at(&self, piece: &str, saved_at: f64) -> Option<f64> {
+        let t = self.touched.get(piece).filter(|t| t.edited <= saved_at)?;
+        Some(t.edited.max(t.used) + REST_SECS)
+    }
+
     pub(crate) fn me(&mut self) -> u64 {
         *self.me.get_or_insert_with(crate::settings::collaborator_id)
     }
@@ -180,14 +204,19 @@ pub(crate) fn prune(files: &mut BTreeMap<u64, LockFile>, me: u64) {
     }
 }
 
-/// Every held entry becomes free at its generation; whether any was held.
-pub(crate) fn free_all(file: &mut LockFile) -> bool {
+/// Each held entry `only` names becomes free at its generation; whether any was held.
+pub(crate) fn free(file: &mut LockFile, only: impl Fn(&str) -> bool) -> bool {
     let mut changed = false;
-    for entry in file.pieces.values_mut().filter(|e| e.state == State::Held) {
+    for (_, entry) in (file.pieces.iter_mut()).filter(|(p, e)| e.state == State::Held && only(p)) {
         entry.state = State::Free;
         changed = true;
     }
     changed
+}
+
+/// Every held entry becomes free at its generation; whether any was held.
+pub(crate) fn free_all(file: &mut LockFile) -> bool {
+    free(file, |_| true)
 }
 
 /// Every readable lock file of the song in `dir`, mine included, by id.

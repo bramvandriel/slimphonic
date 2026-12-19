@@ -4308,3 +4308,24 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   lane; a frozen lane does not refuse (its placements go today).
 - **Not yet:** undo and redo over a held piece (D6). Out of scope: `remove_effect` rewrites no
   other piece, controller links are per machine, Export's temporary `remove_track`.
+
+### C10a: a piece I hold is given back after two minutes of rest
+
+- **For:** "a lock is given back when the piece has rested (not touched for a few minutes, and
+  saved)", two minutes here; "an open editor keeps its piece". A lock is never freed while an
+  edit of that piece is not safely on disk. Silent: no Status text, no undo step, no new save.
+- **How:** `MyLocks::touched` (by piece file name) holds `edited` (the last look that listed the
+  piece, stamped in `take_listed_pieces` before its early return) and `used` (the last pass an
+  editor window was open on it: `editor_piece`, plus a Bus window's Sound and a tempo clip's
+  editor, the Song). `SaveState::saved_at` is the `ui_time` of the last Full or Manual save that
+  wrote everything: a plugin state file that could not be written (`SaveWriter::state_failed`)
+  makes it not count, a Model save never counts. `rest_pieces`, after the poll's look, frees (one
+  `locks::free`, one write) every held piece with `edited <= saved_at` and `REST_SECS` since the
+  later of `edited` and `used`, only when the look is current (`save.pieces.pair`, so an export
+  or freeze that blocks looks blocks rest) and nothing records (`recording && playing`, a take, a
+  MIDI take). A failed write is said as at a take and tried again a rest period later. After a
+  crash my file says held and nothing took the pieces: `reread_others` loads it into `locks.file`
+  when that is empty, the pieces count as saved (`edited` at minus infinity) and used now.
+  `presence_frame` wakes at the next rest still ahead (`next_rest`); one due but blocked adds
+  nothing, which would repaint at full rate.
+- **Not yet:** the menu entry "Give back" (C10b), take-over (C11).

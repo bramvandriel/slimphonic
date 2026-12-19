@@ -944,7 +944,7 @@ impl SlimphonicApp {
 
     /// Every editor window whose flag is set (more than one only between a
     /// stray flag write and the next `open_editor`, or with pins).
-    fn open_editor_windows(&self) -> Vec<EditorWindow> {
+    pub(crate) fn open_editor_windows(&self) -> Vec<EditorWindow> {
         let instruments = self
             .tracks
             .iter()
@@ -1043,7 +1043,7 @@ impl SlimphonicApp {
     /// The piece whose holder decides whether `which` may be open: a Sound (an instrument's or
     /// a track effect's window), the Master, or a piano roll's or automation editor's clip. A
     /// tempo clip is Song data and its editor opens, greyed.
-    fn editor_piece(&self, which: EditorWindow) -> Option<PieceName> {
+    pub(crate) fn editor_piece(&self, which: EditorWindow) -> Option<PieceName> {
         let clip = match which {
             EditorWindow::Instrument(id) => return Some(PieceName::Sound(id)),
             EditorWindow::Effect(id) => {

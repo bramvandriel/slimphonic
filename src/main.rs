@@ -2478,6 +2478,7 @@ impl eframe::App for SlimphonicApp {
             self.check_frozen_stale(self.change_key_with(pair.1));
             self.autosave_tick(pair);
             self.watch_pieces(false);
+            self.rest_pieces();
         }
         self.perf.frame_trace.mark("autosave");
         let suffix = self.title_suffix();

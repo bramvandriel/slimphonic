@@ -1,10 +1,11 @@
 //! Locks in the app: the first edit of a piece of a saved song writes it into this
 //! installation's lock file as held, before the piece is saved (`collab/locks.rs` holds the
-//! rule); leaving the song frees everything. The pieces another installation holds are kept
-//! in `MyLocks::others` and asked through `edit_refusal`; a Lane, a Sound, the Master, the Song
-//! and a Clip refuse an edit so far (`refuse_lane_edit`, `refuse_if_held`, `refuse_clip_edit`;
-//! `close_held_editors` runs where the table is rebuilt), and a held piece edited anyway is
-//! still saved (the keep-before-write comes with C8).
+//! rule); a piece that is saved and has rested `REST_SECS` (no edit, no editor open on it) is
+//! freed by itself (`rest_pieces`), leaving the song frees everything. The pieces another
+//! installation holds are kept in `MyLocks::others` and asked through `edit_refusal`; a Lane,
+//! a Sound, the Master, the Song and a Clip refuse an edit so far (`refuse_lane_edit`,
+//! `refuse_if_held`, `refuse_clip_edit`; `close_held_editors` runs where the table is
+//! rebuilt), and a held piece edited anyway is still saved (the keep-before-write comes with C8).
 //!
 //! Accepted: the look can be about 1.25 s late while the app idles, so can the lock; a damaged
 //! `settings.json`, or two first launches at the same moment, can leave one orphaned lock file
@@ -14,32 +15,35 @@
 //! is part of the baseline; a hostile free entry at the generation cap ties with a capped take.
 
 use crate::app_state::ProjectHome;
-use crate::collab::locks;
+use crate::collab::locks::{self, Touched};
+use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
 use crate::project::pieces::PieceName;
-use crate::SlimphonicApp;
+use crate::{ClipRef, SlimphonicApp};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 impl SlimphonicApp {
     /// Takes every piece the last look listed whose holder is nobody. Only the writer of a
     /// saved song takes: not an unsaved song, not a package, not a read-only window.
     pub(crate) fn take_listed_pieces(&mut self) {
-        let save = &mut self.save;
-        let ProjectHome::Saved(dir) = &save.home else {
+        let Some(dir) = self.lock_dir() else {
             return;
         };
-        // A read-only window has not written its people file.
-        if save.presence.wrote_in.as_ref() != Some(dir) {
-            return;
-        }
+        let (now, save) = (self.ui_time, &mut self.save);
         // Taken out: a look that did not run leaves no list to go through again.
         let changed = std::mem::take(&mut save.pieces.changed);
         let locks = &mut save.locks;
+        for piece in &changed {
+            let new = Touched {
+                edited: now,
+                used: f64::NEG_INFINITY,
+            };
+            locks.touched.entry(piece.clone()).or_insert(new).edited = now;
+        }
         if changed.iter().all(|piece| locks.file.holds(piece)) {
             return;
         }
-        let dir = dir.clone();
         let pieces = self.song_pieces();
         let save = &mut self.save;
         let dir = &dir;
@@ -75,6 +79,77 @@ impl SlimphonicApp {
         self.close_held_editors();
     }
 
+    /// The song folder whose locks this window writes: only the writer of a saved song (a read-only
+    /// window has not written its people file).
+    fn lock_dir(&self) -> Option<PathBuf> {
+        let ProjectHome::Saved(dir) = &self.save.home else {
+            return None;
+        };
+        (self.save.presence.wrote_in.as_ref() == Some(dir)).then(|| dir.clone())
+    }
+
+    /// Gives back every held piece that has rested: saved since its last edit, no editor open
+    /// on it for `REST_SECS`, and nothing recording. Silent; the model is not touched.
+    pub(crate) fn rest_pieces(&mut self) {
+        let now = self.ui_time;
+        let Some(me) = (self.save.locks.file.held().next()).and(self.save.locks.me) else {
+            return;
+        };
+        let Some(dir) = self.lock_dir() else {
+            return;
+        };
+        let open: Vec<_> = (self.open_editor_windows().into_iter())
+            .filter_map(|window| match window {
+                EditorWindow::Bus(id) => Some(PieceName::Sound(id)),
+                EditorWindow::Automation(id) => Some(self.clip_piece(ClipRef::Automation(id))),
+                window => self.editor_piece(window),
+            })
+            .collect();
+        let locks = &mut self.save.locks;
+        for piece in open {
+            if let Some(t) = locks.touched.get_mut(&piece.file()) {
+                t.used = now;
+            }
+        }
+        let busy = (self.recording && self.playing)
+            || !self.takes.active_takes.is_empty()
+            || self.takes.midi_take_running();
+        // An export or a freeze keeps the look from running: what it would list is unknown.
+        if busy || self.save.pieces.pair != Some(self.change_pair()) {
+            return;
+        }
+        let locks = &mut self.save.locks;
+        let saved = self.save.saved_at;
+        let due: Vec<String> = (locks.file.held())
+            .filter(|piece| locks.rests_at(piece, saved).is_some_and(|at| at <= now))
+            .map(str::to_string)
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        let mut mine = locks.file.clone();
+        locks::free(&mut mine, |piece| due.iter().any(|d| d == piece));
+        match locks::write(&dir, me, &mine) {
+            Ok(()) => locks.file = mine,
+            Err(e) => {
+                // Tried again after another rest period, not at every poll.
+                locks.touched.values_mut().for_each(|t| t.used = now);
+                self.status
+                    .warn(format!("Others cannot see what you are editing: {e}"));
+            }
+        }
+    }
+
+    /// Seconds until the next held piece that is saved rests, if any is still resting.
+    pub(crate) fn next_rest(&self) -> Option<f64> {
+        let locks = &self.save.locks;
+        (locks.file.held())
+            .filter_map(|piece| locks.rests_at(piece, self.save.saved_at))
+            .map(|at| at - self.ui_time)
+            .filter(|secs| *secs > 0.0)
+            .min_by(f64::total_cmp)
+    }
+
     /// The pieces of the song as it stands: the ones a holder table is asked about.
     fn song_pieces(&self) -> Vec<PieceName> {
         let tracks =
@@ -102,7 +177,23 @@ impl SlimphonicApp {
         let mut warnings = LoadWarnings::default();
         let files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
         let me = (self.save.locks.me).or_else(crate::settings::load_collaborator_id);
-        self.save.locks.others = locks::held_by_others(&files, me, self.song_pieces());
+        let pieces = self.song_pieces();
+        let (now, locks) = (self.ui_time, &mut self.save.locks);
+        // A crash left my file as held: the song was just opened from that disk state, so it
+        // rests like a piece edited and saved a moment ago.
+        let mine = me.and_then(|id| files.get(&id));
+        if let (true, Some(mine)) = (locks.file.pieces.is_empty(), mine) {
+            locks.me = me;
+            locks.file = mine.clone();
+            let untouched = Touched {
+                edited: f64::NEG_INFINITY,
+                used: now,
+            };
+            locks
+                .touched
+                .extend(mine.held().map(|piece| (piece.to_string(), untouched)));
+        }
+        locks.others = locks::held_by_others(&files, me, pieces);
         self.close_held_editors();
         if let Some(text) = warnings.into_status_message("Lock files") {
             self.status.warn(text);
@@ -119,6 +210,7 @@ impl SlimphonicApp {
         let locks = &mut self.save.locks;
         locks.file = Default::default();
         locks.others.clear();
+        locks.touched.clear();
         let Some(me) = locks.me.or_else(crate::settings::load_collaborator_id) else {
             return;
         };

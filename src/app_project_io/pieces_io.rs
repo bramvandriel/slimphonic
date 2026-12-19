@@ -116,6 +116,7 @@ pub(crate) fn write_song_for_tests(
         tier: crate::app_state::SaveTier::Manual,
         gather: Default::default(),
         fresh_paths: Default::default(),
+        state_failed: Default::default(),
     };
     writer.write_pieces(dir, pieces, &HashMap::new())
 }

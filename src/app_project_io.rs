@@ -523,6 +523,7 @@ fn write_state_file(w: &SaveWriter, folder: &str, state: &SavedPluginState) -> O
         state.file_extension(),
         w.durability,
     )
+    .inspect_err(|_| w.state_failed.set(true))
     .ok()?;
     Some(format!("{folder}/{name}"))
 }
@@ -541,6 +542,8 @@ struct SaveWriter<'a> {
     /// The state files this write names, becoming `state_paths` when a Full or Manual write
     /// succeeds.
     fresh_paths: std::cell::RefCell<crate::app_state::StatePaths>,
+    /// A state file could not be written: the save is not whole.
+    state_failed: std::cell::Cell<bool>,
 }
 
 impl SaveWriter<'_> {
@@ -2652,9 +2655,12 @@ impl SlimphonicApp {
         );
         let written = files.run(|| self.write_project(&dir, durability, tier, gather));
         self.plugin_file_copies = files.copies();
-        written?;
+        let whole = written?;
         if let Some(failure) = files.take_failure() {
             return Err(failure);
+        }
+        if whole && tier != SaveTier::Model {
+            self.save.saved_at = self.ui_time;
         }
         if looks {
             self.rebaseline_pieces();
@@ -2698,7 +2704,7 @@ impl SlimphonicApp {
         durability: Durability,
         tier: SaveTier,
         gather: crate::plugin_files::Gather,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         // Taken out so the writer does not borrow `self` while the record is built from it.
         let mut autosave = std::mem::take(&mut self.save.autosave);
         let writer = SaveWriter {
@@ -2708,9 +2714,14 @@ impl SlimphonicApp {
             tier,
             gather,
             fresh_paths: Default::default(),
+            state_failed: Default::default(),
         };
         let result = self.write_project_with(dir, &writer);
-        let SaveWriter { fresh_paths, .. } = writer;
+        let SaveWriter {
+            fresh_paths,
+            state_failed,
+            ..
+        } = writer;
         let fresh = fresh_paths.into_inner();
         self.save.autosave = autosave;
         if result.is_ok() {
@@ -2724,7 +2735,7 @@ impl SlimphonicApp {
                 self.mark_written();
             }
         }
-        result
+        result.map(|()| !state_failed.get())
     }
 
     /// How many sample files the project names outside its `samples/` folder: its own

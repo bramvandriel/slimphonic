@@ -41,7 +41,8 @@ impl SlimphonicApp {
                 }
                 due = due.min(presence::POLL_SECS - (self.ui_time - self.save.presence.last_poll));
             }
-            Some(due.max(0.0))
+            // The next rest still ahead: one that is due but blocked would repaint at full rate.
+            Some(due.min(self.next_rest().unwrap_or(due)).max(0.0))
         }
     }
 

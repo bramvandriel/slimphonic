@@ -2445,7 +2445,9 @@ saved song (not read-only, not a package) reads `locks/` once and takes every li
 free, one generation above the highest seen; a piece its file as last written holds costs nothing.
 A save into the song's own folder looks first, so the lock is written before the piece. Leaving the
 song (`leave_presence`: home moved, quit, `on_exit`) turns every held entry free at its
-generation. `MyLocks::others` (piece -> the holder's host label, `locks::held_by_others`, built
+generation, and so does a rest: a held piece saved by a Full or Manual save that wrote every state
+file, with no edit, no open editor on it and nothing recording for `REST_SECS` (2 minutes), is freed
+by `rest_pieces` (C10a). `MyLocks::others` (piece -> the holder's host label, `locks::held_by_others`, built
 through `holder` for each Song, Master, Sound, Lane and Clip the song has) is rebuilt from the
 files read at a take, at becoming the writer (`look_at`, `open_anyway`) and, only while it is not
 empty, every `presence::POLL_SECS` in `presence_frame`; it never resolves or makes an id. A held
