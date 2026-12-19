@@ -268,8 +268,7 @@ pub enum LoopMode {
     /// Loops `[start, end)` indefinitely; the envelope's release ends the
     /// note.
     Forward,
-    /// Reverses direction at each boundary; no crossfade applied for this
-    /// mode yet.
+    /// Reverses direction at each boundary, blending over the crossfade around each turn.
     PingPong,
     /// Loops only while held; once released, continues linearly into the
     /// material after `end`.
@@ -286,6 +285,26 @@ pub struct LoopSettings {
     pub crossfade_len: usize,
     /// First frame that is not played; `usize::MAX` means the asset end.
     pub play_end: usize,
+}
+
+impl LoopSettings {
+    /// The frames Forward and UntilRelease fade in before loop start: the crossfade, at most what
+    /// lies before loop start and less than the loop. The one limit the plugin, the source and the
+    /// panel share.
+    pub fn fade_len(&self) -> usize {
+        let room = self.end.saturating_sub(self.start + 1);
+        self.crossfade_len.min(self.start).min(room)
+    }
+
+    /// PingPong's blend at the `(start, end)` turn reaches this many frames to each side of it:
+    /// half the crossfade, at most what lies outside the loop on that side and a quarter of the
+    /// loop (the whole blend is at most half of it). `frame_count` bounds the audio past the end.
+    pub fn turn_halves(&self, frame_count: usize) -> (usize, usize) {
+        let quarter = self.end.saturating_sub(self.start) / 4;
+        let half = |outside: usize| (self.crossfade_len / 2).min(outside).min(quarter);
+        let past_end = self.play_end.min(frame_count).saturating_sub(self.end);
+        (half(self.start), half(past_end))
+    }
 }
 
 impl Default for LoopSettings {
@@ -478,26 +497,43 @@ impl LoopedSampleSource<'_> {
         }
     }
 
+    /// How far `at` is into the fade over the last frames of the loop (`0` before it, below `1`
+    /// inside it).
+    fn fade_pos(&self, at: i64) -> f32 {
+        let x = self.loop_settings.fade_len() as i64;
+        let into = at - (self.loop_settings.end as i64 - x);
+        if into <= 0 || x == 0 {
+            return 0.0;
+        }
+        into as f32 / x as f32
+    }
+
+    /// `at` with the audio one loop earlier faded in by `t` (see [`Self::fade_pos`]): the sound
+    /// before loop start arrives exactly at loop start as the loop wraps, so no jump is left
+    /// to hide.
+    fn read_faded(&self, at: i64, t: f32) -> f32 {
+        let plain = self.asset.read_edited(self.channel, at);
+        if t <= 0.0 {
+            return plain;
+        }
+        let (gain_out, gain_in) = equal_power_crossfade_gains(t);
+        let earlier = self.asset.read_edited(self.channel, at - self.loop_len());
+        plain * gain_out + earlier * gain_in
+    }
+
     fn read_forward_looped(&self, i: i64) -> f32 {
         let wrapped = self.wrap_forward(i);
-        let ls = &self.loop_settings;
-        let crossfade_len = ls.crossfade_len as i64;
-        let end = ls.end as i64;
-        if crossfade_len > 0 && wrapped >= end - crossfade_len && wrapped < end {
-            // Approaching the loop end: blend the outgoing tail with the
-            // material just after loop start; a hard jump only matches
-            // amplitude at one instant, not slope or timbre.
-            let into_fade = wrapped - (end - crossfade_len);
-            let fade_pos = into_fade as f32 / crossfade_len as f32;
-            let (gain_out, gain_in) = equal_power_crossfade_gains(fade_pos);
-            let outgoing = self.asset.read_edited(self.channel, wrapped);
-            let incoming = self
-                .asset
-                .read_edited(self.channel, ls.start as i64 + into_fade);
-            outgoing * gain_out + incoming * gain_in
-        } else {
-            self.asset.read_edited(self.channel, wrapped)
-        }
+        self.read_faded(wrapped, self.fade_pos(wrapped))
+    }
+
+    /// A read after the release of `UntilRelease`: continues from the wrapped release position.
+    /// A release inside the fade runs the fade back out at the rate it came in (mirrored around
+    /// the release: the earlier audio fades out as the tail's gain returns to 1), so the output
+    /// does not jump at the release, however few frames were left.
+    fn read_released(&self, i: i64, anchor: i64) -> f32 {
+        let at = self.wrapped_index(i, Some(anchor));
+        let held_at = self.wrap_forward(anchor);
+        self.read_faded(at, self.fade_pos(held_at - (at - held_at).abs()))
     }
 
     /// `n` positions form a triangle wave with period `2*(n-1)`, not
@@ -520,8 +556,33 @@ impl LoopedSampleSource<'_> {
         start + pos
     }
 
+    /// Around each turn the audio running on past it fades out while the mirrored audio fades in,
+    /// linearly: both are the same sample at the turn, so the level holds (an equal-power law
+    /// would bump 3 dB there). The first arrival at loop start has no turn and no blend.
     fn read_pingpong_looped(&self, i: i64) -> f32 {
-        self.asset.read_edited(self.channel, self.pingpong_index(i))
+        let ls = &self.loop_settings;
+        let (start, end) = (ls.start as i64, ls.end as i64);
+        let p = self.pingpong_index(i);
+        // Far from both turns (the common case) nothing is blended.
+        let reach = (ls.crossfade_len / 2) as i64;
+        if p - start >= reach && end - 1 - p >= reach {
+            return self.asset.read_edited(self.channel, p);
+        }
+        let (half_start, half_end) = ls.turn_halves(self.asset.frame_count());
+        let (turn, outward, half) = if end - 1 - p < half_end as i64 {
+            (end - 1, 1, half_end as i64)
+        } else if i >= end && p - start < half_start as i64 {
+            (start, -1, half_start as i64)
+        } else {
+            return self.asset.read_edited(self.channel, p);
+        };
+        let d = (p - turn).abs();
+        // Equal at the turn (half each); the inside takes over fast, so a zero crossing there
+        // does not cancel the two (a straight line fell up to 36 dB on a steady tone).
+        let left = 1.0 - d as f32 / half as f32;
+        let inside_gain = 1.0 - 0.5 * left * left * left;
+        let outside = self.asset.read_edited(self.channel, turn + outward * d);
+        self.asset.read_edited(self.channel, p) * inside_gain + outside * (1.0 - inside_gain)
     }
 
     /// Resolves a raw frame index to the frame actually read, with loop
@@ -553,9 +614,12 @@ impl LoopedSampleSource<'_> {
         match ls.mode {
             LoopMode::Off => play_end,
             LoopMode::Forward | LoopMode::UntilRelease => {
-                play_end.min(ls.end as i64 - ls.crossfade_len as i64)
+                play_end.min(ls.end as i64 - ls.fade_len() as i64)
             }
-            LoopMode::PingPong => play_end.min(ls.end as i64),
+            LoopMode::PingPong => {
+                let half_end = ls.turn_halves(self.asset.frame_count()).1;
+                play_end.min(ls.end as i64 - half_end as i64)
+            }
         }
     }
 }
@@ -592,7 +656,13 @@ impl PlaybackSource for LoopedSampleSource<'_> {
             // Released: reads continue linearly from the wrapped release position.
             (LoopMode::UntilRelease, Some(anchor)) => {
                 let play_end = self.loop_settings.play_end.min(i64::MAX as usize) as i64;
-                (first - (anchor - self.wrap_forward(anchor)), play_end)
+                let held_at = self.wrap_forward(anchor);
+                let first = first - (anchor - held_at);
+                // A release inside the fade runs it out up to the loop end.
+                if self.fade_pos(2 * held_at - first) > 0.0 {
+                    return None;
+                }
+                (first, play_end)
             }
             _ => (first, self.straight_limit()),
         };
@@ -632,12 +702,11 @@ impl PlaybackSource for LoopedSampleSource<'_> {
                 }
                 // Stop wrapping: continue linearly from the wrapped release
                 // position into the natural tail, up to Play End.
-                Some(_) => {
-                    let at = self.wrapped_index(i, release_anchor);
-                    if at >= play_end {
+                Some(anchor) => {
+                    if self.wrapped_index(i, release_anchor) >= play_end {
                         return 0.0;
                     }
-                    self.asset.read_edited(self.channel, at)
+                    self.read_released(i, anchor)
                 }
             },
         }
@@ -882,6 +951,10 @@ mod tests {
         assert!(forward.contiguous(1385, 16, None).is_none());
         assert!(forward.contiguous(1490, 16, None).is_none());
         assert!(forward.contiguous(-1, 16, None).is_none());
+        // Ping-Pong blends 50 frames before its end turn.
+        let pingpong = looped(&asset, 0, LoopMode::PingPong);
+        assert!(pingpong.contiguous(1434, 16, None).is_some());
+        assert!(pingpong.contiguous(1435, 16, None).is_none());
         // Off ignores the loop but stops at the play end.
         let off = looped(&asset, 0, LoopMode::Off);
         assert!(off.contiguous(1784, 16, None).is_some());
@@ -1247,35 +1320,141 @@ mod tests {
         assert_eq!(source.len(), i64::MAX as usize);
     }
 
-    #[test]
-    fn forward_loop_crossfade_matches_hard_jump_at_start_and_end_of_fade_window() {
-        let asset = mono_asset(&[100.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0], 1000); // loop [1,7), crossfade 2
-        let ls = LoopSettings {
-            mode: LoopMode::Forward,
-            start: 1,
-            end: 7,
-            crossfade_len: 2,
-            play_end: usize::MAX,
-        };
-        let source = LoopedSampleSource {
-            asset: &asset,
+    /// Two sines that never repeat over a loop, so a hard wrap is a step.
+    fn two_sines() -> SampleAsset {
+        let data: Vec<f32> = (0..4000)
+            .map(|n| {
+                let n = n as f32;
+                (n * 0.1337).sin() * 0.6 + (n * 0.4711 + 1.0).sin() * 0.3
+            })
+            .collect();
+        mono_asset(&data, 48_000)
+    }
+
+    fn sine_loop(
+        asset: &SampleAsset,
+        mode: LoopMode,
+        start: usize,
+        fade: usize,
+    ) -> LoopedSampleSource<'_> {
+        LoopedSampleSource {
+            asset,
             channel: 0,
-            loop_settings: ls,
-        };
-        // Just before the fade window (index 4, value 3.0): unaffected.
-        assert_eq!(source.read(4, None), 3.0);
-        // At the very start of the fade window (index 5, fade_pos=0):
-        // gain_out=1, gain_in=0 -> exactly the outgoing sample.
-        assert!((source.read(5, None) - 4.0).abs() < 1e-4);
-        // One before wrapping (index 6, fade_pos=0.5): a genuine blend,
-        // strictly between the two raw candidate values.
-        let blended = source.read(6, None);
-        let outgoing = 5.0;
-        let incoming = asset.read_edited(0, 1); // loop start's own value = 1.0
+            loop_settings: LoopSettings {
+                mode,
+                start,
+                end: start + 1500,
+                crossfade_len: fade,
+                play_end: usize::MAX,
+            },
+        }
+    }
+
+    fn largest_step(samples: impl Iterator<Item = f32>) -> f32 {
+        let samples: Vec<f32> = samples.collect();
+        samples
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_crossfade_leaves_no_step_in_any_loop_mode() {
+        let asset = two_sines();
+        let plain = largest_step((0..4000).map(|i| asset.read_edited(0, i)));
+        for mode in [
+            LoopMode::Forward,
+            LoopMode::PingPong,
+            LoopMode::UntilRelease,
+        ] {
+            for fade in [200, 600] {
+                let source = sine_loop(&asset, mode, 1000, fade);
+                let step = largest_step((1200..1200 + 4 * 1500).map(|i| source.read(i, None)));
+                assert!(
+                    step <= 1.3 * plain,
+                    "{mode:?} fade {fade}: {step} vs {plain}"
+                );
+            }
+        }
+        let hard = sine_loop(&asset, LoopMode::Forward, 1000, 0);
+        let step = largest_step((1200..1200 + 4 * 1500).map(|i| hard.read(i, None)));
         assert!(
-            blended > incoming.min(outgoing) && blended < incoming.max(outgoing),
-            "blended={blended} should sit strictly between {incoming} and {outgoing}"
+            step > 1.3 * plain,
+            "a hard wrap has a step: {step} vs {plain}"
         );
+    }
+
+    #[test]
+    fn the_fade_keeps_the_loops_period_and_is_limited_by_the_sound_before_loop_start() {
+        let asset = two_sines();
+        let source = sine_loop(&asset, LoopMode::Forward, 1000, 400);
+        for i in 2600..2700 {
+            assert_eq!(source.read(i, None), source.read(i + 1500, None));
+        }
+        let near_start = sine_loop(&asset, LoopMode::Forward, 50, 400);
+        assert_eq!(near_start.loop_settings.fade_len(), 50);
+        // Ping-Pong reaches only as far past the loop end as Play End allows.
+        let cut = LoopSettings {
+            play_end: 2510,
+            ..source.loop_settings
+        };
+        assert_eq!(cut.turn_halves(4000), (200, 10));
+        let at_zero = sine_loop(&asset, LoopMode::Forward, 0, 400);
+        let none = sine_loop(&asset, LoopMode::Forward, 0, 0);
+        for i in 0..4000 {
+            assert_eq!(at_zero.read(i, None), none.read(i, None));
+        }
+    }
+
+    #[test]
+    fn a_ping_pong_turn_holds_the_level() {
+        let asset = two_sines();
+        let rms = |source: &LoopedSampleSource| {
+            let sum: f32 = (1000..1000 + 3000)
+                .map(|i| source.read(i, None).powi(2))
+                .sum();
+            (sum / 3000.0).sqrt()
+        };
+        let plain = rms(&sine_loop(&asset, LoopMode::PingPong, 1000, 0));
+        let blended = rms(&sine_loop(&asset, LoopMode::PingPong, 1000, 600));
+        assert!(
+            (20.0 * (blended / plain).log10()).abs() < 1.0,
+            "{blended} vs {plain}"
+        );
+        // The blend is really there, and mirror-symmetric about the turn at the last frame.
+        let fade = sine_loop(&asset, LoopMode::PingPong, 1000, 600);
+        let hard = sine_loop(&asset, LoopMode::PingPong, 1000, 0);
+        assert_ne!(fade.read(2497, None), hard.read(2497, None));
+        assert_eq!(fade.read(2499, None), hard.read(2499, None));
+        assert_eq!(fade.read(2479, None), fade.read(2519, None));
+    }
+
+    #[test]
+    fn a_ping_pong_turn_on_a_zero_crossing_keeps_the_level_of_a_steady_tone() {
+        // A sine of period 40 with both turns on a zero crossing, where inside and outside
+        // audio are opposite and a plain mix of them would cancel.
+        let tone: Vec<f32> = (0..4000).map(|n| (n as f32 * 0.157_079_63).sin()).collect();
+        let asset = mono_asset(&tone, 48_000);
+        let mut source = sine_loop(&asset, LoopMode::PingPong, 1000, 400);
+        source.loop_settings.end = 2501;
+        // The window around the last frame's turn, the half-width 200 each side.
+        let sum: f32 = (2300..2700).map(|i| source.read(i, None).powi(2)).sum();
+        let db = 10.0 * (sum / 400.0 / 0.5).log10();
+        assert!(db.abs() < 3.0, "{db} dB against the plain tone");
+    }
+
+    #[test]
+    fn a_release_inside_the_fade_does_not_step() {
+        let asset = two_sines();
+        let plain = largest_step((0..4000).map(|i| asset.read_edited(0, i)));
+        let source = sine_loop(&asset, LoopMode::UntilRelease, 1000, 400);
+        // Let go 300 to 1 frames before the loop end, inside the 400 of the fade.
+        for left in [300, 200, 50, 10, 1] {
+            let anchor = 1000 + 1500 - left;
+            let heard = (anchor - 300..anchor + 600)
+                .map(|i| source.read(i, (i >= anchor).then_some(anchor)));
+            assert!(largest_step(heard) <= 1.3 * plain, "{left} left");
+        }
     }
 
     // --- LoopedSampleSource: PingPong -----------------------------------------

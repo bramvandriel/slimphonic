@@ -111,7 +111,7 @@ fn playback_mode_without_a_steal_renders_bit_for_bit_as_before_slice_playback() 
         playback_render_hash(&plugin, keys)
     };
     assert_eq!(hash(1.0, [60, 55, 48, 57]), 0xe192_efed_d606_85dd);
-    assert_eq!(hash(2.0, [60, 67, 72, 84]), 0xb0d5_bebe_30b3_d7d0);
+    assert_eq!(hash(2.0, [60, 67, 72, 84]), 0xac51_1db0_51e1_635a);
     assert_eq!(hash(0.0, [60, 64, 71, 50]), 0x9385_e19f_e405_25cc);
 }
 
@@ -124,7 +124,7 @@ fn playback_mode_with_a_steal_renders_as_pinned() {
     let sinc = playback_hash(2.0, [60, 67, 72, 84]);
     let none = playback_hash(0.0, [60, 64, 71, 50]);
     assert_eq!(cubic, 0x852a_e9af_eaf3_e8f6);
-    assert_eq!(sinc, 0x3a86_1e2f_7f47_b944);
+    assert_eq!(sinc, 0xf2b8_7c40_4441_ed7e);
     assert_eq!(none, 0x3ea4_976f_cabd_8579);
 }
 

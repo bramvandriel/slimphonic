@@ -7,14 +7,6 @@ use crate::slices::PlayedSlice;
 use crate::AudioState;
 use sample_asset::{LoopSettings, MarkerSet, SampleAsset};
 
-/// The largest usable crossfade for a loop of `loop_len` frames:
-/// everything short of the whole loop. The tail and head windows only
-/// collapse onto the same samples at `crossfade_len == loop_len`; an
-/// earlier `loop_len / 2` cap silently discarded anything above 50%.
-pub(crate) fn max_crossfade_len(loop_len: usize) -> usize {
-    loop_len.saturating_sub(1)
-}
-
 impl AudioState {
     /// A fraction of the unstretched sample as a fraction of the playing
     /// asset.
@@ -102,9 +94,9 @@ impl AudioState {
         let mode = loop_mode_from_param(params.loop_mode.get());
         let (play, (start, end)) = self.markers(params).regions(frame_count);
         let loop_len = end - start;
-        let crossfade = ((params.loop_crossfade.get().clamp(0.0, 1.0) as f64 * loop_len as f64)
-            as usize)
-            .min(max_crossfade_len(loop_len));
+        // What the crossfade may really use is `LoopSettings::fade_len` / `turn_halves`.
+        let crossfade =
+            (params.loop_crossfade.get().clamp(0.0, 1.0) as f64 * loop_len as f64) as usize;
         LoopSettings {
             mode,
             start,

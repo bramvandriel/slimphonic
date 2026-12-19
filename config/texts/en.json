@@ -477,6 +477,7 @@
       "fwd_release": "Fwd + release: loops while held; on release, plays on to the end.",
       "start_to_zero": "Move Loop Start to the nearest zero crossing",
       "end_to_zero": "Move Loop End to the nearest zero crossing",
+      "xfade": "Crossfade at the loop points, as long as the sound outside the loop allows",
       "switch": "Loop on or off; switching on plays the last loop mode used (Forward at first)"
     },
     "normalize": "Normalize: peaks to -0.1 dBFS.",

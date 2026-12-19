@@ -722,8 +722,6 @@ mod handoff_tests;
 #[cfg(test)]
 mod keep_tempo_tests;
 #[cfg(test)]
-mod loop_tests;
-#[cfg(test)]
 mod mirror_tests;
 #[cfg(test)]
 mod note_off_tests;

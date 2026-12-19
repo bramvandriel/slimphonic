@@ -963,9 +963,9 @@ fn knob(
     ctrl: &effects::EffectControl,
     size: KnobSize,
     format: KnobFormat,
-) {
+) -> egui::Response {
     let width = knob_width(ui, label, size);
-    labeled_knob_control_sized(ui, label, salt, ctrl, size, format, width / size.px());
+    labeled_knob_control_sized(ui, label, salt, ctrl, size, format, width / size.px())
 }
 
 /// Each pane below is `height` tall (`0.0`: its content's height) and
@@ -1264,7 +1264,8 @@ fn loop_pane(
                             xfade,
                             KnobSize::M,
                             percent_of_control(xfade),
-                        );
+                        )
+                        .on_hover_text(texts::text("sampler.loop.xfade"));
                     }
                 });
             }
@@ -1723,7 +1724,28 @@ fn draw_display(
     let set = drawn.clamped(frame_count);
     let (start, end) = (set.loop_start, set.loop_end);
     let loop_len = (end - start).max(0.0);
-    let crossfade_frac = super::widgets::heard_shown(ui, crossfade).clamp(0.0, 1.0) * loop_len;
+    // The frames the crossfade really uses, by the plugin's own limit, as fractions of the
+    // sample: what Forward fades ends at the loop end; Ping-Pong blends around both turns.
+    let (play, (loop_a, loop_b)) = drawn.regions(frame_count);
+    let limits = sample_asset::LoopSettings {
+        start: loop_a,
+        end: loop_b,
+        crossfade_len: (super::widgets::heard_shown(ui, crossfade).clamp(0.0, 1.0)
+            * (loop_b - loop_a) as f32) as usize,
+        play_end: play.end,
+        ..Default::default()
+    };
+    let frac = |frames: usize| frames as f32 / frame_count.max(1) as f32;
+    let pingpong = p
+        .control("Loop Mode")
+        .is_some_and(|c| c.value.get().round() as i32 == 2);
+    let fades: Vec<(f32, f32)> = if pingpong {
+        let (at_start, at_end) = limits.turn_halves(frame_count);
+        let (a, b) = (frac(at_start), frac(at_end));
+        vec![(start - a, start + a), (end - b, end + b)]
+    } else {
+        vec![(end - frac(limits.fade_len()), end)]
+    };
     let loop_on = p.loop_on();
     // With Loop Off the markers and crossfade are grey and inert.
     let grey = inactive_look(ui.visuals()).text;
@@ -1754,14 +1776,11 @@ fn draw_display(
         waveform_region_ui(ui, plot_rect, view.visible_frac_of(set.play_end), 1.0, dim);
     }
 
-    if loop_len > 0.0 && crossfade_frac > 0.0 && !p.slicer() {
-        waveform_region_ui(
-            ui,
-            plot_rect,
-            view.visible_frac_of(end - crossfade_frac),
-            view.visible_frac_of(end),
-            region_color,
-        );
+    if loop_len > 0.0 && !p.slicer() {
+        for (from, to) in fades.into_iter().filter(|(from, to)| to > from) {
+            let (from, to) = (view.visible_frac_of(from), view.visible_frac_of(to));
+            waveform_region_ui(ui, plot_rect, from, to, region_color);
+        }
     }
 
     // The envelope at its real configured duration (A+H+D+R seconds),
