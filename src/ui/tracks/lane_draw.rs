@@ -391,10 +391,15 @@ pub(super) fn draw_lane(
                 (c.start_beat, len)
             }),
             // A silent clip is not on the lane, selected or not; it is on its row.
+            // On the folded lane, a clip another covers wholly has nothing to outline: its strip
+            // shows the selection.
             ClipKind::Sample => clips
                 .instances
                 .iter()
                 .find(|c| c.id == id && (c.plays || clips.on_row))
+                .filter(|c| {
+                    clips.on_row || !lane_region(clips, c, view, rect).is_some_and(|r| r.is_empty())
+                })
                 .map(|c| (c.start_beat, c.length_beats(clips.library, clips.map))),
             ClipKind::Automation => automation_instances
                 .iter()
@@ -470,6 +475,20 @@ pub(super) fn draw_sample_clips(
     draw_sample_pass(painter, rect, view, clips, false);
 }
 
+/// Where `inst` is seen on this lane; `None` is the whole box (what a plain row draws).
+fn lane_region(
+    clips: &SampleClips,
+    inst: &SampleClipInstance,
+    view: TimelineView,
+    rect: egui::Rect,
+) -> Option<clip_shape::Region> {
+    if !clips.show_content {
+        return None;
+    }
+    let clip_rect = clip_shape::instance_box(inst, clips.library, clips.map, view, rect);
+    clip_shape::region(clips.resolved, inst.id, view, rect, clip_rect)
+}
+
 /// One pass of `draw_sample_clips`: the clips as the lane draws them, or (`dark_pass`, a layer
 /// row's first) every clip whole, plain and dark.
 fn draw_sample_pass(
@@ -534,11 +553,11 @@ fn draw_sample_pass(
             .map(|i| &resolved_clips[i])
             .or(lone.map(|j| &silent[j]));
         // Only where it is seen; `None` is the whole box (and what a plain row draws). A clip
-        // another covers completely has an empty region and is not drawn, selected or not.
-        let region = if show_content && !dark_pass {
-            clip_shape::region(resolved_clips, inst.id, view, rect, clip_rect)
-        } else {
+        // another covers completely has an empty region and is not drawn (nor outlined).
+        let region = if dark_pass {
             None
+        } else {
+            lane_region(clips, inst, view, rect)
         };
         if region.as_ref().is_some_and(clip_shape::Region::is_empty) {
             continue;

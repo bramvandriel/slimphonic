@@ -823,6 +823,38 @@ fn a_silent_clip_on_its_row_gets_its_fade_curve_painted_dark() {
 }
 
 #[test]
+fn a_selected_covered_clip_is_outlined_on_its_thin_strip_not_on_the_lane() {
+    let stroke = crate::theme::palette().selection_stroke;
+    // (the selected clip, outlines on the lane, outlines on the strips)
+    for (clip, on_lane, on_strips) in [(0, 0, 1), (1, 1, 1)] {
+        let (mut app, ctx, path) = layered();
+        let top_start = app.tracks[2].sample_instances[1].start_beat;
+        app.tracks[2].sample_instances[0].start_beat = top_start;
+        settle(&mut app);
+        let id = app.tracks[2].sample_instances[clip].id;
+        let sel = crate::app_clips::SelectedClipInstance::on_track(
+            app.tracks[2].id,
+            ClipKind::Sample,
+            id,
+        );
+        app.clip_selection.replace(vec![sel]);
+        let (shapes, _, lane, _) = unfolded_paint(&mut app, &ctx, 2);
+        let outlines = |strips: bool| {
+            shapes
+                .iter()
+                .filter(|s| {
+                    matches!(s, egui::Shape::Rect(r) if r.stroke.color == stroke
+                    && (r.rect.center().y > lane.bottom()) == strips)
+                })
+                .count()
+        };
+        assert_eq!(outlines(false), on_lane, "clip {clip} on the lane");
+        assert_eq!(outlines(true), on_strips, "clip {clip} on its strip");
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
 fn dragging_one_samples_clip_past_anothers_start_swaps_no_rows() {
     let (mut app, ctx, path) = layered();
     let other =

@@ -431,6 +431,7 @@ pub(super) fn draw_layer_rows(
         row.declick_clip_edges,
     );
     let height = row.layout_config.collapsed_height;
+    let selected = row.selected_on(track.id);
     // Right of the header, inside the track's row.
     let clip = ui.clip_rect().with_min_x(row.header_split_x);
     let painter = ui.painter().with_clip_rect(clip);
@@ -460,18 +461,28 @@ pub(super) fn draw_layer_rows(
             super::lane_draw::dark(fill),
         );
         // A clip the resolver left out is silent: it stays dark.
-        if !resolved.iter().any(|r| r.id == id) {
-            continue;
-        }
-        match clip_shape::region(&resolved, id, row.view, line, clip_rect) {
-            None => draw(clip_rect, outline, fill),
-            Some(region) => {
-                for (x, run) in region.runs() {
-                    let lit =
-                        egui::Rect::from_x_y_ranges(x..=x + run.len() as f32, clip_rect.y_range());
-                    draw(lit, outline, fill);
+        if resolved.iter().any(|r| r.id == id) {
+            match clip_shape::region(&resolved, id, row.view, line, clip_rect) {
+                None => draw(clip_rect, outline, fill),
+                Some(region) => {
+                    for (x, run) in region.runs() {
+                        let lit = egui::Rect::from_x_y_ranges(
+                            x..=x + run.len() as f32,
+                            clip_rect.y_range(),
+                        );
+                        draw(lit, outline, fill);
+                    }
                 }
             }
+        }
+        // The selection of a clip the lane may not show (covered): on its strip, over the lit.
+        if selected.contains(&(ClipKind::Sample, id)) {
+            painter.rect_stroke(
+                clip_rect,
+                2.0,
+                egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().selection_stroke),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 }
