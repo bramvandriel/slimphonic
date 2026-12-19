@@ -305,8 +305,8 @@ pub(super) fn begin_block<'a>(
     let master = master_volume.get() / 100.0;
     // The loop wraps inside this callback, at its exact frame, to the loop
     // range's start (see `schedule::wrap_plan`, `schedule_block`). The
-    // loop is always on: without a range it is the whole song, `(0,
-    // song_end)`, and both are pushed every frame.
+    // loop is always on: without a range (pushed as `(0, 0)`) it is the
+    // whole song, and both are pushed every frame.
     let loop_samples = LoopSamples::resolve(
         loop_range.load_bits(),
         song_end_beats.get().max(1.0) as f64,

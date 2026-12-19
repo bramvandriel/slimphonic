@@ -223,8 +223,8 @@ pub(crate) struct EngineShared {
     /// by the GUI every frame: where playback wraps when the playhead is
     /// at or past the loop range's end (see `schedule::wrap_plan`).
     song_end_beats: AtomicF32,
-    /// The loop range the GUI pushes every frame, `(0, song_end)` without
-    /// one: playback wraps to its start.
+    /// The loop range the GUI pushes every frame, `(0, 0)` without one (the
+    /// whole song): playback wraps to its start.
     loop_range: AtomicLoopRange,
     /// Clip play's tail: at the point the loop would wrap, stop with the
     /// playhead parked on the loop end instead (`begin_block`).

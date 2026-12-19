@@ -244,12 +244,17 @@ fn take_flag(harness: &MixHarness, audio: bool) -> &AtomicBool {
 /// Renders 4096-frame blocks until beat 20 and returns the frame where song time wrapped
 /// from, the first time it did.
 fn wrap_before_beat_20(harness: &MixHarness) -> Option<u64> {
+    wrap_to(harness, 4 * BEAT)
+}
+
+/// `wrap_before_beat_20` for a range that starts at frame `rs`.
+fn wrap_to(harness: &MixHarness, rs: u64) -> Option<u64> {
     while playhead(harness) < 20 * BEAT {
         let before = playhead(harness);
         harness.render_frames(4096);
         let after = playhead(harness);
         if after < before + 4096 {
-            return Some(before + 4 * BEAT + 4096 - after);
+            return Some(before + rs + 4096 - after);
         }
     }
     None
@@ -268,13 +273,16 @@ fn a_take_wraps_only_inside_the_range_it_started_in() {
             (16.0, 4.0, 8.0, 10.0, None),
             // No range is pushed as (0, 0).
             (16.0, 0.0, 0.0, 0.0, None),
+            // A range drawn over the whole song is a range.
+            (16.0, 0.0, 16.0, 0.0, Some(16 * BEAT)),
         ] {
             let harness = playing(song_end, rs, re, start);
             take_flag(&harness, audio).store(true, Ordering::Relaxed);
-            let first = wrap_before_beat_20(&harness);
+            let rs = rs as u64 * BEAT;
+            let first = wrap_to(&harness, rs);
             assert_eq!(first, wraps_at, "audio {audio}, start {start}");
             if wraps_at.is_some() {
-                assert_eq!(wrap_before_beat_20(&harness), wraps_at, "second pass");
+                assert_eq!(wrap_to(&harness, rs), wraps_at, "second pass");
             }
         }
     }
@@ -384,11 +392,11 @@ fn a_take_stopping_past_the_range_end_plays_on_to_the_song_end() {
     assert_eq!(from, 16 * BEAT);
 }
 
-/// Without a range the GUI pushes `(0, song_end)`: the same blocks, events
-/// and playheads as an engine that never got a range, through a loop
-/// shortened in front of and behind the playhead.
+/// Without a take, a range drawn over the whole song plays as no range: the
+/// same blocks, events and playheads as an engine that never got a range,
+/// through a loop shortened in front of and behind the playhead.
 #[test]
-fn the_whole_song_as_a_range_is_no_range() {
+fn a_whole_song_range_plays_as_no_range_without_a_take() {
     for playhead_start in [48_000 - 200 - 512, 48_000 - 1024, 50_000 - 512] {
         let run = |push_range: bool| {
             let (harness, events) = loop_wrap_setup(playhead_start);
