@@ -287,6 +287,9 @@ impl SlimphonicApp {
 
     /// A new library clip on the tempo row, placed and opened in the editor, as one undo step.
     pub(crate) fn add_row_clip(&mut self, new: RowClip) {
+        if self.refuse_song_edit() {
+            return;
+        }
         // Before this step's checkpoint: closing an untouched new clip rewrites the history.
         // A pinned plugin window stays open.
         self.close_editor();
@@ -342,8 +345,22 @@ impl SlimphonicApp {
         if out.clip_menu.is_some() {
             self.dialogs.clip_menu = out.clip_menu;
         }
-        let (place, lane): (Vec<_>, Vec<_>) = out
-            .lane
+        // Clicks and opening a clip's editor are views; every other action edits the Song.
+        let edits = |a: &LaneAction| {
+            !matches!(
+                a,
+                LaneAction::Click { .. }
+                    | LaneAction::OpenEditor { .. }
+                    | LaneAction::PointMenuOpened
+                    | LaneAction::EmptyPress { .. }
+            )
+        };
+        let (mut lane, mut drop_at) = (out.lane, out.drop_at);
+        if (lane.iter().any(edits) || drop_at.is_some()) && self.refuse_song_edit() {
+            lane.retain(|a| !edits(a));
+            drop_at = None;
+        }
+        let (place, lane): (Vec<_>, Vec<_>) = lane
             .into_iter()
             .partition(|a| matches!(a, LaneAction::PlaceNew { .. }));
         let lane = lane
@@ -358,7 +375,7 @@ impl SlimphonicApp {
             }
         }
         self.apply_start_tempo_drag(out.start_tempo);
-        if let Some(beat) = out.drop_at {
+        if let Some(beat) = drop_at {
             if let Some(payload) = self.dragging.take() {
                 self.drop_on_tempo_row(payload, beat, effective_snap);
             }

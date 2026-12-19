@@ -15,11 +15,12 @@ use eframe::egui;
 
 use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{
-    daw_toggle_button_painted, dialog_popup_with, dialog_viewport, scale_keyboard_picker_button,
-    vu_light_ui, KnobSize,
+    daw_toggle_button_painted, dialog_popup_with, dialog_viewport, held_scope,
+    scale_keyboard_picker_button, vu_light_ui, KnobSize,
 };
 use crate::midi::{DeviceId, Direction};
 use crate::midi_sync::{self, SyncChoice, SyncMode};
+use crate::project::pieces::PieceName;
 use crate::settings::StoredId;
 use crate::texts;
 use crate::{
@@ -412,27 +413,30 @@ impl SlimphonicApp {
 
                     ui.separator();
 
-                    self.draw_tempo_field(ui);
+                    let held_song = self.edit_refusal(PieceName::Song);
+                    held_scope(ui, held_song.as_deref(), |ui| self.draw_tempo_field(ui));
 
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
-                    crate::ui::widgets::dropdown(
-                        ui,
-                        "time_sig_combo",
-                        crate::ui::widgets::DropdownOpts::new(time_sig_label).width(42.0),
-                        |ui| {
-                            for (num, den) in TIME_SIG_PRESETS {
-                                let is_selected =
-                                    self.time_sig_num == num && self.time_sig_den == den;
-                                if ui
-                                    .selectable_label(is_selected, format!("{num}/{den}"))
-                                    .clicked()
-                                    && !is_selected
-                                {
-                                    self.set_time_signature(num, den);
+                    held_scope(ui, held_song.as_deref(), |ui| {
+                        crate::ui::widgets::dropdown(
+                            ui,
+                            "time_sig_combo",
+                            crate::ui::widgets::DropdownOpts::new(time_sig_label).width(42.0),
+                            |ui| {
+                                for (num, den) in TIME_SIG_PRESETS {
+                                    let is_selected =
+                                        self.time_sig_num == num && self.time_sig_den == den;
+                                    if ui
+                                        .selectable_label(is_selected, format!("{num}/{den}"))
+                                        .clicked()
+                                        && !is_selected
+                                    {
+                                        self.set_time_signature(num, den);
+                                    }
                                 }
-                            }
-                        },
-                    );
+                            },
+                        );
+                    });
                     self.draw_swing_knob(ui);
 
                     ui.separator();
@@ -1036,10 +1040,14 @@ impl SlimphonicApp {
     /// The project's "Declick clip edges": saved with the project, one undo step per click.
     fn draw_declick_option(&mut self, ui: &mut egui::Ui) {
         let before = self.song_settings();
-        let response = ui
-            .checkbox(&mut self.declick_clip_edges, "Declick clip edges") // not a pill: Play menu entry
-            .on_hover_text(texts::text("audio.declick"));
-        if response.changed() {
+        let held = self.edit_refusal(PieceName::Song);
+        let mut declick = self.declick_clip_edges;
+        let response = held_scope(ui, held.as_deref(), |ui| {
+            ui.checkbox(&mut declick, "Declick clip edges") // not a pill: Play menu entry
+                .on_hover_text(texts::text("audio.declick"))
+        });
+        if response.changed() && held.is_none() {
+            self.declick_clip_edges = declick;
             self.push_song_step(GestureEdge::Instant, before);
         }
     }
@@ -2433,28 +2441,33 @@ impl SlimphonicApp {
     /// later (`swing.rs`). One undo step per gesture, as the meter.
     fn draw_swing_knob(&mut self, ui: &mut egui::Ui) {
         let before = self.song_settings();
+        let held = self.edit_refusal(PieceName::Song);
         let id = egui::Id::new("swing_knob");
         let mut amount = self.swing.amount;
-        let response = crate::ui::widgets::knob_ui(
-            ui,
-            id,
-            &mut amount,
-            crate::swing::SWING_MIN,
-            crate::swing::SWING_MAX,
-            crate::ui::widgets::KnobSize::S,
-            crate::swing::SWING_MIN,
-            crate::ui::widgets::KnobFormat::Raw {
-                decimals: 0,
-                suffix: " %",
-            },
-            None,
-            None,
-        );
-        if let Some(edge) = crate::ui::widgets::knob_gesture_edge(ui, id, &response) {
-            self.push_song_step(edge, before);
-        }
-        if let Some(swing) = self.swing.with_amount(amount) {
-            self.swing = swing;
+        let response = held_scope(ui, held.as_deref(), |ui| {
+            crate::ui::widgets::knob_ui(
+                ui,
+                id,
+                &mut amount,
+                crate::swing::SWING_MIN,
+                crate::swing::SWING_MAX,
+                crate::ui::widgets::KnobSize::S,
+                crate::swing::SWING_MIN,
+                crate::ui::widgets::KnobFormat::Raw {
+                    decimals: 0,
+                    suffix: " %",
+                },
+                None,
+                None,
+            )
+        });
+        if held.is_none() {
+            if let Some(edge) = crate::ui::widgets::knob_gesture_edge(ui, id, &response) {
+                self.push_song_step(edge, before);
+            }
+            if let Some(swing) = self.swing.with_amount(amount) {
+                self.swing = swing;
+            }
         }
         response.on_hover_text(texts::fill(
             "top_menu.swing",

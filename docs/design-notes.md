@@ -4208,3 +4208,24 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   without a gate (C7); deleting a track and a dissolved Group's own pieces are C9's, which must
   ask the Group's pieces in `refuse_regroup` before the step, since `ungroup_tracks(Reroute)`
   deletes inside `as_one_undo_step`; undo and redo of a routing step is D6's.
+
+### C6c1: the Song another installation holds (`plans/20261214.C6.EditGate.md`)
+
+- **For:** every edit of the Song piece is refused with the holder's text (`<name> holds the
+  Song settings`): the key, the meter, the tempo (typed, dragged, Tap, the tempo row's triangle,
+  adopting a session tempo), swing, declick, sections (add, remove, rename, colour, move or
+  resize), and the tempo row (a new tempo clip, a move, trim, erase, point or curve edit). The
+  Top menu's tempo field (with its menu), the meter dropdown and the swing knob are greyed with
+  the text on hover; the loop range, grid, snap, count-in and follow mode stay free.
+- **How:** `refuse_song_edit` (`refuse_if_held(PieceName::Song)`) sits before the undo step in
+  `set_keyboard_layout`, `set_time_signature`, `apply_start_tempo` and `tap_tempo`, in
+  `add_section_over`, `remove_section` and `edit_section`, and in `add_row_clip`;
+  `apply_tempo_row_output` drops every editing `LaneAction` and a Browser drop when it is
+  refused (clicks and opening an editor stay). The swing knob and the declick checkbox sit in
+  `held_scope` and write nothing while held. An Ableton Link peer's tempo is only
+  `tempo_row.external_bpm`, and MIDI clock follow writes a per-machine display value: neither
+  edits the Song.
+- **Not yet:** Clip pieces; the project name and the samples choice are written by Save As;
+  Cut, Paste, Delete and the clip menu on a selected tempo clip; the editor window of a tempo
+  clip; the key picker is one widget with the per-machine octave and spelling, so only its key
+  write is refused; undo and redo of a Song step is D6's.

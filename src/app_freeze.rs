@@ -135,6 +135,12 @@ impl SlimphonicApp {
         held.is_some()
     }
 
+    /// `refuse_if_held` for the Song piece: the tempo, meter, swing, key, sections and the
+    /// tempo row. Asked before a Song edit's undo step.
+    pub(crate) fn refuse_song_edit(&mut self) -> bool {
+        self.refuse_if_held(PieceName::Song)
+    }
+
     /// `refuse_lane_edit` for the track with this id.
     pub(crate) fn refuse_track_lane_edit(&mut self, track_id: u64) -> bool {
         match self.tracks.iter().position(|t| t.id == track_id) {

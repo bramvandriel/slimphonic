@@ -240,7 +240,7 @@ Paths are relative to `src/`.
 | `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
 | `collab/locks.rs` | Lock files (Collaboration C4): `LockFile`, `Entry`, `holder` (highest generation, a tie to the lower id), `take`, `prune`, `free_all`, `read`, `write`, `MyLocks` (`save.locks`). Pure rule over data. |
 | `collab/locks_tests.rs` | Test-only: the holder table, taking one generation above, bad lock files warn once. |
-| `app_edit_gate_tests.rs` | Test-only: a Lane another holds refuses its edits with the holder's name, a frozen lane still says Unfreeze, the holder table follows the lock files. |
+| `app_edit_gate_tests.rs` | Test-only: a Lane another holds refuses its edits with the holder's name, a frozen lane still says Unfreeze, the holder table follows the lock files, a Song another holds refuses its edits and greys the Top menu's tempo, meter and swing. |
 | `app_locks_tests.rs` | Test-only: the first edit takes before the save, leaving frees, only a saved song's writer takes. |
 | `collab/piece_watch.rs` | `PieceWatch` (Collaboration C3): the last look's piece hashes, the `.mid` cache by clip id and `expansion_key`, the change pair and `changed`; `compare` is pure. |
 | `collab/resolve_tests.rs` | Test-only: waiting, removed and refused references, loop cuts in any track order. |

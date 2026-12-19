@@ -42,6 +42,9 @@ impl SlimphonicApp {
     ) -> Option<u64> {
         let min = self.section_min_length();
         let (beat, to) = sections::create_span(&self.sections.list, start, end, min)?;
+        if self.refuse_song_edit() {
+            return None;
+        }
         self.push_app_undo();
         let name = name.unwrap_or_else(|| self.default_section_name());
         let id = crate::app_state::new_id();
@@ -76,7 +79,7 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn remove_section(&mut self, id: u64) {
-        if self.sections.list.iter().all(|s| s.id != id) {
+        if self.sections.list.iter().all(|s| s.id != id) || self.refuse_song_edit() {
             return;
         }
         self.push_app_undo();
@@ -197,7 +200,7 @@ impl SlimphonicApp {
         };
         let mut new = old.clone();
         change(&mut new);
-        if new == *old {
+        if new == *old || self.refuse_song_edit() {
             return;
         }
         self.push_app_undo();

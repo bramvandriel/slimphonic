@@ -9,14 +9,19 @@ use crate::app_midi_links::AutomationTake;
 use crate::app_samples::sample_clip_instance_tests::write_test_wav;
 use crate::clip_placement::{InstanceDragKind, InstanceDragState};
 use crate::collab::locks::{self, Entry, LockFile, State};
+use crate::computer_keyboard::KeyboardLayout;
+use crate::headless_frame::run_frame;
 use crate::lane_owner::LaneOwner;
 use crate::parameters::{list_parameters, ParameterId, ParameterOwner};
 use crate::project::pieces::{lane_file, PieceName};
 use crate::project::presence::{self, Seen};
 use crate::ui::automation_targets_ui::AutomationTargetsAction;
+use crate::ui::panel_probe::find_text;
 use crate::ui::tracks::fade_handles::GainEditKind;
 use crate::ui::tracks::GainEdit;
+use crate::ui::tracks::{AutomationPointEdit, LaneAction, StartTempoDrag, TempoRowOutput};
 use crate::{ClipKind, DragPayload, InstrumentKind, SlimphonicApp};
+use eframe::egui;
 use test_tmp::TestDir;
 
 /// Another installation: any id that is not mine (mine is random and far above this).
@@ -272,6 +277,228 @@ fn a_frozen_lane_still_says_unfreeze_and_a_held_lane_still_plays() {
         let (mut app, lanes) = rig(&dir, None);
         app.select_track(lanes.synth);
         assert!(app.midi_lane_is_target(app.tracks[lanes.synth].id));
+    });
+}
+
+/// A fresh app with one section and one tempo clip (its library clip kept when closed).
+fn song_rig() -> SlimphonicApp {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.add_section_over(0.0, 4.0, Some("A".into()));
+    app.add_tempo_clip_at(0.0);
+    app.automation_library[0].discard_if_closed_untouched = None;
+    app
+}
+
+/// Everything the Song piece edits change, and the undo depth.
+fn song_state(app: &SlimphonicApp) -> String {
+    let clips: Vec<_> = (app.tempo_row.instances.iter())
+        .map(|i| (i.id, i.placement.start_beat, i.placement.length))
+        .collect();
+    let points: Vec<_> = (app.automation_library.iter())
+        .map(|c| {
+            c.points
+                .iter()
+                .map(|p| (p.time_beats, p.value))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    format!(
+        "{:?}",
+        (
+            app.key.0,
+            (app.time_sig_num, app.tempo_bpm, app.swing.amount),
+            &app.sections.list,
+            (clips, points),
+            app.undo.undo_stack.len(),
+        )
+    )
+}
+
+/// A tempo row output holding `lane`, and a drop at `drop_at`.
+fn row_output(lane: Vec<LaneAction>, drop_at: Option<f32>) -> TempoRowOutput {
+    TempoRowOutput {
+        lane,
+        drop_at,
+        ..Default::default()
+    }
+}
+
+/// What each row does: its name and the edit.
+type SongRow = (&'static str, fn(&mut SlimphonicApp));
+
+#[test]
+fn the_song_another_holds_refuses_its_edits() {
+    crate::settings::with_temp_config_home(|| {
+        let rows: [SongRow; 14] = [
+            ("the key", |app| {
+                let layout = app.keyboard_layout();
+                let root = (layout.root + 1) % 12;
+                app.set_keyboard_layout(KeyboardLayout { root, ..layout });
+            }),
+            ("the meter", |app| app.set_time_signature(3, 4)),
+            ("a typed tempo", |app| {
+                app.edit_start_tempo_from_field(100.0, false)
+            }),
+            ("tap tempo", |app| {
+                // Four taps 0.4 s apart: 150 BPM.
+                (0..5).for_each(|n| app.tap_tempo(f64::from(n) * 0.4));
+            }),
+            ("the start-tempo drag", |app| {
+                let (bpm, released) = (90.0, true);
+                app.apply_start_tempo_drag(Some(StartTempoDrag { bpm, released }));
+            }),
+            ("a new section", |app| {
+                app.add_section_over(8.0, 12.0, None);
+            }),
+            ("removing a section", |app| {
+                app.remove_section(app.sections.list[0].id)
+            }),
+            ("renaming a section", |app| {
+                app.rename_section(app.sections.list[0].id, "B".into())
+            }),
+            ("colouring a section", |app| {
+                app.set_section_color(app.sections.list[0].id, Some(egui::Color32::RED))
+            }),
+            ("moving a section", |app| {
+                let mut wanted = app.sections.list[0].placement;
+                wanted.start_beat = 8.0;
+                app.set_section_placement(app.sections.list[0].id, wanted, None);
+            }),
+            ("a new tempo clip", |app| app.add_tempo_clip_at(8.0)),
+            ("a tempo clip moved", |app| {
+                let instance_id = app.tempo_row.instances[0].id;
+                let body = LaneAction::Body {
+                    owner: LaneOwner::TempoRow,
+                    instance_id,
+                    grab_offset_beats: 0.0,
+                    start_beat: 8.0,
+                    first_frame: true,
+                    copy: false,
+                };
+                app.apply_tempo_row_output(row_output(vec![body], Some(8.0)), false);
+            }),
+            ("a tempo clip trimmed", |app| {
+                let inst = &app.tempo_row.instances[0];
+                let (id, kind) = (inst.id, InstanceDragKind::ResizeRight);
+                let state = InstanceDragState::of_placement(id, &inst.placement, kind, 2.0);
+                let (grid, snap, first_frame) = (app.snap_grid(), false, false);
+                let trim = LaneAction::Trim {
+                    owner: LaneOwner::TempoRow,
+                    state,
+                    delta_beats: 1.0,
+                    grid,
+                    snap,
+                    first_frame,
+                };
+                app.apply_tempo_row_output(row_output(vec![trim], None), false);
+            }),
+            ("a tempo point edited", |app| {
+                let clip = &app.automation_library[0];
+                let (clip_id, point_id) = (clip.id, clip.points[0].id);
+                let edit = AutomationPointEdit::SetValue {
+                    clip_id,
+                    point_id,
+                    value: 37.0,
+                };
+                app.apply_tempo_row_output(row_output(vec![LaneAction::Point(edit)], None), false);
+            }),
+        ];
+        for (what, edit) in rows {
+            let mut app = song_rig();
+            app.save
+                .locks
+                .others
+                .insert(PieceName::Song, "studio-pc".into());
+            let (before, refusal) = (song_state(&app), app.edit_refusal(PieceName::Song));
+            edit(&mut app);
+            assert_eq!(
+                song_state(&app),
+                before,
+                "{what}: a held Song is left alone"
+            );
+            assert_eq!(
+                app.status.text(),
+                refusal.as_deref(),
+                "{what}: names the holder"
+            );
+
+            let mut app = song_rig();
+            let before = song_state(&app);
+            edit(&mut app);
+            assert_ne!(song_state(&app), before, "{what}: my Song is edited");
+        }
+    });
+}
+
+#[test]
+fn a_held_song_greys_the_tempo_field_the_meter_and_swing_but_not_the_loop_range() {
+    crate::settings::with_temp_config_home(|| {
+        let none = egui::Modifiers::NONE;
+        let ctx = crate::fonts::context();
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 800.0));
+        let frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            run_frame(&ctx, input, |ui| app.draw_top_bar(ui))
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: none,
+        };
+        for held in [false, true] {
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            if held {
+                app.save
+                    .locks
+                    .others
+                    .insert(PieceName::Song, "studio-pc".into());
+            }
+            let reason = app.edit_refusal(PieceName::Song);
+            // The cover is the hit-test of the frame after it is drawn.
+            frame(&mut app, Vec::new());
+            let shown = frame(&mut app, Vec::new());
+            let field = find_text(&shown.shapes, "120.0").expect("the tempo field");
+            let meter = find_text(&shown.shapes, "4/4").expect("the meter");
+            // The swing knob sits right of the meter dropdown.
+            let swing = meter.center() + egui::vec2(54.0, 0.0);
+            let (tempo, amount) = (app.tempo_bpm, app.swing.amount);
+            for at in [field.center(), swing] {
+                frame(
+                    &mut app,
+                    vec![egui::Event::PointerMoved(at), press(at, true)],
+                );
+                let to = at - egui::vec2(0.0, 30.0) + egui::vec2(30.0, 0.0);
+                frame(&mut app, vec![egui::Event::PointerMoved(to)]);
+                frame(&mut app, vec![press(to, false)]);
+                frame(&mut app, Vec::new());
+            }
+            let changed = (app.tempo_bpm != tempo, app.swing.amount != amount);
+            assert_eq!(
+                changed,
+                (!held, !held),
+                "the tempo field and swing, held: {held}"
+            );
+
+            // The meter's list opens on a click unless greyed; the hover says why.
+            frame(&mut app, vec![egui::Event::PointerMoved(meter.center())]);
+            let hover = frame(&mut app, Vec::new());
+            let said = reason
+                .as_deref()
+                .is_some_and(|r| find_text(&hover.shapes, r).is_some());
+            assert_eq!(said, held, "the hover reason, held: {held}");
+            let at = meter.center();
+            frame(&mut app, vec![press(at, true)]);
+            frame(&mut app, vec![press(at, false)]);
+            let open = frame(&mut app, Vec::new());
+            let listed = find_text(&open.shapes, "3/4").is_some();
+            assert_eq!(listed, !held, "the meter's list opens, held: {held}");
+        }
     });
 }
 

@@ -16,7 +16,7 @@ impl SlimphonicApp {
     /// (the checkpoint is taken before the refit): a generator bakes the bar length into its
     /// notes, and a Groovebox's Length must be one the new meter offers.
     pub(crate) fn set_time_signature(&mut self, num: u32, den: u32) {
-        if (num, den) == (self.time_sig_num, self.time_sig_den) {
+        if (num, den) == (self.time_sig_num, self.time_sig_den) || self.refuse_song_edit() {
             return;
         }
         let before = self.song_settings();
