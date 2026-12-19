@@ -22,7 +22,8 @@ pub(super) fn snap_place(beat: f32, grid: SnapGrid) -> f32 {
 }
 
 /// New starts for notes being moved by `delta_beats` from their original
-/// `(id, start)`. One note snaps its own start to the grid. A group moves
+/// `(id, start)`. One note snaps its own start to the grid once it is dragged half a step, so
+/// a pitch drag leaves a played note's timing alone. A group moves
 /// by one shared delta snapped to whole grid steps (from 0, so bar lines
 /// count too), so notes off the grid stay off it by the same offset and
 /// keep their formation. The delta stops where the earliest note reaches
@@ -35,10 +36,10 @@ pub(super) fn move_starts(
 ) -> Vec<(u64, f32)> {
     if let [(id, start)] = originals {
         let target = (*start + delta_beats).max(0.0);
-        let target = if snap_enabled {
-            snap(target, grid)
-        } else {
-            target
+        let target = match snap_enabled {
+            true if span_edit::snap(delta_beats, grid, true) == 0.0 => *start,
+            true => snap(target, grid),
+            false => target,
         };
         return vec![(*id, target)];
     }

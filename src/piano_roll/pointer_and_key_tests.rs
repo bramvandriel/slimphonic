@@ -1707,6 +1707,29 @@ fn a_move_drag_still_ends_where_it_did_and_takes_one_undo_step() {
     assert_eq!(pitches(&clip)[0], before[0] - 3, "three rows down");
 }
 
+#[test]
+fn a_mostly_sideways_drag_also_changes_the_pitch_and_a_pitch_drag_keeps_a_played_start() {
+    let from = egui::pos2(540.0, 200.0);
+    let dragged = |h: &mut Harness, clip: &mut MidiClip, by: egui::Vec2| {
+        let before = (clip.notes[0].note, clip.notes[0].start_beat);
+        press_move_release(h, clip, from, from + by);
+        let (note, start) = (clip.notes[0].note, clip.notes[0].start_beat);
+        (i32::from(note) - i32::from(before.0), start - before.1)
+    };
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    let (rows, beats) = dragged(&mut h, &mut clip, egui::vec2(-200.0, ROW_H));
+    assert_eq!(rows, -1, "one row down");
+    assert!(beats < 0.0, "and earlier");
+    // Off the grid as it was played: a few points sideways are no move in time.
+    let mut clip = two_clicked_notes(&mut h);
+    clip.notes_mut()[0].start_beat += 0.03;
+    assert_eq!(
+        dragged(&mut h, &mut clip, egui::vec2(3.0, ROW_H)),
+        (-1, 0.0)
+    );
+}
+
 /// Presses the upper of `two_clicked_notes` and drags `rows` rows (up when negative) in one
 /// pointer jump, past the grid's edge when `rows` is large.
 fn drag_rows(h: &mut Harness, clip: &mut MidiClip, rows: f32) {

@@ -2040,40 +2040,26 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                             m.data.insert_temp(drag_id, Some(DragState::Paint(paint)))
                         });
                     }
-                    // Leans toward a clean time or pitch move, re-decided every
-                    // frame while close to an axis; past `AXIS_LOCK_RATIO` both
-                    // move freely. Applied to every note in the set.
+                    // Time and pitch both follow the pointer, each on its own grid; every
+                    // note in the set moves alike.
                     DragState::Move {
                         notes: move_set,
                         anchor_id,
                     } => {
                         if delta.length() > 4.0 {
-                            let ax = delta.x.abs();
-                            let ay = delta.y.abs();
-                            let larger = ax.max(ay);
-                            let smaller = ax.min(ay);
-                            const AXIS_LOCK_RATIO: f32 = 0.35; // within ~19° of an axis: snap to it
-                            let axis_locked = smaller <= larger * AXIS_LOCK_RATIO;
-                            let move_x = !axis_locked || ax >= ay;
-                            let move_y = !axis_locked || ay > ax;
-
                             let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
                             let pitch_delta = axis.cut_shift(
                                 move_set.iter().map(|(_, _, orig_note)| *orig_note),
                                 -axis.rows_in(delta.y),
                             );
-                            let starts = if move_x {
-                                let originals: Vec<(u64, f32)> =
-                                    move_set.iter().map(|(id, s, _)| (*id, *s)).collect();
-                                move_starts(
-                                    &originals,
-                                    delta_beats,
-                                    SnapGrid::new(*grid_division, meter),
-                                    effective_snap,
-                                )
-                            } else {
-                                Vec::new()
-                            };
+                            let originals: Vec<(u64, f32)> =
+                                move_set.iter().map(|(id, s, _)| (*id, *s)).collect();
+                            let starts = move_starts(
+                                &originals,
+                                delta_beats,
+                                SnapGrid::new(*grid_division, meter),
+                                effective_snap,
+                            );
                             edit_notes_if_changed(
                                 notes,
                                 move_set.iter().map(|(id, orig_start, orig_note)| {
@@ -2081,11 +2067,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                                         .iter()
                                         .find(|(sid, _)| sid == id)
                                         .map_or(*orig_start, |(_, s)| *s);
-                                    let pitch = if move_y {
-                                        axis.shift(*orig_note, pitch_delta).unwrap_or(*orig_note)
-                                    } else {
-                                        *orig_note
-                                    };
+                                    let pitch =
+                                        axis.shift(*orig_note, pitch_delta).unwrap_or(*orig_note);
                                     (*id, move |n: &mut MidiNote| {
                                         n.start_beat = start;
                                         n.note = pitch;
@@ -2095,7 +2078,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                             // Ring the grabbed note while its pitch changes, but
                             // only when it moves alone: a group sweeping over the
                             // grid stays silent.
-                            if move_y && move_set.len() == 1 {
+                            if pitch_delta != 0 && move_set.len() == 1 {
                                 if let Some(anchor_pitch) =
                                     notes.iter().find(|n| n.id == anchor_id).map(|n| n.note)
                                 {
@@ -3451,7 +3434,7 @@ fn step_editor_start(
 /// - Click a note: select just it; its length becomes the default.
 /// - Shift-click: toggle a note in/out of the selection.
 /// - Drag empty space: box-select (added with Shift).
-/// - Drag a body: move, axis-locked; a selection moves together.
+/// - Drag a body: move in time and pitch; a selection moves together.
 /// - Drag an edge: resize (snapped); that becomes the default length.
 /// - Right-click: delete the note, or the whole selection.
 /// - Velocity lane: click/drag sets velocity by height; with a selection
