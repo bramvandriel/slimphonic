@@ -158,7 +158,7 @@ fn only_the_writer_of_a_saved_song_takes() {
 /// `secs` of rest, then the pass that gives pieces back.
 fn rest_after(app: &mut SlimphonicApp, secs: f64) {
     app.ui_time += secs;
-    app.rest_pieces();
+    app.rest_pieces(app.change_pair());
 }
 
 #[test]
@@ -191,7 +191,27 @@ fn a_piece_rests_after_two_minutes_once_it_is_saved() {
         edit_song(&mut app);
         app.save_project(SaveTier::Full).unwrap();
         rest_after(&mut app, 25.0);
-        assert_eq!(entries(&rig), [(song, 1, true), (sound, 2, false)]);
+        assert_eq!(
+            entries(&rig),
+            [(song.clone(), 1, true), (sound.clone(), 2, false)]
+        );
+
+        // A Save As does not count as the song's own save.
+        app.ui_time += 1.0;
+        edit_sound(&mut app, &ids);
+        let id = app.save.project_id;
+        app.save_project_from(SaveTier::Full, Some((rig.path(), id)))
+            .unwrap();
+        rest_after(&mut app, 1000.0);
+        assert_eq!(entries(&rig), [(song, 1, false), (sound.clone(), 3, true)]);
+        // A piece listed after the save that wrote it, with nothing left to save, rests too.
+        edit_sound(&mut app, &ids);
+        app.save_project(SaveTier::Full).unwrap();
+        rest_after(&mut app, 10.0);
+        app.save.pieces.changed = vec![sound.clone()];
+        app.take_listed_pieces();
+        rest_after(&mut app, 121.0);
+        assert_eq!(entries(&rig)[1], (sound, 3, false));
     });
 }
 
@@ -305,26 +325,5 @@ fn locks_a_crash_left_rest_too() {
         assert_eq!(entries(&rig), [(sound.clone(), 1, true)]);
         rest_after(&mut app, 2.0);
         assert_eq!(entries(&rig), [(sound, 1, false)]);
-    });
-}
-
-#[test]
-fn the_wake_up_is_the_time_to_the_next_rest_never_zero_for_a_blocked_one() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = TestDir::new("locks_rest_wake");
-        let (mut app, ids) = writer(&rig);
-        app.ui_time = 100.0;
-        edit_sound(&mut app, &ids);
-        app.save_project(SaveTier::Full).unwrap();
-        // The heartbeat is due 120 s after this beat, the rest 120 s after the edit.
-        app.ui_time = 150.0;
-        app.presence_frame();
-        app.ui_time = 160.0;
-        assert_eq!(app.presence_frame(), Some(60.0));
-        // Due but blocked: the heartbeat's delay, not an instant repaint.
-        (app.recording, app.playing) = (true, true);
-        app.ui_time = 230.0;
-        app.rest_pieces();
-        assert_eq!(app.presence_frame(), Some(40.0));
     });
 }

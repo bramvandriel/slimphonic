@@ -11,10 +11,11 @@
 //! `settings.json`, or two first launches at the same moment, can leave one orphaned lock file
 //! whose pieces read held until a take-over, and leaving an app that never took frees nothing
 //! then; two windows of one installation forced writable by "Open anyway" share one lock file
-//! and the one that leaves first frees both; an edit in the first 0.25 s after a read-only open
+//! and the one that leaves first frees both, and one's rest frees the other's pieces and may
+//! write over its takes; an edit in the first 0.25 s after a read-only open
 //! is part of the baseline; a hostile free entry at the generation cap ties with a capped take.
 
-use crate::app_state::ProjectHome;
+use crate::app_state::{ChangePair, ProjectHome};
 use crate::collab::locks::{self, Touched};
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
@@ -90,7 +91,8 @@ impl SlimphonicApp {
 
     /// Gives back every held piece that has rested: saved since its last edit, no editor open
     /// on it for `REST_SECS`, and nothing recording. Silent; the model is not touched.
-    pub(crate) fn rest_pieces(&mut self) {
+    /// `pair`: the poll's change pair; it counts only while the look holds it too.
+    pub(crate) fn rest_pieces(&mut self, pair: ChangePair) {
         let now = self.ui_time;
         let Some(me) = (self.save.locks.file.held().next()).and(self.save.locks.me) else {
             return;
@@ -115,20 +117,19 @@ impl SlimphonicApp {
             || !self.takes.active_takes.is_empty()
             || self.takes.midi_take_running();
         // An export or a freeze keeps the look from running: what it would list is unknown.
-        if busy || self.save.pieces.pair != Some(self.change_pair()) {
+        if busy || self.save.pieces.pair != Some(pair) {
             return;
         }
-        let locks = &mut self.save.locks;
-        let saved = self.save.saved_at;
-        let due: Vec<String> = (locks.file.held())
-            .filter(|piece| locks.rests_at(piece, saved).is_some_and(|at| at <= now))
-            .map(str::to_string)
-            .collect();
-        if due.is_empty() {
-            return;
+        // Unchanged since the last whole save: whatever a later look listed is on disk too.
+        if self.save.saved_pair == Some(pair) {
+            self.save.saved_at = now;
         }
+        let (locks, saved) = (&mut self.save.locks, self.save.saved_at);
         let mut mine = locks.file.clone();
-        locks::free(&mut mine, |piece| due.iter().any(|d| d == piece));
+        let rested = |piece: &str| locks.rests_at(piece, saved).is_some_and(|at| at <= now);
+        if !locks::free(&mut mine, rested) {
+            return;
+        }
         match locks::write(&dir, me, &mine) {
             Ok(()) => locks.file = mine,
             Err(e) => {
@@ -138,16 +139,6 @@ impl SlimphonicApp {
                     .warn(format!("Others cannot see what you are editing: {e}"));
             }
         }
-    }
-
-    /// Seconds until the next held piece that is saved rests, if any is still resting.
-    pub(crate) fn next_rest(&self) -> Option<f64> {
-        let locks = &self.save.locks;
-        (locks.file.held())
-            .filter_map(|piece| locks.rests_at(piece, self.save.saved_at))
-            .map(|at| at - self.ui_time)
-            .filter(|secs| *secs > 0.0)
-            .min_by(f64::total_cmp)
     }
 
     /// The pieces of the song as it stands: the ones a holder table is asked about.
@@ -166,8 +157,8 @@ impl SlimphonicApp {
     }
 
     /// Reads `locks/` again for the table of what others hold (this window became the writer,
-    /// or the table's poll is due). Nothing is taken and no id is made. D1 moves the read onto
-    /// its worker.
+    /// or the table's poll is due). Nothing is taken and no id is made; my own file, read for the
+    /// first time, is seeded as what I hold. D1 moves the read onto its worker.
     pub(crate) fn reread_others(&mut self) {
         let ProjectHome::Saved(dir) = &self.save.home else {
             return;
@@ -178,22 +169,24 @@ impl SlimphonicApp {
         let files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
         let me = (self.save.locks.me).or_else(crate::settings::load_collaborator_id);
         let pieces = self.song_pieces();
-        let (now, locks) = (self.ui_time, &mut self.save.locks);
-        // A crash left my file as held: the song was just opened from that disk state, so it
-        // rests like a piece edited and saved a moment ago.
-        let mine = me.and_then(|id| files.get(&id));
-        if let (true, Some(mine)) = (locks.file.pieces.is_empty(), mine) {
-            locks.me = me;
-            locks.file = mine.clone();
-            let untouched = Touched {
-                edited: f64::NEG_INFINITY,
+        // A crash left my file as held: the song was just opened from that disk state, so its
+        // pieces rest as if saved now. A take recovered after this pair counts once a save does.
+        let mine =
+            (me.and_then(|id| files.get(&id))).filter(|_| self.save.locks.file.pieces.is_empty());
+        let pair = mine.map(|_| self.change_pair());
+        let (now, save) = (self.ui_time, &mut self.save);
+        if let Some((mine, pair)) = mine.zip(pair) {
+            let opened = Touched {
+                edited: now,
                 used: now,
             };
-            locks
-                .touched
-                .extend(mine.held().map(|piece| (piece.to_string(), untouched)));
+            save.saved_pair = Some(pair);
+            save.locks.me = me;
+            save.locks.file = mine.clone();
+            let held = mine.held().map(|piece| (piece.to_string(), opened));
+            save.locks.touched.extend(held);
         }
-        locks.others = locks::held_by_others(&files, me, pieces);
+        save.locks.others = locks::held_by_others(&files, me, pieces);
         self.close_held_editors();
         if let Some(text) = warnings.into_status_message("Lock files") {
             self.status.warn(text);

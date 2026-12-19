@@ -4319,13 +4319,16 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   editor window was open on it: `editor_piece`, plus a Bus window's Sound and a tempo clip's
   editor, the Song). `SaveState::saved_at` is the `ui_time` of the last Full or Manual save that
   wrote everything: a plugin state file that could not be written (`SaveWriter::state_failed`)
-  makes it not count, a Model save never counts. `rest_pieces`, after the poll's look, frees (one
+  makes it not count (what a plugin declines to hand over still counts as saved), a Model save
+  or a Save As never counts. `rest_pieces(pair)`, after the poll's look, frees (one
   `locks::free`, one write) every held piece with `edited <= saved_at` and `REST_SECS` since the
-  later of `edited` and `used`, only when the look is current (`save.pieces.pair`, so an export
+  later of `edited` and `used`, only when the look holds the poll's change pair (so an export
   or freeze that blocks looks blocks rest) and nothing records (`recording && playing`, a take, a
-  MIDI take). A failed write is said as at a take and tried again a rest period later. After a
-  crash my file says held and nothing took the pieces: `reread_others` loads it into `locks.file`
-  when that is empty, the pieces count as saved (`edited` at minus infinity) and used now.
-  `presence_frame` wakes at the next rest still ahead (`next_rest`); one due but blocked adds
-  nothing, which would repaint at full rate.
+  MIDI take). When that pair is the one of the last whole save (`saved_pair`) nothing is left to
+  save, so `saved_at` moves to now: a piece listed after its save (an empty clip closed, a
+  freeze that held the look) still rests. A failed write is said as at a take and tried again a
+  rest period later. After a crash my file says held and nothing took the pieces: `reread_others`
+  loads it into `locks.file` when that is empty, with `edited` and `used` at the open and the
+  open's pair (before a take is recovered into the song) as `saved_pair`. No wake-up of its own:
+  the housekeeping tick (`poll_hotplug`) draws a frame a second.
 - **Not yet:** the menu entry "Give back" (C10b), take-over (C11).

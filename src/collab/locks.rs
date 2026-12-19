@@ -90,9 +90,9 @@ pub(crate) struct Touched {
 pub(crate) struct MyLocks {
     /// By piece file name: what decides when a held piece has rested (`rest_pieces`).
     pub(crate) touched: HashMap<String, Touched>,
-    /// This installation's id, resolved at the first take.
+    /// This installation's id, resolved at the first take or when my file is seeded.
     pub(crate) me: Option<u64>,
-    /// My file as last written: a listed piece it already holds costs no folder read.
+    /// My file as last written or as a crash left it: a listed piece it holds costs no read.
     pub(crate) file: LockFile,
     /// Names of unreadable lock files already warned about.
     pub(crate) warned: BTreeSet<String>,

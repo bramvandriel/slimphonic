@@ -2600,7 +2600,7 @@ impl SlimphonicApp {
 
     /// `save_project`; `previous` is the folder a Save As leaves and its project id, whose own
     /// files (takes, bakes, the copies it made) come along whatever the sample choice.
-    fn save_project_from(
+    pub(crate) fn save_project_from(
         &mut self,
         tier: SaveTier,
         previous: Option<(&Path, u64)>,
@@ -2659,8 +2659,9 @@ impl SlimphonicApp {
         if let Some(failure) = files.take_failure() {
             return Err(failure);
         }
-        if whole && tier != SaveTier::Model {
+        if whole && tier != SaveTier::Model && previous.is_none() {
             self.save.saved_at = self.ui_time;
+            self.save.saved_pair = Some(self.change_pair());
         }
         if looks {
             self.rebaseline_pieces();
