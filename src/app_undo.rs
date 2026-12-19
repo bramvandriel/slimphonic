@@ -1538,7 +1538,7 @@ impl SlimphonicApp {
         let Some((from, to)) = &snapshot.disk_move else {
             return Ok(());
         };
-        if trash::is_in_wastebasket(from) && !from.exists() {
+        if trash::is_in_wastebasket(from) && from.symlink_metadata().is_err() {
             let name = to.file_name().unwrap_or_default().to_string_lossy();
             self.status
                 .warn(format!("{name} is no longer in the wastebasket"));
