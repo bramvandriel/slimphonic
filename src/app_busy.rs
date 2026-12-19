@@ -117,6 +117,15 @@ impl SlimphonicApp {
         });
     }
 
+    /// Whether another installation holds what a new instrument on track `track_id` rewrites
+    /// (the swap names the track after the plugin: its Lane's name); the Status bar names it.
+    pub(crate) fn refuse_instrument_swap(&mut self, track_id: u64) -> bool {
+        use crate::project::pieces::PieceName;
+        [PieceName::Sound(track_id), PieceName::Lane(track_id)]
+            .into_iter()
+            .any(|piece| self.refuse_if_held(piece))
+    }
+
     /// The plugin as the instrument of track `track_id` (gone by then: nothing happens), behind
     /// the busy cursor.
     pub(crate) fn change_instrument_busy(
@@ -125,12 +134,8 @@ impl SlimphonicApp {
         source: PluginSource,
         name: String,
     ) {
-        // The swap names the track after the plugin: its Lane's name.
-        use crate::project::pieces::PieceName;
-        for piece in [PieceName::Sound(track_id), PieceName::Lane(track_id)] {
-            if self.refuse_if_held(piece) {
-                return;
-            }
+        if self.refuse_instrument_swap(track_id) {
+            return;
         }
         self.run_busy(move |app, _| {
             if let Some(idx) = app.tracks.iter().position(|t| t.id == track_id) {

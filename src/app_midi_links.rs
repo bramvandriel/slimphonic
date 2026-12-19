@@ -253,11 +253,18 @@ impl SlimphonicApp {
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
         let devices = self.midi.devices();
         let mut moved: Vec<(ParameterId, EffectControl, f32, f32)> = Vec::new();
+        let mut refusal = None;
         for link in &self.links {
             if !link.active
                 || (link.channel, link.cc) != (event.channel, event.cc)
                 || devices.present_index_of(&link.device) != Some(event.device)
             {
+                continue;
+            }
+            // A piece another installation holds does not move.
+            let ParameterId::PluginParam(owner, _) = link.target;
+            if let Some(text) = self.edit_refusal(owner.piece()) {
+                refusal = Some(text);
                 continue;
             }
             let Some(ctl) = parameters::control_of(&self.tracks, master, link.target) else {
@@ -277,6 +284,9 @@ impl SlimphonicApp {
             };
             let before = percent_of(&ctl);
             moved.push((link.target, ctl, before, percent));
+        }
+        if let Some(text) = refusal {
+            self.status.warn(text);
         }
         let taking = self.recording && self.playing;
         if taking {
@@ -692,6 +702,28 @@ mod tests {
         assert_eq!(steps(&app), depth + 1);
         cc_at(&mut app, CC, 30, 901 * MS);
         assert_eq!(steps(&app), depth + 2);
+    }
+
+    #[test]
+    fn a_linked_cc_on_a_sound_another_holds_moves_nothing_and_says_who_holds_it() {
+        for held in [true, false] {
+            let (mut app, target) = linked_app(LinkMode::Absolute);
+            set_percent(&app, target, 25.0);
+            let ParameterId::PluginParam(owner, _) = target;
+            let sound = owner.piece();
+            if held {
+                app.save.locks.others.insert(sound, "studio-pc".into());
+            }
+            let depth = steps(&app);
+            cc_at(&mut app, CC, 100, 0);
+            let moved = (percent(&app, target) - 25.0).abs() > 1.0;
+            assert_eq!(moved, !held, "held {held}: the knob moves only when free");
+            assert_eq!(steps(&app) == depth, held, "held {held}: the undo step");
+            assert_eq!(
+                app.status.text().map(str::to_owned),
+                app.edit_refusal(sound)
+            );
+        }
     }
 
     #[test]

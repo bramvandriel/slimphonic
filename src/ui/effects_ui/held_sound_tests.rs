@@ -897,3 +897,147 @@ fn the_endpoint_gain_knob_is_inert_while_the_selected_sources_sound_is_held() {
         }
     });
 }
+
+#[test]
+fn a_window_on_a_held_sound_or_the_master_does_not_open_and_an_open_one_closes() {
+    use crate::editor_window::EditorWindow as W;
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let i = ids(&mut r);
+        let (track_fx, master_fx) = (slot_ids(&r, EffectChainId::Track(i.t0))[0], {
+            slot_ids(&r, EffectChainId::Master)[0]
+        });
+        let rows = [
+            (W::Instrument(i.t0), PieceName::Sound(i.t0)),
+            (W::Effect(track_fx), PieceName::Sound(i.t0)),
+            (W::Effect(master_fx), PieceName::Master),
+        ];
+        for (window, piece) in rows {
+            for pinned in [false, true] {
+                r.app.open_editor(window);
+                r.app.editor_pins.set(window, pinned);
+                assert_eq!(r.app.open_editor_window(), Some(window), "{window:?}: free");
+                r.app.save.locks.others.insert(piece, HOLDER.into());
+                r.app.close_held_editors();
+                assert_eq!(r.app.open_editor_window(), None, "{window:?}: held, closes");
+                assert_eq!(
+                    r.app.status.text().map(str::to_owned),
+                    r.app.edit_refusal(piece)
+                );
+                r.app.status.clear();
+                r.app.open_editor(window);
+                assert_eq!(r.app.open_editor_window(), None, "{window:?}: stays shut");
+                assert_eq!(
+                    r.app.status.text().map(str::to_owned),
+                    r.app.edit_refusal(piece)
+                );
+                r.app.editor_pins.set(window, false);
+                r.app.save.locks.others.remove(&piece);
+            }
+        }
+        // A Bus window carries no plugin: a hold leaves it open.
+        r.app.open_editor(W::Bus(i.t0));
+        r.app
+            .save
+            .locks
+            .others
+            .insert(PieceName::Sound(i.t0), HOLDER.into());
+        r.app.close_held_editors();
+        assert_eq!(r.app.open_editor_window(), Some(W::Bus(i.t0)));
+    });
+}
+
+/// The rig with a Sample track whose clip is the file `wav`.
+struct Fx {
+    _dir: test_tmp::TestDir,
+    wav: PathBuf,
+    clip: u64,
+}
+
+fn fx(r: &mut Rig) -> Fx {
+    let dir = test_tmp::TestDir::new("held_sound_writers");
+    let wav = dir.join("clip.wav");
+    crate::app_samples::sample_clip_instance_tests::write_test_wav(&wav, 44100, 4410);
+    let idx = r.app.add_track(crate::InstrumentKind::Sample);
+    r.app.create_sample_instance(idx, &wav, 1.0);
+    Fx {
+        clip: r.app.sample_library[0].id,
+        wav,
+        _dir: dir,
+    }
+}
+
+/// What the writers below change: names, routes, instruments, library paths, undo depth.
+fn writers_state(r: &Rig) -> String {
+    let tracks = r.app.tracks.iter().map(|t| {
+        let empty = matches!(t.slot, InstrumentSlot::Empty);
+        format!("{} {:?} {empty}", t.name, t.route_targets)
+    });
+    let paths: Vec<_> = r.app.sample_library.iter().map(|c| &c.path).collect();
+    let depth = r.app.undo.undo_stack.len();
+    format!("{:?} {paths:?} {depth}", tracks.collect::<Vec<_>>())
+}
+
+#[test]
+fn the_other_writers_of_a_held_sound_or_clip_refuse_and_a_free_one_goes_through() {
+    use crate::{effects::SlotInput, RouteTarget};
+    crate::settings::with_temp_config_home(|| {
+        type Held = fn(&Ids, &Fx) -> PieceName;
+        type Edit = fn(&mut Rig, &Ids, &Fx);
+        let rows: [(&str, Held, Edit); 3] = [
+            (
+                "a sample dropped on a Sampler track",
+                |i, _| PieceName::Sound(i.t1),
+                |r, i, f| {
+                    let idx = r.app.tracks.iter().position(|t| t.id == i.t1).unwrap();
+                    r.app.load_wav_as_sampler(idx, &f.wav);
+                },
+            ),
+            (
+                "a new sidechain pick",
+                |i, _| PieceName::Sound(i.t1),
+                |r, i, _| {
+                    let slot = r.app.tracks[0].track.effect_slots()[0].clone();
+                    let owner = RouteTarget::Track(i.t0);
+                    r.app
+                        .add_slot_route(SlotInput::Sidechain, &slot, owner, i.t1);
+                },
+            ),
+            (
+                "a sample file renamed",
+                |_, f| PieceName::Clip(f.clip),
+                |r, _, f| {
+                    if let Err(text) = r.app.rename_sample_file(&f.wav, "renamed.wav") {
+                        r.app.status.warn(text);
+                    }
+                },
+            ),
+        ];
+        for (what, held, edit) in rows {
+            let mut r = rig();
+            let i = ids(&mut r);
+            let f = fx(&mut r);
+            let piece = held(&i, &f);
+            r.app.save.locks.others.insert(piece, HOLDER.into());
+            let before = writers_state(&r);
+            edit(&mut r, &i, &f);
+            assert_eq!(
+                writers_state(&r),
+                before,
+                "{what}: a held piece is left alone"
+            );
+            assert_eq!(
+                r.app.status.text().map(str::to_owned),
+                r.app.edit_refusal(piece)
+            );
+            assert!(f.wav.exists(), "{what}: the file keeps its name");
+
+            let mut r = rig();
+            let i = ids(&mut r);
+            let f = fx(&mut r);
+            let before = writers_state(&r);
+            edit(&mut r, &i, &f);
+            assert_ne!(writers_state(&r), before, "{what}: my piece is edited");
+        }
+    });
+}

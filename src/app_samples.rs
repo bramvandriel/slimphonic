@@ -888,6 +888,7 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(idx) else {
             return false;
         };
+        let track_id = track.id;
         if track.kind != TrackKind::Instrument {
             self.status.warn(match track.kind {
                 TrackKind::Bus => format!("{} is a bus — it has no instrument to load a sample into.", track.name),
@@ -897,6 +898,10 @@ impl SlimphonicApp {
                 TrackKind::Midi => format!("{} is a MIDI track — it has no instrument to load a sample into.", track.name),
                 TrackKind::Instrument => unreachable!("excluded by the `!= TrackKind::Instrument` check above"),
             });
+            return false;
+        }
+        // The load names the track after the sample: nothing is decoded for a held one.
+        if self.refuse_instrument_swap(track_id) {
             return false;
         }
 

@@ -691,11 +691,17 @@ fn an_editor_on_a_held_clip_does_not_open_and_an_open_one_closes() {
                 app.editor_pins.set(window, pinned);
                 assert!(open(&app, window), "{window:?}: free, it opens");
                 plant(&dir, piece, State::Held);
-                app.reread_others();
+                // The take of an edit reads the locks too (once: a Song I hold is not retaken).
+                if pinned && window == rolls.0 {
+                    edit_song(&mut app);
+                } else {
+                    app.reread_others();
+                }
                 assert!(
                     app.open_editor_window().is_none(),
                     "{window:?}: held, closes"
                 );
+                assert_eq!(app.status.text(), app.edit_refusal(piece).as_deref());
                 app.status.clear();
                 app.open_editor(window);
                 assert!(app.open_editor_window().is_none(), "{window:?}: stays shut");

@@ -987,7 +987,7 @@ impl SlimphonicApp {
     /// only hidden, so it reopens as it was until `destroy_long_hidden_editors`
     /// frees it. (`WebInspector` is a placement key only: nothing to open.)
     pub(crate) fn open_editor(&mut self, which: EditorWindow) {
-        // A held clip's window does not open, and the open one stays as it is.
+        // A held piece's window does not open, and the open one stays as it is.
         if let Some(piece) = self.editor_piece(which) {
             if self.refuse_if_held(piece) {
                 return;
@@ -1041,10 +1041,21 @@ impl SlimphonicApp {
         }
     }
 
-    /// The piece whose holder decides whether `which` may be open: a piano roll's or an
-    /// automation editor's clip. A tempo clip is Song data and its editor opens, greyed.
+    /// The piece whose holder decides whether `which` may be open: a Sound (an instrument's or
+    /// a track effect's window), the Master, or a piano roll's or automation editor's clip. A
+    /// tempo clip is Song data and its editor opens, greyed.
     fn editor_piece(&self, which: EditorWindow) -> Option<PieceName> {
         let clip = match which {
+            EditorWindow::Instrument(id) => return Some(PieceName::Sound(id)),
+            EditorWindow::Effect(id) => {
+                let track = (self.tracks.iter()).find(|t| t.track.find_effect_slot(id).is_some());
+                return match track {
+                    Some(t) => Some(PieceName::Sound(t.id)),
+                    None => (self.audio.as_ref())
+                        .is_some_and(|a| a.master_effects.find(id).is_some())
+                        .then_some(PieceName::Master),
+                };
+            }
             EditorWindow::PianoRoll(id) => crate::ClipRef::Midi(id),
             EditorWindow::Automation(id) => crate::ClipRef::Automation(id),
             _ => return None,
@@ -1058,11 +1069,9 @@ impl SlimphonicApp {
         for window in self.open_editor_windows() {
             let held = self
                 .editor_piece(window)
-                .is_some_and(|piece| self.edit_refusal(piece).is_some());
-            match window {
-                EditorWindow::PianoRoll(id) if held => self.close_piano_roll(id),
-                EditorWindow::Automation(id) if held => self.close_automation_editor(id),
-                _ => {}
+                .is_some_and(|piece| self.refuse_if_held(piece));
+            if held {
+                self.close_window(window);
             }
         }
     }
@@ -1179,51 +1188,38 @@ impl SlimphonicApp {
 
     fn close_editors_except(&mut self, keep: Option<EditorWindow>) {
         self.freeze.notice = None;
+        for window in self.open_editor_windows() {
+            if self.editor_may_close(window, keep) {
+                self.close_window(window);
+            }
+        }
+    }
+
+    /// Closes the one open window `window`: a plugin editor is hidden, not destroyed, and a
+    /// typed name is committed first; a piano roll closes through `close_piano_roll`.
+    fn close_window(&mut self, window: EditorWindow) {
         let now = self.ui_time;
-        for i in 0..self.tracks.len() {
-            let window = EditorWindow::Instrument(self.tracks[i].id);
-            if self.tracks[i].view.show_editor && self.editor_may_close(window, keep) {
+        match window {
+            EditorWindow::Instrument(id) => {
                 self.commit_typed_name(window);
-                self.tracks[i].hide_editor(now);
+                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+                    track.hide_editor(now);
+                }
             }
-        }
-        for i in 0..self.tracks.len() {
-            let window = EditorWindow::Bus(self.tracks[i].id);
-            if self.tracks[i].view.show_bus_window && self.editor_may_close(window, keep) {
-                self.tracks[i].view.show_bus_window = false;
+            EditorWindow::Bus(id) => {
+                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+                    track.view.show_bus_window = false;
+                }
             }
-        }
-        for slot in self.all_effect_slots() {
-            if slot.show_editor.load(Ordering::Relaxed)
-                && self.editor_may_close(EditorWindow::Effect(slot.id), keep)
-            {
-                slot.hide_editor(now);
+            EditorWindow::Effect(id) => {
+                if let Some(slot) = self.all_effect_slots().iter().find(|s| s.id == id) {
+                    slot.hide_editor(now);
+                }
             }
-        }
-        let rolls: Vec<u64> = self
-            .midi_library
-            .iter()
-            .filter(|c| {
-                c.show_piano_roll && self.editor_may_close(EditorWindow::PianoRoll(c.id), keep)
-            })
-            .map(|c| c.id)
-            .collect();
-        for id in rolls {
-            self.close_piano_roll(id);
-        }
-        let automation: Vec<u64> = self
-            .automation_library
-            .iter()
-            .filter(|c| {
-                c.show_editor && self.editor_may_close(EditorWindow::Automation(c.id), keep)
-            })
-            .map(|c| c.id)
-            .collect();
-        for id in automation {
-            self.close_automation_editor(id);
-        }
-        if self.online().show && self.editor_may_close(EditorWindow::OnlineLibraries, keep) {
-            self.online().hide(now);
+            EditorWindow::PianoRoll(id) => self.close_piano_roll(id),
+            EditorWindow::Automation(id) => self.close_automation_editor(id),
+            EditorWindow::OnlineLibraries => self.online().hide(now),
+            EditorWindow::WebInspector(_) => {}
         }
     }
 

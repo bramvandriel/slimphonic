@@ -3073,6 +3073,32 @@ impl SlimphonicApp {
             .sum()
     }
 
+    /// `Err` with the holder's text when a Sound or a library Clip whose sample path `moves`
+    /// is held by another installation: a rename rewrites those paths.
+    fn refuse_held_sample_move(&self, moves: impl Fn(&Path) -> bool) -> Result<(), String> {
+        let sounds = self.tracks.iter().filter_map(|t| match &t.slot {
+            InstrumentSlot::Plugin(h)
+                if h.sample_path
+                    .lock_ignore_poison()
+                    .as_deref()
+                    .is_some_and(&moves) =>
+            {
+                Some(project::pieces::PieceName::Sound(t.id))
+            }
+            _ => None,
+        });
+        let clips = (self.sample_library.iter())
+            .filter(|c| moves(&c.path))
+            .map(|c| project::pieces::PieceName::Clip(c.id));
+        match sounds
+            .chain(clips)
+            .find_map(|piece| self.edit_refusal(piece))
+        {
+            Some(text) => Err(text),
+            None => Ok(()),
+        }
+    }
+
     /// Renames a sample file in place to `desired` (extension included),
     /// updating every `sample_path` and library `path` pointing at it.
     /// `Err` (nothing touched) if `desired` is empty, exists, or the
@@ -3101,6 +3127,7 @@ impl SlimphonicApp {
         if new_path.exists() {
             return Err(format!("{desired} already exists."));
         }
+        self.refuse_held_sample_move(|p| p == old_path)?;
         self.rename_on_disk_with_undo(old_path, &new_path)?;
         for track in &mut self.tracks {
             if let InstrumentSlot::Plugin(handle) = &track.slot {
@@ -3161,8 +3188,9 @@ impl SlimphonicApp {
         if new_dir.exists() {
             return Err(format!("{desired} already exists."));
         }
-        self.rename_on_disk_with_undo(old_dir, &new_dir)?;
         let remap = |p: &Path| crate::ui::remap_path(p, old_dir, &new_dir);
+        self.refuse_held_sample_move(|p| remap(p).is_some())?;
+        self.rename_on_disk_with_undo(old_dir, &new_dir)?;
         for track in &mut self.tracks {
             if let InstrumentSlot::Plugin(handle) = &track.slot {
                 let mut sample_path = handle.sample_path.lock_ignore_poison();

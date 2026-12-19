@@ -2459,9 +2459,9 @@ chains' slot rows and power toggle, and refuses (`refuse_if_held`, the text in t
 Mute apply, an effect picked, removed or reordered (`apply_chain_edits`, only when the frame
 carries one of them), the Add paths, a Browser effect dropped on a track row and a slot moved out
 of or into the chain (`refuse_effect_edit`); a held Master greys its two knobs and its chain the
-same way (`EffectChainId::piece`: a track's audio and MIDI chains are its Sound). Left to C7: a
-parameter written by a controller link or automation, the wrapper bar's source pickers, the
-Groovebox panel, presets. The Song and Clip texts exist, their gates come with C6c; cables, the
+same way (`EffectChainId::piece`: a track's audio and MIDI chains are its Sound). A held Sound's or
+Master's plugin window does not open and an open one closes, and a linked knob, a sample load, a new
+sidechain route from it and a sample rename on disk leave it alone (C7). The Song and Clip texts exist, their gates come with C6c; cables, the
 instrument swap and group moves with C6b2.
 
 ### What a crash loses

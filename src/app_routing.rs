@@ -323,6 +323,12 @@ impl SlimphonicApp {
             ));
             return;
         }
+        // A new route is written into the source's Sound.
+        if !self.routes_between(source_id, owner)
+            && self.refuse_if_held(crate::project::pieces::PieceName::Sound(source_id))
+        {
+            return;
+        }
         let checkpoint = self.snapshot_tracks();
         let added = self.connect_route(source_id, owner, 0.0);
         if !self.routes_between(source_id, owner) {

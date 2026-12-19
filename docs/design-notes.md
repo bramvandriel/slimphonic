@@ -4165,8 +4165,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 - **How:** `MyLocks::edit_refusal` is the text's one home; `held_scope` is the greyed look,
   `refuse_if_held` the refusal; `EffectChainId::piece` maps a chain to its piece; `RowCtx` holds
   `&MyLocks`. `apply_chain_edits` runs every frame and asks only when an edit is carried.
-- **Not yet:** cables, the instrument swap, group moves (C6b2); parameter writes, the wrapper
-  bar's pickers, the Groovebox panel (C7).
+- **Not yet:** cables, the instrument swap, group moves (C6b2); parameter undo and redo (D6).
 
 ### C6b1x: machine-local actions on a held Sound (`plans/20261214.C6.EditGate.md`)
 
@@ -4204,8 +4203,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   its needle is drawn inactive and IN says why on hover; a press on a needle pulls no cable
   (C6c2), a pull from OUT stays (a refusal in the gain loop would warn on every frame of a drag).
 - **Not yet:** a full renumbering of the order keys asks the moved Lanes only (C8b's backstop);
-  `add_slot_route` (the wrapper bar's "New sidechain input" pick) writes the source's route
-  without a gate (C7); deleting a track and a dissolved Group's own pieces are C9's, which must
+  deleting a track and a dissolved Group's own pieces are C9's, which must
   ask the Group's pieces in `refuse_regroup` before the step, since `ungroup_tracks(Reroute)`
   deletes inside `as_one_undo_step`; undo and redo of a routing step is D6's.
 
@@ -4250,5 +4248,24 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   `Err` makes the name field overwrite the holder's text. `refuse_owner_edit` asks the MIDI clip
   of a `LaneOwner::MidiLane`. `open_editor` asks `editor_piece`, and `close_held_editors` runs
   where `others` is rebuilt (`take_listed_pieces`, `reread_others`).
-- **Not yet:** deleting a clip placed on a Lane another holds (C9); undo and redo (D6); the
-  plugin windows (C7).
+- **Not yet:** deleting a clip placed on a Lane another holds (C9); undo and redo (D6).
+
+### C7: a plugin window and the last writers of a held Sound or the Master (`plans/20261214.C6.EditGate.md`)
+
+- **For:** the plugin window of a held Sound (its instrument, a track effect) or of a held
+  Master effect does not open (the holder's text in the Status bar), and an open one closes
+  when the piece becomes held, pinned too; with the window shut, panels, presets, the Groovebox,
+  window file drops and a plugin's own GUI cannot write. Four writers that need no window are
+  refused as well: a linked hardware knob (nothing moves, no undo step, no take), a sample
+  loaded onto a Sampler track (it renames the track), a new sidechain or MIDI pick that would
+  add a route from a held source, and the rename of a sample file or folder a held Sound or
+  Clip points at (before the file moves). A Bus window and the online libraries are never
+  closed by a hold.
+- **How:** `editor_piece` also answers an instrument window (the Sound) and an effect window
+  (the Sound of the track holding the slot, or the Master); `close_window` is the one place a
+  window closes, for `close_editors_except` and `close_held_editors`, which now says why through
+  `refuse_if_held`. `ParameterOwner::piece` maps a parameter to its piece; `apply_linked_cc`
+  skips a held target. `refuse_instrument_swap` (Sound and Lane) serves `change_instrument_busy`
+  and `load_wav_as_sampler`; `refuse_held_sample_move` serves both renames.
+- **Not yet:** undo and redo (D6); deleting a track (C9); automation playback (not an edit) and a
+  plugin changing its own parameters with its window closed are left alone.
