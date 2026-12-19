@@ -337,8 +337,10 @@ fn cycle_sample(wave: BasicWave, p: f64, dt: f64, s: &ShapeParams) -> f64 {
             v
         }
         BasicWave::Block => {
-            // Capped at the middle so the clamp's bounds never cross, whatever `dt`.
-            let edge = (2.0 * dt).clamp(0.05, 0.5);
+            // Capped at the middle so the clamp's bounds never cross, whatever `dt`. Not
+            // `clamp`: a NaN `dt` must not become a NaN bound (`max` and `min` drop it).
+            #[allow(clippy::manual_clamp)]
+            let edge = (2.0 * dt).max(0.05).min(0.5);
             let w = s.pulse_width.clamp(edge, 1.0 - edge);
             let mut v = if p < w { 1.0 } else { -1.0 };
             v += poly_blep(p, dt);
@@ -349,7 +351,8 @@ fn cycle_sample(wave: BasicWave, p: f64, dt: f64, s: &ShapeParams) -> f64 {
         BasicWave::SawBlock => {
             const RISE_END: f64 = SAW_BLOCK_RISE_END;
             let k = s.ramp_bend;
-            let latest = 1.0 - 2.0 * dt;
+            // `max` keeps the bounds ordered for any `dt`, a NaN one included.
+            let latest = (1.0 - 2.0 * dt).max(0.0);
             let end = s
                 .pulse_width
                 .clamp((RISE_END + 2.0 * dt).min(latest), latest);

@@ -296,11 +296,11 @@ fn every_waveform_stays_finite_for_any_phase_step_up_to_twice_the_sample_rate() 
     for wave in ALL_WAVES {
         for chaos in [0.0, 0.3, 1.0] {
             for seed in 0..4 {
-                for step in 1..=40 {
-                    let hz = FS * 0.05 * f64::from(step);
+                // A NaN step only has to not panic.
+                for hz in (1..=40).map(|s| FS * 0.05 * f64::from(s)).chain([f64::NAN]) {
                     let (l, r) = render(wave, chaos, hz, 64, seed);
                     assert!(
-                        l.iter().chain(&r).all(|x| x.is_finite()),
+                        hz.is_nan() || l.iter().chain(&r).all(|x| x.is_finite()),
                         "{wave:?} {chaos} {hz}"
                     );
                 }

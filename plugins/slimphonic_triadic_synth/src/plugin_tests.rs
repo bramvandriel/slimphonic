@@ -459,6 +459,28 @@ fn the_top_key_at_every_pitch_maximum_renders_finite_on_every_waveform() {
     }
 }
 
+/// Above the pitch ceiling (0.45 of the sample rate) a higher Step changes nothing: key 127 at
+/// Step +12 and +24 are both past it and render the same bits.
+#[test]
+fn a_pitch_above_the_ceiling_renders_as_the_ceiling() {
+    let render_step = |step: f64| {
+        let synth = new_synth();
+        let events = [
+            param(osc_level(1), 0.0),
+            param(osc_level(2), 0.0),
+            param(PARAM_FILTER_TYPE, 0.0),
+            param(osc_coarse(0), step),
+            TimedEvent::On(0, 127, 1.0),
+        ];
+        let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        synth.process_events(None, &mut l, &mut r, &EventList::new(&events));
+        l
+    };
+    let (twelve, twenty_four) = (render_step(12.0), render_step(24.0));
+    assert!(twelve.iter().any(|s| s.abs() > 0.001), "sounds");
+    assert_eq!(twelve, twenty_four);
+}
+
 /// A release and a param change mid-block render exactly as if the block
 /// had been split at their frames: the same audio, bit for bit.
 #[test]
