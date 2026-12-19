@@ -4214,7 +4214,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   adopting a session tempo), swing, declick, sections (add, remove, rename, colour, move or
   resize), and the tempo row (a new tempo clip, a move, trim, erase, point or curve edit, and
   Delete, Cut, Duplicate, paste, a set trim, the Rename key and the clip menu's Rename and
-  Remove on a selected tempo clip; renaming a track's clip waits for the Clip pieces).
+  Remove on a selected tempo clip).
   The meter dropdown, the swing knob, the declick checkbox and a tempo clip's editor are greyed
   with the text on hover; the tempo field itself is not (its menu holds per-machine entries, and
   its writers refuse); the loop range, grid, snap, count-in and follow mode stay free.
@@ -4237,7 +4237,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 - **For:** every edit of a library clip's content on a clip another installation holds is
   refused with `<host> holds this clip`: its colour, name (the rename popup does not open), points,
   sample tempo (halve, double, detect), deletion and, for the sorts, the order (refused whole while
-  any Clip piece is held). A piano roll or an automation editor of a held clip does not open, and
+  any Clip piece is held; the Clips tab's also while the Song is, when there are tempo clips). A piano roll or an automation editor of a held clip does not open, and
   an open one closes when the clip becomes held, pinned ones too. A tempo clip is Song data: its
   edits ask the Song and its editor still opens, greyed. A press on a Mixer endpoint needle
   never pulls a cable.
@@ -4245,8 +4245,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   clip) sits before the undo step in the library edits of `app_clips.rs`, `app_midi.rs`,
   `app_samples.rs` and `app_automation.rs` (one gate at the top of `apply_automation_point_edit`),
   in `erase_automation_point` and in `start_clip_rename`; a refused rename returns `Ok`, since an
-  `Err` makes the name field overwrite the holder's text. `refuse_owner_edit` asks the MIDI clip
-  of a `LaneOwner::MidiLane`. `open_editor` asks `editor_piece`, and `close_held_editors` runs
+  `Err` makes the name field overwrite the holder's text. `open_editor` asks `editor_piece`, and `close_held_editors` runs
   where `others` is rebuilt (`take_listed_pieces`, `reread_others`).
 - **Not yet:** deleting a clip placed on a Lane another holds (C9); undo and redo (D6).
 

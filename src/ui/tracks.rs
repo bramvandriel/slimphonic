@@ -1159,7 +1159,7 @@ impl SlimphonicApp {
     /// Browser's selected row while the Browser is active, otherwise the
     /// selected placement (its library clip), otherwise every selected
     /// track, otherwise the loop area (named into a section). A selected section comes right
-    /// after the Browser. Returns whether a rename opened.
+    /// after the Browser. Returns whether there was something to rename (a held clip's is refused).
     pub(crate) fn rename_selection(&mut self) -> bool {
         if self.browser_active {
             return self.rename_browser_selection();

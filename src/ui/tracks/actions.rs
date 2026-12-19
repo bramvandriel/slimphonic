@@ -891,13 +891,7 @@ impl SlimphonicApp {
         if pick.is_some() || menu_dismissed(ctx, area.response.rect) {
             self.dialogs.clip_menu = None;
         }
-        // A track clip's name is the library clip's, not the Lane's: only the tempo row asks.
-        let edits = match pick {
-            Some(ClipMenuPick::Remove) => true,
-            Some(ClipMenuPick::Rename) => matches!(menu.owner, LaneOwner::TempoRow),
-            _ => false,
-        };
-        if edits && self.refuse_owner_edit(&menu.owner) {
+        if matches!(pick, Some(ClipMenuPick::Remove)) && self.refuse_owner_edit(&menu.owner) {
             return;
         }
         match pick {

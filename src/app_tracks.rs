@@ -988,10 +988,9 @@ impl SlimphonicApp {
     /// frees it. (`WebInspector` is a placement key only: nothing to open.)
     pub(crate) fn open_editor(&mut self, which: EditorWindow) {
         // A held piece's window does not open, and the open one stays as it is.
-        if let Some(piece) = self.editor_piece(which) {
-            if self.refuse_if_held(piece) {
-                return;
-            }
+        let piece = self.editor_piece(which);
+        if piece.is_some_and(|piece| self.refuse_if_held(piece)) {
+            return;
         }
         if let Some(notice) = self.frozen_editor_notice(which) {
             // A frozen track's plugin is not edited: a notice takes its place.

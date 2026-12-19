@@ -142,9 +142,7 @@ impl SlimphonicApp {
         match owner {
             LaneOwner::Track(idx) => self.refuse_lane_edit(*idx),
             LaneOwner::TempoRow => self.refuse_if_held(PieceName::Song),
-            LaneOwner::MidiLane { midi_clip_id, .. } => {
-                self.refuse_clip_edit(crate::ClipRef::Midi(*midi_clip_id))
-            }
+            LaneOwner::MidiLane { .. } => false,
         }
     }
 

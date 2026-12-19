@@ -372,7 +372,6 @@ impl SlimphonicApp {
 
     /// Renames a library sample as one undo-able action.
     pub(crate) fn rename_sample_clip(&mut self, sample_id: u64, desired: &str) -> Result<(), ()> {
-        // `Ok`: an `Err` would make the name field show its "not a clip name" text.
         if self.refuse_clip_edit(ClipRef::Sample(sample_id)) {
             return Ok(());
         }

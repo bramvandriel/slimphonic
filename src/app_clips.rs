@@ -750,7 +750,11 @@ impl SlimphonicApp {
         {
             return;
         }
-        if self.refuse_if_any_clip_held() {
+        // The tempo clips are sorted with the others, and their order is the Song's.
+        let tempo_clips = self.automation_library.iter().any(|c| c.is_tempo());
+        if self.refuse_if_any_clip_held()
+            || (tempo_clips && self.refuse_if_held(crate::project::pieces::PieceName::Song))
+        {
             return;
         }
         self.push_app_undo();

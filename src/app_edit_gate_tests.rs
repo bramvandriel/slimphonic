@@ -316,6 +316,7 @@ fn song_state(app: &SlimphonicApp) -> String {
             &app.sections.list,
             (clips, points),
             app.undo.undo_stack.len(),
+            app.renames.clip_rename.target(),
         )
     )
 }
@@ -343,7 +344,7 @@ type SongRow = (&'static str, fn(&mut SlimphonicApp));
 #[test]
 fn the_song_another_holds_refuses_its_edits() {
     crate::settings::with_temp_config_home(|| {
-        let rows: [SongRow; 11] = [
+        let rows: [SongRow; 12] = [
             ("the key", |app| {
                 let layout = app.keyboard_layout();
                 let root = (layout.root + 1) % 12;
@@ -386,6 +387,11 @@ fn the_song_another_holds_refuses_its_edits() {
             ("a selected tempo clip duplicated", |app| {
                 select_tempo_clip(app);
                 app.duplicate_selected_clip();
+            }),
+            ("a selected tempo clip renamed", |app| {
+                select_tempo_clip(app);
+                (app.browser_active, app.sections.selected) = (false, None);
+                app.rename_selection();
             }),
         ];
         for (what, edit) in rows {
@@ -549,6 +555,7 @@ struct World {
     sample: u64,
     sample2: u64,
     auto: u64,
+    tempo: u64,
 }
 
 fn clip_world(dir: &TestDir) -> (SlimphonicApp, World) {
@@ -558,13 +565,15 @@ fn clip_world(dir: &TestDir) -> (SlimphonicApp, World) {
     app.create_sample_instance(lanes.sample, &wav, 4.0);
     // Clips still empty are discarded when their editor closes.
     app.midi_library[0].discard_if_closed_empty = false;
-    app.create_midi_clip(None);
-    app.midi_library[1].discard_if_closed_empty = false;
+    app.create_kept_midi_clip(None);
     let auto = app.create_automation_clip(4.0);
     app.automation_library[0].discard_if_closed_untouched = None;
     for (time, value) in [(1.0, 0.2), (2.0, 0.4), (3.0, 0.6)] {
         app.insert_automation_point(auto, time, value);
     }
+    app.add_tempo_clip_at(0.0);
+    let tempo = app.automation_library[1].id;
+    app.automation_library[1].discard_if_closed_untouched = None;
     app.close_editor();
     // Out of order for the sorts, one letter group for the group rename.
     app.midi_library[0].name = "b".into();
@@ -581,6 +590,7 @@ fn clip_world(dir: &TestDir) -> (SlimphonicApp, World) {
             sample,
             sample2,
             auto,
+            tempo,
         },
     )
 }
@@ -615,29 +625,52 @@ fn a_clip_another_holds_refuses_its_edits() {
         let sample = |w: &World| ClipRef::Sample(w.sample);
         let sample2 = |w: &World| ClipRef::Sample(w.sample2);
         let auto = |w: &World| ClipRef::Automation(w.auto);
+        let tempo = |w: &World| ClipRef::Automation(w.tempo);
         // A refusal is `Ok`: an `Err` would overwrite the holder's text in the name field.
         fn ok(renamed: Result<(), ()>) {
             assert!(renamed.is_ok());
         }
-        #[rustfmt::skip]
-        let rows: [ClipRow; 15] = [
+        let rows: [ClipRow; 16] = [
             ("a colour", sample, |a, w| {
                 a.set_clip_color(ClipRef::Sample(w.sample), Some(egui::Color32::RED))
             }),
             ("the sample sort", midi, |a, _| a.sort_sample_library()),
             ("the clip sort", auto, |a, _| a.sort_clip_libraries()),
-            ("a MIDI rename", midi, |a, w| ok(a.rename_midi_clip(w.midi, "z"))),
-            ("a sample rename", sample, |a, w| ok(a.rename_sample_clip(w.sample, "z"))),
-            ("an automation rename", auto, |a, w| ok(a.rename_automation_clip(w.auto, "z"))),
-            ("a group rename", sample2, |a, _| ok(a.rename_sample_group("Take 01", "B 02"))),
+            ("the clip sort under a held Song", tempo, |a, _| {
+                a.sort_clip_libraries()
+            }),
+            ("a MIDI rename", midi, |a, w| {
+                ok(a.rename_midi_clip(w.midi, "z"))
+            }),
+            ("a sample rename", sample, |a, w| {
+                ok(a.rename_sample_clip(w.sample, "z"))
+            }),
+            ("an automation rename", auto, |a, w| {
+                ok(a.rename_automation_clip(w.auto, "z"))
+            }),
+            ("a group rename", sample2, |a, _| {
+                ok(a.rename_sample_group("Take 01", "B 02"))
+            }),
             ("a MIDI delete", midi, |a, w| a.delete_midi_clip(w.midi)),
-            ("a sample delete", sample, |a, w| a.delete_sample_clip(w.sample)),
-            ("an automation delete", auto, |a, w| a.delete_automation_clip(w.auto)),
-            ("halve tempo", sample, |a, w| a.scale_sample_tempo(w.sample, 0.5)),
-            ("detect tempo", sample, |a, w| a.detect_sample_tempo(w.sample)),
+            ("a sample delete", sample, |a, w| {
+                a.delete_sample_clip(w.sample)
+            }),
+            ("an automation delete", auto, |a, w| {
+                a.delete_automation_clip(w.auto)
+            }),
+            ("halve tempo", sample, |a, w| {
+                a.scale_sample_tempo(w.sample, 0.5)
+            }),
+            ("detect tempo", sample, |a, w| {
+                a.detect_sample_tempo(w.sample)
+            }),
             ("a point inserted", auto, |a, w| {
                 let (clip_id, time_beats, value) = (w.auto, 0.5, 0.9);
-                let edit = AutomationPointEdit::Insert { clip_id, time_beats, value };
+                let edit = AutomationPointEdit::Insert {
+                    clip_id,
+                    time_beats,
+                    value,
+                };
                 a.apply_automation_point_edit(edit);
             }),
             ("a point erased", auto, |a, w| {
