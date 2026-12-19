@@ -18,7 +18,8 @@ def verdict(cmd):
     for pattern, why in [
         (word + r"sed\s+(?:[^|;&]*\s)?(?:-[A-Za-z]*i|--in-place)", "sed -i edits files in place"),
         (word + r"perl\s+(?:[^|;&]*\s)?-[A-Za-z]*[ie]", "perl -i / -e edits or scripts"),
-        (word + r"(?:python3?|ruby|node)\s+(?:-c|-e|-)(?:\s|$)", "an inline script can write files"),
+        (word + r"(?:python[\d.]*|ruby|node)\s+(?:-\S+\s+)*(?:-[A-Za-z]*[ce]|-)(?:\s|$)",
+         "an inline script can write files"),
         (r"(?:^|[|;&(])\s*tee(?:\s|$)", "tee writes to files"),
     ]:
         if re.search(pattern, unquoted):

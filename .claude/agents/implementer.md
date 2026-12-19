@@ -136,8 +136,8 @@ A shell left waiting on a build that never returned kept one unit silent for eig
 2026-11-24: nothing reports a hung agent, so the queue simply stops.
 
 - Every cargo and ritual command runs in the FOREGROUND, with an explicit timeout (600000 ms
-  for the ritual and for a cold build), and with its output redirected to a file you read
-  afterwards. Never `&`, never `nohup`, never a second shell that waits for the first
+  for the ritual and for a cold build), its output cut to what you need by a pipe (the hook
+  refuses a redirect into a file): `2>&1 | grep -E '^ritual|test result|FAILED|panicked|^error'`. Never `&`, never `nohup`, never a second shell that waits for the first
   (`wait`, `tail --pid`, `until`/`while` loops, `sleep`, `pgrep` loops: a `pgrep -f` loop
   matches itself).
 - If the harness moves a command to the background, you are NOT done and you do not
