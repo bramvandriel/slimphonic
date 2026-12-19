@@ -422,7 +422,7 @@ impl ClipInstanceCopy {
     }
 
     /// Moves the copy's placement `by` beats later.
-    fn shift_start(&mut self, by: f32) {
+    pub(crate) fn shift_start(&mut self, by: f32) {
         self.as_placed_mut().placement_mut().start_beat += by;
     }
 

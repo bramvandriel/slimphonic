@@ -622,9 +622,9 @@ fn hold_drag(app: &mut SlimphonicApp, ctx: &egui::Context, from: egui::Pos2, to:
     }
 }
 
-/// The landing shadows drawn inside `lane` this frame.
-fn shadows_in(shapes: &[egui::Shape], lane: egui::Rect) -> usize {
-    let fill = theme::palette().midi_clip_fill.gamma_multiply(0.55);
+/// The clip boxes of colour `color` drawn inside `lane` this frame.
+fn shadows_in(shapes: &[egui::Shape], lane: egui::Rect, color: egui::Color32) -> usize {
+    let fill = color.gamma_multiply(0.35);
     shapes
         .iter()
         .filter(|s| {
@@ -657,16 +657,24 @@ fn a_set_drag_started_on_a_track_moves_its_row_members_too() {
 }
 
 #[test]
-fn a_set_drag_shows_shadows_on_the_row_and_the_tracks() {
+fn a_set_drag_shows_its_clips_on_the_row_and_the_tracks() {
     let (mut app, ctx, track) = row_and_track_clips(4.0);
+    let (accent, own) = (
+        theme::palette().daw_accent,
+        header::track_color(&app.tracks[track]),
+    );
     box_both(&mut app, &ctx, track);
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let from = track_clip_point(&app, &probe, track, 6.0) + OFF_CURVE;
     let to = row_clip_point(&app, &probe, 10.0);
     hold_drag(&mut app, &ctx, from, to);
     let drawn = shapes(&mut app, &ctx);
-    assert_eq!(shadows_in(&drawn, lane_of(&probe)), 1, "on the row");
-    assert_eq!(shadows_in(&drawn, probe.rows[track].1), 1, "on the track");
+    assert_eq!(shadows_in(&drawn, lane_of(&probe), accent), 1, "on the row");
+    assert_eq!(
+        shadows_in(&drawn, probe.rows[track].1, own),
+        1,
+        "on the track"
+    );
     // The same from the row.
     frame(
         &mut app,
@@ -684,8 +692,12 @@ fn a_set_drag_shows_shadows_on_the_row_and_the_tracks() {
     let to = track_clip_point(&app, &probe, track, 10.0) + OFF_CURVE;
     hold_drag(&mut app, &ctx, from, to);
     let drawn = shapes(&mut app, &ctx);
-    assert_eq!(shadows_in(&drawn, lane_of(&probe)), 1, "on the row");
-    assert_eq!(shadows_in(&drawn, probe.rows[track].1), 1, "on the track");
+    assert_eq!(shadows_in(&drawn, lane_of(&probe), accent), 1, "on the row");
+    assert_eq!(
+        shadows_in(&drawn, probe.rows[track].1, own),
+        1,
+        "on the track"
+    );
 }
 
 #[test]

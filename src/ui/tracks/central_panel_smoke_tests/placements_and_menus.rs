@@ -984,3 +984,98 @@ fn every_track_kind_survives_a_hover_and_click_sweep() {
     assert!(app.loaded_clip.is_some(), "no click landed on a clip");
     let _ = std::fs::remove_file(path);
 }
+
+/// While a clip is dragged its contents are drawn where it will land, and none at its old place.
+#[test]
+fn a_dragged_clip_shows_its_contents_where_it_will_land() {
+    let (mut app, path) = populated_app();
+    let _ = std::fs::remove_file(path);
+    let ctx = crate::fonts::context();
+    app.midi_library[0].notes.push(crate::midi_clip::MidiNote {
+        id: 1,
+        note: 60,
+        start_beat: 0.0,
+        length_beats: 1.0,
+        velocity: 100,
+        release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+        expressions: Vec::new(),
+    });
+    app.sample_library[0].natural_length_secs = 1.0;
+    app.sample_library[0].overview = Some(crate::waveform_overview::WaveformOverview {
+        channels: 2,
+        buckets_per_second: 100.0,
+        buckets: vec![[-1.0, 1.0, -1.0, 1.0]; 100],
+    });
+    let sample = crate::app_clips::ClipColor::color(&app.sample_library[0]);
+    let wave = crate::name_color::lighten_toward_white(sample, 0.55);
+    let content = crate::ui::tracks::clip_content_color();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let view = view_of(&app);
+    let at = |row, beat| lane_point(&view, &probe, row, beat) + egui::vec2(0.0, 12.0);
+    let drawn = |app: &mut SlimphonicApp, colour, row: usize, beats: (f32, f32)| {
+        let lane = probe.rows[row].1;
+        let area = egui::Rect::from_x_y_ranges(
+            view.beat_to_x(lane, beats.0)..=view.beat_to_x(lane, beats.1),
+            lane.y_range(),
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            app.draw_central_panel(ui);
+        });
+        flat_shapes(&output.shapes)
+            .iter()
+            .filter(|s| area.contains(s.visual_bounding_rect().center()))
+            .filter(|s| match s {
+                egui::Shape::Rect(r) => r.fill == colour,
+                egui::Shape::Path(p) => p.stroke.color == egui::epaint::ColorMode::Solid(colour),
+                _ => false,
+            })
+            .count()
+    };
+    // Kind, press (row, beat), landing row, the colour of what shows its content.
+    for (kind, (row, beat), to_row, colour) in [
+        ("midi", (0, 1.0), 1, content),
+        ("sample", (2, 1.5), 3, wave),
+        ("automation", (4, 1.0), 4, content),
+    ] {
+        let before = drawn(&mut app, colour, row, (0.0, 4.0));
+        assert!(before > 0, "{kind}: the placed clip shows its contents");
+        let press = egui::Event::PointerButton {
+            pos: at(row, beat),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(at(row, beat)), press],
+        );
+        for step in 1..=10 {
+            let pos = at(row, beat) + (at(to_row, 12.0) - at(row, beat)) * (step as f32 / 10.0);
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        }
+        assert_eq!(
+            drawn(&mut app, colour, row, (0.0, 4.0)),
+            0,
+            "{kind}: old place"
+        );
+        assert!(
+            drawn(&mut app, colour, to_row, (9.0, 17.0)) > 0,
+            "{kind}: landing"
+        );
+        let release = egui::Event::PointerButton {
+            pos: at(to_row, 12.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![release]);
+        frame(&mut app, &ctx, Vec::new());
+        app.undo();
+    }
+}

@@ -184,10 +184,26 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
         lane_painter.rect_filled(lane, 2.0, pane.gamma_multiply(0.6));
     }
     if let Some((_, delta)) = v.set_drag {
-        for inst in v.instances.iter().filter(|i| row_members.contains(&i.id)) {
-            let len = inst.effective_length(v.library);
-            row::draw_landing_preview(ui, v.view, lane, inst.start_beat + delta, len);
-        }
+        let moved: Vec<_> = (v.instances.iter())
+            .filter(|i| row_members.contains(&i.id))
+            .map(|i| {
+                let mut moved = i.clone();
+                moved.start_beat += delta;
+                moved
+            })
+            .collect();
+        draw_automation_instances(
+            &lane_painter,
+            v.view,
+            lane,
+            &moved,
+            v.library,
+            None,
+            crate::theme::palette().daw_accent,
+            clip_content_color(),
+            show_content,
+            None,
+        );
     }
     draw_section_lines(&lane_painter, lane, v.view, v.overlays.sections);
     draw_playhead(&lane_painter, lane, v.playhead_beats, v.view, v.playing);

@@ -814,8 +814,11 @@ empty-lane click and fires nothing else (the 6-8 px dead zone selects
 nothing); a box never starts a track reorder and never selects tracks.
 Dragging a clip of a set of two or more draws `RowCtx::set_drag`
 (the `SetDragPlan` and the frame's delta, computed once at pane level): every
-member is hidden on its row and its shadow drawn at `start + delta`, every
-lane is a drop target and the cursor-row preview is suppressed. Trimming an edge of a selected clip moves
+member is hidden on its row and drawn as a placed clip at `start + delta` on its own lane
+(`draw_landed_copy`, or `draw_automation_instances` on the tempo row), every
+lane is a drop target and the cursor-row preview is suppressed. A single dragged placement is
+drawn the same way where it will land (`RowCtx::dragging_copy`); only something not placed yet
+(a Browser clip, a new generator) still shows `draw_landing_preview`'s empty box. Trimming an edge of a selected clip moves
 the same edge of every selected clip by the trimmed clip's snapped travel, each clamped by its own
 limits, one undo step (`SlimphonicApp::trim_clips`, any kind, any track). A sample clip's right edge
 never passes the end of its audio (`InstanceDragState::max_length`, from `SampleClipInstance::audio_end_length`,

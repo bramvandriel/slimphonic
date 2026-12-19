@@ -39,10 +39,11 @@ use super::timeline::{
 };
 use super::widgets::{daw_toggle_button, picker_popup, InlineRename, RenameEvent};
 use super::window_placement::EditorWindow;
-use crate::app_clips::{ClipColor, ClipLibraries, SelectionOwner};
+use crate::app_clips::{ClipColor, ClipInstanceCopy, ClipLibraries, SelectionOwner};
 use crate::app_freeze::FreezeAction;
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{InstanceDragKind, InstanceDragState, PlacedClip};
+use crate::lane_owner::LaneOwner;
 use crate::texts;
 use crate::time_signature::TimeSignature;
 use crate::track_layout::{HeightState, HeightStep};
@@ -413,21 +414,34 @@ impl SlimphonicApp {
                 let held = |p| self.save.locks.others.contains_key(&p);
                 (plan.members).retain(|m| !self.owner_piece(&m.0).is_some_and(held));
             }
-            // The dragged instance's length, looked up before the row loop so
-            // every row can draw an accurate landing preview.
-            let dragging_clip_len: Option<f32> = match &self.dragging {
-                // The set's shadows replace the single landing preview.
-                _ if set_drag_plan.is_some() => None,
+            // The dragged placement, drawn at its landing spot (a set's members draw their
+            // own); its length also snaps the move.
+            let dragging_copy = match &self.dragging {
                 Some(DragPayload::Instance {
-                    kind: ClipKind::Midi,
+                    kind,
                     source,
                     instance_id,
                     ..
-                }) => source
-                    .track_idx()
-                    .and_then(|i| self.tracks.get(i))
-                    .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
-                    .map(|inst| inst.effective_length(&self.midi_library, beats_per_bar_val)),
+                }) if set_drag_plan.is_none() => match source {
+                    LaneOwner::Track(i) => self
+                        .tracks
+                        .get(*i)
+                        .and_then(|t| t.clip_instance_copy(*kind, *instance_id)),
+                    _ => self
+                        .automation_instances_of(source)
+                        .and_then(|list| list.iter().find(|inst| inst.id == *instance_id))
+                        .map(|inst| ClipInstanceCopy::Automation(inst.clone())),
+                },
+                _ => None,
+            };
+            // The length of what is dragged, looked up before the row loop so every row
+            // can place its landing.
+            let dragging_clip_len: Option<f32> = match &self.dragging {
+                // The set's members replace the single landing.
+                _ if set_drag_plan.is_some() => None,
+                Some(DragPayload::Instance { .. }) => {
+                    dragging_copy.as_ref().map(|c| c.drawn_length(&libs))
+                }
                 Some(DragPayload::MidiFromLibrary(midi_id)) => self
                     .midi_library
                     .iter()
@@ -436,29 +450,6 @@ impl SlimphonicApp {
                 Some(DragPayload::NewGenerator(kind)) => Some(
                     crate::midi_clip::template_length_beats(*kind, self.time_sig()),
                 ),
-                Some(DragPayload::Instance {
-                    kind: ClipKind::Sample,
-                    source,
-                    instance_id,
-                    ..
-                }) => source
-                    .track_idx()
-                    .and_then(|i| self.tracks.get(i))
-                    .and_then(|c| {
-                        c.sample_instances
-                            .iter()
-                            .find(|inst| inst.id == *instance_id)
-                    })
-                    .map(|inst| inst.length_beats(&self.sample_library, &self.played_map())),
-                Some(DragPayload::Instance {
-                    kind: ClipKind::Automation,
-                    source,
-                    instance_id,
-                    ..
-                }) => self
-                    .automation_instances_of(source)
-                    .and_then(|list| list.iter().find(|inst| inst.id == *instance_id))
-                    .map(|inst| inst.effective_length(&self.automation_library)),
                 Some(DragPayload::AutomationFromLibrary(clip_id)) => self
                     .automation_library
                     .iter()
@@ -560,6 +551,7 @@ impl SlimphonicApp {
                 pointer_released,
                 header_split_x: lanes_left,
                 dragging_clip_len,
+                dragging_copy: dragging_copy.as_ref(),
                 dragging_grab_offset_beats,
                 dragging_is_move,
                 set_drag: set_drag_plan.as_ref().map(|plan| {

@@ -130,6 +130,8 @@ pub(super) struct RowCtx<'a> {
     pub header_split_x: f32,
     /// The dragged clip's length and grab offset, for the landing preview.
     pub dragging_clip_len: Option<f32>,
+    /// The dragged placement itself, drawn where it will land.
+    pub dragging_copy: Option<&'a crate::app_clips::ClipInstanceCopy>,
     pub dragging_grab_offset_beats: f32,
     /// Whether the drag moves an existing placement (nearest-line snap)
     /// rather than placing a new one (left-biased).
@@ -844,8 +846,8 @@ fn draw_lane_contents(
     // The shadows and the take are the lane's, not a row's.
     if let Some((_, delta)) = row.set_drag.filter(|_| !on_row) {
         for (kind, id) in &set_members {
-            if let Some((start, len)) = row.libs.span(track, *kind, *id) {
-                draw_landing_preview(ui, row.view, lane_rect, start + delta, len);
+            if let Some(copy) = track.clip_instance_copy(*kind, *id) {
+                draw_landed_copy(ui, row, track, lane_rect, &copy, copy.start_beat() + delta);
             }
         }
     }
@@ -1044,6 +1046,78 @@ fn draw_groovebox_ghost(
     );
 }
 
+/// A dragged placement drawn as a placed clip, moved to `start`, in the colour and height rule
+/// of the lane it lands on (the caches a placed clip draws from, nothing decoded here).
+fn draw_landed_copy(
+    ui: &egui::Ui,
+    row: &RowCtx<'_>,
+    track: &Track,
+    lane_rect: egui::Rect,
+    copy: &crate::app_clips::ClipInstanceCopy,
+    start: f32,
+) {
+    use crate::app_clips::ClipInstanceCopy as C;
+    let mut moved = copy.clone();
+    moved.shift_start(start - copy.start_beat());
+    let painter = ui.painter().with_clip_rect(lane_rect);
+    let color = track_color(track);
+    let show_content =
+        crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config);
+    match &moved {
+        C::Midi(inst) => super::lane_draw::draw_midi_instance(
+            &painter,
+            row.view,
+            lane_rect,
+            inst,
+            row.libs.midi,
+            row.beats_per_bar,
+            color,
+            show_content,
+        ),
+        C::Sample(inst) => {
+            let one = std::slice::from_ref(inst);
+            let resolved = crate::clip_mix::resolve_track(
+                one,
+                row.libs.sample,
+                &row.libs.map,
+                row.mix_rate,
+                row.declick_clip_edges,
+            );
+            let clips = super::lane_draw::SampleClips {
+                instances: one,
+                library: row.libs.sample,
+                map: &row.libs.map,
+                resolved: &resolved,
+                silent: &[],
+                fade_handles: &FadeHandles::default(),
+                selected: &[],
+                track_bg_color: color,
+                show_content,
+                provisional: row.provisional_clips,
+                renders: row.clip_renders,
+                mix_rate: row.mix_rate,
+                waiting: &[],
+                pointer_pos: None,
+                on_row: false,
+            };
+            super::lane_draw::draw_sample_clips(&painter, lane_rect, row.view, &clips);
+        }
+        C::Automation(inst) => draw_automation_instances(
+            &painter,
+            row.view,
+            lane_rect,
+            std::slice::from_ref(inst),
+            row.libs.automation,
+            None,
+            color,
+            clip_content_color(),
+            show_content,
+            Some(&row.libs.map),
+        ),
+    }
+}
+
+/// The box of something not placed yet (a Browser clip, a new generator).
 pub(super) fn draw_landing_preview(
     ui: &egui::Ui,
     view: TimelineView,
@@ -1156,7 +1230,10 @@ pub(super) fn draw_row_drop_targets(
                         row.effective_snap,
                     )
                 };
-                draw_landing_preview(ui, row.view, lane_rect, snapped, len);
+                match row.dragging_copy {
+                    Some(copy) => draw_landed_copy(ui, row, track, lane_rect, copy, snapped),
+                    None => draw_landing_preview(ui, row.view, lane_rect, snapped, len),
+                }
             }
         }
         Some(RowDropTarget::WholeRow) => {
