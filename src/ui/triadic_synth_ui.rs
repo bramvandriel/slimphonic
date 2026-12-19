@@ -47,11 +47,37 @@ use chaos_osc::waveform::{self, OscWave};
 use scope::{StaticTrace, STATIC_POINTS};
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
-const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
-/// The comb buttons after them, each cycling off, once, twice. Filter
-/// Type's values as the plugin's `params.rs` has them: 4 C1, 5 C1 twice,
-/// 6 C2, 7 C2 twice (`the_comb_buttons_follow_the_plugin`).
-const COMB_PILLS: [(&str, CycleValues, &str); 2] = [
+/// The filter buttons after Off, each cycling off, once, twice. Filter
+/// Type's values as the plugin's `params.rs` has them: 1 LP, 2 HP, 3 BP,
+/// 4 C1, 6 C2, each twice at 8, 9, 10, 5, 7 (`the_filter_buttons_follow_the_plugin`).
+const FILTER_PILLS: [(&str, CycleValues, &str); 5] = [
+    (
+        "LP",
+        CycleValues {
+            off: 0,
+            once: 1,
+            twice: 8,
+        },
+        "triadic.filter.low_pass",
+    ),
+    (
+        "HP",
+        CycleValues {
+            off: 0,
+            once: 2,
+            twice: 9,
+        },
+        "triadic.filter.high_pass",
+    ),
+    (
+        "BP",
+        CycleValues {
+            off: 0,
+            once: 3,
+            twice: 10,
+        },
+        "triadic.filter.band_pass",
+    ),
     (
         "C1",
         CycleValues {
@@ -975,16 +1001,16 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 /// The Filter pane's LFO row: the one global LFO on pitch, filter and amp.
 pub(super) const FILTER_LFO_TITLE: &str = "Filter LFO";
 
-/// The filter's type buttons: Off/LP/HP/BP, then the combs, each cycling
-/// off, once, twice.
+/// The filter's type buttons: Off, then LP, HP, BP and the combs, each
+/// cycling off, once, twice.
 fn filter_type_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     let Some(ty) = find(c, "Filter Type") else {
         return;
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
-        control_pills(ui, ty, &indexed_pills(&FILTER_TYPE_LABELS), PILL_WIDTH);
-        for (label, values, hover) in COMB_PILLS {
+        control_pills(ui, ty, &indexed_pills(&["Off"]), PILL_WIDTH);
+        for (label, values, hover) in FILTER_PILLS {
             control_cycle_pill(ui, ty, [label; 3], values, PILL_WIDTH)
                 .on_hover_text(texts::text(hover));
         }

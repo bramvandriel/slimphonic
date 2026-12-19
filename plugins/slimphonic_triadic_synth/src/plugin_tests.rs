@@ -148,7 +148,7 @@ fn every_choice_shows_a_name_not_a_number() {
         lfo::OscTarget::UNISON_ROW.len()
     );
     assert_eq!(LFO_SHAPE_LABELS.len(), lfo::LfoShape::OSC_ROW.len());
-    assert_eq!(FILTER_TYPE_LABELS.len(), FILTER_C2_TWICE as usize + 1);
+    assert_eq!(FILTER_TYPE_LABELS.len(), FILTER_BP_TWICE as usize + 1);
 
     // Every stepped parameter but the plain counts and semitones is a choice with a word per
     // value, and no word is a number.

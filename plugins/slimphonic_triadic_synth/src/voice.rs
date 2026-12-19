@@ -131,6 +131,10 @@ pub(crate) struct Voice {
     pub(crate) pitch_fade: CutoffFade,
     /// Left, right: the LP/HP/BP filter, and a comb's low-pass after it.
     pub(crate) filter: [dsp::Svf; 2],
+    /// The second stage of LP/HP/BP twice, and how much of it is heard (0..1,
+    /// slewed over `TWICE_SLEW_SECS`); at 0 it is not run.
+    pub(crate) filter2: [dsp::Svf; 2],
+    pub(crate) filter_twice: f64,
     /// The filter this voice runs. It follows Filter Type at once between
     /// Off, LP, HP and BP; a switch to or from a comb waits for `filter_gate`
     /// to close (`render::Voice::step_filter_gate`).
@@ -645,6 +649,8 @@ impl AudioState {
             }
         }
         voice.filter = Default::default();
+        voice.filter2 = Default::default();
+        voice.filter_twice = f64::from(matches!(filter_mode, FilterMode::Svf(_, true)));
         voice.drive_adaa = Default::default();
         voice.noise = Default::default();
         voice.mod_noise = Default::default();

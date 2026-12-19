@@ -85,6 +85,7 @@ pub struct Svf {
 /// steps.
 #[derive(Clone, Copy)]
 pub struct SvfCoefs {
+    g: f64,
     k: f64,
     a1: f64,
     a2: f64,
@@ -99,11 +100,21 @@ impl SvfCoefs {
     /// From the damping k = 1/q itself, which Filter Chaos may take to
     /// zero and below (`filter_chaos::FilterChaos::k`).
     pub fn with_damping(cutoff_hz: f64, k: f64, sample_rate: f64) -> Self {
-        let g = (PI * cutoff_hz / sample_rate).tan();
+        Self::from_g((PI * cutoff_hz / sample_rate).tan(), k)
+    }
+
+    fn from_g(g: f64, k: f64) -> Self {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
-        Self { k, a1, a2, a3 }
+        Self { g, k, a1, a2, a3 }
+    }
+
+    /// The second stage of a "twice" filter: the same cutoff (the `tan` is
+    /// shared), a fixed Q of 1/sqrt(2) whatever Resonance and Filter Chaos
+    /// do to the first.
+    pub fn second_stage(&self) -> Self {
+        Self::from_g(self.g, std::f64::consts::SQRT_2)
     }
 }
 
@@ -122,12 +133,23 @@ impl Svf {
         out
     }
 
+    /// [`Self::process`] with `c` from [`SvfCoefs::second_stage`]; the band-pass,
+    /// which peaks at Q there, is scaled back to unity at the centre.
+    pub fn process_second(&mut self, filter_type: i32, input: f32, c: &SvfCoefs) -> f32 {
+        let out = self.process(filter_type, input, c);
+        if filter_type == FILTER_BP {
+            out * c.k as f32
+        } else {
+            out
+        }
+    }
+
     /// Filters one sample.
     pub fn process(&mut self, filter_type: i32, input: f32, c: &SvfCoefs) -> f32 {
         if filter_type == FILTER_OFF {
             return input;
         }
-        let SvfCoefs { k, a1, a2, a3 } = *c;
+        let SvfCoefs { k, a1, a2, a3, .. } = *c;
         let v0 = input as f64;
         let v1 = a1 * self.ic1eq + a2 * (v0 - self.ic2eq);
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * (v0 - self.ic2eq);

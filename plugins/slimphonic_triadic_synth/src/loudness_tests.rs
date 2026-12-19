@@ -65,7 +65,10 @@ fn assert_near_off(source: &[TimedEvent], what: &str, names: &[&str], tolerance:
 }
 
 /// The SVF's typical settings and every comb setting.
-const TYPICAL: [&str; 15] = [
+const TYPICAL: [&str; 18] = [
+    "LPx2 R50",
+    "HPx2 R50",
+    "BPx2 R50",
     "LP  R0",
     "LP  R50",
     "LP  R90",
@@ -91,15 +94,17 @@ fn every_filter_type_on_a_saw_is_near_off() {
 }
 
 /// On a chaos generator with harmonics up into the kHz range (Duffing at
-/// Freedom 0.5) the same, but for a resonant BP at 1 kHz, which a
-/// generator without much there loses (a saw and the noisier maps keep
-/// theirs; `loudness_diag`).
+/// Freedom 0.5) the same, but for a resonant BP at 1 kHz and an HP or BP
+/// twice (-2.8, -6.0 dB: the steeper slope takes more), which a generator
+/// without much there loses (a saw and the noisier maps keep theirs;
+/// `loudness_diag`). No makeup for twice: on a saw it is -0.8 (LP), -1.4
+/// (HP) and -1.6 dB (BP) from Off, inside the 2 dB.
 #[test]
 fn every_filter_type_on_a_chaos_generator_is_near_off() {
     let duffing = osc1(OscWave::Chaos(Kind::Duffing), 0.5);
     let names: Vec<&str> = TYPICAL
         .into_iter()
-        .filter(|n| !matches!(*n, "BP  R50" | "BP  R90"))
+        .filter(|n| !matches!(*n, "BP  R50" | "BP  R90" | "HPx2 R50" | "BPx2 R50"))
         .collect();
     assert_near_off(&duffing, "Duffing 0.5", &names, 2.0);
 }

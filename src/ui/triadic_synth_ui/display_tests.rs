@@ -1006,21 +1006,23 @@ fn the_comb_buttons_cycle_off_once_twice_and_light_up() {
     assert_eq!((c1_once, c2_off), (accent, unlit), "C1 takes over at once");
     let (c1_off, c2_off) = step(&mut h, lp, 1.0);
     assert_eq!((c1_off, c2_off), (unlit, unlit), "LP leaves both combs off");
+    // LP cycles like them: twice is 8, then off.
+    step(&mut h, lp, 8.0);
+    step(&mut h, lp, 0.0);
 }
 
-/// The comb buttons' values are the plugin's: Filter Type runs to 7 (C2
+/// The filter buttons' values are the plugin's: Filter Type runs to 10 (BP
 /// twice), and Filter Mix is there, 0-100 % at 100.
 #[test]
-fn the_comb_buttons_follow_the_plugin() {
+fn the_filter_buttons_follow_the_plugin() {
     let h = Harness::new();
     let ty = h.control("Filter Type");
-    let last = COMB_PILLS[COMB_PILLS.len() - 1].1.twice;
-    assert_eq!(ty.max(), last as f32);
-    let values: Vec<usize> = COMB_PILLS
+    let values: Vec<usize> = FILTER_PILLS
         .iter()
         .flat_map(|(_, v, _)| [v.once, v.twice])
         .collect();
-    assert_eq!(values, [4, 5, 6, 7]);
+    assert_eq!(values, [1, 8, 2, 9, 3, 10, 4, 5, 6, 7]);
+    assert_eq!(ty.max(), 10.0);
     let mix = h.control("Filter Mix");
     assert_eq!((mix.min(), mix.max(), mix.default()), (0.0, 100.0, 100.0));
 }

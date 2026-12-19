@@ -220,13 +220,16 @@ pub(crate) const FILTER_C1: i32 = 4;
 pub(crate) const FILTER_C1_TWICE: i32 = 5;
 pub(crate) const FILTER_C2: i32 = 6;
 pub(crate) const FILTER_C2_TWICE: i32 = 7;
+/// LP, HP and BP twice are 8-10 (the `dsp::FILTER_*` type plus 7): a second
+/// SVF stage behind the first.
+pub(crate) const FILTER_BP_TWICE: i32 = 10;
 
 /// What a Filter Type value selects.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum FilterMode {
     Off,
-    /// The SVF, by its `dsp::FILTER_*` type (LP, HP, BP).
-    Svf(i32),
+    /// The SVF, by its `dsp::FILTER_*` type (LP, HP, BP), once or twice.
+    Svf(i32, bool),
     Comb {
         kind: CombKind,
         twice: bool,
@@ -238,7 +241,8 @@ impl FilterMode {
     pub(crate) fn from_value(value: f64) -> Self {
         let comb = |kind, twice| FilterMode::Comb { kind, twice };
         match value as i32 {
-            t @ 1..=3 => FilterMode::Svf(t),
+            t @ 1..=3 => FilterMode::Svf(t, false),
+            t @ 8..=FILTER_BP_TWICE => FilterMode::Svf(t - 7, true),
             FILTER_C1 => comb(CombKind::All, false),
             FILTER_C1_TWICE => comb(CombKind::All, true),
             FILTER_C2 => comb(CombKind::Odd, false),
@@ -251,7 +255,7 @@ impl FilterMode {
     pub(crate) fn kind(self) -> FilterKind {
         match self {
             FilterMode::Off => FilterKind::Off,
-            FilterMode::Svf(t) => FilterKind::Svf(t),
+            FilterMode::Svf(t, _) => FilterKind::Svf(t),
             FilterMode::Comb { kind, .. } => FilterKind::Comb(kind),
         }
     }
@@ -457,9 +461,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
 
 /// Mod type: none, frequency, amplitude or ring modulation.
 pub(crate) const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
-/// Filter Type's values 0..=7; the comb pills cycle off, once, twice.
-pub(crate) const FILTER_TYPE_LABELS: [&str; 8] =
-    ["Off", "LP", "HP", "BP", "C1", "C1 x2", "C2", "C2 x2"];
+/// Filter Type's values 0..=10; the filter pills cycle off, once, twice.
+pub(crate) const FILTER_TYPE_LABELS: [&str; 11] = [
+    "Off", "LP", "HP", "BP", "C1", "C1 x2", "C2", "C2 x2", "LP x2", "HP x2", "BP x2",
+];
 /// `VoiceMode`'s variants in order.
 pub(crate) const VOICE_MODE_LABELS: [&str; 3] = ["Poly", "Mono", "Legato"];
 /// `lfo::LfoShape::OSC_ROW`'s shapes in order.

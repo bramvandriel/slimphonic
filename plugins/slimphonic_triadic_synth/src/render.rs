@@ -59,6 +59,8 @@ const FILTER_SWITCH_SECS: f64 = 0.005;
 /// `FILTER_SWITCH_SECS` (2 ms) before it fades in: a resonant SVF whose
 /// type or Q just changed rings for about that long.
 const FILTER_SETTLE: f64 = 0.4;
+/// The second stage of LP/HP/BP twice joins or leaves over this.
+const TWICE_SLEW_SECS: f64 = 0.010;
 
 /// Everything only a param changes, once per block, for every voice.
 /// Unison voice k of n takes its detune and side from
@@ -88,6 +90,8 @@ pub(crate) struct BlockSettings {
     /// How far a switch to or from a comb moves `Voice::filter_gate` per
     /// sample.
     gate_step: f64,
+    /// How far `Voice::filter_twice` moves per sample.
+    twice_step: f64,
     /// The comb's pitch, as a ratio to the note: the first oscillator
     /// heard (Osc 1, else 2, else 3), its Coarse and Fine.
     comb_ratio: f64,
@@ -616,6 +620,7 @@ impl AudioState {
             filter_mix: filter_mix_fraction(p[PARAM_FILTER_MIX]),
             mix_coef: smoothing::one_pole_gain_secs(MIX_SLEW_SECS, sr),
             gate_step: 1.0 / (FILTER_SWITCH_SECS * sr),
+            twice_step: 1.0 / (TWICE_SLEW_SECS * sr),
             comb_ratio: self.osc_ratio(comb_osc),
             comb_osc,
             filter_chaos: FilterChaos::new(p[PARAM_FILTER_CHAOS], filter_resonance, sr),
@@ -914,17 +919,42 @@ impl Voice {
                         cutoff_hz = block.sr * 0.49;
                     }
                     let [filter_l, filter_r] = &mut self.filter;
+                    let coefs = if chaos.on {
+                        dsp::SvfCoefs::with_damping(cutoff_hz, chaos.k, block.sr)
+                    } else {
+                        dsp::SvfCoefs::new(cutoff_hz, block.filter_q, block.sr)
+                    };
                     if chaos.on {
-                        let coefs = dsp::SvfCoefs::with_damping(cutoff_hz, chaos.k, block.sr);
                         sample_l = filter_l.process_clipped(filter_type, sample_l, &coefs, chaos);
                         sample_r = filter_r.process_clipped(filter_type, sample_r, &coefs, chaos);
-                        sample_l *= makeup;
-                        sample_r *= makeup;
                     } else {
-                        let coefs = dsp::SvfCoefs::new(cutoff_hz, block.filter_q, block.sr);
-                        sample_l = filter_l.process(filter_type, sample_l, &coefs) * makeup;
-                        sample_r = filter_r.process(filter_type, sample_r, &coefs) * makeup;
+                        sample_l = filter_l.process(filter_type, sample_l, &coefs);
+                        sample_r = filter_r.process(filter_type, sample_r, &coefs);
                     }
+                    // LP/HP/BP twice: a second stage joins warm (a copy of the first's state).
+                    let twice = block.filter_mode == FilterMode::Svf(filter_type, true);
+                    if self.filter_twice != f64::from(twice) {
+                        if self.filter_twice == 0.0 {
+                            self.filter2 = self.filter;
+                        }
+                        self.filter_twice = if twice {
+                            (self.filter_twice + block.twice_step).min(1.0)
+                        } else {
+                            (self.filter_twice - block.twice_step).max(0.0)
+                        };
+                    }
+                    if self.filter_twice > 0.0 {
+                        let c2 = coefs.second_stage();
+                        let [second_l, second_r] = &mut self.filter2;
+                        let share = self.filter_twice as f32;
+                        let (once_l, once_r) = (sample_l, sample_r);
+                        sample_l = once_l
+                            + share * (second_l.process_second(filter_type, once_l, &c2) - once_l);
+                        sample_r = once_r
+                            + share * (second_r.process_second(filter_type, once_r, &c2) - once_r);
+                    }
+                    sample_l *= makeup;
+                    sample_r *= makeup;
                     if self.filter_mix != 1.0 {
                         let wet = self.filter_mix as f32;
                         sample_l = dry_l + wet * (sample_l - dry_l);
@@ -1076,6 +1106,8 @@ impl Voice {
         // moment ago (as the old filter or a comb's low-pass), so the new
         // filter starts warm.
         self.filter_kind = target;
+        // A second stage left from before is stale: it joins again, warm.
+        self.filter_twice = 0.0;
         // Unheard for a moment first: the SVF's state settles to its new
         // type and resonance, a cold comb to its input.
         self.filter_gate = -FILTER_SETTLE;

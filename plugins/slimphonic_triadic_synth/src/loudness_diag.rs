@@ -122,7 +122,10 @@ const fn setting(
 
 /// The typical settings: the SVF types at a 1 kHz cutoff, the combs with
 /// the cutoff open (their low-pass then does nothing).
-pub(super) const FILTER_SETTINGS: [FilterSetting; 22] = [
+pub(super) const FILTER_SETTINGS: [FilterSetting; 25] = [
+    setting("LPx2 R50", 8, 1000.0, 50.0),
+    setting("HPx2 R50", 9, 500.0, 50.0),
+    setting("BPx2 R50", 10, 1000.0, 50.0),
     setting("LP  R0", 1, 1000.0, 0.0),
     setting("LP  R50", 1, 1000.0, 50.0),
     setting("LP  R90", 1, 1000.0, 90.0),

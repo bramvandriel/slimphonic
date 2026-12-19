@@ -346,6 +346,9 @@ fn click_ratio(setup: &[TimedEvent], events: &[TimedEvent]) -> f64 {
 fn comb_changes_do_not_click() {
     let c1 = comb(FILTER_C1, 75.0);
     let to = |value: i32| vec![param(PARAM_FILTER_TYPE, value as f64)];
+    // A cutoff between the two sines, so once and twice sound different.
+    let svf = |value: i32| [to(value), vec![param(PARAM_FILTER_CUTOFF, 160.0)]].concat();
+    let (lp, bp) = (svf(1), svf(3));
     let cases: Vec<(&str, Vec<TimedEvent>, Vec<TimedEvent>)> = vec![
         ("off to C1", vec![], to(FILTER_C1)),
         ("C1 to off", c1.to_vec(), to(0)),
@@ -353,6 +356,14 @@ fn comb_changes_do_not_click() {
         ("C1 to LP", c1.to_vec(), to(1)),
         ("LP to C2 twice", to(1), to(FILTER_C2_TWICE)),
         ("C1 once to twice", c1.to_vec(), to(FILTER_C1_TWICE)),
+        ("LP once to twice", lp.to_vec(), to(8)),
+        ("LP twice to once", [lp.as_slice(), &to(8)].concat(), to(1)),
+        ("BP once to twice", bp.to_vec(), to(10)),
+        (
+            "LP twice to C1",
+            [lp.as_slice(), &to(8)].concat(),
+            to(FILTER_C1),
+        ),
         (
             "C1 twice to off",
             comb(FILTER_C1_TWICE, 75.0).to_vec(),
@@ -434,19 +445,19 @@ fn a_comb_note_on_does_not_click() {
     }
 }
 
-/// The Filter Type values: 0-3 the SVF's, then C1, C1 twice, C2, C2 twice;
-/// out of range is Off.
+/// The Filter Type values: 0-3 the SVF's, then C1, C1 twice, C2, C2 twice,
+/// then LP, HP and BP twice; out of range is Off.
 #[test]
 fn filter_type_values_name_one_filter_each() {
     use crate::comb::CombKind::{All, Odd};
-    let modes: Vec<FilterMode> = (0..8).map(|v| FilterMode::from_value(v as f64)).collect();
+    let modes: Vec<FilterMode> = (0..11).map(|v| FilterMode::from_value(v as f64)).collect();
     assert_eq!(
         modes,
         [
             FilterMode::Off,
-            FilterMode::Svf(1),
-            FilterMode::Svf(2),
-            FilterMode::Svf(3),
+            FilterMode::Svf(1, false),
+            FilterMode::Svf(2, false),
+            FilterMode::Svf(3, false),
             FilterMode::Comb {
                 kind: All,
                 twice: false
@@ -463,11 +474,51 @@ fn filter_type_values_name_one_filter_each() {
                 kind: Odd,
                 twice: true
             },
+            FilterMode::Svf(1, true),
+            FilterMode::Svf(2, true),
+            FilterMode::Svf(3, true),
         ]
     );
-    assert_eq!(FilterMode::from_value(8.0), FilterMode::Off);
-    assert_eq!(PARAM_SPECS[PARAM_FILTER_TYPE].max, 7.0);
+    assert_eq!(FilterMode::from_value(11.0), FilterMode::Off);
+    assert_eq!(PARAM_SPECS[PARAM_FILTER_TYPE].max, 10.0);
     assert_eq!(PARAM_SPECS[PARAM_FILTER_MIX].default, 100.0);
+}
+
+/// LP and HP fall 12 dB an octave once and 24 twice, BP 6 and 12 on each
+/// side: a sine an octave up, well inside the stop band, loses that much
+/// (within 1.5 dB). The cutoffs: LP 100 Hz, HP 8 kHz, BP 200 Hz (the sines
+/// above it).
+#[test]
+fn twice_doubles_the_slope_of_lp_hp_and_bp() {
+    // (type once, cutoff, lower note, once's dB a falling octave)
+    let table = [
+        (1, 100.0, 84, 12.0),
+        (2, 8000.0, 60, -12.0),
+        (3, 200.0, 96, 6.0),
+    ];
+    for (once, cutoff, note, slope) in table {
+        for (value, db) in [(once, slope), (once + 7, 2.0 * slope)] {
+            let level = |note: i16| {
+                let patch = [
+                    param(osc_wave(0), SINE_WAVE),
+                    param(PARAM_FILTER_TYPE, value as f64),
+                    param(PARAM_FILTER_CUTOFF, cutoff),
+                    param(PARAM_FILTER_RESONANCE, 0.0),
+                    param(PARAM_FILTER_KEYTRACK, 0.0),
+                ];
+                let x = hold(&patch, note, 120);
+                let peak = x[x.len() - 8192..]
+                    .iter()
+                    .fold(0.0f32, |m, s| m.max(s.abs()));
+                20.0 * f64::from(peak).log10()
+            };
+            let fall = level(note) - level(note + 12);
+            assert!(
+                (fall - db).abs() < 1.5,
+                "type {value}: {fall:.2} dB an octave, wanted {db}"
+            );
+        }
+    }
 }
 
 /// A comb's events mid-block (a bend, a release with a Fade Out, a

@@ -588,6 +588,9 @@
       "legato": "Legato: overlapping notes glide without a new attack; detached notes start fresh."
     },
     "filter": {
+      "low_pass": "Low-pass: lets the lows through. Once: 12 dB per octave. Click again for 24 dB per octave, then off.",
+      "high_pass": "High-pass: lets the highs through. Once: 12 dB per octave. Click again for 24 dB per octave, then off.",
+      "band_pass": "Band-pass: lets a band around the cutoff through. Once: 6 dB per octave on each side. Click again for 12 dB per octave, then off.",
       "comb_all": "Comb on every harmonic: keeps the note, cleans what's in between. Click again for two, then off.",
       "comb_odd": "Comb on the odd harmonics: hollow, like a clarinet. Click again for two, then off."
     },

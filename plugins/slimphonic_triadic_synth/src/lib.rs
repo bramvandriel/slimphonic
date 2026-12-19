@@ -370,7 +370,7 @@ impl AudioState {
         let resonance = self.p[PARAM_FILTER_RESONANCE];
         match mode {
             FilterMode::Off => 1.0,
-            FilterMode::Svf(t) => balance::svf_makeup(t, filter_q(resonance)),
+            FilterMode::Svf(t, _) => balance::svf_makeup(t, filter_q(resonance)),
             FilterMode::Comb { kind, twice } => balance::comb_makeup(kind, twice, resonance),
         }
     }

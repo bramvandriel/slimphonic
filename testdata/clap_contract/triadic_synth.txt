@@ -54,7 +54,7 @@ params 84
   #42 id=42 name="Mod Osc 2 -> Osc 3 Type" module="Mix" min=0.0 max=3.0 flags=0x21
   #43 id=43 name="Mod Osc 2 -> Osc 3 Amount" module="Mix" min=0.0 max=1.0 flags=0x20
   #44 id=44 name="Mod Osc 2 -> Osc 3 Mod Wheel" module="Mix" min=0.0 max=1.0 flags=0x21
-  #45 id=45 name="Filter Type" module="Filter" min=0.0 max=7.0 flags=0x21
+  #45 id=45 name="Filter Type" module="Filter" min=0.0 max=10.0 flags=0x21
   #46 id=46 name="Filter Cutoff" module="Filter" min=20.0 max=20000.0 flags=0x20
   #47 id=47 name="Filter Resonance" module="Filter" min=0.0 max=100.0 flags=0x20
   #48 id=48 name="Filter Keytrack" module="Filter" min=0.0 max=100.0 flags=0x20
