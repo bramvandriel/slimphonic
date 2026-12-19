@@ -864,7 +864,8 @@ fn the_endpoint_gain_knob_is_inert_while_the_selected_sources_sound_is_held() {
                     egui::Id::new(crate::ui::mixer::ENDPOINT_PROBE_ID),
                 )
             });
-            let at = pos.unwrap()[&w.bus].input;
+            let pos = pos.unwrap();
+            let at = pos[&w.bus].input;
             r.ctx
                 .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
             let none = egui::Modifiers::NONE;
@@ -875,6 +876,24 @@ fn the_endpoint_gain_knob_is_inert_while_the_selected_sources_sound_is_held() {
             assert_eq!(said, held, "held {held}: the hover says why");
             gesture(&mut r, at, true);
             assert_eq!(gain(&r, &w) != before, !held, "held {held}");
+
+            // A press on the needle never pulls a cable, held or not; one from OUT does.
+            let out = pos[&w.t0].output.unwrap();
+            for (from, pulls) in [(at, false), (out, true)] {
+                r.frame(
+                    vec![egui::Event::PointerMoved(from), button(from, LEFT, true)],
+                    none,
+                );
+                let to = from - egui::vec2(0.0, 20.0);
+                r.frame(vec![egui::Event::PointerMoved(to)], none);
+                let started = matches!(
+                    r.app.dragging,
+                    Some(crate::DragPayload::RouteConnection { .. })
+                );
+                assert_eq!(started, pulls, "held {held}: a press at {from:?}");
+                r.frame(vec![button(to, LEFT, false)], none);
+                r.frame(Vec::new(), none);
+            }
         }
     });
 }

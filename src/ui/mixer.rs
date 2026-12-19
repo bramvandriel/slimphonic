@@ -306,15 +306,18 @@ fn connector_pair_ui(
 
     let (press, cur) = ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()));
     let on_in = |p: egui::Pos2| p.distance(in_center) <= radius + 1.0;
-    let gain_drag = needle && held.is_none() && press.is_some_and(on_in);
+    // A press on a needle never pulls a cable; held, it does nothing.
+    let on_needle = needle && press.is_some_and(on_in);
     let can_pull = has_out && !look.fixed_out_only;
     let mut pulling_cable = can_pull && already_pulling;
     let value_before = *value;
     // Only a primary drag pulls a cable or turns the gain: a right drag is the eraser.
     if response.dragged_by(egui::PointerButton::Primary) {
-        if gain_drag {
-            *value = (*value - response.drag_delta().y * 0.6 * super::widgets::fine_scale(ui))
-                .clamp(0.0, crate::VOLUME_MAX);
+        if on_needle {
+            if held.is_none() {
+                *value = (*value - response.drag_delta().y * 0.6 * super::widgets::fine_scale(ui))
+                    .clamp(0.0, crate::VOLUME_MAX);
+            }
         } else if can_pull && !pulling_cable {
             if let (Some(press), Some(cur)) = (press, cur) {
                 pulling_cable = press.distance(cur) > CABLE_PULL_RADIUS;
@@ -345,7 +348,7 @@ fn connector_pair_ui(
     };
     let in_color = match held {
         Some(_) => super::widgets::inactive_look(visuals).text,
-        None => color_of(in_center, gain_drag && response.dragged()),
+        None => color_of(in_center, on_needle && response.dragged()),
     };
     if let Some(text) = held.filter(|_| needle && hovered.is_some_and(on_in)) {
         response.clone().on_hover_text(text);

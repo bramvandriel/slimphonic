@@ -826,6 +826,10 @@ impl SlimphonicApp {
     /// Renames a library clip as one undo-able action (the Clips tab's
     /// rename gesture).
     pub(crate) fn rename_midi_clip(&mut self, midi_id: u64, desired: &str) -> Result<(), ()> {
+        // `Ok`: an `Err` would make the name field show its "not a clip name" text.
+        if self.refuse_clip_edit(crate::ClipRef::Midi(midi_id)) {
+            return Ok(());
+        }
         self.push_app_undo();
         let result = self.set_midi_clip_name(midi_id, desired);
         if result.is_err() {
@@ -1069,6 +1073,9 @@ impl SlimphonicApp {
 
     /// Deletes a library clip and every instance of it.
     pub(crate) fn delete_midi_clip(&mut self, midi_id: u64) {
+        if self.refuse_clip_edit(crate::ClipRef::Midi(midi_id)) {
+            return;
+        }
         self.push_app_undo();
         self.remove_midi_clip_everywhere(midi_id);
     }

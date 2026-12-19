@@ -367,6 +367,15 @@ impl SlimphonicApp {
     /// Applies one point-level edit the lane gestures returned, on the Tracks pane or in a
     /// piano roll's clip-bound lane alike (every variant names a library clip).
     pub(crate) fn apply_automation_point_edit(&mut self, edit: AutomationPointEdit) {
+        let (AutomationPointEdit::Insert { clip_id, .. }
+        | AutomationPointEdit::Move { clip_id, .. }
+        | AutomationPointEdit::MoveValueOnly { clip_id, .. }
+        | AutomationPointEdit::SetValue { clip_id, .. }
+        | AutomationPointEdit::Delete { clip_id, .. }
+        | AutomationPointEdit::Bend { clip_id, .. }) = &edit;
+        if self.refuse_clip_edit(ClipRef::Automation(*clip_id)) {
+            return;
+        }
         match edit {
             AutomationPointEdit::Insert {
                 clip_id,
@@ -511,6 +520,9 @@ impl SlimphonicApp {
     /// placement of it, on Automation tracks and in MIDI clips' own lanes,
     /// as one undo step (like `delete_midi_clip`, no confirmation).
     pub(crate) fn delete_automation_clip(&mut self, clip_id: u64) {
+        if self.refuse_clip_edit(ClipRef::Automation(clip_id)) {
+            return;
+        }
         self.push_app_undo();
         self.remove_automation_clip_everywhere(clip_id);
     }
@@ -861,6 +873,10 @@ impl SlimphonicApp {
     /// Renames a library automation clip as one undo-able action — see
     /// `rename_midi_clip`'s own doc comment for the shape this mirrors.
     pub(crate) fn rename_automation_clip(&mut self, clip_id: u64, desired: &str) -> Result<(), ()> {
+        // `Ok`: an `Err` would make the name field show its "not a clip name" text.
+        if self.refuse_clip_edit(ClipRef::Automation(clip_id)) {
+            return Ok(());
+        }
         self.push_app_undo();
         let result = self.set_automation_clip_name(clip_id, desired);
         if result.is_err() {

@@ -153,7 +153,10 @@ impl SlimphonicApp {
             .iter()
             .find(|c| c.id == clip_id)
             .is_some_and(|c| c.editable_points().iter().any(|p| p.id == point_id));
-        if !exists || self.eraser_suppressed() {
+        if !exists
+            || self.eraser_suppressed()
+            || self.refuse_clip_edit(crate::ClipRef::Automation(clip_id))
+        {
             return;
         }
         self.erase_in_sweep(|app| app.delete_automation_point(clip_id, point_id));

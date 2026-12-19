@@ -13,6 +13,7 @@ use crate::editor_window::EditorWindow;
 use crate::missing_plugin::MissingPlugin;
 use crate::names::make_unique_name;
 use crate::plugin_source::{PluginSource, SavedPluginState};
+use crate::project::pieces::PieceName;
 use crate::{
     audio, clap_host, effects, parameters, project, AnyPluginInfo, InstrumentHandle,
     InstrumentKind, InstrumentSlot, RouteTarget, SlimphonicApp, Track, TrackKind,
@@ -986,6 +987,12 @@ impl SlimphonicApp {
     /// only hidden, so it reopens as it was until `destroy_long_hidden_editors`
     /// frees it. (`WebInspector` is a placement key only: nothing to open.)
     pub(crate) fn open_editor(&mut self, which: EditorWindow) {
+        // A held clip's window does not open, and the open one stays as it is.
+        if let Some(piece) = self.editor_piece(which) {
+            if self.refuse_if_held(piece) {
+                return;
+            }
+        }
         if let Some(notice) = self.frozen_editor_notice(which) {
             // A frozen track's plugin is not edited: a notice takes its place.
             self.close_editors_except(None);
@@ -1031,6 +1038,32 @@ impl SlimphonicApp {
         // Brought to the front even if already open (and behind the main window).
         if !matches!(which, EditorWindow::WebInspector(_)) {
             self.editor_focus = Some(EditorFocus::retry(which, self.ui_time));
+        }
+    }
+
+    /// The piece whose holder decides whether `which` may be open: a piano roll's or an
+    /// automation editor's clip. A tempo clip is Song data and its editor opens, greyed.
+    fn editor_piece(&self, which: EditorWindow) -> Option<PieceName> {
+        let clip = match which {
+            EditorWindow::PianoRoll(id) => crate::ClipRef::Midi(id),
+            EditorWindow::Automation(id) => crate::ClipRef::Automation(id),
+            _ => return None,
+        };
+        Some(self.clip_piece(clip)).filter(|piece| *piece != PieceName::Song)
+    }
+
+    /// Closes every open editor, pinned ones too, whose piece another installation now holds.
+    /// Called right after the table of holders is rebuilt.
+    pub(crate) fn close_held_editors(&mut self) {
+        for window in self.open_editor_windows() {
+            let held = self
+                .editor_piece(window)
+                .is_some_and(|piece| self.edit_refusal(piece).is_some());
+            match window {
+                EditorWindow::PianoRoll(id) if held => self.close_piano_roll(id),
+                EditorWindow::Automation(id) if held => self.close_automation_editor(id),
+                _ => {}
+            }
         }
     }
 

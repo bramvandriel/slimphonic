@@ -10,7 +10,7 @@ use crate::load_safety::LoadWarnings;
 use crate::names::make_unique_name;
 use crate::project::pieces::PieceName;
 use crate::{
-    audio, waveform_overview, InstrumentKind, InstrumentSlot, SampleClipInstance,
+    audio, waveform_overview, ClipRef, InstrumentKind, InstrumentSlot, SampleClipInstance,
     SampleLibraryClip, SlimphonicApp, TrackKind,
 };
 
@@ -226,6 +226,9 @@ impl SlimphonicApp {
     /// placement go, and its file is parked in `samples/.cleaned/` as the broom does when it
     /// lies in the project's `samples/` (a file elsewhere, a library's, is left alone).
     pub(crate) fn delete_sample_clip(&mut self, sample_id: u64) {
+        if self.refuse_clip_edit(ClipRef::Sample(sample_id)) {
+            return;
+        }
         // Only a file inside the song folder is the other window's concern.
         let file = self.sample_library.iter().find(|c| c.id == sample_id);
         if let Err(refusal) = file.map_or(Ok(()), |c| self.refuse_inside_a_read_only_song(&c.path))
@@ -369,6 +372,10 @@ impl SlimphonicApp {
 
     /// Renames a library sample as one undo-able action.
     pub(crate) fn rename_sample_clip(&mut self, sample_id: u64, desired: &str) -> Result<(), ()> {
+        // `Ok`: an `Err` would make the name field show its "not a clip name" text.
+        if self.refuse_clip_edit(ClipRef::Sample(sample_id)) {
+            return Ok(());
+        }
         self.push_app_undo();
         let result = self.set_sample_clip_name(sample_id, desired);
         if result.is_err() {
@@ -396,6 +403,12 @@ impl SlimphonicApp {
             .any(|(_, n)| lib.iter().any(|c| &c.name == n))
         {
             return Err(());
+        }
+        if renamed
+            .iter()
+            .any(|(id, _)| self.refuse_clip_edit(ClipRef::Sample(*id)))
+        {
+            return Ok(());
         }
         self.push_app_undo();
         for (id, new) in renamed {
@@ -584,6 +597,9 @@ impl SlimphonicApp {
             ));
             return;
         }
+        if self.refuse_clip_edit(ClipRef::Sample(sample_id)) {
+            return;
+        }
         self.push_app_undo();
         if let Some(entry) = self.sample_library.iter_mut().find(|c| c.id == sample_id) {
             entry.tempo_bpm = Some(scaled);
@@ -593,6 +609,9 @@ impl SlimphonicApp {
     /// The clip menu's Detect tempo: the estimate over the whole sample at the song's
     /// tempo and meter; no result leaves the tempo as it is. One undo step.
     pub(crate) fn detect_sample_tempo(&mut self, sample_id: u64) {
+        if self.refuse_clip_edit(ClipRef::Sample(sample_id)) {
+            return;
+        }
         let Some(entry) = self.sample_library.iter().find(|c| c.id == sample_id) else {
             return;
         };

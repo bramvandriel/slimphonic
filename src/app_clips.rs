@@ -722,7 +722,7 @@ impl SlimphonicApp {
             ClipRef::Sample(id) => override_of(&self.sample_library, id),
             ClipRef::Automation(_) => None,
         };
-        if current.is_none_or(|current| current == color) {
+        if current.is_none_or(|current| current == color) || self.refuse_clip_edit(clip) {
             return;
         }
         self.push_app_undo();
@@ -736,7 +736,7 @@ impl SlimphonicApp {
     /// The Samples tab's "Sort": the sample library by name in natural order, so the order
     /// persists and saves. One undo step, none if it is already sorted.
     pub(crate) fn sort_sample_library(&mut self) {
-        if !is_name_sorted(&self.sample_library, |c| &c.name) {
+        if !is_name_sorted(&self.sample_library, |c| &c.name) && !self.refuse_if_any_clip_held() {
             self.push_app_undo();
             sort_by_name(&mut self.sample_library, |c| &c.name);
         }
@@ -748,6 +748,9 @@ impl SlimphonicApp {
         if is_name_sorted(&self.midi_library, |c| &c.name)
             && is_name_sorted(&self.automation_library, |c| &c.name)
         {
+            return;
+        }
+        if self.refuse_if_any_clip_held() {
             return;
         }
         self.push_app_undo();

@@ -10,17 +10,19 @@ use crate::app_samples::sample_clip_instance_tests::write_test_wav;
 use crate::clip_placement::{InstanceDragKind, InstanceDragState};
 use crate::collab::locks::{self, Entry, LockFile, State};
 use crate::computer_keyboard::KeyboardLayout;
+use crate::editor_window::EditorWindow;
 use crate::headless_frame::run_frame;
 use crate::lane_owner::LaneOwner;
 use crate::parameters::{list_parameters, ParameterId, ParameterOwner};
-use crate::project::pieces::{lane_file, PieceName};
+use crate::project::pieces::PieceName;
 use crate::project::presence::{self, Seen};
 use crate::ui::automation_targets_ui::AutomationTargetsAction;
 use crate::ui::panel_probe::find_text;
 use crate::ui::tracks::fade_handles::GainEditKind;
+use crate::ui::tracks::AutomationPointEdit;
 use crate::ui::tracks::GainEdit;
 use crate::ui::tracks::{LaneAction, TempoRowOutput};
-use crate::{ClipKind, DragPayload, InstrumentKind, SlimphonicApp};
+use crate::{ClipKind, ClipRef, DragPayload, InstrumentKind, SlimphonicApp};
 use eframe::egui;
 use test_tmp::TestDir;
 
@@ -29,14 +31,14 @@ const OTHER: u64 = 7;
 const HOLDER_TEXT: &str = "studio-pc holds this track's Lane";
 
 /// The other installation's lock file, saying `state` of track `track`'s Lane.
-fn plant(rig: &TestDir, track: u64, state: State) {
+fn plant(rig: &TestDir, piece: PieceName, state: State) {
     let entry = Entry {
         generation: 1,
         state,
     };
     let file = LockFile {
         host: "studio-pc".into(),
-        pieces: [(lane_file(track), entry)].into(),
+        pieces: [(piece.file(), entry)].into(),
     };
     locks::write(rig.path(), OTHER, &file).unwrap();
 }
@@ -72,7 +74,11 @@ fn rig(rig: &TestDir, held: Option<fn(&Lanes) -> usize>) -> (SlimphonicApp, Lane
         auto: at(auto),
     };
     if let Some(held) = held {
-        plant(rig, app.tracks[held(&lanes)].id, State::Held);
+        plant(
+            rig,
+            PieceName::Lane(app.tracks[held(&lanes)].id),
+            State::Held,
+        );
     }
     edit_song(&mut app);
     (app, lanes)
@@ -499,7 +505,7 @@ fn the_table_follows_the_lock_files() {
         assert!(app.save.locks.others.is_empty());
 
         // Becoming the writer reads: a read-only window is not gated, "Open anyway" is read.
-        plant(&dir, ids.synth, State::Held);
+        plant(&dir, lane, State::Held);
         app.save.read_only = Some(Seen::Open("elsewhere".into()));
         edit_song(&mut app);
         assert_eq!(app.edit_refusal(lane), None);
@@ -513,7 +519,7 @@ fn the_table_follows_the_lock_files() {
 
         // While something is held the folder is read every POLL_SECS, and the repaint waits no
         // longer; the holder's file saying free ends it within one poll.
-        plant(&dir, ids.synth, State::Free);
+        plant(&dir, lane, State::Free);
         app.ui_time += presence::POLL_SECS - 1.0;
         assert!(app.presence_frame().unwrap() <= presence::POLL_SECS);
         assert!(app.edit_refusal(lane).is_some(), "not yet due");
@@ -527,12 +533,182 @@ fn the_table_follows_the_lock_files() {
         );
 
         // No poll while nothing is held; leaving empties the table.
-        plant(&dir, ids.synth, State::Held);
+        plant(&dir, lane, State::Held);
         app.ui_time += presence::POLL_SECS;
         app.presence_frame();
         assert_eq!(app.edit_refusal(lane), None, "an empty table never polls");
         app.save.locks.others.insert(lane, "studio-pc".into());
         app.leave_presence();
         assert!(app.save.locks.others.is_empty());
+    });
+}
+
+/// The library clips of the Clip tests: two of each kind but Automation, named out of order.
+struct World {
+    midi: u64,
+    sample: u64,
+    sample2: u64,
+    auto: u64,
+}
+
+fn clip_world(dir: &TestDir) -> (SlimphonicApp, World) {
+    let (mut app, lanes) = rig(dir, None);
+    let wav = dir.join("clip2.wav");
+    write_test_wav(&wav, 44100, 22050);
+    app.create_sample_instance(lanes.sample, &wav, 4.0);
+    // Clips still empty are discarded when their editor closes.
+    app.midi_library[0].discard_if_closed_empty = false;
+    app.create_midi_clip(None);
+    app.midi_library[1].discard_if_closed_empty = false;
+    let auto = app.create_automation_clip(4.0);
+    app.automation_library[0].discard_if_closed_untouched = None;
+    for (time, value) in [(1.0, 0.2), (2.0, 0.4), (3.0, 0.6)] {
+        app.insert_automation_point(auto, time, value);
+    }
+    app.close_editor();
+    // Out of order for the sorts, one letter group for the group rename.
+    app.midi_library[0].name = "b".into();
+    app.midi_library[1].name = "a".into();
+    app.sample_library[0].name = "Take 01b".into();
+    app.sample_library[1].name = "Take 01a".into();
+    app.sample_library[0].tempo_bpm = Some(100.0);
+    let (midi, sample) = (app.midi_library[0].id, app.sample_library[0].id);
+    let sample2 = app.sample_library[1].id;
+    (
+        app,
+        World {
+            midi,
+            sample,
+            sample2,
+            auto,
+        },
+    )
+}
+
+/// What a Clip edit would change, the undo depth and the rename popup's target.
+fn clips_state(app: &SlimphonicApp) -> String {
+    let midi: Vec<_> = app.midi_library.iter().map(|c| (c.id, &c.name)).collect();
+    let samples: Vec<_> = (app.sample_library.iter())
+        .map(|c| (c.id, &c.name, c.tempo_bpm, c.color_override))
+        .collect();
+    let auto: Vec<_> = (app.automation_library.iter())
+        .map(|c| {
+            let points = c.points.iter().map(|p| (p.id, p.time_beats, p.value));
+            (c.id, &c.name, points.collect::<Vec<_>>())
+        })
+        .collect();
+    let (undo, popup) = (app.undo.undo_stack.len(), app.renames.clip_rename.target());
+    format!("{:?}", (midi, samples, auto, undo, popup))
+}
+
+/// What each row does: its name, the clip held (any clip, for a sort) and the edit.
+type ClipRow = (
+    &'static str,
+    fn(&World) -> ClipRef,
+    fn(&mut SlimphonicApp, &World),
+);
+
+#[test]
+fn a_clip_another_holds_refuses_its_edits() {
+    crate::settings::with_temp_config_home(|| {
+        let midi = |w: &World| ClipRef::Midi(w.midi);
+        let sample = |w: &World| ClipRef::Sample(w.sample);
+        let sample2 = |w: &World| ClipRef::Sample(w.sample2);
+        let auto = |w: &World| ClipRef::Automation(w.auto);
+        // A refusal is `Ok`: an `Err` would overwrite the holder's text in the name field.
+        fn ok(renamed: Result<(), ()>) {
+            assert!(renamed.is_ok());
+        }
+        #[rustfmt::skip]
+        let rows: [ClipRow; 15] = [
+            ("a colour", sample, |a, w| {
+                a.set_clip_color(ClipRef::Sample(w.sample), Some(egui::Color32::RED))
+            }),
+            ("the sample sort", midi, |a, _| a.sort_sample_library()),
+            ("the clip sort", auto, |a, _| a.sort_clip_libraries()),
+            ("a MIDI rename", midi, |a, w| ok(a.rename_midi_clip(w.midi, "z"))),
+            ("a sample rename", sample, |a, w| ok(a.rename_sample_clip(w.sample, "z"))),
+            ("an automation rename", auto, |a, w| ok(a.rename_automation_clip(w.auto, "z"))),
+            ("a group rename", sample2, |a, _| ok(a.rename_sample_group("Take 01", "B 02"))),
+            ("a MIDI delete", midi, |a, w| a.delete_midi_clip(w.midi)),
+            ("a sample delete", sample, |a, w| a.delete_sample_clip(w.sample)),
+            ("an automation delete", auto, |a, w| a.delete_automation_clip(w.auto)),
+            ("halve tempo", sample, |a, w| a.scale_sample_tempo(w.sample, 0.5)),
+            ("detect tempo", sample, |a, w| a.detect_sample_tempo(w.sample)),
+            ("a point inserted", auto, |a, w| {
+                let (clip_id, time_beats, value) = (w.auto, 0.5, 0.9);
+                let edit = AutomationPointEdit::Insert { clip_id, time_beats, value };
+                a.apply_automation_point_edit(edit);
+            }),
+            ("a point erased", auto, |a, w| {
+                let clip = a.automation_library.iter().find(|c| c.id == w.auto);
+                a.erase_automation_point(w.auto, clip.unwrap().points[1].id);
+            }),
+            ("the rename popup", midi, |a, w| {
+                a.start_clip_rename(ClipRef::Midi(w.midi), "b".into(), None)
+            }),
+        ];
+        for (n, (what, held, edit)) in rows.into_iter().enumerate() {
+            let dir = TestDir::new(&format!("edit_gate_clip_held_{n}"));
+            let (mut app, w) = clip_world(&dir);
+            let piece = app.clip_piece(held(&w));
+            app.save.locks.others.insert(piece, "studio-pc".into());
+            let (before, refusal) = (clips_state(&app), app.edit_refusal(piece));
+            edit(&mut app, &w);
+            assert_eq!(
+                clips_state(&app),
+                before,
+                "{what}: a held clip is left alone"
+            );
+            assert_eq!(
+                app.status.text(),
+                refusal.as_deref(),
+                "{what}: names the holder"
+            );
+
+            let dir = TestDir::new(&format!("edit_gate_clip_mine_{n}"));
+            let (mut app, w) = clip_world(&dir);
+            let before = clips_state(&app);
+            edit(&mut app, &w);
+            assert_ne!(clips_state(&app), before, "{what}: my clip is edited");
+        }
+    });
+}
+
+#[test]
+fn an_editor_on_a_held_clip_does_not_open_and_an_open_one_closes() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TestDir::new("edit_gate_clip_editors");
+        let (mut app, w) = clip_world(&dir);
+        let rolls = (EditorWindow::PianoRoll(w.midi), PieceName::Clip(w.midi));
+        let lanes = (EditorWindow::Automation(w.auto), PieceName::Clip(w.auto));
+        for ((window, piece), (other, _)) in [(rolls, lanes), (lanes, rolls)] {
+            let open = |app: &SlimphonicApp, which| app.open_editor_window() == Some(which);
+            for pinned in [false, true] {
+                plant(&dir, piece, State::Free);
+                app.reread_others();
+                app.open_editor(window);
+                app.editor_pins.set(window, pinned);
+                assert!(open(&app, window), "{window:?}: free, it opens");
+                plant(&dir, piece, State::Held);
+                app.reread_others();
+                assert!(
+                    app.open_editor_window().is_none(),
+                    "{window:?}: held, closes"
+                );
+                app.status.clear();
+                app.open_editor(window);
+                assert!(app.open_editor_window().is_none(), "{window:?}: stays shut");
+                assert_eq!(app.status.text(), app.edit_refusal(piece).as_deref());
+                app.editor_pins.set(window, false);
+            }
+            // Refused at open, the editor already open stays.
+            app.open_editor(other);
+            app.open_editor(window);
+            assert!(open(&app, other), "{window:?}: the other editor stays open");
+            app.close_all_editors();
+            plant(&dir, piece, State::Free);
+            app.reread_others();
+        }
     });
 }

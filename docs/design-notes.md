@@ -4201,8 +4201,8 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   (the rename); the instrument swap asks the Lane too (the rename). Binding a hardware input
   over a rope input asks the Sound. The endpoint gain knob (`MixerFrame::selected_source_hold`,
   `ConnectorLook::held`) does not turn, scroll or take a drag while the source's Sound is held,
-  its needle is drawn inactive and IN says why on hover; a cable still pulls from OUT (a refusal
-  in the gain loop would warn on every frame of a drag).
+  its needle is drawn inactive and IN says why on hover; a press on a needle pulls no cable
+  (C6c2), a pull from OUT stays (a refusal in the gain loop would warn on every frame of a drag).
 - **Not yet:** a full renumbering of the order keys asks the moved Lanes only (C8b's backstop);
   `add_slot_route` (the wrapper bar's "New sidechain input" pick) writes the source's route
   without a gate (C7); deleting a track and a dissolved Group's own pieces are C9's, which must
@@ -4230,6 +4230,25 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   `held_scope` and write nothing while held. An Ableton Link peer's tempo is only
   `tempo_row.external_bpm`, and MIDI clock follow writes a per-machine display value: neither
   edits the Song.
-- **Not yet:** Clip pieces; the project name and the samples choice are written by Save As; the
-  key picker is one widget with the per-machine octave and spelling, so only its key write is
+- **Not yet:** Clip pieces (C6c2); the project name and the samples choice are written by Save As;
+  the key picker is one widget with the per-machine octave and spelling, so only its key write is
   refused; undo and redo of a Song step is D6's.
+
+### C6c2: a Clip another installation holds (`plans/20261214.C6.EditGate.md`)
+
+- **For:** every edit of a library clip's content on a clip another installation holds is
+  refused with `<host> holds this clip`: its colour, name (the rename popup does not open), points,
+  sample tempo (halve, double, detect), deletion and, for the sorts, the order (refused whole while
+  any Clip piece is held). A piano roll or an automation editor of a held clip does not open, and
+  an open one closes when the clip becomes held, pinned ones too. A tempo clip is Song data: its
+  edits ask the Song and its editor still opens, greyed. A press on a Mixer endpoint needle
+  never pulls a cable.
+- **How:** `refuse_clip_edit(ClipRef)` (`app_freeze.rs`; `clip_piece` gives the Song for a tempo
+  clip) sits before the undo step in the library edits of `app_clips.rs`, `app_midi.rs`,
+  `app_samples.rs` and `app_automation.rs` (one gate at the top of `apply_automation_point_edit`),
+  in `erase_automation_point` and in `start_clip_rename`; a refused rename returns `Ok`, since an
+  `Err` makes the name field overwrite the holder's text. `refuse_owner_edit` asks the MIDI clip
+  of a `LaneOwner::MidiLane`. `open_editor` asks `editor_piece`, and `close_held_editors` runs
+  where `others` is rebuilt (`take_listed_pieces`, `reread_others`).
+- **Not yet:** deleting a clip placed on a Lane another holds (C9); undo and redo (D6); the
+  plugin windows (C7).

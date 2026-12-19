@@ -142,8 +142,39 @@ impl SlimphonicApp {
         match owner {
             LaneOwner::Track(idx) => self.refuse_lane_edit(*idx),
             LaneOwner::TempoRow => self.refuse_if_held(PieceName::Song),
-            LaneOwner::MidiLane { .. } => false,
+            LaneOwner::MidiLane { midi_clip_id, .. } => {
+                self.refuse_clip_edit(crate::ClipRef::Midi(*midi_clip_id))
+            }
         }
+    }
+
+    /// Whether another installation holds library clip `clip`; if so the Status bar names it.
+    /// A tempo clip is Song data, not a Clip piece.
+    pub(crate) fn refuse_clip_edit(&mut self, clip: crate::ClipRef) -> bool {
+        self.refuse_if_held(self.clip_piece(clip))
+    }
+
+    /// The piece that owns clip `clip`: its own, or the Song for a tempo clip.
+    pub(crate) fn clip_piece(&self, clip: crate::ClipRef) -> PieceName {
+        match clip {
+            crate::ClipRef::Automation(id)
+                if (self.automation_library.iter()).any(|c| c.id == id && c.is_tempo()) =>
+            {
+                PieceName::Song
+            }
+            crate::ClipRef::Midi(id)
+            | crate::ClipRef::Sample(id)
+            | crate::ClipRef::Automation(id) => PieceName::Clip(id),
+        }
+    }
+
+    /// Whether another installation holds any Clip piece (the first found is named): for a
+    /// sort, which rewrites the order of every clip.
+    pub(crate) fn refuse_if_any_clip_held(&mut self) -> bool {
+        let held = (self.save.locks.others.keys())
+            .find(|p| matches!(p, PieceName::Clip(_)))
+            .copied();
+        held.is_some_and(|piece| self.refuse_if_held(piece))
     }
 
     /// `refuse_owner_edit` for the owners the clip selection sits on.

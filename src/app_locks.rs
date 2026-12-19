@@ -1,8 +1,9 @@
 //! Locks in the app: the first edit of a piece of a saved song writes it into this
 //! installation's lock file as held, before the piece is saved (`collab/locks.rs` holds the
 //! rule); leaving the song frees everything. The pieces another installation holds are kept
-//! in `MyLocks::others` and asked through `edit_refusal`; a Lane, a Sound and the Master refuse
-//! an edit so far (`refuse_lane_edit`, `refuse_if_held`), and a held piece edited anyway is
+//! in `MyLocks::others` and asked through `edit_refusal`; a Lane, a Sound, the Master, the Song
+//! and a Clip refuse an edit so far (`refuse_lane_edit`, `refuse_if_held`, `refuse_clip_edit`;
+//! `close_held_editors` runs where the table is rebuilt), and a held piece edited anyway is
 //! still saved (the keep-before-write comes with C8).
 //!
 //! Accepted: the look can be about 1.25 s late while the app idles, so can the lock; a damaged
@@ -71,6 +72,7 @@ impl SlimphonicApp {
         if let Some(text) = warnings.into_status_message("Lock files") {
             self.status.warn(text);
         }
+        self.close_held_editors();
     }
 
     /// The pieces of the song as it stands: the ones a holder table is asked about.
@@ -101,6 +103,7 @@ impl SlimphonicApp {
         let files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
         let me = (self.save.locks.me).or_else(crate::settings::load_collaborator_id);
         self.save.locks.others = locks::held_by_others(&files, me, self.song_pieces());
+        self.close_held_editors();
         if let Some(text) = warnings.into_status_message("Lock files") {
             self.status.warn(text);
         }
