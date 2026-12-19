@@ -783,7 +783,7 @@ mod tests {
         crate::settings::with_temp_config_home(|| {
             // What each row deletes and the piece it must find held; a row may set up first.
             type Row = (&'static str, fn(&mut Rig) -> (u64, PieceName));
-            let rows: [Row; 7] = [
+            let rows: [Row; 6] = [
                 ("a track's Sound", |r| (r.a, PieceName::Sound(r.a))),
                 ("a track's Lane", |r| (r.a, PieceName::Lane(r.a))),
                 ("a Bus a held Sound feeds", |r| (r.x, PieceName::Sound(r.b))),
@@ -795,10 +795,6 @@ mod tests {
                 ("the source of the Master's sidechain", |r| {
                     sidechain_from_a(r, &r.app.audio.as_ref().unwrap().master_effects.clone());
                     (r.a, PieceName::Master)
-                }),
-                ("a Group's own Lane", |r| {
-                    let group = r.app.group_tracks(&[r.a, r.b]).unwrap();
-                    (group, PieceName::Lane(group))
                 }),
                 ("a Group with a held member", |r| {
                     let group = r.app.group_tracks(&[r.a, r.b]).unwrap();

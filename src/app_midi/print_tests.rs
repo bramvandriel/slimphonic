@@ -277,8 +277,11 @@ fn print_over_a_lane_another_holds_changes_nothing() {
     let mut rig = rig(song_notes(), (0.0, 0.0), 0.0, None);
     let held = crate::project::pieces::PieceName::Lane(rig.app.tracks[rig.track].id);
     rig.app.save.locks.others.insert(held, "studio-pc".into());
+    let made = |app: &SlimphonicApp| (app.midi_library.len(), app.undo.undo_stack.len());
+    let before = made(&rig.app);
     rig.app.print_midi_clip(CLIP);
     assert_eq!(rig.printed_id(), CLIP);
+    assert_eq!(made(&rig.app), before, "no clip made, no undo step");
 }
 
 #[test]

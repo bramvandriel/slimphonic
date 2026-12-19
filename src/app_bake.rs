@@ -276,8 +276,8 @@ impl SlimphonicApp {
 
     /// The text of the first held piece a bake of `ids` would change: each track's Sound and
     /// Lane, and for an Instrument track (replaced by a new track, `replace_with_sample_track`)
-    /// what its removal touches plus the Lane of every track whose parent, link or automation
-    /// target names it.
+    /// what its removal touches plus the Lane of every track whose link or automation target
+    /// names it.
     fn bake_refusal(&self, ids: &[u64]) -> Option<String> {
         let replaced: Vec<u64> = (ids.iter().copied())
             .filter(|&id| self.kind_of(id) == Some(TrackKind::Instrument))

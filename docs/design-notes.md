@@ -4193,8 +4193,8 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   `connect_track_source`, `disconnect_track_input` for a rope source only, `clear_incoming_connections`
   now takes every Bus at once, `change_instrument_busy`, `apply_bus_action` where the role
   changes); the three group edits share `refuse_regroup` (Lanes of the moved tracks, Sounds of
-  the tracks whose `routes_after` differ, feeders of a dissolved Group), decided before anything
-  changes. A reorder asks the Lane of every track whose order key the save would change
+  the tracks whose `routes_after` differ; a dissolved Group's feeders are asked by
+  `refuse_removal`, C9), decided before anything changes. A reorder asks the Lane of every track whose order key the save would change
   (`pieces::order_keys` keeps the longest ascending run, so an unmoved neighbour can be rekeyed).
   A Bus becoming an Input Bus also asks its feeders' Sounds (their routes are cut) and its Lane
   (the rename); the instrument swap asks the Lane too (the rename). Binding a hardware input
