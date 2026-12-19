@@ -60,8 +60,8 @@ pub(crate) struct AutosaveState {
     pub(crate) live: std::collections::HashSet<crate::project::pieces::PieceName>,
     /// The `order` keys those pieces hold: a track or clip that did not move keeps its key.
     pub(crate) order_keys: std::collections::HashMap<u64, String>,
-    /// The state files (relative to the song) the open's pieces and each Full or Manual save
-    /// named: the only ones a sweep may delete, so another computer's newer file stays.
+    /// The state files (relative to the song) the open's pieces, each Full or Manual save and
+    /// each version dropped since named: the only ones a sweep may delete, so another computer's newer file stays.
     pub(crate) known_state: std::collections::HashSet<std::path::PathBuf>,
     /// The session's first write has already kept the project as it was opened.
     pub(crate) versioned_open: bool,

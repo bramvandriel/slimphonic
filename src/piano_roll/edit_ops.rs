@@ -21,28 +21,16 @@ pub(super) fn snap_place(beat: f32, grid: SnapGrid) -> f32 {
     span_edit::snap_place(beat, grid, true).max(0.0)
 }
 
-/// New starts for notes being moved by `delta_beats` from their original
-/// `(id, start)`. One note snaps its own start to the grid once it is dragged half a step, so
-/// a pitch drag leaves a played note's timing alone. A group moves
-/// by one shared delta snapped to whole grid steps (from 0, so bar lines
-/// count too), so notes off the grid stay off it by the same offset and
-/// keep their formation. The delta stops where the earliest note reaches
-/// clip start. `snap_enabled` false: the raw delta.
+/// New starts for notes being moved by `delta_beats` from their original `(id, start)`: one
+/// shared delta snapped to whole grid steps (from 0, so bar lines count too), so a note off the
+/// grid, alone or in a group, stays off it by the same offset (Quantize aligns it). The delta
+/// stops where the earliest note reaches clip start. `snap_enabled` false: the raw delta.
 pub(super) fn move_starts(
     originals: &[(u64, f32)],
     delta_beats: f32,
     grid: SnapGrid,
     snap_enabled: bool,
 ) -> Vec<(u64, f32)> {
-    if let [(id, start)] = originals {
-        let target = (*start + delta_beats).max(0.0);
-        let target = match snap_enabled {
-            true if span_edit::snap(delta_beats, grid, true) == 0.0 => *start,
-            true => snap(target, grid),
-            false => target,
-        };
-        return vec![(*id, target)];
-    }
     let delta = if snap_enabled {
         span_edit::snap(delta_beats, grid, true)
     } else {
@@ -656,14 +644,6 @@ pub(super) mod tests {
         let out = move_starts(&orig, -5.0, g(4), true);
         assert_eq!(out[0].1, 0.0);
         assert!((out[1].1 - 0.78125).abs() < 1e-6);
-    }
-
-    #[test]
-    fn a_lone_note_still_snaps_its_own_start() {
-        let out = move_starts(&[(1, 1.03125)], 0.4, g(4), true);
-        assert_eq!(out[0].1, 1.5);
-        let free = move_starts(&[(1, 1.03125)], 0.4, g(4), false);
-        assert!((free[0].1 - 1.43125).abs() < 1e-6);
     }
 
     pub(in crate::piano_roll) fn note(id: u64, note: u8, start: f32, len: f32) -> MidiNote {
