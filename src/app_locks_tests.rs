@@ -304,6 +304,24 @@ fn nothing_rests_while_recording_or_when_the_save_failed() {
     });
 }
 
+/// An edit whose lock could not be written is locked as soon as it can be, with no further edit.
+#[test]
+fn a_failed_lock_write_is_tried_again_for_the_same_pieces() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_retry");
+        let (mut app, ids) = writer(&rig);
+        // A file where the folder goes: nothing can be written.
+        std::fs::write(rig.join("locks"), b"x").unwrap();
+        edit_sound(&mut app, &ids);
+        std::fs::remove_file(rig.join("locks")).unwrap();
+        app.publish_recording();
+        assert!(entries(&rig).is_empty(), "not at every frame");
+        app.ui_time += presence::POLL_SECS;
+        app.publish_recording();
+        assert_eq!(entries(&rig), [(sound_file(ids.synth), 1, true)]);
+    });
+}
+
 #[test]
 fn locks_a_crash_left_rest_too() {
     crate::settings::with_temp_config_home(|| {

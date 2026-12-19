@@ -112,6 +112,8 @@ pub(crate) struct MyLocks {
     pub(crate) diverged: HashSet<PieceName>,
     /// `ui_time` before which a failed write of my file is not tried again.
     pub(crate) retry_at: f64,
+    /// Edited pieces (file names) whose lock a failed write left to take.
+    pub(crate) untaken: BTreeSet<String>,
 }
 
 impl MyLocks {

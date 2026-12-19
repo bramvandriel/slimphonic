@@ -58,6 +58,8 @@ impl SlimphonicApp {
         }
         let want = want.cloned();
         self.leave_presence();
+        // Also from a folder my people file never reached.
+        self.save.locks.others.clear();
         self.save.read_only = None;
         self.status.unpin(READ_ONLY_NOTICE);
         self.save.presence.warned.clear();

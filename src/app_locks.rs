@@ -64,19 +64,27 @@ impl SlimphonicApp {
     }
 
     /// Takes the free pieces of `changed` and of the recording Lanes and writes my lock file with
-    /// the recording flags; nothing when it holds all of them already.
+    /// the recording flags; nothing when it holds all of them already. What could not be written
+    /// waits in `untaken` for the next call, which comes every frame.
     fn write_locks(&mut self, dir: &Path, changed: &[String]) {
         let recording = self.recording_lanes();
-        let locks = &self.save.locks;
-        let held = changed
+        let locks = &mut self.save.locks;
+        locks.untaken.extend(changed.iter().cloned());
+        let held = locks
+            .untaken
             .iter()
             .chain(&recording)
             .all(|piece| locks.file.holds(piece));
-        if (held && locks.file.flags_are(&recording)) || self.ui_time < locks.retry_at {
+        if held && locks.file.flags_are(&recording) {
+            locks.untaken.clear();
             return;
         }
+        if self.ui_time < locks.retry_at {
+            return;
+        }
+        let wanted = std::mem::take(&mut locks.untaken);
         let (mut files, me, on_disk) = self.read_locks(dir);
-        for piece in changed.iter().chain(&recording) {
+        for piece in wanted.iter().chain(&recording) {
             locks::take(&mut files, me, piece);
         }
         locks::set_recording(&mut files, me, &recording);
@@ -84,7 +92,9 @@ impl SlimphonicApp {
         for lane in &recording {
             self.save.locks.touch(lane, self.ui_time);
         }
-        self.store_locks(dir, files, me, on_disk.as_ref());
+        if !self.store_locks(dir, files, me, on_disk.as_ref()) {
+            self.save.locks.untaken = wanted;
+        }
     }
 
     /// Every lock file of the song, mine pruned of what another's entry beats: the files, my id
@@ -433,6 +443,7 @@ impl SlimphonicApp {
         locks.file = Default::default();
         locks.others.clear();
         locks.touched.clear();
+        locks.untaken.clear();
         self.forget_diverged();
         self.status.unpin(SET_ASIDE_NOTICE);
         let locks = &mut self.save.locks;
