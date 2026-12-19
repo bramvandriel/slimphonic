@@ -27,9 +27,10 @@ foreign file decoding and third-party plugin loading, this project's
 actual attack surface (7); dead code, stale `allow(dead_code)`
 reasons and irrelevant comments across the whole repo (8); whether
 each feature and each of the user's decisions still earns its cost (9); and
-whether the code keeps a later port to Windows and macOS possible (10); and the work each
+whether the code keeps a later port to Windows and macOS possible (10); the work each
 trigger repeats (every sample, block, frame, timer, edit, save, worker job, render and
-start-up), plus what grows over a long session (11). Read chapter
+start-up), plus what grows over a long session (11); and whether every control does what its
+user expects, in every mode that shows it (12). Read chapter
 0 before running any review at all — it's the part that makes the rest
 trustworthy.
 
@@ -902,3 +903,88 @@ stands still?
   - an unbounded cache the user can grow.
 - **Minor:** a redundant ordering, or per-trigger allocation over a small fixed set.
 - **Not a finding:** work that is cheap and bounded by what is visible or what changed.
+
+## 12. Does every control do what its user expects?
+
+The other chapters start from the code and ask whether it is right, fast or needed. This one
+starts from the panel: a musician reads a name, turns a knob and expects something to happen.
+Does it, in every mode the control is shown in?
+
+**Why it exists (Bram, 2026-12-19, after the Sampler's Xfade):** the knob was drawn, saved,
+automated and tested for three months, and did not work in any loop mode.
+- In Forward it faded into the audio *after* Loop Start and then jumped back to Loop Start: the
+  jump was moved, and was often larger than with no fade.
+- In Ping-Pong it did nothing. The doc comment said "no crossfade applied for this mode yet";
+  the panel drew the fade region all the same.
+- Let go inside the fade, Fwd + release jumped.
+
+Every earlier review passed it, because the code was consistent with itself. The one test checked
+that the blended value lay *between* its two sources, which is true of a wrong blend too.
+
+### Method
+
+1. **List the controls of the scope** (one panel, one window, one menu; never "the whole UI" for
+   one reviewer): every knob, pill, dropdown, field, menu entry, key and drag, and every drawing
+   that claims to show a setting (a region, a marker, a curve, a meter). One row each: name, hover
+   text, the modes in which it is shown active.
+2. **Write the expectation down before reading the code.** One sentence per control, from its
+   name, its hover text and what the same control does in two other well-known products (look it
+   up, do not recall it). An expectation written after reading the code describes the code.
+3. **Follow the control to its end, once per mode.** Widget, parameter, state, and the code that
+   uses it; the end is a sample, a pixel, a file or a sent event, never "the value is stored".
+   Every `match` on a mode along the way is a place where one arm can leave the control out.
+4. **Measure the promise; do not stop at reading.** Render the same note with the control at its
+   lowest, middle and highest value and measure what the name promises: the step at the loop
+   point for a crossfade, dB per octave for a slope, milliseconds for a time, cents for a tuning,
+   level for a gain. A ten-line calculation is enough to settle a suspicion, as it did for Xfade.
+
+### Questions for every row
+
+- **Is it dead in some mode?** Shown active but without effect is the Ping-Pong case. Either it
+  works there or it is drawn inactive and says why.
+- **Does all of its travel do something,** in one direction, with the effect the name gives it?
+  Look for a silent cap, a dead end stretch, a sign turned round, a unit that is not the one shown.
+- **Is the default neutral or sensible,** and does off mean off, bit for bit where that is claimed?
+- **When something limits it, is the user told?** A fade capped by the audio available, a value
+  clamped to the sample, a feature that needs a saved song.
+- **Does the drawing show what is used,** or what was asked for?
+- **Does it hold in combination?** Released half-way through, reversed, stretched, automated,
+  moved while a note sounds; after undo, after save and reopen, after Freeze; in an export as in
+  playback.
+- **Do two controls promise the same thing,** or does one quietly overrule the other?
+- **Does the hover text state the effect,** truthfully, for the mode the panel is in?
+
+### The counting passes (cheap, first)
+
+- **Confessions in comments** beside anything a control reaches:
+
+      grep -rnE --include='*.rs' --exclude='*tests*.rs' \
+        '\byet\b|not implemented|no[- ]op|for now|has no effect|is ignored|unused in|TODO' \
+        src plugins crates
+
+  Each hit is either true and shown to the user (inactive, with a reason), or a finding.
+- **Parameters by consumer:** for each parameter id, the places that read it outside the panel,
+  the state code and the tests. None is a dead control; one that is read in only some arms of a
+  mode `match` is a suspect.
+- **Tests by what they prove:** for each control, would any test fail if the control were
+  disconnected, and would any fail if it did the wrong thing? "The value changed", "the output
+  differs" and "the result lies between two values" prove neither.
+
+### Proof a fix holds
+
+A test that measures the promised effect in its own unit, against a threshold a listener would
+care about, as a table over every mode that shows the control, with the uncontrolled case beside it
+(the same loop without a fade does have the step). See it fail on the old code.
+
+### Severity and report
+
+- **Major:** a control with no effect, the opposite effect or a harmful one, in a mode that shows
+  it active; a drawing that shows something that does not happen.
+- **Minor:** a dead part of the travel, an unexplained limit, a hover text that promises more or
+  other than the control does.
+- **Not a finding:** a control that works as named but that you would have designed differently.
+  If the expectation itself is open (two products disagree), report both and leave it to the user.
+
+Report one line per control, the good ones included ("works, measured"): the list shows what was
+checked. Each finding gives the expectation, what happens instead, the measurement and the
+`file:line` where the chain breaks. The reviewer changes nothing.
