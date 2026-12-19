@@ -30,7 +30,63 @@ fn a_wastebasket_that_cannot_be_written_leaves_the_file_and_the_history() {
         // A file where the wastebasket's folder should be.
         let trash = crate::settings::trash_home().unwrap();
         std::fs::write(&trash, b"in the way").unwrap();
-        assert!(r.app.delete_sample_file(&unused).is_err());
+        let refused = r.app.delete_sample_file(&unused).unwrap_err();
+        assert!(
+            refused.contains("unused.wav") && refused.contains(&trash.display().to_string()),
+            "{refused}"
+        );
         assert!(unused.exists() && r.app.undo.undo_stack.is_empty());
+    });
+}
+
+#[test]
+fn a_file_only_a_drum_kit_pad_or_a_kept_version_names_is_not_deleted() {
+    for pad in [true, false] {
+        crate::settings::with_temp_config_home(|| {
+            let mut r = rig("delete_named");
+            let versions = r.file.parent().unwrap().parent().unwrap().join("versions");
+            // Nothing in memory names the file; the pad or a version does.
+            r.app.sample_library.clear();
+            if pad {
+                std::fs::remove_dir_all(versions).ok();
+                let kit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+                let idx =
+                    r.app
+                        .add_track_with_clap_plugin(&kit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+                let path = r.file.display().to_string();
+                let loaded = r.app.tracks[idx]
+                    .track
+                    .with_clap_main_thread(|main| main.load_drum_pad(0, &path));
+                assert_eq!(loaded, Some(true));
+            }
+            let refused = r.app.delete_sample_file(&r.file).unwrap_err();
+            assert!(
+                refused.ends_with("is used in this song: not deleted"),
+                "{refused}"
+            );
+            assert!(r.file.exists(), "pad: {pad}");
+        });
+    }
+}
+
+#[test]
+fn undo_after_the_wastebasket_was_emptied_drops_only_that_step() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_emptied");
+        r.app.rename_sample_file(&r.file, "renamed.wav").unwrap();
+        let unused = r.file.with_file_name("unused.wav");
+        std::fs::write(&unused, b"x").unwrap();
+        r.app.delete_sample_file(&unused).unwrap();
+        let trash = crate::settings::trash_home().unwrap();
+        std::fs::remove_file(trash.join("files/unused.wav")).unwrap();
+
+        r.app.undo();
+        assert_eq!(
+            r.app.status.text(),
+            Some("unused.wav is no longer in the wastebasket")
+        );
+        assert_eq!(r.app.undo.undo_stack.len(), 1, "the rename step stays");
+        r.app.undo();
+        assert!(r.file.exists(), "the older step still undoes");
     });
 }

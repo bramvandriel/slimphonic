@@ -3231,17 +3231,22 @@ impl SlimphonicApp {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         self.refuse_inside_a_read_only_song(path)?;
         let dir = self.save.home.dir().to_path_buf();
-        let in_use = path
+        let used = format!("{name} is used in this song: not deleted");
+        // Inside the song's folder only `samples/` files may go, and `sample_file_may_go` judges
+        // them (plugin states and kept versions included); elsewhere the song's users decide.
+        let in_song = self.save.home.saved().is_some_and(|s| path.starts_with(s));
+        if in_song {
+            if !path.starts_with(project::samples_dir(&dir)) {
+                return Err(format!("{name} is part of this song's folder: not deleted"));
+            }
+            if !self.sample_file_may_go(&dir, path) {
+                return Err(used);
+            }
+        } else if path
             .canonicalize()
             .is_ok_and(|file| self.files_in_use(&dir).contains(&file))
-            || (self
-                .save
-                .home
-                .saved()
-                .is_some_and(|song| path.starts_with(song))
-                && !self.sample_file_may_go(&dir, path));
-        if in_use {
-            return Err(format!("{name} is used in this song: not deleted"));
+        {
+            return Err(used);
         }
         let next = self.sample_neighbour(path);
         let home = crate::settings::trash_home().ok_or("No wastebasket folder found")?;

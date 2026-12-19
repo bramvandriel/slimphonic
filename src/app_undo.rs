@@ -1526,39 +1526,61 @@ impl SlimphonicApp {
 
     /// Crosses `snapshot`'s disk move, if it has one, and gives `current` the way back. On a
     /// failure (the name taken, the file moved or deleted outside the app) the status bar says
-    /// so and `false` is returned with nothing touched.
-    fn move_on_disk(&mut self, snapshot: &AppSnapshot, current: &mut AppSnapshot) -> bool {
+    /// so and `Err(true)` is returned with nothing touched, the history to be cleared; a file
+    /// emptied from the wastebasket drops only its own step (`Err(false)`). A move into the
+    /// wastebasket goes through `trash::put` again: its name may differ the second time.
+    fn move_on_disk(
+        &mut self,
+        snapshot: &AppSnapshot,
+        current: &mut AppSnapshot,
+    ) -> Result<(), bool> {
+        use crate::platform::trash;
         let Some((from, to)) = &snapshot.disk_move else {
-            return true;
+            return Ok(());
         };
+        if trash::is_in_wastebasket(from) && !from.exists() {
+            let name = to.file_name().unwrap_or_default().to_string_lossy();
+            self.status
+                .warn(format!("{name} is no longer in the wastebasket"));
+            return Err(false);
+        }
         // A file going into the wastebasket (redo of a delete) leaves the selection on its
         // neighbour, as the delete did; read before the file leaves its folder.
-        let neighbour = (crate::platform::trash::is_in_wastebasket(to)
+        let neighbour = (trash::is_in_wastebasket(to)
             && self.browser_selection.sample.as_deref() == Some(from.as_path()))
         .then(|| self.sample_neighbour(from));
-        // `rename` would silently replace a file on Linux.
-        let moved = if to.exists() {
+        let moved = if trash::is_in_wastebasket(to) {
+            crate::settings::trash_home()
+                .ok_or_else(|| "no wastebasket folder".to_string())
+                .and_then(|home| trash::put(from, &home))
+        } else if to.exists() {
+            // `rename` would silently replace a file on Linux.
             Err(format!("{} already exists", to.display()))
         } else {
-            std::fs::rename(from, to).map_err(|e| e.to_string())
+            std::fs::rename(from, to)
+                .map(|()| to.clone())
+                .map_err(|e| e.to_string())
         };
-        if let Err(why) = moved {
-            self.status.error(format!(
-                "Can't rename {} to {}: {why}. Undo history cleared.",
-                from.display(),
-                to.display()
-            ));
-            return false;
-        }
+        let to = match moved {
+            Ok(to) => to,
+            Err(why) => {
+                self.status.error(format!(
+                    "Can't rename {} to {}: {why}. Undo history cleared.",
+                    from.display(),
+                    to.display()
+                ));
+                return Err(true);
+            }
+        };
         current.disk_move = Some((to.clone(), from.clone()));
-        crate::platform::trash::follow(from, to);
-        self.follow_sample_move(from, to);
+        trash::release(from);
+        self.follow_sample_move(from, &to);
         if let Some(next) = neighbour {
             self.browser_selection.sample = next;
         }
         self.sample_dir_cache.clear();
         self.preview_decoder.clear();
-        true
+        Ok(())
     }
 
     /// Renames `old` to `new` on disk as an undo step of its own: undo moves it back, redo
@@ -1606,10 +1628,12 @@ impl SlimphonicApp {
             let mut current = self.snapshot_tracks();
             current.origin = snapshot.origin;
             let origin = snapshot.origin;
-            if !self.move_on_disk(&snapshot, &mut current) {
+            if let Err(clear) = self.move_on_disk(&snapshot, &mut current) {
                 // The state stays as it is, and every older step names files that
                 // stand differently now.
-                self.undo.undo_stack.clear();
+                if clear {
+                    self.undo.undo_stack.clear();
+                }
                 return None;
             }
             // Before the restore, which may report a problem of its own.
@@ -1632,7 +1656,7 @@ impl SlimphonicApp {
             let mut current = self.snapshot_tracks();
             current.origin = snapshot.origin;
             let origin = snapshot.origin;
-            if !self.move_on_disk(&snapshot, &mut current) {
+            if self.move_on_disk(&snapshot, &mut current).is_err() {
                 self.undo.redo_stack.clear();
                 return None;
             }

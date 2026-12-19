@@ -21,18 +21,21 @@ pub(crate) fn put(path: &Path, home: &Path) -> Result<PathBuf, String> {
         }
         moved => moved,
     }
-    .map_err(|e| e.to_string())
+    .map_err(|e| {
+        format!(
+            "{} could not go to the wastebasket {}: {e}",
+            path.display(),
+            home.display()
+        )
+    })
 }
 
-/// `file` was just moved from `from` to `to`: a move into a wastebasket writes the file's info
-/// file (what undoing a delete takes away and redoing it needs again), a move out removes it.
+/// `file` was taken out of a wastebasket: its info file goes. (The specification's admin-made
+/// `.Trash/<uid>` is left out on purpose: only the user's own folders are used.)
 #[cfg(target_os = "linux")]
-pub(crate) fn follow(from: &Path, to: &Path) {
-    if let Some(info) = info_file(from) {
+pub(crate) fn release(file: &Path) {
+    if let Some(info) = info_file(file) {
         std::fs::remove_file(info).ok();
-    }
-    if let Some(info) = info_file(to) {
-        write_info(&info, from, false).ok();
     }
 }
 
@@ -64,7 +67,7 @@ fn put_in(trash: &Path, path: &Path) -> std::io::Result<PathBuf> {
             continue;
         }
         let info = infos.join(format!("{taken}.trashinfo"));
-        match write_info(&info, path, true) {
+        match write_info(&info, path) {
             Ok(()) => {
                 return std::fs::rename(path, &target)
                     .map(|()| target)
@@ -84,7 +87,8 @@ fn put_in(trash: &Path, path: &Path) -> std::io::Result<PathBuf> {
 #[cfg(target_os = "linux")]
 fn volume_trash(path: &Path) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    let dev = path.metadata()?.dev();
+    // The file's own volume, not its target's, when it is a link.
+    let dev = path.symlink_metadata()?.dev();
     let top = path
         .ancestors()
         .skip(1)
@@ -120,10 +124,10 @@ fn info_file(file: &Path) -> Option<PathBuf> {
     (is_trash && info.is_dir()).then(|| info.join(format!("{name}.trashinfo")))
 }
 
-/// Writes `info` for a file that came from `original`: exclusively when `exclusive`, else over
-/// what is there. A volume's wastebasket records the path relative to the volume's top folder.
+/// Creates `info` (exclusively: a taken name is `AlreadyExists`) for a file that came from
+/// `original`. A volume's wastebasket records the path relative to the volume's top folder.
 #[cfg(target_os = "linux")]
-fn write_info(info: &Path, original: &Path, exclusive: bool) -> std::io::Result<()> {
+fn write_info(info: &Path, original: &Path) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
     let trash = info.parent().and_then(Path::parent).unwrap_or(info);
@@ -150,14 +154,11 @@ fn write_info(info: &Path, original: &Path, exclusive: bool) -> std::io::Result<
         "[Trash Info]\nPath={encoded}\nDeletionDate={:04}-{:02}-{:02}T{:02}:{:02}:{:02}\n",
         t.year, t.month, t.day, t.hour, t.minute, t.second
     );
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true);
-    if exclusive {
-        options.create_new(true);
-    } else {
-        options.create(true).truncate(true);
-    }
-    options.open(info)?.write_all(text.as_bytes())
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(info)?;
+    file.write_all(text.as_bytes())
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -165,14 +166,14 @@ mod tests;
 
 /// The wastebasket is the Linux desktop's.
 // WINDOWS: `SHFileOperationW` / `IFileOperation` with `FOF_ALLOWUNDO`; the info files are then
-// the shell's, and `follow` does nothing.
+// the shell's, and `release` does nothing.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn put(_path: &Path, _home: &Path) -> Result<PathBuf, String> {
     Err("The wastebasket is not supported on this system".to_string())
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn follow(_from: &Path, _to: &Path) {}
+pub(crate) fn release(_file: &Path) {}
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn is_in_wastebasket(_file: &Path) -> bool {
