@@ -701,6 +701,12 @@ fn after_a_failed_revert_the_next_save_writes_every_piece_and_sets_nothing_aside
         app.save.autosave.written.clear();
         let sound = sound_file(ids.synth);
         let theirs = change_outside(&rig, &sound);
+        // That save stops after the first files (a folder stands where a clip goes) and is retried.
+        let clip = rig.join(PieceName::Clip(app.midi_library[0].id).file());
+        std::fs::rename(&clip, rig.join("aside")).unwrap();
+        std::fs::create_dir(&clip).unwrap();
+        assert!(app.save_project(SaveTier::Full).is_err());
+        std::fs::remove_dir(&clip).unwrap();
         app.save_project(SaveTier::Full).unwrap();
         assert_ne!(on_disk(&rig, &[sound]), [theirs]);
         assert!(set_aside(&app).is_empty() && pinned(&app).is_none());

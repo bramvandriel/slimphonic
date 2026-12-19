@@ -192,8 +192,13 @@ impl crate::SlimphonicApp {
             PieceName::Lane(id) | PieceName::Sound(id) => {
                 (self.tracks.iter().find(|t| t.id == id)).map(|t| &t.name)
             }
-            PieceName::Clip(id) => (self.midi_library.iter().find(|c| c.id == id)).map(|c| &c.name),
-            _ => None,
+            PieceName::Clip(id) => (self.midi_library.iter().map(|c| (c.id, &c.name)))
+                .chain(self.sample_library.iter().map(|c| (c.id, &c.name)))
+                .chain(self.automation_library.iter().map(|c| (c.id, &c.name)))
+                .find(|(clip, _)| *clip == id)
+                .map(|(_, name)| name),
+            PieceName::Master => return "The Master".to_string(),
+            PieceName::Song => None,
         };
         name.cloned().unwrap_or_else(|| "The song".to_string())
     }

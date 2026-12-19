@@ -2735,6 +2735,7 @@ impl SlimphonicApp {
     ) -> Result<bool, String> {
         // Taken out so the writer does not borrow `self` while the record is built from it.
         let mut autosave = std::mem::take(&mut self.save.autosave);
+        let knew_nothing = autosave.written.is_empty();
         let writer = SaveWriter {
             dir: dir.to_path_buf(),
             autosave: std::cell::RefCell::new(&mut autosave),
@@ -2748,6 +2749,10 @@ impl SlimphonicApp {
             watch_moved: in_place && self.save.home.saved().is_some(),
         };
         let result = self.write_project_with(dir, &writer);
+        if knew_nothing && result.is_err() {
+            // Still nothing to judge a changed file by (`WrittenFiles::moved`).
+            writer.autosave.borrow_mut().written.clear();
+        }
         let SaveWriter {
             fresh_paths,
             state_failed,

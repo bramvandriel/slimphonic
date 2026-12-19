@@ -26,7 +26,7 @@ impl WrittenFiles {
             Err(_) => 0,
         };
         let known = self.hashes.get(path) == Some(&on_disk);
-        (!known && !self.hashes.is_empty() && on_disk != hash_of(bytes)).then_some(on_disk)
+        (!known && !self.is_empty() && on_disk != hash_of(bytes)).then_some(on_disk)
     }
 
     pub(crate) fn record(&mut self, path: &Path, bytes: &[u8]) {
@@ -36,6 +36,10 @@ impl WrittenFiles {
     /// The open found the file with bytes of this hash.
     pub(crate) fn learn(&mut self, path: PathBuf, hash: u64) {
         self.hashes.insert(path, hash);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.hashes.is_empty()
     }
 
     pub(crate) fn clear(&mut self) {
