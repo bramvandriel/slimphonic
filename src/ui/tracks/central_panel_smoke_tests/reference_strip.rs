@@ -473,6 +473,36 @@ fn tracks_and_mixer_reference_rows_align() {
     }
 }
 
+#[test]
+fn the_strips_upper_line_is_drawn_over_its_lanes_across_the_whole_pane() {
+    let (mut app, ctx, _wav) = song(0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let (row, lane) = probe.reference_rows[0];
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 700.0),
+        )),
+        ..Default::default()
+    };
+    let out = crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_central_panel(ui));
+    let at = egui::pos2(lane.center().x, row.top() + 0.1);
+    // What is painted last where the lane meets the line is the line, as wide as the row.
+    let mut last = None;
+    for clipped in &out.shapes {
+        crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| match shape {
+            egui::Shape::LineSegment { points, .. }
+                if points[0].y == points[1].y && (points[0].y - row.top()).abs() < 1.0 =>
+            {
+                last = Some(points[1].x - points[0].x)
+            }
+            egui::Shape::Rect(r) if r.fill.a() == 255 && r.rect.contains(at) => last = None,
+            _ => {}
+        });
+    }
+    assert_eq!(last, Some(row.width()), "the line, over the lane's fill");
+}
+
 /// The point of beat `beat` on lane `lane`'s middle line.
 fn on_lane(app: &SlimphonicApp, lane: egui::Rect, beat: f32) -> egui::Pos2 {
     egui::pos2(view_of(app).beat_to_x(lane, beat), lane.center().y)

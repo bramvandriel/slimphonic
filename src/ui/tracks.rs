@@ -659,11 +659,6 @@ impl SlimphonicApp {
                     .frame(egui::Frame::new())
                     .show_separator_line(false)
                     .show_inside(ui, |ui| {
-                        ui.painter().hline(
-                            ui.max_rect().x_range(),
-                            ui.max_rect().top(),
-                            egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
-                        );
                         let area = ui.max_rect();
                         strip_rows = segment_rows::draw_segment_rows(
                             ui,
@@ -1124,6 +1119,12 @@ impl SlimphonicApp {
                 );
                 ui.painter()
                     .rect_filled(strip_separator, 0.0, theme::palette().tracks_separator);
+                // The strip's upper line, after its rows: a lane's fill would cover it.
+                ui.painter().hline(
+                    strip_rect.x_range(),
+                    strip_rect.top(),
+                    egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
+                );
             }
             #[cfg(test)]
             {
