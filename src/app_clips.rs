@@ -1960,7 +1960,7 @@ impl SlimphonicApp {
         new_start_beat: f32,
         snap: bool,
     ) {
-        if !source.drag_may_cross_to(target) || source.crosses_strip(target, &self.tracks) {
+        if !source.drag_may_cross_to(target) {
             return;
         }
         self.push_app_undo();

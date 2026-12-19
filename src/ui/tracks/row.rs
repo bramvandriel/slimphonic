@@ -134,9 +134,6 @@ pub(super) struct RowCtx<'a> {
     /// Whether the drag moves an existing placement (nearest-line snap)
     /// rather than placing a new one (left-biased).
     pub dragging_is_move: bool,
-    /// Where the dragged placement comes from: `Some(true)` the reference strip, `Some(false)`
-    /// a song row (`LaneOwner::in_reference_strip`). It lands on its own side only.
-    pub dragging_strip_side: Option<bool>,
     /// A drag of one placement of a selected set: the set, and the beats
     /// the pane worked out this frame that every member moves by.
     pub set_drag: Option<(&'a crate::app_clips::SetDragPlan, f32)>,
@@ -1116,12 +1113,6 @@ pub(super) fn draw_row_drop_targets(
     };
     let target = row.dragging.as_ref().and_then(|payload| {
         if carried_effect == Some(true) {
-            return None;
-        }
-        if row
-            .dragging_strip_side
-            .is_some_and(|side| side != track_kind.is_outside_mix())
-        {
             return None;
         }
         // A set moves in time only, so any lane takes it.

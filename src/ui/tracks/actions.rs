@@ -1095,9 +1095,6 @@ impl SlimphonicApp {
                 instance_id,
                 grab_offset_beats,
             } => {
-                if source.crosses_strip(&LaneOwner::Track(idx), &self.tracks) {
-                    return;
-                }
                 // A placement of a selected set moves the whole set in time.
                 if self.drop_clip_set(
                     kind,

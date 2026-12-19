@@ -480,10 +480,6 @@ impl SlimphonicApp {
             };
             let dragging_is_move = matches!(&self.dragging, Some(DragPayload::Instance { .. }));
             let drop_line = drop_zones::reference_drop_line_shown(self.dragging.as_ref(), &self.tracks);
-            let dragging_strip_side = match &self.dragging {
-                Some(DragPayload::Instance { source, .. }) => source.in_reference_strip(&self.tracks),
-                _ => None,
-            };
             // Every automatable parameter for an automation track's "connect"
             // picker, computed before the row loop borrows `self.tracks`.
             // `master_effects` is `None` only without an audio engine.
@@ -566,7 +562,6 @@ impl SlimphonicApp {
                 dragging_clip_len,
                 dragging_grab_offset_beats,
                 dragging_is_move,
-                dragging_strip_side,
                 set_drag: set_drag_plan.as_ref().map(|plan| {
                     let cursor_beat = pointer_pos
                         .map(|p| view.x_to_beat(lane_axis, p.x))

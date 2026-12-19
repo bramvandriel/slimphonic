@@ -382,64 +382,18 @@ fn row_drag_shift_range_rubber_band_and_grouping_skip_references() {
 }
 
 #[test]
-fn a_clip_cannot_be_dragged_between_a_reference_and_a_song_track() {
-    let (mut app, ctx, _wav) = song(1);
+fn a_clip_is_dragged_between_a_song_track_and_a_reference_as_between_any_two_tracks() {
+    let (mut app, ctx, _wav) = song(0);
     let probe = layout_at(&mut app, &ctx, 1200.0);
-    let view = view_of(&app);
-    let list_lane = probe.rows[0].1;
-    let first_strip_lane = probe.reference_rows[0].1;
-    let second_strip_lane = probe.reference_rows[1].1;
-    let reference = app
-        .tracks
-        .iter()
-        .position(|t| t.kind.is_outside_mix())
-        .unwrap();
-    let beats = app.tracks[reference].sample_instances[0]
-        .length_beats(&app.sample_library, &app.played_map());
-    let on_clip =
-        |lane: egui::Rect| egui::pos2(view.beat_to_x(lane, 1.0 + beats / 2.0), lane.center().y);
-    let counts = |app: &SlimphonicApp| -> Vec<usize> {
-        app.tracks
-            .iter()
-            .map(|t| t.sample_instances.len())
-            .collect()
-    };
-    let before = counts(&app);
-    // Song row to the strip, and back: nothing moves.
-    drag(
-        &mut app,
-        &ctx,
-        on_clip(list_lane),
-        on_clip(first_strip_lane),
-        0.5,
-    );
-    assert_eq!(counts(&app), before);
-    drag(
-        &mut app,
-        &ctx,
-        on_clip(first_strip_lane),
-        on_clip(list_lane),
-        0.5,
-    );
-    assert_eq!(counts(&app), before);
-    // Within the strip a clip moves as on any Samples lane.
-    drag(
-        &mut app,
-        &ctx,
-        on_clip(first_strip_lane),
-        on_clip(second_strip_lane),
-        0.5,
-    );
-    let after = counts(&app);
-    let strip_total: usize = app
-        .tracks
-        .iter()
-        .zip(&after)
-        .filter(|(t, _)| t.kind.is_outside_mix())
-        .map(|(_, n)| n)
-        .sum();
-    assert_eq!(strip_total, 2, "both clips are still on the strip");
-    assert_ne!(after, before, "one moved to the other reference lane");
+    let (list, strip) = (probe.rows[0].1, probe.reference_rows[0].1);
+    assert_eq!(clip_counts(&app), [1, 1, 1]);
+    let (on_list, on_strip) = (on_lane(&app, list, 2.0), on_lane(&app, strip, 2.0));
+    drag(&mut app, &ctx, on_list, on_strip, 0.5);
+    assert_eq!(clip_counts(&app), [0, 2, 1], "onto the reference");
+    app.undo();
+    assert_eq!(clip_counts(&app), [1, 1, 1], "one undo step");
+    drag(&mut app, &ctx, on_strip, on_list, 0.5);
+    assert_eq!(clip_counts(&app), [2, 0, 1], "and back to the song");
 }
 
 #[test]

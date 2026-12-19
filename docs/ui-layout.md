@@ -226,9 +226,8 @@ conversation, not ad hoc descriptions like "the left panel":
   such a row (a stored Expanded reads as Standard; `draw_height_buttons` is called with
   `can_grow = false`). A reference skips, by its kind, the row drag (`start_track_drag` only
   selects), Shift ranges (`click_track` ranges within one stack), the rubber band (`empty_press`
-  starts none; the band's rows are the Main stack's), grouping (`group_tracks`) and clips crossing
-  between the stacks (`LaneOwner::crosses_strip`, read by the row drop target and `move_placed_clip`);
-  clips move within the strip as on any Samples lane. Selecting one shows its effect chain.
+  starts none; the band's rows are the Main stack's) and grouping (`group_tracks`); its clips are
+  dragged to and from the song's tracks as between any two Samples lanes. Selecting one shows its effect chain.
   The Cut tool works there: `finish_cut` runs once per segment on that segment's rows and lane
   area (the strip's after the scroll area), so a cut line never spans both; the eraser and
   Ctrl+V on a selected reference go through the shared lane and `track_holds_clip_kind` paths. While
