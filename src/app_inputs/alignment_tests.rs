@@ -814,6 +814,24 @@ fn a_take_started_just_before_the_range_end_loops_over_the_range() {
     assert_eq!(rig.placed(track).len(), 2, "the wrap began a second pass");
 }
 
+/// A range drawn from the start over the whole song is a range like any other: the take loops.
+#[test]
+fn a_take_over_a_range_that_covers_the_whole_song_loops() {
+    let mut rig = Rig::new("range whole", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    let song_end = rig.app.loop_length_beats();
+    set_range(&mut rig, 0.0, song_end);
+    rig.app.seek_transport(song_end - 200.0 / 24_000.0);
+    rig.record_from_stopped();
+    rig.advance(8);
+    assert!(
+        rig.engine().playhead_beats() < song_end,
+        "the transport wrapped"
+    );
+    rig.stop();
+    assert!(rig.placed(track).len() > 1, "one clip per pass");
+}
+
 /// A quarter beat at 120 BPM and 48 kHz.
 const PASS_FRAMES: u64 = 6_000;
 

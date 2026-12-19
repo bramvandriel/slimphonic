@@ -119,13 +119,9 @@ impl SongLoop {
         self.range.filter(|_| self.enabled)
     }
 
-    /// `(start, end)` in beats for the engine: the active range, else the
-    /// whole song `(0, song_end)`, which loops as it always did.
-    pub(crate) fn engine_range(&self, song_end: f32) -> (f32, f32) {
-        match self.active() {
-            Some(r) => (r.start(), r.end()),
-            None => (0.0, song_end),
-        }
+    /// `(start, end)` in beats for the engine, if a range is active.
+    pub(crate) fn engine_range(&self) -> Option<(f32, f32)> {
+        self.active().map(|r| (r.start(), r.end()))
     }
 }
 
@@ -429,18 +425,18 @@ mod tests {
     }
 
     #[test]
-    fn engine_range_is_the_range_or_the_whole_song() {
+    fn engine_range_is_the_active_range_or_none() {
         let mut l = SongLoop::default();
         assert!(l.enabled);
-        assert_eq!(l.engine_range(16.0), (0.0, 16.0));
+        assert_eq!(l.engine_range(), None);
         l.range = Some(range(4.0, 8.0));
-        assert_eq!(l.engine_range(16.0), (4.0, 8.0));
+        assert_eq!(l.engine_range(), Some((4.0, 8.0)));
         // A range past the song end stays as it is: the engine plays into it.
         l.range = Some(range(12.0, 20.0));
-        assert_eq!(l.engine_range(16.0), (12.0, 20.0));
+        assert_eq!(l.engine_range(), Some((12.0, 20.0)));
         l.enabled = false;
         assert_eq!(l.active(), None);
-        assert_eq!(l.engine_range(16.0), (0.0, 16.0));
+        assert_eq!(l.engine_range(), None);
     }
 
     #[test]

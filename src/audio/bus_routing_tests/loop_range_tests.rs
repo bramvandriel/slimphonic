@@ -266,7 +266,8 @@ fn a_take_wraps_only_inside_the_range_it_started_in() {
             (16.0, 4.0, 8.0, 5.0, Some(8 * BEAT)),
             (16.0, 4.0, 8.0, 2.0, Some(8 * BEAT)),
             (16.0, 4.0, 8.0, 10.0, None),
-            (16.0, 0.0, 16.0, 0.0, None),
+            // No range is pushed as (0, 0).
+            (16.0, 0.0, 0.0, 0.0, None),
         ] {
             let harness = playing(song_end, rs, re, start);
             take_flag(&harness, audio).store(true, Ordering::Relaxed);

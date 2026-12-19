@@ -333,10 +333,7 @@ pub(super) fn begin_block<'a>(
         } else {
             routing_scratch.wrap_to_range
         };
-        // The GUI pushes (0, song end) for "no range": that is no range.
-        let real_range = loop_samples.valid
-            && !(loop_samples.start == 0 && loop_samples.end == loop_samples.song_end);
-        routing_scratch.started_in_range = real_range && latched;
+        routing_scratch.started_in_range = loop_samples.valid && latched;
     }
     routing_scratch.was_recording = recording;
     let no_wrap = schedule::no_wrap(recording, routing_scratch.started_in_range) || rendering;

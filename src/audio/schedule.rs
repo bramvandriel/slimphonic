@@ -612,8 +612,8 @@ pub(super) fn loop_wrap_offset(base: u64, frames: usize, total: u64) -> Option<u
 /// The loop range `[start, end)` in beats, as the GUI pushes it: both ends
 /// packed in one `AtomicU64` (start's `f32` bits low, end's high), so the
 /// audio thread never reads one end of an old range with the other of a
-/// new one. No range is `(0, song_end)`, which loops as the whole song
-/// always did; an unusable pair (NaN, negative, empty, shorter than a
+/// new one. No range is `(0, 0)`, which loops the whole song and is not a drawn range
+/// (`LoopSamples::valid`); an unusable pair (NaN, negative, empty, shorter than a
 /// block) is ignored by `LoopSamples::resolve`.
 pub(crate) struct AtomicLoopRange(AtomicU64);
 

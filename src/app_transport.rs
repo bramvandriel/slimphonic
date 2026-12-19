@@ -303,7 +303,10 @@ impl SlimphonicApp {
         let (start, end) = self
             .groovebox_play_span()
             .or_else(|| clip_play.and_then(|p| p.engine_span()))
-            .unwrap_or_else(|| self.song_loop.engine_range(song_end));
+            .or_else(|| self.song_loop.engine_range())
+            // No span: an empty range, which the engine reads as the whole song and, by `valid`,
+            // tells from a drawn range, so a drawn whole-song range still loops a take.
+            .unwrap_or((0.0, 0.0));
         audio.set_loop_range(start, end);
         audio.set_stop_at_loop_end(clip_play.is_some_and(|p| p.stops_at_end()));
     }

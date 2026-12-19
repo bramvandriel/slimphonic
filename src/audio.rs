@@ -1593,8 +1593,8 @@ impl AudioEngine {
     }
 
     /// The loop range `[start, end)` in beats, pushed every frame; without
-    /// a range, `(0, song_end)`. An unusable pair loops the whole song
-    /// (`LoopSamples::resolve`).
+    /// a range, `(0, 0)`. An unusable pair loops the whole song, and is no drawn range
+    /// (`LoopSamples::resolve`, `valid`).
     pub fn set_loop_range(&self, start: f32, end: f32) {
         self.shared.loop_range.store(start, end);
     }

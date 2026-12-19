@@ -33,8 +33,8 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
 - **The loop wraps to a range, at its exact frame.** The GUI pushes
   the song end (`set_song_end_beats`) and the loop range
   (`set_loop_range`: both ends packed in one `AtomicU64`,
-  `schedule::AtomicLoopRange`, so no torn pair; `(0, song_end)`
-  without a range) every frame. One pure function, `schedule::
+  `schedule::AtomicLoopRange`, so no torn pair; `(0, 0)`
+  without a range: the whole song, `valid` false) every frame. One pure function, `schedule::
   wrap_plan`, decides each block: a pass ends at the range end while
   the audio-thread latch `RoutingScratch::wrap_to_range` is set, else
   at the song end, and every wrap lands on the range start and sets
@@ -48,7 +48,7 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   start (`schedule_block`). While a take of either kind runs that began outside the loop
   range, the transport never wraps (`set_take_flags(audio, midi)`,
   `schedule::no_wrap(recording, started_in_range)`, `started_in_range` judged once on the
-  first block after no take ran, needing a real range; a lead-in before the range counts as
+  first block after no take ran, needing a drawn range (`LoopSamples::valid`; a range drawn over the whole song counts); a lead-in before the range counts as
   inside, a second take joining does not re-judge); a take that began inside it loops over
   the range and the transport keeps wrapping. The callback stamps each wrap of an audio take
   (`take_timing::PassStampCell`, written beside the transport stamp in `mix_callback`): the
