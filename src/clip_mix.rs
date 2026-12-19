@@ -425,6 +425,9 @@ pub(crate) fn layer_rows(clips: &[(f64, f64, u64, usize)]) -> Vec<(u64, usize)> 
             .then(clips[a].2.cmp(&clips[b].2))
     });
     let mut units: Vec<Vec<usize>> = Vec::new();
+    // Accepted (Bram, 2026-12-19): a sample's own overlapping chops are packed by start, so
+    // while they overlap a drag past another chop's start or a cut can move them, and samples
+    // that overlap them, between rows.
     // The latest end of each sub-row of the current sample: boxes come in start order.
     let (mut ends, mut first, mut sample) = (Vec::<f64>::new(), 0, None);
     for i in order {
@@ -1205,6 +1208,11 @@ mod tests {
             (
                 vec![(0.0, 2.0, 1, 0), (3.0, 5.0, 2, 0), (6.0, 8.0, 3, 0)],
                 vec![0, 0, 0],
+            ),
+            // A sample that overlaps only the first of two stacked chops shares the second row.
+            (
+                vec![(0.0, 4.0, 1, 0), (2.0, 6.0, 2, 0), (0.0, 1.0, 3, 1)],
+                vec![0, 1, 1],
             ),
             // A sample whose chops overlap takes two rows; the sample beside it a third.
             (
