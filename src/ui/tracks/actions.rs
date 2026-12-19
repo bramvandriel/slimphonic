@@ -1148,9 +1148,10 @@ impl SlimphonicApp {
                     move_it(self);
                 }
                 self.focus_track(idx);
-                // Dragging a clip outside the selection makes it the selection.
+                // With a selection, the dropped clip is it: one dragged from outside it, or the one
+                // selected clip, now on this track.
                 if let (Some(sel), Some(track)) = (dragged_sel, self.tracks.get(idx)) {
-                    if !self.clip_selection.is_empty() && !self.clip_selection.contains(&sel) {
+                    if !self.clip_selection.is_empty() {
                         self.clip_selection
                             .single(crate::app_clips::SelectedClipInstance {
                                 owner: crate::app_clips::SelectionOwner::Track(track.id),

@@ -388,8 +388,15 @@ fn a_clip_is_dragged_between_a_song_track_and_a_reference_as_between_any_two_tra
     let (list, strip) = (probe.rows[0].1, probe.reference_rows[0].1);
     assert_eq!(clip_counts(&app), [1, 1, 1]);
     let (on_list, on_strip) = (on_lane(&app, list, 2.0), on_lane(&app, strip, 2.0));
+    let clip = app.tracks[0].sample_instances[0].id;
+    let on_track = |i: usize| {
+        crate::app_clips::SelectedClipInstance::on_track(app.tracks[i].id, ClipKind::Sample, clip)
+    };
+    let (before, after) = (on_track(0), on_track(1));
+    app.clip_selection.single(before);
     drag(&mut app, &ctx, on_list, on_strip, 0.5);
     assert_eq!(clip_counts(&app), [0, 2, 1], "onto the reference");
+    assert!(app.clip_selection.contains(&after), "still selected");
     app.undo();
     assert_eq!(clip_counts(&app), [1, 1, 1], "one undo step");
     drag(&mut app, &ctx, on_strip, on_list, 0.5);
