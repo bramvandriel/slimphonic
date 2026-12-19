@@ -170,15 +170,19 @@ impl crate::SlimphonicApp {
                 Some(piece) if named.len() == 1 => self.piece_name(*piece),
                 _ => format!("{} pieces", named.len()),
             };
-            let text = format!(
-                "{what} changed outside this window; the other version is under File > Versions…"
-            );
+            // Hash 0: the file could not be read, so no version holds it.
+            let text = if moved.iter().all(|(_, hash, _)| *hash == 0) {
+                not_kept(&what)
+            } else {
+                format!(
+                    "{what} changed outside this window; the other version is under File > Versions…"
+                )
+            };
             self.status.unpin(SET_ASIDE_NOTICE);
             self.status
                 .pin(SET_ASIDE_NOTICE, Severity::Warn, text, None);
         } else {
-            self.status
-                .warn("The song on disk could not be read: no version of it was kept.");
+            self.status.warn(not_kept("The song"));
         }
         for (path, hash, _) in moved {
             w.autosave.borrow_mut().written.learn(path, hash);
@@ -186,8 +190,8 @@ impl crate::SlimphonicApp {
         Ok(())
     }
 
-    /// The name a notice gives a piece: its track's or clip's, else the song's.
-    pub(crate) fn piece_name(&self, piece: PieceName) -> String {
+    /// The track's or clip's own name, while it exists.
+    pub(crate) fn piece_own_name(&self, piece: PieceName) -> Option<String> {
         let name = match piece {
             PieceName::Lane(id) | PieceName::Sound(id) => {
                 (self.tracks.iter().find(|t| t.id == id)).map(|t| &t.name)
@@ -197,11 +201,23 @@ impl crate::SlimphonicApp {
                 .chain(self.automation_library.iter().map(|c| (c.id, &c.name)))
                 .find(|(clip, _)| *clip == id)
                 .map(|(_, name)| name),
-            PieceName::Master => return "The Master".to_string(),
-            PieceName::Song => None,
+            PieceName::Master | PieceName::Song => None,
         };
-        name.cloned().unwrap_or_else(|| "The song".to_string())
+        name.cloned()
     }
+
+    /// The name a notice gives a piece at the start of a sentence: its own, else the words for
+    /// a piece without one ("The song", "A deleted track").
+    pub(crate) fn piece_name(&self, piece: PieceName) -> String {
+        self.piece_own_name(piece).unwrap_or_else(|| {
+            let nameless = piece.nameless();
+            nameless[..1].to_uppercase() + &nameless[1..]
+        })
+    }
+}
+
+fn not_kept(what: &str) -> String {
+    format!("{what} on disk could not be read: no version of it was kept")
 }
 
 /// The song's pieces for the tests of `project`, written as a save would, through the same

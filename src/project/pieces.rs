@@ -1259,6 +1259,17 @@ impl PieceName {
             PieceName::Clip(id) => clip_file(id),
         }
     }
+
+    /// What the piece is called in the middle of a sentence when no track or clip carries it
+    /// (the song, the Master, a deleted one).
+    pub fn nameless(self) -> &'static str {
+        match self {
+            PieceName::Song => "the song",
+            PieceName::Master => "the Master",
+            PieceName::Lane(_) | PieceName::Sound(_) => "a deleted track",
+            PieceName::Clip(_) => "a deleted clip",
+        }
+    }
 }
 
 /// The piece files present in `dir`, sorted by name, found by listing its folders (an id comes

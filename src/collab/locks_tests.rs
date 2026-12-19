@@ -18,6 +18,7 @@ fn files(of: &[(u64, Pieces)]) -> Files {
                     Entry {
                         generation: *generation,
                         state,
+                        recording: false,
                     },
                 )
             });

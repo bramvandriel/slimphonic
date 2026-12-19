@@ -76,6 +76,24 @@ impl SlimphonicApp {
         }
     }
 
+    /// Whether a person of the computer `host` has the song open now: its people file is not
+    /// judged gone, and a window of this computer is alive by its session marker.
+    pub(crate) fn host_is_present(&self, dir: &Path, host: &str) -> bool {
+        let nonce = self.save.marker.nonce;
+        let people = presence::others(dir, nonce, &mut Default::default(), &mut Default::default());
+        let live = crate::settings::sessions_dir()
+            .map(|sessions| session_marker::live_nonces_with_open(&sessions, dir))
+            .unwrap_or_default();
+        let watch = &self.save.presence;
+        people.iter().filter(|o| o.host == host).any(|o| {
+            if watch.is_here(o) {
+                live.contains(&o.nonce)
+            } else {
+                !watch.is_gone(self.ui_time, o)
+            }
+        })
+    }
+
     /// Reads the folder: read-only while someone else has the song open, writable (and
     /// written) when nobody does. `opening` posts the Status line of a read-only open.
     fn look_at(&mut self, dir: &Path, opening: bool) {

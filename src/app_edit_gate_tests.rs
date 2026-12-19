@@ -27,7 +27,7 @@ use eframe::egui;
 use test_tmp::TestDir;
 
 /// Another installation: any id that is not mine (mine is random and far above this).
-const OTHER: u64 = 7;
+pub(crate) const OTHER: u64 = 7;
 const HOLDER_TEXT: &str = "studio-pc holds this track's Lane";
 
 /// The other installation's lock file, saying `state` of track `track`'s Lane.
@@ -35,6 +35,7 @@ pub(crate) fn plant(rig: &TestDir, piece: PieceName, state: State) {
     let entry = Entry {
         generation: 1,
         state,
+        recording: false,
     };
     let file = LockFile {
         host: "studio-pc".into(),

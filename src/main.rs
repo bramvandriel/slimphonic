@@ -2339,6 +2339,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_save_version_dialog(ctx);
         self.draw_open_failure(ctx);
         self.draw_take_over_question(ctx);
+        self.draw_diverged_leave_question(ctx);
         if let Some(notice) = settings::take_write_notice() {
             self.status.error(notice);
         }
@@ -2472,6 +2473,7 @@ impl eframe::App for SlimphonicApp {
             // The heartbeat and the poll ride on frames: an idle or hidden window needs them.
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs));
         }
+        self.publish_recording();
         if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS {
             self.save.last_dirty_check = self.ui_time;
             let pair = self.change_pair();

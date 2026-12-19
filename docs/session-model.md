@@ -2494,7 +2494,19 @@ over" runs `take_over` (`app_locks.rs`): `locks/` read again, my entry one gener
 (`locks::take_over`, whoever holds it), my file written (a failure changes nothing), `others` rebuilt,
 the piece out of `diverged`, marked edited now, its files forgotten by `WrittenFiles` (the next save
 sets aside what the holder wrote and writes mine) and `note_edit()` so the autosave comes. The model
-and the undo stack are untouched; the former holder is told nothing.
+and the undo stack are untouched; the former holder is told nothing. Texts name a piece mid-sentence
+by `piece_label` ("the song", "the Master", "a deleted track"; `PieceName::nameless`), at a
+sentence start by `piece_name`.
+
+Recording (C11b): a Lane with a running audio or MIDI take is taken at once and its entry carries
+`recording: true` (`locks::Entry`, written only when true); `publish_recording` runs every frame
+(`write_locks` returns early when the flags already match), and the flag goes when the take has left
+`active_takes` / `midi_takes`, however it ended. `take_over` refuses while the deciding entry is
+another's and recording and a person of its host label is present (`host_is_present`: its people
+file not judged gone, a window of this computer alive by its session marker); a flag a crash left
+from a computer that is gone does not hold. Leaving a saved song: a quit, New or Open whose save
+(`BusyJob::Save`) left `diverged` not empty asks first (`leave_unless_diverged`,
+`Dialogs::diverged_leave`, "Quit anyway" / "Continue anyway" / "Cancel").
 
 A file that changed under me is kept before a save writes over it (C12b2). In `write_project_with`,
 with a Saved home and no Save As (`SaveWriter::watch_moved`), `keep_moved` reads each file that WOULD

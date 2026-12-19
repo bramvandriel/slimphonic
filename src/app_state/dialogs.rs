@@ -27,6 +27,9 @@ pub(crate) struct Dialogs {
     /// Why the last project open failed, shown in a dialog until
     /// dismissed (`report_open_failure`).
     pub(crate) open_failure: Option<String>,
+    /// A quit, New or Open that a save left with unwritten pieces asks first; holds what follows
+    /// (`leave_unless_diverged`).
+    pub(crate) diverged_leave: Option<super::AfterSave>,
     /// The piece a Status line's "Take over…" asks about (`draw_take_over_question`).
     pub(crate) take_over_question: Option<crate::project::pieces::PieceName>,
     /// Audio Settings popup open state (`dialog_popup_with`), tracked
@@ -70,6 +73,7 @@ impl Dialogs {
             new_project_dialog_open: false,
             open_question: None,
             open_failure: None,
+            diverged_leave: None,
             take_over_question: None,
             pending_feedback_confirm: None,
             pending_delete: None,

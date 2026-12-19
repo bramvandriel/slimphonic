@@ -1,13 +1,14 @@
 //! Locks in the app (`app_locks.rs`): a piece is taken at its first edit, before the save, and
 //! freed when the song is left, or when it has rested saved.
 
-use crate::app_edit_gate_tests::plant;
+use crate::app_edit_gate_tests::{plant, OTHER};
 use crate::app_pieces_watch_tests::{nudge, saved_song, Ids};
 use crate::app_state::{ProjectHome, SaveTier};
 use crate::collab::locks::{self, State};
 use crate::edit_history::note_edit;
 use crate::load_safety::LoadWarnings;
 use crate::midi_clip::MidiNote;
+use crate::midi_take::MidiTake;
 use crate::project::pieces::{clip_notes_file, sound_file, sound_folder, PieceName, SONG_FILE};
 use crate::project::presence::{self, Seen};
 use crate::SlimphonicApp;
@@ -819,7 +820,7 @@ fn the_status_lines_take_over_pill_asks_once_and_cancel_changes_nothing() {
             assert_eq!(app.dialogs.take_over_question, None, "take {take}");
             assert_eq!(app.save.locks.others.is_empty(), take);
         }
-        assert_eq!(app.status.text(), Some("You now hold The song"));
+        assert_eq!(app.status.text(), Some("You now hold the song"));
     });
 }
 
@@ -837,5 +838,160 @@ fn a_freed_diverged_piece_refuses_edits_like_a_held_one() {
         assert!(app.refuse_if_any_clip_held(), "a sort rewrites every clip");
         // The Tracks pane's lane cover and the set drag's preview ask the same method.
         assert!(app.save.locks.refuses(lane));
+    });
+}
+
+#[test]
+fn a_running_take_flags_my_lane_at_once_and_the_flag_goes_when_the_take_ends() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_recording");
+        let (mut app, _) = writer(&rig);
+        let lane = app.tracks[0].id;
+        let flagged = || {
+            read_locks(&rig)
+                .values()
+                .any(|f| !f.flags_are(&Default::default()))
+        };
+        let take = MidiTake::start(lane, 0.0, 0.0, std::iter::empty());
+        app.takes.midi_takes.insert(lane, take);
+        app.publish_recording();
+        assert!(flagged());
+        assert_eq!(entries(&rig), [(PieceName::Lane(lane).file(), 1, true)]);
+        app.takes.midi_takes.clear();
+        app.publish_recording();
+        assert!(!flagged());
+    });
+}
+
+#[test]
+fn a_lane_cannot_be_taken_over_while_its_holder_records_and_is_there() {
+    // (the holder is recording, the holder's computer has the song open, the take-over works)
+    let rows = [
+        (true, true, false),
+        (false, true, true),
+        (true, false, true),
+    ];
+    crate::settings::with_temp_config_home(|| {
+        for (recording, present, works) in rows {
+            let rig = TestDir::new("locks_recording_take_over");
+            let (mut app, _) = writer(&rig);
+            let lane = PieceName::Lane(app.tracks[0].id);
+            let held = locks::Entry {
+                generation: 1,
+                state: State::Held,
+                recording,
+            };
+            let file = locks::LockFile {
+                host: "studio-pc".into(),
+                pieces: [(lane.file(), held)].into(),
+            };
+            locks::write(rig.path(), OTHER, &file).unwrap();
+            if present {
+                let mut watch = presence::Watch::default();
+                watch.host = "studio-pc".into();
+                presence::write(rig.path(), OTHER, &watch).unwrap();
+            }
+            app.reread_others();
+            app.take_over(lane);
+            let me = app.save.locks.me();
+            let holder = locks::holder(&lane.file(), me, &read_locks(&rig));
+            assert_eq!(holder == locks::Holder::Me, works, "{recording} {present}");
+            let said = app.status.text().unwrap_or_default().to_string();
+            let refused =
+                "studio-pc is recording on this track: take it over when the recording stops";
+            assert_eq!(said == refused, !works, "{said}");
+        }
+    });
+}
+
+fn read_locks(rig: &TestDir) -> std::collections::BTreeMap<u64, locks::LockFile> {
+    locks::read(rig.path(), &mut Default::default(), &mut Default::default())
+}
+
+#[test]
+fn a_leave_after_a_save_that_left_a_piece_unwritten_asks_and_only_quit_anyway_quits() {
+    use crate::app_state::{AfterSave, BusyJob};
+    use crate::ui::widgets::modal_tests::Screen;
+    crate::settings::with_temp_config_home(|| {
+        for anyway in [false, true] {
+            let rig = TestDir::new("locks_leave_diverged");
+            let (mut app, _) = writer(&rig);
+            app.save_project(SaveTier::Full).unwrap();
+            app.tempo_bpm += 1.0;
+            plant(&rig, PieceName::Song, State::Held);
+            app.reread_others();
+            app.ui_time += 1.0;
+            note_edit();
+            let ctx = eframe::egui::Context::default();
+            app.queue_busy_job(BusyJob::Save(AfterSave::Quit));
+            app.run_busy_jobs(&ctx);
+            assert!(!app.save.locks.diverged.is_empty() && !app.save.quit_allowed);
+            assert!(app.dialogs.diverged_leave.is_some(), "asked");
+            let screen = Screen::new();
+            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_diverged_leave_question(ui.ctx());
+            screen.settle(&mut draw);
+            screen.click_text(if anyway { "Quit anyway" } else { "Cancel" }, &mut draw);
+            assert!(app.dialogs.diverged_leave.is_none());
+            assert_eq!(app.save.quit_allowed, anyway);
+        }
+    });
+}
+
+#[test]
+fn the_words_for_a_piece_read_as_a_name_at_a_sentence_start_and_in_its_middle() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_piece_words");
+        let (app, _) = writer(&rig);
+        let rows = [
+            (PieceName::Song, "The song", "the song"),
+            (PieceName::Master, "The Master", "the Master"),
+            (
+                PieceName::Lane(u64::MAX),
+                "A deleted track",
+                "a deleted track",
+            ),
+            (
+                PieceName::Sound(u64::MAX),
+                "A deleted track",
+                "a deleted track",
+            ),
+            (
+                PieceName::Clip(u64::MAX),
+                "A deleted clip",
+                "a deleted clip",
+            ),
+        ];
+        for (piece, start, middle) in rows {
+            assert_eq!(app.piece_name(piece), start);
+            assert_eq!(app.piece_label(piece), middle);
+        }
+    });
+}
+
+#[test]
+fn a_moved_file_that_cannot_be_read_says_no_version_of_it_was_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_unreadable_moved");
+        let (mut app, ids) = writer(&rig);
+        edit_sound(&mut app, &ids);
+        let file = sound_file(ids.synth);
+        change_outside(&rig, &file);
+        let mode =
+            |mode| std::fs::set_permissions(rig.join(&file), PermissionsExt::from_mode(mode));
+        mode(0o000).unwrap();
+        // Running as root reads it anyway.
+        let unreadable = std::fs::File::open(rig.join(&file)).is_err();
+        let saved = app.save_project(SaveTier::Full);
+        mode(0o644).unwrap();
+        saved.unwrap();
+        if unreadable {
+            let name = app.piece_name(PieceName::Sound(ids.synth));
+            let said = pinned(&app).unwrap_or_default();
+            assert_eq!(
+                said,
+                format!("{name} on disk could not be read: no version of it was kept")
+            );
+        }
     });
 }

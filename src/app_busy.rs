@@ -45,7 +45,7 @@ impl SlimphonicApp {
                     {
                         self.post_saved(issues, Some(&then))
                     }
-                    Ok(_) => self.finish_leaving(ctx, then),
+                    Ok(_) => self.leave_unless_diverged(ctx, then),
                     Err(e) => self.status.error(format!("Save failed: {e}")),
                 }
             }

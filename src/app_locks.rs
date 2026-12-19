@@ -16,7 +16,7 @@
 //! write over its takes; an edit in the first 0.25 s after a read-only open
 //! is part of the baseline; a hostile free entry at the generation cap ties with a capped take.
 
-use crate::app_state::{ChangePair, ProjectHome, Severity, StatusAction};
+use crate::app_state::{AfterSave, ChangePair, ProjectHome, Severity, StatusAction};
 use crate::collab::locks::{self, Touched};
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
@@ -46,12 +46,43 @@ impl SlimphonicApp {
             };
             locks.touched.entry(piece.clone()).or_insert(new).edited = now;
         }
-        if changed.iter().all(|piece| locks.file.holds(piece)) {
+        self.write_locks(&dir, &changed);
+    }
+
+    /// Every frame: a Lane with a running take is held and flagged recording, at once, and the
+    /// flag goes when the take has ended, however it ended.
+    pub(crate) fn publish_recording(&mut self) {
+        if let Some(dir) = self.lock_dir() {
+            self.write_locks(&dir, &[]);
+        }
+    }
+
+    /// The Lanes whose take runs here and that no other holds: their file names.
+    fn recording_lanes(&self) -> BTreeSet<String> {
+        let takes = &self.takes;
+        let lanes = takes.active_takes.keys().chain(takes.midi_takes.keys());
+        let others = &self.save.locks.others;
+        let lanes = lanes.map(|id| PieceName::Lane(*id));
+        lanes
+            .filter(|lane| !others.contains_key(lane))
+            .map(|lane| lane.file())
+            .collect()
+    }
+
+    /// Takes the free pieces of `changed` and of the recording Lanes and writes my lock file with
+    /// the recording flags; nothing when it holds all of them already.
+    fn write_locks(&mut self, dir: &Path, changed: &[String]) {
+        let recording = self.recording_lanes();
+        let locks = &mut self.save.locks;
+        let held = changed
+            .iter()
+            .chain(&recording)
+            .all(|piece| locks.file.holds(piece));
+        if held && locks.file.flags_are(&recording) {
             return;
         }
         let pieces = self.song_pieces();
         let save = &mut self.save;
-        let dir = &dir;
         let locks = &mut save.locks;
         let me = locks.me();
         let mut warnings = LoadWarnings::default();
@@ -59,9 +90,10 @@ impl SlimphonicApp {
         let mut files = locks::read(dir, &mut locks.warned, &mut warnings);
         let on_disk = files.get(&me).cloned();
         locks::prune(&mut files, me);
-        for piece in &changed {
+        for piece in changed.iter().chain(&recording) {
             locks::take(&mut files, me, piece);
         }
+        locks::set_recording(&mut files, me, &recording);
         locks.others = locks::held_by_others(&files, Some(me), pieces);
         let mut mine = files.remove(&me).unwrap_or_default();
         mine.host = save.presence.host.clone();
@@ -84,9 +116,41 @@ impl SlimphonicApp {
         self.close_held_editors();
     }
 
+    /// What follows a save that leaves a song: a quit, New or Open goes on unless the save left
+    /// pieces unwritten, then it asks first (`draw_diverged_leave_question`).
+    pub(crate) fn leave_unless_diverged(&mut self, ctx: &egui::Context, then: AfterSave) {
+        if self.save.locks.diverged.is_empty() {
+            self.finish_leaving(ctx, then);
+        } else {
+            self.dialogs.diverged_leave = Some(then);
+        }
+    }
+
+    /// The question of `leave_unless_diverged`, with the pinned notice's text.
+    pub(crate) fn draw_diverged_leave_question(&mut self, ctx: &egui::Context) {
+        let (title, anyway) = match self.dialogs.diverged_leave {
+            None => return,
+            Some(AfterSave::Quit) => ("Quit Slimphonic", "Quit anyway"),
+            Some(AfterSave::NewProject) => ("New project", "Continue anyway"),
+            Some(_) => ("Open project", "Continue anyway"),
+        };
+        let message = (self.save.locks.diverged_notice())
+            .map(|(text, _)| text)
+            .unwrap_or_default();
+        let Some(answer) = crate::ui::confirm_modal(ctx, title, &message, &[anyway, "Cancel"], 1)
+        else {
+            return;
+        };
+        if let Some(then) = self.dialogs.diverged_leave.take().filter(|_| answer == 0) {
+            self.finish_leaving(ctx, then);
+        }
+    }
+
     /// The piece as the take-over's texts name it: "Drums (Sound)".
-    fn piece_label(&self, piece: PieceName) -> String {
-        let name = self.piece_name(piece);
+    pub(crate) fn piece_label(&self, piece: PieceName) -> String {
+        let Some(name) = self.piece_own_name(piece) else {
+            return piece.nameless().to_string();
+        };
         match piece {
             PieceName::Sound(_) => format!("{name} (Sound)"),
             PieceName::Lane(_) => format!("{name} (Lane)"),
@@ -130,12 +194,20 @@ impl SlimphonicApp {
             return;
         };
         let pieces = self.song_pieces();
+        let me = self.save.locks.me();
+        let mut warnings = LoadWarnings::default();
+        let mut files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
+        locks::prune(&mut files, me);
+        // A recording from a computer that is gone (a crash left the flag) does not hold.
+        let recorder = locks::recorder(&piece.file(), me, &files);
+        if let Some(host) = recorder.filter(|host| self.host_is_present(&dir, host)) {
+            self.status.warn(format!(
+                "{host} is recording on this track: take it over when the recording stops"
+            ));
+            return;
+        }
         let (now, save) = (self.ui_time, &mut self.save);
         let locks = &mut save.locks;
-        let me = locks.me();
-        let mut warnings = LoadWarnings::default();
-        let mut files = locks::read(&dir, &mut locks.warned, &mut warnings);
-        locks::prune(&mut files, me);
         locks::take_over(&mut files, me, &piece.file());
         let others = locks::held_by_others(&files, Some(me), pieces);
         let mut mine = files.remove(&me).unwrap_or_default();

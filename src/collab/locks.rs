@@ -37,6 +37,9 @@ pub(crate) struct Entry {
     #[serde(deserialize_with = "below_the_limit")]
     pub(crate) generation: u64,
     pub(crate) state: State,
+    /// A take is being recorded on this piece: no take-over while its holder is present.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) recording: bool,
 }
 
 fn below_the_limit<'de, D: Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
@@ -59,6 +62,11 @@ impl LockFile {
         (self.pieces.iter())
             .filter(|(_, e)| e.state == State::Held)
             .map(|(piece, _)| piece.as_str())
+    }
+
+    /// Whether the entries' recording flags are exactly those of `recording`.
+    pub(crate) fn flags_are(&self, recording: &BTreeSet<String>) -> bool {
+        (self.pieces.iter()).all(|(piece, e)| e.recording == recording.contains(piece))
     }
 
     pub(crate) fn holds(&self, piece: &str) -> bool {
@@ -248,12 +256,36 @@ pub(crate) fn take_over(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &st
     let entry = Entry {
         generation,
         state: State::Held,
+        recording: false,
     };
     files
         .entry(me)
         .or_default()
         .pieces
         .insert(piece.to_string(), entry);
+}
+
+/// The host label of the installation that holds `piece` while recording a take on it, when
+/// it is not me.
+pub(crate) fn recorder<'a>(
+    piece: &str,
+    me: u64,
+    files: &'a BTreeMap<u64, LockFile>,
+) -> Option<&'a str> {
+    let (id, entry) = deciding(piece, files)?;
+    let recording = entry.recording && entry.state == State::Held && id != me;
+    recording.then(|| files[&id].host.as_str())
+}
+
+/// Flags my held entries as recording exactly where `recording` names them.
+pub(crate) fn set_recording(
+    files: &mut BTreeMap<u64, LockFile>,
+    me: u64,
+    recording: &BTreeSet<String>,
+) {
+    for (piece, entry) in files.entry(me).or_default().pieces.iter_mut() {
+        entry.recording = entry.state == State::Held && recording.contains(piece);
+    }
 }
 
 /// Drops my entries that `deciding` gives to somebody else: a higher generation elsewhere, or
@@ -276,6 +308,7 @@ pub(crate) fn free(file: &mut LockFile, only: impl Fn(&str) -> bool) -> bool {
     let mut changed = false;
     for (_, entry) in (file.pieces.iter_mut()).filter(|(p, e)| e.state == State::Held && only(p)) {
         entry.state = State::Free;
+        entry.recording = false;
         changed = true;
     }
     changed
