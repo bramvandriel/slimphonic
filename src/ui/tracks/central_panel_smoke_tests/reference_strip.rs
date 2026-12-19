@@ -397,6 +397,26 @@ fn a_clip_is_dragged_between_a_song_track_and_a_reference_as_between_any_two_tra
 }
 
 #[test]
+fn a_row_cut_off_behind_the_strip_takes_no_drop_there() {
+    let (mut app, ctx, _wav) = song(0);
+    for _ in 0..30 {
+        app.add_track(InstrumentKind::Sample);
+    }
+    app.selection = crate::Selection::None;
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let strip = probe.reference_rows[0].1;
+    let behind = (probe.rows.iter().map(|r| r.1.intersect(strip)))
+        .find(|both| both.is_positive())
+        .expect("a song row reaches behind the strip");
+    let at = |beat| egui::pos2(view_of(&app).beat_to_x(strip, beat), behind.center().y);
+    let (from, to) = (at(2.0), at(6.0));
+    drag(&mut app, &ctx, from, to, 0.5);
+    let clips = &app.tracks[1].sample_instances;
+    assert_eq!(clips.len(), 1, "the clip stays on its reference");
+    assert_eq!(clips[0].start_beat, 5.0, "and moved along it");
+}
+
+#[test]
 fn selecting_a_reference_shows_its_effect_chain() {
     let (mut app, ctx, _wav) = song(0);
     let probe = layout_at(&mut app, &ctx, 1200.0);

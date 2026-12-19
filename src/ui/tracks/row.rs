@@ -1083,7 +1083,9 @@ pub(super) fn draw_row_drop_targets(
     row: &mut RowCtx<'_>,
 ) {
     let (track_kind, track_id) = (track.kind, track.id);
-    let Some(pos) = row.pointer_pos else {
+    // A row is drawn past what its panel shows: one cut off by the list's floor reaches down
+    // behind the pinned strip and would take its drops.
+    let Some(pos) = row.pointer_pos.filter(|p| ui.clip_rect().contains(*p)) else {
         return;
     };
     let zone = tracks_drop_zone(
