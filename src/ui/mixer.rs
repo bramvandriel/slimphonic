@@ -587,8 +587,8 @@ fn tapered_ribbon_mesh(
 /// The hardware rope's colour: the same grey whatever the Buses' colours.
 const HARDWARE_ROPE_GREY: egui::Color32 = egui::Color32::from_gray(150);
 
-/// Draws a cable on an unclipped foreground layer (it crosses the
-/// ScrollArea and can bulge past the panel) and returns its belly, where
+/// Draws a cable on the cables' layer (it crosses the
+/// ScrollArea and can bulge past the panel sideways) and returns its belly, where
 /// the pluck handle sits. A per-segment wobble was tried and read as
 /// jittery, so the curve stays clean.
 #[allow(clippy::too_many_arguments)]
@@ -638,7 +638,7 @@ fn draw_stub(
     );
     if ctx
         .input(|i| i.pointer.hover_pos())
-        .is_some_and(|p| p.distance(belly) <= STUB_STEP)
+        .is_some_and(|p| painter.clip_rect().contains(p) && p.distance(belly) <= STUB_STEP)
     {
         let id = egui::Id::new(("rope_stub", source, target));
         let layer = egui::LayerId::new(crate::ui::widgets::CABLE_ORDER, id);
@@ -1044,7 +1044,7 @@ impl SlimphonicApp {
             )
         });
 
-        self.draw_ropes(ctx, &mut frame);
+        self.draw_ropes(ctx, &mut frame, rows_viewport.top());
 
         for (source_id, target) in std::mem::take(&mut frame.removed_connections) {
             self.erase_route(source_id, target);
@@ -1486,14 +1486,18 @@ impl SlimphonicApp {
 
     /// The routing ropes from the selected track (each pluckable by a
     /// handle at its belly, a right-click removing it) and the live cable
-    /// being pulled, on an unclipped layer.
-    fn draw_ropes(&mut self, ctx: &egui::Context, frame: &mut MixerFrame) {
+    /// being pulled, on a layer over the panels, cut off at `top`, the scrolling rows' top edge.
+    fn draw_ropes(&mut self, ctx: &egui::Context, frame: &mut MixerFrame, top: f32) {
         // Ropes only while a real track is selected, plus the live cable
-        // being pulled; on an unclipped layer.
-        let rope_painter = ctx.layer_painter(egui::LayerId::new(
-            crate::ui::widgets::CABLE_ORDER,
-            egui::Id::new("mixer_ropes"),
-        ));
+        // being pulled. A track scrolled out at the top has its OUT over the Top menu.
+        let rope_painter = ctx
+            .layer_painter(egui::LayerId::new(
+                crate::ui::widgets::CABLE_ORDER,
+                egui::Id::new("mixer_ropes"),
+            ))
+            .with_clip_rect(ctx.content_rect().with_min_y(top));
+        let in_sight = |(a, b): &(egui::Pos2, egui::Pos2)| a.y.min(b.y) >= top;
+        frame.eraser_stroke = frame.eraser_stroke.filter(in_sight);
         let right_limit = ctx.content_rect().right();
         let now = self.ui_time;
         if let Some(new) = self.new_rope {
@@ -1597,6 +1601,9 @@ impl SlimphonicApp {
 
                     // An invisible drag handle at the belly to pluck it; only
                     // one rope's spring is tracked at a time.
+                    if belly.y < top {
+                        continue;
+                    }
                     let handle_size = 22.0;
                     let handle_rect =
                         egui::Rect::from_center_size(belly, egui::vec2(handle_size, handle_size));
@@ -2738,7 +2745,12 @@ mod knob_gesture_tests {
     use super::*;
     use crate::InstrumentKind;
 
-    fn run(app: &mut SlimphonicApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+    fn run(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -2748,7 +2760,7 @@ mod knob_gesture_tests {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_mixer(ui));
+        crate::headless_frame::run_frame(ctx, input, |ui| app.draw_mixer(ui))
     }
 
     fn button(pos: egui::Pos2, pressed: bool, which: egui::PointerButton) -> egui::Event {
@@ -3042,6 +3054,47 @@ mod knob_gesture_tests {
         })
         .and_then(|m| m.get(&id).copied())
         .expect("the endpoint was drawn")
+    }
+
+    /// The cables of a track scrolled out at the top end at the rows' top edge (Bram,
+    /// 2026-12-19): nothing of them, handle and eraser included, is left over the menus.
+    #[test]
+    fn a_scrolled_out_track_s_cables_stay_under_the_mixer_heading() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        for _ in 0..40 {
+            app.add_track(InstrumentKind::Bus);
+        }
+        let (source, near) = (app.tracks[0].id, app.tracks[1].id);
+        app.tracks[0].route_targets = vec![RouteEdge {
+            target: RouteTarget::Track(near),
+            gain: 100.0,
+        }];
+        app.select_track(0);
+        run(&mut app, &ctx, 4.0, Vec::new());
+        // Scrolled until both ends sit in the Mixer's heading, still inside the window.
+        let rows_top = endpoint_of(&ctx, source).input.y - KNOB_SIZE;
+        app.tracks_view.tracks_scroll_y = endpoint_of(&ctx, near).input.y - 20.0;
+        run(&mut app, &ctx, 4.0, Vec::new());
+        let drawn = run(&mut app, &ctx, 4.0, Vec::new());
+        let (from, to) = (
+            endpoint_of(&ctx, source).output.unwrap(),
+            endpoint_of(&ctx, near).input,
+        );
+        assert!((0.0..rows_top - 20.0).contains(&to.y), "{to:?}, {rows_top}");
+        let nub = drawn.shapes.iter().find(|s| {
+            matches!(&s.shape, egui::Shape::Circle(c) if c.center == to && c.fill == egui::Color32::WHITE)
+        });
+        assert!(
+            nub.is_none_or(|s| !s.clip_rect.contains(to)),
+            "over the menus"
+        );
+        let belly = rope_belly(rope_bezier(from, to, 0.0, 1400.0));
+        let layer = ctx.layer_id_at(belly).map(|l| l.order);
+        assert_ne!(layer, Some(crate::ui::widgets::CABLE_ORDER), "the handle");
+        app.eraser_stroke = Some((belly, belly));
+        run(&mut app, &ctx, 4.0, Vec::new());
+        assert_eq!(app.tracks[0].route_targets.len(), 1, "the eraser");
     }
 
     /// Pulls a cable from track 0's OUT onto track 1's row.
