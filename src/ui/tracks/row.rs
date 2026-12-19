@@ -55,7 +55,8 @@ impl RowCtx<'_> {
 
     /// Whether another installation holds this track's Lane.
     pub(super) fn lane_held(&self, track_id: u64) -> bool {
-        (self.locks.others).contains_key(&crate::project::pieces::PieceName::Lane(track_id))
+        self.locks
+            .refuses(crate::project::pieces::PieceName::Lane(track_id))
     }
 
     /// Why this track's Sound cannot be edited here: the holder's text.

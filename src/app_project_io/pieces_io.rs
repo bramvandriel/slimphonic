@@ -187,7 +187,7 @@ impl crate::SlimphonicApp {
     }
 
     /// The name a notice gives a piece: its track's or clip's, else the song's.
-    fn piece_name(&self, piece: PieceName) -> String {
+    pub(crate) fn piece_name(&self, piece: PieceName) -> String {
         let name = match piece {
             PieceName::Lane(id) | PieceName::Sound(id) => {
                 (self.tracks.iter().find(|t| t.id == id)).map(|t| &t.name)

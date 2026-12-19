@@ -16,7 +16,7 @@
 //! write over its takes; an edit in the first 0.25 s after a read-only open
 //! is part of the baseline; a hostile free entry at the generation cap ties with a capped take.
 
-use crate::app_state::{ChangePair, ProjectHome, Severity};
+use crate::app_state::{ChangePair, ProjectHome, Severity, StatusAction};
 use crate::collab::locks::{self, Touched};
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
@@ -81,6 +81,84 @@ impl SlimphonicApp {
         if let Some(text) = warnings.into_status_message("Lock files") {
             self.status.warn(text);
         }
+        self.close_held_editors();
+    }
+
+    /// The piece as the take-over's texts name it: "Drums (Sound)".
+    fn piece_label(&self, piece: PieceName) -> String {
+        let name = self.piece_name(piece);
+        match piece {
+            PieceName::Sound(_) => format!("{name} (Sound)"),
+            PieceName::Lane(_) => format!("{name} (Lane)"),
+            PieceName::Clip(_) => format!("{name} (Clip)"),
+            PieceName::Song | PieceName::Master => name,
+        }
+    }
+
+    /// The question "Take over…" on a Status line asks (`Dialogs::take_over_question`): one
+    /// confirmation, from whoever holds the piece (another installation of mine too).
+    pub(crate) fn draw_take_over_question(&mut self, ctx: &egui::Context) {
+        let Some(piece) = self.dialogs.take_over_question else {
+            return;
+        };
+        let what = self.piece_label(piece);
+        let message = match self.save.locks.others.get(&piece) {
+            Some(who) => format!(
+                "{who} holds {what}. Take it over? {who} can then no longer change it, and your \
+                 version counts."
+            ),
+            None => format!("Take over {what}? Your version counts."),
+        };
+        let Some(answer) =
+            crate::ui::confirm_modal(ctx, "Take over", &message, &["Take over", "Cancel"], 1)
+        else {
+            return;
+        };
+        self.dialogs.take_over_question = None;
+        if answer == 0 {
+            self.take_over(piece);
+        }
+        // The pinned notice the pill sat on went when it was clicked.
+        self.show_diverged();
+    }
+
+    /// Takes `piece` from whoever holds it, one generation above the highest seen. The model is
+    /// not touched: the piece counts as edited now and its files as unknown, so the next save
+    /// sets aside what the holder wrote meanwhile and writes mine.
+    pub(crate) fn take_over(&mut self, piece: PieceName) {
+        let Some(dir) = self.lock_dir() else {
+            return;
+        };
+        let pieces = self.song_pieces();
+        let (now, save) = (self.ui_time, &mut self.save);
+        let locks = &mut save.locks;
+        let me = locks.me();
+        let mut warnings = LoadWarnings::default();
+        let mut files = locks::read(&dir, &mut locks.warned, &mut warnings);
+        locks::prune(&mut files, me);
+        locks::take_over(&mut files, me, &piece.file());
+        let others = locks::held_by_others(&files, Some(me), pieces);
+        let mut mine = files.remove(&me).unwrap_or_default();
+        mine.host = save.presence.host.clone();
+        if let Err(e) = locks::write(&dir, me, &mine) {
+            self.status
+                .warn(format!("Others cannot see what you are editing: {e}"));
+            return;
+        }
+        locks.file = mine;
+        locks.others = others;
+        locks.diverged.remove(&piece);
+        let new = Touched {
+            edited: now,
+            used: f64::NEG_INFINITY,
+        };
+        locks.touched.entry(piece.file()).or_insert(new).edited = now;
+        for path in locks::piece_files(&dir, [piece].into_iter()).keys() {
+            save.autosave.written.forget(path);
+        }
+        crate::edit_history::note_edit();
+        let text = format!("You now hold {}", self.piece_label(piece));
+        self.status.info(text);
         self.close_held_editors();
     }
 
@@ -242,7 +320,11 @@ impl SlimphonicApp {
     /// Pins the notice that changes are not saved while any piece is diverged.
     fn show_diverged(&mut self) {
         match self.save.locks.diverged_notice() {
-            Some(text) => self.status.pin(DIVERGED_NOTICE, Severity::Warn, text, None),
+            Some((text, first)) => {
+                let action = StatusAction::TakeOver(first);
+                self.status
+                    .pin(DIVERGED_NOTICE, Severity::Warn, text, Some(action))
+            }
             None => self.status.unpin(DIVERGED_NOTICE),
         }
     }

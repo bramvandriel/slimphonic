@@ -67,20 +67,32 @@ impl Screen {
         self.frame(Vec::new(), draw);
     }
 
-    /// Where the painted text that reads exactly `text` is centred.
-    pub(crate) fn centre_of(&self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) -> egui::Pos2 {
+    /// Where each painted text that reads exactly `text` is centred, in paint order.
+    fn centres_of(&self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) -> Vec<egui::Pos2> {
         let out = self.frame(Vec::new(), draw);
-        let mut found = None;
+        let mut found = Vec::new();
         for clipped in &out.shapes {
             crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
                 if let egui::Shape::Text(t) = shape {
                     if t.galley.text() == text {
-                        found = Some(t.pos + t.galley.rect.center().to_vec2());
+                        found.push(t.pos + t.galley.rect.center().to_vec2());
                     }
                 }
             });
         }
+        found
+    }
+
+    /// Where the last painted text that reads exactly `text` is centred.
+    pub(crate) fn centre_of(&self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) -> egui::Pos2 {
+        let found = self.centres_of(text, draw).pop();
         found.unwrap_or_else(|| panic!("no text {text:?} painted"))
+    }
+
+    /// A click on the lowest text that reads `text`: a button named as its dialog's title.
+    pub(crate) fn click_lowest_text(&self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) {
+        let lowest = (self.centres_of(text, draw).into_iter()).max_by(|a, b| a.y.total_cmp(&b.y));
+        self.click(lowest.unwrap_or_else(|| panic!("no text {text:?}")), draw);
     }
 
     pub(crate) fn click_text(&self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) {

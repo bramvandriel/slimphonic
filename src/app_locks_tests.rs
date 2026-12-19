@@ -727,3 +727,115 @@ fn a_save_still_works_when_there_is_no_song_file_to_copy_a_version_from() {
         assert!(set_aside(&app).is_empty());
     });
 }
+
+/// My generation of `piece` in the folder's lock files, and who decides it.
+fn decided(rig: &TestDir, me: u64, piece: PieceName) -> (u64, locks::Holder) {
+    let files = locks::read(rig.path(), &mut Default::default(), &mut Default::default());
+    let generation = files[&me].pieces[&piece.file()].generation;
+    (generation, locks::holder(&piece.file(), me, &files))
+}
+
+#[test]
+fn taking_over_a_held_piece_gives_me_the_next_generation_and_my_save_sets_the_holders_aside() {
+    type Row = (&'static str, fn(&mut SlimphonicApp, &Ids) -> PieceName);
+    let rows: [Row; 4] = [
+        ("the Song", |app, _| {
+            app.tempo_bpm += 1.0;
+            PieceName::Song
+        }),
+        ("the Master", |app, _| {
+            app.master_volume = 50.0;
+            PieceName::Master
+        }),
+        ("a Sound", |app, ids| {
+            nudge(app, ids.synth);
+            PieceName::Sound(ids.synth)
+        }),
+        ("a Lane", |app, _| {
+            app.tracks[0].name = "Renamed".into();
+            PieceName::Lane(app.tracks[0].id)
+        }),
+    ];
+    crate::settings::with_temp_config_home(|| {
+        for (what, edit) in rows {
+            for diverged in [false, true] {
+                let rig = TestDir::new("locks_take_over");
+                let (mut app, ids) = writer(&rig);
+                app.save_project(SaveTier::Full).unwrap();
+                let piece = edit(&mut app, &ids);
+                // The other holds the piece and wrote a newer one; either my change is saved
+                // (the disk is what I know) or it stays unwritten.
+                if !diverged {
+                    note_edit();
+                    app.save_project(SaveTier::Full).unwrap();
+                }
+                plant(&rig, piece, State::Held);
+                app.reread_others();
+                if diverged {
+                    app.ui_time += 1.0;
+                    note_edit();
+                    app.save_project(SaveTier::Full).unwrap();
+                    assert!(app.save.locks.diverged.contains(&piece), "{what}");
+                }
+                let file = piece.file();
+                let theirs = change_outside(&rig, &file);
+
+                app.take_over(piece);
+                let (generation, holder) = decided(&rig, app.save.locks.me(), piece);
+                assert_eq!((generation, holder), (2, locks::Holder::Me), "{what}");
+                assert!(!app.refuse_if_held(piece), "{what}: I may edit");
+                assert!(app.save.locks.diverged.is_empty(), "{what}");
+
+                app.save_project(SaveTier::Full).unwrap();
+                let asides = set_aside(&app);
+                assert_eq!(asides.len(), 1, "{what} {diverged}");
+                assert_eq!(std::fs::read(asides[0].path.join(&file)).unwrap(), theirs);
+                assert_ne!(on_disk(&rig, &[file])[0], theirs, "{what}: mine is written");
+            }
+        }
+    });
+}
+
+#[test]
+fn the_status_lines_take_over_pill_asks_once_and_cancel_changes_nothing() {
+    use crate::app_state::StatusAction;
+    use crate::ui::widgets::modal_tests::Screen;
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_take_over_button");
+        let (mut app, _) = writer(&rig);
+        plant(&rig, PieceName::Song, State::Held);
+        app.reread_others();
+        assert!(app.refuse_if_held(PieceName::Song));
+        let offered = app.status.notice().and_then(|n| n.action);
+        assert_eq!(offered, Some(StatusAction::TakeOver(PieceName::Song)));
+        let screen = Screen::new();
+        for take in [false, true] {
+            // The click on the pill clears its notice, then acts.
+            app.status.clear();
+            app.apply_status_action(offered.unwrap());
+            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_take_over_question(ui.ctx());
+            screen.settle(&mut draw);
+            screen.click_lowest_text(if take { "Take over" } else { "Cancel" }, &mut draw);
+            assert_eq!(app.dialogs.take_over_question, None, "take {take}");
+            assert_eq!(app.save.locks.others.is_empty(), take);
+        }
+        assert_eq!(app.status.text(), Some("You now hold The song"));
+    });
+}
+
+#[test]
+fn a_freed_diverged_piece_refuses_edits_like_a_held_one() {
+    use crate::lane_owner::LaneOwner;
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_diverged_gate");
+        let (mut app, _) = writer(&rig);
+        let lane = PieceName::Lane(app.tracks[0].id);
+        let clip = PieceName::Clip(app.midi_library[0].id);
+        app.save.locks.diverged.extend([lane, clip]);
+        let kept = app.editable_of(vec![0], |_| LaneOwner::Track(0), false);
+        assert!(kept.is_empty(), "the Lane's placements");
+        assert!(app.refuse_if_any_clip_held(), "a sort rewrites every clip");
+        // The Tracks pane's lane cover and the set drag's preview ask the same method.
+        assert!(app.save.locks.refuses(lane));
+    });
+}

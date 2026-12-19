@@ -13,6 +13,7 @@
 //! names, and points `dir` at the project. Freeze and Unfreeze act on the
 //! menu's whole selection as one render and one undo step.
 
+use crate::app_state::{Severity, StatusAction};
 use crate::project::pieces::PieceName;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -132,7 +133,8 @@ impl SlimphonicApp {
     pub(crate) fn refuse_if_held(&mut self, piece: PieceName) -> bool {
         let held = self.edit_refusal(piece);
         if let Some(text) = &held {
-            self.status.warn(text.clone());
+            let action = Some(StatusAction::TakeOver(piece));
+            self.status.post_with(Severity::Warn, text.clone(), action);
         }
         held.is_some()
     }
@@ -199,7 +201,8 @@ impl SlimphonicApp {
     /// Whether another installation holds any Clip piece (the first found is named): for a
     /// sort, which rewrites the order of every clip.
     pub(crate) fn refuse_if_any_clip_held(&mut self) -> bool {
-        let held = (self.save.locks.others.keys())
+        let locks = &self.save.locks;
+        let held = (locks.others.keys().chain(&locks.diverged))
             .find(|p| matches!(p, PieceName::Clip(_)))
             .copied();
         held.is_some_and(|piece| self.refuse_if_held(piece))
@@ -225,8 +228,7 @@ impl SlimphonicApp {
         let free: Vec<T> = (items.into_iter())
             .filter(|item| {
                 let o = owner(item);
-                let piece =
-                    (self.owner_piece(&o)).filter(|p| self.save.locks.others.contains_key(p));
+                let piece = (self.owner_piece(&o)).filter(|p| self.save.locks.refuses(*p));
                 if let Some(piece) = piece.filter(|_| !held.iter().any(|h| h.0 == o)) {
                     held.push((o, piece));
                 }
@@ -242,10 +244,11 @@ impl SlimphonicApp {
         };
         let line = match (free.is_empty(), held.len()) {
             (true, _) => self.edit_refusal(piece).unwrap_or_default(),
-            (false, 1) => format!(
-                "Skipped {name} (held by {})",
-                self.save.locks.others[&piece]
-            ),
+            (false, 1) => {
+                // A freed piece that stayed unwritten has no holder to name.
+                let host = self.save.locks.others.get(&piece).map_or("others", |h| h);
+                format!("Skipped {name} (held by {host})")
+            }
             (false, n) => format!("Skipped {name} and {} more (held by others)", n - 1),
         };
         self.status.warn(line);

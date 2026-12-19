@@ -2338,6 +2338,7 @@ impl eframe::App for SlimphonicApp {
         self.run_versions_dialog(ctx);
         self.draw_save_version_dialog(ctx);
         self.draw_open_failure(ctx);
+        self.draw_take_over_question(ctx);
         if let Some(notice) = settings::take_write_notice() {
             self.status.error(notice);
         }

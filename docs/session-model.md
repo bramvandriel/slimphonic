@@ -2486,6 +2486,16 @@ unused-state sweep and the deletion of copied-in takes stay off, and Revert is r
 ("...: revert later") while `others` or `diverged` is not empty. Leaving or reopening the folder
 clears `diverged`. Save As passes no files, so it writes everything (and leaves `diverged` as it is).
 
+Taking over (C11a): the one question "may I edit this" is `MyLocks::refuses` (held by another or
+diverged: `editable_of`, `refuse_if_any_clip_held`, `lane_held`, the set drag's preview). A refused
+edit's Status line and the pinned diverged notice carry `StatusAction::TakeOver(piece)` ("Take over…");
+it opens `Dialogs::take_over_question` (`draw_take_over_question`, one `confirm_modal`), and "Take
+over" runs `take_over` (`app_locks.rs`): `locks/` read again, my entry one generation above the highest
+(`locks::take_over`, whoever holds it), my file written (a failure changes nothing), `others` rebuilt,
+the piece out of `diverged`, marked edited now, its files forgotten by `WrittenFiles` (the next save
+sets aside what the holder wrote and writes mine) and `note_edit()` so the autosave comes. The model
+and the undo stack are untouched; the former holder is told nothing.
+
 A file that changed under me is kept before a save writes over it (C12b2). In `write_project_with`,
 with a Saved home and no Save As (`SaveWriter::watch_moved`), `keep_moved` reads each file that WOULD
 be written (a clip and its `.mid` are one unit: either checks both; files that would not be written

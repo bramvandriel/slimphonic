@@ -151,21 +151,29 @@ impl MyLocks {
         (self.others.keys().chain(&self.diverged)).find_map(|piece| self.edit_refusal(*piece))
     }
 
-    /// The pinned notice while a save left changes unwritten.
-    pub(crate) fn diverged_notice(&self) -> Option<String> {
+    /// Whether an edit of `piece` is refused: another holds it, or a save left it unwritten.
+    /// The one question every edit gate asks.
+    pub(crate) fn refuses(&self, piece: PieceName) -> bool {
+        self.others.contains_key(&piece) || self.diverged.contains(&piece)
+    }
+
+    /// The pinned notice while a save left changes unwritten, with the piece a take-over of it
+    /// offers.
+    pub(crate) fn diverged_notice(&self) -> Option<(String, PieceName)> {
         let mut pieces = self.diverged.iter();
-        let first = pieces.next()?;
-        let text = self.edit_refusal(*first)?;
-        Some(match pieces.next() {
+        let first = *pieces.next()?;
+        let text = self.edit_refusal(first)?;
+        let text = match pieces.next() {
             Some(_) => format!(
                 "Your changes to {} pieces others hold are not saved",
                 self.diverged.len()
             ),
-            None if self.others.contains_key(first) => {
+            None if self.others.contains_key(&first) => {
                 format!("{text}: your change to it is not saved")
             }
             None => text,
-        })
+        };
+        Some((text, first))
     }
 }
 
@@ -225,9 +233,13 @@ pub(crate) fn held_by_others(
 
 /// Gives me `piece` held, one generation above the highest seen, if it is free.
 pub(crate) fn take(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &str) {
-    if holder(piece, me, files) != Holder::Free {
-        return;
+    if holder(piece, me, files) == Holder::Free {
+        take_over(files, me, piece);
     }
+}
+
+/// `take` whoever holds `piece`: my entry goes one generation above every other.
+pub(crate) fn take_over(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &str) {
     let highest = files
         .values()
         .filter_map(|f| f.pieces.get(piece))

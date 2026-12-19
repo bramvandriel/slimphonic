@@ -28,6 +28,8 @@ pub(crate) enum StatusAction {
     AdoptTempo(f32),
     /// Write to a song another session may still have open.
     OpenAnyway,
+    /// Ask whether to take over a piece another holds or a save left unwritten.
+    TakeOver(crate::project::pieces::PieceName),
 }
 
 impl StatusAction {
@@ -35,6 +37,7 @@ impl StatusAction {
         match self {
             Self::AdoptTempo(bpm) => format!("Use {} BPM", crate::app_tempo_menu::trimmed_bpm(bpm)),
             Self::OpenAnyway => "Open anyway".to_string(),
+            Self::TakeOver(_) => "Take over…".to_string(),
         }
     }
 }
@@ -108,7 +111,12 @@ impl StatusLine {
         self.post_with(Severity::Info, text, Some(action));
     }
 
-    fn post_with(&mut self, severity: Severity, text: String, action: Option<StatusAction>) {
+    pub(crate) fn post_with(
+        &mut self,
+        severity: Severity,
+        text: String,
+        action: Option<StatusAction>,
+    ) {
         if let Some(shown) = &mut self.notice {
             if shown.same_content_as(severity, &text, action) {
                 shown.posted = self.now;

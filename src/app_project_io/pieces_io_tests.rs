@@ -1520,7 +1520,7 @@ fn a_save_keeps_a_state_file_another_computer_wrote() {
         let name = &sound_manifest_on_disk(rig.path(), synth)[0];
         rig.join(format!("tracks/{synth}/{name}"))
     }
-    let cases: [(&str, Setup, bool); 6] = [
+    let cases: [(&str, Setup, bool); 7] = [
         (
             "named by the Sound on disk, not by my memory",
             |app, rig, synth| {
@@ -1548,6 +1548,17 @@ fn a_save_keeps_a_state_file_another_computer_wrote() {
             |app, rig, synth| {
                 let holder = (pieces::PieceName::Sound(synth), "studio-pc".into());
                 app.save.locks.others.extend([holder]);
+                planted(app, rig, synth).0
+            },
+            true,
+        ),
+        (
+            "a save left a piece unwritten",
+            |app, rig, synth| {
+                app.save
+                    .locks
+                    .diverged
+                    .insert(pieces::PieceName::Sound(synth));
                 planted(app, rig, synth).0
             },
             true,

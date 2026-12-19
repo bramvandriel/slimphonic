@@ -38,6 +38,11 @@ impl WrittenFiles {
         self.hashes.insert(path, hash);
     }
 
+    /// The file's hash is no longer known: the next save compares it with the disk.
+    pub(crate) fn forget(&mut self, path: &Path) {
+        self.hashes.remove(path);
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.hashes.is_empty()
     }

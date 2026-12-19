@@ -356,6 +356,17 @@ fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
         let err = app.revert_to(&chosen).unwrap_err();
         assert_eq!(err, "studio-pc holds the Song settings: revert later");
         app.save.locks.others.clear();
+        // So is one a save left unwritten, whose holder has gone.
+        app.save
+            .locks
+            .diverged
+            .insert(crate::project::pieces::PieceName::Song);
+        let err = app.revert_to(&chosen).unwrap_err();
+        assert_eq!(
+            err,
+            "Your change to the Song settings is not saved: revert later"
+        );
+        app.save.locks.diverged.clear();
         app.open_project(rig.to_path_buf())
             .expect("the project still reopens");
     });

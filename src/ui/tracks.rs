@@ -411,7 +411,7 @@ impl SlimphonicApp {
             };
             // What the drop will skip (`drop_clip_set`) does not move in the preview either.
             if let Some(plan) = &mut set_drag_plan {
-                let held = |p| self.save.locks.others.contains_key(&p);
+                let held = |p| self.save.locks.refuses(p);
                 (plan.members).retain(|m| !self.owner_piece(&m.0).is_some_and(held));
             }
             // The dragged placement, drawn at its landing spot (a set's members draw their

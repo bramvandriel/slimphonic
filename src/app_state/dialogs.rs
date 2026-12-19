@@ -27,6 +27,8 @@ pub(crate) struct Dialogs {
     /// Why the last project open failed, shown in a dialog until
     /// dismissed (`report_open_failure`).
     pub(crate) open_failure: Option<String>,
+    /// The piece a Status line's "Take over…" asks about (`draw_take_over_question`).
+    pub(crate) take_over_question: Option<crate::project::pieces::PieceName>,
     /// Audio Settings popup open state (`dialog_popup_with`), tracked
     /// here rather than through egui's single global popup slot, which
     /// the nested combo boxes evict.
@@ -68,6 +70,7 @@ impl Dialogs {
             new_project_dialog_open: false,
             open_question: None,
             open_failure: None,
+            take_over_question: None,
             pending_feedback_confirm: None,
             pending_delete: None,
             clip_menu: None,
