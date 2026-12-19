@@ -37,6 +37,7 @@ impl SlimphonicApp {
             // Only while another installation holds something: a solo user never polls.
             if !self.save.locks.others.is_empty() {
                 if self.ui_time - self.save.presence.last_poll >= presence::POLL_SECS {
+                    self.see_people(&dir, &mut LoadWarnings::default());
                     self.reread_others();
                 }
                 due = due.min(presence::POLL_SECS - (self.ui_time - self.save.presence.last_poll));
@@ -94,13 +95,12 @@ impl SlimphonicApp {
         })
     }
 
-    /// Reads the folder: read-only while someone else has the song open, writable (and
-    /// written) when nobody does. `opening` posts the Status line of a read-only open.
-    fn look_at(&mut self, dir: &Path, opening: bool) {
+    /// Reads the people files and updates what the watch has seen of them (`Watch::seen`, which
+    /// `host_is_present` and "gone" judge by): what they add up to. The writer calls it where it
+    /// polls while others hold something, a read-only window at every look.
+    fn see_people(&mut self, dir: &Path, warnings: &mut LoadWarnings) -> Seen {
         let nonce = self.save.marker.nonce;
-        let mut warnings = LoadWarnings::default();
-        let mut others =
-            presence::others(dir, nonce, &mut self.save.presence.warned, &mut warnings);
+        let mut others = presence::others(dir, nonce, &mut self.save.presence.warned, warnings);
         let live = crate::settings::sessions_dir()
             .map(|sessions| session_marker::live_nonces_with_open(&sessions, dir))
             .unwrap_or_default();
@@ -123,6 +123,14 @@ impl SlimphonicApp {
         for gone in others.iter().filter(|o| self.save.presence.is_gone(now, o)) {
             presence::remove(dir, gone.nonce);
         }
+        seen
+    }
+
+    /// Reads the folder: read-only while someone else has the song open, writable (and
+    /// written) when nobody does. `opening` posts the Status line of a read-only open.
+    fn look_at(&mut self, dir: &Path, opening: bool) {
+        let mut warnings = LoadWarnings::default();
+        let seen = self.see_people(dir, &mut warnings);
         if opening || self.save.read_only.is_none() {
             if let Some(text) = warnings.into_status_message("People files") {
                 self.status.warn(text);

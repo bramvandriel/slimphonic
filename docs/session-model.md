@@ -2504,7 +2504,9 @@ Recording (C11b): a Lane with a running audio or MIDI take is taken at once and 
 `active_takes` / `midi_takes`, however it ended. `take_over` refuses while the deciding entry is
 another's and recording and a person of its host label is present (`host_is_present`: its people
 file not judged gone, a window of this computer alive by its session marker); a flag a crash left
-from a computer that is gone does not hold. Leaving a saved song: a quit, New or Open whose save
+from a computer that is gone does not hold; the writer refreshes its sightings of the people files
+(`see_people`, shared with `look_at`) at each poll while `others` is not empty, so "gone" is judged
+by a moving counter. Leaving a saved song: `has_unsaved_work` counts a non-empty `diverged`; a quit, New or Open whose save
 (`BusyJob::Save`) left `diverged` not empty asks first (`leave_unless_diverged`,
 `Dialogs::diverged_leave`, "Quit anyway" / "Continue anyway" / "Cancel").
 

@@ -2432,7 +2432,8 @@ impl SlimphonicApp {
     /// since its last save, or a never-saved session holding anything.
     pub(crate) fn has_unsaved_work(&self) -> bool {
         match self.save.home.saved() {
-            Some(_) => self.differs_from_saved(),
+            // A piece a save left unwritten is a change that is not on disk.
+            Some(_) => self.differs_from_saved() || !self.save.locks.diverged.is_empty(),
             None => !self.tracks.is_empty() || !self.midi_library.is_empty(),
         }
     }

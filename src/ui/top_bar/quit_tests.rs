@@ -278,6 +278,29 @@ fn a_saved_project_with_changes_saves_and_quits_unasked() {
 }
 
 #[test]
+fn closing_asks_while_a_save_left_a_piece_unwritten_also_after_an_autosave_and_a_cancel() {
+    use crate::ui::widgets::modal_tests::Screen;
+    crate::settings::with_temp_config_home(|| {
+        let rig = test_tmp::TestDir::new("quit_diverged");
+        let mut app = crate::app_locks_tests::unwritten_song(&rig);
+        // The autosave's save moves the baseline: nothing differs from it, a piece is unwritten.
+        app.save_project(crate::app_state::SaveTier::Full).unwrap();
+        assert!(!app.differs_from_saved() && !app.save.locks.diverged.is_empty());
+        let ctx = egui::Context::default();
+        let screen = Screen::new();
+        for _ in 0..2 {
+            assert!(cancels_close(&frame(&mut app, &ctx, true)));
+            app.run_busy_jobs(&ctx);
+            assert!(app.dialogs.diverged_leave.is_some() && !app.save.quit_allowed);
+            let mut draw = |ui: &mut egui::Ui| app.draw_diverged_leave_question(ui.ctx());
+            screen.settle(&mut draw);
+            screen.click_text("Cancel", &mut draw);
+            assert!(!app.save.quit_allowed);
+        }
+    });
+}
+
+#[test]
 fn a_read_only_saved_project_leaves_unasked_and_writes_nothing() {
     crate::settings::with_temp_config_home(|| {
         let dir = folder("read-only");

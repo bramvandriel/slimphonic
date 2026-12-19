@@ -980,7 +980,7 @@ fn read_locks(rig: &TestDir) -> std::collections::BTreeMap<u64, locks::LockFile>
 }
 
 /// A song whose Song piece another holds while my tempo change to it waits for a save to skip it.
-fn unwritten_song(rig: &TestDir) -> SlimphonicApp {
+pub(crate) fn unwritten_song(rig: &TestDir) -> SlimphonicApp {
     let (mut app, _) = writer(rig);
     app.save_project(SaveTier::Full).unwrap();
     app.tempo_bpm += 1.0;
@@ -1010,6 +1010,28 @@ fn a_leave_after_a_save_that_left_a_piece_unwritten_asks_and_only_quit_anyway_qu
             screen.click_text(if anyway { "Quit anyway" } else { "Cancel" }, &mut draw);
             assert!(app.dialogs.diverged_leave.is_none());
             assert_eq!(app.save.quit_allowed, anyway);
+        }
+    });
+}
+
+#[test]
+fn a_writer_keeps_a_holder_whose_counter_moves_and_drops_one_that_stands_still() {
+    crate::settings::with_temp_config_home(|| {
+        for moving in [true, false] {
+            let rig = TestDir::new("locks_sightings");
+            let (mut app, _) = writer(&rig);
+            plant(&rig, PieceName::Song, State::Held);
+            app.reread_others();
+            let mut watch = presence::Watch::default();
+            watch.host = "studio-pc".into();
+            // Past `GONE_SECS`, one poll at a time.
+            for _ in 0..40 {
+                app.ui_time += presence::POLL_SECS;
+                watch.counter += u64::from(moving);
+                presence::write(rig.path(), OTHER, &watch).unwrap();
+                app.presence_frame();
+            }
+            assert_eq!(app.host_is_present(rig.path(), "studio-pc"), moving);
         }
     });
 }
