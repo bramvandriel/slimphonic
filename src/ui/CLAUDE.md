@@ -201,6 +201,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/file_browser_tests.rs` | Test-only: the Browser frame: per-tab filters, heading and tab strip, truncating labels, the rename shortcut. |
 | `ui/file_browser/plugin_tabs_tests.rs` | Test-only: the Instruments and Effects tabs through the real Browser: visibility tiers, category grouping, From web, selection. |
 | `ui/file_browser/clips_tab_tests.rs` | Test-only: the Clips tab: context menus, generator templates, clip colours. |
+| `ui/file_browser/sample_delete_tests.rs` | Test-only: a sample file's Delete menu entry through real frames: the file in the wastebasket with its info file, the selection on the next row, undo and redo carrying both. |
 | `ui/file_browser/open_folder_tests.rs` | Test-only: the Browser's "Open Folder" entry through real frames: the rows that offer it, the folder handed to the file manager, a folder that is gone. |
 | `ui/top_bar/save_as_picker_tests.rs` | Test-only: Save As through the real picker window: a name and a place make `<name>.slimphonic`, refusals, a project row is no place, Enter in the name field. |
 | `ui/top_bar/view_setting_tests.rs` | Test-only: snap, grid, count-in and follow mode each mark the song changed. |

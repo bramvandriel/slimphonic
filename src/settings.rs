@@ -739,6 +739,17 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join("slimphonic"))
 }
 
+/// The user's wastebasket (`$XDG_DATA_HOME/Trash`); under a test a folder of its own, never the
+/// real one.
+pub(crate) fn trash_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        return test_sibling_dir("Trash");
+    }
+    #[allow(unreachable_code)]
+    dirs::data_dir().map(|dir| dir.join("Trash"))
+}
+
 /// A folder beside the settings folder a test works in, or beside the shared unredirected one.
 #[cfg(test)]
 fn test_sibling_dir(name: &str) -> Option<PathBuf> {

@@ -1531,6 +1531,11 @@ impl SlimphonicApp {
         let Some((from, to)) = &snapshot.disk_move else {
             return true;
         };
+        // A file going into the wastebasket (redo of a delete) leaves the selection on its
+        // neighbour, as the delete did; read before the file leaves its folder.
+        let neighbour = (crate::platform::trash::is_in_wastebasket(to)
+            && self.browser_selection.sample.as_deref() == Some(from.as_path()))
+        .then(|| self.sample_neighbour(from));
         // `rename` would silently replace a file on Linux.
         let moved = if to.exists() {
             Err(format!("{} already exists", to.display()))
@@ -1546,7 +1551,11 @@ impl SlimphonicApp {
             return false;
         }
         current.disk_move = Some((to.clone(), from.clone()));
+        crate::platform::trash::follow(from, to);
         self.follow_sample_move(from, to);
+        if let Some(next) = neighbour {
+            self.browser_selection.sample = next;
+        }
         self.sample_dir_cache.clear();
         self.preview_decoder.clear();
         true
@@ -1560,9 +1569,20 @@ impl SlimphonicApp {
         old: &Path,
         new: &Path,
     ) -> Result<(), String> {
+        self.move_on_disk_with_undo(old, || {
+            std::fs::rename(old, new).map_err(|e| e.to_string())?;
+            Ok(new.to_path_buf())
+        })
+    }
+
+    /// `old` is moved by `mv`, which returns where the file went, as an undo step of its own.
+    pub(crate) fn move_on_disk_with_undo(
+        &mut self,
+        old: &Path,
+        mv: impl FnOnce() -> Result<PathBuf, String>,
+    ) -> Result<(), String> {
         let mut snapshot = self.snapshot_tracks();
-        snapshot.disk_move = Some((new.to_path_buf(), old.to_path_buf()));
-        std::fs::rename(old, new).map_err(|e| e.to_string())?;
+        snapshot.disk_move = Some((mv()?, old.to_path_buf()));
         self.push_app_undo_snapshot(snapshot);
         self.sample_dir_cache.clear();
         self.preview_decoder.clear();

@@ -1961,6 +1961,8 @@ mod playback_tests;
 #[cfg(test)]
 mod rename_undo_tests;
 #[cfg(test)]
+mod sample_delete_tests;
+#[cfg(test)]
 mod slicer_settings_tests;
 
 #[cfg(test)]

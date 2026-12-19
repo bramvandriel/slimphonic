@@ -3209,6 +3209,53 @@ impl SlimphonicApp {
         Ok(())
     }
 
+    /// The sample file below `path` in its folder's listing (above, for the last one). Search
+    /// mode's flat list and the end of a folder (where the next row is another folder's) are
+    /// not followed: the folder is the whole rule.
+    pub(crate) fn sample_neighbour(&mut self, path: &Path) -> Option<PathBuf> {
+        let wavs = self
+            .sample_dir_cache
+            .listing(path.parent().unwrap_or(path))
+            .1;
+        let at = wavs.iter().position(|w| w == path)?;
+        wavs.get(at + 1)
+            .or(at.checked_sub(1).and_then(|i| wavs.get(i)))
+            .cloned()
+    }
+
+    /// Moves a sample file to the wastebasket as one undo step (undo brings it back). `Err`
+    /// (nothing touched) while the open song uses it, in a read-only song's folder, or when
+    /// the wastebasket cannot take it. The Browser's selection goes to the file below it in
+    /// its folder (above, for the last one).
+    pub(crate) fn delete_sample_file(&mut self, path: &Path) -> Result<(), String> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.refuse_inside_a_read_only_song(path)?;
+        let dir = self.save.home.dir().to_path_buf();
+        let in_use = path
+            .canonicalize()
+            .is_ok_and(|file| self.files_in_use(&dir).contains(&file))
+            || (self
+                .save
+                .home
+                .saved()
+                .is_some_and(|song| path.starts_with(song))
+                && !self.sample_file_may_go(&dir, path));
+        if in_use {
+            return Err(format!("{name} is used in this song: not deleted"));
+        }
+        let next = self.sample_neighbour(path);
+        let home = crate::settings::trash_home().ok_or("No wastebasket folder found")?;
+        self.move_on_disk_with_undo(path, || crate::platform::trash::put(path, &home))?;
+        if self.browser_selection.sample.as_deref() == Some(path) {
+            self.stop_sample_preview();
+            self.browser_selection.sample = next;
+        }
+        self.status.info(format!(
+            "Moved {name} to the wastebasket (Ctrl+Z brings it back)"
+        ));
+        Ok(())
+    }
+
     /// Renames the sample folder `old_dir` in place to `desired`, updating
     /// every reference to a file under it, as `rename_sample_file` does for
     /// one file: tracks' `sample_path`, library clips' `path`, plus the

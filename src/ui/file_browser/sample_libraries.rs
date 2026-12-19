@@ -500,6 +500,13 @@ impl SlimphonicApp {
                         .start(wav.to_path_buf(), name.clone());
                     ui.close();
                 }
+                // not a pill: menu entry
+                if ui.button("Delete").clicked() {
+                    if let Err(e) = self.delete_sample_file(wav) {
+                        self.status.error(e);
+                    }
+                    ui.close();
+                }
             });
         });
     }

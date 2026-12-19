@@ -118,6 +118,7 @@ first day:
 |---|---|---|
 | `build.rs` | the Ableton Link shim's compile (`cfg` on `CARGO_CFG_TARGET_OS`; the Windows arm is the early return) | `x86_64-pc-windows-msvc`: drop the early return for it, add the three defines and the system libraries beside the Linux ones; `x86_64-pc-windows-gnu` (the check) keeps the return |
 | `platform/suspend.rs` | `system_locks` (non-Linux arm) | a lock calling `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` to take, `ES_CONTINUOUS` to release |
+| `platform/trash.rs` | `put`, `follow`, `is_in_wastebasket` (the freedesktop wastebasket by hand: home and `.Trash-<uid>`) | `SHFileOperationW` / `IFileOperation` with `FOF_ALLOWUNDO`; the stub's `put` refuses and `follow` does nothing |
 | `platform/sleep.rs` | `set_timer_slack_ns` | `timeBeginPeriod(1)` for the process-wide timer resolution |
 | `platform/sleep.rs` | `until_monotonic_ns` | `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` with `SetWaitableTimerEx` and `WaitForSingleObject` |
 | `app_self_test.rs` | `isolate_from_the_user` | the `dirs` crate uses Known Folders on Windows and ignores `HOME`: isolate the config, state, data and cache folders another way (or point the self-test's home through a parameter) |

@@ -558,6 +558,9 @@ mod navigation_tests;
 mod open_folder_tests;
 
 #[cfg(test)]
+mod sample_delete_tests;
+
+#[cfg(test)]
 mod pickers_tests;
 
 #[cfg(test)]

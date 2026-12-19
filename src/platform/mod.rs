@@ -21,6 +21,7 @@ pub(crate) mod stdout;
 pub(crate) mod suspend;
 #[cfg(all(test, target_os = "linux"))]
 mod test_tmp;
+pub(crate) mod trash;
 
 /// p99 of an ordinary thread's wake from `park` to its first instruction,
 /// ns (`bench_worker_wake_latency`, Ryzen 7 6800HS, balanced profile,

@@ -32,7 +32,7 @@ impl Drop for Rig {
     }
 }
 
-fn frame(
+pub(super) fn frame(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     events: Vec<egui::Event>,
@@ -61,7 +61,7 @@ fn frame(
     out
 }
 
-fn rect_of(drawn: &[(String, egui::Rect)], label: &str) -> egui::Rect {
+pub(super) fn rect_of(drawn: &[(String, egui::Rect)], label: &str) -> egui::Rect {
     drawn
         .iter()
         .find(|(t, _)| t.trim() == label || t.ends_with(&format!(" {label}")))
@@ -69,7 +69,7 @@ fn rect_of(drawn: &[(String, egui::Rect)], label: &str) -> egui::Rect {
         .1
 }
 
-fn click(
+pub(super) fn click(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     pos: egui::Pos2,
@@ -87,7 +87,11 @@ fn click(
 }
 
 /// Right-clicks the row labelled `row`; the next frame's texts, the menu among them.
-fn menu_of(app: &mut SlimphonicApp, ctx: &egui::Context, row: &str) -> Vec<(String, egui::Rect)> {
+pub(super) fn menu_of(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    row: &str,
+) -> Vec<(String, egui::Rect)> {
     let drawn = frame(app, ctx, Vec::new());
     let pos = rect_of(&drawn, row).center();
     click(app, ctx, pos, egui::PointerButton::Secondary)

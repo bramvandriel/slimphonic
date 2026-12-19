@@ -111,6 +111,7 @@ fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
         std::fs::create_dir_all(dir.join("samples/.cleaned")).unwrap();
         dir.file("samples/.cleaned/parked.wav", b"parked");
         dir.file("samples/unused.wav", b"unused");
+        let unused = dir.join("samples/unused.wav");
         let before = test_tmp::snapshot(dir.path());
         let sample = second.sample_library[0].clone();
         let track = second.tracks[0].id;
@@ -128,7 +129,7 @@ fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
         };
         let song = dir.to_path_buf();
         type Action = Box<dyn Fn(&mut SlimphonicApp)>;
-        let actions: [(&str, Action); 9] = [
+        let actions: [(&str, Action); 10] = [
             (
                 "a third window opens the song",
                 Box::new(move |_| {
@@ -169,6 +170,10 @@ fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
                     let path = a.sample_library[0].path.clone();
                     assert!(a.rename_sample_file(&path, "renamed.wav").is_err());
                 }),
+            ),
+            (
+                "Delete of a sample file",
+                Box::new(move |a| assert!(a.delete_sample_file(&unused).is_err())),
             ),
             (
                 "a version",

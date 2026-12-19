@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use test_tmp::TestDir;
 
 /// The temp project folder and source wav go when the rig drops, even after a failed assert.
-struct Rig {
-    app: SlimphonicApp,
+pub(super) struct Rig {
+    pub(super) app: SlimphonicApp,
     _dir: TestDir,
-    wav: PathBuf,
+    pub(super) wav: PathBuf,
     /// The clip's file inside the project's `samples/`.
-    file: PathBuf,
+    pub(super) file: PathBuf,
 }
 
 impl Drop for Rig {
@@ -22,7 +22,7 @@ impl Drop for Rig {
 }
 
 /// A saved project whose one sample-track clip lives in `samples/`.
-fn rig(name: &str) -> Rig {
+pub(super) fn rig(name: &str) -> Rig {
     let mut app = SlimphonicApp::for_test();
     app.save.samples = crate::project::SamplesChoice::Collect;
     let idx = app.add_track(InstrumentKind::Sample);
