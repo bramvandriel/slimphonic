@@ -28,6 +28,11 @@ const PITCH_BEND_RANGE_SEMITONES: f64 = 2.0;
 /// Cycles of extra phase an FM Amount of 100 % adds: picked to span
 /// barely-there to clangorous.
 pub(crate) const FM_MOD_INDEX: f64 = 4.0;
+/// The most an oscillator advances per sample, in cycles: 0.45 of the sample rate, just under
+/// Nyquist. Note, Step, Fine, the bends, the LFO and glide only add up, so without it a high key
+/// reaches past Nyquist, where the band-limited shapes' clamps (bounds computed from the step) had
+/// no valid range.
+pub(crate) const MAX_PHASE_STEP: f64 = 0.45;
 /// The Output Gain's slew: two one-poles of this time constant, so an
 /// automated or dragged gain doesn't zipper.
 const OUTPUT_GAIN_SLEW_SECS: f64 = 0.005;
@@ -1261,7 +1266,7 @@ impl Voice {
             mean[1] += block.fm_mean_coef * (mean[0] - mean[1]);
             f0 *= ratio / mean[1];
         }
-        generator.set_note(f0);
+        generator.set_note(f0.min(MAX_PHASE_STEP * block.sr));
         let (x, y) = generator.next();
         let g = CHAOS_GAIN * am_rm_scale;
         let (x, y) = (x as f64 * g, y as f64 * g);
@@ -1305,7 +1310,7 @@ impl Voice {
             // One voice: no detune ratio, gain scale or per-voice pan to
             // apply (each exactly 1 or the oscillator's own, so the same
             // bits as the stack's loop gives).
-            let voice_dt = chain.osc_dt[o] * vibrato_ratio;
+            let voice_dt = (chain.osc_dt[o] * vibrato_ratio).min(MAX_PHASE_STEP);
             if chain.analog_on(o) {
                 let analog = &mut self.analog[o][0];
                 let phase = self.phases[o][0] + phase_mod;
@@ -1349,7 +1354,8 @@ impl Voice {
                     chain.skip_stacked(o, mod_phases, rate);
                 }
             }
-            let voice_dt = chain.osc_dt[o] * chain.unison[o].ratio[k] * vibrato_ratio;
+            let voice_dt =
+                (chain.osc_dt[o] * chain.unison[o].ratio[k] * vibrato_ratio).min(MAX_PHASE_STEP);
             if chain.analog_on(o) {
                 let analog = &mut self.analog[o][k];
                 let phase = self.phases[o][k] + phase_mod;
@@ -1406,7 +1412,9 @@ impl Voice {
             } else {
                 1.0
             };
-            self.phases[o][k] += chain.osc_dt[o] * chain.unison[o].ratio[k] * vibrato_ratio * rate;
+            self.phases[o][k] += (chain.osc_dt[o] * chain.unison[o].ratio[k] * vibrato_ratio)
+                .min(MAX_PHASE_STEP)
+                * rate;
         }
     }
 }
@@ -1539,7 +1547,7 @@ impl ModChain {
         let src = o - 1;
         let (phase_mod, am_rm_scale) = match basic(0) {
             Some(wave) if src > 0 && self.kind[src] != 0 => {
-                let dt = self.osc_dt[0] * rate;
+                let dt = self.step(0, rate);
                 // A route at Amount 0 leaves the copy of Osc 2 as it is:
                 // only the phase moves (unless the copy of Osc 1 keeps
                 // Noise state).
@@ -1557,7 +1565,7 @@ impl ModChain {
         let Some(wave) = basic(src) else {
             return 0.0;
         };
-        let dt = self.osc_dt[src] * rate;
+        let dt = self.step(src, rate);
         let m = self.shape[src].sample(wave, phases[src] + phase_mod, dt, &mut noise[src]);
         phases[src] += dt;
         m * self.env[src] * am_rm_scale as f32
@@ -1569,10 +1577,15 @@ impl ModChain {
         let is_basic = |i: usize| matches!(self.wave[i], OscWave::Basic(_));
         let src = o - 1;
         if is_basic(0) && src > 0 && self.kind[src] != 0 {
-            phases[0] += self.osc_dt[0] * rate;
+            phases[0] += self.step(0, rate);
         }
         if is_basic(src) {
-            phases[src] += self.osc_dt[src] * rate;
+            phases[src] += self.step(src, rate);
         }
+    }
+
+    /// Oscillator `o`'s phase step at pitch ratio `rate`, under the ceiling.
+    fn step(&self, o: usize, rate: f64) -> f64 {
+        (self.osc_dt[o] * rate).min(MAX_PHASE_STEP)
     }
 }

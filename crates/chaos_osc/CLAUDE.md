@@ -58,7 +58,7 @@
   nominal_sample` is the stateless shape a stacked FM copy and the
   panel's picture play. Tests: `analog_tests.rs` (Chaos 0 bit-identical,
   bounded and DC-free, stereo sine, block sag, aliasing no worse than
-  clean);
+  clean; `cycle_sample` takes any phase step above 0, past Nyquist too, and never panics a clamp);
   their phase wraps use a truncating floor, not `%` (an `fmod` call),
   and give the same bits (tested against the `%` version). Noise's
   freedom is its spectral slope, 1/f^(2m) in power (`NoiseSlope`: white

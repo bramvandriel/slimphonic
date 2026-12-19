@@ -436,3 +436,7 @@ Preset management"). The design, from its record (plan A and later):
   with nothing sounding, snaps the smoother to the knob (a note on frame 0 is as one on frame 1);
   a Mono or Legato retrigger keeps the histories. Proofs:
   `drive_tests.rs`.
+  Pitch ceiling (2026-12-19): every oscillator's phase step is capped at `render::MAX_PHASE_STEP`
+  (0.45 of the sample rate, just under Nyquist; the chaos generators' note at `0.45 * sr`) where
+  it is last formed, since Step, Fine, the bends, the LFO and glide only add up and the top key
+  reached 50 kHz; below it nothing changes, bit for bit.

@@ -406,6 +406,59 @@ fn a_note_starts_on_its_own_frame() {
     );
 }
 
+/// The top key with every pitch source at its maximum (Step +24, Fine +100, both pitch bends
+/// +48 semitones, the wheel up, the LFO's Fine at full depth, a stacked Osc 3 fed by FM) plays
+/// past Nyquist on every waveform at several Chaos amounts: no panic, every sample finite.
+/// (Before the ceiling, a saw-block at Chaos > 0 above about 7 kHz panicked a clamp.)
+#[test]
+fn the_top_key_at_every_pitch_maximum_renders_finite_on_every_waveform() {
+    for wave in 0..waveforms(true).len() {
+        for chaos in [0.0, 0.3, 1.0] {
+            let synth = new_synth();
+            let mut setup = vec![
+                param(PARAM_UNISON_VOICES, 7.0),
+                param(mod_type(0), MOD_FM as f64),
+                param(mod_amount(0), 0.5),
+                param(mod_type(1), MOD_FM as f64),
+                param(mod_amount(1), 0.5),
+                param(PARAM_PITCH_START_SEMITONES, 48.0),
+                param(PARAM_PITCH_END_SEMITONES, 48.0),
+                param(PARAM_OSC_LFO_RATE, 6.0),
+                TimedEvent::Midi(0, 0xE0, 127, 127),
+                TimedEvent::On(0, 127, 1.0),
+            ];
+            for o in 0..NUM_OSC {
+                setup.extend([
+                    param(osc_wave(o), wave as f64),
+                    param(osc_level(o), 0.5),
+                    param(osc_coarse(o), 24.0),
+                    param(osc_fine(o), 100.0),
+                    param(osc_freedom(o), chaos),
+                    param(osc_lfo_target(o), 4.0),
+                    param(osc_lfo_depth(o), 100.0),
+                ]);
+            }
+            let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+            for block in 0..8 {
+                let mut events = if block == 0 {
+                    setup.clone()
+                } else {
+                    Vec::new()
+                };
+                if block == 4 {
+                    events.push(TimedEvent::Off(0, 127));
+                }
+                let status = synth.process_events(None, &mut l, &mut r, &EventList::new(&events));
+                assert_ne!(status, CLAP_PROCESS_ERROR, "waveform {wave}, chaos {chaos}");
+                assert!(
+                    l.iter().chain(&r).all(|s| s.is_finite()),
+                    "waveform {wave}, chaos {chaos}, block {block}"
+                );
+            }
+        }
+    }
+}
+
 /// A release and a param change mid-block render exactly as if the block
 /// had been split at their frames: the same audio, bit for bit.
 #[test]

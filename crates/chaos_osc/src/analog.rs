@@ -337,7 +337,8 @@ fn cycle_sample(wave: BasicWave, p: f64, dt: f64, s: &ShapeParams) -> f64 {
             v
         }
         BasicWave::Block => {
-            let edge = (2.0 * dt).max(0.05);
+            // Capped at the middle so the clamp's bounds never cross, whatever `dt`.
+            let edge = (2.0 * dt).clamp(0.05, 0.5);
             let w = s.pulse_width.clamp(edge, 1.0 - edge);
             let mut v = if p < w { 1.0 } else { -1.0 };
             v += poly_blep(p, dt);
@@ -348,7 +349,10 @@ fn cycle_sample(wave: BasicWave, p: f64, dt: f64, s: &ShapeParams) -> f64 {
         BasicWave::SawBlock => {
             const RISE_END: f64 = SAW_BLOCK_RISE_END;
             let k = s.ramp_bend;
-            let end = s.pulse_width.clamp(RISE_END + 2.0 * dt, 1.0 - 2.0 * dt);
+            let latest = 1.0 - 2.0 * dt;
+            let end = s
+                .pulse_width
+                .clamp((RISE_END + 2.0 * dt).min(latest), latest);
             let q = wrap_once(p + 0.5 * RISE_END);
             let mut v = if q < RISE_END {
                 -1.0 + 2.0 * bend(q / RISE_END, k)

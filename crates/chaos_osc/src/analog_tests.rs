@@ -289,6 +289,28 @@ fn the_saw_block_deforms_in_proportion_to_chaos() {
     assert!(levels[2] < 0.25 * levels[5], "{levels:?}");
 }
 
+/// A pitch past Nyquist (the synth's bends and steps can stack that high) never
+/// panics a clamp whose bounds depend on the phase step, and stays finite.
+#[test]
+fn every_waveform_stays_finite_for_any_phase_step_up_to_twice_the_sample_rate() {
+    for wave in ALL_WAVES {
+        for chaos in [0.0, 0.3, 1.0] {
+            for seed in 0..4 {
+                for step in 1..=40 {
+                    let hz = FS * 0.05 * f64::from(step);
+                    let (l, r) = render(wave, chaos, hz, 64, seed);
+                    assert!(
+                        l.iter().chain(&r).all(|x| x.is_finite()),
+                        "{wave:?} {chaos} {hz}"
+                    );
+                }
+            }
+            let nominal = AnalogSettings::new(chaos, FS).nominal_sample(wave, 0.3, 1.9);
+            assert!(nominal.is_finite(), "{wave:?} {chaos} nominal");
+        }
+    }
+}
+
 /// A note starts on the wave's own offset: no bump in its first 5 ms (two
 /// whole cycles at 250 Hz, the first whole number of cycles past 5 ms).
 #[test]
