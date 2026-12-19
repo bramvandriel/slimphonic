@@ -39,8 +39,8 @@ pub(crate) struct Takes {
     /// SyncingTake`).
     pub(crate) syncing_takes: Vec<app_inputs::SyncingTake>,
     /// Tracks whose take a failure ended (a failed write, a dead
-    /// capture): no new take starts there until the track stops wanting
-    /// one (Stop, disarm), or every frame would retry and fail again.
+    /// capture) or whose Lane another installation holds: no new take starts there until the
+    /// track stops wanting one (Stop, disarm), or every frame would retry and fail again.
     pub(crate) takes_held_off: std::collections::HashSet<u64>,
     /// Per track: which capture (by address) and what it had lost when
     /// last folded into the dropout counters (`app_inputs::

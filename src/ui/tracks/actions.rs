@@ -5,7 +5,6 @@
 //! section 16).
 
 use crate::lane_owner::LaneOwner;
-use crate::project::pieces::PieceName;
 use eframe::egui;
 
 use super::{AutomationPointEdit, ColorPick, EraserHit, NewTrackDrop, PickedInstrument};
@@ -300,18 +299,14 @@ impl SlimphonicApp {
     }
 
     /// The Cut tool's line: every clip the beat is inside on the spanned tracks. Frozen tracks
-    /// and Lanes another installation holds are left alone, the first one named on the Status
-    /// bar. By beats, so an unfolded track's line cuts its clips on every layer row (rule 13).
-    fn cut_on_lanes(&mut self, mut cut: CutAction) {
-        let held = |app: &Self, id: u64| app.edit_refusal(PieceName::Lane(id)).is_some();
-        if let Some(idx) = self
-            .tracks
-            .iter()
-            .position(|t| (t.is_frozen() || held(self, t.id)) && cut.track_ids.contains(&t.id))
-        {
+    /// are left alone, the first one named on the Status bar; `cut_clips` skips the Lanes
+    /// another installation holds. By beats, so an unfolded track's line cuts its clips on
+    /// every layer row (rule 13).
+    fn cut_on_lanes(&mut self, cut: CutAction) {
+        let frozen = |t: &crate::Track| t.is_frozen() && cut.track_ids.contains(&t.id);
+        if let Some(idx) = self.tracks.iter().position(frozen) {
             self.refuse_lane_edit(idx);
         }
-        cut.track_ids.retain(|&id| !held(self, id));
         let hit = self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat);
         let (grid, libs) = (self.snap_grid(), self.clip_libraries());
         let targets: Vec<_> = hit
@@ -983,9 +978,15 @@ impl SlimphonicApp {
         beat: f32,
         effective_snap: bool,
     ) -> bool {
-        let Some(plan) = self.dragged_clip_set(kind, source, instance_id, grab_offset_beats) else {
+        let Some(mut plan) = self.dragged_clip_set(kind, source, instance_id, grab_offset_beats)
+        else {
             return false;
         };
+        // The members that are skipped do not clamp the move of the rest.
+        plan.members = self.editable(std::mem::take(&mut plan.members));
+        if plan.members.is_empty() {
+            return true;
+        }
         let delta = plan.delta(beat, self.snap_grid(), effective_snap);
         let move_set = |app: &mut Self| app.move_clip_set(&plan, delta);
         if self.duplicating_instance.take().map(|d| d.copy) == Some((kind, instance_id)) {

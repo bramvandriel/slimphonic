@@ -4223,8 +4223,8 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   `add_section_over`, `remove_section` and `edit_section`, and in `add_row_clip`;
   `apply_tempo_row_output` drops every editing `LaneAction` and a Browser drop when it is
   refused (clicks and opening an editor stay). `refuse_owner_edit` is the one gate by who holds
-  a placement (a Lane for a track, the Song for the tempo row); `editable` (C8a), the set drag
-  and the clip menu ask it. The swing knob and the declick checkbox sit in
+  a placement (a Lane for a track, the Song for the tempo row); the clip menu asks it, and the
+  selection keys, paste and the set drag go through `editable` (C8a). The swing knob and the declick checkbox sit in
   `held_scope` and write nothing while held. An Ableton Link peer's tempo is only
   `tempo_row.external_bpm`, and MIDI clock follow writes a per-machine display value: neither
   edits the Song.
@@ -4272,9 +4272,11 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 
 - **For:** with clips on three lanes selected and one lane held by another installation, Delete,
   Cut, Ctrl+D, Join, Quantize, the arrow keys, a set drag, Ctrl+E and Paste act on the other two
-  and the Status bar says `Skipped <track> and <n> more: <holder's text>` ("the tempo row" for
-  its clips); renaming and colouring several tracks do the same. Nothing left to act on: no undo
-  step and the plain holder's text. A frozen lane among the members still refuses the whole
+  and the Status bar says `Skipped Drums (held by studio-pc)` or, for several,
+  `Skipped Drums and 2 more (held by others)` ("the tempo row" names its clips); renaming and
+  colouring several tracks do the same. Nothing left to act on: no undo step and the plain
+  `edit_refusal` text. A set drag's move is judged over the members that act alone, so a skipped
+  clip at beat 0 clamps nothing. A frozen lane among the members still refuses the whole
   action. A skipped clip stays selected where the action keeps its members selected (Delete);
   Cut copies only what it removes. A track armed before its Lane was held starts no take (said
   once, through `takes_held_off`); a running take goes on.

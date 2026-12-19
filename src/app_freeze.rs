@@ -140,11 +140,10 @@ impl SlimphonicApp {
     /// The edit gate of whoever holds a placement: a track's Lane, or the Song for the tempo
     /// row (its clips are Song data).
     pub(crate) fn refuse_owner_edit(&mut self, owner: &LaneOwner) -> bool {
-        match owner {
-            LaneOwner::Track(idx) => self.refuse_lane_edit(*idx),
-            LaneOwner::TempoRow => self.refuse_if_held(PieceName::Song),
-            LaneOwner::MidiLane { .. } => false,
-        }
+        let held = self
+            .owner_piece(owner)
+            .is_some_and(|p| self.refuse_if_held(p));
+        held || matches!(owner, LaneOwner::Track(i) if self.refuse_if_frozen(*i))
     }
 
     /// Whether another installation holds library clip `clip`; if so the Status bar names it.
@@ -179,57 +178,58 @@ impl SlimphonicApp {
     /// The items of an action over several lanes that it may act on, `owner` saying whose lane
     /// each sits on: those no other installation holds. A frozen lane among them refuses the
     /// whole action when `frozen_refuses`. Some held: the rest stay and the Status bar says
-    /// `Skipped <first> and <n> more: <text>`; all held: none stay and it says the plain text.
+    /// `Skipped <first> (held by <host>)` or `Skipped <first> and <n> more (held by others)`;
+    /// all held: none stay and it says `edit_refusal`'s text.
     pub(crate) fn editable_of<T>(
         &mut self,
         items: Vec<T>,
         owner: impl Fn(&T) -> LaneOwner,
         frozen_refuses: bool,
     ) -> Vec<T> {
-        let owners: Vec<LaneOwner> = items.iter().map(owner).collect();
-        let frozen = |app: &mut Self, o: &LaneOwner| matches!(o, LaneOwner::Track(i) if app.refuse_if_frozen(*i));
-        if frozen_refuses && owners.iter().any(|o| frozen(self, o)) {
+        let frozen = |i: &T| matches!(owner(i), LaneOwner::Track(t) if self.refuse_if_frozen(t));
+        if frozen_refuses && items.iter().any(frozen) {
             return Vec::new();
         }
-        if self.save.locks.others.is_empty() {
-            return items;
-        }
-        let refusals: Vec<Option<String>> = (owners.iter())
-            .map(|o| match o {
-                LaneOwner::Track(i) => (self.tracks.get(*i)).map(|t| PieceName::Lane(t.id)),
-                LaneOwner::TempoRow => Some(PieceName::Song),
-                LaneOwner::MidiLane { .. } => None,
+        // The owners that another installation holds, each once, with their piece.
+        let mut held: Vec<(LaneOwner, PieceName)> = Vec::new();
+        let free: Vec<T> = (items.into_iter())
+            .filter(|item| {
+                let o = owner(item);
+                let piece =
+                    (self.owner_piece(&o)).filter(|p| self.save.locks.others.contains_key(p));
+                if let Some(piece) = piece.filter(|_| !held.iter().any(|h| h.0 == o)) {
+                    held.push((o, piece));
+                }
+                piece.is_none()
             })
-            .map(|piece| self.edit_refusal(piece?))
             .collect();
-        let mut skipped: Vec<LaneOwner> = Vec::new();
-        for (o, refusal) in owners.iter().zip(&refusals) {
-            if refusal.is_some() && !skipped.contains(o) {
-                skipped.push(*o);
-            }
-        }
-        let Some(first) = skipped.first() else {
-            return items;
+        let Some(&(first, piece)) = held.first() else {
+            return free;
         };
-        let text = refusals
-            .iter()
-            .flatten()
-            .next()
-            .cloned()
-            .unwrap_or_default();
         let name = match first {
-            LaneOwner::Track(i) => self.tracks[*i].name.clone(),
+            LaneOwner::Track(i) => self.tracks[i].name.clone(),
             _ => "the tempo row".to_string(),
         };
-        let line = match (refusals.iter().all(Option::is_some), skipped.len()) {
-            (true, _) => text,
-            (false, 1) => format!("Skipped {name}: {text}"),
-            (false, n) => format!("Skipped {name} and {} more: {text}", n - 1),
+        let line = match (free.is_empty(), held.len()) {
+            (true, _) => self.edit_refusal(piece).unwrap_or_default(),
+            (false, 1) => format!(
+                "Skipped {name} (held by {})",
+                self.save.locks.others[&piece]
+            ),
+            (false, n) => format!("Skipped {name} and {} more (held by others)", n - 1),
         };
         self.status.warn(line);
-        let free = items.into_iter().zip(refusals);
-        free.filter_map(|(item, refusal)| refusal.is_none().then_some(item))
-            .collect()
+        free
+    }
+
+    /// The piece that owns the placements of `owner`: a track's Lane, or the Song for the tempo
+    /// row (its clips are Song data).
+    pub(crate) fn owner_piece(&self, owner: &LaneOwner) -> Option<PieceName> {
+        match owner {
+            LaneOwner::Track(i) => self.tracks.get(*i).map(|t| PieceName::Lane(t.id)),
+            LaneOwner::TempoRow => Some(PieceName::Song),
+            LaneOwner::MidiLane { .. } => None,
+        }
     }
 
     /// `editable_of` for the selected placements.

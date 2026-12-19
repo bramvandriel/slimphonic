@@ -182,7 +182,7 @@ fn a_rename_and_a_colour_over_two_tracks_skip_the_one_another_holds() {
     let name = app.tracks[0].name.clone();
     let piece = crate::project::pieces::PieceName::Lane(ids[0]);
     app.save.locks.others.insert(piece, "studio-pc".into());
-    let skipped = format!("Skipped {name}: studio-pc holds this track's Lane");
+    let skipped = format!("Skipped {name} (held by studio-pc)");
 
     let targets = app.menu_targets(0);
     app.rename_tracks(&targets, "Drums");
