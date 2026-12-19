@@ -651,7 +651,7 @@ fn a_right_press_darkens_a_heard_piece_and_is_todays_on_a_dark_one() {
 fn the_dot_sits_on_the_line_at_the_playhead_while_playing() {
     let (mut app, ctx, path) = unfolded();
     app.playhead_beats = 1.7;
-    let accent = theme::palette().daw_accent;
+    let accent = theme::palette().playhead;
     let solid = egui::epaint::ColorMode::Solid(accent);
     // (playing, folded): the line's 2 px paths and the dots' centres.
     for (playing, folded, lines, dot) in [

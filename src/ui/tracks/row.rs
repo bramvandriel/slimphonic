@@ -365,7 +365,7 @@ fn draw_signal_line(ui: &egui::Ui, track: &Track, lane_part: egui::Rect, row: &R
         rows.iter().find(|r| r.0 == k).map(|r| r.1.center().y)
     };
     let y_at = |beat: f32| clip_shape::signal_y(&resolved, row_mid, f64::from(beat));
-    let accent = theme::palette().daw_accent;
+    let colour = theme::palette().playhead;
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let mut runs: Vec<Vec<egui::Pos2>> = Vec::new();
     let mut joined = false;
@@ -383,12 +383,12 @@ fn draw_signal_line(ui: &egui::Ui, track: &Track, lane_part: egui::Rect, row: &R
     }
     for run in runs.into_iter().filter(|run| run.len() >= 2) {
         // line, not a border: the signal line
-        painter.add(egui::Shape::line(run, egui::Stroke::new(2.0_f32, accent)));
+        painter.add(egui::Shape::line(run, egui::Stroke::new(2.0_f32, colour)));
     }
     if let (true, Some(y)) = (row.playing, y_at(row.playhead_beats)) {
         let at = egui::pos2(row.view.beat_to_x(area, row.playhead_beats), y);
-        painter.circle_filled(at, 7.0, accent.gamma_multiply(0.3));
-        painter.circle_filled(at, 4.0, accent);
+        painter.circle_filled(at, 7.0, colour.gamma_multiply(0.3));
+        painter.circle_filled(at, 4.0, colour);
     }
 }
 
