@@ -1982,19 +1982,22 @@ impl SlimphonicApp {
                 .iter_mut()
                 .filter(|t| t.kind.supports_sample_clips())
             {
-                let spans: Vec<(f64, f64, u64)> = track
-                    .sample_instances
-                    .iter()
+                // Each sample's rank in name order (equal names by id), so a row follows its sample.
+                let mut samples: Vec<(&str, u64)> = (track.sample_instances.iter())
+                    .map(|c| (library.iter().find(|l| l.id == c.sample_id), c.sample_id))
+                    .map(|(l, id)| (l.map_or("", |l| l.name.as_str()), id))
+                    .collect();
+                samples.sort_by(|a, b| natural_order::natural_cmp(a.0, b.0).then(a.1.cmp(&b.1)));
+                samples.dedup();
+                let clips: Vec<(f64, f64, u64, usize)> = (track.sample_instances.iter())
                     .map(|c| {
                         let start = f64::from(c.start_beat);
-                        (
-                            start,
-                            start + f64::from(c.length_beats(library, &map)),
-                            c.id,
-                        )
+                        let rank = samples.iter().position(|s| s.1 == c.sample_id);
+                        let end = start + f64::from(c.length_beats(library, &map));
+                        (start, end, c.id, rank.unwrap_or(0))
                     })
                     .collect();
-                let mut rows = clip_mix::layer_rows(&spans);
+                let mut rows = clip_mix::layer_rows(&clips);
                 // Layers: two clips overlap, or one is silent.
                 if track.sample_instances.iter().all(|c| c.plays) && rows.iter().all(|r| r.1 == 0) {
                     rows.clear();

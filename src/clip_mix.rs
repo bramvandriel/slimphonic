@@ -411,24 +411,52 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
 /// Two placement boxes overlap only by more than this (`SlimphonicApp::split_at`'s tolerance).
 pub(crate) const ROW_EPS: f64 = 1e-4;
 
-/// The layer row of each placement box `(start, end, id)` as `(id, row)`, in the order given:
-/// boxes by start beat (ties by id), each on the first row where it overlaps none already placed.
-pub(crate) fn layer_rows(spans: &[(f64, f64, u64)]) -> Vec<(u64, usize)> {
-    let mut order: Vec<usize> = (0..spans.len()).collect();
-    order.sort_by(|&a, &b| (spans[a].0.total_cmp(&spans[b].0)).then(spans[a].2.cmp(&spans[b].2)));
-    let mut rows: Vec<(u64, usize)> = spans.iter().map(|s| (s.2, 0)).collect();
-    // The latest end placed on each row: boxes come in start order, so it decides the overlap.
-    let mut ends: Vec<f64> = Vec::new();
+/// The layer row of each placement box `(start, end, id, sample)` as `(id, row)`, in the order
+/// given. `sample` is the rank of the box's sample in name order (one rank per sample). Chops of
+/// one sample are packed by start beat (ties by id) into sub-rows; then, in sample order, each
+/// sub-row takes the first row holding no box it overlaps. So a box's row follows its sample,
+/// not its start: samples that never overlap share a row, and a sample takes a second row only
+/// while its own chops overlap.
+pub(crate) fn layer_rows(clips: &[(f64, f64, u64, usize)]) -> Vec<(u64, usize)> {
+    let mut order: Vec<usize> = (0..clips.len()).collect();
+    order.sort_by(|&a, &b| {
+        (clips[a].3.cmp(&clips[b].3))
+            .then(clips[a].0.total_cmp(&clips[b].0))
+            .then(clips[a].2.cmp(&clips[b].2))
+    });
+    let mut units: Vec<Vec<usize>> = Vec::new();
+    // The latest end of each sub-row of the current sample: boxes come in start order.
+    let (mut ends, mut first, mut sample) = (Vec::<f64>::new(), 0, None);
     for i in order {
-        let (start, end, _) = spans[i];
-        let row = ends.iter().position(|&e| e.min(end) - start <= ROW_EPS);
-        match row {
-            Some(row) => ends[row] = ends[row].max(end),
-            None => ends.push(end),
+        let (start, end, _, rank) = clips[i];
+        if sample != Some(rank) {
+            (ends, first, sample) = (Vec::new(), units.len(), Some(rank));
         }
-        rows[i].1 = row.unwrap_or(ends.len() - 1);
+        let sub = ends.iter().position(|&e| e.min(end) - start <= ROW_EPS);
+        let sub = sub.unwrap_or_else(|| {
+            ends.push(f64::MIN);
+            units.push(Vec::new());
+            ends.len() - 1
+        });
+        ends[sub] = ends[sub].max(end);
+        units[first + sub].push(i);
     }
-    rows
+    let overlap =
+        |a: usize, b: usize| clips[a].1.min(clips[b].1) - clips[a].0.max(clips[b].0) > ROW_EPS;
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut out: Vec<(u64, usize)> = clips.iter().map(|c| (c.2, 0)).collect();
+    for unit in units {
+        let free = |row: &Vec<usize>| row.iter().all(|&a| unit.iter().all(|&b| !overlap(a, b)));
+        let row = rows.iter().position(free).unwrap_or_else(|| {
+            rows.push(Vec::new());
+            rows.len() - 1
+        });
+        for &i in &unit {
+            out[i].1 = row;
+        }
+        rows[row].extend(unit);
+    }
+    out
 }
 
 impl ResolvedClip {
@@ -1151,26 +1179,79 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_packed_by_time() {
+    fn rows_are_packed_per_sample() {
+        // (start, end, id, the sample's rank in name order) per clip, and each clip's row.
         let cases = [
-            // Looped passes of one span: a row each in id order, whatever the input order.
+            // Three samples all overlapping: a row each in name order, whatever the start order.
             (
-                vec![(0.0, 4.0, 3), (0.0, 4.0, 1), (0.0, 4.0, 2)],
+                vec![(0.0, 4.0, 1, 2), (1.0, 4.0, 2, 0), (0.5, 4.0, 3, 1)],
                 vec![2, 0, 1],
             ),
-            // A staircase: the third clip fits back under the first.
+            // Ten samples of which two overlap: two rows.
             (
-                vec![(0.0, 4.0, 1), (2.0, 6.0, 2), (5.0, 8.0, 3)],
+                (0..10)
+                    .map(|k| {
+                        (
+                            k as f64 * 4.0 - if k == 6 { 1.0 } else { 0.0 },
+                            k as f64 * 4.0 + 4.0,
+                            k + 1,
+                            k as usize,
+                        )
+                    })
+                    .collect(),
+                vec![0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
+            ),
+            // Chops of one sample that never overlap: one row.
+            (
+                vec![(0.0, 2.0, 1, 0), (3.0, 5.0, 2, 0), (6.0, 8.0, 3, 0)],
+                vec![0, 0, 0],
+            ),
+            // A sample whose chops overlap takes two rows; the sample beside it a third.
+            (
+                vec![(0.0, 4.0, 1, 0), (2.0, 6.0, 2, 0), (1.0, 5.0, 3, 1)],
+                vec![0, 1, 2],
+            ),
+            // A staircase of one sample's chops: the third fits back under the first.
+            (
+                vec![(0.0, 4.0, 1, 0), (2.0, 6.0, 2, 0), (5.0, 8.0, 3, 0)],
                 vec![0, 1, 0],
             ),
-            (vec![(1.0, 2.0, 1)], vec![0]),
+            // A-B overlap early and C-D late: rows by sample, A and C share one.
+            (
+                vec![
+                    (0.0, 2.0, 1, 0),
+                    (1.0, 3.0, 2, 1),
+                    (8.0, 10.0, 3, 2),
+                    (9.0, 11.0, 4, 3),
+                ],
+                vec![0, 1, 0, 1],
+            ),
+            (vec![(1.0, 2.0, 1, 0)], vec![0]),
             // A cut's halves overlap by less than `ROW_EPS`; clips that touch, not at all.
-            (vec![(0.0, 4.0, 1), (4.0 - 5e-5, 8.0, 2)], vec![0, 0]),
-            (vec![(0.0, 4.0, 1), (4.0, 8.0, 2)], vec![0, 0]),
+            (vec![(0.0, 4.0, 1, 0), (4.0 - 5e-5, 8.0, 2, 0)], vec![0, 0]),
+            (vec![(0.0, 4.0, 1, 0), (4.0, 8.0, 2, 1)], vec![0, 0]),
         ];
-        for (spans, want) in cases {
-            let got: Vec<usize> = layer_rows(&spans).iter().map(|r| r.1).collect();
-            assert_eq!(got, want, "{spans:?}");
+        for (clips, want) in cases {
+            let got: Vec<usize> = layer_rows(&clips).iter().map(|r| r.1).collect();
+            assert_eq!(got, want, "{clips:?}");
+            // The same clips in any order get the same rows.
+            let mut shuffled = clips.clone();
+            shuffled.reverse();
+            shuffled.rotate_left(1);
+            let mut rows = layer_rows(&shuffled);
+            rows.sort();
+            let mut want_rows = layer_rows(&clips);
+            want_rows.sort();
+            assert_eq!(rows, want_rows, "shuffled {clips:?}");
         }
+        // A clip moved in free space, past the other sample's end, changes no row.
+        let rows = |start: f64| {
+            layer_rows(&[
+                (0.0, 2.0, 1, 0),
+                (1.0, 3.0, 2, 1),
+                (start, start + 1.0, 3, 0),
+            ])
+        };
+        assert_eq!(rows(6.0), rows(9.0));
     }
 }

@@ -350,7 +350,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   fades (a handover at an edge lying inside a clip below is the overlap of the two, at most
   25 % of the shorter, always with equal power, a clip inside another included), the
   3 ms edge declick (the project's "Declick clip edges", in the Play menu); its pure
-  `layer_rows` packs the clips into layer rows. The
+  `layer_rows` packs the clips into layer rows per sample, in name order. The
   Tracks lane draws from it and `app_clip_audio.rs` publishes it to the engine.
   A saved Sampler on such a track in an old project file is ignored with one
   warning. A clip can be stretched (`ClipStretch`: Off, ToTempo, or a fixed

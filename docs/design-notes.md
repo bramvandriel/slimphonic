@@ -3946,8 +3946,11 @@ rows change, and "I want to test it before iterating further".
   it; a stamp and every new clip play; Listen plays a silent clip alone. No path loses a
   silent take: every "used" decision works from the whole sample library.
 - **Layers are derived, never stored (M2a).** A track has layers when two clips overlap (by
-  more than `ROW_EPS`) or one is silent. `clip_mix::layer_rows` packs clips by start time into
-  the fewest rows; `refresh_track_layout` is the one writer of `Track::view.layer_rows` and
+  more than `ROW_EPS`) or one is silent. `clip_mix::layer_rows` packs per sample
+  (2026-12-19, Bram: "Rows per sample in name order, second row only while chops overlap"):
+  samples in name order each take the first row holding no sample they overlap, so a clip's
+  row never follows its start time; only a sample's own overlapping chops are packed by start
+  into further rows. `refresh_track_layout` is the one writer of `Track::view.layer_rows` and
   holds them while a mouse button is down, so a row never changes under the pointer. Layer
   rows are sub-rows inside the track's one row (`RowLayout::layers_height`), so the Mixer,
   reorder and drop targets keep working per track. Folding is view state (no undo, not saved).

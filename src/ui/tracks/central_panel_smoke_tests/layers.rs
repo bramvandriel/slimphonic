@@ -821,3 +821,37 @@ fn a_silent_clip_on_its_row_gets_its_fade_curve_painted_dark() {
     assert!(curve, "a dark fade curve on the clip's row");
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn dragging_one_samples_clip_past_anothers_start_swaps_no_rows() {
+    let (mut app, ctx, path) = layered();
+    let other =
+        crate::app_samples::sample_clip_instance_tests::temp_wav("layers_other", 44100, 44100);
+    app.create_sample_instance(2, &other, 0.5);
+    app.toggle_layers(app.tracks[2].id);
+    settle(&mut app);
+    let rows = |app: &SlimphonicApp| {
+        let mut rows = app.tracks[2].view.layer_rows.clone();
+        rows.sort();
+        rows
+    };
+    let before = rows(&app);
+    // The other sample's clip starts first; drag it to start after the first sample's.
+    let moved = app.tracks[2].sample_instances.last().unwrap().id;
+    let row = before.iter().find(|r| r.0 == moved).unwrap().1;
+    let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
+    let (from, to) = (
+        on_row(&mut app, &ctx, row, 0.8, mid),
+        on_row(&mut app, &ctx, row, 1.8, mid),
+    );
+    drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+    settle(&mut app);
+    let clips = &app.tracks[2].sample_instances;
+    assert!(
+        clips.last().unwrap().start_beat > clips[0].start_beat,
+        "moved past"
+    );
+    assert_eq!(rows(&app), before, "no clip changes its row");
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(other);
+}
