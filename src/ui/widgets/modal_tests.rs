@@ -68,7 +68,11 @@ impl Screen {
     }
 
     /// Where each painted text that reads exactly `text` is centred, in paint order.
-    fn centres_of(&self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) -> Vec<egui::Pos2> {
+    pub(crate) fn centres_of(
+        &self,
+        text: &str,
+        draw: &mut dyn FnMut(&mut egui::Ui),
+    ) -> Vec<egui::Pos2> {
         let out = self.frame(Vec::new(), draw);
         let mut found = Vec::new();
         for clipped in &out.shapes {

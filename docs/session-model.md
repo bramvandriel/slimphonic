@@ -2495,7 +2495,12 @@ over" runs `take_over` (`app_locks.rs`): `locks/` read again, my entry one gener
 (`locks::take_over`, whoever holds it), my file written (a failure changes nothing), `others` rebuilt,
 the piece out of `diverged`, marked edited now, its files forgotten by `WrittenFiles` (the next save
 sets aside what the holder wrote and writes mine) and `note_edit()` so the autosave comes. The model
-and the undo stack are untouched; the former holder is told nothing. Texts name a piece mid-sentence
+and the undo stack are untouched; the former holder is told nothing. `take_over` takes a list of
+pieces in that one write (a deleted track's twin tombstone per piece; a piece a present computer
+records on is left out and named in the Status line). `ask_take_over` opens the question and
+judges once, there, whether the holder is present (`host_is_present`): a holder that is gone and
+holds more than this piece offers "Take over everything" (all its pieces of the song, not another
+installation's), "Take over only this" and Cancel. Texts name a piece mid-sentence
 by `piece_label` ("the song", "the Master", "a deleted track"; `PieceName::nameless`), at a
 sentence start by `piece_name`.
 

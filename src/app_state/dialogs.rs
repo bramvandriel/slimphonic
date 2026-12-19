@@ -5,6 +5,14 @@
 
 use crate::{app_inputs, app_routing, ui};
 
+/// The piece asked about and, when its holder is gone and holds more of the song, all of them
+/// (this piece among them; judged once, when the question opens).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TakeOverQuestion {
+    pub(crate) piece: crate::project::pieces::PieceName,
+    pub(crate) all: Vec<crate::project::pieces::PieceName>,
+}
+
 pub(crate) struct Dialogs {
     /// A connect the input dialog asked for that records this app's own
     /// output, waiting on the feedback warning's Connect/Cancel
@@ -30,8 +38,8 @@ pub(crate) struct Dialogs {
     /// A quit, New or Open that a save left with unwritten pieces asks first; holds what follows
     /// (`leave_unless_diverged`).
     pub(crate) diverged_leave: Option<super::AfterSave>,
-    /// The piece a Status line's "Take over…" asks about (`draw_take_over_question`).
-    pub(crate) take_over_question: Option<crate::project::pieces::PieceName>,
+    /// What a Status line's "Take over…" asks about (`draw_take_over_question`).
+    pub(crate) take_over_question: Option<TakeOverQuestion>,
     /// Audio Settings popup open state (`dialog_popup_with`), tracked
     /// here rather than through egui's single global popup slot, which
     /// the nested combo boxes evict.

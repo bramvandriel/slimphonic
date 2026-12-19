@@ -16,7 +16,9 @@
 //! write over its takes; an edit in the first 0.25 s after a read-only open
 //! is part of the baseline; a hostile free entry at the generation cap ties with a capped take.
 
-use crate::app_state::{AfterSave, ChangePair, ProjectHome, Severity, StatusAction};
+use crate::app_state::{
+    AfterSave, ChangePair, ProjectHome, Severity, StatusAction, TakeOverQuestion,
+};
 use crate::collab::locks::{self, LockFile, Touched};
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
@@ -192,65 +194,127 @@ impl SlimphonicApp {
     /// The question "Take over…" on a Status line asks (`Dialogs::take_over_question`): one
     /// confirmation, from whoever holds the piece (another installation of mine too).
     pub(crate) fn draw_take_over_question(&mut self, ctx: &egui::Context) {
-        let Some(piece) = self.dialogs.take_over_question else {
+        let Some(TakeOverQuestion { piece, all }) = self.dialogs.take_over_question.clone() else {
             return;
         };
         let what = self.piece_label(piece);
-        let message = match self.save.locks.others.get(&piece) {
-            Some(who) => format!(
-                "{who} holds {what}. Take it over? {who} can then no longer change it, and your \
-                 version counts. {who}'s version is kept under File > Versions…."
+        let who = self.save.locks.others.get(&piece);
+        let (message, buttons): (_, &[&str]) = match who {
+            Some(who) if !all.is_empty() => (
+                format!(
+                    "{who} does not seem to have the song open any more, and still holds {} \
+                     parts of it. Take them over? {who} can then no longer change them, and \
+                     your version counts. {who}'s version is kept under File > Versions….",
+                    all.len()
+                ),
+                &["Take over everything", "Take over only this", "Cancel"],
             ),
-            None => format!("Take over {what}? Your version counts."),
+            Some(who) => (
+                format!(
+                    "{who} holds {what}. Take it over? {who} can then no longer change it, and \
+                     your version counts. {who}'s version is kept under File > Versions…."
+                ),
+                &["Take over", "Cancel"],
+            ),
+            None => (
+                format!("Take over {what}? Your version counts."),
+                &["Take over", "Cancel"],
+            ),
         };
-        let Some(answer) =
-            crate::ui::confirm_modal(ctx, "Take over", &message, &["Take over", "Cancel"], 1)
+        let cancel = buttons.len() - 1;
+        let Some(answer) = crate::ui::confirm_modal(ctx, "Take over", &message, buttons, cancel)
         else {
             return;
         };
         self.dialogs.take_over_question = None;
-        if answer == 0 {
-            self.take_over(piece);
+        match (all.is_empty(), answer) {
+            (false, 0) => self.take_over(&all),
+            (false, 1) | (true, 0) => self.take_over(&[piece]),
+            _ => {}
         }
         // The pinned notice the pill sat on went when it was clicked.
         self.show_diverged();
     }
 
-    /// Takes `piece` from whoever holds it, one generation above the highest seen. The model is
-    /// not touched: the piece counts as edited now and its files as unknown, so the next save
-    /// sets aside what the holder wrote meanwhile and writes mine.
-    pub(crate) fn take_over(&mut self, piece: PieceName) {
+    /// Opens the take-over question for `piece`. Whether its holder is still there is judged
+    /// now, once (it reads files): a holder that is gone offers everything it holds.
+    pub(crate) fn ask_take_over(&mut self, piece: PieceName) {
+        let mut all = Vec::new();
+        if let Some(dir) = self.lock_dir() {
+            let (files, me, _) = self.read_locks(&dir);
+            let holder = locks::holder(&piece.file(), me, &files);
+            if let locks::Holder::Other(id) = holder {
+                if !self.host_is_present(&dir, &files[&id].host) {
+                    let held = |p: &PieceName| locks::holder(&p.file(), me, &files) == holder;
+                    let mut seen = HashSet::new();
+                    let pieces = self.song_pieces().into_iter();
+                    all = pieces.filter(|p| held(p) && seen.insert(*p)).collect();
+                }
+            }
+        }
+        if all.len() < 2 {
+            all.clear();
+        }
+        self.dialogs.take_over_question = Some(TakeOverQuestion { piece, all });
+    }
+
+    /// Takes `pieces` from whoever holds them, each one generation above the highest seen, in
+    /// one write of my locks. The model is not touched: a piece counts as edited now and its
+    /// files as unknown, so the next save sets aside what the holder wrote meanwhile and writes
+    /// mine.
+    pub(crate) fn take_over(&mut self, pieces: &[PieceName]) {
         let Some(dir) = self.lock_dir() else {
             return;
         };
         let (mut files, me, _) = self.read_locks(&dir);
-        // A recording from a computer that is gone (a crash left the flag) does not hold.
-        let recorder = locks::recorder(&piece.file(), me, &files);
-        if let Some(host) = recorder.filter(|host| self.host_is_present(&dir, host)) {
+        let tombstoned = |p: &PieceName| {
+            let bytes = std::fs::read(dir.join(p.file()));
+            bytes.is_ok_and(|bytes| crate::project::pieces::is_tombstone(&bytes))
+        };
+        let (mut taken, mut recording) = (Vec::new(), Vec::new());
+        for &piece in pieces {
+            // A recording from a computer that is gone (a crash left the flag) does not hold.
+            let recorder = locks::recorder(&piece.file(), me, &files);
+            if let Some(host) = recorder.filter(|host| self.host_is_present(&dir, host)) {
+                recording.push((piece, host.to_string()));
+                continue;
+            }
+            // A track its holder deleted is two tombstones: both halves come, or the next open
+            // skips the half track.
+            let twin = match piece {
+                PieceName::Sound(id) => Some(PieceName::Lane(id)),
+                PieceName::Lane(id) => Some(PieceName::Sound(id)),
+                _ => None,
+            };
+            for p in twin.into_iter().filter(tombstoned).chain([piece]) {
+                if !taken.contains(&p) {
+                    taken.push(p);
+                }
+            }
+        }
+        let holder = self.save.locks.others.get(&pieces[0]).cloned();
+        if let Some((_, host)) = recording.first().filter(|_| taken.is_empty()) {
             self.status.warn(format!(
                 "{host} is recording on this track: take it over when the recording stops"
             ));
             return;
         }
-        // A track its holder deleted is two tombstones: both halves come, or the next open
-        // skips the half track.
-        let twin = match piece {
-            PieceName::Sound(id) => Some(PieceName::Lane(id)),
-            PieceName::Lane(id) => Some(PieceName::Sound(id)),
-            _ => None,
-        };
-        let tombstoned = |p: &PieceName| {
-            let bytes = std::fs::read(dir.join(p.file()));
-            bytes.is_ok_and(|bytes| crate::project::pieces::is_tombstone(&bytes))
-        };
-        let taken: Vec<PieceName> = (twin.into_iter().filter(tombstoned))
-            .chain([piece])
-            .collect();
         for p in &taken {
             locks::take_over(&mut files, me, &p.file());
         }
         if !self.store_locks(&dir, files, me, None) {
             return;
+        }
+        let mut text = match (taken.as_slice(), holder) {
+            ([_], _) | (_, None) => format!("You now hold {}", self.piece_label(taken[0])),
+            (parts, Some(who)) => format!("You now hold {} parts that {who} held", parts.len()),
+        };
+        if let Some((_, host)) = recording.first() {
+            let names: Vec<_> = recording
+                .iter()
+                .map(|(p, _)| self.piece_label(*p))
+                .collect();
+            text += &format!(", except {}: {host} is recording there", names.join(", "));
         }
         let (now, save) = (self.ui_time, &mut self.save);
         for p in &taken {
@@ -261,7 +325,6 @@ impl SlimphonicApp {
             save.autosave.written.forget(path);
         }
         crate::edit_history::note_edit();
-        let text = format!("You now hold {}", self.piece_label(piece));
         self.status.info(text);
     }
 

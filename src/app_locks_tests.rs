@@ -815,7 +815,7 @@ fn taking_over_a_held_piece_gives_me_the_next_generation_and_my_save_sets_the_ho
                 }
                 let theirs: Vec<_> = files.iter().map(|f| change_outside(&rig, f)).collect();
 
-                app.take_over(piece);
+                app.take_over(&[piece]);
                 let (generation, holder) = decided(&rig, app.save.locks.me(), piece);
                 assert_eq!((generation, holder), (2, locks::Holder::Me), "{what}");
                 assert!(!app.refuse_if_held(piece), "{what}: I may edit");
@@ -854,13 +854,114 @@ fn taking_over_one_half_of_a_track_its_holder_deleted_takes_the_other_half_too()
             }
             plant(&rig, half(id), State::Held);
             app.reread_others();
-            app.take_over(half(id));
+            app.take_over(&[half(id)]);
             let me = app.save.locks.me();
             for piece in [PieceName::Sound(id), PieceName::Lane(id)] {
                 let holder = locks::holder(&piece.file(), me, &read_locks(&rig));
                 assert_eq!(holder, locks::Holder::Me, "{piece:?}");
             }
         }
+    });
+}
+
+/// `OTHER` (host "studio-pc", there or not) holds `held`; a third installation holds the Master.
+fn plant_holders(rig: &TestDir, held: &[PieceName], there: bool) {
+    let held_entry = locks::Entry {
+        generation: 1,
+        state: State::Held,
+        recording: false,
+    };
+    let file = |host: &str, pieces: &[PieceName]| locks::LockFile {
+        host: host.into(),
+        pieces: pieces
+            .iter()
+            .map(|p| (p.file(), held_entry.clone()))
+            .collect(),
+    };
+    locks::write(rig.path(), OTHER, &file("studio-pc", held)).unwrap();
+    locks::write(rig.path(), OTHER + 1, &file("laptop", &[PieceName::Master])).unwrap();
+    if there {
+        let mut watch = presence::Watch::default();
+        watch.host = "studio-pc".into();
+        presence::write(rig.path(), OTHER, &watch).unwrap();
+    }
+}
+
+#[test]
+fn a_gone_holder_of_several_pieces_offers_everything_and_the_others_ask_as_before() {
+    use crate::app_state::StatusAction;
+    use crate::ui::widgets::modal_tests::Screen;
+    // (the holder is there, how many pieces it holds, the button, pieces of mine afterwards)
+    let rows = [
+        (false, 3, "Take over everything", 3),
+        (false, 3, "Take over only this", 1),
+        (false, 3, "Cancel", 0),
+        (true, 3, "Take over", 1),
+        (false, 1, "Take over", 1),
+    ];
+    crate::settings::with_temp_config_home(|| {
+        for (there, count, button, mine) in rows {
+            let rig = TestDir::new("locks_take_over_everything");
+            let (mut app, _) = writer(&rig);
+            let lane = PieceName::Lane(app.tracks[0].id);
+            let held = [
+                lane,
+                PieceName::Song,
+                PieceName::Clip(app.midi_library[0].id),
+            ];
+            plant_holders(&rig, &held[..count], there);
+            app.reread_others();
+            app.apply_status_action(StatusAction::TakeOver(lane));
+            let screen = Screen::new();
+            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_take_over_question(ui.ctx());
+            screen.settle(&mut draw);
+            let extra = !screen
+                .centres_of("Take over everything", &mut draw)
+                .is_empty();
+            assert_eq!(extra, !there && count > 1, "{there} {count}");
+            screen.click_lowest_text(button, &mut draw);
+            let me = app.save.locks.me();
+            let files = read_locks(&rig);
+            let mine_now = (held.iter())
+                .filter(|p| locks::holder(&p.file(), me, &files) == locks::Holder::Me)
+                .count();
+            assert_eq!(mine_now, mine, "{there} {count} {button}");
+        }
+    });
+}
+
+#[test]
+fn taking_over_everything_brings_a_deleted_tracks_both_halves_and_leaves_other_computers_alone() {
+    use crate::app_state::StatusAction;
+    use crate::ui::widgets::modal_tests::Screen;
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_take_over_everything_deleted");
+        let (mut app, _) = writer(&rig);
+        let id = app.tracks[0].id;
+        for piece in [PieceName::Sound(id), PieceName::Lane(id)] {
+            let file = rig.join(piece.file());
+            let tombstone = crate::project::pieces::tombstone(&std::fs::read(&file).unwrap());
+            std::fs::write(file, tombstone.unwrap()).unwrap();
+        }
+        // Its holder wrote only the Lane's lock; the Sound half comes by the twin rule.
+        plant_holders(&rig, &[PieceName::Lane(id), PieceName::Song], false);
+        app.reread_others();
+        app.apply_status_action(StatusAction::TakeOver(PieceName::Lane(id)));
+        let screen = Screen::new();
+        let mut draw = |ui: &mut eframe::egui::Ui| app.draw_take_over_question(ui.ctx());
+        screen.settle(&mut draw);
+        screen.click_lowest_text("Take over everything", &mut draw);
+        let me = app.save.locks.me();
+        let files = read_locks(&rig);
+        let holds = |p: PieceName| locks::holder(&p.file(), me, &files);
+        for mine in [PieceName::Sound(id), PieceName::Lane(id), PieceName::Song] {
+            assert_eq!(holds(mine), locks::Holder::Me, "{mine:?}");
+        }
+        assert_eq!(holds(PieceName::Master), locks::Holder::Other(OTHER + 1));
+        assert_eq!(
+            app.status.text(),
+            Some("You now hold 3 parts that studio-pc held")
+        );
     });
 }
 
@@ -981,7 +1082,7 @@ fn a_lane_cannot_be_taken_over_while_its_holder_records_and_is_there() {
                 presence::write(rig.path(), OTHER, &watch).unwrap();
             }
             app.reread_others();
-            app.take_over(lane);
+            app.take_over(&[lane]);
             let me = app.save.locks.me();
             let holder = locks::holder(&lane.file(), me, &read_locks(&rig));
             assert_eq!(holder == locks::Holder::Me, works, "{recording} {present}");

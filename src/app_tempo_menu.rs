@@ -105,9 +105,7 @@ impl SlimphonicApp {
         match action {
             crate::app_state::StatusAction::AdoptTempo(bpm) => self.adopt_session_tempo(bpm),
             crate::app_state::StatusAction::OpenAnyway => self.open_anyway(),
-            crate::app_state::StatusAction::TakeOver(piece) => {
-                self.dialogs.take_over_question = Some(piece)
-            }
+            crate::app_state::StatusAction::TakeOver(piece) => self.ask_take_over(piece),
         }
     }
 
