@@ -891,6 +891,10 @@ impl SlimphonicApp {
         if pick.is_some() || menu_dismissed(ctx, area.response.rect) {
             self.dialogs.clip_menu = None;
         }
+        let edits = matches!(pick, Some(ClipMenuPick::Rename | ClipMenuPick::Remove));
+        if edits && self.refuse_owner_edit(&menu.owner) {
+            return;
+        }
         match pick {
             Some(ClipMenuPick::Open) => match menu.clip {
                 ClipRef::Midi(id) => {

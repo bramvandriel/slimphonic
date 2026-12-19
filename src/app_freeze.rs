@@ -28,6 +28,7 @@ use crate::app_undo::{
 use crate::audio::{self, AudioBuffer, FrozenAudio, RenderError, RenderProgress, TapPoint};
 use crate::decoded_audio::DecodedAudioCache;
 use crate::editor_window::EditorWindow;
+use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
 use crate::parameters::{ParameterId, ParameterOwner};
@@ -135,28 +136,22 @@ impl SlimphonicApp {
         held.is_some()
     }
 
-    /// `refuse_if_held` for the Song piece: the tempo, meter, swing, key, sections and the
-    /// tempo row. Asked before a Song edit's undo step.
-    pub(crate) fn refuse_song_edit(&mut self) -> bool {
-        self.refuse_if_held(PieceName::Song)
-    }
-
-    /// `refuse_lane_edit` for the track with this id.
-    pub(crate) fn refuse_track_lane_edit(&mut self, track_id: u64) -> bool {
-        match self.tracks.iter().position(|t| t.id == track_id) {
-            Some(idx) => self.refuse_lane_edit(idx),
-            None => false,
+    /// The edit gate of whoever holds a placement: a track's Lane, or the Song for the tempo
+    /// row (its clips are Song data).
+    pub(crate) fn refuse_owner_edit(&mut self, owner: &LaneOwner) -> bool {
+        match owner {
+            LaneOwner::Track(idx) => self.refuse_lane_edit(*idx),
+            LaneOwner::TempoRow => self.refuse_if_held(PieceName::Song),
+            LaneOwner::MidiLane { .. } => false,
         }
     }
 
-    /// `refuse_lane_edit` for the tracks the clip selection sits on.
+    /// `refuse_owner_edit` for the owners the clip selection sits on.
     pub(crate) fn refuse_selection_edit(&mut self) -> bool {
-        let ids: Vec<u64> = self
-            .clip_selection
-            .iter()
-            .filter_map(|s| s.track_id())
+        let owners: Vec<LaneOwner> = (self.clip_selection.iter())
+            .filter_map(|s| self.lane_owner_of(s))
             .collect();
-        ids.into_iter().any(|id| self.refuse_track_lane_edit(id))
+        owners.iter().any(|o| self.refuse_owner_edit(o))
     }
 }
 

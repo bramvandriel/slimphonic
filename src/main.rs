@@ -2071,7 +2071,9 @@ impl SlimphonicApp {
     /// Takes the layout the Top menu's picker left: a new root or scale is the project's
     /// key (one undo step), a new octave or spelling goes to `settings.json` alone.
     pub(crate) fn set_keyboard_layout(&mut self, layout: computer_keyboard::KeyboardLayout) {
-        if (layout.root, layout.scale) != self.key && !self.refuse_song_edit() {
+        if (layout.root, layout.scale) != self.key
+            && !self.refuse_if_held(project::pieces::PieceName::Song)
+        {
             let before = self.song_settings();
             self.key = (layout.root, layout.scale);
             self.push_song_step(edit_history::GestureEdge::Instant, before);

@@ -413,8 +413,10 @@ impl SlimphonicApp {
 
                     ui.separator();
 
+                    // The tempo field's menu holds per-machine entries (Sync, Show tempo row), so
+                    // the field is not covered: its writers refuse while the Song is held.
+                    self.draw_tempo_field(ui);
                     let held_song = self.edit_refusal(PieceName::Song);
-                    held_scope(ui, held_song.as_deref(), |ui| self.draw_tempo_field(ui));
 
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
                     held_scope(ui, held_song.as_deref(), |ui| {

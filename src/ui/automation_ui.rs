@@ -97,6 +97,8 @@ impl SlimphonicApp {
         // Modes chosen in an editor's dropdown, applied after the loop the same way.
         let mut mode_changes: Vec<(u64, ClipMode)> = Vec::new();
         let mode_offers = self.open_editor_mode_offers();
+        // A tempo clip is Song data: its editor is greyed while another installation holds it.
+        let held_song = self.edit_refusal(crate::project::pieces::PieceName::Song);
         let (meter, bpm) = (self.time_sig(), self.tempo_bpm);
         let (tracks, tempo_instances) = (&self.tracks, &self.tempo_row.instances);
         let playing = self.playing;
@@ -131,6 +133,9 @@ impl SlimphonicApp {
             let placement_key = EditorWindow::Automation(clip.id);
             let builder = window_placements.place(builder, placement_key, viewport_id, size);
             let mut close_requested = false;
+            let held = held_song
+                .as_deref()
+                .filter(|_| clip.domain == ClipDomain::Tempo);
             let target_name = target_names
                 .iter()
                 .find(|(id, _)| *id == clip.id)
@@ -152,32 +157,34 @@ impl SlimphonicApp {
                         .find(|(id, _)| *id == clip.id)
                         .map(|(_, o)| o)
                         .expect("an offer for every open editor");
-                    if generated {
-                        let lfo_ctx = super::lfo_macher_ui::PanelCtx {
-                            meter,
-                            bpm,
-                            accent: automation_clip_color(ui, tracks, tempo_instances, clip.id),
-                            offers: offers.clone(),
-                        };
-                        lfo_outputs.push((
-                            clip.id,
-                            super::lfo_macher_ui::window_body(ui, clip, &lfo_ctx),
-                        ));
-                    } else {
-                        let output = draw_automation_clip_editor(
-                            ui,
-                            clip,
-                            &mut snap_enabled,
-                            target_name,
-                            offers,
-                        );
-                        if let Some(name) = output.renamed {
-                            renames.push((clip.id, name));
+                    crate::ui::widgets::held_scope(ui, held, |ui| {
+                        if generated {
+                            let lfo_ctx = super::lfo_macher_ui::PanelCtx {
+                                meter,
+                                bpm,
+                                accent: automation_clip_color(ui, tracks, tempo_instances, clip.id),
+                                offers: offers.clone(),
+                            };
+                            lfo_outputs.push((
+                                clip.id,
+                                super::lfo_macher_ui::window_body(ui, clip, &lfo_ctx),
+                            ));
+                        } else {
+                            let output = draw_automation_clip_editor(
+                                ui,
+                                clip,
+                                &mut snap_enabled,
+                                target_name,
+                                offers,
+                            );
+                            if let Some(name) = output.renamed {
+                                renames.push((clip.id, name));
+                            }
+                            if let Some(mode) = output.mode {
+                                mode_changes.push((clip.id, mode));
+                            }
                         }
-                        if let Some(mode) = output.mode {
-                            mode_changes.push((clip.id, mode));
-                        }
-                    }
+                    });
                 });
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;

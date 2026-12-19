@@ -798,7 +798,7 @@ impl SlimphonicApp {
     }
 
     /// Where selection entry `sel` sits now; `None` if its track is gone.
-    fn lane_owner_of(&self, sel: &SelectedClipInstance) -> Option<LaneOwner> {
+    pub(crate) fn lane_owner_of(&self, sel: &SelectedClipInstance) -> Option<LaneOwner> {
         match sel.owner {
             SelectionOwner::Track(id) => self
                 .tracks
@@ -1400,12 +1400,7 @@ impl SlimphonicApp {
                 .then_some(LaneOwner::Track(row))
             })
             .collect();
-        if targets
-            .iter()
-            .flatten()
-            .filter_map(LaneOwner::track_idx)
-            .any(|row| self.refuse_lane_edit(row))
-        {
+        if targets.iter().flatten().any(|o| self.refuse_owner_edit(o)) {
             return (0, 0);
         }
         let skipped = targets.iter().filter(|t| t.is_none()).count();
@@ -1497,8 +1492,7 @@ impl SlimphonicApp {
     pub(crate) fn set_touches_frozen_track(&mut self, plan: &SetDragPlan) -> bool {
         plan.members
             .iter()
-            .filter_map(|(owner, _, _)| owner.track_idx())
-            .any(|idx| self.refuse_lane_edit(idx))
+            .any(|(owner, _, _)| self.refuse_owner_edit(owner))
     }
 
     /// Puts every member of `plan` at its planned start plus `delta` (never before beat 0).
@@ -1541,8 +1535,7 @@ impl SlimphonicApp {
         // and leave the copies behind.
         let touches_frozen = members
             .iter()
-            .filter_map(|(owner, _)| owner.track_idx())
-            .any(|idx| self.refuse_lane_edit(idx));
+            .any(|(owner, _)| self.refuse_owner_edit(owner));
         if touches_frozen {
             return None;
         }

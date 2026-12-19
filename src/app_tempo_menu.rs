@@ -3,6 +3,7 @@
 
 use crate::automation::tempo::evaluate_tempo_row;
 use crate::edit_history::GestureEdge;
+use crate::project::pieces::PieceName;
 use crate::time::TEMPO_RANGE;
 use crate::ui::tracks::StartTempoDrag;
 use crate::SlimphonicApp;
@@ -62,7 +63,7 @@ impl SlimphonicApp {
     /// `set_start_tempo`; `to_link` false keeps the change out of the Link session.
     fn apply_start_tempo(&mut self, bpm: f32, drag: bool, to_link: bool) {
         let bpm = bpm.clamp(*TEMPO_RANGE.start(), *TEMPO_RANGE.end());
-        if bpm == self.tempo_bpm || self.refuse_song_edit() {
+        if bpm == self.tempo_bpm || self.refuse_if_held(PieceName::Song) {
             return;
         }
         let before = self.song_settings();
@@ -144,7 +145,7 @@ impl SlimphonicApp {
             return;
         }
         let Some(bpm) = tapped.bpm else { return };
-        if bpm == self.tempo_bpm || self.refuse_song_edit() {
+        if bpm == self.tempo_bpm || self.refuse_if_held(PieceName::Song) {
             return;
         }
         let before = self.song_settings();

@@ -325,7 +325,7 @@ Paths are relative to `src/`.
 | `ui/tracks/name_pill_tests.rs` | Test-only: the name pill and the add pill sharing one height. |
 | `ui/tracks/row_background_tests.rs` | Test-only: an armed audio row's background pulse. |
 | `ui/tracks/row_drop_target_tests.rs` | Test-only: which row a dragged plugin or clip lights as its drop target. |
-| `ui/tracks/ruler_tests.rs` | Test-only: the Tracks ruler's loop-range gestures through the real pane, one undo step each, also while another installation holds the Song. |
+| `ui/tracks/ruler_tests.rs` | Test-only: the Tracks ruler's loop-range gestures through the real pane, one undo step each. |
 | `ui/tracks/timeline_span_tests.rs` | Test-only: the Tracks pane's scroll span past the song. |
 | `ui/tracks/track_color_coding_tests.rs` | Test-only: which instrument tracks get their own colour. |
 | `ui/tracks/tracks_drop_zone_tests.rs` | Test-only: the header/lane drop zones and the empty-area drop. |

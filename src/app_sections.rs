@@ -3,6 +3,7 @@
 
 use crate::app_state::SectionName;
 use crate::clip_placement::{InstanceDragKind, Placement};
+use crate::project::pieces::PieceName;
 use crate::sections::{self, Section};
 use crate::ui::tracks::SectionAction;
 use crate::{span_edit, texts, SlimphonicApp};
@@ -42,7 +43,7 @@ impl SlimphonicApp {
     ) -> Option<u64> {
         let min = self.section_min_length();
         let (beat, to) = sections::create_span(&self.sections.list, start, end, min)?;
-        if self.refuse_song_edit() {
+        if self.refuse_if_held(PieceName::Song) {
             return None;
         }
         self.push_app_undo();
@@ -79,7 +80,7 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn remove_section(&mut self, id: u64) {
-        if self.sections.list.iter().all(|s| s.id != id) || self.refuse_song_edit() {
+        if self.sections.list.iter().all(|s| s.id != id) || self.refuse_if_held(PieceName::Song) {
             return;
         }
         self.push_app_undo();
@@ -200,7 +201,7 @@ impl SlimphonicApp {
         };
         let mut new = old.clone();
         change(&mut new);
-        if new == *old || self.refuse_song_edit() {
+        if new == *old || self.refuse_if_held(PieceName::Song) {
             return;
         }
         self.push_app_undo();

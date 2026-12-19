@@ -8,6 +8,7 @@ use crate::automation::tempo::{self, PlacedTempoRow};
 use crate::automation::{AutomationPoint, ClipDomain, ClipMode, PlacedAutomationClip};
 use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
+use crate::project::pieces::PieceName;
 use crate::tempo_map::TempoMap;
 use crate::track_layout::{HeightState, HeightStep, TrackHeight};
 use crate::ui::tracks::{LaneAction, TempoRowOutput};
@@ -287,7 +288,7 @@ impl SlimphonicApp {
 
     /// A new library clip on the tempo row, placed and opened in the editor, as one undo step.
     pub(crate) fn add_row_clip(&mut self, new: RowClip) {
-        if self.refuse_song_edit() {
+        if self.refuse_if_held(PieceName::Song) {
             return;
         }
         // Before this step's checkpoint: closing an untouched new clip rewrites the history.
@@ -356,7 +357,7 @@ impl SlimphonicApp {
             )
         };
         let (mut lane, mut drop_at) = (out.lane, out.drop_at);
-        if (lane.iter().any(edits) || drop_at.is_some()) && self.refuse_song_edit() {
+        if (lane.iter().any(edits) || drop_at.is_some()) && self.refuse_if_held(PieceName::Song) {
             lane.retain(|a| !edits(a));
             drop_at = None;
         }

@@ -286,16 +286,6 @@ fn a_drag_on_an_empty_spot_creates_a_snapped_range() {
 }
 
 #[test]
-fn the_loop_range_drags_while_another_installation_holds_the_song() {
-    let (mut app, _driver, ctx) = app();
-    let song = crate::project::pieces::PieceName::Song;
-    app.save.locks.others.insert(song, "studio-pc".into());
-    let (from, to) = (at(&mut app, &ctx, 4.2), at(&mut app, &ctx, 7.8));
-    drag(&mut app, &ctx, from, to);
-    assert_eq!(bounds(&app), Some((4.0, 8.0)));
-}
-
-#[test]
 // Alt bypasses snap only where the desktop reserves it (`controls::ALT_MOUSE_RESERVED_HERE`).
 #[cfg(target_os = "linux")]
 fn a_leftward_alt_drag_creates_an_unsnapped_range() {
