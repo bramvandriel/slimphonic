@@ -1,7 +1,9 @@
 //! "Collect into project" or "Keep references": what each user's Save and each autosave does
 //! with a sample outside the project, through the busy jobs the menus queue.
 
+use crate::app_locks_tests::plant_holders;
 use crate::app_state::{AfterSave, BusyJob, SaveTier};
+use crate::project::pieces::PieceName;
 use crate::project::SamplesChoice;
 use crate::{SampleLibraryClip, SlimphonicApp};
 use eframe::egui;
@@ -360,6 +362,111 @@ fn the_outside_count_shows_together_with_a_load_safety_warning() {
             text.contains("gone.wav") && text.contains("samples stay outside"),
             "{text}"
         );
+        app.remove_session_marker();
+    });
+}
+
+/// A saved song (Keep references) with a Sampler track, a sample clip and a Drum Kit pad on
+/// files outside it, and another installation in it holding `held` of the returned pieces
+/// (the Sampler's Sound, the clip, the Drum Kit's Sound).
+fn collab_song(rig: &Rig, held: &[usize]) -> (SlimphonicApp, [PieceName; 3]) {
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+    let mut app = SlimphonicApp::for_test();
+    let sampler = app.add_track(crate::InstrumentKind::Sampler);
+    let drums = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+    // Different bytes: a copy of equal content is shared.
+    let [sample, pad] = [("sampler", 0.05), ("pad", 0.07)].map(|(stem, pitch)| {
+        let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * pitch).sin() * 0.5).collect();
+        let path = rig.0.join(format!("outside/{stem}.wav"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        wav_writer::write_wav_f32(&path, 1, 48_000, &tone).unwrap();
+        path
+    });
+    assert!(app.load_wav_as_sampler(sampler, &sample));
+    let loaded = app.tracks[drums]
+        .track
+        .with_clap_main_thread(|main| main.load_drum_pad(0, &pad.display().to_string()));
+    assert_eq!(loaded, Some(true));
+    app.sample_library
+        .push(clip(1, "clip", &rig.0.join("outside/clip.wav")));
+    app.save_project_as(rig.project()).expect("saves");
+    app.watch_pieces(false);
+    app.presence_frame();
+    let pieces = [
+        PieceName::Sound(app.tracks[sampler].id),
+        PieceName::Clip(1),
+        PieceName::Sound(app.tracks[drums].id),
+    ];
+    let held: Vec<_> = held.iter().map(|i| pieces[*i]).collect();
+    plant_holders(&rig.project(), &held, false);
+    app.reread_others();
+    app.ui_time += 1.0;
+    (app, pieces)
+}
+
+/// The text of what a piece on disk names: the piece itself and, for a Sound, its state files.
+fn named_by(dir: &Path, piece: PieceName) -> String {
+    let file = dir.join(piece.file());
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    for state in std::fs::read_dir(file.parent().unwrap()).unwrap().flatten() {
+        let name = state.file_name().to_string_lossy().into_owned();
+        if text.contains(&name) && name.ends_with(".clapstate") {
+            text += &String::from_utf8_lossy(&std::fs::read(state.path()).unwrap());
+        }
+    }
+    text
+}
+
+#[test]
+fn collecting_with_another_in_the_song_who_holds_nothing_of_mine_collects_every_piece_and_holds_it()
+{
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("collab_collect");
+        let (mut app, pieces) = collab_song(&rig, &[]);
+        app.collect_samples();
+        let outside = rig.0.join("outside").display().to_string();
+        for piece in pieces {
+            let text = named_by(&rig.project(), piece);
+            assert!(!text.contains(&outside), "{piece:?} names outside");
+            assert!(app.save.locks.file.holds(&piece.file()), "{piece:?}");
+        }
+        assert_eq!(sample_files(&rig.project()), 3);
+        app.remove_session_marker();
+    });
+}
+
+#[test]
+fn collecting_leaves_out_what_another_holds_names_it_and_collects_the_rest() {
+    for held in 0..3 {
+        crate::settings::with_temp_config_home(|| {
+            let rig = Rig::new("collab_held");
+            let (mut app, pieces) = collab_song(&rig, &[held]);
+            let theirs = std::fs::read(rig.project().join(pieces[held].file())).unwrap();
+            app.collect_samples();
+            let outside = rig.0.join("outside").display().to_string();
+            for (i, piece) in pieces.into_iter().enumerate() {
+                let names_outside = named_by(&rig.project(), piece).contains(&outside);
+                assert_eq!(names_outside, i == held, "{piece:?}, held {held}");
+            }
+            assert_eq!(sample_files(&rig.project()), 2, "no copy for the held one");
+            let now = std::fs::read(rig.project().join(pieces[held].file()));
+            assert_eq!(now.unwrap(), theirs);
+            // The Drum Kit's pad is not named: nothing says which of its Sound's files is one.
+            let status = app.status.text().unwrap_or_default();
+            assert_eq!(status.contains("Skipped"), held != 2, "{status}");
+            app.remove_session_marker();
+        });
+    }
+}
+
+#[test]
+fn a_gather_says_whether_it_rewrote_a_path_so_a_save_that_copies_nothing_looks_once() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("gather_rewrote");
+        let mut app = app_with_outside_sample(&rig);
+        let (dir, everything) = (rig.project(), crate::plugin_files::Gather::everything());
+        assert_eq!(app.gather_media(&dir, &everything, true), Ok(true));
+        assert_eq!(app.gather_media(&dir, &everything, true), Ok(false));
         app.remove_session_marker();
     });
 }

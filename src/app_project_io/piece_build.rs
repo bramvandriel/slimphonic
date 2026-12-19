@@ -14,8 +14,8 @@ use crate::midi_performance::Performance;
 use crate::missing_plugin::MissingPlugin;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{
-    order_keys, Clip, ClipBody, Lane, Machine, Master, Pieces, Song, Sound, TempoRowView,
-    TrackMachine,
+    order_keys, Clip, ClipBody, Lane, Machine, Master, PieceName, Pieces, Song, Sound,
+    TempoRowView, TrackMachine,
 };
 use crate::{
     automation, midi_clip, midi_file, name_color, project, InstrumentHandle, InstrumentSlot,
@@ -314,36 +314,30 @@ impl SlimphonicApp {
         )
     }
 
-    /// Every plugin the song holds with the folder of its state file: the master chain, then
-    /// each track's instrument, effects and MIDI effects.
-    pub(super) fn plugins_by_owner(&self) -> Vec<(String, Held<'_>)> {
+    /// Every plugin the song holds with the piece that names its state file and the folder the
+    /// file sits in: the master chain, then each track's instrument, effects and MIDI effects.
+    pub(super) fn plugins_by_owner(&self) -> Vec<(PieceName, String, Held<'_>)> {
         let mut held = Vec::new();
         if let Some(audio) = &self.audio {
-            held.extend(
-                audio
-                    .master_effects
-                    .snapshot()
-                    .iter()
-                    .map(|s| (project::pieces::MASTER_FOLDER.to_string(), Held::of_slot(s))),
-            );
+            held.extend(audio.master_effects.snapshot().iter().map(|s| {
+                let folder = project::pieces::MASTER_FOLDER.to_string();
+                (PieceName::Master, folder, Held::of_slot(s))
+            }));
         }
         for track in &self.tracks {
-            let folder = project::pieces::sound_folder(track.id);
+            let (piece, folder) = (
+                PieceName::Sound(track.id),
+                project::pieces::sound_folder(track.id),
+            );
             if let InstrumentSlot::Plugin(handle) = &track.slot {
-                held.push((folder.clone(), Held::Instrument(track, handle)));
+                held.push((piece, folder.clone(), Held::Instrument(track, handle)));
             } else if let InstrumentSlot::Missing { plugin, .. } = &track.slot {
-                held.push((
-                    folder.clone(),
-                    Held::Missing(StateOwner::Instrument(track.id), plugin.clone()),
-                ));
+                let owner = Held::Missing(StateOwner::Instrument(track.id), plugin.clone());
+                held.push((piece, folder.clone(), owner));
             }
             for chain in track.track.effect_chains() {
-                held.extend(
-                    chain
-                        .snapshot()
-                        .iter()
-                        .map(|s| (folder.clone(), Held::of_slot(s))),
-                );
+                let slots = chain.snapshot();
+                held.extend((slots.iter()).map(|s| (piece, folder.clone(), Held::of_slot(s))));
             }
         }
         held

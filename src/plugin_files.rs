@@ -321,6 +321,11 @@ fn same_length(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// What the active scope has copied so far: a state's fetch that moves it copied a file in.
+pub(crate) fn copied_so_far() -> CopyCounts {
+    active().map(|files| files.copied()).unwrap_or_default()
+}
+
 /// A problem a save met outside the plugin states (a frozen file gone), reported with the
 /// save's other warnings; dropped when no save is running.
 pub(crate) fn warn(message: String) {

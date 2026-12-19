@@ -403,6 +403,13 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   files first (`plugins_by_owner`, the walk `files_plugin_states_name` shares), then builds. Two
   state-path maps feed the builders through `state_path`: the save's own `fresh_paths`, and
   `autosave.state_paths` (the last Full or Manual write's) for a piece rebuilt alone.
+  A user's Save into the song's own folder gathers media before it writes: `gather_media` leaves
+  out a Sound or Clip another holds (`MyLocks::refuses`; its path stays, no copy, no take
+  retired, one `skipped_line` in the save's issues), and when it rewrote a path a second forced
+  look lists and takes those pieces (a save that copies nothing does no second look). A Drum
+  Kit pad is mapped inside the state fetch: a fetch that copied a file takes its piece before
+  the write, and a piece another holds is not asked (it keeps its last state path). A Save As
+  does none of this.
 - `app_routing.rs` — routing edits: `connect_route` (every new
   connection, through `routing_graph::would_create_cycle`, the one
   loop check) and deleting a Bus that still receives audio (the

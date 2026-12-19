@@ -11,7 +11,9 @@ use crate::missing_plugin::MissingPlugin;
 use crate::platform::fs::Durability;
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
-use crate::project::pieces::{Lane, Machine, Master, Song, Sound, TrackMachine, TrackPieces};
+use crate::project::pieces::{
+    Lane, Machine, Master, PieceName, Song, Sound, TrackMachine, TrackPieces,
+};
 use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2671,14 +2673,20 @@ impl SlimphonicApp {
             std::mem::take(&mut self.plugin_file_copies),
             gather.clone(),
         );
-        // A Save As leaves the folder whose locks `others` describes.
-        let unwritable = match previous {
-            None => self.save.locks.unwritable(&dir),
-            Some(_) => Default::default(),
-        };
         let in_place = previous.is_none();
-        let written =
-            files.run(|| self.write_project(&dir, durability, tier, gather, unwritable, in_place));
+        let written = files.run(|| {
+            // Gathered before the second look: the pieces it rewrote are taken before any is
+            // written, and `unwritable` is judged after it.
+            if tier == SaveTier::Manual && self.gather_media(&dir, &gather, in_place)? && looks {
+                self.watch_pieces(true);
+            }
+            // A Save As leaves the folder whose locks `others` describes.
+            let unwritable = match previous {
+                None => self.save.locks.unwritable(&dir),
+                Some(_) => Default::default(),
+            };
+            self.write_project(&dir, durability, tier, gather, unwritable, in_place)
+        });
         self.plugin_file_copies = files.copies();
         let whole = written?;
         if let Some(failure) = files.take_failure() {
@@ -2814,12 +2822,23 @@ impl SlimphonicApp {
 
     /// Copies the project's sample files that `gather` takes into `dir/samples/`: the
     /// instrument sample, a missing slot's, each library clip. Run by the user's Save, which
-    /// is also what "Collect samples" does.
+    /// is also what "Collect samples" does. An `in_place` save leaves out what another holds
+    /// (its path stays, no copy is made, the save says so); whether any path was rewritten.
     fn gather_media(
         &mut self,
         dir: &Path,
         gather: &crate::plugin_files::Gather,
-    ) -> Result<(), String> {
+        in_place: bool,
+    ) -> Result<bool, String> {
+        let (mut rewrote, mut skipped) = (false, Vec::new());
+        let locks = &self.save.locks;
+        let mut held = |name: &str, piece: PieceName| {
+            let held = in_place && locks.refuses(piece);
+            if held {
+                skipped.push((name.to_string(), piece));
+            }
+            held
+        };
         for track in &mut self.tracks {
             match &mut track.slot {
                 InstrumentSlot::Plugin(handle) => {
@@ -2828,9 +2847,11 @@ impl SlimphonicApp {
                         if gather.takes(&path)
                             && !project::is_in_samples_dir(dir, &path)
                             && !source_is_missing(&path, &track.name)
+                            && !held(&track.name, PieceName::Sound(track.id))
                         {
                             let copied = project::copy_into_samples(dir, &path, Durability::Synced);
                             let new_path = collected(gather, &path, &track.name, copied)?;
+                            rewrote |= new_path != path;
                             *handle.sample_path.lock_ignore_poison() = Some(new_path);
                         }
                     }
@@ -2841,9 +2862,12 @@ impl SlimphonicApp {
                         if gather.takes(path)
                             && !project::is_in_samples_dir(dir, path)
                             && path.is_file()
+                            && !held(&track.name, PieceName::Sound(track.id))
                         {
                             let copied = project::copy_into_samples(dir, path, Durability::Synced);
-                            *path = collected(gather, path, &track.name, copied)?;
+                            let new_path = collected(gather, path, &track.name, copied)?;
+                            rewrote |= new_path != *path;
+                            *path = new_path;
                         }
                     }
                 }
@@ -2861,7 +2885,9 @@ impl SlimphonicApp {
             {
                 continue;
             }
-            if !gather.takes(&clip.path) {
+            let outside = !project::is_in_samples_dir(dir, &clip.path);
+            if !gather.takes(&clip.path) || (outside && held(&clip.name, PieceName::Clip(clip.id)))
+            {
                 continue;
             }
             if clip.path.starts_with(&staging) {
@@ -2874,13 +2900,20 @@ impl SlimphonicApp {
                     Durability::Synced,
                 )
                 .map(|stored| stored.path);
-                clip.path = collected(gather, &clip.path, &clip.name, stored)?;
-            } else if !project::is_in_samples_dir(dir, &clip.path) {
+                let new_path = collected(gather, &clip.path, &clip.name, stored)?;
+                rewrote |= new_path != clip.path;
+                clip.path = new_path;
+            } else if outside {
                 let copied = project::copy_into_samples(dir, &clip.path, Durability::Synced);
-                clip.path = collected(gather, &clip.path, &clip.name, copied)?;
+                let new_path = collected(gather, &clip.path, &clip.name, copied)?;
+                rewrote |= new_path != clip.path;
+                clip.path = new_path;
             }
         }
-        Ok(())
+        if let Some((name, piece)) = skipped.first() {
+            crate::plugin_files::warn(locks.skipped_line(name, *piece, skipped.len()));
+        }
+        Ok(rewrote)
     }
 
     /// After a Manual save that succeeded (written, and packed for a package): deletes the
@@ -2909,22 +2942,33 @@ impl SlimphonicApp {
     /// Writes every plugin's state to `<project>/<folder>/<hash>.<extension>` and notes the path
     /// each got in `w.fresh_paths`; a failed write leaves none and the plugin reloads from its
     /// parameter values. The Model tier asks no running plugin (it keeps its last path); a
-    /// missing plugin's state is written on every tier.
-    fn write_plugin_states(&self, w: &SaveWriter) {
+    /// missing plugin's state is written on every tier. A piece the save leaves unwritten
+    /// (another holds it) keeps its last path and its plugins are not asked, so no file is
+    /// copied in for a state nobody names. The pieces whose state a copy moved are returned
+    /// (as file names): their state file, and so the piece, changed with no edit.
+    fn write_plugin_states(&self, w: &SaveWriter) -> Vec<String> {
         // States wait for the callback to deliver pending param changes while it runs
         // (`TrackHandle::save_instrument_state`).
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
-        for (folder, held) in self.plugins_by_owner() {
+        let mut copied = Vec::new();
+        for (piece, folder, held) in self.plugins_by_owner() {
             let source = held.source();
-            let path =
-                if w.tier == SaveTier::Model && !matches!(held, piece_build::Held::Missing(..)) {
-                    piece_build::state_path(&w.autosave.borrow().state_paths, held.owner(), source)
-                } else {
-                    held.state(heartbeat)
-                        .and_then(|state| write_state_file(w, &folder, &state))
-                };
+            let kept = w.unwritable.values().any(|p| *p == piece);
+            let path = if kept
+                || (w.tier == SaveTier::Model && !matches!(held, piece_build::Held::Missing(..)))
+            {
+                piece_build::state_path(&w.autosave.borrow().state_paths, held.owner(), source)
+            } else {
+                let before = crate::plugin_files::copied_so_far();
+                let state = held.state(heartbeat);
+                if crate::plugin_files::copied_so_far() != before {
+                    copied.push(piece.file());
+                }
+                state.and_then(|state| write_state_file(w, &folder, &state))
+            };
             w.remember_state_path(held.owner(), source, path.as_ref());
         }
+        copied
     }
 
     fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {
@@ -2932,14 +2976,17 @@ impl SlimphonicApp {
         // Only the user's own Save touches media; an autosave leaves every file where it is.
         let is_users_save = w.tier == SaveTier::Manual;
         if is_users_save {
-            self.gather_media(&dir, &w.gather)?;
             self.save_frozen_files(&dir, &w.gather)?;
         }
 
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;
 
         // A piece names files, so they come first: a save that stops half-way still loads.
-        self.write_plugin_states(w);
+        let copied = self.write_plugin_states(w);
+        if w.watch_moved && !copied.is_empty() {
+            self.save.pieces.changed.extend(copied);
+            self.take_listed_pieces();
+        }
         let built = self.build_all_pieces(
             &dir,
             &w.fresh_paths.borrow(),
@@ -2988,7 +3035,7 @@ impl SlimphonicApp {
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let files = ProjectFiles::listing(dir, self.plugin_file_copies.clone());
         files.run(|| {
-            for (_, held) in self.plugins_by_owner() {
+            for (_, _, held) in self.plugins_by_owner() {
                 held.state(heartbeat);
             }
         });

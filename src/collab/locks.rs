@@ -166,6 +166,17 @@ impl MyLocks {
         }
     }
 
+    /// The Status line of an action that left `total` held items alone, `name` the first one
+    /// and `piece` its piece.
+    pub(crate) fn skipped_line(&self, name: &str, piece: PieceName, total: usize) -> String {
+        match (total, self.others.get(&piece)) {
+            (1, Some(host)) => format!("Skipped {name} (held by {host})"),
+            // A freed piece that stayed unwritten has no holder to name.
+            (1, None) => format!("Skipped {name} (your change to it is not saved)"),
+            _ => format!("Skipped {name} and {} more (held by others)", total - 1),
+        }
+    }
+
     /// The first refusal among the pieces that others hold or that stayed unwritten: what a
     /// whole-folder operation (Revert) is refused with.
     pub(crate) fn any_refusal(&self) -> Option<String> {

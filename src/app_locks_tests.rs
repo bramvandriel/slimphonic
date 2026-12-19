@@ -865,7 +865,7 @@ fn taking_over_one_half_of_a_track_its_holder_deleted_takes_the_other_half_too()
 }
 
 /// `OTHER` (host "studio-pc", there or not) holds `held`; a third installation holds the Master.
-fn plant_holders(rig: &TestDir, held: &[PieceName], there: bool) {
+pub(crate) fn plant_holders(dir: &std::path::Path, held: &[PieceName], there: bool) {
     let held_entry = locks::Entry {
         generation: 1,
         state: State::Held,
@@ -878,12 +878,12 @@ fn plant_holders(rig: &TestDir, held: &[PieceName], there: bool) {
             .map(|p| (p.file(), held_entry.clone()))
             .collect(),
     };
-    locks::write(rig.path(), OTHER, &file("studio-pc", held)).unwrap();
-    locks::write(rig.path(), OTHER + 1, &file("laptop", &[PieceName::Master])).unwrap();
+    locks::write(dir, OTHER, &file("studio-pc", held)).unwrap();
+    locks::write(dir, OTHER + 1, &file("laptop", &[PieceName::Master])).unwrap();
     if there {
         let mut watch = presence::Watch::default();
         watch.host = "studio-pc".into();
-        presence::write(rig.path(), OTHER, &watch).unwrap();
+        presence::write(dir, OTHER, &watch).unwrap();
     }
 }
 
@@ -909,7 +909,7 @@ fn a_gone_holder_of_several_pieces_offers_everything_and_the_others_ask_as_befor
                 PieceName::Song,
                 PieceName::Clip(app.midi_library[0].id),
             ];
-            plant_holders(&rig, &held[..count], there);
+            plant_holders(rig.path(), &held[..count], there);
             app.reread_others();
             app.apply_status_action(StatusAction::TakeOver(lane));
             let screen = Screen::new();
@@ -944,7 +944,7 @@ fn taking_over_everything_brings_a_deleted_tracks_both_halves_and_leaves_other_c
             std::fs::write(file, tombstone.unwrap()).unwrap();
         }
         // Its holder wrote only the Lane's lock; the Sound half comes by the twin rule.
-        plant_holders(&rig, &[PieceName::Lane(id), PieceName::Song], false);
+        plant_holders(rig.path(), &[PieceName::Lane(id), PieceName::Song], false);
         app.reread_others();
         app.apply_status_action(StatusAction::TakeOver(PieceName::Lane(id)));
         let screen = Screen::new();

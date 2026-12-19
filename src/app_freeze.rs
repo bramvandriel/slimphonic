@@ -252,18 +252,11 @@ impl SlimphonicApp {
             LaneOwner::Track(i) => self.tracks[i].name.clone(),
             _ => "the tempo row".to_string(),
         };
-        let line = match (free.is_empty(), held.len()) {
-            (true, _) => {
-                self.refuse_if_held(piece);
-                return free;
-            }
-            // A freed piece that stayed unwritten has no holder to name.
-            (false, 1) => match self.save.locks.others.get(&piece) {
-                Some(host) => format!("Skipped {name} (held by {host})"),
-                None => format!("Skipped {name} (your change to it is not saved)"),
-            },
-            (false, n) => format!("Skipped {name} and {} more (held by others)", n - 1),
-        };
+        if free.is_empty() {
+            self.refuse_if_held(piece);
+            return free;
+        }
+        let line = self.save.locks.skipped_line(&name, piece, held.len());
         self.status.warn(line);
         free
     }
