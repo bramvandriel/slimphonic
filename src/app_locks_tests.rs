@@ -355,17 +355,22 @@ fn on_disk(rig: &TestDir, files: &[String]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn said(app: &SlimphonicApp, piece: PieceName) -> String {
-    format!(
-        "{}: this change is not saved",
-        app.edit_refusal(piece).unwrap()
-    )
+/// The pinned notice that changes are not saved.
+fn pinned(app: &SlimphonicApp) -> Option<String> {
+    app.status.pinned().next().map(|(_, n)| n.text.clone())
+}
+
+fn said(app: &SlimphonicApp, piece: PieceName) -> Option<String> {
+    Some(format!(
+        "{}: your change to it is not saved",
+        app.edit_refusal(piece)?
+    ))
 }
 
 #[test]
-fn a_save_leaves_a_piece_another_holds_unwritten_and_says_so_once() {
+fn a_save_leaves_a_piece_another_holds_unwritten_and_keeps_saying_so() {
     type Row = (&'static str, fn(&mut SlimphonicApp) -> PieceName);
-    let rows: [Row; 5] = [
+    let rows: [Row; 6] = [
         ("the Song", |app| {
             app.tempo_bpm = 99.0;
             PieceName::Song
@@ -377,6 +382,12 @@ fn a_save_leaves_a_piece_another_holds_unwritten_and_says_so_once() {
         ("a Sound", |app| {
             app.tracks[0].muted = true;
             PieceName::Sound(app.tracks[0].id)
+        }),
+        // Saved, then deleted: its tombstone would overwrite what another has taken since.
+        ("a deleted track's Sound", |app| {
+            let id = app.tracks[0].id;
+            app.delete_tracks(&[id], false);
+            PieceName::Sound(id)
         }),
         ("a Lane", |app| {
             app.rename_tracks(&[0], "Renamed");
@@ -403,7 +414,8 @@ fn a_save_leaves_a_piece_another_holds_unwritten_and_says_so_once() {
                 let piece = edit(&mut app);
                 plant(&rig, piece, State::Held);
                 app.reread_others();
-                app.tracks[1].muted = true;
+                (app.tracks.iter_mut().find(|t| t.id == ids.synth).unwrap()).muted = true;
+                note_edit();
                 let mut held = vec![piece.file()];
                 if let PieceName::Clip(id) = piece {
                     held.push(clip_notes_file(id));
@@ -420,14 +432,9 @@ fn a_save_leaves_a_piece_another_holds_unwritten_and_says_so_once() {
                     rest,
                     "{what}: the rest"
                 );
-                assert_eq!(
-                    app.status.text(),
-                    Some(said(&app, piece).as_str()),
-                    "{what}"
-                );
-                app.status.clear();
+                assert_eq!(pinned(&app), said(&app, piece), "{what}");
                 app.save_project(tier).unwrap();
-                assert_eq!(app.status.text(), None, "{what}: said once");
+                assert_eq!(pinned(&app), said(&app, piece), "{what}: still said");
                 assert_eq!(on_disk(&rig, &held), theirs, "{what}: still B's");
             }
         }
@@ -448,36 +455,91 @@ fn a_tie_of_generations_ends_my_writing_of_the_piece_before_the_save() {
         app.save_project(SaveTier::Full).unwrap();
         assert_eq!(on_disk(&rig, &[SONG_FILE.to_string()]), theirs);
         assert!(!app.save.locks.file.holds(SONG_FILE), "my entry is beaten");
-        assert_eq!(
-            app.status.text(),
-            Some(said(&app, PieceName::Song).as_str())
-        );
+        assert_eq!(pinned(&app), said(&app, PieceName::Song));
     });
 }
 
 #[test]
-fn a_piece_that_diverged_stays_unwritten_when_it_is_freed_and_a_solo_save_writes() {
+fn a_piece_that_diverged_stays_unwritten_and_refuses_edits_when_it_is_freed() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("locks_diverged");
         let (mut app, _) = writer(&rig);
         let song = [SONG_FILE.to_string()];
-        let start = on_disk(&rig, &song);
-        app.tempo_bpm = 99.0;
-        app.save_project(SaveTier::Full).unwrap();
-        assert_ne!(on_disk(&rig, &song), start, "alone, the save writes it");
-
         let mine = on_disk(&rig, &song);
         plant(&rig, PieceName::Song, State::Held);
         app.reread_others();
         app.tempo_bpm = 98.0;
+        note_edit();
         app.save_project(SaveTier::Full).unwrap();
         plant(&rig, PieceName::Song, State::Free);
         app.reread_others();
         assert!(app.save.locks.others.is_empty());
         app.tempo_bpm = 97.0;
+        note_edit();
         app.save_project(SaveTier::Full).unwrap();
         assert_eq!(on_disk(&rig, &song), mine, "freed, still not written");
+        let text = "Your change to the Song settings is not saved";
+        assert_eq!(app.edit_refusal(PieceName::Song).as_deref(), Some(text));
+        assert_eq!(pinned(&app).as_deref(), Some(text));
+        // Leaving frees it (the solo save writes what changed: `a_knob_move_rewrites_one_sound_
+        // piece_and_nothing_else`).
         app.leave_presence();
+        assert!(app.save.locks.diverged.is_empty() && pinned(&app).is_none());
+    });
+}
+
+#[test]
+fn a_diverged_piece_leaves_when_my_change_is_undone_or_the_folder_reopens() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_diverged_leaves");
+        let (mut app, _) = writer(&rig);
+        let start = app.tempo_bpm;
+        // What a save wrote is what an undone change compares with.
+        app.save_project(SaveTier::Full).unwrap();
+        plant(&rig, PieceName::Song, State::Held);
+        app.reread_others();
+        for leave in [0, 1] {
+            app.ui_time += 1.0;
+            app.tempo_bpm = 99.0;
+            note_edit();
+            app.save_project(SaveTier::Full).unwrap();
+            assert_eq!(app.save.locks.diverged.len(), 1, "{leave}");
+            if leave == 0 {
+                app.ui_time += 1.0;
+                app.tempo_bpm = start;
+                note_edit();
+                app.save_project(SaveTier::Full).unwrap();
+            } else {
+                app.reopen_keeping_home(rig.to_path_buf()).unwrap();
+            }
+            assert!(app.save.locks.diverged.is_empty(), "{leave}");
+            assert!(pinned(&app).is_none(), "{leave}: {:?}", pinned(&app));
+        }
+    });
+}
+
+#[test]
+fn only_an_edit_since_the_last_whole_save_makes_a_skipped_piece_diverge() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_playback");
+        let (mut app, _) = writer(&rig);
+        let skipped = std::collections::HashSet::from([PieceName::Master]);
+        // Playback alone changed the bytes: no look listed the piece.
+        app.note_diverged(&skipped);
         assert!(app.save.locks.diverged.is_empty());
+        app.save.saved_at = 1.0;
+        let edited = |edited| crate::collab::locks::Touched { edited, used: 0.0 };
+        app.save
+            .locks
+            .touched
+            .insert(PieceName::Master.file(), edited(0.5));
+        app.note_diverged(&skipped);
+        assert!(app.save.locks.diverged.is_empty(), "edited before the save");
+        app.save
+            .locks
+            .touched
+            .insert(PieceName::Master.file(), edited(2.0));
+        app.note_diverged(&skipped);
+        assert_eq!(app.save.locks.diverged.len(), 1);
     });
 }

@@ -2046,6 +2046,19 @@ fn a_take_an_instrument_names_is_copied_in_by_save_and_its_temp_file_deleted() {
         assert!(copy.starts_with(dir.join("samples")), "{copy:?}");
         assert_eq!(std::fs::read(&copy).unwrap(), bytes);
         assert!(!take.exists(), "the temp file is cleaned up");
+
+        // A piece another holds may be the one that names a take: the original stays.
+        app.save
+            .locks
+            .others
+            .insert(crate::project::pieces::PieceName::Song, "studio-pc".into());
+        let kept = stranded_instrument_take(&mut app, &dir);
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        assert!(
+            kept.exists(),
+            "the original stays while a piece may be skipped"
+        );
     });
 }
 

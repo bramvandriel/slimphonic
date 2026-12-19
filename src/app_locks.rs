@@ -16,14 +16,16 @@
 //! write over its takes; an edit in the first 0.25 s after a read-only open
 //! is part of the baseline; a hostile free entry at the generation cap ties with a capped take.
 
-use crate::app_state::{ChangePair, ProjectHome};
+use crate::app_state::{ChangePair, ProjectHome, Severity};
 use crate::collab::locks::{self, Touched};
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
 use crate::project::pieces::PieceName;
 use crate::{ClipRef, SlimphonicApp};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+
+const DIVERGED_NOTICE: &str = "diverged";
 
 impl SlimphonicApp {
     /// Takes every piece the last look listed whose holder is nobody. Only the writer of a
@@ -146,6 +148,8 @@ impl SlimphonicApp {
     fn song_pieces(&self) -> Vec<PieceName> {
         let tracks =
             (self.tracks.iter()).flat_map(|t| [PieceName::Sound(t.id), PieceName::Lane(t.id)]);
+        // A piece the session had and deleted may be another's by now: its tombstone asks.
+        let gone = self.save.autosave.live.iter().copied();
         let clips = (self.midi_library.iter().map(|c| c.id))
             .chain(self.sample_library.iter().map(|c| c.id))
             .chain(self.automation_library.iter().map(|c| c.id))
@@ -154,6 +158,7 @@ impl SlimphonicApp {
             .into_iter()
             .chain(tracks)
             .chain(clips)
+            .chain(gone)
             .collect()
     }
 
@@ -214,16 +219,32 @@ impl SlimphonicApp {
         }
     }
 
-    /// Says once per piece that a save left its changes unwritten because another held it.
-    pub(crate) fn note_diverged(&mut self, skipped: impl IntoIterator<Item = PieceName>) {
-        for piece in skipped {
-            if !self.save.locks.diverged.insert(piece) {
-                continue;
-            }
-            if let Some(text) = self.edit_refusal(piece) {
-                self.status
-                    .warn(format!("{text}: this change is not saved"));
-            }
+    /// After a save that wrote: the diverged pieces are the ones it skipped again plus the
+    /// ones it skipped that an edit since the last whole save changed (playback alone changes
+    /// a held Sound's bytes too).
+    pub(crate) fn note_diverged(&mut self, skipped: &HashSet<PieceName>) {
+        let saved = self.save.saved_at;
+        let locks = &mut self.save.locks;
+        locks.diverged.retain(|piece| skipped.contains(piece));
+        let edited = |piece: &&PieceName| {
+            (locks.touched.get(&piece.file())).is_some_and(|touched| touched.edited > saved)
+        };
+        let new: Vec<_> = skipped.iter().filter(edited).copied().collect();
+        locks.diverged.extend(new);
+        self.show_diverged();
+    }
+
+    /// The song folder is left or reopened: nothing stays unwritten.
+    pub(crate) fn forget_diverged(&mut self) {
+        self.save.locks.diverged.clear();
+        self.show_diverged();
+    }
+
+    /// Pins the notice that changes are not saved while any piece is diverged.
+    fn show_diverged(&mut self) {
+        match self.save.locks.diverged_notice() {
+            Some(text) => self.status.pin(DIVERGED_NOTICE, Severity::Warn, text, None),
+            None => self.status.unpin(DIVERGED_NOTICE),
         }
     }
 
@@ -237,8 +258,9 @@ impl SlimphonicApp {
         let locks = &mut self.save.locks;
         locks.file = Default::default();
         locks.others.clear();
-        locks.diverged.clear();
         locks.touched.clear();
+        self.forget_diverged();
+        let locks = &mut self.save.locks;
         let Some(me) = locks.me.or_else(crate::settings::load_collaborator_id) else {
             return;
         };

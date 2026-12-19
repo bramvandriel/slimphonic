@@ -129,15 +129,45 @@ impl MyLocks {
         *self.me.get_or_insert_with(crate::settings::collaborator_id)
     }
 
-    /// The Status text of an edit of `piece` that another installation's lock refuses.
+    /// The Status text of an edit of `piece` that another installation's lock refuses, or that a
+    /// save left unwritten (its holder may have gone).
     pub(crate) fn edit_refusal(&self, piece: PieceName) -> Option<String> {
-        let name = self.others.get(&piece)?;
-        Some(match piece {
-            PieceName::Lane(_) => format!("{name} holds this track's Lane"),
-            PieceName::Sound(_) => format!("{name} holds this track's Sound"),
-            PieceName::Clip(_) => format!("{name} holds this clip"),
-            PieceName::Song => format!("{name} holds the Song settings"),
-            PieceName::Master => format!("{name} holds the Master"),
+        let what = match piece {
+            PieceName::Lane(_) => "this track's Lane",
+            PieceName::Sound(_) => "this track's Sound",
+            PieceName::Clip(_) => "this clip",
+            PieceName::Song => "the Song settings",
+            PieceName::Master => "the Master",
+        };
+        match self.others.get(&piece) {
+            Some(name) => Some(format!("{name} holds {what}")),
+            None => self
+                .diverged
+                .contains(&piece)
+                .then(|| format!("Your change to {what} is not saved")),
+        }
+    }
+
+    /// The first refusal among the pieces that others hold or that stayed unwritten: what a
+    /// whole-folder operation (Revert) is refused with.
+    pub(crate) fn any_refusal(&self) -> Option<String> {
+        (self.others.keys().chain(&self.diverged)).find_map(|piece| self.edit_refusal(*piece))
+    }
+
+    /// The pinned notice while a save left changes unwritten.
+    pub(crate) fn diverged_notice(&self) -> Option<String> {
+        let mut pieces = self.diverged.iter();
+        let first = pieces.next()?;
+        let text = self.edit_refusal(*first)?;
+        Some(match pieces.next() {
+            Some(_) => format!(
+                "Your changes to {} pieces others hold are not saved",
+                self.diverged.len()
+            ),
+            None if self.others.contains_key(first) => {
+                format!("{text}: your change to it is not saved")
+            }
+            None => text,
         })
     }
 }
@@ -208,16 +238,9 @@ pub(crate) fn prune(files: &mut BTreeMap<u64, LockFile>, me: u64) {
     let Some(mine) = files.get(&me) else {
         return;
     };
-    let beaten: BTreeSet<String> = (mine.pieces.iter())
-        .filter(|(piece, mine)| {
-            (files.iter())
-                .filter(|(id, _)| **id != me)
-                .filter_map(|(id, f)| Some((id, f.pieces.get(*piece)?)))
-                .any(|(id, other)| {
-                    (other.generation, Reverse(*id)) > (mine.generation, Reverse(me))
-                })
-        })
-        .map(|(piece, _)| piece.clone())
+    let beaten: BTreeSet<String> = (mine.pieces.keys())
+        .filter(|piece| deciding(piece, files).is_some_and(|(id, _)| id != me))
+        .cloned()
         .collect();
     if let Some(mine) = files.get_mut(&me) {
         mine.pieces.retain(|piece, _| !beaten.contains(piece));

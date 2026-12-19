@@ -999,6 +999,7 @@ impl SlimphonicApp {
     /// other's leftovers.
     fn clear_previous_project(&mut self) {
         self.save.autosave.forget_files();
+        self.forget_diverged();
         self.save.pieces = Default::default();
         self.save.autosave.versioned_open = false;
         // Editors first: a plugin editor is hidden before its plugin drops. Pinned ones go
@@ -2747,10 +2748,10 @@ impl SlimphonicApp {
             skipped,
             ..
         } = writer;
-        self.note_diverged(skipped.into_inner());
         let fresh = fresh_paths.into_inner();
         self.save.autosave = autosave;
         if result.is_ok() {
+            self.note_diverged(&skipped.into_inner());
             let autosave = &mut self.save.autosave;
             autosave.failed = None;
             let pair = self.change_pair();
@@ -2873,9 +2874,13 @@ impl SlimphonicApp {
     /// are emptied when one went (their steps name it); the Status line says so. A Save As
     /// leaves the originals to the song it left. The one place a save deletes a take file.
     fn retire_copied_takes(&mut self, dir: &Path) {
+        // The clip piece that names an original may be one the save skipped.
+        let locks = &self.save.locks;
+        let held = !locks.others.is_empty() || !locks.diverged.is_empty();
         let mut removed = false;
         for (from, to) in &self.plugin_file_copies {
-            if to.starts_with(dir)
+            if !held
+                && to.starts_with(dir)
                 && project::pieces::is_takes_file_of(from, dir, self.save.project_id)
             {
                 removed |= std::fs::remove_file(from).is_ok();

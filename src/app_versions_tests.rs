@@ -323,6 +323,14 @@ fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
         );
         assert_eq!(folder_bytes(rig.path()), before, "the folder is untouched");
         assert_eq!((app.tempo_bpm, app.tracks.len()), (140.0, tracks));
+        // A piece another holds is refused before anything is read.
+        app.save
+            .locks
+            .others
+            .insert(crate::project::pieces::PieceName::Song, "studio-pc".into());
+        let err = app.revert_to(&chosen).unwrap_err();
+        assert_eq!(err, "studio-pc holds the Song settings: revert later");
+        app.save.locks.others.clear();
         app.open_project(rig.to_path_buf())
             .expect("the project still reopens");
     });

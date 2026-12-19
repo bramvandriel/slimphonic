@@ -637,6 +637,10 @@ impl SlimphonicApp {
         if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
         }
+        // The copy would overwrite what another holds, or what this session could not save.
+        if let Some(text) = self.save.locks.any_refusal() {
+            return Err(format!("{text}: revert later"));
+        }
         // An unreadable version is refused before anything on disk changes.
         crate::app_project_io::read_project_dir(
             &crate::plugin_files::ProjectFiles::opening(&version.path),

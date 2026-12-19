@@ -2474,11 +2474,17 @@ A save never writes a piece another installation holds (C12b1). `save_project_fr
 the last read is `POLL_SECS` old; `locks::prune` drops my entries `holder` gives to somebody else, a
 tie to the lower id included, from `save.locks.file`. `MyLocks::unwritable` names the files of
 every piece in `others` or `diverged` (a clip and its `.mid` together); `SaveWriter::write_if_changed`
-skips them without recording a write, tombstones too, and a skipped file whose bytes would have
-changed puts its piece into `MyLocks::diverged` (`note_diverged`: one Status warning, "<edit_refusal>:
-this change is not saved"). A diverged piece stays unwritten, and the unused-state sweep stays off,
-until the folder is left (`free_my_locks`), even when nobody holds the piece any more. Save As
-passes no files, so it writes everything.
+skips them without recording a write, tombstones too (`song_pieces` includes the pieces the session
+had and deleted, and a skipped tombstone is asked again by the next save). After a save that
+wrote, `MyLocks::diverged` is the pieces that save skipped again plus the skipped ones a look listed
+since the last whole save (`touched.edited > saved_at`: playback alone changes a held Sound's bytes
+too); a piece whose bytes are skipped no more (my change undone) leaves it. While it is not empty
+one pinned notice says so ("<edit_refusal>: your change to it is not saved", or "Your changes to N
+pieces others hold are not saved"), and `edit_refusal` refuses edits of a diverged piece after its
+holder freed it ("Your change to <what> is not saved"). A diverged piece stays unwritten, the
+unused-state sweep and the deletion of copied-in takes stay off, and Revert is refused
+("...: revert later") while `others` or `diverged` is not empty. Leaving or reopening the folder
+clears `diverged`. Save As passes no files, so it writes everything.
 
 ### What a crash loses
 

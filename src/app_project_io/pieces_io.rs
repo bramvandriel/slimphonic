@@ -30,6 +30,11 @@ impl SaveWriter<'_> {
         }
         let mut autosave = self.autosave.borrow_mut();
         (autosave.live, autosave.order_keys) = (now, pieces::order_of(pieces));
+        // A tombstone another's piece stopped is asked again by the next save.
+        let skipped = self.skipped.borrow();
+        let kept = (skipped.iter().copied())
+            .filter(|piece| !matches!(piece, PieceName::Song | PieceName::Master));
+        autosave.live.extend(kept);
         drop(autosave);
         self.write_machine(dir, pieces);
         Ok(())
