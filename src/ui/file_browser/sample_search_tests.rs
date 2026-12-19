@@ -180,6 +180,30 @@ fn the_first_search_shows_indexing_and_then_the_results() {
 }
 
 #[cfg(unix)]
+/// The scroll to a file renamed during a search waits until the rebuilt index lists it.
+#[test]
+fn a_rename_during_a_search_scrolls_once_the_new_name_is_listed() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("rename");
+        rig.wav("kick a.wav");
+        let ctx = crate::fonts::context();
+        let mut app = app_with_library(&rig, &ctx);
+        search_for(&mut app, &ctx, "kick");
+        let old = rig.0.join("kick a.wav");
+        app.browser_selection.sample = Some(old.clone());
+        app.rename_sample_file(&old, "kick z.wav").unwrap();
+        for _ in 0..200 {
+            let listed = lists(&frame(&mut app, &ctx, Vec::new()), "kick z");
+            assert_eq!(app.browser_selection.scroll_to_selection, !listed);
+            if listed {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the new name was never listed");
+    });
+}
+
 #[test]
 fn a_symlink_back_up_the_tree_is_indexed_once_and_the_walk_ends() {
     let rig = Rig::new("loop");

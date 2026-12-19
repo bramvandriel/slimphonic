@@ -163,6 +163,13 @@ impl SlimphonicApp {
                         }
                     });
 
+                // A file renamed during a search is listed once its index is rebuilt: scroll then.
+                let selected = self.browser_selection.sample.as_ref();
+                if scroll_to_selection && searching && selected.is_some_and(|s| !order.contains(s))
+                {
+                    self.browser_selection.scroll_to_selection = true;
+                }
+
                 // Up/Down walk the flattened order across every
                 // library, previewing each sample; Enter/Right expands
                 // a folder, Left collapses. Space deliberately does not
