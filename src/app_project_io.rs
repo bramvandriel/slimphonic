@@ -544,11 +544,19 @@ struct SaveWriter<'a> {
     fresh_paths: std::cell::RefCell<crate::app_state::StatePaths>,
     /// A state file could not be written: the save is not whole.
     state_failed: std::cell::Cell<bool>,
+    /// Files another installation's piece owns: never written (`MyLocks::unwritable`).
+    unwritable: std::collections::HashMap<PathBuf, project::pieces::PieceName>,
+    /// The pieces of those files this save would have changed.
+    skipped: std::cell::RefCell<std::collections::HashSet<project::pieces::PieceName>>,
 }
 
 impl SaveWriter<'_> {
     fn write_if_changed(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         if self.autosave.borrow().written.unchanged(path, bytes) {
+            return Ok(());
+        }
+        if let Some(piece) = self.unwritable.get(path) {
+            self.skipped.borrow_mut().insert(*piece);
             return Ok(());
         }
         self.write_recorded(path, bytes)
@@ -2622,6 +2630,7 @@ impl SlimphonicApp {
         // before the piece is written.
         let looks = tier == SaveTier::Manual && previous.is_none();
         if previous.is_none() {
+            self.reread_before_save();
             self.watch_pieces(looks);
         }
         let started = std::time::Instant::now();
@@ -2659,7 +2668,12 @@ impl SlimphonicApp {
             std::mem::take(&mut self.plugin_file_copies),
             gather.clone(),
         );
-        let written = files.run(|| self.write_project(&dir, durability, tier, gather));
+        // A Save As leaves the folder whose locks `others` describes.
+        let unwritable = match previous {
+            None => self.save.locks.unwritable(&dir),
+            Some(_) => Default::default(),
+        };
+        let written = files.run(|| self.write_project(&dir, durability, tier, gather, unwritable));
         self.plugin_file_copies = files.copies();
         let whole = written?;
         if let Some(failure) = files.take_failure() {
@@ -2711,6 +2725,7 @@ impl SlimphonicApp {
         durability: Durability,
         tier: SaveTier,
         gather: crate::plugin_files::Gather,
+        unwritable: std::collections::HashMap<PathBuf, project::pieces::PieceName>,
     ) -> Result<bool, String> {
         // Taken out so the writer does not borrow `self` while the record is built from it.
         let mut autosave = std::mem::take(&mut self.save.autosave);
@@ -2722,13 +2737,17 @@ impl SlimphonicApp {
             gather,
             fresh_paths: Default::default(),
             state_failed: Default::default(),
+            unwritable,
+            skipped: Default::default(),
         };
         let result = self.write_project_with(dir, &writer);
         let SaveWriter {
             fresh_paths,
             state_failed,
+            skipped,
             ..
         } = writer;
+        self.note_diverged(skipped.into_inner());
         let fresh = fresh_paths.into_inner();
         self.save.autosave = autosave;
         if result.is_ok() {
@@ -2926,7 +2945,7 @@ impl SlimphonicApp {
             let mut autosave = w.autosave.borrow_mut();
             autosave.known_state.extend(in_use.iter().cloned());
             // Another installation's files may be newer than what this session knows.
-            if self.save.locks.others.is_empty() {
+            if self.save.locks.others.is_empty() && self.save.locks.diverged.is_empty() {
                 crate::app_versions::remove_unused_state(
                     &dir,
                     &in_use,

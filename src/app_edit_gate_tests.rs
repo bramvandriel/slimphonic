@@ -31,7 +31,7 @@ const OTHER: u64 = 7;
 const HOLDER_TEXT: &str = "studio-pc holds this track's Lane";
 
 /// The other installation's lock file, saying `state` of track `track`'s Lane.
-fn plant(rig: &TestDir, piece: PieceName, state: State) {
+pub(crate) fn plant(rig: &TestDir, piece: PieceName, state: State) {
     let entry = Entry {
         generation: 1,
         state,

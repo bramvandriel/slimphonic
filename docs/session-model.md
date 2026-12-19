@@ -2469,6 +2469,17 @@ sidechain route from it and a sample rename on disk leave it alone (C7). The Son
 content, cables, the instrument swap and group moves are refused the same way
 (`docs/design-notes.md`, "C6b2" to "C7").
 
+A save never writes a piece another installation holds (C12b1). `save_project_from` first reads
+`locks/` again (`reread_before_save`, the same `reread_others` as the poll) when I hold anything and
+the last read is `POLL_SECS` old; `locks::prune` drops my entries `holder` gives to somebody else, a
+tie to the lower id included, from `save.locks.file`. `MyLocks::unwritable` names the files of
+every piece in `others` or `diverged` (a clip and its `.mid` together); `SaveWriter::write_if_changed`
+skips them without recording a write, tombstones too, and a skipped file whose bytes would have
+changed puts its piece into `MyLocks::diverged` (`note_diverged`: one Status warning, "<edit_refusal>:
+this change is not saved"). A diverged piece stays unwritten, and the unused-state sweep stays off,
+until the folder is left (`free_my_locks`), even when nobody holds the piece any more. Save As
+passes no files, so it writes everything.
+
 ### What a crash loses
 
 An edit made inside a plugin's own GUI since the last stop (a Model write asks no plugin, so

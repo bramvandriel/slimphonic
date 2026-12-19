@@ -102,7 +102,7 @@ fn taking_writes_one_above_the_highest_generation_seen() {
         locks::take(&mut files, 1, piece);
         assert_eq!(mine(&files, piece), expected, "{name}");
     }
-    // My entry that a strictly higher generation elsewhere beat goes; a tie stays.
+    // My entry that a higher generation elsewhere beat goes; a tie goes only to the lower id.
     let mut beaten = files(&[
         (1, &[("a", 3, true), ("b", 3, true)]),
         (2, &[("a", 5, false), ("b", 3, false)]),
@@ -110,6 +110,8 @@ fn taking_writes_one_above_the_highest_generation_seen() {
     locks::prune(&mut beaten, 1);
     assert_eq!(mine(&beaten, "a"), None);
     assert_eq!(mine(&beaten, "b"), Some((3, State::Held)));
+    locks::prune(&mut beaten, 2);
+    assert!(!beaten[&2].pieces.contains_key("b"));
 }
 
 #[test]

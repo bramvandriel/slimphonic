@@ -7,13 +7,13 @@
 
 use crate::load_safety::LoadWarnings;
 use crate::platform;
-use crate::project::pieces::PieceName;
+use crate::project::pieces::{clip_notes_file, PieceName};
 use crate::project::presence::{id_files, IdFiles};
 use serde::de::{Deserializer, Error};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 const LOCKS: IdFiles = IdFiles {
     folder: "locks",
@@ -99,9 +99,26 @@ pub(crate) struct MyLocks {
     /// The pieces another installation holds, with its host label: what an edit asks
     /// (`edit_refusal`). Rebuilt whenever `locks/` is read; empty for a read-only window.
     pub(crate) others: HashMap<PieceName, String>,
+    /// Pieces whose changes a save left unwritten because another held them (said once). They
+    /// stay unwritten until the folder is left, even when nobody holds them any more.
+    pub(crate) diverged: HashSet<PieceName>,
 }
 
 impl MyLocks {
+    /// The files of `dir` a save must not write, each with its piece: a held or diverged piece
+    /// and, for a clip, its `.mid`.
+    pub(crate) fn unwritable(&self, dir: &Path) -> HashMap<PathBuf, PieceName> {
+        let pieces = self.others.keys().chain(&self.diverged).copied();
+        let notes = |piece| match piece {
+            PieceName::Clip(id) => Some((piece, clip_notes_file(id))),
+            _ => None,
+        };
+        let files = pieces.clone().filter_map(notes);
+        (pieces.map(|piece| (piece, piece.file())).chain(files))
+            .map(|(piece, file)| (dir.join(file), piece))
+            .collect()
+    }
+
     /// When `piece` has rested, if the save of `saved_at` holds its last edit.
     pub(crate) fn rests_at(&self, piece: &str, saved_at: f64) -> Option<f64> {
         let t = self.touched.get(piece).filter(|t| t.edited <= saved_at)?;
@@ -185,7 +202,8 @@ pub(crate) fn take(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &str) {
         .insert(piece.to_string(), entry);
 }
 
-/// Drops my entries that a strictly higher generation elsewhere has beaten (a tie is C12's).
+/// Drops my entries that `deciding` gives to somebody else: a higher generation elsewhere, or
+/// an equal one of a lower id.
 pub(crate) fn prune(files: &mut BTreeMap<u64, LockFile>, me: u64) {
     let Some(mine) = files.get(&me) else {
         return;
@@ -194,8 +212,10 @@ pub(crate) fn prune(files: &mut BTreeMap<u64, LockFile>, me: u64) {
         .filter(|(piece, mine)| {
             (files.iter())
                 .filter(|(id, _)| **id != me)
-                .filter_map(|(_, f)| f.pieces.get(*piece))
-                .any(|other| other.generation > mine.generation)
+                .filter_map(|(id, f)| Some((id, f.pieces.get(*piece)?)))
+                .any(|(id, other)| {
+                    (other.generation, Reverse(*id)) > (mine.generation, Reverse(me))
+                })
         })
         .map(|(piece, _)| piece.clone())
         .collect();

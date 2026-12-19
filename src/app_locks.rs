@@ -5,7 +5,8 @@
 //! installation holds are kept in `MyLocks::others` and asked through `edit_refusal`; a Lane,
 //! a Sound, the Master, the Song and a Clip refuse an edit so far (`refuse_lane_edit`,
 //! `refuse_if_held`, `refuse_clip_edit`; `close_held_editors` runs where the table is
-//! rebuilt), and a held piece edited anyway is still saved (the keep-before-write comes with C8).
+//! rebuilt), and a held piece edited anyway is not written: a save skips it and says so once
+//! (`MyLocks::diverged`, `note_diverged`).
 //!
 //! Accepted: the look can be about 1.25 s late while the app idles, so can the lock; a damaged
 //! `settings.json`, or two first launches at the same moment, can leave one orphaned lock file
@@ -166,8 +167,12 @@ impl SlimphonicApp {
         let dir = dir.clone();
         self.save.presence.last_poll = self.ui_time;
         let mut warnings = LoadWarnings::default();
-        let files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
+        let mut files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
         let me = (self.save.locks.me).or_else(crate::settings::load_collaborator_id);
+        // What another's entry beats (the lower id wins a tie) is no longer mine to write.
+        if let Some(me) = me {
+            locks::prune(&mut files, me);
+        }
         let pieces = self.song_pieces();
         let (now, save) = (self.ui_time, &mut self.save);
         // A crash left my file as held: its pieces rest as if saved now, while the song is as it
@@ -185,10 +190,40 @@ impl SlimphonicApp {
             let held = mine.held().map(|piece| (piece.to_string(), opened));
             save.locks.touched.extend(held);
         }
+        if let Some(mine) = me.and_then(|id| files.get(&id)) {
+            save.locks
+                .file
+                .pieces
+                .retain(|piece, _| mine.pieces.contains_key(piece));
+        }
         save.locks.others = locks::held_by_others(&files, me, pieces);
         self.close_held_editors();
         if let Some(text) = warnings.into_status_message("Lock files") {
             self.status.warn(text);
+        }
+    }
+
+    /// Before a save writes into the song's own folder: while I hold anything, `locks/` is read
+    /// again when the last read is older than `POLL_SECS`, so a piece another has taken over
+    /// is not written over.
+    pub(crate) fn reread_before_save(&mut self) {
+        let due =
+            self.ui_time - self.save.presence.last_poll >= crate::project::presence::POLL_SECS;
+        if due && self.lock_dir().is_some() && self.save.locks.file.held().next().is_some() {
+            self.reread_others();
+        }
+    }
+
+    /// Says once per piece that a save left its changes unwritten because another held it.
+    pub(crate) fn note_diverged(&mut self, skipped: impl IntoIterator<Item = PieceName>) {
+        for piece in skipped {
+            if !self.save.locks.diverged.insert(piece) {
+                continue;
+            }
+            if let Some(text) = self.edit_refusal(piece) {
+                self.status
+                    .warn(format!("{text}: this change is not saved"));
+            }
         }
     }
 
@@ -202,6 +237,7 @@ impl SlimphonicApp {
         let locks = &mut self.save.locks;
         locks.file = Default::default();
         locks.others.clear();
+        locks.diverged.clear();
         locks.touched.clear();
         let Some(me) = locks.me.or_else(crate::settings::load_collaborator_id) else {
             return;

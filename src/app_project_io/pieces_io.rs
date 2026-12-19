@@ -117,6 +117,8 @@ pub(crate) fn write_song_for_tests(
         gather: Default::default(),
         fresh_paths: Default::default(),
         state_failed: Default::default(),
+        unwritable: Default::default(),
+        skipped: Default::default(),
     };
     writer.write_pieces(dir, pieces, &HashMap::new())
 }
