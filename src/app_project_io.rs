@@ -3205,6 +3205,7 @@ impl SlimphonicApp {
                 clip.path = new_path.clone();
             }
         }
+        self.follow_sample_move(old_path, &new_path);
         Ok(())
     }
 
@@ -3288,6 +3289,8 @@ impl SlimphonicApp {
         }
         if let Some(moved) = self.browser_selection.sample.as_deref().and_then(remap) {
             self.browser_selection.sample = Some(moved);
+            // Its new name can sort elsewhere.
+            self.browser_selection.scroll_to_selection = true;
         }
     }
 }

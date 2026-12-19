@@ -296,6 +296,8 @@ mod rename {
     ) -> Vec<egui::epaint::ClippedShape> {
         crate::headless_frame::run_frame(ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
+            // As `update` does: a key typed into a field belongs to it.
+            app.computer_keys.note_text_field(ctx);
             app.handle_rename_shortcut(ctx);
             app.draw_file_browser(ui);
             // What the frame queued behind the busy cursor runs at the start of the next.
@@ -415,6 +417,39 @@ mod rename {
             }
             assert!(app.rename_sample_folder(&f.root, "Other").is_err());
             assert!(perc.is_dir() && f.root.is_dir());
+            let _ = std::fs::remove_dir_all(&f.root);
+        });
+    }
+
+    /// A renamed file stays the selected row, also after undo, and the arrows go on from it; the
+    /// Enter that confirms the name adds no track.
+    #[test]
+    fn a_renamed_sample_stays_selected() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            let f = fixture(&mut app, "stays");
+            std::fs::copy(f.drums.join("snare.wav"), f.drums.join("tom.wav")).unwrap();
+            app.left_tab = LeftTab::Samples;
+            app.browser_active = true;
+            app.sample_libraries[0].expanded.insert(f.drums.clone());
+            let key = |app: &mut SlimphonicApp, key| {
+                frame(app, &ctx, 0.1, none(), key_events(key, none()));
+                frame(app, &ctx, 0.1, none(), Vec::new());
+            };
+            app.browser_selection.sample = Some(f.drums.join("snare.wav"));
+            key(&mut app, egui::Key::F2);
+            *app.renames.sample_rename.buffer_mut() = "zap.wav".into();
+            let tracks = app.tracks.len();
+            key(&mut app, egui::Key::Enter);
+            let selected = |app: &SlimphonicApp| app.browser_selection.sample.clone().unwrap();
+            assert_eq!(selected(&app), f.drums.join("zap.wav"));
+            assert_eq!(app.tracks.len(), tracks);
+            key(&mut app, egui::Key::ArrowUp);
+            assert_eq!(selected(&app), f.drums.join("tom.wav"));
+            key(&mut app, egui::Key::ArrowDown);
+            app.undo();
+            assert_eq!(selected(&app), f.drums.join("snare.wav"));
             let _ = std::fs::remove_dir_all(&f.root);
         });
     }
