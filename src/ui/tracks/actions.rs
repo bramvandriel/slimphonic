@@ -711,10 +711,8 @@ impl SlimphonicApp {
                 .into_iter()
                 .filter(|&i| self.tracks[i].color_override != color)
                 .collect();
-            // The whole action, the first holder named; C8a will act on the rest and say what
-            // was skipped.
-            let refused = targets.iter().any(|&i| self.refuse_if_lane_held(i));
-            if !targets.is_empty() && !refused {
+            let targets = self.editable_tracks(targets);
+            if !targets.is_empty() {
                 self.as_one_undo_step(|app| {
                     for idx in targets {
                         app.set_track_color(idx, color);

@@ -751,3 +751,148 @@ fn an_editor_on_a_held_clip_does_not_open_and_an_open_one_closes() {
         }
     });
 }
+
+/// Two instrument lanes with two MIDI clips each, all four selected, the first lane's first.
+fn two_lanes(dir: &TestDir) -> (SlimphonicApp, [u64; 2]) {
+    let (mut app, lanes) = rig(dir, None);
+    // Clips still empty are discarded when the next editor opens.
+    app.midi_library[0].discard_if_closed_empty = false;
+    app.add_track(InstrumentKind::TriadicSynth);
+    let (clip, b) = (app.midi_library[0].id, app.tracks.len() - 1);
+    let ids = [app.tracks[lanes.synth].id, app.tracks[b].id];
+    app.create_midi_instance(b, clip, 0.3);
+    app.create_midi_instance(lanes.synth, clip, 4.3);
+    app.create_midi_instance(b, clip, 4.3);
+    let mut selection = Vec::new();
+    for id in ids {
+        let t = app.tracks.iter().find(|t| t.id == id).unwrap();
+        let on =
+            |i: &crate::MidiClipInstance| SelectedClipInstance::on_track(id, ClipKind::Midi, i.id);
+        selection.extend(t.midi_instances.iter().map(on));
+    }
+    app.clip_selection.replace(selection);
+    app.playhead_beats = 1.0;
+    (app, ids)
+}
+
+#[test]
+fn a_selection_with_one_held_lane_acts_on_the_rest_and_names_the_skipped() {
+    crate::settings::with_temp_config_home(|| {
+        type Act = fn(&mut SlimphonicApp, [u64; 2]);
+        let rows: [(&str, Act); 9] = [
+            ("delete", |a, _| _ = a.delete_selected_clips()),
+            ("cut", |a, _| _ = a.cut_selected_clips()),
+            ("duplicate", |a, _| _ = a.duplicate_selected_clip()),
+            ("join", |a, _| _ = a.join_selected_clips()),
+            ("quantize", |a, _| _ = a.quantize_selected_clips_start()),
+            ("nudge", |a, _| _ = a.nudge_selected_clips(1.0)),
+            ("split at the playhead", |a, _| {
+                _ = a.split_selected_clips_at_playhead()
+            }),
+            ("paste", |a, ids| {
+                a.copy_selected_clips();
+                a.select_track(a.tracks.iter().position(|t| t.id == ids[0]).unwrap());
+                a.playhead_beats = 8.0;
+                a.paste_clips_at_playhead();
+            }),
+            ("a set move", |a, ids| {
+                let free = a.tracks.iter().position(|t| t.id == ids[1]).unwrap();
+                let id = a.tracks[free].midi_instances[0].id;
+                let plan = a.dragged_clip_set(ClipKind::Midi, &LaneOwner::Track(free), id, 0.0);
+                a.move_clip_set(&plan.unwrap(), 2.0);
+            }),
+        ];
+        let state = |app: &SlimphonicApp, ids: [u64; 2]| {
+            let lanes = ids.map(|id| lane_of(app, id));
+            (lanes, app.undo.undo_stack.len())
+        };
+        for (what, act) in rows {
+            for all_held in [false, true] {
+                let dir = TestDir::new("edit_gate_selection");
+                let (mut app, ids) = two_lanes(&dir);
+                let held = if all_held { &ids[..] } else { &ids[..1] };
+                for id in held {
+                    app.save
+                        .locks
+                        .others
+                        .insert(PieceName::Lane(*id), "studio-pc".into());
+                }
+                let refusal = app.edit_refusal(PieceName::Lane(ids[0])).unwrap();
+                let before = state(&app, ids);
+                act(&mut app, ids);
+                let after = state(&app, ids);
+                let name = &app.tracks.iter().find(|t| t.id == ids[0]).unwrap().name;
+                assert_eq!(
+                    after.0[0], before.0[0],
+                    "{what}: the held lane is left alone"
+                );
+                if all_held {
+                    assert_eq!(after, before, "{what}: nothing happens");
+                    assert_eq!(app.status.text(), Some(&*refusal), "{what}: the plain text");
+                } else {
+                    assert_ne!(after.0[1], before.0[1], "{what}: the free lane is edited");
+                    assert_eq!(after.1, before.1 + 1, "{what}: one undo step");
+                    let skipped = format!("Skipped {name}: {refusal}");
+                    assert_eq!(
+                        app.status.text(),
+                        Some(&*skipped),
+                        "{what}: says what it skipped"
+                    );
+                }
+                if what == "cut" {
+                    let copied = if all_held { 0 } else { 2 };
+                    assert_eq!(
+                        app.clip_clipboard.len(),
+                        copied,
+                        "{what}: only what was cut"
+                    );
+                }
+            }
+        }
+        // A press on the free lane's clip copies the free lane's clips alone, one step.
+        let dir = TestDir::new("edit_gate_selection_drag");
+        let (mut app, ids) = two_lanes(&dir);
+        app.save
+            .locks
+            .others
+            .insert(PieceName::Lane(ids[0]), "studio-pc".into());
+        let free = app.tracks.iter().find(|t| t.id == ids[1]).unwrap();
+        let pressed =
+            SelectedClipInstance::on_track(ids[1], ClipKind::Midi, free.midi_instances[0].id);
+        let steps = app.undo.undo_stack.len();
+        assert!(app.duplicate_selection_for_drag(pressed).is_some());
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
+        assert_eq!(
+            app.clip_selection.iter().count(),
+            2,
+            "the copies of the free lane's two"
+        );
+    });
+}
+
+#[test]
+fn a_frozen_lane_among_the_members_refuses_the_whole_action() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TestDir::new("edit_gate_selection_frozen");
+        let (mut app, ids) = two_lanes(&dir);
+        let frozen = app.tracks.iter().position(|t| t.id == ids[0]).unwrap();
+        app.tracks[frozen].frozen = Some(crate::Frozen::stub());
+        let name = app.tracks[frozen].name.clone();
+        let before = (
+            lane_of(&app, ids[0]),
+            lane_of(&app, ids[1]),
+            app.undo.undo_stack.len(),
+        );
+        assert!(!app.delete_selected_clips());
+        let after = (
+            lane_of(&app, ids[0]),
+            lane_of(&app, ids[1]),
+            app.undo.undo_stack.len(),
+        );
+        assert_eq!(after, before);
+        assert_eq!(
+            app.status.text(),
+            Some(&*format!("Unfreeze {name} to edit it"))
+        );
+    });
+}

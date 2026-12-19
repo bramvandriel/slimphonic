@@ -1015,20 +1015,23 @@ impl SlimphonicApp {
     /// placement (never its library clip), as one undo step. False if
     /// nothing is selected.
     pub(crate) fn delete_selected_clips(&mut self) -> bool {
-        if self.refuse_selection_edit() {
-            return false;
-        }
-        let members = self.selection_members();
+        let members = self.editable(self.selection_members());
         if members.is_empty() {
             return false;
         }
+        self.delete_members(members);
+        true
+    }
+
+    /// Removes `members` as one undo step; a selected placement that stayed stays selected.
+    fn delete_members(&mut self, members: Vec<SelectedMember>) {
+        let gone: Vec<_> = members.iter().map(|m| m.1).collect();
         self.as_one_undo_step(|app| {
             for (owner, sel, _) in members {
                 app.remove_clip_instance(&owner, sel.kind, sel.instance_id);
             }
         });
-        self.clip_selection.clear();
-        true
+        self.clip_selection.retain(|s| !gone.contains(s));
     }
 
     /// Ctrl+D in the Tracks pane: the selected placements (trim and pinned
@@ -1038,10 +1041,7 @@ impl SlimphonicApp {
     /// "abutting its end"). The copies become the selection, as one undo
     /// step. False if nothing is selected.
     pub(crate) fn duplicate_selected_clip(&mut self) -> bool {
-        if self.refuse_selection_edit() {
-            return false;
-        }
-        let members = self.selection_members();
+        let members = self.editable(self.selection_members());
         if members.is_empty() {
             return false;
         }
@@ -1087,11 +1087,8 @@ impl SlimphonicApp {
     /// each, as one undo step; the new clips become the selection. False, and nothing
     /// changed, when no track has two to join or the selection is frozen.
     pub(crate) fn join_selected_clips(&mut self) -> bool {
-        if self.refuse_selection_edit() {
-            return false;
-        }
         let mut groups: Vec<(usize, ClipKind, Vec<u64>)> = Vec::new();
-        for (owner, sel, _) in self.selection_members() {
+        for (owner, sel, _) in self.editable(self.selection_members()) {
             let Some(track) = owner.track_idx() else {
                 continue;
             };
@@ -1315,6 +1312,10 @@ impl SlimphonicApp {
     /// Returns how many; an empty selection leaves the clipboard alone.
     pub(crate) fn copy_selected_clips(&mut self) -> usize {
         let members = self.selection_members();
+        self.copy_members(&members)
+    }
+
+    fn copy_members(&mut self, members: &[SelectedMember]) -> usize {
         if members.is_empty() {
             return 0;
         }
@@ -1347,12 +1348,10 @@ impl SlimphonicApp {
     /// Ctrl+X: copy, then remove the originals (one undo step). Returns
     /// how many were cut.
     pub(crate) fn cut_selected_clips(&mut self) -> usize {
-        if self.refuse_selection_edit() {
-            return 0;
-        }
-        let count = self.copy_selected_clips();
+        let members = self.editable(self.selection_members());
+        let count = self.copy_members(&members);
         if count > 0 {
-            self.delete_selected_clips();
+            self.delete_members(members);
         }
         count
     }
@@ -1377,7 +1376,7 @@ impl SlimphonicApp {
             })
             .unwrap_or(0);
         let playhead = self.playhead_beats.max(0.0);
-        let targets: Vec<Option<LaneOwner>> = clips
+        let mut targets: Vec<Option<LaneOwner>> = clips
             .iter()
             .map(|c| {
                 if let ClipRef::Automation(id) = c.copy.clip_ref() {
@@ -1407,11 +1406,17 @@ impl SlimphonicApp {
                 .then_some(LaneOwner::Track(row))
             })
             .collect();
-        if targets.iter().flatten().any(|o| self.refuse_owner_edit(o)) {
-            return (0, 0);
-        }
+        // A held target is left out apart from the rows that cannot hold the clip: the gate's
+        // own line says it, and the caller's count stays the rows' alone.
         let skipped = targets.iter().filter(|t| t.is_none()).count();
-        if skipped == clips.len() {
+        let placed = (targets.iter().enumerate()).filter_map(|(i, t)| Some((i, (*t)?)));
+        let free = self.editable_of(placed.collect(), |p| p.1, true);
+        for (i, target) in targets.iter_mut().enumerate() {
+            if !free.iter().any(|f| f.0 == i) {
+                *target = None;
+            }
+        }
+        if targets.iter().all(Option::is_none) {
             return (0, skipped);
         }
         let pasted = self.as_one_undo_step(|app| {
@@ -1489,17 +1494,12 @@ impl SlimphonicApp {
     /// Moves every member of `plan` by `delta` beats on its own track, as
     /// one undo step. Refused when any member sits on a frozen track.
     pub(crate) fn move_clip_set(&mut self, plan: &SetDragPlan, delta: f32) {
-        if self.set_touches_frozen_track(plan) {
+        let members = self.editable(plan.members.clone());
+        if members.is_empty() {
             return;
         }
-        self.as_one_undo_step(|app| app.shift_set(plan, delta));
-    }
-
-    /// Whether a member of `plan` sits on a frozen track (the Status bar says so).
-    pub(crate) fn set_touches_frozen_track(&mut self, plan: &SetDragPlan) -> bool {
-        plan.members
-            .iter()
-            .any(|(owner, _, _)| self.refuse_owner_edit(owner))
+        let plan = SetDragPlan { members, ..*plan };
+        self.as_one_undo_step(|app| app.shift_set(&plan, delta));
     }
 
     /// Puts every member of `plan` at its planned start plus `delta` (never before beat 0).
@@ -1530,20 +1530,14 @@ impl SlimphonicApp {
         &mut self,
         pressed: SelectedClipInstance,
     ) -> Option<u64> {
+        // A frozen member refuses at the press, as `move_clip_set` refuses the move: the drop
+        // would be refused and leave the copies behind.
         let members: Vec<(LaneOwner, SelectedClipInstance)> = self
-            .selection_members()
+            .editable(self.selection_members())
             .into_iter()
             .map(|(owner, sel, _)| (owner, sel))
             .collect();
         if !members.iter().any(|m| m.1 == pressed) {
-            return None;
-        }
-        // Refused at the press, as `move_clip_set` refuses the move: the drop would be refused
-        // and leave the copies behind.
-        let touches_frozen = members
-            .iter()
-            .any(|(owner, _)| self.refuse_owner_edit(owner));
-        if touches_frozen {
             return None;
         }
         let selection_before = self.clip_selection.clone();
@@ -1798,7 +1792,8 @@ impl SlimphonicApp {
         if skipped {
             self.status.warn(NOT_THERE_YET.to_string());
         }
-        if plan.is_empty() || plan.iter().any(|(idx, ..)| self.refuse_lane_edit(*idx)) {
+        let plan = self.editable_of(plan, |p| LaneOwner::Track(p.0), true);
+        if plan.is_empty() {
             return false;
         }
         self.as_one_undo_step(|app| {
@@ -1835,12 +1830,9 @@ impl SlimphonicApp {
     /// grid (nearest line, never before beat 0); one undo step. False when
     /// nothing is selected or all are on the grid already.
     pub(crate) fn quantize_selected_clips_start(&mut self) -> bool {
-        if self.refuse_selection_edit() {
-            return false;
-        }
         let grid = self.snap_grid();
         let moves: Vec<(LaneOwner, SelectedClipInstance, f32)> = self
-            .selection_members()
+            .editable(self.selection_members())
             .into_iter()
             .filter_map(|(owner, sel, placement)| {
                 let snapped = crate::span_edit::snap(placement.start_beat, grid, true).max(0.0);
@@ -1864,10 +1856,7 @@ impl SlimphonicApp {
     /// snap; all-or-nothing, so none passes beat 0; one undo step. False
     /// when nothing is selected or the move does not fit.
     pub(crate) fn nudge_selected_clips(&mut self, delta: f32) -> bool {
-        if self.refuse_selection_edit() {
-            return false;
-        }
-        let members = self.selection_members();
+        let members = self.editable(self.selection_members());
         if members.is_empty() || members.iter().any(|(_, _, p)| p.start_beat + delta < -1e-4) {
             return false;
         }

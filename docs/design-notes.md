@@ -4223,8 +4223,8 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   `add_section_over`, `remove_section` and `edit_section`, and in `add_row_clip`;
   `apply_tempo_row_output` drops every editing `LaneAction` and a Browser drop when it is
   refused (clicks and opening an editor stay). `refuse_owner_edit` is the one gate by who holds
-  a placement (a Lane for a track, the Song for the tempo row); `refuse_selection_edit`, paste,
-  the set drag and the clip menu ask it. The swing knob and the declick checkbox sit in
+  a placement (a Lane for a track, the Song for the tempo row); `editable` (C8a), the set drag
+  and the clip menu ask it. The swing knob and the declick checkbox sit in
   `held_scope` and write nothing while held. An Ableton Link peer's tempo is only
   `tempo_row.external_bpm`, and MIDI clock follow writes a per-machine display value: neither
   edits the Song.
@@ -4267,3 +4267,20 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   skips a held target. `refuse_held_sample_move` serves both renames.
 - **Not yet:** undo and redo (D6); deleting a track and Bake (C9); automation playback (not an edit) and a
   plugin changing its own parameters with its window closed are left alone.
+
+### C8a: an action over several clips or tracks acts on the ones I may edit
+
+- **For:** with clips on three lanes selected and one lane held by another installation, Delete,
+  Cut, Ctrl+D, Join, Quantize, the arrow keys, a set drag, Ctrl+E and Paste act on the other two
+  and the Status bar says `Skipped <track> and <n> more: <holder's text>` ("the tempo row" for
+  its clips); renaming and colouring several tracks do the same. Nothing left to act on: no undo
+  step and the plain holder's text. A frozen lane among the members still refuses the whole
+  action. A skipped clip stays selected where the action keeps its members selected (Delete);
+  Cut copies only what it removes. A track armed before its Lane was held starts no take (said
+  once, through `takes_held_off`); a running take goes on.
+- **How:** `editable_of` (`app_freeze.rs`) is the one rule over items and their `LaneOwner`s;
+  `editable` (placements) and `editable_tracks` (a frozen track may still be renamed and
+  coloured) wrap it, `cut_clips` and paste call it directly. It does nothing while
+  `save.locks.others` is empty.
+- **Not yet:** group moves and cables stay refused whole (half a regroup is no result); deleting
+  tracks and library clips (C9).

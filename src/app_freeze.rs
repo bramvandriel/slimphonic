@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use crate::app_clips::SelectedMember;
 use crate::app_undo::{
     chain_fingerprint, hash_midi_clip, hash_plugin_state, placement_key, AutomatedCells,
 };
@@ -175,12 +176,70 @@ impl SlimphonicApp {
         held.is_some_and(|piece| self.refuse_if_held(piece))
     }
 
-    /// `refuse_owner_edit` for the owners the clip selection sits on.
-    pub(crate) fn refuse_selection_edit(&mut self) -> bool {
-        let owners: Vec<LaneOwner> = (self.clip_selection.iter())
-            .filter_map(|s| self.lane_owner_of(s))
+    /// The items of an action over several lanes that it may act on, `owner` saying whose lane
+    /// each sits on: those no other installation holds. A frozen lane among them refuses the
+    /// whole action when `frozen_refuses`. Some held: the rest stay and the Status bar says
+    /// `Skipped <first> and <n> more: <text>`; all held: none stay and it says the plain text.
+    pub(crate) fn editable_of<T>(
+        &mut self,
+        items: Vec<T>,
+        owner: impl Fn(&T) -> LaneOwner,
+        frozen_refuses: bool,
+    ) -> Vec<T> {
+        let owners: Vec<LaneOwner> = items.iter().map(owner).collect();
+        let frozen = |app: &mut Self, o: &LaneOwner| matches!(o, LaneOwner::Track(i) if app.refuse_if_frozen(*i));
+        if frozen_refuses && owners.iter().any(|o| frozen(self, o)) {
+            return Vec::new();
+        }
+        if self.save.locks.others.is_empty() {
+            return items;
+        }
+        let refusals: Vec<Option<String>> = (owners.iter())
+            .map(|o| match o {
+                LaneOwner::Track(i) => (self.tracks.get(*i)).map(|t| PieceName::Lane(t.id)),
+                LaneOwner::TempoRow => Some(PieceName::Song),
+                LaneOwner::MidiLane { .. } => None,
+            })
+            .map(|piece| self.edit_refusal(piece?))
             .collect();
-        owners.iter().any(|o| self.refuse_owner_edit(o))
+        let mut skipped: Vec<LaneOwner> = Vec::new();
+        for (o, refusal) in owners.iter().zip(&refusals) {
+            if refusal.is_some() && !skipped.contains(o) {
+                skipped.push(*o);
+            }
+        }
+        let Some(first) = skipped.first() else {
+            return items;
+        };
+        let text = refusals
+            .iter()
+            .flatten()
+            .next()
+            .cloned()
+            .unwrap_or_default();
+        let name = match first {
+            LaneOwner::Track(i) => self.tracks[*i].name.clone(),
+            _ => "the tempo row".to_string(),
+        };
+        let line = match (refusals.iter().all(Option::is_some), skipped.len()) {
+            (true, _) => text,
+            (false, 1) => format!("Skipped {name}: {text}"),
+            (false, n) => format!("Skipped {name} and {} more: {text}", n - 1),
+        };
+        self.status.warn(line);
+        let free = items.into_iter().zip(refusals);
+        free.filter_map(|(item, refusal)| refusal.is_none().then_some(item))
+            .collect()
+    }
+
+    /// `editable_of` for the selected placements.
+    pub(crate) fn editable(&mut self, members: Vec<SelectedMember>) -> Vec<SelectedMember> {
+        self.editable_of(members, |m| m.0, true)
+    }
+
+    /// `editable_of` for track indices: a frozen track may still be renamed and coloured.
+    pub(crate) fn editable_tracks(&mut self, targets: Vec<usize>) -> Vec<usize> {
+        self.editable_of(targets, |&i| LaneOwner::Track(i), false)
     }
 }
 

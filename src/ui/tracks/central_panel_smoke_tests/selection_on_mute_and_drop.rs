@@ -172,3 +172,32 @@ fn a_mute_applied_to_a_sound_another_holds_is_refused_with_the_holders_name() {
     mute(&mut app);
     assert!(app.tracks[0].muted);
 }
+
+#[test]
+fn a_rename_and_a_colour_over_two_tracks_skip_the_one_another_holds() {
+    let (mut app, ctx, _) = buses(2);
+    let ids = app.track_order();
+    app.click_track(0, ClickMods::Plain);
+    app.click_track(1, ClickMods::Toggle);
+    let name = app.tracks[0].name.clone();
+    let piece = crate::project::pieces::PieceName::Lane(ids[0]);
+    app.save.locks.others.insert(piece, "studio-pc".into());
+    let skipped = format!("Skipped {name}: studio-pc holds this track's Lane");
+
+    let targets = app.menu_targets(0);
+    app.rename_tracks(&targets, "Drums");
+    assert_eq!(app.tracks[0].name, name);
+    assert_eq!(app.tracks[1].name, "Drums", "unique over the renamed alone");
+    assert_eq!(app.status.text(), Some(&*skipped));
+
+    let pick = crate::ui::tracks::ColorPick::Set(egui::Color32::RED);
+    let actions = TracksPaneActions {
+        set_track_color: Some((0, pick)),
+        ..Default::default()
+    };
+    app.status.clear();
+    app.apply_tracks_pane_actions(actions, &ctx, view_of(&app), None, false);
+    let colours = [app.tracks[0].color_override, app.tracks[1].color_override];
+    assert_eq!(colours, [None, Some(egui::Color32::RED)]);
+    assert_eq!(app.status.text(), Some(&*skipped));
+}

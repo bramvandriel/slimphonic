@@ -1322,6 +1322,13 @@ impl SlimphonicApp {
             self.status.warn("Recording is off while JACK freewheels.");
             return;
         }
+        // Armed before its Lane was held: held off like a failed take, so the text is said
+        // once, not every frame.
+        if self.refuse_if_lane_held(track_idx) {
+            let id = self.tracks.get(track_idx).map(|t| t.id);
+            self.takes.takes_held_off.extend(id);
+            return;
+        }
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
@@ -3342,6 +3349,36 @@ pub(crate) mod take_tests {
                 .join(temporary.file_name().unwrap())
                 .exists());
             app.remove_session_marker();
+        });
+    }
+
+    #[test]
+    fn a_track_armed_before_its_lane_was_held_starts_no_take_and_a_running_take_goes_on() {
+        crate::settings::with_temp_config_home(|| {
+            let hold = |app: &mut SlimphonicApp, idx: usize| {
+                let lane = crate::project::pieces::PieceName::Lane(app.tracks[idx].id);
+                app.save.locks.others.insert(lane, "studio-pc".into());
+                app.edit_refusal(lane)
+            };
+            let (mut app, idx) = app_with_armed_track("held_lane");
+            app.tracks[idx].track.set_input(Some(FakeCapture::new()));
+            let refusal = hold(&mut app, idx);
+            app.playing = true;
+            app.update_recording();
+            assert!(app.takes.active_takes.is_empty());
+            assert_eq!(app.status.text(), refusal.as_deref());
+            app.status.clear();
+            app.update_recording();
+            assert_eq!(app.status.text(), None, "said once, not every frame");
+
+            let (mut app, idx) = app_with_armed_track("held_lane_running");
+            record_a_short_take(&mut app, idx);
+            hold(&mut app, idx);
+            app.update_recording();
+            assert_eq!(app.takes.active_takes.len(), 1, "the running take goes on");
+            app.takes.active_takes.clear();
+            app.remove_session_marker();
+            app.discard_unsaved_home();
         });
     }
 
