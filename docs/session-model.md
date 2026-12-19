@@ -38,7 +38,7 @@ Paths are relative to `src/`.
 | `app_state/routing_tests.rs` | Test-only: the published graph equals the stored routes of a healthy song, one resolve per change of inputs, an in-memory loop is cut before publishing, undo brings the view back. |
 | `app_state/renames.rs` | `Renames`: the in-place rename boxes (track, library MIDI clip, Automation row, clip popup and its anchor, sample file, sample library). |
 | `app_state/busy.rs` | `Busy`, `BusyJob`, `AfterSave`: the busy job slot, one queue of the operations that block the GUI thread, plus the end-of-pass hook that puts the busy cursor on every viewport while one waits; `app_busy.rs` runs them. |
-| `app_state/dialogs.rs` | `Dialogs`: the open popups and dialogs (Audio, Controls, shortcuts, MIDI devices, Links, quit, New, open failure), the feedback and delete confirmations and the Tracks pane's clip and lane menus. |
+| `app_state/dialogs.rs` | `Dialogs`: the open popups and dialogs (Audio, Control scheme, shortcuts, MIDI devices, Links, quit, New, open failure), the feedback and delete confirmations and the Tracks pane's clip and lane menus. |
 | `app_state/editor_focus.rs` | `EditorFocus`: the editor window `open_editor` last opened and until when `send_editor_focus` keeps asking for its focus (one retry for every editor kind). |
 | `app_state/editor_pins.rs` | `EditorPins`: the instrument and effect windows the user pinned open (runtime only), and the pins an Export or Freeze parked; `SlimphonicApp::editor_may_close` reads it. |
 | `app_state/status_line.rs` | `StatusLine`, `Notice`, `Severity`: the Status bar's one notice (`SlimphonicApp::status`); `info`/`warn`/`error` post it stamped with the frame's `ui_time` (`tick`), an Info goes after `INFO_SECS` (fading over its last `FADE_SECS`), a Warn or Error stays until replaced or clicked away. |
@@ -75,7 +75,7 @@ Paths are relative to `src/`.
 | `app_clip_audio.rs` | The clip player's feed: worker decodes into `decoded_audio::DecodedAudioCache`, and each frame one `ClipSchedule` per Sample or Recording track from `clip_mix`, published to the engine. A track keeps a key (`clip_schedule_key`) of everything its schedule is built from; an unchanged key skips the build, so a new input to the build joins the key, with a republish test in the file. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport; `clip_alone_notes`, the one builder of a clip's notes played alone (expanded, performed, swung), which clip play shares; `start_placement_preview` plays one placement's song notes once on its own track (Listen). |
 | `app_clip_play.rs` | Clip play (`ClipPlay`): Space in a piano roll loops the clip's play range. |
-| `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection, the set edits and the clip clipboard. Ctrl+J (`consolidate_selected_clips`): per track, the selected MIDI clips (two or more) become one new plain clip over their span, the notes as played (performance applied, trim and loop expanded, song positions), its length pinned to the span, the old placements removed (their library clips stay), the new ones selected, one undo step; the notes go through `new_plain_clip` (`app_midi.rs`), which Print shares (neutral performance with the seed kept, no loop, no generator); sample clips are not joined yet. |
+| `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection, the set edits and the clip clipboard. Ctrl+J (`consolidate_selected_clips`): per track, the selected clips (two or more) become one new clip over their span, gaps kept: sample clips as one file the clip player renders (`consolidate_sample_instances`), MIDI clips as a plain clip, the notes as played (performance applied, trim and loop expanded, song positions), its length pinned to the span, the old placements removed (their library clips stay), the new ones selected, one undo step; the notes go through `new_plain_clip` (`app_midi.rs`), which Print shares (neutral performance with the seed kept, no loop, no generator). |
 | `app_eraser.rs` | The right-drag eraser (`controls::current().eraser`): the sweep's stroke per frame, the hits the panes report folded into one undo step, the Status bar count on release. |
 | `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
 | `export_pipeline/tests.rs` | Test-only: the export post stage, the temporary float master turned into the chosen files. |
@@ -1738,7 +1738,7 @@ instead of a grid step.
 
 Everything a pane decides asks the scheme, never a modifier directly:
 `controls::current()` (a static `RwLock`, read like the palette, set at
-start-up from `settings::load_controls` and by the Controls dialog, which
+start-up from `settings::load_controls` and by the Control scheme dialog, which
 also saves) with `snap`, `fine`, `copy_drag`, `click_mods` (`ClickMods`:
 Shift alone ranges unless Shift is taken by selecting or renaming, then
 Ctrl+Shift ranges), `box_adds`, `rmb_on_item`, `eraser`, `rename_click` and
@@ -1758,7 +1758,7 @@ where right-click means the menu, a placed clip gets Open / Rename / Remove
 (`ui/tracks/actions.rs`), a note "Delete note", a knob its value box
 (Shift+right-click: its menu with type a value, reset, link to the last
 moved hardware knob), in every scheme. The dialog is
-`ui/controls_ui.rs`, the Controls button beside Audio in the Top menu.
+`ui/controls_ui.rs`, Settings > Control scheme in the Top menu.
 Shortcuts are rows of one table, `actions::ROWS` (an `Action`, its settings id, F1 group, the
 `keys.*` text of its name, default chords such as `"Ctrl+Shift+S"`: "Ctrl" is egui's
 `command`, the modifiers match exactly). `settings.json`'s `"shortcuts": {"save": ["Ctrl+B"]}`

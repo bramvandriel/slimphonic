@@ -1,5 +1,5 @@
-//! The Controls dialog (`plans/20261019.ControlSchemes.md`, C5): the
-//! "Controls" button beside "Audio" in the Top menu opens the preset row and
+//! The Control scheme dialog (`plans/20261019.ControlSchemes.md`, C5):
+//! Settings > Control scheme in the Top menu opens the preset row and
 //! the six choices, in the user's order. Every pick goes through the
 //! model's setters (`controls.rs`), which keep the rules (precision and copy
 //! differ, Shift+click never both renames and toggles, Alt stays off the
@@ -28,32 +28,19 @@ const ALT_WORKS_LABEL: &str = "Alt with the mouse works on this desktop";
 const DIALOG_WIDTH: f32 = 540.0;
 
 impl SlimphonicApp {
-    /// The "Controls" button and its dialog; a change is installed as the
-    /// current scheme and saved at once.
-    pub(crate) fn draw_controls_button(&mut self, ui: &mut egui::Ui) {
-        let width = super::top_bar::top_menu_button_width(ui);
-        let button = crate::ui::widgets::pill(
-            ui,
-            "Controls",
-            Some(width),
-            false,
-            crate::theme::palette().daw_accent,
-            true,
-        )
-        .on_hover_text(texts::text("controls.button"));
-        if button.clicked() {
-            self.dialogs.controls_popup_open = !self.dialogs.controls_popup_open;
-        }
-        let mut open = self.dialogs.controls_popup_open;
+    /// The dialog while it is open, under `anchor` (a click there closes it); a change is
+    /// installed as the current scheme and saved at once.
+    pub(crate) fn draw_control_scheme_dialog(&mut self, ui: &egui::Ui, anchor: &egui::Response) {
+        let mut open = self.dialogs.controls_popup_open && !anchor.clicked();
         let id = egui::Id::new(CONTROLS_POPUP);
         let mut failed = None;
-        dialog_popup_with(ui, id, &mut open, &button, DIALOG_WIDTH, |ui| {
+        dialog_popup_with(ui, id, &mut open, anchor, DIALOG_WIDTH, |ui| {
             // The plain theme, not the popup's menu look: pills and labels,
             // not menu entries.
             *ui.style_mut() = (*ui.ctx().global_style()).clone();
             ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                 ui.set_min_width(DIALOG_WIDTH);
-                popup_title(ui, "Controls");
+                popup_title(ui, "Control scheme");
                 let mut scheme = controls::current();
                 if draw_controls_dialog(ui, &mut scheme) {
                     controls::set_current(scheme);
@@ -488,17 +475,45 @@ mod tests {
         );
     }
 
-    /// The Top menu's Controls button opens the dialog, sized for its rows.
+    /// Settings > Control scheme opens the dialog, sized for its rows, and it stays open.
     #[test]
-    fn the_controls_dialog_opens_from_the_top_menu() {
+    fn the_control_scheme_dialog_opens_from_the_settings_menu() {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-        app.dialogs.controls_popup_open = true;
-        for _ in 0..3 {
-            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-                app.draw_top_bar(ui)
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_top_bar(ui))
+        };
+        for label in ["Settings", "Control scheme…"] {
+            frame(Vec::new());
+            let drawn = frame(Vec::new());
+            let at = drawn.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                }
+                _ => None,
             });
+            let pos = at.unwrap_or_else(|| panic!("{label} is drawn"));
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(vec![button(false)]);
         }
+        for _ in 0..3 {
+            frame(Vec::new());
+        }
+        assert!(app.dialogs.controls_popup_open);
         let rect = ctx
             .memory(|m| m.area_rect(egui::Id::new(CONTROLS_POPUP)))
             .expect("the dialog drew");

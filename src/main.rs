@@ -1763,7 +1763,7 @@ impl SlimphonicApp {
     ) -> Self {
         let keyboard_octave_and_spelling = settings::load_keyboard_layout();
         // The control scheme is read everywhere through `controls::current()`;
-        // installed once here, then by the Controls dialog on each change.
+        // installed once here, then by the Control scheme dialog on each change.
         controls::set_current(settings::load_controls());
         actions::install(&ctx, settings::load_keymap());
         let midi = midi::MidiManager::new(ctx.clone());

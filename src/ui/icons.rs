@@ -53,7 +53,7 @@ pub(crate) const SNOWFLAKE: &str = "❄";
 pub(crate) const MIDI_FILE: &str = "♫";
 /// A track being reordered: its drag ghost.
 pub(crate) const REORDER: &str = "↕";
-/// "Leads to": a MIDI device's claims in the Controls dialog, the stretch readout's tempo change,
+/// "Leads to": a MIDI device's claims in the Control scheme dialog, the stretch readout's tempo change,
 /// the Triadic Synth's Mod and LFO -> Osc headings.
 pub(crate) const LEADS_TO: &str = "→";
 /// "Comes from": a MIDI take track's header names the port it records.

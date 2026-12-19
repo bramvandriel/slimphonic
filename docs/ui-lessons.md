@@ -504,7 +504,7 @@ extract, don't reimplement":
   (`widgets::step_row`, the Schrittmacher and the Groovebox): Shift + drag is a step's
   pitch (up/down) or pan (left/right), Shift + click resets both, whatever the scheme's
   modifiers mean elsewhere, because a step has no fine mode, copy or selection for them to
-  mean. The Controls dialog's `describe` does not cover them; the Groovebox's F1 list
+  mean. The Control scheme dialog's `describe` does not cover them; the Groovebox's F1 list
   names them as fixed.
 - **Every audio-frequency knob uses `KnobFormat::Frequency`**, never
   `Raw { suffix: " Hz" }`: equal rotation per octave (20 Hz..20 kHz is

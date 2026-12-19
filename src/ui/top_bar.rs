@@ -263,13 +263,32 @@ fn workers_text(real_time: usize, wanted: usize) -> (String, bool) {
     )
 }
 
-/// One width for the Top menu's dialog buttons (Audio, Controls, MIDI, Links): the widest of
+/// One width for the Top menu's dialog buttons (Audio, MIDI, Links): the widest of
 /// their labels, so they line up and the MIDI button's note readout never shifts the row.
 pub(crate) fn top_menu_button_width(ui: &egui::Ui) -> f32 {
-    ["Audio", "Controls", "MIDI", "Links"]
+    // The second is the shortest readout worth showing in the MIDI button ("<device> <note>").
+    ["Audio", "Device C4", "Links"]
         .iter()
         .map(|label| crate::ui::widgets::pill_width(ui, label))
         .fold(0.0, f32::max)
+}
+
+/// A Top menu dropdown: a click on `button` opens and closes it, a click on an entry closes it.
+fn dropdown_menu(
+    ui: &mut egui::Ui,
+    id: &str,
+    button: &egui::Response,
+    entries: impl FnOnce(&mut egui::Ui),
+) {
+    let id = ui.make_persistent_id(id);
+    if button.clicked() {
+        egui::Popup::toggle_id(ui.ctx(), id);
+    }
+    crate::ui::widgets::popup_below(id, button, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        crate::ui::widgets::apply_menu_style(ui.style_mut());
+        ui.set_min_width(180.0);
+        entries(ui);
+    });
 }
 
 impl SlimphonicApp {
@@ -293,6 +312,7 @@ impl SlimphonicApp {
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     self.draw_file_menu(ui);
+                    self.draw_settings_menu(ui);
 
                     ui.separator();
 
@@ -467,7 +487,6 @@ impl SlimphonicApp {
                     ui.separator();
 
                     self.draw_audio_settings_button(ui);
-                    self.draw_controls_button(ui);
 
                     ui.separator();
 
@@ -732,20 +751,25 @@ impl SlimphonicApp {
     /// the "Recent" list. Open and Save As use `FolderPicker`.
     fn draw_file_menu(&mut self, ui: &mut egui::Ui) {
         let button = crate::ui::widgets::pill_button(ui, "File");
-        let id = ui.make_persistent_id("file_menu_popup");
-        if button.clicked() {
-            egui::Popup::toggle_id(ui.ctx(), id);
-        }
-        crate::ui::widgets::popup_below(
-            id,
-            &button,
-            egui::PopupCloseBehavior::CloseOnClick,
-            |ui| {
-                crate::ui::widgets::apply_menu_style(ui.style_mut());
-                ui.set_min_width(180.0);
-                self.file_menu_entries(ui);
-            },
-        );
+        dropdown_menu(ui, "file_menu_popup", &button, |ui| {
+            self.file_menu_entries(ui)
+        });
+    }
+
+    /// The "Settings" dropdown and the dialogs its entries open.
+    fn draw_settings_menu(&mut self, ui: &mut egui::Ui) {
+        let button = crate::ui::widgets::pill_button(ui, "Settings");
+        dropdown_menu(ui, "settings_menu_popup", &button, |ui| {
+            // not a pill: menu entry
+            let scheme = ui.button("Control scheme…");
+            if scheme
+                .on_hover_text(texts::text("controls.button"))
+                .clicked()
+            {
+                self.dialogs.controls_popup_open = true;
+            }
+        });
+        self.draw_control_scheme_dialog(ui, &button);
     }
 
     /// File > Save As…, greyed with the reason on hover while a take records.

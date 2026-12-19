@@ -53,7 +53,7 @@ pub struct GhostClip {
 
 /// The piano-roll F1 rows no action covers, after each group's actions (`actions::ROLL`), for the
 /// F1 help window and `help/PianoRollShortcuts.md` (kept in sync by hand). A key in braces
-/// follows the control scheme (`shortcut_keys`): the Controls dialog's
+/// follows the control scheme (`shortcut_keys`): the Control scheme dialog's
 /// words, not a fixed binding.
 pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (

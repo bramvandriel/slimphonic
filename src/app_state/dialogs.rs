@@ -34,7 +34,7 @@ pub(crate) struct Dialogs {
     /// The output hardware line of that popup, read when it opens and after a reconnect or a
     /// backend change (`None`: read it next frame).
     pub(crate) audio_output_text: Option<String>,
-    /// The Controls dialog (`ui/controls_ui.rs`).
+    /// The Control scheme dialog (`ui/controls_ui.rs`).
     pub(crate) controls_popup_open: bool,
     /// The main window's F1 shortcuts list (`app_keys.rs`).
     pub(crate) show_shortcuts_help: bool,
