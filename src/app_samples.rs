@@ -887,7 +887,6 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(idx) else {
             return false;
         };
-        let track_id = track.id;
         if track.kind != TrackKind::Instrument {
             self.status.warn(match track.kind {
                 TrackKind::Bus => format!("{} is a bus — it has no instrument to load a sample into.", track.name),
@@ -899,8 +898,9 @@ impl SlimphonicApp {
             });
             return false;
         }
-        // The load names the track after the sample: nothing is decoded for a held one.
-        if self.refuse_instrument_swap(track_id) {
+        // The load names the track after the sample. A held Sound has no open window to load
+        // through.
+        if self.refuse_if_lane_held(idx) {
             return false;
         }
 

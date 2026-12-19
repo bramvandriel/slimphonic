@@ -3090,13 +3090,8 @@ impl SlimphonicApp {
         let clips = (self.sample_library.iter())
             .filter(|c| moves(&c.path))
             .map(|c| project::pieces::PieceName::Clip(c.id));
-        match sounds
-            .chain(clips)
-            .find_map(|piece| self.edit_refusal(piece))
-        {
-            Some(text) => Err(text),
-            None => Ok(()),
-        }
+        let refusal = sounds.chain(clips).find_map(|p| self.edit_refusal(p));
+        refusal.map_or(Ok(()), Err)
     }
 
     /// Renames a sample file in place to `desired` (extension included),

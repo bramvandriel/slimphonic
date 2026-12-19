@@ -2461,8 +2461,9 @@ carries one of them), the Add paths, a Browser effect dropped on a track row and
 of or into the chain (`refuse_effect_edit`); a held Master greys its two knobs and its chain the
 same way (`EffectChainId::piece`: a track's audio and MIDI chains are its Sound). A held Sound's or
 Master's plugin window does not open and an open one closes, and a linked knob, a sample load, a new
-sidechain route from it and a sample rename on disk leave it alone (C7). The Song and Clip texts exist, their gates come with C6c; cables, the
-instrument swap and group moves with C6b2.
+sidechain route from it and a sample rename on disk leave it alone (C7). The Song's settings, a Clip's
+content, cables, the instrument swap and group moves are refused the same way
+(`docs/design-notes.md`, "C6b2" to "C7").
 
 ### What a crash loses
 

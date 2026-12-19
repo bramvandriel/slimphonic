@@ -253,7 +253,6 @@ impl SlimphonicApp {
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
         let devices = self.midi.devices();
         let mut moved: Vec<(ParameterId, EffectControl, f32, f32)> = Vec::new();
-        let mut refusal = None;
         for link in &self.links {
             if !link.active
                 || (link.channel, link.cc) != (event.channel, event.cc)
@@ -263,8 +262,8 @@ impl SlimphonicApp {
             }
             // A piece another installation holds does not move.
             let ParameterId::PluginParam(owner, _) = link.target;
-            if let Some(text) = self.edit_refusal(owner.piece()) {
-                refusal = Some(text);
+            if let Some(text) = self.save.locks.edit_refusal(owner.piece()) {
+                self.status.warn(text);
                 continue;
             }
             let Some(ctl) = parameters::control_of(&self.tracks, master, link.target) else {
@@ -284,9 +283,6 @@ impl SlimphonicApp {
             };
             let before = percent_of(&ctl);
             moved.push((link.target, ctl, before, percent));
-        }
-        if let Some(text) = refusal {
-            self.status.warn(text);
         }
         let taking = self.recording && self.playing;
         if taking {

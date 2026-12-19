@@ -4254,17 +4254,16 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 - **For:** the plugin window of a held Sound (its instrument, a track effect) or of a held
   Master effect does not open (the holder's text in the Status bar), and an open one closes
   when the piece becomes held, pinned too; with the window shut, panels, presets, the Groovebox,
-  window file drops and a plugin's own GUI cannot write. Four writers that need no window are
-  refused as well: a linked hardware knob (nothing moves, no undo step, no take), a sample
-  loaded onto a Sampler track (it renames the track), a new sidechain or MIDI pick that would
-  add a route from a held source, and the rename of a sample file or folder a held Sound or
+  window file drops and a plugin's own GUI cannot write. Four more writers are refused: a
+  linked hardware knob (nothing moves, no undo step, no take), a sample loaded into a Sampler
+  whose Lane is held (it renames the track), a new sidechain or MIDI pick in another track's
+  effect window that would add a route from a held source, and the rename of a sample file or folder a held Sound or
   Clip points at (before the file moves). A Bus window and the online libraries are never
   closed by a hold.
 - **How:** `editor_piece` also answers an instrument window (the Sound) and an effect window
   (the Sound of the track holding the slot, or the Master); `close_window` is the one place a
   window closes, for `close_editors_except` and `close_held_editors`, which now says why through
   `refuse_if_held`. `ParameterOwner::piece` maps a parameter to its piece; `apply_linked_cc`
-  skips a held target. `refuse_instrument_swap` (Sound and Lane) serves `change_instrument_busy`
-  and `load_wav_as_sampler`; `refuse_held_sample_move` serves both renames.
-- **Not yet:** undo and redo (D6); deleting a track (C9); automation playback (not an edit) and a
+  skips a held target. `refuse_held_sample_move` serves both renames.
+- **Not yet:** undo and redo (D6); deleting a track and Bake (C9); automation playback (not an edit) and a
   plugin changing its own parameters with its window closed are left alone.

@@ -1048,12 +1048,7 @@ impl SlimphonicApp {
             EditorWindow::Instrument(id) => return Some(PieceName::Sound(id)),
             EditorWindow::Effect(id) => {
                 let track = (self.tracks.iter()).find(|t| t.track.find_effect_slot(id).is_some());
-                return match track {
-                    Some(t) => Some(PieceName::Sound(t.id)),
-                    None => (self.audio.as_ref())
-                        .is_some_and(|a| a.master_effects.find(id).is_some())
-                        .then_some(PieceName::Master),
-                };
+                return Some(track.map_or(PieceName::Master, |t| PieceName::Sound(t.id)));
             }
             EditorWindow::PianoRoll(id) => crate::ClipRef::Midi(id),
             EditorWindow::Automation(id) => crate::ClipRef::Automation(id),

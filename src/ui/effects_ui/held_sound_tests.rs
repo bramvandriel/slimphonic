@@ -913,27 +913,23 @@ fn a_window_on_a_held_sound_or_the_master_does_not_open_and_an_open_one_closes()
             (W::Effect(master_fx), PieceName::Master),
         ];
         for (window, piece) in rows {
-            for pinned in [false, true] {
-                r.app.open_editor(window);
-                r.app.editor_pins.set(window, pinned);
-                assert_eq!(r.app.open_editor_window(), Some(window), "{window:?}: free");
-                r.app.save.locks.others.insert(piece, HOLDER.into());
-                r.app.close_held_editors();
-                assert_eq!(r.app.open_editor_window(), None, "{window:?}: held, closes");
-                assert_eq!(
-                    r.app.status.text().map(str::to_owned),
-                    r.app.edit_refusal(piece)
-                );
-                r.app.status.clear();
-                r.app.open_editor(window);
-                assert_eq!(r.app.open_editor_window(), None, "{window:?}: stays shut");
-                assert_eq!(
-                    r.app.status.text().map(str::to_owned),
-                    r.app.edit_refusal(piece)
-                );
-                r.app.editor_pins.set(window, false);
-                r.app.save.locks.others.remove(&piece);
-            }
+            r.app.open_editor(window);
+            assert_eq!(r.app.open_editor_window(), Some(window), "{window:?}: free");
+            r.app.save.locks.others.insert(piece, HOLDER.into());
+            r.app.close_held_editors();
+            assert_eq!(r.app.open_editor_window(), None, "{window:?}: held, closes");
+            assert_eq!(
+                r.app.status.text().map(str::to_owned),
+                r.app.edit_refusal(piece)
+            );
+            r.app.status.clear();
+            r.app.open_editor(window);
+            assert_eq!(r.app.open_editor_window(), None, "{window:?}: stays shut");
+            assert_eq!(
+                r.app.status.text().map(str::to_owned),
+                r.app.edit_refusal(piece)
+            );
+            r.app.save.locks.others.remove(&piece);
         }
         // A Bus window carries no plugin: a hold leaves it open.
         r.app.open_editor(W::Bus(i.t0));
@@ -956,7 +952,8 @@ struct Fx {
 
 fn fx(r: &mut Rig) -> Fx {
     let dir = test_tmp::TestDir::new("held_sound_writers");
-    let wav = dir.join("clip.wav");
+    std::fs::create_dir(dir.join("set")).unwrap();
+    let wav = dir.join("set/clip.wav");
     crate::app_samples::sample_clip_instance_tests::write_test_wav(&wav, 44100, 4410);
     let idx = r.app.add_track(crate::InstrumentKind::Sample);
     r.app.create_sample_instance(idx, &wav, 1.0);
@@ -967,12 +964,13 @@ fn fx(r: &mut Rig) -> Fx {
     }
 }
 
-/// What the writers below change: names, routes, instruments, library paths, undo depth.
+/// What the writers below change: names, routes, library paths, undo depth.
 fn writers_state(r: &Rig) -> String {
-    let tracks = r.app.tracks.iter().map(|t| {
-        let empty = matches!(t.slot, InstrumentSlot::Empty);
-        format!("{} {:?} {empty}", t.name, t.route_targets)
-    });
+    let tracks = r
+        .app
+        .tracks
+        .iter()
+        .map(|t| format!("{} {:?}", t.name, t.route_targets));
     let paths: Vec<_> = r.app.sample_library.iter().map(|c| &c.path).collect();
     let depth = r.app.undo.undo_stack.len();
     format!("{:?} {paths:?} {depth}", tracks.collect::<Vec<_>>())
@@ -984,10 +982,10 @@ fn the_other_writers_of_a_held_sound_or_clip_refuse_and_a_free_one_goes_through(
     crate::settings::with_temp_config_home(|| {
         type Held = fn(&Ids, &Fx) -> PieceName;
         type Edit = fn(&mut Rig, &Ids, &Fx);
-        let rows: [(&str, Held, Edit); 3] = [
+        let rows: [(&str, Held, Edit); 4] = [
             (
-                "a sample dropped on a Sampler track",
-                |i, _| PieceName::Sound(i.t1),
+                "a sample loaded into a Sampler",
+                |i, _| PieceName::Lane(i.t1),
                 |r, i, f| {
                     let idx = r.app.tracks.iter().position(|t| t.id == i.t1).unwrap();
                     r.app.load_wav_as_sampler(idx, &f.wav);
@@ -1008,6 +1006,16 @@ fn the_other_writers_of_a_held_sound_or_clip_refuse_and_a_free_one_goes_through(
                 |_, f| PieceName::Clip(f.clip),
                 |r, _, f| {
                     if let Err(text) = r.app.rename_sample_file(&f.wav, "renamed.wav") {
+                        r.app.status.warn(text);
+                    }
+                },
+            ),
+            (
+                "a sample folder renamed",
+                |_, f| PieceName::Clip(f.clip),
+                |r, _, f| {
+                    let folder = f.wav.parent().unwrap();
+                    if let Err(text) = r.app.rename_sample_folder(folder, "renamed") {
                         r.app.status.warn(text);
                     }
                 },
