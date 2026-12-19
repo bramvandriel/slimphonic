@@ -290,7 +290,8 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   ritual-clean by cherry-pick onto `master`, pushes and reports; asks first
   only for anything risky (a schema change, a plugin-swap lock window, a
   deleted feature). Never checkout or switch branches in the main checkout;
-  never merge over the user's uncommitted edits. Subagents never merge or
+  never merge over the user's uncommitted edits, and never merge or run the
+  smoke while his app runs (`pgrep -x slimphonic`). Subagents never merge or
   push. The full procedure, the brief template and the cleanup:
   `.claude/skills/subagents-manager/SKILL.md`.
 - **The DAW look:** every button, toggle, dropdown and field is ours, never a stock egui
@@ -325,6 +326,12 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   - When you do not know, say that. Never agree to fill the gap.
   - Disagreement is one short paragraph with the evidence, then his call. Once he has decided
     with the facts in front of him, build it without reopening it.
+- **A pinned value that moves is not re-pinned by whoever moved it** (Bram, 2026-12-13): a golden
+  hash, a bit-identity or level figure. The implementer stops and reports; a fresh reader verifies
+  the cause; then the new value is pinned.
+- **No machine-specific solutions** (Bram, 2026-12): a fix holds for any Linux machine, never for
+  this laptop's GPU, sound card or power profile. Claude installs nothing on his machine: it names
+  the package.
 - **Tests stay lean** (the six rules in `.claude/agents/implementer.md`, "Tests"; the review that
   set them: `docs/design-notes.md`, "Test review"). One rule, one test, as a table over the items;
   shared helpers (`test_tmp::TestDir`, `headless_frame`, `panel_probe`, `clap_test_host`,

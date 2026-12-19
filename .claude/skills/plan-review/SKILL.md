@@ -201,5 +201,13 @@ came from:
 - Unit size and order: question 2.
 - Measure the cause first: question 4 (RenderAhead).
 - Undo, save and reopen: question 2's edge cases.
+- Old code named: a plan that reworks a feature lists the previous shape's functions, fields,
+  texts and tests it removes, with the unit that removes them (Bram, 2026-12-15, the layers
+  plan; question 1).
+- Every key and hash sees the new field: a saved field that changes the sound must be read by
+  whatever decides a re-render (`clip_schedule_key`, `hash_track_content`); the layers plan's
+  `plays` flag was in neither (question 1, a Blocker).
+- Trace the input path: a plan filtered a hit test the clicks never reached, and hooked a
+  gesture after the tool that consumed the press (the fact stamp's "not checked" list).
 - Patchwork plans: section 3, step 6. The Sampler plan grew to 8,700 words with
   superseded sections.

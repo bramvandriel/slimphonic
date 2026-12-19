@@ -65,6 +65,11 @@ turn it into one clean commit, cheaply.
   which fence you crossed and why. Over budget with the simple code is a report line, not a
   reason to bend the code; stop without committing only when you are past the budget by half
   or the simple way changes behaviour the brief did not ask for.
+- Count `git diff --numstat` against the brief's stop lines BEFORE you commit, production and
+  tests apart.
+- A pinned value that moves (a golden hash, a bit-identity or level figure in a test): do not
+  re-pin it. Stop without committing and report the old value, the new one and what you think
+  moved it; an independent reader verifies the cause first.
 - Rules that bite everywhere, whatever the area: never call `ctx.*` or `ui.*` inside an
   egui `ctx.memory_mut`/`memory`/`input` closure (a deadlock, seen live); the real-time
   rules in `src/audio/CLAUDE.md` apply to any code the audio thread runs; never `cp`

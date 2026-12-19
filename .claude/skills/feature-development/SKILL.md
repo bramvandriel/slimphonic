@@ -208,7 +208,9 @@ changed sections.
 Plan-review step 7 says how to ask. Beyond it: record the answers to the letter; a decision
 that changes a rule changes the rule's text. And show him the shape early: the first
 visible unit merged before the rest. His reaction to something he can see is worth more than
-a question.
+a question. When he says he wants to test before iterating, stop designing: the layers' row
+order (rows per sample) came from a week of his use, not from the plan. "Advise, do not build"
+means exactly that: investigate, give options with costs and a recommendation, and wait.
 
 **The panel's sketch goes into a reply before its unit is briefed** (section 3's hypothesis:
 the panes, what sits in each, the control type per parameter). It is not a question and the

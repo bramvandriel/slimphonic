@@ -15,6 +15,8 @@ and reports. Agents never merge or push.
   Delegation roughly doubles the spend on such a fix: a brief, a wait, a review, a merge.
 - **Delegate** when the work is long, when several units are independent, or when the
   value is a fresh pair of eyes (a review).
+- **Models** (Bram, 2026-12-12): explorers and mechanical units (moves, renames, registrations)
+  on Haiku, feature and DSP units on Sonnet, reviewers on Opus. Pass `model` when you spawn.
 - **One implementer at a time.** A second implementation agent may run only on files
   that cannot overlap (a data-only catalogue unit beside an app unit). Read-only
   explorers and reviewers may run in parallel with anything.
@@ -26,6 +28,15 @@ the test that proves the fix. If you cannot write those three things, you do not
 understand the task well enough to hand it off. When the owning file is unknown, spawn
 an `explorer` with one narrow question first; its answer becomes the brief. The
 implementer must never have to hunt.
+
+Two premises that were wrong in plans of 2026-12 and cost a review round each: check them
+before the brief, with an explorer when needed.
+
+- **Where the event arrives.** For a click, drag or drawing change, trace which function
+  actually sees the input before planning a filter there (a plan changed a hit test the clicks
+  never reached).
+- **"Only X changes."** A claim that an edit touches only some pieces is checked against the
+  code (a plain track reorder rekeys unmoved tracks' `order_keys`).
 
 ## 3. Set up the worktree yourself
 
@@ -41,7 +52,9 @@ ln -s <main>/plans .claude/worktrees/agent2/plans   # gitignored, never committe
 
 Give the agent `.claude/worktrees/agent2`, `CARGO_TARGET_DIR=~/.cache/slimphonic/agent2-target`,
 `CARGO_INCREMENTAL=1` and `CARGO_BUILD_JOBS=6` (all spelled out in the brief's command prefix),
-and say the target is shared: never clean it.
+and say the target is shared: never clean it. In your own shell, start every command with
+`cd <worktree> &&` and reach the main checkout with `git -C <main>`: a bare `cd` to the main
+checkout moves the session there.
 
 **Incremental compilation is ON for agents** (measured 2026-11-26, power-saver, one-line edit in
 `src/piano_roll/`, then `cargo test --no-run`): 27-32 s with `CARGO_INCREMENTAL=1` against 78-108 s
@@ -75,7 +88,12 @@ in this order, and keep the whole brief under about a page:
   not a wall: the implementer commits simple code up to half over it and stops beyond that. A unit that must
   come out smaller says so, with "stop when half the budget is spent and report what costs the
   lines".
-  Count 10 to 25 lines for each behaviour rule: your own estimate is usually low.
+  Count 10 to 25 lines for each behaviour rule, then add half (Bram, 2026-12-13): your own
+  estimate is usually low. Tests are where units overran in 2026-12: `rustfmt` roughly doubles a
+  frame test that builds pointer input. Give both numbers as explicit stop lines ("production
+  +70, stop at +105") and say "count `git diff --numstat` BEFORE committing".
+- **Pinned values**: when the change can move a golden hash or a bit-identity figure, the brief
+  says "STOP and report, do not re-pin"; the reviewer is asked for the cause (`CLAUDE.md`).
 - **Test home**: the test file to extend and the fixtures to use (`docs/recipes.md`).
 - **Guards you will hit**: the entries of `docs/guards.md` this change touches (new file
   Map row, process spawning, button audit ...).
@@ -115,7 +133,8 @@ positions. Units that only make sense together merge in one push.
 1. Read the diff with `git -C <worktree> show <hash>`, not the agent's summary. Scan
    any egui change for `ctx.`/`ui.` calls inside `memory_mut`/`memory`/`input`
    closures (a deadlock the tests cannot catch).
-2. `git status --short` on the main checkout: if the user's uncommitted edits overlap
+2. `pgrep -x slimphonic`: when Bram's app runs, do not merge and do not smoke; tell him and wait.
+   `git status --short` on the main checkout: if the user's uncommitted edits overlap
    the changed files, stash them aside first; otherwise cherry-pick.
 3. `git cherry-pick <hash>` onto `master` in the main checkout. Never checkout or
    switch branches there.
@@ -129,13 +148,16 @@ positions. Units that only make sense together merge in one push.
    (`--dry-run` shows the decision first; `--smoke-only` still forces the smoke runs).
    If master moved, or the diff is not empty, run `scripts/ritual.sh --auto --base origin/master` on master.
    `ritual.sh` holds a machine-wide lock (`/tmp/slimphonic-smoke.lock`) around the smoke
-   run, so two rituals never play at once.
+   run, so two rituals never play at once. The check counts only when you have read its
+   `ritual: OK` line: a wrapper script in the session scratchpad was gone after a reboot, the
+   check never ran, and a cherry-pick sat unverified and unpushed (2026-12-19).
 5. Check the ritual's "files past 4,000 lines" warning: a file new to the list gets a split
    queued as its own unit (agents never bend code around the limit).
 6. `git push origin master`, then `git worktree remove -f -f .claude/worktrees/agent2`
    and `git branch -D <unit>`; the build folder stays for the next unit. Delete the branch on `origin` too if it was ever pushed.
 7. Report to the user: what changed, where it lives, what was verified, what was left
-   out and why. Ask first only for anything risky (a schema change, a plugin-swap lock
+   out and why. An example or a figure taken from an agent's report is checked against the
+   code or a test before it is relayed (a wrong example reached Bram on 2026-12-19). Ask first only for anything risky (a schema change, a plugin-swap lock
    window, a deleted feature).
 
 ## 6. Watch the cost
