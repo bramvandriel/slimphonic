@@ -110,9 +110,20 @@ pub(crate) struct MyLocks {
     /// Pieces whose changes a save left unwritten because another held them (said once). They
     /// stay unwritten until the folder is left, even when nobody holds them any more.
     pub(crate) diverged: HashSet<PieceName>,
+    /// `ui_time` before which a failed write of my file is not tried again.
+    pub(crate) retry_at: f64,
 }
 
 impl MyLocks {
+    /// `piece` (by file name) is edited at `now`, as its listing or a take-over says.
+    pub(crate) fn touch(&mut self, piece: &str, now: f64) {
+        let new = Touched {
+            edited: now,
+            used: f64::NEG_INFINITY,
+        };
+        self.touched.entry(piece.to_string()).or_insert(new).edited = now;
+    }
+
     /// The files of `dir` a save must not write, each with its piece: a held or diverged piece
     /// and, for a clip, its `.mid`.
     pub(crate) fn unwritable(&self, dir: &Path) -> HashMap<PathBuf, PieceName> {

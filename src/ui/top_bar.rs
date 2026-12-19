@@ -439,7 +439,7 @@ impl SlimphonicApp {
                     let held_song = self.edit_refusal(PieceName::Song);
 
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
-                    held_scope(ui, held_song.as_deref(), |ui| {
+                    held_scope(ui, held_song.as_deref(), PieceName::Song, |ui| {
                         crate::ui::widgets::dropdown(
                             ui,
                             "time_sig_combo",
@@ -1070,7 +1070,7 @@ impl SlimphonicApp {
         let before = self.song_settings();
         let held = self.edit_refusal(PieceName::Song);
         let mut declick = self.declick_clip_edges;
-        let response = held_scope(ui, held.as_deref(), |ui| {
+        let response = held_scope(ui, held.as_deref(), PieceName::Song, |ui| {
             ui.checkbox(&mut declick, "Declick clip edges") // not a pill: Play menu entry
                 .on_hover_text(texts::text("audio.declick"))
         });
@@ -2497,7 +2497,7 @@ impl SlimphonicApp {
         let held = self.edit_refusal(PieceName::Song);
         let id = egui::Id::new("swing_knob");
         let mut amount = self.swing.amount;
-        let response = held_scope(ui, held.as_deref(), |ui| {
+        let response = held_scope(ui, held.as_deref(), PieceName::Song, |ui| {
             crate::ui::widgets::knob_ui(
                 ui,
                 id,

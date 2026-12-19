@@ -15,6 +15,7 @@ use eframe::egui;
 
 use super::list_click::{list_click, ListClick};
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint, ClipDomain, ClipMode};
+use crate::project::pieces::PieceName;
 use crate::ui::editor_profile::EditorProfile;
 use crate::ui::file_browser::automation_clip_color;
 use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome, ValueAxis};
@@ -98,7 +99,7 @@ impl SlimphonicApp {
         let mut mode_changes: Vec<(u64, ClipMode)> = Vec::new();
         let mode_offers = self.open_editor_mode_offers();
         // A tempo clip is Song data: its editor is greyed while another installation holds it.
-        let held_song = self.edit_refusal(crate::project::pieces::PieceName::Song);
+        let held_song = self.edit_refusal(PieceName::Song);
         let (meter, bpm) = (self.time_sig(), self.tempo_bpm);
         let (tracks, tempo_instances) = (&self.tracks, &self.tempo_row.instances);
         let playing = self.playing;
@@ -157,7 +158,7 @@ impl SlimphonicApp {
                         .find(|(id, _)| *id == clip.id)
                         .map(|(_, o)| o)
                         .expect("an offer for every open editor");
-                    crate::ui::widgets::held_scope(ui, held, |ui| {
+                    crate::ui::widgets::held_scope(ui, held, PieceName::Song, |ui| {
                         if generated {
                             let lfo_ctx = super::lfo_macher_ui::PanelCtx {
                                 meter,

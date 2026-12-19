@@ -274,11 +274,11 @@ impl SlimphonicApp {
         out
     }
 
-    /// The text of the first held piece a bake of `ids` would change: each track's Sound and
+    /// The first held piece a bake of `ids` would change: each track's Sound and
     /// Lane, and for an Instrument track (replaced by a new track, `replace_with_sample_track`)
     /// what its removal touches plus the Lane of every track whose link or automation target
     /// names it.
-    fn bake_refusal(&self, ids: &[u64]) -> Option<String> {
+    fn bake_refusal(&self, ids: &[u64]) -> Option<PieceName> {
         let replaced: Vec<u64> = (ids.iter().copied())
             .filter(|&id| self.kind_of(id) == Some(TrackKind::Instrument))
             .collect();
@@ -292,7 +292,7 @@ impl SlimphonicApp {
             .flat_map(|&id| [PieceName::Sound(id), PieceName::Lane(id)]))
         .chain(self.pieces_of_removal(&replaced))
         .chain(lanes)
-        .find_map(|piece| self.edit_refusal(piece))
+        .find(|piece| self.save.locks.refuses(*piece))
     }
 
     /// Starts the bake of the tracks in `track_ids` that `tap` allows (`tap`
@@ -330,7 +330,7 @@ impl SlimphonicApp {
         }
         let ids: Vec<u64> = targets.iter().map(|(id, _, _)| *id).collect();
         if let Some(held) = self.bake_refusal(&ids) {
-            self.status.warn(held);
+            self.refuse_if_held(held);
             return;
         }
         if self.refuse_for_missing_plugin(&ids) {
@@ -477,7 +477,7 @@ impl SlimphonicApp {
         }
         // A hold may have arrived during the render.
         let ids: Vec<u64> = baked.iter().map(|b| b.id).collect();
-        if let Some(held) = self.bake_refusal(&ids) {
+        if let Some(held) = self.bake_refusal(&ids).and_then(|p| self.edit_refusal(p)) {
             return Err(held);
         }
         let removed_owners: Vec<ParameterOwner> = baked

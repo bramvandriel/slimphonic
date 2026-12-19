@@ -1204,62 +1204,63 @@ impl SlimphonicApp {
             ui,
             self.tracks_view.track_layout_config.standard_height,
             |ui| {
-                let (pan_edge, vol_edge) = held_scope(ui, held.as_deref(), |ui| {
-                    let pan_response = vu_knob_ui(
-                        ui,
-                        egui::Id::new("master_pan"),
-                        &mut self.master_pan,
-                        0.0,
-                        100.0,
-                        KnobSize::L,
-                        crate::DEFAULT_PAN,
-                        crate::ui::HOST_PAN_FORMAT,
-                        Some(master_pan_vu_fill),
-                        master_pan_vu_clipping,
-                        false,
-                        None,
-                    );
-                    master_pan_rect = pan_response.rect;
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::new("master_pan").with("test_rect"),
-                            master_pan_rect,
-                        )
+                let (pan_edge, vol_edge) =
+                    held_scope(ui, held.as_deref(), PieceName::Master, |ui| {
+                        let pan_response = vu_knob_ui(
+                            ui,
+                            egui::Id::new("master_pan"),
+                            &mut self.master_pan,
+                            0.0,
+                            100.0,
+                            KnobSize::L,
+                            crate::DEFAULT_PAN,
+                            crate::ui::HOST_PAN_FORMAT,
+                            Some(master_pan_vu_fill),
+                            master_pan_vu_clipping,
+                            false,
+                            None,
+                        );
+                        master_pan_rect = pan_response.rect;
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::new("master_pan").with("test_rect"),
+                                master_pan_rect,
+                            )
+                        });
+                        let pan_edge = super::widgets::knob_gesture_edge(
+                            ui,
+                            egui::Id::new("master_pan"),
+                            &pan_response,
+                        );
+                        let vol_response = vu_knob_ui(
+                            ui,
+                            egui::Id::new("master_vol"),
+                            &mut self.master_volume,
+                            0.0,
+                            crate::VOLUME_MAX,
+                            KnobSize::L,
+                            crate::DEFAULT_VOLUME,
+                            crate::ui::HOST_PERCENT_FORMAT,
+                            Some(master_vol_vu_fill),
+                            master_vol_vu_clipping,
+                            false,
+                            None,
+                        );
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::new("master_vol").with("test_rect"),
+                                vol_response.rect,
+                            )
+                        });
+                        let vol_edge = super::widgets::knob_gesture_edge(
+                            ui,
+                            egui::Id::new("master_vol"),
+                            &vol_response,
+                        );
+                        (pan_edge, vol_edge)
                     });
-                    let pan_edge = super::widgets::knob_gesture_edge(
-                        ui,
-                        egui::Id::new("master_pan"),
-                        &pan_response,
-                    );
-                    let vol_response = vu_knob_ui(
-                        ui,
-                        egui::Id::new("master_vol"),
-                        &mut self.master_volume,
-                        0.0,
-                        crate::VOLUME_MAX,
-                        KnobSize::L,
-                        crate::DEFAULT_VOLUME,
-                        crate::ui::HOST_PERCENT_FORMAT,
-                        Some(master_vol_vu_fill),
-                        master_vol_vu_clipping,
-                        false,
-                        None,
-                    );
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::new("master_vol").with("test_rect"),
-                            vol_response.rect,
-                        )
-                    });
-                    let vol_edge = super::widgets::knob_gesture_edge(
-                        ui,
-                        egui::Id::new("master_vol"),
-                        &vol_response,
-                    );
-                    (pan_edge, vol_edge)
-                });
                 frame
                     .knob_steps
                     .extend(pan_edge.map(|edge| crate::app_undo::KnobStep {
@@ -1912,7 +1913,7 @@ fn draw_mixer_row(
             ]
         };
         let held = frame.held_sounds.get(&track.id).map(String::as_str);
-        held_scope(ui, held, |ui| {
+        held_scope(ui, held, PieceName::Sound(track.id), |ui| {
             for (salt, (param, control, target), vu, label) in [
                 ("mixer_pan", pan, (pan_vu_fill, pan_vu_clipping), "Pan"),
                 ("mixer_vol", gain, (vol_vu_fill, vol_vu_clipping), "Gain"),

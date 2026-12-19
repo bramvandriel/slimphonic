@@ -138,11 +138,11 @@ fn the_keep_rules_drop_the_oldest_of_a_kind() {
         .chain((0..4).map(|n| format!("20260101-11000{n}-timed")))
         .chain((0..9).map(|n| format!("20260101-10000{n}-kept")))
         .chain((0..2).map(|n| format!("20260101-12000{n}-beforerevert")))
-        .chain((0..7).map(|n| format!("20260101-13000{n}-setaside")))
+        .chain((0..22).map(|n| format!("20260101-1300{n:02}-setaside")))
         .collect();
     let dropped = names_to_prune(&names);
     let mut expected = vec!["20260101-110000-timed".to_string()];
-    expected.extend((0..2).map(|n| format!("20260101-13000{n}-setaside")));
+    expected.extend((0..2).map(|n| format!("20260101-1300{n:02}-setaside")));
     expected.extend((0..4).map(|n| format!("20260101-10000{n}-manual")));
     assert_eq!(dropped, expected);
 }

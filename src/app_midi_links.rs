@@ -262,8 +262,7 @@ impl SlimphonicApp {
             }
             // A piece another installation holds does not move.
             let ParameterId::PluginParam(owner, _) = link.target;
-            if let Some(text) = self.save.locks.edit_refusal(owner.piece()) {
-                self.status.warn(text);
+            if crate::app_freeze::refuse_held(&mut self.status, &self.save.locks, owner.piece()) {
                 continue;
             }
             let Some(ctl) = parameters::control_of(&self.tracks, master, link.target) else {

@@ -2619,6 +2619,10 @@ impl eframe::App for SlimphonicApp {
             app.draw_central_panel(ui);
             app.perf.frame_trace.mark("tracks");
         });
+        // A click on the cover over a held control says who holds it, with "Take over…".
+        if let Some(piece) = ui::widgets::take_held_click(ctx) {
+            self.refuse_if_held(piece);
+        }
         self.draw_shortcuts_help(ctx);
         // The one editor policy (`app_tracks.rs`): Escape in the root window is read here,
         // applied after every window drew, so an open this frame wins over it.

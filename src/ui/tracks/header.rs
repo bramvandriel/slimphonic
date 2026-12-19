@@ -2,6 +2,7 @@
 
 use super::row::{selection_click, start_track_drag, RowCtx};
 use super::*;
+use crate::project::pieces::PieceName;
 use crate::track_selection::{ClickMods, RowVisual};
 use crate::ui::automation_targets_ui::why_of;
 use crate::ui::icons;
@@ -695,7 +696,7 @@ fn draw_input_knobs(
             WidgetState::active_if(!track.is_frozen()),
             held.as_deref().unwrap_or_default(),
             |ui| {
-                held_scope(ui, held.as_deref(), |ui| {
+                held_scope(ui, held.as_deref(), PieceName::Sound(track.id), |ui| {
                     crate::ui::mixer::strip_param_knob(
                         ui,
                         egui::Id::new((salt, track.id)),
@@ -1257,26 +1258,27 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                 let mute_height = if take { KNOB_SIZE } else { MUTE_BTN_HEIGHT };
                 let held = row.sound_held(track.id);
                 ui.vertical(|ui| {
-                    let mute_clicked = held_scope(ui, held.as_deref(), |ui| {
-                        daw_toggle_button(
-                            ui,
-                            egui::vec2(MUTE_COL_WIDTH, mute_height),
-                            track.effective_muted(),
-                            "M",
-                            Some(MUTE_SOLO_FONT_SIZE),
-                            if track.muted {
-                                theme::palette().mute_active
+                    let mute_clicked =
+                        held_scope(ui, held.as_deref(), PieceName::Sound(track.id), |ui| {
+                            daw_toggle_button(
+                                ui,
+                                egui::vec2(MUTE_COL_WIDTH, mute_height),
+                                track.effective_muted(),
+                                "M",
+                                Some(MUTE_SOLO_FONT_SIZE),
+                                if track.muted {
+                                    theme::palette().mute_active
+                                } else {
+                                    theme::palette().mute_by_solo
+                                },
+                            )
+                            .on_hover_text(if take {
+                                texts::text("tracks.mute_takes")
                             } else {
-                                theme::palette().mute_by_solo
-                            },
-                        )
-                        .on_hover_text(if take {
-                            texts::text("tracks.mute_takes")
-                        } else {
-                            texts::text("tracks.mute")
-                        })
-                        .clicked()
-                    });
+                                texts::text("tracks.mute")
+                            })
+                            .clicked()
+                        });
                     if mute_clicked {
                         row.actions.toggle_mute = Some(track.id);
                     }

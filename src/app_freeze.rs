@@ -65,6 +65,21 @@ pub(crate) fn unfreeze_to_edit_message(track_name: &str) -> String {
     format!("Unfreeze {track_name} to edit it")
 }
 
+/// Whether `locks` refuses an edit of `piece`; if so `status` names the holder, with "Take over…".
+/// Free of the app, so a loop over `self.links` may post it.
+pub(crate) fn refuse_held(
+    status: &mut crate::app_state::StatusLine,
+    locks: &crate::collab::locks::MyLocks,
+    piece: PieceName,
+) -> bool {
+    let held = locks.edit_refusal(piece);
+    if let Some(text) = &held {
+        let action = Some(StatusAction::TakeOver(piece));
+        status.post_with(Severity::Warn, text.clone(), action);
+    }
+    held.is_some()
+}
+
 impl SlimphonicApp {
     /// Whether track `idx` is frozen; if so the Status bar says why an edit
     /// was refused. Only what is not the Lane's (an input connect, a MIDI claim) asks here
@@ -131,12 +146,7 @@ impl SlimphonicApp {
 
     /// Whether another installation holds `piece`; if so the Status bar names it.
     pub(crate) fn refuse_if_held(&mut self, piece: PieceName) -> bool {
-        let held = self.edit_refusal(piece);
-        if let Some(text) = &held {
-            let action = Some(StatusAction::TakeOver(piece));
-            self.status.post_with(Severity::Warn, text.clone(), action);
-        }
-        held.is_some()
+        refuse_held(&mut self.status, &self.save.locks, piece)
     }
 
     /// The edit gate of whoever holds a placement: a track's Lane, or the Song for the tempo
@@ -243,12 +253,15 @@ impl SlimphonicApp {
             _ => "the tempo row".to_string(),
         };
         let line = match (free.is_empty(), held.len()) {
-            (true, _) => self.edit_refusal(piece).unwrap_or_default(),
-            (false, 1) => {
-                // A freed piece that stayed unwritten has no holder to name.
-                let host = self.save.locks.others.get(&piece).map_or("others", |h| h);
-                format!("Skipped {name} (held by {host})")
+            (true, _) => {
+                self.refuse_if_held(piece);
+                return free;
             }
+            // A freed piece that stayed unwritten has no holder to name.
+            (false, 1) => match self.save.locks.others.get(&piece) {
+                Some(host) => format!("Skipped {name} (held by {host})"),
+                None => format!("Skipped {name} (your change to it is not saved)"),
+            },
             (false, n) => format!("Skipped {name} and {} more (held by others)", n - 1),
         };
         self.status.warn(line);

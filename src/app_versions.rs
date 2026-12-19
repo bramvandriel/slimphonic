@@ -22,7 +22,7 @@ const KEEP_TIMED: usize = 3;
 /// Versions made at open or by a manual Save kept, together.
 const KEEP_OPENED_AND_MANUAL: usize = 7;
 /// Versions set aside before a save wrote over a changed file.
-const KEEP_SET_ASIDE: usize = 5;
+const KEEP_SET_ASIDE: usize = 20;
 const VERSIONS_DIR: &str = "versions";
 
 /// Why a version was taken; the folder name ends with it.

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::app_effect_move::effect_role_of;
+use crate::project::pieces::PieceName;
 use crate::ui::widgets::{
     dynamics_graph, held_scope, label_knob_row_with, takes_raw_input, under_hold, DynamicsGraph,
     MenuUntilClosedExt,
@@ -1225,6 +1226,8 @@ impl SlimphonicApp {
         // The track's audio and MIDI chains are one piece, its Sound.
         let held = shown_chain_id.and_then(|id| self.edit_refusal(id.piece()));
         let held = held.as_deref();
+        // Read only while `held` is a reason, which needs a shown chain.
+        let held_piece = shown_chain_id.map_or(PieceName::Master, |id| id.piece());
         // A track that plays notes into an instrument, or a Group with instruments below it,
         // shows its MIDI effects at the left.
         let shown_is_group = shown_track
@@ -1357,7 +1360,7 @@ impl SlimphonicApp {
                     };
                     if let Some(chain) = &master_chain {
                         let ms = chain.gui_latency_samples() as f32 * 1000.0 / sample_rate as f32;
-                        let header = held_scope(ui, held, |ui| {
+                        let header = held_scope(ui, held, held_piece, |ui| {
                             chain_header(
                                 ui,
                                 "Master",
@@ -1437,7 +1440,7 @@ impl SlimphonicApp {
                             };
                             let ms = (midi + chain.effects.gui_latency_samples()) as f32 * 1000.0
                                 / sample_rate as f32;
-                            let header = held_scope(ui, held, |ui| {
+                            let header = held_scope(ui, held, held_piece, |ui| {
                                 chain_header(
                                     ui,
                                     &name,
@@ -1470,7 +1473,7 @@ impl SlimphonicApp {
                 match &chain_owner {
                     Some(ChainOwner::Master) => match &master_chain {
                         Some(chain) => {
-                            edits = held_scope(ui, held, |ui| {
+                            edits = held_scope(ui, held, held_piece, |ui| {
                                 draw_effect_chain_ui(
                                     ui,
                                     chain,
@@ -1504,7 +1507,7 @@ impl SlimphonicApp {
                             },
                         ];
                         let block_hover = texts::text("effects.group_midi_block");
-                        let row = held_scope(ui, held, |ui| {
+                        let row = held_scope(ui, held, held_piece, |ui| {
                             draw_effect_row(
                                 ui,
                                 &groups,
@@ -1528,7 +1531,7 @@ impl SlimphonicApp {
                         }
                     }
                     Some(ChainOwner::Track(track)) => {
-                        edits = held_scope(ui, held, |ui| {
+                        edits = held_scope(ui, held, held_piece, |ui| {
                             draw_effect_chain_ui(
                                 ui,
                                 &track.effects,

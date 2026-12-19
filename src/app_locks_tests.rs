@@ -739,7 +739,19 @@ fn decided(rig: &TestDir, me: u64, piece: PieceName) -> (u64, locks::Holder) {
 #[test]
 fn taking_over_a_held_piece_gives_me_the_next_generation_and_my_save_sets_the_holders_aside() {
     type Row = (&'static str, fn(&mut SlimphonicApp, &Ids) -> PieceName);
-    let rows: [Row; 4] = [
+    let rows: [Row; 5] = [
+        ("a Clip", |app, _| {
+            app.midi_library[0].notes.push(MidiNote {
+                id: 1,
+                note: 60,
+                start_beat: 0.0,
+                length_beats: 1.0,
+                velocity: 90,
+                release_velocity: 64,
+                expressions: Vec::new(),
+            });
+            PieceName::Clip(app.midi_library[0].id)
+        }),
         ("the Song", |app, _| {
             app.tempo_bpm += 1.0;
             PieceName::Song
@@ -778,8 +790,12 @@ fn taking_over_a_held_piece_gives_me_the_next_generation_and_my_save_sets_the_ho
                     app.save_project(SaveTier::Full).unwrap();
                     assert!(app.save.locks.diverged.contains(&piece), "{what}");
                 }
-                let file = piece.file();
-                let theirs = change_outside(&rig, &file);
+                // A clip's notes are a file of their own, the holder's too.
+                let mut files = vec![piece.file()];
+                if let PieceName::Clip(id) = piece {
+                    files.push(clip_notes_file(id));
+                }
+                let theirs: Vec<_> = files.iter().map(|f| change_outside(&rig, f)).collect();
 
                 app.take_over(piece);
                 let (generation, holder) = decided(&rig, app.save.locks.me(), piece);
@@ -787,13 +803,68 @@ fn taking_over_a_held_piece_gives_me_the_next_generation_and_my_save_sets_the_ho
                 assert!(!app.refuse_if_held(piece), "{what}: I may edit");
                 assert!(app.save.locks.diverged.is_empty(), "{what}");
 
-                app.save_project(SaveTier::Full).unwrap();
+                // The autosave comes by itself: the take-over made the song count as changed.
+                let pair = app.change_pair();
+                app.autosave_tick(pair);
+                app.ui_time += 60.0;
+                app.autosave_tick(pair);
                 let asides = set_aside(&app);
                 assert_eq!(asides.len(), 1, "{what} {diverged}");
-                assert_eq!(std::fs::read(asides[0].path.join(&file)).unwrap(), theirs);
-                assert_ne!(on_disk(&rig, &[file])[0], theirs, "{what}: mine is written");
+                for (file, theirs) in files.iter().zip(&theirs) {
+                    let kept = std::fs::read(asides[0].path.join(file)).unwrap();
+                    assert_eq!(&kept, theirs, "{what}: {file}");
+                    let mine = std::fs::read(rig.join(file)).unwrap();
+                    assert_ne!(&mine, theirs, "{what}: {file} is written");
+                }
             }
         }
+    });
+}
+
+#[test]
+fn taking_over_one_half_of_a_track_its_holder_deleted_takes_the_other_half_too() {
+    let halves: [fn(u64) -> PieceName; 2] = [PieceName::Sound, PieceName::Lane];
+    crate::settings::with_temp_config_home(|| {
+        for half in halves {
+            let rig = TestDir::new("locks_deleted_track");
+            let (mut app, _) = writer(&rig);
+            let id = app.tracks[0].id;
+            for piece in [PieceName::Sound(id), PieceName::Lane(id)] {
+                let file = rig.join(piece.file());
+                let tombstone = crate::project::pieces::tombstone(&std::fs::read(&file).unwrap());
+                std::fs::write(file, tombstone.unwrap()).unwrap();
+            }
+            plant(&rig, half(id), State::Held);
+            app.reread_others();
+            app.take_over(half(id));
+            let me = app.save.locks.me();
+            for piece in [PieceName::Sound(id), PieceName::Lane(id)] {
+                let holder = locks::holder(&piece.file(), me, &read_locks(&rig));
+                assert_eq!(holder, locks::Holder::Me, "{piece:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn the_pinned_notice_offers_take_over_and_returns_after_cancel() {
+    use crate::app_state::StatusAction;
+    use crate::ui::widgets::modal_tests::Screen;
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_notice_button");
+        let mut app = unwritten_song(&rig);
+        app.save_project(SaveTier::Full).unwrap();
+        let offered = StatusAction::TakeOver(PieceName::Song);
+        assert_eq!(app.status.pinned().next().unwrap().1.action, Some(offered));
+        // The click takes the notice it sat on away, then acts; Cancel puts it back.
+        let key = app.status.pinned().next().unwrap().0;
+        app.status.unpin(key);
+        app.apply_status_action(offered);
+        let screen = Screen::new();
+        let mut draw = |ui: &mut eframe::egui::Ui| app.draw_take_over_question(ui.ctx());
+        screen.settle(&mut draw);
+        screen.click_lowest_text("Cancel", &mut draw);
+        assert_eq!(app.status.pinned().next().unwrap().1.action, Some(offered));
     });
 }
 
@@ -908,6 +979,18 @@ fn read_locks(rig: &TestDir) -> std::collections::BTreeMap<u64, locks::LockFile>
     locks::read(rig.path(), &mut Default::default(), &mut Default::default())
 }
 
+/// A song whose Song piece another holds while my tempo change to it waits for a save to skip it.
+fn unwritten_song(rig: &TestDir) -> SlimphonicApp {
+    let (mut app, _) = writer(rig);
+    app.save_project(SaveTier::Full).unwrap();
+    app.tempo_bpm += 1.0;
+    plant(rig, PieceName::Song, State::Held);
+    app.reread_others();
+    app.ui_time += 1.0;
+    note_edit();
+    app
+}
+
 #[test]
 fn a_leave_after_a_save_that_left_a_piece_unwritten_asks_and_only_quit_anyway_quits() {
     use crate::app_state::{AfterSave, BusyJob};
@@ -915,13 +998,7 @@ fn a_leave_after_a_save_that_left_a_piece_unwritten_asks_and_only_quit_anyway_qu
     crate::settings::with_temp_config_home(|| {
         for anyway in [false, true] {
             let rig = TestDir::new("locks_leave_diverged");
-            let (mut app, _) = writer(&rig);
-            app.save_project(SaveTier::Full).unwrap();
-            app.tempo_bpm += 1.0;
-            plant(&rig, PieceName::Song, State::Held);
-            app.reread_others();
-            app.ui_time += 1.0;
-            note_edit();
+            let mut app = unwritten_song(&rig);
             let ctx = eframe::egui::Context::default();
             app.queue_busy_job(BusyJob::Save(AfterSave::Quit));
             app.run_busy_jobs(&ctx);

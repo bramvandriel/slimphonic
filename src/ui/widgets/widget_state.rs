@@ -4,6 +4,7 @@
 //! bypassed colours from [`inactive_look`], so the two cannot drift), not
 //! like egui's disabled fade, and takes no input.
 
+use crate::project::pieces::PieceName;
 use std::cell::Cell;
 
 use eframe::egui;
@@ -127,7 +128,7 @@ pub(crate) fn widget_state_scope<R>(
     state: WidgetState,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    scope_with_why(ui, state, None, add_contents)
+    scope_with_why(ui, state, None, None, add_contents)
 }
 
 /// [`widget_state_scope`] whose inactive cover says `why` on hover (the
@@ -138,26 +139,43 @@ pub(crate) fn widget_state_scope_why<R>(
     why: &str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    scope_with_why(ui, state, Some(why), add_contents)
+    scope_with_why(ui, state, Some(why), None, add_contents)
 }
 
-/// [`widget_state_scope_why`] for a piece another installation holds: inactive with the
-/// holder's text on hover while `held` is a reason, active otherwise.
+/// [`widget_state_scope_why`] for `piece`, which another installation holds: inactive with the
+/// holder's text on hover while `held` is a reason, active otherwise. A click on the cover is
+/// left for the app (`take_held_click`), which posts the refusal with its "Take over…".
 pub(crate) fn held_scope<R>(
     ui: &mut egui::Ui,
     held: Option<&str>,
+    piece: PieceName,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let state = WidgetState::active_if(held.is_none());
     let _hold = held.map(|_| DepthGuard::enter(&HOLD_DEPTH));
-    widget_state_scope_why(ui, state, held.unwrap_or_default(), add_contents)
+    let why = held.unwrap_or_default();
+    scope_with_why(ui, state, Some(why), Some(piece), add_contents)
 }
 
-/// `why`: the hover text of the inactive cover, if any.
+/// The piece whose held cover was clicked since the last call.
+pub(crate) fn take_held_click(ctx: &egui::Context) -> Option<PieceName> {
+    let id = egui::Id::new(HELD_CLICK_ID);
+    ctx.data_mut(|d| {
+        let piece = d.get_temp::<PieceName>(id);
+        d.remove::<PieceName>(id);
+        piece
+    })
+}
+
+const HELD_CLICK_ID: &str = "held_cover_click";
+
+/// `why`: the hover text of the inactive cover, if any; `held`: the piece whose hold the
+/// cover shows, noted when the cover is clicked.
 fn scope_with_why<R>(
     ui: &mut egui::Ui,
     state: WidgetState,
     why: Option<&str>,
+    held: Option<PieceName>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     match state {
@@ -176,6 +194,10 @@ fn scope_with_why<R>(
                 // covers sharing it would clash and let clicks through.
                 let id = ui.unique_id().with("inactive_cover");
                 let cover = ui.interact(ui.min_rect(), id, egui::Sense::click_and_drag());
+                if let Some(piece) = held.filter(|_| cover.clicked()) {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(egui::Id::new(HELD_CLICK_ID), piece));
+                }
                 // An empty reason would show an empty tooltip.
                 if let Some(why) = why.filter(|why| !why.is_empty()) {
                     cover.on_hover_text(why);
@@ -351,6 +373,27 @@ mod tests {
             vec![egui::Event::PointerMoved(to)],
             vec![button(to, false)],
         ]
+    }
+
+    #[test]
+    fn a_click_on_a_held_cover_leaves_its_piece_to_the_app_and_a_hover_does_not() {
+        let ctx = crate::fonts::context();
+        let rect = Cell::new(egui::Rect::NOTHING);
+        let mut draw = |ui: &mut egui::Ui| {
+            let held = Some("Bob holds the Master");
+            held_scope(ui, held, PieceName::Master, |ui| {
+                rect.set(draw_knob(ui, &level_control()));
+            });
+        };
+        frame(&ctx, Vec::new(), &mut draw);
+        let at = rect.get().center();
+        frame(&ctx, vec![egui::Event::PointerMoved(at)], &mut draw);
+        assert_eq!(take_held_click(&ctx), None, "a hover");
+        for events in gesture(at, at) {
+            frame(&ctx, events, &mut draw);
+        }
+        assert_eq!(take_held_click(&ctx), Some(PieceName::Master));
+        assert_eq!(take_held_click(&ctx), None, "taken once");
     }
 
     #[test]

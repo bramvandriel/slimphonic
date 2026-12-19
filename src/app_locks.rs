@@ -17,12 +17,12 @@
 //! is part of the baseline; a hostile free entry at the generation cap ties with a capped take.
 
 use crate::app_state::{AfterSave, ChangePair, ProjectHome, Severity, StatusAction};
-use crate::collab::locks::{self, Touched};
+use crate::collab::locks::{self, LockFile, Touched};
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
 use crate::project::pieces::PieceName;
 use crate::{ClipRef, SlimphonicApp};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 const DIVERGED_NOTICE: &str = "diverged";
@@ -35,16 +35,10 @@ impl SlimphonicApp {
         let Some(dir) = self.lock_dir() else {
             return;
         };
-        let (now, save) = (self.ui_time, &mut self.save);
         // Taken out: a look that did not run leaves no list to go through again.
-        let changed = std::mem::take(&mut save.pieces.changed);
-        let locks = &mut save.locks;
+        let changed = std::mem::take(&mut self.save.pieces.changed);
         for piece in &changed {
-            let new = Touched {
-                edited: now,
-                used: f64::NEG_INFINITY,
-            };
-            locks.touched.entry(piece.clone()).or_insert(new).edited = now;
+            self.save.locks.touch(piece, self.ui_time);
         }
         self.write_locks(&dir, &changed);
     }
@@ -73,47 +67,73 @@ impl SlimphonicApp {
     /// the recording flags; nothing when it holds all of them already.
     fn write_locks(&mut self, dir: &Path, changed: &[String]) {
         let recording = self.recording_lanes();
-        let locks = &mut self.save.locks;
+        let locks = &self.save.locks;
         let held = changed
             .iter()
             .chain(&recording)
             .all(|piece| locks.file.holds(piece));
-        if held && locks.file.flags_are(&recording) {
+        if (held && locks.file.flags_are(&recording)) || self.ui_time < locks.retry_at {
             return;
         }
-        let pieces = self.song_pieces();
-        let save = &mut self.save;
-        let locks = &mut save.locks;
+        let (mut files, me, on_disk) = self.read_locks(dir);
+        for piece in changed.iter().chain(&recording) {
+            locks::take(&mut files, me, piece);
+        }
+        locks::set_recording(&mut files, me, &recording);
+        // A take edits its Lane: it rests once the take's clip is saved.
+        for lane in &recording {
+            self.save.locks.touch(lane, self.ui_time);
+        }
+        self.store_locks(dir, files, me, on_disk.as_ref());
+    }
+
+    /// Every lock file of the song, mine pruned of what another's entry beats: the files, my id
+    /// and my file as it was on disk.
+    fn read_locks(&mut self, dir: &Path) -> (BTreeMap<u64, LockFile>, u64, Option<LockFile>) {
+        let locks = &mut self.save.locks;
         let me = locks.me();
         let mut warnings = LoadWarnings::default();
         // No cap on the number of files: a cap could hide a live person's file behind junk.
         let mut files = locks::read(dir, &mut locks.warned, &mut warnings);
         let on_disk = files.get(&me).cloned();
         locks::prune(&mut files, me);
-        for piece in changed.iter().chain(&recording) {
-            locks::take(&mut files, me, piece);
+        if let Some(text) = warnings.into_status_message("Lock files") {
+            self.status.warn(text);
         }
-        locks::set_recording(&mut files, me, &recording);
-        locks.others = locks::held_by_others(&files, Some(me), pieces);
+        (files, me, on_disk)
+    }
+
+    /// Rebuilds `others` from `files` and writes my file unless it is `on_disk` already; whether
+    /// it is on disk now. Only a file that is on disk replaces the cache; a failed write is said
+    /// and tried again by the next `write_locks` after `POLL_SECS`.
+    fn store_locks(
+        &mut self,
+        dir: &Path,
+        mut files: BTreeMap<u64, LockFile>,
+        me: u64,
+        on_disk: Option<&LockFile>,
+    ) -> bool {
+        let pieces = self.song_pieces();
+        let (now, save) = (self.ui_time, &mut self.save);
+        save.locks.others = locks::held_by_others(&files, Some(me), pieces);
         let mut mine = files.remove(&me).unwrap_or_default();
         mine.host = save.presence.host.clone();
-        // Only a file that is on disk replaces the cache, so a failed write is tried again by
-        // the piece's next listing; another holder's piece, edited on, writes nothing.
-        let written = if on_disk.as_ref() == Some(&mine) {
+        let written = if on_disk == Some(&mine) {
             Ok(())
         } else {
             locks::write(dir, me, &mine)
         };
+        let ok = written.is_ok();
         match written {
-            Ok(()) => locks.file = mine,
-            Err(e) => self
-                .status
-                .warn(format!("Others cannot see what you are editing: {e}")),
-        }
-        if let Some(text) = warnings.into_status_message("Lock files") {
-            self.status.warn(text);
+            Ok(()) => save.locks.file = mine,
+            Err(e) => {
+                save.locks.retry_at = now + crate::project::presence::POLL_SECS;
+                self.status
+                    .warn(format!("Others cannot see what you are editing: {e}"));
+            }
         }
         self.close_held_editors();
+        ok
     }
 
     /// What follows a save that leaves a song: a quit, New or Open goes on unless the save left
@@ -169,7 +189,7 @@ impl SlimphonicApp {
         let message = match self.save.locks.others.get(&piece) {
             Some(who) => format!(
                 "{who} holds {what}. Take it over? {who} can then no longer change it, and your \
-                 version counts."
+                 version counts. {who}'s version is kept under File > Versions…."
             ),
             None => format!("Take over {what}? Your version counts."),
         };
@@ -193,11 +213,7 @@ impl SlimphonicApp {
         let Some(dir) = self.lock_dir() else {
             return;
         };
-        let pieces = self.song_pieces();
-        let me = self.save.locks.me();
-        let mut warnings = LoadWarnings::default();
-        let mut files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
-        locks::prune(&mut files, me);
+        let (mut files, me, _) = self.read_locks(&dir);
         // A recording from a computer that is gone (a crash left the flag) does not hold.
         let recorder = locks::recorder(&piece.file(), me, &files);
         if let Some(host) = recorder.filter(|host| self.host_is_present(&dir, host)) {
@@ -206,32 +222,37 @@ impl SlimphonicApp {
             ));
             return;
         }
-        let (now, save) = (self.ui_time, &mut self.save);
-        let locks = &mut save.locks;
-        locks::take_over(&mut files, me, &piece.file());
-        let others = locks::held_by_others(&files, Some(me), pieces);
-        let mut mine = files.remove(&me).unwrap_or_default();
-        mine.host = save.presence.host.clone();
-        if let Err(e) = locks::write(&dir, me, &mine) {
-            self.status
-                .warn(format!("Others cannot see what you are editing: {e}"));
+        // A track its holder deleted is two tombstones: both halves come, or the next open
+        // skips the half track.
+        let twin = match piece {
+            PieceName::Sound(id) => Some(PieceName::Lane(id)),
+            PieceName::Lane(id) => Some(PieceName::Sound(id)),
+            _ => None,
+        };
+        let tombstoned = |p: &PieceName| {
+            let bytes = std::fs::read(dir.join(p.file()));
+            bytes.is_ok_and(|bytes| crate::project::pieces::is_tombstone(&bytes))
+        };
+        let taken: Vec<PieceName> = (twin.into_iter().filter(tombstoned))
+            .chain([piece])
+            .collect();
+        for p in &taken {
+            locks::take_over(&mut files, me, &p.file());
+        }
+        if !self.store_locks(&dir, files, me, None) {
             return;
         }
-        locks.file = mine;
-        locks.others = others;
-        locks.diverged.remove(&piece);
-        let new = Touched {
-            edited: now,
-            used: f64::NEG_INFINITY,
-        };
-        locks.touched.entry(piece.file()).or_insert(new).edited = now;
-        for path in locks::piece_files(&dir, [piece].into_iter()).keys() {
+        let (now, save) = (self.ui_time, &mut self.save);
+        for p in &taken {
+            save.locks.diverged.remove(p);
+            save.locks.touch(&p.file(), now);
+        }
+        for path in locks::piece_files(&dir, taken.into_iter()).keys() {
             save.autosave.written.forget(path);
         }
         crate::edit_history::note_edit();
         let text = format!("You now hold {}", self.piece_label(piece));
         self.status.info(text);
-        self.close_held_editors();
     }
 
     /// The song folder whose locks this window writes: only the writer of a saved song (a read-only

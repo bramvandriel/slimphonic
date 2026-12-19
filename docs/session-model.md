@@ -2518,7 +2518,7 @@ and every file is written). A moved Sound or Master that I do not hold and no lo
 since the last whole save (`MyLocks::listed_since`, the one test `note_diverged` uses) is left alone
 as a held piece is (playback alone changes its bytes), and so is any such one while `others` is not
 empty. Any other moved file: one `VersionWhy::SetAside` version of the folder before the first write
-(its own pool of 5 in `names_to_prune`; `copy_parts` leaves out files nobody can read only for this
+(its own pool of 20 in `names_to_prune`; `copy_parts` leaves out files nobody can read only for this
 kind; no readable `song.json`: no version, the save writes and a warning says so), the moved hashes
 are learned (a retry makes no second version) and one pinned notice names what was set aside
 ("<track or clip name> changed outside this window; the other version is under File > Versions…",
