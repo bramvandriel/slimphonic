@@ -4295,13 +4295,14 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   rewrites: each track's Sound and Lane, the Sound of a survivor routed into one, and the piece
   of every surviving chain (the Master's too) with a slot whose sidechain or MIDI source is one;
   `refuse_removal` asks them. `request_delete_tracks` asks before the dialog, `answer_delete`
-  again (a hold may arrive while it is open; its Ungroup answer also asks the kept members'
-  Lanes through `refuse_regroup`), `ungroup_tracks` asks the dissolved Group, and
+  again (a hold may arrive while it is open), `ungroup_tracks` asks the dissolved Group, and
   `apply_bus_action` asks the subtree of the take or send track a new Kind or Signal deletes
   (`settle_child`); a port pick stays free. Bake asks `bake_refusal` in `begin_bake`, before the
   casualties question and the render, and in `apply_bake`, whose `Err` discards the stems: each
   target's Sound and Lane and, for an Instrument track (replaced by a new track), its removal's
-  pieces plus the Lane of every track whose parent, link or automation target names it.
+  pieces plus the Lane of every track whose link or automation target names it. The older
+  writers `replace_missing` (the placeholder's piece and the Lanes whose targets it cuts) and
+  `print_midi_clip` (the Lane of the placement it switches) ask their Lanes too.
   `refuse_clip_delete` (`app_freeze.rs`) adds, to the clip's own gate, the Lane of each track
   placing it, the Song for a tempo placement and a MIDI clip's piece for its own automation
   lane; a frozen lane does not refuse (its placements go today).

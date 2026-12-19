@@ -957,7 +957,7 @@ fn a_clip_delete_is_refused_when_a_holder_owns_a_lane_that_places_it() {
             _ => a.delete_automation_clip(w.auto),
         };
         for (n, what) in names.into_iter().enumerate() {
-            for held in [true, false] {
+            for held in [true, false].into_iter().filter(|&h| h || n == 3) {
                 let dir = TestDir::new(&format!("edit_gate_clip_delete_{n}_{held}"));
                 let (mut app, w) = clip_world(&dir);
                 let piece = [

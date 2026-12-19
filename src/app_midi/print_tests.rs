@@ -273,6 +273,15 @@ fn only_the_editors_placement_switches_and_the_original_stays_in_the_library() {
 }
 
 #[test]
+fn print_over_a_lane_another_holds_changes_nothing() {
+    let mut rig = rig(song_notes(), (0.0, 0.0), 0.0, None);
+    let held = crate::project::pieces::PieceName::Lane(rig.app.tracks[rig.track].id);
+    rig.app.save.locks.others.insert(held, "studio-pc".into());
+    rig.app.print_midi_clip(CLIP);
+    assert_eq!(rig.printed_id(), CLIP);
+}
+
+#[test]
 fn print_is_one_undo_step_that_undo_and_redo_take_back_and_bring_back() {
     let mut rig = rig(song_notes(), (0.0, 0.0), 0.0, None);
     let clips = rig.app.midi_library.len();

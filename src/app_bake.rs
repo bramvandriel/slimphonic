@@ -284,8 +284,7 @@ impl SlimphonicApp {
             .collect();
         let names_one = |t: &crate::Track| {
             let is_one = |id: Option<u64>| id.is_some_and(|id| replaced.contains(&id));
-            is_one(t.parent_id)
-                || is_one(t.linked_to)
+            is_one(t.linked_to)
                 || (t.automation_targets.iter()).any(|a| is_one(a.saved.target.owner().track_id()))
         };
         let lanes = (self.tracks.iter().filter(|t| names_one(t))).map(|t| PieceName::Lane(t.id));
@@ -1750,17 +1749,18 @@ pub(crate) mod tests {
     #[test]
     fn a_bake_that_would_change_a_held_piece_is_refused_before_the_render_and_at_the_swap() {
         use crate::parameters::{strip, ParameterId};
-        for (what, lane) in [("a Sound", false), ("a Lane", true)] {
+        for (n, what) in ["a Sound", "a Lane", "a feeder"].into_iter().enumerate() {
             let setup = || {
                 let mut r = rig("Held");
                 let auto = r.app.add_automation_track();
                 let volume =
                     ParameterId::PluginParam(ParameterOwner::TrackStrip(r.id), strip::VOLUME);
                 r.app.aim_lane(auto, vec![volume]);
-                let piece = match lane {
-                    true => PieceName::Lane(r.app.tracks[auto].id),
-                    false => PieceName::Sound(r.id),
-                };
+                let feeder = r.app.add_track(InstrumentKind::Bus);
+                let feeder = r.app.tracks[feeder].id;
+                r.app.connect_route(feeder, RouteTarget::Track(r.id), 100.0);
+                let lane = PieceName::Lane(r.app.tracks[auto].id);
+                let piece = [PieceName::Sound(r.id), lane, PieceName::Sound(feeder)][n];
                 (r, piece)
             };
             let (mut r, piece) = setup();

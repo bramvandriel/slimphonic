@@ -54,6 +54,11 @@ impl SlimphonicApp {
             ));
             return;
         }
+        // The placement it switches is a clip of that track's Lane.
+        let lane = |(track, _): (u64, u64)| crate::project::pieces::PieceName::Lane(track);
+        if placement.is_some_and(|p| self.refuse_if_held(lane(p))) {
+            return;
+        }
 
         // As every path that creates a clip: the old editor closes before the checkpoint.
         self.close_piano_roll(midi_id);

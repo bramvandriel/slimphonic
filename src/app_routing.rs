@@ -567,27 +567,19 @@ impl SlimphonicApp {
             // Ungroup and reroute tracks: the members go to the top level
             // where they are; the rest goes, every connection into a
             // deleted Group or Bus rerouted.
-            (DeleteDialog::Group, 0) => {
-                let edit =
-                    crate::track_hierarchy::plan_ungroup(&self.tracks, &pending.kept_members);
-                if self.refuse_regroup(&pending.kept_members, &edit.order, &[], &[]) {
-                    return;
-                }
-                self.as_one_undo_step(|app| {
-                    let kept = crate::track_hierarchy::close_over_subtrees(
-                        &app.tracks,
-                        &pending.kept_members,
-                    );
-                    app.apply_hierarchy_edit(&edit);
-                    let ids: Vec<u64> = pending
-                        .ids
-                        .iter()
-                        .copied()
-                        .filter(|id| !kept.contains(id))
-                        .collect();
-                    app.delete_tracks(&ids, true);
-                })
-            }
+            (DeleteDialog::Group, 0) => self.as_one_undo_step(|app| {
+                let kept =
+                    crate::track_hierarchy::close_over_subtrees(&app.tracks, &pending.kept_members);
+                let edit = crate::track_hierarchy::plan_ungroup(&app.tracks, &pending.kept_members);
+                app.apply_hierarchy_edit(&edit);
+                let ids: Vec<u64> = pending
+                    .ids
+                    .iter()
+                    .copied()
+                    .filter(|id| !kept.contains(id))
+                    .collect();
+                app.delete_tracks(&ids, true);
+            }),
             // Delete group and tracks: what stays and fed a deleted Group
             // or Bus is rerouted, so nothing outside goes silent.
             (DeleteDialog::Group, 1) => self.delete_tracks(&pending.ids, true),
@@ -791,7 +783,7 @@ mod tests {
         crate::settings::with_temp_config_home(|| {
             // What each row deletes and the piece it must find held; a row may set up first.
             type Row = (&'static str, fn(&mut Rig) -> (u64, PieceName));
-            let rows: [Row; 6] = [
+            let rows: [Row; 7] = [
                 ("a track's Sound", |r| (r.a, PieceName::Sound(r.a))),
                 ("a track's Lane", |r| (r.a, PieceName::Lane(r.a))),
                 ("a Bus a held Sound feeds", |r| (r.x, PieceName::Sound(r.b))),
@@ -803,6 +795,10 @@ mod tests {
                 ("the source of the Master's sidechain", |r| {
                     sidechain_from_a(r, &r.app.audio.as_ref().unwrap().master_effects.clone());
                     (r.a, PieceName::Master)
+                }),
+                ("a Group's own Lane", |r| {
+                    let group = r.app.group_tracks(&[r.a, r.b]).unwrap();
+                    (group, PieceName::Lane(group))
                 }),
                 ("a Group with a held member", |r| {
                     let group = r.app.group_tracks(&[r.a, r.b]).unwrap();

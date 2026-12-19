@@ -480,6 +480,18 @@ impl SlimphonicApp {
         let owner = target.owner();
         let source = plugin.source();
         let name = plugin.display_name().to_string();
+        // The targets cut with the placeholder live in the Lanes that hold them.
+        let lanes = (self.tracks.iter())
+            .filter(|t| {
+                t.automation_targets
+                    .iter()
+                    .any(|a| a.saved.target.owner() == owner)
+            })
+            .map(|t| PieceName::Lane(t.id));
+        let pieces: Vec<PieceName> = std::iter::once(target.piece()).chain(lanes).collect();
+        if pieces.into_iter().any(|p| self.refuse_if_held(p)) {
+            return false;
+        }
         self.push_app_undo();
         let loaded: Result<(), String> = match target {
             MissingTarget::Instrument(track_id) => {

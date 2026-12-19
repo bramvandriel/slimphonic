@@ -18,6 +18,7 @@ use crate::parameters::{ParameterId, ParameterOwner};
 use crate::plugin_format::PluginFormat;
 #[cfg(target_os = "linux")]
 use crate::plugin_source::PluginSource;
+use crate::project::pieces::PieceName;
 use crate::{AnyPluginInfo, EffectChainId, InstrumentKind, InstrumentSlot, SlimphonicApp};
 
 fn probe() -> AnyPluginInfo {
@@ -433,6 +434,11 @@ fn replace_lists_and_removes_the_automation_and_links_after_continue() {
         assert_eq!(rig.app.links.len(), 1);
         assert_eq!(rig.app.replace_casualties(target).len(), 2);
         assert!(rig.app.missing_at(target).is_some());
+        // The Lane that holds a target Replace would cut is held by another installation.
+        let lane = (rig.app.tracks.iter()).find(|t| !t.automation_targets.is_empty());
+        let held = PieceName::Lane(lane.unwrap().id);
+        rig.app.save.locks.others.insert(held, "x".into());
+        assert!(!rig.app.replace_missing(target, &probe()));
     });
 }
 
