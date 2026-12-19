@@ -324,6 +324,23 @@ fn locks_a_crash_left_rest_too() {
         rest_after(&mut app, 119.0);
         assert_eq!(entries(&rig), [(sound.clone(), 1, true)]);
         rest_after(&mut app, 2.0);
-        assert_eq!(entries(&rig), [(sound, 1, false)]);
+        assert_eq!(entries(&rig), [(sound.clone(), 1, false)]);
+
+        // An edit made while read-only is not on disk when this window becomes the writer.
+        app.ui_time += 1.0;
+        app.leave_presence();
+        app.open_project(rig.to_path_buf()).expect("opens");
+        app.leave_presence();
+        app.save.read_only = Some(Seen::Open("on studio-pc".into()));
+        app.watch_pieces(false);
+        nudge(&app, ids.synth);
+        note_edit();
+        app.open_anyway();
+        app.watch_pieces(false);
+        rest_after(&mut app, 1000.0);
+        assert_eq!(entries(&rig), [(sound.clone(), 2, true)]);
+        app.save_project(SaveTier::Full).unwrap();
+        rest_after(&mut app, 121.0);
+        assert_eq!(entries(&rig), [(sound, 2, false)]);
     });
 }

@@ -169,18 +169,17 @@ impl SlimphonicApp {
         let files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
         let me = (self.save.locks.me).or_else(crate::settings::load_collaborator_id);
         let pieces = self.song_pieces();
-        // A crash left my file as held: the song was just opened from that disk state, so its
-        // pieces rest as if saved now. A take recovered after this pair counts once a save does.
-        let mine =
-            (me.and_then(|id| files.get(&id))).filter(|_| self.save.locks.file.pieces.is_empty());
-        let pair = mine.map(|_| self.change_pair());
         let (now, save) = (self.ui_time, &mut self.save);
-        if let Some((mine, pair)) = mine.zip(pair) {
+        // A crash left my file as held: its pieces rest as if saved now, while the song is as it
+        // was opened. What changed since (a take recovered, an edit made while read-only) counts
+        // once a save does.
+        let mine = (me.and_then(|id| files.get(&id))).filter(|_| save.locks.file.pieces.is_empty());
+        if let Some(mine) = mine {
             let opened = Touched {
                 edited: now,
                 used: now,
             };
-            save.saved_pair = Some(pair);
+            save.saved_pair = save.kept_baseline();
             save.locks.me = me;
             save.locks.file = mine.clone();
             let held = mine.held().map(|piece| (piece.to_string(), opened));
