@@ -1173,13 +1173,16 @@ impl SlimphonicApp {
             );
             return true;
         }
-        // A tempo clip selected while the row is inert is not renamed by key either.
-        let row_locked = self.tempo_from_outside()
-            && self
-                .clip_selection
-                .focus()
-                .is_some_and(|sel| sel.owner == crate::app_clips::SelectionOwner::TempoRow);
-        if row_locked {
+        // A tempo clip selected while the row is inert, or while another installation holds
+        // the Song, is not renamed by key either.
+        let on_tempo_row = self
+            .clip_selection
+            .focus()
+            .is_some_and(|sel| sel.owner == crate::app_clips::SelectionOwner::TempoRow);
+        if on_tempo_row
+            && (self.tempo_from_outside()
+                || self.refuse_if_held(crate::project::pieces::PieceName::Song))
+        {
             return false;
         }
         if let Some(clip) = self.selected_placed_clip() {

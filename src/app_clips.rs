@@ -1666,10 +1666,14 @@ impl SlimphonicApp {
             .any(|(owner, sel, _)| is_trimmed(owner, sel))
         {
             for (owner, sel, placement) in &selected {
-                let kept = owner.track_idx().is_some_and(|i| {
-                    let track = &self.tracks[i];
-                    track.is_frozen() || self.edit_refusal(PieceName::Lane(track.id)).is_some()
-                });
+                let held = |piece| self.edit_refusal(piece).is_some();
+                let kept = match owner {
+                    LaneOwner::Track(i) => {
+                        self.tracks[*i].is_frozen() || held(PieceName::Lane(self.tracks[*i].id))
+                    }
+                    LaneOwner::TempoRow => held(PieceName::Song),
+                    LaneOwner::MidiLane { .. } => false,
+                };
                 if is_trimmed(owner, sel) || kept {
                     continue;
                 }

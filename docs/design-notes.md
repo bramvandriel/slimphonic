@@ -4215,7 +4215,8 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   Song settings`): the key, the meter, the tempo (typed, dragged, Tap, the tempo row's triangle,
   adopting a session tempo), swing, declick, sections (add, remove, rename, colour, move or
   resize), and the tempo row (a new tempo clip, a move, trim, erase, point or curve edit, and
-  Delete, Cut, Duplicate, paste and the clip menu's Rename and Remove on a selected tempo clip).
+  Delete, Cut, Duplicate, paste, a set trim, the Rename key and the clip menu's Rename and
+  Remove on a selected tempo clip; renaming a track's clip waits for the Clip pieces).
   The meter dropdown, the swing knob, the declick checkbox and a tempo clip's editor are greyed
   with the text on hover; the tempo field itself is not (its menu holds per-machine entries, and
   its writers refuse); the loop range, grid, snap, count-in and follow mode stay free.

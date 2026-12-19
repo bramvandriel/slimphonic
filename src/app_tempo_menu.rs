@@ -47,6 +47,9 @@ impl SlimphonicApp {
     /// value one step. Says in the Status bar when a tempo clip sets the tempo at the playhead.
     pub(crate) fn edit_start_tempo_from_field(&mut self, bpm: f32, drag: bool) {
         self.set_start_tempo(bpm, drag);
+        if self.edit_refusal(PieceName::Song).is_some() {
+            return;
+        }
         if let Some(bar) = self.tempo_clip_bar_at_playhead() {
             self.status.info(format!(
                 "Start tempo {}; bar {bar} on is set by a tempo clip",
