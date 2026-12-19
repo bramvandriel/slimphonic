@@ -8,7 +8,7 @@ use test_tmp::TestDir;
 
 type Texts = Vec<(String, egui::Rect)>;
 
-/// A Save As picker browsing a scratch place, removed on drop.
+/// A Save As picker browsing a scratch place, removed on drop, set to save a folder.
 struct Rig {
     app: SlimphonicApp,
     ctx: egui::Context,
@@ -22,7 +22,9 @@ impl Rig {
         let place = TestDir::new("slimphonic_save_as_picker");
         app.project_name = song_name.to_string();
         app.file_save_as();
-        app.folder_picker.as_mut().unwrap().current_dir = place.to_path_buf();
+        let picker = app.folder_picker.as_mut().unwrap();
+        picker.current_dir = place.to_path_buf();
+        picker.format = crate::app_state::SaveFormat::Folder;
         let mut rig = Self { app, ctx, place };
         // An embedded window draws nothing on its first (sizing) frame.
         rig.frame(Vec::new());
@@ -92,8 +94,17 @@ impl Rig {
         self.click_at(at);
     }
 
+    /// Clicks the Save button, the last "Save" drawn.
+    fn save(&mut self) {
+        let drawn = self.frame(Vec::new());
+        let button = drawn.iter().rfind(|(text, _)| text == "Save");
+        let at = button.expect("a Save button").1.center();
+        self.click_at(at);
+    }
+
     fn saved_as(&self, folder: &str) -> bool {
-        self.app.save.home.saved() == Some(self.place.join(folder).as_path())
+        let home = &self.app.save.home;
+        home.package().or(home.saved()) == Some(self.place.join(folder).as_path())
     }
 }
 
@@ -120,9 +131,9 @@ fn enter() -> Vec<egui::Event> {
 fn save_as_makes_a_slimphonic_folder_from_a_name_and_a_place() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("Night Drive");
-        // The dialog offers the name and a Save button that names it; the folder is not there.
+        // The dialog offers the name and a Save button; the folder is not there.
         assert!(!rig.place.join("Night Drive.slimphonic").exists());
-        rig.click("Save \"Night Drive\"");
+        rig.save();
         assert!(rig.saved_as("Night Drive.slimphonic"));
         assert!(is_project_dir(&rig.place.join("Night Drive.slimphonic")));
         assert_eq!(rig.app.project_name, "Night Drive");
@@ -135,7 +146,7 @@ fn a_typed_suffix_is_not_doubled() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("x");
         rig.picker().song_name = "Night Drive.slimphonic".to_string();
-        rig.click("Save \"Night Drive.slimphonic\"");
+        rig.save();
         assert!(rig.saved_as("Night Drive.slimphonic"));
         assert!(!rig.place.join("Night Drive.slimphonic.slimphonic").exists());
         assert_eq!(rig.app.project_name, "Night Drive");
@@ -147,7 +158,7 @@ fn the_song_keeps_the_typed_name_while_the_folder_name_is_made_safe() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("x");
         rig.picker().song_name = "AC/DC".to_string();
-        rig.click("Save \"AC/DC\"");
+        rig.save();
         assert!(rig.saved_as("AC_DC.slimphonic"));
         assert_eq!(rig.app.project_name, "AC/DC");
         let song = std::fs::read_to_string(rig.place.join("AC_DC.slimphonic/song.json")).unwrap();
@@ -185,7 +196,7 @@ fn an_unsafe_name_is_made_safe() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("x");
         rig.picker().song_name = "AC/DC: live?".to_string();
-        rig.click("Save \"AC/DC: live?\"");
+        rig.save();
         assert!(rig.saved_as("AC_DC_ live_.slimphonic"));
     });
 }
@@ -202,7 +213,7 @@ fn save_as_refuses_when_a_file_of_that_name_exists() {
             drawn.iter().any(|(t, _)| t.contains("A file named")),
             "{drawn:?}"
         );
-        rig.click("Save \"Song\"");
+        rig.save();
         assert!(rig.app.save.home.is_unsaved());
         assert!(rig.app.folder_picker.is_some(), "the dialog stays open");
         assert_eq!(std::fs::read(&file).unwrap(), b"not a folder");
@@ -222,13 +233,13 @@ fn save_as_refuses_a_non_empty_folder_of_that_name_and_uses_an_empty_one() {
         std::fs::write(folder.join("photo.jpg"), b"x").unwrap();
         let drawn = rig.frame(Vec::new());
         assert!(drawn.iter().any(|(t, _)| t.contains("is not empty")));
-        rig.click("Save \"Song\"");
+        rig.save();
         assert!(rig.app.save.home.is_unsaved());
         assert!(!is_project_dir(&folder));
         assert!(folder.join("photo.jpg").is_file(), "nothing was touched");
 
         std::fs::remove_file(folder.join("photo.jpg")).unwrap();
-        rig.click("Save \"Song\"");
+        rig.save();
         assert!(rig.saved_as("Song.slimphonic"));
         assert!(is_project_dir(&folder));
     });
@@ -270,35 +281,87 @@ fn enter_in_the_name_field_saves() {
     });
 }
 
+/// Bram's order, 2026-12-19, and the list keeping one height however full the place is.
 #[test]
-fn the_save_as_dialog_offers_folder_and_package_with_folder_preselected() {
+fn the_save_as_dialog_reads_folder_format_samples_name_buttons() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("Song");
-        let drawn = rig.frame(Vec::new());
-        let at = |label: &str| drawn.iter().find(|(t, _)| t == label).map(|(_, r)| *r);
-        let (row, folder, package) = (at("Save as:"), at("Folder"), at("Package"));
-        let (row, folder, package) = (row.unwrap(), folder.unwrap(), package.unwrap());
-        assert!(
-            folder.min.x > row.max.x && package.min.x > folder.max.x,
-            "one row, in order"
-        );
-        assert_eq!(rig.picker().format, crate::app_state::SaveFormat::Folder);
-        let samples = at("Samples:").unwrap();
-        assert!(row.min.y < samples.min.y, "above the Samples row");
+        let top_of = |drawn: &Texts, label: &str| {
+            let found = drawn.iter().find(|(text, _)| text == label);
+            found
+                .unwrap_or_else(|| panic!("{label}: {drawn:?}"))
+                .1
+                .min
+                .y
+        };
+        let empty = rig.frame(Vec::new());
+        let rows = [
+            "Folder",
+            "New folder in this place:",
+            "Save as:",
+            "Samples:",
+            "Song name:",
+            "Save",
+        ];
+        let left_of = |label: &str| empty.iter().rfind(|(t, _)| t == label).unwrap().1.min.x;
+        assert!(left_of("Package") < left_of("Folder"));
+        let tops = rows.map(|label| top_of(&empty, label));
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+        let crowded = rig.place.join("crowded");
+        for n in 0..40 {
+            std::fs::create_dir_all(crowded.join(format!("Album {n}"))).unwrap();
+        }
+        rig.picker().current_dir = crowded;
+        rig.frame(Vec::new());
+        let full = rig.frame(Vec::new());
+        assert!(full.iter().any(|(text, _)| text.contains("Album 0")));
+        assert_eq!(rows.map(|label| top_of(&full, label)), tops);
     });
 }
 
+/// Save As opens again right after a save, ready to save: on a package for a song never saved
+/// as anything else, on a folder for a folder song. Another place gets a copy, the first stays.
 #[test]
-fn choosing_package_queues_a_package_save() {
+fn save_as_opens_ready_again_after_a_save_and_makes_a_copy_elsewhere() {
+    use crate::app_state::SaveFormat;
     with_temp_config_home(|| {
-        let mut rig = Rig::new("Song");
-        rig.click("Package");
-        assert_eq!(rig.picker().format, crate::app_state::SaveFormat::Package);
-        rig.click("Save \"Song\"");
-        let package = rig.place.join("Song.slimphonic");
-        assert!(package.is_file(), "one file, not a folder");
-        assert_eq!(rig.app.save.home.package(), Some(package.as_path()));
-        assert!(rig.app.folder_picker.is_none());
+        for format in [SaveFormat::Package, SaveFormat::Folder] {
+            let mut rig = Rig::new("Song");
+            rig.app.file_save_as();
+            assert_eq!(rig.picker().format, SaveFormat::Package, "a new song");
+            let place = rig.place.to_path_buf();
+            rig.picker().current_dir = place.clone();
+            if format == SaveFormat::Folder {
+                let drawn = rig.frame(Vec::new());
+                let pill = drawn.iter().rfind(|(text, _)| text == "Folder").unwrap().1;
+                rig.click_at(pill.center());
+            }
+            rig.save();
+            assert!(rig.app.folder_picker.is_none());
+            let first = place.join("Song.slimphonic");
+            assert!(first.exists());
+
+            rig.app.file_save_as();
+            assert_eq!(rig.picker().format, format);
+            assert_eq!(rig.picker().current_dir, place);
+            let drawn = rig.frame(Vec::new());
+            assert!(
+                !drawn.iter().any(|(t, _)| t.contains("already there")),
+                "{drawn:?}"
+            );
+            // Read-only, it asks for another place instead of failing after the click.
+            rig.app.save.read_only = Some(crate::project::presence::Seen::Open("pc".into()));
+            rig.save();
+            assert!(rig.app.folder_picker.is_some(), "the dialog stays");
+            let elsewhere = place.join("Copies");
+            std::fs::create_dir(&elsewhere).unwrap();
+            rig.picker().current_dir = elsewhere.clone();
+            rig.save();
+            let home = &rig.app.save.home;
+            let now = home.package().or(home.saved()).unwrap();
+            assert_eq!(now, elsewhere.join("Song.slimphonic"));
+            assert!(first.exists(), "the first song stays");
+        }
     });
 }
 
@@ -376,7 +439,7 @@ fn save_and_quit_on_a_never_saved_song_quits_after_the_picker_saves_and_not_afte
         assert!(rig.app.save.after_save_as.is_none());
         rig.app.file_save_as();
         rig.picker().current_dir = place.clone();
-        rig.click("Save \"Quitter\"");
+        rig.save();
         assert!(rig.saved_as("Quitter.slimphonic") && !rig.app.save.quit_allowed);
         // A never-saved song again: the saved Save As quits.
         let mut rig = Rig::new("Quitter2");
@@ -385,7 +448,7 @@ fn save_and_quit_on_a_never_saved_song_quits_after_the_picker_saves_and_not_afte
         rig.app.answer_quit_question(&ctx, 0);
         let place = rig.place.to_path_buf();
         rig.picker().current_dir = place;
-        rig.click("Save \"Quitter2\"");
+        rig.save();
         assert!(rig.saved_as("Quitter2.slimphonic") && rig.app.save.quit_allowed);
     });
 }

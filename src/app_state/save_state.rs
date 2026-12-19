@@ -30,12 +30,20 @@ pub(crate) enum ProjectHome {
 /// How a Save As writes the song.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) enum SaveFormat {
-    #[default]
     Folder,
+    #[default]
     Package,
 }
 
 impl ProjectHome {
+    /// What Save As offers first: a folder song stays one, any other is a package.
+    pub(crate) fn save_format(&self) -> SaveFormat {
+        match self {
+            ProjectHome::Saved(_) => SaveFormat::Folder,
+            _ => SaveFormat::Package,
+        }
+    }
+
     /// A fresh hidden folder for a new session (not created until something is written).
     pub(crate) fn new_unsaved() -> Self {
         // A second folder in the same second (File > New, or a test's second app) must not

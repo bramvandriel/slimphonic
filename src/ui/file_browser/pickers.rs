@@ -320,6 +320,52 @@ pub(crate) fn draw_folder_browser(
     dismiss_label: &str,
     new_folder_label: &str,
 ) -> FolderPick {
+    let listed = draw_folder_list(
+        ui,
+        dir,
+        scroll_id,
+        new_folder_name,
+        entry_label,
+        pickable,
+        selected,
+        new_folder_label,
+    );
+    ui.separator();
+    match draw_confirm_row(ui, confirm_label, confirm_enabled, dismiss_label) {
+        Some(true) => FolderPick::Confirmed(selected.unwrap_or(dir).to_path_buf()),
+        Some(false) => FolderPick::Cancel,
+        None => listed,
+    }
+}
+
+/// The confirm button and the one beside it that dismisses: which was clicked.
+pub(crate) fn draw_confirm_row(
+    ui: &mut egui::Ui,
+    confirm_label: &str,
+    confirm_enabled: bool,
+    dismiss_label: &str,
+) -> Option<bool> {
+    ui.horizontal(|ui| {
+        let confirm = crate::ui::widgets::pill_button_enabled(ui, confirm_label, confirm_enabled);
+        let dismiss = crate::ui::widgets::pill_button(ui, dismiss_label);
+        (confirm.clicked() || dismiss.clicked()).then(|| confirm.clicked())
+    })
+    .inner
+}
+
+/// `draw_folder_browser` without its buttons: the way up, the folders of `dir` in a list of one
+/// height (it scrolls) and the row that makes a folder.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_folder_list(
+    ui: &mut egui::Ui,
+    dir: &Path,
+    scroll_id: impl std::hash::Hash,
+    new_folder_name: &mut String,
+    entry_label: impl Fn(&Path, String) -> String,
+    pickable: impl Fn(&Path) -> bool,
+    selected: Option<&Path>,
+    new_folder_label: &str,
+) -> FolderPick {
     let mut result = FolderPick::None;
     ui.horizontal(|ui| {
         if super::super::widgets::pill_button(ui, icons::UP_DIR)
@@ -336,6 +382,7 @@ pub(crate) fn draw_folder_browser(
     egui::ScrollArea::vertical()
         .id_salt(scroll_id)
         .max_height(220.0)
+        .auto_shrink([false, false])
         .show(ui, |ui| {
             let mut dirs: Vec<PathBuf> = read_dir_entries(dir)
                 .into_iter()
@@ -379,16 +426,6 @@ pub(crate) fn draw_folder_browser(
                 result = FolderPick::BrowseInto(new_dir);
                 new_folder_name.clear();
             }
-        }
-    });
-    ui.separator();
-    ui.horizontal(|ui| {
-        let confirm = crate::ui::widgets::pill_button_enabled(ui, confirm_label, confirm_enabled);
-        if confirm.clicked() {
-            result = FolderPick::Confirmed(selected.unwrap_or(dir).to_path_buf());
-        }
-        if crate::ui::widgets::pill_button(ui, dismiss_label).clicked() {
-            result = FolderPick::Cancel;
         }
     });
     result

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use super::file_browser::{draw_folder_browser, FolderPick};
+use super::file_browser::{draw_confirm_row, draw_folder_browser, draw_folder_list, FolderPick};
 use super::widgets::{
     daw_toggle_button_painted, dialog_popup_with, dialog_viewport, held_scope,
     scale_keyboard_picker_button, vu_light_ui, KnobSize,
@@ -82,7 +82,7 @@ pub(crate) struct FolderPicker {
     selected: Option<PathBuf>,
     /// Save As only: the Samples row's choice, starting as the project's own.
     samples: crate::project::SamplesChoice,
-    /// Save As only: a folder or one package file; a folder until the user chooses.
+    /// Save As only: a folder or one package file; at first what the song is (`save_format`).
     format: crate::app_state::SaveFormat,
     /// Save As only: the song's name, which the app turns into `<name>.slimphonic` inside
     /// `current_dir`. Not the browser's "New folder" field, which makes an ordinary folder.
@@ -718,12 +718,14 @@ impl SlimphonicApp {
 
     pub(crate) fn file_save_as(&mut self) {
         self.save.after_save_as = None;
-        self.folder_picker = Some(FolderPicker::new(
+        let mut picker = FolderPicker::new(
             PickerMode::SaveAs,
             self.save.home.saved(),
             self.save.samples,
             &self.project_name,
-        ));
+        );
+        picker.format = self.save.home.save_format();
+        self.folder_picker = Some(picker);
     }
 
     /// The "File" dropdown: New/Open/Save/Export (a placeholder), then
@@ -1954,9 +1956,12 @@ impl SlimphonicApp {
                 ),
             ),
             PickerMode::SaveAs => {
-                let label = format!("Save \"{song_name}\"");
+                let label = "Save".to_string();
                 if song_name.is_empty() {
                     (label, false, Some("Give the song a name.".to_string()))
+                } else if is_current && self.save.read_only.is_some() {
+                    let hint = "This song is read-only: choose another name or place.";
+                    (label, false, Some(hint.to_string()))
                 } else {
                     let refusal = match format {
                         crate::app_state::SaveFormat::Folder => {
@@ -1978,7 +1983,13 @@ impl SlimphonicApp {
             PickerMode::ExportFolder => (format!("Export Into \"{target_name}\""), true, None),
         };
         let viewport_id = egui::ViewportId::from_hash_of("folder_picker");
-        let size = egui::vec2(440.0, 400.0);
+        // Save As has three rows more under the list.
+        let height = if mode == PickerMode::SaveAs {
+            500.0
+        } else {
+            400.0
+        };
+        let size = egui::vec2(440.0, height);
         let builder = egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(size);
@@ -1994,59 +2005,75 @@ impl SlimphonicApp {
 
         let outcome = dialog_viewport(ctx, viewport_id, builder, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                if mode == PickerMode::SaveAs {
-                    // Enter in the name field saves, as the button does.
-                    if draw_song_name_row(ui, &mut picker.song_name) && confirm_enabled {
-                        action = Some(PickerAction::Confirm(picker.current_dir.clone()));
-                    }
-                    draw_format_row(ui, &mut picker.format);
-                    draw_samples_row(ui, &mut picker.samples);
-                    ui.separator();
-                }
                 // Row labels name a song, a package and a working copy: the shared browser knows none.
                 use crate::project::pieces::{
                     is_package_file, looks_like_a_song, package_of_working,
                 };
-                match draw_folder_browser(
-                    ui,
-                    &picker.current_dir,
-                    "folder_picker_browser",
-                    &mut picker.new_folder_name,
-                    |d, name| {
-                        if is_package_file(d) {
-                            let shown = crate::project::pieces::shown_project_name(&name);
-                            format!("{shown}  (package)")
-                        } else if let Some(package) = package_of_working(d) {
-                            let shown = crate::project::pieces::shown_folder_name(&package);
-                            format!("{name}  (working copy of {shown}; opens the package)")
-                        } else if looks_like_a_song(d) {
-                            let shown = crate::project::pieces::shown_project_name(&name);
-                            format!("{shown}  (project)")
-                        } else {
-                            name
-                        }
-                    },
-                    // A project folder is picked as a whole, like a file: by Open to open it,
-                    // and in Save As only so that it is no place to browse into. A package
-                    // file is listed in Open only.
-                    |d| {
-                        mode != PickerMode::ExportFolder
-                            && if d.is_dir() {
-                                looks_like_a_song(d)
-                            } else {
-                                mode == PickerMode::Open && is_package_file(d)
-                            }
-                    },
-                    picker.selected.as_deref(),
-                    &confirm_label,
-                    confirm_enabled,
-                    "Cancel",
-                    if mode == PickerMode::SaveAs {
-                        "New folder in this place:"
+                let entry_label = |d: &std::path::Path, name: String| {
+                    if is_package_file(d) {
+                        let shown = crate::project::pieces::shown_project_name(&name);
+                        format!("{shown}  (package)")
+                    } else if let Some(package) = package_of_working(d) {
+                        let shown = crate::project::pieces::shown_folder_name(&package);
+                        format!("{name}  (working copy of {shown}; opens the package)")
+                    } else if looks_like_a_song(d) {
+                        let shown = crate::project::pieces::shown_project_name(&name);
+                        format!("{shown}  (project)")
                     } else {
-                        "New folder:"
-                    },
-                ) {
+                        name
+                    }
+                };
+                // A project folder is picked as a whole, like a file: by Open to open it,
+                // and in Save As only so that it is no place to browse into. A package
+                // file is listed in Open only.
+                let pickable = |d: &std::path::Path| {
+                    mode != PickerMode::ExportFolder
+                        && if d.is_dir() {
+                            looks_like_a_song(d)
+                        } else {
+                            mode == PickerMode::Open && is_package_file(d)
+                        }
+                };
+                let pick = if mode == PickerMode::SaveAs {
+                    ui.strong("Folder");
+                    let listed = draw_folder_list(
+                        ui,
+                        &picker.current_dir,
+                        "folder_picker_browser",
+                        &mut picker.new_folder_name,
+                        entry_label,
+                        pickable,
+                        None,
+                        "New folder in this place:",
+                    );
+                    ui.separator();
+                    draw_format_row(ui, &mut picker.format);
+                    draw_samples_row(ui, &mut picker.samples);
+                    // Enter in the name field saves, as the button does.
+                    let entered = draw_song_name_row(ui, &mut picker.song_name) && confirm_enabled;
+                    ui.separator();
+                    match draw_confirm_row(ui, &confirm_label, confirm_enabled, "Cancel") {
+                        Some(false) => FolderPick::Cancel,
+                        Some(true) => FolderPick::Confirmed(picker.current_dir.clone()),
+                        None if entered => FolderPick::Confirmed(picker.current_dir.clone()),
+                        None => listed,
+                    }
+                } else {
+                    draw_folder_browser(
+                        ui,
+                        &picker.current_dir,
+                        "folder_picker_browser",
+                        &mut picker.new_folder_name,
+                        entry_label,
+                        pickable,
+                        picker.selected.as_deref(),
+                        &confirm_label,
+                        confirm_enabled,
+                        "Cancel",
+                        "New folder:",
+                    )
+                };
+                match pick {
                     FolderPick::None => {}
                     FolderPick::BrowseInto(d) => {
                         picker.current_dir = d;
@@ -2135,14 +2162,14 @@ fn draw_format_row(ui: &mut egui::Ui, format: &mut crate::app_state::SaveFormat)
         ui.label("Save as:");
         for (option, label, hover) in [
             (
-                SaveFormat::Folder,
-                "Folder",
-                texts::text("top_menu.save_folder"),
-            ),
-            (
                 SaveFormat::Package,
                 "Package",
                 texts::text("top_menu.save_package"),
+            ),
+            (
+                SaveFormat::Folder,
+                "Folder",
+                texts::text("top_menu.save_folder"),
             ),
         ] {
             if crate::ui::widgets::pill_toggle(ui, label, *format == option)

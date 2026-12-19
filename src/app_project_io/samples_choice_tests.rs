@@ -51,7 +51,7 @@ fn save_as_job(app: &mut SlimphonicApp, dir: &Path) {
         dir.to_path_buf(),
         crate::project::pieces::shown_folder_name(dir),
         app.save.samples,
-        Default::default(),
+        crate::app_state::SaveFormat::Folder,
     ));
     run_jobs(app);
 }
@@ -337,7 +337,7 @@ fn a_failed_save_as_leaves_the_choice_alone() {
             rig.project(),
             "Song".to_string(),
             SamplesChoice::Collect,
-            Default::default(),
+            crate::app_state::SaveFormat::Folder,
         ));
         run_jobs(&mut app);
         assert!(app.status.text().unwrap().starts_with("Save failed"));
