@@ -393,8 +393,8 @@ fn a_never_saved_song_keeps_the_version_its_first_save_writes() {
         let rig = TestDir::new("save_version_first");
         let mut app = SlimphonicApp::for_test();
         app.save.after_save_as = Some(AfterSave::KeepVersion("first".into()));
-        let (samples, format) = Default::default();
-        let job = BusyJob::SaveAs(rig.to_path_buf(), "song".into(), samples, format);
+        let (samples, folder) = (Default::default(), crate::app_state::SaveFormat::Folder);
+        let job = BusyJob::SaveAs(rig.to_path_buf(), "song".into(), samples, folder);
         app.queue_busy_job(job);
         let ctx = crate::fonts::context();
         frame(&mut app, &ctx, vec![]);
