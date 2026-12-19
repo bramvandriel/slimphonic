@@ -1073,7 +1073,7 @@ impl SlimphonicApp {
 
     /// Deletes a library clip and every instance of it.
     pub(crate) fn delete_midi_clip(&mut self, midi_id: u64) {
-        if self.refuse_clip_edit(crate::ClipRef::Midi(midi_id)) {
+        if self.refuse_clip_delete(crate::ClipRef::Midi(midi_id)) {
             return;
         }
         self.push_app_undo();

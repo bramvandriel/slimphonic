@@ -18,6 +18,7 @@ use crate::effects::{EffectChain, EffectRole};
 use crate::lane_owner::LaneOwner;
 use crate::lock::LockIgnorePoison;
 use crate::parameters::ParameterOwner;
+use crate::project::pieces::PieceName;
 use crate::{ClipRef, SlimphonicApp, TrackKind};
 use eframe::egui;
 
@@ -273,6 +274,28 @@ impl SlimphonicApp {
         out
     }
 
+    /// The text of the first held piece a bake of `ids` would change: each track's Sound and
+    /// Lane, and for an Instrument track (replaced by a new track, `replace_with_sample_track`)
+    /// what its removal touches plus the Lane of every track whose parent, link or automation
+    /// target names it.
+    fn bake_refusal(&self, ids: &[u64]) -> Option<String> {
+        let replaced: Vec<u64> = (ids.iter().copied())
+            .filter(|&id| self.kind_of(id) == Some(TrackKind::Instrument))
+            .collect();
+        let names_one = |t: &crate::Track| {
+            let is_one = |id: Option<u64>| id.is_some_and(|id| replaced.contains(&id));
+            is_one(t.parent_id)
+                || is_one(t.linked_to)
+                || (t.automation_targets.iter()).any(|a| is_one(a.saved.target.owner().track_id()))
+        };
+        let lanes = (self.tracks.iter().filter(|t| names_one(t))).map(|t| PieceName::Lane(t.id));
+        (ids.iter()
+            .flat_map(|&id| [PieceName::Sound(id), PieceName::Lane(id)]))
+        .chain(self.pieces_of_removal(&replaced))
+        .chain(lanes)
+        .find_map(|piece| self.edit_refusal(piece))
+    }
+
     /// Starts the bake of the tracks in `track_ids` that `tap` allows (`tap`
     /// Dry keeps the effects and takes Instrument tracks, Wet removes them
     /// and also takes Sample and Recording tracks), as one render and one
@@ -307,6 +330,10 @@ impl SlimphonicApp {
             return;
         }
         let ids: Vec<u64> = targets.iter().map(|(id, _, _)| *id).collect();
+        if let Some(held) = self.bake_refusal(&ids) {
+            self.status.warn(held);
+            return;
+        }
         if self.refuse_for_missing_plugin(&ids) {
             return;
         }
@@ -448,6 +475,11 @@ impl SlimphonicApp {
             .find(|b| !self.tracks.iter().any(|t| t.id == b.id))
         {
             return Err(format!("{} is gone", gone.name));
+        }
+        // A hold may have arrived during the render.
+        let ids: Vec<u64> = baked.iter().map(|b| b.id).collect();
+        if let Some(held) = self.bake_refusal(&ids) {
+            return Err(held);
         }
         let removed_owners: Vec<ParameterOwner> = baked
             .iter()
@@ -1713,6 +1745,42 @@ pub(crate) mod tests {
         assert!(r.app.freeze.is_running());
         finish(&mut r.app);
         assert_eq!(r.track().kind, TrackKind::Sample);
+    }
+
+    #[test]
+    fn a_bake_that_would_change_a_held_piece_is_refused_before_the_render_and_at_the_swap() {
+        use crate::parameters::{strip, ParameterId};
+        for (what, lane) in [("a Sound", false), ("a Lane", true)] {
+            let setup = || {
+                let mut r = rig("Held");
+                let auto = r.app.add_automation_track();
+                let volume =
+                    ParameterId::PluginParam(ParameterOwner::TrackStrip(r.id), strip::VOLUME);
+                r.app.aim_lane(auto, vec![volume]);
+                let piece = match lane {
+                    true => PieceName::Lane(r.app.tracks[auto].id),
+                    false => PieceName::Sound(r.id),
+                };
+                (r, piece)
+            };
+            let (mut r, piece) = setup();
+            r.app.save.locks.others.insert(piece, "studio-pc".into());
+            r.app.begin_bake(&[r.id], TapPoint::Dry);
+            let text = r.app.edit_refusal(piece);
+            assert_eq!(r.app.status.text(), text.as_deref(), "{what}: named");
+            assert!(!r.app.freeze.is_running(), "{what}: no render");
+
+            // A hold that arrives during the render stops the swap and discards the stems.
+            let (mut r, piece) = setup();
+            r.app.publish_midi_notes(4.0);
+            r.app.begin_bake(&[r.id], TapPoint::Dry);
+            r.app.save.locks.others.insert(piece, "studio-pc".into());
+            finish(&mut r.app);
+            let text = r.app.edit_refusal(piece).unwrap();
+            let named = r.app.status.text().is_some_and(|s| s.contains(&text));
+            let kept = r.track().kind == TrackKind::Instrument && r.samples().is_empty();
+            assert!(named && kept, "{what}: no swap, no stems, the holder named");
+        }
     }
 
     #[test]

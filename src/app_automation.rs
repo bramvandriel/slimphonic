@@ -520,7 +520,7 @@ impl SlimphonicApp {
     /// placement of it, on Automation tracks and in MIDI clips' own lanes,
     /// as one undo step (like `delete_midi_clip`, no confirmation).
     pub(crate) fn delete_automation_clip(&mut self, clip_id: u64) {
-        if self.refuse_clip_edit(ClipRef::Automation(clip_id)) {
+        if self.refuse_clip_delete(ClipRef::Automation(clip_id)) {
             return;
         }
         self.push_app_undo();

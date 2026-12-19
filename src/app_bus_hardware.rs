@@ -839,7 +839,14 @@ impl SlimphonicApp {
                 .into_iter()
                 .chain(feeders)
                 .collect();
-            if pieces.into_iter().any(|piece| self.refuse_if_held(piece)) {
+            // A new role deletes the Bus's take or send track with its subtree (`settle_child`).
+            let doomed = (self.tracks.iter())
+                .find(|t| t.linked_to == Some(id) && t.kind.is_hardware_child_kind())
+                .map(|child| crate::track_hierarchy::subtree(&self.tracks, child.id))
+                .unwrap_or_default();
+            if pieces.into_iter().any(|piece| self.refuse_if_held(piece))
+                || self.refuse_removal(&doomed)
+            {
                 return;
             }
         }

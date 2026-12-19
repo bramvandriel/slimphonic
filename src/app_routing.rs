@@ -377,6 +377,9 @@ impl SlimphonicApp {
             .filter_map(|&i| self.tracks.get(i).map(|t| t.id))
             .collect();
         let ids = crate::track_hierarchy::close_over_subtrees(&self.tracks, &picked);
+        if self.refuse_removal(&ids) {
+            return;
+        }
         let groups: Vec<u64> = picked
             .iter()
             .copied()
@@ -466,6 +469,41 @@ impl SlimphonicApp {
         });
     }
 
+    /// Every piece a removal of `ids` goes through or rewrites: each one's Sound and Lane, the
+    /// Sound of a survivor routed into one, and the piece of each surviving chain (the Master's
+    /// included) with a slot whose chosen sidechain or MIDI source is one (cleared with it).
+    pub(crate) fn pieces_of_removal(&self, ids: &[u64]) -> Vec<PieceName> {
+        let mut pieces: Vec<PieceName> = ids
+            .iter()
+            .flat_map(|&id| [PieceName::Sound(id), PieceName::Lane(id)])
+            .collect();
+        let takes_from = |slots: Vec<std::sync::Arc<crate::effects::EffectSlot>>| {
+            slots.iter().any(|s| {
+                [s.sidechain.chosen(), s.midi.chosen()]
+                    .into_iter()
+                    .flatten()
+                    .any(|src| ids.contains(&src))
+            })
+        };
+        for t in self.tracks.iter().filter(|t| !ids.contains(&t.id)) {
+            let routed = (t.route_targets.iter())
+                .any(|e| matches!(e.target, RouteTarget::Track(b) if ids.contains(&b)));
+            if routed || takes_from(t.track.effects.snapshot()) {
+                pieces.push(PieceName::Sound(t.id));
+            }
+        }
+        if (self.audio.as_ref()).is_some_and(|a| takes_from(a.master_effects.snapshot())) {
+            pieces.push(PieceName::Master);
+        }
+        pieces
+    }
+
+    /// Whether removing `ids` would change a piece another installation holds; the Status bar
+    /// names the first. A removal is refused whole, before anything changes.
+    pub(crate) fn refuse_removal(&mut self, ids: &[u64]) -> bool {
+        (self.pieces_of_removal(ids).into_iter()).any(|piece| self.refuse_if_held(piece))
+    }
+
     /// How many of `ids` are Linked Automation Tracks whose parent is in
     /// `ids` too: the ones a delete takes along with their parent.
     fn linked_going_with_parent(&self, ids: &[u64]) -> usize {
@@ -519,25 +557,37 @@ impl SlimphonicApp {
         let Some(pending) = self.dialogs.pending_delete.take() else {
             return;
         };
+        // A hold may have arrived while the dialog was open.
+        if button != DELETE_CANCEL && self.refuse_removal(&pending.ids) {
+            return;
+        }
         match (pending.dialog, button) {
             (DeleteDialog::Bus, 0) => self.delete_tracks(&pending.ids, true),
             (DeleteDialog::Bus, 1) => self.delete_tracks(&pending.ids, false),
             // Ungroup and reroute tracks: the members go to the top level
             // where they are; the rest goes, every connection into a
             // deleted Group or Bus rerouted.
-            (DeleteDialog::Group, 0) => self.as_one_undo_step(|app| {
-                let kept =
-                    crate::track_hierarchy::close_over_subtrees(&app.tracks, &pending.kept_members);
-                let edit = crate::track_hierarchy::plan_ungroup(&app.tracks, &pending.kept_members);
-                app.apply_hierarchy_edit(&edit);
-                let ids: Vec<u64> = pending
-                    .ids
-                    .iter()
-                    .copied()
-                    .filter(|id| !kept.contains(id))
-                    .collect();
-                app.delete_tracks(&ids, true);
-            }),
+            (DeleteDialog::Group, 0) => {
+                let edit =
+                    crate::track_hierarchy::plan_ungroup(&self.tracks, &pending.kept_members);
+                if self.refuse_regroup(&pending.kept_members, &edit.order, &[], &[]) {
+                    return;
+                }
+                self.as_one_undo_step(|app| {
+                    let kept = crate::track_hierarchy::close_over_subtrees(
+                        &app.tracks,
+                        &pending.kept_members,
+                    );
+                    app.apply_hierarchy_edit(&edit);
+                    let ids: Vec<u64> = pending
+                        .ids
+                        .iter()
+                        .copied()
+                        .filter(|id| !kept.contains(id))
+                        .collect();
+                    app.delete_tracks(&ids, true);
+                })
+            }
             // Delete group and tracks: what stays and fed a deleted Group
             // or Bus is rerouted, so nothing outside goes silent.
             (DeleteDialog::Group, 1) => self.delete_tracks(&pending.ids, true),
@@ -638,6 +688,7 @@ mod tests {
         x: u64,
         y: u64,
         x_auto: u64,
+        _driver: crate::audio_backend::fake::FakeDriver,
     }
 
     fn edge(target: RouteTarget, gain: f32) -> RouteEdge {
@@ -648,7 +699,9 @@ mod tests {
     /// goes to Bus Y at 50, Y to Master; X has a linked automation track.
     /// Bus-kind sources: no plugin loads.
     fn rig() -> Rig {
-        let mut app = SlimphonicApp::for_test();
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let add = |app: &mut SlimphonicApp, name: &str| {
             let idx = app.add_track(InstrumentKind::Bus);
             app.tracks[idx].name = name.to_string();
@@ -686,6 +739,7 @@ mod tests {
             x,
             y,
             x_auto,
+            _driver,
         }
     }
 
@@ -710,6 +764,79 @@ mod tests {
         rig.app.select_track(x);
         let targets = rig.app.menu_targets(x);
         rig.app.request_delete_tracks(&targets);
+    }
+
+    /// What a delete changes: the tracks, their routes, the undo depth and the dialog.
+    fn removal_state(app: &SlimphonicApp) -> String {
+        let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+        let (undo, asked) = (
+            app.undo.undo_stack.len(),
+            app.dialogs.pending_delete.is_some(),
+        );
+        format!("{:?}", (ids, all_routes(app), undo, asked))
+    }
+
+    fn sidechain_from_a(r: &mut Rig, chain: &crate::effects::EffectChain) {
+        let slot = gate_slot_on(&mut r.app, chain);
+        slot.set_live(crate::effects::SlotInput::Sidechain, Some(r.a));
+    }
+
+    fn ask_to_delete(rig: &mut Rig, track: u64) {
+        let at = idx(&rig.app, track);
+        rig.app.request_delete_tracks(&[at]);
+    }
+
+    #[test]
+    fn a_delete_that_would_change_a_held_piece_is_refused_whole() {
+        crate::settings::with_temp_config_home(|| {
+            // What each row deletes and the piece it must find held; a row may set up first.
+            type Row = (&'static str, fn(&mut Rig) -> (u64, PieceName));
+            let rows: [Row; 6] = [
+                ("a track's Sound", |r| (r.a, PieceName::Sound(r.a))),
+                ("a track's Lane", |r| (r.a, PieceName::Lane(r.a))),
+                ("a Bus a held Sound feeds", |r| (r.x, PieceName::Sound(r.b))),
+                ("the source of a held Sound's sidechain", |r| {
+                    let chain = r.app.tracks[idx(&r.app, r.y)].track.clone();
+                    sidechain_from_a(r, &chain.effects);
+                    (r.a, PieceName::Sound(r.y))
+                }),
+                ("the source of the Master's sidechain", |r| {
+                    sidechain_from_a(r, &r.app.audio.as_ref().unwrap().master_effects.clone());
+                    (r.a, PieceName::Master)
+                }),
+                ("a Group with a held member", |r| {
+                    let group = r.app.group_tracks(&[r.a, r.b]).unwrap();
+                    (group, PieceName::Sound(r.b))
+                }),
+            ];
+            for (what, setup) in rows {
+                let mut rig = rig();
+                let (target, held) = setup(&mut rig);
+                rig.app.undo.undo_stack.clear();
+                rig.app.save.locks.others.insert(held, "studio-pc".into());
+                let (before, text) = (removal_state(&rig.app), rig.app.edit_refusal(held));
+                ask_to_delete(&mut rig, target);
+                assert_eq!(removal_state(&rig.app), before, "{what}: nothing changes");
+                assert_eq!(rig.app.status.text(), text.as_deref(), "{what}: holder");
+                rig.app.save.locks.others.clear();
+                ask_to_delete(&mut rig, target);
+                assert_ne!(removal_state(&rig.app), before, "{what}: free, it goes on");
+            }
+        });
+    }
+
+    #[test]
+    fn a_hold_that_arrives_while_the_delete_dialog_is_open_stops_the_answer() {
+        let mut rig = rig();
+        delete_x(&mut rig);
+        let asked = rig.app.dialogs.pending_delete.take();
+        let before = removal_state(&rig.app);
+        rig.app.dialogs.pending_delete = asked;
+        let held = PieceName::Sound(rig.a);
+        rig.app.save.locks.others.insert(held, "studio-pc".into());
+        rig.app.answer_delete(0);
+        assert_eq!(removal_state(&rig.app), before);
+        assert_eq!(rig.app.status.text(), rig.app.edit_refusal(held).as_deref());
     }
 
     #[test]

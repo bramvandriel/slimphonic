@@ -57,6 +57,28 @@ fn changing_the_kind_clears_the_port_in_one_undo_step() {
 }
 
 #[test]
+fn a_signal_change_that_deletes_a_held_take_track_is_refused_and_a_port_pick_is_free() {
+    let (mut app, bus) = app_with_bus();
+    app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Input)));
+    let take = app.ensure_child_track(bus).expect("an Input Bus has one");
+    let held = PieceName::Lane(take);
+    app.save.locks.others.insert(held, "studio-pc".into());
+    app.apply_bus_action(bus, BusAction::SetPort(Some(two_ports())));
+    assert!(hardware_of(&app, bus).unwrap().port.is_some(), "free");
+
+    let depth = app.undo.undo_stack.len();
+    app.apply_bus_action(bus, BusAction::SetSignal(Signal::Midi));
+    assert_eq!(hardware_of(&app, bus).unwrap().signal, Signal::Audio);
+    assert_eq!(app.undo.undo_stack.len(), depth);
+    assert_eq!(app.status.text(), app.edit_refusal(held).as_deref());
+
+    app.save.locks.others.clear();
+    app.apply_bus_action(bus, BusAction::SetSignal(Signal::Midi));
+    assert_eq!(hardware_of(&app, bus).unwrap().signal, Signal::Midi);
+    assert!(!app.tracks.iter().any(|t| t.id == take), "free, it goes");
+}
+
+#[test]
 fn changing_the_signal_clears_the_port_and_a_repeat_pick_is_no_undo_step() {
     let (mut app, id) = app_with_bus();
     app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));

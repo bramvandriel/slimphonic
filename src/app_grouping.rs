@@ -194,7 +194,7 @@ impl SlimphonicApp {
     /// (`pieces::order_keys` keeps the longest ascending run, so an unmoved neighbour can get
     /// a new key); when the keys run out and every Lane is renumbered, the moved Lanes alone
     /// are asked (C8b's backstop).
-    fn refuse_regroup(
+    pub(crate) fn refuse_regroup(
         &mut self,
         moved: &[u64],
         order: &[u64],
@@ -361,7 +361,9 @@ impl SlimphonicApp {
             }
         };
         let moved: Vec<u64> = edit.moves.iter().map(|m| m.0).collect();
-        if self.refuse_regroup(&moved, &edit.order, &routes, &groups) {
+        if self.refuse_regroup(&moved, &edit.order, &routes, &groups)
+            || self.refuse_removal(&groups)
+        {
             return false;
         }
         self.as_one_undo_step(|app| {

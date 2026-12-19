@@ -226,7 +226,7 @@ impl SlimphonicApp {
     /// placement go, and its file is parked in `samples/.cleaned/` as the broom does when it
     /// lies in the project's `samples/` (a file elsewhere, a library's, is left alone).
     pub(crate) fn delete_sample_clip(&mut self, sample_id: u64) {
-        if self.refuse_clip_edit(ClipRef::Sample(sample_id)) {
+        if self.refuse_clip_delete(ClipRef::Sample(sample_id)) {
             return;
         }
         // Only a file inside the song folder is the other window's concern.

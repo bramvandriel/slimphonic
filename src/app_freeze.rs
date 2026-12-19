@@ -152,6 +152,36 @@ impl SlimphonicApp {
         self.refuse_if_held(self.clip_piece(clip))
     }
 
+    /// `refuse_clip_edit` for deleting library clip `clip`, which also removes every placement
+    /// of it: the Lane of each track that places it, the Song for the tempo row, a MIDI clip's
+    /// piece for its own automation lane. Only a hold counts: a frozen track's placements go.
+    pub(crate) fn refuse_clip_delete(&mut self, clip: crate::ClipRef) -> bool {
+        if self.refuse_clip_edit(clip) {
+            return true;
+        }
+        let lanes = |placed: &dyn Fn(&crate::Track) -> bool| -> Vec<PieceName> {
+            (self.tracks.iter().filter(|t| placed(t)))
+                .map(|t| PieceName::Lane(t.id))
+                .collect()
+        };
+        let pieces = match clip {
+            crate::ClipRef::Midi(id) => {
+                lanes(&|t| t.midi_instances.iter().any(|i| i.midi_id == id))
+            }
+            crate::ClipRef::Sample(id) => {
+                lanes(&|t| t.sample_instances.iter().any(|i| i.sample_id == id))
+            }
+            crate::ClipRef::Automation(id) => (self.all_automation_instances())
+                .filter(|(_, inst)| inst.clip_id == id)
+                .filter_map(|(owner, _)| match owner {
+                    LaneOwner::MidiLane { midi_clip_id, .. } => Some(PieceName::Clip(midi_clip_id)),
+                    owner => self.owner_piece(&owner),
+                })
+                .collect(),
+        };
+        pieces.into_iter().any(|piece| self.refuse_if_held(piece))
+    }
+
     /// The piece that owns clip `clip`: its own, or the Song for a tempo clip.
     pub(crate) fn clip_piece(&self, clip: crate::ClipRef) -> PieceName {
         match clip {

@@ -4203,9 +4203,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   its needle is drawn inactive and IN says why on hover; a press on a needle pulls no cable
   (C6c2), a pull from OUT stays (a refusal in the gain loop would warn on every frame of a drag).
 - **Not yet:** a full renumbering of the order keys asks the moved Lanes only (C8b's backstop);
-  deleting a track and a dissolved Group's own pieces are C9's, which must
-  ask the Group's pieces in `refuse_regroup` before the step, since `ungroup_tracks(Reroute)`
-  deletes inside `as_one_undo_step`; undo and redo of a routing step is D6's.
+  undo and redo of a routing step is D6's.
 
 ### C6c1: the Song another installation holds (`plans/20261214.C6.EditGate.md`)
 
@@ -4247,7 +4245,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   in `erase_automation_point` and in `start_clip_rename`; a refused rename returns `Ok`, since an
   `Err` makes the name field overwrite the holder's text. `open_editor` asks `editor_piece`, and `close_held_editors` runs
   where `others` is rebuilt (`take_listed_pieces`, `reread_others`).
-- **Not yet:** deleting a clip placed on a Lane another holds (C9); undo and redo (D6).
+- **Not yet:** undo and redo (D6).
 
 ### C7: a plugin window and the last writers of a held Sound or the Master (`plans/20261214.C6.EditGate.md`)
 
@@ -4265,7 +4263,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   window closes, for `close_editors_except` and `close_held_editors`, which now says why through
   `refuse_if_held`. `ParameterOwner::piece` maps a parameter to its piece; `apply_linked_cc`
   skips a held target. `refuse_held_sample_move` serves both renames.
-- **Not yet:** undo and redo (D6); deleting a track and Bake (C9); automation playback (not an edit) and a
+- **Not yet:** undo and redo (D6); automation playback (not an edit) and a
   plugin changing its own parameters with its window closed are left alone.
 
 ### C8a: an action over several clips or tracks acts on the ones I may edit
@@ -4284,5 +4282,28 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   `editable` (placements) and `editable_tracks` (a frozen track may still be renamed and
   coloured) wrap it, `cut_clips` and paste call it directly. With nothing
   held only the frozen rule is left. The drag's preview leaves the skipped clips out too.
-- **Not yet:** group moves and cables stay refused whole (half a regroup is no result); deleting
-  tracks and library clips (C9).
+- **Not yet:** group moves and cables stay refused whole (half a regroup is no result).
+
+### C9: a delete or a Bake that would change a held piece is refused whole
+
+- **For:** deleting tracks, Buses or Groups, deleting a library clip, and Bake never rewrite a
+  piece another installation holds ("a DELETE of something others depend on is refused with
+  their names"): nothing changes, no dialog opens, no undo step is taken, and the Status bar
+  names the holder. Not like C8a: half a delete is no result. Freeze is per machine and asks
+  nobody.
+- **How:** `pieces_of_removal(ids)` (`app_routing.rs`) lists what a removal goes through or
+  rewrites: each track's Sound and Lane, the Sound of a survivor routed into one, and the piece
+  of every surviving chain (the Master's too) with a slot whose sidechain or MIDI source is one;
+  `refuse_removal` asks them. `request_delete_tracks` asks before the dialog, `answer_delete`
+  again (a hold may arrive while it is open; its Ungroup answer also asks the kept members'
+  Lanes through `refuse_regroup`), `ungroup_tracks` asks the dissolved Group, and
+  `apply_bus_action` asks the subtree of the take or send track a new Kind or Signal deletes
+  (`settle_child`); a port pick stays free. Bake asks `bake_refusal` in `begin_bake`, before the
+  casualties question and the render, and in `apply_bake`, whose `Err` discards the stems: each
+  target's Sound and Lane and, for an Instrument track (replaced by a new track), its removal's
+  pieces plus the Lane of every track whose parent, link or automation target names it.
+  `refuse_clip_delete` (`app_freeze.rs`) adds, to the clip's own gate, the Lane of each track
+  placing it, the Song for a tempo placement and a MIDI clip's piece for its own automation
+  lane; a frozen lane does not refuse (its placements go today).
+- **Not yet:** undo and redo over a held piece (D6). Out of scope: `remove_effect` rewrites no
+  other piece, controller links are per machine, Export's temporary `remove_track`.
