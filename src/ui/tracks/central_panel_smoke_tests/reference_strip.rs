@@ -491,8 +491,10 @@ fn the_strips_upper_line_is_drawn_over_its_lanes_across_the_whole_pane() {
     let mut last = None;
     for clipped in &out.shapes {
         crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| match shape {
-            egui::Shape::LineSegment { points, .. }
-                if points[0].y == points[1].y && (points[0].y - row.top()).abs() < 1.0 =>
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.width > 0.0
+                    && points[0].y == points[1].y
+                    && (points[0].y - row.top()).abs() < 1.0 =>
             {
                 last = Some(points[1].x - points[0].x)
             }
