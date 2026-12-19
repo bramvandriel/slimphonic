@@ -106,7 +106,7 @@ fn a_join_plays_the_notes_the_song_played_and_lies_over_the_span() {
         let start = old.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
         assert!(before.len() > 2, "{name}");
 
-        assert!(app.join_selected_clips(), "{name}");
+        assert!(app.consolidate_selected_clips(), "{name}");
 
         assert_same_sound(&before, &played(&app, track));
         assert_eq!(lane(&app, track), [(start, end - start)], "{name}");
@@ -124,11 +124,11 @@ fn the_joined_clip_is_plain_and_neutral_named_after_the_first_and_the_old_clips_
     place(&mut app, track, first, (0.0, 0.0, None));
     place(&mut app, track, riff(), (8.0, 0.0, None));
 
-    app.join_selected_clips();
+    app.consolidate_selected_clips();
 
     let joined = app.tracks[track].midi_instances[0].midi_id;
     let clip = app.midi_library.iter().find(|c| c.id == joined).unwrap();
-    assert_eq!(clip.name, "Bass joined");
+    assert_eq!(clip.name, "Bass consolidated");
     assert!(clip.generator.is_none() && clip.loop_region().is_none());
     assert!(clip.performance.is_neutral() && clip.performance.velocity.offset == 0);
     assert!(clip.bypasses_midi_effects(), "the first clip's choice");
@@ -153,7 +153,7 @@ fn two_tracks_make_two_joins_in_one_undo_step_and_a_lone_or_frozen_clip_changes_
     let depth = app.undo.undo_stack.len();
 
     assert!(
-        !app.join_selected_clips(),
+        !app.consolidate_selected_clips(),
         "a frozen track refuses the key press"
     );
     assert_eq!(
@@ -162,7 +162,7 @@ fn two_tracks_make_two_joins_in_one_undo_step_and_a_lone_or_frozen_clip_changes_
     );
 
     app.tracks[frozen].frozen = None;
-    assert!(app.join_selected_clips());
+    assert!(app.consolidate_selected_clips());
     assert_eq!(
         (counts(&app), app.undo.undo_stack.len()),
         ([1, 1, 1, 1], depth + 1)

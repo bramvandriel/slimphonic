@@ -461,6 +461,39 @@ fn click_text(
     painted_texts(app, ctx, Vec::new());
 }
 
+/// The placed clip's menu offers Consolidate on one of two selected clips of a track only, and it
+/// does what Ctrl+J does.
+#[test]
+fn the_clip_menu_consolidates_the_selected_clips() {
+    let (mut app, path) = populated_app();
+    let ctx = crate::fonts::context();
+    let (track_id, midi_id) = (app.tracks[0].id, app.midi_library[0].id);
+    app.create_midi_instance(0, midi_id, 8.0);
+    let ids: Vec<u64> = app.tracks[0].midi_instances.iter().map(|i| i.id).collect();
+    let select =
+        |id: &u64| crate::app_clips::SelectedClipInstance::on_track(track_id, ClipKind::Midi, *id);
+    for (selected, offered) in [(&ids[..1], false), (&ids[..], true)] {
+        let picks = selected.iter().map(select).collect();
+        app.clip_selection.replace(picks);
+        app.dialogs.clip_menu = Some(crate::ui::tracks::ClipMenu {
+            owner: LaneOwner::Track(0),
+            kind: ClipKind::Midi,
+            instance_id: ids[0],
+            clip: ClipRef::Midi(midi_id),
+            pos: egui::pos2(400.0, 300.0),
+            rect: egui::Rect::NOTHING,
+        });
+        painted_texts(&mut app, &ctx, Vec::new());
+        let texts = painted_texts(&mut app, &ctx, Vec::new());
+        assert_eq!(texts.iter().any(|(t, _)| t == "Consolidate"), offered);
+        if offered {
+            click_text(&mut app, &ctx, &texts, "Consolidate");
+        }
+    }
+    assert_eq!(app.tracks[0].midi_instances.len(), 1, "one clip");
+    let _ = std::fs::remove_file(path);
+}
+
 /// "Add Automation" in an Instrument track's menu makes a Linked
 /// Automation Track below it, whose own menu offers Delete only.
 #[test]

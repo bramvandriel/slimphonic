@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use test_tmp::TestDir;
 
 const RATE: u32 = 48_000;
-const REFUSAL: &str = "Join: select every clip inside the span";
+const REFUSAL: &str = "Consolidate: select every clip inside the span";
 
 struct Rig {
     app: SlimphonicApp,
@@ -67,7 +67,7 @@ impl Rig {
     }
 
     /// The file the join made: the newest library entry's.
-    fn joined_file(&self) -> PathBuf {
+    fn consolidated_file(&self) -> PathBuf {
         self.app.sample_library.last().unwrap().path.clone()
     }
 }
@@ -80,11 +80,11 @@ fn the_file_holds_what_the_clip_player_mixes_over_the_span_and_lies_in_the_sampl
     lane[1].gain_db = 3.0;
     let expected = rig.reference().unwrap();
     rig.select(&[0, 1]);
-    assert!(rig.app.join_selected_clips());
-    let file = rig.joined_file();
+    assert!(rig.app.consolidate_selected_clips());
+    let file = rig.consolidated_file();
     assert_eq!(file.parent().unwrap(), rig.dir.join("samples"));
     let name = file.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.starts_with("Guitar joined"), "{name}");
+    assert!(name.starts_with("Guitar consolidated"), "{name}");
     let written = samples_of(&file);
     assert!(written.iter().any(|&v| v.abs() > 0.1), "not silent");
     assert_eq!(written[..], expected[..]);
@@ -97,7 +97,7 @@ fn the_lane_gets_one_plain_clip_at_the_topmost_ones_place_and_one_undo_restores_
     let before = rig.ids();
     let depth = rig.app.undo.undo_stack.len();
     rig.select(&[0, 2]);
-    assert!(rig.app.join_selected_clips());
+    assert!(rig.app.consolidate_selected_clips());
 
     let lane = &rig.app.tracks[rig.track].sample_instances;
     assert_eq!(lane.len(), 2);
@@ -128,7 +128,7 @@ fn a_clip_inside_the_span_refuses_and_changes_nothing_one_outside_does_not() {
     let before = rig.ids();
     let depth = rig.app.undo.undo_stack.len();
     rig.select(&[0, 2]);
-    assert!(!rig.app.join_selected_clips());
+    assert!(!rig.app.consolidate_selected_clips());
     assert_eq!(rig.app.status.text(), Some(REFUSAL));
     assert_eq!(
         (
@@ -142,7 +142,7 @@ fn a_clip_inside_the_span_refuses_and_changes_nothing_one_outside_does_not() {
     rig.app.tracks[rig.track].sample_instances[1]
         .placement
         .start_beat = 20.0;
-    assert!(rig.app.join_selected_clips());
+    assert!(rig.app.consolidate_selected_clips());
     assert_eq!(rig.app.tracks[rig.track].sample_instances.len(), 2);
 }
 
@@ -160,8 +160,8 @@ fn a_stretched_clip_joins_at_its_full_render_and_the_file_holds_the_stretched_au
         "the stretch is in the span"
     );
     rig.select(&[0, 1]);
-    assert!(rig.app.join_selected_clips());
-    assert_eq!(samples_of(&rig.joined_file())[..], expected[..]);
+    assert!(rig.app.consolidate_selected_clips());
+    assert_eq!(samples_of(&rig.consolidated_file())[..], expected[..]);
     assert!(!rig.ids().contains(&first));
 }
 
@@ -187,8 +187,11 @@ fn a_tempo_change_inside_the_span_sets_the_files_length_through_the_tempo_map() 
     // The second clip is two seconds of audio, whatever the tempo.
     let frames = clock.frame_at_beat(8.0) - clock.frame_at_beat(0.0) + 2 * i64::from(RATE);
     rig.select(&[0, 1]);
-    assert!(rig.app.join_selected_clips());
-    assert_eq!(samples_of(&rig.joined_file()).len() as i64, frames * 2);
+    assert!(rig.app.consolidate_selected_clips());
+    assert_eq!(
+        samples_of(&rig.consolidated_file()).len() as i64,
+        frames * 2
+    );
 }
 
 #[test]
@@ -198,15 +201,15 @@ fn a_read_only_song_refuses_with_the_bakes_text_and_an_unsaved_one_joins() {
     rig.select(&[0, 1]);
     rig.app.save.read_only = Some(crate::project::presence::Seen::Open("elsewhere".into()));
     let refusal = rig.app.bake_dir().unwrap_err();
-    assert!(!rig.app.join_selected_clips());
+    assert!(!rig.app.consolidate_selected_clips());
     assert_eq!(rig.app.status.text(), Some(refusal.as_str()));
     assert_eq!(rig.ids(), before);
 
     // An unsaved song writes into its working folder.
     rig.app.save.read_only = None;
     rig.app.save.home = SlimphonicApp::for_test().save.home;
-    assert!(rig.app.join_selected_clips());
-    let file = rig.joined_file();
+    assert!(rig.app.consolidate_selected_clips());
+    let file = rig.consolidated_file();
     assert!(file.starts_with(rig.app.bake_dir().unwrap()), "{file:?}");
     std::fs::remove_file(file).ok();
 }

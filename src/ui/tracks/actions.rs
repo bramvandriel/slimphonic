@@ -774,12 +774,14 @@ enum ClipMenuPick {
     HalveTempo,
     DoubleTempo,
     DetectTempo,
+    Consolidate,
     Remove,
 }
 
 impl SlimphonicApp {
     /// The placed clip's menu while `clip_menu` is set: Open (the clip's
-    /// own editor), Rename (the library clip, every placement follows)
+    /// own editor), Rename (the library clip, every placement follows), a
+    /// sample's stretch entries, Consolidate on one of several selected clips
     /// and Remove (this placement). A press outside it or Escape closes
     /// it; so does its placement going away.
     fn draw_clip_menu(&mut self, ctx: &egui::Context) {
@@ -803,6 +805,13 @@ impl SlimphonicApp {
             return;
         }
         let mut pick = None;
+        // Offered on a clip that is one of several selected on its track (`consolidate_selected_clips`).
+        let several = track_idx.and_then(|i| self.tracks.get(i)).is_some_and(|t| {
+            let selected = self.clip_selection.iter();
+            let here = selected.filter(|s| s.track_id() == Some(t.id) && s.kind == menu.kind);
+            let ids: Vec<u64> = here.map(|s| s.instance_id).collect();
+            menu.kind != ClipKind::Automation && ids.len() > 1 && ids.contains(&menu.instance_id)
+        });
         // A sample clip's stretch: its state and its sample's tempo.
         let stretch_state = match menu.clip {
             ClipRef::Sample(sample_id) => track_idx
@@ -876,6 +885,14 @@ impl SlimphonicApp {
                         ui.separator();
                     }
                     // not a pill: menu entry
+                    let consolidate = egui::Button::new("Consolidate").shortcut_text(
+                        crate::actions::chord_texts(ctx, crate::actions::Action::Consolidate)
+                            .join(" "),
+                    );
+                    if several && ui.add(consolidate).clicked() {
+                        pick = Some(ClipMenuPick::Consolidate);
+                    }
+                    // not a pill: menu entry
                     if ui.button("Remove").clicked() {
                         pick = Some(ClipMenuPick::Remove);
                     }
@@ -925,6 +942,9 @@ impl SlimphonicApp {
                 if let ClipRef::Sample(id) = menu.clip {
                     self.detect_sample_tempo(id);
                 }
+            }
+            Some(ClipMenuPick::Consolidate) => {
+                self.consolidate_selected_clips();
             }
             Some(ClipMenuPick::Remove) => {
                 self.remove_clip_instance(&menu.owner, menu.kind, menu.instance_id);

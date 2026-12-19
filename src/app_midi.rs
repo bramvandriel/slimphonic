@@ -897,7 +897,7 @@ impl SlimphonicApp {
     /// A new unplaced library clip "<clip `source_id`'s name> <suffix>" writing `played` (what
     /// the song plays, offsets from the clip's start) as plain notes: no loop, no generator,
     /// everything else of the source kept. Its performance is neutral with the seed kept, so
-    /// switching a section on draws as the original. Shared by Print and Join; pushes no undo
+    /// switching a section on draws as the original. Shared by Print and Consolidate; pushes no undo
     /// step. Its id, or `None` without the source.
     pub(crate) fn new_plain_clip(
         &mut self,

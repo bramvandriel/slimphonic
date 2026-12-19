@@ -60,7 +60,7 @@ actions! {
     DeselectAll, "deselect_all", "Selection", "keys.deselect_all", ["Ctrl+Shift+A"];
     Rename, "rename", "Clips", "keys.rename", ["F2", "Ctrl+R"];
     Duplicate, "duplicate", "Clips", "keys.duplicate", ["Ctrl+D"];
-    Join, "join", "Clips", "keys.join", ["Ctrl+J"];
+    Consolidate, "consolidate", "Clips", "keys.consolidate", ["Ctrl+J"];
     DeleteClips, "delete_clips", "Clips", "keys.delete_clips", ["Delete", "Backspace"];
     DeleteTracks, "delete_tracks", "Clips", "keys.delete_tracks", ["Ctrl+Delete"];
     Split, "split", "Clips", "keys.split", ["Ctrl+E"];

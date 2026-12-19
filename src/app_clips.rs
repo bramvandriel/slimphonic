@@ -539,7 +539,7 @@ const NOT_THERE_YET: &str = "This clip is not there yet.";
 
 /// `samples` (interleaved stereo) as a 32-bit float WAV in the song's samples folder `dir`
 /// under `stem`, where a bake's file goes.
-fn store_joined_file(
+fn store_consolidated_file(
     dir: &std::path::Path,
     stem: &str,
     samples: &[f32],
@@ -1081,10 +1081,10 @@ impl SlimphonicApp {
         any
     }
 
-    /// Ctrl+J: the selected MIDI clips of each track (two or more) joined into one new clip
-    /// each, as one undo step; the new clips become the selection. False, and nothing
-    /// changed, when no track has two to join or the selection is frozen.
-    pub(crate) fn join_selected_clips(&mut self) -> bool {
+    /// Ctrl+J: the selected MIDI or sample clips of each track (two or more) become one new clip
+    /// each, gaps kept, as one undo step; the new clips become the selection. False, and
+    /// nothing changed, when no track has two or the selection is frozen.
+    pub(crate) fn consolidate_selected_clips(&mut self) -> bool {
         let mut groups: Vec<(usize, ClipKind, Vec<u64>)> = Vec::new();
         for (owner, sel, _) in self.editable(self.selection_members()) {
             let Some(track) = owner.track_idx() else {
@@ -1107,8 +1107,8 @@ impl SlimphonicApp {
                 .into_iter()
                 .filter_map(|(track, kind, ids)| {
                     let id = match kind {
-                        ClipKind::Sample => app.join_sample_instances(track, &ids)?,
-                        _ => app.join_midi_instances(track, &ids)?,
+                        ClipKind::Sample => app.consolidate_sample_instances(track, &ids)?,
+                        _ => app.consolidate_midi_instances(track, &ids)?,
                     };
                     Some(SelectedClipInstance::on_track(
                         app.tracks[track].id,
@@ -1131,7 +1131,7 @@ impl SlimphonicApp {
     /// rendered file (the engine's clip mixer offline, no track effects) over their span, at
     /// the stack position of the topmost of them. The old clips stay in the library. A refusal
     /// says why on the Status bar and changes nothing. No undo step.
-    fn join_sample_instances(&mut self, track_idx: usize, ids: &[u64]) -> Option<u64> {
+    fn consolidate_sample_instances(&mut self, track_idx: usize, ids: &[u64]) -> Option<u64> {
         let audio = self.audio.as_ref()?;
         let (rate, generation) = (audio.sample_rate, audio.map_generation());
         // A read-only song refuses before the render wait and the render.
@@ -1160,7 +1160,7 @@ impl SlimphonicApp {
                 .any(|(s, e)| s < hi && e > lo);
             if inside {
                 self.status
-                    .warn(crate::texts::text("tracks.join_select_all").to_string());
+                    .warn(crate::texts::text("tracks.consolidate_select_all").to_string());
                 return None;
             }
             lo
@@ -1186,8 +1186,8 @@ impl SlimphonicApp {
             .name
             .clone();
         let samples = self.render_group(&chosen, &map, (rate, generation))?;
-        let stem = format!("{name} joined");
-        let file = match store_joined_file(&dir, &stem, &samples, rate) {
+        let stem = format!("{name} consolidated");
+        let file = match store_consolidated_file(&dir, &stem, &samples, rate) {
             Ok(file) => file,
             Err(e) => {
                 self.status.warn(e);
@@ -1244,7 +1244,7 @@ impl SlimphonicApp {
     /// Replaces `ids`, MIDI placements on track `track_idx`, by one placement of a new plain
     /// clip (`new_plain_clip`: the notes as played, in song position) over their span, its
     /// length pinned there. The old clips stay in the library. No undo step.
-    fn join_midi_instances(&mut self, track_idx: usize, ids: &[u64]) -> Option<u64> {
+    fn consolidate_midi_instances(&mut self, track_idx: usize, ids: &[u64]) -> Option<u64> {
         let beats_per_bar = self.time_sig().bar_beats();
         let mut parts = Vec::new();
         for inst in self.tracks[track_idx]
@@ -1271,7 +1271,7 @@ impl SlimphonicApp {
             })
             .collect();
         played.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-        let new_clip = self.new_plain_clip(first_clip, &played, "joined")?;
+        let new_clip = self.new_plain_clip(first_clip, &played, "consolidated")?;
         let placed = self.place_clip(
             &LaneOwner::Track(track_idx),
             crate::ClipRef::Midi(new_clip),
@@ -2066,10 +2066,10 @@ pub(crate) mod cut_tests;
 mod placement_tests;
 
 #[cfg(test)]
-mod join_sample_tests;
+mod consolidate_sample_tests;
 
 #[cfg(test)]
-mod join_tests;
+mod consolidate_tests;
 
 #[cfg(test)]
 mod clip_kind_dispatch_tests {

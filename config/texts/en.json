@@ -155,7 +155,7 @@
       "armed": "Listen does not work while a track is armed to record",
       "exporting": "Listen does not work while exporting"
     },
-    "join_select_all": "Join: select every clip inside the span",
+    "consolidate_select_all": "Consolidate: select every clip inside the span",
     "add_group": "An empty group; or select tracks and press Ctrl+G",
     "add_reference": "A finished song to compare your mix against: outside the mix",
     "empty_lanes_hint": "Drop instruments, samples or clips here",
@@ -807,7 +807,7 @@
     "deselect_all": "Deselect everything",
     "rename": "Rename the selected clip or tracks",
     "duplicate": "Duplicate the selected clip right after itself",
-    "join": "Join the selected clips",
+    "consolidate": "Consolidate the selected clips of a track into one clip; silence between them stays",
     "delete_clips": "Remove the selected clips",
     "delete_tracks": "Delete the selected tracks",
     "start_move": "Move the start position one bar left / right; {precision}: one grid step",

@@ -3983,7 +3983,7 @@ length of its own, dragging the signal line, a comp lane while unfolded ("the sa
 twice"), saving which tracks are unfolded, "at most two heard" (dropped 2026-12-15: three
 clips may sound where two handovers overlap). Known and left: to hear take A, then B, then A
 again, B must be cut first; the rubber band and Select All on a folded track also select
-silent and buried clips (as buried clips always were); Join renders what is heard, so a chosen
+silent and buried clips (as buried clips always were); Consolidate (Ctrl+J, named Join until 2026-12-19) renders what is heard, so a chosen
 silent clip is left out and removed; Bake clears a track's silent layers with the rest; with
 three clips a middle one can be heard quietly while the folded lane does not draw it; a
 selected, wholly covered clip still shows its selection outline on the folded lane.
@@ -4269,7 +4269,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 ### C8a: an action over several clips or tracks acts on the ones I may edit
 
 - **For:** with clips on three lanes selected and one lane held by another installation, Delete,
-  Cut, Ctrl+D, Join, Quantize, the arrow keys, a set drag, Ctrl+E and Paste act on the other two
+  Cut, Ctrl+D, Consolidate, Quantize, the arrow keys, a set drag, Ctrl+E and Paste act on the other two
   and the Status bar says `Skipped Drums (held by studio-pc)` or, for several,
   `Skipped Drums and 2 more (held by others)` ("the tempo row" names its clips); renaming and
   colouring several tracks do the same. Nothing left to act on: no undo step and the plain

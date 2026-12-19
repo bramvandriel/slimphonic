@@ -701,7 +701,7 @@ pub(super) fn lane_clicks(
         row.actions.clear_clip_selection = !on_handle;
     }
     // Right-click a placement where right-click means the menu: its menu
-    // (Open, Rename, Remove). Where it means delete, the eraser took the
+    // (`draw_clip_menu`). Where it means delete, the eraser took the
     // press (`lane_eraser`): a click is a stroke of length zero.
     let menu = menu_click(
         ui,

@@ -802,7 +802,7 @@ fn a_selection_with_one_held_lane_acts_on_the_rest_and_names_the_skipped() {
             ("delete", |a, _| _ = a.delete_selected_clips()),
             ("cut", |a, _| _ = a.cut_selected_clips()),
             ("duplicate", |a, _| _ = a.duplicate_selected_clip()),
-            ("join", |a, _| _ = a.join_selected_clips()),
+            ("consolidate", |a, _| _ = a.consolidate_selected_clips()),
             ("quantize", |a, _| _ = a.quantize_selected_clips_start()),
             ("nudge", |a, _| _ = a.nudge_selected_clips(1.0)),
             ("split at the playhead", |a, _| {
