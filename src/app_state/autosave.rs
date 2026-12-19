@@ -179,8 +179,8 @@ impl AutosaveState {
         is_new
     }
 
-    /// The folder may no longer be what the last write left (a revert copies into it): the
-    /// next save writes every piece, and what it holds is learned again by the open.
+    /// The folder is another one or no longer what the last write left: until an open learns
+    /// what it holds, a save writes every piece.
     pub(crate) fn forget_disk(&mut self) {
         self.written.clear();
         self.live.clear();

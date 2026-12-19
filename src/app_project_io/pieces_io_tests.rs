@@ -1091,6 +1091,10 @@ fn a_state_file_goes_when_the_last_version_naming_it_is_pruned() {
         // rounds to a whole number and starts at 3: these eight fractions all differ from it
         // and from each other.
         for sixteenths in [1, 3, 7, 9, 11, 13, 15, 16] {
+            if sixteenths == 7 {
+                // A later session drops versions it did not write: their state goes too.
+                app.open_project(rig.to_path_buf()).expect("reopens");
+            }
             manual_save_with_control(&mut app, 0, sixteenths as f32 / 16.0);
         }
         assert_eq!(app.list_versions().len(), 7);
@@ -1516,7 +1520,7 @@ fn a_save_keeps_a_state_file_another_computer_wrote() {
         let name = &sound_manifest_on_disk(rig.path(), synth)[0];
         rig.join(format!("tracks/{synth}/{name}"))
     }
-    let cases: [(&str, Setup, bool); 5] = [
+    let cases: [(&str, Setup, bool); 6] = [
         (
             "named by the Sound on disk, not by my memory",
             |app, rig, synth| {
@@ -1545,6 +1549,16 @@ fn a_save_keeps_a_state_file_another_computer_wrote() {
                 let holder = (pieces::PieceName::Sound(synth), "studio-pc".into());
                 app.save.locks.others.extend([holder]);
                 planted(app, rig, synth).0
+            },
+            true,
+        ),
+        (
+            "an unreadable piece on disk",
+            |app, rig, synth| {
+                let old = first_state_file(rig, synth);
+                nudge_first_control(app);
+                std::fs::write(rig.join(pieces::MASTER_FILE), b"{").unwrap();
+                old
             },
             true,
         ),

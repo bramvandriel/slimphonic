@@ -4348,8 +4348,9 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   Full or Manual save's `in_use`; cleared, taken and restored with `live`) instead of folders, and
   asks the pieces on disk as a version is asked: a file they name stays, an unreadable piece keeps
   everything. `write_project_with` does not sweep while `locks.others` holds anything. A Revert
-  still sweeps every unnamed file. A state file the session never saw (a crash's leftover) is
-  never swept now.
+  still sweeps every unnamed file. A version that is pruned or deleted makes the files it
+  named known (`drop_version`). A state file the session never saw (a crash's leftover) is
+  never swept now (E2 prunes).
 - **Not yet:** who may write a piece, and a file that moved on disk under a piece I changed
   (C12b): a file the open read and nobody here edited is skipped even if another computer
   changed it since.

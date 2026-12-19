@@ -146,16 +146,24 @@ pub(crate) fn names_to_prune(names: &[String]) -> Vec<String> {
     dropped
 }
 
+/// Removes the version folder `path`. The state files it named join `known`, so those nothing
+/// else names go with the next Full or Manual save (`remove_unused_state`).
+fn drop_version(path: &Path, known: &mut HashSet<PathBuf>) -> std::io::Result<()> {
+    let named = state_files_named_in(path).unwrap_or_default();
+    std::fs::remove_dir_all(path)?;
+    known.extend(named);
+    Ok(())
+}
+
 /// Deletes the versions in `dir/versions` the keep rules drop.
-fn prune(dir: &Path) {
+fn prune(dir: &Path, known: &mut HashSet<PathBuf>) {
     let root = dir.join(VERSIONS_DIR);
     let names: Vec<String> = list_dir(&root)
         .into_iter()
         .filter_map(|v| v.path.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
-    // The state files only a dropped version named go with the next Full or Manual save.
     for name in names_to_prune(&names) {
-        let _ = std::fs::remove_dir_all(root.join(name));
+        let _ = drop_version(&root.join(name), known);
     }
 }
 
@@ -448,7 +456,8 @@ impl SlimphonicApp {
     pub(crate) fn write_version(&mut self, why: VersionWhy) -> Result<PathBuf, String> {
         let root = self.writable_song_dir()?.join(VERSIONS_DIR);
         let path = self.write_version_unpruned(why, &free_stamp(&root, why)?)?;
-        prune(self.save.home.dir());
+        let save = &mut self.save;
+        prune(save.home.dir(), &mut save.autosave.known_state);
         Ok(path)
     }
 
@@ -513,7 +522,7 @@ impl SlimphonicApp {
         let kept = free_stamp(&dir.join(VERSIONS_DIR), why)
             .and_then(|stamp| self.write_version_unpruned(why, &stamp))
             .and_then(|path| self.keep_version(&path, &name, true));
-        prune(&dir);
+        prune(&dir, &mut self.save.autosave.known_state);
         self.save.keep_error = kept.err();
     }
 
@@ -648,8 +657,8 @@ impl SlimphonicApp {
         let dir = self.save.home.dir().to_path_buf();
         let stamp = free_stamp(&dir.join(VERSIONS_DIR), VersionWhy::BeforeRevert)?;
         self.write_version_unpruned(VersionWhy::BeforeRevert, &stamp)?;
-        // Whatever way the copy ends, the folder is no longer what the last write left: the next
-        // save writes every piece. `live` stays, so a save after a failed copy still tombstones
+        // The folder is no longer what the last write left: after a failed copy the next save
+        // writes every piece. `live` stays, so a save after a failed copy still tombstones
         // what was deleted; the reopen below learns what the folder holds.
         self.save.autosave.written.clear();
         if let Err(e) = copy_parts(&version.path, &dir, Durability::Synced, true) {
@@ -662,7 +671,7 @@ impl SlimphonicApp {
             }
             return Err(e);
         }
-        prune(&dir);
+        prune(&dir, &mut self.save.autosave.known_state);
         // The pieces now name the version's state files, which the saves since kept.
         if let Ok(in_use) = state_files_named_in(&dir) {
             remove_unused_state(&dir, &in_use, None);
@@ -749,9 +758,9 @@ impl SlimphonicApp {
     }
 
     /// Removes the one version folder, whatever its kind; the song's own files stay.
-    fn delete_version(&self, version: &Version) -> Result<(), String> {
+    fn delete_version(&mut self, version: &Version) -> Result<(), String> {
         self.writable_song_dir()?;
-        std::fs::remove_dir_all(&version.path).map_err(|e| e.to_string())
+        drop_version(&version.path, &mut self.save.autosave.known_state).map_err(|e| e.to_string())
     }
 }
 

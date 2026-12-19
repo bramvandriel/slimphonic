@@ -329,18 +329,23 @@ fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
 }
 
 #[test]
-fn the_save_after_a_revert_writes_song_json_when_memory_differs() {
+fn a_tempo_saved_before_a_revert_and_set_again_after_it_is_written_again() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("after_revert");
         let mut app = opened_project(&rig);
         app.save_project(SaveTier::Manual).unwrap();
         let chosen = manual_versions(&app).remove(0);
-        app.revert_to(&chosen).unwrap();
-        let json = rig.join("song.json");
-        let before = std::fs::read(&json).unwrap();
-        app.tempo_bpm += 1.0;
+        app.tempo_bpm = 141.0;
         app.save_project(SaveTier::Full).unwrap();
-        assert_ne!(std::fs::read(&json).unwrap(), before, "memory was written");
+        app.revert_to(&chosen).unwrap();
+        assert_ne!(app.tempo_bpm, 141.0);
+        app.tempo_bpm = 141.0;
+        app.save_project(SaveTier::Full).unwrap();
+        let song = crate::project::read_song(rig.path()).unwrap().song;
+        assert_eq!(
+            song.tempo_bpm, 141.0,
+            "not skipped as the last write's bytes"
+        );
     });
 }
 
