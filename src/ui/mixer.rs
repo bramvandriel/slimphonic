@@ -768,7 +768,7 @@ impl SlimphonicApp {
         let inner_frame = egui::Frame::new().inner_margin(egui::Margin::same(8));
 
         // Every endpoint's screen position, for the rope pass after the
-        // panel (which paints on an unclipped layer).
+        // panel (which paints on the cables' layer).
         let track_endpoint_positions: std::collections::HashMap<u64, ConnectorPos> =
             std::collections::HashMap::new();
         let master_endpoint_pos: Option<ConnectorPos> = None;
