@@ -1403,7 +1403,7 @@ mod output_pane_regression_probe {
     /// Every control `filter_contents` and the voice row look up, at the plugin's own ranges.
     fn output_controls() -> Vec<effects::EffectControl> {
         [
-            ("Filter Type", 0.0, 7.0, 0.0),
+            ("Filter Type", 0.0, 10.0, 0.0),
             ("Filter Cutoff", 20.0, 20000.0, 20000.0),
             ("Filter Resonance", 0.0, 100.0, 0.0),
             ("Filter Keytrack", 0.0, 100.0, 0.0),

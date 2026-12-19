@@ -1136,7 +1136,12 @@ fn bench_triadic_synth_voices() {
         ("burst: 17-note saw", Vec::new(), Some(96), 17),
         // A tap every 8 blocks (note-off after 4, the 200 ms release still ringing at the next
         // strike): the strikes steal released voices, so it also measures the steal fades.
-        ("burst: tap saw", Vec::new(), Some(8), 16),
+        (
+            "burst: tap saw",
+            vec![("Osc 1 Release", 200.0)],
+            Some(8),
+            16,
+        ),
     ];
     // Rows with a new feature: timed against a twin of themselves in the new build, whose
     // preset is the second element after the label.
@@ -1154,7 +1159,10 @@ fn bench_triadic_synth_voices() {
     // Osc 2 and 3 heard, so their curves run: the twin has the same Levels and no tensions.
     let heard: Vec<(&str, f32)> = vec![("Osc 2 Level", 0.5), ("Osc 3 Level", 0.5)];
     let drive = vec![("Drive", 60.0)];
+    let lp = |kind: f32| vec![("Filter Type", kind), ("Filter Cutoff", 2000.0)];
     let twin_patches: Vec<TwinPatch> = vec![
+        // The second click's filter stage against one click.
+        ("saw, LP twice", lp(8.0), lp(1.0), None, 16),
         // Drive on the cheapest patch (where the stage weighs most) and the heaviest one.
         ("default saw, Drive 60", drive.clone(), Vec::new(), None, 16),
         (

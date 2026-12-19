@@ -521,6 +521,23 @@ fn twice_doubles_the_slope_of_lp_hp_and_bp() {
     }
 }
 
+/// A second click on HP over a bass note takes away and adds nothing: the second stage starts
+/// from silence, not with the bass the first one holds.
+#[test]
+fn hp_once_to_twice_lets_no_bass_through() {
+    // One sine at C1, about 59 dB down.
+    let hp = [
+        param(PARAM_FILTER_TYPE, 2.0),
+        param(PARAM_FILTER_CUTOFF, 1000.0),
+        param(osc_coarse(0), -24.0),
+        param(osc_level(1), 0.0),
+    ];
+    let (x, at) = click_take(&hp, &[param(PARAM_FILTER_TYPE, 9.0)]);
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let (before, after) = (peak(&x[at - 4_800..at]), peak(&x[at..at + 4_800]));
+    assert!(after <= before * 1.05, "{after} after {before}");
+}
+
 /// A comb's events mid-block (a bend, a release with a Fade Out, a
 /// Resonance and a type change) render exactly as if the block had been
 /// split at their frames.

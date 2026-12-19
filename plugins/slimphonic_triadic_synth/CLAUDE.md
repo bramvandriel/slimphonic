@@ -132,11 +132,12 @@ Preset management"). The design, from its record (plan A and later):
   same type and cutoff (one `tan`, `SvfCoefs::second_stage`), fixed Q 1/√2, BP scaled to unity
   at the centre (`Svf::process_second`): LP/HP 12 -> 24 dB/oct, BP 6 -> 12 per side. Resonance
   and Filter Chaos act on the first stage only. Once <-> twice is no filter switch: the second
-  stage's share slews over 10 ms (`Voice::filter_twice`, starting as a copy of the first's
-  state, not run at 0; a voice starts at 1 on a twice type). Measured slopes within 1.5 dB of
+  stage's share slews over 10 ms (`Voice::filter_twice`, starting from silence: the first
+  stage's state holds what an HP or BP takes out; not run at 0; a voice starts at 1 on a twice type). Measured slopes within 1.5 dB of
   nominal (`twice_doubles_the_slope_of_lp_hp_and_bp`). No makeup of its own: on a saw against
   Off LP/HP/BP twice are -0.8/-1.4/-1.6 dB (once +0.3/+0.9/-1.0), inside the 2 dB; on Duffing
-  HP and BP twice lose 2.8 and 6 dB by nature, like a resonant BP.
+  HP and BP twice lose 2.8 and 6 dB by nature, like a resonant BP. Cost: 16 voices of a saw
+  through LP twice 302 µs a block against 253 once (`bench_triadic_synth_voices`).
   The LFO (2026-11-03, plan 20261102 section 7, U3a): one LFO type,
   `lfo::LfoCursor` (phase, cycle count, a salt for its noise values),
   whose shapes are the oscillators' own clean functions (Sine, Triangle,

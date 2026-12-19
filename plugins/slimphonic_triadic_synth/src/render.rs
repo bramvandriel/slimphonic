@@ -931,11 +931,12 @@ impl Voice {
                         sample_l = filter_l.process(filter_type, sample_l, &coefs);
                         sample_r = filter_r.process(filter_type, sample_r, &coefs);
                     }
-                    // LP/HP/BP twice: a second stage joins warm (a copy of the first's state).
+                    // LP/HP/BP twice: a second stage joins from silence (the first's state holds
+                    // what an HP or BP takes out, a blip in the output).
                     let twice = block.filter_mode == FilterMode::Svf(filter_type, true);
                     if self.filter_twice != f64::from(twice) {
                         if self.filter_twice == 0.0 {
-                            self.filter2 = self.filter;
+                            self.filter2 = Default::default();
                         }
                         self.filter_twice = if twice {
                             (self.filter_twice + block.twice_step).min(1.0)
@@ -1106,7 +1107,7 @@ impl Voice {
         // moment ago (as the old filter or a comb's low-pass), so the new
         // filter starts warm.
         self.filter_kind = target;
-        // A second stage left from before is stale: it joins again, warm.
+        // A second stage left from before is stale: it joins again.
         self.filter_twice = 0.0;
         // Unheard for a moment first: the SVF's state settles to its new
         // type and resonance, a cold comb to its input.
