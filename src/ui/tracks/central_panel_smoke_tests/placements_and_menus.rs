@@ -1018,15 +1018,7 @@ fn a_dragged_clip_shows_its_contents_where_it_will_land() {
             view.beat_to_x(lane, beats.0)..=view.beat_to_x(lane, beats.1),
             lane.y_range(),
         );
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
-        let input = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
-            app.draw_central_panel(ui);
-        });
-        flat_shapes(&output.shapes)
+        crate::ui::tracks::tempo_row_tests::shapes(app, &ctx)
             .iter()
             .filter(|s| area.contains(s.visual_bounding_rect().center()))
             .filter(|s| match s {
@@ -1044,21 +1036,8 @@ fn a_dragged_clip_shows_its_contents_where_it_will_land() {
     ] {
         let before = drawn(&mut app, colour, row, (0.0, 4.0));
         assert!(before > 0, "{kind}: the placed clip shows its contents");
-        let press = egui::Event::PointerButton {
-            pos: at(row, beat),
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(
-            &mut app,
-            &ctx,
-            vec![egui::Event::PointerMoved(at(row, beat)), press],
-        );
-        for step in 1..=10 {
-            let pos = at(row, beat) + (at(to_row, 12.0) - at(row, beat)) * (step as f32 / 10.0);
-            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
-        }
+        let (from, to) = (at(row, beat), at(to_row, 12.0));
+        crate::ui::tracks::tempo_row_tests::hold_drag(&mut app, &ctx, from, to);
         assert_eq!(
             drawn(&mut app, colour, row, (0.0, 4.0)),
             0,
@@ -1068,8 +1047,15 @@ fn a_dragged_clip_shows_its_contents_where_it_will_land() {
             drawn(&mut app, colour, to_row, (9.0, 17.0)) > 0,
             "{kind}: landing"
         );
+        if kind == "sample" {
+            // A silent clip (dragged from a layer row) shows dark.
+            app.tracks[row].sample_instances[0].plays = false;
+            let dark = crate::ui::tracks::lane_draw::dark(colour);
+            assert!(drawn(&mut app, dark, to_row, (9.0, 17.0)) > 0, "silent");
+            app.tracks[row].sample_instances[0].plays = true;
+        }
         let release = egui::Event::PointerButton {
-            pos: at(to_row, 12.0),
+            pos: to,
             button: egui::PointerButton::Primary,
             pressed: false,
             modifiers: egui::Modifiers::NONE,

@@ -1098,22 +1098,27 @@ fn draw_landed_copy(
                 mix_rate: row.mix_rate,
                 waiting: &[],
                 pointer_pos: None,
-                on_row: false,
+                // A silent clip is drawn dark, as on its layer row; a plain lane hides it.
+                on_row: !inst.plays,
             };
             super::lane_draw::draw_sample_clips(&painter, lane_rect, row.view, &clips);
         }
-        C::Automation(inst) => draw_automation_instances(
-            &painter,
-            row.view,
-            lane_rect,
-            std::slice::from_ref(inst),
-            row.libs.automation,
-            None,
-            color,
-            clip_content_color(),
-            show_content,
-            Some(&row.libs.map),
-        ),
+        C::Automation(inst) => {
+            // Its box alone: the lines that hold its value belong to the lane's placed clips.
+            let shown = automation_instance_rect(row.view, lane_rect, inst, row.libs.automation);
+            draw_automation_instances(
+                &painter.with_clip_rect(shown.unwrap_or(egui::Rect::NOTHING)),
+                row.view,
+                lane_rect,
+                std::slice::from_ref(inst),
+                row.libs.automation,
+                None,
+                color,
+                clip_content_color(),
+                show_content,
+                Some(&row.libs.map),
+            )
+        }
     }
 }
 

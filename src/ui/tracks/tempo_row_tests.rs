@@ -44,13 +44,7 @@ fn lane_point(app: &SlimphonicApp, probe: &TracksLayoutProbe, beat: f32) -> egui
     egui::pos2(view_of(app).beat_to_x(lane, beat), lane.center().y)
 }
 
-fn shapes(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
-    fn flat(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
-        match s {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
-            other => out.push(other.clone()),
-        }
-    }
+pub(super) fn shapes(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -61,9 +55,7 @@ fn shapes(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
     let output = crate::headless_frame::run_frame(ctx, input, |ui| {
         app.draw_central_panel(ui);
     });
-    let mut out = Vec::new();
-    output.shapes.iter().for_each(|c| flat(&c.shape, &mut out));
-    out
+    super::central_panel_smoke_tests::flat_shapes(&output.shapes)
 }
 
 #[test]
@@ -608,7 +600,12 @@ fn the_clip_menu_on_a_tempo_clip_opens_renames_and_removes() {
 }
 
 /// Presses at `from` and moves to `to` with the button still down.
-fn hold_drag(app: &mut SlimphonicApp, ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) {
+pub(super) fn hold_drag(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) {
     let press = egui::Event::PointerButton {
         pos: from,
         button: egui::PointerButton::Primary,

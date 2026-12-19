@@ -815,7 +815,7 @@ nothing); a box never starts a track reorder and never selects tracks.
 Dragging a clip of a set of two or more draws `RowCtx::set_drag`
 (the `SetDragPlan` and the frame's delta, computed once at pane level): every
 member is hidden on its row and drawn as a placed clip at `start + delta` on its own lane
-(`draw_landed_copy`, or `draw_automation_instances` on the tempo row), every
+(`draw_landed_copy`; the tempo row shifts its members in the list it draws), every
 lane is a drop target and the cursor-row preview is suppressed. A single dragged placement is
 drawn the same way where it will land (`RowCtx::dragging_copy`); only something not placed yet
 (a Browser clip, a new generator) still shows `draw_landing_preview`'s empty box. Trimming an edge of a selected clip moves

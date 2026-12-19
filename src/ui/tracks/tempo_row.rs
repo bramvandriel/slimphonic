@@ -143,24 +143,17 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
     );
     draw_timeline_overlays(&lane_painter, lane, v.view, v.overlays);
     let show_content = crate::track_layout::shows_clip_content(lane.height(), v.layout);
-    let row_members: Vec<u64> = v.set_drag.map_or_else(Vec::new, |(plan, _)| {
-        plan.members
-            .iter()
-            .filter(|(_, sel, _)| sel.owner == SelectionOwner::TempoRow)
-            .map(|(_, sel, _)| sel.instance_id)
-            .collect()
-    });
-    let shown: std::borrow::Cow<[AutomationClipInstance]> = if row_members.is_empty() {
-        std::borrow::Cow::Borrowed(v.instances)
-    } else {
-        std::borrow::Cow::Owned(
-            v.instances
-                .iter()
-                .filter(|i| !row_members.contains(&i.id))
-                .cloned()
-                .collect(),
-        )
-    };
+    // A dragged set's members are drawn where they will land.
+    let mut shown = std::borrow::Cow::Borrowed(v.instances);
+    if let Some((plan, delta)) = v.set_drag {
+        let moves = |id| {
+            let member = crate::app_clips::SelectedClipInstance::on_tempo_row(id);
+            plan.members.iter().any(|(_, sel, _)| *sel == member)
+        };
+        for inst in shown.to_mut().iter_mut().filter(|i| moves(i.id)) {
+            inst.start_beat += delta;
+        }
+    }
     draw_waiting_automation(&lane_painter, v.view, lane, &shown, v.library, v.waiting);
     draw_automation_instances(
         &lane_painter,
@@ -177,33 +170,11 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
     if show_content {
         draw_played_tempo(&lane_painter, v, lane);
     }
-    draw_selection_outlines(&lane_painter, v, lane);
+    draw_selection_outlines(&lane_painter, v, &shown, lane);
     if v.disabled {
         // The pane's own fill over the content, the way a frozen track's clips grey.
         let pane = crate::ui::widgets::inactive_look(&visuals).pill;
         lane_painter.rect_filled(lane, 2.0, pane.gamma_multiply(0.6));
-    }
-    if let Some((_, delta)) = v.set_drag {
-        let moved: Vec<_> = (v.instances.iter())
-            .filter(|i| row_members.contains(&i.id))
-            .map(|i| {
-                let mut moved = i.clone();
-                moved.start_beat += delta;
-                moved
-            })
-            .collect();
-        draw_automation_instances(
-            &lane_painter,
-            v.view,
-            lane,
-            &moved,
-            v.library,
-            None,
-            crate::theme::palette().daw_accent,
-            clip_content_color(),
-            show_content,
-            None,
-        );
     }
     draw_section_lines(&lane_painter, lane, v.view, v.overlays.sections);
     draw_playhead(&lane_painter, lane, v.playhead_beats, v.view, v.playing);
@@ -312,8 +283,13 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
 }
 
 /// The selected placements outlined in the selection colour, on top of their curves.
-fn draw_selection_outlines(painter: &egui::Painter, v: &TempoRowView<'_>, lane: egui::Rect) {
-    for inst in v.instances.iter().filter(|i| v.selected.contains(&i.id)) {
+fn draw_selection_outlines(
+    painter: &egui::Painter,
+    v: &TempoRowView<'_>,
+    shown: &[AutomationClipInstance],
+    lane: egui::Rect,
+) {
+    for inst in shown.iter().filter(|i| v.selected.contains(&i.id)) {
         let len = inst.effective_length(v.library);
         let rect = clip_box(
             lane,
