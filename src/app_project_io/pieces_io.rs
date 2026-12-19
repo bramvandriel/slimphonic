@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::SaveWriter;
+use crate::app_locks::SET_ASIDE_NOTICE;
 use crate::app_state::Severity;
 use crate::load_safety::LoadWarnings;
 use crate::project::pieces::{self, PieceName, Pieces};
@@ -113,14 +114,11 @@ impl SaveWriter<'_> {
     }
 }
 
-const SET_ASIDE_NOTICE: &str = "set_aside";
-
 impl crate::SlimphonicApp {
-    /// Before the first write of a save: a file about to be written that changed under me (a sync
-    /// folder, another computer) is kept first in one version of the folder, and its hash is
-    /// learned so a retry makes no second one. A moved Sound or Master that no look listed since
-    /// the last whole save is left alone (playback alone changes its bytes), as is any while
-    /// others work in the song.
+    /// Before the first write of a save: a file about to be written that changed under me is kept
+    /// first in one version of the folder, its hash learned so a retry makes no second one. A
+    /// Sound or Master no look listed since the last whole save is left alone when it moved, or
+    /// while others work in the song (playback alone changes its bytes).
     pub(super) fn keep_moved(
         &mut self,
         dir: &Path,
@@ -131,30 +129,24 @@ impl crate::SlimphonicApp {
         let (mut alone, mut moved) = (HashSet::new(), Vec::new());
         {
             let autosave = w.autosave.borrow();
-            let due = |path: &Path, bytes: &[u8]| {
-                !w.unwritable.contains_key(path) && !autosave.written.unchanged(path, bytes)
-            };
+            // The pieces it has and had (`live`: a tombstone writes too).
+            let all = (self.song_pieces().into_iter()).chain(autosave.live.iter().copied());
+            let files = crate::collab::locks::piece_files(dir, all);
+            let tagged = (writes.iter())
+                .filter_map(|(path, bytes)| Some((path, bytes, *files.get(path)?)))
+                .filter(|(path, ..)| !w.unwritable.contains_key(*path));
             // A clip and its `.mid` are one unit: either to be written checks both.
-            let units: HashSet<PathBuf> = (writes.iter())
-                .filter(|(path, bytes)| due(path, bytes))
-                .map(|(path, _)| path.with_extension(""))
+            let due: HashSet<PieceName> = (tagged.clone())
+                .filter(|(path, bytes, _)| !autosave.written.unchanged(path, bytes))
+                .map(|(.., piece)| piece)
                 .collect();
-            for (path, bytes) in writes.iter() {
-                if w.unwritable.contains_key(path) || !units.contains(&path.with_extension("")) {
-                    continue;
-                }
-                let piece = PieceName::of_file(path.strip_prefix(dir).unwrap_or(path));
+            for (path, bytes, piece) in tagged.filter(|(.., piece)| due.contains(piece)) {
                 let found = autosave.written.moved(path, bytes);
-                let playback_only = piece
-                    .filter(|piece| matches!(piece, PieceName::Sound(_) | PieceName::Master))
-                    .filter(|piece| {
-                        !pieces::is_tombstone(bytes)
-                            && !locks.listed_since(*piece, saved)
-                            && !locks.file.holds(&piece.file())
-                    });
-                if let (Some(piece), true) =
-                    (playback_only, found.is_some() || !locks.others.is_empty())
-                {
+                let playback_only = matches!(piece, PieceName::Sound(_) | PieceName::Master)
+                    && !pieces::is_tombstone(bytes)
+                    && !locks.listed_since(piece, saved)
+                    && !locks.file.holds(&piece.file());
+                if playback_only && (found.is_some() || !locks.others.is_empty()) {
                     w.skipped.borrow_mut().insert(piece);
                     alone.insert(path.clone());
                 } else if let Some(hash) = found {
@@ -166,34 +158,44 @@ impl crate::SlimphonicApp {
         if moved.is_empty() {
             return Ok(());
         }
-        // Without a readable `song.json` there is no version to make: the save writes.
-        let named: HashSet<_> = moved.iter().filter_map(|(_, _, piece)| *piece).collect();
-        if std::fs::File::open(dir.join(pieces::SONG_FILE)).is_ok() {
-            // The version is written with the real autosave state in place (its pruning reads it).
+        if std::fs::read(dir.join(pieces::SONG_FILE)).is_ok() {
+            // The writer's autosave state in place: the version resets its timer, its pruning
+            // notes the state files it drops.
             std::mem::swap(&mut self.save.autosave, &mut **w.autosave.borrow_mut());
             let made = self.write_version(crate::app_versions::VersionWhy::SetAside);
             std::mem::swap(&mut self.save.autosave, &mut **w.autosave.borrow_mut());
             made?;
+            let named: HashSet<PieceName> = moved.iter().map(|(.., piece)| *piece).collect();
             let what = match named.iter().next() {
-                Some(piece) if named.len() == 1 => {
-                    let what = crate::collab::locks::what(*piece);
-                    format!("{}{}", what[..1].to_uppercase(), &what[1..])
-                }
+                Some(piece) if named.len() == 1 => self.piece_name(*piece),
                 _ => format!("{} pieces", named.len()),
             };
             let text = format!(
                 "{what} changed outside this window; the other version is under File > Versions…"
             );
+            self.status.unpin(SET_ASIDE_NOTICE);
             self.status
                 .pin(SET_ASIDE_NOTICE, Severity::Warn, text, None);
+        } else {
+            self.status
+                .warn("The song on disk could not be read: no version of it was kept.");
         }
-        let mut autosave = w.autosave.borrow_mut();
         for (path, hash, _) in moved {
-            if let Some(hash) = hash {
-                autosave.written.learn(path, hash);
-            }
+            w.autosave.borrow_mut().written.learn(path, hash);
         }
         Ok(())
+    }
+
+    /// The name a notice gives a piece: its track's or clip's, else the song's.
+    fn piece_name(&self, piece: PieceName) -> String {
+        let name = match piece {
+            PieceName::Lane(id) | PieceName::Sound(id) => {
+                (self.tracks.iter().find(|t| t.id == id)).map(|t| &t.name)
+            }
+            PieceName::Clip(id) => (self.midi_library.iter().find(|c| c.id == id)).map(|c| &c.name),
+            _ => None,
+        };
+        name.cloned().unwrap_or_else(|| "The song".to_string())
     }
 }
 

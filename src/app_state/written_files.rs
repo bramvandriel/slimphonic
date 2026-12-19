@@ -17,16 +17,16 @@ impl WrittenFiles {
     }
 
     /// The file is there and its bytes are neither what I know nor what `bytes` would make: it
-    /// changed under me. `Some(hash)` of what is there, `Some(None)` when it cannot be read; a
-    /// missing file is not moved.
-    pub(crate) fn moved(&self, path: &Path, bytes: &[u8]) -> Option<Option<u64>> {
+    /// changed under me: the hash of what is there (0 when unreadable). A missing file is not
+    /// moved, nor is any while no hash is known (a failed Revert): all are written.
+    pub(crate) fn moved(&self, path: &Path, bytes: &[u8]) -> Option<u64> {
         let on_disk = match std::fs::read(path) {
             Ok(found) => hash_of(&found),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(_) => return Some(None),
+            Err(_) => 0,
         };
         let known = self.hashes.get(path) == Some(&on_disk);
-        (!known && on_disk != hash_of(bytes)).then_some(Some(on_disk))
+        (!known && !self.hashes.is_empty() && on_disk != hash_of(bytes)).then_some(on_disk)
     }
 
     pub(crate) fn record(&mut self, path: &Path, bytes: &[u8]) {

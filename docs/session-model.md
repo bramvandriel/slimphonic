@@ -2489,15 +2489,18 @@ clears `diverged`. Save As passes no files, so it writes everything (and leaves 
 A file that changed under me is kept before a save writes over it (C12b2). In `write_project_with`,
 with a Saved home and no Save As (`SaveWriter::watch_moved`), `keep_moved` reads each file that WOULD
 be written (a clip and its `.mid` are one unit: either checks both; files that would not be written
-are not read). `WrittenFiles::moved`: there, and neither the known hash nor what I would write
-(unreadable counts, missing does not). A moved Sound or Master that I do not hold and no look listed
+are not read; the files' pieces come from `collab::locks::piece_files`, as `unwritable`'s do).
+`WrittenFiles::moved`: there, and neither the known hash nor what I would write (unreadable counts,
+missing does not; with no hash known at all, after a failed Revert cleared them, nothing is moved
+and every file is written). A moved Sound or Master that I do not hold and no look listed
 since the last whole save (`MyLocks::listed_since`, the one test `note_diverged` uses) is left alone
 as a held piece is (playback alone changes its bytes), and so is any such one while `others` is not
 empty. Any other moved file: one `VersionWhy::SetAside` version of the folder before the first write
-(its own pool of 5 in `names_to_prune`; a version skips files nobody can read; no readable
-`song.json`: no version, no notice, the save writes), the moved hashes are learned (a retry makes no
-second version) and one pinned notice names what was set aside ("<what> changed outside this window;
-the other version is under File > Versions…", "N pieces changed ..."). The state sweep also spares
+(its own pool of 5 in `names_to_prune`; `copy_parts` leaves out files nobody can read only for this
+kind; no readable `song.json`: no version, the save writes and a warning says so), the moved hashes
+are learned (a retry makes no second version) and one pinned notice names what was set aside
+("<track or clip name> changed outside this window; the other version is under File > Versions…",
+"N pieces changed ..."); it is unpinned before each pin and when the folder is left. The state sweep also spares
 what the pieces on disk name (`remove_unused_state` reads them after the write).
 
 ### What a crash loses

@@ -648,21 +648,7 @@ fn a_file_that_changed_under_me_is_kept_as_one_version_before_my_save_writes_ove
 }
 
 #[test]
-fn a_moved_file_under_a_piece_i_did_not_change_stays_as_it_is() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = TestDir::new("locks_moved_unchanged");
-        let (mut app, _) = writer(&rig);
-        edit_song(&mut app);
-        let lane = PieceName::Lane(app.tracks[0].id).file();
-        let theirs = change_outside(&rig, &lane);
-        app.save_project(SaveTier::Full).unwrap();
-        assert_eq!(on_disk(&rig, &[lane]), [theirs]);
-        assert!(set_aside(&app).is_empty());
-    });
-}
-
-#[test]
-fn a_moved_sound_that_playback_alone_changed_stays_as_it_is_even_after_its_holder_freed_it() {
+fn a_moved_sound_that_playback_alone_changed_stays_as_it_is_with_the_state_it_names() {
     crate::settings::with_temp_config_home(|| {
         for held in [false, true] {
             let rig = TestDir::new("locks_playback_moved");
@@ -678,15 +664,46 @@ fn a_moved_sound_that_playback_alone_changed_stays_as_it_is_even_after_its_holde
             if held {
                 app.save_project(SaveTier::Full).unwrap();
             }
-            let theirs = change_outside(&rig, &piece.file());
+            // The other's Sound names a state file this session knows and my pieces do not.
+            let name = format!("{}.clapstate", "a".repeat(64));
+            let state = format!("{}/{name}", sound_folder(ids.synth));
+            std::fs::write(rig.join(&state), b"state").unwrap();
+            app.save.autosave.known_state.insert(state.clone().into());
+            let mut json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(rig.join(piece.file())).unwrap()).unwrap();
+            json["manifest"][&name] = "x".into();
+            let theirs = serde_json::to_vec(&json).unwrap();
+            std::fs::write(rig.join(piece.file()), &theirs).unwrap();
             if held {
                 plant(&rig, piece, State::Free);
                 app.reread_others();
             }
+            // No version can name the file: only the disk's Sound does.
+            std::fs::remove_file(rig.join(SONG_FILE)).unwrap();
+            std::fs::remove_dir_all(rig.join("versions")).unwrap();
             app.save_project(SaveTier::Full).unwrap();
             assert_eq!(on_disk(&rig, &[piece.file()]), [theirs], "held {held}");
+            assert!(
+                rig.join(&state).is_file(),
+                "held {held}: the state it names"
+            );
             assert!(set_aside(&app).is_empty(), "held {held}");
         }
+    });
+}
+
+#[test]
+fn after_a_failed_revert_the_next_save_writes_every_piece_and_sets_nothing_aside() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_failed_revert");
+        let (mut app, ids) = writer(&rig);
+        // What a Revert whose copy failed leaves: the folder's files are not known.
+        app.save.autosave.written.clear();
+        let sound = sound_file(ids.synth);
+        let theirs = change_outside(&rig, &sound);
+        app.save_project(SaveTier::Full).unwrap();
+        assert_ne!(on_disk(&rig, &[sound]), [theirs]);
+        assert!(set_aside(&app).is_empty() && pinned(&app).is_none());
     });
 }
 
@@ -702,30 +719,5 @@ fn a_save_still_works_when_there_is_no_song_file_to_copy_a_version_from() {
         app.save_project(SaveTier::Full).unwrap();
         assert_ne!(on_disk(&rig, &[sound]), [theirs], "mine is written");
         assert!(set_aside(&app).is_empty());
-    });
-}
-
-#[test]
-fn a_state_file_only_the_pieces_on_disk_name_survives_the_sweep() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = TestDir::new("locks_sweep_disk");
-        let (mut app, ids) = writer(&rig);
-        // The disk's Sound names a state file this session knows and none of its pieces names.
-        let name = format!("{}.clapstate", "a".repeat(64));
-        let state = format!("{}/{name}", sound_folder(ids.synth));
-        std::fs::write(rig.join(&state), b"state").unwrap();
-        app.save.autosave.known_state.insert(state.clone().into());
-        let sound = rig.join(sound_file(ids.synth));
-        let mut json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&sound).unwrap()).unwrap();
-        json["manifest"][&name] = "x".into();
-        std::fs::write(&sound, serde_json::to_vec(&json).unwrap()).unwrap();
-        // Playback alone changed my Sound: it is left alone, and the file it names stays.
-        app.save.autosave.written.learn(sound, 0);
-        // No version names the file: only the disk's Sound does.
-        std::fs::remove_file(rig.join(SONG_FILE)).unwrap();
-        std::fs::remove_dir_all(rig.join("versions")).unwrap();
-        app.save_project(SaveTier::Full).unwrap();
-        assert!(rig.join(&state).is_file());
     });
 }

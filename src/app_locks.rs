@@ -26,6 +26,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 const DIVERGED_NOTICE: &str = "diverged";
+pub(crate) const SET_ASIDE_NOTICE: &str = "set_aside";
 
 impl SlimphonicApp {
     /// Takes every piece the last look listed whose holder is nobody. Only the writer of a
@@ -145,7 +146,7 @@ impl SlimphonicApp {
     }
 
     /// The pieces of the song as it stands: the ones a holder table is asked about.
-    fn song_pieces(&self) -> Vec<PieceName> {
+    pub(crate) fn song_pieces(&self) -> Vec<PieceName> {
         let tracks =
             (self.tracks.iter()).flat_map(|t| [PieceName::Sound(t.id), PieceName::Lane(t.id)]);
         // A piece the session had and deleted may be another's by now: its tombstone asks.
@@ -258,6 +259,7 @@ impl SlimphonicApp {
         locks.others.clear();
         locks.touched.clear();
         self.forget_diverged();
+        self.status.unpin(SET_ASIDE_NOTICE);
         let locks = &mut self.save.locks;
         let Some(me) = locks.me.or_else(crate::settings::load_collaborator_id) else {
             return;

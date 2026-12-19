@@ -7,7 +7,7 @@
 
 use crate::app_state::{AfterSave, BusyJob, SaveTier};
 use crate::load_safety::LoadWarnings;
-use crate::platform::fs::{copy_atomic, write_atomic, Durability};
+use crate::platform::fs::{write_atomic, Durability};
 use crate::project::pieces::{self, is_project_dir, PieceName, SONG_FILE};
 use crate::ui::versions_ui::{
     date_text, draw_versions_dialog, VersionRow, VersionsAction, VersionsDialog,
@@ -141,23 +141,15 @@ pub(crate) fn names_to_prune(names: &[String]) -> Vec<String> {
     let mut sorted: Vec<&String> = names.iter().collect();
     sorted.sort();
     let mut dropped = Vec::new();
-    // A pool by its suffix; opened, manual and before revert share the one without.
-    let pool = |name: &str| {
-        let own = ["-timed", "-setaside", "-kept"].into_iter();
-        own.into_iter()
-            .find(|suffix| name.ends_with(suffix))
-            .unwrap_or("")
-    };
-    let pools = [
-        ("-timed", KEEP_TIMED),
-        ("-setaside", KEEP_SET_ASIDE),
-        ("", KEEP_OPENED_AND_MANUAL),
-    ];
-    for (suffix, keep) in pools {
-        let of_kind: Vec<&String> = sorted
-            .iter()
-            .copied()
-            .filter(|n| pool(n) == suffix)
+    // Timed, set aside, and the rest (opened, manual, before revert) are one pool each.
+    let ends = ["-timed", "-setaside"];
+    for (pool, keep) in [KEEP_TIMED, KEEP_SET_ASIDE, KEEP_OPENED_AND_MANUAL]
+        .into_iter()
+        .enumerate()
+    {
+        let of_kind: Vec<&String> = (sorted.iter().copied())
+            .filter(|name| !name.ends_with("-kept"))
+            .filter(|name| ends.iter().position(|end| name.ends_with(end)).unwrap_or(2) == pool)
             .collect();
         let surplus = of_kind.len().saturating_sub(keep);
         dropped.extend(of_kind.into_iter().take(surplus).cloned());
@@ -420,8 +412,15 @@ pub(crate) fn remove_unused_state(
 /// Copies the files a version holds (`piece_files`) from `from` into `to`, the
 /// Song last. An interrupted copy can leave a mix of the two songs' pieces: the caller forgets
 /// what it knew of `to` first. With `sweep`, the pieces and files `from` lacks are removed
-/// from `to`, a track added since included (its pieces would load).
-fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Result<(), String> {
+/// from `to`, a track added since included (its pieces would load). `lenient` leaves out a file
+/// that cannot be read.
+fn copy_parts(
+    from: &Path,
+    to: &Path,
+    durability: Durability,
+    sweep: bool,
+    lenient: bool,
+) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     // What `to` holds before its pieces are overwritten: their manifests name its state files.
     let before = if sweep { piece_files(to) } else { Vec::new() };
@@ -430,13 +429,14 @@ fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Re
         .iter()
         .filter(|f| f.as_path() != Path::new(SONG_FILE))
     {
-        // A file nobody can read is left out; a copy that fails after it opened fails.
-        if std::fs::File::open(from.join(file)).is_err() {
-            continue;
-        }
+        let bytes = match std::fs::read(from.join(file)) {
+            Ok(bytes) => bytes,
+            Err(_) if lenient => continue,
+            Err(e) => return Err(io(e)),
+        };
         let target = to.join(file);
         std::fs::create_dir_all(target.parent().unwrap_or(to)).map_err(io)?;
-        copy_atomic(&from.join(file), &target, durability).map_err(io)?;
+        write_atomic(&target, &bytes, durability).map_err(io)?;
     }
     for file in before.iter().filter(|f| !copied.contains(f)) {
         let _ = std::fs::remove_file(to.join(file));
@@ -499,7 +499,8 @@ impl SlimphonicApp {
             .join(format!("{stamp}-{}", why.suffix()));
         let _ = std::fs::remove_dir_all(&target);
         std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-        if let Err(e) = copy_parts(&dir, &target, Durability::Unsynced, false) {
+        let lenient = why == VersionWhy::SetAside;
+        if let Err(e) = copy_parts(&dir, &target, Durability::Unsynced, false, lenient) {
             let _ = std::fs::remove_dir_all(&target);
             return Err(e);
         }
@@ -688,7 +689,7 @@ impl SlimphonicApp {
         // writes every piece. `live` stays, so a save after a failed copy still tombstones
         // what was deleted; the reopen below learns what the folder holds.
         self.save.autosave.written.clear();
-        if let Err(e) = copy_parts(&version.path, &dir, Durability::Synced, true) {
+        if let Err(e) = copy_parts(&version.path, &dir, Durability::Synced, true, false) {
             // The tracks of the version that were already copied in are on disk now; the ones
             // this session has loaded are tombstoned by the next save if it lacks them. Clips
             // the load left alone stay out.

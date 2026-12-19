@@ -108,15 +108,7 @@ impl MyLocks {
     /// The files of `dir` a save must not write, each with its piece: a held or diverged piece
     /// and, for a clip, its `.mid`.
     pub(crate) fn unwritable(&self, dir: &Path) -> HashMap<PathBuf, PieceName> {
-        let pieces = self.others.keys().chain(&self.diverged).copied();
-        let notes = |piece| match piece {
-            PieceName::Clip(id) => Some((piece, clip_notes_file(id))),
-            _ => None,
-        };
-        let files = pieces.clone().filter_map(notes);
-        (pieces.map(|piece| (piece, piece.file())).chain(files))
-            .map(|(piece, file)| (dir.join(file), piece))
-            .collect()
+        piece_files(dir, self.others.keys().chain(&self.diverged).copied())
     }
 
     /// A look listed `piece` as edited since the whole save at `saved_at`.
@@ -137,7 +129,13 @@ impl MyLocks {
     /// The Status text of an edit of `piece` that another installation's lock refuses, or that a
     /// save left unwritten (its holder may have gone).
     pub(crate) fn edit_refusal(&self, piece: PieceName) -> Option<String> {
-        let what = what(piece);
+        let what = match piece {
+            PieceName::Lane(_) => "this track's Lane",
+            PieceName::Sound(_) => "this track's Sound",
+            PieceName::Clip(_) => "this clip",
+            PieceName::Song => "the Song settings",
+            PieceName::Master => "the Master",
+        };
         match self.others.get(&piece) {
             Some(name) => Some(format!("{name} holds {what}")),
             None => self
@@ -171,15 +169,19 @@ impl MyLocks {
     }
 }
 
-/// How Status text names `piece`.
-pub(crate) fn what(piece: PieceName) -> &'static str {
-    match piece {
-        PieceName::Lane(_) => "this track's Lane",
-        PieceName::Sound(_) => "this track's Sound",
-        PieceName::Clip(_) => "this clip",
-        PieceName::Song => "the Song settings",
-        PieceName::Master => "the Master",
-    }
+/// The files of `dir` that belong to `pieces`, each with its piece: a clip's `.mid` too.
+pub(crate) fn piece_files(
+    dir: &Path,
+    pieces: impl Iterator<Item = PieceName> + Clone,
+) -> HashMap<PathBuf, PieceName> {
+    let notes = |piece| match piece {
+        PieceName::Clip(id) => Some((piece, clip_notes_file(id))),
+        _ => None,
+    };
+    let files = pieces.clone().filter_map(notes);
+    (pieces.map(|piece| (piece, piece.file())).chain(files))
+        .map(|(piece, file)| (dir.join(file), piece))
+        .collect()
 }
 
 /// The entry of `piece` that decides, with its owner's id.

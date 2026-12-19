@@ -147,6 +147,29 @@ fn the_keep_rules_drop_the_oldest_of_a_kind() {
     assert_eq!(dropped, expected);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_version_leaves_out_an_unreadable_file_only_when_it_is_set_aside() {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("unreadable_piece");
+        let mut app = opened_project(&rig);
+        let file = crate::project::pieces::sound_file(app.tracks[0].id);
+        let mode = |mode| std::fs::set_permissions(rig.join(&file), Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        // Running as root reads it anyway.
+        if std::fs::File::open(rig.join(&file)).is_ok() {
+            return;
+        }
+        let manual = app.write_version(VersionWhy::Manual);
+        let aside = app.write_version(VersionWhy::SetAside);
+        mode(0o644).unwrap();
+        assert!(manual.is_err(), "any other version fails as before");
+        assert!(!aside.unwrap().join(&file).exists());
+    });
+}
+
 #[test]
 fn revert_leaves_a_beforerevert_version_of_the_current_state_and_reloads_the_chosen_one() {
     crate::settings::with_temp_config_home(|| {
