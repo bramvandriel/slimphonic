@@ -4282,7 +4282,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   once, through `takes_held_off`); a running take goes on.
 - **How:** `editable_of` (`app_freeze.rs`) is the one rule over items and their `LaneOwner`s;
   `editable` (placements) and `editable_tracks` (a frozen track may still be renamed and
-  coloured) wrap it, `cut_clips` and paste call it directly. It does nothing while
-  `save.locks.others` is empty.
+  coloured) wrap it, `cut_clips` and paste call it directly. With nothing
+  held only the frozen rule is left. The drag's preview leaves the skipped clips out too.
 - **Not yet:** group moves and cables stay refused whole (half a regroup is no result); deleting
   tracks and library clips (C9).

@@ -399,7 +399,7 @@ impl SlimphonicApp {
             };
 
             // A drag of one placement of a selected set, for the rows' shadows.
-            let set_drag_plan = match &self.dragging {
+            let mut set_drag_plan = match &self.dragging {
                 Some(DragPayload::Instance {
                     kind,
                     source,
@@ -408,6 +408,11 @@ impl SlimphonicApp {
                 }) => self.dragged_clip_set(*kind, source, *instance_id, *grab_offset_beats),
                 _ => None,
             };
+            // What the drop will skip (`drop_clip_set`) does not move in the preview either.
+            if let Some(plan) = &mut set_drag_plan {
+                let held = |p| self.save.locks.others.contains_key(&p);
+                (plan.members).retain(|m| !self.owner_piece(&m.0).is_some_and(held));
+            }
             // The dragged instance's length, looked up before the row loop so
             // every row can draw an accurate landing preview.
             let dragging_clip_len: Option<f32> = match &self.dragging {

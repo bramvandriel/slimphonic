@@ -1520,7 +1520,7 @@ impl SlimphonicApp {
         &mut self,
         pressed: SelectedClipInstance,
     ) -> Option<u64> {
-        // A frozen member refuses at the press, as `move_clip_set` refuses the move: the drop
+        // A frozen member refuses at the press, as `drop_clip_set` refuses the move: the drop
         // would be refused and leave the copies behind.
         let members: Vec<(LaneOwner, SelectedClipInstance)> = self
             .editable(self.selection_members())

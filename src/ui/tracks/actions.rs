@@ -1048,7 +1048,7 @@ impl SlimphonicApp {
         beat: f32,
         effective_snap: bool,
     ) {
-        // A set move is judged by its own members (`move_clip_set`), not the drop row.
+        // A set move is judged by its own members (`drop_clip_set`), not the drop row.
         let is_set_move = match &payload {
             DragPayload::Instance {
                 kind,
