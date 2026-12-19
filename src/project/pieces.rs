@@ -1259,6 +1259,23 @@ impl PieceName {
             PieceName::Clip(id) => clip_file(id),
         }
     }
+
+    /// The piece a file (relative to the song folder) belongs to; a clip's `.mid` is its clip's.
+    pub fn of_file(file: &Path) -> Option<PieceName> {
+        let parts: Vec<&str> = file.iter().filter_map(|part| part.to_str()).collect();
+        let id = |text: &str| text.parse().ok();
+        match parts[..] {
+            [SONG_FILE] => Some(PieceName::Song),
+            ["master", "master.json"] => Some(PieceName::Master),
+            ["tracks", track, "sound.json"] => id(track).map(PieceName::Sound),
+            ["tracks", track, "lane.json"] => id(track).map(PieceName::Lane),
+            ["clips", name] => {
+                let stem = name.strip_suffix(".json").or(name.strip_suffix(".mid"));
+                stem.and_then(id).map(PieceName::Clip)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The piece files present in `dir`, sorted by name, found by listing its folders (an id comes

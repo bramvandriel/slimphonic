@@ -16,6 +16,19 @@ impl WrittenFiles {
         self.hashes.get(path) == Some(&hash_of(bytes)) && path.is_file()
     }
 
+    /// The file is there and its bytes are neither what I know nor what `bytes` would make: it
+    /// changed under me. `Some(hash)` of what is there, `Some(None)` when it cannot be read; a
+    /// missing file is not moved.
+    pub(crate) fn moved(&self, path: &Path, bytes: &[u8]) -> Option<Option<u64>> {
+        let on_disk = match std::fs::read(path) {
+            Ok(found) => hash_of(&found),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => return Some(None),
+        };
+        let known = self.hashes.get(path) == Some(&on_disk);
+        (!known && on_disk != hash_of(bytes)).then_some(Some(on_disk))
+    }
+
     pub(crate) fn record(&mut self, path: &Path, bytes: &[u8]) {
         self.hashes.insert(path.to_path_buf(), hash_of(bytes));
     }

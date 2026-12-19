@@ -548,6 +548,8 @@ struct SaveWriter<'a> {
     unwritable: std::collections::HashMap<PathBuf, project::pieces::PieceName>,
     /// The pieces of those files this save would have changed.
     skipped: std::cell::RefCell<std::collections::HashSet<project::pieces::PieceName>>,
+    /// A save into a saved song's own folder: another may have changed a file (`keep_moved`).
+    watch_moved: bool,
 }
 
 impl SaveWriter<'_> {
@@ -2674,7 +2676,9 @@ impl SlimphonicApp {
             None => self.save.locks.unwritable(&dir),
             Some(_) => Default::default(),
         };
-        let written = files.run(|| self.write_project(&dir, durability, tier, gather, unwritable));
+        let in_place = previous.is_none();
+        let written =
+            files.run(|| self.write_project(&dir, durability, tier, gather, unwritable, in_place));
         self.plugin_file_copies = files.copies();
         let whole = written?;
         if let Some(failure) = files.take_failure() {
@@ -2727,6 +2731,7 @@ impl SlimphonicApp {
         tier: SaveTier,
         gather: crate::plugin_files::Gather,
         unwritable: std::collections::HashMap<PathBuf, project::pieces::PieceName>,
+        in_place: bool,
     ) -> Result<bool, String> {
         // Taken out so the writer does not borrow `self` while the record is built from it.
         let mut autosave = std::mem::take(&mut self.save.autosave);
@@ -2740,6 +2745,7 @@ impl SlimphonicApp {
             state_failed: Default::default(),
             unwritable,
             skipped: Default::default(),
+            watch_moved: in_place && self.save.home.saved().is_some(),
         };
         let result = self.write_project_with(dir, &writer);
         let SaveWriter {
@@ -2751,7 +2757,10 @@ impl SlimphonicApp {
         let fresh = fresh_paths.into_inner();
         self.save.autosave = autosave;
         if result.is_ok() {
-            self.note_diverged(&skipped.into_inner());
+            // A Save As leaves the folder whose pieces `diverged` names.
+            if in_place {
+                self.note_diverged(&skipped.into_inner());
+            }
             let autosave = &mut self.save.autosave;
             autosave.failed = None;
             let pair = self.change_pair();
@@ -2932,17 +2941,20 @@ impl SlimphonicApp {
             &w.autosave.borrow().order_keys,
             None,
         );
-        for (id, bytes) in &built.files {
-            let path = dir.join(project::pieces::clip_notes_file(*id));
-            w.write_if_changed(&path, bytes)
-                .map_err(|e| e.to_string())?;
-        }
         for lost in built.lost {
             crate::plugin_files::warn(lost);
         }
         let pieces = built.pieces;
         project::pieces::check_unique_ids(&pieces)?;
-        w.write_pieces(&dir, &pieces, &built.notes)?;
+        // The `.mid` files first: the clip pieces name them.
+        let mut writes: Vec<_> = (built.files.into_iter())
+            .map(|(id, bytes)| (dir.join(project::pieces::clip_notes_file(id)), bytes))
+            .collect();
+        writes.extend(w.piece_writes(&dir, &pieces, &built.notes)?);
+        if w.watch_moved {
+            self.keep_moved(&dir, w, &mut writes)?;
+        }
+        w.write_pieces(&dir, &pieces, writes)?;
         // Only after the Song names the new files; the Model tier names files it did not
         // write, so it cannot tell which are unused.
         if w.tier != SaveTier::Model {

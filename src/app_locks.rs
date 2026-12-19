@@ -226,9 +226,7 @@ impl SlimphonicApp {
         let saved = self.save.saved_at;
         let locks = &mut self.save.locks;
         locks.diverged.retain(|piece| skipped.contains(piece));
-        let edited = |piece: &&PieceName| {
-            (locks.touched.get(&piece.file())).is_some_and(|touched| touched.edited > saved)
-        };
+        let edited = |piece: &&PieceName| locks.listed_since(**piece, saved);
         let new: Vec<_> = skipped.iter().filter(edited).copied().collect();
         locks.diverged.extend(new);
         self.show_diverged();

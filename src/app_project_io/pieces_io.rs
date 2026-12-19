@@ -4,27 +4,39 @@
 //! into tombstones; a piece on disk that never joined the song is left alone.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::SaveWriter;
+use crate::app_state::Severity;
 use crate::load_safety::LoadWarnings;
 use crate::project::pieces::{self, PieceName, Pieces};
 
 impl SaveWriter<'_> {
-    /// Writes `pieces` into `dir`: tombstones first, the Song last (as `encode_all` orders).
-    /// `notes` is the SHA-256 of each MIDI clip's `.mid`, which that clip's manifest names.
-    pub(super) fn write_pieces(
+    /// The files of `pieces` a save writes: tombstones first, the Song last (as `encode_all`
+    /// orders). `notes` is the SHA-256 of each MIDI clip's `.mid`, which that clip's manifest
+    /// names.
+    pub(super) fn piece_writes(
         &self,
         dir: &Path,
         pieces: &Pieces,
         notes: &HashMap<u64, String>,
-    ) -> Result<(), String> {
-        std::fs::create_dir_all(dir.join("samples")).map_err(|e| e.to_string())?;
-        let now = pieces::live_pieces(pieces);
-        let mut writes = self.tombstones(dir, &now);
+    ) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+        let mut writes = self.tombstones(dir, &pieces::live_pieces(pieces));
         for (name, bytes) in pieces::encode_all(pieces, notes)? {
             writes.push((dir.join(name), bytes));
         }
+        Ok(writes)
+    }
+
+    /// Writes `writes` (`piece_writes`, with the `.mid` files first) into `dir`.
+    pub(super) fn write_pieces(
+        &self,
+        dir: &Path,
+        pieces: &Pieces,
+        writes: Vec<(PathBuf, Vec<u8>)>,
+    ) -> Result<(), String> {
+        std::fs::create_dir_all(dir.join("samples")).map_err(|e| e.to_string())?;
+        let now = pieces::live_pieces(pieces);
         for (path, bytes) in writes {
             self.write_piece(&path, &bytes)?;
         }
@@ -101,6 +113,90 @@ impl SaveWriter<'_> {
     }
 }
 
+const SET_ASIDE_NOTICE: &str = "set_aside";
+
+impl crate::SlimphonicApp {
+    /// Before the first write of a save: a file about to be written that changed under me (a sync
+    /// folder, another computer) is kept first in one version of the folder, and its hash is
+    /// learned so a retry makes no second one. A moved Sound or Master that no look listed since
+    /// the last whole save is left alone (playback alone changes its bytes), as is any while
+    /// others work in the song.
+    pub(super) fn keep_moved(
+        &mut self,
+        dir: &Path,
+        w: &SaveWriter,
+        writes: &mut Vec<(PathBuf, Vec<u8>)>,
+    ) -> Result<(), String> {
+        let (locks, saved) = (&self.save.locks, self.save.saved_at);
+        let (mut alone, mut moved) = (HashSet::new(), Vec::new());
+        {
+            let autosave = w.autosave.borrow();
+            let due = |path: &Path, bytes: &[u8]| {
+                !w.unwritable.contains_key(path) && !autosave.written.unchanged(path, bytes)
+            };
+            // A clip and its `.mid` are one unit: either to be written checks both.
+            let units: HashSet<PathBuf> = (writes.iter())
+                .filter(|(path, bytes)| due(path, bytes))
+                .map(|(path, _)| path.with_extension(""))
+                .collect();
+            for (path, bytes) in writes.iter() {
+                if w.unwritable.contains_key(path) || !units.contains(&path.with_extension("")) {
+                    continue;
+                }
+                let piece = PieceName::of_file(path.strip_prefix(dir).unwrap_or(path));
+                let found = autosave.written.moved(path, bytes);
+                let playback_only = piece
+                    .filter(|piece| matches!(piece, PieceName::Sound(_) | PieceName::Master))
+                    .filter(|piece| {
+                        !pieces::is_tombstone(bytes)
+                            && !locks.listed_since(*piece, saved)
+                            && !locks.file.holds(&piece.file())
+                    });
+                if let (Some(piece), true) =
+                    (playback_only, found.is_some() || !locks.others.is_empty())
+                {
+                    w.skipped.borrow_mut().insert(piece);
+                    alone.insert(path.clone());
+                } else if let Some(hash) = found {
+                    moved.push((path.clone(), hash, piece));
+                }
+            }
+        }
+        writes.retain(|(path, _)| !alone.contains(path));
+        if moved.is_empty() {
+            return Ok(());
+        }
+        // Without a readable `song.json` there is no version to make: the save writes.
+        let named: HashSet<_> = moved.iter().filter_map(|(_, _, piece)| *piece).collect();
+        if std::fs::File::open(dir.join(pieces::SONG_FILE)).is_ok() {
+            // The version is written with the real autosave state in place (its pruning reads it).
+            std::mem::swap(&mut self.save.autosave, &mut **w.autosave.borrow_mut());
+            let made = self.write_version(crate::app_versions::VersionWhy::SetAside);
+            std::mem::swap(&mut self.save.autosave, &mut **w.autosave.borrow_mut());
+            made?;
+            let what = match named.iter().next() {
+                Some(piece) if named.len() == 1 => {
+                    let what = crate::collab::locks::what(*piece);
+                    format!("{}{}", what[..1].to_uppercase(), &what[1..])
+                }
+                _ => format!("{} pieces", named.len()),
+            };
+            let text = format!(
+                "{what} changed outside this window; the other version is under File > Versions…"
+            );
+            self.status
+                .pin(SET_ASIDE_NOTICE, Severity::Warn, text, None);
+        }
+        let mut autosave = w.autosave.borrow_mut();
+        for (path, hash, _) in moved {
+            if let Some(hash) = hash {
+                autosave.written.learn(path, hash);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The song's pieces for the tests of `project`, written as a save would, through the same
 /// writer, with the pieces already on disk as what the session had (so a removed track is
 /// tombstoned).
@@ -124,6 +220,8 @@ pub(crate) fn write_song_for_tests(
         state_failed: Default::default(),
         unwritable: Default::default(),
         skipped: Default::default(),
+        watch_moved: false,
     };
-    writer.write_pieces(dir, pieces, &HashMap::new())
+    let writes = writer.piece_writes(dir, pieces, &HashMap::new())?;
+    writer.write_pieces(dir, pieces, writes)
 }

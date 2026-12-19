@@ -119,6 +119,11 @@ impl MyLocks {
             .collect()
     }
 
+    /// A look listed `piece` as edited since the whole save at `saved_at`.
+    pub(crate) fn listed_since(&self, piece: PieceName, saved_at: f64) -> bool {
+        (self.touched.get(&piece.file())).is_some_and(|touched| touched.edited > saved_at)
+    }
+
     /// When `piece` has rested, if the save of `saved_at` holds its last edit.
     pub(crate) fn rests_at(&self, piece: &str, saved_at: f64) -> Option<f64> {
         let t = self.touched.get(piece).filter(|t| t.edited <= saved_at)?;
@@ -132,13 +137,7 @@ impl MyLocks {
     /// The Status text of an edit of `piece` that another installation's lock refuses, or that a
     /// save left unwritten (its holder may have gone).
     pub(crate) fn edit_refusal(&self, piece: PieceName) -> Option<String> {
-        let what = match piece {
-            PieceName::Lane(_) => "this track's Lane",
-            PieceName::Sound(_) => "this track's Sound",
-            PieceName::Clip(_) => "this clip",
-            PieceName::Song => "the Song settings",
-            PieceName::Master => "the Master",
-        };
+        let what = what(piece);
         match self.others.get(&piece) {
             Some(name) => Some(format!("{name} holds {what}")),
             None => self
@@ -169,6 +168,17 @@ impl MyLocks {
             }
             None => text,
         })
+    }
+}
+
+/// How Status text names `piece`.
+pub(crate) fn what(piece: PieceName) -> &'static str {
+    match piece {
+        PieceName::Lane(_) => "this track's Lane",
+        PieceName::Sound(_) => "this track's Sound",
+        PieceName::Clip(_) => "this clip",
+        PieceName::Song => "the Song settings",
+        PieceName::Master => "the Master",
     }
 }
 

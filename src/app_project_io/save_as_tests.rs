@@ -1970,6 +1970,26 @@ fn a_stranded_take_used_as_an_instrument_sample_and_a_failed_copy_fails_the_save
 }
 
 #[test]
+fn a_save_as_write_leaves_the_pieces_the_folder_it_leaves_did_not_save_as_they_were() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::for_test();
+        let dir = empty_dir("diverged_kept");
+        app.save.locks.diverged.insert(pieces::PieceName::Song);
+        let (durability, gather) = (Durability::Unsynced, Default::default());
+        let written = app.write_project(
+            &dir,
+            durability,
+            SaveTier::Full,
+            gather,
+            Default::default(),
+            false,
+        );
+        assert!(written.is_ok());
+        assert!(app.save.locks.diverged.contains(&pieces::PieceName::Song));
+    });
+}
+
+#[test]
 fn the_recent_list_shows_no_suffix() {
     crate::settings::with_temp_config_home(|| {
         let place = TestDir::new("slimphonic_recent_name");

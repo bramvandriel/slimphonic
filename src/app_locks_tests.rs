@@ -543,3 +543,189 @@ fn only_an_edit_since_the_last_whole_save_makes_a_skipped_piece_diverge() {
         assert_eq!(app.save.locks.diverged.len(), 1);
     });
 }
+
+fn set_aside(app: &SlimphonicApp) -> Vec<crate::app_versions::Version> {
+    let all = app.list_versions();
+    let kept = all.into_iter();
+    kept.filter(|v| v.why == crate::app_versions::VersionWhy::SetAside)
+        .collect()
+}
+
+/// The file another changed under me: its bytes with one more at the end.
+fn change_outside(rig: &TestDir, file: &str) -> Vec<u8> {
+    let theirs = [std::fs::read(rig.join(file)).unwrap(), b"\n".to_vec()].concat();
+    std::fs::write(rig.join(file), &theirs).unwrap();
+    theirs
+}
+
+#[test]
+fn a_file_that_changed_under_me_is_kept_as_one_version_before_my_save_writes_over_it() {
+    type Row = (
+        &'static str,
+        fn(&mut SlimphonicApp, &Ids) -> PieceName,
+        bool,
+    );
+    let clip_note: fn(&mut SlimphonicApp, &Ids) -> PieceName = |app, _| {
+        app.midi_library[0].notes.push(MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 90,
+            release_velocity: 64,
+            expressions: Vec::new(),
+        });
+        PieceName::Clip(app.midi_library[0].id)
+    };
+    let rows: [Row; 6] = [
+        (
+            "the Song",
+            |app, _| {
+                app.tempo_bpm += 1.0;
+                PieceName::Song
+            },
+            false,
+        ),
+        (
+            "the Master",
+            |app, _| {
+                app.master_volume = 50.0;
+                PieceName::Master
+            },
+            false,
+        ),
+        (
+            "a Sound",
+            |app, ids| {
+                nudge(app, ids.synth);
+                PieceName::Sound(ids.synth)
+            },
+            false,
+        ),
+        (
+            "a Lane",
+            |app, _| {
+                app.rename_tracks(&[0], "Renamed");
+                PieceName::Lane(app.tracks[0].id)
+            },
+            false,
+        ),
+        ("a clip's piece", clip_note, false),
+        ("a clip's .mid", clip_note, true),
+    ];
+    crate::settings::with_temp_config_home(|| {
+        for (what, edit, notes) in rows {
+            let rig = TestDir::new("locks_set_aside");
+            let (mut app, ids) = writer(&rig);
+            let piece = edit(&mut app, &ids);
+            note_edit();
+            app.watch_pieces(false);
+            let file = match piece {
+                PieceName::Clip(id) if notes => clip_notes_file(id),
+                _ => piece.file(),
+            };
+            let theirs = change_outside(&rig, &file);
+
+            app.save_project(SaveTier::Full).unwrap();
+            let asides = set_aside(&app);
+            assert_eq!(asides.len(), 1, "{what}");
+            assert!(asides[0].label().starts_with("Set aside"), "{what}");
+            assert_eq!(std::fs::read(asides[0].path.join(&file)).unwrap(), theirs);
+            assert_ne!(
+                on_disk(&rig, std::slice::from_ref(&file))[0],
+                theirs,
+                "{what}: mine"
+            );
+            let notice = pinned(&app).unwrap_or_default();
+            assert!(
+                notice.contains("changed outside this window"),
+                "{what}: {notice}"
+            );
+            app.save_project(SaveTier::Full).unwrap();
+            assert_eq!(set_aside(&app).len(), 1, "{what}: a second save makes none");
+        }
+    });
+}
+
+#[test]
+fn a_moved_file_under_a_piece_i_did_not_change_stays_as_it_is() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_moved_unchanged");
+        let (mut app, _) = writer(&rig);
+        edit_song(&mut app);
+        let lane = PieceName::Lane(app.tracks[0].id).file();
+        let theirs = change_outside(&rig, &lane);
+        app.save_project(SaveTier::Full).unwrap();
+        assert_eq!(on_disk(&rig, &[lane]), [theirs]);
+        assert!(set_aside(&app).is_empty());
+    });
+}
+
+#[test]
+fn a_moved_sound_that_playback_alone_changed_stays_as_it_is_even_after_its_holder_freed_it() {
+    crate::settings::with_temp_config_home(|| {
+        for held in [false, true] {
+            let rig = TestDir::new("locks_playback_moved");
+            let (mut app, ids) = writer(&rig);
+            let piece = PieceName::Sound(ids.synth);
+            if held {
+                plant(&rig, piece, State::Held);
+                app.reread_others();
+            }
+            // Playback alone changed the Sound's bytes, no look listed it: the bytes I would
+            // write are no longer the ones I know.
+            app.save.autosave.written.learn(rig.join(piece.file()), 0);
+            if held {
+                app.save_project(SaveTier::Full).unwrap();
+            }
+            let theirs = change_outside(&rig, &piece.file());
+            if held {
+                plant(&rig, piece, State::Free);
+                app.reread_others();
+            }
+            app.save_project(SaveTier::Full).unwrap();
+            assert_eq!(on_disk(&rig, &[piece.file()]), [theirs], "held {held}");
+            assert!(set_aside(&app).is_empty(), "held {held}");
+        }
+    });
+}
+
+#[test]
+fn a_save_still_works_when_there_is_no_song_file_to_copy_a_version_from() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_no_song");
+        let (mut app, ids) = writer(&rig);
+        edit_sound(&mut app, &ids);
+        let sound = sound_file(ids.synth);
+        let theirs = change_outside(&rig, &sound);
+        std::fs::remove_file(rig.join(SONG_FILE)).unwrap();
+        app.save_project(SaveTier::Full).unwrap();
+        assert_ne!(on_disk(&rig, &[sound]), [theirs], "mine is written");
+        assert!(set_aside(&app).is_empty());
+    });
+}
+
+#[test]
+fn a_state_file_only_the_pieces_on_disk_name_survives_the_sweep() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_sweep_disk");
+        let (mut app, ids) = writer(&rig);
+        // The disk's Sound names a state file this session knows and none of its pieces names.
+        let name = format!("{}.clapstate", "a".repeat(64));
+        let state = format!("{}/{name}", sound_folder(ids.synth));
+        std::fs::write(rig.join(&state), b"state").unwrap();
+        app.save.autosave.known_state.insert(state.clone().into());
+        let sound = rig.join(sound_file(ids.synth));
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&sound).unwrap()).unwrap();
+        json["manifest"][&name] = "x".into();
+        std::fs::write(&sound, serde_json::to_vec(&json).unwrap()).unwrap();
+        // Playback alone changed my Sound: it is left alone, and the file it names stays.
+        app.save.autosave.written.learn(sound, 0);
+        // No version names the file: only the disk's Sound does.
+        std::fs::remove_file(rig.join(SONG_FILE)).unwrap();
+        std::fs::remove_dir_all(rig.join("versions")).unwrap();
+        app.save_project(SaveTier::Full).unwrap();
+        assert!(rig.join(&state).is_file());
+    });
+}

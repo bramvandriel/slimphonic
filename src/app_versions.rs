@@ -21,6 +21,8 @@ use std::time::SystemTime;
 const KEEP_TIMED: usize = 3;
 /// Versions made at open or by a manual Save kept, together.
 const KEEP_OPENED_AND_MANUAL: usize = 7;
+/// Versions set aside before a save wrote over a changed file.
+const KEEP_SET_ASIDE: usize = 5;
 const VERSIONS_DIR: &str = "versions";
 
 /// Why a version was taken; the folder name ends with it.
@@ -33,11 +35,14 @@ pub(crate) enum VersionWhy {
     Kept,
     /// The state a Revert replaced.
     BeforeRevert,
+    /// The folder as a save found it after a file changed outside, before it wrote over it.
+    SetAside,
 }
 
 impl VersionWhy {
     fn suffix(self) -> &'static str {
         match self {
+            VersionWhy::SetAside => "setaside",
             VersionWhy::Opened => "opened",
             VersionWhy::Manual => "manual",
             VersionWhy::Timed => "timed",
@@ -53,6 +58,7 @@ impl VersionWhy {
             VersionWhy::Timed,
             VersionWhy::Kept,
             VersionWhy::BeforeRevert,
+            VersionWhy::SetAside,
         ]
         .into_iter()
         .find(|why| why.suffix() == suffix)
@@ -60,6 +66,7 @@ impl VersionWhy {
 
     fn word(self) -> &'static str {
         match self {
+            VersionWhy::SetAside => "Set aside",
             VersionWhy::Opened => "Opened",
             VersionWhy::Manual => "Saved",
             VersionWhy::Timed => "Autosave",
@@ -126,19 +133,31 @@ pub(crate) fn version_name(version: &Path) -> Option<String> {
 }
 
 /// The folder names among `names` (version folder names) that the keep rules drop: oldest of a
-/// kind first, `KEEP_TIMED` timed and `KEEP_OPENED_AND_MANUAL` opened plus manual stay, a kept
-/// version never goes.
+/// kind first, `KEEP_TIMED` timed, `KEEP_SET_ASIDE` set aside and `KEEP_OPENED_AND_MANUAL`
+/// opened plus manual stay, a kept version never goes.
 pub(crate) fn names_to_prune(names: &[String]) -> Vec<String> {
     // Names carry the local time: in the hour a clock change repeats, the order within that
     // hour can be off (an accepted edge case).
     let mut sorted: Vec<&String> = names.iter().collect();
     sorted.sort();
     let mut dropped = Vec::new();
-    for (timed, keep) in [(true, KEEP_TIMED), (false, KEEP_OPENED_AND_MANUAL)] {
+    // A pool by its suffix; opened, manual and before revert share the one without.
+    let pool = |name: &str| {
+        let own = ["-timed", "-setaside", "-kept"].into_iter();
+        own.into_iter()
+            .find(|suffix| name.ends_with(suffix))
+            .unwrap_or("")
+    };
+    let pools = [
+        ("-timed", KEEP_TIMED),
+        ("-setaside", KEEP_SET_ASIDE),
+        ("", KEEP_OPENED_AND_MANUAL),
+    ];
+    for (suffix, keep) in pools {
         let of_kind: Vec<&String> = sorted
             .iter()
             .copied()
-            .filter(|name| !name.ends_with("-kept") && name.ends_with("-timed") == timed)
+            .filter(|n| pool(n) == suffix)
             .collect();
         let surplus = of_kind.len().saturating_sub(keep);
         dropped.extend(of_kind.into_iter().take(surplus).cloned());
@@ -411,6 +430,10 @@ fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Re
         .iter()
         .filter(|f| f.as_path() != Path::new(SONG_FILE))
     {
+        // A file nobody can read is left out; a copy that fails after it opened fails.
+        if std::fs::File::open(from.join(file)).is_err() {
+            continue;
+        }
         let target = to.join(file);
         std::fs::create_dir_all(target.parent().unwrap_or(to)).map_err(io)?;
         copy_atomic(&from.join(file), &target, durability).map_err(io)?;
