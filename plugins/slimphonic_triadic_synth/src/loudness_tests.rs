@@ -1,7 +1,7 @@
 //! The loudness balance's relations (`balance.rs`), from the
 //! measurements in `loudness_diag.rs`: the basic waveforms as loud as the
 //! chaos generators, the filters' typical settings near Filter Off, a
-//! resonant BP near C2, and the default patch's chord under -1 dBFS.
+//! resonant BP near C2, and the default patch's chord under 0 dBFS.
 //! Loudness is K-weighted (BS.1770); a filter's is the mean of its
 //! distance from Off held at C3 and at C4, the register a 1 kHz cutoff is
 //! typical for (at C3 alone a BP or HP there sits three octaves over the
@@ -117,12 +117,13 @@ fn a_resonant_bp_is_about_as_loud_as_c2() {
 }
 
 /// The default patch's chord (C3 E3 G3 C4 at full velocity) peaks at
-/// -1 dBFS or under: a fresh patch never clips.
+/// 0 dBFS or under (-0.45 measured; the default Sustain is 100 %, so the
+/// beating chord's later peaks count in full).
 #[test]
 fn the_default_patch_s_chord_does_not_clip() {
     let (l, r) = render(&[], &chord_notes(1.0), 2.0);
     let peak = peak_dbfs(&l, &r);
-    assert!(peak <= -1.0, "peak {peak:.2} dBFS");
+    assert!(peak <= 0.0, "peak {peak:.2} dBFS");
     assert!(peak > -6.0, "peak {peak:.2} dBFS: too quiet");
 }
 

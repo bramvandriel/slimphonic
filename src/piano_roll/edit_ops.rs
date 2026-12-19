@@ -615,7 +615,7 @@ pub(super) mod tests {
 
     /// Starts on a 1/32 offset moved with a 1/4 grid keep every pairwise
     /// distance and move by a multiple of 1/4; Alt moves freely; a lone
-    /// note lands on the grid; undo is the originals.
+    /// note does the same; undo is the originals.
     #[test]
     fn a_group_moves_by_a_grid_delta_and_keeps_its_formation() {
         let orig = [(1, 1.03125), (2, 1.5), (3, 2.28125)];
@@ -633,6 +633,7 @@ pub(super) mod tests {
         }
         let g4 = move_starts(&orig, 0.4, g(4), true);
         assert!(((g4[0].1 - orig[0].1) * 4.0).fract().abs() < 1e-5);
+        assert_eq!(move_starts(&orig[..1], 0.4, g(4), true), [(1, 1.53125)]);
         let free = move_starts(&orig, 0.43, g(4), false);
         assert!((free[1].1 - 1.93).abs() < 1e-5);
         assert!((free[0].1 - orig[0].1 - 0.43).abs() < 1e-5);

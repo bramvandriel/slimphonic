@@ -365,8 +365,8 @@ Preset management"). The design, from its record (plan A and later):
   a harmonic source 10 dB or more over Off. Output Gain (param 51, -24 to
   +12 dB, default -9; no panel control, the Generic tab and automation
   reach it) replaced the fixed -6 dB trim, slewed the same way: the
-  default patch's C3-E3-G3-C4 chord at full velocity measures -10.7 LUFS
-  with peaks at -2.2 dBFS (`the_default_patch_s_chord_does_not_clip`); a three-oscillator patch at Levels
+  default patch's C3-E3-G3-C4 chord at full velocity peaks at -0.45 dBFS
+  since its Sustain is 100 % (`the_default_patch_s_chord_does_not_clip`); a three-oscillator patch at Levels
   0.6/0.45/0.35 -13.2 LUFS, peaks -2.4; three saws at full Level still go
   over 0 dBFS (+6.8), which Output Gain or the Levels are there for. Every scenario
   now differs from a build before this (the trim and the waveform gains).
@@ -380,8 +380,9 @@ Preset management"). The design, from its record (plan A and later):
   both what the oscillator sends as cross-modulation (`osc_raw`, a stacked Osc 3's modulator
   copies too) and what is heard of it (its Level), before the filter; the voice after the filter
   keeps velocity only. So a sender at envelope 0 leaves an FM target unmodulated, an AM target at
-  full level and silences an RM target, and at the default Sustain 0.7 a held FM or AM patch is
-  0.7 as deep (no make-up). `Voice::released` (set by a note-off, cleared by a note-on or
+  full level and silences an RM target, and at Sustain 0.7 a held FM or AM patch is
+  0.7 as deep (no make-up). The defaults are as if there were no envelope (Bram, 2026-12-19):
+  Attack 0, Decay 5 ms, Sustain 100 %, Release 2 ms. `Voice::released` (set by a note-off, cleared by a note-on or
   retrigger) is the only test of "the key is up"; no code outside `Voice` reads an envelope's
   stage. `Voice::alive` is the slot in use: a voice finishes on the frame its last contributing
   envelope goes idle after a note-off (at once when none contributes), which starts the 3 ms

@@ -161,10 +161,10 @@ fn mid_call_events_through_the_sandbox_match_a_call_split_at_their_frames() {
                 }
                 let offset = |frame: usize| (at..at + n).contains(&frame).then(|| frame - at);
                 if let Some(offset) = offset(DELAY + 70) {
-                    i.note_off_at(57, 64, 0, offset as u32, false);
+                    i.pitch_bend_at(12_000, 0, offset as u32, false);
                 }
                 if let Some(offset) = offset(DELAY + 190) {
-                    i.pitch_bend_at(12_000, 0, offset as u32, false);
+                    i.note_off_at(57, 64, 0, offset as u32, false);
                 }
             },
         )

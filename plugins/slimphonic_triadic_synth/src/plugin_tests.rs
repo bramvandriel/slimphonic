@@ -229,8 +229,8 @@ fn a_note_sounds_then_releases_to_silence() {
         &mut r,
         &EventList::new(&[TimedEvent::Off(0, 60)]),
     );
-    // Release is 200 ms by default: 40 blocks is over 200 ms.
-    for _ in 0..40 {
+    // The default Release is 2 ms, under one block.
+    for _ in 0..2 {
         synth.process_events(None, &mut l, &mut r, &EventList::new(&[]));
     }
     assert!(
@@ -491,9 +491,9 @@ fn mid_block_events_match_a_block_split_at_their_frames() {
         TimedEvent::On(0, 57, 0.8),
     ];
     let events = [
-        TimedEvent::Off(70, 57),
+        param(osc_level(0), 0.3).at(70),
         param(PARAM_DRIVE, 20.0).at(130),
-        param(osc_level(0), 0.3).at(190),
+        TimedEvent::Off(190, 57),
     ];
     let (whole, split) = whole_and_split(new_synth, &setup, &events);
     assert_eq!(whole, split);
@@ -548,7 +548,7 @@ fn reset_returns_to_the_start_up_state() {
 #[test]
 fn zero_fade_semitones_render_like_no_fade_at_all() {
     let run = |fade_ms: f64| {
-        let mut blocks: Vec<EventList> = Vec::new();
+        let mut blocks = vec![EventList::new(&env_all(ENV_RELEASE, 200.0))];
         blocks.push(EventList::new(&[
             param(PARAM_FILTER_TYPE, 1.0),
             param(PARAM_FILTER_CUTOFF, 1500.0),
@@ -577,6 +577,7 @@ fn fade_scenario(patch: &[TimedEvent], changes: &[(usize, TimedEvent)]) -> Vec<f
             let mut events: Vec<TimedEvent> = if b == 0 { patch.to_vec() } else { Vec::new() };
             events.extend(changes.iter().filter(|c| c.0 == b).map(|c| c.1));
             if b == 0 {
+                events.extend(env_all(ENV_RELEASE, 200.0));
                 events.push(TimedEvent::On(0, 60, 0.8));
             }
             if b == FADE_OFF_BLOCK {
@@ -1275,7 +1276,7 @@ fn a_non_finite_param_value_is_dropped() {
 fn it_sleeps_only_while_every_voice_is_idle() {
     let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    let none = EventList::new(&[]);
+    let none = EventList::new(&env_all(ENV_RELEASE, 200.0));
     assert_eq!(
         synth.process_events(None, &mut l, &mut r, &none),
         CLAP_PROCESS_SLEEP
@@ -1398,7 +1399,7 @@ fn hash_bits(samples: &[f32]) -> u64 {
 fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
     let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    let blocks = [
+    let mut blocks = [
         vec![
             param(PARAM_LFO_PITCH_DEPTH, 40.0),
             param(osc_level(0), 0.7),
@@ -1426,6 +1427,13 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
             ])
             .collect(),
     ];
+    let shape = [
+        env_all(ENV_ATTACK, 5.0),
+        env_all(ENV_DECAY, 150.0),
+        env_all(ENV_SUSTAIN, 0.7),
+        env_all(ENV_RELEASE, 200.0),
+    ];
+    blocks[0].splice(0..0, shape.concat());
     let mut out = Vec::new();
     for events in &blocks {
         synth.process_events(None, &mut l, &mut r, &EventList::new(events));

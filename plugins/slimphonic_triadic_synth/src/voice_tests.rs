@@ -64,6 +64,7 @@ fn sine_patch(voices: f64) -> Vec<TimedEvent> {
 fn stealing_takes_the_quietest_released_voice_before_any_held_one() {
     let synth = new_synth();
     let mut chord = vec![param(PARAM_VOICES, MAX_VOICES as f64)];
+    chord.extend(env_all(ENV_RELEASE, 200.0));
     chord.extend((40..56).map(|k| TimedEvent::On(0, k, 1.0)));
     let mut blocks = vec![chord.to_vec(), vec![TimedEvent::Off(0, 45)]];
     blocks.extend(empty_blocks(1));
@@ -164,6 +165,7 @@ fn voices_caps_polyphony() {
 #[test]
 fn a_key_holds_one_voice_and_its_release_rings_on() {
     let synth = new_synth();
+    play(&synth, &[env_all(ENV_RELEASE, 200.0).to_vec()]);
     play(
         &synth,
         &[

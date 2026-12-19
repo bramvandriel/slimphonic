@@ -1,6 +1,6 @@
 //! Glide and the voice modes (Poly, Mono, Legato; see `voice.rs`).
 
-use super::plugin_tests::{new_synth, param};
+use super::plugin_tests::{env_all, new_synth, param};
 use super::*;
 use crate::voice::Voice;
 use chaos_osc::waveform::OscWave;
@@ -230,12 +230,14 @@ fn mono_glides_on_every_note_and_after_a_release_from_where_it_was() {
 #[test]
 fn legato_glides_only_on_overlap_and_keeps_the_envelope_running() {
     let synth = new_synth();
+    run(&synth, &env_all(ENV_RELEASE, 200.0), FRAMES);
     run(
         &synth,
         &[
             param(PARAM_VOICE_MODE, LEGATO),
             param(PARAM_GLIDE, 50.0),
             param(osc_env(0, ENV_DECAY), 400.0),
+            param(osc_env(0, ENV_SUSTAIN), 0.7),
             TimedEvent::On(0, 60, 1.0),
         ],
         FRAMES,
@@ -309,6 +311,7 @@ fn the_note_stack_returns_to_the_newest_held_key_without_retriggering() {
             let synth = new_synth();
             let set = [param(PARAM_VOICE_MODE, mode), param(PARAM_GLIDE, glide)];
             run(&synth, &set, FRAMES);
+            run(&synth, &env_all(ENV_RELEASE, 200.0), FRAMES);
             for key in [60, 64, 67] {
                 run(&synth, &[TimedEvent::On(0, key, 1.0)], FRAMES);
                 idle(&synth, 30);
@@ -519,6 +522,7 @@ fn switching_voice_mode_releases_the_voices_without_a_click() {
 #[test]
 fn mono_ignores_the_voices_cap() {
     let synth = new_synth();
+    run(&synth, &env_all(ENV_RELEASE, 200.0), FRAMES);
     run(&synth, &sine_patch(0.0, 0.0), FRAMES);
     run(
         &synth,
