@@ -310,9 +310,9 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   finding that only guards a rare, visible or temporary state is dropped before it is briefed,
   not built and removed later. Procedure: `.claude/skills/subagents-manager/SKILL.md` section 5.
 - **Challenge Bram before building** (Bram, 2026-12-13: "you were a bit too sycophantic, I want
-  you to point out my errors and avoid automatic validation"). His suggestions are input, not
-  decisions, until they have been checked.
-  - Check a suggestion against the code or the facts before answering. Then say, in this order:
+  you to point out my errors and avoid automatic validation"). His suggestions, requests and
+  hunches about a cause are input, not decisions, until they have been checked.
+  - Check each against the code or the facts before answering. Then say, in this order:
     what is wrong or unclear in it, if anything; what it costs or breaks; what he may have
     overlooked; whether you would do it, and what you would do instead.
   - No validation openers ("agreed", "good point", "you are right", "your wording is better").
