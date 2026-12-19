@@ -943,7 +943,7 @@ fn a_window_on_a_held_sound_or_the_master_does_not_open_and_an_open_one_closes()
     });
 }
 
-/// The rig with a Sample track whose clip is the file `wav`.
+/// The rig with a Sample track whose clip is the file `wav`, which `t1`'s Sampler plays too.
 struct Fx {
     _dir: test_tmp::TestDir,
     wav: PathBuf,
@@ -957,6 +957,7 @@ fn fx(r: &mut Rig) -> Fx {
     crate::app_samples::sample_clip_instance_tests::write_test_wav(&wav, 44100, 4410);
     let idx = r.app.add_track(crate::InstrumentKind::Sample);
     r.app.create_sample_instance(idx, &wav, 1.0);
+    assert!(r.app.load_wav_as_sampler(1, &wav));
     Fx {
         clip: r.app.sample_library[0].id,
         wav,
@@ -1012,7 +1013,7 @@ fn the_other_writers_of_a_held_sound_or_clip_refuse_and_a_free_one_goes_through(
             ),
             (
                 "a sample folder renamed",
-                |_, f| PieceName::Clip(f.clip),
+                |i, _| PieceName::Sound(i.t1),
                 |r, _, f| {
                     let folder = f.wav.parent().unwrap();
                     if let Err(text) = r.app.rename_sample_folder(folder, "renamed") {

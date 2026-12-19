@@ -549,7 +549,8 @@ fn the_table_follows_the_lock_files() {
     });
 }
 
-/// The library clips of the Clip tests: two of each kind but Automation, named out of order.
+/// The library clips of the Clip tests: two of each kind but Automation, named out of order, and a
+/// tempo clip.
 struct World {
     midi: u64,
     sample: u64,
@@ -611,7 +612,7 @@ fn clips_state(app: &SlimphonicApp) -> String {
     format!("{:?}", (midi, samples, auto, undo, popup))
 }
 
-/// What each row does: its name, the clip held (any clip, for a sort) and the edit.
+/// What each row does: its name, the clip whose piece is held and the edit.
 type ClipRow = (
     &'static str,
     fn(&World) -> ClipRef,
