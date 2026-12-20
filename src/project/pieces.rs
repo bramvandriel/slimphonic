@@ -1213,16 +1213,17 @@ pub const MAX_PIECE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A piece file's bytes, or `None` with one warning when it is over [`MAX_PIECE_BYTES`].
 pub fn read_piece(path: &Path, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
+    read_limited(path, MAX_PIECE_BYTES, warnings)
+}
+
+/// `read_piece` with its own limit: a piece's companion may be a plugin state, far bigger.
+fn read_limited(path: &Path, limit: u64, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    let read =
-        std::fs::File::open(path).and_then(|f| f.take(MAX_PIECE_BYTES + 1).read_to_end(&mut bytes));
+    let read = std::fs::File::open(path).and_then(|f| f.take(limit + 1).read_to_end(&mut bytes));
     match read {
-        Ok(_) if bytes.len() as u64 > MAX_PIECE_BYTES => {
-            warnings.push(format!(
-                "{}: over {MAX_PIECE_BYTES} bytes, not read",
-                path.display()
-            ));
+        Ok(_) if bytes.len() as u64 > limit => {
+            warnings.push(format!("{}: over {limit} bytes, not read", path.display()));
             None
         }
         Ok(_) => Some(bytes),
@@ -1566,7 +1567,8 @@ pub fn read_one(dir: &Path, name: PieceName, warnings: &mut LoadWarnings) -> Pie
         let path = Path::new(&file).with_file_name(companion);
         // A link or a device is no companion, and a huge file is not read.
         let full = dir.join(&path);
-        let found = is_real(&full, false, &mut own).then(|| read_piece(&full, &mut own));
+        let limit = crate::plugin_source::MAX_PLUGIN_STATE_BYTES as u64;
+        let found = is_real(&full, false, &mut own).then(|| read_limited(&full, limit, &mut own));
         let Some(bytes) = found.flatten() else {
             continue;
         };
