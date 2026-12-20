@@ -288,3 +288,45 @@ fn the_read_only_notice_goes_when_the_window_turns_writable() {
         assert_eq!(second.status.pinned().count(), 0);
     });
 }
+
+#[test]
+fn the_collaboration_dialog_saves_a_typed_name_into_the_setting_and_my_people_file() {
+    use eframe::egui::{Event, Key, ViewportId};
+    two_windows(|first, _, dir| {
+        let ctx = crate::fonts::context();
+        let frame = |app: &mut SlimphonicApp, events| {
+            crate::app_busy_tests::frame_on(app, &ctx, ViewportId::ROOT, None, events, |_| {});
+        };
+        let typed = || vec![Event::Text("Zed\u{7}".into())];
+        let press = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let enter = press(Key::Enter);
+        let before = crate::settings::person_name();
+        // Escape closes without Save: nothing changes.
+        first.dialogs.person_name = Some(before.clone());
+        for events in [vec![], vec![], typed(), vec![press(Key::Escape)]] {
+            frame(first, events);
+        }
+        assert!(first.dialogs.person_name.is_none());
+        assert_eq!(crate::settings::person_name(), before);
+        first.dialogs.person_name = Some(before.clone());
+        for events in [vec![], vec![], typed(), vec![enter], vec![]] {
+            frame(first, events);
+        }
+        assert!(first.dialogs.person_name.is_none());
+        let saved = crate::settings::person_name();
+        assert!(saved.contains("Zed") && !saved.contains('\u{7}'), "{saved}");
+        let file = std::fs::read_dir(dir.join("people"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(text.contains(&format!("\"name\":\"{saved}\"")), "{text}");
+    });
+}

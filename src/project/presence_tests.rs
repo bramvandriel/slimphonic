@@ -5,6 +5,7 @@ use test_tmp::TestDir;
 fn other(nonce: u64, host: &str, counter: u64) -> Other {
     Other {
         nonce,
+        name: String::new(),
         host: host.to_string(),
         boot_id: Watch::default().boot_id,
         counter,
@@ -47,32 +48,32 @@ fn the_watch_judges_a_same_computer_session_by_its_marker_and_another_by_its_cou
         (
             "counter moves",
             vec![
-                (0.0, vec![other(1, "far", 1)], true, checking("on far")),
-                (100.0, vec![other(1, "far", 1)], true, checking("on far")),
-                (120.0, vec![other(1, "far", 2)], true, open("on far")),
-                (260.0, vec![other(1, "far", 2)], true, open("on far")),
+                (0.0, vec![other(1, "far", 1)], true, checking("by far")),
+                (100.0, vec![other(1, "far", 1)], true, checking("by far")),
+                (120.0, vec![other(1, "far", 2)], true, open("by far")),
+                (260.0, vec![other(1, "far", 2)], true, open("by far")),
                 (270.0, vec![other(1, "far", 2)], true, Seen::Alone),
             ],
         ),
         (
             "silent",
             vec![
-                (10.0, vec![other(1, "far", 5)], true, checking("on far")),
-                (159.0, vec![other(1, "far", 5)], true, checking("on far")),
+                (10.0, vec![other(1, "far", 5)], true, checking("by far")),
+                (159.0, vec![other(1, "far", 5)], true, checking("by far")),
                 (161.0, vec![other(1, "far", 5)], true, Seen::Alone),
             ],
         ),
         (
             "same host, another boot",
             vec![
-                (0.0, vec![rebooted(1, 1)], true, checking("on me")),
+                (0.0, vec![rebooted(1, 1)], true, checking("by me")),
                 (151.0, vec![rebooted(1, 1)], true, Seen::Alone),
             ],
         ),
         (
             "file vanishes",
             vec![
-                (0.0, vec![other(1, "far", 1)], true, checking("on far")),
+                (0.0, vec![other(1, "far", 1)], true, checking("by far")),
                 (5.0, vec![], true, Seen::Alone),
             ],
         ),
@@ -96,7 +97,7 @@ fn a_second_files_heartbeat_counts_while_the_first_one_reads_open() {
     (watch.host, watch.counter) = ("me".to_string(), 0);
     let files = |counter| [other(1, "far", counter), other(2, "far", counter)];
     watch.status(0.0, &files(1), |_| false);
-    assert_eq!(watch.status(100.0, &files(2), |_| false), open("on far"));
+    assert_eq!(watch.status(100.0, &files(2), |_| false), open("by far"));
     assert!(!watch.is_gone(155.0, &other(2, "far", 2)));
 }
 
@@ -148,4 +149,19 @@ fn a_people_file_that_is_a_link_to_an_endless_file_is_not_read() {
     let found = others(dir.path(), 1, &mut Default::default(), &mut warnings);
     assert!(found.is_empty(), "counts as gone");
     assert_eq!(warnings.into_list().len(), 1);
+}
+
+#[test]
+fn a_person_reads_by_name_and_with_their_computer_only_when_the_name_is_mine() {
+    let long = "x".repeat(60);
+    let cases = [
+        ("Bob", "studio-pc", "Ann", "Bob"),
+        ("Ann", "studio-pc", "Ann", "Ann on studio-pc"),
+        ("", "studio-pc", "Ann", "studio-pc"),
+        ("  Bo\u{1b}b\n", "pc", "Ann", "Bob"),
+        (long.as_str(), "pc", "Ann", &long[..40]),
+    ];
+    for (name, host, mine, label) in cases {
+        assert_eq!(person_label(name, host, mine), label, "{name:?}");
+    }
 }

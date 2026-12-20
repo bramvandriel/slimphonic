@@ -36,6 +36,9 @@ struct SettingsFile {
     /// least once.
     #[serde(default)]
     default_preset_author: Option<String>,
+    /// The name others see in a shared song (Settings > Collaboration); `None` until changed.
+    #[serde(default)]
+    person_name: Option<String>,
     /// Every MIDI input device seen, with its enabled flag (`midi::devices`).
     #[serde(default)]
     midi_devices: Vec<MidiDeviceSetting>,
@@ -1265,6 +1268,50 @@ pub(crate) fn save_default_preset_author(author: &str) -> Result<(), String> {
     })
 }
 
+/// The longest name of a person in a shared song.
+pub(crate) const NAME_MAX_CHARS: usize = 40;
+
+/// A person's name as shown, wherever it came from (a hostile file included): control
+/// characters gone, trimmed, at most `NAME_MAX_CHARS` characters.
+pub(crate) fn clean_name(raw: &str) -> String {
+    let printable: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let cut: String = printable.trim().chars().take(NAME_MAX_CHARS).collect();
+    cut.trim_end().to_string()
+}
+
+/// The name others see: the saved one, else the login name with a capital, else the computer's.
+fn resolve_person_name(saved: Option<&str>, login: Option<&str>, host: &str) -> String {
+    let capital = login.map(clean_name).map(|name| {
+        let mut chars = name.chars();
+        chars.next().map_or(name.clone(), |first| {
+            first.to_uppercase().chain(chars).collect()
+        })
+    });
+    [saved.map(clean_name), capital, Some(clean_name(host))]
+        .into_iter()
+        .flatten()
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| "this computer".to_string())
+}
+
+pub(crate) fn person_name() -> String {
+    let saved = read_settings_or_default().person_name;
+    let login = crate::platform::os::login_name();
+    resolve_person_name(
+        saved.as_deref(),
+        login.as_deref(),
+        &crate::platform::os::host_name(),
+    )
+}
+
+/// Remembers `name` as mine; one that cleans to nothing goes back to the default.
+pub(crate) fn save_person_name(name: &str) -> Result<(), String> {
+    save(WriteKind::User, |file| {
+        let name = clean_name(name);
+        file.person_name = (!name.is_empty()).then_some(name);
+    })
+}
+
 /// Every capture device's record offset (see `SettingsFile::
 /// input_record_offsets_us`), by source id.
 pub(crate) fn load_input_record_offsets() -> std::collections::HashMap<String, i64> {
@@ -1722,6 +1769,22 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_persons_name_is_the_setting_else_the_capitalised_login_else_the_computer() {
+        let long = "y".repeat(50);
+        let cases = [
+            (Some(" Ann "), Some("bob"), "pc", "Ann"),
+            (None, Some("bob"), "pc", "Bob"),
+            (Some("  "), None, "studio-pc", "studio-pc"),
+            (Some("A\u{7}\nnn"), None, "pc", "Ann"),
+            (Some(long.as_str()), None, "pc", &long[..NAME_MAX_CHARS]),
+            (None, Some(""), "", "this computer"),
+        ];
+        for (saved, login, host, name) in cases {
+            assert_eq!(resolve_person_name(saved, login, host), name, "{saved:?}");
+        }
+    }
 
     #[test]
     fn an_unsaved_folder_name_reads_back_as_its_label() {

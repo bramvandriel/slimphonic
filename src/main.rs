@@ -2337,6 +2337,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_open_question(ctx);
         self.run_versions_dialog(ctx);
         self.draw_save_version_dialog(ctx);
+        self.draw_collaboration_dialog(ctx);
         self.draw_open_failure(ctx);
         self.draw_take_over_question(ctx);
         self.draw_diverged_leave_question(ctx);

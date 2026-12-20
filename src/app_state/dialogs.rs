@@ -61,6 +61,8 @@ pub(crate) struct Dialogs {
     pub(crate) versions: Option<crate::ui::versions_ui::VersionsDialog>,
     /// The Save Version dialog's name while it is open (`draw_save_version_dialog`).
     pub(crate) save_version: Option<String>,
+    /// The Collaboration dialog's name while it is open (`draw_collaboration_dialog`).
+    pub(crate) person_name: Option<String>,
     /// Slow GUI-thread work waiting for its busy cursor to show first (`app_busy.rs`).
     pub(crate) busy: super::Busy,
 }
@@ -79,6 +81,7 @@ impl Dialogs {
             links_popup_open: false,
             versions: None,
             save_version: None,
+            person_name: None,
             quit_dialog_open: false,
             new_project_dialog_open: false,
             open_question: None,

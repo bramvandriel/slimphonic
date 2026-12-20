@@ -25,6 +25,7 @@ fn files(of: &[(u64, Pieces)]) -> Files {
             (
                 *id,
                 LockFile {
+                    name: String::new(),
                     host: String::new(),
                     pieces: pieces.collect(),
                 },
@@ -119,7 +120,7 @@ fn taking_writes_one_above_the_highest_generation_seen() {
 fn a_bad_lock_file_warns_once_and_counts_as_no_file() {
     let dir = TestDir::new("locks_bad_files");
     std::fs::create_dir_all(dir.join("locks")).unwrap();
-    let valid = r#"{"host":"h","pieces":{"song.json":{"generation":1,"state":"held"}}}"#;
+    let valid = r#"{"name":"n","host":"h","pieces":{"song.json":{"generation":1,"state":"held"}}}"#;
     let oversize = format!(r#"{{"host":"{}","pieces":{{}}}}"#, "x".repeat(1 << 20));
     let too_far = valid.replace(r#""generation":1"#, r#""generation":9007199254740992"#);
     let bad: [(&str, String); 3] = [

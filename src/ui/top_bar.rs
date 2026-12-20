@@ -767,6 +767,12 @@ impl SlimphonicApp {
                 .clicked()
             {
                 self.dialogs.controls_popup_open = true;
+                ui.close();
+            }
+            // not a pill: menu entry
+            if ui.button("Collaboration…").clicked() {
+                self.dialogs.person_name = Some(crate::settings::person_name());
+                ui.close();
             }
         });
         self.draw_control_scheme_dialog(ui, &button);

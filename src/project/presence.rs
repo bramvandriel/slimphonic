@@ -23,6 +23,7 @@ pub(crate) const GONE_SECS: f64 = HEARTBEAT_SECS + 30.0;
 
 #[derive(Serialize, Deserialize)]
 struct PersonFile {
+    name: String,
     host: String,
     boot_id: String,
     counter: u64,
@@ -32,13 +33,29 @@ struct PersonFile {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Other {
     pub(crate) nonce: u64,
+    pub(crate) name: String,
     pub(crate) host: String,
     pub(crate) boot_id: String,
     pub(crate) counter: u64,
 }
 
+/// How a person reads in a text: the name from their file, with their computer when it is also
+/// my name (my other computer, or two people of one name). The one place a name from a file is
+/// cleaned; an empty one is the computer's.
+pub(crate) fn person_label(name: &str, host: &str, mine: &str) -> String {
+    let (name, host) = (
+        crate::settings::clean_name(name),
+        crate::settings::clean_name(host),
+    );
+    match name {
+        name if name.is_empty() => host,
+        name if name == mine => format!("{name} on {host}"),
+        name => name,
+    }
+}
+
 /// What the folder says about the song right now; the text is where it is open: "in another
-/// window" or "on <host>".
+/// window" or "by <person>".
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Seen {
     Alone,
@@ -62,6 +79,7 @@ fn file_of(dir: &Path, nonce: u64) -> PathBuf {
 
 pub(crate) fn write(dir: &Path, nonce: u64, watch: &Watch) -> std::io::Result<()> {
     let file = PersonFile {
+        name: watch.name.clone(),
         host: watch.host.clone(),
         boot_id: watch.boot_id.clone(),
         counter: watch.counter,
@@ -148,6 +166,7 @@ pub(crate) fn others(
         .filter(|(nonce, _)| *nonce != me)
         .map(|(nonce, p)| Other {
             nonce,
+            name: p.name,
             host: p.host,
             boot_id: p.boot_id,
             counter: p.counter,
@@ -164,6 +183,8 @@ struct Sighting {
 
 /// This window's presence: what it has seen of the others and when it last looked or wrote.
 pub(crate) struct Watch {
+    /// My name in the song (`settings::person_name`).
+    pub(crate) name: String,
     /// This computer's name.
     pub(crate) host: String,
     /// This computer's boot: a session of this computer has the same host and boot id.
@@ -184,6 +205,7 @@ pub(crate) struct Watch {
 impl Default for Watch {
     fn default() -> Self {
         Self {
+            name: crate::settings::person_name(),
             host: platform::os::host_name(),
             boot_id: platform::os::boot_id(),
             dir: None,
@@ -251,7 +273,7 @@ impl Watch {
             if now - at.since >= GONE_SECS {
                 continue;
             }
-            let place = format!("on {}", other.host);
+            let place = format!("by {}", person_label(&other.name, &other.host, &self.name));
             if at.moved {
                 open.get_or_insert(place);
             } else {

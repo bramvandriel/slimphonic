@@ -53,6 +53,7 @@ fn below_the_limit<'de, D: Deserializer<'de>>(from: D) -> Result<u64, D::Error> 
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LockFile {
+    pub(crate) name: String,
     pub(crate) host: String,
     pub(crate) pieces: BTreeMap<String, Entry>,
 }
@@ -104,7 +105,7 @@ pub(crate) struct MyLocks {
     pub(crate) file: LockFile,
     /// Names of unreadable lock files already warned about.
     pub(crate) warned: BTreeSet<String>,
-    /// The pieces another installation holds, with its host label: what an edit asks
+    /// The pieces another installation holds, with its holder's label: what an edit asks
     /// (`edit_refusal`). Rebuilt whenever `locks/` is read; empty for a read-only window.
     pub(crate) others: HashMap<PieceName, String>,
     /// Pieces whose changes a save left unwritten because another held them (said once). They
@@ -170,7 +171,7 @@ impl MyLocks {
     /// and `piece` its piece.
     pub(crate) fn skipped_line(&self, name: &str, piece: PieceName, total: usize) -> String {
         match (total, self.others.get(&piece)) {
-            (1, Some(host)) => format!("Skipped {name} (held by {host})"),
+            (1, Some(holder)) => format!("Skipped {name} (held by {holder})"),
             // A freed piece that stayed unwritten has no holder to name.
             (1, None) => format!("Skipped {name} (your change to it is not saved)"),
             _ => format!("Skipped {name} and {} more (held by others)", total - 1),
@@ -245,11 +246,12 @@ pub(crate) fn holder(piece: &str, me: u64, files: &BTreeMap<u64, LockFile>) -> H
     }
 }
 
-/// Each of `pieces` that another installation holds, with that installation's host label. With
-/// no id of mine (nothing taken yet) every held entry is another's.
+/// Each of `pieces` that another installation holds, with that holder's label (`person_label`,
+/// `mine` my name). With no id of mine (nothing taken yet) every held entry is another's.
 pub(crate) fn held_by_others(
     files: &BTreeMap<u64, LockFile>,
     me: Option<u64>,
+    mine: &str,
     pieces: impl IntoIterator<Item = PieceName>,
 ) -> HashMap<PieceName, String> {
     // Ids stay below 2^53, so this never equals one.
@@ -257,7 +259,7 @@ pub(crate) fn held_by_others(
     pieces
         .into_iter()
         .filter_map(|piece| match holder(&piece.file(), me, files) {
-            Holder::Other(id) => Some((piece, files[&id].host.clone())),
+            Holder::Other(id) => Some((piece, label_of(&files[&id], mine))),
             _ => None,
         })
         .collect()
@@ -289,16 +291,21 @@ pub(crate) fn take_over(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &st
         .insert(piece.to_string(), entry);
 }
 
-/// The host label of the installation that holds `piece` while recording a take on it, when
-/// it is not me.
+/// The file of the installation that holds `piece` while recording a take on it, when it is
+/// not me.
 pub(crate) fn recorder<'a>(
     piece: &str,
     me: u64,
     files: &'a BTreeMap<u64, LockFile>,
-) -> Option<&'a str> {
+) -> Option<&'a LockFile> {
     let (id, entry) = deciding(piece, files)?;
     let recording = entry.recording && entry.state == State::Held && id != me;
-    recording.then(|| files[&id].host.as_str())
+    recording.then(|| &files[&id])
+}
+
+/// How the holder of `file` reads in a text; `mine` is my name.
+pub(crate) fn label_of(file: &LockFile, mine: &str) -> String {
+    crate::project::presence::person_label(&file.name, &file.host, mine)
 }
 
 /// Flags my held entries as recording exactly where `recording` names them.

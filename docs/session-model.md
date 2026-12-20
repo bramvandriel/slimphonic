@@ -234,7 +234,7 @@ Paths are relative to `src/`.
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
 | `project.rs` | The on-disk project format: `song.json` and its pieces, `samples/`; the hand-written leaf schema types (`InstrumentData`, `MidiInstanceData`, ...), `SongRead` (the pieces a load applies), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
 | `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): Song, Master, Sound, Lane, Clip and the per-machine rest, which Save builds directly (`write_project_with`, every piece a full struct literal; `check_unique_ids` refuses a repeated id, `order_key` makes the lane and clip keys) and the load applies as they are (`tracks`, `libraries` and `tempo_row` do the pairing, dedupe, tombstones, order and the two merges; `TrackPieces` is a track's three pieces), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all` (fills the manifests), `sha256_hex`, `write_content_named` (the one write-once content-named writer), `is_project_dir`. Save and Load go through it. |
-| `project/presence.rs` | The people files `people/<session as 16 hex>.json` (`{host, boot_id, counter}`, written with `write_atomic`), `others` (untrusted: oversized, unparsable or oddly named is one warning and counts as gone), and `Watch`, the pure judgement of what the files say (`Seen`). |
+| `project/presence.rs` | The people files `people/<session as 16 hex>.json` (`{name, host, boot_id, counter}`, written with `write_atomic`), `others` (untrusted: oversized, unparsable or oddly named is one warning and counts as gone), and `Watch`, the pure judgement of what the files say (`Seen`). |
 | `project/presence_tests.rs` | Test-only: `Watch`'s table (marker liveness, a moving counter, 150 s of silence, a vanished file) and a hand-edited people file. |
 | `project/pieces_tests.rs` | Test-only: the `rich()` pieces fixture, `tracks`, `libraries` and `tempo_row`'s rules, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `project/pieces_prune_tests.rs` | Test-only: `prune_old_machine_folders` (age, the 30-day rule for takes, symlinks, layout shape). |
@@ -2427,6 +2427,14 @@ the engine's own offline render, takes its peak from the decoded file, prints `[
 lines and exits 0 or 1 with `process::exit`.
 
 ### Presence
+
+A person is shown by name: `settings::person_name()` (`settings.json` `person_name`, else the login
+name with a capital, else the computer's; trimmed, 40 characters, no control characters; set in
+Settings > Collaboration…, `draw_collaboration_dialog`) is written as `name` into the people file and
+the lock file beside `host`. Every text goes through `presence::person_label` (a name from a file is
+cleaned there, once; my own name on another computer reads "Bob on studio-pc"); presence and
+recording still compare hosts and boot ids, never names. Saving a new name rewrites my people file
+at once and my lock file at the next frame.
 
 A saved song (a plain folder, not a package or the hidden unsaved one) holds one file per open
 window, `people/<session nonce as 16 hex>.json` (`project/presence.rs`; identity is the session,

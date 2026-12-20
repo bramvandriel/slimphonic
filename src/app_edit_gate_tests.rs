@@ -40,6 +40,7 @@ pub(crate) fn plant(rig: &TestDir, piece: PieceName, state: State) {
     let file = LockFile {
         host: "studio-pc".into(),
         pieces: [(piece.file(), entry)].into(),
+        ..Default::default()
     };
     locks::write(rig.path(), OTHER, &file).unwrap();
 }

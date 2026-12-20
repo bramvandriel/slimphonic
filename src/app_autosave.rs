@@ -32,6 +32,7 @@ impl SlimphonicApp {
             || self.dialogs.open_question.is_some()
             || self.dialogs.versions.is_some()
             || self.dialogs.save_version.is_some()
+            || self.dialogs.person_name.is_some()
             || self.save.read_only.is_some()
             || self.smoke.is_some()
     }

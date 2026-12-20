@@ -172,7 +172,52 @@ impl SlimphonicApp {
         }
     }
 
-    fn write_people_file(&mut self) {
+    /// The Collaboration dialog (Settings > Collaboration…) while `dialogs.person_name` holds
+    /// its draft: the field, Save (or Enter) and Cancel (or Escape). Saving sets my name, which
+    /// my people file says at once and my lock file at the next frame.
+    pub(crate) fn draw_collaboration_dialog(&mut self, ctx: &eframe::egui::Context) {
+        use eframe::egui;
+        let Some(mut name) = self.dialogs.person_name.take() else {
+            return;
+        };
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        let (mut save, mut cancel) = (false, false);
+        crate::ui::widgets::modal_window(ctx, egui::Id::new("collaboration"), "Collaboration")
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Your name");
+                    let field = crate::ui::widgets::flat_field(ui, |ui| {
+                        let edit = egui::TextEdit::singleline(&mut name)
+                            .char_limit(crate::settings::NAME_MAX_CHARS);
+                        ui.add(edit)
+                    });
+                    save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.memory(|m| m.focused().is_none()) {
+                        field.request_focus();
+                    }
+                });
+                ui.label("Others see this name when they work on the same song.");
+                ui.horizontal(|ui| {
+                    save |= crate::ui::pill_button(ui, "Save").clicked();
+                    cancel = crate::ui::pill_button(ui, "Cancel").clicked();
+                });
+            });
+        if !save && !cancel {
+            self.dialogs.person_name = Some(name);
+        } else if save {
+            if let Err(e) = crate::settings::save_person_name(&name) {
+                self.status.warn(e);
+            }
+            self.save.presence.name = crate::settings::person_name();
+            if self.save.presence.wrote_in.is_some() {
+                self.write_people_file();
+            }
+        }
+    }
+
+    pub(crate) fn write_people_file(&mut self) {
         let Some(dir) = self.save.presence.dir.clone() else {
             return;
         };

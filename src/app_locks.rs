@@ -77,7 +77,9 @@ impl SlimphonicApp {
             .iter()
             .chain(&recording)
             .all(|piece| locks.file.holds(piece));
-        if held && locks.file.flags_are(&recording) {
+        // A changed name rewrites my file, once there is a file.
+        let named = locks.file.pieces.is_empty() || locks.file.name == self.save.presence.name;
+        if held && named && locks.file.flags_are(&recording) {
             locks.untaken.clear();
             return;
         }
@@ -127,8 +129,9 @@ impl SlimphonicApp {
     ) -> bool {
         let pieces = self.song_pieces();
         let (now, save) = (self.ui_time, &mut self.save);
-        save.locks.others = locks::held_by_others(&files, Some(me), pieces);
+        save.locks.others = locks::held_by_others(&files, Some(me), &save.presence.name, pieces);
         let mut mine = files.remove(&me).unwrap_or_default();
+        mine.name = save.presence.name.clone();
         mine.host = save.presence.host.clone();
         let written = if on_disk == Some(&mine) {
             Ok(())
@@ -277,9 +280,10 @@ impl SlimphonicApp {
         for &piece in pieces {
             // A recording from a computer that is gone (a crash left the flag) does not hold.
             let recorder = locks::recorder(&piece.file(), me, &files);
-            if let Some(host) = recorder.filter(|host| self.host_is_present(&dir, host)) {
+            if let Some(file) = recorder.filter(|file| self.host_is_present(&dir, &file.host)) {
+                let who = locks::label_of(file, &self.save.presence.name);
                 self.status.warn(format!(
-                    "{host} is recording on this track: take it over when the recording stops"
+                    "{who} is recording on this track: take it over when the recording stops"
                 ));
                 return;
             }
@@ -437,7 +441,7 @@ impl SlimphonicApp {
                 .pieces
                 .retain(|piece, _| mine.pieces.contains_key(piece));
         }
-        save.locks.others = locks::held_by_others(&files, me, pieces);
+        save.locks.others = locks::held_by_others(&files, me, &save.presence.name, pieces);
         self.close_held_editors();
         if let Some(text) = warnings.into_status_message("Lock files") {
             self.status.warn(text);

@@ -877,6 +877,7 @@ pub(crate) fn plant_holders(dir: &std::path::Path, held: &[PieceName], there: bo
             .iter()
             .map(|p| (p.file(), held_entry.clone()))
             .collect(),
+        ..Default::default()
     };
     locks::write(dir, OTHER, &file("studio-pc", held)).unwrap();
     locks::write(dir, OTHER + 1, &file("laptop", &[PieceName::Master])).unwrap();
@@ -1065,6 +1066,7 @@ fn a_lane_cannot_be_taken_over_while_its_holder_records_and_is_there() {
             let file = locks::LockFile {
                 host: "studio-pc".into(),
                 pieces: [(lane.file(), held)].into(),
+                ..Default::default()
             };
             locks::write(rig.path(), OTHER, &file).unwrap();
             if present {
