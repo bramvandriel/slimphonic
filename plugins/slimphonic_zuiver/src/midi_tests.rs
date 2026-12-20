@@ -185,7 +185,11 @@ fn the_readout_reports_held_lingering_and_latched_notes() {
     assert_eq!(r.lingering[0], 0);
     set(&p, &[(PARAM_LINGER, 2000.0)]);
     go(&[TimedEvent::On(0, 67, 1.0)]);
-    go(&[TimedEvent::Off(0, 60), TimedEvent::Off(1, 67)]);
+    go(&[TimedEvent::Off(0, 60)]);
+    // Two blocks (85 ms) on: the C is no longer part of the chord the G ends.
+    go(&[]);
+    go(&[]);
+    go(&[TimedEvent::Off(0, 67)]);
     let r = readout(&p);
     assert_eq!(
         (r.held, r.latched),

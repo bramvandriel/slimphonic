@@ -241,6 +241,7 @@ impl Engine {
             Mode::Fast => (FAST_MAX_CENTS, FAST_MAX_CENTS_PER_S),
             Mode::Precise => (PRECISE_MAX_CENTS, PRECISE_MAX_CENTS_PER_S),
         };
+        let fast_voice = self.mode == Mode::Fast && voice_st != 0.0;
         let ring = &mut self.ring;
         let (follow, correction, high, sample_rate) = (
             &mut self.follow,
@@ -282,13 +283,15 @@ impl Engine {
                 max_cents,
                 max_cents_per_s,
             );
-            // No note (unvoiced, or an empty set) is no correction: the shifter takes its
-            // exact-identity path.
+            // No note is no correction: the shifter takes its exact-identity path, except
+            // that a voice with Voice moved stays voiced at ratio 1, so Voice alone colours it
+            // (an unvoiced grain stream is hoarse).
+            let voiced = followed.current_note.is_some() || (fast_voice && e.voiced);
             ring.push(
                 e.frame,
                 ratio_of(applied * high_fade(e.f0_hz)),
                 e.f0_hz,
-                followed.current_note.is_some(),
+                voiced,
                 e.voiced,
             );
         });

@@ -225,18 +225,32 @@ fn latch_keeps_the_chord_at_the_last_release_until_the_next_note_on() {
     on(&mut m, 64);
     on(&mut m, 67);
     off(&mut m, 67);
+    m.advance(100 * MS);
     off(&mut m, 64);
     off(&mut m, 60);
     m.advance(48_000 * 30);
     assert_eq!(
         m.masks_at(0),
-        Some((C, C)),
-        "the chord when the last key went"
+        Some((C | E, C | E)),
+        "the chord when the last key went, without the key 100 ms earlier"
     );
-    assert_eq!(m.readout().latched, C);
+    assert_eq!(m.readout().latched, C | E);
     on(&mut m, 62);
     assert_eq!(m.masks_at(0), Some((1 << 2, 1 << 2)), "a new chord");
     assert_eq!(m.readout().latched, 0);
+}
+
+#[test]
+fn latch_keeps_a_chord_whose_keys_come_up_within_50_ms() {
+    let mut m = rig(2000.0);
+    for key in [60, 64, 67] {
+        on(&mut m, key);
+    }
+    for key in [67, 64, 60] {
+        off(&mut m, key);
+        m.advance(10 * MS);
+    }
+    assert_eq!(m.masks_at(0), Some((C | E | G, C | E | G)));
 }
 
 #[test]

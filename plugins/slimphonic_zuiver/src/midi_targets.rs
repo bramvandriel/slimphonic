@@ -17,6 +17,8 @@ const FALLBACK_BPM: f64 = 120.0;
 pub const LINGER_MAX_MS: f64 = 2000.0;
 pub const LINGER_DEFAULT_MS: f64 = 250.0;
 pub const LATCH_FROM_MS: f64 = 1990.0;
+/// Latch: keys released this close together (milliseconds) latch as one chord.
+const LATCH_CHORD_MS: f64 = 50.0;
 /// A song position within this many beats of where the last block ended is "the expected
 /// advance" (host rounding, a tempo ramp inside a block), and within it of a loop's start a
 /// backward jump is a wrap.
@@ -49,6 +51,8 @@ pub struct MidiTargets {
     lingering: u16,
     /// The frame each class was released at.
     release_frame: [u64; 12],
+    /// Latch: the classes released since the last latch, whose `release_frame` says when.
+    recent: u16,
     latched: u16,
 
     midi_on: bool,
@@ -74,6 +78,7 @@ impl MidiTargets {
             held_total: 0,
             lingering: 0,
             release_frame: [0; 12],
+            recent: 0,
             latched: 0,
             midi_on: true,
             linger_ms: LINGER_DEFAULT_MS,
@@ -239,9 +244,19 @@ impl MidiTargets {
         }
         let emptied = held_before & !self.held;
         if self.latch() {
-            // Legato releases drop out at once; the last one leaves the chord it ended.
+            // Keys let go within `LATCH_CHORD_MS` of the last one are one chord with it; a
+            // legato release further back drops out.
+            for class in (0..12).filter(|&c| emptied & (1 << c) != 0) {
+                self.release_frame[class] = self.frames;
+                self.recent |= 1 << class;
+            }
             if self.held_total == 0 {
-                self.latched = held_before;
+                let window = (LATCH_CHORD_MS / 1000.0 * self.sample_rate) as u64;
+                let together = (0..12)
+                    .filter(|&c| self.frames - self.release_frame[c] <= window)
+                    .fold(0, |m, c| m | (self.recent & (1 << c)));
+                self.latched = held_before | together;
+                self.recent = 0;
             }
         } else if self.linger_frames() > 0.0 {
             for class in 0..12 {

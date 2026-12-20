@@ -376,6 +376,32 @@ fn from_midi_with_nothing_played_passes_the_voice_untouched() {
 }
 
 #[test]
+fn voice_alone_colours_a_sung_note_with_no_target_and_keeps_its_harmonics() {
+    // From midi with nothing played: Voice +3 shifts the formants only. Folded over its 240
+    // frame period the output is the harmonics of 200 Hz; what is left over is the hoarseness
+    // of grains that lost the voice (about 80 % of the energy before, under 1 % now).
+    let p = plugin();
+    set(&p, &[(PARAM_MIDI, 1.0), (PARAM_VOICE, 3.0)]);
+    let out = mono(&vowel(200.0, 1.5), &p);
+    let heard = &out[SR as usize..SR as usize + 24_000];
+    let mut cycle = [0.0f64; 240];
+    for (i, s) in heard.iter().enumerate() {
+        cycle[i % 240] += f64::from(*s) / 100.0;
+    }
+    let total: f64 = heard.iter().map(|s| f64::from(*s).powi(2)).sum();
+    let off: f64 = heard
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (f64::from(*s) - cycle[i % 240]).powi(2))
+        .sum();
+    assert!(
+        total > 1.0 && off / total < 0.01,
+        "off-harmonic share {}",
+        off / total
+    );
+}
+
+#[test]
 fn unvoiced_input_is_the_delayed_input() {
     let p = plugin();
     let x = noise(SR as usize, 7);

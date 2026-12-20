@@ -122,6 +122,7 @@ Known limits, for a maintainer not to rediscover:
   (hard-tune: Glide 0, Hold 0) and 0.51 (defaults) before the mean, 0.55 and 0.74 after. Hard-tune
   stays low because the note choice jumps by semitones; a slew limit on the applied cents is the
   owner's decision.
+- Latch holds the chord: keys let go within 50 ms (`LATCH_CHORD_MS`) of the last one latch with it. In Fast a voiced note with no target stays voiced at ratio 1 while Voice is not 0 (an unvoiced grain stream is hoarse), so its output triangle then sits on the heard pitch.
 - Voice (was Character) above 0 in Fast colours the sound; the envelope follows the moved one within 0.6 dB at +6 (the grain is one input period either side of its mark).
 - The default Vibrato is 0 (owner, 2026-11-28), so Glide acts on the whole pitch; at Vibrato 100 only
   the slow centre (3 Hz split) is corrected and Glide below about 150 ms changes little. A sung
