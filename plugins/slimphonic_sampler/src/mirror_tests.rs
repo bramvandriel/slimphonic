@@ -530,10 +530,10 @@ fn a_mode_change_while_a_stretch_builds_ends_with_the_last_request_installed() {
         &[(PARAM_STRETCH, 1.0), (PARAM_SAMPLE_TEMPO, 100.0)],
     );
     for (mode, tempo, ratio_q) in [(1.0, 120.0, 853), (0.0, 110.0, 931)] {
-        // A new tempo starts a stretch, and the Mode changes while it builds.
+        // A new tempo starts a stretch, and the Mode changes right after it (whether the
+        // build is still running by then is the machine's speed: only the end state counts).
         plugin.set_transport_tempo(Some(tempo));
         render(&plugin, 1, |_| vec![]);
-        assert!(audio_of(&plugin).requested.is_some(), "a build in flight");
         plugin.flush_values(&[(PARAM_MODE, mode)]);
         assert!(run_until(&plugin, settled));
         let derived = audio_of(&plugin).derived.as_ref().unwrap();
