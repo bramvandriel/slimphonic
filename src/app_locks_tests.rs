@@ -18,7 +18,7 @@ use test_tmp::TestDir;
 /// A saved song held by this window: its people file is written and its first look taken.
 pub(crate) fn writer(rig: &TestDir) -> (SlimphonicApp, Ids) {
     let (mut app, ids) = saved_song(rig);
-    app.presence_frame();
+    app.presence_settled();
     (app, ids)
 }
 
@@ -102,7 +102,7 @@ fn leaving_the_song_frees_every_piece_at_its_generation() {
         // The song is opened again (a heartbeat writes the people file) and one piece edited.
         let reopen = |app: &mut SlimphonicApp| {
             app.ui_time += presence::HEARTBEAT_SECS;
-            app.presence_frame();
+            app.presence_settled();
         };
         reopen(&mut app);
         edit_song(&mut app);
@@ -340,7 +340,7 @@ fn locks_a_crash_left_rest_too() {
         let mut app = SlimphonicApp::for_test();
         app.save.marker.nonce = crate::app_state::random_id();
         app.open_project(rig.to_path_buf()).expect("opens");
-        app.presence_frame();
+        app.presence_settled();
         app.watch_pieces(false);
         rest_after(&mut app, 119.0);
         assert_eq!(entries(&rig), [(sound.clone(), 1, true)]);
@@ -1141,7 +1141,7 @@ fn a_writer_keeps_a_holder_whose_counter_moves_and_drops_one_that_stands_still()
                 app.ui_time += presence::POLL_SECS;
                 watch.counter += u64::from(moving);
                 presence::write(rig.path(), OTHER, OTHER, &mut watch).unwrap();
-                app.presence_frame();
+                app.presence_settled();
             }
             assert_eq!(app.is_present(rig.path(), OTHER), moving);
         }
@@ -1215,23 +1215,23 @@ fn arrive(dir: &std::path::Path, nonce: u64, host: &str, hue: Option<u8>) {
 }
 
 #[test]
-fn a_writer_alone_finds_a_newcomer_at_its_heartbeat_and_polls_from_then_on() {
+fn a_writer_alone_finds_a_newcomer_within_one_poll() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("locks_newcomer");
         let (mut app, _) = writer(&rig);
         arrive(rig.path(), 1, "far", None);
-        app.ui_time += presence::HEARTBEAT_SECS - 1.0;
-        app.presence_frame();
+        app.ui_time += presence::POLL_SECS - 1.0;
+        app.presence_settled();
         assert!(
             app.save.presence.people.is_empty(),
-            "alone: no read before the heartbeat"
+            "no read before the poll is due"
         );
         app.ui_time += 1.0;
-        app.presence_frame();
+        app.presence_settled();
         assert_eq!(app.save.presence.people.len(), 1);
         arrive(rig.path(), 2, "farther", None);
         app.ui_time += presence::POLL_SECS;
-        app.presence_frame();
+        app.presence_settled();
         assert_eq!(
             app.save.presence.people.len(),
             2,
@@ -1257,7 +1257,7 @@ fn a_name_tag_names_who_holds_a_piece_and_only_when_somebody_else_is_there() {
         plant_holders(rig.path(), &[lane], false);
         arrive(rig.path(), OTHER, "studio-pc", Some(3));
         app.ui_time += presence::HEARTBEAT_SECS;
-        app.presence_frame();
+        app.presence_settled();
         fn tag(name: &str, hue: Option<u8>, mine: bool) -> Option<Tag<'_>> {
             Some(Tag { name, hue, mine })
         }
@@ -1286,7 +1286,7 @@ fn a_name_tag_names_who_holds_a_piece_and_only_when_somebody_else_is_there() {
         // Silent past `GONE_SECS`, polled every few seconds.
         for _ in 0..40 {
             app.ui_time += presence::POLL_SECS;
-            app.presence_frame();
+            app.presence_settled();
         }
         assert_eq!(
             app.save.holder_tag(lane),

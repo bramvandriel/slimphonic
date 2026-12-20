@@ -2338,6 +2338,7 @@ impl SlimphonicApp {
         } = writer;
         let fresh = fresh_paths.into_inner();
         self.save.autosave = autosave;
+        self.save.folder.fence();
         if result.is_ok() {
             // A Save As leaves the folder whose pieces `diverged` names.
             if in_place {

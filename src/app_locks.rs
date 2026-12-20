@@ -104,6 +104,7 @@ impl SlimphonicApp {
     /// Every lock file of the song, mine pruned of what another's entry beats: the files, my id
     /// and my file as it was on disk.
     fn read_locks(&mut self, dir: &Path) -> (BTreeMap<u64, LockFile>, u64, Option<LockFile>) {
+        self.save.folder.fence();
         let locks = &mut self.save.locks;
         let me = locks.me();
         let mut warnings = LoadWarnings::default();
@@ -139,6 +140,7 @@ impl SlimphonicApp {
             locks::write(dir, me, &mine)
         };
         let ok = written.is_ok();
+        save.folder.fence();
         match written {
             Ok(()) => save.locks.file = mine,
             Err(e) => {
@@ -390,6 +392,7 @@ impl SlimphonicApp {
         let mut mine = self.save.locks.file.clone();
         if locks::free(&mut mine, |held| pieces.iter().any(|p| p == held)) {
             locks::write(dir, me, &mine)?;
+            self.save.folder.fence();
             self.save.locks.file = mine;
         }
         Ok(())
@@ -426,16 +429,27 @@ impl SlimphonicApp {
     }
 
     /// Reads `locks/` again for the table of what others hold (this window became the writer,
-    /// or the table's poll is due). Nothing is taken (my id is resolved, `me()`); my own file,
-    /// read for the first time, is seeded as what I hold. D1 moves the read onto its worker.
+    /// or a decision needs the table fresh; its periodic read is the folder worker's, whose
+    /// answer goes through `take_locks`).
     pub(crate) fn reread_others(&mut self) {
         let ProjectHome::Saved(dir) = &self.save.home else {
             return;
         };
-        let dir = dir.clone();
-        self.save.presence.last_poll = self.ui_time;
         let mut warnings = LoadWarnings::default();
-        let mut files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
+        let files = locks::read(dir, &mut self.save.locks.warned, &mut warnings);
+        self.save.folder.fence();
+        self.take_locks(files, warnings);
+    }
+
+    /// Rebuilds the table of what others hold from `files`, as read by `reread_others` or the
+    /// folder worker. Nothing is taken (my id is resolved, `me()`); my own file, read for the
+    /// first time, is seeded as what I hold.
+    pub(crate) fn take_locks(
+        &mut self,
+        mut files: BTreeMap<u64, LockFile>,
+        warnings: LoadWarnings,
+    ) {
+        self.save.presence.last_poll = self.ui_time;
         let me = self.save.locks.me();
         // What another's entry beats (the lower id wins a tie) is no longer mine to write.
         locks::prune(&mut files, me);

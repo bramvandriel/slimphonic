@@ -241,6 +241,8 @@ Paths are relative to `src/`.
 | `project/pieces_prune_tests.rs` | Test-only: `prune_old_machine_folders` (age, the 30-day rule for takes, symlinks, layout shape). |
 | `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
 | `collab/locks.rs` | Lock files (Collaboration C4): `LockFile`, `Entry`, `holder` (highest generation, a tie to the lower id), `take`, `prune`, `free_all`, `read`, `write`, `MyLocks` (`save.locks`). Pure rule over data. |
+| `collab/folder_worker.rs` | The worker that reads the song folder for the writing window (`Sweep`: people, locks, session markers, piece files by name, size and time; `FolderWatch`: one request in flight, the fence that drops an answer older than my last write). |
+| `collab/folder_worker_tests.rs` | Test-only: one rule of completeness per piece file, a sweep reading only what moved, a stale answer dropped. |
 | `collab/locks_tests.rs` | Test-only: the holder table, taking one generation above, bad lock files warn once. |
 | `app_edit_gate_tests.rs` | Test-only: a Lane another holds refuses its edits with the holder's name, a frozen lane still says Unfreeze, the holder table follows the lock files, a Song another holds refuses its edits and greys the Top menu's tempo, meter and swing. |
 | `app_locks_tests.rs` | Test-only: the first edit takes before the save, leaving frees, a saved piece rests after two minutes (a crash's locks too), only a saved song's writer takes. |
@@ -2439,6 +2441,17 @@ the engine's own offline render, takes its peak from the decoded file, prints `[
 lines and exits 0 or 1 with `process::exit`.
 
 ### Presence
+
+The writing window of a saved song does not read the folder itself every poll: `collab/folder_worker.rs`
+has one worker thread (`FolderWatch::ask`, one request at a time, also when alone: every `POLL_SECS`) that reads
+`people/`, `locks/`, the session markers and the piece files by name, size and modification time
+(`Sweep`; contents only of those whose stamp moved, and of those still arriving) and answers a
+`FolderNews`. The GUI thread takes it once a frame (`take_folder_news`) and feeds the same functions the
+direct reads feed (`take_people`, `take_locks`); `FolderWatch::pieces` keeps the pieces that differ from what
+`WrittenFiles` knows, each `pieces::read_one`'s `PieceOnDisk` (complete, arriving n of m, failed; nothing
+applies them yet). An answer that began before my last read or write of `locks/`, my last save or an open
+(`FolderWatch::fence`) is dropped whole and the next request reports every piece again. The direct reads stay
+where a decision is taken: an open, before a save, a take, a take-over. A read-only window keeps its own look.
 
 A person is shown by name: `settings::person_name()` (`settings.json` `person_name`, else the login
 name with a capital, else the computer's; trimmed, 40 characters, no control characters; set in

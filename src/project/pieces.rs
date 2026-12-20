@@ -1457,33 +1457,18 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
     let (mut sounds, mut lanes, mut clips) = (Vec::new(), Vec::new(), Vec::new());
     let mut read = HashMap::new();
     for name in piece_names(dir, warnings) {
-        let file = name.file();
-        let Some(bytes) = read_piece(&dir.join(&file), warnings) else {
+        let (PieceOnDisk::Complete { piece, files } | PieceOnDisk::Arriving { piece, files, .. }) =
+            read_one(dir, name, warnings)
+        else {
             continue;
         };
-        read.insert(PathBuf::from(&file), content_hash(&bytes));
-        match name {
-            PieceName::Song => song = decode_song(&bytes, warnings),
-            PieceName::Master => master = decode::<Master>(&file, &bytes, warnings),
-            PieceName::Sound(id) => sounds.extend(decode_sound(id, &bytes, warnings)),
-            PieceName::Lane(id) => lanes.extend(decode_lane(id, &bytes, warnings)),
-            PieceName::Clip(id) => clips.extend(decode_clip(id, &bytes, warnings)),
-        }
-    }
-    for clip in clips.iter().filter(|c| !c.piece.deleted) {
-        let file = clip_file(clip.piece.id());
-        for (name, hash) in &clip.manifest {
-            let companion = Path::new(&file).with_file_name(name);
-            let found = std::fs::read(dir.join(&companion));
-            if let Ok(bytes) = &found {
-                read.insert(companion.clone(), content_hash(bytes));
-            }
-            if found.is_ok_and(|bytes| sha256_hex(&bytes) != *hash) {
-                warnings.push(format!(
-                    "{}: differs from what {file} recorded, the save that wrote it was interrupted",
-                    companion.display()
-                ));
-            }
+        read.extend(files);
+        match piece {
+            Decoded::Song(p) => song = Some(p),
+            Decoded::Master(p) => master = Some(p),
+            Decoded::Sound(p) => sounds.push(p),
+            Decoded::Lane(p) => lanes.push(p),
+            Decoded::Clip(p) => clips.push(p),
         }
     }
     let mut refused = |file: &str| {
@@ -1493,16 +1478,106 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
     };
     let song = song.ok_or_else(|| refused(SONG_FILE))?;
     let master = master.ok_or_else(|| refused(MASTER_FILE))?;
-    let machine = read_machine(dir, song.piece.project_id, warnings);
+    let machine = read_machine(dir, song.project_id, warnings);
     Ok(Pieces {
-        song: song.piece,
-        master: master.piece,
-        sounds: sounds.into_iter().map(|e| e.piece).collect(),
-        lanes: lanes.into_iter().map(|e| e.piece).collect(),
-        clips: clips.into_iter().map(|e| e.piece).collect(),
+        song,
+        master,
+        sounds,
+        lanes,
+        clips,
         machine,
         read,
     })
+}
+
+/// One piece, decoded.
+pub enum Decoded {
+    Song(Song),
+    Master(Master),
+    Sound(Sound),
+    Lane(Lane),
+    Clip(Clip),
+}
+
+/// One piece file as it stands on disk, with the one rule of completeness: whole when every
+/// file its manifest names is there with the hash the manifest says (a sample is no manifest's
+/// business, so it never counts). `files`: the piece file and the companions found, by path
+/// relative to the song, each with its `content_hash`.
+// The expects go with the install of an arrival (D3a), which reads the counts and the reason.
+pub enum PieceOnDisk {
+    Complete {
+        piece: Decoded,
+        files: Vec<(PathBuf, u64)>,
+    },
+    /// A companion is missing or has other bytes: `have` of `of` are right.
+    Arriving {
+        piece: Decoded,
+        files: Vec<(PathBuf, u64)>,
+        #[cfg_attr(not(test), expect(dead_code))]
+        have: usize,
+        #[cfg_attr(not(test), expect(dead_code))]
+        of: usize,
+    },
+    /// Does not parse, names a file outside its folder, or is over `MAX_PIECE_BYTES`.
+    Failed(#[cfg_attr(not(test), expect(dead_code))] String),
+}
+
+/// Reads the piece file `name` of the song in `dir` and checks its companions. A companion with
+/// other bytes than the manifest records is one warning (the save that wrote it was interrupted);
+/// a refused piece is `Failed`, its reason a warning too.
+pub fn read_one(dir: &Path, name: PieceName, warnings: &mut LoadWarnings) -> PieceOnDisk {
+    let file = name.file();
+    let mut own = LoadWarnings::default();
+    let read =
+        read_piece(&dir.join(&file), &mut own).and_then(|bytes| {
+            let hash = content_hash(&bytes);
+            let (piece, manifest) =
+                match name {
+                    PieceName::Song => {
+                        decode_song(&bytes, &mut own).map(|e| (Decoded::Song(e.piece), e.manifest))
+                    }
+                    PieceName::Master => decode::<Master>(&file, &bytes, &mut own)
+                        .map(|e| (Decoded::Master(e.piece), e.manifest)),
+                    PieceName::Sound(id) => decode_sound(id, &bytes, &mut own)
+                        .map(|e| (Decoded::Sound(e.piece), e.manifest)),
+                    PieceName::Lane(id) => decode_lane(id, &bytes, &mut own)
+                        .map(|e| (Decoded::Lane(e.piece), e.manifest)),
+                    PieceName::Clip(id) => decode_clip(id, &bytes, &mut own)
+                        .map(|e| (Decoded::Clip(e.piece), e.manifest)),
+                }?;
+            Some((hash, piece, manifest))
+        });
+    let Some((hash, piece, manifest)) = read else {
+        let reason = own.into_list().join("; ");
+        warnings.push(reason.clone());
+        return PieceOnDisk::Failed(reason);
+    };
+    let mut files = vec![(PathBuf::from(&file), hash)];
+    for (companion, wanted) in &manifest {
+        let path = Path::new(&file).with_file_name(companion);
+        let Ok(bytes) = std::fs::read(dir.join(&path)) else {
+            continue;
+        };
+        if sha256_hex(&bytes) == *wanted {
+            files.push((path, content_hash(&bytes)));
+        } else {
+            warnings.push(format!(
+                "{}: differs from what {file} recorded, the save that wrote it was interrupted",
+                path.display()
+            ));
+        }
+    }
+    let (have, of) = (files.len() - 1, manifest.len());
+    if have == of {
+        PieceOnDisk::Complete { piece, files }
+    } else {
+        PieceOnDisk::Arriving {
+            piece,
+            files,
+            have,
+            of,
+        }
+    }
 }
 
 /// Every piece file of `pieces` as (name, bytes), the Song last: a save that stops half-way

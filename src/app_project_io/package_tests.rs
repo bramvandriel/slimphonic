@@ -1532,14 +1532,15 @@ fn a_package_carries_its_kept_versions_and_the_state_they_name_but_no_automatic_
             let package = place.package("Song");
             app.save_project_as_package(package.clone(), None).unwrap();
             let working = working_of(&app);
-            let state = format!("{}.clapstate", "ab".repeat(32));
+            let hash = crate::project::pieces::sha256_hex(b"state");
+            let state = format!("{hash}.clapstate");
             std::fs::write(working.join("master").join(&state), b"state").unwrap();
             // Names the state file in the master piece of `folder`, as a save's manifest does.
             let name_it = |folder: &Path| {
                 let file = folder.join("master/master.json");
                 let mut piece: serde_json::Value =
                     serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-                piece["manifest"][&state] = "ab".repeat(32).into();
+                piece["manifest"][&state] = hash.clone().into();
                 std::fs::write(file, piece.to_string()).unwrap();
             };
             let kept = app.write_version(VersionWhy::Manual).unwrap();

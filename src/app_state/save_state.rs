@@ -181,6 +181,8 @@ pub(crate) struct SaveState {
     pub(crate) pieces: crate::collab::piece_watch::PieceWatch,
     /// The pieces this window holds (`app_locks.rs`).
     pub(crate) locks: crate::collab::locks::MyLocks,
+    /// The worker that reads the song folder for the writing window (`collab/folder_worker.rs`).
+    pub(crate) folder: crate::collab::folder_worker::FolderWatch,
     /// Without an audio engine (never made later) the open Master's effects and its off flag
     /// are kept as read, so a save writes them back.
     pub(crate) unloaded_master: (Vec<crate::project::EffectSlotData>, bool),
@@ -214,6 +216,7 @@ impl SaveState {
             read_only: None,
             pieces: Default::default(),
             locks: Default::default(),
+            folder: Default::default(),
             unloaded_master: Default::default(),
         }
     }

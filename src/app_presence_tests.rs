@@ -6,6 +6,21 @@ use crate::project::presence;
 use crate::SlimphonicApp;
 use test_tmp::TestDir;
 
+impl SlimphonicApp {
+    /// `presence_frame`, and frames again until the folder worker's answer has been taken.
+    pub(crate) fn presence_settled(&mut self) -> Option<f64> {
+        let mut due = self.presence_frame();
+        for _ in 0..10_000 {
+            if !self.save.folder.waiting {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            due = self.presence_frame();
+        }
+        due
+    }
+}
+
 /// A saved song held by a first window that has had its frame (its people file is written),
 /// and a second window that opened it.
 fn two_windows(check: impl FnOnce(&mut SlimphonicApp, &mut SlimphonicApp, &TestDir)) {
@@ -19,7 +34,7 @@ fn two_windows(check: impl FnOnce(&mut SlimphonicApp, &mut SlimphonicApp, &TestD
         let track = first.add_track(crate::InstrumentKind::Sample);
         first.create_sample_instance(track, &wav, 0.0);
         first.save_project_as(dir.to_path_buf()).expect("save");
-        first.presence_frame();
+        first.presence_settled();
         // Two windows of one process share the marker file named by the nonce; a second process
         // would write its own, so the first's marker moves aside.
         let sessions = crate::settings::sessions_dir().expect("a temp config home");
@@ -28,7 +43,7 @@ fn two_windows(check: impl FnOnce(&mut SlimphonicApp, &mut SlimphonicApp, &TestD
         let mut second = SlimphonicApp::for_test();
         second.save.marker.nonce = crate::app_state::random_id();
         second.open_project(dir.to_path_buf()).expect("opens");
-        second.presence_frame();
+        second.presence_settled();
         check(&mut first, &mut second, &dir);
     });
 }
@@ -54,7 +69,7 @@ fn a_second_window_opens_read_only_until_the_first_is_gone() {
         // The first window dies without removing its file: its session is not alive.
         std::fs::remove_file(first_marker()).unwrap();
         second.ui_time = presence::POLL_SECS;
-        second.presence_frame();
+        second.presence_settled();
         assert!(second.save.read_only.is_none(), "writable by itself");
         assert_eq!(
             people_files(dir),
@@ -94,7 +109,7 @@ fn save_as_makes_a_read_only_copy_writable() {
         second
             .save_project_as(copy.to_path_buf())
             .expect("Save As is allowed");
-        second.presence_frame();
+        second.presence_settled();
         assert!(second.save.read_only.is_none());
         assert_eq!(people_files(&copy), 1);
     });
@@ -214,7 +229,7 @@ fn a_leftover_name_in_people_never_replaces_the_open_anyway_offer() {
         let mut third = SlimphonicApp::for_test();
         third.save.marker.nonce = crate::app_state::random_id();
         third.open_project(dir.to_path_buf()).expect("opens");
-        third.presence_frame();
+        third.presence_settled();
         let notice = third.status.pinned().next().unwrap().1;
         assert!(notice.action.is_some(), "{}", notice.text);
     });
@@ -226,7 +241,7 @@ fn a_people_file_judged_gone_is_deleted_but_a_rebooted_computers_waits_its_150_s
         let song = TestDir::new("slim_presence_gone");
         let mut owner = SlimphonicApp::for_test();
         owner.save_project_as(song.to_path_buf()).expect("save");
-        owner.presence_frame();
+        owner.presence_settled();
         owner.leave_presence();
         let own = presence::Watch::default();
         for (nonce, host, boot_id) in [
@@ -244,7 +259,7 @@ fn a_people_file_judged_gone_is_deleted_but_a_rebooted_computers_waits_its_150_s
         // (seconds, people files left): the 150 s rule deletes both, the second's own comes.
         for (secs, files) in [(0.0, 2), (149.0, 2), (155.0, 1)] {
             app.ui_time = secs;
-            app.presence_frame();
+            app.presence_settled();
             assert_eq!(people_files(&song), files, "at {secs} s");
         }
         assert!(app.save.read_only.is_none());
@@ -264,7 +279,7 @@ fn the_read_only_notice_stays_through_other_messages_and_a_dismissal_lasts() {
         );
         second.status.dismiss("presence");
         second.ui_time = presence::POLL_SECS;
-        second.presence_frame();
+        second.presence_settled();
         assert_eq!(
             second.status.pinned().count(),
             0,
@@ -281,7 +296,7 @@ fn the_read_only_notice_goes_when_the_window_turns_writable() {
     two_windows(|_, second, _| {
         std::fs::remove_file(first_marker()).unwrap();
         second.ui_time = presence::POLL_SECS;
-        second.presence_frame();
+        second.presence_settled();
         assert!(second.save.read_only.is_none());
         assert_eq!(second.status.pinned().count(), 0);
     });

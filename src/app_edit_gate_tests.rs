@@ -511,18 +511,17 @@ fn the_table_follows_the_lock_files() {
         // longer; the holder's file saying free ends it within one poll.
         plant(&dir, lane, State::Free);
         app.ui_time += presence::POLL_SECS - 1.0;
-        assert!(app.presence_frame().unwrap() <= presence::POLL_SECS);
+        assert!(app.presence_settled().unwrap() <= presence::POLL_SECS);
         assert!(app.edit_refusal(lane).is_some(), "not yet due");
         app.ui_time += 1.0;
-        app.presence_frame();
+        app.presence_settled();
         assert_eq!(app.edit_refusal(lane), None);
 
-        // No poll while nothing is held; leaving empties the table.
+        // Alone, the poll finds a holder too; leaving empties the table.
         plant(&dir, lane, State::Held);
         app.ui_time += presence::POLL_SECS;
-        app.presence_frame();
-        assert_eq!(app.edit_refusal(lane), None, "an empty table never polls");
-        app.save.locks.others.insert(lane, "studio-pc".into());
+        app.presence_settled();
+        assert_eq!(app.edit_refusal(lane).as_deref(), Some(HOLDER_TEXT));
         app.leave_presence();
         assert!(app.save.locks.others.is_empty());
     });

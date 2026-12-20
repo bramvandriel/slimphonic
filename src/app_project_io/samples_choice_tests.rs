@@ -391,7 +391,7 @@ fn collab_song(rig: &Rig, held: &[usize]) -> (SlimphonicApp, [PieceName; 3]) {
         .push(clip(1, "clip", &rig.0.join("outside/clip.wav")));
     app.save_project_as(rig.project()).expect("saves");
     app.watch_pieces(false);
-    app.presence_frame();
+    app.presence_settled();
     let pieces = [
         PieceName::Sound(app.tracks[sampler].id),
         PieceName::Clip(1),

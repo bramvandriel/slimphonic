@@ -132,7 +132,7 @@ fn the_pill_shows_only_with_company_and_its_list_gives_a_piece_back_or_asks_to_t
         // Mine: the Song and a Sound, both unsaved. Another there holds a Lane, one gone the Master.
         plant_holders(rig.path(), &[PieceName::Lane(ids.synth)], true);
         app.ui_time += presence::HEARTBEAT_SECS;
-        app.presence_frame();
+        app.presence_settled();
         edit_song(&mut app);
         edit_sound(&mut app, &ids);
         frame(&mut app, Vec::new());

@@ -29,6 +29,11 @@ impl WrittenFiles {
         (!known && !self.is_empty() && on_disk != hash_of(bytes)).then_some(on_disk)
     }
 
+    /// The session knows the file by exactly these bytes.
+    pub(crate) fn knows(&self, path: &Path, hash: u64) -> bool {
+        self.hashes.get(path) == Some(&hash)
+    }
+
     pub(crate) fn record(&mut self, path: &Path, bytes: &[u8]) {
         self.hashes.insert(path.to_path_buf(), hash_of(bytes));
     }

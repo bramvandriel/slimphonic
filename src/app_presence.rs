@@ -8,12 +8,15 @@
 use crate::app_state::{session_marker, ProjectHome, Severity, StatusAction};
 
 use crate::load_safety::LoadWarnings;
-use crate::project::presence::{self, Seen};
+use crate::project::pieces::{PieceName, PieceOnDisk};
+use crate::project::presence::{self, Other, Seen};
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
 
 /// The pinned Status notice of a read-only song: a state, so it stays until the state ends.
 const READ_ONLY_NOTICE: &str = "presence";
+/// How soon a frame looks for the folder worker's answer.
+const ANSWER_SECS: f64 = 0.1;
 
 impl SlimphonicApp {
     /// Once per frame, before the autosave tick: follows the project home, looks at the folder
@@ -34,16 +37,17 @@ impl SlimphonicApp {
             if beat {
                 self.write_people_file();
             }
-            // Alone, the folder is read once per heartbeat: that is how a newcomer is found.
-            let crowd = self.save.others_here();
-            if beat || (crowd && now - self.save.presence.last_poll >= presence::POLL_SECS) {
-                self.see_people(&dir, &mut LoadWarnings::default());
-                self.reread_others();
+            self.take_folder_news(&dir);
+            // Also alone: two people who open the song find each other within one poll.
+            if beat || now - self.save.presence.last_poll >= presence::POLL_SECS {
+                self.save.folder.ask(&dir, self.save.marker.nonce);
             }
             let watch = &self.save.presence;
             let mut due = presence::HEARTBEAT_SECS - (now - watch.last_beat);
-            if self.save.others_here() {
-                due = due.min(presence::POLL_SECS - (now - watch.last_poll));
+            due = due.min(presence::POLL_SECS - (now - watch.last_poll));
+            // The answer comes between frames: look for it soon, without waking for it.
+            if self.save.folder.waiting {
+                due = due.min(ANSWER_SECS);
             }
             Some(due.max(0.0))
         }
@@ -67,6 +71,7 @@ impl SlimphonicApp {
         self.status.unpin(READ_ONLY_NOTICE);
         self.save.presence.warned.clear();
         self.save.presence.forget();
+        self.save.folder = Default::default();
         self.save.presence.dir = want.clone();
         if let Some(dir) = want {
             self.save.presence.last_poll = self.ui_time;
@@ -88,16 +93,39 @@ impl SlimphonicApp {
         self.save.presence.people.iter().any(|p| p.id == id)
     }
 
-    /// Reads the people files and updates what the watch has seen of them (`Watch::seen` and
-    /// `people`, which "gone" and the name tags judge by): what they add up to. The
-    /// writer calls it at its heartbeat and where it polls while others are there, a read-only
-    /// window at every look.
+    /// Reads the people files and what they add up to (`take_people`). A read-only window at
+    /// every look, a writer where a decision needs it fresh; its periodic look is the worker's.
     fn see_people(&mut self, dir: &Path, warnings: &mut LoadWarnings) -> Seen {
         let nonce = self.save.marker.nonce;
-        let mut others = presence::others(dir, nonce, &mut self.save.presence.warned, warnings);
+        let others = presence::others(dir, nonce, &mut self.save.presence.warned, warnings);
         let live = crate::settings::sessions_dir()
             .map(|sessions| session_marker::live_nonces_with_open(&sessions, dir))
             .unwrap_or_default();
+        self.take_people(dir, others, &live)
+    }
+
+    /// The folder worker's answer, once a frame: what `see_people` and `reread_others` do after
+    /// they have read. The pieces are kept for the install to come (`FolderWatch::pieces`),
+    /// those the session wrote or read itself left out.
+    fn take_folder_news(&mut self, dir: &Path) {
+        let Some(news) = self.save.folder.take() else {
+            return;
+        };
+        self.take_people(dir, news.people, &news.live);
+        self.take_locks(news.locks, news.lock_warnings);
+        let known = |(_, read): &(PieceName, PieceOnDisk)| match read {
+            PieceOnDisk::Complete { files, .. } => files.first().is_some_and(|(file, hash)| {
+                self.save.autosave.written.knows(&dir.join(file), *hash)
+            }),
+            _ => false,
+        };
+        let pieces: Vec<_> = news.pieces.into_iter().filter(|p| !known(p)).collect();
+        self.save.folder.pieces = pieces;
+    }
+
+    /// Updates what the watch has seen of the people files `others` (`Watch::seen` and `people`,
+    /// which "gone" and the name tags judge by): what they add up to.
+    fn take_people(&mut self, dir: &Path, mut others: Vec<Other>, live: &[u64]) -> Seen {
         // A window of this computer that died left its file: ours to clear.
         let watch = &self.save.presence;
         others.retain(|o| {
