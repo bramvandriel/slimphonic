@@ -286,6 +286,33 @@ fn a_one_shot_slice_fades_out_over_release_with_the_envelope_on() {
             "silent at the slice end"
         );
     }
+    // Step +12 plays the slice at double speed, 6,000 output frames: a Release of 1,000 ms is
+    // clamped to the slice less its 24-frame fade in, so the fade starts as the fade in ends.
+    let plugin = slicer(
+        &level_pcm(),
+        &divisions(4),
+        &[
+            (PARAM_ENVELOPE_ACTIVE, 1.0),
+            (PARAM_RELEASE, 1_000.0),
+            (PARAM_COARSE_TUNE, 12.0),
+        ],
+    );
+    let (l, _) = render(&plugin, 60, |b| {
+        if b == 0 {
+            vec![On(0, BASE, 1.0)]
+        } else {
+            vec![]
+        }
+    });
+    let peak = l[..6_000].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(
+        peak > 0.49,
+        "the fade starts at frame 24, not before the slice: {peak}"
+    );
+    assert!(
+        l[6_001..].iter().all(|&s| s == 0.0),
+        "silent at the slice end"
+    );
 }
 
 #[test]
