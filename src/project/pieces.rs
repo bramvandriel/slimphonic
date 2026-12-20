@@ -1457,13 +1457,11 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
     let (mut sounds, mut lanes, mut clips) = (Vec::new(), Vec::new(), Vec::new());
     let mut read = HashMap::new();
     for name in piece_names(dir, warnings) {
-        let (PieceOnDisk::Complete { piece, files } | PieceOnDisk::Arriving { piece, files, .. }) =
-            read_one(dir, name, warnings)
-        else {
+        let PieceOnDisk::Read { piece, files, .. } = read_one(dir, name, warnings) else {
             continue;
         };
         read.extend(files);
-        match piece {
+        match *piece {
             Decoded::Song(p) => song = Some(p),
             Decoded::Master(p) => master = Some(p),
             Decoded::Sound(p) => sounds.push(p),
@@ -1503,23 +1501,29 @@ pub enum Decoded {
 /// file its manifest names is there with the hash the manifest says (a sample is no manifest's
 /// business, so it never counts). `files`: the piece file and the companions found, by path
 /// relative to the song, each with its `content_hash`.
-// The expects go with the install of an arrival (D3a), which reads the counts and the reason.
 pub enum PieceOnDisk {
-    Complete {
-        piece: Decoded,
+    /// Whole when `have == of`; otherwise a companion is missing or has other bytes.
+    Read {
+        piece: Box<Decoded>,
         files: Vec<(PathBuf, u64)>,
-    },
-    /// A companion is missing or has other bytes: `have` of `of` are right.
-    Arriving {
-        piece: Decoded,
-        files: Vec<(PathBuf, u64)>,
-        #[cfg_attr(not(test), expect(dead_code))]
         have: usize,
-        #[cfg_attr(not(test), expect(dead_code))]
         of: usize,
     },
-    /// Does not parse, names a file outside its folder, or is over `MAX_PIECE_BYTES`.
+    /// Does not parse, names a file outside its folder, or is over `MAX_PIECE_BYTES`. The reason
+    /// is read by the install of an arrival (D3a): remove the expect then.
     Failed(#[cfg_attr(not(test), expect(dead_code))] String),
+}
+
+impl Decoded {
+    /// A tombstone: the files its manifest still names are swept, so none is expected.
+    fn deleted(&self) -> bool {
+        match self {
+            Decoded::Sound(s) => s.deleted,
+            Decoded::Lane(l) => l.deleted,
+            Decoded::Clip(c) => c.deleted,
+            Decoded::Song(_) | Decoded::Master(_) => false,
+        }
+    }
 }
 
 /// Reads the piece file `name` of the song in `dir` and checks its companions. A companion with
@@ -1552,10 +1556,18 @@ pub fn read_one(dir: &Path, name: PieceName, warnings: &mut LoadWarnings) -> Pie
         warnings.push(reason.clone());
         return PieceOnDisk::Failed(reason);
     };
+    let manifest = if piece.deleted() {
+        BTreeMap::new()
+    } else {
+        manifest
+    };
     let mut files = vec![(PathBuf::from(&file), hash)];
     for (companion, wanted) in &manifest {
         let path = Path::new(&file).with_file_name(companion);
-        let Ok(bytes) = std::fs::read(dir.join(&path)) else {
+        // A link or a device is no companion, and a huge file is not read.
+        let full = dir.join(&path);
+        let found = is_real(&full, false, &mut own).then(|| read_piece(&full, &mut own));
+        let Some(bytes) = found.flatten() else {
             continue;
         };
         if sha256_hex(&bytes) == *wanted {
@@ -1567,16 +1579,11 @@ pub fn read_one(dir: &Path, name: PieceName, warnings: &mut LoadWarnings) -> Pie
             ));
         }
     }
-    let (have, of) = (files.len() - 1, manifest.len());
-    if have == of {
-        PieceOnDisk::Complete { piece, files }
-    } else {
-        PieceOnDisk::Arriving {
-            piece,
-            files,
-            have,
-            of,
-        }
+    PieceOnDisk::Read {
+        have: files.len() - 1,
+        of: manifest.len(),
+        piece: Box::new(piece),
+        files,
     }
 }
 

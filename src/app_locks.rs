@@ -438,18 +438,17 @@ impl SlimphonicApp {
         let mut warnings = LoadWarnings::default();
         let files = locks::read(dir, &mut self.save.locks.warned, &mut warnings);
         self.save.folder.fence();
-        self.take_locks(files, warnings);
+        self.take_locks(files, self.ui_time);
+        if let Some(text) = warnings.into_status_message("Lock files") {
+            self.status.warn(text);
+        }
     }
 
-    /// Rebuilds the table of what others hold from `files`, as read by `reread_others` or the
-    /// folder worker. Nothing is taken (my id is resolved, `me()`); my own file, read for the
-    /// first time, is seeded as what I hold.
-    pub(crate) fn take_locks(
-        &mut self,
-        mut files: BTreeMap<u64, LockFile>,
-        warnings: LoadWarnings,
-    ) {
-        self.save.presence.last_poll = self.ui_time;
+    /// Rebuilds the table of what others hold from `files`, read at `asked_at` by `reread_others`
+    /// or the folder worker. Nothing is taken (my id is resolved, `me()`); my own file, read for
+    /// the first time, is seeded as what I hold.
+    pub(crate) fn take_locks(&mut self, mut files: BTreeMap<u64, LockFile>, asked_at: f64) {
+        self.save.presence.last_poll = asked_at;
         let me = self.save.locks.me();
         // What another's entry beats (the lower id wins a tie) is no longer mine to write.
         locks::prune(&mut files, me);
@@ -477,9 +476,6 @@ impl SlimphonicApp {
         }
         save.locks.others = locks::held_by_others(&files, me, &save.presence.name, pieces);
         self.close_held_editors();
-        if let Some(text) = warnings.into_status_message("Lock files") {
-            self.status.warn(text);
-        }
     }
 
     /// Before a save writes into the song's own folder: while I hold anything, `locks/` is read

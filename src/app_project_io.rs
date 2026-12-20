@@ -1149,6 +1149,7 @@ impl SlimphonicApp {
         });
         if opened.is_ok() {
             // The one decision point: before takes are recovered into the song, read-only or not.
+            self.save.folder = Default::default();
             self.sync_presence();
             self.save.marker.takes.clear();
             // The automatic reopen (its marker is already in `stale`) words the takes itself.

@@ -2445,13 +2445,18 @@ lines and exits 0 or 1 with `process::exit`.
 The writing window of a saved song does not read the folder itself every poll: `collab/folder_worker.rs`
 has one worker thread (`FolderWatch::ask`, one request at a time, also when alone: every `POLL_SECS`) that reads
 `people/`, `locks/`, the session markers and the piece files by name, size and modification time
-(`Sweep`; contents only of those whose stamp moved, and of those still arriving) and answers a
-`FolderNews`. The GUI thread takes it once a frame (`take_folder_news`) and feeds the same functions the
-direct reads feed (`take_people`, `take_locks`); `FolderWatch::pieces` keeps the pieces that differ from what
-`WrittenFiles` knows, each `pieces::read_one`'s `PieceOnDisk` (complete, arriving n of m, failed; nothing
-applies them yet). An answer that began before my last read or write of `locks/`, my last save or an open
-(`FolderWatch::fence`) is dropped whole and the next request reports every piece again. The direct reads stay
-where a decision is taken: an open, before a save, a take, a take-over. A read-only window keeps its own look.
+(`Sweep`; contents only of those whose stamp moved, and of those still unsettled: arriving, refused or
+younger than 2 s) and answers a `FolderNews`. The GUI thread takes it once a frame (`take_folder_news`)
+and feeds the same functions the direct reads feed (`take_people`, `take_locks`), dated from when it was
+ASKED (`FolderWatch::asked_at`: a worker that hung must not make an old table look fresh); the next ask
+and the frame `presence_frame` wants count from `due_at`, so a hanging folder is waited for at the poll's
+pace. `FolderWatch::pieces` is a map by name of the pieces whose bytes `WrittenFiles` does not know, each
+`pieces::read_one`'s `PieceOnDisk` (`have` of `of` companions, or failed; nothing applies them yet); a
+newer answer about a piece replaces it. My own read or write of `locks/`, a save or an open
+(`FolderWatch::fence`, a fresh `FolderWatch` at an open) lets a request in flight go: its answer would be
+older than what I know; the next ask starts a worker that reports every piece again. The direct reads
+stay where a decision is taken: an open, before a save, a take, a take-over. A read-only window keeps its
+own look.
 
 A person is shown by name: `settings::person_name()` (`settings.json` `person_name`, else the login
 name with a capital, else the computer's; trimmed, 40 characters, no control characters; set in
