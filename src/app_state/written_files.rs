@@ -1,45 +1,52 @@
 //! What the last save wrote or the open read, by hash, so the next save skips a file whose bytes
-//! are the same. Memory only: nothing here is saved, and a new project starts empty.
+//! are the same, and so a lock file can name what a piece's file holds. Memory only: nothing
+//! here is saved, and a new project starts empty.
 
-use crate::project::pieces::content_hash as hash_of;
+use crate::project::pieces::Hash;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub(crate) struct WrittenFiles {
-    hashes: HashMap<PathBuf, u64>,
+    hashes: HashMap<PathBuf, Hash>,
 }
 
 impl WrittenFiles {
     /// The file was written with these bytes and is still on disk.
     pub(crate) fn unchanged(&self, path: &Path, bytes: &[u8]) -> bool {
-        self.hashes.get(path) == Some(&hash_of(bytes)) && path.is_file()
+        self.hashes.get(path) == Some(&Hash::of(bytes)) && path.is_file()
     }
 
     /// The file is there and its bytes are neither what I know nor what `bytes` would make: it
-    /// changed under me: the hash of what is there (0 when unreadable). A missing file is not
-    /// moved, nor is any while no hash is known (a failed Revert): all are written.
-    pub(crate) fn moved(&self, path: &Path, bytes: &[u8]) -> Option<u64> {
+    /// changed under me: the hash of what is there (`Hash::UNREADABLE` when unreadable). A
+    /// missing file is not moved, nor is any while no hash is known (a failed Revert): all are
+    /// written.
+    pub(crate) fn moved(&self, path: &Path, bytes: &[u8]) -> Option<Hash> {
         let on_disk = match std::fs::read(path) {
-            Ok(found) => hash_of(&found),
+            Ok(found) => Hash::of(&found),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(_) => 0,
+            Err(_) => Hash::UNREADABLE,
         };
         let known = self.hashes.get(path) == Some(&on_disk);
-        (!known && !self.is_empty() && on_disk != hash_of(bytes)).then_some(on_disk)
+        (!known && !self.is_empty() && on_disk != Hash::of(bytes)).then_some(on_disk)
     }
 
     /// The session knows the file by exactly these bytes.
-    pub(crate) fn knows(&self, path: &Path, hash: u64) -> bool {
+    pub(crate) fn knows(&self, path: &Path, hash: Hash) -> bool {
         self.hashes.get(path) == Some(&hash)
     }
 
+    /// What the session knows of the file: its hash as last read or written.
+    pub(crate) fn hash_of(&self, path: &Path) -> Option<Hash> {
+        self.hashes.get(path).copied()
+    }
+
     pub(crate) fn record(&mut self, path: &Path, bytes: &[u8]) {
-        self.hashes.insert(path.to_path_buf(), hash_of(bytes));
+        self.hashes.insert(path.to_path_buf(), Hash::of(bytes));
     }
 
     /// The open found the file with bytes of this hash.
-    pub(crate) fn learn(&mut self, path: PathBuf, hash: u64) {
+    pub(crate) fn learn(&mut self, path: PathBuf, hash: Hash) {
         self.hashes.insert(path, hash);
     }
 

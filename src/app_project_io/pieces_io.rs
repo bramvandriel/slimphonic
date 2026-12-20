@@ -170,8 +170,11 @@ impl crate::SlimphonicApp {
                 Some(piece) if named.len() == 1 => self.piece_name(*piece),
                 _ => format!("{} pieces", named.len()),
             };
-            // Hash 0: the file could not be read, so no version holds it.
-            let text = if moved.iter().all(|(_, hash, _)| *hash == 0) {
+            // The file could not be read, so no version holds it.
+            let text = if moved
+                .iter()
+                .all(|(_, hash, _)| *hash == pieces::Hash::UNREADABLE)
+            {
                 not_kept(&what)
             } else {
                 format!(
@@ -244,6 +247,7 @@ pub(crate) fn write_song_for_tests(
         unwritable: Default::default(),
         skipped: Default::default(),
         watch_moved: false,
+        wrote: Default::default(),
     };
     let writes = writer.piece_writes(dir, pieces, &HashMap::new())?;
     writer.write_pieces(dir, pieces, writes)

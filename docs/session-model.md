@@ -2492,8 +2492,20 @@ minimised window gets those frames is unverified). Files in `people/` not named 
 Locks (`collab/locks.rs`, `app_locks.rs`): each installation (an id kept in `settings.json`
 per computer, by its hashed machine id, `settings::collaborator_id`; a settings folder copied
 or synced to another computer gets an id there, an unreadable machine id has its own) writes `locks/<id as 16 hex>.json`, `{name, host, pieces: {<piece file
-name>: {generation, state held|free}}}`. Among everybody's entries for a piece the highest
-generation decides, a tie goes to the lower id. After a look (`watch_pieces`), the writer of a
+name>: {generation, state held|free, content?, from?}}}`. Among everybody's entries for a piece the highest
+generation decides, a tie goes to the lower id. `content` is the `pieces::Hash` (first 16 bytes of the
+SHA-256, 32 hex digits, the one `WrittenFiles` keeps of every file it read or wrote) of the piece FILE as its owner last wrote it (a
+tombstone included; a clip's manifest names its `.mid`); `from` the content the entry was taken on. A
+take copies the deciding entry's `content` into both; a take-over uses `WrittenFiles::hash_of` the file (what
+this window shows). After every save that wrote pieces (`SaveWriter::wrote`, `record_content`, also
+Revert's copy), my file gets, in ONE write after the pieces (`write_locks`, which reads `locks/` first),
+the new `content` of each: in its held entry (`from` stays), or as a free entry unless somebody holds the
+piece (`locks::record`; the generation rises only when the deciding entry is not mine). The names wait in
+`MyLocks::pending` until a lock write succeeds (the save is not whole meanwhile; the frame's `write_locks`
+retries). My memory (`MyLocks::file`) decides over an older copy on disk (`locks::keep_memory`: a lower
+generation or no entry is written over); only the first read after an open seeds memory from disk. Nothing
+yet acts on `content`/`from` (D1b2). No code prunes tombstone files, so no entry goes with one yet (E2).
+A lock file may be 8 MiB. After a look (`watch_pieces`), the writer of a
 saved song (not read-only, not a package) reads `locks/` once and takes every listed piece that is
 free, one generation above the highest seen; a piece its file as last written holds costs nothing.
 A save into the song's own folder looks first, so the lock is written before the piece. Leaving the

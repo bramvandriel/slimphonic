@@ -694,17 +694,41 @@ pub struct Pieces {
     pub lanes: Vec<Lane>,
     pub clips: Vec<Clip>,
     pub machine: Machine,
-    /// `content_hash` of each piece file and `.mid` a read found, by path relative to the
+    /// The `Hash` of each piece file and `.mid` a read found, by path relative to the
     /// song: what a first save may skip. Tombstones are in it, a deleted clip's `.mid` is not.
-    pub read: HashMap<PathBuf, u64>,
+    pub read: HashMap<PathBuf, Hash>,
 }
 
-/// The hash a save compares a file's bytes by (`WrittenFiles`).
-pub fn content_hash(bytes: &[u8]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
+/// The first 16 bytes of the SHA-256 of a file: what a save compares a file's bytes by
+/// (`WrittenFiles`) and what the lock files name as a piece's content, as 32 hex digits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hash(u128);
+
+impl Hash {
+    /// The hash of a file that could not be read: no file has it.
+    pub const UNREADABLE: Hash = Hash(0);
+
+    pub fn of(bytes: &[u8]) -> Self {
+        let mut first = [0; 16];
+        first.copy_from_slice(&Sha256::digest(bytes)[..16]);
+        Self(u128::from_be_bytes(first))
+    }
+}
+
+impl Serialize for Hash {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&format!("{:032x}", self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Hash {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(from)?;
+        let hex = text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        (hex.then(|| u128::from_str_radix(&text, 16).ok()).flatten())
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom("not 32 hex digits"))
+    }
 }
 
 /// The `order` keys a song's files hold, by track and clip id.
@@ -1501,12 +1525,12 @@ pub enum Decoded {
 /// One piece file as it stands on disk, with the one rule of completeness: whole when every
 /// file its manifest names is there with the hash the manifest says (a sample is no manifest's
 /// business, so it never counts). `files`: the piece file and the companions found, by path
-/// relative to the song, each with its `content_hash`.
+/// relative to the song, each with its `Hash`.
 pub enum PieceOnDisk {
     /// Whole when `have == of`; otherwise a companion is missing or has other bytes.
     Read {
         piece: Box<Decoded>,
-        files: Vec<(PathBuf, u64)>,
+        files: Vec<(PathBuf, Hash)>,
         have: usize,
         of: usize,
     },
@@ -1535,7 +1559,7 @@ pub fn read_one(dir: &Path, name: PieceName, warnings: &mut LoadWarnings) -> Pie
     let mut own = LoadWarnings::default();
     let read =
         read_piece(&dir.join(&file), &mut own).and_then(|bytes| {
-            let hash = content_hash(&bytes);
+            let hash = Hash::of(&bytes);
             let (piece, manifest) =
                 match name {
                     PieceName::Song => {
@@ -1573,7 +1597,7 @@ pub fn read_one(dir: &Path, name: PieceName, warnings: &mut LoadWarnings) -> Pie
             continue;
         };
         if sha256_hex(&bytes) == *wanted {
-            files.push((path, content_hash(&bytes)));
+            files.push((path, Hash::of(&bytes)));
         } else {
             warnings.push(format!(
                 "{}: differs from what {file} recorded, the save that wrote it was interrupted",

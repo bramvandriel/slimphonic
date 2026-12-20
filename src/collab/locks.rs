@@ -7,7 +7,7 @@
 
 use crate::load_safety::LoadWarnings;
 use crate::platform;
-use crate::project::pieces::{clip_notes_file, PieceName};
+use crate::project::pieces::{clip_notes_file, Hash, PieceName};
 use crate::project::presence::{id_files, IdFiles};
 use serde::de::{Deserializer, Error};
 use serde::{Deserialize, Serialize};
@@ -18,21 +18,22 @@ use std::path::{Path, PathBuf};
 const LOCKS: IdFiles = IdFiles {
     folder: "locks",
     noun: "lock file",
-    max_bytes: 1 << 20,
+    max_bytes: 8 << 20,
 };
 
 /// A generation at or above this is refused while parsing, so hostile input cannot make a
 /// take overflow. It equals the id bound of `random_id` (2^53).
 const GENERATION_LIMIT: u64 = 1 << 53;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum State {
     Held,
+    #[default]
     Free,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entry {
     #[serde(deserialize_with = "below_the_limit")]
     pub(crate) generation: u64,
@@ -40,6 +41,12 @@ pub(crate) struct Entry {
     /// A take is being recorded on this piece: no take-over while its holder is present.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) recording: bool,
+    /// The piece file's bytes as its owner last wrote them (a tombstone included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) content: Option<Hash>,
+    /// The content this entry was taken on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) from: Option<Hash>,
 }
 
 fn below_the_limit<'de, D: Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
@@ -115,6 +122,9 @@ pub(crate) struct MyLocks {
     pub(crate) retry_at: f64,
     /// Edited pieces (file names) whose lock a failed write left to take.
     pub(crate) untaken: BTreeSet<String>,
+    /// Piece files (names) written whose content my lock file does not name yet; the content
+    /// is `WrittenFiles`'.
+    pub(crate) pending: BTreeSet<String>,
 }
 
 impl MyLocks {
@@ -281,30 +291,89 @@ pub(crate) fn held_by_others(
         .collect()
 }
 
-/// Gives me `piece` held, one generation above the highest seen, if it is free.
+/// Gives me `piece` held, one generation above the highest seen, if it is free: on the content
+/// the deciding entry names.
 pub(crate) fn take(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &str) {
     if holder(piece, me, files) == Holder::Free {
-        take_over(files, me, piece);
+        let content = deciding(piece, files).and_then(|(_, e)| e.content);
+        take_over(files, me, piece, content);
     }
 }
 
-/// `take` whoever holds `piece`: my entry goes one generation above every other.
-pub(crate) fn take_over(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &str) {
-    let highest = files
-        .values()
-        .filter_map(|f| f.pieces.get(piece))
-        .map(|e| e.generation);
-    let generation = (highest.max().unwrap_or(0) + 1).min(GENERATION_LIMIT - 1);
+/// `take` whoever holds `piece`: my entry goes one generation above every other, on `shown`,
+/// the content this window shows.
+pub(crate) fn take_over(
+    files: &mut BTreeMap<u64, LockFile>,
+    me: u64,
+    piece: &str,
+    shown: Option<Hash>,
+) {
     let entry = Entry {
-        generation,
         state: State::Held,
-        recording: false,
+        content: shown,
+        from: shown,
+        ..new_entry(files, piece)
     };
     files
         .entry(me)
         .or_default()
         .pieces
         .insert(piece.to_string(), entry);
+}
+
+/// A free entry one generation above the highest seen of `piece`.
+fn new_entry(files: &BTreeMap<u64, LockFile>, piece: &str) -> Entry {
+    let highest = files
+        .values()
+        .filter_map(|f| f.pieces.get(piece))
+        .map(|e| e.generation);
+    Entry {
+        generation: (highest.max().unwrap_or(0) + 1).min(GENERATION_LIMIT - 1),
+        ..Entry::default()
+    }
+}
+
+/// Puts the new content of the pieces I wrote into my entries: a held piece in its entry, one I
+/// do not hold as a free entry unless somebody holds it. The generation rises only when the
+/// deciding entry is not mine. Whether any entry changed.
+pub(crate) fn record(
+    files: &mut BTreeMap<u64, LockFile>,
+    me: u64,
+    wrote: &BTreeMap<String, Hash>,
+) -> bool {
+    let mut changed = false;
+    for (piece, hash) in wrote {
+        let base = match deciding(piece, files) {
+            Some((id, e)) if id == me => e.clone(),
+            Some((_, e)) if e.state == State::Held => continue,
+            _ => new_entry(files, piece),
+        };
+        let entry = Entry {
+            content: Some(*hash),
+            ..base
+        };
+        let mine = files.entry(me).or_default();
+        changed |= mine.pieces.insert(piece.clone(), entry.clone()) != Some(entry);
+    }
+    changed
+}
+
+/// Puts back what `memory` (my file as this window last wrote it) has over an older copy of mine
+/// in `files`: an entry the copy lacks or holds at a lower generation.
+pub(crate) fn keep_memory(files: &mut BTreeMap<u64, LockFile>, me: u64, memory: &LockFile) {
+    if memory.pieces.is_empty() {
+        return;
+    }
+    let disk = files.entry(me).or_default();
+    for (piece, entry) in &memory.pieces {
+        let kept = disk
+            .pieces
+            .entry(piece.clone())
+            .or_insert_with(|| entry.clone());
+        if kept.generation < entry.generation {
+            *kept = entry.clone();
+        }
+    }
 }
 
 /// The id and file of the installation that holds `piece` while recording a take on it, when

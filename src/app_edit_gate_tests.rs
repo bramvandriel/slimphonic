@@ -35,7 +35,7 @@ pub(crate) fn plant(rig: &TestDir, piece: PieceName, state: State) {
     let entry = Entry {
         generation: 1,
         state,
-        recording: false,
+        ..Entry::default()
     };
     let file = LockFile {
         host: "studio-pc".into(),

@@ -1,5 +1,6 @@
 use super::locks::{self, Entry, Holder, LockFile, State};
 use crate::load_safety::LoadWarnings;
+use crate::project::pieces::Hash;
 use std::collections::{BTreeMap, BTreeSet};
 use test_tmp::TestDir;
 
@@ -26,7 +27,7 @@ fn files(of: &[(u64, Pieces)]) -> Files {
                     Entry {
                         generation: *generation,
                         state,
-                        recording: false,
+                        ..Entry::default()
                     },
                 )
             });
@@ -124,12 +125,55 @@ fn taking_writes_one_above_the_highest_generation_seen() {
     assert!(!beaten[&2].pieces.contains_key("b"));
 }
 
+fn h(n: u8) -> Hash {
+    Hash::of(&[n])
+}
+
+fn with_content(mut files: Files, id: u64, content: u8, from: Option<u8>) -> Files {
+    let entry = files.get_mut(&id).unwrap().pieces.get_mut("a").unwrap();
+    (entry.content, entry.from) = (Some(h(content)), from.map(h));
+    files
+}
+
+/// A save by me of the piece "a" with the bytes `[6]`; whether any entry changed.
+fn save(f: &mut Files) -> bool {
+    locks::record(f, 1, &[("a".to_string(), h(6))].into())
+}
+
+#[rustfmt::skip]
+#[test]
+fn takes_and_saves_move_the_content_of_my_entry_as_the_rules_say() {
+    // (case, the files before, what happens, my entry after: generation, state, content, from)
+    type Row = (&'static str, Files, fn(&mut Files), Option<(u64, State, u8, u8)>);
+    let free7 = || with_content(files(&[(2, &[("a", 3, false)])]), 2, 7, None);
+    let held7 = || with_content(files(&[(2, &[("a", 3, true)])]), 2, 7, None);
+    let mine5 = || with_content(files(&[(1, &[("a", 2, true)])]), 1, 5, Some(5));
+    let rows: [Row; 8] = [
+        ("take of a free piece", free7(), |f| locks::take(f, 1, "a"), Some((4, State::Held, 7, 7))),
+        ("take with no content", files(&[]), |f| locks::take(f, 1, "a"), Some((1, State::Held, 0, 0))),
+        ("take-over", held7(), |f| locks::take_over(f, 1, "a", Some(h(9))), Some((4, State::Held, 9, 9))),
+        ("save of a held piece", mine5(), |f| _ = save(f), Some((2, State::Held, 6, 5))),
+        ("save of a piece not held", files(&[]), |f| _ = save(f), Some((1, State::Free, 6, 0))),
+        ("the same while another holds it", held7(), |f| _ = save(f), None),
+        ("free after that", mine5(), |f| _ = locks::free(f.get_mut(&1).unwrap(), |_| true), Some((2, State::Free, 5, 5))),
+        ("two saves of equal bytes", files(&[]), |f| assert!(save(f) && !save(f)), Some((1, State::Free, 6, 0))),
+    ];
+    for (name, mut files, act, expected) in rows {
+        act(&mut files);
+        let got = files.get(&1).and_then(|f| f.pieces.get("a")).map(|e| {
+            let n = |hash: Option<Hash>| (1..=9).find(|n| hash == Some(h(*n))).unwrap_or(0);
+            (e.generation, e.state, n(e.content), n(e.from))
+        });
+        assert_eq!(got, expected, "{name}");
+    }
+}
+
 #[test]
 fn a_bad_lock_file_warns_once_and_counts_as_no_file() {
     let dir = TestDir::new("locks_bad_files");
     std::fs::create_dir_all(dir.join("locks")).unwrap();
     let valid = r#"{"name":"n","host":"h","pieces":{"song.json":{"generation":1,"state":"held"}}}"#;
-    let oversize = format!(r#"{{"host":"{}","pieces":{{}}}}"#, "x".repeat(1 << 20));
+    let oversize = format!(r#"{{"host":"{}","pieces":{{}}}}"#, "x".repeat(8 << 20));
     let too_far = valid.replace(r#""generation":1"#, r#""generation":9007199254740992"#);
     let bad: [(&str, String); 3] = [
         ("0000000000000002.json", "not json".to_string()),

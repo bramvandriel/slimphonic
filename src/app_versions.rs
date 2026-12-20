@@ -5,7 +5,7 @@
 //! its pieces: a state file goes only when neither the song nor any version names it. The hooks run inside `save_project`; the scheduler is
 //! `app_autosave.rs`.
 
-use crate::app_state::{AfterSave, BusyJob, SaveTier};
+use crate::app_state::{AfterSave, BusyJob, SaveTier, WrittenFiles};
 use crate::load_safety::LoadWarnings;
 use crate::platform::fs::{write_atomic, Durability};
 use crate::project::pieces::{self, is_project_dir, PieceName, SONG_FILE};
@@ -413,13 +413,14 @@ pub(crate) fn remove_unused_state(
 /// Song last. An interrupted copy can leave a mix of the two songs' pieces: the caller forgets
 /// what it knew of `to` first. With `sweep`, the pieces and files `from` lacks are removed
 /// from `to`, a track added since included (its pieces would load). `lenient` leaves out a file
-/// that cannot be read.
+/// that cannot be read. `written` learns every file copied.
 fn copy_parts(
     from: &Path,
     to: &Path,
     durability: Durability,
     sweep: bool,
     lenient: bool,
+    written: &mut WrittenFiles,
 ) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     // What `to` holds before its pieces are overwritten: their manifests name its state files.
@@ -437,12 +438,15 @@ fn copy_parts(
         let target = to.join(file);
         std::fs::create_dir_all(target.parent().unwrap_or(to)).map_err(io)?;
         write_atomic(&target, &bytes, durability).map_err(io)?;
+        written.record(&target, &bytes);
     }
     for file in before.iter().filter(|f| !copied.contains(f)) {
         let _ = std::fs::remove_file(to.join(file));
     }
     let bytes = std::fs::read(from.join(SONG_FILE)).map_err(io)?;
-    write_atomic(&to.join(SONG_FILE), &bytes, durability).map_err(io)
+    write_atomic(&to.join(SONG_FILE), &bytes, durability).map_err(io)?;
+    written.record(&to.join(SONG_FILE), &bytes);
+    Ok(())
 }
 
 /// `yyyymmdd-hhmmss` on the local clock, moved on by whole seconds past any `why` version
@@ -500,7 +504,15 @@ impl SlimphonicApp {
         let _ = std::fs::remove_dir_all(&target);
         std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
         let lenient = why == VersionWhy::SetAside;
-        if let Err(e) = copy_parts(&dir, &target, Durability::Unsynced, false, lenient) {
+        let mut unused = WrittenFiles::default();
+        if let Err(e) = copy_parts(
+            &dir,
+            &target,
+            Durability::Unsynced,
+            false,
+            lenient,
+            &mut unused,
+        ) {
             let _ = std::fs::remove_dir_all(&target);
             return Err(e);
         }
@@ -689,7 +701,20 @@ impl SlimphonicApp {
         // writes every piece. `live` stays, so a save after a failed copy still tombstones
         // what was deleted; the reopen below learns what the folder holds.
         self.save.autosave.written.clear();
-        if let Err(e) = copy_parts(&version.path, &dir, Durability::Synced, true, false) {
+        let copied = copy_parts(
+            &version.path,
+            &dir,
+            Durability::Synced,
+            true,
+            false,
+            &mut self.save.autosave.written,
+        );
+        // The pieces the copy wrote, a half-failed one too, are told to the others before the
+        // reopen; one it did not reach has no known hash and is left out.
+        let named = piece_files(&version.path).into_iter();
+        let json = named.filter(|f| f.extension() == Some("json".as_ref()));
+        self.record_content(&dir, json.map(|f| f.to_string_lossy().into()).collect());
+        if let Err(e) = copied {
             // The tracks of the version that were already copied in are on disk now; the ones
             // this session has loaded are tombstoned by the next save if it lacks them. Clips
             // the load left alone stay out.

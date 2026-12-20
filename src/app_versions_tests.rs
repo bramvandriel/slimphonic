@@ -316,6 +316,10 @@ fn folder_bytes(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     while let Some(d) = todo.pop() {
         for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let path = entry.path();
+            // The lock files are the collaboration's, not the song's.
+            if path.ends_with("locks") {
+                continue;
+            }
             if path.is_dir() {
                 todo.push(path);
             } else {

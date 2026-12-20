@@ -500,6 +500,7 @@ fn a_kit_playing_its_original_file_after_a_collect_is_not_taken_when_only_an_aut
         app.watch_pieces(true);
         // Nobody holds the kit now; the automation then moves a knob, with no edit of mine.
         app.save.locks.file = Default::default();
+        std::fs::remove_dir_all(rig.project().join("locks")).unwrap();
         let file = rig.project().join(pieces[2].file());
         let before = std::fs::read(&file).unwrap();
         crate::app_pieces_watch_tests::nudge(&app, id);

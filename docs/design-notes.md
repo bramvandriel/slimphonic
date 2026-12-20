@@ -4337,7 +4337,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 
 - **For:** a song in a synced folder: computer B opens it before all of A's files arrived; B's
   first save must not write old pieces over A's, and its sweep must not delete A's new state file.
-- **How:** `read_pieces` hashes (`pieces::content_hash`, the one `WrittenFiles` uses) the bytes of
+- **How:** `read_pieces` hashes (`pieces::Hash::of`, the one `WrittenFiles` uses) the bytes of
   every piece file it read, tombstones included, and of each live clip's `.mid` (a deleted clip's
   is not read); `SongRead::read` carries them and `apply_project` installs them into
   `WrittenFiles` after `clear_previous_project`, so `write_if_changed` skips a file whose bytes

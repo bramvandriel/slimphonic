@@ -45,7 +45,7 @@ fn snapshot(dir: &Path) -> Snapshot {
     while let Some(d) = todo.pop() {
         for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path.ends_with("versions") {
+            if path.ends_with("versions") || path.ends_with("locks") {
                 continue;
             }
             if path.is_dir() {

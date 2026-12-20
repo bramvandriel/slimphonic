@@ -517,6 +517,9 @@ struct SaveWriter<'a> {
     skipped: std::cell::RefCell<std::collections::HashSet<project::pieces::PieceName>>,
     /// A save into a saved song's own folder: another may have changed a file (`keep_moved`).
     watch_moved: bool,
+    /// The piece files this save wrote, by name in the song: what my lock file says the content
+    /// of afterwards (`record_content`).
+    wrote: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
 impl SaveWriter<'_> {
@@ -545,6 +548,14 @@ impl SaveWriter<'_> {
     fn write_recorded(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         crate::platform::fs::write_atomic(path, bytes, self.durability)?;
         self.autosave.borrow_mut().written.record(path, bytes);
+        // Every JSON in the song folder a save writes is a piece.
+        if let Some(file) =
+            (path.strip_prefix(&self.dir).ok()).filter(|f| f.extension() == Some("json".as_ref()))
+        {
+            self.wrote
+                .borrow_mut()
+                .insert(file.to_string_lossy().into());
+        }
         Ok(())
     }
 
@@ -2325,6 +2336,7 @@ impl SlimphonicApp {
             unwritable: std::cell::RefCell::new(unwritable),
             skipped: Default::default(),
             watch_moved: in_place && self.save.home.saved().is_some(),
+            wrote: Default::default(),
         };
         let result = self.write_project_with(dir, &writer);
         if knew_nothing && result.is_err() {
@@ -2335,11 +2347,14 @@ impl SlimphonicApp {
             fresh_paths,
             state_failed,
             skipped,
+            wrote,
             ..
         } = writer;
         let fresh = fresh_paths.into_inner();
         self.save.autosave = autosave;
         self.save.folder.fence();
+        // Also after a save that stopped half-way: the pieces it did write are on disk.
+        let content_stored = self.record_content(dir, wrote.into_inner());
         if result.is_ok() {
             // A Save As leaves the folder whose pieces `diverged` names.
             if in_place {
@@ -2355,7 +2370,7 @@ impl SlimphonicApp {
                 self.mark_written();
             }
         }
-        result.map(|()| !state_failed.get())
+        result.map(|()| !state_failed.get() && content_stored)
     }
 
     /// How many sample files the project names outside its `samples/` folder: its own

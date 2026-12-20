@@ -1086,7 +1086,7 @@ pub struct SongRead {
     /// The `order` keys the files hold.
     pub order_keys: std::collections::HashMap<u64, String>,
     /// `Pieces::read`: the hash of each file the read found.
-    pub read: std::collections::HashMap<PathBuf, u64>,
+    pub read: std::collections::HashMap<PathBuf, pieces::Hash>,
     /// The state files the live Sound and Master pieces name: the ones a sweep may delete.
     pub state_named: std::collections::HashSet<PathBuf>,
     /// Tracks deleted by a tombstone, which the song's references to them are told apart by.

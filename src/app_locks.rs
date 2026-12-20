@@ -22,7 +22,7 @@ use crate::app_state::{
 use crate::collab::locks::{self, LockFile, Touched};
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
-use crate::project::pieces::PieceName;
+use crate::project::pieces::{Hash, PieceName};
 use crate::{ClipRef, SlimphonicApp};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ impl SlimphonicApp {
             .all(|piece| locks.file.holds(piece));
         // A changed name rewrites my file, once there is a file.
         let named = locks.file.pieces.is_empty() || locks.file.name == self.save.presence.name;
-        if held && named && locks.file.flags_are(&recording) {
+        if held && named && locks.pending.is_empty() && locks.file.flags_are(&recording) {
             locks.untaken.clear();
             return;
         }
@@ -92,13 +92,27 @@ impl SlimphonicApp {
             locks::take(&mut files, me, piece);
         }
         locks::set_recording(&mut files, me, &recording);
+        locks::record(
+            &mut files,
+            me,
+            &self.written_content(dir, &self.save.locks.pending),
+        );
         // A take edits its Lane: it rests once the take's clip is saved.
         for lane in &recording {
             self.save.locks.touch(lane, self.ui_time);
         }
-        if !self.store_locks(dir, files, me, on_disk.as_ref()) {
+        if self.store_locks(dir, files, me, on_disk.as_ref()) {
+            self.save.locks.pending.clear();
+        } else {
             self.save.locks.untaken = wanted;
         }
+    }
+
+    /// The hash of each of the piece files `names` as this session last read or wrote it.
+    fn written_content(&self, dir: &Path, names: &BTreeSet<String>) -> BTreeMap<String, Hash> {
+        let written = &self.save.autosave.written;
+        let hash = |name: &String| Some((name.clone(), written.hash_of(&dir.join(name))?));
+        names.iter().filter_map(hash).collect()
     }
 
     /// Every lock file of the song, mine pruned of what another's entry beats: the files, my id
@@ -111,6 +125,8 @@ impl SlimphonicApp {
         // No cap on the number of files: a cap could hide a live person's file behind junk.
         let mut files = locks::read(dir, &mut locks.warned, &mut warnings);
         let on_disk = files.get(&me).cloned();
+        // My memory decides: an older copy of my file (a backup, a sync) is written over.
+        locks::keep_memory(&mut files, me, &locks.file);
         locks::prune(&mut files, me);
         if let Some(text) = warnings.into_status_message("Lock files") {
             self.status.warn(text);
@@ -310,7 +326,9 @@ impl SlimphonicApp {
             .get(&pieces[0])
             .map(|h| h.label.clone());
         for p in &taken {
-            locks::take_over(&mut files, me, &p.file());
+            // The hash this window knows of the file: what it shows of the piece.
+            let shown = self.save.autosave.written.hash_of(&dir.join(p.file()));
+            locks::take_over(&mut files, me, &p.file(), shown);
         }
         if !self.store_locks(&dir, files, me, None) {
             return;
@@ -329,6 +347,23 @@ impl SlimphonicApp {
         }
         crate::edit_history::note_edit();
         self.status.info(text);
+    }
+
+    /// After a save wrote the piece files `wrote` (or Revert copied them): puts their content
+    /// into my lock file in one write (`write_locks`, `locks::record`). A write that fails is
+    /// said and tried again by the frame's `write_locks`; false then: the save is not whole.
+    pub(crate) fn record_content(&mut self, dir: &Path, wrote: BTreeSet<String>) -> bool {
+        // Not a package, and not the folder a Save As left.
+        if !matches!(&self.save.home, ProjectHome::Saved(home) if home == dir) {
+            return true;
+        }
+        self.save.locks.pending.extend(wrote);
+        // A Save As has no people file yet: the frame's `write_locks` records once it has.
+        let Some(dir) = self.lock_dir() else {
+            return true;
+        };
+        self.write_locks(&dir, &[]);
+        self.save.locks.pending.is_empty()
     }
 
     /// The song folder whose locks this window writes: only the writer of a saved song (a read-only
@@ -451,6 +486,7 @@ impl SlimphonicApp {
         self.save.presence.last_poll = asked_at;
         let me = self.save.locks.me();
         // What another's entry beats (the lower id wins a tie) is no longer mine to write.
+        locks::keep_memory(&mut files, me, &self.save.locks.file);
         locks::prune(&mut files, me);
         let pieces = self.song_pieces();
         let (now, save) = (self.ui_time, &mut self.save);
@@ -532,6 +568,7 @@ impl SlimphonicApp {
         locks.others.clear();
         locks.touched.clear();
         locks.untaken.clear();
+        locks.pending.clear();
         self.forget_diverged();
         self.status.unpin(SET_ASIDE_NOTICE);
         let locks = &mut self.save.locks;

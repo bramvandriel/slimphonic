@@ -9,7 +9,9 @@ use crate::edit_history::note_edit;
 use crate::load_safety::LoadWarnings;
 use crate::midi_clip::MidiNote;
 use crate::midi_take::MidiTake;
-use crate::project::pieces::{clip_notes_file, sound_file, sound_folder, PieceName, SONG_FILE};
+use crate::project::pieces::{
+    clip_notes_file, sound_file, sound_folder, Hash, PieceName, SONG_FILE,
+};
 use crate::project::presence::{self, Seen};
 use crate::SlimphonicApp;
 use eframe::App;
@@ -19,6 +21,9 @@ use test_tmp::TestDir;
 pub(crate) fn writer(rig: &TestDir) -> (SlimphonicApp, Ids) {
     let (mut app, ids) = saved_song(rig);
     app.presence_settled();
+    // The Save As named the content of every piece it wrote; these tests are about who holds.
+    std::fs::remove_dir_all(rig.join("locks")).ok();
+    (app.save.locks.file, app.save.locks.pending) = Default::default();
     (app, ids)
 }
 
@@ -76,9 +81,16 @@ fn the_first_edit_of_a_piece_takes_its_lock_before_the_save_and_a_later_edit_wri
         edit_sound(&mut app, &ids);
         assert!(lock_bytes(&rig).is_empty(), "the same Sound again");
 
-        // Another piece is: the folder is read (it is the truth for my file) and written.
+        // Another piece is: the folder is read and my file written, my memory deciding (the
+        // deleted copy had the Sound; it comes back).
         edit_song(&mut app);
-        assert_eq!(entries(&rig), [(SONG_FILE.to_string(), 1, true)]);
+        assert_eq!(
+            entries(&rig),
+            [
+                (SONG_FILE.to_string(), 1, true),
+                (sound_file(ids.synth), 1, true)
+            ]
+        );
     });
 }
 
@@ -679,7 +691,10 @@ fn a_moved_sound_that_playback_alone_changed_stays_as_it_is_with_the_state_it_na
             }
             // Playback alone changed the Sound's bytes, no look listed it: the bytes I would
             // write are no longer the ones I know.
-            app.save.autosave.written.learn(rig.join(piece.file()), 0);
+            app.save.autosave.written.learn(
+                rig.join(piece.file()),
+                crate::project::pieces::Hash::UNREADABLE,
+            );
             if held {
                 app.save_project(SaveTier::Full).unwrap();
             }
@@ -869,7 +884,7 @@ pub(crate) fn plant_holders(dir: &std::path::Path, held: &[PieceName], there: bo
     let held_entry = locks::Entry {
         generation: 1,
         state: State::Held,
-        recording: false,
+        ..Default::default()
     };
     let file = |host: &str, pieces: &[PieceName]| locks::LockFile {
         host: host.into(),
@@ -1062,6 +1077,7 @@ fn a_lane_cannot_be_taken_over_while_its_holder_records_and_is_there() {
                 generation: 1,
                 state: State::Held,
                 recording,
+                ..Default::default()
             };
             let file = locks::LockFile {
                 host: "studio-pc".into(),
@@ -1292,6 +1308,87 @@ fn a_name_tag_names_who_holds_a_piece_and_only_when_somebody_else_is_there() {
             app.save.holder_tag(lane),
             tag("studio-pc", None, false),
             "gone"
+        );
+    });
+}
+
+/// Every piece file of the song in `dir` is named by its content in the lock files.
+pub(crate) fn assert_content_names_the_files(dir: &std::path::Path) {
+    let files = locks::read(dir, &mut Default::default(), &mut Default::default());
+    let pieces = crate::project::pieces::piece_names(dir, &mut LoadWarnings::default());
+    assert!(pieces.len() > 2, "a song with tracks");
+    for piece in pieces {
+        let file = piece.file();
+        let hash = Hash::of(&std::fs::read(dir.join(&file)).unwrap());
+        let named = files
+            .values()
+            .any(|f| (f.pieces.get(&file)).is_some_and(|entry| entry.content == Some(hash)));
+        assert!(named, "{file}");
+    }
+}
+
+#[test]
+fn every_save_and_a_revert_name_the_content_of_the_pieces_in_my_lock_file() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_content");
+        let (mut app, ids) = saved_song(&rig);
+        app.presence_settled();
+        app.publish_recording(); // the Save As's pieces are named at the first frame
+        assert_content_names_the_files(rig.path());
+        for tier in [SaveTier::Manual, SaveTier::Full, SaveTier::Model] {
+            edit_sound(&mut app, &ids);
+            edit_song(&mut app);
+            app.save_project(tier).unwrap();
+            assert_content_names_the_files(rig.path());
+        }
+        let version = app.list_versions().pop().expect("a version");
+        edit_sound(&mut app, &ids);
+        app.save_project(SaveTier::Full).unwrap();
+        app.revert_to(&version).unwrap();
+        assert_content_names_the_files(rig.path());
+    });
+}
+
+#[test]
+fn a_save_whose_lock_file_could_not_be_written_is_not_whole_and_the_next_frame_repairs_it() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_content_retry");
+        let (mut app, _) = saved_song(&rig);
+        app.presence_settled();
+        edit_song(&mut app);
+        // A folder where my file goes: only the save's write of the content meets it.
+        let mine = rig.join(format!("locks/{:016x}.json", app.save.locks.me()));
+        std::fs::remove_file(&mine).unwrap();
+        std::fs::create_dir(&mine).unwrap();
+        edit_song(&mut app);
+        app.save_project(SaveTier::Manual).unwrap();
+        assert_ne!(app.save.saved_pair, Some(app.change_pair()), "not whole");
+        std::fs::remove_dir(&mine).unwrap();
+        app.ui_time += presence::POLL_SECS;
+        app.publish_recording();
+        assert_content_names_the_files(rig.path());
+    });
+}
+
+#[test]
+fn an_older_copy_of_my_lock_file_is_written_over_and_my_holds_are_kept() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_older_copy");
+        let (mut app, ids) = writer(&rig);
+        edit_sound(&mut app, &ids);
+        let me = crate::settings::load_collaborator_id().unwrap();
+        // A backup from before the take: the Sound at generation 0, free.
+        let mut older = read_locks(&rig).remove(&me).unwrap();
+        let entry = older.pieces.get_mut(&sound_file(ids.synth)).unwrap();
+        (entry.generation, entry.state) = (0, State::Free);
+        locks::write(rig.path(), me, &older).unwrap();
+        edit_song(&mut app);
+        assert_eq!(
+            entries(&rig),
+            [
+                (SONG_FILE.to_string(), 1, true),
+                (sound_file(ids.synth), 1, true)
+            ]
         );
     });
 }
