@@ -3537,7 +3537,7 @@ state files of tombstoned pieces.
 The one-editor policy gets one exception the user controls: a Pin toggle on every instrument and effect
 window (`app_state::EditorPins`, runtime only). `editor_may_close` is the single predicate; Escape and
 other editors opening skip a pinned window, its [X] unpins first. Project new/open close pinned windows
-too; Export and Freeze (Bake with them, one path) park pins and reopen the windows when no run is left.
+too; Export, Freeze and Bake close pinned windows and forget the pins (Bram 2026-12-20: pin it again yourself).
 
 ## Foldable panes (W1, `plans/20261203.ReferenceTrack.md`, 2026-12-04)
 `widgets::titled_pane_with(ui, title, PaneOptions, contents)` is the one titled pane; `titled_pane`,

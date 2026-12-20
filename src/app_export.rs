@@ -206,7 +206,6 @@ impl SlimphonicApp {
     fn begin_run(&mut self, dlg: &mut ExportDialog, info: &ExportContext, request: ExportRequest) {
         let (start_beats, end_beats) = dlg.choices.range_beats(info);
         self.stop_all();
-        // Pinned windows hide too and come back, pinned, when the run ends.
         self.close_editors_for_render();
         let live = self.live_input_buses();
         if dlg.choices.real_time_first && !live.is_empty() {

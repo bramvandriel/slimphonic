@@ -1160,7 +1160,7 @@ impl SlimphonicApp {
         self.close_editors_except(None);
     }
 
-    /// Closes every editor, pinned ones too, and forgets the pins: a project ends.
+    /// Closes every editor, pinned ones too, and forgets the pins: a project ends, or a render starts.
     pub(crate) fn close_all_editors(&mut self) {
         self.editor_pins.clear();
         self.close_editor();
