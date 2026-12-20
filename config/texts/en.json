@@ -683,7 +683,7 @@
     "listen": "Plays only what is being removed, to find the right settings."
   },
   "limiter": {
-    "auto_release": "Auto release: quick after hits, slower on held sounds.",
+    "auto_release": "Auto release: quick after light limiting, slower after deep. Release makes it faster or slower.",
     "true_peak": "True Peak: catches overs between samples, for a little CPU.",
     "delta_monitor": "Delta Monitor: listen to only what's being removed",
     "match": "Takes the Gain off again at the output, so you hear the limiting and not the loudness.",

@@ -74,6 +74,24 @@ const AUTO_RELEASE_GRID: u64 = 64;
 const AUTO_RELEASE_FAST_MS: f64 = 30.0;
 const AUTO_RELEASE_SLOW_MS: f64 = 400.0;
 const AUTO_RELEASE_FULLY_ENGAGED_DB: f64 = 12.0;
+/// The Release knob's default and end times, and how far its ends scale Auto Release's time.
+const RELEASE_DEFAULT_MS: f64 = 100.0;
+const RELEASE_FAST_END_MS: f64 = 1.0;
+const RELEASE_SLOW_END_MS: f64 = 2000.0;
+const AUTO_RELEASE_END_FACTOR: f64 = 4.0;
+
+/// What the Release knob does to Auto Release's time: exactly 1 at the default, geometric
+/// in the knob, 1/4 at its fast end and 4 at its slow end.
+fn auto_release_scale(release_ms: f32) -> f64 {
+    let ratio =
+        f64::from(release_ms).clamp(RELEASE_FAST_END_MS, RELEASE_SLOW_END_MS) / RELEASE_DEFAULT_MS;
+    let (end_ms, factor) = if ratio < 1.0 {
+        (RELEASE_FAST_END_MS, 1.0 / AUTO_RELEASE_END_FACTOR)
+    } else {
+        (RELEASE_SLOW_END_MS, AUTO_RELEASE_END_FACTOR)
+    };
+    (ratio.ln() / (end_ms / RELEASE_DEFAULT_MS).ln() * f64::ln(factor)).exp()
+}
 
 /// What both threads touch: atomics only.
 struct Shared {
@@ -157,6 +175,8 @@ struct AudioState {
     settle_frames: u32,
     curve: Curve,
     release_coef: f64,
+    /// The Release knob's scaling of Auto Release's time.
+    auto_scale: f64,
     /// Frames since `activate`, for Auto Release's grid.
     frame: u64,
     /// The gain applied to the last frame, per channel, in dB.
@@ -190,6 +210,7 @@ impl AudioState {
             settle_frames: (RESTART_SETTLE_MS / 1000.0 * sample_rate) as u32,
             curve: Curve::new(0.0, 0.0),
             release_coef: 1.0,
+            auto_scale: 1.0,
             frame: 0,
             applied_db: (0.0, 0.0),
             left,
@@ -221,10 +242,11 @@ impl AudioState {
         let p = |id: u32| shared.params[id as usize].get();
         self.curve = Curve::new(p(PARAM_CEILING), p(PARAM_KNEE));
         self.gain.set_targets(p(PARAM_GAIN), p(PARAM_MATCH) >= 0.5);
-        // Auto Release picks its own time on the frame grid.
+        // Auto Release picks its own time on the frame grid, scaled by the knob.
         if p(PARAM_AUTO_RELEASE) < 0.5 {
             self.release_coef = self.release_coef_for(p(PARAM_RELEASE));
         }
+        self.auto_scale = auto_release_scale(p(PARAM_RELEASE));
     }
 
     /// The latency of the lookahead the params ask for now: what the host's restart will
@@ -293,6 +315,7 @@ impl AudioState {
             let engagement = (-applied_db / AUTO_RELEASE_FULLY_ENGAGED_DB).clamp(0.0, 1.0);
             let ms =
                 AUTO_RELEASE_FAST_MS + (AUTO_RELEASE_SLOW_MS - AUTO_RELEASE_FAST_MS) * engagement;
+            let ms = (ms * self.auto_scale).clamp(RELEASE_FAST_END_MS, RELEASE_SLOW_END_MS);
             self.release_coef = self.release_coef_for(ms as f32);
         }
     }

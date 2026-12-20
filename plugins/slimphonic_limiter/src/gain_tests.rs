@@ -494,3 +494,41 @@ fn a_lookahead_change_while_the_plugin_sleeps_asks_for_a_restart_without_audio()
         "once asked, it may sleep again"
     );
 }
+
+#[test]
+fn the_release_knob_scales_auto_release_by_one_at_its_default_and_four_at_its_ends() {
+    assert_eq!(auto_release_scale(RELEASE_DEFAULT_MS as f32), 1.0);
+    assert!((auto_release_scale(1.0) - 0.25).abs() < 1e-12);
+    assert!((auto_release_scale(2000.0) - 4.0).abs() < 1e-12);
+    assert!(auto_release_scale(30.0) < auto_release_scale(300.0));
+}
+
+/// Milliseconds after a loud tone ends until a quiet one is back above 90 % of its level.
+fn auto_recovery_ms(release_ms: f64) -> f64 {
+    let loud = tone(RATE, 1000.0, 2.0, RATE as usize / 2);
+    let quiet = tone(RATE, 1000.0, 0.05, 6 * RATE as usize);
+    let input = stereo([loud.clone(), quiet].concat());
+    let settings = settings(CEILING_DB, 3.0, release_ms, 1.0, 100.0, true, true);
+    let out = Rig::new(RATE, &settings).run(&input, 480, &[]);
+    let (start, window) = (loud.len() + DELAY, 48);
+    let recovered = (start..out.0.len() - window)
+        .step_by(window)
+        .find(|&i| {
+            out.0[i..i + window]
+                .iter()
+                .fold(0.0f32, |m, v| m.max(v.abs()))
+                > 0.045
+        })
+        .expect("the quiet tone comes back");
+    (recovered - start) as f64 / RATE * 1000.0
+}
+
+#[test]
+fn with_auto_on_a_fast_release_recovers_sooner_and_a_slow_one_later() {
+    let [fast, default, slow] = [1.0, 100.0, 2000.0].map(auto_recovery_ms);
+    println!("[auto release] to 90 %: {fast:.0} / {default:.0} / {slow:.0} ms at 1 / 100 / 2000");
+    assert!(
+        fast < default * 0.6 && slow > default * 1.8,
+        "{fast} {default} {slow}"
+    );
+}
