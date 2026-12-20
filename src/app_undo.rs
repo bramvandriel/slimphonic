@@ -140,10 +140,10 @@ pub(crate) struct AppSnapshot {
     /// The track whose plugin window made this step (`record_window_step`); `None` for a step
     /// from anywhere else. A window's Ctrl+Z takes only its own.
     origin: Option<u64>,
-    tracks: Vec<TrackSnap>,
-    midi_library: Vec<midi_clip::MidiClip>,
-    sample_library: Vec<SampleLibraryClip>,
-    automation_library: Vec<automation::AutomationLibraryClip>,
+    pub(crate) tracks: Vec<TrackSnap>,
+    pub(crate) midi_library: Vec<midi_clip::MidiClip>,
+    pub(crate) sample_library: Vec<SampleLibraryClip>,
+    pub(crate) automation_library: Vec<automation::AutomationLibraryClip>,
     /// The tempo row's placements and height; restored always, even under MIDI clock follow
     /// (only `song.tempo_bpm` is left alone there).
     tempo_row: (
@@ -159,10 +159,10 @@ pub(crate) struct AppSnapshot {
     /// The song's sections; a selection of one the checkpoint lacks is dropped on restore.
     sections: Vec<crate::sections::Section>,
     /// Master's effect chain, in order; empty with no stream.
-    master_effects: Vec<EffectSnap>,
+    pub(crate) master_effects: Vec<EffectSnap>,
     /// Master's chain power switch (not an undo step itself, restored by others).
-    master_effects_on: bool,
-    links: Vec<crate::midi_links::ControllerLink>,
+    pub(crate) master_effects_on: bool,
+    pub(crate) links: Vec<crate::midi_links::ControllerLink>,
     song: SongSettings,
     /// Files Clean Up has parked in `samples/.cleaned/`; restoring reconciles the disk.
     parked_samples: Vec<crate::project::ParkedSample>,
@@ -227,48 +227,48 @@ pub(crate) enum EffectStep {
     BridgePick(u64, Option<u64>, bool),
 }
 
-struct TrackSnap {
-    id: u64,
-    parent_id: Option<u64>,
-    linked_to: Option<u64>,
-    midi_claims: Vec<crate::midi::routing::MidiClaim>,
-    height: crate::track_layout::TrackHeight,
-    folded: bool,
-    height_before_fold: Option<crate::track_layout::TrackHeight>,
-    name: String,
-    color_override: Option<eframe::egui::Color32>,
-    input_volume: f32,
-    input_pan: f32,
-    output_volume: f32,
-    pan: f32,
-    muted: bool,
-    solo: bool,
-    kind: TrackKind,
-    route_targets: Vec<RouteEdge>,
-    slot: SlotSnap,
-    midi_instances: Vec<MidiClipInstance>,
-    sample_instances: Vec<SampleClipInstance>,
-    automation_targets: Vec<crate::AutomationTarget>,
-    automation_instances: Vec<AutomationClipInstance>,
-    audio_input: Option<AudioInputBinding>,
-    hardware: Option<crate::app_bus_hardware::BusHardware>,
-    returns_from: Option<u64>,
-    latency_base_frames: u32,
-    latency_trim: f32,
-    latency_measured_for: Option<u64>,
+pub(crate) struct TrackSnap {
+    pub(crate) id: u64,
+    pub(crate) parent_id: Option<u64>,
+    pub(crate) linked_to: Option<u64>,
+    pub(crate) midi_claims: Vec<crate::midi::routing::MidiClaim>,
+    pub(crate) height: crate::track_layout::TrackHeight,
+    pub(crate) folded: bool,
+    pub(crate) height_before_fold: Option<crate::track_layout::TrackHeight>,
+    pub(crate) name: String,
+    pub(crate) color_override: Option<eframe::egui::Color32>,
+    pub(crate) input_volume: f32,
+    pub(crate) input_pan: f32,
+    pub(crate) output_volume: f32,
+    pub(crate) pan: f32,
+    pub(crate) muted: bool,
+    pub(crate) solo: bool,
+    pub(crate) kind: TrackKind,
+    pub(crate) route_targets: Vec<RouteEdge>,
+    pub(crate) slot: SlotSnap,
+    pub(crate) midi_instances: Vec<MidiClipInstance>,
+    pub(crate) sample_instances: Vec<SampleClipInstance>,
+    pub(crate) automation_targets: Vec<crate::AutomationTarget>,
+    pub(crate) automation_instances: Vec<AutomationClipInstance>,
+    pub(crate) audio_input: Option<AudioInputBinding>,
+    pub(crate) hardware: Option<crate::app_bus_hardware::BusHardware>,
+    pub(crate) returns_from: Option<u64>,
+    pub(crate) latency_base_frames: u32,
+    pub(crate) latency_trim: f32,
+    pub(crate) latency_measured_for: Option<u64>,
     /// The instrument's full plugin state, captured only when that
     /// instrument is about to be replaced or removed, or an edit is about to
     /// change its state in place (`stash_outgoing_instrument_state`,
     /// `restore_snapshot`), never on every checkpoint: a synth's state can be
     /// large. A kept instrument loads it back too.
-    instrument_state: Option<SavedPluginState>,
+    pub(crate) instrument_state: Option<SavedPluginState>,
     /// Its effect chains, in `TrackHandle::effect_chains`' order (audio, MIDI).
-    chains: [ChainSnap; 2],
+    pub(crate) chains: [ChainSnap; 2],
     /// The Groovebox's pattern (a few KB, cloned every checkpoint).
-    groovebox: Option<crate::midi_generator::groovebox::Groovebox>,
+    pub(crate) groovebox: Option<crate::midi_generator::groovebox::Groovebox>,
     /// The freeze; its decoded buffer stays in the app's cache while this
     /// names it (`app_freeze.rs`).
-    frozen: Option<crate::Frozen>,
+    pub(crate) frozen: Option<crate::Frozen>,
 }
 
 impl AppSnapshot {
@@ -291,22 +291,22 @@ impl AppSnapshot {
 /// ride on the slot. A slot whose id survives a restore is kept as it is
 /// (only its position follows the checkpoint, its Bypass and sources are set
 /// from here); the rest of these fields only rebuild one that is gone.
-struct EffectSnap {
-    id: u64,
-    source: PluginSource,
-    display_name: String,
-    bypassed: bool,
-    sidechain_source: Option<u64>,
-    midi_source: Option<u64>,
+pub(crate) struct EffectSnap {
+    pub(crate) id: u64,
+    pub(crate) source: PluginSource,
+    pub(crate) display_name: String,
+    pub(crate) bypassed: bool,
+    pub(crate) sidechain_source: Option<u64>,
+    pub(crate) midi_source: Option<u64>,
     /// A Meter Bridge's follow flag (`EffectSlot::follows_reference`).
-    follows: Option<bool>,
+    pub(crate) follows: Option<bool>,
     /// The placeholder this slot was at the checkpoint (kept as it was, so
     /// undoing a Retry, Locate or Replace brings it back unchanged).
-    missing: Option<Arc<crate::missing_plugin::MissingPlugin>>,
+    pub(crate) missing: Option<Arc<crate::missing_plugin::MissingPlugin>>,
     /// Captured only when the slot leaves its chain (`stash_outgoing_effect`,
     /// `restore_chain`), never on every checkpoint: a plugin's state can be
-    /// large.
-    removed: Option<RemovedEffect>,
+    /// large. A song being opened carries its saved values and state here.
+    pub(crate) removed: Option<RemovedEffect>,
 }
 
 /// What brings a removed slot's plugin back as it was.
@@ -323,7 +323,40 @@ pub(crate) struct RemovedEffect {
 /// What `install_snapshot` leaves for `finish_restore`.
 pub(crate) struct RestoreRest {
     selection: crate::Selection,
-    input_reconnects: Vec<usize>,
+    /// Track ids: the open's repairs may move a track before `finish_restore` reconnects it.
+    input_reconnects: Vec<u64>,
+}
+
+/// What an install could not do as the snapshot said, in the order it happened. An undo says
+/// what it always said (`say_install_problems`), an open writes its load warnings
+/// (`warn_install_problems`).
+pub(crate) enum InstallProblem {
+    /// The plugin refused its saved state and took its saved values: the instrument of track
+    /// `instrument`, or an effect when `None`.
+    StateRefused {
+        instrument: Option<u64>,
+        name: String,
+    },
+    /// The plugin did not load: a placeholder stands in its slot.
+    Missing {
+        instrument: Option<u64>,
+        name: String,
+        error: String,
+        reason: crate::missing_plugin::MissingReason,
+    },
+    /// What the track's sample said while it loaded.
+    Sample {
+        track: u64,
+        path: PathBuf,
+        warnings: crate::load_safety::LoadWarnings,
+    },
+    /// Pad samples of a Drum Kit's state that did not load: (pad, path).
+    DrumPads {
+        track: u64,
+        pads: Vec<(u32, String)>,
+    },
+    /// A Groovebox pattern on a track that has no Groovebox: dropped.
+    NoGroovebox { track: u64 },
 }
 
 /// A slot to bring back (`SlimphonicApp::rebuild_effect_slot`).
@@ -384,10 +417,10 @@ fn snapshot_chain(chain: &crate::effects::EffectChain) -> Vec<EffectSnap> {
 
 /// One of a track's effect chains at a checkpoint: its slots in order and
 /// its power switch.
-struct ChainSnap {
-    role: crate::effects::EffectRole,
-    slots: Vec<EffectSnap>,
-    on: bool,
+pub(crate) struct ChainSnap {
+    pub(crate) role: crate::effects::EffectRole,
+    pub(crate) slots: Vec<EffectSnap>,
+    pub(crate) on: bool,
 }
 
 impl ChainSnap {
@@ -400,13 +433,15 @@ impl ChainSnap {
     }
 }
 
-enum SlotSnap {
+pub(crate) enum SlotSnap {
     Empty,
     Plugin {
         source: PluginSource,
         display_name: String,
         params: Vec<(String, f32)>,
         sample_path: Option<PathBuf>,
+        /// The state file a placeholder keeps if the plugin does not load.
+        state_path: Option<String>,
     },
     /// A placeholder comes back as it was: nothing to load, so nothing to fail.
     Missing {
@@ -526,6 +561,7 @@ impl SlimphonicApp {
                                 .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                                 .collect(),
                             sample_path: handle.sample_path.lock_ignore_poison().clone(),
+                            state_path: None,
                         },
                         InstrumentSlot::Missing {
                             plugin,
@@ -918,6 +954,8 @@ impl SlimphonicApp {
         chain: &crate::effects::EffectChain,
         target: Vec<EffectSnap>,
         mut outgoing: Option<&mut Vec<EffectSnap>>,
+        how: crate::app_tracks::LoadHow,
+        problems: &mut Vec<InstallProblem>,
     ) {
         let live = chain.snapshot();
         // A slot that is a different plugin than the checkpoint's (a placeholder
@@ -957,11 +995,14 @@ impl SlimphonicApp {
                     slots.push(slot.clone());
                 }
                 None => {
-                    let how = crate::app_tracks::LoadHow {
-                        hold_in_safe_mode: true,
-                        ..Default::default()
-                    };
-                    slots.push(self.restore_effect_slot(chain, &entry.into_restored(), how))
+                    let restored = entry.into_restored();
+                    let (slot, load) = self.load_restored_effect(chain, &restored, how);
+                    problems.extend(crate::app_tracks::effect_problem(
+                        &restored.display_name,
+                        load,
+                        &slot,
+                    ));
+                    slots.push(slot)
                 }
             }
         }
@@ -1183,17 +1224,52 @@ impl SlimphonicApp {
     /// `outgoing` (the entry for the other stack), so the reverse step
     /// restores them fully. Two halves, so an open can repair the hierarchy between them.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
-        let later = self.install_snapshot(snapshot, outgoing);
+        // An undo holds plugins back in safe mode and leaves the values to a state that loads.
+        let how = crate::app_tracks::LoadHow {
+            hold_in_safe_mode: true,
+            ..Default::default()
+        };
+        let (later, problems) = self.install_snapshot(snapshot, outgoing, how);
+        for problem in problems {
+            self.say_install_problem(problem);
+        }
         self.finish_restore(later);
     }
 
+    /// The Status line an undo, redo or Retry gives for what a load came to.
+    pub(crate) fn say_install_problem(&mut self, problem: InstallProblem) {
+        match problem {
+            InstallProblem::StateRefused { name, .. } => self.warn_state_refused(&name),
+            // A deliberate hold of an effect is said as the open says it.
+            InstallProblem::Missing {
+                instrument: None,
+                name,
+                reason: reason @ crate::missing_plugin::MissingReason::SafeMode,
+                ..
+            } => self.status.warn(format!(
+                "{name} is missing ({}); kept in its slot",
+                reason.describe()
+            )),
+            InstallProblem::Missing { name, error, .. } => {
+                self.status.error(format!("Failed to load {name}: {error}"))
+            }
+            // The first load said these.
+            InstallProblem::Sample { .. }
+            | InstallProblem::DrumPads { .. }
+            | InstallProblem::NoGroovebox { .. } => {}
+        }
+    }
+
     /// The first half of `restore_snapshot`: the song values, tracks, plugins, chains and
-    /// libraries. What `finish_restore` still needs comes back.
+    /// libraries, built the way `how` says. What `finish_restore` still needs comes back, and
+    /// what could not be installed as the snapshot says.
     pub(crate) fn install_snapshot(
         &mut self,
         snapshot: AppSnapshot,
         outgoing: &mut AppSnapshot,
-    ) -> RestoreRest {
+        how: crate::app_tracks::LoadHow,
+    ) -> (RestoreRest, Vec<InstallProblem>) {
+        let mut problems = Vec::new();
         self.restore_params(&snapshot.params, outgoing);
         self.song_loop.range = snapshot.loop_range;
         self.sections.restore(snapshot.sections);
@@ -1232,7 +1308,7 @@ impl SlimphonicApp {
         };
 
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let mut pending_input_reconnects: Vec<usize> = Vec::new();
+        let mut pending_input_reconnects: Vec<u64> = Vec::new();
         // (track index, slot to instantiate, its saved state), loaded once
         // `self.tracks` is back in place.
         let mut pending_loads: Vec<(usize, SlotSnap, Option<SavedPluginState>)> = Vec::new();
@@ -1278,7 +1354,7 @@ impl SlimphonicApp {
                         self.release_detached_track_input(&mut track);
                     }
                     if cs.audio_input.is_some() && track.track.input_capture().is_none() {
-                        pending_input_reconnects.push(idx);
+                        pending_input_reconnects.push(cs.id);
                     }
                     track
                 }
@@ -1294,7 +1370,7 @@ impl SlimphonicApp {
                     // happen on this (GUI) thread -- queued, kicked off once
                     // every track exists (`app_inputs::reconnect_track_input`).
                     if cs.audio_input.is_some() {
-                        pending_input_reconnects.push(idx);
+                        pending_input_reconnects.push(cs.id);
                     }
                     let mut track = Track::new(&cs.name, handle, cs.id);
                     track.kind = cs.kind;
@@ -1372,7 +1448,7 @@ impl SlimphonicApp {
         }
 
         for (idx, slot, state) in pending_loads {
-            let (source, display_name, params, sample_path) = match slot {
+            let (source, display_name, params, sample_path, state_path) = match slot {
                 SlotSnap::Empty => continue,
                 SlotSnap::Missing {
                     plugin,
@@ -1389,44 +1465,71 @@ impl SlimphonicApp {
                     display_name,
                     params,
                     sample_path,
-                } => (source, display_name, params, sample_path),
+                    state_path,
+                } => (source, display_name, params, sample_path, state_path),
             };
-            // Its first load already reported the sample's warnings.
-            let mut ignored = crate::load_safety::LoadWarnings::default();
+            let track = self.tracks[idx].id;
+            let pattern = self.tracks[idx].groovebox.is_some();
+            let mut sample_warnings = crate::load_safety::LoadWarnings::default();
             let loaded = self.try_load_instrument_onto_track(
                 idx,
                 &source,
                 &display_name,
                 &params,
-                sample_path.as_deref().map(|p| (p, &mut ignored)),
+                sample_path.as_deref().map(|p| (p, &mut sample_warnings)),
                 state.as_ref(),
             );
+            if let Some(path) = &sample_path {
+                problems.push(InstallProblem::Sample {
+                    track,
+                    path: path.clone(),
+                    warnings: sample_warnings,
+                });
+            }
             match loaded {
-                Ok(true) => {
-                    self.status.warn(format!(
-                        "{display_name} refused its saved state; loaded its saved parameter values."
-                    ));
+                Ok(true) => problems.push(InstallProblem::StateRefused {
+                    instrument: Some(track),
+                    name: display_name,
+                }),
+                Ok(false) => {
+                    let pads = if state.is_some() {
+                        self.unloaded_drum_pads(idx)
+                    } else {
+                        Vec::new()
+                    };
+                    if !pads.is_empty() {
+                        problems.push(InstallProblem::DrumPads { track, pads });
+                    }
                 }
-                Ok(false) => {}
                 Err(error) => {
-                    self.status
-                        .error(format!("Failed to load {display_name}: {error}"));
                     let saved = RemovedEffect {
                         params,
                         state,
-                        state_path: None,
+                        state_path,
                     };
                     let plugin = crate::missing_plugin::MissingPlugin::failed(
                         &source,
                         &display_name,
                         saved,
-                        error,
+                        error.clone(),
                     );
+                    problems.push(InstallProblem::Missing {
+                        instrument: Some(track),
+                        name: display_name,
+                        error,
+                        reason: plugin.reason.clone(),
+                    });
                     self.tracks[idx].slot = InstrumentSlot::Missing {
                         plugin: Arc::new(plugin),
                         sample_path,
                     };
                 }
+            }
+            // An undo keeps the pattern of a Groovebox that did not load (the user's work);
+            // an open drops it, from this report.
+            let placeholder = matches!(self.tracks[idx].slot, InstrumentSlot::Missing { .. });
+            if pattern && (self.tracks[idx].groovebox.is_none() || placeholder) {
+                problems.push(InstallProblem::NoGroovebox { track });
             }
         }
 
@@ -1436,7 +1539,7 @@ impl SlimphonicApp {
                 let chain = handle.effect_chain(snap.role);
                 chain.set_enabled(snap.on);
                 let outgoing = outgoing.chain_mut(crate::EffectChainId::track(id, snap.role));
-                self.restore_chain(chain, snap.slots, outgoing);
+                self.restore_chain(chain, snap.slots, outgoing, how, &mut problems);
             }
         }
         if let Some(master) = self.audio.as_ref().map(|a| a.master_effects.clone()) {
@@ -1445,6 +1548,8 @@ impl SlimphonicApp {
                 &master,
                 snapshot.master_effects,
                 Some(&mut outgoing.master_effects),
+                how,
+                &mut problems,
             );
         }
 
@@ -1477,10 +1582,11 @@ impl SlimphonicApp {
         );
         self.automation_library = automation_library;
         (self.tempo_row.instances, self.tempo_row.height) = snapshot.tempo_row;
-        RestoreRest {
+        let rest = RestoreRest {
             selection: snapshot.selection,
             input_reconnects: pending_input_reconnects,
-        }
+        };
+        (rest, problems)
     }
 
     /// The second half of `restore_snapshot`: targets, routes, frozen audio, the track order,
@@ -1501,8 +1607,10 @@ impl SlimphonicApp {
         self.selection.retain(|id| ids.contains(&id));
         self.renames.track_rename.finish();
 
-        for idx in rest.input_reconnects {
-            self.reconnect_track_input(idx);
+        for id in rest.input_reconnects {
+            if let Some(idx) = self.tracks.iter().position(|t| t.id == id) {
+                self.reconnect_track_input(idx);
+            }
         }
 
         // `daw_muted` isn't in the snapshot; recompute from the restored

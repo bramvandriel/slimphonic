@@ -2,27 +2,28 @@
 //! that runs as part of saving.
 
 use crate::app_state::{new_id, AutosaveState, SaveTier, Severity, StateOwner};
-use crate::app_undo::RemovedEffect;
-use crate::effects::SlotInput;
+use crate::app_undo::InstallProblem;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
-use crate::missing_plugin::MissingPlugin;
 use crate::platform::fs::Durability;
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
-use crate::project::pieces::{
-    Lane, Machine, Master, PieceName, Song, Sound, TrackMachine, TrackPieces,
-};
+use crate::project::pieces::{Machine, Master, PieceName, Song, TrackPieces};
 use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+
+// What the test modules below reach through `use super::*`.
+#[cfg(test)]
+use {
+    crate::{RouteTarget, TrackKind, VOLUME_MAX},
+    std::sync::Arc,
+};
 
 use crate::{
     audio_input, automation, effects, midi_clip, midi_file, name_color, parameters, project,
     ArmState, AudioInputBinding, AutomationClipInstance, InputOrigin, InstrumentSlot,
-    MidiClipInstance, RouteEdge, RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonicApp,
-    TrackKind, DEFAULT_PAN, DEFAULT_VOLUME, VOLUME_MAX,
+    SampleLibraryClip, SlimphonicApp, DEFAULT_VOLUME,
 };
 
 #[cfg(test)]
@@ -45,6 +46,7 @@ mod package_open;
 mod path_tests;
 mod piece_build;
 mod pieces_io;
+mod snap_build;
 #[cfg(test)]
 pub(crate) use pieces_io::write_song_for_tests;
 #[cfg(test)]
@@ -249,36 +251,6 @@ const MAX_SAVED_ID: u64 = 1 << 53;
 /// file took it (a hand-edited file) or the file has none.
 fn adopt_id(saved: Option<u64>, taken: &mut std::collections::HashSet<u64>) -> u64 {
     saved.filter(|id| taken.insert(*id)).unwrap_or_else(new_id)
-}
-
-/// Gives a loaded slot the sources it was saved with. A pick whose track is not in the song
-/// is kept (it may arrive); nothing listens to it until it resolves (`load_effect_onto_chain`
-/// has already switched the plugin's follow-the-pick parameter off). A Bridge saved as
-/// following has no pick of its own: a saved one is cleared. Returns whether a follow flag
-/// sat on a slot that is no Bridge (dropped; the caller counts it).
-fn adopt_picks(
-    slot: &effects::EffectSlot,
-    data: &project::EffectSlotData,
-    warnings: &mut LoadWarnings,
-) -> bool {
-    let follows = data.follows_reference == Some(true);
-    if follows && slot.bridge.is_some() && data.sidechain_source_track_id.is_some() {
-        warnings.push(format!(
-            "{}: follows the reference and also names a sidechain track; the pick is cleared",
-            data.plugin.display_name
-        ));
-    } else if let Some(source) = data.sidechain_source_track_id {
-        slot.set_source(SlotInput::Sidechain, Some(source));
-    }
-    if let Some(source) = data.midi_source_track_id {
-        slot.set_source(SlotInput::Midi, Some(source));
-    }
-    match (&slot.bridge, data.follows_reference) {
-        (Some(bridge), Some(follows)) => bridge.set_follows(follows),
-        (None, Some(_)) => return true,
-        _ => {}
-    }
-    false
 }
 
 /// One warning for the effects that carried a follow flag without being a Bridge.
@@ -778,9 +750,6 @@ fn carry_left_alone_clips(
     Ok(())
 }
 
-/// A loaded plugin's controls beside its saved parameter values.
-type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
-
 impl SlimphonicApp {
     /// Why Save As, New, Open and Revert can't run now, if they can't: a take's file lives in
     /// the hidden folder an unsaved project's Save As deletes, a take still being written keeps
@@ -1262,7 +1231,6 @@ impl SlimphonicApp {
         // problems in one project don't overwrite each other down to
         // just the last one (see load_safety.rs's own doc comment).
         let mut warnings = read_warnings;
-        let mut stray_follows = 0;
         let package = package.map(|open| {
             let shown = project::pieces::shown_folder_name(&open.package);
             warnings.extend_from(open.warnings, &shown);
@@ -1666,644 +1634,16 @@ impl SlimphonicApp {
         let live = std::mem::take(&mut self.save.autosave.live);
         self.save.autosave.live = self.only_loaded_clips(live);
 
-        // Every cross-reference names a track by its saved id, which the track keeps. Another
-        // track in the file that claimed it first leaves this one a new id; `track_ids` maps
-        // the saved id to the first.
-        let mut track_ids: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
-        // The hierarchy names tracks that may not exist yet while loading;
-        // recorded here (saved ids) and resolved once every track exists.
-        let mut pending_hierarchy: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
-        // An Input Bus's hardware rope and the Bus its latency was measured for, as saved ids.
-        let mut pending_ropes: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
-        // Every loaded plugin's controls beside its saved parameter values: a state blob
-        // wins over them, and may hold a heard sample for a control an adjustment lane
-        // covers, which is known only once the targets resolve (`restore_adjusted_bases`).
-        let mut saved_bases: Vec<SavedBases> = Vec::new();
-        // A bound track's `Simple::new` reconnect must never happen on
-        // this (GUI) thread -- queued here, kicked off in one pass once
-        // every track exists (`app_inputs::reconnect_track_input`).
-        let mut pending_input_reconnects: Vec<usize> = Vec::new();
-        // Sample and Recording tracks saved with a hidden Sampler.
-        let mut ignored_samplers: Vec<usize> = Vec::new();
-
-        for TrackPieces {
-            sound,
-            lane,
-            machine,
-        } in tracks
-        {
-            let Sound {
-                id: saved_id,
-                deleted: _,
-                kind,
-                instrument,
-                effects,
-                effects_off,
-                midi_effects,
-                midi_effects_off,
-                input_volume,
-                input_pan,
-                output_volume,
-                pan,
-                muted,
-                route_targets,
-                audio_input: audio_input_data,
-                hardware,
-                returns_from,
-                groovebox,
-            } = sound;
-            let Lane {
-                id: _,
-                deleted: _,
-                name,
-                color,
-                parent_id,
-                linked_to,
-                order: _,
-                midi_instances,
-                sample_instances,
-                automation_targets,
-                automation_instances,
-            } = lane;
-            let TrackMachine {
-                id: _,
-                midi_claims,
-                height,
-                folded,
-                height_before_fold,
-                solo,
-                latency_base_frames,
-                latency_trim,
-                latency_measured_for,
-                frozen,
-                // Merged into the Sound's hardware and input by `pieces::tracks`.
-                hardware_port: _,
-                audio_input_bound: _,
-            } = machine;
-            let id = if track_ids.contains_key(&saved_id) {
-                warnings.push(format!(
-                    "track {}: its id {} was already taken by another track; references to it go to the first",
-                    pending_hierarchy.len() + 1,
-                    saved_id
-                ));
-                new_id()
-            } else {
-                saved_id
-            };
-            let idx = self.add_track_with_id(name, id);
-            track_ids.entry(saved_id).or_insert(id);
-            pending_hierarchy.push((idx, parent_id, linked_to));
-            pending_ropes.push((idx, returns_from, latency_measured_for));
-            self.tracks[idx].latency_base_frames =
-                latency_base_frames.min(crate::audio::MAX_COMPENSATION_SAMPLES as u32);
-            self.tracks[idx].latency_trim = if latency_trim.is_finite() {
-                latency_trim.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-            // A claim on a device that isn't plugged in loads as is, inactive. Only an
-            // track that plays notes claims a device.
-            let claims_allowed =
-                TrackKind::from_project_str(&kind).is_some_and(TrackKind::plays_notes);
-            if !claims_allowed && !midi_claims.is_empty() {
-                warnings.push(format!(
-                    "Track \"{}\": its MIDI device claim was dropped (only a track that plays \
-                     notes claims a device).",
-                    self.tracks[idx].name
-                ));
-            }
-            for claim in midi_claims.into_iter().filter(|_| claims_allowed) {
-                let device = crate::midi::DeviceId::new(claim.device);
-                let claims = &mut self.tracks[idx].midi_claims;
-                if !claims.iter().any(|c| c.device == device) {
-                    claims.push(crate::midi::routing::MidiClaim { device });
-                }
-            }
-            let plays_clips =
-                TrackKind::from_project_str(&kind).is_some_and(TrackKind::supports_sample_clips);
-            if plays_clips && matches!(instrument, project::InstrumentData::Plugin { .. }) {
-                // The clip player is their only sound source.
-                ignored_samplers.push(idx + 1);
-            } else if let project::InstrumentData::Plugin {
-                plugin,
-                sample_path,
-            } = instrument
-            {
-                let source = source_from_data(&plugin.source);
-                let sample_path_abs = sample_path.and_then(|rel| {
-                    crate::load_safety::project_file_path(
-                        &dir,
-                        &rel,
-                        true,
-                        &format!("track {}", idx + 1),
-                        &mut warnings,
-                    )
-                });
-                let saved_state = read_saved_state(
-                    &dir,
-                    &source,
-                    plugin.state_path.as_deref(),
-                    &format!("track {}: {}", idx + 1, plugin.display_name),
-                    &mut warnings,
-                );
-                let mut sample_warnings = LoadWarnings::default();
-                let had_state = saved_state.is_some();
-                let owner = StateOwner::Instrument(self.tracks[idx].id);
-                let loaded = self.try_load_instrument_onto_track(
-                    idx,
-                    &source,
-                    &plugin.display_name,
-                    &plugin.params,
-                    sample_path_abs
-                        .as_deref()
-                        .map(|p| (p, &mut sample_warnings)),
-                    saved_state.as_ref(),
-                );
-                if had_state {
-                    self.remember_loaded_state_path(owner, &source, &plugin);
-                }
-                if let (Ok(_), Some(handle)) = (&loaded, self.tracks[idx].slot.handle()) {
-                    saved_bases.push((handle.controls.clone(), plugin.params.clone()));
-                }
-                if let Some(path) = &sample_path_abs {
-                    let prefix = format!("track {}: {}", idx + 1, path.display());
-                    warnings.extend_from(sample_warnings, &prefix);
-                }
-                match loaded {
-                    Ok(true) => warnings.push(format!(
-                        "track {}: {} refused its saved state; loaded its saved parameter values",
-                        idx + 1,
-                        plugin.display_name
-                    )),
-                    Ok(false) if had_state => {
-                        self.report_unloaded_drum_pads(idx, &mut warnings);
-                    }
-                    Ok(false) => {}
-                    Err(error) => {
-                        // Kept in the slot, silent, so the project saves it back.
-                        let missing = MissingPlugin::failed(
-                            &source,
-                            &plugin.display_name,
-                            RemovedEffect {
-                                params: plugin.params.clone(),
-                                state: saved_state,
-                                state_path: plugin.state_path.clone(),
-                            },
-                            error,
-                        );
-                        warnings.push(format!(
-                            "track {}: {} is missing ({}); kept in its slot",
-                            idx + 1,
-                            plugin.display_name,
-                            missing.reason.describe()
-                        ));
-                        self.tracks[idx].slot = InstrumentSlot::Missing {
-                            plugin: Arc::new(missing),
-                            sample_path: sample_path_abs,
-                        };
-                    }
-                }
-            }
-            let meter = self.time_sig();
-            let Some(track) = self.tracks.get_mut(idx) else {
-                continue;
-            };
-            if let Some(data) = groovebox {
-                if track.groovebox.is_some() {
-                    track.groovebox =
-                        Some(project::groovebox_from_data(data, meter, &mut warnings));
-                } else {
-                    warnings.push(format!(
-                        "track \"{}\": a Groovebox pattern on a track without the Groovebox; dropped",
-                        track.name
-                    ));
-                }
-            }
-            track.color_override = color_from_data(color, &track.name, &mut warnings);
-            let at = idx + 1;
-            track.track.set_input_gain(level_from_data(
-                input_volume,
-                DEFAULT_VOLUME,
-                VOLUME_MAX,
-                (at, "input gain"),
-                &mut warnings,
-            ));
-            track.track.set_input_pan(level_from_data(
-                input_pan,
-                DEFAULT_PAN,
-                100.0,
-                (at, "input pan"),
-                &mut warnings,
-            ));
-            track.track.set_output_gain(level_from_data(
-                output_volume,
-                DEFAULT_VOLUME,
-                VOLUME_MAX,
-                (at, "volume"),
-                &mut warnings,
-            ));
-            track.track.set_pan(level_from_data(
-                pan,
-                DEFAULT_PAN,
-                100.0,
-                (at, "pan"),
-                &mut warnings,
-            ));
-            track.muted = muted;
-            track.solo = solo;
-            track.kind = TrackKind::from_project_str(&kind).unwrap_or_else(|| {
-                warnings.push(format!(
-                    "track {at}: unknown kind \"{}\", treated as an instrument",
-                    kind
-                ));
-                TrackKind::Instrument
-            });
-            // Checked once the hierarchy is settled (`repair_heights`).
-            track.height = height_from_data(height);
-            track.folded = folded;
-            track.height_before_fold = height_before_fold.map(height_from_data);
-            let audio_input_data =
-                project::audio_input_checked(audio_input_data, &track.name, &mut warnings);
-            track.audio_input = audio_input_from_data(audio_input_data);
-            track.hardware = match hardware {
-                Some(data) if track.kind == TrackKind::Bus => {
-                    crate::app_bus_hardware::hardware_from_data(data, &track.name, &mut warnings)
-                }
-                Some(_) => {
-                    warnings.push(format!(
-                        "track \"{}\": hardware on something that is not a Bus, dropped",
-                        track.name
-                    ));
-                    None
-                }
-                None => None,
-            };
-            // A Samples track has no input knobs, so its stored ones must not act: neutral,
-            // whatever the file says.
-            if track.kind == TrackKind::Sample {
-                // The input stage also colours the track's own clips, so a stored
-                // non-neutral value changes how it sounds: say so.
-                let (gain, pan) = (track.track.input_gain(), track.track.input_pan());
-                let mut reset = Vec::new();
-                if gain != DEFAULT_VOLUME {
-                    reset.push(format!("Input gain {gain:.0} %"));
-                }
-                if pan != DEFAULT_PAN {
-                    reset.push(format!("Input pan {pan:.0} %"));
-                }
-                if !reset.is_empty() {
-                    warnings.push(format!(
-                        "track \"{}\": {} is hidden on this kind of track and was reset to neutral, so it sounds different from when it was saved",
-                        track.name,
-                        reset.join(" and ")
-                    ));
-                }
-                track.track.set_input_gain(DEFAULT_VOLUME);
-                track.track.set_input_pan(DEFAULT_PAN);
-            }
-            if track.audio_input.is_some() {
-                pending_input_reconnects.push(idx);
-            }
-
-            // Each library finished loading above, before this track loop starts. A placement
-            // of a clip that is not there stays: it is drawn as a stub (`collab::resolve`).
-            // References to tracks wait below until every track exists.
-            let events_before = audit.events;
-            for mid in midi_instances {
-                let what = format!(
-                    "track {}, MIDI clip {:?}",
-                    idx + 1,
-                    self.midi_library
-                        .iter()
-                        .find(|c| c.id == mid.midi_id)
-                        .map_or("", |c| c.name.as_str())
-                );
-                let Some(placement) =
-                    placement_from_data(mid.placement, &mut warnings, &mut audit, &what)
-                else {
-                    continue;
-                };
-                let id = adopt_id(mid.id, &mut taken_ids);
-                track.midi_instances.push(MidiClipInstance {
-                    id,
-                    midi_id: mid.midi_id,
-                    placement,
-                });
-            }
-            let mut invalid_clip_fields = 0;
-            let mut invalid_stretches = 0;
-            for sd in sample_instances {
-                let what = format!(
-                    "track {}, sample {:?}",
-                    idx + 1,
-                    self.sample_library
-                        .iter()
-                        .find(|c| c.id == sd.sample_id)
-                        .map_or("", |c| c.name.as_str())
-                );
-                let Some(placement) =
-                    placement_from_data(sd.placement, &mut warnings, &mut audit, &what)
-                else {
-                    continue;
-                };
-                let id = adopt_id(sd.id, &mut taken_ids);
-                let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
-                invalid_clip_fields += usize::from(invalid);
-                let (stretch, repaired) = stretch_from_data(sd.stretch);
-                invalid_stretches += usize::from(repaired);
-                track.sample_instances.push(SampleClipInstance {
-                    id,
-                    sample_id: sd.sample_id,
-                    placement,
-                    fade_in,
-                    fade_out,
-                    gain_db,
-                    stretch,
-                    plays: sd.plays,
-                });
-            }
-            if invalid_stretches > 0 {
-                warnings.push(format!(
-                    "track {}: {invalid_stretches} sample clip(s) had a stretch ratio outside \
-                     {}..={}, which was clamped or reset",
-                    idx + 1,
-                    crate::clip_mix::STRETCH_RATIO_RANGE.start(),
-                    crate::clip_mix::STRETCH_RATIO_RANGE.end(),
-                ));
-            }
-            if invalid_clip_fields > 0 {
-                warnings.push(format!(
-                    "track {}: {invalid_clip_fields} sample clip(s) had an invalid fade or gain, \
-                     which was replaced by the default",
-                    idx + 1
-                ));
-            }
-            for ad in automation_instances {
-                let what = format!(
-                    "track {}, automation clip {:?}",
-                    idx + 1,
-                    self.automation_library
-                        .iter()
-                        .find(|c| c.id == ad.clip_id)
-                        .map_or("", |c| c.name.as_str())
-                );
-                let Some(placement) =
-                    placement_from_data(ad.placement, &mut warnings, &mut audit, &what)
-                else {
-                    continue;
-                };
-                let id = adopt_id(ad.id, &mut taken_ids);
-                track.automation_instances.push(AutomationClipInstance {
-                    id,
-                    clip_id: ad.clip_id,
-                    placement,
-                });
-            }
-            if audit.events > events_before {
-                audit.tracks.push(idx);
-            }
-            self.tracks[idx].automation_targets = automation_targets
-                .into_iter()
-                .map(|saved| crate::AutomationTarget { saved, id: None })
-                .collect();
-            // An id that names no track in the file stays as stored: the resolver shows the
-            // cable as not in effect and a save writes it back (`collab::resolve`).
-            self.tracks[idx].route_targets = route_targets
-                .into_iter()
-                .map(|edge| RouteEdge {
-                    target: match edge.target {
-                        project::RouteTargetData::Master => RouteTarget::Master,
-                        project::RouteTargetData::Track { track_id } => {
-                            RouteTarget::Track(track_id)
-                        }
-                    },
-                    gain: level_from_data(
-                        edge.gain,
-                        DEFAULT_VOLUME,
-                        VOLUME_MAX,
-                        (idx + 1, "route gain"),
-                        &mut warnings,
-                    ),
-                })
-                .collect();
-            // A Reference's one cable is computed (`Track::reference_edge`) and it has no Mute
-            // or Solo button: stored ones are not read, one warning per track.
-            let track = &mut self.tracks[idx];
-            if track.kind.is_outside_mix() {
-                let dropped: Vec<&str> = [
-                    ("cables", !track.route_targets.is_empty()),
-                    ("Mute", track.muted),
-                    ("Solo", track.solo),
-                ]
-                .into_iter()
-                .filter_map(|(what, stored)| stored.then_some(what))
-                .collect();
-                if !dropped.is_empty() {
-                    warnings.push(format!(
-                        "track \"{}\": a reference track has no stored {}, dropped",
-                        track.name,
-                        dropped.join(" or ")
-                    ));
-                    track.route_targets.clear();
-                    (track.muted, track.solo) = (false, false);
-                }
-            }
-
-            if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
-                for chain in handle.effect_chains() {
-                    let (slots, off) = match chain.role() {
-                        effects::EffectRole::Audio => (&effects, effects_off),
-                        effects::EffectRole::Midi => (&midi_effects, midi_effects_off),
-                    };
-                    chain.set_enabled(!off);
-                    for effect_data in slots {
-                        let id = adopt_id(effect_data.id, &mut taken_ids);
-                        let Some(slot) = self.load_effect_onto_chain(
-                            chain,
-                            effect_data,
-                            id,
-                            &dir,
-                            &mut warnings,
-                        ) else {
-                            continue;
-                        };
-                        saved_bases
-                            .push((slot.controls.clone(), effect_data.plugin.params.clone()));
-                        if chain.role() == effects::EffectRole::Midi {
-                            if effect_data.midi_source_track_id.is_some()
-                                || effect_data.sidechain_source_track_id.is_some()
-                            {
-                                warnings.push(format!(
-                                    "MIDI effect {}: takes no sidechain or MIDI source, cleared",
-                                    effect_data.plugin.display_name
-                                ));
-                            }
-                            continue;
-                        }
-                        stray_follows +=
-                            usize::from(adopt_picks(&slot, effect_data, &mut warnings));
-                    }
-                }
-            }
-            if let Some(data) = &frozen {
-                self.load_frozen(idx, saved_id, data, &mut warnings);
-            }
-        }
-
-        if let Some(audio) = &self.audio {
-            let master_chain = audio.master_effects.clone();
-            master_chain.set_enabled(!master_effects_off);
-            for effect_data in &master_effects {
-                let id = adopt_id(effect_data.id, &mut taken_ids);
-                if let Some(slot) =
-                    self.load_effect_onto_chain(&master_chain, effect_data, id, &dir, &mut warnings)
-                {
-                    saved_bases.push((slot.controls.clone(), effect_data.plugin.params.clone()));
-                    stray_follows += usize::from(adopt_picks(&slot, effect_data, &mut warnings));
-                }
-            }
-        } else {
-            if !master_effects.is_empty() {
-                warnings.push(
-                    "No audio device: the Master's effects are kept but not loaded".to_string(),
-                );
-            }
-            self.save.unloaded_master = (master_effects, master_effects_off);
-        }
-
-        warn_stray_follows(stray_follows, &mut warnings);
-
-        for data in links {
-            let Some(mode) = crate::midi_links::LinkMode::from_id(&data.mode) else {
-                warnings.push(format!(
-                    "a controller link on '{}' CC {} names the unknown mode '{}'; link dropped",
-                    data.device, data.cc, data.mode
-                ));
-                continue;
-            };
-            // A device that isn't plugged in loads as is: `live_routes`
-            // leaves it out until the device appears. Inactive until `resolve_targets`.
-            self.links.push(crate::midi_links::ControllerLink {
-                device: crate::midi::DeviceId::new(data.device),
-                channel: data.channel.min(15),
-                cc: data.cc.min(127),
-                target: parameters::ParameterId::PluginParam(data.target.target.owner(), 0),
-                saved: data.target,
-                mode,
-                mode_overridden: data.mode_overridden,
-                redetect_after_ns: None,
-                active: false,
-            });
-        }
-        self.resolve_targets();
-        let lanes = self.resolve_automation_tracks();
-        self.mark_lane_coverage(&lanes);
-        for (controls, params) in &saved_bases {
-            crate::app_tracks::restore_adjusted_bases(controls, params);
-        }
-
-        self.warn_about_missing_ports(&mut warnings);
-
-        // A Recording track's input from a rope names this session's id for its source; one
-        // whose source is missing or no longer routes here stays stored and waits.
-        for &idx in &pending_input_reconnects {
-            let binding = self.tracks[idx].audio_input.as_mut();
-            if let Some(InputOrigin::Track { source_track_id }) = binding.map(|b| &mut b.origin) {
-                *source_track_id = track_ids
-                    .get(source_track_id)
-                    .copied()
-                    .unwrap_or(*source_track_id);
-            }
-        }
-
-        if !ignored_samplers.is_empty() {
-            let tracks: Vec<String> = ignored_samplers.iter().map(|n| n.to_string()).collect();
-            warnings.push(format!(
-                "tracks {}: the hidden Sampler saved with a Sample or Recording track is ignored; \
-                 the clip player plays its clips",
-                tracks.join(", ")
-            ));
-        }
-
-        // The hierarchy, now that every track exists. A parent that is not in the song stays
-        // stored (the track shows at the top level until it arrives; `track_hierarchy`).
-        for (idx, parent, linked) in pending_hierarchy {
-            let resolve = |saved: Option<u64>| saved.map(|id| track_ids.get(&id).copied());
-            let linked = resolve(linked);
-            let parent = parent.map(|id| (id, track_ids.get(&id).copied()));
-            if matches!(parent, Some((_, None))) {
-                warnings.push(format!(
-                    "track {}: its parent track isn't in the song; it shows at the top level until it arrives",
-                    idx + 1
-                ));
-            }
-            if linked == Some(None) {
-                warnings.push(format!(
-                    "track {}: the track it was linked to doesn't exist; now a free automation track",
-                    idx + 1
-                ));
-            }
-            let track = &mut self.tracks[idx];
-            track.parent_id = parent.map(|(saved, mapped)| mapped.unwrap_or(saved));
-            track.linked_to = linked.flatten();
-        }
-        self.resolve_hardware_ropes(&pending_ropes, &track_ids, &mut warnings);
-        // Reconnects name tracks by position: by id across the reorder.
-        let reconnect_ids: Vec<u64> = pending_input_reconnects
-            .iter()
-            .map(|&idx| self.tracks[idx].id)
-            .collect();
-        self.unlink_stale_bus_children(&mut warnings);
-        for problem in crate::track_hierarchy::repair(&mut self.tracks, |t| t.name.clone()) {
-            warnings.push(problem);
-        }
-        self.refresh_bus_children();
-        self.align_take_inputs_with_buses();
-        for problem in crate::track_layout::repair_heights(
-            &mut self.tracks,
-            &self.tracks_view.track_layout_config,
-        ) {
-            warnings.push(problem);
-        }
-        self.debug_check_hierarchy();
-        self.stage_routes();
-        use crate::collab::resolve::{Reference, Why};
-        // Unresolved cables and picks stay stored; one line says so (the Mixer says why).
-        let waiting = self
-            .routing_view()
-            .resolved()
-            .unresolved
-            .iter()
-            // A MIDI pick behind a cut cable is that cable again: counted once. Placements
-            // are counted below, once the tempo row is in.
-            .filter(|u| {
-                !matches!(
-                    (u.what, u.why),
-                    (
-                        Reference::Parent
-                            | Reference::ClipPlacement(_)
-                            | Reference::AutomationTarget { .. },
-                        _,
-                    ) | (Reference::MidiSource { .. }, Why::NotAllowed(_))
-                )
-            })
-            .count();
-        if waiting > 0 {
-            warnings.push(format!(
-                "{waiting} cable(s) or source pick(s) are not in effect; the Mixer shows why."
-            ));
-        }
-        if let Some(audio) = &self.audio {
-            let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
-            audio.set_track_order(&handles);
-        }
-
-        for id in reconnect_ids {
-            if let Some(idx) = self.tracks.iter().position(|t| t.id == id) {
-                self.reconnect_track_input(idx);
-            }
-        }
-
+        use crate::collab::resolve::Reference;
+        self.open_pieces(
+            &dir,
+            tracks,
+            (master_effects, master_effects_off),
+            links,
+            &mut warnings,
+            &mut audit,
+            &mut taken_ids,
+        );
         self.load_tempo_row(tempo_row, &mut taken_ids, &mut warnings, &mut audit);
         self.drop_misplaced_automation(&mut warnings);
         self.drop_overlong_placements(&mut warnings, &mut audit);
@@ -2350,6 +1690,237 @@ impl SlimphonicApp {
         }
         self.status.set(severity, Some(message));
         Ok(())
+    }
+
+    /// The tracks and the Master chain of a song being opened, through the installer an undo
+    /// uses: every piece becomes a snapshot entry (`snap_build`; nothing loads), the snapshot
+    /// goes onto the cleared session, then the open's own repairs run on what is there.
+    #[allow(clippy::too_many_arguments)]
+    fn open_pieces(
+        &mut self,
+        dir: &Path,
+        tracks: Vec<TrackPieces>,
+        (master_effects, master_effects_off): (Vec<project::EffectSlotData>, bool),
+        links: Vec<project::ControllerLinkData>,
+        warnings: &mut LoadWarnings,
+        audit: &mut PlacementAudit,
+        taken_ids: &mut std::collections::HashSet<u64>,
+    ) {
+        let mut cx = snap_build::SnapCx {
+            dir,
+            meter: self.time_sig(),
+            midi: &self.midi_library,
+            samples: &self.sample_library,
+            automation: &self.automation_library,
+            warnings,
+            audit,
+            taken_ids,
+            track_ids: Default::default(),
+            frozen: Vec::new(),
+            ignored_samplers: Vec::new(),
+            state_paths: Vec::new(),
+            stray_follows: 0,
+        };
+        let mut snaps: Vec<_> = (tracks.into_iter().enumerate())
+            .map(|(idx, pieces)| snap_build::track_snap(&mut cx, idx, pieces))
+            .collect();
+        snap_build::settle_references(&mut snaps, &cx.track_ids, cx.warnings);
+        let master = (self.audio.is_some()).then(|| {
+            let role = effects::EffectRole::Audio;
+            snap_build::chain_snap(&mut cx, role, &master_effects, !master_effects_off)
+        });
+        let snap_build::SnapCx {
+            frozen,
+            ignored_samplers,
+            state_paths,
+            stray_follows,
+            ..
+        } = cx;
+        if master.is_none() {
+            if !master_effects.is_empty() {
+                warnings.push("No audio device: the Master's effects are kept but not loaded");
+            }
+            self.save.unloaded_master = (master_effects, master_effects_off);
+        }
+        warn_stray_follows(stray_follows, warnings);
+
+        let libraries = (
+            std::mem::take(&mut self.midi_library),
+            std::mem::take(&mut self.sample_library),
+            std::mem::take(&mut self.automation_library),
+        );
+        // The cleared session already holds the song's own values; the snapshot adds the rest.
+        let mut snapshot = self.snapshot_tracks();
+        let mut outgoing = self.snapshot_tracks();
+        (
+            snapshot.midi_library,
+            snapshot.sample_library,
+            snapshot.automation_library,
+        ) = libraries;
+        snapshot.tracks = snaps;
+        if let Some(chain) = master {
+            (snapshot.master_effects, snapshot.master_effects_on) = (chain.slots, chain.on);
+        }
+        for data in links {
+            let Some(mode) = crate::midi_links::LinkMode::from_id(&data.mode) else {
+                warnings.push(format!(
+                    "a controller link on '{}' CC {} names the unknown mode '{}'; link dropped",
+                    data.device, data.cc, data.mode
+                ));
+                continue;
+            };
+            // A device that isn't plugged in loads as is: `live_routes`
+            // leaves it out until the device appears. Inactive until `resolve_targets`.
+            snapshot.links.push(crate::midi_links::ControllerLink {
+                device: crate::midi::DeviceId::new(data.device),
+                channel: data.channel.min(15),
+                cc: data.cc.min(127),
+                target: parameters::ParameterId::PluginParam(data.target.target.owner(), 0),
+                saved: data.target,
+                mode,
+                mode_overridden: data.mode_overridden,
+                redetect_after_ns: None,
+                active: false,
+            });
+        }
+        let how = crate::app_tracks::LoadHow {
+            values_over_state: true,
+            hold_in_safe_mode: true,
+        };
+        let (rest, problems) = self.install_snapshot(snapshot, &mut outgoing, how);
+        self.warn_install_problems(problems, warnings);
+        // A plugin loaded from the project keeps the state file it came with, so a Model write
+        // before the first Full one still names it.
+        for (owner, source, path) in state_paths {
+            self.save.autosave.state_paths.insert(owner, (source, path));
+        }
+        for (idx, saved_id, data) in frozen {
+            self.load_frozen(idx, saved_id, &data, warnings);
+        }
+        if !ignored_samplers.is_empty() {
+            let tracks: Vec<String> = ignored_samplers.iter().map(|n| n.to_string()).collect();
+            warnings.push(format!(
+                "tracks {}: the hidden Sampler saved with a Sample or Recording track is ignored; \
+                 the clip player plays its clips",
+                tracks.join(", ")
+            ));
+        }
+
+        // The hierarchy, now that every track exists.
+        self.drop_foreign_inputs(warnings);
+        self.unlink_stale_bus_children(warnings);
+        for problem in crate::track_hierarchy::repair(&mut self.tracks, |t| t.name.clone()) {
+            warnings.push(problem);
+        }
+        self.refresh_bus_children();
+        self.align_take_inputs_with_buses();
+        for problem in crate::track_layout::repair_heights(
+            &mut self.tracks,
+            &self.tracks_view.track_layout_config,
+        ) {
+            warnings.push(problem);
+        }
+        self.finish_restore(rest);
+        let lanes = self.resolve_automation_tracks();
+        self.mark_lane_coverage(&lanes);
+        self.warn_about_missing_ports(warnings);
+        use crate::collab::resolve::{Reference, Why};
+        // Unresolved cables and picks stay stored; one line says so (the Mixer says why).
+        let waiting = self
+            .routing_view()
+            .resolved()
+            .unresolved
+            .iter()
+            // A MIDI pick behind a cut cable is that cable again: counted once. Placements
+            // are counted with the tempo row in.
+            .filter(|u| {
+                !matches!(
+                    (u.what, u.why),
+                    (
+                        Reference::Parent
+                            | Reference::ClipPlacement(_)
+                            | Reference::AutomationTarget { .. },
+                        _,
+                    ) | (Reference::MidiSource { .. }, Why::NotAllowed(_))
+                )
+            })
+            .count();
+        if waiting > 0 {
+            warnings.push(format!(
+                "{waiting} cable(s) or source pick(s) are not in effect; the Mixer shows why."
+            ));
+        }
+    }
+
+    /// An open's load warnings for what the install could not do as saved.
+    fn warn_install_problems(
+        &mut self,
+        problems: Vec<InstallProblem>,
+        warnings: &mut LoadWarnings,
+    ) {
+        let ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
+        let number = |id: u64| ids.iter().position(|&t| t == id).map_or(0, |i| i + 1);
+        for problem in problems {
+            match problem {
+                InstallProblem::StateRefused {
+                    instrument: Some(track),
+                    name,
+                } => warnings.push(format!(
+                    "track {}: {name} refused its saved state; loaded its saved parameter values",
+                    number(track)
+                )),
+                InstallProblem::StateRefused {
+                    instrument: None,
+                    name,
+                } => warnings.push(format!(
+                    "effect {name}: refused its saved state; loaded its saved parameter values"
+                )),
+                InstallProblem::Missing {
+                    instrument,
+                    name,
+                    reason,
+                    ..
+                } => {
+                    let what = match instrument {
+                        Some(track) => format!("track {}: {name}", number(track)),
+                        None => format!("effect {name}"),
+                    };
+                    let said = reason.describe();
+                    warnings.push(format!("{what} is missing ({said}); kept in its slot"));
+                }
+                InstallProblem::Sample {
+                    track,
+                    path,
+                    warnings: sample,
+                } => {
+                    let prefix = format!("track {}: {}", number(track), path.display());
+                    warnings.extend_from(sample, &prefix);
+                }
+                InstallProblem::DrumPads { track, pads } => {
+                    for (pad, path) in pads {
+                        let why = if Path::new(&path).exists() {
+                            "couldn't be loaded"
+                        } else {
+                            "not found"
+                        };
+                        warnings.push(format!(
+                            "track {}: Drum Kit pad {} sample {why}, pad left empty: {path}",
+                            number(track),
+                            pad + 1
+                        ));
+                    }
+                }
+                InstallProblem::NoGroovebox { track } => {
+                    if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track) {
+                        track.groovebox = None;
+                        warnings.push(format!(
+                            "track \"{}\": a Groovebox pattern on a track without the Groovebox; dropped",
+                            track.name
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     /// The tempo row's placements and height. A placement of a knob clip is dropped with a
@@ -3442,27 +3013,14 @@ impl SlimphonicApp {
     /// A Drum Kit's pad samples live only in its `clap.state`, so a pad
     /// whose file is gone loads empty with nothing in the song to
     /// check; the plugin reports which state paths it couldn't load.
-    fn report_unloaded_drum_pads(&self, idx: usize, warnings: &mut LoadWarnings) {
-        let unloaded = self
-            .tracks
+    pub(crate) fn unloaded_drum_pads(&self, idx: usize) -> Vec<(u32, String)> {
+        self.tracks
             .get(idx)
             .and_then(|t| {
                 t.track
                     .with_clap_main_thread(|main| main.unloaded_drum_pads())
             })
-            .unwrap_or_default();
-        for (pad, path) in unloaded {
-            let why = if Path::new(&path).exists() {
-                "couldn't be loaded"
-            } else {
-                "not found"
-            };
-            warnings.push(format!(
-                "track {}: Drum Kit pad {} sample {why}, pad left empty: {path}",
-                idx + 1,
-                pad + 1
-            ));
-        }
+            .unwrap_or_default()
     }
 }
 

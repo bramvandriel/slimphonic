@@ -3,20 +3,20 @@
 //! instrument-editor GUI lifecycle.
 
 use crate::app_state::new_id;
-use crate::app_state::{EditorFocus, StateOwner};
+use crate::app_state::EditorFocus;
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use crate::editor_window::EditorWindow;
-use crate::missing_plugin::{MissingPlugin, MissingReason};
+use crate::missing_plugin::MissingPlugin;
 use crate::names::make_unique_name;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::PieceName;
 use crate::{
-    audio, clap_host, effects, parameters, project, AnyPluginInfo, InstrumentHandle,
-    InstrumentKind, InstrumentSlot, RouteTarget, SlimphonicApp, Track, TrackKind,
+    audio, clap_host, effects, parameters, AnyPluginInfo, InstrumentHandle, InstrumentKind,
+    InstrumentSlot, RouteTarget, SlimphonicApp, Track, TrackKind,
 };
 #[cfg(test)]
 mod editor_policy_tests;
@@ -100,23 +100,6 @@ fn apply_saved_params(controls: &[effects::EffectControl], params: &[(String, f3
     for (name, value) in params {
         if let Some(control) = controls.iter().find(|c| c.has_name(name)) {
             control.value.set(*value);
-        }
-    }
-}
-
-/// After a project load, a control an Add or Multiply lane covers goes back to its saved
-/// value: the plugin's state blob may hold a heard sample, and the saved parameter values
-/// are the bases (`ParamMirror::resync` keeps the host value for such a control, but the
-/// lanes were not known yet when the state loaded).
-pub(crate) fn restore_adjusted_bases(
-    controls: &[effects::EffectControl],
-    params: &[(String, f32)],
-) {
-    for (name, value) in params {
-        if let Some(control) = controls.iter().find(|c| c.has_name(name)) {
-            if control.heard.lanes() & crate::atomic_value::LANE_ADJUST != 0 {
-                control.value.set(*value);
-            }
         }
     }
 }
@@ -246,6 +229,34 @@ fn holds_kept_plugin(
 pub(crate) struct LoadHow {
     pub values_over_state: bool,
     pub hold_in_safe_mode: bool,
+}
+
+/// Said when an effect chain is at its maximum.
+pub(crate) fn chain_full_text() -> String {
+    format!("Effect chain is full (max {}).", effects::MAX_CHAIN_LEN)
+}
+
+/// What loading an effect slot came to, when it is more than a clean load.
+pub(crate) fn effect_problem(
+    name: &str,
+    load: Result<bool, String>,
+    slot: &effects::EffectSlot,
+) -> Option<crate::app_undo::InstallProblem> {
+    use crate::app_undo::InstallProblem;
+    let name = name.to_string();
+    match (load, &slot.missing) {
+        (Ok(true), _) => Some(InstallProblem::StateRefused {
+            instrument: None,
+            name,
+        }),
+        (Err(error), Some(missing)) => Some(InstallProblem::Missing {
+            instrument: None,
+            name,
+            error,
+            reason: missing.reason.clone(),
+        }),
+        _ => None,
+    }
 }
 
 /// The workers that ask for real-time: the mixer's need, and at least one
@@ -1440,10 +1451,7 @@ impl SlimphonicApp {
     pub(crate) fn refuse_full_chain(&mut self, chain: &effects::EffectChain) -> bool {
         let full = chain.snapshot().len() >= effects::MAX_CHAIN_LEN;
         if full {
-            self.status.warn(format!(
-                "Effect chain is full (max {}).",
-                effects::MAX_CHAIN_LEN
-            ));
+            self.status.warn(chain_full_text());
         }
         full
     }
@@ -1763,18 +1771,8 @@ impl SlimphonicApp {
         how: LoadHow,
     ) -> Arc<effects::EffectSlot> {
         let (slot, load) = self.load_restored_effect(chain, restored, how);
-        let name = &restored.display_name;
-        match (load, &slot.missing) {
-            (Ok(true), _) => self.warn_state_refused(name),
-            // A deliberate hold, said as the open says it.
-            (Err(_), Some(m)) if matches!(m.reason, MissingReason::SafeMode) => {
-                self.status.warn(format!(
-                    "{name} is missing ({}); kept in its slot",
-                    m.reason.describe()
-                ))
-            }
-            (Err(e), _) => self.status.error(format!("Failed to load {name}: {e}")),
-            (Ok(false), _) => {}
+        if let Some(problem) = effect_problem(&restored.display_name, load, &slot) {
+            self.say_install_problem(problem);
         }
         slot
     }
@@ -1833,93 +1831,6 @@ impl SlimphonicApp {
             }
         } else {
             self.status.warn("Select a track or Master first.");
-        }
-    }
-
-    /// Reconstructs one saved effect slot through `load_restored_effect`, as an undo does,
-    /// after the chain-length guard. A missing plugin is a load warning and a placeholder in
-    /// its place, not a failed project load. `project_dir` resolves the slot's own `state_path`, if any; a saved
-    /// state the plugin refuses is one of the load's `warnings`. The slot takes `id`, its saved one.
-    pub(crate) fn load_effect_onto_chain(
-        &mut self,
-        chain: &effects::EffectChain,
-        data: &project::EffectSlotData,
-        id: u64,
-        project_dir: &Path,
-        warnings: &mut crate::load_safety::LoadWarnings,
-    ) -> Option<Arc<effects::EffectSlot>> {
-        let plugin = &data.plugin;
-        let source = crate::app_project_io::source_from_data(&plugin.source);
-        let saved_state = crate::app_project_io::read_saved_state(
-            project_dir,
-            &source,
-            plugin.state_path.as_deref(),
-            &format!("effect {}", plugin.display_name),
-            warnings,
-        );
-        // A state path that was refused or unread is not kept for a Model autosave.
-        let had_state = saved_state.is_some();
-        if self.refuse_full_chain(chain) {
-            return None;
-        }
-        // No source until the project load links one: saved params or a state could say
-        // otherwise, leaving a plugin that follows the choice (the Compressor) detecting a
-        // silent sidechain.
-        let restored = crate::app_undo::RestoredEffect {
-            id,
-            source: source.clone(),
-            display_name: plugin.display_name.clone(),
-            bypassed: data.bypassed,
-            sidechain_source: None,
-            midi_source: None,
-            follows: None,
-            params: plugin.params.clone(),
-            state: saved_state,
-            state_path: plugin.state_path.clone(),
-            missing: None,
-        };
-        let (slot, load) = self.load_restored_effect(
-            chain,
-            &restored,
-            LoadHow {
-                values_over_state: true,
-                hold_in_safe_mode: true,
-            },
-        );
-        // A placeholder is kept in its place, so the project saves it back and the
-        // automation and links aimed at it find it.
-        chain.edit(|slots| slots.push(slot.clone()));
-        match (&load, &slot.missing) {
-            (Ok(true), _) => warnings.push(format!(
-                "effect {}: refused its saved state; loaded its saved parameter values",
-                plugin.display_name
-            )),
-            (Err(_), Some(m)) => warnings.push(format!(
-                "effect {} is missing ({}); kept in its slot",
-                plugin.display_name,
-                m.reason.describe()
-            )),
-            _ => {}
-        }
-        if had_state {
-            self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
-        }
-        Some(slot)
-    }
-
-    /// A plugin loaded from the project keeps the state file it came with, so a Model write
-    /// before the first Full one still names it.
-    pub(crate) fn remember_loaded_state_path(
-        &mut self,
-        owner: StateOwner,
-        source: &PluginSource,
-        plugin: &project::PluginData,
-    ) {
-        if let Some(path) = &plugin.state_path {
-            self.save
-                .autosave
-                .state_paths
-                .insert(owner, (source.clone(), path.clone()));
         }
     }
 

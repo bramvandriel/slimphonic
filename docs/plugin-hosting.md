@@ -327,12 +327,13 @@ sees an ordinary sidechain pick.
 ## Missing plugins
 
 A plugin that is not found or fails to start is kept, not dropped
-(`missing_plugin.rs`). Created on a project load (`load_effect_onto_chain`,
-the instrument branch of `open_project`) and an undo or redo restore
-(`restore_effect_slot`, the pending loads in `install_snapshot`); an effect is loaded by
-the one `load_restored_effect` in both (safe mode, one-core plugins; an open writes the saved
-values over the state, an undo only without a usable state; each says its result its own way:
-load warnings, a Status line); a user's own pick
+(`missing_plugin.rs`). Created on a project load and an undo or redo restore by the one
+`install_snapshot` (an open builds its snapshot from the pieces, `app_project_io/snap_build.rs`;
+the pending loads and `restore_chain` are there); an effect is loaded by the one
+`load_restored_effect` in both (safe mode, one-core plugins; the `LoadHow` the caller gives:
+an open writes the saved values over the state, an undo only without a usable state). What
+failed comes back as `InstallProblem`s: an open writes them as load warnings
+(`warn_install_problems`), an undo, redo or Retry as a Status line (`say_install_problem`); a user's own pick
 or a "Reload plugin" that fails still just says so. An instrument is
 `InstrumentSlot::Missing { plugin, sample_path }` (silent; `handle()` is `None`,
 so a site that means "a plugin is here" matches it explicitly); an effect is an

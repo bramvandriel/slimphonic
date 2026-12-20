@@ -1828,48 +1828,21 @@ impl SlimphonicApp {
         }
     }
 
-    /// After a load: each Input Bus's saved rope and measured-for ids become this session's. A
-    /// rope stays stored and the resolver decides whether it is in effect: a Bus that is missing
-    /// waits, a second rope from one Output Bus (v1 is one to one) and one that would close a
-    /// loop are out of effect with their reason in the Mixer.
-    pub(crate) fn resolve_hardware_ropes(
-        &mut self,
-        saved: &[(usize, Option<u64>, Option<u64>)],
-        track_ids: &std::collections::HashMap<u64, u64>,
-        warnings: &mut crate::load_safety::LoadWarnings,
-    ) {
-        // D19 and D3 on a loaded file: ropes into an Input Bus other than the hardware one, and
-        // a chain on an Output Bus, are dropped with a line.
+    /// D19 on a loaded file, after the ropes' ids are settled: cables into an Input Bus other
+    /// than the hardware rope are dropped with a line. A rope stays stored and the resolver
+    /// decides whether it is in effect: a Bus that is missing waits, a second rope from one
+    /// Output Bus (v1 is one to one) and one that would close a loop are out of effect with
+    /// their reason in the Mixer. (A chain on an Output Bus is dropped before it loads,
+    /// `snap_build`.)
+    pub(crate) fn drop_foreign_inputs(&mut self, warnings: &mut crate::load_safety::LoadWarnings) {
         for idx in 0..self.tracks.len() {
-            let (id, name) = (self.tracks[idx].id, self.tracks[idx].name.clone());
             if self.tracks[idx].is_input_bus() {
+                let (id, name) = (self.tracks[idx].id, self.tracks[idx].name.clone());
                 let cut = self.clear_foreign_inputs(id).len();
                 if cut > 0 {
                     warnings.push(foreign_inputs_text(cut, &name));
                 }
             }
-            if self.tracks[idx].sends_to_hardware()
-                && !self.tracks[idx].track.effects.snapshot().is_empty()
-            {
-                let removed = self.tracks[idx].track.effects.edit(std::mem::take);
-                for slot in &removed {
-                    slot.close_editor();
-                }
-                drop(removed);
-                warnings.push(format!(
-                    "Bus \"{name}\": {OUTPUT_BUS_TAKES_NO_EFFECTS}, its effects were dropped"
-                ));
-            }
-        }
-        for &(idx, returns_from, measured_for) in saved {
-            self.tracks[idx].latency_measured_for =
-                measured_for.map(|id| track_ids.get(&id).copied().unwrap_or(id));
-            let Some(saved_from) = returns_from else {
-                continue;
-            };
-            // A missing Bus keeps its saved id: it may arrive, and it reads "waiting".
-            let from = track_ids.get(&saved_from).copied().unwrap_or(saved_from);
-            self.tracks[idx].returns_from = Some(from);
         }
     }
 

@@ -538,25 +538,26 @@ fn an_open_and_an_undo_load_the_same_effect_slot() {
             // A kept plugin's track is on the caller before the slot is published.
             assert_eq!(track.process_on_caller(), expected.is_some(), "{case}");
 
-            let rig = test_tmp::TestDir::new("same_effect_slot");
-            rig.file("gate.state", state.unwrap().encode());
-            let data = crate::project::EffectSlotData {
-                id: Some(slot.id),
-                plugin: crate::project::PluginData {
-                    source: crate::app_project_io::source_to_data(&source),
-                    display_name: "Gate".into(),
-                    params,
-                    state_path: Some("gate.state".into()),
-                },
+            // What an open hands the installer: the saved values and state, `LoadHow` both on.
+            let restored = crate::app_undo::RestoredEffect {
+                id: slot.id,
+                source,
+                display_name: "Gate".into(),
                 bypassed: true,
-                sidechain_source_track_id: None,
-                midi_source_track_id: None,
-                follows_reference: None,
+                sidechain_source: None,
+                midi_source: None,
+                follows: None,
+                params,
+                state,
+                state_path: None,
+                missing: None,
             };
-            let mut warnings = crate::load_safety::LoadWarnings::default();
-            let opened = app
-                .load_effect_onto_chain(&other.effects, &data, slot.id, rig.path(), &mut warnings)
-                .unwrap();
+            let how = crate::app_tracks::LoadHow {
+                values_over_state: true,
+                hold_in_safe_mode: true,
+            };
+            let (opened, load) = app.load_restored_effect(&other.effects, &restored, how);
+            let problem = crate::app_tracks::effect_problem("Gate", load, &opened);
 
             let seen = |s: &EffectSlot| {
                 let threshold = s.controls.iter().find(|c| c.has_name("Threshold"));
@@ -576,12 +577,11 @@ fn an_open_and_an_undo_load_the_same_effect_slot() {
                 expected.map(|v| if refused { v } else { -20.0 }),
                 "{case}"
             );
-            let refusals = warnings
-                .into_list()
-                .iter()
-                .filter(|w| w.contains("refused"))
-                .count();
-            assert_eq!(refusals, usize::from(refused), "{case}");
+            let refusal = matches!(
+                problem,
+                Some(crate::app_undo::InstallProblem::StateRefused { .. })
+            );
+            assert_eq!(refusal, refused, "{case}");
             app.graceful_shutdown_plugins();
         });
     }

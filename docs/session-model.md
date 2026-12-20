@@ -126,6 +126,7 @@ Paths are relative to `src/`.
 | `app_project_io/bus_hardware_tests.rs` | Test-only: a Bus's hardware through the project file: the round trip, a vanished port, hardware on a non-Bus. |
 | `app_project_io/package.rs` | Save as package: the pack step after a user's save of a Package home (serial, `song_files` plus `package.json`, temp and rename), and Save As into a `<name>.slimphonic` file. |
 | `app_project_io/piece_build.rs` | The pieces of a save built from the session alone: `build_all_pieces` is the one whole-song build the save and the piece watch share (a look passes its `.mid` cache and gets the steady build); no file written, no plugin asked; the plugin walk and the state-path lookup they share. |
+| `app_project_io/snap_build.rs` | The open's half of the pieces: a track's three pieces (`track_snap`) and an effect chain (`chain_snap`) become the snapshot entries `install_snapshot` installs, with ids, remaps (`settle_references`), clamps and kind rules said once as load warnings; no plugin loaded, no session touched. An arrival of one track builds its entry the same way. |
 | `app_project_io/pieces_io.rs` | Save's half of the piece format: every piece through `SaveWriter::write_if_changed` (an unchanged piece is not rewritten), tombstones for the tracks and clips that are gone. |
 | `app_project_io/pieces_io_tests.rs` | Test-only: a song as pieces: saved and reopened equal, a change rewrites only its own piece, tombstones, half-arrived tracks, an old `project.json` refused, Save As's new id, versions. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
@@ -2182,6 +2183,10 @@ like the project's own, and a file whose bytes are unchanged is not rewritten
 of every piece file and live clip `.mid` it found (`Pieces::read`) and `apply_project` installs
 them, so the first save after an open writes only what would differ (a repaired value, a recovered
 take, a deleted file, an edit); a read that does not end in `apply_project` installs nothing.
+`apply_project` builds the tracks and the Master chain through the one installer an undo uses:
+`snap_build` turns the pieces into a snapshot (nothing loads), `install_snapshot` builds the
+session, `warn_install_problems` words what failed, then the open's own repairs and
+`finish_restore` run. An open drops a Groovebox pattern whose plugin did not load, an undo keeps it.
 
 ### The project home
 
