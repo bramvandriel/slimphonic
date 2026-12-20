@@ -226,8 +226,13 @@ impl SlimphonicApp {
                 slot.set_bypassed(restored.bypassed);
                 slot
             }
-            None => match self.rebuild_effect_slot(&restored, to.role()) {
-                Ok(slot) => slot,
+            None => match self.rebuild_effect_slot(&restored, to.role(), false) {
+                Ok((slot, refused)) => {
+                    if refused {
+                        self.warn_state_refused(&restored.display_name);
+                    }
+                    slot
+                }
                 Err(e) => {
                     self.status
                         .error(format!("Failed to load {}: {e}", restored.display_name));

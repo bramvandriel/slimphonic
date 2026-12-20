@@ -451,7 +451,7 @@ pub(crate) fn source_from_data(data: &project::PluginSourceData) -> PluginSource
 }
 
 /// `source_from_data`'s inverse, for a save.
-fn source_to_data(source: &PluginSource) -> project::PluginSourceData {
+pub(crate) fn source_to_data(source: &PluginSource) -> project::PluginSourceData {
     match source {
         PluginSource::Ladspa { path, index } => project::PluginSourceData::Ladspa {
             plugin_path: path.display().to_string(),

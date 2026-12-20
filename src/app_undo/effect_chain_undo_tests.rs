@@ -481,3 +481,105 @@ fn undo_restores_the_chosen_pick() {
         app.graceful_shutdown_plugins();
     });
 }
+
+/// An open and an undo of a removal build the same slot (`load_restored_effect`): the saved
+/// values over the state, a placeholder for a plugin that is gone or held back by safe mode.
+#[test]
+fn an_open_and_an_undo_load_the_same_effect_slot() {
+    use crate::plugin_source::SavedPluginState;
+    // (case, plugin gone, safe mode, state refused, saved Threshold; the state holds -20)
+    let cases = [
+        ("works", false, false, false, -20.0),
+        ("values differ from state", false, false, false, -30.0),
+        ("refused state", false, false, true, -30.0),
+        ("missing plugin", true, false, false, -20.0),
+        ("safe mode", false, true, false, -20.0),
+    ];
+    for (case, gone, safe_mode, refused, saved) in cases {
+        let expected = (!gone && !safe_mode).then_some(saved);
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, idx) = app_with_bus();
+            let (track_id, track) = (app.tracks[idx].id, app.tracks[idx].track.clone());
+            let other = app.add_track(InstrumentKind::Bus);
+            let other = app.tracks[other].track.clone();
+            app.add_effect_to_chain(&track.effects, &gate());
+            let slot = track.effects.snapshot()[0].clone();
+            control(&slot, "Threshold").value.set(-20.0);
+            slot.toggle_bypass_by_user();
+            app.remove_effect(EffectChainId::Track(track_id), slot.id);
+            let entry = app
+                .undo
+                .undo_stack
+                .last_mut()
+                .unwrap()
+                .chain_mut(EffectChainId::Track(track_id))
+                .unwrap()
+                .iter_mut()
+                .find(|e| e.id == slot.id)
+                .unwrap();
+            if gone {
+                entry.source = crate::plugin_source::PluginSource::clap(
+                    std::path::Path::new("/nonexistent/Gate.clap"),
+                    "gone.gate",
+                );
+            }
+            let removed = entry.removed.as_mut().unwrap();
+            if refused {
+                removed.state = Some(SavedPluginState::Clap(b"not a gate state".to_vec()));
+            }
+            removed.params = vec![("Threshold".into(), saved)];
+            let (params, state) = (removed.params.clone(), removed.state.clone());
+            let source = entry.source.clone();
+            app.save.safe_mode = safe_mode;
+
+            app.undo();
+            let undone = track.effects.snapshot()[0].clone();
+
+            let rig = test_tmp::TestDir::new("same_effect_slot");
+            rig.file("gate.state", state.unwrap().encode());
+            let data = crate::project::EffectSlotData {
+                id: Some(slot.id),
+                plugin: crate::project::PluginData {
+                    source: crate::app_project_io::source_to_data(&source),
+                    display_name: "Gate".into(),
+                    params,
+                    state_path: Some("gate.state".into()),
+                },
+                bypassed: true,
+                sidechain_source_track_id: None,
+                midi_source_track_id: None,
+                follows_reference: None,
+            };
+            let mut warnings = crate::load_safety::LoadWarnings::default();
+            let opened = app
+                .load_effect_onto_chain(&other.effects, &data, slot.id, rig.path(), &mut warnings)
+                .unwrap();
+
+            let seen = |s: &EffectSlot| {
+                let threshold = s.controls.iter().find(|c| c.has_name("Threshold"));
+                (
+                    s.id,
+                    s.is_bypassed(),
+                    s.missing.as_ref().map(|m| m.reason.describe()),
+                    threshold.map(|c| c.value.get()),
+                )
+            };
+            // An open writes the saved values over the state, an undo only when it is refused.
+            let (u, o) = (seen(&undone), seen(&opened));
+            assert_eq!((u.0, u.1, &u.2), (o.0, o.1, &o.2), "{case}");
+            assert_eq!(o.3, expected, "{case}");
+            assert_eq!(
+                u.3,
+                expected.map(|v| if refused { v } else { -20.0 }),
+                "{case}"
+            );
+            let refusals = warnings
+                .into_list()
+                .iter()
+                .filter(|w| w.contains("refused"))
+                .count();
+            assert_eq!(refusals, usize::from(refused), "{case}");
+            app.graceful_shutdown_plugins();
+        });
+    }
+}

@@ -425,7 +425,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   checkpoint and the project file (`project::GrooveboxData`, validated into `LoadWarnings`);
   `apply_groovebox_edit` folds a drag into one undo step; removing the last row also empties its
   pad, the plugin state stashed on that checkpoint (a kept instrument loads a stashed state back
-  on undo, `restore_snapshot`); once a frame the rows grow to the highest pad with a sample or
+  on undo, `restore_snapshot`: `install_snapshot` then `finish_restore`); once a frame the rows grow to the highest pad with a sample or
   name (`grow_groovebox_rows_to_filled_pads`). The window's Ctrl+Z takes the newest of its knob
   and step edits (`UndoLanes`).
 - `app_groovebox_play.rs` — Groovebox Play (`GrooveboxPlay`, D1a/D3a/O1a): plain Space in the
@@ -700,7 +700,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   has its whole state and param values stashed on the checkpoint
   (`stash_outgoing_effect`; a deleted track's slots too), and a slot
   coming back is rebuilt under the same `EffectSlot::id`
-  (`rebuild_effect_slot`, `EffectSlot::reuse_id`) with that state, its
+  (`load_restored_effect`, the loader an open uses too; `EffectSlot::reuse_id`) with that
+  state, the saved parameter values over it, its
   bypass (applied after the state), sidechain source and MIDI source; the Automation
   tracks' targets on it come back with the snapshot's targets, so
   editor windows, placements and targets find it. The loop range is part of a

@@ -245,6 +245,22 @@ enum EffectLoadFailure {
     Failed(String),
 }
 
+/// What a caller of `load_restored_effect` wants: the open says both; an undo only values
+/// without a usable state; a user's Retry neither.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LoadHow {
+    pub values_over_state: bool,
+    pub hold_in_safe_mode: bool,
+}
+
+/// What `load_restored_effect` met besides success.
+pub(crate) enum EffectLoad {
+    Loaded,
+    StateRefused,
+    /// A placeholder was made; why the plugin did not load.
+    Failed(String),
+}
+
 /// The workers that ask for real-time: the mixer's need, and at least one
 /// while a loaded plugin has a pool of its own (Threads Off included), so
 /// its `exec` tasks never wait on a normal-priority thread.
@@ -1415,7 +1431,7 @@ impl SlimphonicApp {
         at: Option<usize>,
     ) -> Option<(Arc<effects::EffectSlot>, bool)> {
         let display_name = source.shown_name(display_name);
-        match self.try_load_effect(chain, source, display_name, saved_state, at, None) {
+        match self.try_load_effect(chain, source, display_name, saved_state, at) {
             Ok(loaded) => Some(loaded),
             Err(EffectLoadFailure::ChainFull) => None,
             Err(EffectLoadFailure::Failed(e)) => {
@@ -1435,7 +1451,6 @@ impl SlimphonicApp {
         display_name: &str,
         saved_state: Option<&SavedPluginState>,
         at: Option<usize>,
-        id: Option<u64>,
     ) -> Result<(Arc<effects::EffectSlot>, bool), EffectLoadFailure> {
         let display_name = source.shown_name(display_name);
         if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
@@ -1445,12 +1460,9 @@ impl SlimphonicApp {
             ));
             return Err(EffectLoadFailure::ChainFull);
         }
-        let (mut slot, state_refused) = self
+        let (slot, state_refused) = self
             .instantiate_effect_slot(source, display_name, saved_state, chain.role())
             .map_err(EffectLoadFailure::Failed)?;
-        if let Some(id) = id {
-            effects::EffectSlot::reuse_id(&mut slot, id);
-        }
         if let Some(track) = self.track_of_chain(chain) {
             Self::keep_for_incoming(&track.track, source, &self.web_catalog.prefs);
         }
@@ -1563,8 +1575,13 @@ impl SlimphonicApp {
             self.any_gui_destroyed_at = Some(self.ui_time);
         }
         old.close_editor();
-        let new = match self.rebuild_effect_slot(&restored, chain.role()) {
-            Ok(new) => new,
+        let new = match self.rebuild_effect_slot(&restored, chain.role(), false) {
+            Ok((new, refused)) => {
+                if refused {
+                    self.warn_state_refused(&restored.display_name);
+                }
+                new
+            }
             Err(e) => {
                 // The old instance stays; its editor comes back as it was.
                 self.status
@@ -1679,68 +1696,106 @@ impl SlimphonicApp {
     /// Brings back an effect slot an undo or redo restores: the same
     /// plugin under the same `EffectSlot::id` (so automation targets,
     /// editor windows and their placements find it), with its whole saved
-    /// state (else its saved parameter values), bypass and sidechain
-    /// source. Why, if the plugin no longer loads.
+    /// state (else its saved parameter values; `values_over_state` writes them over it too),
+    /// bypass and sources; whether the plugin refused the state, or why it does not load.
     pub(crate) fn rebuild_effect_slot(
         &mut self,
         restored: &crate::app_undo::RestoredEffect,
         role: effects::EffectRole,
-    ) -> Result<Arc<effects::EffectSlot>, String> {
-        let state = restored.state.as_ref();
-        let (mut slot, state_refused) =
-            self.instantiate_effect_slot(&restored.source, &restored.display_name, state, role)?;
-        effects::EffectSlot::reuse_id(&mut slot, restored.id);
-        if state.is_none() || state_refused {
+        values_over_state: bool,
+    ) -> Result<(Arc<effects::EffectSlot>, bool), String> {
+        let (mut slot, state_refused) = self.instantiate_effect_slot(
+            &restored.source,
+            &restored.display_name,
+            restored.state.as_ref(),
+            role,
+        )?;
+        // A crashed sandboxed plugin's values are newer than its last good state: an undo
+        // leaves them out when the state loads.
+        if values_over_state || restored.state.is_none() || state_refused {
             apply_saved_params(&slot.controls, &restored.params);
         }
-        if state_refused {
-            self.status.warn(format!(
-                "{} refused its saved state; loaded its saved parameter values.",
-                restored.display_name
-            ));
-        }
-        // After the state, which may hold the plugin's own bypass param:
-        // both were saved together, so they agree.
-        slot.set_bypassed(restored.bypassed);
         // Captured params may say "follow the sidechain"; the publish sets it when a source
         // comes into effect.
         slot.follow_sidechain(false);
-        slot.set_source(effects::SlotInput::Sidechain, restored.sidechain_source);
-        slot.set_source(effects::SlotInput::Midi, restored.midi_source);
-        slot.set_follows_reference(restored.follows);
-        Ok(slot)
+        // After the state, which may hold the plugin's own bypass param:
+        // both were saved together, so they agree.
+        Self::carry_over_slot_settings(&mut slot, restored);
+        Ok((slot, state_refused))
     }
 
-    /// `rebuild_effect_slot` for an undo or redo, which must not lose the
-    /// slot: a plugin that no longer loads comes back as a placeholder.
-    pub(crate) fn restore_effect_slot(
+    /// The one loader of a saved effect slot, for an open and an undo: always a slot (a
+    /// placeholder if the plugin does not load or `how` holds it back in safe mode) and what
+    /// happened, for the caller to say.
+    pub(crate) fn load_restored_effect(
         &mut self,
-        restored: crate::app_undo::RestoredEffect,
-        role: effects::EffectRole,
-    ) -> Arc<effects::EffectSlot> {
+        chain: &effects::EffectChain,
+        restored: &crate::app_undo::RestoredEffect,
+        how: LoadHow,
+    ) -> (Arc<effects::EffectSlot>, EffectLoad) {
         if let Some(missing) = restored.missing.clone() {
             let mut slot = Self::missing_effect_slot(missing);
-            Self::carry_over_slot_settings(&mut slot, &restored);
-            return slot;
+            Self::carry_over_slot_settings(&mut slot, restored);
+            return (slot, EffectLoad::Loaded);
         }
-        match self.rebuild_effect_slot(&restored, role) {
-            Ok(slot) => slot,
+        let attempt = if how.hold_in_safe_mode && self.save.safe_mode {
+            self.save.safe_mode_kept += 1;
+            Err(crate::missing_plugin::SAFE_MODE_ERROR.to_string())
+        } else {
+            self.rebuild_effect_slot(restored, chain.role(), how.values_over_state)
+        };
+        match attempt {
+            Ok((slot, refused)) => {
+                let (source, prefs) = (&restored.source, &self.web_catalog.prefs);
+                if let Some(track) = self.track_of_chain(chain) {
+                    Self::keep_for_incoming(&track.track, source, prefs);
+                }
+                let load = if refused {
+                    EffectLoad::StateRefused
+                } else {
+                    EffectLoad::Loaded
+                };
+                (slot, load)
+            }
             Err(e) => {
-                self.status
-                    .error(format!("Failed to load {}: {e}", restored.display_name));
-                let mut slot = Self::missing_effect_slot(Arc::new(MissingPlugin::failed(
+                let missing = MissingPlugin::failed(
                     &restored.source,
-                    &restored.display_name,
+                    restored.source.shown_name(&restored.display_name),
                     crate::app_undo::RemovedEffect {
                         params: restored.params.clone(),
                         state: restored.state.clone(),
                     },
-                    e,
-                )));
-                Self::carry_over_slot_settings(&mut slot, &restored);
-                slot
+                    e.clone(),
+                );
+                let mut slot = Self::missing_effect_slot(Arc::new(missing));
+                Self::carry_over_slot_settings(&mut slot, restored);
+                (slot, EffectLoad::Failed(e))
             }
         }
+    }
+
+    /// `load_restored_effect` for an undo, redo or Retry: a Status line says what happened.
+    pub(crate) fn restore_effect_slot(
+        &mut self,
+        chain: &effects::EffectChain,
+        restored: &crate::app_undo::RestoredEffect,
+        how: LoadHow,
+    ) -> Arc<effects::EffectSlot> {
+        let (slot, load) = self.load_restored_effect(chain, restored, how);
+        match load {
+            EffectLoad::Loaded => {}
+            EffectLoad::StateRefused => self.warn_state_refused(&restored.display_name),
+            EffectLoad::Failed(e) => self
+                .status
+                .error(format!("Failed to load {}: {e}", restored.display_name)),
+        }
+        slot
+    }
+
+    pub(crate) fn warn_state_refused(&mut self, name: &str) {
+        self.status.warn(format!(
+            "{name} refused its saved state; loaded its saved parameter values."
+        ));
     }
 
     /// `restored`'s id, bypass and sidechain and MIDI sources on a new slot.
@@ -1818,63 +1873,53 @@ impl SlimphonicApp {
         );
         // A state path that was refused or unread is not kept for a Model autosave.
         let had_state = saved_state.is_some();
-        let attempt = if self.save.safe_mode {
-            self.save.safe_mode_kept += 1;
-            Err(EffectLoadFailure::Failed(
-                crate::missing_plugin::SAFE_MODE_ERROR.to_string(),
-            ))
-        } else {
-            self.try_load_effect(
-                chain,
-                &source,
-                &plugin.display_name,
-                saved_state.as_ref(),
-                None,
-                Some(id),
-            )
+        if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
+            self.status.warn(format!(
+                "Effect chain is full (max {}).",
+                effects::MAX_CHAIN_LEN
+            ));
+            return None;
+        }
+        // No source until the project load links one: saved params or a state could say
+        // otherwise, leaving a plugin that follows the choice (the Compressor) detecting a
+        // silent sidechain.
+        let restored = crate::app_undo::RestoredEffect {
+            id,
+            source: source.clone(),
+            display_name: plugin.display_name.clone(),
+            bypassed: data.bypassed,
+            sidechain_source: None,
+            midi_source: None,
+            follows: None,
+            params: plugin.params.clone(),
+            state: saved_state,
+            missing: None,
         };
-        let (slot, state_refused) = match attempt {
-            Ok(loaded) => loaded,
-            Err(EffectLoadFailure::ChainFull) => return None,
-            Err(EffectLoadFailure::Failed(e)) => {
-                // Kept in its place, so the project saves it back and the
-                // automation and links aimed at it find it.
-                let missing = MissingPlugin::failed(
-                    &source,
-                    source.shown_name(&plugin.display_name),
-                    crate::app_undo::RemovedEffect {
-                        params: plugin.params.clone(),
-                        state: saved_state,
-                    },
-                    e,
-                );
-                warnings.push(format!(
-                    "effect {} is missing ({}); kept in its slot",
-                    plugin.display_name,
-                    missing.reason.describe()
-                ));
-                let mut slot = Self::missing_effect_slot(Arc::new(missing));
-                effects::EffectSlot::reuse_id(&mut slot, id);
-                slot.set_bypassed(data.bypassed);
-                chain.edit(|slots| slots.push(slot.clone()));
-                if had_state {
-                    self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
-                }
-                return Some(slot);
-            }
-        };
-        apply_saved_params(&slot.controls, &plugin.params);
-        if state_refused {
-            warnings.push(format!(
+        let (slot, load) = self.load_restored_effect(
+            chain,
+            &restored,
+            LoadHow {
+                values_over_state: true,
+                hold_in_safe_mode: true,
+            },
+        );
+        // A placeholder is kept in its place, so the project saves it back and the
+        // automation and links aimed at it find it.
+        chain.edit(|slots| slots.push(slot.clone()));
+        match load {
+            EffectLoad::Loaded => {}
+            EffectLoad::StateRefused => warnings.push(format!(
                 "effect {}: refused its saved state; loaded its saved parameter values",
                 plugin.display_name
-            ));
+            )),
+            EffectLoad::Failed(_) => warnings.push(format!(
+                "effect {} is missing ({}); kept in its slot",
+                plugin.display_name,
+                slot.missing
+                    .as_ref()
+                    .map_or_else(String::new, |m| m.reason.describe())
+            )),
         }
-        slot.set_bypassed(data.bypassed);
-        // No source until the project load links one: saved params or a
-        // state could say otherwise, leaving a plugin that follows the
-        // choice (the Compressor) detecting a silent sidechain.
-        slot.follow_sidechain(false);
         if had_state {
             self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
         }

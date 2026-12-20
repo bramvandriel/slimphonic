@@ -318,6 +318,12 @@ pub(crate) struct RemovedEffect {
     pub state: Option<SavedPluginState>,
 }
 
+/// What `install_snapshot` leaves for `finish_restore`.
+pub(crate) struct RestoreRest {
+    selection: crate::Selection,
+    input_reconnects: Vec<usize>,
+}
+
 /// A slot to bring back (`SlimphonicApp::rebuild_effect_slot`).
 pub(crate) struct RestoredEffect {
     pub id: u64,
@@ -945,7 +951,13 @@ impl SlimphonicApp {
                     slot.set_follows_reference(entry.follows);
                     slots.push(slot.clone());
                 }
-                None => slots.push(self.restore_effect_slot(entry.into_restored(), chain.role())),
+                None => {
+                    let how = crate::app_tracks::LoadHow {
+                        hold_in_safe_mode: true,
+                        ..Default::default()
+                    };
+                    slots.push(self.restore_effect_slot(chain, &entry.into_restored(), how))
+                }
             }
         }
         let unchanged =
@@ -1164,8 +1176,19 @@ impl SlimphonicApp {
     /// state isn't a parameter, reopened the last one's editor and was
     /// slow. Plugins replaced or removed here leave their whole state on
     /// `outgoing` (the entry for the other stack), so the reverse step
-    /// restores them fully.
+    /// restores them fully. Two halves, so an open can repair the hierarchy between them.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
+        let later = self.install_snapshot(snapshot, outgoing);
+        self.finish_restore(later);
+    }
+
+    /// The first half of `restore_snapshot`: the song values, tracks, plugins, chains and
+    /// libraries. What `finish_restore` still needs comes back.
+    pub(crate) fn install_snapshot(
+        &mut self,
+        snapshot: AppSnapshot,
+        outgoing: &mut AppSnapshot,
+    ) -> RestoreRest {
         self.restore_params(&snapshot.params, outgoing);
         self.song_loop.range = snapshot.loop_range;
         self.sections.restore(snapshot.sections);
@@ -1416,22 +1439,8 @@ impl SlimphonicApp {
             );
         }
 
-        // Targets and links come back by identity: they drive again where their plugin did.
-        self.resolve_targets();
-        // Same list, same order as building every track afresh would give,
-        // published together with the restored routes.
-        self.stage_routes();
-        self.refresh_frozen_audio();
+        // Before the libraries are replaced: it reads the old sample library.
         self.prune_decoded_caches(Some(&*outgoing));
-        if let Some(engine) = &self.audio {
-            let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
-            engine.set_track_order(&handles);
-        }
-        self.selection = snapshot.selection;
-        let ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
-        self.selection.retain(|id| ids.contains(&id));
-        self.renames.track_rename.finish();
-
         let mut midi_library = snapshot.midi_library;
         keep_histories_of_unchanged(
             &mut self.midi_library,
@@ -1459,8 +1468,31 @@ impl SlimphonicApp {
         );
         self.automation_library = automation_library;
         (self.tempo_row.instances, self.tempo_row.height) = snapshot.tempo_row;
+        RestoreRest {
+            selection: snapshot.selection,
+            input_reconnects: pending_input_reconnects,
+        }
+    }
 
-        for idx in pending_input_reconnects {
+    /// The second half of `restore_snapshot`: targets, routes, frozen audio, the track order,
+    /// the selection, mutes, the hierarchy check and the input reconnects.
+    pub(crate) fn finish_restore(&mut self, rest: RestoreRest) {
+        // Targets and links come back by identity: they drive again where their plugin did.
+        self.resolve_targets();
+        // Same list, same order as building every track afresh would give,
+        // published together with the restored routes.
+        self.stage_routes();
+        self.refresh_frozen_audio();
+        if let Some(engine) = &self.audio {
+            let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
+            engine.set_track_order(&handles);
+        }
+        self.selection = rest.selection;
+        let ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
+        self.selection.retain(|id| ids.contains(&id));
+        self.renames.track_rename.finish();
+
+        for idx in rest.input_reconnects {
             self.reconnect_track_input(idx);
         }
 
