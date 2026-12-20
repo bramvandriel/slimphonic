@@ -14,6 +14,8 @@
 //! result, and a NaN or infinite sample decodes as silence (counted), so
 //! it can't latch every recursive filter and level follower downstream.
 
+mod fmt_trim;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -88,8 +90,7 @@ impl AudioFileDecoder {
         use symphonia::core::meta::MetadataOptions;
         use symphonia::core::probe::Hint;
 
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let mss = MediaSourceStream::new(fmt_trim::open(path)?, Default::default());
 
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {

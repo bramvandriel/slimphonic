@@ -17,6 +17,7 @@ name = "audio_decode"
 version = "0.1.0"
 dependencies = [
  "symphonia",
+ "wav_meta",
 ]
 
 [[package]]
@@ -459,6 +460,10 @@ version = "0.1.0"
 dependencies = [
  "waveshaping",
 ]
+
+[[package]]
+name = "wav_meta"
+version = "0.1.0"
 
 [[package]]
 name = "waveshaping"

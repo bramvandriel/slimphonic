@@ -94,6 +94,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `decode_mono_or_stereo` (keeps mono mono; the Sampler's and Drum Kit's
   sample loads), with the foreign-input rules written once: a truncated
   tail keeps what decoded, a bad packet is skipped, no audio is an error.
+  `fmt_trim` shows a PCM WAV whose `fmt ` chunk is longer than 16 bytes (other than the
+  18 and 40 `symphonia` accepts) as one with 16, through a seekable view of the file (found
+  by `wav_meta::riff::chunks`; nothing buffered, the file untouched).
   `AUDIO_EXTENSIONS` lists what it decodes, each backed by a `symphonia` feature in its
   `Cargo.toml`; the app's `FileKind::Audio` is this list, so a format added here shows up in
   the Browser, the pickers and the drops at once.

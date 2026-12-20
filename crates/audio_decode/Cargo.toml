@@ -9,6 +9,7 @@ publish = false
 # The formats beyond symphonia's defaults; every user (the app, the
 # Sampler, the Drum Kit) decodes the same set.
 symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
+wav_meta = { path = "../wav_meta" }
 
 [dev-dependencies]
 wav_writer = { path = "../wav_writer" }
