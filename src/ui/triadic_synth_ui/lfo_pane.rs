@@ -106,6 +106,37 @@ pub(super) fn left_column(
     (heard, pane)
 }
 
+/// Whether Osc `o`'s row (target `label`, signed `depth`) can move anything: the knob it moves
+/// has room in the depth's direction, and a Mod amt route has a type, a Detune or Width row a
+/// stack of 2 voices or more. Pan and Fine have no limit to meet. The row's light and its line.
+pub(super) fn row_moves(c: &[effects::EffectControl], o: usize, label: &str, depth: f32) -> bool {
+    let value = |name: String| find(c, &name).map(|k| k.value.get());
+    let osc = o + 1;
+    let (knob, active) = match label {
+        "Chaos" => (Some(format!("Osc {osc} Freedom")), true),
+        "Level" => (Some(format!("Osc {osc} Level")), true),
+        "Mod amt" => {
+            let route = format!("Mod Osc {osc} -> Osc {}", osc + 1);
+            let typed = value(format!("{route} Type")).is_some_and(|t| t != 0.0);
+            (Some(format!("{route} Amount")), typed)
+        }
+        "Detune" | "Width" => {
+            let voices = value(format!("Osc {osc} Unison Voices")).is_some_and(|v| v >= 2.0);
+            (Some(format!("Osc {osc} Unison {label}")), voices)
+        }
+        _ => (None, true),
+    };
+    let room = knob.and_then(|name| find(c, &name)).is_none_or(|k| {
+        let (v, edge) = if depth > 0.0 {
+            (k.value.get(), k.max())
+        } else {
+            (k.min(), k.value.get())
+        };
+        v < edge
+    });
+    depth != 0.0 && active && room
+}
+
 /// The target dropdown's width: its widest entry, the plugin panels'
 /// padding and the arrow.
 fn target_dropdown_width(ui: &egui::Ui) -> f32 {
@@ -311,7 +342,7 @@ fn target_row(
     let targets = row_targets(o);
     let entries = (target.max().round() as usize + 1).min(targets.len());
     let current = (target.value.get().round().max(0.0) as usize).min(entries - 1);
-    let heard = current != 0 && depth.value.get() != 0.0;
+    let heard = current != 0 && row_moves(c, o, targets[current].0, depth.value.get());
     let label = row_label_width(ui);
     let dropdown_width = target_dropdown_width(ui);
     let gap = ((width - label - dropdown_width - KnobSize::M.px()) / 2.0).max(0.0);

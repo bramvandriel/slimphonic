@@ -1327,6 +1327,106 @@ fn each_target_row_centres_its_name_dropdown_and_knob_on_one_line() {
     }
 }
 
+/// A target row lights (and gets its line) only when something can move: the depth is not 0 and
+/// the knob has room in its direction, a Mod amt route has a type, a Detune or Width row has a
+/// stack of 2 voices or more.
+#[test]
+fn a_target_row_lights_only_when_something_can_move() {
+    let h = Harness::new();
+    // (the row's Osc, its target, params set first, depth, lit)
+    type Case = (
+        usize,
+        &'static str,
+        &'static [(&'static str, f32)],
+        f32,
+        bool,
+    );
+    let table: [Case; 17] = [
+        (0, "Level", &[("Osc 1 Level", 1.0)], 50.0, false),
+        (0, "Level", &[("Osc 1 Level", 1.0)], -50.0, true),
+        (0, "Level", &[("Osc 1 Level", 0.5)], 50.0, true),
+        (0, "Level", &[("Osc 1 Level", 0.5)], 0.0, false),
+        (0, "Chaos", &[("Osc 1 Freedom", 0.0)], -50.0, false),
+        (0, "Chaos", &[("Osc 1 Freedom", 0.0)], 50.0, true),
+        (
+            0,
+            "Mod amt",
+            &[("Mod Osc 1 -> Osc 2 Type", 0.0)],
+            50.0,
+            false,
+        ),
+        (
+            0,
+            "Mod amt",
+            &[("Mod Osc 1 -> Osc 2 Type", 1.0)],
+            50.0,
+            true,
+        ),
+        (0, "Pan", &[], -50.0, true),
+        (0, "Fine", &[], 0.0, false),
+        (
+            2,
+            "Width",
+            &[("Osc 3 Unison Voices", 3.0), ("Osc 3 Unison Width", 100.0)],
+            50.0,
+            false,
+        ),
+        (
+            2,
+            "Width",
+            &[("Osc 3 Unison Voices", 3.0), ("Osc 3 Unison Width", 100.0)],
+            -50.0,
+            true,
+        ),
+        (
+            2,
+            "Width",
+            &[("Osc 3 Unison Voices", 1.0), ("Osc 3 Unison Width", 50.0)],
+            50.0,
+            false,
+        ),
+        (
+            2,
+            "Width",
+            &[("Osc 3 Unison Voices", 3.0), ("Osc 3 Unison Width", 50.0)],
+            50.0,
+            true,
+        ),
+        (
+            2,
+            "Detune",
+            &[("Osc 3 Unison Voices", 1.0), ("Osc 3 Unison Detune", 10.0)],
+            50.0,
+            false,
+        ),
+        (
+            2,
+            "Detune",
+            &[("Osc 3 Unison Voices", 2.0), ("Osc 3 Unison Detune", 10.0)],
+            50.0,
+            true,
+        ),
+        (
+            2,
+            "Detune",
+            &[("Osc 3 Unison Voices", 2.0), ("Osc 3 Unison Detune", 0.0)],
+            -50.0,
+            false,
+        ),
+    ];
+    for (o, label, set, depth, lit) in table {
+        for (name, value) in set {
+            parameters::apply_user_edit(h.control(name), *value);
+        }
+        assert_eq!(
+            super::lfo_pane::row_moves(&h.handle.controls, o, label, depth),
+            lit,
+            "Osc {} {label} at depth {depth} after {set:?}",
+            o + 1
+        );
+    }
+}
+
 /// The Filter pane's LFO row is titled "Filter LFO", as the plugin names
 /// the module of its params (the Generic tab's heading).
 #[test]
