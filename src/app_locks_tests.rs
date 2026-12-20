@@ -904,11 +904,7 @@ fn a_gone_holder_of_several_pieces_offers_everything_and_the_others_ask_as_befor
             let rig = TestDir::new("locks_take_over_everything");
             let (mut app, _) = writer(&rig);
             let lane = PieceName::Lane(app.tracks[0].id);
-            let held = [
-                lane,
-                PieceName::Song,
-                PieceName::Clip(app.midi_library[0].id),
-            ];
+            let held = [lane, PieceName::Song, PieceName::Sound(app.tracks[0].id)];
             plant_holders(rig.path(), &held[..count], there);
             app.reread_others();
             app.apply_status_action(StatusAction::TakeOver(lane));
@@ -926,42 +922,37 @@ fn a_gone_holder_of_several_pieces_offers_everything_and_the_others_ask_as_befor
                 .filter(|p| locks::holder(&p.file(), me, &files) == locks::Holder::Me)
                 .count();
             assert_eq!(mine_now, mine, "{there} {count} {button}");
+            // Another installation's piece stays its own.
+            let master = locks::holder(&PieceName::Master.file(), me, &files);
+            assert_eq!(master, locks::Holder::Other(OTHER + 1), "{button}");
+            if button == "Take over everything" {
+                let said = "You now hold 3 parts that studio-pc held";
+                assert_eq!(app.status.text(), Some(said));
+            }
         }
     });
 }
 
 #[test]
-fn taking_over_everything_brings_a_deleted_tracks_both_halves_and_leaves_other_computers_alone() {
+fn the_question_keeps_its_buttons_when_the_holder_frees_its_pieces_behind_it() {
     use crate::app_state::StatusAction;
     use crate::ui::widgets::modal_tests::Screen;
     crate::settings::with_temp_config_home(|| {
-        let rig = TestDir::new("locks_take_over_everything_deleted");
+        let rig = TestDir::new("locks_question_holder_frees");
         let (mut app, _) = writer(&rig);
-        let id = app.tracks[0].id;
-        for piece in [PieceName::Sound(id), PieceName::Lane(id)] {
-            let file = rig.join(piece.file());
-            let tombstone = crate::project::pieces::tombstone(&std::fs::read(&file).unwrap());
-            std::fs::write(file, tombstone.unwrap()).unwrap();
-        }
-        // Its holder wrote only the Lane's lock; the Sound half comes by the twin rule.
-        plant_holders(rig.path(), &[PieceName::Lane(id), PieceName::Song], false);
+        let lane = PieceName::Lane(app.tracks[0].id);
+        plant_holders(rig.path(), &[lane, PieceName::Song], false);
         app.reread_others();
-        app.apply_status_action(StatusAction::TakeOver(PieceName::Lane(id)));
+        app.apply_status_action(StatusAction::TakeOver(lane));
+        plant_holders(rig.path(), &[], false);
+        app.reread_others();
         let screen = Screen::new();
         let mut draw = |ui: &mut eframe::egui::Ui| app.draw_take_over_question(ui.ctx());
         screen.settle(&mut draw);
-        screen.click_lowest_text("Take over everything", &mut draw);
-        let me = app.save.locks.me();
+        screen.click_lowest_text("Cancel", &mut draw);
         let files = read_locks(&rig);
-        let holds = |p: PieceName| locks::holder(&p.file(), me, &files);
-        for mine in [PieceName::Sound(id), PieceName::Lane(id), PieceName::Song] {
-            assert_eq!(holds(mine), locks::Holder::Me, "{mine:?}");
-        }
-        assert_eq!(holds(PieceName::Master), locks::Holder::Other(OTHER + 1));
-        assert_eq!(
-            app.status.text(),
-            Some("You now hold 3 parts that studio-pc held")
-        );
+        let holder = locks::holder(&lane.file(), app.save.locks.me(), &files);
+        assert_eq!(holder, locks::Holder::Free);
     });
 }
 

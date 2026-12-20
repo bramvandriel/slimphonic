@@ -11,6 +11,8 @@ use crate::{app_inputs, app_routing, ui};
 pub(crate) struct TakeOverQuestion {
     pub(crate) piece: crate::project::pieces::PieceName,
     pub(crate) all: Vec<crate::project::pieces::PieceName>,
+    /// The question's text, made with `all` so the buttons and the answer never disagree with it.
+    pub(crate) message: String,
 }
 
 pub(crate) struct Dialogs {

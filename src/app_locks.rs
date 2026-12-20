@@ -194,32 +194,18 @@ impl SlimphonicApp {
     /// The question "Take over…" on a Status line asks (`Dialogs::take_over_question`): one
     /// confirmation, from whoever holds the piece (another installation of mine too).
     pub(crate) fn draw_take_over_question(&mut self, ctx: &egui::Context) {
-        let Some(TakeOverQuestion { piece, all }) = self.dialogs.take_over_question.clone() else {
+        let Some(TakeOverQuestion {
+            piece,
+            all,
+            message,
+        }) = self.dialogs.take_over_question.clone()
+        else {
             return;
         };
-        let what = self.piece_label(piece);
-        let who = self.save.locks.others.get(&piece);
-        let (message, buttons): (_, &[&str]) = match who {
-            Some(who) if !all.is_empty() => (
-                format!(
-                    "{who} does not seem to have the song open any more, and still holds {} \
-                     parts of it. Take them over? {who} can then no longer change them, and \
-                     your version counts. {who}'s version is kept under File > Versions….",
-                    all.len()
-                ),
-                &["Take over everything", "Take over only this", "Cancel"],
-            ),
-            Some(who) => (
-                format!(
-                    "{who} holds {what}. Take it over? {who} can then no longer change it, and \
-                     your version counts. {who}'s version is kept under File > Versions…."
-                ),
-                &["Take over", "Cancel"],
-            ),
-            None => (
-                format!("Take over {what}? Your version counts."),
-                &["Take over", "Cancel"],
-            ),
+        let buttons: &[&str] = if all.is_empty() {
+            &["Take over", "Cancel"]
+        } else {
+            &["Take over everything", "Take over only this", "Cancel"]
         };
         let cancel = buttons.len() - 1;
         let Some(answer) = crate::ui::confirm_modal(ctx, "Take over", &message, buttons, cancel)
@@ -246,16 +232,32 @@ impl SlimphonicApp {
             if let locks::Holder::Other(id) = holder {
                 if !self.host_is_present(&dir, &files[&id].host) {
                     let held = |p: &PieceName| locks::holder(&p.file(), me, &files) == holder;
-                    let mut seen = HashSet::new();
-                    let pieces = self.song_pieces().into_iter();
-                    all = pieces.filter(|p| held(p) && seen.insert(*p)).collect();
+                    all = (self.save.locks.others.keys().copied().filter(held)).collect();
                 }
             }
         }
         if all.len() < 2 {
             all.clear();
         }
-        self.dialogs.take_over_question = Some(TakeOverQuestion { piece, all });
+        let what = self.piece_label(piece);
+        let message = match self.save.locks.others.get(&piece) {
+            Some(who) if !all.is_empty() => format!(
+                "{who} does not seem to have the song open any more, and still holds {} parts \
+                 of it, {what} among them. Take them over? {who} can then no longer change \
+                 them, and your version counts. {who}'s version is kept under File > Versions….",
+                all.len()
+            ),
+            Some(who) => format!(
+                "{who} holds {what}. Take it over? {who} can then no longer change it, and \
+                 your version counts. {who}'s version is kept under File > Versions…."
+            ),
+            None => format!("Take over {what}? Your version counts."),
+        };
+        self.dialogs.take_over_question = Some(TakeOverQuestion {
+            piece,
+            all,
+            message,
+        });
     }
 
     /// Takes `pieces` from whoever holds them, each one generation above the highest seen, in
@@ -271,13 +273,15 @@ impl SlimphonicApp {
             let bytes = std::fs::read(dir.join(p.file()));
             bytes.is_ok_and(|bytes| crate::project::pieces::is_tombstone(&bytes))
         };
-        let (mut taken, mut recording) = (Vec::new(), Vec::new());
+        let mut taken = Vec::new();
         for &piece in pieces {
             // A recording from a computer that is gone (a crash left the flag) does not hold.
             let recorder = locks::recorder(&piece.file(), me, &files);
             if let Some(host) = recorder.filter(|host| self.host_is_present(&dir, host)) {
-                recording.push((piece, host.to_string()));
-                continue;
+                self.status.warn(format!(
+                    "{host} is recording on this track: take it over when the recording stops"
+                ));
+                return;
             }
             // A track its holder deleted is two tombstones: both halves come, or the next open
             // skips the half track.
@@ -293,29 +297,16 @@ impl SlimphonicApp {
             }
         }
         let holder = self.save.locks.others.get(&pieces[0]).cloned();
-        if let Some((_, host)) = recording.first().filter(|_| taken.is_empty()) {
-            self.status.warn(format!(
-                "{host} is recording on this track: take it over when the recording stops"
-            ));
-            return;
-        }
         for p in &taken {
             locks::take_over(&mut files, me, &p.file());
         }
         if !self.store_locks(&dir, files, me, None) {
             return;
         }
-        let mut text = match (taken.as_slice(), holder) {
-            ([_], _) | (_, None) => format!("You now hold {}", self.piece_label(taken[0])),
-            (parts, Some(who)) => format!("You now hold {} parts that {who} held", parts.len()),
+        let text = match holder.filter(|_| pieces.len() > 1) {
+            Some(who) => format!("You now hold {} parts that {who} held", pieces.len()),
+            None => format!("You now hold {}", self.piece_label(pieces[0])),
         };
-        if let Some((_, host)) = recording.first() {
-            let names: Vec<_> = recording
-                .iter()
-                .map(|(p, _)| self.piece_label(*p))
-                .collect();
-            text += &format!(", except {}: {host} is recording there", names.join(", "));
-        }
         let (now, save) = (self.ui_time, &mut self.save);
         for p in &taken {
             save.locks.diverged.remove(p);
