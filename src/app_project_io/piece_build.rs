@@ -67,6 +67,14 @@ impl Held<'_> {
         }
     }
 
+    /// The state file a missing plugin could not read, for the save to name again.
+    pub(super) fn unread_state_path(&self) -> Option<String> {
+        match self {
+            Held::Missing(_, plugin) => plugin.saved.state_path.clone(),
+            _ => None,
+        }
+    }
+
     /// The plugin's record, its state file the one `paths` holds for it. A look (`steady`)
     /// leaves out the controls `is_users_value` refuses; a save writes every live value.
     fn data(&self, paths: &StatePaths, steady: Option<&AutomatedCells>) -> project::PluginData {
@@ -87,7 +95,9 @@ impl Held<'_> {
             source: source_to_data(source),
             display_name: name.to_string(),
             params,
-            state_path: state_path(paths, self.owner(), source),
+            // A missing plugin whose kept state could not be read still names its file.
+            state_path: state_path(paths, self.owner(), source)
+                .or_else(|| self.unread_state_path()),
         }
     }
 }

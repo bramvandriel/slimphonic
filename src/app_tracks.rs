@@ -1542,6 +1542,7 @@ impl SlimphonicApp {
             follows: old.follows_reference(),
             params: saved.params,
             state: saved.state,
+            state_path: saved.state_path,
             missing: None,
         };
         let editor_was_open = old.show_editor.load(Ordering::Relaxed);
@@ -1663,12 +1664,11 @@ impl SlimphonicApp {
         self.drop_links_aimed_at(|o| o == owner);
     }
 
-    /// Brings back an effect slot an undo or redo restores: the same
+    /// Builds an effect slot for a user's action (a reload, a copy, a Retry): the same
     /// plugin under the same `EffectSlot::id` (so automation targets,
     /// editor windows and their placements find it), with its whole saved
     /// state (else its saved parameter values), bypass and sources. A refused state is said
-    /// in a Status line; why, if the plugin does not load. For a user's action (a reload, a
-    /// copy, a Retry).
+    /// in a Status line; why, if the plugin does not load.
     pub(crate) fn rebuild_effect_slot(
         &mut self,
         restored: &crate::app_undo::RestoredEffect,
@@ -1744,6 +1744,7 @@ impl SlimphonicApp {
                     crate::app_undo::RemovedEffect {
                         params: restored.params.clone(),
                         state: restored.state.clone(),
+                        state_path: restored.state_path.clone(),
                     },
                     e.clone(),
                 );
@@ -1856,8 +1857,7 @@ impl SlimphonicApp {
             &format!("effect {}", plugin.display_name),
             warnings,
         );
-        // A state path that was refused or unread is not kept for a Model autosave, unless
-        // the plugin is missing: its saved state is all of it.
+        // A state path that was refused or unread is not kept for a Model autosave.
         let had_state = saved_state.is_some();
         if self.refuse_full_chain(chain) {
             return None;
@@ -1875,6 +1875,7 @@ impl SlimphonicApp {
             follows: None,
             params: plugin.params.clone(),
             state: saved_state,
+            state_path: plugin.state_path.clone(),
             missing: None,
         };
         let (slot, load) = self.load_restored_effect(
@@ -1900,7 +1901,7 @@ impl SlimphonicApp {
             )),
             _ => {}
         }
-        if had_state || load.is_err() {
+        if had_state {
             self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
         }
         Some(slot)

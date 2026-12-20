@@ -1385,6 +1385,7 @@ fn song_with_missing_plugins() -> SlimphonicApp {
             saved: crate::app_undo::RemovedEffect {
                 params: vec![("Gain".to_string(), 3.0)],
                 state: Some(crate::plugin_source::SavedPluginState::Clap(state)),
+                ..Default::default()
             },
             reason: crate::missing_plugin::MissingReason::NotFound {
                 path: PathBuf::from("/nowhere/X.clap"),

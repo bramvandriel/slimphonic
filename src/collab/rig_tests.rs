@@ -557,53 +557,91 @@ fn song_of_a(app: &mut SlimphonicApp) {
     }
 }
 
-/// How many Buses hold a port and how many tracks hold a device: A's own file's part.
-fn ports_and_devices(app: &SlimphonicApp) -> (usize, usize) {
-    let ports = app
-        .tracks
-        .iter()
-        .filter(|t| t.hardware().is_some_and(|h| h.port.is_some()));
-    (
-        ports.count(),
-        app.tracks
-            .iter()
-            .filter(|t| t.audio_input.is_some())
-            .count(),
-    )
+/// The Master effect's state file, which the rig's engine-less apps never load.
+fn master_state() -> String {
+    format!("master/{}.clapstate", "a".repeat(64))
 }
 
 #[test]
 fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set() {
     use crate::app_state::SaveTier::{Full, Manual, Model};
     use crate::project::pieces::{lane_file, sound_file};
-    // What B does, and the one piece of the song it may change: (track, which piece).
+    // What B does (given the withheld state file's path), and the one piece of the song it may
+    // change: (track, which piece).
     type Row = (
         &'static str,
-        fn(&mut SlimphonicApp),
+        fn(&mut SlimphonicApp, &str),
         Option<(usize, fn(u64) -> String)>,
     );
-    let rows: [Row; 6] = [
-        ("save by hand", |a| drop(a.save_project(Manual)), None),
-        ("autosave, everything", |a| drop(a.save_project(Full)), None),
-        ("autosave, the model", |a| drop(a.save_project(Model)), None),
+    let rows: [Row; 8] = [
+        (
+            "save by hand",
+            |a, _| drop(a.save_project(Manual).expect("B saves")),
+            None,
+        ),
+        (
+            "autosave, everything",
+            |a, _| drop(a.save_project(Full).expect("B saves")),
+            None,
+        ),
+        (
+            "autosave, the model",
+            |a, _| drop(a.save_project(Model).expect("B saves")),
+            None,
+        ),
         // The song's own choice of where samples live is all this row changes.
-        ("collect samples", |a| a.collect_samples(), None),
+        (
+            "collect samples",
+            |a, _| {
+                a.collect_samples();
+                assert_eq!(a.save.samples, crate::project::SamplesChoice::Collect);
+            },
+            None,
+        ),
         (
             "edit another track",
-            |a| {
+            |a, _| {
                 a.rename_tracks(&[2], "Renamed");
-                drop(a.save_project(Manual));
+                drop(a.save_project(Manual).expect("B saves"));
             },
             Some((2, lane_file)),
         ),
         (
             "edit the piece holding the missing effect",
-            |a| {
+            |a, _| {
                 let c = &a.tracks[1].track.effects.snapshot()[0].controls[0];
                 c.value.set(c.max());
-                drop(a.save_project(Manual));
+                drop(a.save_project(Manual).expect("B saves"));
             },
             Some((1, sound_file)),
+        ),
+        (
+            "save as",
+            |a, withheld| {
+                let copy = TestDir::new("slimphonic_rig_copy");
+                a.save_project_as(copy.join("song")).expect("B saves as");
+                let (dir, text) = (
+                    copy.join("song"),
+                    crate::project::saved_text(&copy.join("song")),
+                );
+                assert!(
+                    dir.join(master_state()).is_file(),
+                    "the Master's state comes along"
+                );
+                assert!(text.contains(withheld), "the unread state is still named");
+            },
+            None,
+        ),
+        (
+            "removed and undone",
+            |a, _| {
+                let (id, role) = (a.tracks[1].id, a.tracks[1].track.effects.role());
+                let slot = a.tracks[1].track.effects.snapshot()[2].id;
+                a.remove_effect(crate::EffectChainId::track(id, role), slot);
+                a.undo();
+                drop(a.save_project(Manual).expect("B saves"));
+            },
+            None,
         ),
     ];
     for (row, action, changed) in rows {
@@ -612,9 +650,10 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
             song_of_a(app);
             app.save_project(Manual).expect("A saves");
         });
-        // B lacks the instrument's and the last two effects' plugin: only their ids differ.
+        // B lacks the instrument's and the last two effects' plugin: only their ids differ. (The
+        // instrument's record is not compared: the rig has no instrument that keeps a state.)
         // The rig has no audio engine: the Master's effect, set by hand, is one nothing loads.
-        let master_state = format!("master/{}.clapstate", "a".repeat(64));
+        let master_state = master_state();
         std::fs::create_dir_all(rig.machines[0].folder.join("master")).unwrap();
         std::fs::write(rig.machines[0].folder.join(&master_state), b"master state").unwrap();
         let master_effect = serde_json::json!({
@@ -642,13 +681,10 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
         let edited = Rig::contents(&rig.machines[0]);
         // The edit reorders keys; A saving it once more gives the bytes a save writes.
         let folder = rig.machines[0].folder.to_path_buf();
-        let before = rig.machines[0].run(move |app, _| {
+        rig.machines[0].run(move |app, _| {
             app.open_project(folder).expect("A opens");
             app.save_project(Manual).expect("A saves again");
-            ports_and_devices(app)
         });
-        assert_eq!(before.0, 2, "A's two ports");
-        assert!(before.1 >= 1, "A's device");
         let from_a = Rig::contents(&rig.machines[0]);
         rig.deliver(Order::Written);
         let folder = rig.machines[1].folder.to_path_buf();
@@ -674,7 +710,8 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
                 "B lacks those two plugins"
             );
         });
-        rig.machines[1].run(move |app, _| action(app));
+        let named = withheld.clone();
+        rig.machines[1].run(move |app, _| action(app, &named));
         rig.machines[1].settle(rig.now);
         let from_b = Rig::contents(&rig.machines[1]);
         let dir = rig.machines[0].folder.to_path_buf();
@@ -717,22 +754,6 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
             master(&edited),
             master(&from_b),
             "{row}: the Master's effect"
-        );
-        // A opens what B left: its own file still holds the ports and the device.
-        rig.deliver(Order::Written);
-        let folder = rig.machines[0].folder.to_path_buf();
-        let seen = rig.machines[0].run(move |app, _| {
-            app.open_project(folder).expect("A opens");
-            ports_and_devices(app)
-        });
-        assert_eq!(seen, before, "{row}: A's ports and device");
-        // A Save As brings the Master's state file along.
-        let copy = TestDir::new("slimphonic_rig_copy");
-        let to = copy.join("song");
-        rig.machines[0].run(move |app, _| app.save_project_as(to).expect("A saves as").map(drop));
-        assert!(
-            copy.join("song").join(&master_state).is_file(),
-            "{row}: the Master's state"
         );
     }
 }

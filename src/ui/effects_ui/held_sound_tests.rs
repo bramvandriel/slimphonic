@@ -393,10 +393,7 @@ fn lost_plugin() -> Arc<MissingPlugin> {
     Arc::new(MissingPlugin {
         source: crate::plugin_source::PluginSource::clap(&path, "com.digital-suburban.dexed"),
         display_name: "Dexed".to_string(),
-        saved: crate::app_undo::RemovedEffect {
-            params: Vec::new(),
-            state: None,
-        },
+        saved: Default::default(),
         reason: MissingReason::NotFound { path },
     })
 }

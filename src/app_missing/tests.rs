@@ -219,6 +219,31 @@ fn retry_after_the_plugin_reappears_restores_it_with_its_state_in_one_undo_step(
 }
 
 #[test]
+fn retry_reads_a_state_file_that_arrived_after_the_open() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("retry_unread");
+        let (target, old) = (rig.effect(0), rig.slots()[0].clone());
+        // The open could not read the state: only its path is kept, and no saved values.
+        let path = rig.app.save.autosave.state_paths[&crate::app_state::StateOwner::Effect(old.id)]
+            .1
+            .clone();
+        let mut unread = (*rig.app.missing_at(target).unwrap()).clone();
+        unread.saved = crate::app_undo::RemovedEffect {
+            state_path: Some(path),
+            ..Default::default()
+        };
+        let mut slot = SlimphonicApp::missing_effect_slot(Arc::new(unread));
+        crate::effects::EffectSlot::reuse_id(&mut slot, old.id);
+        rig.app
+            .swap_effect_slot(EffectChainId::Track(rig.bus), &old, slot);
+        rig.install_libraries();
+        assert!(rig.app.retry_missing(target));
+        let value = rig.slots()[0].controls[0].value.get();
+        assert!((value - 0.3).abs() < 1e-4, "the state file's value loaded");
+    });
+}
+
+#[test]
 fn the_retry_button_loads_the_plugin_one_frame_later_behind_the_busy_cursor() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("retry_busy");
@@ -386,10 +411,7 @@ fn install_shows_only_when_the_catalogue_knows_the_plugin() {
     let missing = |id: &str| MissingPlugin {
         source: PluginSource::clap(Path::new("/nowhere/X.clap"), id),
         display_name: "X".to_string(),
-        saved: crate::app_undo::RemovedEffect {
-            params: Vec::new(),
-            state: None,
-        },
+        saved: Default::default(),
         reason: MissingReason::NotFound {
             path: PathBuf::from("/nowhere/X.clap"),
         },

@@ -393,7 +393,7 @@ fn a_missing_effect_passes_audio_through_bit_exact() {
         display_name: "X".to_string(),
         saved: crate::app_undo::RemovedEffect {
             params: vec![("Gain".to_string(), 3.0)],
-            state: None,
+            ..Default::default()
         },
         reason: crate::missing_plugin::MissingReason::NotFound {
             path: PathBuf::from("/nowhere/X.clap"),

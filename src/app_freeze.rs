@@ -3363,10 +3363,7 @@ mod tests {
         Arc::new(crate::missing_plugin::MissingPlugin {
             source: crate::plugin_source::PluginSource::clap(&path, name),
             display_name: name.to_string(),
-            saved: crate::app_undo::RemovedEffect {
-                params: Vec::new(),
-                state: None,
-            },
+            saved: Default::default(),
             reason: crate::missing_plugin::MissingReason::NotFound { path },
         })
     }

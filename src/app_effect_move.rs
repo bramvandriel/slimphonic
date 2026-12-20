@@ -213,6 +213,7 @@ impl SlimphonicApp {
             follows: original.follows_reference(),
             params: saved.params,
             state: saved.state,
+            state_path: saved.state_path,
             missing: original.missing.as_deref().cloned().map(Arc::new),
         };
         let copy = match restored.missing.clone() {

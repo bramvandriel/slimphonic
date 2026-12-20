@@ -145,10 +145,7 @@ fn the_missing_slot_and_track_name_show_the_warning_and_reason() {
         let plugin = Arc::new(crate::missing_plugin::MissingPlugin::failed(
             &source,
             "Gone",
-            crate::app_undo::RemovedEffect {
-                params: Vec::new(),
-                state: None,
-            },
+            Default::default(),
             String::new(),
         ));
         assert!(plugin

@@ -310,12 +310,14 @@ struct EffectSnap {
 }
 
 /// What brings a removed slot's plugin back as it was.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct RemovedEffect {
     /// Its parameter values, for a plugin without a state (LADSPA) or one
     /// that refuses it.
     pub params: Vec<(String, f32)>,
     pub state: Option<SavedPluginState>,
+    /// The state file a placeholder could not read, still named so the next save keeps it.
+    pub state_path: Option<String>,
 }
 
 /// What `install_snapshot` leaves for `finish_restore`.
@@ -335,6 +337,7 @@ pub(crate) struct RestoredEffect {
     pub follows: Option<bool>,
     pub params: Vec<(String, f32)>,
     pub state: Option<SavedPluginState>,
+    pub state_path: Option<String>,
     /// Set for a slot that was a placeholder: it comes back as that one.
     pub missing: Option<Arc<crate::missing_plugin::MissingPlugin>>,
 }
@@ -355,9 +358,9 @@ impl EffectSnap {
     }
 
     fn into_restored(self) -> RestoredEffect {
-        let (params, state) = match self.removed {
-            Some(removed) => (removed.params, removed.state),
-            None => (Vec::new(), None),
+        let (params, state, state_path) = match self.removed {
+            Some(removed) => (removed.params, removed.state, removed.state_path),
+            None => (Vec::new(), None, None),
         };
         RestoredEffect {
             id: self.id,
@@ -369,6 +372,7 @@ impl EffectSnap {
             follows: self.follows,
             params,
             state,
+            state_path,
             missing: self.missing,
         }
     }
@@ -871,6 +875,7 @@ impl SlimphonicApp {
                 .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                 .collect(),
             state: slot.save_state(heartbeat),
+            state_path: None,
         }
     }
 
@@ -1406,7 +1411,11 @@ impl SlimphonicApp {
                 Err(error) => {
                     self.status
                         .error(format!("Failed to load {display_name}: {error}"));
-                    let saved = RemovedEffect { params, state };
+                    let saved = RemovedEffect {
+                        params,
+                        state,
+                        state_path: None,
+                    };
                     let plugin = crate::missing_plugin::MissingPlugin::failed(
                         &source,
                         &display_name,

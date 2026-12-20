@@ -877,7 +877,7 @@ impl SlimphonicApp {
         // A failed copy fails the Save As before anything is deleted.
         let kept = match &leaving {
             Some(old) => carry_left_alone_clips(old, self.save.home.dir(), &self.loaded_clip_ids())
-                .and_then(|()| self.carry_unloaded_master_state(old)),
+                .and_then(|()| self.carry_unloaded_state(old)),
             None => Ok(()),
         };
         let result = kept.and_then(|()| {
@@ -923,17 +923,27 @@ impl SlimphonicApp {
         result
     }
 
-    /// Copies the state files of the Master's unloaded effects from `old` into the new folder
-    /// (nothing here wrote them); one that is not there is left, the record still names it.
-    fn carry_unloaded_master_state(&self, old: &Path) -> Result<(), String> {
+    /// Copies the state files of the Master's unloaded effects and of the missing plugins that
+    /// could not read theirs from `old` into the new folder (nothing here wrote them); one that
+    /// is not there is left, the record still names it.
+    fn carry_unloaded_state(&self, old: &Path) -> Result<(), String> {
         let master = self.build_master(&Default::default(), None);
-        for name in project::pieces::master_manifest(&master).into_keys() {
-            let file = Path::new(project::pieces::MASTER_FOLDER).join(name);
-            let to = self.save.home.dir().join(&file);
-            if old.join(&file).is_file() {
+        let master_folder = project::pieces::MASTER_FOLDER.to_string();
+        let master = (master.master_effects.into_iter())
+            .filter_map(|e| Some((master_folder.clone(), e.plugin.state_path?)));
+        let missing = (self.plugins_by_owner().into_iter())
+            .filter_map(|(_, folder, held)| Some((folder, held.unread_state_path()?)));
+        for (folder, path) in master.chain(missing) {
+            let file = Path::new(&path);
+            let named = file.file_name().and_then(|n| n.to_str());
+            if file.parent() == Some(Path::new(&folder))
+                && named.is_some_and(project::pieces::is_state_file_name)
+                && old.join(file).is_file()
+            {
+                let to = self.save.home.dir().join(file);
                 std::fs::create_dir_all(to.parent().unwrap_or(&to))
-                    .and_then(|()| std::fs::copy(old.join(&file), &to).map(drop))
-                    .map_err(|e| format!("{}: {e}", file.display()))?;
+                    .and_then(|()| std::fs::copy(old.join(file), &to).map(drop))
+                    .map_err(|e| format!("{path}: {e}"))?;
             }
         }
         Ok(())
@@ -1804,8 +1814,7 @@ impl SlimphonicApp {
                         .map(|p| (p, &mut sample_warnings)),
                     saved_state.as_ref(),
                 );
-                // A plugin that is not here keeps the path of a state it could not read.
-                if had_state || loaded.is_err() {
+                if had_state {
                     self.remember_loaded_state_path(owner, &source, &plugin);
                 }
                 if let (Ok(_), Some(handle)) = (&loaded, self.tracks[idx].slot.handle()) {
@@ -1833,6 +1842,7 @@ impl SlimphonicApp {
                             RemovedEffect {
                                 params: plugin.params.clone(),
                                 state: saved_state,
+                                state_path: plugin.state_path.clone(),
                             },
                             error,
                         );
@@ -2988,13 +2998,7 @@ impl SlimphonicApp {
             {
                 old.clone()
             } else {
-                (held.state(heartbeat))
-                    .and_then(|state| write_state_file(w, &folder, &state))
-                    // A missing plugin whose kept state could not be read still names its file.
-                    .or_else(|| {
-                        old.clone()
-                            .filter(|_| matches!(held, piece_build::Held::Missing(..)))
-                    })
+                (held.state(heartbeat)).and_then(|state| write_state_file(w, &folder, &state))
             };
             if path != old && crate::plugin_files::renamed_so_far() != before {
                 renamed.push(piece.file());

@@ -1038,10 +1038,7 @@ mod face_slot {
         let missing = MissingPlugin::failed(
             &compressor().source,
             "Compressor",
-            crate::app_undo::RemovedEffect {
-                params: Vec::new(),
-                state: None,
-            },
+            Default::default(),
             String::new(),
         );
         let slots = [

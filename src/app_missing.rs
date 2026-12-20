@@ -208,6 +208,17 @@ impl SlimphonicApp {
         let Some(missing) = self.missing_at(target) else {
             return false;
         };
+        // A state file that arrived since the open is read now, not replaced by the next save.
+        let mut missing = (*missing).clone();
+        if missing.saved.state.is_none() {
+            missing.saved.state = crate::app_project_io::read_saved_state(
+                self.save.home.dir(),
+                &missing.source,
+                missing.saved.state_path.as_deref(),
+                &missing.display_name,
+                &mut Default::default(),
+            );
+        }
         let source = rebind.clone().unwrap_or_else(|| missing.source.clone());
         self.push_app_undo();
         let result = match target {
@@ -321,6 +332,7 @@ impl SlimphonicApp {
             follows: old.follows_reference(),
             params: missing.saved.params.clone(),
             state: missing.saved.state.clone(),
+            state_path: missing.saved.state_path.clone(),
             missing: None,
         };
         let role = chain_id.role();
