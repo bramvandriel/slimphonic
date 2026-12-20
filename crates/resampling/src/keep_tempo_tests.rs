@@ -360,6 +360,34 @@ fn a_stretched_key_renders_the_same_bits_whatever_the_block_cuts() {
 }
 
 #[test]
+fn a_delayed_key_waits_silent_then_plays_the_undelayed_bits_whatever_the_block_cuts() {
+    const DELAY: usize = 700;
+    let source = noise(13, 40_000);
+    for pitch in [0.75, 1.0, 1.5] {
+        let plain = render_cut(
+            &mut stretched_note(pitch),
+            source.as_slice(),
+            FRAMES,
+            usize::MAX,
+            &[],
+            |_, _| {},
+        )
+        .0;
+        for cut in [usize::MAX, 53, 1, 97] {
+            let mut pool = stretched_note(pitch);
+            pool.delay_newest(60, DELAY);
+            let delayed = render_cut(&mut pool, source.as_slice(), FRAMES, cut, &[], |_, _| {}).0;
+            assert!(delayed[..DELAY].iter().all(|&v| v == 0.0), "{pitch} {cut}");
+            let same = delayed[DELAY..]
+                .iter()
+                .zip(&plain)
+                .all(|(a, b)| a.to_bits() == b.to_bits());
+            assert!(same, "pitch {pitch}, cut {cut}");
+        }
+    }
+}
+
+#[test]
 fn mid_note_tunings_and_a_slice_tune_render_the_same_bits_whatever_the_block_cuts() {
     let source = noise(12, 60_000);
     let steps = [

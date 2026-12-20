@@ -1429,7 +1429,7 @@ impl VoicePool {
 
     /// The newest voice of `note` waits `frames` output frames before it
     /// starts (SFZ's `delay`): silent, its playhead and envelope still. A
-    /// field write, real-time safe; a keys-keep-tempo voice ignores it.
+    /// field write, real-time safe.
     pub fn delay_newest(&mut self, note: u8, frames: usize) {
         if let Some(voice) = self.newest_mut(note) {
             voice.wait_frames = frames.min(u32::MAX as usize) as u32;

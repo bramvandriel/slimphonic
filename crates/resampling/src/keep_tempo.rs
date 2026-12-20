@@ -487,6 +487,9 @@ impl Voice {
         out_r: &mut [f32],
         pool: &mut KeepTempoPool,
     ) {
+        // The delay: the whole voice (stretcher feed, lead, envelope) is still until it is out.
+        let wait = self.take_wait(out_l.len().min(out_r.len()));
+        let (out_l, out_r) = (&mut out_l[wait..], &mut out_r[wait..]);
         let n = out_l.len().min(out_r.len());
         let KeepTempoPool {
             half_block,
