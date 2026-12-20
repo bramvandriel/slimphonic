@@ -88,33 +88,37 @@ fn a_lane_wears_the_tags_of_what_others_hold_on_it_the_lanes_tag_over_the_clips(
 
 #[test]
 fn a_sample_clip_another_covers_wears_its_tag_only_where_it_is_seen() {
-    let (mut app, ctx) = (
-        crate::SlimphonicApp::new(crate::fonts::context(), None, None),
-        crate::fonts::context(),
-    );
-    let track = app.add_track(InstrumentKind::Sample);
-    // The second placement lies over the end of the first.
-    let paths = [(0.0, "name_tag_under"), (1.0, "name_tag_over")].map(|(beat, name)| {
-        let path = temp_wav(name, 44100, 44100);
-        (
-            app.create_sample_instance(track, &path, beat).unwrap(),
-            path,
-        )
-    });
-    let mut seen = Vec::new();
-    for (id, _) in &paths {
-        app.save.locks.others.clear();
-        hold(&mut app, PieceName::Clip(*id), (1, "studio-pc"));
-        layout_at(&mut app, &ctx, 1200.0);
-        let out = frame(&mut app, &ctx, 1.0, egui::Modifiers::NONE, vec![]);
-        seen.push(tags_painted(&out).len());
+    let ctx = crate::fonts::context();
+    // The second placement lies over the end of the first (8 beats, about 250 px): cutting
+    // its corner off, a sliver of the first left, or crossfaded. The first wears its tag at the
+    // end of the part seen along its bottom edge when that is 60 px or more.
+    let cases = [
+        (1.0, None, [0, 1]),
+        (5.0, None, [1, 1]),
+        (5.0, Some(0.5), [1, 1]),
+    ];
+    for (over, fade_in, want) in cases {
+        let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
+        let track = app.add_track(InstrumentKind::Sample);
+        let paths = [(0.0, "name_tag_under"), (over, "name_tag_over")].map(|(beat, name)| {
+            let path = temp_wav(name, 44100, 4 * 44100);
+            (
+                app.create_sample_instance(track, &path, beat).unwrap(),
+                path,
+            )
+        });
+        app.tracks[track].sample_instances[1].fade_in.manual_secs = fade_in;
+        let mut seen = Vec::new();
+        for (id, _) in &paths {
+            app.save.locks.others.clear();
+            hold(&mut app, PieceName::Clip(*id), (1, "studio-pc"));
+            layout_at(&mut app, &ctx, 1200.0);
+            let out = frame(&mut app, &ctx, 1.0, egui::Modifiers::NONE, vec![]);
+            seen.push(tags_painted(&out).len());
+        }
+        paths
+            .iter()
+            .for_each(|(_, path)| drop(std::fs::remove_file(path)));
+        assert_eq!(seen, want, "fade in {fade_in:?}");
     }
-    paths
-        .iter()
-        .for_each(|(_, path)| drop(std::fs::remove_file(path)));
-    assert_eq!(
-        seen,
-        [0, 1],
-        "the clip underneath wears none, the one over it its tag"
-    );
 }

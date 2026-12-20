@@ -2459,8 +2459,10 @@ and becomes writable by itself when nobody is left. `main.rs` asks a repaint eve
 minimised window gets those frames is unverified). Files in `people/` not named `<16 hex>.json`
 (sync temp and conflict copies, upper case, a sign) are ignored; an unreadable one, a link included, warns once. The same folder walk reads `locks/` (`presence::id_files`).
 
-Locks (`collab/locks.rs`, `app_locks.rs`): each installation (an id kept in `settings.json`,
-`settings::collaborator_id`) writes `locks/<id as 16 hex>.json`, `{name, host, pieces: {<piece file
+Locks (`collab/locks.rs`, `app_locks.rs`): each installation (an id kept in `settings.json`
+with the hashed machine id of the computer it was made on, `settings::collaborator_id`; a
+settings folder copied to another computer gets a new id there, an unreadable machine id keeps
+the saved one) writes `locks/<id as 16 hex>.json`, `{name, host, pieces: {<piece file
 name>: {generation, state held|free}}}`. Among everybody's entries for a piece the highest
 generation decides, a tie goes to the lower id. After a look (`watch_pieces`), the writer of a
 saved song (not read-only, not a package) reads `locks/` once and takes every listed piece that is

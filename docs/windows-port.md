@@ -131,6 +131,7 @@ first day:
 | `platform/fs.rs` | `passwd_home` | none: `dirs::home_dir` already serves |
 | `platform/fs.rs` | `write_atomic` (every project file: temp beside, rename over) | `std::fs::rename` already replaces on Windows (`MoveFileExW` with replace); `Durability::Synced` uses `sync_all`, nothing to fill |
 | `platform/os.rs` | `boot_id` (`/proc/sys/kernel/random/boot_id`) | boot time from `GetTickCount64`, or leave the fixed string |
+| `platform/os.rs` | `machine_id` (`/etc/machine-id`, empty when unreadable: the saved collaborator id is then kept) | the registry's `MachineGuid` |
 | `platform/os.rs` | `login_name` (`$USER`, else `$USERNAME`) | `GetUserNameW`, or leave `%USERNAME%` |
 | the sessions folder | `settings::sessions_dir()` = `state_dir()/sessions`, one `<pid>.json` per window | nothing to fill: `state_dir()` maps to local app data |
 | `platform/signals.rs` | `install_crash_recorder` (the crash record) | `AddVectoredExceptionHandler`: exception code and address for the header, `RtlCaptureStackBackTrace` for the stack words, `EnumProcessModules` for the maps text (`crash_record.rs` parses Linux maps lines) |

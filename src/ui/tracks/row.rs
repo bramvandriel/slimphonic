@@ -656,15 +656,21 @@ fn draw_clip_tags<'a>(
         let Some(tag) = row.save.holder_tag(PieceName::Clip(id)) else {
             continue;
         };
-        let corner = seen.right_bottom() - egui::vec2(TAG_INSET, TAG_INSET);
-        let covered = sample.is_some_and(|inst| {
-            let region = super::lane_draw::lane_region(samples, inst, row.view, lane_rect);
-            !samples.on_row && region.is_some_and(|r| !r.sees(corner))
-        });
-        if !covered {
-            let align = egui::Align2::RIGHT_BOTTOM;
-            crate::ui::widgets::paint_name_tag(painter, corner, align, &tag, "");
+        let mut corner = seen.right_bottom() - egui::vec2(TAG_INSET, TAG_INSET);
+        // A partly covered sample clip: its tag ends the seen bottom edge, if one fits.
+        let region = sample
+            .filter(|_| !samples.on_row)
+            .and_then(|inst| super::lane_draw::lane_region(samples, inst, row.view, lane_rect));
+        if let Some(region) = region {
+            match region.bottom_span() {
+                Some((from, to)) if to - from >= CLIP_TAG_ROOM.x => {
+                    corner.x = to.min(seen.right()) - TAG_INSET;
+                }
+                _ => continue,
+            }
         }
+        let align = egui::Align2::RIGHT_BOTTOM;
+        crate::ui::widgets::paint_name_tag(painter, corner, align, &tag, "");
     }
 }
 

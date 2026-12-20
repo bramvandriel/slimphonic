@@ -63,6 +63,9 @@ struct SettingsFile {
     /// until the first lock is taken.
     #[serde(default)]
     collaborator_id: Option<u64>,
+    /// The computer that id counts on (`machine_stamp`).
+    #[serde(default)]
+    collaborator_machine: Option<String>,
     /// The control scheme (`controls.rs`); absent means the default.
     #[serde(default)]
     controls: Option<crate::controls::ControlsSetting>,
@@ -1482,17 +1485,38 @@ pub(crate) fn load_samples_choice() -> crate::project::SamplesChoice {
         .unwrap_or_default()
 }
 
-/// The saved installation id, if a lock was ever taken.
-pub(crate) fn load_collaborator_id() -> Option<u64> {
-    read_settings_or_default().collaborator_id
+/// The machine id hashed (systemd asks never to hand it out raw); empty when unreadable.
+fn machine_stamp() -> String {
+    match crate::platform::os::machine_id().as_str() {
+        "" => String::new(),
+        id => crate::project::pieces::sha256_hex(id.as_bytes())[..16].to_string(),
+    }
 }
 
-/// The installation id, made and kept on the first call. A damaged `settings.json` is left
-/// alone, so that app run uses a new id nobody keeps.
+/// The saved id when it counts here: the machine is unreadable, no stamp is saved, or it is ours
+/// (a settings folder copied to another computer must not share the id and its lock file).
+fn id_here(saved: Option<u64>, saved_stamp: Option<&str>, stamp: &str) -> Option<u64> {
+    saved.filter(|_| stamp.is_empty() || saved_stamp.is_none_or(|s| s == stamp))
+}
+
+/// The saved installation id, if a lock was ever taken on this computer.
+pub(crate) fn load_collaborator_id() -> Option<u64> {
+    let file = read_settings_or_default();
+    id_here(
+        file.collaborator_id,
+        file.collaborator_machine.as_deref(),
+        &machine_stamp(),
+    )
+}
+
+/// The installation id, made and kept on the first call (and again on another computer). A
+/// damaged `settings.json` is left alone, so that app run uses a new id nobody keeps.
 pub(crate) fn collaborator_id() -> u64 {
-    let new = crate::app_state::random_id();
+    let (new, stamp) = (crate::app_state::random_id(), machine_stamp());
     let _ = update(WriteKind::Automatic, |file| {
-        file.collaborator_id.get_or_insert(new);
+        let saved = (file.collaborator_id, file.collaborator_machine.as_deref());
+        file.collaborator_id = Some(id_here(saved.0, saved.1, &stamp).unwrap_or(new));
+        file.collaborator_machine = Some(stamp.clone()).filter(|s| !s.is_empty());
     });
     load_collaborator_id().unwrap_or(new)
 }
@@ -1772,6 +1796,26 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_counts_on_the_computer_it_was_stamped_on_and_where_nothing_can_be_told() {
+        // (saved stamp, this computer's stamp, whether the saved id (7) counts)
+        let cases = [
+            (Some("a"), "a", true),
+            (Some("a"), "b", false),
+            (Some("a"), "", true),
+            (None, "b", true),
+        ];
+        for (saved_stamp, stamp, counts) in cases {
+            let want = counts.then_some(7);
+            assert_eq!(
+                id_here(Some(7), saved_stamp, stamp),
+                want,
+                "{saved_stamp:?} {stamp}"
+            );
+        }
+        assert_eq!(id_here(None, Some("a"), "a"), None);
+    }
 
     #[test]
     fn a_persons_name_is_the_setting_else_the_capitalised_login_else_the_computer() {

@@ -38,6 +38,20 @@ pub(crate) fn boot_id() -> String {
     "boot".to_string()
 }
 
+/// Which computer this is; empty when it cannot be read.
+#[cfg(target_os = "linux")]
+pub(crate) fn machine_id() -> String {
+    std::fs::read_to_string("/etc/machine-id")
+        .map(|id| id.trim().to_string())
+        .unwrap_or_default()
+}
+
+// WINDOWS: the registry's `MachineGuid` (`HKLM\SOFTWARE\Microsoft\Cryptography`).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn machine_id() -> String {
+    String::new()
+}
+
 /// The computer's name, for telling another person's session on a synced folder from our own.
 #[cfg(target_os = "linux")]
 pub(crate) fn host_name() -> String {
