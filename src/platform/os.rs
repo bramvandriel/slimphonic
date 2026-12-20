@@ -57,11 +57,8 @@ pub(crate) fn host_name() -> String {
 /// The name the person logged in with, for the default name others see in a shared song.
 // WINDOWS: `GetUserNameW`, or leave this (`%USERNAME%`).
 pub(crate) fn login_name() -> Option<String> {
-    ["USER", "USERNAME", "LOGNAME"].iter().find_map(|key| {
-        std::env::var(key)
-            .ok()
-            .filter(|name| !name.trim().is_empty())
-    })
+    let name = std::env::var("USER").or_else(|_| std::env::var("USERNAME"));
+    name.ok().filter(|name| !name.trim().is_empty())
 }
 
 #[allow(dead_code)]

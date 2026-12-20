@@ -12,12 +12,12 @@ fn other(nonce: u64, host: &str, counter: u64) -> Other {
     }
 }
 
-fn open(place: &str) -> Seen {
-    Seen::Open(place.to_string())
+fn open(who: &str) -> Seen {
+    Seen::Open(format!("{who} has the song open: read-only here"))
 }
 
-fn checking(place: &str) -> Seen {
-    Seen::Checking(place.to_string())
+fn checking(who: &str) -> Seen {
+    Seen::Checking(format!("Checking whether {who} still has the song open…"))
 }
 
 fn rebooted(nonce: u64, counter: u64) -> Other {
@@ -38,7 +38,7 @@ fn the_watch_judges_a_same_computer_session_by_its_marker_and_another_by_its_cou
                 0.0,
                 vec![other(1, "me", 1)],
                 true,
-                open("in another window"),
+                Seen::Open("The song is open in another window: read-only here".into()),
             )],
         ),
         (
@@ -48,32 +48,32 @@ fn the_watch_judges_a_same_computer_session_by_its_marker_and_another_by_its_cou
         (
             "counter moves",
             vec![
-                (0.0, vec![other(1, "far", 1)], true, checking("by far")),
-                (100.0, vec![other(1, "far", 1)], true, checking("by far")),
-                (120.0, vec![other(1, "far", 2)], true, open("by far")),
-                (260.0, vec![other(1, "far", 2)], true, open("by far")),
+                (0.0, vec![other(1, "far", 1)], true, checking("far")),
+                (100.0, vec![other(1, "far", 1)], true, checking("far")),
+                (120.0, vec![other(1, "far", 2)], true, open("far")),
+                (260.0, vec![other(1, "far", 2)], true, open("far")),
                 (270.0, vec![other(1, "far", 2)], true, Seen::Alone),
             ],
         ),
         (
             "silent",
             vec![
-                (10.0, vec![other(1, "far", 5)], true, checking("by far")),
-                (159.0, vec![other(1, "far", 5)], true, checking("by far")),
+                (10.0, vec![other(1, "far", 5)], true, checking("far")),
+                (159.0, vec![other(1, "far", 5)], true, checking("far")),
                 (161.0, vec![other(1, "far", 5)], true, Seen::Alone),
             ],
         ),
         (
             "same host, another boot",
             vec![
-                (0.0, vec![rebooted(1, 1)], true, checking("by me")),
+                (0.0, vec![rebooted(1, 1)], true, checking("me")),
                 (151.0, vec![rebooted(1, 1)], true, Seen::Alone),
             ],
         ),
         (
             "file vanishes",
             vec![
-                (0.0, vec![other(1, "far", 1)], true, checking("by far")),
+                (0.0, vec![other(1, "far", 1)], true, checking("far")),
                 (5.0, vec![], true, Seen::Alone),
             ],
         ),
@@ -97,7 +97,7 @@ fn a_second_files_heartbeat_counts_while_the_first_one_reads_open() {
     (watch.host, watch.counter) = ("me".to_string(), 0);
     let files = |counter| [other(1, "far", counter), other(2, "far", counter)];
     watch.status(0.0, &files(1), |_| false);
-    assert_eq!(watch.status(100.0, &files(2), |_| false), open("by far"));
+    assert_eq!(watch.status(100.0, &files(2), |_| false), open("far"));
     assert!(!watch.is_gone(155.0, &other(2, "far", 2)));
 }
 

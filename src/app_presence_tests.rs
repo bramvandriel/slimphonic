@@ -46,9 +46,7 @@ fn a_second_window_opens_read_only_until_the_first_is_gone() {
     two_windows(|first, second, dir| {
         assert!(first.save.read_only.is_none());
         assert_eq!(people_files(dir), 1, "only the first's file");
-        assert!(second
-            .title_suffix()
-            .contains("read-only: open in another window"));
+        assert!(second.title_suffix().contains("(read-only)"));
         assert!(
             second.status.pinned().next().unwrap().1.action.is_some(),
             "Open anyway is offered"
@@ -73,7 +71,7 @@ fn read_only_refuses_every_write_until_open_anyway() {
         let refused = second
             .save_project(crate::app_state::SaveTier::Manual)
             .unwrap_err();
-        assert!(refused.starts_with("Read-only:"), "{refused}");
+        assert!(refused.contains("read-only here. Use Save As"), "{refused}");
         assert!(second.autosave_blocked());
         second.toggle_record_button();
         assert!(!second.recording, "recording is refused");
@@ -315,6 +313,8 @@ fn the_collaboration_dialog_saves_a_typed_name_into_the_setting_and_my_people_fi
         assert!(first.dialogs.person_name.is_none());
         assert_eq!(crate::settings::person_name(), before);
         first.dialogs.person_name = Some(before.clone());
+        first.save.pieces.changed = vec!["song.json".to_string()];
+        first.take_listed_pieces();
         for events in [vec![], vec![], typed(), vec![enter], vec![]] {
             frame(first, events);
         }
@@ -327,6 +327,14 @@ fn the_collaboration_dialog_saves_a_typed_name_into_the_setting_and_my_people_fi
             .unwrap()
             .unwrap();
         let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(text.contains(&format!("\"name\":\"{saved}\"")), "{text}");
+        // The held piece's lock file says the new name too.
+        let locks = std::fs::read_dir(dir.join("locks"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let text = std::fs::read_to_string(locks.path()).unwrap();
         assert!(text.contains(&format!("\"name\":\"{saved}\"")), "{text}");
     });
 }

@@ -247,12 +247,12 @@ impl SlimphonicApp {
             Some(who) if !all.is_empty() => format!(
                 "{who} does not seem to have the song open any more, and still holds {} parts \
                  of it, {what} among them. Take them over? {who} can then no longer change \
-                 them, and your version counts. {who}'s version is kept under File > Versions….",
+                 them, and your version counts. The version it replaces is kept under File > Versions….",
                 all.len()
             ),
             Some(who) => format!(
                 "{who} holds {what}. Take it over? {who} can then no longer change it, and \
-                 your version counts. {who}'s version is kept under File > Versions…."
+                 your version counts. The version it replaces is kept under File > Versions…."
             ),
             None => format!("Take over {what}? Your version counts."),
         };

@@ -1274,7 +1274,10 @@ pub(crate) const NAME_MAX_CHARS: usize = 40;
 /// A person's name as shown, wherever it came from (a hostile file included): control
 /// characters gone, trimmed, at most `NAME_MAX_CHARS` characters.
 pub(crate) fn clean_name(raw: &str) -> String {
-    let printable: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let printable: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !crate::names::is_format_char(*c))
+        .collect();
     let cut: String = printable.trim().chars().take(NAME_MAX_CHARS).collect();
     cut.trim_end().to_string()
 }
@@ -1287,11 +1290,11 @@ fn resolve_person_name(saved: Option<&str>, login: Option<&str>, host: &str) -> 
             first.to_uppercase().chain(chars).collect()
         })
     });
-    [saved.map(clean_name), capital, Some(clean_name(host))]
+    [saved.map(clean_name), capital]
         .into_iter()
         .flatten()
         .find(|name| !name.is_empty())
-        .unwrap_or_else(|| "this computer".to_string())
+        .unwrap_or_else(|| clean_name(host))
 }
 
 pub(crate) fn person_name() -> String {
@@ -1777,9 +1780,8 @@ mod tests {
             (Some(" Ann "), Some("bob"), "pc", "Ann"),
             (None, Some("bob"), "pc", "Bob"),
             (Some("  "), None, "studio-pc", "studio-pc"),
-            (Some("A\u{7}\nnn"), None, "pc", "Ann"),
+            (Some("A\u{7}\nn\u{202E}n\u{200B}"), None, "pc", "Ann"),
             (Some(long.as_str()), None, "pc", &long[..NAME_MAX_CHARS]),
-            (None, Some(""), "", "this computer"),
         ];
         for (saved, login, host, name) in cases {
             assert_eq!(resolve_person_name(saved, login, host), name, "{saved:?}");

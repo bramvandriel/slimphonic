@@ -144,26 +144,17 @@ impl SlimphonicApp {
                 self.status.unpin(READ_ONLY_NOTICE);
                 self.write_people_file();
                 self.reread_others();
-                if let Some(was) = was {
-                    self.status.info(format!(
-                        "The song is no longer open {}: you can edit",
-                        was.place()
-                    ));
+                if was.is_some() {
+                    let text = "Nobody else has the song open any more: you can edit";
+                    self.status.info(text);
                 }
             }
             seen => {
                 {
-                    let label = crate::app_session_marker::project_label(dir);
-                    let text = match &seen {
-                        Seen::Checking(place) => {
-                            format!("Checking whether {label} is still open {place}…")
-                        }
-                        _ => format!("{label} is open {}: read-only here", seen.place()),
-                    };
                     self.status.pin(
                         READ_ONLY_NOTICE,
                         Severity::Info,
-                        text,
+                        seen.text().to_string(),
                         Some(StatusAction::OpenAnyway),
                     );
                 }
@@ -208,7 +199,7 @@ impl SlimphonicApp {
             self.dialogs.person_name = Some(name);
         } else if save {
             if let Err(e) = crate::settings::save_person_name(&name) {
-                self.status.warn(e);
+                self.status.warn(format!("Could not save your name: {e}"));
             }
             self.save.presence.name = crate::settings::person_name();
             if self.save.presence.wrote_in.is_some() {
@@ -217,7 +208,7 @@ impl SlimphonicApp {
         }
     }
 
-    pub(crate) fn write_people_file(&mut self) {
+    fn write_people_file(&mut self) {
         let Some(dir) = self.save.presence.dir.clone() else {
             return;
         };
@@ -245,10 +236,8 @@ impl SlimphonicApp {
     /// The refusal of every write into the song folder while read-only.
     pub(crate) fn read_only_refusal(&self) -> Option<String> {
         self.save.read_only.as_ref().map(|seen| {
-            format!(
-                "Read-only: the song is open {}. Use Save As, or Open anyway.",
-                seen.place()
-            )
+            let sentence = seen.text().trim_end_matches('…');
+            format!("{sentence}. Use Save As, or Open anyway.")
         })
     }
 

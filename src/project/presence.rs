@@ -54,8 +54,8 @@ pub(crate) fn person_label(name: &str, host: &str, mine: &str) -> String {
     }
 }
 
-/// What the folder says about the song right now; the text is where it is open: "in another
-/// window" or "by <person>".
+/// What the folder says about the song right now; the text is the finished sentence the Status
+/// bar pins.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Seen {
     Alone,
@@ -65,10 +65,10 @@ pub(crate) enum Seen {
 }
 
 impl Seen {
-    pub(crate) fn place(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         match self {
             Self::Alone => "",
-            Self::Checking(place) | Self::Open(place) => place,
+            Self::Checking(text) | Self::Open(text) => text,
         }
     }
 }
@@ -254,7 +254,7 @@ impl Watch {
         for other in others {
             if self.is_here(other) {
                 if live(other.nonce) {
-                    open = Some("in another window".to_string());
+                    open = Some("The song is open in another window: read-only here".to_string());
                 }
                 continue;
             }
@@ -273,16 +273,16 @@ impl Watch {
             if now - at.since >= GONE_SECS {
                 continue;
             }
-            let place = format!("by {}", person_label(&other.name, &other.host, &self.name));
+            let who = person_label(&other.name, &other.host, &self.name);
             if at.moved {
-                open.get_or_insert(place);
+                open.get_or_insert(format!("{who} has the song open: read-only here"));
             } else {
-                checking = Some(place);
+                checking = Some(format!("Checking whether {who} still has the song open…"));
             }
         }
         match (open, checking) {
-            (Some(place), _) => Seen::Open(place),
-            (None, Some(place)) => Seen::Checking(place),
+            (Some(text), _) => Seen::Open(text),
+            (None, Some(text)) => Seen::Checking(text),
             (None, None) => Seen::Alone,
         }
     }
