@@ -538,7 +538,7 @@ fn mid_block_events_match_a_block_split_across_all_four_sounds() {
 }
 
 /// Sound is a parameter like the others: it is saved, and a plugin that loads the state plays
-/// the electric set, all three sets being present.
+/// the electric set, all four sets being present.
 #[test]
 fn a_project_saved_on_electric_reopens_on_electric() {
     let piano = new_piano();
@@ -703,7 +703,7 @@ fn a_pedal_press_makes_one_noise_on_each_of_the_four_sounds() {
 }
 
 /// With the pedal down on the grand and the Sound switched to the electric, the release makes
-/// one noise (three engines alive).
+/// one noise (four engines alive).
 #[test]
 fn a_sound_switch_with_the_pedal_down_releases_it_with_one_noise() {
     let setup = [param(PARAM_MECHANICS, 1.0), pedal(0, 127)];

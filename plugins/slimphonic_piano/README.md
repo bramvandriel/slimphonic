@@ -5,7 +5,7 @@ A sampled piano as a CLAP instrument (a grand, an upright, an electric piano and
 
 ## The sound sets
 
-The sets are committed in `plugins/slimphonic_piano/sounds/grand/`, `.../sounds/upright/` and
+The sets are committed in `plugins/slimphonic_piano/sounds/grand/`, `.../sounds/upright/`,
 `.../sounds/electric/` and `.../sounds/harpsichord/` (about 37 MB), read at run time from beside the `.clap`
 (`<folder of the real piano.clap>/../sounds/`; a symlink in `~/.clap` is resolved first, so
 `tools/install_clap_plugins.sh` needs nothing extra). The plugin is a bundled one: the app lists it
@@ -36,5 +36,11 @@ credit is a courtesy.
 Copyright (c) 2021-2025 M.I. Hollemans (JUCE version,
 <https://github.com/hollance/mda-plugins-juce>).
 
-Each set folder carries its own `README` and `LICENSE` (the grand and the upright also `CREDITS.txt`); the builder writes them from
+**Harpsichord**: Harpsichord, Unk, from the Versilian Community Sample Library (VCSL,
+<https://github.com/sgossner/VCSL>; folder Chordophones/Zithers/Harpsichord, Unk), CC0 1.0. Every
+third key kept (21 of 61 notes), trimmed, looped where a good loop exists, re-encoded to Ogg
+Vorbis; the key-release sounds mixed to mono, trimmed, re-encoded and level-voiced against the
+notes. A public-domain dedication; the credit is a courtesy.
+
+Each set folder carries its own `README` and `LICENSE` (the grand, the upright and the harpsichord also `CREDITS.txt`); the builder writes them from
 `tools/piano_set_builder/texts/`.

@@ -4381,7 +4381,9 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 - **Measured:** the set is 29.0 MB decoded and 2.8 MB on disk (the plan's trial: 29 MB and
   2.7 MB), the four sets together 314.4 MB decoded (the three before: 285.4 MB); decoded in a
   debug build, alone 1.6 s against the grand's 11.0 s and all four on four threads 12.1 s (the
-  grand sets the time); an idle engine 18 us per 256-frame block in debug, a held chord 313 us.
+  grand sets the time); in a release build all four sets load in 480 ms against 442 ms for
+  three, 314 MB decoded against 285 MB; an idle engine 18 us per 256-frame block in debug, a
+  held chord 313 us.
 - **Only Bram's ear can judge:** the response to velocity, the release level, how fast the
   dampers stop the string, Resonance at 50 %, the level against the grand, the range of Tone.
 - **Not yet:** the CPU benchmark of old against new (run at the merge).

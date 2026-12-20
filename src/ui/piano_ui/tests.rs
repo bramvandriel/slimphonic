@@ -366,7 +366,7 @@ fn the_window_size_is_one_for_all_four_sounds_and_holds_two_rows_of_large_knobs(
         let pills_end = label_rect(&texts, "Harpsichord").max.x;
         assert!(pills_end < mark.min.x, "pills and mark overlap at {scale}");
         assert!(
-            mark.max.x - first.min.x <= row + 20.0 && mark.max.x < size.x,
+            mark.max.x - first.min.x <= row + 0.5 && mark.max.x < size.x,
             "four pills fit the row at {scale}"
         );
     }

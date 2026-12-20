@@ -464,8 +464,9 @@ impl AudioState {
 
     /// One frame: the gains for this frame's detector input, then the
     /// detector's lookahead moved on. A silence (the detector starting
-    /// over) is a reset for the gain and the lookahead, but only while the fast start is
-    /// armed: after a reset or a second of quiet, never between a loop's hits.
+    /// over) restarts the lookahead and, without the external Sidechain, the gain, but only
+    /// while the fast start is armed: after a reset or a second of quiet, never between a
+    /// loop's hits.
     fn detect(&mut self, detector_l: f32, detector_r: f32) -> (ChannelGain, ChannelGain) {
         if !self.fast_start_armed
             && self.quiet_samples >= (FAST_START_QUIET_SECS * self.sample_rate) as u64
