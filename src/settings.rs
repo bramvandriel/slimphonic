@@ -59,13 +59,11 @@ struct SettingsFile {
     /// The folder the Drum Kit's "Export kit..." last wrote into; absent means home.
     #[serde(default)]
     drumkit_export_folder: Option<PathBuf>,
-    /// This installation's id, which names its lock file in a song (`collab/locks.rs`); absent
-    /// until the first lock is taken.
+    /// This installation's id on each computer the settings folder lives on (`machine_stamp`,
+    /// "" when unreadable), made at the first lock: it names the lock file in a song
+    /// (`collab/locks.rs`), and two computers must not share one.
     #[serde(default)]
-    collaborator_id: Option<u64>,
-    /// The computer that id counts on (`machine_stamp`).
-    #[serde(default)]
-    collaborator_machine: Option<String>,
+    collaborator_ids: std::collections::BTreeMap<String, u64>,
     /// The control scheme (`controls.rs`); absent means the default.
     #[serde(default)]
     controls: Option<crate::controls::ControlsSetting>,
@@ -1493,32 +1491,24 @@ fn machine_stamp() -> String {
     }
 }
 
-/// The saved id when it counts here: the machine is unreadable, no stamp is saved, or it is ours
-/// (a settings folder copied to another computer must not share the id and its lock file).
-fn id_here(saved: Option<u64>, saved_stamp: Option<&str>, stamp: &str) -> Option<u64> {
-    saved.filter(|_| stamp.is_empty() || saved_stamp.is_none_or(|s| s == stamp))
-}
-
-/// The saved installation id, if a lock was ever taken on this computer.
-pub(crate) fn load_collaborator_id() -> Option<u64> {
-    let file = read_settings_or_default();
-    id_here(
-        file.collaborator_id,
-        file.collaborator_machine.as_deref(),
-        &machine_stamp(),
-    )
-}
-
-/// The installation id, made and kept on the first call (and again on another computer). A
-/// damaged `settings.json` is left alone, so that app run uses a new id nobody keeps.
+/// The installation id of this computer, made and kept on the first call. A damaged
+/// `settings.json` is left alone, so that app run uses a new id nobody keeps.
 pub(crate) fn collaborator_id() -> u64 {
-    let (new, stamp) = (crate::app_state::random_id(), machine_stamp());
+    make_id_of(&machine_stamp())
+}
+
+fn make_id_of(stamp: &str) -> u64 {
+    let mut id = crate::app_state::random_id();
     let _ = update(WriteKind::Automatic, |file| {
-        let saved = (file.collaborator_id, file.collaborator_machine.as_deref());
-        file.collaborator_id = Some(id_here(saved.0, saved.1, &stamp).unwrap_or(new));
-        file.collaborator_machine = Some(stamp.clone()).filter(|s| !s.is_empty());
+        id = *file.collaborator_ids.entry(stamp.to_string()).or_insert(id);
     });
-    load_collaborator_id().unwrap_or(new)
+    id
+}
+
+#[cfg(test)]
+pub(crate) fn load_collaborator_id() -> Option<u64> {
+    let ids = read_settings_or_default().collaborator_ids;
+    ids.get(&machine_stamp()).copied()
 }
 
 /// The folder the Drum Kit's "Export kit..." last wrote into, if it was ever used.
@@ -1798,23 +1788,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_id_counts_on_the_computer_it_was_stamped_on_and_where_nothing_can_be_told() {
-        // (saved stamp, this computer's stamp, whether the saved id (7) counts)
-        let cases = [
-            (Some("a"), "a", true),
-            (Some("a"), "b", false),
-            (Some("a"), "", true),
-            (None, "b", true),
-        ];
-        for (saved_stamp, stamp, counts) in cases {
-            let want = counts.then_some(7);
-            assert_eq!(
-                id_here(Some(7), saved_stamp, stamp),
-                want,
-                "{saved_stamp:?} {stamp}"
-            );
-        }
-        assert_eq!(id_here(None, Some("a"), "a"), None);
+    fn each_computer_of_a_shared_settings_folder_keeps_an_id_of_its_own() {
+        with_temp_config_home(|| {
+            // "" is a computer whose machine id cannot be read.
+            let ids = ["a", "b", ""].map(make_id_of);
+            assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+            for (stamp, id) in ["a", "b", ""].into_iter().zip(ids) {
+                assert_eq!(make_id_of(stamp), id, "{stamp:?} gets its own back");
+            }
+        });
     }
 
     #[test]
