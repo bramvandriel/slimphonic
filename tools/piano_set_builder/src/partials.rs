@@ -1,7 +1,7 @@
 //! The overtone work on a sustained note: where its fundamental is and how it wobbles, the
 //! warp that holds it at one exact pitch, and each overtone's slow level and phase steadied.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 /// The analysis window; narrower overtones than 12 Hz apart do not occur above the lowest note.
 const WINDOW_SECS: f64 = 0.08;
@@ -144,6 +144,22 @@ pub fn fundamental(x: &[f32], nominal: f64, rate: f64) -> f64 {
     f
 }
 
+/// The power of the odd multiples of `f / 2` over that of the even ones (up to the sixth): large
+/// when `x` is a note an octave below `f`, whose overtones fall between the ones of `f`.
+pub fn half_multiples(x: &[f32], f: f64, rate: f64) -> f64 {
+    let o = analyse(x, f / 2.0, rate, 6, (TRACK_HOP_SECS * rate) as usize);
+    let (level, _) = means(&o, 0, usize::MAX);
+    let power = |parity: usize| {
+        level
+            .iter()
+            .skip(parity)
+            .step_by(2)
+            .map(|l| l * l)
+            .sum::<f64>()
+    };
+    power(0) / power(1).max(1e-30)
+}
+
 /// The fundamental over time: Hz and the overtones' level in dB at each hop, from `start` frames.
 pub struct Track {
     pub start: f64,
@@ -256,14 +272,25 @@ pub fn steady(
     let frames = o.frames();
     for h in 0..o.overtones {
         let w = TAU * (h + 1) as f64 * f / rate;
-        let diff: Vec<Complex> = (0..frames)
-            .map(|k| {
-                let a = o.row(k)[h];
-                let amp = level[h] + keep * (norm(a).sqrt() - level[h]);
-                (amp * phase[h].cos() - a.0, amp * phase[h].sin() - a.1)
-            })
-            .collect();
-        for (n, sample) in x.iter_mut().enumerate().skip(fade.0) {
+        // Through the fade the phase is turned, never faded as a difference (opposed phases
+        // would cancel halfway): the turn is unwrapped back from the settled end, the level
+        // moves by the fade's weight.
+        let (mut diff, mut turn) = (vec![(0.0, 0.0); frames], 0.0);
+        for k in (0..frames).rev() {
+            let c = ramp(o.centre(k), fade);
+            if c == 0.0 {
+                break;
+            }
+            let a = o.row(k)[h];
+            let (amp, theta) = (norm(a).sqrt(), a.1.atan2(a.0));
+            let mut d = (phase[h] - theta + PI).rem_euclid(TAU) - PI;
+            d += TAU * ((turn - d) / TAU).round();
+            turn = d;
+            let moved = amp + c * (level[h] + keep * (amp - level[h]) - amp);
+            let angle = theta + c * d;
+            diff[k] = (moved * angle.cos() - a.0, moved * angle.sin() - a.1);
+        }
+        for (n, sample) in x.iter_mut().enumerate().skip(fade.0.saturating_sub(o.hop)) {
             let pos =
                 ((n as f64 - o.win as f64 / 2.0) / o.hop as f64).clamp(0.0, (frames - 1) as f64);
             let k = (pos.floor() as usize).min(frames - 2);
@@ -271,7 +298,7 @@ pub fn steady(
             let re = diff[k].0 * (1.0 - t) + diff[k + 1].0 * t;
             let im = diff[k].1 * (1.0 - t) + diff[k + 1].1 * t;
             let (c, s) = ((w * n as f64).cos(), (w * n as f64).sin());
-            *sample += (ramp(n, fade) * (re * c - im * s)) as f32;
+            *sample += (re * c - im * s) as f32;
         }
     }
 }

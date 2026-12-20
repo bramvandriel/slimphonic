@@ -300,7 +300,17 @@ impl Manifest {
                     "is written for a wind set only",
                 );
             }
-            let first_loop = root.samples.iter().filter_map(|s| s.loop_points).next();
+            // A wind root's takes are mixed, so they loop over the same frames.
+            let span = |s: &Sample| s.loop_points.map(|l| (l.start, l.end));
+            let first_loop = root.samples.first().and_then(|s| s.loop_points);
+            if wind
+                && root
+                    .samples
+                    .iter()
+                    .any(|s| span(s) != span(&root.samples[0]))
+            {
+                return bad(&format!("roots[{r}].samples"), "must share one loop");
+            }
             if root
                 .settled
                 .is_some_and(|f| first_loop.is_none_or(|l| f > l.start))

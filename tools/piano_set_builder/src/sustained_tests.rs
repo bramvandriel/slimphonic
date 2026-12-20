@@ -10,8 +10,9 @@ const RATE: u32 = 8000;
 const HZ: f64 = 220.0;
 
 /// A stereo note of six overtones that starts with a pitch scoop, wobbles 12 ct at 4.7 Hz and
-/// is `detune_ct` off, its level swelling slowly; each take has its own phases.
-fn note(secs: f64, detune_ct: f64, phase: f64, gain: f64) -> Vec<f32> {
+/// is `detune_ct` off, its level swelling slowly and rising over `rise` seconds; each take has
+/// its own phases.
+fn note(secs: f64, (detune_ct, phase, gain, rise): Take) -> Vec<f32> {
     let n = (secs * f64::from(RATE)) as usize;
     let mut cycle = 0.0;
     let mut out = Vec::with_capacity(2 * n);
@@ -19,7 +20,7 @@ fn note(secs: f64, detune_ct: f64, phase: f64, gain: f64) -> Vec<f32> {
         let t = i as f64 / f64::from(RATE);
         let cents = detune_ct - 30.0 * (-t / 0.12).exp() + 12.0 * (TAU * 4.7 * t).sin();
         cycle += HZ * (cents / 1200.0).exp2() / f64::from(RATE);
-        let level = gain * (t / 0.05).min(1.0) * (1.0 + 0.15 * (TAU * 0.7 * t).sin());
+        let level = gain * (t / rise).min(1.0) * (1.0 + 0.15 * (TAU * 0.7 * t).sin());
         for (ear, share) in [(0.0, 1.0), (0.4, 0.8)] {
             let sum: f64 = (1..=6)
                 .map(|h| (TAU * h as f64 * cycle + phase * h as f64 + ear).sin() / h as f64)
@@ -45,9 +46,16 @@ struct Built {
     source: Vec<Vec<f32>>,
 }
 
+/// Detune in ct, phase per overtone, gain and rise time of one take.
+type Take = (f64, f64, f64, f64);
+
 fn built() -> Built {
+    built_with([(8.0, 0.5, 0.4, 0.05), (-5.0, 2.0, 1.0, 0.05)])
+}
+
+fn built_with(takes: [Take; 2]) -> Built {
     let dir = TestDir::new("winds_sustained");
-    let source = vec![note(7.0, 8.0, 0.5, 0.4), note(7.0, -5.0, 2.0, 1.0)];
+    let source = takes.map(|t| note(7.0, t)).to_vec();
     let (src, out) = (dir.join("src"), dir.join("out"));
     std::fs::create_dir(&src).unwrap();
     for (i, x) in source.iter().enumerate() {
@@ -184,7 +192,7 @@ fn a_source_too_short_for_the_loop_is_refused_naming_it() {
     let src = dir.join("src");
     std::fs::create_dir(&src).unwrap();
     for v in 1..=2 {
-        let x = note(2.5, 0.0, 0.5, 1.0);
+        let x = note(2.5, (0.0, 0.5, 1.0, 0.05));
         wav_writer::write_wav_f32(&src.join(format!("nA3_v{v}.wav")), 2, RATE, &x).unwrap();
     }
     let err = run(&src, &dir.join("out")).unwrap_err();
@@ -206,4 +214,84 @@ fn the_levels_follow_one_straight_line_with_the_loud_take_at_least_six_db_above(
         assert!((slope(k, l) - slope(1, l)).abs() < 1e-9);
     }
     assert!(target.iter().all(|t| t[1] - t[0] >= 6.0 - 1e-9));
+    assert!(
+        (slope(1, 0) - slope(1, 1)).abs() > 0.1,
+        "one slope for both"
+    );
+}
+
+/// The overtones' levels of `x`'s loop in dB per hop, for each of the first `count`.
+fn levels_db(x: &[f32], count: usize) -> Vec<Vec<f64>> {
+    let o = analyse(x, HZ, f64::from(RATE), count, 80);
+    (0..count)
+        .map(|h| {
+            (0..o.frames())
+                .map(|k| 20.0 * o.row(k)[h].0.hypot(o.row(k)[h].1).log10())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn the_overtone_levels_are_steady_in_the_loop() {
+    let b = built();
+    for i in 0..2 {
+        let (start, end) = loop_of(&b, i);
+        for (h, l) in levels_db(&channel(&file(&b, i), 0)[start..end], 3)
+            .iter()
+            .enumerate()
+        {
+            let span = l.iter().fold(f64::MIN, |m, v| m.max(*v))
+                - l.iter().fold(f64::MAX, |m, v| m.min(*v));
+            assert!(span < 0.6, "take {i} overtone {}: {span} dB", h + 1);
+        }
+    }
+}
+
+#[test]
+fn an_overtone_in_opposed_phase_does_not_cancel_while_the_correction_fades_in() {
+    let b = built_with([
+        (0.0, 0.0, 1.0, 0.05),
+        (0.0, std::f64::consts::PI, 1.0, 0.05),
+    ]);
+    let settled = b.manifest.roots[0].settled.unwrap() as usize;
+    let l = &levels_db(&channel(&file(&b, 1), 0)[800..settled + 800], 1)[0];
+    let floor = l[0].min(l[l.len() - 1]) - 1.5;
+    assert!(
+        l.iter().all(|v| *v >= floor),
+        "dips to {} against {floor}",
+        l.iter().fold(f64::MAX, |m, v| m.min(*v))
+    );
+}
+
+#[test]
+fn the_level_curve_is_applied_to_the_files() {
+    let b = built_with([(0.0, 0.5, 0.8, 0.05), (0.0, 2.0, 1.0, 0.05)]);
+    let rms = |i: usize| {
+        let (start, end) = loop_of(&b, i);
+        let x = &channel(&file(&b, i), 0)[start..end];
+        let power = x.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / x.len() as f64;
+        power.sqrt() * f64::from(b.manifest.roots[0].samples[i].gain)
+    };
+    let spread = 20.0 * (rms(1) / rms(0)).log10();
+    assert!((spread - 6.0).abs() < 0.5, "{spread} dB");
+}
+
+#[test]
+fn the_settling_frame_of_a_root_is_the_later_of_its_two_takes() {
+    let slow = built_with([(0.0, 0.5, 1.0, 1.0), (0.0, 2.0, 1.0, 0.05)]);
+    assert!(slow.manifest.roots[0].settled.unwrap() >= 4_800);
+}
+
+#[test]
+fn a_source_that_is_not_the_note_it_is_named_is_refused() {
+    let dir = TestDir::new("winds_wrong_note");
+    let src = dir.join("src");
+    std::fs::create_dir(&src).unwrap();
+    for v in 1..=2 {
+        let x = note(7.0, (0.0, 0.5, 1.0, 0.05));
+        wav_writer::write_wav_f32(&src.join(format!("nA4_v{v}.wav")), 2, RATE, &x).unwrap();
+    }
+    let err = run(&src, &dir.join("out")).unwrap_err();
+    assert!(err.contains("not note 69"), "{err}");
 }

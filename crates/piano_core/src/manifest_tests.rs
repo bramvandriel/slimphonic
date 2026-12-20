@@ -445,6 +445,8 @@ fn a_wind_set_needs_a_settling_frame_before_its_loop_and_no_other_kind_has_one()
         let err = parse(edit).expect_err(why);
         assert!(err.contains("settled"), "{why}: {err}");
     }
+    let err = parse(&|m| m.roots[0].samples[1].loop_points.as_mut().unwrap().end = 3_000);
+    assert!(err.unwrap_err().contains("share one loop"));
     assert!(serde_json::to_string(&manifest())
         .unwrap()
         .find("settled")
