@@ -4,7 +4,7 @@
 //! No decay is fitted and nothing is trimmed to equal loudness: the levels follow one curve.
 
 use crate::cli::Args;
-use crate::cut::{onset_frame, pre_roll_frames};
+use crate::cut::pre_roll_frames;
 use crate::encode::encode;
 use crate::loops::{decorrelation, mismatch};
 use crate::measure::normalise_peak;
@@ -20,6 +20,13 @@ use serde::Deserialize;
 use std::path::Path;
 
 const LOOP_SECS: f64 = 2.5;
+/// The level a note's onset is judged by is measured over this long.
+const ONSET_WINDOW_SECS: f64 = 0.005;
+/// A take starts where its level reaches 0.3 of the onset's (about -30 dB of the loudest), but at most
+/// this long before the onset, faded in from zero: the swell below the onset is part of a soft
+/// note's start, and the voice plays no fade of its own. Measured over lead 4 to 12 ms and share
+/// 0.1 and 0.3: a longer lead keeps more breath but delays the sharp takes (4 ms: at most 5 ms).
+const ONSET_LEAD_SECS: f64 = 0.004;
 /// The loop starts this long after the settling frame: the cross-fade at its end blends frames
 /// from before its start, and they must be steadied ones.
 const LOOP_AFTER_SETTLED_SECS: f64 = 0.2;
@@ -54,7 +61,7 @@ pub(crate) struct Sustained {
     octave_offset: i32,
     /// The soft and the loud take: the source's 0-based layer and the velocity it stands for.
     layers: [(u32, u8); 2],
-    /// Where a note starts, as a share of the file's peak (`cut::onset_frame`).
+    /// Where a note starts, as a share of its loudest level (`speaking_frame`).
     onset: f32,
     /// The share of each overtone's own level movement that is kept; 0 steadies it fully.
     #[serde(default = "default_keep")]
@@ -116,6 +123,23 @@ fn settled_frame(t: &Track, rate: f64) -> usize {
     )
 }
 
+/// The frame where the note speaks: the first at which the level over the next `ONSET_WINDOW_SECS`
+/// reaches `share` of the loudest such level. A breath or click before a soft take is no strike.
+pub(crate) fn speaking_frame(mono: &[f32], rate: u32, share: f32) -> Option<usize> {
+    let window = ((ONSET_WINDOW_SECS * f64::from(rate)) as usize).clamp(1, mono.len().max(1));
+    let mut sums = vec![0.0f64; mono.len() + 1];
+    for (i, s) in mono.iter().enumerate() {
+        sums[i + 1] = sums[i] + f64::from(*s).powi(2);
+    }
+    let level = |i: usize| sums[(i + window).min(mono.len())] - sums[i];
+    let loudest = (0..mono.len()).map(level).fold(0.0, f64::max);
+    let wanted = f64::from(share).powi(2) * loudest;
+    if loudest == 0.0 {
+        return None;
+    }
+    (0..mono.len()).find(|&i| level(i) >= wanted)
+}
+
 fn prepare(
     path: &Path,
     cfg: &Sustained,
@@ -124,15 +148,24 @@ fn prepare(
 ) -> Result<(Take, u32), String> {
     let d = decode_file(path, rate)?;
     let (n, sr) = (usize::from(d.channels), f64::from(d.sample_rate));
-    let onset = onset_frame(&d.samples, n, d.sample_rate, Some(cfg.onset))
+    let heard = onsets::mono_of(&d.samples, n);
+    let onset = speaking_frame(&heard, d.sample_rate, cfg.onset)
         .ok_or(format!("{}: silent", path.display()))?;
     let pre = pre_roll_frames(d.sample_rate);
-    let (from, pad) = (onset.saturating_sub(pre), pre.saturating_sub(onset));
+    let swell = speaking_frame(&heard, d.sample_rate, cfg.onset * 0.3).unwrap_or(onset);
+    let start = swell.max(onset.saturating_sub((ONSET_LEAD_SECS * sr) as usize));
+    let (from, pad) = (start.saturating_sub(pre), pre.saturating_sub(start));
     let end = (from + (MAX_SOURCE_SECS * sr) as usize).min(d.samples.len() / n);
+    let lead = onset - start;
     let channels: Vec<Vec<f32>> = (0..usize::from(d.channels))
         .map(|c| {
             let mut x = vec![0.0; pad];
             x.extend((from..end).map(|i| d.samples[i * n + c]));
+            // The voice plays from `pre`; the lead rises from zero there, the pre-roll is silent.
+            x[..pre].fill(0.0);
+            for (k, s) in x[pre..pre + lead].iter_mut().enumerate() {
+                *s *= 0.5 - 0.5 * (std::f32::consts::PI * k as f32 / lead as f32).cos();
+            }
             x
         })
         .collect();

@@ -1,6 +1,6 @@
 use crate::cli::parse_args;
 use crate::partials::{analyse, means, Track};
-use crate::sustained::{build, curve, Sustained};
+use crate::sustained::{build, curve, speaking_frame, Sustained};
 use piano_core::manifest::Manifest;
 use std::f64::consts::TAU;
 use std::path::Path;
@@ -173,17 +173,31 @@ fn the_recorded_attack_is_kept_as_it_was() {
     for i in 0..2 {
         let src = channel(&b.source[i], 0);
         let mono = onsets::mono_of(&b.source[i], 2);
-        let peak = mono.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        let onset = mono.iter().position(|s| s.abs() >= 0.03 * peak).unwrap();
+        let onset = speaking_frame(&mono, RATE, 0.03).unwrap();
         let len = RATE as usize / 10;
         let got = channel(&file(&b, i), 0);
-        let (want, got) = (&src[onset..onset + len], &got[pre..pre + len]);
+        let swell = speaking_frame(&mono, RATE, 0.009).unwrap();
+        let lead = (onset - swell).min((0.004 * f64::from(RATE)) as usize);
+        let (want, got) = (&src[onset..onset + len], &got[pre + lead..pre + lead + len]);
         let k = want.iter().zip(got).map(|(w, g)| w * g).sum::<f32>()
             / got.iter().map(|g| g * g).sum::<f32>();
         let miss: f32 = want.iter().zip(got).map(|(w, g)| (w - k * g).powi(2)).sum();
         let energy: f32 = want.iter().map(|w| w * w).sum();
         assert!(miss < 1e-4 * energy, "take {i}: {}", miss / energy);
     }
+}
+
+/// A click and a faint breath before the note are no onset: the note speaks where its level does.
+#[test]
+fn the_onset_is_where_the_level_reaches_its_share_not_where_a_click_does() {
+    let mut mono = vec![0.0f32; RATE as usize];
+    mono[100] = 0.1;
+    for (i, s) in mono.iter_mut().enumerate().skip(1000) {
+        *s = if i < 5000 { 0.001 } else { 0.4 } * (i as f32 * 0.3).sin();
+    }
+    let at = speaking_frame(&mono, RATE, 0.1).unwrap();
+    assert!((5000 - RATE as usize / 200..=5000).contains(&at), "{at}");
+    assert_eq!(speaking_frame(&vec![0.0; 100], RATE, 0.1), None);
 }
 
 #[test]
