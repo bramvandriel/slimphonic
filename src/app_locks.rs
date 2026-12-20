@@ -54,7 +54,7 @@ impl SlimphonicApp {
     }
 
     /// The Lanes whose take runs here and that no other holds: their file names.
-    fn recording_lanes(&self) -> BTreeSet<String> {
+    pub(crate) fn recording_lanes(&self) -> BTreeSet<String> {
         let takes = &self.takes;
         let lanes = takes.active_takes.keys().chain(takes.midi_takes.keys());
         let others = &self.save.locks.others;
@@ -373,20 +373,38 @@ impl SlimphonicApp {
         if self.save.saved_pair == Some(pair) {
             self.save.saved_at = now;
         }
-        let (locks, saved) = (&mut self.save.locks, self.save.saved_at);
-        let mut mine = locks.file.clone();
-        let rested = |piece: &str| locks.rests_at(piece, saved).is_some_and(|at| at <= now);
-        if !locks::free(&mut mine, rested) {
-            return;
+        let (locks, saved) = (&self.save.locks, self.save.saved_at);
+        let rested = |piece: &&str| locks.rests_at(piece, saved).is_some_and(|at| at <= now);
+        let rested: Vec<String> = locks.file.held().filter(rested).map(String::from).collect();
+        // Tried again after another rest period, not at every poll.
+        if !self.free_mine(&dir, me, |piece| rested.iter().any(|r| r == piece)) {
+            (self.save.locks.touched.values_mut()).for_each(|t| t.used = now);
         }
-        match locks::write(&dir, me, &mine) {
-            Ok(()) => locks.file = mine,
+    }
+
+    /// Frees the held pieces of mine `only` names in one write of my lock file; false (and a
+    /// warning) when it cannot be written. The model is not touched.
+    fn free_mine(&mut self, dir: &Path, me: u64, only: impl Fn(&str) -> bool) -> bool {
+        let mut mine = self.save.locks.file.clone();
+        if !locks::free(&mut mine, only) {
+            return true;
+        }
+        match locks::write(dir, me, &mine) {
+            Ok(()) => self.save.locks.file = mine,
             Err(e) => {
-                // Tried again after another rest period, not at every poll.
-                locks.touched.values_mut().for_each(|t| t.used = now);
-                self.status
-                    .warn(format!("Others cannot see what you are editing: {e}"));
+                let text = format!("Others cannot see what you are editing: {e}");
+                self.status.warn(text);
+                return false;
             }
+        }
+        true
+    }
+
+    /// Gives `piece` of mine back (the People list's "Give back").
+    pub(crate) fn give_back(&mut self, piece: PieceName) {
+        if let Some(dir) = self.lock_dir() {
+            let me = self.save.locks.me();
+            self.free_mine(&dir, me, |held| held == piece.file());
         }
     }
 
@@ -409,8 +427,8 @@ impl SlimphonicApp {
     }
 
     /// Reads `locks/` again for the table of what others hold (this window became the writer,
-    /// or the table's poll is due). Nothing is taken and no id is made; my own file, read for the
-    /// first time, is seeded as what I hold. D1 moves the read onto its worker.
+    /// or the table's poll is due). Nothing is taken (my id is resolved, `me()`); my own file,
+    /// read for the first time, is seeded as what I hold. D1 moves the read onto its worker.
     pub(crate) fn reread_others(&mut self) {
         let ProjectHome::Saved(dir) = &self.save.home else {
             return;
@@ -528,6 +546,17 @@ impl crate::app_state::SaveState {
     /// Whether anybody else is in the song or holds something.
     pub(crate) fn others_here(&self) -> bool {
         !self.locks.others.is_empty() || !self.presence.people.is_empty()
+    }
+
+    /// The People pill's count: me and each other id that is there or holds a piece.
+    pub(crate) fn people_count(&self) -> usize {
+        let (people, holders) = (&self.presence.people, self.locks.others.values());
+        let ids: BTreeSet<u64> = people
+            .iter()
+            .map(|p| p.id)
+            .chain(holders.map(|h| h.id))
+            .collect();
+        1 + ids.iter().filter(|id| Some(**id) != self.locks.me).count()
     }
 
     /// Who holds `piece`, for a name tag: me, or another with the colour of the person in the

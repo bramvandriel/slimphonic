@@ -169,7 +169,11 @@ fn a_person_reads_by_name_and_with_their_computer_only_when_the_name_is_mine() {
 }
 
 fn person(id: u64, hue: u8) -> Person {
-    Person { id, hue }
+    Person {
+        id,
+        hue,
+        label: String::new(),
+    }
 }
 
 #[test]

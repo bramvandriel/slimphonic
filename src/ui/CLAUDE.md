@@ -57,6 +57,8 @@ Paths are relative to `src/`.
 | `ui/limiter_ui/tests.rs` | Test-only: no meter, the LUFS columns scrolling with the level columns, a sine's loudness, equal pane heights, pill labels fitting, the measured size. |
 | `ui/link_ui.rs` | Ableton Link's Top menu texts as a pure view (`link_view`: the sync menu's entry, the BPM field's peer marker and tooltip with the 10 s no-peers hint). |
 | `ui/link_ui/tests.rs` | Test-only: the labels, marker and tooltip strings, and the "Ableton Link, never Link alone" wording audit. |
+| `ui/people_ui.rs` | The People pill in the Top menu and its list: `people_view` (read-only, built while the list is open) in, `PeopleAction` (Take over…, Give back) out; "The People pill" in `docs/ui-layout.md`. |
+| `ui/people_ui/tests.rs` | Test-only: the view's table (one person for two windows, a gone holder, the order) and the pill, the list, Give back (greyed while unsaved) and Take over… through real frames. |
 | `ui/links_ui.rs` | The controller-link UI: the Status bar readout, the Links dialog and Ctrl+L; formats, draws, returns `LinkAction`s. |
 | `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`) and the scheme's rename click (`rename_click`, `rename_shift_click`). |
 | `ui/luthier_ui.rs` | Slim Luthier's dedicated panel: walnut and brass variant of the Triadic Synth vocabulary. |

@@ -51,7 +51,7 @@ pub(crate) fn edit_song(app: &mut SlimphonicApp) {
     app.watch_pieces(false);
 }
 
-fn edit_sound(app: &mut SlimphonicApp, ids: &Ids) {
+pub(crate) fn edit_sound(app: &mut SlimphonicApp, ids: &Ids) {
     nudge(app, ids.synth);
     note_edit();
     app.watch_pieces(false);
@@ -159,7 +159,7 @@ fn only_the_writer_of_a_saved_song_takes() {
 }
 
 /// `secs` of rest, then the pass that gives pieces back.
-fn rest_after(app: &mut SlimphonicApp, secs: f64) {
+pub(crate) fn rest_after(app: &mut SlimphonicApp, secs: f64) {
     app.ui_time += secs;
     app.rest_pieces(app.change_pair());
 }

@@ -50,6 +50,8 @@ pub(crate) struct Other {
 pub(crate) struct Person {
     pub(crate) id: u64,
     pub(crate) hue: u8,
+    /// How the person reads in a text (`person_label`).
+    pub(crate) label: String,
 }
 
 /// How a person reads in a text: the name from their file, with their computer when it is also
@@ -326,6 +328,7 @@ impl Watch {
             .map(|o| Person {
                 id: o.id,
                 hue: o.hue,
+                label: person_label(&o.name, &o.host, &self.name),
             })
             .collect();
         match (open, checking) {

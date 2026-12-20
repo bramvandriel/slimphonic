@@ -1403,8 +1403,12 @@ they differ or only one is held; a lane-less Bus or Group shows its Sound's at t
 area; not on a Collapsed row or a layer row), a clip's box bottom right (the visible part of the box, only
 where it is 60 x 28 px, and for a sample clip only where no clip above covers the corner), the right end of
 a Clips-tab MIDI or automation row and of a Samples-tab Project row (the name is cut before it), last in
-the Top menu's row (the Song), and right-aligned on the Master label's line (cut to the pane; no knob moves). Hover (only where a `Ui` paints it: rows, tempo field, Master) `tags.*` in
+the Top menu's row (the Song, after the People pill), and right-aligned on the Master label's line (cut to the pane; no knob moves). Hover (only where a `Ui` paints it: rows, tempo field, Master) `tags.*` in
 `config/texts/en.json`.
+
+## The People pill
+
+"People 3" (`ui/people_ui.rs`, `pill_button`, me included) comes last in the Top menu's row, before the Song's tag, only while somebody else is in the song or holds a piece (`SaveState::others_here`, `people_count`: ids of `Watch::people` and of the holders, mine left out, windows of one id are one person). Its list (`popup_below`, 320 px wide, scrolling past 12 rows) is built only while open (`people_view`): one block per person, me first with "(you)", then the others by name; the name tag (grey with "not here any more" when they hold pieces but are not there; "not editing anything" when they hold none), then a row per held piece in the song's order (`piece_label`, cut to the width) with "Take over…" (closes the list, opens the take-over question) or, on mine, "Give back" (`give_back`), greyed while the piece has unsaved changes (hover "Save the song first", `people.save_first`) or a take records on it; an open editor does not block it. `PeopleAction` is returned to `draw_top_bar`.
 
 ## Waveform height
 

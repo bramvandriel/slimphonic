@@ -3,6 +3,7 @@
 //! window those buttons launch.
 
 use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
+use super::people_ui::PeopleAction;
 use super::play_helpers_ui::draw_play_helpers;
 use super::widgets::popup_title;
 use crate::app_state::{AfterSave, BusyJob, Notice, ProjectHome, Severity, StatusAction};
@@ -304,6 +305,7 @@ impl SlimphonicApp {
         let (touched, moved) = self.pending_texts();
         let links_view = self.links_view();
         let mut link_action = None;
+        let mut people_action = None;
         if crate::ui::widgets::take_knob_link_request(ctx) {
             self.link_pending_pair(None);
         }
@@ -532,7 +534,8 @@ impl SlimphonicApp {
                     scale_keyboard_picker_button(ui, &mut layout);
                     self.set_keyboard_layout(layout);
 
-                    // Last in the row, so it moves nothing when it comes and goes.
+                    // Last in the row, so they move nothing when they come and go.
+                    people_action = self.draw_people_button(ui);
                     if let Some(tag) = self.save.holder_tag(PieceName::Song) {
                         crate::ui::widgets::name_tag(ui, &tag);
                     }
@@ -671,6 +674,11 @@ impl SlimphonicApp {
             });
         if let Some(action) = link_action {
             self.apply_link_action(action);
+        }
+        match people_action {
+            Some(PeopleAction::TakeOver(piece)) => self.ask_take_over(piece),
+            Some(PeopleAction::GiveBack(piece)) => self.give_back(piece),
+            None => {}
         }
     }
 

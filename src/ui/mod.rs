@@ -42,6 +42,7 @@ mod meter_bridge_ui;
 mod missing_plugin_ui;
 mod mixer;
 pub(crate) mod pace;
+pub(crate) mod people_ui;
 mod phaser_ui;
 mod piano_ui;
 pub(crate) mod point_menu;

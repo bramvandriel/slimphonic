@@ -142,6 +142,9 @@
     "peak": "Peak level, right now. Click for dB(A), then LUFS.",
     "dba": "Ear-weighted level over 400 ms. Click for LUFS, then peak dB."
   },
+  "people": {
+    "save_first": "Save the song first"
+  },
   "tags": {
     "editing": "{name} is editing this",
     "mine": "You are editing this. It is free for others 2 minutes after your last edit, once the song is saved and its editor is closed",
