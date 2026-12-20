@@ -807,10 +807,15 @@ impl Voice {
 
     /// [`Self::is_finished`] against what `source` lasts for this voice.
     fn finished_in<S: PlaybackSource + ?Sized>(&self, source: &S) -> bool {
-        self.is_finished(match self.release_started_at {
+        self.is_finished(self.source_len(source))
+    }
+
+    /// What `source` lasts for this voice: shorter once released, if it stops looping then.
+    fn source_len<S: PlaybackSource + ?Sized>(&self, source: &S) -> usize {
+        match self.release_started_at {
             Some(anchor) => source.len_after_release(anchor),
             None => source.len(),
-        })
+        }
     }
 
     /// Finished by the envelope, a fade-out or the source, whatever its own end.

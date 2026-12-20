@@ -487,7 +487,7 @@ impl Voice {
         out_r: &mut [f32],
         pool: &mut KeepTempoPool,
     ) {
-        // The delay: the whole voice (stretcher feed, lead, envelope) is still until it is out.
+        // A voice waiting out its Delay holds its stretcher too: nothing is fed until it is out.
         let wait = self.take_wait(out_l.len().min(out_r.len()));
         let (out_l, out_r) = (&mut out_l[wait..], &mut out_r[wait..]);
         let n = out_l.len().min(out_r.len());
@@ -541,7 +541,7 @@ impl Voice {
                     kt.pre -= 1;
                     mid_l[j] = 0.0;
                     mid_r[j] = 0.0;
-                } else if self.playhead >= left.len() as f64 {
+                } else if self.playhead >= self.source_len(left) as f64 {
                     if !kt.source_ended {
                         kt.source_ended = true;
                         ended_at = Some(j);

@@ -359,6 +359,42 @@ fn a_stretched_key_renders_the_same_bits_whatever_the_block_cuts() {
     }
 }
 
+/// Loops while held, and once released ends at `end`, as a Fwd + release loop ends at Play End.
+struct EndsAfterRelease {
+    end: usize,
+}
+
+impl PlaybackSource for EndsAfterRelease {
+    fn len(&self) -> usize {
+        i64::MAX as usize
+    }
+
+    fn len_after_release(&self, _: i64) -> usize {
+        self.end
+    }
+
+    fn read(&self, i: i64, _: Option<i64>) -> f32 {
+        (i.rem_euclid(100) as f32 + 1.0) / 100.0
+    }
+}
+
+#[test]
+fn a_released_key_ends_at_the_sources_end_after_release_even_with_the_envelope_off() {
+    let source = EndsAfterRelease { end: 3_000 };
+    for pitch in [1.0, 1.5] {
+        let mut pool = stretched_note(pitch);
+        let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
+        for block in 0..80 {
+            if block == 4 {
+                // The Envelope switch off: the key ends nothing but the loop.
+                pool.note_off(60, false);
+            }
+            pool.render_stereo(&source, &source, InterpolationQuality::None, &mut l, &mut r);
+        }
+        assert_eq!(pool.active_voice_count(), 0, "pitch {pitch}");
+    }
+}
+
 #[test]
 fn a_delayed_key_waits_silent_then_plays_the_undelayed_bits_whatever_the_block_cuts() {
     const DELAY: usize = 700;
