@@ -501,3 +501,178 @@ fn a_session_that_never_heartbeats_again_is_gone_after_150_seconds() {
     rig.frame(1, 5.0, Vec::new());
     assert!(!is_read_only(&rig, 1), "past 150 s");
 }
+
+/// Computer A's song: an instrument, a Bus with a plugin effect three times (each off its
+/// defaults, the middle one automated), an Input Bus with its take track and a MIDI Output Bus
+/// with its send track (ports kept in A's own file), an armed Recording track bound to a device.
+fn song_of_a(app: &mut SlimphonicApp) {
+    use crate::app_bus_hardware::{HardwareKind, PortPick, Signal};
+    use crate::parameters::{ParameterId, ParameterOwner};
+    use crate::ui::bus_window::BusAction::{SetKind, SetPort, SetSignal};
+    use crate::InstrumentKind as Kind;
+    let probe = crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
+        crate::clap_host::test_probe_tests::probe_info(),
+    ));
+    app.add_track(Kind::Sampler);
+    let bus = app.add_track(Kind::Bus);
+    let chain = app.tracks[bus].track.clone();
+    for n in 0..3 {
+        app.add_effect_to_chain(&chain.effects, &probe);
+        let c = &chain.effects.snapshot()[n].controls[0];
+        c.value
+            .set(c.min() + (c.max() - c.min()) * (n + 1) as f32 / 4.0);
+    }
+    let auto = app.add_automation_track();
+    let owner = ParameterOwner::TrackEffect(app.tracks[bus].id, chain.effects.snapshot()[1].id);
+    assert!(app.add_automation_target(auto, ParameterId::PluginParam(owner, 0)));
+    let rec = app.add_track(Kind::Recording);
+    app.tracks[rec].audio_input = Some(crate::AudioInputBinding {
+        origin: crate::InputOrigin::Device {
+            source_id: "alsa_input.a".into(),
+            source_channels: 2,
+            source_name: None,
+        },
+        channels: crate::audio_input::InputChannels::Stereo(0, 1),
+        display_name: "A's card".into(),
+        arm: crate::ArmState::WithDaw,
+    });
+    let audio = PortPick::Audio {
+        device: "Card".into(),
+        ports: vec!["Input 1".into(), "Input 2".into()],
+    };
+    let midi = PortPick::Midi {
+        id: crate::midi::DeviceId::new("a-synth".to_string()),
+        channel: 1,
+    };
+    for (kind, signal, port) in [
+        (HardwareKind::Input, Signal::Audio, audio),
+        (HardwareKind::Output, Signal::Midi, midi),
+    ] {
+        let id = app.add_track(Kind::Bus);
+        let id = app.tracks[id].id;
+        app.apply_bus_action(id, SetKind(Some(kind)));
+        app.apply_bus_action(id, SetSignal(signal));
+        app.apply_bus_action(id, SetPort(Some(port)));
+        app.ensure_child_track(id).expect("a take or send track");
+    }
+}
+
+/// How many Buses hold a port and how many tracks hold a device: A's own file's part.
+fn ports_and_devices(app: &SlimphonicApp) -> (usize, usize) {
+    let ports = app
+        .tracks
+        .iter()
+        .filter(|t| t.hardware().is_some_and(|h| h.port.is_some()));
+    (
+        ports.count(),
+        app.tracks
+            .iter()
+            .filter(|t| t.audio_input.is_some())
+            .count(),
+    )
+}
+
+#[test]
+fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set() {
+    use crate::app_state::SaveTier::{Full, Manual, Model};
+    use crate::project::pieces::{lane_file, sound_file};
+    // What B does, and the one piece of the song it may change: (track, which piece).
+    type Row = (
+        &'static str,
+        fn(&mut SlimphonicApp),
+        Option<(usize, fn(u64) -> String)>,
+    );
+    let rows: [Row; 6] = [
+        ("save by hand", |a| drop(a.save_project(Manual)), None),
+        ("autosave, everything", |a| drop(a.save_project(Full)), None),
+        ("autosave, the model", |a| drop(a.save_project(Model)), None),
+        // The song's own choice of where samples live is all this row changes.
+        ("collect samples", |a| a.collect_samples(), None),
+        (
+            "edit another track",
+            |a| {
+                a.rename_tracks(&[2], "Renamed");
+                drop(a.save_project(Manual));
+            },
+            Some((2, lane_file)),
+        ),
+        (
+            "edit the piece holding the missing effect",
+            |a| {
+                let c = &a.tracks[1].track.effects.snapshot()[0].controls[0];
+                c.value.set(c.max());
+                drop(a.save_project(Manual));
+            },
+            Some((1, sound_file)),
+        ),
+    ];
+    for (row, action, changed) in rows {
+        let mut rig = Rig::new(2);
+        rig.machines[0].run(|app, _| {
+            song_of_a(app);
+            app.save_project(Manual).expect("A saves");
+        });
+        // B lacks the instrument's and the middle effect's plugin: only their ids differ.
+        crate::project::edit_every_piece(&rig.machines[0].folder, |json| {
+            for at in ["/instrument/plugin/source", "/effects/1/plugin/source"] {
+                if let Some(source) = json.pointer_mut(at) {
+                    source["plugin_id"] = "unknown.plugin.id".into();
+                }
+            }
+        });
+        let edited = Rig::contents(&rig.machines[0]);
+        // The edit reorders keys; A saving it once more gives the bytes a save writes.
+        let folder = rig.machines[0].folder.to_path_buf();
+        let before = rig.machines[0].run(move |app, _| {
+            app.open_project(folder).expect("A opens");
+            app.save_project(Manual).expect("A saves again");
+            ports_and_devices(app)
+        });
+        assert_eq!(before.0, 2, "A's two ports");
+        assert!(before.1 >= 1, "A's device");
+        let from_a = Rig::contents(&rig.machines[0]);
+        rig.deliver(Order::Written);
+        let folder = rig.machines[1].folder.to_path_buf();
+        rig.machines[1].run(move |app, _| app.open_project(folder).expect("B opens"));
+        rig.machines[1].run(move |app, _| action(app));
+        rig.machines[1].settle(rig.now);
+        let from_b = Rig::contents(&rig.machines[1]);
+        let dir = rig.machines[0].folder.to_path_buf();
+        let piece_of = |n: usize, file: fn(u64) -> String| {
+            let file = crate::project::track_piece(&dir, n, file);
+            file.strip_prefix(&dir).unwrap().to_path_buf()
+        };
+        let sound_of_bus = piece_of(1, crate::project::pieces::sound_file);
+        let piece = changed.map(|(n, file)| piece_of(n, file));
+        for (path, bytes) in &from_a {
+            let kept = from_b.get(path) == Some(bytes);
+            assert!(
+                kept || piece.as_ref() == Some(path)
+                    || (row == "collect samples" && path == Path::new("song.json")),
+                "{row}: {path:?} changed"
+            );
+        }
+        if let Some(path) = &piece {
+            assert_ne!(from_b[path], from_a[path], "{row}: B did edit that piece");
+        }
+        // The missing effect keeps its record, parameters and state, in its place in the chain.
+        let effect = |files: &BTreeMap<PathBuf, Vec<u8>>| -> serde_json::Value {
+            let piece: serde_json::Value = serde_json::from_slice(&files[&sound_of_bus]).unwrap();
+            piece["piece"]["effects"][1].clone()
+        };
+        let missing = effect(&edited);
+        assert!(
+            missing["plugin"]["state_path"].is_string(),
+            "{row}: a state"
+        );
+        assert_eq!(missing, effect(&from_b), "{row}: the missing effect");
+        // A opens what B left: its own file still holds the ports and the device.
+        rig.deliver(Order::Written);
+        let folder = rig.machines[0].folder.to_path_buf();
+        let seen = rig.machines[0].run(move |app, _| {
+            app.open_project(folder).expect("A opens");
+            ports_and_devices(app)
+        });
+        assert_eq!(seen, before, "{row}: A's ports and device");
+    }
+}
