@@ -287,7 +287,7 @@ impl Engine {
             // that a voice with Voice moved stays voiced at ratio 1, so Voice alone colours it
             // (an unvoiced grain stream is hoarse).
             let targeted = followed.current_note.is_some();
-            let voiced = targeted || (fast_voice && e.voiced && e.f0_hz >= FAST_FLOOR_HZ);
+            let voiced = targeted || (fast_voice && e.voiced && e.f0_hz > FAST_FLOOR_HZ + 0.05);
             ring.push(
                 e.frame,
                 ratio_of(applied * high_fade(e.f0_hz)),

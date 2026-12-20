@@ -1364,7 +1364,7 @@ fn a_target_row_lights_only_when_something_can_move() {
         ),
         (0, "Pan", &[("Osc 1 Pan", -1.0)], -50.0, false),
         (0, "Pan", &[("Osc 1 Pan", -1.0)], 50.0, true),
-        (2, "Pan", &[("Osc 3 Unison Voices", 3.0)], 50.0, false),
+        (2, "Pan", &[("Osc 3 Unison Voices", 3.0)], 50.0, true),
         (2, "Pan", &[("Osc 3 Unison Voices", 1.0)], 50.0, true),
         (
             0,

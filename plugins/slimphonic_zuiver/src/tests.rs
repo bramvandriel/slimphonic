@@ -402,6 +402,31 @@ fn voice_alone_colours_a_sung_note_with_no_target_and_keeps_its_harmonics() {
 }
 
 #[test]
+fn a_voice_under_fast_s_floor_is_not_voiced_at_100_hz_with_voice_moved() {
+    // The tracker reports 95 to 99 Hz as 100.0 Hz, but Fast's shifter clamps its period
+    // there: voiced grains would come out sharp (a floor-70 tracker measures 97 Hz).
+    let p = plugin();
+    set(&p, &[(PARAM_MIDI, 1.0), (PARAM_VOICE, 3.0)]);
+    let out = mono(&vowel(97.0, 1.5), &p);
+    let mut tracker = PitchTracker::new(SR, 70.0, 1000.0);
+    let mut errors = Vec::new();
+    for chunk in out[SR as usize..].chunks(512) {
+        tracker.process(chunk, |e| {
+            if e.voiced {
+                errors.push(cents(e.f0_hz as f64, 97.0));
+            }
+        });
+    }
+    errors.sort_by(f64::total_cmp);
+    let median = errors.get(errors.len() / 2).copied().unwrap_or(0.0);
+    assert!(
+        median.abs() < 10.0,
+        "{median} cents off, {} estimates",
+        errors.len()
+    );
+}
+
+#[test]
 fn unvoiced_input_is_the_delayed_input() {
     let p = plugin();
     let x = noise(SR as usize, 7);

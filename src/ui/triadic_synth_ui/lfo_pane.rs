@@ -127,12 +127,13 @@ pub(super) fn row_moves(c: &[effects::EffectControl], o: usize, label: &str, dep
             let voices = value(format!("Osc {osc} Unison Voices")).is_some_and(|v| v >= 2.0);
             (Some(format!("Osc {osc} Unison {label}")), voices)
         }
-        // On Osc 3 the row is a balance over a stack that is spread: only a point moves.
+        // On a spread stack the row is a balance on top of the voices: it moves there whatever
+        // Pan reads, so only the room check is skipped.
         "Pan" => {
             let spread = o == 2
                 && value("Osc 3 Unison Voices".into()).is_some_and(|v| v >= 2.0)
                 && value("Osc 3 Unison Width".into()).is_some_and(|w| w > 0.0);
-            (Some(format!("Osc {osc} Pan")), !spread)
+            ((!spread).then(|| format!("Osc {osc} Pan")), true)
         }
         _ => (None, true),
     };
