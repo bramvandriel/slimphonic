@@ -23,6 +23,7 @@ name = "audio_decode"
 version = "0.1.0"
 dependencies = [
  "symphonia",
+ "wav_meta",
 ]
 
 [[package]]

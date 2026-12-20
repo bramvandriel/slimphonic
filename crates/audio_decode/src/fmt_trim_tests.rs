@@ -11,11 +11,11 @@ fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
     c
 }
 
-/// A PCM WAV with an `fmt ` payload of `fmt_len` bytes (extension fields zero), after an
-/// odd-sized JUNK and a bext when `lead`.
-fn wav(fmt_len: usize, bits: u16, channels: u16, lead: bool) -> Vec<u8> {
+/// A WAV (format `tag`) with an `fmt ` payload of `fmt_len` bytes (extension fields zero),
+/// after an odd-sized JUNK and a bext when `lead`.
+fn wav(tag: u16, fmt_len: usize, bits: u16, channels: u16, lead: bool) -> Vec<u8> {
     let mut fmt = vec![0u8; fmt_len];
-    fmt[..2].copy_from_slice(&1u16.to_le_bytes());
+    fmt[..2].copy_from_slice(&tag.to_le_bytes());
     fmt[2..4].copy_from_slice(&channels.to_le_bytes());
     fmt[4..8].copy_from_slice(&48_000u32.to_le_bytes());
     let width = bits / 8 * channels;
@@ -44,12 +44,12 @@ fn decode(dir: &TestDir, bytes: &[u8]) -> Result<DecodedAudio, String> {
 #[test]
 fn a_pcm_fmt_chunk_of_any_length_decodes_like_the_16_byte_one() {
     let dir = TestDir::new("fmt_trim");
-    for (bits, channels) in [(16, 1), (24, 2)] {
+    for (tag, bits, channels) in [(1, 16, 1), (1, 24, 2), (3, 32, 2)] {
         for lead in [false, true] {
-            let plain = decode(&dir, &wav(16, bits, channels, lead)).unwrap();
+            let plain = decode(&dir, &wav(tag, 16, bits, channels, lead)).unwrap();
             for len in [18, 20, 22, 28, 40] {
-                let d = decode(&dir, &wav(len, bits, channels, lead)).unwrap();
-                assert_eq!(d.samples, plain.samples, "fmt {len} {bits} bit lead {lead}");
+                let d = decode(&dir, &wav(tag, len, bits, channels, lead)).unwrap();
+                assert_eq!(d.samples, plain.samples, "tag {tag} fmt {len} lead {lead}");
                 assert_eq!(
                     (d.channels, d.sample_rate),
                     (plain.channels, plain.sample_rate)
@@ -60,9 +60,21 @@ fn a_pcm_fmt_chunk_of_any_length_decodes_like_the_16_byte_one() {
 }
 
 #[test]
+fn a_streamed_wav_with_a_padded_fmt_chunk_decodes_like_the_sized_one() {
+    let dir = TestDir::new("fmt_trim");
+    let plain = decode(&dir, &wav(1, 16, 16, 1, false)).unwrap();
+    let mut bytes = wav(1, 20, 16, 1, false);
+    let data_at = bytes.windows(4).position(|w| w == b"data").unwrap();
+    for at in [4, data_at + 4] {
+        bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    }
+    assert_eq!(decode(&dir, &bytes).unwrap().samples, plain.samples);
+}
+
+#[test]
 fn a_crafted_fmt_chunk_gives_an_error_or_audio_never_a_panic() {
     let dir = TestDir::new("fmt_trim");
-    let good = wav(20, 16, 1, true);
+    let good = wav(1, 20, 16, 1, true);
     let fmt_at = good.windows(4).position(|w| w == b"fmt ").unwrap();
     for size in [17u32, 0xFFFF_FFFF, good.len() as u32 + 1, 0] {
         let mut bytes = good.clone();
@@ -78,17 +90,21 @@ fn a_crafted_fmt_chunk_gives_an_error_or_audio_never_a_panic() {
 #[test]
 fn the_trimmed_view_reads_and_seeks_like_the_bytes_it_stands_for() {
     let dir = TestDir::new("fmt_trim");
-    let (long, short) = (wav(21, 16, 1, true), wav(16, 16, 1, true));
+    // The view drops the lead chunks too, and keeps the file's own RIFF size (bytes 4..8).
+    let (long, short) = (wav(1, 21, 16, 1, true), wav(1, 16, 16, 1, false));
     let path = dir.join("t.wav");
     std::fs::write(&path, &long).unwrap();
     let mut view = open(&path).unwrap();
     assert_eq!(view.byte_len(), Some(short.len() as u64));
     let mut all = Vec::new();
-    view.seek(SeekFrom::Start(3)).unwrap();
+    view.seek(SeekFrom::Start(8)).unwrap();
     view.read_to_end(&mut all).unwrap();
-    assert_eq!(all, short[3..]);
+    assert_eq!(all, short[8..]);
     view.seek(SeekFrom::End(-10)).unwrap();
     let mut tail = [0u8; 10];
     view.read_exact(&mut tail).unwrap();
     assert_eq!(tail, short[short.len() - 10..]);
+    view.seek(SeekFrom::Start(u64::MAX)).unwrap();
+    assert_eq!(view.read(&mut tail).unwrap(), 0);
+    assert_eq!(view.stream_position().unwrap(), u64::MAX);
 }
