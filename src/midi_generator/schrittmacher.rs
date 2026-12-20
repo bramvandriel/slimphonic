@@ -306,17 +306,14 @@ impl Schrittmacher {
 
     pub(crate) fn clear_all(&mut self) {
         for row in &mut self.rows {
-            steps::clear(&mut StepRow::plain(&mut row.steps));
+            steps::clear(&mut row.lanes());
         }
     }
 
     pub(crate) fn randomize_all(&mut self, rng: &mut XorShift64Star) {
         for row in &mut self.rows {
-            steps::randomize(
-                &mut StepRow::plain(&mut row.steps),
-                usize::from(row.length),
-                rng,
-            );
+            let length = usize::from(row.length);
+            steps::randomize(&mut row.lanes(), length, rng);
         }
     }
 
@@ -680,10 +677,22 @@ mod tests {
     #[test]
     fn the_all_lanes_actions_map_over_every_row() {
         let mut s = Schrittmacher::init();
+        s.rows[0].pitch[3] = 7;
+        s.rows[0].pan[3] = -10;
         s.clear_all();
         assert!(s.rows.iter().all(|r| r.steps == [OFF; STEPS]));
+        assert!(s
+            .rows
+            .iter()
+            .all(|r| r.pitch == [0; STEPS] && r.pan == [0; STEPS]));
+        s.rows[1].pitch[5] = 3;
+        s.rows[1].pan[5] = 4;
         s.randomize_all(&mut XorShift64Star::new(3));
         assert!(s.rows.iter().all(|r| r.steps.iter().any(|&x| x > 0)));
+        assert!(s
+            .rows
+            .iter()
+            .all(|r| { (0..STEPS).all(|i| r.steps[i] > 0 || (r.pitch[i], r.pan[i]) == (0, 0)) }));
         let before = s.rows.clone();
         s.nudge_all(Nudge::Left);
         s.nudge_all(Nudge::Right);

@@ -48,6 +48,7 @@ pub(crate) struct StepRow<'a> {
 
 impl<'a> StepRow<'a> {
     /// A row of velocities alone.
+    #[cfg(test)]
     pub(crate) fn plain(velocity: &'a mut [u8]) -> Self {
         Self {
             velocity,
