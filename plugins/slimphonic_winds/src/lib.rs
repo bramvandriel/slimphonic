@@ -165,7 +165,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     vendor: c"Slimphonic",
     version: c"0.1.0",
     description: c"Slimphonic's built-in sampled wind instruments",
-    features: &[c"instrument", c"stereo"],
+    features: &[c"instrument", c"sampler", c"stereo"],
 };
 
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);

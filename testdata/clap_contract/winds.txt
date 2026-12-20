@@ -1,6 +1,6 @@
 id com.slimphonic.winds
 name Slim Winds
-features instrument, stereo
+features instrument, sampler, stereo
 extensions clap.audio-ports, clap.note-ports, clap.params, clap.state
 audio_ports in 0
 audio_ports out 1
