@@ -214,6 +214,7 @@ fn latch_drops_a_legato_release_at_once() {
     on(&mut m, 60);
     on(&mut m, 64);
     off(&mut m, 64);
+    m.advance(60 * MS);
     assert_eq!(m.masks_at(0), Some((C, C)));
     assert_eq!(m.readout().lingering, [0.0; 12], "nothing lingers in Latch");
 }
@@ -238,6 +239,31 @@ fn latch_keeps_the_chord_at_the_last_release_until_the_next_note_on() {
     on(&mut m, 62);
     assert_eq!(m.masks_at(0), Some((1 << 2, 1 << 2)), "a new chord");
     assert_eq!(m.readout().latched, 0);
+}
+
+#[test]
+fn a_key_let_go_in_latch_stays_a_target_for_50_ms_while_others_are_held() {
+    let mut m = rig(2000.0);
+    for key in [60, 64, 67] {
+        on(&mut m, key);
+    }
+    off(&mut m, 67);
+    assert_eq!(m.masks_at(0), Some((C | E, C | E | G)));
+    m.advance(60 * MS);
+    assert_eq!(m.masks_at(0), Some((C | E, C | E)));
+}
+
+#[test]
+fn a_chord_latched_before_does_not_join_the_next_one() {
+    let mut m = rig(2000.0);
+    on(&mut m, 60);
+    on(&mut m, 64);
+    off_ch(&mut m, None, None);
+    m.advance(10 * MS);
+    on(&mut m, 67);
+    m.advance(10 * MS);
+    off(&mut m, 67);
+    assert_eq!(m.masks_at(0), Some((G, G)));
 }
 
 #[test]

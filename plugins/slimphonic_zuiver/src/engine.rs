@@ -265,7 +265,7 @@ impl Engine {
                 // nothing on the way out (its glide from 0, the note chosen afresh).
                 follow.reset();
                 correction.reset();
-                ring.push(e.frame, 1.0, e.f0_hz, false, e.voiced);
+                ring.push(e.frame, 1.0, e.f0_hz, false, e.voiced, false);
                 return;
             }
             // An estimate is made the moment the newest sample it needed arrived, `lag`
@@ -286,13 +286,15 @@ impl Engine {
             // No note is no correction: the shifter takes its exact-identity path, except
             // that a voice with Voice moved stays voiced at ratio 1, so Voice alone colours it
             // (an unvoiced grain stream is hoarse).
-            let voiced = followed.current_note.is_some() || (fast_voice && e.voiced);
+            let targeted = followed.current_note.is_some();
+            let voiced = targeted || (fast_voice && e.voiced && e.f0_hz >= FAST_FLOOR_HZ);
             ring.push(
                 e.frame,
                 ratio_of(applied * high_fade(e.f0_hz)),
                 e.f0_hz,
                 voiced,
                 e.voiced,
+                targeted,
             );
         });
         let latency = u64::from(self.latencies[self.mode.index()]);

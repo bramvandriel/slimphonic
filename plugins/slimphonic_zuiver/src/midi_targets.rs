@@ -94,6 +94,11 @@ impl MidiTargets {
         *self = Self::new(self.sample_rate);
     }
 
+    /// `LATCH_CHORD_MS` in frames.
+    fn chord_window(&self) -> f64 {
+        LATCH_CHORD_MS / 1000.0 * self.sample_rate
+    }
+
     fn latch(&self) -> bool {
         self.linger_ms >= LATCH_FROM_MS
     }
@@ -251,7 +256,7 @@ impl MidiTargets {
                 self.recent |= 1 << class;
             }
             if self.held_total == 0 {
-                let window = (LATCH_CHORD_MS / 1000.0 * self.sample_rate) as u64;
+                let window = self.chord_window() as u64;
                 let together = (0..12)
                     .filter(|&c| self.frames - self.release_frame[c] <= window)
                     .fold(0, |m, c| m | (self.recent & (1 << c)));
@@ -296,7 +301,15 @@ impl MidiTargets {
         if !self.midi_on {
             return None;
         }
-        let lingering = self.lingering_at(self.frame_at(ahead));
+        let at = self.frame_at(ahead);
+        // In Latch the classes just let go while others are still held stay targets, as a
+        // linger keeps them: the chord is being released.
+        let window = self.chord_window();
+        let tail = (0..12)
+            .filter(|&c| self.latch() && self.recent & (1 << c) != 0)
+            .filter(|&c| at - self.release_frame[c] as f64 <= window)
+            .fold(0, |m, c| m | 1 << c);
+        let lingering = self.lingering_at(at) | tail;
         let masks = if self.held != 0 {
             (self.held, self.held | lingering)
         } else if self.latched != 0 {

@@ -669,6 +669,9 @@ fn the_readout_has_no_output_pitch_without_a_note_to_pull_to() {
     assert_eq!(out.voiced, 1);
     assert!(out.heard_hz > 0.0);
     assert_eq!(out.output_hz, 0.0, "an empty set corrects nothing");
+    // Voice alone keeps the voiced grains but moves nothing to a pitch.
+    let voice = readout_after(1.0, &[(PARAM_NOTES, 0.0), (PARAM_VOICE, 3.0)]);
+    assert_eq!((voice.voiced, voice.output_hz), (1, 0.0));
     let silent = readout_after(0.0, &[]);
     assert_eq!(
         (silent.voiced, silent.heard_hz, silent.output_hz),

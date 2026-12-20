@@ -399,7 +399,7 @@ fn the_shifter_is_built_for_the_trackers_whole_range() {
     for start in (0..x.len()).step_by(BLOCK) {
         let end = start + BLOCK;
         tracker.process(&x[start..end], |e| {
-            ring.push(e.frame, ratio, e.f0_hz, e.voiced, e.voiced)
+            ring.push(e.frame, ratio, e.f0_hz, e.voiced, e.voiced, e.voiced)
         });
         let (decimated, newest) = tracker.decimated_history();
         shifter.process(
