@@ -11,9 +11,10 @@
 //! times the Gate's window); no gain-reduction meter, the overlay's gain
 //! line shows the reduction. Panes, all
 //! as tall as the Envelope pane with their knobs on its floor: Compress,
-//! Envelope, Sidechain (inactive until the wrapper's dropdown
-//! names a sidechain source; the plugin follows that choice through its
-//! hidden "Sidechain" param, `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`),
+//! Envelope, Sidechain (always usable: the wrapper's dropdown names a source and the
+//! plugin follows that choice through its hidden "Sidechain" param,
+//! `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`; without one the filters work on the
+//! track's own signal),
 //! Output (the Output gain, labelled Gain, then Mix).
 
 use std::sync::Arc;
@@ -25,13 +26,12 @@ use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
-    measure_dynamics_panel, on_floor, pane_probe, titled_pane, titled_pane_in_state,
+    measure_dynamics_panel, on_floor, pane_probe, sidechain_hover, titled_pane,
     titled_pane_inner_width, toggle_pill, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
-    WaveformOverlay, WidgetState, DYNAMICS_TOP_ROW_HEIGHT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    WaveformOverlay, DYNAMICS_TOP_ROW_HEIGHT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
-use crate::texts;
 use dynamics_core::{amount_to_ratio, GainMode};
 
 /// The Compressor's own reasonable dB span for the transfer-curve
@@ -217,8 +217,8 @@ fn draw_envelope_pane(
 
 /// Ignore Bass at the top, and on the floor the Bass freq row while it
 /// is on (its room kept while off, so the panel never changes size).
-/// Inactive without a sidechain source (`WidgetState`: greyed like a
-/// bypassed effect slot, heading included, and inert).
+/// Always usable: without a source the filters work on the track's own signal, which the
+/// hover says.
 fn draw_sidechain_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -231,12 +231,11 @@ fn draw_sidechain_pane(
         "Sidechain",
         label_knob_row_width(ui, &[IGNORE_BASS_LABEL, BASS_FREQ_LABEL], BASS_FREQ_KNOB),
     );
-    let state = WidgetState::active_if(has_source);
-    titled_pane_in_state(ui, "Sidechain", state, height, None, |ui| {
+    titled_pane(ui, "Sidechain", height, None, |ui| {
         let ignore_bass = find(c, IGNORE_BASS_LABEL);
         if let Some(ctrl) = ignore_bass {
             toggle_pill(ui, ctrl, IGNORE_BASS_LABEL, width)
-                .on_hover_text(texts::text("compressor.ignore_bass"));
+                .on_hover_text(sidechain_hover("compressor.ignore_bass", has_source));
         }
         let on = ignore_bass.is_some_and(|ctrl| ctrl.value.get() >= 0.5);
         on_floor(ui, salt, |ui, salt| {
@@ -689,47 +688,34 @@ mod layout_tests {
         plates(out, colour).iter().any(|p| p.contains(title))
     }
 
-    /// Without a sidechain source the pane is inactive: its title and rule
-    /// in a bypassed slot's greys, its left edge the inactive edge grey,
-    /// and a click on Ignore Bass does nothing; with one its title is the
-    /// other panes', its rule and edge the accent, and the click switches
-    /// it on.
+    /// With a sidechain source or without, the pane's title is the other panes', its rule
+    /// and edge the accent, and a click on Ignore Bass switches it on.
     #[test]
-    fn the_sidechain_pane_is_inactive_without_a_source_and_works_with_one() {
-        let ignore_bass = |slot: &Arc<effects::EffectSlot>| {
-            effects::find_control(&slot.controls, IGNORE_BASS_LABEL)
-                .unwrap()
-                .value
-                .get()
-        };
-
-        let ctx = crate::fonts::context();
-        let visuals = ctx.global_style().visuals.clone();
-        let look = crate::ui::widgets::inactive_look(&visuals);
-        let slot = slot();
-        let (out, _) = run_panel(&ctx, &slot, Vec::new());
-        assert_eq!(sidechain_heading(&out), (look.text, look.underline));
-        assert!(sidechain_plate_is(&out, look.edge), "the edge grey");
-        assert!(!sidechain_plate_is(&out, visuals.selection.bg_fill));
-        click_ignore_bass(&ctx, &slot);
-        assert_eq!(ignore_bass(&slot), 0.0, "inert");
-
-        let ctx = crate::fonts::context();
-        let slot = super::slot_with_source();
-        let (out, _) = run_panel(&ctx, &slot, Vec::new());
-        assert_eq!(
-            sidechain_heading(&out),
-            (
-                crate::theme::palette().selection_stroke,
-                visuals.selection.bg_fill
-            )
-        );
-        assert!(
-            sidechain_plate_is(&out, visuals.selection.bg_fill),
-            "the accent"
-        );
-        click_ignore_bass(&ctx, &slot);
-        assert_eq!(ignore_bass(&slot), 1.0, "switched on");
+    fn the_sidechain_pane_works_with_a_source_and_without() {
+        let visuals = crate::fonts::context().global_style().visuals.clone();
+        for with_source in [false, true] {
+            let ctx = crate::fonts::context();
+            let slot = if with_source {
+                super::slot_with_source()
+            } else {
+                slot()
+            };
+            let (out, _) = run_panel(&ctx, &slot, Vec::new());
+            assert_eq!(
+                sidechain_heading(&out),
+                (
+                    crate::theme::palette().selection_stroke,
+                    visuals.selection.bg_fill
+                )
+            );
+            assert!(
+                sidechain_plate_is(&out, visuals.selection.bg_fill),
+                "the accent"
+            );
+            click_ignore_bass(&ctx, &slot);
+            let on = effects::find_control(&slot.controls, IGNORE_BASS_LABEL).unwrap();
+            assert_eq!(on.value.get(), 1.0, "switched on, source {with_source}");
+        }
     }
 
     /// The Bass freq row shows only with Ignore Bass on, and the panel is

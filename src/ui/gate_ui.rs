@@ -5,10 +5,10 @@
 //! meter, the overlay drawing the gain. Panes, all as tall as the Sidechain
 //! pane with their knobs on its floor (`on_floor`, as the Compressor's):
 //! Shape (Thres, Range, Ratio, Knee in one row), Envelope (Attack opens,
-//! Hold, Release closes), Sidechain (HP and LP as label-left rows; inactive
-//! until the wrapper's dropdown names a source, the plugin following it
-//! through its hidden "Sidechain" param,
-//! `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`) and Out (Mix). The hysteresis
+//! Hold, Release closes), Sidechain (HP and LP as label-left rows; always usable:
+//! the wrapper's dropdown names a source, the plugin following it through its hidden
+//! "Sidechain" param, `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`, and without one the
+//! filters work on the track's own signal) and Out (Mix). The hysteresis
 //! and the lookahead are fixed in the plugin (Bram, 2026-10-31).
 
 use std::sync::Arc;
@@ -20,13 +20,12 @@ use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row_width, label_knob_row_with,
-    measure_dynamics_panel, on_floor, pane_horizontal_margins, pane_probe, titled_pane,
-    titled_pane_in_state, titled_pane_inner_width, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
-    WaveformOverlay, WidgetState, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    measure_dynamics_panel, on_floor, pane_horizontal_margins, pane_probe, sidechain_hover,
+    titled_pane, titled_pane_inner_width, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
+    WaveformOverlay, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
-use crate::texts;
 use dynamics_core::{GainMode, GATE_HYSTERESIS_DB};
 
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(220.0, 150.0);
@@ -188,9 +187,8 @@ fn draw_envelope_pane(
 }
 
 /// Low cut and High cut (the detector's HP and LP) as label-left rows on
-/// the floor, `width` wide (`None`: as the content needs). Inactive without a sidechain
-/// source (`WidgetState`: greyed like a bypassed effect slot, heading
-/// included, and inert).
+/// the floor, `width` wide (`None`: as the content needs). Always usable: without a source
+/// the filters work on the track's own signal, which the hover says.
 fn draw_sidechain_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -210,8 +208,7 @@ fn draw_sidechain_pane(
         },
         |w| w - pane_horizontal_margins(),
     );
-    let state = WidgetState::active_if(has_source);
-    titled_pane_in_state(ui, "Sidechain", state, height, pane_width, |ui| {
+    titled_pane(ui, "Sidechain", height, pane_width, |ui| {
         on_floor(ui, salt, |ui, salt| {
             ui.vertical(|ui| {
                 for (name, label, hover) in SIDECHAIN_ROWS {
@@ -231,7 +228,7 @@ fn draw_sidechain_pane(
                             ui.id().with((salt, name, "hover")),
                             egui::Sense::hover(),
                         )
-                        .on_hover_text(texts::text(hover));
+                        .on_hover_text(sidechain_hover(hover, has_source));
                     }
                 }
             });
@@ -550,20 +547,20 @@ mod layout_tests {
         colour.expect("the Sidechain title")
     }
 
-    /// Without a source the pane is greyed like a bypassed slot; with one it
-    /// is drawn like the other panes, and the size never changes.
+    /// With a source or without the pane is drawn like the other panes and the size never
+    /// changes; only without one the hover says the filters work on the track's own signal.
     #[test]
-    fn the_sidechain_pane_is_inactive_without_a_source_and_active_with_one() {
+    fn the_sidechain_pane_is_active_without_a_source_and_its_hover_says_what_it_filters() {
         let ctx = crate::fonts::context();
-        let visuals = ctx.global_style().visuals.clone();
-        let look = crate::ui::widgets::inactive_look(&visuals);
-        let without = run_panel(&ctx, &slot(false));
-        assert_eq!(sidechain_title_colour(&without), look.text);
-        let with = run_panel(&ctx, &slot(true));
-        assert_eq!(
-            sidechain_title_colour(&with),
-            crate::theme::palette().selection_stroke
-        );
+        for with_source in [false, true] {
+            let out = run_panel(&ctx, &slot(with_source));
+            assert_eq!(
+                sidechain_title_colour(&out),
+                crate::theme::palette().selection_stroke
+            );
+            let hover = sidechain_hover(SIDECHAIN_ROWS[0].2, with_source);
+            assert_eq!(hover.contains("own signal"), !with_source, "{hover}");
+        }
         let size = |with_source| probe_frame(|ui| draw_panel(ui, &slot(with_source)));
         assert_eq!(size(false), size(true));
     }
@@ -577,7 +574,7 @@ mod layout_tests {
         assert!(find_text(&out.shapes, "LP").is_none());
         for (_, label, hover) in SIDECHAIN_ROWS {
             assert!(find_text(&out.shapes, label).is_some(), "{label}");
-            assert!(texts::text(hover).contains("Only the detector is filtered"));
+            assert!(crate::texts::text(hover).contains("Only the detector is filtered"));
         }
     }
 

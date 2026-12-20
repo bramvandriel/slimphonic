@@ -867,6 +867,17 @@ pub(crate) fn gain_line_y(rect: egui::Rect, db: f32, floor_db: f32) -> f32 {
 /// The top row's height: the graph and the waveform overlay.
 pub(crate) const DYNAMICS_TOP_ROW_HEIGHT: f32 = 150.0;
 
+/// The hover of a Sidechain pane control (`key`); without a source it also says the filters
+/// then work on this track's own signal.
+pub(crate) fn sidechain_hover(key: &str, has_source: bool) -> String {
+    let text = crate::texts::text(key);
+    if has_source {
+        text.to_owned()
+    } else {
+        format!("{text} {}", crate::texts::text("dynamics.own_signal"))
+    }
+}
+
 /// One `KnobSize::M` knob of a dynamics pane for the param `name`,
 /// labeled `label`, if the plugin has it; `width_factor` as in
 /// `labeled_knob_control_sized`.

@@ -665,6 +665,9 @@
   "note_selector": {
     "step": "Click to type a note, or drag or scroll to step through the notes"
   },
+  "dynamics": {
+    "own_signal": "With no Sidechain source set, the filters work on this track's own signal."
+  },
   "compressor": {
     "ignore_bass": "Stops the bass and kick from pumping the rest of the mix."
   },
