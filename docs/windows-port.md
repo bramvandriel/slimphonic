@@ -55,8 +55,9 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 6. Bundled `.clap` plugins live in `plugins/<crate>/<target>/x.clap`, the folder chosen by
    `platform::Os::target_folder`; the Windows session adds `x86_64-pc-windows-msvc/`.
    A plugin may also carry data beside its target folders: the Slim Piano reads
-   `plugins/slimphonic_piano/sounds/{grand,upright,electric,harpsichord}` from `<folder of the real .clap>/../sounds/`
-   (`loader.rs`; the path comes from `clap_plugin_support::plugin_path()`, byte-exact on Unix and
+   `plugins/slimphonic_piano/sounds/{grand,upright,electric,harpsichord}` and the Slim Winds
+   `plugins/slimphonic_winds/sounds/{trumpet,tenor_sax}` from `<folder of the real .clap>/../sounds/`
+   (`loader.rs`, `piano_core::shared::sounds_dir`; the path comes from `clap_plugin_support::plugin_path()`, byte-exact on Unix and
    lossy UTF-8 elsewhere), so the Windows `piano.clap` finds the same `sounds/` one level above
    `x86_64-pc-windows-msvc/`. The sets are committed (`plugins/CLAUDE.md`).
 7. The cross-check runs on demand and in CI, not in the full ritual.

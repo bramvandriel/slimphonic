@@ -10,8 +10,8 @@ into `X.clap.tmp` and `mv` it over `X.clap`, never `cp` onto it: a
 running app has the old one mmap'd and dies with SIGBUS):
 `slimphonic_arpeggiatore`, `_chorus`, `_compressor`, `_deesser`, `_delay`, `_drumkit`, `_flanger`, `_gate`,
 `_limiter`, `_luthier`, `_meter_bridge`, `_parametric_eq`, `_phaser`, `_piano`, `_reverb`, `_sampler`,
-`_saturation`, `_stereo_imager`, `_transient_shaper`, `_triadic_synth`, `_wummsgeber` (all effects except
-Drum Kit, Luthier, Sampler and Triadic Synth; Arpeggiatore is a MIDI effect, a CLAP
+`_saturation`, `_stereo_imager`, `_transient_shaper`, `_triadic_synth`, `_winds`, `_wummsgeber` (all effects except
+Drum Kit, Luthier, Piano, Sampler, Triadic Synth and Winds; Arpeggiatore is a MIDI effect, a CLAP
 `note-effect` the Browser lists under "MIDI effects").
 `slimphonic_test_probe` is a test fixture, not a product: it
 records what a host sends it and the lifecycle calls it gets, asks for a restart on a param edge, crashes, hangs or stalls on a param inside a sandbox host child only, sits outside every scan root and out of
@@ -44,6 +44,7 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_test_probe/` | Test fixture: a CLAP plugin for the host tests, declaring the awkward parts of the spec and recording what the host does. |
 | `plugins/slimphonic_transient_shaper/` | The bundled Transient Shaper, a CLAP effect wrapping `transient_core`; reports latency and a gain meter. |
 | `plugins/slimphonic_triadic_synth/` | The bundled Triadic Synth, a CLAP instrument: three oscillators, cross-mod chain, unison, per-voice filter. |
+| `plugins/slimphonic_winds/` | The Slim Winds (`com.slimphonic.winds`), a CLAP instrument wrapping `wind_core`: a trumpet and a tenor sax (`sounds/{trumpet,tenor_sax}` beside the `.clap`, loaded in `init` through `piano_core::shared`'s cache), one engine each, both alive so an Instrument switch cuts nothing. Parameters Instrument, Breath, Level, Tune (first listen: the list may change until the panel, and the app shows the Generic tab). The channel's breath is the highest of the mod wheel (CC 1) and Breath, a note's own Pressure on top inside the engine; `reset` (every Stop) puts the wheel back to 0; bend +-2 semitones, CC 120/123 end notes, CC 64 does nothing. Sleeps (`SLEEP`) once no note sounds. `lib.rs` the descriptor, `Shared`, the extensions and the state; `params.rs` the table; `process.rs` the audio half; `loader.rs` the sets and the report; `test_set.rs` one synthetic pair of sets per process. |
 | `plugins/slimphonic_wummsgeber/` | The Wummsgeber, a CLAP effect: a sync-locked or audio-triggered repeating gain-ducking envelope on `wummsgeber_core`; its cycle reads the song clock through `clap_plugin_support::host_transport`, a tempo ramp followed inside the block and a loop wrapped where it ends (`transport_tests.rs`); while the song is stopped the Sync cycle rests (gain 1, the readout held at phase 1.0 as Audio mode between hits, so the panel's cycle drawing freezes, the 1 ms gain smoother carrying both edges; Audio trigger mode, keyed by the signal, works on), Bram 2026-12-13. The Recorder and the Luthier read the transport through the same helper. |
 | `plugins/slimphonic_zuiver/` | Slim Zuiver pitch-correct (the descriptor name; the app shows "Zuiver pitch-correct"), a CLAP effect with a note input: it hears the voice on the mono sum and pulls it to a note of its set, in Fast (`crates/psola`) or Precise (`crates/stretch` `pitch`). Map, order of work, latencies and limits: "Slim Zuiver pitch-correct" below. |
 
@@ -135,7 +136,7 @@ Known limits, for a maintainer not to rediscover:
   `<folder of the real piano.clap>/../sounds/<set>` for each of `SET_DIRS` (grand, upright, electric, harpsichord; the path from
   `clap_plugin_support::plugin_path()`, canonicalised, so the `~/.clap` symlink and the
   repository layout both land on `plugins/slimphonic_piano/sounds/`). All four sets are decoded in
-  `init` (on four threads) into a `Weak` cache keyed by canonical folder behind a per-folder `Mutex`: two
+  `init` (on four threads) into a `Weak` cache keyed by canonical folder behind a per-folder `Mutex` (`piano_core::shared`, shared with the Slim Winds): two
   instances decode once, the last one dropped frees them, a failed decode leaves a dead `Weak`
   so the next instance retries. A missing set is reported once as an ERROR through `clap.log`
   ("Sound files missing: <path>", which the Status bar shows and the panel keeps as its failure

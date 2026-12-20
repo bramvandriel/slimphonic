@@ -4387,3 +4387,17 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 - **Only Bram's ear can judge:** the response to velocity, the release level, how fast the
   dampers stop the string, Resonance at 50 %, the level against the grand, the range of Tone.
 - **Not yet:** the CPU benchmark of old against new (run at the merge).
+
+## Slim Winds: the first listen (`plans/20261220.SlimWinds.md` v02, 2026-12-20)
+
+- **What shipped (W3):** `plugins/slimphonic_winds` (`com.slimphonic.winds`) over `crates/wind_core`,
+  a trumpet and a tenor sax, four parameters (Instrument, Breath, Level, Tune) on the Generic tab,
+  no panel. This is a FIRST LISTEN, not the instrument: the parameter list and its order may
+  change until stage S3, and the plan stops here if one player does not get louder under the wheel
+  or a long note does not live. Slurs, vibrato, Solo/Chords and CC 2 (S2) are not in.
+- **Breath:** the highest of the mod wheel (CC 1) and the Breath parameter; a note's own Pressure
+  counts inside the engine; `reset` (every Stop) puts the wheel back to 0. CC 64 does nothing.
+- **Moved:** the piano plugin's loading cache is `piano_core::shared`, used by both plugins;
+  `piano_core::fade_frames` is public and the set builder calls it.
+- **Only Bram's ear can judge:** the plan's five "Listen for" questions (a held note for 20 s, the
+  wheel swell, strike hard then fade, low to high, next to the piano).

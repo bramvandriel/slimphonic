@@ -14,6 +14,7 @@ use crate::partials::{
 use crate::select::scan_named;
 use crate::set::decode_file;
 use piano_core::balance::write_balanced;
+use piano_core::fade_frames;
 use piano_core::manifest::{Layer, LoopPoints, Manifest, Root, Sample, SetKind, VERSION};
 use serde::Deserialize;
 use std::path::Path;
@@ -314,10 +315,15 @@ pub(crate) fn build(
         let at = (settled, start, end);
         let (a, phases) = steadied(&soft.0, &reads[0], (f, rate_f), at, cfg.keep, None);
         let (b, _) = steadied(&loud.0, &reads[1], (f, rate_f), at, cfg.keep, Some(&phases));
-        // The loader's cross-fade (`piano_core::set::fade_frames`) blends frames from before the
+        // The loader's cross-fade (`piano_core::fade_frames`) blends frames from before the
         // loop's start, and they must be steadied ones.
         let seam = a.seam.max(b.seam);
-        let cross = (len as f32 * 0.5 * (seam / std::f32::consts::SQRT_2).min(1.0)) as usize;
+        let seam_loop = LoopPoints {
+            start: start as u64,
+            end: end as u64,
+            seam_mismatch: seam,
+        };
+        let cross = fade_frames(&seam_loop, sr);
         if cross > start - settled {
             return Err(format!("root {midi}: the loop's cross-fade ({cross} frames, seam {seam:.2}) reaches before the settling frame"));
         }

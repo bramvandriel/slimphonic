@@ -176,6 +176,7 @@ fn bundled_instruments_sleep_once_their_notes_ring_out() {
         ("slimphonic_sampler", "sampler.clap"),
         ("slimphonic_drumkit", "drumkit.clap"),
         ("slimphonic_piano", "piano.clap"),
+        ("slimphonic_winds", "winds.clap"),
     ];
     for (dir, file) in cases {
         let (mut instrument, _) = instantiate_instrument(&bundled(dir, file), RATE, BLOCK)

@@ -1244,24 +1244,29 @@ mod flanger_hosting_tests {
     }
 }
 
-/// Hosts the bundled Slim Piano through the real path: its four sound sets are the committed
-/// `sounds/` folders beside its plugin folder, found from the committed binary.
+/// Hosts the bundled Slim Piano and Slim Winds through the real path: their sound sets are the
+/// committed `sounds/` folders beside the plugin folder, found from the committed binary.
 #[cfg(test)]
 mod piano_hosting_tests {
     use super::*;
     use crate::instrument::TransportInfo;
 
     fn peak_of_a_note(sound: f32) -> f32 {
-        let info = super::bundled("slimphonic_piano", "piano.clap");
+        peak_of_a_note_in("slimphonic_piano", "piano.clap", "Sound", sound)
+    }
+
+    /// The peak of a note of plugin `dir`/`file` with its choice parameter `choice` set to `value`.
+    fn peak_of_a_note_in(dir: &str, file: &str, choice: &str, value: f32) -> f32 {
+        let info = super::bundled(dir, file);
         assert_eq!(info.kind(), crate::HostedKind::Instrument);
         let (mut piano, controls) = instantiate_instrument(&info, 48_000, 256)
             .expect("hosting our own plugin through our own host must succeed");
         controls
             .iter()
-            .find(|c| c.has_name("Sound"))
-            .expect("a Sound parameter")
+            .find(|c| c.has_name(choice))
+            .expect("a choice parameter")
             .value
-            .set(sound);
+            .set(value);
         let transport = TransportInfo {
             tempo_bpm: 120.0,
             time_sig_num: 4,
@@ -1295,6 +1300,30 @@ mod piano_hosting_tests {
                 "{name} is silent: sounds/ not found? peak {peak}"
             );
         }
+    }
+
+    #[test]
+    fn the_bundled_winds_play_both_committed_instruments() {
+        for (value, name) in [(0.0, "Trumpet"), (1.0, "Tenor sax")] {
+            let peak = peak_of_a_note_in("slimphonic_winds", "winds.clap", "Instrument", value);
+            assert!(
+                peak > 0.01,
+                "{name} is silent: sounds/ not found? peak {peak}"
+            );
+        }
+        // The Generic tab shows the instrument's name, not its number.
+        let info = super::bundled("slimphonic_winds", "winds.clap");
+        let (mut winds, controls) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
+        let index = controls
+            .iter()
+            .position(|c| c.has_name("Instrument"))
+            .unwrap();
+        let main = winds
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .and_then(|i| i.main_thread_mut())
+            .expect("the main-thread half");
+        assert_eq!(main.param_text(index, 1.0).as_deref(), Some("Tenor sax"));
     }
 
     #[test]

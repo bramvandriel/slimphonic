@@ -14,10 +14,11 @@ pub mod frame_queue;
 pub mod grid;
 pub mod keymap;
 pub mod manifest;
-pub mod morph;
+mod morph;
 mod noise;
 mod resonance;
 mod set;
+pub mod shared;
 mod source;
 mod tally;
 mod touch;
@@ -28,7 +29,8 @@ mod width;
 
 pub use engine::{Caps, Engine};
 pub use manifest::SetKind;
-pub use set::{Audio, LoadError, SetRoot, SetSample, SoundSet};
+pub use morph::{position, tilt_db};
+pub use set::{fade_frames, Audio, LoadError, SetRoot, SetSample, SoundSet};
 
 #[cfg(test)]
 mod ageing_tests;

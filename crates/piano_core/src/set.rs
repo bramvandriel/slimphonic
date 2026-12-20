@@ -522,7 +522,7 @@ fn circular_box(x: &[f64], half: usize) -> Vec<f64> {
 /// with `seam_mismatch`, never below `MIN_FADE_SECS`, never more than half the loop (the
 /// faded span must not meet the audio it fades from) nor than the audio before the loop's
 /// start (that is what the end fades into).
-pub(crate) fn fade_frames(l: &LoopPoints, sample_rate: u32) -> usize {
+pub fn fade_frames(l: &LoopPoints, sample_rate: u32) -> usize {
     let len = (l.end - l.start) as usize;
     let wanted = (len as f32 * 0.5 * (l.seam_mismatch / UNCORRELATED_MISMATCH).min(1.0)) as usize;
     let floor = (MIN_FADE_SECS * sample_rate as f32) as usize;

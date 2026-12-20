@@ -1,3 +1,4 @@
 # The Slim Piano sound sets are binary data: no diff, no line-ending conversion.
 /plugins/slimphonic_piano/sounds/**/*.ogg binary
 /plugins/slimphonic_piano/sounds/**/*.wav binary
+/plugins/slimphonic_winds/sounds/**/*.ogg binary

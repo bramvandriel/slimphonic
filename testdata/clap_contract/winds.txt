@@ -1,0 +1,17 @@
+id com.slimphonic.winds
+name Slim Winds
+features instrument, stereo
+extensions clap.audio-ports, clap.note-ports, clap.params, clap.state
+audio_ports in 0
+audio_ports out 1
+  id=0 name="Stereo Out" flags=1 channels=2 type="stereo" in_place=4294967295
+note_ports in 1
+  id=0 dialects=3 preferred=1 name="Notes In"
+note_ports out 0
+params 4
+  #0 id=0 name="Instrument" module="" min=0.0 max=1.0 flags=0x21
+  #1 id=1 name="Breath" module="" min=0.0 max=1.0 flags=0x20
+  #2 id=2 name="Level" module="" min=-24.0 max=6.0 flags=0x20
+  #3 id=3 name="Tune" module="" min=-50.0 max=50.0 flags=0x20
+process(silence) 4
+process(silence) after reset 4

@@ -432,6 +432,11 @@ pub(crate) const BUNDLED: &[BundledPlugin] = &[
         id: "com.slimphonic.triadic_synth",
     },
     BundledPlugin {
+        dir: "slimphonic_winds",
+        file: "winds.clap",
+        id: "com.slimphonic.winds",
+    },
+    BundledPlugin {
         dir: "slimphonic_wummsgeber",
         file: "wummsgeber.clap",
         id: "com.slimphonic.wummsgeber",

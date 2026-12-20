@@ -1255,9 +1255,10 @@ mod tests {
             .flatten()
         {
             // Listed in the Browser but not yet filed in the catalogue's categories: the
-            // catalogue repo's overlay needs `clap:com.slimphonic.piano` (category Keys/Piano),
+            // catalogue repo's overlay needs `clap:com.slimphonic.piano` (category Keys/Piano)
+            // and `clap:com.slimphonic.winds`,
             // then `catalog/linux.json` is regenerated; the skip leaves with that entry.
-            if dir.file_name() == "slimphonic_piano" {
+            if dir.file_name() == "slimphonic_piano" || dir.file_name() == "slimphonic_winds" {
                 continue;
             }
             let lib = dir.path().join("src/lib.rs");

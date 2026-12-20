@@ -1,0 +1,226 @@
+use super::*;
+use crate::loader::{load_sets_in, SET_DIRS};
+use clap_test_host::{whole_and_split, EventList, TestPlugin, TimedEvent};
+use test_tmp::TestDir;
+
+type Audio = (Vec<f32>, Vec<f32>);
+
+fn new_winds() -> TestPlugin {
+    TestPlugin::new(&clap_entry, PLUGIN_ID)
+}
+
+fn param(frame: u32, id: usize, value: f64) -> TimedEvent {
+    TimedEvent::Param(frame, id as u32, value)
+}
+
+fn cc(frame: u32, controller: u8, value: u8) -> TimedEvent {
+    TimedEvent::Midi(frame, 0xB0, controller, value)
+}
+
+fn wheel(frame: u32, value: u8) -> TimedEvent {
+    cc(frame, 1, value)
+}
+
+/// `events` (frames counted from the start) over `frames`, in blocks of `block`.
+fn play_blocks(winds: &TestPlugin, events: &[TimedEvent], frames: usize, block: usize) -> Audio {
+    let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
+    while out_l.len() < frames {
+        let start = out_l.len();
+        let n = block.min(frames - start);
+        let local: Vec<_> = events
+            .iter()
+            .filter(|e| (start..start + n).contains(&(e.frame() as usize)))
+            .map(|e| e.at(e.frame() - start as u32))
+            .collect();
+        let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        winds.process_events(None, &mut l, &mut r, &EventList::new(&local));
+        out_l.extend_from_slice(&l);
+        out_r.extend_from_slice(&r);
+    }
+    (out_l, out_r)
+}
+
+/// A fresh instance playing `events` for 0.2 s.
+fn play(events: &[TimedEvent]) -> Audio {
+    play_blocks(&new_winds(), events, 9600, 256)
+}
+
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+}
+
+fn db_between(a: &[f32], b: &[f32]) -> f64 {
+    20.0 * (rms(a) / rms(b)).log10()
+}
+
+#[test]
+fn a_note_starts_on_its_own_frame() {
+    let (l, r) = play_blocks(&new_winds(), &[TimedEvent::On(100, 60, 1.0)], 256, 256);
+    assert!(l[..100].iter().chain(&r[..100]).all(|&s| s == 0.0));
+    assert!(l[100..].iter().any(|s| s.abs() > 0.001));
+}
+
+/// Notes, the wheel, a bend, a pressure, parameter steps and a choke mid-block render exactly as
+/// the block cut at their frames, across both instruments.
+#[test]
+fn mid_block_events_match_a_block_split_at_their_frames() {
+    let setup = [TimedEvent::On(0, 60, 0.8)];
+    let events = [
+        TimedEvent::On(20, 72, 0.5),
+        wheel(40, 127),
+        TimedEvent::Midi(60, 0xE0, 0, 127),
+        param(80, PARAM_INSTRUMENT, 1.0),
+        TimedEvent::On(100, 48, 0.9),
+        TimedEvent::Expression(110, 48, clap_abi::CLAP_NOTE_EXPRESSION_PRESSURE, 0.7),
+        param(120, PARAM_LEVEL, -12.0),
+        param(140, PARAM_BREATH, 0.6),
+        TimedEvent::Off(170, 72),
+        TimedEvent::Choke(210, 48),
+        cc(230, 123, 0),
+    ];
+    let (whole, split) = whole_and_split(new_winds, &setup, &events);
+    assert!(whole.0.iter().any(|s| s.abs() > 0.001));
+    assert_eq!(whole, split);
+}
+
+#[test]
+fn the_highest_breath_source_counts_and_stop_puts_the_wheel_back_to_zero() {
+    let note = [TimedEvent::On(0, 60, 0.2), param(0, PARAM_BREATH, 0.5)];
+    let with = |extra: TimedEvent| play(&[&note[..], &[extra]].concat());
+    let base = play(&note);
+    let tail = 7200..;
+    assert_eq!(with(wheel(0, 30)), base, "a lower wheel changes nothing");
+    let pushed = with(wheel(0, 127));
+    assert!(db_between(&pushed.0[tail.clone()], &base.0[tail.clone()]) > 1.0);
+    let pressed = with(TimedEvent::Expression(
+        0,
+        60,
+        clap_abi::CLAP_NOTE_EXPRESSION_PRESSURE,
+        1.0,
+    ));
+    assert!(db_between(&pressed.0[tail.clone()], &base.0[tail]) > 1.0);
+
+    let winds = new_winds();
+    play_blocks(
+        &winds,
+        &[TimedEvent::On(0, 40, 0.5), wheel(0, 127)],
+        2400,
+        256,
+    );
+    winds.reset();
+    assert_eq!(
+        play_blocks(&winds, &[TimedEvent::On(0, 60, 0.2)], 9600, 256),
+        play(&note[..1])
+    );
+}
+
+/// A wheel value a lane sends at the start of a block and one played live inside it give the
+/// same level once the block is over, at two block sizes.
+#[test]
+fn the_wheel_live_and_from_a_clip_lane_agree_within_one_block() {
+    let level = |block: usize, at: u32| {
+        let events = [TimedEvent::On(0, 60, 0.3), wheel(at, 127)];
+        let out = play_blocks(&new_winds(), &events, 9600, block);
+        (out.0.clone(), db_between(&out.0[7200..], &out.0[..2400]))
+    };
+    for block in [128usize, 512] {
+        let lane = (3000 / block * block) as u32;
+        let (before_lane, lane_gain) = level(block, lane);
+        let (before_live, live_gain) = level(block, 3000);
+        assert_eq!(before_lane[..lane as usize], before_live[..lane as usize]);
+        assert!(lane_gain > 1.0 && (lane_gain - live_gain).abs() < 0.3);
+    }
+}
+
+/// An export renders in other blocks than the song was played in: the same audio.
+#[test]
+fn an_export_equals_what_was_played() {
+    let events = [
+        TimedEvent::On(100, 60, 0.4),
+        wheel(2000, 90),
+        TimedEvent::On(3100, 72, 0.9),
+        TimedEvent::Midi(4000, 0xE0, 0, 20),
+        TimedEvent::Off(5000, 60),
+        TimedEvent::Off(6500, 72),
+    ];
+    let played = play_blocks(&new_winds(), &events, 12_000, 256);
+    assert!(played.0.iter().any(|s| s.abs() > 0.001));
+    for block in [64, 480, 4096] {
+        assert_eq!(play_blocks(&new_winds(), &events, 12_000, block), played);
+    }
+}
+
+#[test]
+fn an_instrument_switch_cuts_no_note_and_a_new_note_plays_the_new_instrument() {
+    let held = [TimedEvent::On(0, 60, 0.6)];
+    let switched = [param(2000, PARAM_INSTRUMENT, 1.0)];
+    let plain = play(&held);
+    assert_eq!(play(&[&held[..], &switched[..]].concat()), plain);
+    let on_trumpet = play(&[&held[..], &[TimedEvent::On(3000, 72, 0.6)]].concat());
+    let on_sax = play(&[&held[..], &switched[..], &[TimedEvent::On(3000, 72, 0.6)]].concat());
+    assert_eq!(on_trumpet.0[..3000], on_sax.0[..3000]);
+    assert_ne!(on_trumpet.0[3500..], on_sax.0[3500..]);
+}
+
+#[test]
+fn a_missing_set_silences_its_instrument_only_and_is_reported() {
+    test_set::NO_SAX.with(|n| n.set(true));
+    let winds = new_winds();
+    test_set::NO_SAX.with(|n| n.set(false));
+    let sax = [param(0, PARAM_INSTRUMENT, 1.0), TimedEvent::On(0, 60, 1.0)];
+    let (l, r) = play_blocks(&winds, &sax, 2400, 256);
+    assert!(l.iter().chain(&r).all(|&s| s == 0.0));
+    let (l, _) = play_blocks(
+        &winds,
+        &[param(0, PARAM_INSTRUMENT, 0.0), TimedEvent::On(0, 60, 1.0)],
+        2400,
+        256,
+    );
+    assert!(l.iter().any(|s| s.abs() > 0.001), "the trumpet still plays");
+
+    let sounds = TestDir::new("winds-loader-one-gone");
+    std::fs::create_dir(sounds.join(SET_DIRS[0])).expect("folder");
+    test_set::write_set(&sounds.join(SET_DIRS[0]), 0);
+    let sets = load_sets_in(sounds.path());
+    assert!(sets.sets[0].is_ok());
+    let failure = sets.sets[1]
+        .as_ref()
+        .expect_err("the sax folder is missing");
+    assert_eq!(failure.path, sounds.join(SET_DIRS[1]));
+    assert_eq!(
+        failure.status(),
+        format!("Sound files missing: {}", failure.path.display())
+    );
+}
+
+#[test]
+fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state() {
+    let table: [(&str, f64, f64, f64); PARAM_COUNT] = [
+        ("Instrument", 0.0, 1.0, 0.0),
+        ("Breath", 0.0, 1.0, 0.0),
+        ("Level", -24.0, 6.0, 0.0),
+        ("Tune", -50.0, 50.0, 0.0),
+    ];
+    assert_eq!(
+        PARAM_SPECS[PARAM_INSTRUMENT].labels(),
+        ["Trumpet", "Tenor sax"]
+    );
+    let winds = new_winds();
+    let params = winds.params();
+    assert_eq!(params.len(), table.len());
+    for (&(id, min, max), (name, tmin, tmax, default)) in params.iter().zip(table) {
+        assert_eq!((min, max), (tmin, tmax), "{name}");
+        assert_eq!(PARAM_SPECS[id as usize].name, name);
+        assert_eq!(winds.get_value(id), Some(default), "{name}");
+    }
+    let values: Vec<(u32, f64)> = params
+        .iter()
+        .map(|&(id, min, max)| (id, (min + (max - min) * 0.7).round()))
+        .collect();
+    winds.flush_values(&values);
+    let other = new_winds();
+    assert!(other.load(&winds.save().expect("save")));
+    for (id, value) in values {
+        assert_eq!(other.get_value(id), Some(value), "param {id}");
+    }
+}

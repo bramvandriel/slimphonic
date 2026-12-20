@@ -133,6 +133,14 @@ third note and the sound of every key let go, thinned, trimmed, looped, re-encod
 These sets are data read at run time, not code linked into the plugin; the
 app's panel names all four.
 
+The Slim Winds plays two sample sets, committed beside the plugin in
+`plugins/slimphonic_winds/sounds/` (about 4 MB; each set folder carries its own `README`, `LICENSE`
+and `CREDITS.txt`): a trumpet from VSCO 2 Community Edition by Versilian Studios (Sam Gossner,
+Simon Dalzell) and a tenor saxophone from the Versilian Community Sample Library (VCSL), both
+CC0 1.0 (https://github.com/sgossner/VSCO-2-CE, https://github.com/sgossner/VCSL): notes selected,
+pitch and overtones steadied, looped, re-encoded, levels voiced. They are data read at run time,
+not code linked into the plugin.
+
 VST is a registered trademark of Steinberg Media Technologies GmbH.
 
 Slimphonic supports Ableton Link (tempo, beat and phase sync, a quantized start and an optional Start Stop Sync); it is not in a release yet. Ableton and Link are trademarks of Ableton AG; this does not imply endorsement by Ableton. The Link badge and logo are not used.

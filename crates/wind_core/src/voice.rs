@@ -9,7 +9,7 @@ use crate::life::Drift;
 use decibel::db_to_gain_f64;
 use note_expression::{Kind, NoteExpressions, Tilt};
 use piano_core::grid::GRID;
-use piano_core::{morph, SoundSet};
+use piano_core::{position, tilt_db, SoundSet};
 use resampling::{cubic_interpolate_at, PlaybackSource};
 
 /// The dynamic follows its target with this time constant.
@@ -176,7 +176,7 @@ impl Voice {
     pub(crate) fn start(&mut self, s: Start, set: &SoundSet, law: &Law, breath: f32, bend: f64) {
         let strike = s.velocity / 127.0;
         let dynamic = dynamic(strike, breath);
-        let x = morph::position(&law.centres, f64::from(dynamic) * 127.0, 0.0);
+        let x = position(&law.centres, f64::from(dynamic) * 127.0, 0.0);
         // The take that supplies at least half the amplitude of the mix plays the attack.
         let (_, share) = law.blend(s.root, x);
         let amp = law.levels[s.root].amp;
@@ -246,9 +246,9 @@ impl Voice {
         if self.join > 0.0 || self.pos >= root.settled.unwrap_or(0) as f64 {
             self.join = (self.join + law.join_step).min(1.0);
         }
-        let x = morph::position(&law.centres, f64::from(self.dynamic) * 127.0, 0.0);
+        let x = position(&law.centres, f64::from(self.dynamic) * 127.0, 0.0);
         let (a, mixed) = law.blend(self.root, x);
-        let tilt_db = morph::tilt_db(x, self.take, &root.gaps);
+        let tilt_db = tilt_db(x, self.take, &root.gaps);
         let alone = a / law.levels[self.root].amp[self.take]
             * f64::from(root.samples[self.take].level_keep(tilt_db));
         let (cents, db) = self.drift.at(now - self.born, law.rate);
