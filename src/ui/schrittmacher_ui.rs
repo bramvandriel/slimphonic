@@ -188,7 +188,7 @@ impl Metrics {
             },
             offset: KnobColumn {
                 label: width("Off").ceil(),
-                value: widest(&["-100%", "+100%"]).ceil(),
+                value: width("100%").ceil(),
             },
         }
     }
@@ -447,7 +447,7 @@ fn draw_row(
             max,
             default,
             suffix,
-            signed: suffix == "%",
+            signed: false,
             hover,
             accent: ctx.accent,
             size: KnobSize::M,

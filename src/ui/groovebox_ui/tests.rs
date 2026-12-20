@@ -1058,6 +1058,15 @@ fn the_name_round_trips_through_the_project_file() {
 }
 
 #[test]
+fn a_saved_negative_offset_loads_as_zero() {
+    let mut data = crate::project::groovebox_to_data(&Groovebox::new(TimeSignature::COMMON));
+    data.slots[0].rows[0].offset_pct = -30;
+    let mut warnings = crate::load_safety::LoadWarnings::default();
+    let loaded = crate::project::groovebox_from_data(data, TimeSignature::COMMON, &mut warnings);
+    assert_eq!(loaded.slots[0].rows[0].offset_pct, 0);
+}
+
+#[test]
 fn the_groovebox_len_knob_shows_its_length() {
     let w = Window::new();
     let knob = w.rect(&format!("ctl{}", MODE_AT + 1));

@@ -442,6 +442,10 @@ mod tests {
         row.steps[0] = 100;
         row.offset_pct = 50;
         assert_eq!(ticks(&g, &WALK), [(36, 3, 6, 100)]);
+        // A full offset puts the last step at the pattern's end, which wraps to its start.
+        let row = &mut g.pattern_mut().rows[0];
+        (row.steps[0], row.steps[15], row.offset_pct) = (0, 100, 100);
+        assert_eq!(ticks(&g, &WALK), [(36, 0, 6, 100)]);
     }
 
     #[test]

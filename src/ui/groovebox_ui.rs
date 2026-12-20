@@ -868,7 +868,7 @@ fn draw_row(
                 max,
                 default,
                 suffix,
-                signed: suffix == "%",
+                signed: false,
                 hover,
                 accent,
                 size: KnobSize::M,

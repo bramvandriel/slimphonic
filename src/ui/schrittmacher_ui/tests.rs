@@ -264,6 +264,9 @@ fn a_knob_drag_is_one_undo_step_and_ctrl_z_undoes_the_whole_gesture() {
         "{}",
         after.rows[0].offset_pct
     );
+    // The offset only runs later, so its readout has no plus sign.
+    let shown = format!("{}%", after.rows[0].offset_pct);
+    assert!(w.text_at.iter().any(|(t, _)| *t == shown), "{shown:?}");
     assert_eq!(w.app.undo.undo_stack.len(), depth + 1, "one app undo step");
     assert_eq!(w.history_depth(), 1, "one entry in the editor's history");
 
