@@ -460,6 +460,19 @@ impl Panes<'_> {
         self.is_on("Stretch")
     }
 
+    /// Picture seconds a note at the Root key runs through per heard second: Stretch plays the
+    /// sample at the song's tempo (Step and Fine are baked in and keep its length); without
+    /// it Step and Fine speed the sample up or down.
+    fn picture_speed(&self) -> f32 {
+        let value = |name: &str| self.control(name).map_or(0.0, |c| c.value.get());
+        if self.stretching() {
+            let ratio = f64::from(value("Sample Tempo")) / f64::from(self.song_bpm);
+            (1.0 / stretch::bounded_ratio(ratio)) as f32
+        } else {
+            ((value("Coarse Tune").round() + value("Fine Tune") / 100.0) / 12.0).exp2()
+        }
+    }
+
     /// Whether the tempo grid is the sample's own tempo rather than the song's: stretched,
     /// the unstretched waveform's beats are the sample's, and the Slicer's Beats method and
     /// timing readout count in it, so the snap must too.
@@ -1783,19 +1796,21 @@ fn draw_display(
         }
     }
 
-    // The envelope at its real configured duration (A+H+D+R seconds),
-    // not stretched to the sample; Release starts as Decay ends since a
-    // static preview has no note-off. Anchored at the sample's start and
-    // mapped like the grid, so zoom/pan move it in step.
+    // The envelope as heard at the Root key: it starts where a note starts (Play Start, the
+    // selected slice) and runs through the picture at the note's speed. Release starts as Decay
+    // ends since a static preview has no note-off. Mapped like the grid, so zoom/pan move it
+    // in step.
     let envelope_on = p.control("Envelope").is_none() || p.is_on("Envelope");
     if envelope_on && total_secs > 0.0 {
         if let Some(params) = read_adsr_params(ui, p.handle) {
-            let visible_points = envelope_visible_points(
-                params,
-                view.scroll_secs,
-                view.visible_secs,
-                bucket_count(width),
-            );
+            let selected = slices.and_then(|(view, _)| view.selected());
+            let origin = selected.map_or(set.play_start, |(_, s)| s.played_start) * total_secs;
+            let slice_pitch = selected.map_or(0.0, |(_, s)| s.slice.pitch);
+            let speed = p.picture_speed() * (slice_pitch / 12.0).exp2();
+            let (scroll, visible) =
+                envelope_window(origin, speed, view.scroll_secs, view.visible_secs);
+            let visible_points =
+                envelope_visible_points(params, scroll, visible, bucket_count(width));
             envelope_curve_overlay_ui(
                 ui,
                 plot_rect,
@@ -2157,6 +2172,19 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Play Through", 0.0, 1.0, 0.0),
         ("Mode", 0.0, 1.0, 0.0),
     ])
+}
+
+/// The picture's window in the envelope's own seconds, for an envelope that starts `origin_secs`
+/// into the picture and runs through it `speed` picture seconds per heard second: the one
+/// map from envelope time to picture position (`envelope_visible_points` reads it).
+fn envelope_window(
+    origin_secs: f32,
+    speed: f32,
+    scroll_secs: f32,
+    visible_secs: f32,
+) -> (f32, f32) {
+    let speed = speed.max(1e-4);
+    ((scroll_secs - origin_secs) / speed, visible_secs / speed)
 }
 
 /// Converts the envelope's real configured shape into the plot's

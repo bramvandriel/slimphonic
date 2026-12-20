@@ -88,6 +88,28 @@ fn a_release_under_the_exponential_minimum_is_drawn_whole() {
 }
 
 #[test]
+fn the_peak_is_drawn_where_it_is_heard_from_the_note_start_at_the_note_speed() {
+    // A 0.1 s Attack over a 4 s picture: (origin s, picture s per heard s, peak at x).
+    let params = params_with(0.1, 0.0, 0.05, 0.7, 0.05);
+    let cases = [
+        (0.0, 1.0, 0.025),
+        (2.0, 1.0, 0.525),
+        (0.0, 2.0, 0.05),
+        (2.0, 0.5, 0.5125),
+    ];
+    for (origin, speed, peak_x) in cases {
+        let (scroll, visible) = envelope_window(origin, speed, 0.0, 4.0);
+        let points = envelope_visible_points(params, scroll, visible, 400);
+        let peak = points.iter().find(|p| p.level >= 1.0).unwrap();
+        assert!(
+            (peak.x - peak_x).abs() < 0.005,
+            "{origin} {speed}: {}",
+            peak.x
+        );
+    }
+}
+
+#[test]
 fn scrolling_the_window_shifts_the_curve_by_the_same_amount() {
     // Panning by 0.5s shifts every x by exactly -0.5 / visible_secs.
     let params = params_with(0.1, 0.0, 0.1, 0.5, 0.1);
