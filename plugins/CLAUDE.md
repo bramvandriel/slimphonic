@@ -36,7 +36,7 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_meter_bridge/` | The Slim Meter Bridge (`com.slimphonic.meter_bridge`; features audio-effect, analyzer, utility), a CLAP effect that changes nothing: the output is the main input bit for bit (copied per channel, nothing when the host runs it in place), whatever its second stereo input, "Compare with", carries (declared as the Gate declares its sidechain, so the host's sidechain picker appears). No parameters, no state, no latency (only `clap.audio-ports` is offered); every measurement is the host's, from taps (`plans/20261203.ReferenceTrack.md`). Returns `CONTINUE`. Its readings (tonal balance, stereo, loudness and dynamics) are all computed on the app's GUI side from the tap (`docs/plugin-hosting.md`). The two instrument-only sample-accuracy tests and the param tests do not apply (no events, no parameters). |
 | `plugins/slimphonic_parametric_eq/` | The bundled 7-band parametric EQ, a CLAP effect on `biquad`. Parameters: six per band at position `band * 6 + slot` (id `band * 10 + slot`; Type, Freq, Gain, Q, Slope, Channel = Stereo/Mid/Side), then Output Gain, Mid Gain, Side Gain (positions 42-44, ids 1000-1002, +-16 dB); `locate(id)` is the one id-to-parameter map, globals first. State version 3. `params.rs` holds the ids, specs and value text, `bands.rs` the bands per path (`BandSet`), the Channel fade and the mid/side encode; `lib.rs` the CLAP glue and `AudioState`. A Stereo band filters left and right as ever; a Mid or Side band encodes (mid = (L + R) / 2, side = (L - R) / 2), filters that one lane and decodes, in band order (`EQ_REFERENCE_HASH` pins the all-Stereo render with both gains at 0). A Channel change fades the band to bypass over 5 ms, switches there (both filter instances rebuilt from the atomics: the idle one missed every event) and fades in over 5 ms; the fade state lives per path (`BandSet`), a slice is cut at the frame the fade reaches bypass, and an Off band has no fade to run. Mid Gain and Side Gain (smoothed 10 ms, skipped while both are exactly 0 dB) scale the lanes after the path crossfade, before Output Gain. An Off band switched on is rebuilt from its atomics and fades in from bypass; a path that has rendered nothing since it was built (a state restored after `activate`) takes every band at its stored Channel at once. A Mid or Side Gain that is back at 0 dB is snapped to 1 within 1e-4 and its stage skipped again. The mini curve shows Stereo and Mid bands and Mid Gain (what a mono listener hears). The output does not depend on where processing is cut: the 32-sample coefficient schedule is a countdown in `EqBand`, a fade piece ends where its fade does, and the path crossfade blends only the frames it still covers (`fade_tests.rs`). |
 | `plugins/slimphonic_phaser/` | Slim Phaser, a CLAP effect on `crates/phaser` (listed in `plugin_library::BUNDLED`, panel `ui/phaser_ui.rs`; `com.slimphonic.sweep` serves the left channel's centre frequency in Hz after each block): twelve parameters (Centre, Depth, Rate, Sync, Rate Division, Stages as a choice of 2 to 12 whose index is `2 (i + 1)` stages, Feedback -90..+90 %, Width, Mix, Env, Env release, Style (Clean, or Vintage: the analog-pedal stages, loop and sweep of `crates/phaser`); Env's reach lowers the tail's lowest frequency), Rate free or synced exactly as the Flanger's. No latency. `TAIL` with `clap.tail` = `phaser::tail_seconds` at the sweep's lowest frequency plus a 0.1 s margin (1.64 s at 12 stages, +90 % and a 30 Hz floor); its sleep catch-up is `Phaser::advance`. Its cell-by-cell segment loop is a copy of the Chorus's and the Flanger's, on purpose. |
-| `plugins/slimphonic_piano/` | The Slim Piano (`com.slimphonic.piano`), a CLAP instrument wrapping `piano_core` (`lib.rs` the descriptor, `Shared`, the extensions and the state; `params.rs` the table; `process.rs` the audio half; `loader.rs` the sound sets; `plugin_tests.rs`, `alloc_tests.rs`, `loader_tests.rs`, `real_set_tests.rs` the end-to-end run on the committed sets, `test_set.rs` one synthetic grand, upright and electric set per process). Detail and what a maintainer must know: "The Slim Piano" below. |
+| `plugins/slimphonic_piano/` | The Slim Piano (`com.slimphonic.piano`), a CLAP instrument wrapping `piano_core` (`lib.rs` the descriptor, `Shared`, the extensions and the state; `params.rs` the table; `process.rs` the audio half; `loader.rs` the sound sets; `plugin_tests.rs`, `alloc_tests.rs`, `loader_tests.rs`, `real_set_tests.rs` the end-to-end run on the committed sets, `test_set.rs` one synthetic grand, upright, electric and harpsichord set per process). Detail and what a maintainer must know: "The Slim Piano" below. |
 | `plugins/slimphonic_reverb/` | The bundled algorithmic Reverb, a CLAP effect built on an 8-channel feedback delay network. |
 | `plugins/slimphonic_sampler/` | The bundled Sampler (`plugins/slimphonic_sampler/CLAUDE.md`: its file map and Slicer mode), a CLAP instrument on `resampling` and `sample_asset`; sample loaded through `clap.state` (version 6, with the Slicer's slice table). Its Mode param switches between Playback (the whole sample from its markers) and Slicer (the sample cut into up to 64 slices, each on its own key, with its own end, gain, pitch and reverse, every stop a fade; the table is plugin state behind `com.slimphonic.sampler.slices`). Params include Play Start/End (markers, `MarkerSet`), Stretch, Sample Tempo, Keep Onsets and Keys Keep Tempo; Stretch renders on the derive worker with `stretch`, never in `process`, and follows the transport tempo. Keys Keep Tempo (`resampling/src/keep_tempo.rs`) repitches then stretches back per voice, delays every voice to one common latency (`clap.latency`, a restart on change; `activate` builds the stretchers). |
 | `plugins/slimphonic_saturation/` | The bundled Saturation, a CLAP effect: seven character models with ADAA, fixed oversampling (2x, 4x for Export), a free-drawn Custom curve. |
@@ -131,38 +131,38 @@ Known limits, for a maintainer not to rediscover:
 ## The Slim Piano: its sounds
 
 - **Sounds sit beside the `.clap`, not in it.** `loader.rs` reads
-  `<folder of the real piano.clap>/../sounds/{grand,upright,electric}` (the path from
+  `<folder of the real piano.clap>/../sounds/<set>` for each of `SET_DIRS` (grand, upright, electric, harpsichord; the path from
   `clap_plugin_support::plugin_path()`, canonicalised, so the `~/.clap` symlink and the
-  repository layout both land on `plugins/slimphonic_piano/sounds/`). All three sets are decoded in
-  `init` (on three threads) into a `Weak` cache keyed by canonical folder behind a per-folder `Mutex`: two
+  repository layout both land on `plugins/slimphonic_piano/sounds/`). All four sets are decoded in
+  `init` (on four threads) into a `Weak` cache keyed by canonical folder behind a per-folder `Mutex`: two
   instances decode once, the last one dropped frees them, a failed decode leaves a dead `Weak`
   so the next instance retries. A missing set is reported once as an ERROR through `clap.log`
   ("Sound files missing: <path>", which the Status bar shows and the panel keeps as its failure
-  line, and which replaces the knobs) and only that sound plays silence, the other two play on;
-  the plugin's INFO "Sounds loaded", logged when all three sets are in, ends the failure line.
-- **Three engines, so a Sound switch cuts nothing.** `activate` builds one `Engine` per set
-  (`engines[sound_of(Sound)]`: Grand 0, Upright 1, Electric 2); a note-on goes to the current
-  Sound's engine, every other event (note-off, choke, pedals, every parameter) to all three, and
+  line, and which replaces the knobs) and only that sound plays silence, the others play on;
+  the plugin's INFO "Sounds loaded", logged when all four sets are in, ends the failure line.
+- **Four engines, so a Sound switch cuts nothing.** `activate` builds one `Engine` per set
+  (`engines[sound_of(Sound)]`: Grand 0, Upright 1, Electric 2, Harpsichord 3); a note-on goes to the current
+  Sound's engine, every other event (note-off, choke, pedals, every parameter) to all four, and
   the later ones render into a scratch and are summed in. An engine with nothing to play costs
-  about 0.15 us per 256-frame block, so the third is free while idle. Polyphony sizes all at
+  about 0.15 us per 256-frame block (18 us idle in a debug build), so the extra ones are free while idle. Polyphony sizes all at
   `activate`; a change asks the host for one restart. Tune reaches all. The pedal noise comes
   from the current sound's engine only (`route_pedal_noises`). The upright's manifest says
-  `kind: grand`: the engine tells only the electric apart, so no `Upright` kind exists.
+  `kind: grand`: the engine tells only the electric and the harpsichord (`SetKind::Harpsichord`: a light velocity law, no soft pedal or unison, quick dampers, full release sounds) apart, so no `Upright` kind exists.
 - **Parameter ids are dense and stored by id**: 0 Tone, 1 Dynamics, 2 Resonance, 3 Mechanics,
   4 Width, 5 Level, 6 Tune, 7 Polyphony, 8 Pedal, 9 Sound, 10 Tremolo, 11 Chorus, 12 Drive,
-  13 Tremolo rate. New ones append. Sound is 0 Grand, 1 Upright, 2 Electric (a project that
-  saved Electric as 1 reads as Upright: pre-1.0, no migration). `STATE_VERSION` is 3; a blob of
-  the older layout is refused. `testdata/clap_contract/piano.txt` pins the ids, names and ranges.
+  13 Tremolo rate. New ones append. Sound is 0 Grand, 1 Upright, 2 Electric, 3 Harpsichord (a project that
+  saved Electric as 1 reads as Upright: pre-1.0, no migration). `STATE_VERSION` stays 3: the
+  value 3 appends to a choice, the layout is the same; a blob of an older layout is refused. `testdata/clap_contract/piano.txt` pins the ids, names and ranges.
 - **The sets are in git** (2026-11-22, with Bram's go: about 34 MB, grand 14, upright 18,
-  electric 1.7): `plugins/slimphonic_piano/sounds/{grand,upright,electric}`, each with `manifest.json`,
-  the audio, `README`, `LICENSE` and (grand, upright) `CREDITS.txt`, written by
+  electric 1.7; the harpsichord, 2.8, joined 2026-12-20): `plugins/slimphonic_piano/sounds/{grand,upright,electric,harpsichord}`, each with `manifest.json`,
+  the audio, `README`, `LICENSE` and (grand, upright, harpsichord) `CREDITS.txt`, written by
   `tools/piano_set_builder` from `tools/piano_set_builder/texts/<set>/` (the texts are the source of
   truth), the audio marked binary in `.gitattributes`. Changing a set adds its whole size to the
   history again: do it rarely. The plugin's `real_set_tests.rs` run on them in every test run.
 - **Listed**: `bundled_plugin_dirs` (`src/clap_host/scan.rs`), `tools/install_clap_plugins.sh`
   (the symlink in `~/.clap` resolves to the repository's `.clap`, so `sounds/` is found),
   `bundled_sleep_tests.rs`, and `bundled_plugin_tests.rs`'s `piano_hosting_tests` (the committed
-  `piano.clap` plays all three sounds). **Open: the catalogue.** `web_catalog::manifest`'s
+  `piano.clap` plays all four sounds). **Open: the catalogue.** `web_catalog::manifest`'s
   `the_vendored_catalogue_files_every_bundled_instrument` still skips `slimphonic_piano` until
   `clap:com.slimphonic.piano` is filed in the catalogue repo's overlay and `catalog/linux.json`
   regenerated (the root `CLAUDE.md` has the steps). Release velocity is not passed to the

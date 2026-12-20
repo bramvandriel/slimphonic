@@ -1,5 +1,5 @@
 //! A note's pan, tuning, pressure and brightness, and a note-off's release velocity, through the
-//! real C ABI on all three sounds: neutral values change nothing, each kind lands on its own
+//! real C ABI on all four sounds: neutral values change nothing, each kind lands on its own
 //! frame, pan reaches every voice, block cuts do not matter, and the release noise follows the
 //! key's release velocity.
 
@@ -15,7 +15,6 @@ const BLOCK: usize = 4096;
 /// A root of the test sets, and the key of their release noise.
 const KEY: i16 = 52;
 const AT: u32 = 1500;
-const SOUNDS: [f64; SOUND_COUNT] = [SOUND_GRAND, SOUND_UPRIGHT, SOUND_ELECTRIC];
 
 fn new_piano() -> TestPlugin {
     TestPlugin::new(&clap_entry, PLUGIN_ID)
@@ -61,7 +60,7 @@ const KINDS: [(i32, f64); 4] = [
 ];
 
 #[test]
-fn neutral_values_sent_explicitly_render_bit_for_bit_as_none_on_all_three_sounds() {
+fn neutral_values_sent_explicitly_render_bit_for_bit_as_none_on_all_four_sounds() {
     for sound in SOUNDS {
         let plain = render(sound, &[]);
         assert!(plain.0.iter().any(|s| s.abs() > 0.001));
@@ -79,7 +78,7 @@ fn neutral_values_sent_explicitly_render_bit_for_bit_as_none_on_all_three_sounds
 }
 
 #[test]
-fn each_expression_changes_the_output_from_its_frame_and_not_before_on_all_three_sounds() {
+fn each_expression_changes_the_output_from_its_frame_and_not_before_on_all_four_sounds() {
     for sound in SOUNDS {
         let plain = render(sound, &[]);
         for (id, value) in KINDS {
@@ -98,7 +97,7 @@ fn each_expression_changes_the_output_from_its_frame_and_not_before_on_all_three
 }
 
 #[test]
-fn pan_hard_left_silences_the_right_after_its_ramp_on_all_three_sounds() {
+fn pan_hard_left_silences_the_right_after_its_ramp_on_all_four_sounds() {
     for sound in SOUNDS {
         let plain = render(sound, &[]);
         let got = render(sound, &[Expression(AT, KEY, PAN, 0.0)]);
@@ -110,7 +109,7 @@ fn pan_hard_left_silences_the_right_after_its_ramp_on_all_three_sounds() {
 }
 
 #[test]
-fn expressions_mid_block_match_a_block_split_at_their_frames_on_all_three_sounds() {
+fn expressions_mid_block_match_a_block_split_at_their_frames_on_all_four_sounds() {
     let events = [
         On(10, KEY, 0.8),
         Expression(10, KEY, PAN, 0.2),
@@ -202,13 +201,19 @@ fn power(x: &[f32]) -> f64 {
 }
 
 #[test]
-fn the_release_noise_follows_the_keys_release_velocity_on_all_three_sounds() {
+fn the_release_noise_follows_the_keys_release_velocity_except_on_the_harpsichord() {
     for sound in SOUNDS {
         let hard = release_noise(sound, note_off(127));
         let soft = release_noise(sound, note_off(13));
         let db = 10.0 * (power(&hard[1000..]) / power(&soft[1000..])).log10();
-        // The level is linear in the velocity: 127 against 13 is 19.8 dB.
-        assert!((db - 19.8).abs() < 1.0, "sound {sound}: {db} dB");
+        // The level is linear in the velocity: 127 against 13 is 19.8 dB; a harpsichord's
+        // release sound plays at full level however fast the key comes up.
+        let expected = if sound == SOUND_HARPSICHORD {
+            0.0
+        } else {
+            19.8
+        };
+        assert!((db - expected).abs() < 1.0, "sound {sound}: {db} dB");
     }
 }
 

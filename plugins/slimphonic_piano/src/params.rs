@@ -13,7 +13,7 @@ pub(crate) const PARAM_LEVEL: usize = 5;
 pub(crate) const PARAM_TUNE: usize = 6;
 pub(crate) const PARAM_POLYPHONY: usize = 7;
 pub(crate) const PARAM_PEDAL: usize = 8;
-/// Which set new notes play: 0 the grand, 1 the upright, 2 the electric piano (stepped).
+/// Which set new notes play: 0 the grand, 1 the upright, 2 the electric piano, 3 the harpsichord (stepped).
 pub(crate) const PARAM_SOUND: usize = 9;
 /// The electric piano's three effects (0 is a bit-exact bypass each) and the tremolo's rate.
 pub(crate) const PARAM_TREMOLO: usize = 10;
@@ -22,13 +22,23 @@ pub(crate) const PARAM_DRIVE: usize = 12;
 pub(crate) const PARAM_TREMOLO_RATE: usize = 13;
 pub(crate) const PARAM_COUNT: usize = 14;
 
-/// Sound's three values, in the order of the engines and of the sets' folders.
+/// Sound's values, in the order of the engines and of the sets' folders.
 pub(crate) const SOUND_GRAND: f64 = 0.0;
 #[cfg(test)]
 pub(crate) const SOUND_UPRIGHT: f64 = 1.0;
+#[cfg(test)]
 pub(crate) const SOUND_ELECTRIC: f64 = 2.0;
-pub(crate) const SOUND_COUNT: usize = 3;
-pub(crate) const SOUND_NAMES: [&str; SOUND_COUNT] = ["Grand", "Upright", "Electric"];
+pub(crate) const SOUND_HARPSICHORD: f64 = 3.0;
+/// Every Sound value (tests).
+#[cfg(test)]
+pub(crate) const SOUNDS: [f64; SOUND_COUNT] = [
+    SOUND_GRAND,
+    SOUND_UPRIGHT,
+    SOUND_ELECTRIC,
+    SOUND_HARPSICHORD,
+];
+pub(crate) const SOUND_COUNT: usize = 4;
+pub(crate) const SOUND_NAMES: [&str; SOUND_COUNT] = ["Grand", "Upright", "Electric", "Harpsichord"];
 
 /// The sound a Sound value picks (its index in `SOUND_NAMES`); a NaN is the grand, an
 /// out-of-range value the nearest end.
@@ -36,7 +46,7 @@ pub(crate) fn sound_of(value: f64) -> usize {
     if value.is_nan() {
         return 0;
     }
-    value.round().clamp(SOUND_GRAND, SOUND_ELECTRIC) as usize
+    value.round().clamp(SOUND_GRAND, SOUND_HARPSICHORD) as usize
 }
 
 /// The Polyphony range: the engine's cap is built from it at `activate`.

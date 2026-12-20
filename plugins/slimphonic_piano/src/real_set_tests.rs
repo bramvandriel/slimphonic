@@ -121,12 +121,12 @@ fn real_set_sizes_load_times_and_noise_levels() {
     let started = Instant::now();
     let all = crate::loader::load_sets_in(&sounds);
     let total: usize = all
-        .results()
+        .sets
         .iter()
         .map(|r| r.as_ref().expect("loads").bytes)
         .sum();
     eprintln!(
-        "[sets] all three: {:.1} MB, {} ms on three threads",
+        "[sets] all four: {:.1} MB, {} ms on four threads",
         total as f64 / 1e6,
         started.elapsed().as_millis()
     );
@@ -152,11 +152,7 @@ fn real_set_sizes_load_times_and_noise_levels() {
         }
         started.elapsed().as_secs_f64() * 1e6 / blocks as f64
     };
-    for (name, set) in [
-        ("grand", &all.grand),
-        ("upright", &all.upright),
-        ("electric", &all.electric),
-    ] {
+    for (name, set) in crate::loader::SET_DIRS.into_iter().zip(&all.sets) {
         let mut e = idle_engine(set.as_ref().expect("loads"));
         per_block(&mut e, 2_000);
         let idle = per_block(&mut e, 20_000);
@@ -198,8 +194,8 @@ fn real_set_sizes_load_times_and_noise_levels() {
         let pedal = peak(&mut e);
         (db(release) - db(reference), db(pedal) - db(reference))
     };
-    let grand = all.grand.as_ref().expect("grand");
-    let upright = all.upright.as_ref().expect("upright");
+    let grand = all.sets[0].as_ref().expect("grand");
+    let upright = all.sets[1].as_ref().expect("upright");
     for mechanics in [0.3, 1.0] {
         let (g, u) = (levels(grand, mechanics), levels(upright, mechanics));
         eprintln!(

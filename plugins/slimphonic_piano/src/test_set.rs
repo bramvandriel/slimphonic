@@ -1,4 +1,4 @@
-//! The synthetic sound sets the plugin's tests play (a grand, an upright and an electric): written
+//! The synthetic sound sets the plugin's tests play (a grand, an upright, an electric and a harpsichord): written
 //! once per test process, decoded into memory and their folders removed at once, so the parallel
 //! tests share them and nothing is left on disk.
 
@@ -38,31 +38,40 @@ thread_local! {
 
     /// Makes only the electric set missing, for instances made on this thread.
     pub(crate) static NO_ELECTRIC: Cell<bool> = const { Cell::new(false) };
+
+    /// Makes only the harpsichord set missing, for instances made on this thread.
+    pub(crate) static NO_HARPSICHORD: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Which of the three sounds a synthetic set stands for. The upright is a grand-kind set a fifth
-/// up, so the tests can tell its notes from the grand's.
+/// Which of the four sounds a synthetic set stands for. The upright is a grand-kind set a fifth
+/// up and the harpsichord one an octave up, so the tests can tell their notes apart.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Flavour {
     Grand,
     Upright,
     Electric,
+    Harpsichord,
 }
 
 impl Flavour {
     fn kind(self) -> SetKind {
-        if self == Flavour::Electric {
-            SetKind::Electric
-        } else {
-            SetKind::Grand
+        match self {
+            Flavour::Electric => SetKind::Electric,
+            Flavour::Harpsichord => SetKind::Harpsichord,
+            _ => SetKind::Grand,
         }
     }
 }
 
-/// The test sets (one shared decode per process): a stereo grand, a stereo upright and a mono
-/// electric piano, or failures while this thread asked for none.
+/// The flags that make one set missing, in sound order.
+pub(crate) fn missing_flags() -> [&'static std::thread::LocalKey<Cell<bool>>; 4] {
+    [&NO_GRAND, &NO_UPRIGHT, &NO_ELECTRIC, &NO_HARPSICHORD]
+}
+
+/// The test sets (one shared decode per process): a stereo grand, a stereo upright, a mono
+/// electric piano and a stereo harpsichord, or failures while this thread asked for none.
 pub(crate) fn shared_sets() -> Sets {
-    static SETS: [OnceLock<Arc<SoundSet>>; 6] = [const { OnceLock::new() }; 6];
+    static SETS: [OnceLock<Arc<SoundSet>>; 8] = [const { OnceLock::new() }; 8];
     let failure = || LoadFailure {
         path: "no-sounds".into(),
         reason: "the test asked for no set".into(),
@@ -78,13 +87,16 @@ pub(crate) fn shared_sets() -> Sets {
         if missing.with(Cell::get) {
             return Err(failure());
         }
-        let i = 3 * usize::from(noisy) + flavour as usize;
+        let i = 4 * usize::from(noisy) + flavour as usize;
         Ok(SETS[i].get_or_init(|| build(flavour, noisy)).clone())
     };
     Sets {
-        grand: set(Flavour::Grand, &NO_GRAND),
-        upright: set(Flavour::Upright, &NO_UPRIGHT),
-        electric: set(Flavour::Electric, &NO_ELECTRIC),
+        sets: [
+            set(Flavour::Grand, &NO_GRAND),
+            set(Flavour::Upright, &NO_UPRIGHT),
+            set(Flavour::Electric, &NO_ELECTRIC),
+            set(Flavour::Harpsichord, &NO_HARPSICHORD),
+        ],
         timing: None,
     }
 }
@@ -123,10 +135,10 @@ fn noise_sample(dir: &Path, file: &str) -> NoiseSample {
 fn write(dir: &Path, flavour: Flavour, noisy: bool) {
     let kind = flavour.kind();
     let channels = if kind == SetKind::Electric { 1 } else { 2 };
-    let pitch = if flavour == Flavour::Upright {
-        1.5
-    } else {
-        1.0
+    let pitch = match flavour {
+        Flavour::Upright => 1.5,
+        Flavour::Harpsichord => 2.0,
+        _ => 1.0,
     };
     let mut roots = Vec::new();
     for r in 0..ROOTS {

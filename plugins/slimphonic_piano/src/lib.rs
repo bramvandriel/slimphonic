@@ -1,6 +1,6 @@
 //! The bundled Slim Piano, a CLAP instrument: a thin wrapper over `piano_core`, the sampled
-//! engine of the grand, the upright and the electric piano (voices, velocity-layer morph, dampers, pedals, the string-resonance bank,
-//! Width, mechanical noises; the electric's Drive, Chorus and Tremolo). All three sounds are alive at
+//! engine of the grand, the upright, the electric piano and the harpsichord (voices, velocity-layer morph, dampers, pedals, the string-resonance bank,
+//! Width, mechanical noises; the electric's Drive, Chorus and Tremolo). All four sounds are alive at
 //! once so a Sound switch lets sounding notes finish on their own set (`process.rs`). The wrapper owns the parameters (`params.rs`), `clap.state`
 //! (parameters only), the event walk and the sleep rule (`process.rs`) and finds the sound set
 //! (`loader.rs`: the process-wide cache of the sets beside the `.clap`; without them the plugin

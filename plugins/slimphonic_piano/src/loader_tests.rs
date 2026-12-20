@@ -86,32 +86,30 @@ fn a_corrupt_set_fails_with_its_path_is_not_cached_and_the_next_load_retries() {
 }
 
 #[test]
-fn all_three_sets_load_and_the_time_to_playable_is_logged_once_per_decode() {
+fn all_four_sets_load_and_the_time_to_playable_is_logged_once_per_decode() {
     let sounds = TestDir::new("piano-loader-all");
-    for name in ["grand", "upright", "electric"] {
+    for name in SET_DIRS {
         std::fs::create_dir(sounds.join(name)).expect("folder");
         write_set(&sounds.join(name));
     }
     let first = load_sets_in(sounds.path());
-    let (grand, upright, electric) = (
-        first.grand.as_ref().unwrap(),
-        first.upright.as_ref().unwrap(),
-        first.electric.as_ref().unwrap(),
-    );
-    assert!(!Arc::ptr_eq(grand, electric) && !Arc::ptr_eq(grand, upright));
+    let grand = first.sets[0].as_ref().unwrap();
+    assert!(first.sets[1..]
+        .iter()
+        .all(|set| !Arc::ptr_eq(grand, set.as_ref().unwrap())));
     let line = first.timing.as_deref().expect("a decode is logged");
     assert!(
-        line.starts_with("Slim Piano: grand+upright+electric playable in ")
+        line.starts_with("Slim Piano: grand+upright+electric+harpsichord playable in ")
             && line.ends_with(" MB"),
         "{line}"
     );
     let second = load_sets_in(sounds.path());
     assert!(second.timing.is_none(), "a cache hit decodes nothing");
-    assert!(Arc::ptr_eq(grand, second.grand.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(grand, second.sets[0].as_ref().unwrap()));
 }
 
 #[test]
-fn a_missing_set_is_reported_apart_and_the_other_two_still_load() {
+fn a_missing_set_is_reported_apart_and_the_others_still_load() {
     for gone in SET_DIRS {
         let sounds = TestDir::new("piano-loader-one-gone");
         for name in SET_DIRS.into_iter().filter(|name| *name != gone) {
@@ -120,8 +118,8 @@ fn a_missing_set_is_reported_apart_and_the_other_two_still_load() {
         }
         let sets = load_sets_in(sounds.path());
         let failures: Vec<_> = sets
-            .results()
-            .into_iter()
+            .sets
+            .iter()
             .zip(SET_DIRS)
             .filter_map(|(r, name)| r.as_ref().err().map(|f| (name, f.path.clone())))
             .collect();

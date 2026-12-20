@@ -309,7 +309,7 @@ fn every_parameter_exists_with_its_range_default_and_name_and_round_trips_throug
         ("Tune", -50.0, 50.0, 0.0),
         ("Polyphony", 16.0, 128.0, 64.0),
         ("Pedal", 0.0, 1.0, 0.0),
-        ("Sound", 0.0, 2.0, 0.0),
+        ("Sound", 0.0, 3.0, 0.0),
         ("Tremolo", 0.0, 1.0, 0.0),
         ("Chorus", 0.0, 1.0, 0.0),
         ("Drive", 0.0, 1.0, 0.0),
@@ -388,8 +388,6 @@ fn electric(extra: &[TimedEvent]) -> Vec<TimedEvent> {
     on_sound(SOUND_ELECTRIC, extra)
 }
 
-const SOUNDS: [f64; SOUND_COUNT] = [SOUND_GRAND, SOUND_UPRIGHT, SOUND_ELECTRIC];
-
 fn differs(a: &(Vec<f32>, Vec<f32>), b: &(Vec<f32>, Vec<f32>)) -> bool {
     a != b
 }
@@ -417,9 +415,9 @@ fn switching_sound_mid_note_lets_the_old_note_finish_on_its_set() {
     }
 }
 
-/// Each sound is its own set: one note on each of the three renders three different sounds.
+/// Each sound is its own set: one note on each of the four renders four different sounds.
 #[test]
-fn each_of_the_three_sounds_plays_its_own_set() {
+fn each_of_the_four_sounds_plays_its_own_set() {
     let strike = [TimedEvent::On(0, 60, 0.8)];
     let renders = SOUNDS.map(|sound| play(&on_sound(sound, &[]), &strike, 4800));
     for (i, a) in renders.iter().enumerate() {
@@ -430,18 +428,18 @@ fn each_of_the_three_sounds_plays_its_own_set() {
     }
 }
 
-/// The Sound value reads as three named steps, rounded to the nearest, and the parameter's
-/// range holds all three.
+/// The Sound value reads as four named steps, rounded to the nearest, and the parameter's
+/// range holds all four.
 #[test]
-fn the_sound_parameter_has_three_named_steps_grand_upright_electric() {
+fn the_sound_parameter_has_four_named_steps_grand_upright_electric_harpsichord() {
     let names: Vec<String> = SOUNDS.iter().map(|&v| value_text(PARAM_SOUND, v)).collect();
-    assert_eq!(names, ["Grand", "Upright", "Electric"]);
+    assert_eq!(names, ["Grand", "Upright", "Electric", "Harpsichord"]);
     assert_eq!(
-        [-1.0, 0.4, 0.6, 1.4, 1.6, 7.0, f64::NAN].map(sound_of),
-        [0, 0, 1, 1, 2, 2, 0]
+        [-1.0, 0.4, 0.6, 1.4, 1.6, 2.6, 7.0, f64::NAN].map(sound_of),
+        [0, 0, 1, 1, 2, 3, 3, 0]
     );
     let spec = &PARAM_SPECS[PARAM_SOUND];
-    assert_eq!((spec.min, spec.max), (0.0, 2.0));
+    assert_eq!((spec.min, spec.max), (0.0, 3.0));
 }
 
 /// A new note after the switch plays on the new set while the old one rings on its own: the
@@ -516,10 +514,10 @@ fn mid_block_events_match_a_block_split_with_the_electric_chain_on() {
     assert_eq!(whole, split);
 }
 
-/// A block that strikes a note on each of the three sounds in turn renders as the same block cut
+/// A block that strikes a note on each of the four sounds in turn renders as the same block cut
 /// at its events.
 #[test]
-fn mid_block_events_match_a_block_split_across_all_three_sounds() {
+fn mid_block_events_match_a_block_split_across_all_four_sounds() {
     let events = [
         TimedEvent::On(10, 52, 0.8),
         param(PARAM_SOUND, SOUND_UPRIGHT).at(30),
@@ -528,7 +526,9 @@ fn mid_block_events_match_a_block_split_across_all_three_sounds() {
         param(PARAM_SOUND, SOUND_ELECTRIC).at(90),
         TimedEvent::On(110, 76, 0.9),
         TimedEvent::Off(130, 52),
-        param(PARAM_SOUND, SOUND_GRAND).at(150),
+        param(PARAM_SOUND, SOUND_HARPSICHORD).at(140),
+        TimedEvent::On(150, 57, 0.6),
+        param(PARAM_SOUND, SOUND_GRAND).at(160),
         TimedEvent::On(170, 60, 0.7),
         pedal(200, 0),
     ];
@@ -575,14 +575,10 @@ fn a_project_saved_on_electric_reopens_on_electric() {
 }
 
 /// A project saved on a sound whose set is missing plays silence for it (the loader's report
-/// names the missing folder), and the other two sounds still play.
+/// names the missing folder), and the other sounds still play.
 #[test]
-fn a_sound_without_its_set_plays_silence_and_the_other_two_still_play() {
-    let missing: [&'static std::thread::LocalKey<std::cell::Cell<bool>>; SOUND_COUNT] = [
-        &test_set::NO_GRAND,
-        &test_set::NO_UPRIGHT,
-        &test_set::NO_ELECTRIC,
-    ];
+fn a_sound_without_its_set_plays_silence_and_the_others_still_play() {
+    let missing = test_set::missing_flags();
     // A fresh piano per sound: a note left ringing on one would sound under the next.
     let strike = |gone: usize, sound: f64| {
         missing[gone].with(|n| n.set(true));
@@ -609,8 +605,8 @@ fn a_sound_without_its_set_plays_silence_and_the_other_two_still_play() {
     }
     let sets = test_set::shared_sets();
     assert!(
-        sets.results().iter().all(|r| r.is_ok()),
-        "the other tests still get all three sets"
+        sets.sets.iter().all(|r| r.is_ok()),
+        "the other tests still get every set"
     );
 }
 
@@ -668,11 +664,7 @@ fn noisy_play(
     setup: &[TimedEvent],
     events: &[TimedEvent],
 ) -> (Vec<f32>, Vec<f32>) {
-    let flags = [
-        &test_set::NO_GRAND,
-        &test_set::NO_UPRIGHT,
-        &test_set::NO_ELECTRIC,
-    ];
+    let flags = test_set::missing_flags();
     test_set::NOISES.with(|n| n.set(true));
     for (flag, sound) in flags.into_iter().zip(SOUNDS) {
         flag.with(|n| n.set(only.is_some_and(|only| only != sound)));
@@ -692,7 +684,7 @@ fn db_between(a: &[f32], b: &[f32]) -> f64 {
 /// The sets carry the same pedal recording: with every engine alive, a pedal press makes one
 /// noise (the current sound's), not several that add up (+6 dB for two, +9.5 for three).
 #[test]
-fn a_pedal_press_makes_one_noise_on_each_of_the_three_sounds() {
+fn a_pedal_press_makes_one_noise_on_each_of_the_four_sounds() {
     for sound in SOUNDS {
         let events = [
             param(PARAM_MECHANICS, 1.0),

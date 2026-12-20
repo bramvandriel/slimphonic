@@ -1245,7 +1245,7 @@ mod flanger_hosting_tests {
     }
 }
 
-/// Hosts the bundled Slim Piano through the real path: its three sound sets are the committed
+/// Hosts the bundled Slim Piano through the real path: its four sound sets are the committed
 /// `sounds/` folders beside its plugin folder, found from the committed binary.
 #[cfg(test)]
 mod piano_hosting_tests {
@@ -1283,8 +1283,13 @@ mod piano_hosting_tests {
     }
 
     #[test]
-    fn the_bundled_piano_plays_each_of_its_three_committed_sounds() {
-        for (sound, name) in [(0.0, "Grand"), (1.0, "Upright"), (2.0, "Electric")] {
+    fn the_bundled_piano_plays_each_of_its_four_committed_sounds() {
+        for (sound, name) in [
+            (0.0, "Grand"),
+            (1.0, "Upright"),
+            (2.0, "Electric"),
+            (3.0, "Harpsichord"),
+        ] {
             let peak = peak_of_a_note(sound);
             assert!(
                 peak > 0.01,
@@ -1294,12 +1299,12 @@ mod piano_hosting_tests {
     }
 
     #[test]
-    fn the_committed_sets_are_the_three_the_loader_reads() {
+    fn the_committed_sets_are_the_four_the_loader_reads() {
         let sounds = crate::plugin_library::bundled_plugin_dir("slimphonic_piano")
             .parent()
             .unwrap()
             .join("sounds");
-        for set in ["grand", "upright", "electric"] {
+        for set in ["grand", "upright", "electric", "harpsichord"] {
             assert!(sounds.join(set).join("manifest.json").is_file(), "{set}");
         }
     }

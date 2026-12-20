@@ -1,6 +1,6 @@
 //! Test-only: the Slim Piano's panel headless: the view from parameter values, which knobs
 //! each sound draws and where, the selector's one action, the failure line, and the one window
-//! size for all three sounds.
+//! size for all four sounds.
 
 use super::*;
 use crate::ui::effects_ui::panel_knob_formats;
@@ -135,6 +135,7 @@ fn clicking_another_sound_yields_one_set_sound_action_and_no_knob_changes() {
     for (label, sound, value) in [
         ("Upright", Sound::Upright, 1.0),
         ("Electric", Sound::Electric, 2.0),
+        ("Harpsichord", Sound::Harpsichord, 3.0),
     ] {
         let h = handle(Sound::Grand);
         let before: Vec<f32> = h.controls.iter().map(|c| c.value.get()).collect();
@@ -166,28 +167,27 @@ fn clicking_another_sound_yields_one_set_sound_action_and_no_knob_changes() {
 }
 
 #[test]
-fn the_selector_has_three_pills_grand_upright_electric_in_one_row() {
+fn the_selector_has_four_pills_grand_upright_electric_harpsichord_in_one_row() {
     let ctx = crate::fonts::context();
     let (_, texts) = frame(&ctx, &handle(Sound::Upright), None, vec![]);
-    let rects: Vec<egui::Rect> = ["Grand", "Upright", "Electric"]
-        .map(|label| label_rect(&texts, label))
-        .to_vec();
-    assert!(rects[0].max.x < rects[1].min.x && rects[1].max.x < rects[2].min.x);
-    assert!((rects[0].center().y - rects[2].center().y).abs() < 0.5);
+    let rects = Sound::ALL.map(|sound| label_rect(&texts, sound.label()));
+    assert!(rects.windows(2).all(|pair| pair[0].max.x < pair[1].min.x));
+    assert!((rects[0].center().y - rects[3].center().y).abs() < 0.5);
     assert_eq!(
         Sound::ALL.map(Sound::value),
-        [0.0, 1.0, 2.0],
+        [0.0, 1.0, 2.0, 3.0],
         "the steps are the plugin's Sound values"
     );
     assert_eq!(
-        [-1.0, 0.4, 0.6, 1.4, 1.6, 3.0].map(Sound::of_value),
+        [-1.0, 0.4, 0.6, 1.4, 1.6, 2.6, 7.0].map(Sound::of_value),
         [
             Sound::Grand,
             Sound::Grand,
             Sound::Upright,
             Sound::Upright,
             Sound::Electric,
-            Sound::Electric
+            Sound::Harpsichord,
+            Sound::Harpsichord
         ]
     );
 }
@@ -202,7 +202,7 @@ fn a_failed_set_load_replaces_the_knobs_with_one_line() {
         assert!(!has(&texts, label), "{label} drawn beside the failure line");
     }
     assert!(
-        has(&texts, "Grand") && has(&texts, "Upright") && has(&texts, "Electric"),
+        Sound::ALL.iter().all(|s| has(&texts, s.label())),
         "selector stays"
     );
 }
@@ -213,10 +213,14 @@ fn the_tooltips_come_from_the_texts_and_the_grand_credit_links_its_licence() {
         (Sound::Grand, "grand"),
         (Sound::Upright, "upright"),
         (Sound::Electric, "electric"),
+        (Sound::Harpsichord, "harpsichord"),
     ] {
         let key = format!("piano.sound.{name}");
         assert_eq!(sound.tooltip(), crate::texts::text(&key));
     }
+    assert!(Sound::Harpsichord
+        .credit_line()
+        .starts_with("Harpsichord. With thanks to Versilian Studios"));
     assert!(Sound::Grand
         .credit_line()
         .ends_with("https://creativecommons.org/licenses/by/3.0/"));
@@ -232,7 +236,7 @@ fn press(at: egui::Pos2, pressed: bool) -> egui::Event {
 }
 
 /// The credits are not a line of the panel: they sit behind an info mark at the right end of the header row, level
-/// with the pills, holding all three; reading them does not remove the mark.
+/// with the pills, holding all four; reading them does not remove the mark.
 #[test]
 fn the_credits_sit_behind_a_permanent_info_mark_and_not_in_the_body() {
     let ctx = crate::fonts::context();
@@ -263,7 +267,7 @@ fn the_credits_sit_behind_a_permanent_info_mark_and_not_in_the_body() {
     frame(&ctx, &h, None, vec![press(at, false)]);
     let (_, texts) = frame(&ctx, &h, None, vec![]);
     let credits = Sound::ALL.map(Sound::credit_line).join("\n");
-    assert!(has(&texts, &credits), "all three credits, one per line");
+    assert!(has(&texts, &credits), "all four credits, one per line");
     // Escape and a click outside both close the popup; the mark stays.
     let key = egui::Event::Key {
         key: egui::Key::Escape,
@@ -313,22 +317,22 @@ fn the_electric_knobs_sit_in_a_second_row_under_the_first_rows_leftmost_columns(
 }
 
 #[test]
-fn the_second_row_is_empty_on_the_grand_and_the_upright_and_the_selector_stays() {
+fn the_second_row_is_empty_on_every_sound_but_the_electric_and_the_selector_stays() {
     let ctx = crate::fonts::context();
-    for sound in [Sound::Grand, Sound::Upright] {
+    for sound in [Sound::Grand, Sound::Upright, Sound::Harpsichord] {
         let (_, texts) = frame(&ctx, &handle(sound), None, vec![]);
         for label in ["Tremolo", "Chorus", "Drive"] {
             assert!(!has(&texts, label), "{label} on {sound:?}");
         }
-        assert!(has(&texts, "Grand") && has(&texts, "Upright") && has(&texts, "Electric"));
+        assert!(Sound::ALL.iter().all(|s| has(&texts, s.label())));
     }
 }
 
 #[test]
-fn the_window_size_is_one_for_all_three_sounds_and_holds_two_rows_of_large_knobs() {
+fn the_window_size_is_one_for_all_four_sounds_and_holds_two_rows_of_large_knobs() {
     let size = measure_panel_size();
     eprintln!("piano panel size: {size:?}");
-    // The probe is the Electric sound; the other two draw inside the same window.
+    // The probe is the Electric sound; the others draw inside the same window.
     let ctx = crate::fonts::context();
     let drawn = |sound| {
         let h = handle(sound);
@@ -352,11 +356,20 @@ fn the_window_size_is_one_for_all_three_sounds_and_holds_two_rows_of_large_knobs
     );
     assert!(grand < electric, "the Grand's second row is empty");
     assert_eq!(grand, upright, "and the Upright's");
-    let (_, texts) = frame(&ctx, &handle(Sound::Electric), None, vec![]);
-    assert!(
-        label_rect(&texts, "Electric").max.x < size.x,
-        "three pills fit the row"
-    );
+    // The four pills and the mark fit the six knob columns, so the header never widens the
+    // window: the mark's right edge is the knob row's.
+    for scale in [1.0, 1.5] {
+        let ctx = crate::fonts::context_at(scale);
+        let (_, texts) = frame(&ctx, &handle(Sound::Electric), None, vec![]);
+        let row = 6.0 * COLUMN_WIDTH + 5.0 * PANEL_ROW_GAP;
+        let (first, mark) = (label_rect(&texts, "Grand"), label_rect(&texts, INFO_MARK));
+        let pills_end = label_rect(&texts, "Harpsichord").max.x;
+        assert!(pills_end < mark.min.x, "pills and mark overlap at {scale}");
+        assert!(
+            mark.max.x - first.min.x <= row + 20.0 && mark.max.x < size.x,
+            "four pills fit the row at {scale}"
+        );
+    }
     assert!(electric + super::super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN <= size.y + 0.5);
     assert!(
         size.y >= grand + KNOB.px(),

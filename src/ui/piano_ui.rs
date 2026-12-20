@@ -1,6 +1,6 @@
-//! The Slim Piano's editor panel: a Grand | Upright | Electric selector, the credits behind an (i) mark, a
+//! The Slim Piano's editor panel: a Grand | Upright | Electric | Harpsichord selector, the credits behind an (i) mark, a
 //! row of six knobs and, only while the sound is Electric, a second row of three, each under a
-//! column of the first. The window is one size for all three sounds. A failed set load replaces the knobs with
+//! column of the first. The window is one size for all four sounds. A failed set load replaces the knobs with
 //! one line. Its params (`plugins/slimphonic_piano/src/params.rs`'s `PARAM_SPECS`) are looked
 //! up by name.
 //!
@@ -23,23 +23,30 @@ use super::widgets::{
 use crate::effects::{self, find_control as find};
 use crate::{parameters, plugin_log, InstrumentHandle};
 
-/// Which set new notes play: the Sound parameter, 0, 1 or 2.
+/// Which set new notes play: the Sound parameter, 0 to 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sound {
     Grand,
     Upright,
     Electric,
+    Harpsichord,
 }
 
 impl Sound {
-    const ALL: [Sound; 3] = [Sound::Grand, Sound::Upright, Sound::Electric];
+    const ALL: [Sound; 4] = [
+        Sound::Grand,
+        Sound::Upright,
+        Sound::Electric,
+        Sound::Harpsichord,
+    ];
 
-    /// The nearest of the three steps (the plugin rounds the same way).
+    /// The nearest of the four steps (the plugin rounds the same way).
     fn of_value(value: f32) -> Self {
         match value.round() as i32 {
             ..=0 => Sound::Grand,
             1 => Sound::Upright,
-            _ => Sound::Electric,
+            2 => Sound::Electric,
+            _ => Sound::Harpsichord,
         }
     }
 
@@ -53,6 +60,7 @@ impl Sound {
             Sound::Grand => 0.0,
             Sound::Upright => 1.0,
             Sound::Electric => 2.0,
+            Sound::Harpsichord => 3.0,
         }
     }
 
@@ -61,6 +69,7 @@ impl Sound {
             Sound::Grand => "Grand",
             Sound::Upright => "Upright",
             Sound::Electric => "Electric",
+            Sound::Harpsichord => "Harpsichord",
         }
     }
 
@@ -85,6 +94,13 @@ impl Sound {
                 "Electric piano. Samples: mda ePiano by Paul Kellett (2008), with the JUCE \
                  version by M.I. Hollemans. Licence: MIT."
             }
+            Sound::Harpsichord => {
+                "Harpsichord. With thanks to Versilian Studios and everyone behind the Versilian \
+                 Community Sample Library (VCSL), who recorded all 61 notes of this instrument, \
+                 and the sound of every key let go, and gave them to the world. The library does \
+                 not say who built it. Thinned, trimmed, looped, re-encoded, levels voiced. \
+                 Licence: CC0 1.0, https://github.com/sgossner/VCSL"
+            }
         }
     }
 
@@ -99,6 +115,7 @@ impl Sound {
             Sound::Grand => "piano.sound.grand",
             Sound::Upright => "piano.sound.upright",
             Sound::Electric => "piano.sound.electric",
+            Sound::Harpsichord => "piano.sound.harpsichord",
         })
     }
 }
@@ -300,7 +317,7 @@ fn draw_knob_row(
 }
 
 /// Draws the panel for `handle` and applies the selector's actions. The window is
-/// `measure_panel_size`, the same for all three sounds.
+/// `measure_panel_size`, the same for all four sounds.
 pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) {
     let failure = plugin_log::last_error_of(&handle.display_name);
     let view = piano_view(&handle.controls, failure);
@@ -319,7 +336,7 @@ fn probe_controls(sound: Sound) -> Vec<effects::EffectControl> {
         ("Mechanics", 0.0, 1.0, 0.3),
         ("Width", 0.0, 1.3, 1.0),
         ("Level", -24.0, 6.0, 0.0),
-        (SOUND_PARAM, 0.0, 2.0, sound.value()),
+        (SOUND_PARAM, 0.0, 3.0, sound.value()),
     ]
     .to_vec();
     specs.extend([
@@ -331,7 +348,7 @@ fn probe_controls(sound: Sound) -> Vec<effects::EffectControl> {
 }
 
 /// The panel's size with both knob rows, laid out once per display scale on probe controls,
-/// plus the safety margin (`StyleGuideAndTips.md` section 5). One window size serves all three sounds.
+/// plus the safety margin (`StyleGuideAndTips.md` section 5). One window size serves all four sounds.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
     MEASURED.measure(|ui| {

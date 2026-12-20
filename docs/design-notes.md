@@ -4354,3 +4354,23 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 - **Not yet:** who may write a piece, and a file that moved on disk under a piece I changed
   (C12b): a file the open read and nobody here edited is skipped even if another computer
   changed it since.
+
+## Harpsichord: a fourth sound in the Slim Piano (`plans/20261220.Harpsichord.md` v5, 2026-12-20)
+
+- **Decided** (Bram): the VCSL harpsichord as a fourth Sound, shown as "Harpsichord", credited in
+  the (i) box; stored as in the pianos (a recording every third note: 21 of 61 notes, 60 release
+  sounds); a light response to velocity (4 dB soft to hard at Dynamics 50 %, 8 dB at 100 %, half of
+  it as tilt; release sounds at full level whatever the release velocity; Tone a tilt of up to
+  6 dB on a one-layer set; no soft pedal, no unison, quick dampers on every key).
+- **Shipped** in three commits: H1 `a0a2eada` + `bf6e0833` (`SetKind::Harpsichord`, the velocity
+  law), H2 `79bcc890` + `1ab88c8e` (the set, built by `tools/piano_set_builder`), H3 (the loader's
+  list over `SET_DIRS`, `SOUND_COUNT` 4, the fourth pill and its texts, `piano.clap` rebuilt,
+  `testdata/clap_contract/piano.txt`: Sound's range is 0..3). `STATE_VERSION` stays 3: a choice
+  gains a value, the layout is unchanged; a saved Sound of 0..2 means what it did.
+- **Measured:** the set is 29.0 MB decoded and 2.8 MB on disk (the plan's trial: 29 MB and
+  2.7 MB), the four sets together 314.4 MB decoded (the three before: 285.4 MB); decoded in a
+  debug build, alone 1.6 s against the grand's 11.0 s and all four on four threads 12.1 s (the
+  grand sets the time); an idle engine 18 us per 256-frame block in debug, a held chord 313 us.
+- **Only Bram's ear can judge:** the response to velocity, the release level, how fast the
+  dampers stop the string, Resonance at 50 %, the level against the grand, the range of Tone.
+- **Not yet:** the CPU benchmark of old against new (run at the merge).

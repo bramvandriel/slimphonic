@@ -653,7 +653,8 @@
     "sound": {
       "grand": "Grand: Salamander Grand by Alexander Holm, remastered by Chisato Yamauchi. Licence: CC BY 3.0.",
       "upright": "Upright: Meta Piano notes; Knight upright noises (VCSL, Simon Dalzell). Licence: CC0.",
-      "electric": "Electric: mda ePiano by Paul Kellett, JUCE version by M.I. Hollemans. Licence: MIT."
+      "electric": "Electric: mda ePiano by Paul Kellett, JUCE version by M.I. Hollemans. Licence: MIT.",
+      "harpsichord": "Harpsichord: Versilian Community Sample Library (VCSL). Licence: CC0."
     }
   },
   "step_row": {

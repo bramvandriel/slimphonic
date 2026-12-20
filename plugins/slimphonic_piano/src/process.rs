@@ -17,8 +17,8 @@
 //! - Tune (cents) shapes notes that start afterwards and retunes the resonance bank at once
 //!   (`Engine::set_tune_cents`): a sounding note keeps its pitch.
 //! - Pedal only decides how CC64 reads.
-//! - Sound picks the set that new notes start on. The grand, the upright and the electric piano
-//!   each have an engine, all alive from `activate` (about 100 KB of voices each at Polyphony
+//! - Sound picks the set that new notes start on. The grand, the upright, the electric piano
+//!   and the harpsichord each have an engine, all alive from `activate` (about 100 KB of voices each at Polyphony
 //!   64, built off the audio thread), so notes already sounding finish on their own set and a
 //!   switch cuts nothing. Every other setting, the pedals and the note-offs go to all; only a
 //!   note-on picks one. An idle engine renders silence (it must, to keep its clock and its
@@ -120,7 +120,7 @@ impl AudioState {
 
     /// Main thread, from `init`: takes the loaded sets (a failed one stays `None`: silence).
     pub(crate) fn keep_sets(&mut self, sets: Sets) {
-        self.sets = [sets.grand.ok(), sets.upright.ok(), sets.electric.ok()];
+        self.sets = sets.sets.map(Result::ok);
     }
 
     /// Builds the engines for `sample_rate` from the loaded sets (main thread: it allocates)

@@ -1,6 +1,6 @@
 //! Where the plugin gets its sound sets, and the process-wide cache they live in.
 //!
-//! Layout: the sets sit in `sounds/grand/`, `sounds/upright/` and `sounds/electric/` one level above the folder
+//! Layout: the sets sit in the `sounds/<set>/` folders of `SET_DIRS`, one level above the folder
 //! holding the `.clap` (`plugins/slimphonic_piano/x86_64-unknown-linux-gnu/piano.clap` finds
 //! `plugins/slimphonic_piano/sounds/`). The `.clap` path the host gave `init` is canonicalised
 //! first, so a `~/.clap` symlink (what `tools/install_clap_plugins.sh` makes) resolves to the
@@ -12,6 +12,7 @@
 //! memory is freed (on the main thread, in `destroy`), and the next first instance decodes
 //! again. A failed load is never cached. Two threads asking for one folder decode it once.
 
+use crate::params::SOUND_COUNT;
 use clap_abi::{ClapHost, ClapHostLog, CLAP_EXT_LOG, CLAP_LOG_ERROR, CLAP_LOG_INFO};
 use piano_core::SoundSet;
 use std::collections::HashMap;
@@ -92,54 +93,44 @@ pub(crate) fn sounds_dir(clap: &Path) -> Option<PathBuf> {
 }
 
 /// The sets' folders under `sounds/`, in the order of the Sound parameter's values.
-pub(crate) const SET_DIRS: [&str; 3] = ["grand", "upright", "electric"];
+pub(crate) const SET_DIRS: [&str; SOUND_COUNT] = ["grand", "upright", "electric", "harpsichord"];
 
-/// The three sets of one instance; each is loaded or says why not.
+/// The sets of one instance in `SET_DIRS` order; each is loaded or says why not.
 pub(crate) struct Sets {
-    pub grand: Result<Arc<SoundSet>, LoadFailure>,
-    pub upright: Result<Arc<SoundSet>, LoadFailure>,
-    pub electric: Result<Arc<SoundSet>, LoadFailure>,
+    pub sets: [Result<Arc<SoundSet>, LoadFailure>; SOUND_COUNT],
     /// The one log line (sets, ms, MB) when this call decoded anything.
     pub timing: Option<String>,
 }
 
 impl Sets {
-    /// The three results in `SET_DIRS` order.
-    pub(crate) fn results(&self) -> [&Result<Arc<SoundSet>, LoadFailure>; 3] {
-        [&self.grand, &self.upright, &self.electric]
-    }
-
     /// Every set failed with `failure` (no folder to look in).
     pub(crate) fn all_failed(failure: &LoadFailure) -> Self {
         Self {
-            grand: Err(failure.clone()),
-            upright: Err(failure.clone()),
-            electric: Err(failure.clone()),
+            sets: std::array::from_fn(|_| Err(failure.clone())),
             timing: None,
         }
     }
 }
 
-/// Loads the three sets of `sounds`, the upright and the electric on threads of their own.
+/// Loads the sets of `sounds`, each on a thread of its own.
 pub(crate) fn load_sets_in(sounds: &Path) -> Sets {
     let start = Instant::now();
-    let join = |name: &str, handle: std::thread::ScopedJoinHandle<'_, _>| {
-        handle.join().unwrap_or_else(|_| {
-            Err(LoadFailure {
-                path: sounds.join(name),
-                reason: "the decode thread panicked".into(),
+    let loaded: [_; SOUND_COUNT] = std::thread::scope(|s| {
+        let threads = SET_DIRS.map(|name| s.spawn(move || load_counted(&sounds.join(name))));
+        let mut names = SET_DIRS.into_iter();
+        threads.map(|handle| {
+            let name = names.next().unwrap_or_default();
+            handle.join().unwrap_or_else(|_| {
+                Err(LoadFailure {
+                    path: sounds.join(name),
+                    reason: "the decode thread panicked".into(),
+                })
             })
         })
-    };
-    let (grand, upright, electric) = std::thread::scope(|s| {
-        let upright = s.spawn(|| load_counted(&sounds.join("upright")));
-        let electric = s.spawn(|| load_counted(&sounds.join("electric")));
-        let grand = load_counted(&sounds.join("grand"));
-        (grand, join("upright", upright), join("electric", electric))
     });
     let mut names = Vec::new();
     let mut bytes = 0;
-    for (name, result) in SET_DIRS.iter().zip([&grand, &upright, &electric]) {
+    for (name, result) in SET_DIRS.iter().zip(&loaded) {
         if let Ok((set, true)) = result {
             names.push(*name);
             bytes += set.bytes;
@@ -153,11 +144,8 @@ pub(crate) fn load_sets_in(sounds: &Path) -> Sets {
             bytes as f64 / 1e6
         )
     });
-    let keep = |r: Result<(Arc<SoundSet>, bool), LoadFailure>| r.map(|(set, _)| set);
     Sets {
-        grand: keep(grand),
-        upright: keep(upright),
-        electric: keep(electric),
+        sets: loaded.map(|r| r.map(|(set, _)| set)),
         timing,
     }
 }
@@ -182,7 +170,7 @@ pub(crate) fn load_sets() -> Sets {
 }
 
 /// Main thread: the timing line and each failure go to stderr, each failure to the host's
-/// `clap.log` as an error (the app shows it on the Status bar), and a load where all three sets are
+/// `clap.log` as an error (the app shows it on the Status bar), and a load where every set is
 /// playable says so at INFO (the panel's failure line ends on it, and the Status bar ignores
 /// INFO). Nothing without the host extension; never a panic.
 ///
@@ -193,14 +181,14 @@ pub(crate) unsafe fn report(sets: &Sets, host: *const ClapHost) {
         eprintln!("{line}");
     }
     let log = clap_plugin_support::host_extension::<ClapHostLog>(host, CLAP_EXT_LOG);
-    for failure in sets.results().into_iter().filter_map(|r| r.as_ref().err()) {
+    for failure in sets.sets.iter().filter_map(|r| r.as_ref().err()) {
         eprintln!("Slim Piano: {} ({})", failure.status(), failure.reason);
         if let Some(log) = log {
             let text = CString::new(failure.status().replace('\0', "")).unwrap_or_default();
             (log.log)(host, CLAP_LOG_ERROR, text.as_ptr());
         }
     }
-    if let (Some(log), true) = (log, sets.results().iter().all(|r| r.is_ok())) {
+    if let (Some(log), true) = (log, sets.sets.iter().all(|r| r.is_ok())) {
         (log.log)(host, CLAP_LOG_INFO, c"Sounds loaded".as_ptr());
     }
 }

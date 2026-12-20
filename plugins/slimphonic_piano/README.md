@@ -1,12 +1,12 @@
 # Slim Piano
 
-A sampled piano as a CLAP instrument (a grand, an upright and an electric piano set). The engine is
+A sampled piano as a CLAP instrument (a grand, an upright, an electric piano and a harpsichord set). The engine is
 `crates/piano_core`; this plugin is the wrapper (parameters, state, events, the sound-set loader).
 
 ## The sound sets
 
 The sets are committed in `plugins/slimphonic_piano/sounds/grand/`, `.../sounds/upright/` and
-`.../sounds/electric/` (about 34 MB), read at run time from beside the `.clap`
+`.../sounds/electric/` and `.../sounds/harpsichord/` (about 37 MB), read at run time from beside the `.clap`
 (`<folder of the real piano.clap>/../sounds/`; a symlink in `~/.clap` is resolved first, so
 `tools/install_clap_plugins.sh` needs nothing extra). The plugin is a bundled one: the app lists it
 under Native in the Instruments tab, straight from a checkout. If a set is missing the plugin loads,

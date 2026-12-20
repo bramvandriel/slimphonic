@@ -1209,22 +1209,22 @@ dropped on the pads fill from the selected pad up to pad 16.
 
 `ui/piano_ui.rs` (found by plugin id, `BundledInstrumentKind::Piano`): a read-only `PianoView` in
 (`piano_view`), one `PianoAction::SetSound` out (`apply_piano_action`); the knobs are the shared
-large knob and write their own controls. Top row: the **Grand | Upright | Electric** pills (the plugin's
+large knob and write their own controls. Top row: the **Grand | Upright | Electric | Harpsichord** pills (the plugin's
 Sound parameter; each tooltip is the set's short credit and licence, `piano.sound.*` in the texts file)
 (the piano has no preset bar), then a permanent neutral info icon, right-aligned on the row, (`widgets::callout`, Info)
-holding the three full credits, one per line: who made the samples, what was done to them and
+holding the four full credits, one per line: who made the samples, what was done to them and
 the licence, the Grand's with its CC BY 3.0 link (the owner, 2026-11-29: CC-BY 3.0 asks for the
 credit in a reasonable manner, and the mark in the window plus the README's credits is that;
 reading it does not remove it; `Sound::credit_line`, in the code because the texts file takes
 short lines only). Then two rows of knobs, all the large size: row one Tone, Dynamics, Resonance, Mechanics, Width
 (0..130 %) and Level (dB) for every sound; row two, only while the sound is Electric, Tremolo,
-Chorus and Drive, each centred under a row-one column starting at the leftmost (on the Grand
-and the Upright row two is empty; Tune, Polyphony, Pedal and Tremolo rate are on the Generic tab).
+Chorus and Drive, each centred under a row-one column starting at the leftmost (on the Grand,
+the Upright and the Harpsichord row two is empty; Tune, Polyphony, Pedal and Tremolo rate are on the Generic tab).
 When the plugin could not load its sets, its newest ERROR in `clap.log`
 (`plugin_log::last_error_of`, kept by display name; any INFO the plugin logs, its "Sounds
 loaded", clears it, so a second, healthy Piano clears the line of one that failed) replaces the knob row
-with one line; the selector stays. The window is fixed and the same for all three sounds: its content
-size (two knob rows) is measured once per display scale (`measure_panel_size`), so switching
+with one line; the selector stays. The window is fixed and the same for all four sounds: its content
+size (two knob rows; the four pills and the mark fit the six columns, also at 150 %) is measured once per display scale (`measure_panel_size`), so switching
 Sound never resizes it.
 
 ## The Chorus's panel

@@ -18,7 +18,7 @@ params 14
   #6 id=6 name="Tune" module="" min=-50.0 max=50.0 flags=0x20
   #7 id=7 name="Polyphony" module="" min=16.0 max=128.0 flags=0x21
   #8 id=8 name="Pedal" module="" min=0.0 max=1.0 flags=0x21
-  #9 id=9 name="Sound" module="" min=0.0 max=2.0 flags=0x21
+  #9 id=9 name="Sound" module="" min=0.0 max=3.0 flags=0x21
   #10 id=10 name="Tremolo" module="" min=0.0 max=1.0 flags=0x20
   #11 id=11 name="Chorus" module="" min=0.0 max=1.0 flags=0x20
   #12 id=12 name="Drive" module="" min=0.0 max=1.0 flags=0x20
