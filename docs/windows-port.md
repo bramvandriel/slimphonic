@@ -6,6 +6,33 @@ Where a Claude Code session on Windows starts. The Linux side prepared the seams
 The prework is complete (W0..W7, 2026-11-07): `scripts/ritual.sh --windows-check` reports zero
 errors and zero (non-dead-code) warnings and fails on either.
 
+## The cross-check of 2026-12-20
+
+`scripts/ritual.sh --windows-check` is clean again (the app, tests included: the four tests
+using `std::os::unix` and the `sweep_orphaned_data` re-export were the only errors since
+2026-11-07). Every `crates/*`, `plugins/*` and `tools/*` project was also run through
+`cargo check --all-targets --target x86_64-pc-windows-gnu` from its own folder (the ritual checks
+only the app): all are OK, no errors and no warnings, except:
+- `tools/piano_set_builder`: no Rust error; its `ogg_next_sys` build script needs a C compiler for
+  the target (`x86_64-w64-mingw32-gcc`), which this machine lacks (the same limit as the Link shim).
+  Check it on Windows with MSVC.
+- `plugins/slimphonic_piano`: one test used `std::os::unix::fs::symlink`; now `#[cfg(unix)]`.
+
+Slim Piano and Slim Winds find their `sounds/` as `<real folder of the .clap>/../sounds`
+(`piano_core::shared::sounds_dir`: the path canonicalised, two `parent()`s, one `join`; the set
+folders are single names, no `/`), so a `.clap` in `x86_64-pc-windows-msvc/` finds the same folder
+as the Linux one. On Windows `canonicalize` returns a `\\?\` path, which `join` handles; nothing
+else in the path is built with `/`.
+
+Plugins with no Windows `.clap` committed yet (they must be built on Windows with
+`scripts\rebuild-clap.ps1 -All`, then committed): `slimphonic_arpeggiatore`, `_chorus`, `_deesser`,
+`_flanger`, `_meter_bridge`, `_phaser`, `_piano` (with its four sets, harpsichord included),
+`_stereo_imager`, `_winds`, `_zuiver`. The fourteen others have one.
+
+What remains for Windows, none of it checkable from Linux: every `// WINDOWS:` row below, the
+Link shim's compile, the `time_gate` Windows hash, `tools/piano_set_builder` on MSVC, and the ten
+`.clap` files above.
+
 ## Working on Windows (day 1, 2026-11-07)
 
 - Run `cargo` from PowerShell, not Git Bash: Git Bash's `/usr/bin/link` shadows MSVC's
