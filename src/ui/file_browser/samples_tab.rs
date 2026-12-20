@@ -454,9 +454,12 @@ impl SlimphonicApp {
             ui.painter().rect_filled(dot_rect, 2.0, dot_color);
             // Selected and previewed on a click, as a library file is.
             let is_selected = self.browser_selection.sample.as_deref() == Some(path.as_path());
-            let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                truncating_label(ui, &name, egui::Sense::click_and_drag())
-                    .on_hover_text(texts::text("browser.sample_row"))
+            let tag = self.save.holder_tag(self.clip_piece(clip_ref));
+            let response = crate::ui::widgets::with_name_tag(ui, tag, |ui| {
+                selectable_row(ui, is_selected, self.browser_active, |ui| {
+                    truncating_label(ui, &name, egui::Sense::click_and_drag())
+                        .on_hover_text(texts::text("browser.sample_row"))
+                })
             });
             if row_drag_started(&response) {
                 self.dragging = Some(DragPayload::Wav(path.clone()));

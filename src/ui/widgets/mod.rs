@@ -62,6 +62,9 @@ pub(crate) mod modal_tests;
 mod name_field;
 #[cfg(test)]
 mod name_field_tests;
+mod name_tag;
+#[cfg(test)]
+mod name_tag_tests;
 mod note_selector;
 mod panes;
 #[cfg(test)]
@@ -106,6 +109,7 @@ pub(crate) use level_bar::{level_bar, BarColour};
 pub(crate) use loudness_chart::*;
 pub(crate) use mini_curve::*;
 pub(crate) use name_field::*;
+pub(crate) use name_tag::{name_tag, paint_name_tag, with_name_tag};
 pub(crate) use note_selector::*;
 pub(crate) use panes::*;
 pub(crate) use param_curve::*;

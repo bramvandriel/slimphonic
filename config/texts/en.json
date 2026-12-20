@@ -142,6 +142,11 @@
     "peak": "Peak level, right now. Click for dB(A), then LUFS.",
     "dba": "Ear-weighted level over 400 ms. Click for LUFS, then peak dB."
   },
+  "tags": {
+    "editing": "{name} is editing this",
+    "mine": "You are editing this: others can't change it until it has rested for 2 minutes",
+    "gone": "{name} has not been seen for a while: you can take this over"
+  },
   "tracks": {
     "frozen_wet": "Frozen with effects",
     "frozen_dry": "Frozen (instrument)",

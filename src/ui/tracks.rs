@@ -532,7 +532,7 @@ impl SlimphonicApp {
                     sections: &section_spans,
                 },
                 pattern_silenced: &pattern_silenced,
-                locks: &self.save.locks,
+                save: &self.save,
                 song_patterns: &song_patterns,
                 groovebox_play: self
                     .groovebox_play
@@ -1301,6 +1301,9 @@ mod sections_lane_tests;
 
 #[cfg(test)]
 mod name_pill_tests;
+
+#[cfg(test)]
+mod name_tag_tests;
 
 #[cfg(test)]
 mod automation_lane_gestures_tests;

@@ -55,13 +55,15 @@ impl RowCtx<'_> {
 
     /// Whether another installation holds this track's Lane.
     pub(super) fn lane_held(&self, track_id: u64) -> bool {
-        self.locks
+        self.save
+            .locks
             .refuses(crate::project::pieces::PieceName::Lane(track_id))
     }
 
     /// Why this track's Sound cannot be edited here: the holder's text.
     pub(super) fn sound_held(&self, track_id: u64) -> Option<String> {
-        self.locks
+        self.save
+            .locks
             .edit_refusal(crate::project::pieces::PieceName::Sound(track_id))
     }
 
@@ -101,9 +103,10 @@ pub(super) struct RowCtx<'a> {
     pub groovebox_play: Option<(u64, f32)>,
     /// The tracks whose lanes' placed MIDI clips the running pattern silences.
     pub pattern_silenced: &'a [u64],
-    /// What another installation holds: a held Lane is gated as a frozen one is, and still
-    /// plays; a held Sound greys the header's knobs and Mute.
-    pub locks: &'a crate::collab::locks::MyLocks,
+    /// What another installation holds (`save.locks`): a held Lane is gated as a frozen one is,
+    /// and still plays; a held Sound greys the header's knobs and Mute. Its holders' name tags
+    /// are `save.holder_tag`.
+    pub save: &'a crate::app_state::SaveState,
     /// The Groovebox tracks that play their pattern through the song (`app_groovebox_song`).
     pub song_patterns: &'a [(u64, crate::app_groovebox_song::SongPattern)],
     pub grid_division: u32,
@@ -542,7 +545,13 @@ pub(super) fn draw_track_lane(
         let lane_size = egui::vec2(ui.available_width(), row.row_height);
         let (lane_rect, lane_response) =
             ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
-        // Nothing is painted: the row's own background shows across it.
+        // Nothing but a held Sound's tag is painted: the row's own background shows across it.
+        draw_lane_tags(
+            &ui.painter().with_clip_rect(lane_rect),
+            track.id,
+            lane_rect,
+            row,
+        );
         if !row.tool.edits() {
             super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
             return lane_rect;
@@ -615,6 +624,69 @@ pub(super) fn draw_track_lane(
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
     }
     lane_rect
+}
+
+/// What a clip box needs to carry a name tag under its name line: height and width.
+const CLIP_TAG_ROOM: egui::Vec2 = egui::vec2(60.0, 28.0);
+
+const TAG_INSET: f32 = 2.0;
+
+/// The name tags of the clips on a lane: at the bottom right of each clip box that has room,
+/// the clip's holder. `clips` are `(clip piece id, start beat, length)`; a clip on several
+/// lanes shows the tag on each. Painted before `draw_lane_tags`, which wins where they meet.
+fn draw_clip_tags(
+    painter: &egui::Painter,
+    lane_rect: egui::Rect,
+    clips: impl Iterator<Item = (u64, f32, f32)>,
+    row: &RowCtx<'_>,
+) {
+    use crate::project::pieces::PieceName;
+    for (id, start, len) in clips {
+        let clip_rect = super::automation_lane::clip_box(
+            lane_rect,
+            row.view.beat_to_x(lane_rect, start),
+            row.view.beat_to_x(lane_rect, start + len),
+        );
+        if clip_rect.width() >= CLIP_TAG_ROOM.x && clip_rect.height() >= CLIP_TAG_ROOM.y {
+            if let Some(tag) = row.save.holder_tag(PieceName::Clip(id)) {
+                let corner = clip_rect.right_bottom() - egui::vec2(TAG_INSET, TAG_INSET);
+                crate::ui::widgets::paint_name_tag(
+                    painter,
+                    corner,
+                    egui::Align2::RIGHT_BOTTOM,
+                    &tag,
+                    "",
+                );
+            }
+        }
+    }
+}
+
+/// The name tags of a track's Sound and Lane at the left edge of its lane (or of the empty
+/// area a lane-less Bus has): one tag for one holder, " S" and " L" marked for two or for one
+/// held; never on a Collapsed row or a layer row.
+fn draw_lane_tags(painter: &egui::Painter, track_id: u64, lane_rect: egui::Rect, row: &RowCtx<'_>) {
+    use crate::project::pieces::PieceName;
+    use crate::ui::widgets;
+    if lane_rect.height() < CLIP_TAG_ROOM.y || !matches!(row.lane_clips, LaneClips::Heard) {
+        return;
+    }
+    let (sound, lane) = (
+        row.save.holder_tag(PieceName::Sound(track_id)),
+        row.save.holder_tag(PieceName::Lane(track_id)),
+    );
+    let tags = match (sound, lane) {
+        (Some(s), Some(l)) if s == l => vec![(s, "")],
+        (Some(s), Some(l)) => vec![(s, " S"), (l, " L")],
+        (Some(s), None) => vec![(s, " S")],
+        (None, Some(l)) => vec![(l, " L")],
+        (None, None) => return,
+    };
+    let mut corner = lane_rect.left_bottom() + egui::vec2(TAG_INSET, -TAG_INSET);
+    for (tag, mark) in &tags {
+        let rect = widgets::paint_name_tag(painter, corner, egui::Align2::LEFT_BOTTOM, tag, mark);
+        corner.x = rect.right() + TAG_INSET;
+    }
 }
 
 /// The lane's painted content: its clips (a dragged one hidden in its old
@@ -797,6 +869,31 @@ fn draw_lane_contents(
         row.visuals,
         track.is_frozen() || pattern_wins,
     );
+    if row.save.others_here() {
+        let bar_beats = row.beats_per_bar;
+        let spans = (lane_instances.iter())
+            .map(|c| {
+                (
+                    c.midi_id,
+                    c.start_beat,
+                    c.effective_length(row.libs.midi, bar_beats),
+                )
+            })
+            .chain(lane_sample_instances.iter().map(|c| {
+                let len = c.length_beats(row.libs.sample, &row.libs.map);
+                (c.sample_id, c.start_beat, len)
+            }))
+            .chain(lane_automation_instances.iter().map(|c| {
+                (
+                    c.clip_id,
+                    c.start_beat,
+                    c.effective_length(row.libs.automation),
+                )
+            }));
+        let painter = ui.painter().with_clip_rect(lane_rect);
+        draw_clip_tags(&painter, lane_rect, spans, row);
+        draw_lane_tags(&painter, track.id, lane_rect, row);
+    }
     // A dropped clip on its way to this row (rule 16): the row's own clip drawing, once, on a
     // rect lifted toward the lane.
     if let (LaneClips::Layer(k), Some(flight)) = (row.lane_clips, row.in_flight) {

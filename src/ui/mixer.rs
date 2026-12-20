@@ -1144,7 +1144,18 @@ impl SlimphonicApp {
             .clicked();
         // "Master" on its own line so the knobs align with the rows
         // above; clickable like a track name.
-        let master_label_response = ui.add(egui::Label::new("Master").sense(egui::Sense::click()));
+        let master_label_response = ui
+            .horizontal(|ui| {
+                let label = ui.add(egui::Label::new("Master").sense(egui::Sense::click()));
+                if let Some(tag) = self
+                    .save
+                    .holder_tag(crate::project::pieces::PieceName::Master)
+                {
+                    crate::ui::widgets::name_tag(ui, &tag, "");
+                }
+                label
+            })
+            .inner;
         // VU fill with Master's fixed accent color (no name hue).
         let master_dt = ui.input(|i| i.stable_dt);
         let master_db = self

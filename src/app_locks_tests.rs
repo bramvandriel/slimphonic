@@ -1248,7 +1248,11 @@ fn a_name_tag_names_who_holds_a_piece_and_only_when_somebody_else_is_there() {
         let (mut app, _) = writer(&rig);
         let lane = PieceName::Lane(app.tracks[0].id);
         edit_song(&mut app);
-        assert_eq!(app.holder_tag(PieceName::Song), None, "alone in the song");
+        assert_eq!(
+            app.save.holder_tag(PieceName::Song),
+            None,
+            "alone in the song"
+        );
         // `OTHER` on studio-pc is there and holds the Lane; a laptop that is not there the Master.
         plant_holders(rig.path(), &[lane], false);
         arrive(rig.path(), OTHER, "studio-pc", Some(3));
@@ -1264,22 +1268,22 @@ fn a_name_tag_names_who_holds_a_piece_and_only_when_somebody_else_is_there() {
         let me = app.save.presence.name.clone();
         let mine = app.save.presence.hue;
         assert_eq!(
-            app.holder_tag(PieceName::Song),
+            app.save.holder_tag(PieceName::Song),
             tag(&me, mine, true),
             "mine"
         );
         assert_eq!(
-            app.holder_tag(lane),
+            app.save.holder_tag(lane),
             tag("studio-pc", Some(3), false),
             "another there"
         );
         assert_eq!(
-            app.holder_tag(PieceName::Master),
+            app.save.holder_tag(PieceName::Master),
             tag("laptop", None, false),
             "not there"
         );
         assert_eq!(
-            app.holder_tag(PieceName::Sound(app.tracks[0].id)),
+            app.save.holder_tag(PieceName::Sound(app.tracks[0].id)),
             None,
             "nobody"
         );
@@ -1288,6 +1292,10 @@ fn a_name_tag_names_who_holds_a_piece_and_only_when_somebody_else_is_there() {
             app.ui_time += presence::POLL_SECS;
             app.presence_frame();
         }
-        assert_eq!(app.holder_tag(lane), tag("studio-pc", None, false), "gone");
+        assert_eq!(
+            app.save.holder_tag(lane),
+            tag("studio-pc", None, false),
+            "gone"
+        );
     });
 }

@@ -225,39 +225,6 @@ impl SlimphonicApp {
         self.show_diverged();
     }
 
-    /// Who holds `piece`, for a name tag: me, or another with the colour of the person in the
-    /// song (`None` when they are not there); nobody for a free piece, and for every piece while
-    /// I am alone in the song.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the name tags (next unit) paint with it")
-    )]
-    pub(crate) fn holder_tag(&self, piece: PieceName) -> Option<locks::Tag> {
-        if !self.others_here() {
-            return None;
-        }
-        let (presence, locks) = (&self.save.presence, &self.save.locks);
-        if locks.file.holds(&piece.file()) {
-            let name = presence.name.clone();
-            return Some(locks::Tag {
-                name,
-                hue: presence.hue,
-                mine: true,
-            });
-        }
-        let holding = locks.others.get(&piece)?;
-        let person = presence
-            .people
-            .iter()
-            .find(|p| p.present && p.id == holding.id);
-        let name = holding.label.clone();
-        Some(locks::Tag {
-            name,
-            hue: person.map(|p| p.hue),
-            mine: false,
-        })
-    }
-
     /// Opens the take-over question for `piece`. Whether its holder is still there is judged
     /// now, once (it reads files): a holder that is gone offers everything it holds.
     pub(crate) fn ask_take_over(&mut self, piece: PieceName) {
@@ -559,5 +526,41 @@ impl SlimphonicApp {
             self.status
                 .warn(format!("Others cannot see what you are editing: {e}"));
         }
+    }
+}
+
+impl crate::app_state::SaveState {
+    /// Whether anybody else is in the song or holds something.
+    pub(crate) fn others_here(&self) -> bool {
+        !self.locks.others.is_empty() || self.presence.people.iter().any(|p| p.present)
+    }
+
+    /// Who holds `piece`, for a name tag: me, or another with the colour of the person in the
+    /// song (`None` when they are not there); nobody for a free piece, and for every piece while
+    /// I am alone in the song.
+    pub(crate) fn holder_tag(&self, piece: PieceName) -> Option<locks::Tag> {
+        if !self.others_here() {
+            return None;
+        }
+        let (presence, locks) = (&self.presence, &self.locks);
+        if locks.file.holds(&piece.file()) {
+            let name = presence.name.clone();
+            return Some(locks::Tag {
+                name,
+                hue: presence.hue,
+                mine: true,
+            });
+        }
+        let holding = locks.others.get(&piece)?;
+        let person = presence
+            .people
+            .iter()
+            .find(|p| p.present && p.id == holding.id);
+        let name = holding.label.clone();
+        Some(locks::Tag {
+            name,
+            hue: person.map(|p| p.hue),
+            mine: false,
+        })
     }
 }

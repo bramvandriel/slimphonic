@@ -125,10 +125,15 @@ impl SlimphonicApp {
             }
             let label = name.clone();
             let is_selected = self.browser_selection.midi_clip == Some(midi_id);
-            let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                truncating_label(ui, label, egui::Sense::click_and_drag()).on_hover_text(
-                    texts::fill("browser.clips.midi_row", &[("rename", &rename_hint())]),
-                )
+            let tag = self
+                .save
+                .holder_tag(self.clip_piece(ClipRef::Midi(midi_id)));
+            let response = crate::ui::widgets::with_name_tag(ui, tag, |ui| {
+                selectable_row(ui, is_selected, self.browser_active, |ui| {
+                    truncating_label(ui, label, egui::Sense::click_and_drag()).on_hover_text(
+                        texts::fill("browser.clips.midi_row", &[("rename", &rename_hint())]),
+                    )
+                })
             });
 
             if row_drag_started(&response) {
@@ -340,15 +345,20 @@ impl SlimphonicApp {
                 }
 
                 let is_selected = self.browser_selection.automation_clip == Some(clip_id);
-                let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                    let adjustment = self
-                        .automation_library
-                        .iter()
-                        .any(|c| c.id == clip_id && c.is_adjustment());
-                    let shown = format!("{name}{}", if adjustment { " (adj)" } else { "" });
-                    truncating_label(ui, &shown, egui::Sense::click_and_drag()).on_hover_text(
-                        texts::fill("browser.clips.automation_row", &[("rename", &rename)]),
-                    )
+                let tag = self
+                    .save
+                    .holder_tag(self.clip_piece(ClipRef::Automation(clip_id)));
+                let response = crate::ui::widgets::with_name_tag(ui, tag, |ui| {
+                    selectable_row(ui, is_selected, self.browser_active, |ui| {
+                        let adjustment = self
+                            .automation_library
+                            .iter()
+                            .any(|c| c.id == clip_id && c.is_adjustment());
+                        let shown = format!("{name}{}", if adjustment { " (adj)" } else { "" });
+                        truncating_label(ui, &shown, egui::Sense::click_and_drag()).on_hover_text(
+                            texts::fill("browser.clips.automation_row", &[("rename", &rename)]),
+                        )
+                    })
                 });
 
                 if row_drag_started(&response) {

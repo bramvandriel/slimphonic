@@ -35,10 +35,10 @@ impl SlimphonicApp {
                 self.write_people_file();
             }
             // Alone, the folder is read once per heartbeat: that is how a newcomer is found.
-            let mut crowd = self.others_here();
+            let mut crowd = self.save.others_here();
             if beat && !crowd {
                 self.see_people(&dir, &mut LoadWarnings::default());
-                crowd = self.others_here();
+                crowd = self.save.others_here();
             }
             let mut due = presence::HEARTBEAT_SECS - (self.ui_time - self.save.presence.last_beat);
             if crowd {
@@ -101,11 +101,6 @@ impl SlimphonicApp {
                 !watch.is_gone(self.ui_time, o)
             }
         })
-    }
-
-    /// Whether anybody else is in the song or holds something.
-    pub(crate) fn others_here(&self) -> bool {
-        !self.save.locks.others.is_empty() || self.save.presence.people.iter().any(|p| p.present)
     }
 
     /// Reads the people files and updates what the watch has seen of them (`Watch::seen` and

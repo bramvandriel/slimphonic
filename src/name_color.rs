@@ -99,6 +99,16 @@ pub fn color_for_name(name: &str) -> Color32 {
 const PERSON_HUE_DEGREES: [f32; 8] = [25.0, 70.0, 110.0, 150.0, 195.0, 240.0, 290.0, 340.0];
 pub(crate) const PERSON_HUES: usize = PERSON_HUE_DEGREES.len();
 
+/// The colour of person `hue` (a palette index, read modulo `PERSON_HUES`).
+pub(crate) fn person_color(hue: u8) -> Color32 {
+    let degrees = PERSON_HUE_DEGREES[hue as usize % PERSON_HUES];
+    oklch_to_color32(Oklch::new(
+        BASE_LIGHTNESS,
+        in_gamut_chroma(BASE_LIGHTNESS, degrees),
+        degrees,
+    ))
+}
+
 /// What `muted` keeps of a colour's OKLCH lightness and chroma: darker and greyer, so a
 /// light name stays legible on it and a section's bar does not outshine the clips.
 const MUTED_LIGHTNESS: f32 = 0.65;

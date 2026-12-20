@@ -1002,6 +1002,12 @@ impl SlimphonicApp {
             );
             response = response.union(marker);
         }
+        if let Some(tag) = self
+            .save
+            .holder_tag(crate::project::pieces::PieceName::Song)
+        {
+            crate::ui::widgets::name_tag(ui, &tag, "");
+        }
         response
             .on_hover_text(link.tooltip.unwrap_or(view.tooltip))
             .context_menu_until_closed(|ui| {

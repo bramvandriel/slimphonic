@@ -1393,6 +1393,19 @@ centre-origin like Pan: `pan_knob_control_ui`, neutral in the middle, the arc dr
 double-click resets to the middle; one large knob's width, 28 px, of gap, then Humanize, Vibrato and
 Hold as `label_knob_row_with` rows, small knobs at the right).
 
+## Name tags
+
+A small flat tag (`widgets::name_tag`, in the person's colour from `name_color::person_color`, grey when
+they are not seen any more, a name past 70 px cut with "…"; not a button) names who holds a piece
+(`SaveState::holder_tag`: mine too, nothing while I am alone in the song). Where: the Tracks lane's left
+edge, bottom left (a track's Sound and Lane: one tag when one person holds both, " S" and " L" marked when
+they differ or only one is held; a lane-less Bus or Group shows its Sound's at the same spot of the empty
+area; not on a Collapsed row or a layer row), a clip's box bottom right (only where the box is 60 x 28 px;
+the lane's tag is painted last and wins where they meet), the right end of a Clips-tab MIDI or automation
+row and of a Samples-tab Project row (the name is cut before it), beside the tempo field (the Song) and
+behind the Master label. Hover (only where a `Ui` paints it: rows, tempo field, Master) `tags.*` in
+`config/texts/en.json`.
+
 ## Waveform height
 
 Every waveform is drawn with a square-root height law (Bram, 2026-11-28): a take at -40 dB fills
