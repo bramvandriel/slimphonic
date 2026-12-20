@@ -16,7 +16,7 @@
 //! preset) both answer "as is", so a state keeps absolute paths.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -82,6 +82,8 @@ pub(crate) struct ProjectFiles {
     gather: Gather,
     /// Outside paths given an inside name so far (`renamed_so_far`).
     renamed: Cell<u32>,
+    /// The outside files earlier saves had copied when this scope began; unchanging.
+    started_with: HashSet<PathBuf>,
     /// What this scope copied into the project and what it only checked, for the slow-save line.
     copied: Cell<CopyCounts>,
     warnings: RefCell<LoadWarnings>,
@@ -133,6 +135,7 @@ impl Drop for Restore {
 
 impl ProjectFiles {
     fn new(dir: &Path, mode: Mode, copies: FileCopies, gather: Gather) -> Rc<Self> {
+        let started_with = copies.keys().cloned().collect();
         Rc::new(ProjectFiles {
             dir: dir.to_path_buf(),
             mode,
@@ -141,6 +144,7 @@ impl ProjectFiles {
             copies: RefCell::new(copies),
             gather,
             renamed: Cell::default(),
+            started_with,
             copied: Cell::default(),
             warnings: RefCell::default(),
             failure: RefCell::default(),
@@ -348,7 +352,9 @@ fn active() -> Option<Rc<ProjectFiles>> {
 pub(crate) fn abstract_path(file: &str) -> Option<String> {
     let files = active()?;
     let answer = files.abstract_path(file);
-    if answer.is_some() && !Path::new(file).starts_with(&files.dir) {
+    // A plugin keeps playing the file it loaded: what an earlier save already copied is no news.
+    let path = Path::new(file);
+    if answer.is_some() && !path.starts_with(&files.dir) && !files.started_with.contains(path) {
         files.renamed.set(files.renamed.get() + 1);
     }
     answer

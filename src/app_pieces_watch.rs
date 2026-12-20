@@ -64,7 +64,8 @@ impl SlimphonicApp {
             .map(|(id, hash)| (id, (built.expansion[&id], hash)))
             .collect();
         watch.pair = Some(pair);
-        watch.looks += 1;
+        #[cfg(test)]
+        crate::app_state::LOOKS.with(|n| n.set(n.get() + 1));
     }
 
     /// A look, then the lock of every piece it listed (`app_locks.rs`).

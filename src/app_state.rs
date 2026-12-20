@@ -38,7 +38,7 @@ mod undo_state;
 mod written_files;
 
 #[cfg(test)]
-pub(crate) use autosave::{count_state_fetch, state_fetches};
+pub(crate) use autosave::{count_state_fetch, state_fetches, LOOKS};
 pub(crate) use autosave::{AutosaveState, ChangePair, SaveTier, StateOwner, StatePaths};
 pub(crate) use busy::{AfterSave, Busy, BusyJob};
 pub(crate) use computer_keys::ComputerKeys;

@@ -473,12 +473,40 @@ fn a_collect_save_that_copied_nothing_does_one_look_less() {
         save_as_job(&mut app, &rig.project());
         let mut looks = vec![];
         for _ in 0..2 {
-            let before = app.save.pieces.looks;
+            let before = crate::app_state::LOOKS.with(std::cell::Cell::get);
             app.collect_samples();
-            looks.push(app.save.pieces.looks - before);
+            looks.push(crate::app_state::LOOKS.with(std::cell::Cell::get) - before);
         }
         // The first look, the one after a gather that copied, the rebaseline after the write.
         assert_eq!(looks, [3, 2]);
+        app.remove_session_marker();
+    });
+}
+
+#[test]
+fn a_kit_playing_its_original_file_after_a_collect_is_not_taken_when_only_an_automated_knob_moved()
+{
+    use crate::parameters::{ParameterId, ParameterOwner};
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("collab_kit_untouched");
+        let (mut app, pieces) = collab_song(&rig, &[]);
+        let PieceName::Sound(id) = pieces[2] else {
+            panic!("a Sound");
+        };
+        app.collect_samples();
+        let lane = app.add_automation_track();
+        let knob = ParameterId::PluginParam(ParameterOwner::Instrument(id), 0);
+        assert!(app.add_automation_target(lane, knob));
+        app.watch_pieces(true);
+        // Nobody holds the kit now; the automation then moves a knob, with no edit of mine.
+        app.save.locks.file = Default::default();
+        let file = rig.project().join(pieces[2].file());
+        let before = std::fs::read(&file).unwrap();
+        crate::app_pieces_watch_tests::nudge(&app, id);
+        app.ui_time += 1.0;
+        app.save_project(SaveTier::Manual).unwrap();
+        assert!(!app.save.locks.file.holds(&pieces[2].file()));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
         app.remove_session_marker();
     });
 }

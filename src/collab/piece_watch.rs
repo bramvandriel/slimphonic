@@ -20,8 +20,6 @@ pub(crate) struct PieceWatch {
     pub(crate) changed: Vec<String>,
     /// A step was retracted after a look: the next look runs whatever the pair says.
     pub(crate) force_next: bool,
-    /// How many looks have run (a test counts the looks of a save).
-    pub(crate) looks: u32,
 }
 
 impl PieceWatch {

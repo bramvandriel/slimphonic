@@ -229,6 +229,12 @@ pub(crate) fn count_state_fetch() {
     STATE_FETCHES.with(|n| n.set(n.get() + 1));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test counter: the looks the piece watch took on this thread.
+    pub(crate) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Test counter: how many plugins were asked for their state on this thread so far.
 #[cfg(test)]
 pub(crate) fn state_fetches() -> usize {
