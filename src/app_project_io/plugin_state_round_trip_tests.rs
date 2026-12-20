@@ -1,6 +1,7 @@
 use super::*;
 use crate::plugin_source::SavedPluginState;
 use crate::AnyPluginInfo;
+use std::sync::Arc;
 
 fn empty_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

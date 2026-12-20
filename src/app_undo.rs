@@ -344,19 +344,9 @@ pub(crate) enum InstallProblem {
         error: String,
         reason: crate::missing_plugin::MissingReason,
     },
-    /// What the track's sample said while it loaded.
-    Sample {
-        track: u64,
-        path: PathBuf,
-        warnings: crate::load_safety::LoadWarnings,
-    },
-    /// Pad samples of a Drum Kit's state that did not load: (pad, path).
-    DrumPads {
-        track: u64,
-        pads: Vec<(u32, String)>,
-    },
-    /// A Groovebox pattern on a track that has no Groovebox: dropped.
-    NoGroovebox { track: u64 },
+    /// What a track's sample said while it loaded, worded: an open adds the lines to its
+    /// warnings, an undo's first load said them already.
+    Said(Vec<String>),
 }
 
 /// A slot to bring back (`SlimphonicApp::rebuild_effect_slot`).
@@ -1253,10 +1243,7 @@ impl SlimphonicApp {
             InstallProblem::Missing { name, error, .. } => {
                 self.status.error(format!("Failed to load {name}: {error}"))
             }
-            // The first load said these.
-            InstallProblem::Sample { .. }
-            | InstallProblem::DrumPads { .. }
-            | InstallProblem::NoGroovebox { .. } => {}
+            InstallProblem::Said(_) => {}
         }
     }
 
@@ -1469,7 +1456,6 @@ impl SlimphonicApp {
                 } => (source, display_name, params, sample_path, state_path),
             };
             let track = self.tracks[idx].id;
-            let pattern = self.tracks[idx].groovebox.is_some();
             let mut sample_warnings = crate::load_safety::LoadWarnings::default();
             let loaded = self.try_load_instrument_onto_track(
                 idx,
@@ -1479,28 +1465,25 @@ impl SlimphonicApp {
                 sample_path.as_deref().map(|p| (p, &mut sample_warnings)),
                 state.as_ref(),
             );
-            if let Some(path) = &sample_path {
-                problems.push(InstallProblem::Sample {
-                    track,
-                    path: path.clone(),
-                    warnings: sample_warnings,
-                });
+            let shown = sample_path.as_ref().map(|p| p.display().to_string());
+            let lines: Vec<String> = (sample_warnings.into_list().into_iter())
+                .map(|line| {
+                    format!(
+                        "track {}: {}: {line}",
+                        idx + 1,
+                        shown.as_deref().unwrap_or("")
+                    )
+                })
+                .collect();
+            if !lines.is_empty() {
+                problems.push(InstallProblem::Said(lines));
             }
             match loaded {
                 Ok(true) => problems.push(InstallProblem::StateRefused {
                     instrument: Some(track),
                     name: display_name,
                 }),
-                Ok(false) => {
-                    let pads = if state.is_some() {
-                        self.unloaded_drum_pads(idx)
-                    } else {
-                        Vec::new()
-                    };
-                    if !pads.is_empty() {
-                        problems.push(InstallProblem::DrumPads { track, pads });
-                    }
-                }
+                Ok(false) => {}
                 Err(error) => {
                     let saved = RemovedEffect {
                         params,
@@ -1524,12 +1507,6 @@ impl SlimphonicApp {
                         sample_path,
                     };
                 }
-            }
-            // An undo keeps the pattern of a Groovebox that did not load (the user's work);
-            // an open drops it, from this report.
-            let placeholder = matches!(self.tracks[idx].slot, InstrumentSlot::Missing { .. });
-            if pattern && (self.tracks[idx].groovebox.is_none() || placeholder) {
-                problems.push(InstallProblem::NoGroovebox { track });
             }
         }
 

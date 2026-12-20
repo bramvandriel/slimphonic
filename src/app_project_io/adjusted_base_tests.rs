@@ -1,6 +1,7 @@
 use super::*;
 use crate::automation::ClipMode;
 use crate::AnyPluginInfo;
+use std::sync::Arc;
 use test_tmp::TestDir;
 
 /// Sets every saved parameter named `name` in `json` to `value`.

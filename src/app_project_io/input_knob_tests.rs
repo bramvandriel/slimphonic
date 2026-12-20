@@ -1,6 +1,7 @@
 use super::*;
 use crate::parameters::{self, strip, ParameterId, ParameterOwner};
 use crate::InstrumentKind;
+use crate::TrackKind;
 
 /// An empty Instrument track with its input knobs off their defaults,
 /// plus a Bus.

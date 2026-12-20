@@ -9,6 +9,7 @@ use crate::audio_backend::fake::FakeBackend;
 use crate::edit_history::GestureEdge;
 use crate::InstrumentKind;
 use eframe::egui;
+use std::sync::Arc;
 use test_tmp::TestDir;
 
 /// Only the user's own Save waits for the disk: an autosave runs on the GUI thread, where an

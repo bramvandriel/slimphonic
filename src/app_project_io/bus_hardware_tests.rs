@@ -6,6 +6,8 @@ use crate::app_bus_hardware::{BusHardware, HardwareKind, PortPick, Signal};
 use crate::midi::DeviceId;
 use crate::project::pieces::{self, Sound};
 use crate::InstrumentKind;
+use crate::RouteTarget;
+use std::sync::Arc;
 use test_tmp::TestDir;
 
 fn app_with_hardware_bus(hardware: BusHardware) -> SlimphonicApp {

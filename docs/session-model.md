@@ -2186,7 +2186,9 @@ take, a deleted file, an edit); a read that does not end in `apply_project` inst
 `apply_project` builds the tracks and the Master chain through the one installer an undo uses:
 `snap_build` turns the pieces into a snapshot (nothing loads), `install_snapshot` builds the
 session, `warn_install_problems` words what failed, then the open's own repairs and
-`finish_restore` run. An open drops a Groovebox pattern whose plugin did not load, an undo keeps it.
+`finish_restore` run. A Groovebox pattern stays whatever becomes of its plugin (missing, failed,
+held by safe mode: the placeholder keeps it, Retry brings it back); `snap_build` drops it, with a
+line, only on a track whose instrument is not the Groovebox, and Remove on the placeholder clears it.
 
 ### The project home
 

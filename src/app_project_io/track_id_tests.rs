@@ -2,6 +2,7 @@ use super::*;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::project::pieces::{self, Lane, Machine, Sound};
 use crate::track_hierarchy::check_invariants;
+use crate::VOLUME_MAX;
 use crate::{InstrumentKind, RouteEdge, RouteTarget};
 
 fn temp_project_dir(name: &str) -> PathBuf {

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::AnyPluginInfo;
+use std::sync::Arc;
 use test_tmp::TestDir;
 
 fn clap_source() -> PluginSource {

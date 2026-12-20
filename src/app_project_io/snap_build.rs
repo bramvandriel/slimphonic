@@ -1,7 +1,8 @@
 //! A song's pieces turned into the snapshot an open installs (`install_snapshot`): ids,
 //! remaps, clamps and kind rules, every problem said once as a load warning. No plugin is
 //! loaded and the session is not touched; the folder is read only for a plugin's state file.
-//! A single track (an arrival) is `track_snap` with its own `SnapCx`.
+//! A single piece (an arrival) will need a `SnapCx` that knows every id but its own (`track_ids`,
+//! `taken_ids`) and the piece's real position (`idx`), for its warnings and references.
 
 use super::{
     adopt_id, audio_input_from_data, color_from_data, height_from_data, level_from_data,
@@ -12,7 +13,7 @@ use crate::app_state::{new_id, StateOwner};
 use crate::app_undo::{ChainSnap, EffectSnap, RemovedEffect, SlotSnap, TrackSnap};
 use crate::effects::{BundledEffectKind, EffectRole};
 use crate::load_safety::LoadWarnings;
-use crate::plugin_source::PluginSource;
+use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{Lane, Sound, TrackMachine, TrackPieces};
 use crate::time_signature::TimeSignature;
 use crate::{
@@ -137,7 +138,7 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
             claims.push(crate::midi::routing::MidiClaim { device });
         }
     }
-    let mut instrument_state = None;
+    let (mut instrument_state, mut on_groovebox) = (None, false);
     let slot = match instrument {
         // The clip player is a Sample or Recording track's only sound source.
         project::InstrumentData::Plugin { .. } if kind.supports_sample_clips() => {
@@ -158,17 +159,11 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
                     cx.warnings,
                 )
             });
-            instrument_state = read_saved_state(
-                cx.dir,
-                &source,
-                plugin.state_path.as_deref(),
-                &format!("track {at}: {}", plugin.display_name),
-                cx.warnings,
-            );
-            if let (Some(_), Some(path)) = (&instrument_state, &plugin.state_path) {
-                let owner = StateOwner::Instrument(id);
-                cx.state_paths.push((owner, source.clone(), path.clone()));
-            }
+            let label = format!("track {at}: {}", plugin.display_name);
+            let owner = StateOwner::Instrument(id);
+            instrument_state = read_state(cx, owner, &plugin, &source, &label);
+            // Whatever becomes of the plugin, its pattern is the user's work.
+            on_groovebox = source.plugin_id() == Some(crate::BUNDLED_GROOVEBOX_ID);
             SlotSnap::Plugin {
                 source,
                 display_name: plugin.display_name,
@@ -239,16 +234,13 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     let events_before = cx.audit.events;
     let mut midi_placed = Vec::new();
     for mid in midi_instances {
-        let what = format!(
-            "track {at}, MIDI clip {:?}",
-            (cx.midi.iter().find(|c| c.id == mid.midi_id)).map_or("", |c| c.name.as_str())
-        );
-        let Some(placement) = placement_from_data(mid.placement, cx.warnings, cx.audit, &what)
-        else {
+        let name = (cx.midi.iter().find(|c| c.id == mid.midi_id)).map_or("", |c| c.name.as_str());
+        let what = format!("track {at}, MIDI clip {name:?}");
+        let Some((id, placement)) = place(cx, mid.placement, mid.id, &what) else {
             continue;
         };
         midi_placed.push(MidiClipInstance {
-            id: adopt_id(mid.id, cx.taken_ids),
+            id,
             midi_id: mid.midi_id,
             placement,
         });
@@ -257,15 +249,12 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     let mut invalid_stretches = 0;
     let mut samples_placed = Vec::new();
     for sd in sample_instances {
-        let what = format!(
-            "track {at}, sample {:?}",
-            (cx.samples.iter().find(|c| c.id == sd.sample_id)).map_or("", |c| c.name.as_str())
-        );
-        let Some(placement) = placement_from_data(sd.placement, cx.warnings, cx.audit, &what)
-        else {
+        let name =
+            (cx.samples.iter().find(|c| c.id == sd.sample_id)).map_or("", |c| c.name.as_str());
+        let what = format!("track {at}, sample {name:?}");
+        let Some((id, placement)) = place(cx, sd.placement, sd.id, &what) else {
             continue;
         };
-        let id = adopt_id(sd.id, cx.taken_ids);
         let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
         invalid_clip_fields += usize::from(invalid);
         let (stretch, repaired) = stretch_from_data(sd.stretch);
@@ -297,16 +286,14 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     }
     let mut automation_placed = Vec::new();
     for ad in automation_instances {
-        let what = format!(
-            "track {at}, automation clip {:?}",
-            (cx.automation.iter().find(|c| c.id == ad.clip_id)).map_or("", |c| c.name.as_str())
-        );
-        let Some(placement) = placement_from_data(ad.placement, cx.warnings, cx.audit, &what)
-        else {
+        let name =
+            (cx.automation.iter().find(|c| c.id == ad.clip_id)).map_or("", |c| c.name.as_str());
+        let what = format!("track {at}, automation clip {name:?}");
+        let Some((id, placement)) = place(cx, ad.placement, ad.id, &what) else {
             continue;
         };
         automation_placed.push(AutomationClipInstance {
-            id: adopt_id(ad.id, cx.taken_ids),
+            id,
             clip_id: ad.clip_id,
             placement,
         });
@@ -374,7 +361,15 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     if let Some(data) = frozen {
         cx.frozen.push((idx, saved_id, data));
     }
-    let groovebox = groovebox.map(|data| project::groovebox_from_data(data, cx.meter, cx.warnings));
+    let groovebox = groovebox.and_then(|data| {
+        if on_groovebox {
+            return Some(project::groovebox_from_data(data, cx.meter, cx.warnings));
+        }
+        cx.warnings.push(format!(
+            "track \"{name}\": a Groovebox pattern on a track without the Groovebox; dropped"
+        ));
+        None
+    });
     TrackSnap {
         id,
         parent_id,
@@ -447,17 +442,8 @@ fn effect_snap(
 ) -> EffectSnap {
     let plugin = &data.plugin;
     let source = source_from_data(&plugin.source);
-    let state = read_saved_state(
-        cx.dir,
-        &source,
-        plugin.state_path.as_deref(),
-        &format!("effect {}", plugin.display_name),
-        cx.warnings,
-    );
-    if let (Some(_), Some(path)) = (&state, &plugin.state_path) {
-        cx.state_paths
-            .push((StateOwner::Effect(id), source.clone(), path.clone()));
-    }
+    let label = format!("effect {}", plugin.display_name);
+    let state = read_state(cx, StateOwner::Effect(id), plugin, &source, &label);
     let (mut sidechain_source, mut midi_source, mut follows) = (None, None, None);
     match role {
         EffectRole::Midi => {
@@ -518,6 +504,8 @@ pub(super) fn settle_references(
     warnings: &mut LoadWarnings,
 ) {
     let carried = |saved: u64| track_ids.get(&saved).copied();
+    // A track that is not in the song keeps its saved id: it may arrive, and it reads "waiting".
+    let keep_or_map = |saved: u64| carried(saved).unwrap_or(saved);
     for (idx, snap) in snaps.iter_mut().enumerate() {
         if snap.parent_id.is_some_and(|saved| carried(saved).is_none()) {
             warnings.push(format!(
@@ -531,19 +519,47 @@ pub(super) fn settle_references(
                 idx + 1
             ));
         }
-        snap.parent_id = snap.parent_id.map(|saved| carried(saved).unwrap_or(saved));
+        snap.parent_id = snap.parent_id.map(keep_or_map);
         snap.linked_to = snap.linked_to.and_then(carried);
-        // A missing Bus keeps its saved id: it may arrive, and it reads "waiting".
-        snap.returns_from = snap
-            .returns_from
-            .map(|saved| carried(saved).unwrap_or(saved));
-        snap.latency_measured_for = snap
-            .latency_measured_for
-            .map(|saved| carried(saved).unwrap_or(saved));
+        snap.returns_from = snap.returns_from.map(keep_or_map);
+        snap.latency_measured_for = snap.latency_measured_for.map(keep_or_map);
         if let Some(InputOrigin::Track { source_track_id }) =
             snap.audio_input.as_mut().map(|binding| &mut binding.origin)
         {
-            *source_track_id = carried(*source_track_id).unwrap_or(*source_track_id);
+            *source_track_id = keep_or_map(*source_track_id);
         }
     }
+}
+
+/// A plugin's saved state, read from the folder; the file it came from is kept so a Model
+/// autosave still names it.
+fn read_state(
+    cx: &mut SnapCx,
+    owner: StateOwner,
+    plugin: &project::PluginData,
+    source: &PluginSource,
+    label: &str,
+) -> Option<SavedPluginState> {
+    let state = read_saved_state(
+        cx.dir,
+        source,
+        plugin.state_path.as_deref(),
+        label,
+        cx.warnings,
+    );
+    if let (Some(_), Some(path)) = (&state, &plugin.state_path) {
+        cx.state_paths.push((owner, source.clone(), path.clone()));
+    }
+    state
+}
+
+/// One saved placement: its id adopted and its numbers checked; `None` when it is dropped.
+fn place(
+    cx: &mut SnapCx,
+    placement: project::PlacementData,
+    id: Option<u64>,
+    what: &str,
+) -> Option<(u64, crate::clip_placement::Placement)> {
+    let placement = placement_from_data(placement, cx.warnings, cx.audit, what)?;
+    Some((adopt_id(id, cx.taken_ids), placement))
 }

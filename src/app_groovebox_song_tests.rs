@@ -200,10 +200,10 @@ fn a_meter_change_moves_every_groovebox_length_onto_the_new_meters_list_in_one_u
     }
 }
 
-/// The pattern is the user's work: an undo that cannot reload the plugin keeps it on the
-/// placeholder, an open of a song whose plugin does not load drops it with a line.
+/// The pattern is the user's work: an undo or an open that cannot load the Groovebox keeps it
+/// on the placeholder, and a save writes it back for the next open to bring to life.
 #[test]
-fn a_pattern_outlives_an_undo_that_cannot_load_its_groovebox_but_not_an_open() {
+fn a_pattern_outlives_an_undo_and_an_open_that_cannot_load_its_groovebox() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, idx, _) = app_with_groovebox();
         light(&mut app, idx, 0, 0);
@@ -223,11 +223,12 @@ fn a_pattern_outlives_an_undo_that_cannot_load_its_groovebox_but_not_an_open() {
         app.status.clear();
         app.open_project_keeping_safe_mode(dir.join("song"))
             .expect("opens");
-        assert!(app.tracks[0].groovebox.is_none());
         let said = app.status.text().unwrap_or_default().to_string();
-        assert!(
-            said.contains("pattern on a track without the Groovebox"),
-            "{said}"
-        );
+        assert!(!said.contains("without the Groovebox"), "{said}");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("saves");
+        app.open_project(dir.join("song")).expect("opens");
+        let steps = &app.tracks[0].groovebox.as_ref().unwrap().slots[0].rows[0].steps;
+        assert_eq!(steps[0], 100);
     });
 }

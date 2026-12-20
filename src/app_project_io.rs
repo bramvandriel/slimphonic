@@ -13,13 +13,6 @@ use crate::project::pieces::{Machine, Master, PieceName, Song, TrackPieces};
 use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
 
-// What the test modules below reach through `use super::*`.
-#[cfg(test)]
-use {
-    crate::{RouteTarget, TrackKind, VOLUME_MAX},
-    std::sync::Arc,
-};
-
 use crate::{
     audio_input, automation, effects, midi_clip, midi_file, name_color, parameters, project,
     ArmState, AudioInputBinding, AutomationClipInstance, InputOrigin, InstrumentSlot,
@@ -1729,13 +1722,9 @@ impl SlimphonicApp {
             let role = effects::EffectRole::Audio;
             snap_build::chain_snap(&mut cx, role, &master_effects, !master_effects_off)
         });
-        let snap_build::SnapCx {
-            frozen,
-            ignored_samplers,
-            state_paths,
-            stray_follows,
-            ..
-        } = cx;
+        // The borrows of the session end with the context; what it collected is kept.
+        let (frozen, ignored) = (cx.frozen, cx.ignored_samplers);
+        let (state_paths, stray_follows) = (cx.state_paths, cx.stray_follows);
         if master.is_none() {
             if !master_effects.is_empty() {
                 warnings.push("No audio device: the Master's effects are kept but not loaded");
@@ -1744,20 +1733,15 @@ impl SlimphonicApp {
         }
         warn_stray_follows(stray_follows, warnings);
 
-        let libraries = (
-            std::mem::take(&mut self.midi_library),
-            std::mem::take(&mut self.sample_library),
-            std::mem::take(&mut self.automation_library),
-        );
+        let midi = std::mem::take(&mut self.midi_library);
+        let samples = std::mem::take(&mut self.sample_library);
+        let automation = std::mem::take(&mut self.automation_library);
         // The cleared session already holds the song's own values; the snapshot adds the rest.
         let mut snapshot = self.snapshot_tracks();
         let mut outgoing = self.snapshot_tracks();
-        (
-            snapshot.midi_library,
-            snapshot.sample_library,
-            snapshot.automation_library,
-        ) = libraries;
         snapshot.tracks = snaps;
+        (snapshot.midi_library, snapshot.sample_library) = (midi, samples);
+        snapshot.automation_library = automation;
         if let Some(chain) = master {
             (snapshot.master_effects, snapshot.master_effects_on) = (chain.slots, chain.on);
         }
@@ -1790,15 +1774,19 @@ impl SlimphonicApp {
         let (rest, problems) = self.install_snapshot(snapshot, &mut outgoing, how);
         self.warn_install_problems(problems, warnings);
         // A plugin loaded from the project keeps the state file it came with, so a Model write
-        // before the first Full one still names it.
+        // before the first Full one still names it. A Drum Kit's pad samples live only in its
+        // state, so a pad whose file is gone loads empty with nothing else in the song to check.
         for (owner, source, path) in state_paths {
+            if let StateOwner::Instrument(track) = owner {
+                self.warn_unloaded_drum_pads(track, warnings);
+            }
             self.save.autosave.state_paths.insert(owner, (source, path));
         }
         for (idx, saved_id, data) in frozen {
             self.load_frozen(idx, saved_id, &data, warnings);
         }
-        if !ignored_samplers.is_empty() {
-            let tracks: Vec<String> = ignored_samplers.iter().map(|n| n.to_string()).collect();
+        if !ignored.is_empty() {
+            let tracks: Vec<String> = ignored.iter().map(|n| n.to_string()).collect();
             warnings.push(format!(
                 "tracks {}: the hidden Sampler saved with a Sample or Recording track is ignored; \
                  the clip player plays its clips",
@@ -1853,11 +1841,7 @@ impl SlimphonicApp {
     }
 
     /// An open's load warnings for what the install could not do as saved.
-    fn warn_install_problems(
-        &mut self,
-        problems: Vec<InstallProblem>,
-        warnings: &mut LoadWarnings,
-    ) {
+    fn warn_install_problems(&self, problems: Vec<InstallProblem>, warnings: &mut LoadWarnings) {
         let ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
         let number = |id: u64| ids.iter().position(|&t| t == id).map_or(0, |i| i + 1);
         for problem in problems {
@@ -1888,37 +1872,7 @@ impl SlimphonicApp {
                     let said = reason.describe();
                     warnings.push(format!("{what} is missing ({said}); kept in its slot"));
                 }
-                InstallProblem::Sample {
-                    track,
-                    path,
-                    warnings: sample,
-                } => {
-                    let prefix = format!("track {}: {}", number(track), path.display());
-                    warnings.extend_from(sample, &prefix);
-                }
-                InstallProblem::DrumPads { track, pads } => {
-                    for (pad, path) in pads {
-                        let why = if Path::new(&path).exists() {
-                            "couldn't be loaded"
-                        } else {
-                            "not found"
-                        };
-                        warnings.push(format!(
-                            "track {}: Drum Kit pad {} sample {why}, pad left empty: {path}",
-                            number(track),
-                            pad + 1
-                        ));
-                    }
-                }
-                InstallProblem::NoGroovebox { track } => {
-                    if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track) {
-                        track.groovebox = None;
-                        warnings.push(format!(
-                            "track \"{}\": a Groovebox pattern on a track without the Groovebox; dropped",
-                            track.name
-                        ));
-                    }
-                }
+                InstallProblem::Said(lines) => lines.into_iter().for_each(|l| warnings.push(l)),
             }
         }
     }
@@ -3013,14 +2967,25 @@ impl SlimphonicApp {
     /// A Drum Kit's pad samples live only in its `clap.state`, so a pad
     /// whose file is gone loads empty with nothing in the song to
     /// check; the plugin reports which state paths it couldn't load.
-    pub(crate) fn unloaded_drum_pads(&self, idx: usize) -> Vec<(u32, String)> {
-        self.tracks
-            .get(idx)
-            .and_then(|t| {
-                t.track
-                    .with_clap_main_thread(|main| main.unloaded_drum_pads())
-            })
-            .unwrap_or_default()
+    fn warn_unloaded_drum_pads(&self, track_id: u64, warnings: &mut LoadWarnings) {
+        let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+            return;
+        };
+        let unloaded = (self.tracks[idx].track)
+            .with_clap_main_thread(|main| main.unloaded_drum_pads())
+            .unwrap_or_default();
+        for (pad, path) in unloaded {
+            let why = if Path::new(&path).exists() {
+                "couldn't be loaded"
+            } else {
+                "not found"
+            };
+            warnings.push(format!(
+                "track {}: Drum Kit pad {} sample {why}, pad left empty: {path}",
+                idx + 1,
+                pad + 1
+            ));
+        }
     }
 }
 

@@ -571,6 +571,8 @@ impl SlimphonicApp {
                 }
                 track.view.show_editor = false;
                 track.slot = InstrumentSlot::Empty;
+                // A Groovebox's pattern goes with its placeholder; the undo brings both back.
+                track.groovebox = None;
                 self.resolve_targets();
             }
         }

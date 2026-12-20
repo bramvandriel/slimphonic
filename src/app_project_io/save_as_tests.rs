@@ -3,6 +3,7 @@ use crate::project::pieces::{self, is_project_dir, ClipBody};
 use crate::track_layout::HeightState;
 use crate::InstrumentKind;
 use eframe::egui;
+use std::sync::Arc;
 use test_tmp::TestDir;
 
 fn empty_dir(name: &str) -> TestDir {

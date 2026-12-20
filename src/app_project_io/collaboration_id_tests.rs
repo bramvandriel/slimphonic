@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::{AnyPluginInfo, InstrumentKind};
+use std::sync::Arc;
 use test_tmp::TestDir;
 
 fn gate() -> AnyPluginInfo {
