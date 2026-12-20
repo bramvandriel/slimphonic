@@ -193,13 +193,24 @@ impl Sweep {
         let floor = self.floor.tick_arriving();
         let lo = floor.log2();
         let m = self.with_env(m, -cell.offset_oct, lo);
-        // Under the floor (Bucket's, gliding) the centre sits on it, so k stays at least 1.
-        let m = if floor > MIN_MS { m.max(lo) } else { m };
-        // k keeps the swing symmetric in log delay and inside the floor..MAX_MS.
+        // Under the floor (Bucket's, gliding) the centre sits on it.
+        let bucket = floor > MIN_MS;
+        let m = if bucket { m.max(lo) } else { m };
+        // k keeps the swing symmetric in log delay and inside MAX_MS; Clean and Tape also keep
+        // it above the floor, Bucket instead sweeps up from the floor when the swing reaches it.
         let ms = m.exp2();
-        let k = (1.0 + 3.0 * depth).min(MAX_MS / ms).min(ms / floor);
+        let k = (1.0 + 3.0 * depth).min(MAX_MS / ms);
+        let k = if bucket { k } else { k.min(ms / floor) };
         let swing = k.log2() * scale;
-        let next = cell.tri.map(|t| (m + swing * t).exp2() * sr * 0.001);
+        let from_floor = bucket && m - swing < lo;
+        let next = cell.tri.map(|t| {
+            let o = if from_floor {
+                lo + (m + swing - lo) * (t + 1.0) * 0.5
+            } else {
+                m + swing * t
+            };
+            o.exp2() * sr * 0.001
+        });
         // Tape: a straight triangle in samples, Manual's reach capped so the wet stays 2 samples
         // behind the present; it eases above 2 Hz with the same scale.
         let e = depth * (samples.min(self.d0 - 2.0)).max(0.0) * scale;

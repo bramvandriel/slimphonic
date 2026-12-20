@@ -152,12 +152,12 @@ fn column_at(
 
 /// The handle: first notch of Delay across, Feedback up and down (0 at the middle).
 pub(crate) fn handle_pos(
-    delay: &effects::EffectControl,
+    delay_ms: f32,
     feedback: &effects::EffectControl,
     rect: egui::Rect,
 ) -> egui::Pos2 {
     egui::pos2(
-        freq_to_x(first_notch_hz(delay.value.get()), rect),
+        freq_to_x(first_notch_hz(delay_ms), rect),
         feedback_y(feedback, rect),
     )
 }
@@ -224,6 +224,11 @@ fn draw_graph(
     };
     let low_cut_hz =
         (low_cut.value.get() >= flanger::LOW_CUT_RANGE_HZ.0).then(|| low_cut.value.get());
+    // Bucket's centre never sits under its floor: the handle and the resting curve stand there.
+    let delay_ms = match style {
+        flanger::Style::Bucket => delay.value.get().max(flanger::BUCKET_FLOOR_MS),
+        flanger::Style::Clean => delay.value.get(),
+    };
     // Tape has no Feedback amount to drag: the dot moves Delay only, and a reset resets only it.
     let mut edit = handle_edit(delay, |hz| 500.0 / hz, feedback);
     let edit = move |graph_edit| match (tape, graph_edit) {
@@ -236,9 +241,9 @@ fn draw_graph(
         egui::Id::new((salt, "flanger_graph")),
         size,
         texts::text(GRAPH_HELP),
-        |rect| handle_pos(delay, feedback, rect),
+        |rect| handle_pos(delay_ms, feedback, rect),
         column_at(
-            live_ms.unwrap_or(delay.value.get()),
+            live_ms.unwrap_or(delay_ms),
             feedback.value.get() / 100.0,
             low_cut_hz,
             (mix.value.get() / 100.0, style),

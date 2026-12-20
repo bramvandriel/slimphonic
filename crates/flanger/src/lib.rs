@@ -76,7 +76,7 @@ const MARGIN: usize = 4;
 /// The Style switch moves the Bucket ramp over this long.
 const BUCKET_FADE_MS: f32 = 20.0;
 /// Bucket never sweeps below this delay, in ms.
-const BUCKET_FLOOR_MS: f32 = 1.0;
+pub const BUCKET_FLOOR_MS: f32 = 1.0;
 /// Bucket's loop is clipped after this gain (and divided by it again): its ceiling is `1 / drive`.
 const BUCKET_DRIVE: f32 = 1.5;
 /// Bucket's low-pass on the read stops at this cutoff at the latest.

@@ -246,7 +246,7 @@ fn dragging_the_handle_sets_delay_and_feedback_in_one_undo_step_and_a_right_clic
         undo.bind(&c);
         // One whole drag of the handle by `by`, a frame per event, through the undo gesture.
         let mut drag = |by| {
-            let start = handle_pos(delay, feedback, rect);
+            let start = handle_pos(delay.value.get(), feedback, rect);
             drag_through_undo(&c, &mut undo, (start, by), frame);
         };
         let before = (value(&c, "Delay"), value(&c, "Feedback"));

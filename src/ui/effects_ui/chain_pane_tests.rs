@@ -1373,7 +1373,7 @@ mod face_slot {
         let square = square_graph(&frame(&ctx, &slot, &mut selected, vec![]));
         let feedback = control(&slot, "Feedback");
         let before = feedback.value.get();
-        let handle = flanger_ui::handle_pos(control(&slot, "Delay"), feedback, square);
+        let handle = flanger_ui::handle_pos(control(&slot, "Delay").value.get(), feedback, square);
         drag_up(&ctx, &slot, &mut selected, handle);
         assert_ne!(feedback.value.get(), before, "the handle moved Feedback");
         assert_eq!(selected, None);

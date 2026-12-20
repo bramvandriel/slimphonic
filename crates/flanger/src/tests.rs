@@ -785,8 +785,8 @@ fn bucket_darkens_with_the_delay() {
 
 #[test]
 fn bucket_never_sweeps_below_1_ms() {
-    // Manual under the floor (no swing left) and above it (the swing lands on the floor), full
-    // Depth, and a loud input pushing Env shorter.
+    // Manual under the floor and above it (the swing lands on the floor), full Depth, and a
+    // loud input pushing Env shorter.
     for manual_ms in [0.1, 3.0] {
         let mut f = settled(&FlangerSettings {
             manual_ms,
@@ -805,6 +805,33 @@ fn bucket_never_sweeps_below_1_ms() {
             );
         }
     }
+}
+
+/// The shortest and longest left delay in ms over two seconds of a Bucket sweep at Rate 0.5 Hz.
+fn bucket_sweep_ms(manual_ms: f32, depth: f32) -> (f32, f32) {
+    let mut f = settled(&FlangerSettings {
+        manual_ms,
+        depth,
+        rate_hz: 0.5,
+        style: Style::Bucket,
+        ..base()
+    });
+    (0..6000).fold((f32::MAX, 0.0f32), |(lo, hi), _| {
+        f.process_stereo(&mut [0.0; CELL as usize], &mut [0.0; CELL as usize]);
+        let ms = f.sweep.delays()[0] * 1000.0 / SR;
+        (lo.min(ms), hi.max(ms))
+    })
+}
+
+#[test]
+fn bucket_sweeps_up_from_its_floor_and_depth_still_reaches() {
+    // Delay 0.5 ms (the first notch stood at 500 Hz) now sweeps from 1 ms up to 4 ms at Depth 100.
+    let (lo, hi) = bucket_sweep_ms(0.5, 1.0);
+    assert!(lo < 1.1 && hi > 3.5, "{lo} .. {hi} ms");
+    // At 2 ms Depth 60 (k 2.8) and Depth 100 (k 4) reach different ends; the floor held both to k 2.
+    let (_, hi_60) = bucket_sweep_ms(2.0, 0.6);
+    let (_, hi_100) = bucket_sweep_ms(2.0, 1.0);
+    assert!(hi_100 > hi_60 * 1.2, "{hi_60} against {hi_100} ms");
 }
 
 #[test]
