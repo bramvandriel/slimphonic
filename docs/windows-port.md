@@ -18,11 +18,9 @@ only the app): all are OK, no errors and no warnings, except:
   Check it on Windows with MSVC.
 - `plugins/slimphonic_piano`: one test used `std::os::unix::fs::symlink`; now `#[cfg(unix)]`.
 
-Slim Piano and Slim Winds find their `sounds/` as `<real folder of the .clap>/../sounds`
-(`piano_core::shared::sounds_dir`: the path canonicalised, two `parent()`s, one `join`; the set
-folders are single names, no `/`), so a `.clap` in `x86_64-pc-windows-msvc/` finds the same folder
-as the Linux one. On Windows `canonicalize` returns a `\\?\` path, which `join` handles; nothing
-else in the path is built with `/`.
+Slim Piano and Slim Winds find their `sounds/` as decision 6 says; read from the code, not run on
+Windows: on Windows `canonicalize` returns a `\\?\` path, which `join` handles, and no part of it
+is built with `/`.
 
 Plugins with no Windows `.clap` committed yet (they must be built on Windows with
 `scripts\rebuild-clap.ps1 -All`, then committed): `slimphonic_arpeggiatore`, `_chorus`, `_deesser`,
@@ -184,7 +182,8 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
 
 1. Install the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`) and the Visual
    Studio build tools.
-2. Build the fifteen plugins for the target (decision 6) into
+2. Build all 24 plugins for the target (decision 6; ten have no Windows `.clap` yet, the list in
+   "The cross-check of 2026-12-20") into
    `plugins/<crate>/x86_64-pc-windows-msvc/<name>.clap` (a renamed `.dll`; the code needs no
    path change, `plugin_library::bundled_clap` picks the folder). Four of them must be rebuilt
    there whatever else is: the committed Windows `triadic_synth.clap` is stale (it still reads
@@ -192,12 +191,13 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
    LFO"), so is the Windows `sampler.clap` (its Envelope Curve still defaults to Exp, not Lin, and it
    has no Slicer mode: no Mode param, no slice table, an older state version),
    so is the Windows `drumkit.clap` (a keyless pad that takes a sample gets no key of its own,
-   so a pad past 16 stays silent), and there is no Windows `arpeggiatore.clap` at all (Bram,
-   2026-11-14), nor a Windows `piano.clap`: the Windows session builds both as it builds the rest.
+   so a pad past 16 stays silent), and the ten plugins of that list have no Windows `.clap` at
+   all (the Arpeggiatore's since Bram, 2026-11-14): the Windows session builds them as it builds
+   the rest.
    The other committed Windows `.clap` files fall behind the rebuilt Linux ones (their audio and
    note ports come from `clap_plugin_support`'s tables now) until they are rebuilt there.
 3. `cargo build`, then `cargo test`: the Linux-only tests are gated `cfg(all(test, target_os =
-   "linux"))`, listed by `grep -rn 'all(test, target_os' src`.
+   "linux"))` or `cfg(unix)`, listed by `grep -rnE 'all\(test, target_os|cfg\(unix\)' src`.
 4. Fill the markers (section above) in this order: sleep, fd, fs and process, dylib, rt (MMCSS,
    in `platform/rt/stub.rs`), then the audio backend (WASAPI input and output, in the shape of
    `audio_backend/jack/`: a backend file behind `AudioBackend`, pushed in `default_backend`; a new `BackendId` variant, whose `match`es the compiler then points out), plugin
