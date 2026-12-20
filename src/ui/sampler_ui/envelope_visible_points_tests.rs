@@ -96,6 +96,7 @@ fn the_peak_is_drawn_where_it_is_heard_from_the_note_start_at_the_note_speed() {
         (2.0, 1.0, 0.525),
         (0.0, 2.0, 0.05),
         (2.0, 0.5, 0.5125),
+        (2.0, -1.0, 0.475),
     ];
     for (origin, speed, peak_x) in cases {
         let (scroll, visible) = envelope_window(origin, speed, 0.0, 4.0);
@@ -106,6 +107,34 @@ fn the_peak_is_drawn_where_it_is_heard_from_the_note_start_at_the_note_speed() {
             "{origin} {speed}: {}",
             peak.x
         );
+    }
+}
+
+#[test]
+fn a_note_starts_where_it_plays_and_runs_at_the_speed_it_is_heard() {
+    let slice = |pitch: f32, reverse: bool| crate::clap_host::SamplerSlice {
+        slice: sample_asset::Slice {
+            start: 0.3,
+            end: 0.5,
+            key: Some(60),
+            gain_db: 0.0,
+            pitch,
+            reverse,
+            manual: false,
+            active: true,
+        },
+        played_start: 0.29,
+    };
+    // (Stretch's ratio, Step, selected slice) -> (start fraction, picture seconds per second).
+    let cases = [
+        (None, 12.0, None, (0.25, 2.0)),
+        (Some(0.5), 12.0, None, (0.25, 2.0)),
+        (Some(1.0), 0.0, Some(slice(12.0, false)), (0.29, 2.0)),
+        (None, 0.0, Some(slice(-12.0, true)), (0.5, -0.5)),
+    ];
+    for (ratio, step, selected, want) in cases {
+        let got = envelope_placement(ratio, step, 0.25, selected.as_ref());
+        assert_eq!(got, want, "{ratio:?} {step}");
     }
 }
 

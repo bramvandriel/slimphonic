@@ -460,17 +460,23 @@ impl Panes<'_> {
         self.is_on("Stretch")
     }
 
-    /// Picture seconds a note at the Root key runs through per heard second: Stretch plays the
-    /// sample at the song's tempo (Step and Fine are baked in and keep its length); without
-    /// it Step and Fine speed the sample up or down.
-    fn picture_speed(&self) -> f32 {
-        let value = |name: &str| self.control(name).map_or(0.0, |c| c.value.get());
-        if self.stretching() {
-            let ratio = f64::from(value("Sample Tempo")) / f64::from(self.song_bpm);
-            (1.0 / stretch::bounded_ratio(ratio)) as f32
-        } else {
-            ((value("Coarse Tune").round() + value("Fine Tune") / 100.0) / 12.0).exp2()
-        }
+    /// Where a note at the Root key starts in the picture and how fast it runs through it
+    /// (`envelope_placement`), from the heard values of Stretch, Sample Tempo, Step and Fine.
+    fn envelope_placement(
+        &self,
+        ui: &egui::Ui,
+        play_start: f32,
+        slice: Option<&crate::clap_host::SamplerSlice>,
+    ) -> (f32, f32) {
+        let value = |name: &str| {
+            self.control(name)
+                .map_or(0.0, |c| super::widgets::heard_shown(ui, c))
+        };
+        let stretch_ratio = self
+            .stretching()
+            .then(|| f64::from(value("Sample Tempo")) / f64::from(self.song_bpm));
+        let step = value("Coarse Tune").round() + value("Fine Tune") / 100.0;
+        envelope_placement(stretch_ratio, step, play_start, slice)
     }
 
     /// Whether the tempo grid is the sample's own tempo rather than the song's: stretched,
@@ -1804,11 +1810,14 @@ fn draw_display(
     if envelope_on && total_secs > 0.0 {
         if let Some(params) = read_adsr_params(ui, p.handle) {
             let selected = slices.and_then(|(view, _)| view.selected());
-            let origin = selected.map_or(set.play_start, |(_, s)| s.played_start) * total_secs;
-            let slice_pitch = selected.map_or(0.0, |(_, s)| s.slice.pitch);
-            let speed = p.picture_speed() * (slice_pitch / 12.0).exp2();
-            let (scroll, visible) =
-                envelope_window(origin, speed, view.scroll_secs, view.visible_secs);
+            let (origin, speed) =
+                p.envelope_placement(ui, set.play_start, selected.map(|(_, s)| s));
+            let (scroll, visible) = envelope_window(
+                origin * total_secs,
+                speed,
+                view.scroll_secs,
+                view.visible_secs,
+            );
             let visible_points =
                 envelope_visible_points(params, scroll, visible, bucket_count(width));
             envelope_curve_overlay_ui(
@@ -2174,16 +2183,44 @@ fn probe_controls() -> Vec<effects::EffectControl> {
     ])
 }
 
+/// Where a note at the Root key starts in the picture (a fraction of the sample) and how many
+/// picture seconds it runs through per heard second, negative for a reversed slice, which
+/// runs left from its end. Stretch (the ratio of Sample Tempo to the song's) plays the sample
+/// at the song's tempo, Step and Fine baked in; without it Step (semitones, Fine included)
+/// speeds the sample up or down. A slice's own pitch comes on top.
+fn envelope_placement(
+    stretch_ratio: Option<f64>,
+    step: f32,
+    play_start: f32,
+    slice: Option<&crate::clap_host::SamplerSlice>,
+) -> (f32, f32) {
+    let speed = match stretch_ratio {
+        Some(ratio) => (1.0 / stretch::bounded_ratio(ratio)) as f32,
+        None => (step / 12.0).exp2(),
+    };
+    match slice {
+        None => (play_start, speed),
+        Some(s) => {
+            let speed = speed * (s.slice.pitch / 12.0).exp2();
+            if s.slice.reverse {
+                (s.slice.end, -speed)
+            } else {
+                (s.played_start, speed)
+            }
+        }
+    }
+}
+
 /// The picture's window in the envelope's own seconds, for an envelope that starts `origin_secs`
-/// into the picture and runs through it `speed` picture seconds per heard second: the one
-/// map from envelope time to picture position (`envelope_visible_points` reads it).
+/// into the picture and runs through it `speed` picture seconds per heard second (negative:
+/// to the left): the one map from envelope time to picture position
+/// (`envelope_visible_points` reads it).
 fn envelope_window(
     origin_secs: f32,
     speed: f32,
     scroll_secs: f32,
     visible_secs: f32,
 ) -> (f32, f32) {
-    let speed = speed.max(1e-4);
     ((scroll_secs - origin_secs) / speed, visible_secs / speed)
 }
 
@@ -2211,7 +2248,7 @@ fn envelope_visible_points(
     .map(|p| {
         let abs_secs = p.x * envelope_total_secs;
         super::widgets::EnvelopePoint {
-            x: (abs_secs - scroll_secs) / visible_secs.max(0.0001),
+            x: (abs_secs - scroll_secs) / visible_secs,
             level: p.level,
         }
     })
