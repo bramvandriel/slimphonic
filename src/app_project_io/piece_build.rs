@@ -343,17 +343,21 @@ impl SlimphonicApp {
         held
     }
 
-    fn build_master(&self, paths: &StatePaths, steady: Option<&AutomatedCells>) -> Master {
+    pub(super) fn build_master(
+        &self,
+        paths: &StatePaths,
+        steady: Option<&AutomatedCells>,
+    ) -> Master {
+        let (master_effects, master_effects_off) = match &self.audio {
+            Some(a) => (
+                effect_chain_data(&a.master_effects, paths, steady),
+                !a.master_effects.is_enabled(),
+            ),
+            None => self.save.unloaded_master.clone(),
+        };
         Master {
-            master_effects: self
-                .audio
-                .as_ref()
-                .map(|a| effect_chain_data(&a.master_effects, paths, steady))
-                .unwrap_or_default(),
-            master_effects_off: self
-                .audio
-                .as_ref()
-                .is_some_and(|a| !a.master_effects.is_enabled()),
+            master_effects,
+            master_effects_off,
             master_volume: self.master_volume,
             master_pan: self.master_pan,
         }

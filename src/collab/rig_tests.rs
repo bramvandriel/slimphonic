@@ -612,12 +612,31 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
             song_of_a(app);
             app.save_project(Manual).expect("A saves");
         });
-        // B lacks the instrument's and the middle effect's plugin: only their ids differ.
+        // B lacks the instrument's and the last two effects' plugin: only their ids differ.
+        // The rig has no audio engine: the Master's effect, set by hand, is one nothing loads.
+        let master_state = format!("master/{}.clapstate", "a".repeat(64));
+        std::fs::create_dir_all(rig.machines[0].folder.join("master")).unwrap();
+        std::fs::write(rig.machines[0].folder.join(&master_state), b"master state").unwrap();
+        let master_effect = serde_json::json!({
+            "id": 77, "bypassed": false, "sidechain_source_track_id": null,
+            "midi_source_track_id": null,
+            "plugin": {"source": {"format": "Clap", "plugin_path": "/none.clap",
+                                  "plugin_id": "unknown.plugin.id"},
+                       "display_name": "Master fx", "params": [["Gain", 0.5]],
+                       "state_path": master_state},
+        });
         crate::project::edit_every_piece(&rig.machines[0].folder, |json| {
-            for at in ["/instrument/plugin/source", "/effects/1/plugin/source"] {
+            for at in [
+                "/instrument/plugin/source",
+                "/effects/1/plugin/source",
+                "/effects/2/plugin/source",
+            ] {
                 if let Some(source) = json.pointer_mut(at) {
                     source["plugin_id"] = "unknown.plugin.id".into();
                 }
+            }
+            if let Some(master) = json.get_mut("master_effects") {
+                master.as_array_mut().unwrap().push(master_effect.clone());
             }
         });
         let edited = Rig::contents(&rig.machines[0]);
@@ -633,7 +652,28 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
         let from_a = Rig::contents(&rig.machines[0]);
         rig.deliver(Order::Written);
         let folder = rig.machines[1].folder.to_path_buf();
-        rig.machines[1].run(move |app, _| app.open_project(folder).expect("B opens"));
+        // The last effect's state file has not reached B yet.
+        let sound_of_bus = crate::project::pieces::sound_file(
+            crate::project::saved_lanes(&rig.machines[0].folder)[1].id,
+        );
+        let effect = |files: &BTreeMap<PathBuf, Vec<u8>>, n: usize| -> serde_json::Value {
+            let piece: serde_json::Value =
+                serde_json::from_slice(&files[Path::new(&sound_of_bus)]).unwrap();
+            piece["piece"]["effects"][n].clone()
+        };
+        let withheld = effect(&edited, 2)["plugin"]["state_path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        std::fs::remove_file(rig.machines[1].folder.join(&withheld)).expect("a state file");
+        rig.machines[1].run(move |app, _| {
+            app.open_project(folder).expect("B opens");
+            let missing = |n: usize| app.tracks[1].track.effects.snapshot()[n].missing.is_some();
+            assert!(
+                missing(1) && missing(2) && !missing(0),
+                "B lacks those two plugins"
+            );
+        });
         rig.machines[1].run(move |app, _| action(app));
         rig.machines[1].settle(rig.now);
         let from_b = Rig::contents(&rig.machines[1]);
@@ -642,12 +682,12 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
             let file = crate::project::track_piece(&dir, n, file);
             file.strip_prefix(&dir).unwrap().to_path_buf()
         };
-        let sound_of_bus = piece_of(1, crate::project::pieces::sound_file);
         let piece = changed.map(|(n, file)| piece_of(n, file));
         for (path, bytes) in &from_a {
             let kept = from_b.get(path) == Some(bytes);
             assert!(
                 kept || piece.as_ref() == Some(path)
+                    || path == Path::new(&withheld)
                     || (row == "collect samples" && path == Path::new("song.json")),
                 "{row}: {path:?} changed"
             );
@@ -655,17 +695,29 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
         if let Some(path) = &piece {
             assert_ne!(from_b[path], from_a[path], "{row}: B did edit that piece");
         }
-        // The missing effect keeps its record, parameters and state, in its place in the chain.
-        let effect = |files: &BTreeMap<PathBuf, Vec<u8>>| -> serde_json::Value {
-            let piece: serde_json::Value = serde_json::from_slice(&files[&sound_of_bus]).unwrap();
-            piece["piece"]["effects"][1].clone()
+        // A missing effect keeps its record, parameters and state path, in its place in the chain.
+        for n in [1, 2] {
+            assert!(
+                effect(&edited, n)["plugin"]["state_path"].is_string(),
+                "{row}: a state"
+            );
+            assert_eq!(
+                effect(&edited, n),
+                effect(&from_b, n),
+                "{row}: missing effect {n}"
+            );
+        }
+        // So does the Master's, which no engine loads.
+        let master = |files: &BTreeMap<PathBuf, Vec<u8>>| -> serde_json::Value {
+            let piece: serde_json::Value =
+                serde_json::from_slice(&files[Path::new("master/master.json")]).unwrap();
+            piece["piece"]["master_effects"].clone()
         };
-        let missing = effect(&edited);
-        assert!(
-            missing["plugin"]["state_path"].is_string(),
-            "{row}: a state"
+        assert_eq!(
+            master(&edited),
+            master(&from_b),
+            "{row}: the Master's effect"
         );
-        assert_eq!(missing, effect(&from_b), "{row}: the missing effect");
         // A opens what B left: its own file still holds the ports and the device.
         rig.deliver(Order::Written);
         let folder = rig.machines[0].folder.to_path_buf();
@@ -674,5 +726,13 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
             ports_and_devices(app)
         });
         assert_eq!(seen, before, "{row}: A's ports and device");
+        // A Save As brings the Master's state file along.
+        let copy = TestDir::new("slimphonic_rig_copy");
+        let to = copy.join("song");
+        rig.machines[0].run(move |app, _| app.save_project_as(to).expect("A saves as").map(drop));
+        assert!(
+            copy.join("song").join(&master_state).is_file(),
+            "{row}: the Master's state"
+        );
     }
 }

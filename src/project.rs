@@ -314,7 +314,7 @@ fn clamp_groove(value: i32, min: i32, max: i32, what: &str, warnings: &mut LoadW
 
 /// Which plugin, as `plugin_source::PluginSource` names it. Library paths
 /// are absolute: a plugin is part of the installation, not project media.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "format")]
 pub enum PluginSourceData {
     Ladspa {
@@ -332,7 +332,7 @@ pub enum PluginSourceData {
 }
 
 /// One loaded plugin, effect or instrument.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PluginData {
     pub source: PluginSourceData,
     pub display_name: String,
@@ -347,7 +347,7 @@ pub struct PluginData {
 }
 
 /// One effect in a chain.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EffectSlotData {
     /// The slot's id, which names its state file; absent in a file saved before slots had
     /// ids: one is assigned at load.

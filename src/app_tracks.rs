@@ -1871,7 +1871,8 @@ impl SlimphonicApp {
             &format!("effect {}", plugin.display_name),
             warnings,
         );
-        // A state path that was refused or unread is not kept for a Model autosave.
+        // A state path that was refused or unread is not kept for a Model autosave, unless
+        // the plugin is missing: its saved state is all of it.
         let had_state = saved_state.is_some();
         if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
             self.status.warn(format!(
@@ -1920,7 +1921,7 @@ impl SlimphonicApp {
                     .map_or_else(String::new, |m| m.reason.describe())
             )),
         }
-        if had_state {
+        if had_state || matches!(load, EffectLoad::Failed(_)) {
             self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
         }
         Some(slot)

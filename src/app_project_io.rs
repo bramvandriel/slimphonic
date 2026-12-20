@@ -876,7 +876,8 @@ impl SlimphonicApp {
         let previous = std::mem::replace(&mut self.save.home, home);
         // A failed copy fails the Save As before anything is deleted.
         let kept = match &leaving {
-            Some(old) => carry_left_alone_clips(old, self.save.home.dir(), &self.loaded_clip_ids()),
+            Some(old) => carry_left_alone_clips(old, self.save.home.dir(), &self.loaded_clip_ids())
+                .and_then(|()| self.carry_unloaded_master_state(old)),
             None => Ok(()),
         };
         let result = kept.and_then(|()| {
@@ -920,6 +921,22 @@ impl SlimphonicApp {
             }
         }
         result
+    }
+
+    /// Copies the state files of the Master's unloaded effects from `old` into the new folder
+    /// (nothing here wrote them); one that is not there is left, the record still names it.
+    fn carry_unloaded_master_state(&self, old: &Path) -> Result<(), String> {
+        let master = self.build_master(&Default::default(), None);
+        for name in project::pieces::master_manifest(&master).into_keys() {
+            let file = Path::new(project::pieces::MASTER_FOLDER).join(name);
+            let to = self.save.home.dir().join(&file);
+            if old.join(&file).is_file() {
+                std::fs::create_dir_all(to.parent().unwrap_or(&to))
+                    .and_then(|()| std::fs::copy(old.join(&file), &to).map(drop))
+                    .map_err(|e| format!("{}: {e}", file.display()))?;
+            }
+        }
+        Ok(())
     }
 
     /// The ids of the clips in the three libraries.
@@ -1074,6 +1091,7 @@ impl SlimphonicApp {
             }
             drop(removed);
         }
+        self.save.unloaded_master = Default::default();
     }
 
     /// Everything a fresh `SlimphonicApp::new` starts with, for File > New:
@@ -1776,9 +1794,6 @@ impl SlimphonicApp {
                 let mut sample_warnings = LoadWarnings::default();
                 let had_state = saved_state.is_some();
                 let owner = StateOwner::Instrument(self.tracks[idx].id);
-                if had_state {
-                    self.remember_loaded_state_path(owner, &source, &plugin);
-                }
                 let loaded = self.try_load_instrument_onto_track(
                     idx,
                     &source,
@@ -1789,6 +1804,10 @@ impl SlimphonicApp {
                         .map(|p| (p, &mut sample_warnings)),
                     saved_state.as_ref(),
                 );
+                // A plugin that is not here keeps the path of a state it could not read.
+                if had_state || loaded.is_err() {
+                    self.remember_loaded_state_path(owner, &source, &plugin);
+                }
                 if let (Ok(_), Some(handle)) = (&loaded, self.tracks[idx].slot.handle()) {
                     saved_bases.push((handle.controls.clone(), plugin.params.clone()));
                 }
@@ -2128,6 +2147,13 @@ impl SlimphonicApp {
                     stray_follows += usize::from(adopt_picks(&slot, effect_data, &mut warnings));
                 }
             }
+        } else {
+            if !master_effects.is_empty() {
+                warnings.push(
+                    "No audio device: the Master's effects are kept but not loaded".to_string(),
+                );
+            }
+            self.save.unloaded_master = (master_effects, master_effects_off);
         }
 
         warn_stray_follows(stray_follows, &mut warnings);
@@ -2962,7 +2988,13 @@ impl SlimphonicApp {
             {
                 old.clone()
             } else {
-                (held.state(heartbeat)).and_then(|state| write_state_file(w, &folder, &state))
+                (held.state(heartbeat))
+                    .and_then(|state| write_state_file(w, &folder, &state))
+                    // A missing plugin whose kept state could not be read still names its file.
+                    .or_else(|| {
+                        old.clone()
+                            .filter(|_| matches!(held, piece_build::Held::Missing(..)))
+                    })
             };
             if path != old && crate::plugin_files::renamed_so_far() != before {
                 renamed.push(piece.file());
