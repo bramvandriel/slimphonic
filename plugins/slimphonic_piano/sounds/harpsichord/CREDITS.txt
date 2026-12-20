@@ -6,7 +6,7 @@ Chordophones/Zithers/Harpsichord, Unk), https://github.com/sgossner/VCSL
 What was changed: of the 61 notes, every third key is kept (21 notes), trimmed to the start of
 the pluck, looped where a good loop exists (four notes end with their recording) and re-encoded
 to Ogg Vorbis, their level raised as one; the 60 key-release sounds that are not silent are
-trimmed, re-encoded and level-voiced against the notes (the one for G#5 is silent and is left
+mixed to mono, trimmed, re-encoded and level-voiced against the notes (the one for G#5 is silent and is left
 out).
 
 Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/

@@ -22,6 +22,8 @@ fn the_options_parse_with_the_documented_defaults() {
         (a.layers(), a.length(), a.codec),
         (5, Length::Long, Codec::Wav)
     );
+    let one = parse_args(&args(&["--source", "/s", "--out", "/o", "--layers", "1"])).unwrap();
+    assert_eq!(one.layers(), 1);
 }
 
 #[test]

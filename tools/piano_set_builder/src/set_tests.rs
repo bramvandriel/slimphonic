@@ -550,6 +550,21 @@ fn a_tuning_override_replaces_the_measured_cents_of_its_root_only() {
     assert_eq!(named.stored_cents(105, 20.5), 20.5);
 }
 
+/// A soft pluck: a swell to 0.1 over frames 1 000 to 4 000, then the pluck's 0.3 decaying.
+fn soft_pluck() -> Vec<f32> {
+    (0..RATE as usize * 2)
+        .flat_map(|i| {
+            let t = (i as f32 - 4_000.0) / RATE as f32;
+            let v = match i {
+                0..=999 => 0.0,
+                1_000..=3_999 => 0.1 * (i - 1_000) as f32 / 3_000.0,
+                _ => 0.3 * (-t * 2.0).exp() * (2.0 * std::f32::consts::PI * 300.0 * t).cos(),
+            };
+            [v, v]
+        })
+        .collect()
+}
+
 /// A synthetic harpsichord source: two keys, one file each for the note and its release, no
 /// layer in the names and no pedal folders.
 fn harpsichord(dir: &TestDir) -> std::path::PathBuf {
@@ -557,13 +572,7 @@ fn harpsichord(dir: &TestDir) -> std::path::PathBuf {
     for (folder, kind) in [("Sustains", "Sus"), ("Releases", "Rel")] {
         std::fs::create_dir_all(src.join(folder)).unwrap();
         for name in ["F0", "G#0"] {
-            let audio: Vec<f32> = (0..RATE as usize * 2)
-                .flat_map(|i| {
-                    let t = i as f32 / RATE as f32;
-                    let v = 0.3 * (-t * 2.0).exp() * (2.0 * std::f32::consts::PI * 300.0 * t).cos();
-                    [v, v]
-                })
-                .collect();
+            let audio = soft_pluck();
             let path = src.join(format!("{folder}/Harpsi4_{kind}_Main_{name}_rr1.wav"));
             wav_writer::write_wav_f32(&path, 2, RATE, &audio).unwrap();
         }
@@ -592,4 +601,36 @@ fn a_one_layer_source_without_pedal_folders_builds_a_harpsichord_set_that_loads(
     );
     let set = piano_core::SoundSet::load(&out).unwrap();
     assert_eq!(set.kind, piano_core::SetKind::Harpsichord);
+}
+
+#[test]
+fn a_harpsichord_note_and_release_start_at_a_tenth_of_the_peak_and_the_note_carries_its_gain() {
+    let dir = TestDir::new("piano_set_harpsichord_soft");
+    let out = dir.join("out");
+    let mut a = args(harpsichord(&dir), out.clone(), 1);
+    a.layers = None;
+    let (manifest, _) = build(&a).unwrap();
+    // The swell reaches a tenth of the 0.3 peak at frame 1 900, the pluck is 2 100 frames on.
+    let peak_frame = |file: &str| {
+        let d = audio_decode::decode_mono_or_stereo(&out.join(file)).unwrap();
+        let at =
+            (0..d.samples.len()).max_by(|&x, &y| d.samples[x].abs().total_cmp(&d.samples[y].abs()));
+        at.unwrap() / usize::from(d.channels)
+    };
+    let note = &manifest.roots[0].samples[0];
+    let release = &manifest.noises.as_ref().unwrap().release[0].sample;
+    for file in [&note.file, &release.file] {
+        assert!(peak_frame(file).abs_diff(2_130) < 100, "{file}");
+    }
+    // Back to the source's peak: the file's 0.89 (-1 dBFS) times the gain, less the notes' 8.6 dB.
+    let restored = peak(&out.join(&note.file)) * note.gain / decibel::db_to_gain(8.6);
+    assert!((restored - 0.3).abs() < 0.01, "{restored}");
+    let (audio, onset) = (
+        soft_pluck(),
+        crate::cut::onset_frame(&soft_pluck(), 2, RATE, Some(0.1)),
+    );
+    let level = crate::cut::level_db(&audio, 2, RATE, Some(0.1)).unwrap();
+    assert!((manifest.layers[0].level_db - level).abs() < 0.01);
+    let fit = crate::measure::fit_decay(&onsets::mono_of(&audio, 2), RATE, onset.unwrap());
+    assert_eq!(note.decay, fit.ok());
 }

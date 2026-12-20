@@ -250,7 +250,7 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
             };
             let mut regions = named_noises(noise_base, theirs)?;
             regions.voice(named.release_db, named.pedal_db);
-            regions.onset = named.onset;
+            regions.onset = theirs.onset;
             let from = "the source's noise files";
             build_notes(args, &id, notes, ranges, noise_base, &regions, from)
         }
