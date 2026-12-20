@@ -42,7 +42,7 @@ impl SlimphonicApp {
         }
         let path = plugin_library::bundled_plugin("slimphonic_meter_bridge").path();
         let source = PluginSource::clap(&path, crate::BUNDLED_METER_BRIDGE_ID);
-        self.load_effect(&master, &source, BRIDGE_NAME, None, None);
+        self.load_effect(&master, &source, BRIDGE_NAME, None);
     }
 
     /// Once per frame, after `settle_ab`: every following Bridge compares with the reference

@@ -330,8 +330,9 @@ A plugin that is not found or fails to start is kept, not dropped
 (`missing_plugin.rs`). Created on a project load (`load_effect_onto_chain`,
 the instrument branch of `open_project`) and an undo or redo restore
 (`restore_effect_slot`, the pending loads in `install_snapshot`); an effect is loaded by
-the one `load_restored_effect` in both (safe mode, saved values over the state, one-core
-plugins; each says its result its own way: load warnings, a Status line); a user's own pick
+the one `load_restored_effect` in both (safe mode, one-core plugins; an open writes the saved
+values over the state, an undo only without a usable state; each says its result its own way:
+load warnings, a Status line); a user's own pick
 or a "Reload plugin" that fails still just says so. An instrument is
 `InstrumentSlot::Missing { plugin, sample_path }` (silent; `handle()` is `None`,
 so a site that means "a plugin is here" matches it explicitly); an effect is an

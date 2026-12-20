@@ -327,11 +327,7 @@ impl SlimphonicApp {
         let new = if keep_placeholder {
             self.restore_effect_slot(&chain, &restored, Default::default())
         } else {
-            let (new, refused) = self.rebuild_effect_slot(&restored, role, false)?;
-            if refused {
-                self.warn_state_refused(&restored.display_name);
-            }
-            new
+            self.rebuild_effect_slot(&restored, role)?
         };
         self.swap_effect_slot(chain_id, &old, new);
         Ok(())

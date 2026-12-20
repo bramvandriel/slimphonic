@@ -701,7 +701,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (`stash_outgoing_effect`; a deleted track's slots too), and a slot
   coming back is rebuilt under the same `EffectSlot::id`
   (`load_restored_effect`, the loader an open uses too; `EffectSlot::reuse_id`) with that
-  state, the saved parameter values over it, its
+  state (the saved parameter values only when it holds none or refuses it; an open writes
+  them over the state), its
   bypass (applied after the state), sidechain source and MIDI source; the Automation
   tracks' targets on it come back with the snapshot's targets, so
   editor windows, placements and targets find it. The loop range is part of a
@@ -2410,9 +2411,11 @@ Up). One `[housekeeping]` stderr line says what went.
 ### Safe mode
 
 `slimphonic --safe-mode <folder>` (`app_command_line.rs`) opens a project whose plugin crashes on
-load: `SaveState::safe_mode` makes `try_load_instrument_onto_track` and `load_effect_onto_chain`
+load: `SaveState::safe_mode` makes `try_load_instrument_onto_track` and the effect loader
+`load_restored_effect` (an open and an undo or redo; a user's Retry is not held back)
 return the kept-missing form with `MissingReason::SafeMode` instead of instantiating, so every
-slot keeps its saved parameters and state and a save writes them back unchanged. It skips
+slot keeps its saved parameters and state and a save writes them back unchanged; a retried
+effect that comes back through undo is held again. It skips
 `recover_crashed_session` (a stale marker stays for the next normal start), shows "(safe mode)"
 in the title and a Status line counting the kept plugins; Open, New and Save As end it.
 

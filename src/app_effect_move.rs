@@ -186,11 +186,7 @@ impl SlimphonicApp {
         else {
             return false;
         };
-        if target_chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
-            self.status.warn(format!(
-                "Effect chain is full (max {}).",
-                effects::MAX_CHAIN_LEN
-            ));
+        if self.refuse_full_chain(&target_chain) {
             return false;
         }
         let target = match to.track_id() {
@@ -226,13 +222,8 @@ impl SlimphonicApp {
                 slot.set_bypassed(restored.bypassed);
                 slot
             }
-            None => match self.rebuild_effect_slot(&restored, to.role(), false) {
-                Ok((slot, refused)) => {
-                    if refused {
-                        self.warn_state_refused(&restored.display_name);
-                    }
-                    slot
-                }
+            None => match self.rebuild_effect_slot(&restored, to.role()) {
+                Ok(slot) => slot,
                 Err(e) => {
                     self.status
                         .error(format!("Failed to load {}: {e}", restored.display_name));

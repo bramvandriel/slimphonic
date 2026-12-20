@@ -506,6 +506,7 @@ fn an_open_and_an_undo_load_the_same_effect_slot() {
             let slot = track.effects.snapshot()[0].clone();
             control(&slot, "Threshold").value.set(-20.0);
             slot.toggle_bypass_by_user();
+            app.apply_keep_on_one_core_pick(slot.source.key(), true);
             app.remove_effect(EffectChainId::Track(track_id), slot.id);
             let entry = app
                 .undo
@@ -534,6 +535,8 @@ fn an_open_and_an_undo_load_the_same_effect_slot() {
 
             app.undo();
             let undone = track.effects.snapshot()[0].clone();
+            // A kept plugin's track is on the caller before the slot is published.
+            assert_eq!(track.process_on_caller(), expected.is_some(), "{case}");
 
             let rig = test_tmp::TestDir::new("same_effect_slot");
             rig.file("gate.state", state.unwrap().encode());
