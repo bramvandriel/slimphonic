@@ -304,7 +304,8 @@ fn a_unison_stack_sits_between_its_pan_and_its_width() {
         (2.0, -1.0, 100.0, 0.15, 0.45),
         (3.0, -1.0, 0.0, 0.0, 0.01),
         (3.0, 1.0, 0.0, 0.99, 1.0),
-        (7.0, -0.5, 100.0, 0.25, 0.45),
+        (7.0, -0.5, 100.0, 0.36, 0.41),
+        (3.0, -1.0, 50.0, 0.28, 0.33),
     ];
     for (voices, pan, width, lowest, highest) in table {
         let (l, r) = level(voices, pan, width);

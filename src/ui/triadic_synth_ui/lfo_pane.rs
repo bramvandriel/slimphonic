@@ -108,7 +108,8 @@ pub(super) fn left_column(
 
 /// Whether Osc `o`'s row (target `label`, signed `depth`) can move anything: the knob it moves
 /// has room in the depth's direction, and a Mod amt route has a type, a Detune or Width row a
-/// stack of 2 voices or more. Pan and Fine have no limit to meet. The row's light and its line.
+/// stack of 2 voices or more; a Pan row has room on the Pan knob (and, on Osc 3, a stack that
+/// is one point); Fine has no limit to meet. The row's light and its line.
 pub(super) fn row_moves(c: &[effects::EffectControl], o: usize, label: &str, depth: f32) -> bool {
     let value = |name: String| find(c, &name).map(|k| k.value.get());
     let osc = o + 1;
@@ -118,11 +119,20 @@ pub(super) fn row_moves(c: &[effects::EffectControl], o: usize, label: &str, dep
         "Mod amt" => {
             let route = format!("Mod Osc {osc} -> Osc {}", osc + 1);
             let typed = value(format!("{route} Type")).is_some_and(|t| t != 0.0);
-            (Some(format!("{route} Amount")), typed)
+            // The mod wheel may move the Amount whatever the knob reads.
+            let wheel = value(format!("{route} Mod Wheel")).is_some_and(|w| w >= 0.5);
+            ((!wheel).then(|| format!("{route} Amount")), typed)
         }
         "Detune" | "Width" => {
             let voices = value(format!("Osc {osc} Unison Voices")).is_some_and(|v| v >= 2.0);
             (Some(format!("Osc {osc} Unison {label}")), voices)
+        }
+        // On Osc 3 the row is a balance over a stack that is spread: only a point moves.
+        "Pan" => {
+            let spread = o == 2
+                && value("Osc 3 Unison Voices".into()).is_some_and(|v| v >= 2.0)
+                && value("Osc 3 Unison Width".into()).is_some_and(|w| w > 0.0);
+            (Some(format!("Osc {osc} Pan")), !spread)
         }
         _ => (None, true),
     };
