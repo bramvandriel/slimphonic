@@ -200,6 +200,10 @@ impl Engine {
         if key < self.range.0 || key > self.range.1 {
             return;
         }
+        // A note after silence starts on the bend, with no glide in from where it last was.
+        if self.voices.iter().all(|v| !v.active) {
+            self.bend_now = self.bend;
+        }
         let step = self.law.steal_step;
         for v in self.voices.iter_mut().filter(|v| v.counts_on(key)) {
             v.steal(step);
@@ -209,7 +213,13 @@ impl Engine {
                 .voices
                 .iter_mut()
                 .filter(|v| v.counted())
-                .min_by(|a, b| a.level().total_cmp(&b.level()).then(a.age.cmp(&b.age)));
+                .min_by(|a, b| {
+                    // A note already letting go goes before a held one.
+                    (!a.releasing())
+                        .cmp(&!b.releasing())
+                        .then(a.level().total_cmp(&b.level()))
+                        .then(a.age.cmp(&b.age))
+                });
             if let Some(v) = quietest {
                 v.steal(step);
             }

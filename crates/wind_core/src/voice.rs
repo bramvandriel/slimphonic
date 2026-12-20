@@ -1,4 +1,4 @@
-//! One wind note. It starts on the take the dynamic is nearest to and plays its recorded attack
+//! One wind note. It starts on the take that supplies most of the mix at the dynamic and plays its recorded attack
 //! alone, level and tilt following the dynamic; once it has passed the root's settling frame
 //! the other take joins at the same file position over `JOIN_SECS`, and from then on the two
 //! are crossfaded linearly in amplitude (their overtones are in phase, so the mix is one
@@ -22,9 +22,8 @@ pub(crate) const FALL_SECS: f64 = 0.08;
 /// What the set and the sample rate fix for every voice.
 pub(crate) struct Law {
     centres: [u8; 2],
-    /// The two takes' recorded levels in dB and as amplitudes.
-    db: [f64; 2],
-    amp: [f64; 2],
+    /// Per root, its two takes' levels.
+    levels: Box<[Level]>,
     /// The share of the way to the target one grid cell takes.
     pub(crate) smooth: f32,
     join_step: f32,
@@ -35,14 +34,51 @@ pub(crate) struct Law {
     tilt: Tilt,
 }
 
+/// What a root's two takes sound like as played: the rms of the loop times the make-up gain.
+#[derive(Clone, Copy)]
+struct Level {
+    db: [f64; 2],
+    amp: [f64; 2],
+}
+
+impl Level {
+    fn of(root: &piano_core::SetRoot) -> Self {
+        let amp = [0, 1].map(|i| {
+            let s = &root.samples[i];
+            let (from, to) = s
+                .loop_points
+                .map_or((0, s.audio.frames), |l| (l.start as usize, l.end as usize));
+            let ch = s.audio.channels;
+            let span = &s.audio.samples[from * ch..to * ch];
+            let sum: f64 = span.iter().map(|&v| f64::from(v).powi(2)).sum();
+            (sum / span.len().max(1) as f64).sqrt() / 32768.0 * f64::from(s.gain)
+        });
+        Self {
+            db: amp.map(decibel::gain_to_db_f64),
+            amp,
+        }
+    }
+}
+
 impl Law {
+    /// The level a note of `root` plays at, layer coordinate `x`: dB linear in `x` through the
+    /// two takes' levels at their centres and on by gain beyond them. Returns it as an
+    /// amplitude, and the weights of the two takes (in phase, so the amplitudes add) that give
+    /// it: the louder take's share, and the gain over what the pair then makes.
+    fn blend(&self, root: usize, x: f64) -> (f64, [f64; 2]) {
+        let Level { db, amp } = self.levels[root];
+        let a = db_to_gain_f64(db[0] + (db[1] - db[0]) * x);
+        let span = amp[1] - amp[0];
+        let share = ((a - amp[0]) / span.max(1e-9)).clamp(0.0, 1.0);
+        let over = a / (amp[0] + share * span);
+        (a, [over * (1.0 - share), over * share])
+    }
+
     pub(crate) fn new(set: &SoundSet, rate: f64) -> Self {
-        let db = [set.layers[0].level_db, set.layers[1].level_db].map(f64::from);
         let cell = GRID as f64;
         Self {
             centres: [set.layers[0].velocity_centre, set.layers[1].velocity_centre],
-            db,
-            amp: db.map(db_to_gain_f64),
+            levels: set.roots.iter().map(Level::of).collect(),
             smooth: smoothing::one_pole_gain_secs(DYNAMIC_SECS / cell, rate) as f32,
             join_step: (cell / (JOIN_SECS * rate)) as f32,
             fall_step: (1.0 / (FALL_SECS * rate)) as f32,
@@ -141,12 +177,15 @@ impl Voice {
         let strike = s.velocity / 127.0;
         let dynamic = dynamic(strike, breath);
         let x = morph::position(&law.centres, f64::from(dynamic) * 127.0, 0.0);
+        // The take that supplies at least half the amplitude of the mix plays the attack.
+        let (_, share) = law.blend(s.root, x);
+        let amp = law.levels[s.root].amp;
         *self = Self {
             active: true,
             key: s.key,
             age: s.age,
             root: s.root,
-            take: usize::from(x >= 0.5),
+            take: usize::from(share[1] * amp[1] >= share[0] * amp[0]),
             pos: f64::from(set.pre_roll_frames),
             step: s.step,
             born: s.now,
@@ -163,6 +202,11 @@ impl Voice {
 
     pub(crate) fn counted(&self) -> bool {
         self.active && !self.stolen
+    }
+
+    /// Letting go, or on its way out.
+    pub(crate) fn releasing(&self) -> bool {
+        self.fade_step != 0.0
     }
 
     pub(crate) fn counts_on(&self, key: u8) -> bool {
@@ -202,17 +246,11 @@ impl Voice {
         if self.join > 0.0 || self.pos >= root.settled.unwrap_or(0) as f64 {
             self.join = (self.join + law.join_step).min(1.0);
         }
-        // The level law: dB linear in the layer coordinate, through the two takes' recorded
-        // levels at their centres and on by gain beyond them. The share of the louder take that
-        // gives that amplitude from the two in phase, and the gain over the rest.
         let x = morph::position(&law.centres, f64::from(self.dynamic) * 127.0, 0.0);
-        let a = db_to_gain_f64(law.db[0] + (law.db[1] - law.db[0]) * x);
-        let span = law.amp[1] - law.amp[0];
-        let share = ((a - law.amp[0]) / span.max(1e-9)).clamp(0.0, 1.0);
-        let over = a / (law.amp[0] + share * span);
-        let mixed = [over * (1.0 - share), over * share];
+        let (a, mixed) = law.blend(self.root, x);
         let tilt_db = morph::tilt_db(x, self.take, &root.gaps);
-        let alone = a / law.amp[self.take] * f64::from(root.samples[self.take].level_keep(tilt_db));
+        let alone = a / law.levels[self.root].amp[self.take]
+            * f64::from(root.samples[self.take].level_keep(tilt_db));
         let (cents, db) = self.drift.at(now - self.born, law.rate);
         let (j, drift_gain) = (f64::from(self.join), db_to_gain_f64(db));
         let w = std::array::from_fn(|i| {
