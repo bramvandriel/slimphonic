@@ -1504,7 +1504,16 @@ impl UnisonSpread {
         let mut s = Self::default();
         for k in 0..n {
             let (position, side) = dsp::unison_voice(n, k);
-            let voice_pan = if n > 1 { width / 100.0 * side } else { pan };
+            let voice_pan = if n > 1 {
+                // The voices spread evenly over pan +/- Width, kept in the field.
+                let (lo, hi) = (
+                    (pan - width / 100.0).max(-1.0),
+                    (pan + width / 100.0).min(1.0),
+                );
+                (lo + hi) / 2.0 + side * (hi - lo) / 2.0
+            } else {
+                pan
+            };
             s.ratio[k] = pow2(detune * position / 1200.0);
             (s.gain_l[k], s.gain_r[k]) = pan_gains(voice_pan);
         }

@@ -21,7 +21,8 @@ Preset management"). The design, from its record (plan A and later):
   2026-10-11 after an A/B with Vital: up to 7 voices, random start
   phases per note (seeded, reset by `reset`), a detune that bunches
   toward the centre (`dsp::unison_voice`, Vital's curve, close to the
-  JP-8000's), detuned voices at +/- Width on alternating sides, defaults
+  JP-8000's), detuned voices on alternating sides spread evenly over Osc 3's Pan +/- Width
+  (kept inside the field: Pan -100 % and Width 100 % sit between hard left and the centre), defaults
   40 cents and Width 100 (Vital's); a modulated stack gives every voice
   its own detuned modulator(s), so FM/AM stay harmonic, and a stacked
   source modulates as its one-voice self. One voice is bit-identical to

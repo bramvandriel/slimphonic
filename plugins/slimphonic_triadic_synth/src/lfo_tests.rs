@@ -287,6 +287,36 @@ fn a_negative_depth_is_not_the_lfo_half_a_cycle_on() {
     );
 }
 
+/// Osc 3's voices sit evenly over Pan +/- Width, kept inside the field: at Pan -1 and the full
+/// Width a stack lies between hard left and the centre, at Width 0 it is one point at Pan.
+#[test]
+fn a_unison_stack_sits_between_its_pan_and_its_width() {
+    let level = |voices: f64, pan: f64, width: f64| {
+        let mut events = unison_row(OscTarget::None, 0.0, 0.0, width);
+        events.extend([param(PARAM_UNISON_VOICES, voices), param(osc_pan(2), pan)]);
+        let (l, r) = new_synth().render(&events, 12_000, 256);
+        (window_rms(&l[4800..]), window_rms(&r[4800..]))
+    };
+    let mean = |x: Vec<f64>| x.iter().sum::<f64>() / x.len() as f64;
+    // (voices, pan, width %, the bounds of the right's share of L + R)
+    let table = [
+        (3.0, -1.0, 100.0, 0.15, 0.45),
+        (2.0, -1.0, 100.0, 0.15, 0.45),
+        (3.0, -1.0, 0.0, 0.0, 0.01),
+        (3.0, 1.0, 0.0, 0.99, 1.0),
+        (7.0, -0.5, 100.0, 0.25, 0.45),
+    ];
+    for (voices, pan, width, lowest, highest) in table {
+        let (l, r) = level(voices, pan, width);
+        let (l, r) = (mean(l), mean(r));
+        let share = r / (l + r);
+        assert!(
+            (lowest..=highest).contains(&share),
+            "{voices} voices, Pan {pan}, Width {width}: right share {share:.3}"
+        );
+    }
+}
+
 /// A Pan row moves the sound to one side of where the oscillator sits:
 /// right for a positive depth, left for a negative one, and back.
 #[test]
