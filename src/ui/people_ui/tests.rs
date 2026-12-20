@@ -90,9 +90,13 @@ fn the_pill_shows_only_with_company_and_its_list_gives_a_piece_back_or_asks_to_t
         let (mut app, ids) = writer(&rig);
         let ctx = crate::fonts::context();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 800.0));
+        // A simulated clock: a tooltip waits on time, not on how busy the machine is.
+        let clock = std::cell::Cell::new(0.0);
         let frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+            clock.set(clock.get() + 0.1);
             let input = egui::RawInput {
                 screen_rect: Some(screen),
+                time: Some(clock.get()),
                 events,
                 ..Default::default()
             };
@@ -145,6 +149,13 @@ fn the_pill_shows_only_with_company_and_its_list_gives_a_piece_back_or_asks_to_t
 
         click(&mut app, give.center());
         assert_eq!(held(&rig), 2, "greyed while unsaved: nothing given back");
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+        // Hovering after the click: egui shows no tooltip for a click the pointer rests on.
+        let aside = give.center() + egui::vec2(2.0, 0.0);
+        frame(&mut app, vec![egui::Event::PointerMoved(aside)]);
+        frame(&mut app, Vec::new());
+        let hover = frame(&mut app, Vec::new());
+        assert!(find_text(&hover.shapes, "Save the song first").is_some());
 
         app.save_project(crate::app_state::SaveTier::Full).unwrap();
         rest_after(&mut app, 1.0);
@@ -162,5 +173,9 @@ fn the_pill_shows_only_with_company_and_its_list_gives_a_piece_back_or_asks_to_t
             find_text(&after.shapes, "Give back").is_none(),
             "the list closed"
         );
+        // A read-only window knows no holders: no pill.
+        app.save.read_only = Some(presence::Seen::Open("elsewhere".into()));
+        let read_only = frame(&mut app, Vec::new());
+        assert!(find_text(&read_only.shapes, "People 3").is_none());
     });
 }

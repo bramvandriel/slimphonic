@@ -543,16 +543,16 @@ pub(crate) fn pill_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     )
 }
 
-/// [`pill_button`] that can be disabled (greyed, no hover, no clicks).
+/// [`pill_button`] that can be disabled (greyed, no hover wash, no clicks). A disabled one
+/// reports `enabled() == false`, so `on_disabled_hover_text` shows (the face is greyed by
+/// `pill_core` already; the flag changes no pixel).
 pub(crate) fn pill_button_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
-    pill(
-        ui,
-        text,
-        None,
-        false,
-        crate::theme::palette().daw_accent,
-        enabled,
-    )
+    let accent = crate::theme::palette().daw_accent;
+    let mut response = pill(ui, text, None, false, accent, enabled);
+    if !enabled {
+        response.flags.remove(egui::response::Flags::ENABLED);
+    }
+    response
 }
 
 /// A text toggle in the DAW chrome (Snap, Show all): a [`pill`] lit with the DAW accent.

@@ -81,12 +81,14 @@ impl SlimphonicApp {
         std::iter::once(me).chain(others).collect()
     }
 
-    /// The pill, only while somebody else is in the song or holds something, and its list.
+    /// The pill, only while somebody else is in the song or holds something, and its list. A
+    /// read-only window knows no holders: its pinned notice names who has the song open.
     pub(crate) fn draw_people_button(&self, ui: &mut egui::Ui) -> Option<PeopleAction> {
-        if !self.save.others_here() {
+        let count = self.save.people_count();
+        if count < 2 || self.save.read_only.is_some() {
             return None;
         }
-        let button = pill_button(ui, &format!("People {}", self.save.people_count()));
+        let button = pill_button(ui, &format!("People {count}"));
         let id = ui.make_persistent_id("people_popup");
         if button.clicked() {
             egui::Popup::toggle_id(ui.ctx(), id);
@@ -100,7 +102,6 @@ impl SlimphonicApp {
             &button,
             egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
-                super::widgets::apply_menu_style(ui.style_mut());
                 ui.set_width(LIST_WIDTH);
                 // Twelve rows, then it scrolls.
                 egui::ScrollArea::vertical()
@@ -132,11 +133,11 @@ fn draw_people(ui: &mut egui::Ui, view: &[PersonView]) -> Option<PeopleAction> {
             let rect = paint_name_tag(ui.painter(), corner, Align2::LEFT_CENTER, &tag, "");
             ui.allocate_rect(rect, egui::Sense::hover());
             match (person.mine, person.hue, person.pieces.is_empty()) {
-                (true, ..) => ui.weak("(you)"),
-                (_, None, _) => ui.weak("not here any more"),
-                (_, _, true) => ui.weak("not editing anything"),
-                _ => ui.label(""),
-            };
+                (true, ..) => drop(ui.weak("(you)")),
+                (_, None, _) => drop(ui.weak("not here any more")),
+                (_, _, true) => drop(ui.weak("not editing anything")),
+                _ => {}
+            }
         });
         for p in &person.pieces {
             let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
@@ -144,7 +145,8 @@ fn draw_people(ui: &mut egui::Ui, view: &[PersonView]) -> Option<PeopleAction> {
             let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
             ui.allocate_ui_with_layout(row, right_to_left, |ui| {
                 action = action.or(piece_button(ui, person.mine, p));
-                ui.add(egui::Label::new(&p.label).truncate());
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                ui.with_layout(left, |ui| ui.add(egui::Label::new(&p.label).truncate()));
             });
         }
     }
@@ -158,11 +160,9 @@ fn piece_button(ui: &mut egui::Ui, mine: bool, p: &PieceView) -> Option<PeopleAc
             .then_some(PeopleAction::TakeOver(p.piece));
     }
     let enabled = !p.unsaved && !p.recording;
-    let button = pill_button_enabled(ui, "Give back", enabled);
+    let mut button = pill_button_enabled(ui, "Give back", enabled);
     if p.unsaved {
-        button
-            .clone()
-            .on_disabled_hover_text(texts::text("people.save_first"));
+        button = button.on_disabled_hover_text(texts::text("people.save_first"));
     }
     button.clicked().then_some(PeopleAction::GiveBack(p.piece))
 }

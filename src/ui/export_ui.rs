@@ -1567,6 +1567,7 @@ fn draw_footer(
                     matches!(stage, Stage::Setup) && c.check_blocked_reason(info).is_none();
                 if super::widgets::pill_button_enabled(ui, "Check", checkable)
                     .on_hover_text(texts::text("export.check"))
+                    .on_disabled_hover_text(texts::text("export.check"))
                     .clicked()
                 {
                     action = Some(Action::Check);

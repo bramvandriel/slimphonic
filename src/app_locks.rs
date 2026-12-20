@@ -376,35 +376,34 @@ impl SlimphonicApp {
         let (locks, saved) = (&self.save.locks, self.save.saved_at);
         let rested = |piece: &&str| locks.rests_at(piece, saved).is_some_and(|at| at <= now);
         let rested: Vec<String> = locks.file.held().filter(rested).map(String::from).collect();
-        // Tried again after another rest period, not at every poll.
-        if !self.free_mine(&dir, me, |piece| rested.iter().any(|r| r == piece)) {
+        if let Err(e) = self.free_mine(&dir, me, &rested) {
+            // Tried again after another rest period, not at every poll.
             (self.save.locks.touched.values_mut()).for_each(|t| t.used = now);
+            let text = format!("Others cannot see what you are editing: {e}");
+            self.status.warn(text);
         }
     }
 
-    /// Frees the held pieces of mine `only` names in one write of my lock file; false (and a
-    /// warning) when it cannot be written. The model is not touched.
-    fn free_mine(&mut self, dir: &Path, me: u64, only: impl Fn(&str) -> bool) -> bool {
+    /// Frees the held pieces of mine among `pieces` (file names) in one write of my lock file.
+    /// The model is not touched.
+    fn free_mine(&mut self, dir: &Path, me: u64, pieces: &[String]) -> std::io::Result<()> {
         let mut mine = self.save.locks.file.clone();
-        if !locks::free(&mut mine, only) {
-            return true;
+        if locks::free(&mut mine, |held| pieces.iter().any(|p| p == held)) {
+            locks::write(dir, me, &mine)?;
+            self.save.locks.file = mine;
         }
-        match locks::write(dir, me, &mine) {
-            Ok(()) => self.save.locks.file = mine,
-            Err(e) => {
-                let text = format!("Others cannot see what you are editing: {e}");
-                self.status.warn(text);
-                return false;
-            }
-        }
-        true
+        Ok(())
     }
 
     /// Gives `piece` of mine back (the People list's "Give back").
     pub(crate) fn give_back(&mut self, piece: PieceName) {
-        if let Some(dir) = self.lock_dir() {
-            let me = self.save.locks.me();
-            self.free_mine(&dir, me, |held| held == piece.file());
+        let Some(dir) = self.lock_dir() else {
+            return;
+        };
+        let me = self.save.locks.me();
+        if let Err(e) = self.free_mine(&dir, me, &[piece.file()]) {
+            let what = self.piece_label(piece);
+            self.status.warn(format!("Could not give {what} back: {e}"));
         }
     }
 

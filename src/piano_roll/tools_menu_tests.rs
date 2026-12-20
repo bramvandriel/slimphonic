@@ -315,6 +315,15 @@ fn quantize_dialog_greys_keep_length_with_ends_and_apply_with_both_off() {
         assert!(dialog_shown(&h), "Apply is inactive with both off");
         assert_eq!(starts(&clip), before);
         assert_eq!(undo_depth(&clip), 0);
+        // The greyed Apply says why on hover.
+        h.ctx
+            .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let apply = GEOMETRY.get(&h.ctx, "quantize_Apply").center();
+        h.frame(&mut clip, vec![egui::Event::PointerMoved(apply)]);
+        h.frame(&mut clip, Vec::new());
+        h.frame(&mut clip, Vec::new());
+        let why = crate::texts::text("quantize.nothing_to_do");
+        assert!(crate::ui::panel_probe::find_text(&h.shapes, why).is_some());
         press(&mut h, &mut clip, egui::Key::Enter);
         assert!(dialog_shown(&h), "so is Enter");
     });
