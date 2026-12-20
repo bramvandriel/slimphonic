@@ -440,14 +440,8 @@ fn draw_cycle_view(
     if let Some(shape) = shape_controls(c) {
         draw_shape_editor(ui, rect, &shape, salt, grid, offset, audio_mode, view);
     }
-    if let Some(tap) = &slot.spectrum_tap {
-        if let Some(line) = missing_source_line(audio_mode, tap.sidechain_connected()) {
-            let size = callout_size(ui, CalloutKind::Warning);
-            let mark = egui::Rect::from_min_size(plot.left_top() + egui::vec2(4.0, 2.0), size);
-            let mut mark_ui = ui.new_child(egui::UiBuilder::new().max_rect(mark));
-            callout(&mut mark_ui, (salt, view), CalloutKind::Warning, line);
-        }
-    }
+    let has_source = slot.sidechain_source().is_some();
+    paint_missing_source_mark(ui, plot, (salt, view), audio_mode && !has_source);
     ui.painter().rect_stroke(
         rect,
         2.0,
@@ -457,8 +451,19 @@ fn draw_cycle_view(
 }
 
 /// Audio mode hears only a Sidechain source, so without one the cycle view says so.
-fn missing_source_line(audio_mode: bool, sidechain_connected: bool) -> Option<&'static str> {
-    (audio_mode && !sidechain_connected).then(|| texts::text("wummsgeber.needs_source"))
+fn paint_missing_source_mark(
+    ui: &mut egui::Ui,
+    plot: egui::Rect,
+    salt: impl std::hash::Hash,
+    missing: bool,
+) {
+    if missing {
+        let size = callout_size(ui, CalloutKind::Warning);
+        let mark = egui::Rect::from_min_size(plot.left_top() + egui::vec2(4.0, 2.0), size);
+        let mut mark_ui = ui.new_child(egui::UiBuilder::new().max_rect(mark));
+        let line = texts::text("wummsgeber.needs_source");
+        callout(&mut mark_ui, salt, CalloutKind::Warning, line);
+    }
 }
 
 /// The curve's delay as a fraction of the cycle: the Offset param.
@@ -596,10 +601,11 @@ fn clip_line_to_x(line: &[egui::Pos2], lo: f32, hi: f32) -> Option<Vec<egui::Pos
 /// The shape drawn `offset` of a cycle later in `plot`, the part pushed
 /// past one edge continuing from the other, so the line runs on across
 /// an edge with no point there. The points are drawn whole at their
-/// wrapped place. In Audio mode only the unwrapped curve up to its last
-/// segment is played (`audio_triggered_reduction_db`), so the rest is dimmed
-/// and the level held in its place is drawn: before the offset and after the
-/// last segment's start.
+/// wrapped place. In Audio mode the cycle plays the unwrapped curve up to its
+/// last segment (`audio_triggered_reduction_db`); the rest is dimmed (the
+/// wrapped part plays only after the cycle's end, if no new hit has come) and
+/// the level held in its place is drawn: before the offset and after the last
+/// segment's start.
 fn paint_wrapped_curve(
     painter: &egui::Painter,
     plot: egui::Rect,
@@ -2359,29 +2365,35 @@ mod audio_mode_tests {
     use wummsgeber_core::WummsgeberEngine;
 
     #[test]
-    fn audio_without_a_source_says_so_and_nothing_else_does() {
-        for (audio, connected, says) in [
-            (true, false, true),
-            (true, true, false),
-            (false, false, false),
-            (false, true, false),
-        ] {
-            assert_eq!(missing_source_line(audio, connected).is_some(), says);
-        }
+    fn the_warning_mark_is_drawn_with_the_condition_and_not_without() {
+        let plot = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(400.0, 100.0));
+        let drawn = |missing: bool| {
+            painted_shapes(|ui| paint_missing_source_mark(ui, plot, "mark", missing))
+                .iter()
+                .any(|s| {
+                    let mut found = false;
+                    walk(s, &mut |s| {
+                        found |= matches!(s, egui::Shape::Text(t) if t.galley.text() == crate::ui::icons::WARNING);
+                    });
+                    found
+                })
+        };
+        assert!(drawn(true));
+        assert!(!drawn(false));
     }
 
-    /// The level the solid (played) line draws at screen column `x`.
-    fn drawn_level(lines: &[Vec<egui::Pos2>], plot: egui::Rect, x: f32) -> f32 {
-        let y = lines
+    /// Every level the solid (played) lines draw at screen column `x`: one per line there.
+    fn drawn_levels(lines: &[Vec<egui::Pos2>], plot: egui::Rect, x: f32) -> Vec<f32> {
+        let ys: Vec<f32> = lines
             .iter()
-            .find_map(|l| {
-                l.windows(2).find_map(|p| {
-                    (p[0].x <= x && x <= p[1].x && p[1].x > p[0].x)
-                        .then(|| p[0].y + (p[1].y - p[0].y) * (x - p[0].x) / (p[1].x - p[0].x))
-                })
-            })
-            .unwrap_or_else(|| panic!("no played line at x {x}"));
-        (plot.bottom() - y) / plot.height() * 100.0
+            .flat_map(|l| l.windows(2))
+            .filter(|p| p[0].x <= x && x <= p[1].x && p[1].x > p[0].x)
+            .map(|p| p[0].y + (p[1].y - p[0].y) * (x - p[0].x) / (p[1].x - p[0].x))
+            .collect();
+        assert!(!ys.is_empty(), "no played line at x {x}");
+        ys.iter()
+            .map(|y| (plot.bottom() - y) / plot.height() * 100.0)
+            .collect()
     }
 
     /// In Audio mode the line drawn in full colour is the level the engine plays.
@@ -2418,11 +2430,14 @@ mod audio_mode_tests {
                     engine.advance_audio_triggered(f64::from(phase));
                     let played =
                         100.0 * (1.0 + engine.audio_triggered_reduction_db() / engine.mix_db);
-                    let drawn = drawn_level(&lines, plot, plot.left() + phase * plot.width());
-                    assert!(
-                        (played - drawn).abs() < 0.5,
-                        "{name}, offset {offset}, phase {phase}: played {played}, drawn {drawn}"
-                    );
+                    // Every full-colour line there is the played level: the last segment and
+                    // the wrapped part are not among them.
+                    for drawn in drawn_levels(&lines, plot, plot.left() + phase * plot.width()) {
+                        assert!(
+                            (played - drawn).abs() < 0.5,
+                            "{name}, offset {offset}, phase {phase}: played {played}, drawn {drawn}"
+                        );
+                    }
                 }
             }
         }
