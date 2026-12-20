@@ -70,8 +70,10 @@ pub(crate) fn render_hash(extra_setup: &[(u32, f64)], extra_events: &[(u32, f64)
 }
 
 /// The hash `render_hash(&[], &[])` gives: every band Stereo, both gains at 0 dB.
-/// Re-pin it only when the EQ's sound is meant to change.
-pub(crate) const EQ_REFERENCE_HASH: u64 = 0x2ffe_35b1_2ac3_2918;
+/// Re-pin it only when the EQ's sound is meant to change. It moved once, when the 2x path's
+/// halfband pair went from 15 taps to 63 (the 63-tap Blackman pair alone; the reference
+/// render sweeps a band through 14 kHz).
+pub(crate) const EQ_REFERENCE_HASH: u64 = 0xb735_7f55_ac16_dce6;
 
 pub(crate) fn channel_id(band: usize) -> u32 {
     band_param_id(band, SLOT_CHANNEL)

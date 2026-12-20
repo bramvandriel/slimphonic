@@ -577,3 +577,31 @@ fn worst_block_bench() {
         println!("{label}: median {median} ns, worst {worst} ns per {BLOCK}-frame block");
     }
 }
+
+/// A switch waits for the running crossfade to end: two crossings 200 samples apart must not
+/// restart the fade from the old path at full weight (that stepped 0.445 where 0.156 is steady).
+#[test]
+fn two_quick_crossings_of_the_threshold_do_not_restart_the_fade_with_a_click() {
+    let input = stereo_tones(12_288);
+    let freq = band_param_id(5, SLOT_FREQ);
+    let step_of = |events: &[(usize, u32, f64)]| {
+        let p = plugin();
+        p.flush_values(&only(&[(
+            5,
+            FilterKind::HighShelf,
+            3_000.0,
+            0.0,
+            0.7,
+            STEREO,
+        )]));
+        let out = run(&p, &input, events, 256);
+        max_step(&out.0[4_000..]).max(max_step(&out.1[4_000..]))
+    };
+    let two = step_of(&[
+        (5_000, freq, 14_000.0),
+        (5_200, freq, 3_000.0),
+        (5_400, freq, 14_000.0),
+    ]);
+    let own = max_step(&input.0).max(max_step(&input.1));
+    assert!(two < 2.0 * own, "two crossings step {two}, the input {own}");
+}

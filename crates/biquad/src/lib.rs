@@ -534,6 +534,28 @@ pub fn eq_band_response_db(
         .sum()
 }
 
+/// The rate an EQ designs and runs its bands at: twice `sample_rate` while one of the
+/// active bands' `freqs_hz` sits above a quarter of it (where the bilinear transform bends a
+/// band visibly), else `sample_rate`. `doubled_now` adds hysteresis (on above 1.05 x the
+/// threshold, off again below 0.95 x) so a band automated around it does not toggle the path.
+/// The Parametric EQ's audio path and every curve drawn for it ask this one function, and give
+/// the answer to [`eq_curve_db`] as its rate. The plugin's own curve knows `doubled_now` (its
+/// reported latency); the app's panel does not and passes false, so it differs from the sound
+/// only inside that 10 % window.
+pub fn eq_design_rate(
+    freqs_hz: impl IntoIterator<Item = f32>,
+    sample_rate: f32,
+    doubled_now: bool,
+) -> f32 {
+    let factor = if doubled_now { 0.95 } else { 1.05 };
+    let limit = sample_rate * 0.25 * factor;
+    if freqs_hz.into_iter().any(|f| f > limit) {
+        sample_rate * 2.0
+    } else {
+        sample_rate
+    }
+}
+
 /// One active band of an EQ curve for [`eq_curve_db`]: its filter and
 /// its slope setting (see [`eq_stage_count`]).
 #[derive(Clone, Copy)]
@@ -547,7 +569,8 @@ pub struct EqCurveBand {
 /// the curve an EQ panel draws and the Parametric EQ's mini curve renders.
 /// Each band's sections come from [`eq_stage_coeffs`] once, not once per
 /// frequency; the result equals summing [`eq_band_response_db`] over the
-/// bands at every point, bit for bit. Allocates nothing.
+/// bands at every point, bit for bit. Allocates nothing. `sample_rate` is the EQ's design rate
+/// ([`eq_design_rate`]).
 pub fn eq_curve_db(bands: &[EqCurveBand], sample_rate: f32, freqs_hz: &[f32], out_db: &mut [f32]) {
     let n = freqs_hz.len().min(out_db.len());
     out_db[..n].fill(0.0);

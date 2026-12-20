@@ -82,10 +82,20 @@ fn a_gliding_band_renders_the_same_bits_whatever_the_cuts() {
     ];
     let mut fading = glide.clone();
     fading.extend([(3_000, channel_id(3), MID), (3_100, channel_id(2), SIDE)]);
+    // Band 7 crosses the threshold and back twice inside one path crossfade: the second
+    // switch waits for the fade's last frame, wherever the cuts fall.
+    let mut crossing = glide.clone();
+    let freq6 = band_param_id(6, SLOT_FREQ);
+    crossing.extend([
+        (3_000, freq6, 15_000.0),
+        (3_200, freq6, 3_000.0),
+        (3_400, freq6, 15_000.0),
+    ]);
     for (label, high, events) in [
         ("1x", 3_000.0, glide.clone()),
         ("2x", 15_000.0, glide),
         ("1x, a Channel fade in flight", 3_000.0, fading),
+        ("1x, two crossings inside one path fade", 3_000.0, crossing),
     ] {
         let render = |cut: usize| {
             let plugin = plugin();
@@ -437,6 +447,61 @@ fn the_oversampled_eq_renders_the_same_bits() {
         }
         hashes.push(bits_hash(&[&out_l, &out_r]));
     }
-    // Recorded on the code before the halfband moved to `waveshaping`, at 7bdc931e.
-    assert_eq!(hashes, [0xd2297ac4c65f19c7, 0x947bd938b220e621]);
+    // Recorded at 7bdc931e (15-tap halfband) and re-pinned when the 2x path moved to the
+    // 63-tap Blackman pair, which alone changes these bits.
+    assert_eq!(hashes, [0xd994c8bae8dfc62a, 0xd6e98b4e88835b3b]);
+}
+
+/// The gain in dB a sine at `hz` gets through an instance at `rate` with `bands` set, and the
+/// curve the mini curve would draw there (`mini_curve::response_db`).
+fn rendered_and_drawn_db(
+    rate: f64,
+    bands: &[(usize, FilterKind, f64, f64, f64, f64)],
+    hz: f64,
+) -> (f32, f32) {
+    let sine: Vec<f32> = (0..4096)
+        .map(|i| (0.3 * (std::f64::consts::TAU * hz * i as f64 / rate).sin()) as f32)
+        .collect();
+    let mut rig = Rig::new(rate);
+    rig.set(&only(bands));
+    let (out, _) = rig.render(&(sine.clone(), sine.clone()), &[]);
+    // SAFETY: as in `Rig::set`.
+    let shared = unsafe { Plugin::shared_of(rig.plugin) };
+    let drawn = mini_curve::response_db(shared, &[hz as f32])[0];
+    (db(rms(&out[2048..]) / rms(&sine[2048..])), drawn)
+}
+
+#[test]
+fn a_flat_band_above_the_threshold_leaves_the_top_of_the_spectrum_alone() {
+    for rate in [44_100.0, 48_000.0] {
+        for (hz, within) in [
+            (1e3, 0.1),
+            (10e3, 0.1),
+            (14e3, 0.1),
+            (16e3, 0.1),
+            (18e3, 0.1),
+            (20e3, 1.2),
+        ] {
+            let flat = [(2, FilterKind::Peaking, 14_000.0, 0.0, 1.0, STEREO)];
+            let (heard, _) = rendered_and_drawn_db(rate, &flat, hz);
+            assert!(heard.abs() < within, "{rate} Hz rate, {hz} Hz: {heard} dB");
+        }
+    }
+}
+
+#[test]
+fn the_drawn_curve_is_what_the_2x_path_renders() {
+    let bell = (2, FilterKind::Peaking, 14_000.0, 10.0, 1.0, STEREO);
+    let shelf = (2, FilterKind::HighShelf, 13_000.0, 10.0, 0.7, STEREO);
+    for rate in [44_100.0, 48_000.0] {
+        for band in [bell, shelf] {
+            for hz in [2e3, 6e3, 10e3, 12e3, 14e3, 16e3, 18e3] {
+                let (heard, drawn) = rendered_and_drawn_db(rate, &[band], hz);
+                assert!(
+                    (heard - drawn).abs() < 0.2,
+                    "{band:?} at {rate} Hz, {hz} Hz: heard {heard}, drawn {drawn}"
+                );
+            }
+        }
+    }
 }

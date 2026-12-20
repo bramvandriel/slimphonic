@@ -38,7 +38,7 @@ use biquad::{EqBand, FilterKind};
 use smoothing::OnePoleSmoother;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use waveshaping::{HalfbandStage, STAGE_LATENCY_FRAMES as OVERSAMPLE_LATENCY_SAMPLES};
+use waveshaping::HalfbandStage;
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
@@ -53,15 +53,11 @@ use params::*;
 /// The longest stretch rendered at once, so scratch buffers are sized once;
 /// a longer block is rendered in chunks of this many frames.
 const MAX_BLOCK_FRAMES: usize = 8192;
-/// Roughly fs/4: where a band's response starts skewing visibly under
-/// the bilinear transform.
-const OVERSAMPLE_THRESHOLD_FRACTION: f32 = 0.25;
-/// Hysteresis around the threshold: 2x switches on above `threshold ×
-/// 1.05` and off again only below `threshold × 0.95`, so a band automated
-/// around 12 kHz at 48 kHz doesn't toggle it (and the latency) back and
-/// forth.
-const OVERSAMPLE_ON_FACTOR: f32 = 1.05;
-const OVERSAMPLE_OFF_FACTOR: f32 = 0.95;
+/// The 2x path's halfband: 63 taps keep the pair flat to 18 kHz at 44.1 and 48 kHz (-1 dB at
+/// 20 kHz at 44.1, none at 48), for 31 frames of latency.
+const OVERSAMPLE_TAPS: usize = 63;
+const OVERSAMPLE_LATENCY_SAMPLES: u32 = HalfbandStage::<OVERSAMPLE_TAPS>::LATENCY_FRAMES;
+type OversampleStage = HalfbandStage<OVERSAMPLE_TAPS>;
 /// How long a switch in or out of 2x crossfades from the old path to the
 /// new one, so the new path's fresh filter state doesn't click. The two
 /// paths differ in latency (`OVERSAMPLE_LATENCY_SAMPLES` for 2x, none for
@@ -119,6 +115,20 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// The rate the bands run at (`biquad::eq_design_rate`) given every band that isn't Off,
+    /// whatever its Channel; the audio path and the mini curve both ask this. Reads the type
+    /// atomic fresh, since `last_band_type` may be stale within a rebuild.
+    pub(crate) fn design_rate(&self, sample_rate: f32, doubled_now: bool) -> f32 {
+        let freqs = self
+            .band_params
+            .iter()
+            .filter(|p| BandType::from_param_value(p.band_type.get() as f64) != BandType::Off)
+            .map(|p| p.freq_hz.get());
+        biquad::eq_design_rate(freqs, sample_rate, doubled_now)
+    }
+}
+
 impl PluginLatency for Shared {
     fn latency(&self) -> &LatencyCell {
         &self.latency
@@ -138,8 +148,8 @@ struct AudioState {
     /// no glide).
     last_band_type: [BandType; BAND_COUNT],
     /// The 2x-oversampling stage, one per channel.
-    oversample_l: HalfbandStage,
-    oversample_r: HalfbandStage,
+    oversample_l: OversampleStage,
+    oversample_r: OversampleStage,
     /// Whether the 2x path is the active one; also what `clap.latency`
     /// reports off.
     oversampling_active: bool,
@@ -163,22 +173,11 @@ struct AudioState {
 
 impl AudioState {
     /// Whether the 2x path should be active: some band that isn't Off
-    /// sits above the threshold, with hysteresis around it (see
-    /// `OVERSAMPLE_ON_FACTOR`).
+    /// sits above the threshold, with hysteresis around it
+    /// (`biquad::eq_design_rate`).
     fn wants_oversampling(&self, shared: &Shared) -> bool {
-        let factor = if self.oversampling_active {
-            OVERSAMPLE_OFF_FACTOR
-        } else {
-            OVERSAMPLE_ON_FACTOR
-        };
-        let limit = self.sample_rate as f32 * OVERSAMPLE_THRESHOLD_FRACTION * factor;
-        // Reads the type atomic fresh, since `last_band_type` may be stale
-        // within a rebuild.
-        (0..BAND_COUNT).any(|i| {
-            let band_type =
-                BandType::from_param_value(shared.band_params[i].band_type.get() as f64);
-            band_type != BandType::Off && shared.band_params[i].freq_hz.get() > limit
-        })
+        let rate = self.sample_rate as f32;
+        shared.design_rate(rate, self.oversampling_active) > rate
     }
 
     /// `activate()`: both paths built at their rates, the active one chosen
@@ -279,10 +278,17 @@ impl AudioState {
             }
         }
 
+        self.switch_if_due(shared);
+    }
+
+    /// The whole plugin goes in or out of 2x as band frequencies cross ~fs/4 (with
+    /// hysteresis), crossfading between the two paths. A switch waits for a running fade to
+    /// end (restarting it would jump from the old path at full weight: two crossings 200
+    /// samples apart clicked); `render_segment` calls this again on the frame the fade ends,
+    /// so the output does not depend on where a block is cut.
+    fn switch_if_due(&mut self, shared: &Shared) {
         let wants = self.wants_oversampling(shared);
-        if wants != self.oversampling_active {
-            // The whole plugin goes in or out of 2x as band frequencies cross
-            // ~fs/4 (with hysteresis), crossfading between the two paths.
+        if wants != self.oversampling_active && self.crossfade_remaining == 0 {
             self.switch_oversampling(shared, wants);
         }
     }
@@ -325,13 +331,21 @@ impl AudioState {
         let mut params = params;
         let mut start = 0;
         while start < input.0.len() {
-            let end = (start + MAX_BLOCK_FRAMES).min(input.0.len());
+            let mut end = (start + MAX_BLOCK_FRAMES).min(input.0.len());
+            // A chunk ends where a running fade does, so a waiting switch starts there.
+            let fading = self.crossfade_remaining > 0;
+            if fading {
+                end = end.min(start + self.crossfade_remaining);
+            }
             self.render_chunk(
                 shared,
                 (&input.0[start..end], &input.1[start..end]),
                 (&mut out.0[start..end], &mut out.1[start..end]),
                 std::mem::take(&mut params),
             );
+            if fading && self.crossfade_remaining == 0 {
+                self.switch_if_due(shared);
+            }
             start = end;
         }
     }
@@ -478,8 +492,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             sample_rate: 48_000.0,
             paths: None,
             last_band_type: std::array::from_fn(|i| BandType::Filter(DEFAULT_BAND_KINDS[i])),
-            oversample_l: HalfbandStage::new(),
-            oversample_r: HalfbandStage::new(),
+            oversample_l: OversampleStage::new(),
+            oversample_r: OversampleStage::new(),
             oversampling_active: false,
             crossfade_remaining: 0,
             crossfade_len: 1,
@@ -830,7 +844,7 @@ mod oversampling_switch_tests {
     #[test]
     fn sweeping_across_the_threshold_switches_once_per_crossing_without_allocating() {
         let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
-        let threshold = 48_000.0 * OVERSAMPLE_THRESHOLD_FRACTION as f64;
+        let threshold = 12_000.0; // a quarter of 48 kHz: `biquad::eq_design_rate`
         let mut latency = None;
         run(&plugin, 4, &mut latency);
         let (mut toggles, mut allocs, mut frees) = (0, 0, 0);
@@ -852,7 +866,7 @@ mod oversampling_switch_tests {
     #[test]
     fn wobbling_near_the_threshold_does_not_toggle() {
         let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
-        let threshold = 48_000.0 * OVERSAMPLE_THRESHOLD_FRACTION as f64;
+        let threshold = 12_000.0; // a quarter of 48 kHz: `biquad::eq_design_rate`
         let mut latency = None;
         // Into 2x first (above the switch-on point), then wobble.
         set_freq(&plugin, threshold * 1.1);
@@ -882,7 +896,7 @@ mod oversampling_switch_tests {
     #[test]
     fn a_switch_crossfades_instead_of_clicking() {
         let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
-        let threshold = 48_000.0 * OVERSAMPLE_THRESHOLD_FRACTION as f64;
+        let threshold = 12_000.0; // a quarter of 48 kHz: `biquad::eq_design_rate`
         let mut phase = 0.0f32;
         let step = 2.0 * std::f32::consts::PI * 1_000.0 / 48_000.0;
         let mut previous = 0.0f32;

@@ -96,9 +96,11 @@ pub(crate) fn curve_freq(hints: &ClapMiniCurveDisplayCurveHints, i: usize, n: us
 /// The total response (bands, Mid Gain and Output Gain) at each of `freqs`, in dB.
 pub(crate) fn response_db(shared: &Shared, freqs: &[f32]) -> Vec<f32> {
     let mut db = vec![0.0; freqs.len()];
+    let rate = shared.sample_rate.get();
     biquad::eq_curve_db(
         &curve_bands(shared),
-        shared.sample_rate.get(),
+        // The latency says whether the 2x path runs now, which the hysteresis needs.
+        shared.design_rate(rate, shared.latency.get() > 0),
         freqs,
         &mut db,
     );
@@ -243,6 +245,47 @@ mod tests {
         let expected_4db = 1.0 + (16.0 / 24.0) * 65533.0;
         assert!((f64::from(curve[at_1k]) - expected_4db).abs() < 400.0);
         assert!(curve[0] < 1_000, "the high pass pulls 20 Hz to the floor");
+    }
+
+    /// A band dragged from 14 kHz down to 11.8 kHz (inside the hysteresis window, 11.4 to
+    /// 12.6 kHz at 48 kHz) still sounds from the 2x path, so the curve is drawn at 2x.
+    #[test]
+    fn a_band_dragged_into_the_hysteresis_window_is_still_drawn_at_2x() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let bell = |freq| {
+            [
+                (band_param_id(2, SLOT_TYPE), type_value(FilterKind::Peaking)),
+                (band_param_id(2, SLOT_FREQ), freq),
+                (band_param_id(2, SLOT_GAIN), 8.0),
+                (band_param_id(2, SLOT_Q), 2.0),
+            ]
+        };
+        let mut values: Vec<(u32, f64)> = (0..BAND_COUNT)
+            .map(|band| (band_param_id(band, SLOT_TYPE), 0.0))
+            .collect();
+        values.extend(bell(14_000.0));
+        plugin.flush_values(&values);
+        let silence = vec![0.0f32; 256];
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process(Some((&silence, &silence)), &mut l, &mut r, &[]);
+        plugin.flush_values(&bell(11_800.0));
+        let n = 200;
+        let (_, _, curve) = render_curve(&plugin, n);
+        let bands = [biquad::EqCurveBand {
+            params: biquad::FilterParams {
+                kind: FilterKind::Peaking,
+                freq_hz: 11_800.0,
+                gain_db: 8.0,
+                q: 2.0,
+            },
+            slope_stages: 1,
+        }];
+        for i in (0..n).step_by(7) {
+            let freq = curve_freq(&TEST_CURVE_HINTS, i, n);
+            let mut db = [0.0];
+            biquad::eq_curve_db(&bands, 96_000.0, &[freq], &mut db);
+            assert_eq!(curve[i], curve_value(&TEST_CURVE_HINTS, db[0]), "{freq} Hz");
+        }
     }
 
     /// What a mono listener hears: the Stereo and Mid bands and Mid Gain; a

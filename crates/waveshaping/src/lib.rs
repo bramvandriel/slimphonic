@@ -8,7 +8,7 @@
 //! baked into any curve; the caller applies pre-gain to `x`.
 
 mod sparse_halfband;
-pub use sparse_halfband::{HalfbandStage, SparseHalfband, STAGE_LATENCY_FRAMES};
+pub use sparse_halfband::{HalfbandStage, SparseHalfband};
 
 // The Waveshaper trait + ADAA wrapper
 

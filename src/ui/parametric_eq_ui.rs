@@ -439,13 +439,26 @@ fn curve_bands(bands: &[BandValues; BAND_COUNT]) -> Vec<biquad::EqCurveBand> {
         .collect()
 }
 
+/// The rate the plugin runs `bands` at (`biquad::eq_design_rate`, every band that isn't Off,
+/// whatever its channel or lane): the curve is drawn from that rate's coefficients. The panel
+/// cannot see the plugin's hysteresis state, so a band between 0.95 and 1.05 of fs/4
+/// (11.4 to 12.6 kHz at 48 kHz) may be drawn at the other rate than it sounds; accepted.
+fn curve_rate(bands: &[BandValues; BAND_COUNT], sample_rate: f32) -> f32 {
+    let freqs = bands
+        .iter()
+        .filter(|b| b.kind != BandType::Off)
+        .map(|b| b.freq_hz);
+    biquad::eq_design_rate(freqs, sample_rate, false)
+}
+
 /// The summed response of every active band at `freq_hz`, in dB, from
 /// the same `biquad::eq_curve_db` (and so the same sections the plugin
 /// runs) that draws the whole curve.
 #[cfg(test)]
 fn combined_response_db(bands: &[BandValues; BAND_COUNT], freq_hz: f32, sample_rate: f32) -> f32 {
     let mut db = [0.0];
-    biquad::eq_curve_db(&curve_bands(bands), sample_rate, &[freq_hz], &mut db);
+    let rate = curve_rate(bands, sample_rate);
+    biquad::eq_curve_db(&curve_bands(bands), rate, &[freq_hz], &mut db);
     db[0]
 }
 
@@ -1507,7 +1520,8 @@ fn draw_graph(
     for (band, _) in audible.iter_mut().zip(&lane.hears).filter(|(_, &h)| !h) {
         band.kind = BandType::Off;
     }
-    biquad::eq_curve_db(&curve_bands(&audible), sample_rate, &freqs, &mut curve_db);
+    let rate = curve_rate(lane.bands, sample_rate);
+    biquad::eq_curve_db(&curve_bands(&audible), rate, &freqs, &mut curve_db);
     for db in &mut curve_db {
         *db += lane.gain_db;
     }

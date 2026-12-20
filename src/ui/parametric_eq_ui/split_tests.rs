@@ -281,6 +281,38 @@ fn each_halfs_curve_is_the_eq_curve_of_its_bands_plus_its_gain() {
     }
 }
 
+#[test]
+fn a_band_above_the_threshold_puts_the_other_half_on_the_2x_path_too() {
+    let controls = probe_controls();
+    for band in 0..BAND_COUNT {
+        band_control(&controls, band, SLOT_TYPE)
+            .value
+            .set(BandType::Off.to_param_value());
+    }
+    // The plugin runs every band at 2x once the Mid half's 14 kHz bell is there, so the Side
+    // half's low bell is drawn from 2x coefficients as well.
+    for (band, freq, channel) in [(2, 14_000.0, 1.0), (3, 1_000.0, 2.0)] {
+        let kind = BandType::Filter(FilterKind::Peaking).to_param_value();
+        band_control(&controls, band, SLOT_TYPE).value.set(kind);
+        band_control(&controls, band, SLOT_FREQ).value.set(freq);
+        band_control(&controls, band, SLOT_GAIN).value.set(6.0);
+        set_channel(&controls, band, channel);
+    }
+    let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|i| read_band(&controls, i));
+    let rect = egui::Rect::from_min_size(egui::pos2(10.0, 30.0), egui::vec2(377.0, 300.0));
+    let side = GraphLane::new(Lane::Side, &bands, &controls, Default::default());
+    let drawn = response_points(&controls, &side, rect);
+    let mut only_side = bands;
+    only_side[2].kind = BandType::Off;
+    let freqs: Vec<f32> = drawn.iter().map(|p| x_to_freq(p.x, rect)).collect();
+    let mut db = vec![0.0; freqs.len()];
+    biquad::eq_curve_db(&curve_bands(&only_side), 2.0 * SR as f32, &freqs, &mut db);
+    for (p, db) in drawn.iter().zip(&db) {
+        let want = db.clamp(GAIN_MIN_DB - 4.0, GAIN_MAX_DB + 4.0);
+        assert!((p.y - db_to_y(want, rect)).abs() < 1e-3, "at x {}", p.x);
+    }
+}
+
 /// A left-button drag of `dx` pixels from `start`, one frame per step, each inside the
 /// undo history's scope as the editor window runs it.
 fn drag_through_undo(
