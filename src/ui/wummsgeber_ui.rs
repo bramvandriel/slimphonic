@@ -22,6 +22,7 @@ use super::widgets::{
     button_pill, control_pill_row, control_pills, toggle_pill, top_row_gap, widget_state_scope,
     PillSpec, WidgetState, PANEL_ROW_GAP,
 };
+use super::widgets::{callout, callout_size, CalloutKind};
 use super::widgets::{
     edit_param_curve, knob_control_ui, pill_width_for, titled_pane, waveform_peaks_ui, KnobFormat,
     KnobSize, ParamCurve, PILL_HEIGHT, PILL_SPACING,
@@ -435,8 +436,17 @@ fn draw_cycle_view(
         }
     }
 
+    let audio_mode = find(c, "Trigger Mode").is_some_and(|m| m.value.get() >= 0.5);
     if let Some(shape) = shape_controls(c) {
-        draw_shape_editor(ui, rect, &shape, salt, grid, offset, view);
+        draw_shape_editor(ui, rect, &shape, salt, grid, offset, audio_mode, view);
+    }
+    if let Some(tap) = &slot.spectrum_tap {
+        if let Some(line) = missing_source_line(audio_mode, tap.sidechain_connected()) {
+            let size = callout_size(ui, CalloutKind::Warning);
+            let mark = egui::Rect::from_min_size(plot.left_top() + egui::vec2(4.0, 2.0), size);
+            let mut mark_ui = ui.new_child(egui::UiBuilder::new().max_rect(mark));
+            callout(&mut mark_ui, (salt, view), CalloutKind::Warning, line);
+        }
     }
     ui.painter().rect_stroke(
         rect,
@@ -444,6 +454,11 @@ fn draw_cycle_view(
         egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside,
     );
+}
+
+/// Audio mode hears only a Sidechain source, so without one the cycle view says so.
+fn missing_source_line(audio_mode: bool, sidechain_connected: bool) -> Option<&'static str> {
+    (audio_mode && !sidechain_connected).then(|| texts::text("wummsgeber.needs_source"))
 }
 
 /// The curve's delay as a fraction of the cycle: the Offset param.
@@ -503,6 +518,7 @@ fn shape_controls(c: &[effects::EffectControl]) -> Option<ShapeControls<'_>> {
 /// level, so dragging either moves both. With the panel's Snap on, a point
 /// lands on `grid` (and its level on the editor's value grid, as in the
 /// automation editor); Alt places it freely.
+#[allow(clippy::too_many_arguments)]
 fn draw_shape_editor(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -510,6 +526,7 @@ fn draw_shape_editor(
     salt: usize,
     grid: CycleGrid,
     offset: f32,
+    audio: bool,
     view: &'static str,
 ) {
     let plot = rect.shrink(PLOT_INSET);
@@ -545,7 +562,7 @@ fn draw_shape_editor(
     };
     let id = egui::Id::new((salt, "shape_editor", view));
     let (response, points) = edit_param_curve(ui, id, rect, shape, &mapping, &rules);
-    paint_wrapped_curve(ui.painter(), plot, &points, offset, &value_to_y);
+    paint_wrapped_curve(ui.painter(), plot, &points, offset, audio, &value_to_y);
     response.on_hover_text(texts::text("wummsgeber.shape"));
 }
 
@@ -579,20 +596,42 @@ fn clip_line_to_x(line: &[egui::Pos2], lo: f32, hi: f32) -> Option<Vec<egui::Pos
 /// The shape drawn `offset` of a cycle later in `plot`, the part pushed
 /// past one edge continuing from the other, so the line runs on across
 /// an edge with no point there. The points are drawn whole at their
-/// wrapped place.
+/// wrapped place. In Audio mode only the unwrapped curve up to its last
+/// segment is played (`audio_triggered_reduction_db`), so the rest is dimmed
+/// and the level held in its place is drawn: before the offset and after the
+/// last segment's start.
 fn paint_wrapped_curve(
     painter: &egui::Painter,
     plot: egui::Rect,
     points: &[AutomationPoint],
     offset: f32,
+    audio: bool,
     value_to_y: &impl Fn(f32) -> f32,
 ) {
-    let color = crate::theme::palette().waveform_selected;
+    let full = crate::theme::palette().waveform_selected;
+    let dimmed = full.gamma_multiply(0.35);
     let width = plot.width();
     let unwrapped_x = |t: f32| plot.left() + (t + offset) * width;
-    for pair in points.windows(2) {
+    if let (true, [.., held, _]) = (audio, points) {
+        let y = value_to_y(held.value);
+        for (from, to) in [
+            (plot.left(), unwrapped_x(0.0)),
+            (unwrapped_x(held.time_beats), plot.right()),
+        ] {
+            let (from, to) = (from.max(plot.left()), to.min(plot.right()));
+            if from < to {
+                painter.add(egui::Shape::line(
+                    vec![egui::pos2(from, y), egui::pos2(to, y)],
+                    egui::Stroke::new(2.0_f32, full), // line, not a border: the held level
+                ));
+            }
+        }
+    }
+    for (i, pair) in points.windows(2).enumerate() {
         let line = segment_screen_points(&pair[0], &pair[1], &unwrapped_x, value_to_y);
         for turn in [-1.0, 0.0, 1.0] {
+            let played = !audio || (turn == 0.0 && i + 2 < points.len());
+            let color = if played { full } else { dimmed };
             let moved: Vec<egui::Pos2> = line
                 .iter()
                 .map(|p| egui::pos2(p.x + turn * width, p.y))
@@ -608,7 +647,7 @@ fn paint_wrapped_curve(
     for point in points {
         let x = plot.left() + shifted_phase(point.time_beats, offset) * width;
         let center = egui::pos2(x, value_to_y(point.value));
-        painter.circle_filled(center, 4.0, color);
+        painter.circle_filled(center, 4.0, full);
         painter.circle_stroke(
             center,
             4.0,
@@ -1421,7 +1460,16 @@ mod shape_editor_tests {
                 time: 0.0,
                 modifiers: egui::Modifiers::NONE,
                 view: |ui, shape, offset| {
-                    draw_shape_editor(ui, RECT, shape, 0, QUARTER_CYCLE, offset, "cycle_waveform")
+                    draw_shape_editor(
+                        ui,
+                        RECT,
+                        shape,
+                        0,
+                        QUARTER_CYCLE,
+                        offset,
+                        false,
+                        "cycle_waveform",
+                    )
                 },
                 offset: 0.0,
                 shapes: Vec::new(),
@@ -2301,5 +2349,82 @@ mod bottom_row_tests {
         let off = draw_row(&[("Lows Only", 0.0)]).text_shape("Freq").1;
         let on = draw_row(&[("Lows Only", 1.0)]).text_shape("Freq").1;
         assert_ne!(off, on, "the Freq label looks different while inactive");
+    }
+}
+
+#[cfg(test)]
+mod audio_mode_tests {
+    use super::*;
+    use crate::ui::panel_probe::{painted_shapes, walk};
+    use wummsgeber_core::WummsgeberEngine;
+
+    #[test]
+    fn audio_without_a_source_says_so_and_nothing_else_does() {
+        for (audio, connected, says) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            assert_eq!(missing_source_line(audio, connected).is_some(), says);
+        }
+    }
+
+    /// The level the solid (played) line draws at screen column `x`.
+    fn drawn_level(lines: &[Vec<egui::Pos2>], plot: egui::Rect, x: f32) -> f32 {
+        let y = lines
+            .iter()
+            .find_map(|l| {
+                l.windows(2).find_map(|p| {
+                    (p[0].x <= x && x <= p[1].x && p[1].x > p[0].x)
+                        .then(|| p[0].y + (p[1].y - p[0].y) * (x - p[0].x) / (p[1].x - p[0].x))
+                })
+            })
+            .unwrap_or_else(|| panic!("no played line at x {x}"));
+        (plot.bottom() - y) / plot.height() * 100.0
+    }
+
+    /// In Audio mode the line drawn in full colour is the level the engine plays.
+    #[test]
+    fn the_played_part_of_the_curve_is_what_the_engine_applies() {
+        let plot = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(400.0, 100.0));
+        let value_to_y = |v: f32| plot.bottom() - v / 100.0 * plot.height();
+        let full = theme::palette().waveform_selected;
+        for name in ["Pump", "Swell", "Decay"] {
+            let preset = PRESETS.iter().find(|p| p.name == name).unwrap();
+            for offset in [0.0, 0.25] {
+                let points = preset_points(preset);
+                let mut lines = Vec::new();
+                for shape in painted_shapes(|ui| {
+                    paint_wrapped_curve(ui.painter(), plot, &points, offset, true, &value_to_y)
+                }) {
+                    walk(&shape, &mut |s| {
+                        if let egui::Shape::Path(l) = s {
+                            if l.stroke.color == egui::epaint::ColorMode::Solid(full) {
+                                lines.push(l.points.clone());
+                            }
+                        }
+                    });
+                }
+                for phase in [0.02, 0.2, 0.5, 0.8, 0.98] {
+                    let mut engine = WummsgeberEngine::new();
+                    engine.cycle_beats = 1.0;
+                    engine.offset_cycles = offset;
+                    engine.set_points(preset.points);
+                    engine.trigger.set_params(-6.0, 0.5, 20.0, 48_000.0);
+                    while engine.audio_triggered_phase() >= 1.0 {
+                        engine.feed_trigger_sample(0.9);
+                    }
+                    engine.advance_audio_triggered(f64::from(phase));
+                    let played =
+                        100.0 * (1.0 + engine.audio_triggered_reduction_db() / engine.mix_db);
+                    let drawn = drawn_level(&lines, plot, plot.left() + phase * plot.width());
+                    assert!(
+                        (played - drawn).abs() < 0.5,
+                        "{name}, offset {offset}, phase {phase}: played {played}, drawn {drawn}"
+                    );
+                }
+            }
+        }
     }
 }

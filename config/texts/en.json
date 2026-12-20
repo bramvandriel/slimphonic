@@ -729,8 +729,9 @@
     "offset_value": "{offset_hint} Now {value}.",
     "trigger": {
       "sync": "Duck on every Rate period, locked to the song",
-      "audio": "Duck on each hit of the Sidechain source (or this track's own input)."
+      "audio": "Duck on each hit of the Sidechain source. Choose one in the Sidechain list."
     },
+    "needs_source": "Audio needs a Sidechain source.",
     "sensitivity": "Sensitivity: how loud a hit must be to trigger (the level it must cross)",
     "mix": "How deep the curve's lowest level ducks",
     "lows_only": "Lows only: duck just the bass below Freq; the highs pass untouched.",
