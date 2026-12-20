@@ -1333,7 +1333,9 @@ fn every_save_and_a_revert_name_the_content_of_the_pieces_in_my_lock_file() {
         let rig = TestDir::new("locks_content");
         let (mut app, ids) = saved_song(&rig);
         app.presence_settled();
-        app.publish_recording(); // the Save As's pieces are named at the first frame
+        // A save that writes every piece (the files are not known) names them all.
+        app.save.autosave.written.clear();
+        app.save_project(SaveTier::Manual).unwrap();
         assert_content_names_the_files(rig.path());
         for tier in [SaveTier::Manual, SaveTier::Full, SaveTier::Model] {
             edit_sound(&mut app, &ids);
@@ -1350,11 +1352,29 @@ fn every_save_and_a_revert_name_the_content_of_the_pieces_in_my_lock_file() {
 }
 
 #[test]
-fn a_save_whose_lock_file_could_not_be_written_is_not_whole_and_the_next_frame_repairs_it() {
+fn moving_to_another_song_drops_my_lock_memory_even_when_my_people_file_never_got_there() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_forget");
+        let (mut app, _) = saved_song(&rig);
+        app.save.locks.pending.insert(SONG_FILE.to_string());
+        app.save
+            .locks
+            .file
+            .pieces
+            .insert(SONG_FILE.to_string(), Default::default());
+        app.sync_presence();
+        assert!(app.save.locks.pending.is_empty() && app.save.locks.file.pieces.is_empty());
+    });
+}
+
+#[test]
+fn a_save_whose_lock_file_could_not_be_written_is_repaired_by_the_next_frame() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("locks_content_retry");
         let (mut app, _) = saved_song(&rig);
         app.presence_settled();
+        app.save.autosave.written.clear();
+        app.save_project(SaveTier::Manual).unwrap();
         edit_song(&mut app);
         // A folder where my file goes: only the save's write of the content meets it.
         let mine = rig.join(format!("locks/{:016x}.json", app.save.locks.me()));
@@ -1362,7 +1382,6 @@ fn a_save_whose_lock_file_could_not_be_written_is_not_whole_and_the_next_frame_r
         std::fs::create_dir(&mine).unwrap();
         edit_song(&mut app);
         app.save_project(SaveTier::Manual).unwrap();
-        assert_ne!(app.save.saved_pair, Some(app.change_pair()), "not whole");
         std::fs::remove_dir(&mine).unwrap();
         app.ui_time += presence::POLL_SECS;
         app.publish_recording();
@@ -1371,24 +1390,29 @@ fn a_save_whose_lock_file_could_not_be_written_is_not_whole_and_the_next_frame_r
 }
 
 #[test]
-fn an_older_copy_of_my_lock_file_is_written_over_and_my_holds_are_kept() {
+fn an_older_copy_of_my_lock_file_is_written_over_by_the_next_frame_and_at_leaving() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("locks_older_copy");
         let (mut app, ids) = writer(&rig);
         edit_sound(&mut app, &ids);
-        let me = crate::settings::load_collaborator_id().unwrap();
-        // A backup from before the take: the Sound at generation 0, free.
-        let mut older = read_locks(&rig).remove(&me).unwrap();
-        let entry = older.pieces.get_mut(&sound_file(ids.synth)).unwrap();
-        (entry.generation, entry.state) = (0, State::Free);
-        locks::write(rig.path(), me, &older).unwrap();
         edit_song(&mut app);
-        assert_eq!(
-            entries(&rig),
-            [
-                (SONG_FILE.to_string(), 1, true),
-                (sound_file(ids.synth), 1, true)
-            ]
-        );
+        let sound = PieceName::Sound(ids.synth);
+        app.give_back(sound);
+        let (me, mine) = (app.save.locks.me(), app.save.locks.file.pieces.clone());
+        // A backup from before I gave the Sound back: the same generation, held, other content.
+        let mut older = read_locks(&rig).remove(&me).unwrap();
+        let entry = older.pieces.get_mut(&sound.file()).unwrap();
+        (entry.state, entry.content) = (State::Held, Some(Hash::of(b"old")));
+        for leaving in [false, true] {
+            locks::write(rig.path(), me, &older).unwrap();
+            app.reread_others();
+            if leaving {
+                app.leave_presence();
+            } else {
+                app.publish_recording();
+            }
+            let (now, key) = (&read_locks(&rig)[&me].pieces, sound.file());
+            assert_eq!(now[&key], mine[&key], "leaving {leaving}");
+        }
     });
 }

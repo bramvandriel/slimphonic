@@ -2501,9 +2501,12 @@ this window shows). After every save that wrote pieces (`SaveWriter::wrote`, `re
 Revert's copy), my file gets, in ONE write after the pieces (`write_locks`, which reads `locks/` first),
 the new `content` of each: in its held entry (`from` stays), or as a free entry unless somebody holds the
 piece (`locks::record`; the generation rises only when the deciding entry is not mine). The names wait in
-`MyLocks::pending` until a lock write succeeds (the save is not whole meanwhile; the frame's `write_locks`
-retries). My memory (`MyLocks::file`) decides over an older copy on disk (`locks::keep_memory`: a lower
-generation or no entry is written over); only the first read after an open seeds memory from disk. Nothing
+`MyLocks::pending` until a lock write succeeds (the frame's `write_locks` retries; a Save As's names go with
+the move of the home, `sync_presence`, which also drops my memory). A new free entry's `from` is the
+content it replaces. My memory (`MyLocks::file`) decides over an older copy on disk (`locks::keep_memory`:
+the same or a lower generation, or no entry, is written over: a save and a free change an entry without
+raising it; `take_locks` flags a differing copy, `MyLocks::stale`, for the next `write_locks`, and leaving
+frees from memory); only the first read after an open seeds memory from disk. Nothing
 yet acts on `content`/`from` (D1b2). No code prunes tombstone files, so no entry goes with one yet (E2).
 A lock file may be 8 MiB. After a look (`watch_pieces`), the writer of a
 saved song (not read-only, not a package) reads `locks/` once and takes every listed piece that is

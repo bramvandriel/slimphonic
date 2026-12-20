@@ -701,7 +701,7 @@ pub struct Pieces {
 
 /// The first 16 bytes of the SHA-256 of a file: what a save compares a file's bytes by
 /// (`WrittenFiles`) and what the lock files name as a piece's content, as 32 hex digits.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hash(u128);
 
 impl Hash {

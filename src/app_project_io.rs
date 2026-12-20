@@ -2354,7 +2354,7 @@ impl SlimphonicApp {
         self.save.autosave = autosave;
         self.save.folder.fence();
         // Also after a save that stopped half-way: the pieces it did write are on disk.
-        let content_stored = self.record_content(dir, wrote.into_inner());
+        self.record_content(dir, wrote.into_inner());
         if result.is_ok() {
             // A Save As leaves the folder whose pieces `diverged` names.
             if in_place {
@@ -2370,7 +2370,7 @@ impl SlimphonicApp {
                 self.mark_written();
             }
         }
-        result.map(|()| !state_failed.get() && content_stored)
+        result.map(|()| !state_failed.get())
     }
 
     /// How many sample files the project names outside its `samples/` folder: its own

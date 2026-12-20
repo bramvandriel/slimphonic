@@ -79,7 +79,8 @@ impl SlimphonicApp {
             .all(|piece| locks.file.holds(piece));
         // A changed name rewrites my file, once there is a file.
         let named = locks.file.pieces.is_empty() || locks.file.name == self.save.presence.name;
-        if held && named && locks.pending.is_empty() && locks.file.flags_are(&recording) {
+        let current = locks.pending.is_empty() && !locks.stale;
+        if held && named && current && locks.file.flags_are(&recording) {
             locks.untaken.clear();
             return;
         }
@@ -158,7 +159,10 @@ impl SlimphonicApp {
         let ok = written.is_ok();
         save.folder.fence();
         match written {
-            Ok(()) => save.locks.file = mine,
+            Ok(()) => {
+                save.locks.file = mine;
+                save.locks.stale = false;
+            }
             Err(e) => {
                 save.locks.retry_at = now + crate::project::presence::POLL_SECS;
                 self.status
@@ -351,19 +355,17 @@ impl SlimphonicApp {
 
     /// After a save wrote the piece files `wrote` (or Revert copied them): puts their content
     /// into my lock file in one write (`write_locks`, `locks::record`). A write that fails is
-    /// said and tried again by the frame's `write_locks`; false then: the save is not whole.
-    pub(crate) fn record_content(&mut self, dir: &Path, wrote: BTreeSet<String>) -> bool {
+    /// said and tried again by the frame's `write_locks`. After a Save As the move of the home
+    /// (`sync_presence`) drops what it recorded: its pieces are named by the next save that
+    /// writes them.
+    pub(crate) fn record_content(&mut self, dir: &Path, wrote: BTreeSet<String>) {
         // Not a package, and not the folder a Save As left.
-        if !matches!(&self.save.home, ProjectHome::Saved(home) if home == dir) {
-            return true;
+        if matches!(&self.save.home, ProjectHome::Saved(home) if home == dir) {
+            self.save.locks.pending.extend(wrote);
+            if let Some(dir) = self.lock_dir() {
+                self.write_locks(&dir, &[]);
+            }
         }
-        self.save.locks.pending.extend(wrote);
-        // A Save As has no people file yet: the frame's `write_locks` records once it has.
-        let Some(dir) = self.lock_dir() else {
-            return true;
-        };
-        self.write_locks(&dir, &[]);
-        self.save.locks.pending.is_empty()
     }
 
     /// The song folder whose locks this window writes: only the writer of a saved song (a read-only
@@ -485,6 +487,9 @@ impl SlimphonicApp {
     pub(crate) fn take_locks(&mut self, mut files: BTreeMap<u64, LockFile>, asked_at: f64) {
         self.save.presence.last_poll = asked_at;
         let me = self.save.locks.me();
+        // A copy of my file that is not my memory is written over by the next `write_locks`.
+        let memory = &self.save.locks.file;
+        self.save.locks.stale = !memory.pieces.is_empty() && files.get(&me) != Some(memory);
         // What another's entry beats (the lower id wins a tie) is no longer mine to write.
         locks::keep_memory(&mut files, me, &self.save.locks.file);
         locks::prune(&mut files, me);
@@ -564,21 +569,23 @@ impl SlimphonicApp {
     /// Frees every piece this installation holds in the song folder `dir`, which is left.
     pub(crate) fn free_my_locks(&mut self, dir: &Path) {
         let locks = &mut self.save.locks;
-        locks.file = Default::default();
+        let memory = std::mem::take(&mut locks.file);
         locks.others.clear();
         locks.touched.clear();
         locks.untaken.clear();
         locks.pending.clear();
         self.forget_diverged();
         self.status.unpin(SET_ASIDE_NOTICE);
-        let locks = &mut self.save.locks;
-        let me = locks.me();
+        let me = self.save.locks.me();
         // Unreadable files are warned about when a piece is taken, not at leaving.
         let mut files = locks::read(dir, &mut BTreeSet::new(), &mut LoadWarnings::default());
+        let on_disk = files.get(&me).cloned();
+        // My memory decides over an older copy on disk.
+        locks::keep_memory(&mut files, me, &memory);
         let Some(mut mine) = files.remove(&me) else {
             return;
         };
-        if !locks::free_all(&mut mine) {
+        if !locks::free_all(&mut mine) && on_disk.as_ref() == Some(&mine) {
             return;
         }
         if let Err(e) = locks::write(dir, me, &mine) {

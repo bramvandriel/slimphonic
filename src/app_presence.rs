@@ -70,6 +70,7 @@ impl SlimphonicApp {
         self.leave_presence();
         // Also from a folder my people file never reached.
         self.save.locks.others.clear();
+        (self.save.locks.file, self.save.locks.pending) = Default::default();
         self.save.read_only = None;
         self.status.unpin(READ_ONLY_NOTICE);
         self.save.presence.warned.clear();

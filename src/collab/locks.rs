@@ -125,6 +125,8 @@ pub(crate) struct MyLocks {
     /// Piece files (names) written whose content my lock file does not name yet; the content
     /// is `WrittenFiles`'.
     pub(crate) pending: BTreeSet<String>,
+    /// The copy of my file on disk is not my memory: the next `write_locks` writes it over.
+    pub(crate) stale: bool,
 }
 
 impl MyLocks {
@@ -335,31 +337,32 @@ fn new_entry(files: &BTreeMap<u64, LockFile>, piece: &str) -> Entry {
 
 /// Puts the new content of the pieces I wrote into my entries: a held piece in its entry, one I
 /// do not hold as a free entry unless somebody holds it. The generation rises only when the
-/// deciding entry is not mine. Whether any entry changed.
-pub(crate) fn record(
-    files: &mut BTreeMap<u64, LockFile>,
-    me: u64,
-    wrote: &BTreeMap<String, Hash>,
-) -> bool {
-    let mut changed = false;
+/// deciding entry is not mine; a new free entry goes on from the content it replaces.
+pub(crate) fn record(files: &mut BTreeMap<u64, LockFile>, me: u64, wrote: &BTreeMap<String, Hash>) {
     for (piece, hash) in wrote {
         let base = match deciding(piece, files) {
             Some((id, e)) if id == me => e.clone(),
             Some((_, e)) if e.state == State::Held => continue,
-            _ => new_entry(files, piece),
+            other => Entry {
+                from: other.and_then(|(_, e)| e.content),
+                ..new_entry(files, piece)
+            },
         };
         let entry = Entry {
             content: Some(*hash),
             ..base
         };
-        let mine = files.entry(me).or_default();
-        changed |= mine.pieces.insert(piece.clone(), entry.clone()) != Some(entry);
+        files
+            .entry(me)
+            .or_default()
+            .pieces
+            .insert(piece.clone(), entry);
     }
-    changed
 }
 
 /// Puts back what `memory` (my file as this window last wrote it) has over an older copy of mine
-/// in `files`: an entry the copy lacks or holds at a lower generation.
+/// in `files`: an entry the copy lacks or holds at a generation up to its own (a save and a free
+/// change an entry without raising it).
 pub(crate) fn keep_memory(files: &mut BTreeMap<u64, LockFile>, me: u64, memory: &LockFile) {
     if memory.pieces.is_empty() {
         return;
@@ -370,7 +373,7 @@ pub(crate) fn keep_memory(files: &mut BTreeMap<u64, LockFile>, me: u64, memory: 
             .pieces
             .entry(piece.clone())
             .or_insert_with(|| entry.clone());
-        if kept.generation < entry.generation {
+        if kept.generation <= entry.generation {
             *kept = entry.clone();
         }
     }

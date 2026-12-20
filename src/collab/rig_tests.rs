@@ -445,21 +445,6 @@ fn a_delivery_carries_deletes_and_conflicted_copies_and_an_edit_beats_a_delete()
     );
 }
 
-#[test]
-fn after_a_delivery_both_machines_name_the_content_of_every_piece() {
-    let mut rig = Rig::new(2);
-    rig.machines[0].run(|app, _| {
-        app.add_track(crate::InstrumentKind::Bus);
-        app.save_project(crate::app_state::SaveTier::Manual)
-            .expect("A saves");
-    });
-    rig.frame(0, 1.0, Vec::new());
-    rig.deliver(Order::Written);
-    for machine in &rig.machines {
-        crate::app_locks_tests::assert_content_names_the_files(&machine.folder);
-    }
-}
-
 /// A has the song open (its people file delivered), then B opens its copy.
 fn rig_where_b_opened_the_song_a_has_open() -> Rig {
     let mut rig = Rig::new(2);

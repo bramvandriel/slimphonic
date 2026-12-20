@@ -135,9 +135,9 @@ fn with_content(mut files: Files, id: u64, content: u8, from: Option<u8>) -> Fil
     files
 }
 
-/// A save by me of the piece "a" with the bytes `[6]`; whether any entry changed.
-fn save(f: &mut Files) -> bool {
-    locks::record(f, 1, &[("a".to_string(), h(6))].into())
+/// A save by me of the piece "a" with the bytes `[6]`.
+fn save(f: &mut Files) {
+    locks::record(f, 1, &[("a".to_string(), h(6))].into());
 }
 
 #[rustfmt::skip]
@@ -152,11 +152,11 @@ fn takes_and_saves_move_the_content_of_my_entry_as_the_rules_say() {
         ("take of a free piece", free7(), |f| locks::take(f, 1, "a"), Some((4, State::Held, 7, 7))),
         ("take with no content", files(&[]), |f| locks::take(f, 1, "a"), Some((1, State::Held, 0, 0))),
         ("take-over", held7(), |f| locks::take_over(f, 1, "a", Some(h(9))), Some((4, State::Held, 9, 9))),
-        ("save of a held piece", mine5(), |f| _ = save(f), Some((2, State::Held, 6, 5))),
-        ("save of a piece not held", files(&[]), |f| _ = save(f), Some((1, State::Free, 6, 0))),
-        ("the same while another holds it", held7(), |f| _ = save(f), None),
+        ("save of a held piece", mine5(), save, Some((2, State::Held, 6, 5))),
+        ("save of a piece not held", free7(), save, Some((4, State::Free, 6, 7))),
+        ("the same while another holds it", held7(), save, None),
         ("free after that", mine5(), |f| _ = locks::free(f.get_mut(&1).unwrap(), |_| true), Some((2, State::Free, 5, 5))),
-        ("two saves of equal bytes", files(&[]), |f| assert!(save(f) && !save(f)), Some((1, State::Free, 6, 0))),
+        ("two saves of equal bytes", files(&[]), |f| { save(f); let once = f.clone(); save(f); assert_eq!(*f, once) }, Some((1, State::Free, 6, 0))),
     ];
     for (name, mut files, act, expected) in rows {
         act(&mut files);
@@ -165,6 +165,35 @@ fn takes_and_saves_move_the_content_of_my_entry_as_the_rules_say() {
             (e.generation, e.state, n(e.content), n(e.from))
         });
         assert_eq!(got, expected, "{name}");
+    }
+}
+
+#[test]
+fn my_memory_beats_an_older_copy_of_my_file_at_the_same_generation_too() {
+    // (case, my memory, the copy on disk, the entry that is written: generation, held, content)
+    let memory = with_content(files(&[(1, &[("a", 2, false)])]), 1, 6, None);
+    let copy = |generation, held, content| {
+        with_content(files(&[(1, &[("a", generation, held)])]), 1, content, None)
+    };
+    let rows = [
+        ("an older generation", copy(1, true, 5), (2, false, 6)),
+        (
+            "the same one, old content",
+            copy(2, false, 5),
+            (2, false, 6),
+        ),
+        (
+            "the same one, held before I gave it back",
+            copy(2, true, 5),
+            (2, false, 6),
+        ),
+        ("a higher one is not mine", copy(3, true, 5), (3, true, 5)),
+    ];
+    for (name, mut files, (generation, held, content)) in rows {
+        locks::keep_memory(&mut files, 1, &memory[&1]);
+        let entry = &files[&1].pieces["a"];
+        let got = (entry.generation, entry.state == State::Held, entry.content);
+        assert_eq!(got, (generation, held, Some(h(content))), "{name}");
     }
 }
 
