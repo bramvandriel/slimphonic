@@ -341,7 +341,7 @@ mod tests {
             g.selected = 2;
             let row = &mut g.slots[2].rows[1];
             row.note_length = 3;
-            row.offset_pct = -25;
+            row.offset_pct = 25;
             row.velocity = 90;
             row.steps[0] = 127;
             row.pitch[0] = 5;

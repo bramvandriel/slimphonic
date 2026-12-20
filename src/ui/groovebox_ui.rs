@@ -888,15 +888,7 @@ fn draw_row(
                 i32::from(current.note_length),
             ),
             (
-                knob(
-                    "off",
-                    -100,
-                    100,
-                    0,
-                    "%",
-                    texts::text("step_row.offset"),
-                    false,
-                ),
+                knob("off", 0, 100, 0, "%", texts::text("step_row.offset"), false),
                 i32::from(current.offset_pct),
             ),
             (

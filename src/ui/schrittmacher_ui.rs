@@ -472,7 +472,7 @@ fn draw_row(
         {
             ed.change_row(i, edge, |r| r.velocity = value as u8);
         }
-        let off = knob("off", -100, 100, 0, "%", texts::text("step_row.offset"));
+        let off = knob("off", 0, 100, 0, "%", texts::text("step_row.offset"));
         if let Some((value, edge)) =
             labelled_knob(ui, &off, "Off", &metrics.offset, i32::from(row.offset_pct))
         {

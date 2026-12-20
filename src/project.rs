@@ -290,7 +290,7 @@ fn groove_row_from_data(
             &field("note length"),
             warnings,
         ) as u8,
-        offset_pct: clamp_groove(d.offset_pct, -100, 100, &field("offset"), warnings) as i8,
+        offset_pct: clamp_groove(d.offset_pct, 0, 100, &field("offset"), warnings) as i8,
         velocity: clamp_groove(i32::from(d.velocity), 1, 127, &field("velocity"), warnings) as u8,
         pitch: step_lane(
             &d.pitch,
@@ -1924,7 +1924,7 @@ fn row_from_data(d: SchrittmacherRowData, number: usize, warnings: &mut LoadWarn
         rate,
         length: clamp_warn(d.length as i32, 1, STEPS as i32, &what("length"), warnings) as u8,
         velocity: clamp_warn(d.velocity as i32, 1, 127, &what("velocity"), warnings) as u8,
-        offset_pct: clamp_warn(d.offset_pct, -100, 100, &what("offset"), warnings) as i8,
+        offset_pct: clamp_warn(d.offset_pct, 0, 100, &what("offset"), warnings) as i8,
         pitch: step_lane(
             &d.pitch,
             &steps,

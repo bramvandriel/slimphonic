@@ -574,7 +574,7 @@ mod save_and_load {
             s.mode = Mode::Gate;
             s.rows[2].rate = schrittmacher::Rate::N8T;
             s.rows[2].length = 5;
-            s.rows[2].offset_pct = -30;
+            s.rows[2].offset_pct = 30;
             s.rows[2].steps[1] = 127;
             s.rows[3].velocity = 70;
         });
@@ -715,8 +715,10 @@ mod save_and_load {
         bad.length = 0;
         bad.velocity = 255;
         bad.offset_pct = 500;
-        let mut rows = vec![bad];
-        rows.extend((1..8).map(|_| row("................")));
+        let mut early = row("................");
+        early.offset_pct = -20;
+        let mut rows = vec![bad, early];
+        rows.extend((2..8).map(|_| row("................")));
         let d = data(rows);
         let (s, message) = load(d);
         let r = &s.rows[0];
@@ -724,7 +726,14 @@ mod save_and_load {
             (r.note, r.length, r.velocity, r.offset_pct),
             (119, 1, 127, 100)
         );
-        for expected in ["note 200", "length 0", "velocity 255", "offset 500"] {
+        assert_eq!(s.rows[1].offset_pct, 0, "an offset is never early");
+        for expected in [
+            "note 200",
+            "length 0",
+            "velocity 255",
+            "offset 500",
+            "offset -20",
+        ] {
             assert!(message.contains(expected), "{expected} not in {message}");
         }
     }

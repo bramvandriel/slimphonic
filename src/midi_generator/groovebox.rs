@@ -31,8 +31,7 @@ const SIXTEENTH_TICKS: u32 = TICKS_PER_BEAT / 4;
 pub(crate) struct GrooveRow {
     /// In steps of the row's own duration, at least 1. A Run pad writes half a step instead.
     pub(crate) note_length: u8,
-    /// A share of one step, -100..=100; a negative offset on step 1 lands at the end of the
-    /// row's cycle (the Schrittmacher's rule).
+    /// A share of one step, 0..=100, always later.
     pub(crate) offset_pct: i8,
     /// The row's velocity: a step at the normal level plays at it, every other level in
     /// proportion (`steps::played_velocity`).
@@ -219,15 +218,15 @@ impl Groovebox {
 }
 
 /// One row's notes as (start, length, step index) in ticks: step k lands at k sixteenths
-/// plus the offset (a negative offset on step 1 wraps to the pattern's end), and every note
-/// ends at the next one of its row or at `span`, whichever is first.
+/// plus the offset (a full offset puts the last step at the pattern's end, which wraps to
+/// its start), and every note ends at the next one of its row or at `span`, whichever is first.
 fn row_notes(row: &GrooveRow, length: usize, span: u32, run: bool) -> Vec<(u32, u32, usize)> {
     let step = SIXTEENTH_TICKS;
-    let offset = i64::from(row.offset_pct.clamp(-100, 100)) * i64::from(step) / 100;
+    let offset = u32::from(row.offset_pct.clamp(0, 100) as u8) * step / 100;
     let mut starts: Vec<(u32, usize)> = (0..length)
         .filter(|&k| row.steps[k] > 0)
         .map(|k| {
-            let at = (k as i64 * i64::from(step) + offset).rem_euclid(i64::from(span)) as u32;
+            let at = (k as u32 * step + offset) % span;
             (at, k)
         })
         .collect();
@@ -437,13 +436,11 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_offset_on_step_one_lands_at_the_end_of_the_rows_cycle() {
+    fn an_offset_pushes_the_row_later_by_a_share_of_a_step() {
         let mut g = gb(16, 1);
         let row = &mut g.pattern_mut().rows[0];
         row.steps[0] = 100;
-        row.offset_pct = -50;
-        assert_eq!(ticks(&g, &WALK), [(36, 93, 3, 100)]);
-        g.pattern_mut().rows[0].offset_pct = 50;
+        row.offset_pct = 50;
         assert_eq!(ticks(&g, &WALK), [(36, 3, 6, 100)]);
     }
 

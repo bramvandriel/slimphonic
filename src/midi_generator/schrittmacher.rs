@@ -97,7 +97,7 @@ pub(crate) struct Row {
     /// The row's velocity: a step at the normal level plays at it, every other level in
     /// proportion (`steps::played_velocity`).
     pub velocity: u8,
-    /// -100..=100 percent of one step.
+    /// 0..=100 percent of one step, always later.
     pub offset_pct: i8,
     /// Each step's level, 0 = off (`steps::NORMAL_LEVEL`, `steps::ACCENT_LEVEL`).
     pub steps: [u8; STEPS],
@@ -137,12 +137,13 @@ impl Row {
     fn render_tile(&self, mode: Mode, ts: TimeSignature) -> Vec<TickNote> {
         let rt = self.rate.ticks(ts);
         let cycle = self.row_cycle(ts);
-        let offset = self.offset_pct.clamp(-100, 100) as i64 * rt as i64 / 100;
+        let offset = self.offset_pct.clamp(0, 100) as u32 * rt / 100;
         // (landing tick, velocity, note, pan) of each on-step; an offset can reorder them.
         let mut landings: Vec<(u32, u8, u8, i8)> = (0..self.steps_in_use())
             .filter(|&i| self.steps[i] > 0)
             .map(|i| {
-                let at = (i as i64 * rt as i64 + offset).rem_euclid(cycle as i64) as u32;
+                // A full offset puts the last step at the cycle's end, which wraps to its start.
+                let at = (i as u32 * rt + offset) % cycle;
                 (
                     at,
                     steps::played_velocity(self.steps[i], self.velocity),
@@ -488,23 +489,6 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_offset_wraps_step_zero_to_the_end_and_stays_sorted() {
-        let mut r = row(40, Rate::N4, 4, &[0, 1]);
-        r.offset_pct = -50;
-        let (n, _) = tuples(&sw(vec![r], Mode::Pulse), 4);
-        // Step 0 lands at -12 -> 84; step 1 at 12.
-        assert_eq!(n, vec![(40, 12, 12, 100), (40, 84, 12, 100)]);
-    }
-
-    #[test]
-    fn a_full_negative_offset_moves_every_step_one_back() {
-        let mut r = row(40, Rate::N4, 4, &[0, 2]);
-        r.offset_pct = -100;
-        let (n, _) = tuples(&sw(vec![r], Mode::Pulse), 4);
-        assert_eq!(n, vec![(40, 24, 12, 100), (40, 72, 12, 100)]);
-    }
-
-    #[test]
     fn a_full_positive_offset_moves_every_step_one_on() {
         let mut r = row(40, Rate::N4, 4, &[3]);
         r.offset_pct = 100;
@@ -514,11 +498,11 @@ mod tests {
 
     #[test]
     fn a_note_pushed_to_the_tile_end_is_cut_there() {
-        let mut r = row(40, Rate::N4, 4, &[0]);
-        r.offset_pct = -10; // lands 2 ticks before the end (trunc of -2.4)
+        let mut r = row(40, Rate::N4, 4, &[3]);
+        r.offset_pct = 90; // 72 + 21 = 93: 3 ticks before the end
         let (n, cycle) = tuples(&sw(vec![r], Mode::Gate), 4);
         assert_eq!(cycle, 96);
-        assert_eq!(n, vec![(40, 94, 2, 100)]);
+        assert_eq!(n, vec![(40, 93, 3, 100)]);
     }
 
     #[test]

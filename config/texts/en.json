@@ -659,7 +659,7 @@
   },
   "step_row": {
     "velocity": "The row's level: every step scales with it. Drag a step to set its own.",
-    "offset": "Pushes the whole row early or late, by a share of one step.",
+    "offset": "Pushes the whole row late, by a share of one step.",
     "fill": "Light every n-th step from the first; the rest go off"
   },
   "note_selector": {
