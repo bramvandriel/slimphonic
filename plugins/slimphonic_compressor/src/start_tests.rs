@@ -176,3 +176,47 @@ fn the_fast_start_runs_only_after_a_reset_or_a_second_of_silence() {
         assert!(runs || third > 6.0, "{note}");
     }
 }
+
+/// A pause of dither, under the host's own quiet line, counts as the silence it is: a held
+/// tone after it starts no louder than settled.
+#[test]
+fn a_pause_of_dither_arms_the_fast_start_too() {
+    // A first tone, so the start from Play is over before the pause.
+    let mut x = sine(0.9, 220.0, 0.5);
+    x.extend(pink_noise(1e-7, 1.5));
+    x.extend(sine(0.9, 220.0, 1.0));
+    let p = plugin(&[(PARAM_THRESHOLD, -30.0), (PARAM_AMOUNT, 100.0)]);
+    let out = render(&p, &x);
+    let onset = latency(&p) + 2 * SR;
+    let (first, settled) = (
+        window_peaks(&out, onset, 1)[0],
+        window_peaks(&out, onset + SR / 2, 1)[0],
+    );
+    assert!(first - settled <= 1.5, "{first} against {settled}");
+}
+
+/// A key that stays silent for a second re-arms the fast start but leaves the gain the
+/// playing main signal has built where it is: no step in the reduction.
+#[test]
+fn a_silent_sidechain_key_leaves_the_reduction_where_it_is() {
+    let (_, mut state) = direct(&[
+        (PARAM_SIDECHAIN, 1.0),
+        (PARAM_THRESHOLD, -30.0),
+        (PARAM_AMOUNT, 100.0),
+    ]);
+    let main = sine(0.9, 220.0, 3.0);
+    let mut key = sine(0.9, 220.0, 0.5);
+    key.resize(main.len(), 0.0);
+    let reduction: Vec<f32> = main
+        .iter()
+        .zip(&key)
+        .map(|(&m, &k)| state.frame((m, m), (k, k)).gain_reduction_db)
+        .collect();
+    // The key went silent at 0.5 s; a second later the fast start is armed again.
+    let around = &reduction[SR * 3 / 2 - 10 * MS..][..60 * MS];
+    let step = around
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(step < 0.01, "{step}");
+}

@@ -492,7 +492,7 @@ extract, don't reimplement":
   `takes_raw_input` (the knob's right-click does). The cover's id is the
   scope's `unique_id`: `ui.id()` is the same for sibling scopes, and two
   covers sharing it clash and let clicks through. Inactive today: the
-  Compressor's Sidechain pane without a source, the EQ's Gain knob for a
+  EQ's Gain knob for a
   band type without gain, the Drum Kit's next-choke-group square
   until it can start a group, and the Luthier's unplaced string pills,
   its "-"/"+" at the fewest/most, a greyed pane's per-string rows and

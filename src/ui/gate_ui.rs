@@ -358,6 +358,14 @@ mod layout_tests {
     }
 
     fn run_panel(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> egui::FullOutput {
+        run_panel_with(ctx, slot, Vec::new())
+    }
+
+    fn run_panel_with(
+        ctx: &egui::Context,
+        slot: &Arc<effects::EffectSlot>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         crate::headless_frame::run_frame(
             ctx,
             egui::RawInput {
@@ -365,6 +373,7 @@ mod layout_tests {
                     egui::Pos2::ZERO,
                     egui::vec2(3000.0, 2000.0),
                 )),
+                events,
                 ..Default::default()
             },
             |ui| {
@@ -552,14 +561,31 @@ mod layout_tests {
     #[test]
     fn the_sidechain_pane_is_active_without_a_source_and_its_hover_says_what_it_filters() {
         let ctx = crate::fonts::context();
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
         for with_source in [false, true] {
-            let out = run_panel(&ctx, &slot(with_source));
+            // One slot throughout: its address salts the widget ids the hover needs to keep.
+            let slot = slot(with_source);
+            let out = run_panel(&ctx, &slot);
             assert_eq!(
                 sidechain_title_colour(&out),
                 crate::theme::palette().selection_stroke
             );
-            let hover = sidechain_hover(SIDECHAIN_ROWS[0].2, with_source);
-            assert_eq!(hover.contains("own signal"), !with_source, "{hover}");
+            // Hover the Low cut label: the tooltip names the own signal only without a source.
+            let at = find_text(&out.shapes, SIDECHAIN_ROWS[0].1)
+                .unwrap()
+                .center();
+            let mut tip = false;
+            for _ in 0..3 {
+                let out = run_panel_with(&ctx, &slot, vec![egui::Event::PointerMoved(at)]);
+                for s in &out.shapes {
+                    walk(&s.shape, &mut |shape| {
+                        if let egui::Shape::Text(t) = shape {
+                            tip |= t.galley.text().contains("own signal");
+                        }
+                    });
+                }
+            }
+            assert_eq!(tip, !with_source, "source {with_source}");
         }
         let size = |with_source| probe_frame(|ui| draw_panel(ui, &slot(with_source)));
         assert_eq!(size(false), size(true));

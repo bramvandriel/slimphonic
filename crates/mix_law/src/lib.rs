@@ -1,6 +1,6 @@
 //! One shared dry/wet mixing law, so the effects whose wet signal differs in timbre
-//! use the same Mix curve (the Compressor and Gate crossfade linearly on purpose: their
-//! wet is the dry itself, gained, so it is coherent with it). A linear `(1 - mix, mix)`
+//! use the same Mix curve (the Compressor, Gate and Transient Shaper crossfade linearly on
+//! purpose: their wet is the dry itself, gained, so it is coherent with it). A linear `(1 - mix, mix)`
 //! crossfade drops both signals to half at 50%, so a timbrally different wet signal reads as quieter
 //! through the middle. This "spillover" blend keeps dry at full gain
 //! while wet ramps up over 0..50%, meets at `(1.0, 1.0)` at the center,
