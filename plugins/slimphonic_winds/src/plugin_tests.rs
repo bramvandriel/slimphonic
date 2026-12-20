@@ -132,6 +132,66 @@ fn the_wheel_live_and_from_a_clip_lane_agree_within_one_block() {
     }
 }
 
+/// Rising zero crossings of `x`: its frequency, in cycles per window.
+fn cycles(x: &[f32]) -> f64 {
+    x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f64
+}
+
+/// Every way a note can be ended from outside falls away in about 80 ms and leaves silence; the
+/// sustain pedal is not one of them (the winds have none: the release ends it as with no pedal).
+#[test]
+fn panic_and_choke_end_a_note_with_the_fall_and_the_sustain_pedal_holds_nothing() {
+    let note = TimedEvent::On(0, 60, 0.8);
+    let sounding = play_blocks(&new_winds(), &[note], 12_000, 256);
+    let ended_by = |event: TimedEvent| play_blocks(&new_winds(), &[note, event], 12_000, 256);
+    assert!(rms(&sounding.0[11_000..]) > 0.01);
+    for event in [
+        cc(4800, 123, 0),
+        cc(4800, 120, 0),
+        TimedEvent::Choke(4800, 60),
+    ] {
+        let out = ended_by(event);
+        assert_eq!(out.0[..4800], sounding.0[..4800]);
+        assert!(
+            rms(&out.0[4800..5000]) > 0.01,
+            "the fall starts from the note"
+        );
+        assert!(
+            out.0[9000..].iter().all(|&s| s.abs() < 1e-4),
+            "silent after the fall"
+        );
+    }
+    let released = ended_by(TimedEvent::Off(4800, 60));
+    assert!(rms(&released.0[9000..]) < 1e-4);
+    let pedal = play_blocks(
+        &new_winds(),
+        &[cc(0, 64, 127), note, TimedEvent::Off(4800, 60)],
+        12_000,
+        256,
+    );
+    assert_eq!(pedal, released);
+}
+
+/// The bend of +-2 semitones moves the pitch by that much (a pure sine in the test set).
+#[test]
+fn pitch_bend_moves_the_pitch_by_two_semitones_at_its_ends() {
+    let heard = |lsb: u8, msb: u8| {
+        let events = [
+            TimedEvent::On(0, 60, 0.8),
+            TimedEvent::Midi(0, 0xE0, lsb, msb),
+        ];
+        cycles(&play_blocks(&new_winds(), &events, 24_000, 256).0[12_000..])
+    };
+    let centre = heard(0, 64);
+    for (lsb, msb, semitones) in [(127, 127, 2.0f64), (0, 0, -2.0)] {
+        let ratio = heard(lsb, msb) / centre;
+        assert!(
+            (ratio - 2f64.powf(semitones / 12.0)).abs() < 0.01,
+            "{semitones}: {ratio}"
+        );
+    }
+}
+
 /// An export renders in other blocks than the song was played in: the same audio.
 #[test]
 fn an_export_equals_what_was_played() {
