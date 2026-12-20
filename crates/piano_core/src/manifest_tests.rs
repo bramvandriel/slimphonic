@@ -390,12 +390,17 @@ fn a_non_finite_balance_number_is_refused_on_write() {
 
 #[test]
 fn the_kind_of_a_set_is_written_and_read_back_in_words() {
-    let mut electric = manifest();
-    electric.kind = SetKind::Electric;
-    let json = serde_json::to_value(&electric).unwrap();
-    assert_eq!(json["kind"], "electric");
-    let back = Manifest::parse(&json.to_string(), "test/manifest.json").unwrap();
-    assert_eq!(back.kind, SetKind::Electric);
+    for (kind, word) in [
+        (SetKind::Electric, "electric"),
+        (SetKind::Harpsichord, "harpsichord"),
+    ] {
+        let mut m = manifest();
+        m.kind = kind;
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(json["kind"], word);
+        let back = Manifest::parse(&json.to_string(), "test/manifest.json").unwrap();
+        assert_eq!(back.kind, kind);
+    }
 }
 
 #[test]
@@ -406,5 +411,5 @@ fn a_missing_or_unknown_kind_fails_naming_the_field() {
         },
         "kind",
     );
-    fails_naming(|v| v["kind"] = "harpsichord".into(), "kind");
+    fails_naming(|v| v["kind"] = "clavichord".into(), "kind");
 }

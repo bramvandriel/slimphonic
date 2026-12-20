@@ -154,6 +154,7 @@ struct Note {
     /// The main voice's pace through its file (frames per output frame), for the unison's cap.
     step: f64,
     velocity: f64,
+    touch: f64,
     soft_gain: f32,
     frame: usize,
     strike: Strike,
@@ -165,6 +166,9 @@ pub const RESTRIKE_FADE_SECS: f64 = 0.03;
 const NOTES_PER_KEY: usize = 2;
 /// The pedal counts as down from here, for the notes-per-key rule.
 const PEDAL_DOWN: f32 = 0.5;
+
+/// The velocity a set with a fixed level (`SetKind::fixed_level`) plays every note at.
+const FIXED_VELOCITY: f64 = 100.0;
 
 /// Width's default: the recording's own stereo image (side x 1).
 pub const DEFAULT_WIDTH: f64 = 1.0;
@@ -180,6 +184,7 @@ pub const MAX_TUNE_CENTS: f64 = 50.0;
 
 impl Engine {
     pub fn new(set: Arc<SoundSet>, caps: Caps, sample_rate: f64) -> Self {
+        let kind = set.kind;
         let polyphony = caps.polyphony.clamp(1, MAX_POLYPHONY);
         let pairs = MAX_BLEND_PAIRS.min(polyphony);
         let keys = keymap::plan(&set, sample_rate);
@@ -209,7 +214,7 @@ impl Engine {
             polyphony,
             fade_frames: (resampling::STEAL_FADE_SECS as f64 * sample_rate).round() as usize,
             restrike_fade_frames: (RESTRIKE_FADE_SECS * sample_rate).round() as usize,
-            dampers: std::array::from_fn(|k| damper::damper_rate(k as u8, sample_rate)),
+            dampers: std::array::from_fn(|k| damper::damper_rate(kind, k as u8, sample_rate)),
             pedal: 0.0,
             pedal_ahead: 0.0,
             soft: 0.0,
@@ -441,7 +446,17 @@ impl Engine {
             noise.key_down(key);
         }
         debug_assert_eq!(self.tally, Tally::recount(&self.voices));
-        let soft = f64::from(self.soft);
+        let kind = self.set.kind;
+        let soft = if kind.soft_pedal() {
+            f64::from(self.soft)
+        } else {
+            0.0
+        };
+        let (velocity, touch) = if kind.fixed_level() {
+            (FIXED_VELOCITY, touch::TOUCH_DEFAULT)
+        } else {
+            (velocity, self.touch)
+        };
         self.make_room_on_key(key, frame);
         if self.tally.notes >= self.polyphony {
             self.steal(frame);
@@ -453,6 +468,10 @@ impl Engine {
             self.tone,
         );
         let mut morph = morph::plan(x, &self.set.roots[plan.root].gaps);
+        // One layer has no brighter or softer take to move to: Tone tilts the note instead.
+        if self.centres.len() == 1 {
+            morph.near.tilt_db += self.tone * morph::TILT_DB;
+        }
         morph.near.tilt_db += resonance::SOFT_TILT_DB * soft;
         if let Some(far) = &mut morph.far {
             far.tilt_db += resonance::SOFT_TILT_DB * soft;
@@ -505,6 +524,7 @@ impl Engine {
             decay,
             step: self.step(&plan),
             velocity,
+            touch,
             soft_gain,
             frame,
             strike,
@@ -532,7 +552,7 @@ impl Engine {
     /// Whether a note that starts now gets a unison voice: the switch is on and Width asks for
     /// some.
     fn wants_unison(&self) -> bool {
-        self.unison_on && width::unison_amount(self.width.target()) > 0.0
+        self.unison_on && self.set.kind.unison() && width::unison_amount(self.width.target()) > 0.0
     }
 
     /// The note's unison voice, its nearest layer alone, after fading the oldest unison voice
@@ -617,7 +637,7 @@ impl Engine {
         voice.key = key;
         voice.root = plan.root;
         voice.layer = part.layer;
-        voice.gain = touch::level(note.velocity, self.touch)
+        voice.gain = touch::level(note.velocity, note.touch)
             * note.soft_gain
             * sample.gain
             * sample.level_keep(part.tilt_db)
@@ -654,7 +674,7 @@ impl Engine {
                 width::key_position(key)
             },
             damper: self.dampers[usize::from(key)],
-            damper_strength: damper::damper_strength(key),
+            damper_strength: damper::damper_strength(self.set.kind, key),
             pedal: self.pedal,
             tilt: (db_to_gain_f64(part.tilt_db) - 1.0) as f32,
             high_pass: self.high_pass,

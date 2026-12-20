@@ -160,6 +160,30 @@ pub struct Noises {
 pub enum SetKind {
     Grand,
     Electric,
+    /// A plucked sound: no dynamics, no soft pedal, no unison, quick dampers (`damper.rs`).
+    Harpsichord,
+}
+
+impl SetKind {
+    /// Every note plays as at velocity 100 and Touch 0.5; neither is read.
+    pub(crate) fn fixed_level(self) -> bool {
+        self == Self::Harpsichord
+    }
+
+    /// Whether the soft pedal changes a note.
+    pub(crate) fn soft_pedal(self) -> bool {
+        self != Self::Harpsichord
+    }
+
+    /// Whether a release sound's level follows the release velocity.
+    pub(crate) fn release_by_velocity(self) -> bool {
+        self != Self::Harpsichord
+    }
+
+    /// Whether Width may add unison voices.
+    pub(crate) fn unison(self) -> bool {
+        self != Self::Harpsichord
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -54,6 +54,8 @@ mod frame_queue_tests;
 #[cfg(test)]
 mod golden_tests;
 #[cfg(test)]
+mod harpsichord_tests;
+#[cfg(test)]
 mod keymap_tests;
 #[cfg(test)]
 mod manifest_tests;

@@ -10,6 +10,7 @@
 
 use crate::frame_queue::{FrameQueue, Overflow};
 use crate::grid::GRID;
+use crate::manifest::SetKind;
 
 /// The T60 of the lowest damped key (A0) and of the highest (F6), in seconds; between them it
 /// moves geometrically with the key, above F6 there is no damper (F6's acts at half strength,
@@ -27,20 +28,36 @@ const SLOWEST_NATURAL_T60_S: f64 = 60.0;
 /// Nepers over 60 dB (a factor of 1000).
 const NEPERS_60_DB: f64 = 6.907_755_278_982_137;
 
-/// The damper's T60 for `key`, `None` above the highest damped key.
-pub(crate) fn damper_t60(key: u8) -> Option<f64> {
-    (key <= HIGHEST_DAMPED_KEY).then(|| {
+/// A harpsichord's dampers (quick, so they do not cover the release sound): F1 to F6, the end
+/// values beyond, on every key.
+const HARPSICHORD_LOWEST_KEY: u8 = 29;
+const HARPSICHORD_T60_LOWEST_S: f64 = 0.5;
+const HARPSICHORD_T60_HIGHEST_S: f64 = 0.13;
+
+/// The damper's T60 for `key`, `None` where `kind` has no damper (a grand above F6).
+pub(crate) fn damper_t60(kind: SetKind, key: u8) -> Option<f64> {
+    let (lowest_key, slowest, fastest) = match kind {
+        SetKind::Harpsichord => (
+            HARPSICHORD_LOWEST_KEY,
+            HARPSICHORD_T60_LOWEST_S,
+            HARPSICHORD_T60_HIGHEST_S,
+        ),
+        _ => (LOWEST_KEY, T60_LOWEST_S, T60_HIGHEST_S),
+    };
+    (damper_strength(kind, key) > 0.0).then(|| {
         let t =
-            (f64::from(key) - f64::from(LOWEST_KEY)) / f64::from(HIGHEST_DAMPED_KEY - LOWEST_KEY);
-        T60_LOWEST_S * (T60_HIGHEST_S / T60_LOWEST_S).powf(t.clamp(0.0, 1.0))
+            (f64::from(key) - f64::from(lowest_key)) / f64::from(HIGHEST_DAMPED_KEY - lowest_key);
+        slowest * (fastest / slowest).powf(t.clamp(0.0, 1.0))
     })
 }
 
 /// How much of the damper acts on `key`: 1 up to E6, 0.5 on F6, 0 above. The source instrument
 /// (a Yamaha C5) has full dampers up to E6, a half damper on F6 and none from F#6 up. A half
 /// damper falls at the geometric mean of the damped and the natural T60, as a half pedal does.
-pub(crate) fn damper_strength(key: u8) -> f64 {
+/// A harpsichord has a full damper on every key.
+pub(crate) fn damper_strength(kind: SetKind, key: u8) -> f64 {
     match key {
+        _ if kind == SetKind::Harpsichord => 1.0,
         ..HIGHEST_DAMPED_KEY => 1.0,
         HIGHEST_DAMPED_KEY => HALF_DAMPER,
         _ => 0.0,
@@ -48,8 +65,8 @@ pub(crate) fn damper_strength(key: u8) -> f64 {
 }
 
 /// The damper's fall for `key` in nepers per frame at `host_rate`; 0 where there is none.
-pub(crate) fn damper_rate(key: u8, host_rate: f64) -> f64 {
-    damper_t60(key).map_or(0.0, |t60| NEPERS_60_DB / (t60 * host_rate))
+pub(crate) fn damper_rate(kind: SetKind, key: u8, host_rate: f64) -> f64 {
+    damper_t60(kind, key).map_or(0.0, |t60| NEPERS_60_DB / (t60 * host_rate))
 }
 
 /// A voice's release factor.

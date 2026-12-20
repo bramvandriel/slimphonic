@@ -1,10 +1,19 @@
-use crate::damper::{damper_strength, damper_t60, PedalLane};
-use crate::manifest::Decay;
+use crate::damper::PedalLane;
+use crate::manifest::{Decay, SetKind};
 use crate::test_support::{render, ToneSet, STEADY};
 use crate::{Caps, Engine};
 
 const RATE: u32 = 48_000;
 const KEY: u8 = 40;
+
+/// The grand's dampers, which most of these tests are about.
+fn damper_t60(key: u8) -> Option<f64> {
+    crate::damper::damper_t60(SetKind::Grand, key)
+}
+
+fn damper_strength(key: u8) -> f64 {
+    crate::damper::damper_strength(SetKind::Grand, key)
+}
 
 fn tones() -> ToneSet {
     let mut t = ToneSet::new(RATE, 1, 4, 2);

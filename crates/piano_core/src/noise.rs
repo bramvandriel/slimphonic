@@ -22,6 +22,8 @@ use std::sync::Arc;
 
 /// Noise voices sounding at once; the next one fades the oldest.
 pub const MAX_VOICES: usize = 16;
+/// The release velocity of a sound that ignores it: full level.
+const FULL_RELEASE_VELOCITY: f64 = 127.0;
 /// The fade of a noise a newer one displaces.
 pub const FADE_SECS: f64 = 0.02;
 /// MIDI's "not sensed" release velocity, which a note-off of 0 stands for.
@@ -169,9 +171,15 @@ impl NoiseBank {
     /// with a damper and no pedal under it makes its release noise. Calls come in frame order.
     pub(crate) fn key_up(&mut self, key: u8, velocity: f64, frame: u64, pedal: f32, width: f32) {
         let was_held = std::mem::replace(&mut self.held[usize::from(key)], false);
-        if !was_held || damper_strength(key) == 0.0 || pedal >= 0.5 || self.mechanics == 0.0 {
+        let kind = self.set.kind;
+        if !was_held || damper_strength(kind, key) == 0.0 || pedal >= 0.5 || self.mechanics == 0.0 {
             return;
         }
+        let velocity = if kind.release_by_velocity() {
+            velocity
+        } else {
+            FULL_RELEASE_VELOCITY
+        };
         let Some(sample) = self.release_of[usize::from(key)] else {
             return;
         };

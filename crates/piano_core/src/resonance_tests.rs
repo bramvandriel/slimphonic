@@ -469,14 +469,20 @@ fn the_feed_follows_the_square_of_the_level_so_the_top_is_ten_db_over_the_old_to
 
 #[test]
 fn the_string_of_f6_is_half_free_and_those_below_it_damped_and_above_it_free() {
-    assert_eq!(string_damping(88, false, 0.0), 1.0);
-    assert_eq!(string_damping(89, false, 0.0), 0.5);
-    assert_eq!(string_damping(90, false, 0.0), 0.0);
+    let damping = |key, free, pedal| string_damping(crate::SetKind::Grand, key, free, pedal);
+    assert_eq!(damping(88, false, 0.0), 1.0);
+    assert_eq!(damping(89, false, 0.0), 0.5);
+    assert_eq!(damping(90, false, 0.0), 0.0);
     // The pedal lifts a part-strength damper in proportion; a held or caught key is free.
-    assert_eq!(string_damping(89, false, 0.5), 0.25);
-    assert_eq!(string_damping(89, false, 1.0), 0.0);
-    assert_eq!(string_damping(40, false, 0.5), 0.5);
-    assert_eq!(string_damping(89, true, 0.0), 0.0);
+    assert_eq!(damping(89, false, 0.5), 0.25);
+    assert_eq!(damping(89, false, 1.0), 0.0);
+    assert_eq!(damping(40, false, 0.5), 0.5);
+    assert_eq!(damping(89, true, 0.0), 0.0);
+    // A harpsichord's string is fully damped on every key.
+    assert_eq!(
+        string_damping(crate::SetKind::Harpsichord, 100, false, 0.0),
+        1.0
+    );
 }
 
 /// The largest jump between neighbouring frames of the left channel.

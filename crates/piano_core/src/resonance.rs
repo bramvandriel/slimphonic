@@ -10,6 +10,7 @@ use crate::damper::{damper_strength, PedalLane, LOWEST_KEY};
 use crate::frame_queue::{FrameQueue, Overflow};
 use crate::grid::GRID_LEN;
 use crate::keymap;
+use crate::manifest::SetKind;
 use crate::set::SoundSet;
 use crate::voice::Voice;
 use string_resonance::{Bank, KEYS};
@@ -52,6 +53,7 @@ struct KeyEvent {
 
 pub struct Resonance {
     bank: Bank,
+    kind: SetKind,
     /// Resonance, 0..1; 0 never feeds the bank.
     level: f32,
     held: [bool; 128],
@@ -66,11 +68,11 @@ pub struct Resonance {
 
 /// How damped the string of `key` is (0 free, 1 fully damped): free while the key is held or
 /// caught, else the key's damper strength, less what the pedal lifts.
-pub(crate) fn string_damping(key: u8, free: bool, pedal: f32) -> f32 {
+pub(crate) fn string_damping(kind: SetKind, key: u8, free: bool, pedal: f32) -> f32 {
     if free {
         0.0
     } else {
-        damper_strength(key) as f32 * (1.0 - pedal.clamp(0.0, 1.0))
+        damper_strength(kind, key) as f32 * (1.0 - pedal.clamp(0.0, 1.0))
     }
 }
 
@@ -78,6 +80,7 @@ impl Resonance {
     pub(crate) fn new(set: &SoundSet, sample_rate: f64) -> Self {
         Self {
             bank: Bank::new(sample_rate as f32, &tuning(set, 0.0)),
+            kind: set.kind,
             level: 0.0,
             held: [false; 128],
             caught: [false; 128],
@@ -207,7 +210,7 @@ impl Resonance {
             let key = usize::from(LOWEST_KEY) + k;
             let free = self.held[key] || self.caught[key];
             self.bank
-                .set_damped(k, string_damping(key as u8, free, pedal));
+                .set_damped(k, string_damping(self.kind, key as u8, free, pedal));
             self.bank.set_skip(k, self.sounding[key]);
         }
     }

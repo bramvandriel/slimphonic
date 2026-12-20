@@ -168,6 +168,8 @@ pub struct ToneSet {
     pub layer_amps: Vec<f32>,
     /// One pitch for every root; `None` is each root's equal-tempered pitch plus its `cents`.
     pub hz: Option<f32>,
+    /// A second tone of the same level in every file, to give the note a spectrum to tilt.
+    pub also_hz: Option<f32>,
     /// Each root's own deviation from equal temperament; missing ones are 0.
     pub cents: Vec<f32>,
     pub secs: f32,
@@ -260,6 +262,7 @@ impl ToneSet {
             amp: 0.25,
             layer_amps: Vec::new(),
             hz: None,
+            also_hz: None,
             cents: Vec::new(),
             secs: 0.5,
             looped: true,
@@ -286,13 +289,16 @@ impl ToneSet {
                 (0..self.layers)
                     .map(|l| SampleSpec {
                         file: TONE_FILES[r][l],
-                        audio: tone(
-                            frames,
-                            self.channels as usize,
-                            self.rate,
-                            hz,
-                            self.amp * self.layer_amps.get(l).copied().unwrap_or(1.0),
-                        ),
+                        audio: {
+                            let amp = self.amp * self.layer_amps.get(l).copied().unwrap_or(1.0);
+                            let (frames, ch) = (frames, self.channels as usize);
+                            let mut audio = tone(frames, ch, self.rate, hz, amp);
+                            if let Some(also) = self.also_hz {
+                                let more = tone(frames, ch, self.rate, also, amp);
+                                audio.iter_mut().zip(more).for_each(|(a, m)| *a += m);
+                            }
+                            audio
+                        },
                         loop_points: self.looped.then_some(LoopPoints {
                             start: loop_start,
                             end: frames as u64,

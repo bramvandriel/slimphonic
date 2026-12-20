@@ -363,7 +363,12 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   (the FFT), so the Sampler runs it at load only in Slicer mode slicing by Onsets.
 - `piano_core` — the Slim Piano's engine, in modules: `manifest` (every field
   validated on read, the error names field and file; the set's `kind` is
-  `grand` or `electric`), `set` (`SoundSet::load` decodes each distinct file once
+  `grand`, `electric` or `harpsichord`; a few small `SetKind` methods say what follows from it:
+  a harpsichord plays every note as at velocity 100 and Touch 0.5, ignores the soft pedal and the
+  release velocity, has no unison and its own damper law (T60 0.5 s at F1 to 0.13 s at F6, full
+  strength on every key, so a release sound on every key; `damper_t60`, `damper_strength`,
+  `damper_rate` and `string_damping` take the kind). A set of one layer, of any kind, takes Tone as
+  a tilt of up to `TILT_DB` either way, the level kept by `level_keep`), `set` (`SoundSet::load` decodes each distinct file once
   on up to 4 threads, dithered to 16-bit with a file-name seed so a load is
   bit-identical, each loop cross-faded by its `seam_mismatch` and then levelled (`level_loop`: divided by
   its own 50 ms level, wrapping, turned up by at most `LEVEL_MAX_GAIN_DB`, so a lap holds no beat or
