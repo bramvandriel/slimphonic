@@ -40,7 +40,7 @@ Paths are relative to `src/`.
 | `app_state/busy.rs` | `Busy`, `BusyJob`, `AfterSave`: the busy job slot, one queue of the operations that block the GUI thread, plus the end-of-pass hook that puts the busy cursor on every viewport while one waits; `app_busy.rs` runs them. |
 | `app_state/dialogs.rs` | `Dialogs`: the open popups and dialogs (Audio, Control scheme, shortcuts, MIDI devices, Links, quit, New, open failure), the feedback and delete confirmations and the Tracks pane's clip and lane menus. |
 | `app_state/editor_focus.rs` | `EditorFocus`: the editor window `open_editor` last opened and until when `send_editor_focus` keeps asking for its focus (one retry for every editor kind). |
-| `app_state/editor_pins.rs` | `EditorPins`: the instrument and effect windows the user pinned open (runtime only), and the pins an Export or Freeze parked; `SlimphonicApp::editor_may_close` reads it. |
+| `app_state/editor_pins.rs` | `EditorPins`: the instrument and effect windows the user pinned open (runtime only); `SlimphonicApp::editor_may_close` reads it. |
 | `app_state/status_line.rs` | `StatusLine`, `Notice`, `Severity`: the Status bar's one notice (`SlimphonicApp::status`); `info`/`warn`/`error` post it stamped with the frame's `ui_time` (`tick`), an Info goes after `INFO_SECS` (fading over its last `FADE_SECS`), a Warn or Error stays until replaced or clicked away. |
 | `app_state/status_line_tests.rs` | Test-only: an Info fades and goes, an Error stays, a newer notice restarts the time. |
 | `app_state/perf_readouts.rs` | `PerfReadouts`: the watchdog heartbeat, real-time warning state, restart notice, worker count and the CPU dropdown's averages and memory reading. |

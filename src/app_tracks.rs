@@ -1166,32 +1166,11 @@ impl SlimphonicApp {
         self.close_editor();
     }
 
-    /// Export, Freeze and Bake: every editor closes, pinned ones are parked and shown again,
-    /// still pinned, once the run ends (`reopen_parked_editors`).
+    /// Export, Freeze and Bake: every editor closes, pinned ones too (pin it again yourself).
     pub(crate) fn close_editors_for_render(&mut self) {
-        self.editor_pins.park();
-        self.close_editor();
+        self.close_all_editors();
         // A render is the song's; the engine skips A/B in it and the button must not stay lit.
         self.set_ab(None);
-    }
-
-    /// Once a frame: shows again the pinned windows a render hid, when none runs and the
-    /// Export dialog (still showing its result) is closed. A window of a track that is now
-    /// frozen stays closed: its pin is dropped, and opening it would pop the freeze notice.
-    fn reopen_parked_editors(&mut self) {
-        let waiting = self.freeze.is_running() || self.export_dialog.is_some();
-        if waiting {
-            return;
-        }
-        for window in self.editor_pins.take_parked() {
-            if let EditorWindow::Instrument(id) = window {
-                if self.tracks.iter().any(|t| t.id == id && t.frozen.is_some()) {
-                    continue;
-                }
-            }
-            self.editor_pins.set(window, true);
-            self.open_editor(window);
-        }
     }
 
     fn close_editors_except(&mut self, keep: Option<EditorWindow>) {
@@ -1298,7 +1277,6 @@ impl SlimphonicApp {
         if close || escaped_in_editor.unwrap_or(false) {
             self.close_editor();
         }
-        self.reopen_parked_editors();
         // A pin ends with its window, whoever closed it (a deleted slot, a window's own X).
         if self.editor_pins.any() {
             let open = self.open_editor_windows();

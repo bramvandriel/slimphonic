@@ -625,7 +625,7 @@ conversation, not ad hoc descriptions like "the left panel":
   the pinned windows and `SlimphonicApp::editor_may_close` is the one question every close path asks:
   opening another editor, Escape, the clip editors and the tempo row leave a pinned window open. Its
   own close button first unpins, the next closes. A new or opened project and a deleted slot or track
-  close it; Export and Freeze hide it and show it again, pinned, when the run ends.
+  close it; so do Export, Freeze and Bake (the pin is forgotten: pin it again yourself).
   What the user may resize is one fact per bundled panel, `PanelResize` (`native_gui_service.rs`),
   stated beside the panel's size in `dedicated_effect_window_size` (effects) or the size match in
   `instrument_window.rs` (instruments), so a new kind cannot compile without it, and applied by

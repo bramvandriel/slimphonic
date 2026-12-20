@@ -7,8 +7,6 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(crate) struct EditorPins {
     pinned: HashSet<EditorWindow>,
-    /// Pinned windows an Export or Freeze hid; shown again, pinned, when the run ends.
-    parked: Vec<EditorWindow>,
 }
 
 impl EditorPins {
@@ -28,20 +26,9 @@ impl EditorPins {
         }
     }
 
-    /// Forgets every pin (a project ends); parked ones too.
+    /// Forgets every pin (a project ends, a render starts).
     pub(crate) fn clear(&mut self) {
         self.pinned.clear();
-        self.parked.clear();
-    }
-
-    /// Moves every pin to the parked list, so the windows can close for a render.
-    pub(crate) fn park(&mut self) {
-        self.parked.extend(self.pinned.drain());
-    }
-
-    /// The parked windows, emptied.
-    pub(crate) fn take_parked(&mut self) -> Vec<EditorWindow> {
-        std::mem::take(&mut self.parked)
     }
 
     /// Drops the pins of windows that are no longer open.
