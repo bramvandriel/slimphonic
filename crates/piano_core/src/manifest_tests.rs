@@ -41,11 +41,13 @@ fn manifest() -> Manifest {
             Root {
                 midi: 21,
                 cents: 0.0,
+                settled: None,
                 samples: vec![below("a0_l0.ogg"), sample("a0_l1.ogg")],
             },
             Root {
                 midi: 24,
                 cents: -3.5,
+                settled: None,
                 samples: vec![
                     Sample {
                         loop_points: Some(LoopPoints {
@@ -401,6 +403,52 @@ fn the_kind_of_a_set_is_written_and_read_back_in_words() {
         let back = Manifest::parse(&json.to_string(), "test/manifest.json").unwrap();
         assert_eq!(back.kind, kind);
     }
+}
+
+/// The test manifest as a wind set: a settling frame and a loop at 100 on every root.
+fn wind() -> Manifest {
+    let mut m = manifest();
+    m.kind = SetKind::Wind;
+    for root in &mut m.roots {
+        root.settled = Some(50);
+        for s in &mut root.samples {
+            s.loop_points = Some(LoopPoints {
+                start: 100,
+                end: 4_000,
+                seam_mismatch: 0.1,
+            });
+        }
+    }
+    m
+}
+
+#[test]
+fn a_wind_set_needs_a_settling_frame_before_its_loop_and_no_other_kind_has_one() {
+    let json = serde_json::to_value(wind()).unwrap();
+    assert_eq!(json["kind"], "wind");
+    let back = Manifest::parse(&json.to_string(), "test/manifest.json").unwrap();
+    assert_eq!(back, wind());
+    let parse = |edit: &dyn Fn(&mut Manifest)| {
+        let mut m = wind();
+        edit(&mut m);
+        let json = serde_json::to_string(&m).unwrap();
+        Manifest::parse(&json, "test/manifest.json")
+    };
+    for (why, edit) in [
+        (
+            "missing",
+            &(|m: &mut Manifest| m.roots[1].settled = None) as &dyn Fn(&mut Manifest),
+        ),
+        ("past the loop", &|m| m.roots[0].settled = Some(101)),
+        ("on a grand", &|m| m.kind = SetKind::Grand),
+    ] {
+        let err = parse(edit).expect_err(why);
+        assert!(err.contains("settled"), "{why}: {err}");
+    }
+    assert!(serde_json::to_string(&manifest())
+        .unwrap()
+        .find("settled")
+        .is_none());
 }
 
 #[test]

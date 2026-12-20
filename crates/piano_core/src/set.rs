@@ -139,6 +139,8 @@ pub struct SetNoises {
 pub struct SetRoot {
     pub midi: u8,
     pub cents: f32,
+    /// A wind set's settling frame (`manifest::Root::settled`).
+    pub settled: Option<u64>,
     /// One per layer, in layer order.
     pub samples: Vec<SetSample>,
     /// Per gap between neighbouring layers, the shelf in dB that takes the lower to the
@@ -192,6 +194,11 @@ impl SoundSet {
     ) -> Result<SoundSet, LoadError> {
         let manifest = Manifest::read(&dir.join("manifest.json")).map_err(LoadError::Manifest)?;
         let channels = manifest.channels as usize;
+        // A wind loop is built steady, to whole periods: levelling would only move its overtones.
+        let treat = &LoopTreatment {
+            level: treat.level && manifest.kind != SetKind::Wind,
+            ..*treat
+        };
 
         // One entry per distinct file, in first-use order, with the loop its users agree on;
         // the noises' files (mono, their own rate, no loop) follow the notes'.
@@ -240,6 +247,7 @@ impl SoundSet {
             .map(|root| SetRoot {
                 midi: root.midi,
                 cents: root.cents,
+                settled: root.settled,
                 gaps: root
                     .samples
                     .iter()

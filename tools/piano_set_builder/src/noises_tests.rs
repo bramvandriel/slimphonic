@@ -268,6 +268,7 @@ pub(crate) fn grand_with_noises(dir: &TestDir) -> std::path::PathBuf {
         roots: vec![piano_core::manifest::Root {
             midi: 21,
             cents: 0.0,
+            settled: None,
             samples: vec![piano_core::manifest::Sample::new(
                 "m021_l0.ogg".into(),
                 100,

@@ -71,6 +71,7 @@ pub fn write_set(dir: &Path, rate: u32, channels: u16, roots: Vec<Vec<SampleSpec
         manifest_roots.push(Root {
             midi: 40 + 12 * r as u8,
             cents: 0.0,
+            settled: None,
             samples,
         });
     }

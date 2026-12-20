@@ -8,8 +8,10 @@ mod loops;
 mod mda;
 mod measure;
 mod noises;
+mod partials;
 mod select;
 mod set;
+mod sustained;
 mod tail;
 mod texts;
 
@@ -31,6 +33,8 @@ mod noises_tests;
 mod select_tests;
 #[cfg(test)]
 mod set_tests;
+#[cfg(test)]
+mod sustained_tests;
 #[cfg(test)]
 mod tail_tests;
 #[cfg(test)]

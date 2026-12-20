@@ -1,4 +1,4 @@
-use crate::manifest::LoopPoints;
+use crate::manifest::{LoopPoints, Manifest, SetKind};
 use crate::set::{cross_fade_loop, fade_frames, level_loop, LoadError, LoopTreatment, SoundSet};
 use crate::test_support::{noise, tone, worst_window_db, wrap_level_db, write_set, SampleSpec};
 use resampling::PlaybackSource;
@@ -744,4 +744,36 @@ fn a_loop_is_never_turned_up_by_more_than_the_gain_limit() {
             "{top_db} dB: the limit is never reached"
         );
     }
+}
+
+#[test]
+fn a_wind_set_keeps_its_loop_and_its_layers_levels_as_built() {
+    let rate = 48_000;
+    let audio = rippled_loop(rate, 0.8, 6.0, 3.0);
+    let frames = audio.len() / 2;
+    let spec = |file, gain: f32| SampleSpec {
+        file,
+        audio: audio.iter().map(|s| s * gain).collect(),
+        loop_points: Some(whole_loop(frames)),
+    };
+    let dir = TestDir::new("piano_set_wind");
+    write_set(
+        dir.path(),
+        rate,
+        2,
+        vec![vec![spec("soft.wav", 0.1), spec("loud.wav", 1.0)]],
+    );
+    let path = dir.join("manifest.json");
+    let mut m = Manifest::read(&path).unwrap();
+    m.kind = SetKind::Wind;
+    m.roots[0].settled = Some(0);
+    m.roots[0].samples.iter_mut().for_each(|s| s.gain = 1.5);
+    crate::balance::write_balanced(dir.path(), &mut m).unwrap();
+    assert!(m.roots[0].samples.iter().all(|s| s.gain == 1.5), "trimmed");
+    let set = SoundSet::load(dir.path()).unwrap();
+    let lap: Vec<f32> = (0..frames as i64)
+        .flat_map(|i| (0..2).map(move |c| (i, c)))
+        .map(|(i, c)| set.roots[0].samples[1].source(c).read(i, None))
+        .collect();
+    assert!(lap_ripple_db(&lap, rate) > 3.0, "the loop was levelled");
 }

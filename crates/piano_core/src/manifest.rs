@@ -117,6 +117,10 @@ pub struct Root {
     pub midi: u8,
     /// Tuning offset of the recording from equal temperament, in cents.
     pub cents: f32,
+    /// A wind set's settling frame: from here the note is the steadied one, the same frame in
+    /// every layer (the recorded attack lies before it). Written and required for that kind only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<u64>,
     pub samples: Vec<Sample>,
 }
 
@@ -163,6 +167,9 @@ pub enum SetKind {
     /// A plucked sound: a light velocity law (`touch::plucked_level`), no soft pedal, no
     /// unison, full release sounds, quick dampers (`damper.rs`).
     Harpsichord,
+    /// A blown, sustained sound (`wind`): notes held by a loop of whole periods that is never
+    /// levelled at load, no decay, and a settling frame per root.
+    Wind,
 }
 
 impl SetKind {
@@ -285,6 +292,23 @@ impl Manifest {
             }
             if root.samples.len() != self.layers.len() {
                 return bad(&format!("roots[{r}].samples"), "needs one sample per layer");
+            }
+            let wind = self.kind == SetKind::Wind;
+            if root.settled.is_some() != wind {
+                return bad(
+                    &format!("roots[{r}].settled"),
+                    "is written for a wind set only",
+                );
+            }
+            let first_loop = root.samples.iter().filter_map(|s| s.loop_points).next();
+            if root
+                .settled
+                .is_some_and(|f| first_loop.is_none_or(|l| f > l.start))
+            {
+                return bad(
+                    &format!("roots[{r}].settled"),
+                    "must lie at or before the loop",
+                );
             }
             for (s, sample) in root.samples.iter().enumerate() {
                 let top = s + 1 == root.samples.len();

@@ -363,7 +363,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   (the FFT), so the Sampler runs it at load only in Slicer mode slicing by Onsets.
 - `piano_core` — the Slim Piano's engine, in modules: `manifest` (every field
   validated on read, the error names field and file; the set's `kind` is
-  `grand`, `electric` or `harpsichord`; what follows from it:
+  `grand`, `electric`, `harpsichord` or `wind` (a wind root carries `settled`, the frame from where
+  its note is the steadied one, required for that kind only and at or before the loop; `SoundSet::load`
+  does not level a wind loop, its cross-fade stays, and `write_balanced` measures its tilt but trims
+  nothing; the engine does not play it yet); what follows from it:
   a harpsichord (`plucked()`) has a light velocity law (`touch::plucked_db`: 8 dB x Touch x
   (velocity - 100) / 126, the tilt half of it, 0 dB at velocity 100 and Touch 0.5's calibration),
   ignores the soft pedal and the release velocity, has no unison and its own damper law (T60 0.5 s at F1 to 0.13 s at F6, full

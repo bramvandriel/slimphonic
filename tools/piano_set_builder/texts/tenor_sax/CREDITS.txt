@@ -1,0 +1,13 @@
+Slim Winds tenor saxophone. With thanks to Versilian Studios and everyone behind the Versilian
+Community Sample Library (VCSL), who recorded this saxophone and gave it to the world.
+
+Source: Tenor Saxophone, Non-Vibrato (folder Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato),
+Versilian Community Sample Library, https://github.com/sgossner/VCSL
+
+What was changed: of the 23 notes, 12 (every second recorded one), each in its softer and its
+louder take; the start is kept as recorded; from where the note has settled on, the pitch is held
+at the key's exact equal-tempered pitch, every overtone's level and phase is steadied (the louder
+take given the softer take's phases), and the note ends in a loop of whole periods; the levels
+follow one smooth curve over the keys; re-encoded to Ogg Vorbis.
+
+Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/

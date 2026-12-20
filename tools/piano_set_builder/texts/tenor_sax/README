@@ -1,0 +1,3 @@
+The Slim Winds tenor saxophone set: per root two takes of a held note (soft and loud) as .ogg,
+and manifest.json, written by the set builder (tools/piano_set_builder). The set is data read at
+run time, never linked into the plugin. Credits: CREDITS.txt; licence: LICENSE.

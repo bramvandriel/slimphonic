@@ -267,6 +267,7 @@ pub fn build(args: &Args, name: String, table: &Table) -> Result<(Manifest, Vec<
                 .get(readings.len().saturating_sub(1) / 2)
                 .copied()
                 .unwrap_or(0.0),
+            settled: None,
             samples,
         });
     }

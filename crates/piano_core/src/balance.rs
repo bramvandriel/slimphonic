@@ -22,7 +22,7 @@
 //! - the **shelf power** of each layer: how much power a shelf adds, `1 + 2 e r1 + e^2 r2`, so
 //!   the voice can undo it.
 
-use crate::manifest::{Manifest, Sample};
+use crate::manifest::{Manifest, Sample, SetKind};
 use crate::morph::TILT_CORNER_HZ;
 use crate::set::{SetSample, SoundSet};
 use crate::LoadError;
@@ -152,7 +152,9 @@ pub fn measure(set: &SoundSet) -> Vec<Vec<Measured>> {
                 .collect();
             (0..levels.len())
                 .map(|l| {
-                    let trim = if levels[l] > 0.0 && levels[top] > 0.0 {
+                    // A wind's layers are two takes of a player, levelled by the builder.
+                    let trim = if set.kind != SetKind::Wind && levels[l] > 0.0 && levels[top] > 0.0
+                    {
                         (levels[top] / levels[l]).clamp(1.0 / MAX_TRIM, MAX_TRIM) as f32
                     } else {
                         1.0

@@ -9,7 +9,14 @@ fn written(set: &str) -> (TestDir, usize) {
 
 #[test]
 fn every_shipped_set_gets_a_readme_and_a_licence() {
-    for set in ["grand", "electric", "upright", "harpsichord"] {
+    for set in [
+        "grand",
+        "electric",
+        "upright",
+        "harpsichord",
+        "trumpet",
+        "tenor_sax",
+    ] {
         let (dir, n) = written(set);
         assert!(n >= 2, "{set}");
         assert!(

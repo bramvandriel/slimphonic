@@ -175,6 +175,7 @@ fn write(dir: &Path, flavour: Flavour, noisy: bool) {
         roots.push(Root {
             midi,
             cents: 0.0,
+            settled: None,
             samples,
         });
     }

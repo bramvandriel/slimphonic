@@ -12,6 +12,7 @@ use crate::select::{
     choose_layers, layer_ranges, read_level_factors, scan_named, scan_source, SourceNote,
     VelocityRange,
 };
+use crate::sustained::{self, Sustained};
 use crate::tail::{splice_tail, tail_db, TAIL_EXCESS_DB};
 use decibel::db_to_gain;
 use piano_core::balance::write_balanced;
@@ -33,6 +34,8 @@ pub(crate) enum Kind {
     /// Note files named by a pattern, the velocity ranges and the noise files given as data
     /// (no SFZ): the upright sources.
     Named,
+    /// Two takes of every held note (a wind): `sustained.rs`.
+    Sustained,
 }
 
 /// A `Kind::Named` source's naming and layers.
@@ -96,6 +99,8 @@ pub(crate) struct SourceEntry {
     pub(crate) mda: Option<mda::Table>,
     /// The naming of a `Kind::Named` source.
     named: Option<Named>,
+    /// The naming and takes of a `Kind::Sustained` source.
+    sustained: Option<Sustained>,
     dir: String,
     /// Where the note files sit inside the source folder, when not in the folder itself.
     notes_dir: Option<String>,
@@ -116,6 +121,7 @@ struct Identity {
     set_kind: SetKind,
     mda: Option<mda::Table>,
     named: Option<Named>,
+    sustained: Option<Sustained>,
     source: std::path::PathBuf,
     notes_dir: std::path::PathBuf,
     sample_rate: Option<u32>,
@@ -143,6 +149,7 @@ fn identify(source: &std::path::Path) -> Result<Identity, String> {
             set_kind: e.set_kind.unwrap_or(SetKind::Grand),
             mda: e.mda,
             named: e.named,
+            sustained: e.sustained,
             source: source.to_path_buf(),
             notes_dir: e.notes_dir.map_or(source.to_path_buf(), |d| source.join(d)),
             sample_rate: e.sample_rate,
@@ -253,6 +260,13 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
             regions.onset = theirs.onset;
             let from = "the source's noise files";
             build_notes(args, &id, notes, ranges, noise_base, &regions, from)
+        }
+        Kind::Sustained => {
+            let cfg = id
+                .sustained
+                .as_ref()
+                .ok_or("sources.json: a sustained source needs `sustained`")?;
+            sustained::build(args, &id.name, &id.notes_dir, id.sample_rate, cfg)
         }
         Kind::Mda => {
             let table = id
@@ -461,6 +475,7 @@ fn build_notes(
                     .as_ref()
                     .map_or(measured, |n| n.stored_cents(midi, measured))
             },
+            settled: None,
             samples,
         });
     }

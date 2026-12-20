@@ -152,5 +152,44 @@
     "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
     "url": "https://github.com/sgossner/VCSL",
     "original_url": "https://vis.versilstudios.com/vcsl.html"
+  },
+  {
+    "id": "trumpet",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "sus",
+    "name": "Trumpet, sustained",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "Sum_SHTrumpet_sus_{note}_v{layer}_rr1.wav",
+      "octave_offset": 1,
+      "layers": [[0, 40], [2, 127]],
+      "onset": 0.03
+    }
+  },
+  {
+    "id": "tenor_sax",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "Non-Vibrato",
+    "name": "Tenor Saxophone, non-vibrato",
+    "version": "VCSL",
+    "author": "Versilian Studios, Versilian Community Sample Library",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VCSL",
+    "original_url": "https://vis.versilstudios.com/vcsl.html",
+    "sustained": {
+      "pattern": "BrettTenor_NV_Main_{note}_vl{layer}_rr1.wav",
+      "octave_offset": 1,
+      "layers": [[1, 40], [2, 127]],
+      "onset": 0.03,
+      "roots": [44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 86]
+    }
   }
 ]
