@@ -56,7 +56,12 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Ceiling", -3.0, 0.0, -1.0),
     ParamSpec::new("Knee", 0.0, 12.0, 1.0),
     ParamSpec::new("Lookahead", 0.0, 10.0, 3.0),
-    ParamSpec::new("Release", 1.0, 2000.0, 100.0),
+    ParamSpec::new(
+        "Release",
+        RELEASE_FAST_END_MS,
+        RELEASE_SLOW_END_MS,
+        RELEASE_DEFAULT_MS,
+    ),
     ParamSpec::switch("Auto Release", false),
     ParamSpec::new("Stereo Link", 0.0, 100.0, 100.0),
     ParamSpec::switch("True Peak", true),
@@ -83,8 +88,7 @@ const AUTO_RELEASE_END_FACTOR: f64 = 4.0;
 /// What the Release knob does to Auto Release's time: exactly 1 at the default, geometric
 /// in the knob, 1/4 at its fast end and 4 at its slow end.
 fn auto_release_scale(release_ms: f32) -> f64 {
-    let ratio =
-        f64::from(release_ms).clamp(RELEASE_FAST_END_MS, RELEASE_SLOW_END_MS) / RELEASE_DEFAULT_MS;
+    let ratio = f64::from(release_ms) / RELEASE_DEFAULT_MS;
     let (end_ms, factor) = if ratio < 1.0 {
         (RELEASE_FAST_END_MS, 1.0 / AUTO_RELEASE_END_FACTOR)
     } else {
@@ -315,8 +319,8 @@ impl AudioState {
             let engagement = (-applied_db / AUTO_RELEASE_FULLY_ENGAGED_DB).clamp(0.0, 1.0);
             let ms =
                 AUTO_RELEASE_FAST_MS + (AUTO_RELEASE_SLOW_MS - AUTO_RELEASE_FAST_MS) * engagement;
-            let ms = (ms * self.auto_scale).clamp(RELEASE_FAST_END_MS, RELEASE_SLOW_END_MS);
-            self.release_coef = self.release_coef_for(ms as f32);
+            // 30..400 ms times 1/4..4 stays inside the knob's own range.
+            self.release_coef = self.release_coef_for((ms * self.auto_scale) as f32);
         }
     }
 }
