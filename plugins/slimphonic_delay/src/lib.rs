@@ -76,6 +76,9 @@ const DIVISION_LABELS: [&str; DIVISIONS.len()] = {
 
 const TIME_MIN_MS: f64 = 1.0;
 const TIME_MAX_MS: f64 = 2000.0;
+/// The longest synced time: 1/1 (four quarters) at 40 BPM, the app's slowest tempo; the delay
+/// line is sized for it at `activate`.
+const SYNC_TIME_MAX_MS: f64 = 6000.0;
 const LOW_CUT_MIN_HZ: f64 = 20.0;
 const LOW_CUT_MAX_HZ: f64 = 2000.0;
 const HIGH_CUT_MIN_HZ: f64 = 500.0;
@@ -212,8 +215,9 @@ struct Channel {
 
 impl Channel {
     fn new(sample_rate: f32, lfo_initial_phase: f32) -> Self {
-        let capacity =
-            (((TIME_MAX_MS + MAX_MOD_DEPTH_MS) / 1000.0) as f32 * sample_rate).ceil() as usize + 8;
+        let capacity = (((SYNC_TIME_MAX_MS + MAX_MOD_DEPTH_MS) / 1000.0) as f32 * sample_rate)
+            .ceil() as usize
+            + 8;
         Self {
             delay: DelayLine::new(capacity),
             low_cut: Biquad::new(BiquadCoeffs::default()),
@@ -528,7 +532,12 @@ impl AudioState {
             }) as f64
                 / 1000.0
         };
-        (seconds.clamp(TIME_MIN_MS / 1000.0, TIME_MAX_MS / 1000.0) * self.sample_rate) as f32
+        let max_ms = if synced {
+            SYNC_TIME_MAX_MS
+        } else {
+            TIME_MAX_MS
+        };
+        (seconds.clamp(TIME_MIN_MS / 1000.0, max_ms / 1000.0) * self.sample_rate) as f32
     }
 
     /// The per-block DSP pass: block-rate values once up front, then the
@@ -1205,6 +1214,36 @@ mod tests {
             (samples - 24_000.0).abs() < 1.0,
             "1/4 note at 120bpm @ 48kHz should be exactly 24000 samples, got {samples}"
         );
+    }
+
+    #[test]
+    fn a_synced_whole_note_is_played_in_full_at_slow_tempos() {
+        for (bpm, expected_ms) in [(90.0, 2666.7), (40.0, 6000.0)] {
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_SYNC, 1.0),
+                    (PARAM_DIVISION_L, 0.0),
+                    (PARAM_DIVISION_R, 0.0),
+                    (PARAM_MIX, 100.0),
+                ],
+            );
+            inst.audio_mut().tempo_bpm = bpm;
+            inst.activate(48_000.0);
+            let frames = 6_200 * 48;
+            let mut input = vec![0.0f32; frames];
+            input[0] = 1.0;
+            let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
+            inst.process_block(&input, &input, &mut l, &mut r);
+            let peak = (0..frames)
+                .max_by(|&a, &b| l[a].abs().total_cmp(&l[b].abs()))
+                .unwrap();
+            let ms = peak as f64 / 48.0;
+            assert!(
+                (ms - expected_ms).abs() < 3.0,
+                "1/1 at {bpm} BPM echoes at {ms} ms, expected {expected_ms}"
+            );
+        }
     }
 
     /// An impulse of `amp_l`/`amp_r` through the delay at Mix 100, Sync
