@@ -932,13 +932,18 @@ impl SlimphonicApp {
         let master = (master.master_effects.into_iter())
             .filter_map(|e| Some((master_folder.clone(), e.plugin.state_path?)));
         let missing = (self.plugins_by_owner().into_iter())
-            .filter_map(|(_, folder, held)| Some((folder, held.unread_state_path()?)));
+            .filter_map(|(_, folder, held)| Some((folder, held.saved_state_path()?)));
+        // A link is never followed: a crafted song must not copy a file from elsewhere.
+        let real = |p: PathBuf, dir: bool| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
+        };
         for (folder, path) in master.chain(missing) {
             let file = Path::new(&path);
             let named = file.file_name().and_then(|n| n.to_str());
             if file.parent() == Some(Path::new(&folder))
                 && named.is_some_and(project::pieces::is_state_file_name)
-                && old.join(file).is_file()
+                && real(old.join(&folder), true)
+                && real(old.join(file), false)
             {
                 let to = self.save.home.dir().join(file);
                 std::fs::create_dir_all(to.parent().unwrap_or(&to))

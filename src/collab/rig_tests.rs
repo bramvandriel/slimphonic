@@ -570,7 +570,7 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
     // change: (track, which piece).
     type Row = (
         &'static str,
-        fn(&mut SlimphonicApp, &str),
+        fn(&mut SlimphonicApp, &[String]),
         Option<(usize, fn(u64) -> String)>,
     );
     let rows: [Row; 8] = [
@@ -619,7 +619,15 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
             "save as",
             |a, withheld| {
                 let copy = TestDir::new("slimphonic_rig_copy");
+                // A state file that is a link to a file elsewhere is not copied.
+                std::fs::write(copy.join("outside"), b"secret").unwrap();
+                let link = a.save.home.dir().join(&withheld[0]);
+                std::os::unix::fs::symlink(copy.join("outside"), link).unwrap();
                 a.save_project_as(copy.join("song")).expect("B saves as");
+                assert!(
+                    !copy.join("song").join(&withheld[0]).exists(),
+                    "no copy of a link"
+                );
                 let (dir, text) = (
                     copy.join("song"),
                     crate::project::saved_text(&copy.join("song")),
@@ -628,7 +636,10 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
                     dir.join(master_state()).is_file(),
                     "the Master's state comes along"
                 );
-                assert!(text.contains(withheld), "the unread state is still named");
+                assert!(
+                    withheld.iter().all(|w| text.contains(w)),
+                    "the unread states are named"
+                );
             },
             None,
         ),
@@ -638,6 +649,7 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
                 let (id, role) = (a.tracks[1].id, a.tracks[1].track.effects.role());
                 let slot = a.tracks[1].track.effects.snapshot()[2].id;
                 a.remove_effect(crate::EffectChainId::track(id, role), slot);
+                drop(a.save_project(Manual).expect("B saves"));
                 a.undo();
                 drop(a.save_project(Manual).expect("B saves"));
             },
@@ -650,8 +662,7 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
             song_of_a(app);
             app.save_project(Manual).expect("A saves");
         });
-        // B lacks the instrument's and the last two effects' plugin: only their ids differ. (The
-        // instrument's record is not compared: the rig has no instrument that keeps a state.)
+        // B lacks the instrument's and the last two effects' plugin: only their ids differ.
         // The rig has no audio engine: the Master's effect, set by hand, is one nothing loads.
         let master_state = master_state();
         std::fs::create_dir_all(rig.machines[0].folder.join("master")).unwrap();
@@ -688,26 +699,30 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
         let from_a = Rig::contents(&rig.machines[0]);
         rig.deliver(Order::Written);
         let folder = rig.machines[1].folder.to_path_buf();
-        // The last effect's state file has not reached B yet.
-        let sound_of_bus = crate::project::pieces::sound_file(
-            crate::project::saved_lanes(&rig.machines[0].folder)[1].id,
-        );
-        let effect = |files: &BTreeMap<PathBuf, Vec<u8>>, n: usize| -> serde_json::Value {
-            let piece: serde_json::Value =
-                serde_json::from_slice(&files[Path::new(&sound_of_bus)]).unwrap();
-            piece["piece"]["effects"][n].clone()
+        // A record of the Sampler's (0) or the Bus's (1) sound piece, at a JSON pointer.
+        let sounds = [0, 1].map(|n| {
+            let id = crate::project::saved_lanes(&rig.machines[0].folder)[n].id;
+            PathBuf::from(crate::project::pieces::sound_file(id))
+        });
+        let record = |files: &BTreeMap<PathBuf, Vec<u8>>, n: usize, at: &str| {
+            let piece: serde_json::Value = serde_json::from_slice(&files[&sounds[n]]).unwrap();
+            piece["piece"].pointer(at).unwrap().clone()
         };
-        let withheld = effect(&edited, 2)["plugin"]["state_path"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        std::fs::remove_file(rig.machines[1].folder.join(&withheld)).expect("a state file");
+        // The instrument's and the last effect's state files have not reached B yet.
+        let withheld = [
+            (0, "/instrument/plugin/state_path"),
+            (1, "/effects/2/plugin/state_path"),
+        ]
+        .map(|(n, at)| record(&edited, n, at).as_str().unwrap().to_string());
+        for file in &withheld {
+            std::fs::remove_file(rig.machines[1].folder.join(file)).expect("a state file");
+        }
         rig.machines[1].run(move |app, _| {
             app.open_project(folder).expect("B opens");
             let missing = |n: usize| app.tracks[1].track.effects.snapshot()[n].missing.is_some();
             assert!(
-                missing(1) && missing(2) && !missing(0),
-                "B lacks those two plugins"
+                missing(1) && missing(2) && !missing(0) && app.tracks[0].slot.missing().is_some(),
+                "B lacks the instrument and those two plugins"
             );
         });
         let named = withheld.clone();
@@ -724,7 +739,7 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
             let kept = from_b.get(path) == Some(bytes);
             assert!(
                 kept || piece.as_ref() == Some(path)
-                    || path == Path::new(&withheld)
+                    || withheld.iter().any(|w| path == Path::new(w))
                     || (row == "collect samples" && path == Path::new("song.json")),
                 "{row}: {path:?} changed"
             );
@@ -732,16 +747,16 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
         if let Some(path) = &piece {
             assert_ne!(from_b[path], from_a[path], "{row}: B did edit that piece");
         }
-        // A missing effect keeps its record, parameters and state path, in its place in the chain.
-        for n in [1, 2] {
+        // A missing plugin keeps its record, parameters and state path, in its place.
+        for (n, at) in [(0, "/instrument"), (1, "/effects/1"), (1, "/effects/2")] {
             assert!(
-                effect(&edited, n)["plugin"]["state_path"].is_string(),
+                record(&edited, n, at)["plugin"]["state_path"].is_string(),
                 "{row}: a state"
             );
             assert_eq!(
-                effect(&edited, n),
-                effect(&from_b, n),
-                "{row}: missing effect {n}"
+                record(&edited, n, at),
+                record(&from_b, n, at),
+                "{row}: missing {at}"
             );
         }
         // So does the Master's, which no engine loads.

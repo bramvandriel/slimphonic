@@ -67,8 +67,8 @@ impl Held<'_> {
         }
     }
 
-    /// The state file a missing plugin could not read, for the save to name again.
-    pub(super) fn unread_state_path(&self) -> Option<String> {
+    /// The state file a missing plugin names, read or not, for the save to name again.
+    pub(super) fn saved_state_path(&self) -> Option<String> {
         match self {
             Held::Missing(_, plugin) => plugin.saved.state_path.clone(),
             _ => None,
@@ -96,8 +96,7 @@ impl Held<'_> {
             display_name: name.to_string(),
             params,
             // A missing plugin whose kept state could not be read still names its file.
-            state_path: state_path(paths, self.owner(), source)
-                .or_else(|| self.unread_state_path()),
+            state_path: state_path(paths, self.owner(), source).or_else(|| self.saved_state_path()),
         }
     }
 }
