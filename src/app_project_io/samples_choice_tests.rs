@@ -420,19 +420,25 @@ fn named_by(dir: &Path, piece: PieceName) -> String {
 #[test]
 fn collecting_with_another_in_the_song_who_holds_nothing_of_mine_collects_every_piece_and_holds_it()
 {
-    crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("collab_collect");
-        let (mut app, pieces) = collab_song(&rig, &[]);
-        app.collect_samples();
-        let outside = rig.0.join("outside").display().to_string();
-        for piece in pieces {
-            let text = named_by(&rig.project(), piece);
-            assert!(!text.contains(&outside), "{piece:?} names outside");
-            assert!(app.save.locks.file.holds(&piece.file()), "{piece:?}");
-        }
-        assert_eq!(sample_files(&rig.project()), 3);
-        app.remove_session_marker();
-    });
+    // The clip may name the pad's file: one copy, answered to both.
+    for shared in [false, true] {
+        crate::settings::with_temp_config_home(|| {
+            let rig = Rig::new("collab_collect");
+            let (mut app, pieces) = collab_song(&rig, &[]);
+            if shared {
+                app.sample_library[0].path = rig.0.join("outside/pad.wav");
+            }
+            app.collect_samples();
+            let outside = rig.0.join("outside").display().to_string();
+            for piece in pieces {
+                let text = named_by(&rig.project(), piece);
+                assert!(!text.contains(&outside), "{piece:?} names outside");
+                assert!(app.save.locks.file.holds(&piece.file()), "{piece:?}");
+            }
+            assert_eq!(sample_files(&rig.project()), 3 - shared as usize);
+            app.remove_session_marker();
+        });
+    }
 }
 
 #[test]
@@ -460,13 +466,45 @@ fn collecting_leaves_out_what_another_holds_names_it_and_collects_the_rest() {
 }
 
 #[test]
-fn a_gather_says_whether_it_rewrote_a_path_so_a_save_that_copies_nothing_looks_once() {
+fn a_collect_save_that_copied_nothing_does_one_look_less() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("gather_rewrote");
+        let rig = Rig::new("collect_looks");
         let mut app = app_with_outside_sample(&rig);
-        let (dir, everything) = (rig.project(), crate::plugin_files::Gather::everything());
-        assert_eq!(app.gather_media(&dir, &everything, true), Ok(true));
-        assert_eq!(app.gather_media(&dir, &everything, true), Ok(false));
+        save_as_job(&mut app, &rig.project());
+        let mut looks = vec![];
+        for _ in 0..2 {
+            let before = app.save.pieces.looks;
+            app.collect_samples();
+            looks.push(app.save.pieces.looks - before);
+        }
+        // The first look, the one after a gather that copied, the rebaseline after the write.
+        assert_eq!(looks, [3, 2]);
+        app.remove_session_marker();
+    });
+}
+
+#[test]
+fn a_pad_loaded_on_a_sound_another_holds_makes_my_save_leave_it_unwritten_and_say_so() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("collab_pad_diverges");
+        let (mut app, pieces) = collab_song(&rig, &[]);
+        let PieceName::Sound(id) = pieces[2] else {
+            panic!("a Sound");
+        };
+        let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.09).sin() * 0.5).collect();
+        let second = rig.0.join("outside/second.wav");
+        wav_writer::write_wav_f32(&second, 1, 48_000, &tone).unwrap();
+        let track = app.tracks.iter().find(|t| t.id == id).unwrap();
+        let loaded = track
+            .track
+            .with_clap_main_thread(|main| main.load_drum_pad(1, &second.display().to_string()));
+        assert_eq!(loaded, Some(true));
+        track.track.instrument_readouts().mark_state_dirty();
+        // The change lives in the plugin's state alone; then another takes the Sound.
+        plant_holders(&rig.project(), &[pieces[2]], false);
+        app.reread_others();
+        app.save_project(SaveTier::Manual).unwrap();
+        assert!(app.save.locks.diverged.contains(&pieces[2]));
         app.remove_session_marker();
     });
 }

@@ -407,9 +407,13 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   out a Sound or Clip another holds (`MyLocks::refuses`; its path stays, no copy, no take
   retired, one `skipped_line` in the save's issues), and when it rewrote a path a second forced
   look lists and takes those pieces (a save that copies nothing does no second look). A Drum
-  Kit pad is mapped inside the state fetch: a fetch that copied a file takes its piece before
-  the write, and a piece another holds is not asked (it keeps its last state path). A Save As
-  does none of this.
+  Kit pad is mapped inside the state fetch: a fetch that gave an outside file an inside name
+  (`plugin_files::renamed_so_far`, also raised by a gather copy) and moved the piece's state
+  path takes the piece before the write (and `unwritable` is judged again), and a piece
+  another holds that I have not changed since the last whole save is not asked (it keeps its
+  last state path; one I changed is asked, so the save leaves it unwritten and says so).
+  Known limit: a held Drum Kit Sound whose pads stay outside is not named in the Status line.
+  A Save As does none of this.
 - `app_routing.rs` — routing edits: `connect_route` (every new
   connection, through `routing_graph::would_create_cycle`, the one
   loop check) and deleting a Bus that still receives audio (the
@@ -2504,7 +2508,8 @@ the piece out of `diverged`, marked edited now, its files forgotten by `WrittenF
 sets aside what the holder wrote and writes mine) and `note_edit()` so the autosave comes. The model
 and the undo stack are untouched; the former holder is told nothing. `take_over` takes a list of
 pieces in that one write (a deleted track's twin tombstone per piece; a piece a present computer
-records on is left out and named in the Status line). `ask_take_over` opens the question and
+records on refuses the whole list with the existing "is recording on this track" warning).
+`ask_take_over` opens the question and
 judges once, there, whether the holder is present (`host_is_present`): a holder that is gone and
 holds more than this piece offers "Take over everything" (all its pieces of the song, not another
 installation's), "Take over only this" and Cancel. Texts name a piece mid-sentence

@@ -134,7 +134,7 @@ impl crate::SlimphonicApp {
             let files = crate::collab::locks::piece_files(dir, all);
             let tagged = (writes.iter())
                 .filter_map(|(path, bytes)| Some((path, bytes, *files.get(path)?)))
-                .filter(|(path, ..)| !w.unwritable.contains_key(*path));
+                .filter(|(path, ..)| !w.unwritable.borrow().contains_key(*path));
             // A clip and its `.mid` are one unit: either to be written checks both.
             let due: HashSet<PieceName> = (tagged.clone())
                 .filter(|(path, bytes, _)| !autosave.written.unchanged(path, bytes))

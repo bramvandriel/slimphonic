@@ -547,7 +547,7 @@ struct SaveWriter<'a> {
     /// A state file could not be written: the save is not whole.
     state_failed: std::cell::Cell<bool>,
     /// Files another installation's piece owns: never written (`MyLocks::unwritable`).
-    unwritable: std::collections::HashMap<PathBuf, project::pieces::PieceName>,
+    unwritable: std::cell::RefCell<std::collections::HashMap<PathBuf, project::pieces::PieceName>>,
     /// The pieces of those files this save would have changed.
     skipped: std::cell::RefCell<std::collections::HashSet<project::pieces::PieceName>>,
     /// A save into a saved song's own folder: another may have changed a file (`keep_moved`).
@@ -559,7 +559,7 @@ impl SaveWriter<'_> {
         if self.autosave.borrow().written.unchanged(path, bytes) {
             return Ok(());
         }
-        if let Some(piece) = self.unwritable.get(path) {
+        if let Some(piece) = self.unwritable.borrow().get(path) {
             self.skipped.borrow_mut().insert(*piece);
             return Ok(());
         }
@@ -2677,8 +2677,11 @@ impl SlimphonicApp {
         let written = files.run(|| {
             // Gathered before the second look: the pieces it rewrote are taken before any is
             // written, and `unwritable` is judged after it.
-            if tier == SaveTier::Manual && self.gather_media(&dir, &gather, in_place)? && looks {
-                self.watch_pieces(true);
+            if tier == SaveTier::Manual {
+                self.gather_media(&dir, &gather, in_place)?;
+                if looks && crate::plugin_files::renamed_so_far() > 0 {
+                    self.watch_pieces(true);
+                }
             }
             // A Save As leaves the folder whose locks `others` describes.
             let unwritable = match previous {
@@ -2752,7 +2755,7 @@ impl SlimphonicApp {
             gather,
             fresh_paths: Default::default(),
             state_failed: Default::default(),
-            unwritable,
+            unwritable: std::cell::RefCell::new(unwritable),
             skipped: Default::default(),
             watch_moved: in_place && self.save.home.saved().is_some(),
         };
@@ -2823,14 +2826,14 @@ impl SlimphonicApp {
     /// Copies the project's sample files that `gather` takes into `dir/samples/`: the
     /// instrument sample, a missing slot's, each library clip. Run by the user's Save, which
     /// is also what "Collect samples" does. An `in_place` save leaves out what another holds
-    /// (its path stays, no copy is made, the save says so); whether any path was rewritten.
+    /// (its path stays, no copy is made, the save says so).
     fn gather_media(
         &mut self,
         dir: &Path,
         gather: &crate::plugin_files::Gather,
         in_place: bool,
-    ) -> Result<bool, String> {
-        let (mut rewrote, mut skipped) = (false, Vec::new());
+    ) -> Result<(), String> {
+        let mut skipped = Vec::new();
         let locks = &self.save.locks;
         let mut held = |name: &str, piece: PieceName| {
             let held = in_place && locks.refuses(piece);
@@ -2851,7 +2854,6 @@ impl SlimphonicApp {
                         {
                             let copied = project::copy_into_samples(dir, &path, Durability::Synced);
                             let new_path = collected(gather, &path, &track.name, copied)?;
-                            rewrote |= new_path != path;
                             *handle.sample_path.lock_ignore_poison() = Some(new_path);
                         }
                     }
@@ -2865,9 +2867,7 @@ impl SlimphonicApp {
                             && !held(&track.name, PieceName::Sound(track.id))
                         {
                             let copied = project::copy_into_samples(dir, path, Durability::Synced);
-                            let new_path = collected(gather, path, &track.name, copied)?;
-                            rewrote |= new_path != *path;
-                            *path = new_path;
+                            *path = collected(gather, path, &track.name, copied)?;
                         }
                     }
                 }
@@ -2900,20 +2900,16 @@ impl SlimphonicApp {
                     Durability::Synced,
                 )
                 .map(|stored| stored.path);
-                let new_path = collected(gather, &clip.path, &clip.name, stored)?;
-                rewrote |= new_path != clip.path;
-                clip.path = new_path;
+                clip.path = collected(gather, &clip.path, &clip.name, stored)?;
             } else if outside {
                 let copied = project::copy_into_samples(dir, &clip.path, Durability::Synced);
-                let new_path = collected(gather, &clip.path, &clip.name, copied)?;
-                rewrote |= new_path != clip.path;
-                clip.path = new_path;
+                clip.path = collected(gather, &clip.path, &clip.name, copied)?;
             }
         }
         if let Some((name, piece)) = skipped.first() {
             crate::plugin_files::warn(locks.skipped_line(name, *piece, skipped.len()));
         }
-        Ok(rewrote)
+        Ok(())
     }
 
     /// After a Manual save that succeeded (written, and packed for a package): deletes the
@@ -2942,33 +2938,38 @@ impl SlimphonicApp {
     /// Writes every plugin's state to `<project>/<folder>/<hash>.<extension>` and notes the path
     /// each got in `w.fresh_paths`; a failed write leaves none and the plugin reloads from its
     /// parameter values. The Model tier asks no running plugin (it keeps its last path); a
-    /// missing plugin's state is written on every tier. A piece the save leaves unwritten
-    /// (another holds it) keeps its last path and its plugins are not asked, so no file is
-    /// copied in for a state nobody names. The pieces whose state a copy moved are returned
-    /// (as file names): their state file, and so the piece, changed with no edit.
+    /// missing plugin's state is written on every tier. A piece another holds that I have not
+    /// changed keeps its last path and its plugins are not asked, so no file is copied in for
+    /// a state nobody names (one I changed is asked, so the save can say it left it unwritten).
+    /// The pieces whose state file changed because a file got an inside name are returned (as
+    /// file names): the piece changed with no edit.
     fn write_plugin_states(&self, w: &SaveWriter) -> Vec<String> {
         // States wait for the callback to deliver pending param changes while it runs
         // (`TrackHandle::save_instrument_state`).
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
-        let mut copied = Vec::new();
+        let (locks, mut renamed) = (&self.save.locks, Vec::new());
         for (piece, folder, held) in self.plugins_by_owner() {
             let source = held.source();
-            let kept = w.unwritable.values().any(|p| *p == piece);
+            let old =
+                piece_build::state_path(&w.autosave.borrow().state_paths, held.owner(), source);
+            let theirs = w.unwritable.borrow().values().any(|p| *p == piece);
+            let kept = theirs
+                && !locks.listed_since(piece, self.save.saved_at)
+                && !locks.diverged.contains(&piece);
+            let before = crate::plugin_files::renamed_so_far();
             let path = if kept
                 || (w.tier == SaveTier::Model && !matches!(held, piece_build::Held::Missing(..)))
             {
-                piece_build::state_path(&w.autosave.borrow().state_paths, held.owner(), source)
+                old.clone()
             } else {
-                let before = crate::plugin_files::copied_so_far();
-                let state = held.state(heartbeat);
-                if crate::plugin_files::copied_so_far() != before {
-                    copied.push(piece.file());
-                }
-                state.and_then(|state| write_state_file(w, &folder, &state))
+                (held.state(heartbeat)).and_then(|state| write_state_file(w, &folder, &state))
             };
+            if path != old && crate::plugin_files::renamed_so_far() != before {
+                renamed.push(piece.file());
+            }
             w.remember_state_path(held.owner(), source, path.as_ref());
         }
-        copied
+        renamed
     }
 
     fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {
@@ -2982,10 +2983,12 @@ impl SlimphonicApp {
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;
 
         // A piece names files, so they come first: a save that stops half-way still loads.
-        let copied = self.write_plugin_states(w);
-        if w.watch_moved && !copied.is_empty() {
-            self.save.pieces.changed.extend(copied);
+        let renamed = self.write_plugin_states(w);
+        if w.watch_moved && !renamed.is_empty() {
+            self.save.pieces.changed.extend(renamed);
             self.take_listed_pieces();
+            // The take read the lock files again: another may hold a piece by now.
+            *w.unwritable.borrow_mut() = self.save.locks.unwritable(&dir);
         }
         let built = self.build_all_pieces(
             &dir,

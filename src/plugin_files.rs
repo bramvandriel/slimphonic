@@ -80,6 +80,8 @@ pub(crate) struct ProjectFiles {
     copies: RefCell<FileCopies>,
     /// What this save copies into the project; an autosave copies nothing.
     gather: Gather,
+    /// Outside paths given an inside name so far (`renamed_so_far`).
+    renamed: Cell<u32>,
     /// What this scope copied into the project and what it only checked, for the slow-save line.
     copied: Cell<CopyCounts>,
     warnings: RefCell<LoadWarnings>,
@@ -105,6 +107,7 @@ pub(crate) type FileCopies = HashMap<PathBuf, PathBuf>;
 pub(crate) fn note_copy(from: &Path, to: &Path) {
     ACTIVE.with(|active| {
         if let Some(files) = active.borrow().as_ref() {
+            files.renamed.set(files.renamed.get() + 1);
             files
                 .copies
                 .borrow_mut()
@@ -137,6 +140,7 @@ impl ProjectFiles {
             named: RefCell::default(),
             copies: RefCell::new(copies),
             gather,
+            renamed: Cell::default(),
             copied: Cell::default(),
             warnings: RefCell::default(),
             failure: RefCell::default(),
@@ -321,9 +325,10 @@ fn same_length(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// What the active scope has copied so far: a state's fetch that moves it copied a file in.
-pub(crate) fn copied_so_far() -> CopyCounts {
-    active().map(|files| files.copied()).unwrap_or_default()
+/// How many outside paths the active scope has given an inside name (a copy made, or found
+/// from an earlier answer): a state fetch or a gather that moves it rewrote a path.
+pub(crate) fn renamed_so_far() -> u32 {
+    active().map_or(0, |files| files.renamed.get())
 }
 
 /// A problem a save met outside the plugin states (a frozen file gone), reported with the
@@ -341,7 +346,12 @@ fn active() -> Option<Rc<ProjectFiles>> {
 /// The path a state being saved stores for `file`; `None` to store `file` as it is (no
 /// project save active, a relative path, a missing file).
 pub(crate) fn abstract_path(file: &str) -> Option<String> {
-    active()?.abstract_path(file)
+    let files = active()?;
+    let answer = files.abstract_path(file);
+    if answer.is_some() && !Path::new(file).starts_with(&files.dir) {
+        files.renamed.set(files.renamed.get() + 1);
+    }
+    answer
 }
 
 /// The file a stored path names while a project opens; `None` to use it as stored (no
