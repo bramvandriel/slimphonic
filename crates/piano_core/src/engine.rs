@@ -153,8 +153,8 @@ struct Note {
     decay: Option<Decay>,
     /// The main voice's pace through its file (frames per output frame), for the unison's cap.
     step: f64,
-    velocity: f64,
-    touch: f64,
+    /// The note's gain from its velocity and Touch.
+    level: f32,
     soft_gain: f32,
     frame: usize,
     strike: Strike,
@@ -166,9 +166,6 @@ pub const RESTRIKE_FADE_SECS: f64 = 0.03;
 const NOTES_PER_KEY: usize = 2;
 /// The pedal counts as down from here, for the notes-per-key rule.
 const PEDAL_DOWN: f32 = 0.5;
-
-/// The velocity a set with a fixed level (`SetKind::fixed_level`) plays every note at.
-const FIXED_VELOCITY: f64 = 100.0;
 
 /// Width's default: the recording's own stereo image (side x 1).
 pub const DEFAULT_WIDTH: f64 = 1.0;
@@ -198,7 +195,7 @@ impl Engine {
         Self {
             keys,
             unisons,
-            unison_on: caps.unison,
+            unison_on: caps.unison && !kind.plucked(),
             unison_gain: db_to_gain_f64(unison::LEVEL_DB) as f32,
             unison_fade_frames: (unison::FADE_SECS * sample_rate).round() as usize,
             variation: Variation::new(caps.variation),
@@ -241,13 +238,15 @@ impl Engine {
         plan.ratio * self.tune_ratio
     }
 
-    /// Touch (0..1) for the notes that start from now on.
+    /// Touch (0..1) for the notes that start from now on: a grand's dynamic range, a plucked
+    /// set's response to velocity (0 none).
     pub fn set_touch(&mut self, touch: f64) {
         self.touch = touch.clamp(0.0, 1.0);
     }
 
     /// Tone (-1..=1) for the notes that start from now on: positive plays the brighter layers
-    /// and tilt for a velocity, by a quarter of the layer range at 1.
+    /// and tilt for a velocity, by a quarter of the layer range at 1; a set of one layer tilts
+    /// its note by up to 6 dB either way instead.
     pub fn set_tone(&mut self, tone: f64) {
         self.tone = tone.clamp(-1.0, 1.0);
     }
@@ -345,8 +344,11 @@ impl Engine {
 
     /// The soft pedal (CC67, 0..1): notes that start after it are softer (-3 dB), darker
     /// (-3 dB tilt) and play a velocity 0.1 lower, all times the value. Only a note-on reads it,
-    /// and events come in frame order, so it takes no frame.
+    /// and events come in frame order, so it takes no frame. A plucked set ignores it.
     pub fn set_soft(&mut self, value: f64) {
+        if self.set.kind.plucked() {
+            return;
+        }
         self.soft = value.clamp(0.0, 1.0) as f32;
     }
 
@@ -447,15 +449,11 @@ impl Engine {
         }
         debug_assert_eq!(self.tally, Tally::recount(&self.voices));
         let kind = self.set.kind;
-        let soft = if kind.soft_pedal() {
-            f64::from(self.soft)
+        let soft = f64::from(self.soft);
+        let level = if kind.plucked() {
+            touch::plucked_level(velocity, self.touch)
         } else {
-            0.0
-        };
-        let (velocity, touch) = if kind.fixed_level() {
-            (FIXED_VELOCITY, touch::TOUCH_DEFAULT)
-        } else {
-            (velocity, self.touch)
+            touch::level(velocity, self.touch)
         };
         self.make_room_on_key(key, frame);
         if self.tally.notes >= self.polyphony {
@@ -468,9 +466,16 @@ impl Engine {
             self.tone,
         );
         let mut morph = morph::plan(x, &self.set.roots[plan.root].gaps);
-        // One layer has no brighter or softer take to move to: Tone tilts the note instead.
+        // One layer has no brighter or softer take to move to: Tone tilts the note instead, and
+        // a plucked set's velocity by half its level change.
         if self.centres.len() == 1 {
-            morph.near.tilt_db += self.tone * morph::TILT_DB;
+            let pluck = if kind.plucked() {
+                touch::plucked_db(velocity, self.touch) / 2.0
+            } else {
+                0.0
+            };
+            morph.near.tilt_db =
+                (self.tone * morph::TILT_DB + pluck).clamp(-morph::TILT_DB, morph::TILT_DB);
         }
         morph.near.tilt_db += resonance::SOFT_TILT_DB * soft;
         if let Some(far) = &mut morph.far {
@@ -523,8 +528,7 @@ impl Engine {
             age,
             decay,
             step: self.step(&plan),
-            velocity,
-            touch,
+            level,
             soft_gain,
             frame,
             strike,
@@ -552,7 +556,7 @@ impl Engine {
     /// Whether a note that starts now gets a unison voice: the switch is on and Width asks for
     /// some.
     fn wants_unison(&self) -> bool {
-        self.unison_on && self.set.kind.unison() && width::unison_amount(self.width.target()) > 0.0
+        self.unison_on && width::unison_amount(self.width.target()) > 0.0
     }
 
     /// The note's unison voice, its nearest layer alone, after fading the oldest unison voice
@@ -637,7 +641,7 @@ impl Engine {
         voice.key = key;
         voice.root = plan.root;
         voice.layer = part.layer;
-        voice.gain = touch::level(note.velocity, note.touch)
+        voice.gain = note.level
             * note.soft_gain
             * sample.gain
             * sample.level_keep(part.tilt_db)

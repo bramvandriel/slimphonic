@@ -1,3 +1,4 @@
+use crate::damper::damper_t60;
 use crate::manifest::SetKind;
 use crate::test_support::{centroid, level_db, render, NoiseSpec, ToneSet};
 use crate::{Caps, Engine, SoundSet};
@@ -27,39 +28,69 @@ fn engine(set: &Arc<SoundSet>, unison: bool) -> Engine {
     Engine::new(set.clone(), caps, f64::from(RATE))
 }
 
-/// A note held 0.1 s and let go, 0.2 s more: the settings as given, Mechanics at 1.
-fn strike(set: &Arc<SoundSet>, velocity: f64, touch: f64, soft: f64, release: f64) -> Vec<f32> {
+/// 8192 frames of a note on `KEY` at `velocity`, Dynamics (Touch) and Tone as given.
+fn note(set: &Arc<SoundSet>, velocity: f64, touch: f64, tone: f64) -> Vec<f32> {
+    let mut e = engine(set, false);
+    e.set_touch(touch);
+    e.set_tone(tone);
+    e.note_on(KEY, velocity, 0);
+    render(&mut e, 8_192).0
+}
+
+/// A note held 0.1 s and let go, 0.2 s more, Mechanics at 1.
+fn strike(set: &Arc<SoundSet>, soft: f64, release: f64) -> Vec<f32> {
     let mut e = engine(set, false);
     e.set_mechanics(1.0);
-    e.set_touch(touch);
     e.set_soft(soft);
-    e.note_on(KEY, velocity, 0);
+    e.note_on(KEY, 100.0, 0);
     let (mut out, _) = render(&mut e, 4_800);
     e.note_off(KEY, release, 0);
     out.extend(render(&mut e, 9_600).0);
     out
 }
 
+/// The release sound alone: a key held without a note and let go.
+fn release_sound(set: &Arc<SoundSet>, release: f64) -> Vec<f32> {
+    let mut e = engine(set, false);
+    e.set_mechanics(1.0);
+    e.hold_silently(KEY, 0);
+    e.note_off(KEY, release, 0);
+    render(&mut e, 2_400).0
+}
+
 #[test]
-fn a_harpsichord_note_is_the_same_whatever_the_velocity_touch_soft_pedal_and_release_velocity() {
-    let set = set(SetKind::Harpsichord, None);
-    assert!(set.noises.as_ref().unwrap().pedal_down.is_empty());
-    let plain = strike(&set, 100.0, 0.5, 0.0, 64.0);
+fn a_harpsichords_soft_pedal_and_release_velocity_change_nothing_and_its_release_is_full() {
+    let (harp, grand) = (set(SetKind::Harpsichord, None), set(SetKind::Grand, None));
+    assert!(harp.noises.as_ref().unwrap().pedal_down.is_empty());
+    let plain = strike(&harp, 0.0, 64.0);
     assert!(level_db(&plain) > -40.0);
-    for (velocity, touch, soft, release) in [
-        (1.0, 0.5, 0.0, 64.0),
-        (127.0, 0.5, 0.0, 64.0),
-        (100.0, 0.0, 0.0, 64.0),
-        (100.0, 1.0, 0.0, 64.0),
-        (100.0, 0.5, 1.0, 64.0),
-        (100.0, 0.5, 0.0, 1.0),
-        (100.0, 0.5, 0.0, 127.0),
-    ] {
-        let same = plain == strike(&set, velocity, touch, soft, release);
+    for (soft, release) in [(1.0, 64.0), (0.0, 1.0), (0.0, 127.0)] {
         assert!(
-            same,
-            "differs at v{velocity} touch {touch} soft {soft} release {release}"
+            plain == strike(&harp, soft, release),
+            "soft {soft} release {release}"
         );
+    }
+    assert!(release_sound(&harp, 1.0) == release_sound(&grand, 127.0));
+}
+
+#[test]
+fn a_harpsichord_is_a_grand_at_velocity_100_and_gains_up_to_8_db_and_some_brightness_with_velocity()
+{
+    let harp = set(SetKind::Harpsichord, Some(6_000.0));
+    let grand = set(SetKind::Grand, Some(6_000.0));
+    assert!(note(&harp, 100.0, 0.5, 0.0) == note(&grand, 100.0, 0.5, 0.0));
+    for touch in [0.0, 0.5, 1.0] {
+        let (soft, hard) = (note(&harp, 1.0, touch, 0.0), note(&harp, 127.0, touch, 0.0));
+        let base = level_db(&note(&harp, 100.0, touch, 0.0));
+        for (x, v) in [(&soft, 1.0), (&hard, 127.0)] {
+            let want = 8.0 * touch * (v - 100.0) / 126.0;
+            assert!(
+                (level_db(x) - base - want).abs() < 1.0,
+                "v{v} touch {touch}"
+            );
+        }
+        assert_eq!(soft == hard, touch == 0.0, "touch {touch}");
+        assert!(touch == 0.0 || centroid(&soft, RATE) < centroid(&hard, RATE));
     }
 }
 
@@ -89,15 +120,11 @@ fn every_key_of_a_harpsichord_has_a_quick_damper_and_a_release_sound() {
 fn tone_tilts_a_one_layer_note_darker_and_brighter_and_keeps_its_level() {
     for kind in [SetKind::Harpsichord, SetKind::Grand] {
         let set = set(kind, Some(6_000.0));
-        let note = |tone: f64| {
-            let mut e = engine(&set, false);
-            e.set_tone(tone);
-            e.note_on(KEY, 100.0, 0);
-            render(&mut e, 8_192).0
-        };
-        let (dark, plain, bright) = (note(-1.0), note(0.0), note(1.0));
-        assert!(centroid(&dark, RATE) < centroid(&plain, RATE), "{kind:?}");
-        assert!(centroid(&plain, RATE) < centroid(&bright, RATE), "{kind:?}");
+        let tone = |tone| note(&set, 100.0, 0.5, tone);
+        let (dark, plain, bright) = (tone(-1.0), tone(0.0), tone(1.0));
+        // The tilt is 6 dB either way: about 1900 and 4700 Hz around 3250 (2 dB gives 2750, 3700).
+        assert!(centroid(&dark, RATE) < 2_200.0, "{kind:?}");
+        assert!(centroid(&bright, RATE) > 4_200.0, "{kind:?}");
         for x in [&dark, &bright] {
             assert!((level_db(x) - level_db(&plain)).abs() < 2.0, "{kind:?}");
         }
@@ -124,4 +151,30 @@ fn a_harpsichord_has_no_unison_voice_at_full_width_where_a_grand_has_one() {
         render(&mut e, 480);
         assert_eq!(e.unisons_of(40) > 0, unisons, "{kind:?}");
     }
+}
+
+#[test]
+fn a_harpsichords_dampers_run_from_f1_to_f6_with_the_end_values_beyond_and_a_grand_has_none_above()
+{
+    for (key, t60) in [(21, 0.5), (29, 0.5), (89, 0.13), (108, 0.13)] {
+        let own = damper_t60(SetKind::Harpsichord, key).unwrap();
+        assert!((own - t60).abs() < 1e-9, "key {key}: {own}");
+    }
+    assert_eq!(damper_t60(SetKind::Grand, 108), None);
+}
+
+#[test]
+fn the_resonance_bank_leaves_no_string_above_f6_ringing_in_a_harpsichord() {
+    let mut tones = ToneSet::new(RATE, 1, 4, 1);
+    tones.secs = 1.0;
+    // Every file plays the pitch of key 100's string, which key 76's own note excites.
+    tones.hz = Some(2_637.0);
+    let mut e = engine(&tones.load(|m| m.kind = SetKind::Harpsichord), false);
+    e.set_resonance(1.0);
+    e.note_on(76, 100.0, 0);
+    render(&mut e, 4_800);
+    e.note_off(76, 64.0, 0);
+    render(&mut e, 12_000);
+    let tail = level_db(&render(&mut e, 4_800).0);
+    assert!(tail < -70.0, "the bank still rings at {tail} dB");
 }

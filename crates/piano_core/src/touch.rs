@@ -44,3 +44,17 @@ pub(crate) fn level(velocity: f64, touch: f64) -> f32 {
     let floor = db_to_gain_f64(anchored(&FLOOR_DB, touch));
     (floor + (1.0 - floor) * v.powf(anchored(&EXPONENT, touch))) as f32
 }
+
+/// A plucked set's light response to velocity, in dB against velocity 100: 8 dB over the 126
+/// steps at Touch 1, none at 0. A 1788 harpsichord's soft and loud touch differed by about 2 to
+/// 4 dB on the 8 ft stops, and listeners heard it; the engine tilts the note by half of it, as
+/// harder playing strengthens the overtones.
+pub(crate) fn plucked_db(velocity: f64, touch: f64) -> f64 {
+    8.0 * touch.clamp(0.0, 1.0) * (velocity.clamp(1.0, 127.0) - 100.0) / 126.0
+}
+
+/// The linear gain of a plucked note: the grand's at velocity 100 and Touch 0.5 (where the set's
+/// levels are voiced) moved by `plucked_db`.
+pub(crate) fn plucked_level(velocity: f64, touch: f64) -> f32 {
+    level(100.0, TOUCH_DEFAULT) * db_to_gain_f64(plucked_db(velocity, touch)) as f32
+}

@@ -6,12 +6,14 @@
 //! Which noise starts when is the plan's rule (B2 step 6), read against the source's own
 //! SFZ (`trigger=release_key`, no re-pitch, the pedal noises on CC64's two ends):
 //! - a release noise starts at a note-off of a held key with the pedal below 0.5, for a key
-//!   with a damper (up to F6, a half damper at F6, still a fall);
+//!   with a damper (a grand's up to F6, a half damper at F6, still a fall; a harpsichord's on every
+//!   key);
 //! - the dampers that fall together when the pedal comes up are the pedal-up noise's job;
 //! - the pedal's down noise starts when CC64 rises past 0.6, the up noise when it falls past
 //!   0.4, so a half pedal hovering at 0.5 starts none;
 //! - the level is Mechanics times the release velocity (0 counts as 64), and the set's own
-//!   gain carries the source's level, so Mechanics 1 is the level the source plays it at.
+//!   gain carries the source's level, so Mechanics 1 is the level the source plays it at. A
+//!   plucked set's release is always at the velocity of 127: full level.
 
 use crate::damper::damper_strength;
 use crate::frame_queue::{FrameQueue, Overflow};
@@ -175,10 +177,10 @@ impl NoiseBank {
         if !was_held || damper_strength(kind, key) == 0.0 || pedal >= 0.5 || self.mechanics == 0.0 {
             return;
         }
-        let velocity = if kind.release_by_velocity() {
-            velocity
-        } else {
+        let velocity = if kind.plucked() {
             FULL_RELEASE_VELOCITY
+        } else {
+            velocity
         };
         let Some(sample) = self.release_of[usize::from(key)] else {
             return;
