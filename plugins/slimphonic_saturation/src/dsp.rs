@@ -13,8 +13,8 @@
 
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams};
 use waveshaping::{
-    Adaa, AdaaOversampler2x, AsymmetricTube, Bitcrusher, CustomCurveWaveshaper, DcBlocker,
-    DiodeClip, HardClip, Oversampler4x, SoftClipCubic, TanhSaturate,
+    Adaa, AdaaOversampler2x, AsymmetricTube, Bitcrusher, CustomCurveWaveshaper, DiodeClip,
+    HardClip, Oversampler4x, SoftClipCubic, TanhSaturate,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,7 +55,7 @@ impl Character {
         }
     }
 
-    /// Whether this curve can be asymmetric and needs [`DcBlocker`]
+    /// Whether this curve can be asymmetric and needs its offset removed
     /// downstream (a free-drawn curve may be anything).
     pub(crate) fn needs_dc_block(self) -> bool {
         matches!(self, Character::Tube | Character::Diode | Character::Custom)
@@ -234,6 +234,9 @@ impl RmsFollower {
     }
 }
 
+/// Time constant of the mean that is taken off the distortion (0.5 Hz).
+const OFFSET_TIME_MS: f32 = 318.0;
+
 /// The longest `Oversampling::latency_samples` (4x).
 const MAX_MIX_DELAY: usize = 16;
 
@@ -278,7 +281,11 @@ impl AlignDelay {
 pub(crate) struct SaturationChannel {
     pub(crate) curve: ActiveCurve,
     pub(crate) bitcrusher: Bitcrusher,
-    pub(crate) dc_blocker: DcBlocker,
+    /// The slow mean of the distortion (the wet minus its linear part): the constant offset
+    /// the curve makes, subtracted from the wet. In f64: in f32 the mean stalls short of the
+    /// distortion and leaves a DC in silence that keeps the plugin awake.
+    pub(crate) offset: f64,
+    pub(crate) offset_coeff: f64,
     pub(crate) os2x: AdaaOversampler2x,
     pub(crate) os4x: Oversampler4x,
     pub(crate) tone_lo_shelf: Biquad,
@@ -287,14 +294,11 @@ pub(crate) struct SaturationChannel {
     /// is this and nothing else, so Mix 0 is the input delayed, bit for bit.
     pub(crate) dry_delay: AlignDelay,
     /// The Drive-boosted input, delayed the same: the wet path's linear part,
-    /// which the DC blocker must not touch.
+    /// which the offset removal must not touch.
     pub(crate) driven_delay: AlignDelay,
     /// Crush's wet signal, delayed by the same latency so the reported
     /// latency holds for every character.
     pub(crate) crush_delay: AlignDelay,
-    /// Kept so [`Self::reset`] can rebuild [`DcBlocker`], which has no
-    /// `reset`.
-    sample_rate: f32,
 }
 
 impl SaturationChannel {
@@ -302,7 +306,9 @@ impl SaturationChannel {
         Self {
             curve: ActiveCurve::new(kind),
             bitcrusher: Bitcrusher::new(16.0, 1),
-            dc_blocker: DcBlocker::new(sample_rate),
+            offset: 0.0,
+            offset_coeff: (-1.0 / (f64::from(OFFSET_TIME_MS) * 0.001 * f64::from(sample_rate)))
+                .exp(),
             os2x: AdaaOversampler2x::new(),
             os4x: Oversampler4x::new(),
             tone_lo_shelf: Biquad::new(BiquadCoeffs::default()),
@@ -310,12 +316,11 @@ impl SaturationChannel {
             dry_delay: AlignDelay::new(0),
             driven_delay: AlignDelay::new(0),
             crush_delay: AlignDelay::new(0),
-            sample_rate,
         }
     }
 
     pub(crate) fn reset(&mut self) {
-        self.dc_blocker = DcBlocker::new(self.sample_rate);
+        self.offset = 0.0;
         self.os2x.reset();
         self.os4x.reset();
         self.tone_lo_shelf.reset();
@@ -327,10 +332,10 @@ impl SaturationChannel {
 }
 
 /// Runs `x` (already Drive-boosted) through the active curve at
-/// `oversampling`'s factor, then DC blocking if `character` needs it. The
-/// blocker sees only the distortion (the wet minus the aligned linear part,
-/// `slope` times the driven input) and the linear part is added back
-/// untouched, so it never shifts a phase.
+/// `oversampling`'s factor, then the offset removal if `character` needs it: the
+/// slow mean of the distortion (the wet minus the aligned linear part, `slope` times the
+/// driven input) is subtracted, so the wet follows the curve and a small signal, which makes
+/// no distortion, never shifts a phase.
 /// Never handles Crush; the caller routes around this entirely.
 pub(crate) fn process_waveshaped(
     ch: &mut SaturationChannel,
@@ -351,9 +356,14 @@ pub(crate) fn process_waveshaped(
         }
     };
     if needs_dc_block {
-        let linear = slope * aligned;
-        linear + ch.dc_blocker.process(waveshaped - linear)
+        // The distortion's mean is far below any note, so it only follows the offset; a small
+        // signal makes no distortion and passes in step with the dry.
+        let distortion = f64::from(waveshaped - slope * aligned);
+        ch.offset = ch.offset * ch.offset_coeff + distortion * (1.0 - ch.offset_coeff);
+        waveshaped - ch.offset as f32
     } else {
+        // A character that needs no removal leaves no mean behind to click when it changes.
+        ch.offset = 0.0;
         waveshaped
     }
 }

@@ -841,7 +841,7 @@ mod tests {
                 l.iter().chain(&r).all(|s| s.is_finite()),
                 "character {character}: hot burst"
             );
-            // A NaN would have latched in the DC blocker and survive into quiet input.
+            // A NaN would have latched in the offset mean and survive into quiet input.
             let quiet = vec![0.0f32; n];
             inst.process_block(&quiet, &quiet, &mut l, &mut r);
             assert!(
@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn the_dc_blocker_leaves_the_linear_part_in_phase() {
         // Tube is a DC-blocked character; at Drive 0 and a quiet level the wet
-        // is its linear part, which the blocker must not turn.
+        // is its linear part, which the offset removal must not turn.
         assert!(Character::Tube.needs_dc_block());
         for offline in [false, true] {
             for nominal in [20.0f32, 50.0] {
@@ -1380,7 +1380,7 @@ mod tests {
         );
 
         // Only one segment bent: the positive half-wave follows it, the
-        // negative stays straight. Peak to peak, since the DC blocker
+        // negative stays straight. Peak to peak, since the offset removal
         // recentres the now asymmetric output.
         let mut params = identity_custom_curve(0.0);
         params.push((slot_id(1, SlotField::Tension), -0.5));
@@ -1409,8 +1409,7 @@ mod tests {
         assert_eq!(played, [(-1.0, -1.0), (0.25, 1.0), (1.0, 1.0)]);
         // A 0.5 sine's positive peak now holds at 1 and its negative one
         // reads the line from (-1, -1) to (0.25, 1) at -0.5, i.e. -0.2: 1.2
-        // peak to peak before the DC blocker, whose tilt on the flat top
-        // only adds to it. The identity curve gives 1.0.
+        // peak to peak. The identity curve gives 1.0.
         let (out, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
         let span = peak_to_peak(&out);
         assert!(span > 1.15, "{span}");
@@ -1424,9 +1423,51 @@ mod tests {
         params.push((PARAM_DRIVE_DB, 24.0));
         let mut inst = instance_with_params(48_000.0, &params);
         let (out, _) = run_sine(&mut inst, 200.0, 48_000.0, 4096);
-        // The DC blocker's high-pass lets the flat top sag a little.
         let near_top = out[1000..].iter().filter(|s| s.abs() > 0.9).count();
         assert!(near_top > 1500, "only {near_top} samples near the rail");
+    }
+
+    #[test]
+    fn a_driven_bass_note_stays_on_the_curve_in_every_blocked_character() {
+        // Tube, Diode and Custom (the default soft clip) end near 1: a 40 Hz sine at full level
+        // and Drive 24 must not carry its linear part past the curve (it peaked at 5.7).
+        for character in [0.0, 3.0, CUSTOM] {
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_CHARACTER, character),
+                    (PARAM_DRIVE_DB, 24.0),
+                    (PARAM_MIX, 100.0),
+                    (PARAM_AUTO_GAIN, 0.0),
+                ],
+            );
+            let input: Vec<f32> = (0..96_000)
+                .map(|i| (std::f32::consts::TAU * 40.0 * i as f32 / 48_000.0).sin())
+                .collect();
+            let (mut l, mut r) = (vec![0.0f32; 96_000], vec![0.0f32; 96_000]);
+            inst.process_block(&input, &input, &mut l, &mut r);
+            let peak = l[48_000..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(peak < 1.5, "character {character}: peak {peak}");
+        }
+    }
+
+    #[test]
+    fn silence_after_sound_on_an_off_centre_curve_falls_under_the_sleep_limit() {
+        // The curve's centre sits at 0.3: its offset is all that is left in silence, and the
+        // mean that removes it must reach it, or the plugin never sleeps.
+        let mut params = identity_custom_curve(0.0);
+        params.push((slot_id(1, SlotField::Out), 0.3));
+        let mut inst = instance_with_params(48_000.0, &params);
+        run_sine(&mut inst, 200.0, 48_000.0, 48_000);
+        let n = 8 * 48_000;
+        let quiet = vec![0.0f32; n];
+        let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        inst.process_block(&quiet, &quiet, &mut l, &mut r);
+        let left = l[n - 48_000..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(
+            left <= clap_plugin_support::QUIET_PEAK,
+            "{left} left in silence"
+        );
     }
 
     #[test]
@@ -1495,7 +1536,8 @@ mod render_pin_tests {
 
     #[test]
     fn the_tube_renders_to_its_pinned_bits() {
-        assert_eq!(hash(0.0), 0x1097b7c307c0bd29);
+        // Tube and Custom pin the offset's removal: a slow mean of the distortion (0.5 Hz).
+        assert_eq!(hash(0.0), 0x4fc8fbf064ee309d);
     }
 
     #[test]
@@ -1510,6 +1552,6 @@ mod render_pin_tests {
 
     #[test]
     fn the_custom_curve_renders_to_its_pinned_bits() {
-        assert_eq!(hash(6.0), 0xc477aa7f440cc4e1);
+        assert_eq!(hash(6.0), 0x68cba7d2e95eebd5);
     }
 }
