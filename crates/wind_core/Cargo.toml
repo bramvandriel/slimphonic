@@ -1,0 +1,22 @@
+[package]
+name = "wind_core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+biquad = { path = "../biquad" }
+decibel = { path = "../decibel" }
+note_expression = { path = "../note_expression" }
+piano_core = { path = "../piano_core" }
+resampling = { path = "../resampling" }
+smoothing = { path = "../smoothing" }
+xorshift = { path = "../xorshift" }
+
+[dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
+fft = { path = "../fft" }
+
+# Standalone workspace root, as piano_core: the plugin that plays it is a separate Cargo project.
+[workspace]

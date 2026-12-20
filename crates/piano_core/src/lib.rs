@@ -10,11 +10,11 @@ mod damper;
 mod engine;
 mod ep_fx;
 mod equal_power;
-mod frame_queue;
-mod grid;
-mod keymap;
+pub mod frame_queue;
+pub mod grid;
+pub mod keymap;
 pub mod manifest;
-mod morph;
+pub mod morph;
 mod noise;
 mod resonance;
 mod set;
@@ -28,7 +28,7 @@ mod width;
 
 pub use engine::{Caps, Engine};
 pub use manifest::SetKind;
-pub use set::{LoadError, SoundSet};
+pub use set::{Audio, LoadError, SetRoot, SetSample, SoundSet};
 
 #[cfg(test)]
 mod ageing_tests;

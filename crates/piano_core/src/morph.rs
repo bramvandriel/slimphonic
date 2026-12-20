@@ -65,7 +65,7 @@ impl Plan {
 
 /// The layer coordinate of `velocity` (MIDI scale, clamped to 1..=127) among `centres`
 /// (ascending), shifted by `tone` (-1..=1) by `TONE_SHIFT` of the layer range.
-pub(crate) fn position(centres: &[u8], velocity: f64, tone: f64) -> f64 {
+pub fn position(centres: &[u8], velocity: f64, tone: f64) -> f64 {
     let n = centres.len();
     if n < 2 {
         return 0.0;
@@ -78,19 +78,24 @@ pub(crate) fn position(centres: &[u8], velocity: f64, tone: f64) -> f64 {
     x + tone.clamp(-1.0, 1.0) * TONE_SHIFT * (n - 1) as f64
 }
 
+/// The tilt in dB of a voice of `layer` at coordinate `x`: the slope of the gap the note sits in
+/// (the outermost one beyond the centres) times the distance from the layer's centre.
+pub fn tilt_db(x: f64, layer: usize, gaps: &[f32]) -> f64 {
+    let slope = gaps
+        .get((x.floor().max(0.0) as usize).min(gaps.len().saturating_sub(1)))
+        .map_or(0.0, |&g| f64::from(g));
+    (slope * (x - layer as f64)).clamp(-TILT_DB, TILT_DB)
+}
+
 /// The note's voices for layer coordinate `x`; `gaps` is the root's tilt in dB that takes each
 /// layer to the next (`layers - 1` of them).
 pub(crate) fn plan(x: f64, gaps: &[f32]) -> Plan {
     let layers = gaps.len() + 1;
     let top = gaps.len() as f64;
-    // The gap the note sits in (the outermost one beyond the centres) sets the tilt's slope.
-    let slope = gaps
-        .get((x.floor().max(0.0) as usize).min(gaps.len().saturating_sub(1)))
-        .map_or(0.0, |&g| f64::from(g));
     let part = |layer: usize, weight: f64| Part {
         layer,
         weight,
-        tilt_db: (slope * (x - layer as f64)).clamp(-TILT_DB, TILT_DB),
+        tilt_db: tilt_db(x, layer, gaps),
     };
     if x <= 0.0 || x >= top {
         return Plan {

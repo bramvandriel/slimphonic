@@ -93,7 +93,7 @@ pub struct SetSample {
 impl SetSample {
     /// The gain that keeps this layer's level under a shelf of `tilt_db` (over the first
     /// 200 ms).
-    pub(crate) fn level_keep(&self, tilt_db: f64) -> f32 {
+    pub fn level_keep(&self, tilt_db: f64) -> f32 {
         let e = (db_to_gain_f64(tilt_db) - 1.0) as f32;
         let [r1, r2] = self.shelf_power;
         1.0 / (1.0 + 2.0 * e * r1 + e * e * r2).max(1e-6).sqrt()

@@ -22,7 +22,7 @@ pub struct FrameQueue<T, const N: usize> {
 }
 
 impl<T: Copy + Default, const N: usize> FrameQueue<T, N> {
-    pub(crate) fn new(overflow: Overflow) -> Self {
+    pub fn new(overflow: Overflow) -> Self {
         Self {
             items: vec![(0, T::default()); N].into_boxed_slice(),
             head: 0,
@@ -31,18 +31,18 @@ impl<T: Copy + Default, const N: usize> FrameQueue<T, N> {
         }
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.head = 0;
         self.len = 0;
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Queues `item` for `frame`. Only with `Overflow::Reject` and a full queue is the item
     /// given back.
-    pub(crate) fn push(&mut self, frame: u64, item: T) -> Option<T> {
+    pub fn push(&mut self, frame: u64, item: T) -> Option<T> {
         if self.len == N {
             match self.overflow {
                 Overflow::Drop => {}
@@ -62,7 +62,7 @@ impl<T: Copy + Default, const N: usize> FrameQueue<T, N> {
     }
 
     /// The frame of the oldest event waiting.
-    pub(crate) fn next_frame(&self) -> Option<u64> {
+    pub fn next_frame(&self) -> Option<u64> {
         self.front().map(|(frame, _)| frame)
     }
 
@@ -75,7 +75,7 @@ impl<T: Copy + Default, const N: usize> FrameQueue<T, N> {
     }
 
     /// The oldest event if it is due before `end`, removed.
-    pub(crate) fn pop_before(&mut self, end: u64) -> Option<(u64, T)> {
+    pub fn pop_before(&mut self, end: u64) -> Option<(u64, T)> {
         self.next_frame().filter(|&f| f < end)?;
         self.pop()
     }

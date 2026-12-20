@@ -19,7 +19,7 @@ pub struct KeyPlan {
 /// between two roots takes the stretch interpolated linearly in key between them (held flat
 /// beyond the outer ones), so the stretch stays one smooth curve and a root itself plays at
 /// its recorded pitch, ratio 1 (`stretch_cents`).
-pub(crate) fn plan(set: &SoundSet, host_rate: f64) -> [KeyPlan; 128] {
+pub fn plan(set: &SoundSet, host_rate: f64) -> [KeyPlan; 128] {
     let roots = &set.roots;
     std::array::from_fn(|key| {
         let root = (0..roots.len())

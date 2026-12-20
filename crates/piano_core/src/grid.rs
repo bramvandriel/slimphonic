@@ -8,6 +8,6 @@ pub const GRID: u64 = 32;
 pub const GRID_LEN: usize = GRID as usize;
 
 /// The first grid line after frame `now`.
-pub(crate) fn next_line(now: u64) -> u64 {
+pub fn next_line(now: u64) -> u64 {
     (now / GRID + 1) * GRID
 }
