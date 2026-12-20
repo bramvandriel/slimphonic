@@ -94,6 +94,11 @@ pub fn color_for_name(name: &str) -> Color32 {
     oklch_to_color32(Oklch::new(BASE_LIGHTNESS, BASE_CHROMA, hue))
 }
 
+/// The OKLCH hues of the people in a song, one each, spread around the circle (a person is
+/// told apart from the others, so these are not `color_for_name`'s purple-free arc).
+const PERSON_HUE_DEGREES: [f32; 8] = [25.0, 70.0, 110.0, 150.0, 195.0, 240.0, 290.0, 340.0];
+pub(crate) const PERSON_HUES: usize = PERSON_HUE_DEGREES.len();
+
 /// What `muted` keeps of a colour's OKLCH lightness and chroma: darker and greyer, so a
 /// light name stays legible on it and a section's bar does not outshine the clips.
 const MUTED_LIGHTNESS: f32 = 0.65;

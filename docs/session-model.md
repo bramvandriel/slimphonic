@@ -2469,10 +2469,14 @@ A save into the song's own folder looks first, so the lock is written before the
 song (`leave_presence`: home moved, quit, `on_exit`) turns every held entry free at its
 generation, and so does a rest: a held piece saved by a Full or Manual save that wrote every state
 file, with no edit, no open editor on it and nothing recording for `REST_SECS` (2 minutes), is freed
-by `rest_pieces` (C10a). `MyLocks::others` (piece -> the holder's host label, `locks::held_by_others`, built
+by `rest_pieces` (C10a). `MyLocks::others` (piece -> the holder's `Holding`: collaborator id and label (`person_label`, not a host label), `locks::held_by_others`, built
 through `holder` for each Song, Master, Sound, Lane and Clip the song has) is rebuilt from the
-files read at a take, at becoming the writer (`look_at`, `open_anyway`) and, only while it is not
-empty, every `presence::POLL_SECS` in `presence_frame`; it never resolves or makes an id. A held
+files read at a take, at becoming the writer (`look_at`, `open_anyway`) and, only while anybody
+else is there (`others_here`: it is not empty, or a person of `Watch::people` is present), every `presence::POLL_SECS` in `presence_frame`; the read makes no id (my first people file write does). The
+people file also says `id` (the collaborator id, the lock file's name) and `hue` (0..8, `name_color::PERSON_HUES`, read modulo 8): my first write
+takes the lowest hue no present person has. `Watch::people` keeps the last read per person (label, host, id, hue, present by `is_gone`'s one rule, last seen on my clock); a writer alone
+reads `people/` once per heartbeat, which is how a newcomer is found; `host_is_present` still reads at the click (a take-over judges now, by the same `is_gone`). `holder_tag(piece)` is what a name tag
+paints: me, another with the hue of the person there (none when gone), nobody; `None` for every piece while I am alone in the song. A held
 Lane refuses what a frozen track refuses of the Lane (`refuse_lane_edit`: its clips, arm and
 record, the lane's gestures, an OS file drop, rename, colour, a MIDI take (silently, as a frozen
 lane's), a knob-automation take, Bake MIDI, Create MIDI clip, an automation lane's targets) with `edit_refusal`'s text

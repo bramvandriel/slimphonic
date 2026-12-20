@@ -884,7 +884,7 @@ pub(crate) fn plant_holders(dir: &std::path::Path, held: &[PieceName], there: bo
     if there {
         let mut watch = presence::Watch::default();
         watch.host = "studio-pc".into();
-        presence::write(dir, OTHER, &watch).unwrap();
+        presence::write(dir, OTHER, OTHER, &mut watch).unwrap();
     }
 }
 
@@ -1072,7 +1072,7 @@ fn a_lane_cannot_be_taken_over_while_its_holder_records_and_is_there() {
             if present {
                 let mut watch = presence::Watch::default();
                 watch.host = "studio-pc".into();
-                presence::write(rig.path(), OTHER, &watch).unwrap();
+                presence::write(rig.path(), OTHER, OTHER, &mut watch).unwrap();
             }
             app.reread_others();
             app.take_over(&[lane]);
@@ -1140,7 +1140,7 @@ fn a_writer_keeps_a_holder_whose_counter_moves_and_drops_one_that_stands_still()
             for _ in 0..40 {
                 app.ui_time += presence::POLL_SECS;
                 watch.counter += u64::from(moving);
-                presence::write(rig.path(), OTHER, &watch).unwrap();
+                presence::write(rig.path(), OTHER, OTHER, &mut watch).unwrap();
                 app.presence_frame();
             }
             assert_eq!(app.host_is_present(rig.path(), "studio-pc"), moving);
@@ -1204,5 +1204,90 @@ fn a_moved_file_that_cannot_be_read_says_no_version_of_it_was_kept() {
                 format!("{name} on disk could not be read: no version of it was kept")
             );
         }
+    });
+}
+
+/// The people file of a person on `host` as their window would write it.
+fn arrive(dir: &std::path::Path, nonce: u64, host: &str, hue: Option<u8>) {
+    let mut watch = presence::Watch::default();
+    (watch.host, watch.hue) = (host.into(), hue);
+    presence::write(dir, nonce, nonce, &mut watch).unwrap();
+}
+
+#[test]
+fn a_writer_alone_finds_a_newcomer_at_its_heartbeat_and_polls_from_then_on() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_newcomer");
+        let (mut app, _) = writer(&rig);
+        arrive(rig.path(), 1, "far", None);
+        app.ui_time += presence::HEARTBEAT_SECS - 1.0;
+        app.presence_frame();
+        assert!(
+            app.save.presence.people.is_empty(),
+            "alone: no read before the heartbeat"
+        );
+        app.ui_time += 1.0;
+        app.presence_frame();
+        assert_eq!(app.save.presence.people.len(), 1);
+        arrive(rig.path(), 2, "farther", None);
+        app.ui_time += presence::POLL_SECS;
+        app.presence_frame();
+        assert_eq!(
+            app.save.presence.people.len(),
+            2,
+            "polled every few seconds now"
+        );
+    });
+}
+
+#[test]
+fn a_name_tag_names_who_holds_a_piece_and_only_when_somebody_else_is_there() {
+    use locks::Tag;
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("locks_holder_tag");
+        let (mut app, _) = writer(&rig);
+        let lane = PieceName::Lane(app.tracks[0].id);
+        edit_song(&mut app);
+        assert_eq!(app.holder_tag(PieceName::Song), None, "alone in the song");
+        // `OTHER` on studio-pc is there and holds the Lane; a laptop that is not there the Master.
+        plant_holders(rig.path(), &[lane], false);
+        arrive(rig.path(), OTHER, "studio-pc", Some(3));
+        app.ui_time += presence::HEARTBEAT_SECS;
+        app.presence_frame();
+        let tag = |name: &str, hue, mine| {
+            Some(Tag {
+                name: name.into(),
+                hue,
+                mine,
+            })
+        };
+        let me = app.save.presence.name.clone();
+        let mine = app.save.presence.hue;
+        assert_eq!(
+            app.holder_tag(PieceName::Song),
+            tag(&me, mine, true),
+            "mine"
+        );
+        assert_eq!(
+            app.holder_tag(lane),
+            tag("studio-pc", Some(3), false),
+            "another there"
+        );
+        assert_eq!(
+            app.holder_tag(PieceName::Master),
+            tag("laptop", None, false),
+            "not there"
+        );
+        assert_eq!(
+            app.holder_tag(PieceName::Sound(app.tracks[0].id)),
+            None,
+            "nobody"
+        );
+        // Silent past `GONE_SECS`, polled every few seconds.
+        for _ in 0..40 {
+            app.ui_time += presence::POLL_SECS;
+            app.presence_frame();
+        }
+        assert_eq!(app.holder_tag(lane), tag("studio-pc", None, false), "gone");
     });
 }

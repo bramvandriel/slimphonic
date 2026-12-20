@@ -105,9 +105,9 @@ pub(crate) struct MyLocks {
     pub(crate) file: LockFile,
     /// Names of unreadable lock files already warned about.
     pub(crate) warned: BTreeSet<String>,
-    /// The pieces another installation holds, with its holder's label: what an edit asks
-    /// (`edit_refusal`). Rebuilt whenever `locks/` is read; empty for a read-only window.
-    pub(crate) others: HashMap<PieceName, String>,
+    /// The pieces another installation holds, with its holder (id and `person_label`): what an
+    /// edit asks (`edit_refusal`). Rebuilt whenever `locks/` is read; empty for a read-only window.
+    pub(crate) others: HashMap<PieceName, Holding>,
     /// Pieces whose changes a save left unwritten because another held them (said once). They
     /// stay unwritten until the folder is left, even when nobody holds them any more.
     pub(crate) diverged: HashSet<PieceName>,
@@ -158,7 +158,7 @@ impl MyLocks {
             PieceName::Song => "the Song settings",
             PieceName::Master => "the Master",
         };
-        match self.others.get(&piece) {
+        match self.others.get(&piece).map(|holding| &holding.label) {
             Some(name) => Some(format!("{name} holds {what}")),
             None => self
                 .diverged
@@ -170,7 +170,7 @@ impl MyLocks {
     /// The Status line of an action that left `total` held items alone, `name` the first one
     /// and `piece` its piece.
     pub(crate) fn skipped_line(&self, name: &str, piece: PieceName, total: usize) -> String {
-        match (total, self.others.get(&piece)) {
+        match (total, self.others.get(&piece).map(|holding| &holding.label)) {
             (1, Some(holder)) => format!("Skipped {name} (held by {holder})"),
             // A freed piece that stayed unwritten has no holder to name.
             (1, None) => format!("Skipped {name} (your change to it is not saved)"),
@@ -246,20 +246,49 @@ pub(crate) fn holder(piece: &str, me: u64, files: &BTreeMap<u64, LockFile>) -> H
     }
 }
 
-/// Each of `pieces` that another installation holds, with that holder's label (`person_label`,
-/// `mine` my name). With no id of mine (nothing taken yet) every held entry is another's.
+/// Another installation that holds a piece: its id and how it reads in a text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Holding {
+    pub(crate) id: u64,
+    pub(crate) label: String,
+}
+
+/// What a name tag shows of a piece's holder; `hue` is the palette index of a person who is there.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Tag {
+    pub(crate) name: String,
+    pub(crate) hue: Option<u8>,
+    pub(crate) mine: bool,
+}
+
+/// A test holder with no id of interest.
+#[cfg(test)]
+impl From<&str> for Holding {
+    fn from(label: &str) -> Self {
+        Self {
+            id: 0,
+            label: label.into(),
+        }
+    }
+}
+
+/// Each of `pieces` that another installation holds, with that holder (`person_label`, `mine`
+/// my name). With no id of mine (nothing taken yet) every held entry is another's.
 pub(crate) fn held_by_others(
     files: &BTreeMap<u64, LockFile>,
     me: Option<u64>,
     mine: &str,
     pieces: impl IntoIterator<Item = PieceName>,
-) -> HashMap<PieceName, String> {
+) -> HashMap<PieceName, Holding> {
     // Ids stay below 2^53, so this never equals one.
     let me = me.unwrap_or(u64::MAX);
     pieces
         .into_iter()
         .filter_map(|piece| match holder(&piece.file(), me, files) {
-            Holder::Other(id) => Some((piece, label_of(&files[&id], mine))),
+            Holder::Other(id) => {
+                let label = label_of(&files[&id], mine);
+                Some((piece, Holding { id, label }))
+            }
             _ => None,
         })
         .collect()

@@ -506,11 +506,6 @@ fn the_table_follows_the_lock_files() {
         assert_eq!(app.edit_refusal(lane), None);
         app.open_anyway();
         assert_eq!(app.edit_refusal(lane).as_deref(), Some(HOLDER_TEXT));
-        assert_eq!(
-            crate::settings::load_collaborator_id(),
-            None,
-            "no take, no id"
-        );
 
         // While something is held the folder is read every POLL_SECS, and the repaint waits no
         // longer; the holder's file saying free ends it within one poll.
@@ -521,11 +516,6 @@ fn the_table_follows_the_lock_files() {
         app.ui_time += 1.0;
         app.presence_frame();
         assert_eq!(app.edit_refusal(lane), None);
-        assert_eq!(
-            crate::settings::load_collaborator_id(),
-            None,
-            "a poll takes nothing"
-        );
 
         // No poll while nothing is held; leaving empties the table.
         plant(&dir, lane, State::Held);

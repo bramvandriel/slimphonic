@@ -5,6 +5,8 @@ use test_tmp::TestDir;
 fn other(nonce: u64, host: &str, counter: u64) -> Other {
     Other {
         nonce,
+        id: nonce,
+        hue: 0,
         name: String::new(),
         host: host.to_string(),
         boot_id: Watch::default().boot_id,
@@ -104,7 +106,7 @@ fn a_second_files_heartbeat_counts_while_the_first_one_reads_open() {
 fn write_file(dir: &TestDir, nonce: u64, host: &str, counter: u64) {
     let mut watch = Watch::default();
     (watch.host, watch.counter) = (host.to_string(), counter);
-    write(dir.path(), nonce, &watch).unwrap();
+    write(dir.path(), nonce, nonce, &mut watch).unwrap();
 }
 
 #[test]
@@ -164,4 +166,45 @@ fn a_person_reads_by_name_and_with_their_computer_only_when_the_name_is_mine() {
     for (name, host, mine, label) in cases {
         assert_eq!(person_label(name, host, mine), label, "{name:?}");
     }
+}
+
+fn person(hue: u8, present: bool) -> Person {
+    let (label, host) = (String::new(), String::new());
+    Person {
+        label,
+        host,
+        id: 0,
+        hue,
+        present,
+        last_seen: 0.0,
+    }
+}
+
+#[test]
+fn a_hue_is_the_lowest_no_present_person_has_kept_after_the_first_write() {
+    let dir = TestDir::new("slim_presence_hue");
+    let hue_of = |nonce| {
+        let found = others(
+            dir.path(),
+            99,
+            &mut Default::default(),
+            &mut Default::default(),
+        );
+        found.into_iter().find(|o| o.nonce == nonce).map(|o| o.hue)
+    };
+    let mut watch = Watch::default();
+    // 1 is worn by somebody who is gone.
+    watch.people = vec![person(0, true), person(1, false), person(2, true)];
+    write(dir.path(), 7, 7, &mut watch).unwrap();
+    watch.people.push(person(1, true));
+    write(dir.path(), 7, 7, &mut watch).unwrap();
+    assert_eq!(hue_of(7), Some(1), "kept when the one before arrives");
+    // A hostile value is read modulo the palette.
+    let name = format!("{:016x}.json", 9);
+    let file = r#"{"id":9,"hue":300,"name":"","host":"","boot_id":"","counter":1}"#;
+    std::fs::write(dir.path().join("people").join(name), file).unwrap();
+    assert_eq!(
+        hue_of(9),
+        Some((300 % crate::name_color::PERSON_HUES) as u8)
+    );
 }

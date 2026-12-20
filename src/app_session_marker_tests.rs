@@ -849,7 +849,7 @@ fn a_read_only_open_leaves_a_crashed_sessions_takes_and_marker_for_a_writable_op
         // Another computer has the song open: the start's own reopen of it is read-only.
         let mut stranger = crate::project::presence::Watch::default();
         (stranger.host, stranger.boot_id) = ("far".to_string(), "elsewhere".to_string());
-        crate::project::presence::write(&project, 77, &stranger).unwrap();
+        crate::project::presence::write(&project, 77, 77, &mut stranger).unwrap();
         let mut app = SlimphonicApp::for_test();
         assert!(app.save.read_only.is_some());
         let status = app.status.text().unwrap().to_string();

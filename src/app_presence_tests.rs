@@ -235,7 +235,7 @@ fn a_people_file_judged_gone_is_deleted_but_a_rebooted_computers_waits_its_150_s
         ] {
             let mut watch = presence::Watch::default();
             (watch.host, watch.boot_id) = (host, boot_id);
-            presence::write(song.path(), nonce, &watch).unwrap();
+            presence::write(song.path(), nonce, nonce, &mut watch).unwrap();
         }
         let mut app = SlimphonicApp::for_test();
         app.save.marker.nonce = crate::app_state::random_id();

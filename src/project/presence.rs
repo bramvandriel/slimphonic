@@ -8,6 +8,7 @@
 //! its counter like a stranger's; any file judged gone is deleted.
 
 use crate::load_safety::LoadWarnings;
+use crate::name_color::PERSON_HUES;
 use crate::platform;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,9 @@ pub(crate) const GONE_SECS: f64 = HEARTBEAT_SECS + 30.0;
 
 #[derive(Serialize, Deserialize)]
 struct PersonFile {
+    id: u64,
+    /// Palette index, read modulo `PERSON_HUES`.
+    hue: u64,
     name: String,
     host: String,
     boot_id: String,
@@ -33,10 +37,25 @@ struct PersonFile {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Other {
     pub(crate) nonce: u64,
+    pub(crate) id: u64,
+    pub(crate) hue: u8,
     pub(crate) name: String,
     pub(crate) host: String,
     pub(crate) boot_id: String,
     pub(crate) counter: u64,
+}
+
+/// A person of the last read of `people/`, as the name tags and the People pill show them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Person {
+    pub(crate) label: String,
+    pub(crate) host: String,
+    pub(crate) id: u64,
+    pub(crate) hue: u8,
+    /// By the one rule of `Watch::is_gone` (a session of this computer: by its marker).
+    pub(crate) present: bool,
+    /// `ui_time` of the last read that found them present, else when their file last moved.
+    pub(crate) last_seen: f64,
 }
 
 /// How a person reads in a text: the name from their file, with their computer when it is also
@@ -77,8 +96,15 @@ fn file_of(dir: &Path, nonce: u64) -> PathBuf {
     dir.join("people").join(format!("{nonce:016x}.json"))
 }
 
-pub(crate) fn write(dir: &Path, nonce: u64, watch: &Watch) -> std::io::Result<()> {
+/// Writes this window's file as collaborator `id`; the first write takes the lowest hue no
+/// present person has.
+pub(crate) fn write(dir: &Path, nonce: u64, id: u64, watch: &mut Watch) -> std::io::Result<()> {
+    let taken = |hue: u8| watch.people.iter().any(|p| p.present && p.hue == hue);
+    let free = (0..PERSON_HUES as u8).find(|hue| !taken(*hue));
+    let hue = *watch.hue.get_or_insert(free.unwrap_or_default());
     let file = PersonFile {
+        id,
+        hue: hue.into(),
         name: watch.name.clone(),
         host: watch.host.clone(),
         boot_id: watch.boot_id.clone(),
@@ -166,6 +192,8 @@ pub(crate) fn others(
         .filter(|(nonce, _)| *nonce != me)
         .map(|(nonce, p)| Other {
             nonce,
+            id: p.id,
+            hue: (p.hue % PERSON_HUES as u64) as u8,
             name: p.name,
             host: p.host,
             boot_id: p.boot_id,
@@ -199,6 +227,9 @@ pub(crate) struct Watch {
     pub(crate) last_beat: f64,
     /// Names of unreadable people files already warned about.
     pub(crate) warned: BTreeSet<String>,
+    /// My colour in this song, taken at my first write.
+    pub(crate) hue: Option<u8>,
+    pub(crate) people: Vec<Person>,
     seen: BTreeMap<u64, Sighting>,
 }
 
@@ -214,6 +245,8 @@ impl Default for Watch {
             last_poll: 0.0,
             last_beat: 0.0,
             warned: BTreeSet::new(),
+            hue: None,
+            people: Vec::new(),
             seen: BTreeMap::new(),
         }
     }
@@ -228,6 +261,8 @@ impl Watch {
     /// Another song is watched: what was seen of the last one's files no longer counts.
     pub(crate) fn forget(&mut self) {
         self.seen.clear();
+        self.people.clear();
+        self.hue = None;
     }
 
     /// Whether `status` judged this file gone: another computer's file silent for `GONE_SECS`.
@@ -280,6 +315,26 @@ impl Watch {
                 checking = Some(format!("Checking whether {who} still has the song open…"));
             }
         }
+        // A dead session of this computer is nobody (its file is deleted); the rest are judged
+        // by `is_gone`, so there is one rule.
+        self.people = (others.iter())
+            .filter(|o| !self.is_here(o) || live(o.nonce))
+            .map(|o| {
+                let present = !self.is_gone(now, o);
+                Person {
+                    label: person_label(&o.name, &o.host, &self.name),
+                    host: o.host.clone(),
+                    id: o.id,
+                    hue: o.hue,
+                    present,
+                    last_seen: self
+                        .seen
+                        .get(&o.nonce)
+                        .filter(|_| !present)
+                        .map_or(now, |a| a.since),
+                }
+            })
+            .collect();
         match (open, checking) {
             (Some(text), _) => Seen::Open(text),
             (None, Some(text)) => Seen::Checking(text),

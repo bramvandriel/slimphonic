@@ -30,12 +30,18 @@ impl SlimphonicApp {
             }
             Some(presence::POLL_SECS)
         } else {
-            if now - watch.last_beat >= presence::HEARTBEAT_SECS {
+            let beat = now - watch.last_beat >= presence::HEARTBEAT_SECS;
+            if beat {
                 self.write_people_file();
             }
+            // Alone, the folder is read once per heartbeat: that is how a newcomer is found.
+            let mut crowd = self.others_here();
+            if beat && !crowd {
+                self.see_people(&dir, &mut LoadWarnings::default());
+                crowd = self.others_here();
+            }
             let mut due = presence::HEARTBEAT_SECS - (self.ui_time - self.save.presence.last_beat);
-            // Only while another installation holds something: a solo user never polls.
-            if !self.save.locks.others.is_empty() {
+            if crowd {
                 if self.ui_time - self.save.presence.last_poll >= presence::POLL_SECS {
                     self.see_people(&dir, &mut LoadWarnings::default());
                     self.reread_others();
@@ -97,9 +103,15 @@ impl SlimphonicApp {
         })
     }
 
-    /// Reads the people files and updates what the watch has seen of them (`Watch::seen`, which
-    /// `host_is_present` and "gone" judge by): what they add up to. The writer calls it where it
-    /// polls while others hold something, a read-only window at every look.
+    /// Whether anybody else is in the song or holds something.
+    pub(crate) fn others_here(&self) -> bool {
+        !self.save.locks.others.is_empty() || self.save.presence.people.iter().any(|p| p.present)
+    }
+
+    /// Reads the people files and updates what the watch has seen of them (`Watch::seen` and
+    /// `people`, which "gone" and the name tags judge by): what they add up to. The
+    /// writer calls it at its heartbeat and where it polls while others are there, a read-only
+    /// window at every look.
     fn see_people(&mut self, dir: &Path, warnings: &mut LoadWarnings) -> Seen {
         let nonce = self.save.marker.nonce;
         let mut others = presence::others(dir, nonce, &mut self.save.presence.warned, warnings);
@@ -150,14 +162,12 @@ impl SlimphonicApp {
                 }
             }
             seen => {
-                {
-                    self.status.pin(
-                        READ_ONLY_NOTICE,
-                        Severity::Info,
-                        seen.text().to_string(),
-                        Some(StatusAction::OpenAnyway),
-                    );
-                }
+                self.status.pin(
+                    READ_ONLY_NOTICE,
+                    Severity::Info,
+                    seen.text().to_string(),
+                    Some(StatusAction::OpenAnyway),
+                );
                 self.save.read_only = Some(seen);
             }
         }
@@ -212,11 +222,11 @@ impl SlimphonicApp {
         let Some(dir) = self.save.presence.dir.clone() else {
             return;
         };
-        let nonce = self.save.marker.nonce;
+        let (nonce, id) = (self.save.marker.nonce, self.save.locks.me());
         let watch = &mut self.save.presence;
         watch.counter += 1;
         watch.last_beat = self.ui_time;
-        match presence::write(&dir, nonce, watch) {
+        match presence::write(&dir, nonce, id, watch) {
             Ok(()) => watch.wrote_in = Some(dir),
             Err(e) => self.status.warn(format!(
                 "Others cannot see that you have this song open: {e}"
