@@ -192,10 +192,10 @@ impl Sweep {
         self.cutoff.tick_arriving();
         let floor = self.floor.tick_arriving();
         let lo = floor.log2();
-        let m = self.with_env(m, -cell.offset_oct, lo);
-        // Under the floor (Bucket's, gliding) the centre sits on it.
+        // Under the floor (Bucket's, gliding) the centre sits on it, before Env moves it.
         let bucket = floor > MIN_MS;
         let m = if bucket { m.max(lo) } else { m };
+        let m = self.with_env(m, -cell.offset_oct, lo);
         // k keeps the swing symmetric in log delay and inside MAX_MS; Clean and Tape also keep
         // it above the floor, Bucket instead sweeps up from the floor when the swing reaches it.
         let ms = m.exp2();

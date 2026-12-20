@@ -832,6 +832,18 @@ fn bucket_sweeps_up_from_its_floor_and_depth_still_reaches() {
     let (_, hi_60) = bucket_sweep_ms(2.0, 0.6);
     let (_, hi_100) = bucket_sweep_ms(2.0, 1.0);
     assert!(hi_100 > hi_60 * 1.2, "{hi_60} against {hi_100} ms");
+    // Env lengthening from Delay 0.1 ms starts from the floor, so a loud input moves it up.
+    let mut f = settled(&FlangerSettings {
+        manual_ms: 0.1,
+        env: -1.0,
+        style: Style::Bucket,
+        ..base()
+    });
+    for _ in 0..2000 {
+        f.process_stereo(&mut [0.9; CELL as usize], &mut [0.9; CELL as usize]);
+    }
+    let ms = f.sweep.delays()[0] * 1000.0 / SR;
+    assert!(ms > 2.0, "Env at Delay 0.1 ms left the delay at {ms} ms");
 }
 
 #[test]

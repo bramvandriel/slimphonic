@@ -221,6 +221,19 @@ fn without_a_readout_the_graph_draws_at_delay_and_a_readout_moves_it() {
         format!("{:?}", painted_shapes(panel)),
         "asleep: back at Delay"
     );
+    // Bucket's centre never sits under its floor: the graph and its handle stand at 1 ms.
+    let c = probe_controls();
+    find(&c, "Style").unwrap().value.set(1.0);
+    let graph = |delay: f32| {
+        find(&c, "Delay").unwrap().value.set(delay);
+        let size = egui::vec2(GRAPH_WIDTH, GRAPH_HEIGHT);
+        format!(
+            "{:?}",
+            painted_shapes(|ui| draw_graph(ui, &c, 1, None, size))
+        )
+    };
+    assert_eq!(graph(0.5), graph(1.0), "under the floor: drawn at 1 ms");
+    assert_ne!(graph(2.0), graph(1.0));
 }
 
 #[test]
