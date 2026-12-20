@@ -1143,7 +1143,7 @@ fn a_writer_keeps_a_holder_whose_counter_moves_and_drops_one_that_stands_still()
                 presence::write(rig.path(), OTHER, OTHER, &mut watch).unwrap();
                 app.presence_frame();
             }
-            assert_eq!(app.host_is_present(rig.path(), "studio-pc"), moving);
+            assert_eq!(app.is_present(rig.path(), OTHER), moving);
         }
     });
 }
@@ -1258,13 +1258,9 @@ fn a_name_tag_names_who_holds_a_piece_and_only_when_somebody_else_is_there() {
         arrive(rig.path(), OTHER, "studio-pc", Some(3));
         app.ui_time += presence::HEARTBEAT_SECS;
         app.presence_frame();
-        let tag = |name: &str, hue, mine| {
-            Some(Tag {
-                name: name.into(),
-                hue,
-                mine,
-            })
-        };
+        fn tag(name: &str, hue: Option<u8>, mine: bool) -> Option<Tag<'_>> {
+            Some(Tag { name, hue, mine })
+        }
         let me = app.save.presence.name.clone();
         let mine = app.save.presence.hue;
         assert_eq!(

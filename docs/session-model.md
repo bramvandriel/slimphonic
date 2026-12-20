@@ -2474,8 +2474,8 @@ through `holder` for each Song, Master, Sound, Lane and Clip the song has) is re
 files read at a take, at becoming the writer (`look_at`, `open_anyway`) and, only while anybody
 else is there (`others_here`: it is not empty, or a person of `Watch::people` is present), every `presence::POLL_SECS` in `presence_frame`; the read makes no id (my first people file write does). The
 people file also says `id` (the collaborator id, the lock file's name) and `hue` (0..8, `name_color::PERSON_HUES`, read modulo 8): my first write
-takes the lowest hue no present person has. `Watch::people` keeps the last read per person (label, host, id, hue, present by `is_gone`'s one rule, last seen on my clock); a writer alone
-reads `people/` once per heartbeat, which is how a newcomer is found; `host_is_present` still reads at the click (a take-over judges now, by the same `is_gone`). `holder_tag(piece)` is what a name tag
+takes the lowest hue no present person has and keeps it, unless a present person of a lower id has the same one (then I move, or stay when none is free). `Watch::people` keeps `{id, hue}` of the people PRESENT at the last read (`is_gone`'s one rule; a gone person's file is deleted); a writer alone
+reads `people/` (and `locks/`) once per heartbeat, which is how a newcomer is found, and in every frame at most once; `SlimphonicApp::is_present(dir, id)` reads fresh at the click (a take-over judges now). `holder_tag(piece)` is what a name tag
 paints: me, another with the hue of the person there (none when gone), nobody; `None` for every piece while I am alone in the song. A held
 Lane refuses what a frozen track refuses of the Lane (`refuse_lane_edit`: its clips, arm and
 record, the lane's gestures, an OS file drop, rename, colour, a MIDI take (silently, as a frozen
@@ -2522,7 +2522,7 @@ and the undo stack are untouched; the former holder is told nothing. `take_over`
 pieces in that one write (a deleted track's twin tombstone per piece; a piece a present computer
 records on refuses the whole list with the existing "is recording on this track" warning).
 `ask_take_over` opens the question and
-judges once, there, whether the holder is present (`host_is_present`): a holder that is gone and
+judges once, there, whether the holder is present (`is_present`, by its collaborator id): a holder that is gone and
 holds more than this piece offers "Take over everything" (all its pieces of the song, not another
 installation's), "Take over only this" and Cancel. Texts name a piece mid-sentence
 by `piece_label` ("the song", "the Master", "a deleted track"; `PieceName::nameless`), at a
@@ -2532,7 +2532,7 @@ Recording (C11b): a Lane with a running audio or MIDI take is taken at once and 
 `recording: true` (`locks::Entry`, written only when true); `publish_recording` runs every frame
 (`write_locks` returns early when the flags already match), and the flag goes when the take has left
 `active_takes` / `midi_takes`, however it ended. `take_over` refuses while the deciding entry is
-another's and recording and a person of its host label is present (`host_is_present`: its people
+another's and recording and its holder is present (`is_present`: its people
 file not judged gone, a window of this computer alive by its session marker); a flag a crash left
 from a computer that is gone does not hold; the writer refreshes its sightings of the people files
 (`see_people`, shared with `look_at`) at each poll while `others` is not empty, so "gone" is judged

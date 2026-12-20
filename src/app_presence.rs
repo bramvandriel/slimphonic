@@ -35,18 +35,15 @@ impl SlimphonicApp {
                 self.write_people_file();
             }
             // Alone, the folder is read once per heartbeat: that is how a newcomer is found.
-            let mut crowd = self.save.others_here();
-            if beat && !crowd {
+            let crowd = self.save.others_here();
+            if beat || (crowd && now - self.save.presence.last_poll >= presence::POLL_SECS) {
                 self.see_people(&dir, &mut LoadWarnings::default());
-                crowd = self.save.others_here();
+                self.reread_others();
             }
-            let mut due = presence::HEARTBEAT_SECS - (self.ui_time - self.save.presence.last_beat);
-            if crowd {
-                if self.ui_time - self.save.presence.last_poll >= presence::POLL_SECS {
-                    self.see_people(&dir, &mut LoadWarnings::default());
-                    self.reread_others();
-                }
-                due = due.min(presence::POLL_SECS - (self.ui_time - self.save.presence.last_poll));
+            let watch = &self.save.presence;
+            let mut due = presence::HEARTBEAT_SECS - (now - watch.last_beat);
+            if self.save.others_here() {
+                due = due.min(presence::POLL_SECS - (now - watch.last_poll));
             }
             Some(due.max(0.0))
         }
@@ -85,22 +82,10 @@ impl SlimphonicApp {
         }
     }
 
-    /// Whether a person of the computer `host` has the song open now: its people file is not
-    /// judged gone, and a window of this computer is alive by its session marker.
-    pub(crate) fn host_is_present(&self, dir: &Path, host: &str) -> bool {
-        let nonce = self.save.marker.nonce;
-        let people = presence::others(dir, nonce, &mut Default::default(), &mut Default::default());
-        let live = crate::settings::sessions_dir()
-            .map(|sessions| session_marker::live_nonces_with_open(&sessions, dir))
-            .unwrap_or_default();
-        let watch = &self.save.presence;
-        people.iter().filter(|o| o.host == host).any(|o| {
-            if watch.is_here(o) {
-                live.contains(&o.nonce)
-            } else {
-                !watch.is_gone(self.ui_time, o)
-            }
-        })
+    /// Whether the person with collaborator id `id` has the song open now, by a fresh read.
+    pub(crate) fn is_present(&mut self, dir: &Path, id: u64) -> bool {
+        self.see_people(dir, &mut LoadWarnings::default());
+        self.save.presence.people.iter().any(|p| p.id == id)
     }
 
     /// Reads the people files and updates what the watch has seen of them (`Watch::seen` and

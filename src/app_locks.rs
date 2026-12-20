@@ -129,7 +129,7 @@ impl SlimphonicApp {
     ) -> bool {
         let pieces = self.song_pieces();
         let (now, save) = (self.ui_time, &mut self.save);
-        save.locks.others = locks::held_by_others(&files, Some(me), &save.presence.name, pieces);
+        save.locks.others = locks::held_by_others(&files, me, &save.presence.name, pieces);
         let mut mine = files.remove(&me).unwrap_or_default();
         mine.name = save.presence.name.clone();
         mine.host = save.presence.host.clone();
@@ -233,7 +233,7 @@ impl SlimphonicApp {
             let (files, me, _) = self.read_locks(&dir);
             let holder = locks::holder(&piece.file(), me, &files);
             if let locks::Holder::Other(id) = holder {
-                if !self.host_is_present(&dir, &files[&id].host) {
+                if !self.is_present(&dir, id) {
                     let held = |p: &PieceName| locks::holder(&p.file(), me, &files) == holder;
                     all = (self.save.locks.others.keys().copied().filter(held)).collect();
                 }
@@ -281,7 +281,7 @@ impl SlimphonicApp {
         for &piece in pieces {
             // A recording from a computer that is gone (a crash left the flag) does not hold.
             let recorder = locks::recorder(&piece.file(), me, &files);
-            if let Some(file) = recorder.filter(|file| self.host_is_present(&dir, &file.host)) {
+            if let Some((_, file)) = recorder.filter(|(id, _)| self.is_present(&dir, *id)) {
                 let who = locks::label_of(file, &self.save.presence.name);
                 self.status.warn(format!(
                     "{who} is recording on this track: take it over when the recording stops"
@@ -419,29 +419,26 @@ impl SlimphonicApp {
         self.save.presence.last_poll = self.ui_time;
         let mut warnings = LoadWarnings::default();
         let mut files = locks::read(&dir, &mut self.save.locks.warned, &mut warnings);
-        let me = (self.save.locks.me).or_else(crate::settings::load_collaborator_id);
+        let me = self.save.locks.me();
         // What another's entry beats (the lower id wins a tie) is no longer mine to write.
-        if let Some(me) = me {
-            locks::prune(&mut files, me);
-        }
+        locks::prune(&mut files, me);
         let pieces = self.song_pieces();
         let (now, save) = (self.ui_time, &mut self.save);
         // A crash left my file as held: its pieces rest as if saved now, while the song is as it
         // was opened. What changed since (a take recovered, an edit made while read-only) counts
         // once a save does.
-        let mine = (me.and_then(|id| files.get(&id))).filter(|_| save.locks.file.pieces.is_empty());
-        if let Some(mine) = mine {
+        let mine = files.get(&me);
+        if let Some(mine) = mine.filter(|_| save.locks.file.pieces.is_empty()) {
             let opened = Touched {
                 edited: now,
                 used: now,
             };
             save.saved_pair = save.kept_baseline();
-            save.locks.me = me;
             save.locks.file = mine.clone();
             let held = mine.held().map(|piece| (piece.to_string(), opened));
             save.locks.touched.extend(held);
         }
-        if let Some(mine) = me.and_then(|id| files.get(&id)) {
+        if let Some(mine) = mine {
             save.locks
                 .file
                 .pieces
@@ -511,9 +508,7 @@ impl SlimphonicApp {
         self.forget_diverged();
         self.status.unpin(SET_ASIDE_NOTICE);
         let locks = &mut self.save.locks;
-        let Some(me) = locks.me.or_else(crate::settings::load_collaborator_id) else {
-            return;
-        };
+        let me = locks.me();
         // Unreadable files are warned about when a piece is taken, not at leaving.
         let mut files = locks::read(dir, &mut BTreeSet::new(), &mut LoadWarnings::default());
         let Some(mut mine) = files.remove(&me) else {
@@ -532,31 +527,28 @@ impl SlimphonicApp {
 impl crate::app_state::SaveState {
     /// Whether anybody else is in the song or holds something.
     pub(crate) fn others_here(&self) -> bool {
-        !self.locks.others.is_empty() || self.presence.people.iter().any(|p| p.present)
+        !self.locks.others.is_empty() || !self.presence.people.is_empty()
     }
 
     /// Who holds `piece`, for a name tag: me, or another with the colour of the person in the
     /// song (`None` when they are not there); nobody for a free piece, and for every piece while
     /// I am alone in the song.
-    pub(crate) fn holder_tag(&self, piece: PieceName) -> Option<locks::Tag> {
+    pub(crate) fn holder_tag(&self, piece: PieceName) -> Option<locks::Tag<'_>> {
         if !self.others_here() {
             return None;
         }
         let (presence, locks) = (&self.presence, &self.locks);
         if locks.file.holds(&piece.file()) {
-            let name = presence.name.clone();
+            let (name, hue) = (presence.name.as_str(), presence.hue);
             return Some(locks::Tag {
                 name,
-                hue: presence.hue,
+                hue,
                 mine: true,
             });
         }
         let holding = locks.others.get(&piece)?;
-        let person = presence
-            .people
-            .iter()
-            .find(|p| p.present && p.id == holding.id);
-        let name = holding.label.clone();
+        let person = presence.people.iter().find(|p| p.id == holding.id);
+        let name = holding.label.as_str();
         Some(locks::Tag {
             name,
             hue: person.map(|p| p.hue),

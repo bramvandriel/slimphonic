@@ -8,7 +8,7 @@ use egui::Align2;
 /// The text and the fill the tag painted.
 fn painted(name: &str, hue: Option<u8>) -> (String, egui::Color32) {
     let tag = Tag {
-        name: name.into(),
+        name,
         hue,
         mine: false,
     };

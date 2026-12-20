@@ -28,7 +28,7 @@ fn layout(painter: &Painter, tag: &Tag, mark: &str) -> (Arc<Galley>, Color32) {
         let galley = painter.layout_no_wrap(text.to_string(), font.clone(), fg);
         galley.size().x
     };
-    let mut name = tag.name.clone();
+    let mut name = tag.name.to_string();
     if width(&name) > NAME_MAX_WIDTH {
         while width(&format!("{name}…")) > NAME_MAX_WIDTH {
             name.pop();

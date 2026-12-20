@@ -3,6 +3,14 @@ use crate::load_safety::LoadWarnings;
 use std::collections::{BTreeMap, BTreeSet};
 use test_tmp::TestDir;
 
+/// A test holder with no id of interest.
+impl From<&str> for locks::Holding {
+    fn from(label: &str) -> Self {
+        let label = label.into();
+        Self { id: 0, label }
+    }
+}
+
 type Files = BTreeMap<u64, LockFile>;
 type Pieces<'a> = &'a [(&'a str, u64, bool)];
 type Taken = Option<(u64, State)>;

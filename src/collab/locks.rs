@@ -99,7 +99,7 @@ pub(crate) struct Touched {
 pub(crate) struct MyLocks {
     /// By piece file name: what decides when a held piece has rested (`rest_pieces`).
     pub(crate) touched: HashMap<String, Touched>,
-    /// This installation's id, resolved at the first take or when my file is seeded.
+    /// This installation's id, resolved (`me()`) when my people file is first written.
     pub(crate) me: Option<u64>,
     /// My file as last written or as a crash left it: a listed piece it holds costs no read.
     pub(crate) file: LockFile,
@@ -255,33 +255,20 @@ pub(crate) struct Holding {
 
 /// What a name tag shows of a piece's holder; `hue` is the palette index of a person who is there.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Tag {
-    pub(crate) name: String,
+pub(crate) struct Tag<'a> {
+    pub(crate) name: &'a str,
     pub(crate) hue: Option<u8>,
     pub(crate) mine: bool,
 }
 
-/// A test holder with no id of interest.
-#[cfg(test)]
-impl From<&str> for Holding {
-    fn from(label: &str) -> Self {
-        Self {
-            id: 0,
-            label: label.into(),
-        }
-    }
-}
-
 /// Each of `pieces` that another installation holds, with that holder (`person_label`, `mine`
-/// my name). With no id of mine (nothing taken yet) every held entry is another's.
+/// my name).
 pub(crate) fn held_by_others(
     files: &BTreeMap<u64, LockFile>,
-    me: Option<u64>,
+    me: u64,
     mine: &str,
     pieces: impl IntoIterator<Item = PieceName>,
 ) -> HashMap<PieceName, Holding> {
-    // Ids stay below 2^53, so this never equals one.
-    let me = me.unwrap_or(u64::MAX);
     pieces
         .into_iter()
         .filter_map(|piece| match holder(&piece.file(), me, files) {
@@ -320,16 +307,16 @@ pub(crate) fn take_over(files: &mut BTreeMap<u64, LockFile>, me: u64, piece: &st
         .insert(piece.to_string(), entry);
 }
 
-/// The file of the installation that holds `piece` while recording a take on it, when it is
-/// not me.
+/// The id and file of the installation that holds `piece` while recording a take on it, when
+/// it is not me.
 pub(crate) fn recorder<'a>(
     piece: &str,
     me: u64,
     files: &'a BTreeMap<u64, LockFile>,
-) -> Option<&'a LockFile> {
+) -> Option<(u64, &'a LockFile)> {
     let (id, entry) = deciding(piece, files)?;
     let recording = entry.recording && entry.state == State::Held && id != me;
-    recording.then(|| &files[&id])
+    recording.then(|| (id, &files[&id]))
 }
 
 /// How the holder of `file` reads in a text; `mine` is my name.

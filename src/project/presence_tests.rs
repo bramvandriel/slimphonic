@@ -168,16 +168,8 @@ fn a_person_reads_by_name_and_with_their_computer_only_when_the_name_is_mine() {
     }
 }
 
-fn person(hue: u8, present: bool) -> Person {
-    let (label, host) = (String::new(), String::new());
-    Person {
-        label,
-        host,
-        id: 0,
-        hue,
-        present,
-        last_seen: 0.0,
-    }
+fn person(id: u64, hue: u8) -> Person {
+    Person { id, hue }
 }
 
 #[test]
@@ -193,12 +185,18 @@ fn a_hue_is_the_lowest_no_present_person_has_kept_after_the_first_write() {
         found.into_iter().find(|o| o.nonce == nonce).map(|o| o.hue)
     };
     let mut watch = Watch::default();
-    // 1 is worn by somebody who is gone.
-    watch.people = vec![person(0, true), person(1, false), person(2, true)];
+    watch.people = vec![person(1, 0), person(2, 2)];
     write(dir.path(), 7, 7, &mut watch).unwrap();
-    watch.people.push(person(1, true));
+    watch.people.push(person(9, 1));
     write(dir.path(), 7, 7, &mut watch).unwrap();
-    assert_eq!(hue_of(7), Some(1), "kept when the one before arrives");
+    assert_eq!(hue_of(7), Some(1), "kept when a higher id arrives with it");
+    // A lower id with my hue keeps it; I take the lowest free one, or stay when none is free.
+    watch.people.push(person(3, 1));
+    write(dir.path(), 7, 7, &mut watch).unwrap();
+    assert_eq!(hue_of(7), Some(3), "moved off a lower id's hue");
+    watch.people = (0..8).map(|hue| person(u64::from(hue), hue)).collect();
+    write(dir.path(), 7, 7, &mut watch).unwrap();
+    assert_eq!(hue_of(7), Some(3), "none free: kept");
     // A hostile value is read modulo the palette.
     let name = format!("{:016x}.json", 9);
     let file = r#"{"id":9,"hue":300,"name":"","host":"","boot_id":"","counter":1}"#;

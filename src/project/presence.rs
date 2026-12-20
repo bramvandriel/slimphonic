@@ -45,17 +45,11 @@ pub(crate) struct Other {
     pub(crate) counter: u64,
 }
 
-/// A person of the last read of `people/`, as the name tags and the People pill show them.
+/// A person present at the last read of `people/`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Person {
-    pub(crate) label: String,
-    pub(crate) host: String,
     pub(crate) id: u64,
     pub(crate) hue: u8,
-    /// By the one rule of `Watch::is_gone` (a session of this computer: by its marker).
-    pub(crate) present: bool,
-    /// `ui_time` of the last read that found them present, else when their file last moved.
-    pub(crate) last_seen: f64,
 }
 
 /// How a person reads in a text: the name from their file, with their computer when it is also
@@ -96,12 +90,17 @@ fn file_of(dir: &Path, nonce: u64) -> PathBuf {
     dir.join("people").join(format!("{nonce:016x}.json"))
 }
 
-/// Writes this window's file as collaborator `id`; the first write takes the lowest hue no
-/// present person has.
+/// Writes this window's file as collaborator `id`. The hue is the lowest no present person has,
+/// taken at the first write and kept, unless somebody of a lower id has the same one: then the
+/// lower id keeps it and I move (to my own again when none is free).
 pub(crate) fn write(dir: &Path, nonce: u64, id: u64, watch: &mut Watch) -> std::io::Result<()> {
-    let taken = |hue: u8| watch.people.iter().any(|p| p.present && p.hue == hue);
-    let free = (0..PERSON_HUES as u8).find(|hue| !taken(*hue));
-    let hue = *watch.hue.get_or_insert(free.unwrap_or_default());
+    let people = &watch.people;
+    let free = (0..PERSON_HUES as u8).find(|hue| !people.iter().any(|p| p.hue == *hue));
+    let hue = match watch.hue {
+        Some(mine) if !people.iter().any(|p| p.hue == mine && p.id < id) => mine,
+        mine => free.or(mine).unwrap_or_default(),
+    };
+    watch.hue = Some(hue);
     let file = PersonFile {
         id,
         hue: hue.into(),
@@ -315,24 +314,18 @@ impl Watch {
                 checking = Some(format!("Checking whether {who} still has the song open…"));
             }
         }
-        // A dead session of this computer is nobody (its file is deleted); the rest are judged
-        // by `is_gone`, so there is one rule.
+        // A dead session of this computer is nobody; the rest are judged by `is_gone`.
         self.people = (others.iter())
-            .filter(|o| !self.is_here(o) || live(o.nonce))
-            .map(|o| {
-                let present = !self.is_gone(now, o);
-                Person {
-                    label: person_label(&o.name, &o.host, &self.name),
-                    host: o.host.clone(),
-                    id: o.id,
-                    hue: o.hue,
-                    present,
-                    last_seen: self
-                        .seen
-                        .get(&o.nonce)
-                        .filter(|_| !present)
-                        .map_or(now, |a| a.since),
+            .filter(|o| {
+                if self.is_here(o) {
+                    live(o.nonce)
+                } else {
+                    !self.is_gone(now, o)
                 }
+            })
+            .map(|o| Person {
+                id: o.id,
+                hue: o.hue,
             })
             .collect();
         match (open, checking) {
