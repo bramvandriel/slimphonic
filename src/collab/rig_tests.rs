@@ -621,8 +621,11 @@ fn a_computer_without_the_plugin_or_the_hardware_never_changes_what_others_set()
                 let copy = TestDir::new("slimphonic_rig_copy");
                 // A state file that is a link to a file elsewhere is not copied.
                 std::fs::write(copy.join("outside"), b"secret").unwrap();
-                let link = a.save.home.dir().join(&withheld[0]);
-                std::os::unix::fs::symlink(copy.join("outside"), link).unwrap();
+                #[cfg(unix)]
+                {
+                    let link = a.save.home.dir().join(&withheld[0]);
+                    std::os::unix::fs::symlink(copy.join("outside"), link).unwrap();
+                }
                 a.save_project_as(copy.join("song")).expect("B saves as");
                 assert!(
                     !copy.join("song").join(&withheld[0]).exists(),

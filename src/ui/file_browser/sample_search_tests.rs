@@ -204,6 +204,7 @@ fn a_rename_during_a_search_scrolls_once_the_new_name_is_listed() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlink_back_up_the_tree_is_indexed_once_and_the_walk_ends() {
     let rig = Rig::new("loop");

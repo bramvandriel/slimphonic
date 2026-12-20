@@ -127,6 +127,7 @@ fn a_missing_set_is_reported_apart_and_the_others_still_load() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlinked_clap_finds_the_sounds_beside_the_real_file() {
     let real = TestDir::new("piano-loader-real");

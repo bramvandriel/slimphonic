@@ -26,6 +26,7 @@ use crate::platform::os::Os;
 use crate::platform::process;
 use crate::plugin_format::{PluginFormat, StagedLibrary};
 
+pub(crate) use super::data_folder::sweep_orphaned_data;
 use super::data_folder::{
     data_file_path_ok, merge_previous_data_files, place_data, remove_data_files, write_marker,
     DataMarker,
@@ -33,9 +34,6 @@ use super::data_folder::{
 pub(crate) use super::data_folder::{
     data_root, data_roots, plugin_home, record_saved, record_unsaved, KeptFolder,
 };
-// Only the Linux install tests (and the app) call the start-up sweep.
-#[cfg(any(not(test), target_os = "linux"))]
-pub(crate) use super::data_folder::sweep_orphaned_data;
 pub(crate) use crate::settings::{DataFile, Record};
 
 /// An archive this big asks the user to confirm before it is downloaded.

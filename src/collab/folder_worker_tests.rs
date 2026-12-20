@@ -73,9 +73,12 @@ fn a_piece_is_complete_when_every_file_its_manifest_names_is_there() {
         // A link is no companion.
         let target = rig.join("elsewhere.mid");
         std::fs::write(&target, &kept).unwrap();
-        std::os::unix::fs::symlink(&target, &notes).unwrap();
-        assert_eq!(counts(&rig, clip), Some((0, 1)), "a link");
-        std::fs::remove_file(&notes).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, &notes).unwrap();
+            assert_eq!(counts(&rig, clip), Some((0, 1)), "a link");
+            std::fs::remove_file(&notes).unwrap();
+        }
         // A tombstone expects none of the files it still names.
         std::fs::write(&file, pieces::tombstone(&piece).unwrap()).unwrap();
         assert_eq!(counts(&rig, clip), Some((0, 0)), "deleted");

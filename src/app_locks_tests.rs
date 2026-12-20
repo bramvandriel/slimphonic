@@ -1195,6 +1195,7 @@ fn the_words_for_a_piece_read_as_a_name_at_a_sentence_start_and_in_its_middle() 
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_moved_file_that_cannot_be_read_says_no_version_of_it_was_kept() {
     use std::os::unix::fs::PermissionsExt;
