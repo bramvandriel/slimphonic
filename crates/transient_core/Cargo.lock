@@ -43,10 +43,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mix_law"
-version = "0.1.0"
-
-[[package]]
 name = "smoothing"
 version = "0.1.0"
 
@@ -58,7 +54,6 @@ dependencies = [
  "crossover",
  "decibel",
  "dynamics_core",
- "mix_law",
  "warmth",
  "waveshaping",
  "xorshift",

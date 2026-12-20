@@ -368,10 +368,8 @@ fn draw_out_pane(
     salt: usize,
     min_height: f32,
 ) -> (egui::Rect, ()) {
-    let pill_width = pill_width_for(ui, &["Auto level", "Ceiling"]);
-    // The two switches stacked under the knobs, so the pane is only as
-    // wide as its rows and the knobs line up on its right edge.
-    // The rows are at least as wide as a switch, so the knobs stay on
+    let pill_width = pill_width_for(ui, &["Ceiling"]);
+    // The switch under the knobs; the rows are at least as wide as it, so the knobs stay on
     // the pane's right edge.
     let pane = RowsPane {
         title: "Out",
@@ -380,10 +378,6 @@ fn draw_out_pane(
         min_row_width: pill_width,
     };
     draw_rows_pane(ui, c, salt, pane, min_height, |ui| {
-        if let Some(auto_level) = find(c, "Auto level") {
-            toggle_pill(ui, auto_level, "Auto level", pill_width)
-                .on_hover_text(texts::text("transient_shaper.auto_level"));
-        }
         if let Some(ceiling) = find(c, "Ceiling") {
             toggle_pill(ui, ceiling, "Ceiling", pill_width)
                 .on_hover_text(texts::text("transient_shaper.ceiling"));
@@ -436,7 +430,6 @@ pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
         ("Drive", 0.0, 100.0, 0.0),
         ("Mix", 0.0, 100.0, 100.0),
         ("Output", -12.0, 12.0, 0.0),
-        ("Auto level", 0.0, 1.0, 0.0),
         ("Ceiling", 0.0, 1.0, 0.0),
     ])
 }
@@ -505,7 +498,7 @@ mod taper_tests {
     #[test]
     fn every_pill_is_borderless() {
         let slot = probe_effect_slot("Transient Shaper", probe_controls());
-        crate::ui::panel_probe::assert_pills_are_borderless(2, |ui| {
+        crate::ui::panel_probe::assert_pills_are_borderless(1, |ui| {
             draw_panel(ui, &slot);
         });
     }
@@ -738,12 +731,6 @@ mod row_tests {
         assert!(
             insets.iter().all(|i| (i - insets[0]).abs() < 1.0),
             "{insets:?}"
-        );
-        let auto_level = find_text(&out.shapes, "Auto level").unwrap();
-        let ceiling = find_text(&out.shapes, "Ceiling").unwrap();
-        assert!(
-            auto_level.bottom() <= ceiling.top(),
-            "{auto_level:?} {ceiling:?}"
         );
     }
 

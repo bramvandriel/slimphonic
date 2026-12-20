@@ -904,16 +904,16 @@ fn all_neutral(mix_pct: f32) -> ShaperParams {
 }
 
 #[test]
-fn with_every_control_neutral_mix_0_and_100_match_and_50_is_exactly_their_sum() {
+fn with_every_control_neutral_every_mix_gives_the_same_output() {
     let x = standard_scene(-12.0);
     let reference = run_with(all_neutral(100.0), &x).out;
-    // The spillover law runs both paths at full gain at 50 %, so that output is twice the other two.
-    for (mix, gain) in [(0.0, 1.0), (50.0, 2.0)] {
+    // The crossfade is linear, so two equal paths stay at 0 dB through the middle.
+    for mix in [0.0, 25.0, 50.0, 75.0] {
         let out = run_with(all_neutral(mix), &x).out;
         let worst = out
             .iter()
             .zip(&reference)
-            .fold(0.0f32, |m, (a, b)| m.max((a * (1.0 / gain) - b).abs()));
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
         assert!(worst < 1e-5, "mix {mix}: differs by {worst}");
     }
 }
@@ -927,10 +927,9 @@ fn a_sine_at_the_split_keeps_its_level_at_a_half_mix() {
     let rms = |v: &[f32]| (v[8192..].iter().map(|a| a * a).sum::<f32>() / 8192.0).sqrt();
     let full = rms(&run_with(all_neutral(100.0), &x).out);
     let half = rms(&run_with(all_neutral(50.0), &x).out);
-    // The spillover law adds the two equal paths (+6.02 dB); a dry out of phase with the
-    // wet at the split would cancel instead.
+    // A dry out of phase with the wet at the split would cancel; in phase it keeps 0 dB.
     let db = 20.0 * (half / full).log10();
-    assert!((db - 6.02).abs() < 0.1, "{db}");
+    assert!(db.abs() < 0.1, "{db}");
 }
 
 #[test]

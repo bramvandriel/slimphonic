@@ -11,7 +11,6 @@ decibel = { path = "../decibel" }
 dynamics_core = { path = "../dynamics_core" }
 warmth = { path = "../warmth" }
 waveshaping = { path = "../waveshaping" }
-mix_law = { path = "../mix_law" }
 
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }

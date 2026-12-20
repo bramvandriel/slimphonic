@@ -1148,7 +1148,6 @@ mod transient_shaper_hosting_tests {
             "Drive",
             "Mix",
             "Output",
-            "Auto level",
             "Ceiling",
         ];
         assert_eq!(controls.len(), order.len());
@@ -1173,7 +1172,7 @@ mod transient_shaper_hosting_tests {
         assert_eq!(text(7, 250.0).as_deref(), Some("250 Hz"));
         assert_eq!(text(11, 1.5).as_deref(), Some("+1.5 dB"));
         assert_eq!(text(12, 1.0).as_deref(), Some("On"));
-        assert_eq!(text(13, 0.0).as_deref(), Some("Off"));
+        assert_eq!(text(12, 0.0).as_deref(), Some("Off"));
     }
 }
 

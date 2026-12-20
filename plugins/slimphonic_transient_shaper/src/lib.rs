@@ -37,9 +37,8 @@ const PARAM_LOW: u32 = 8;
 const PARAM_DRIVE: u32 = 9;
 const PARAM_MIX: u32 = 10;
 const PARAM_OUTPUT: u32 = 11;
-const PARAM_LINK: u32 = 12;
-const PARAM_CLIP: u32 = 13;
-const PARAM_COUNT: u32 = 14;
+const PARAM_CLIP: u32 = 12;
+const PARAM_COUNT: u32 = 13;
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Transient gain", -100.0, 100.0, 0.0),
@@ -54,7 +53,6 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Drive", 0.0, 100.0, 0.0),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
     ParamSpec::new("Output", -12.0, 12.0, 0.0),
-    ParamSpec::switch("Auto level", false),
     ParamSpec::switch("Ceiling", false),
 ];
 
@@ -149,7 +147,7 @@ impl AudioState {
             drive_pct: p(PARAM_DRIVE),
             mix_pct: p(PARAM_MIX),
             output_db: p(PARAM_OUTPUT),
-            link: p(PARAM_LINK) >= 0.5,
+            link: false,
             clip: p(PARAM_CLIP) >= 0.5,
         });
     }
@@ -268,7 +266,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // clap.state
 
 const STATE_MAGIC: u32 = 0x5452_4e53; // "TRNS"
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 

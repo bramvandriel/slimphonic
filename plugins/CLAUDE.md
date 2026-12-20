@@ -260,7 +260,7 @@ Luthier's residual table). What each returns, and why:
   Wummsgeber's cycle runs (and draws) on with or without input while the song plays or in Audio
   mode (stopped in Sync it rests at gain 1 and could sleep; it does not yet), and the
   Transient Shaper's level
-  followers and 300 ms Link average have no simple rest to wait for.
+  followers have no simple rest to wait for.
   `test_probe` is a fixture and continues.
 
 A new plugin decides the same way: `SLEEP` only when its output is exact

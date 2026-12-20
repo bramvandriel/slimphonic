@@ -717,7 +717,6 @@
     "drive": "Drive: warmth added to the shaped sound, level-matched so it never just gets louder",
     "mix": "Mix: blends the shaped sound with the dry input.",
     "output": "Output: the final level, -12 to +12 dB",
-    "auto_level": "Auto level: keeps loudness steady, so the gains change the shape, not the level.",
     "ceiling": "Ceiling: a soft ceiling at 0 dBFS starting at -6 dB. A safety net, not a limiter"
   },
   "wummsgeber": {

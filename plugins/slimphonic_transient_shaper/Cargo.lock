@@ -66,10 +66,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mix_law"
-version = "0.1.0"
-
-[[package]]
 name = "note_expression"
 version = "0.1.0"
 dependencies = [
@@ -120,7 +116,6 @@ dependencies = [
  "crossover",
  "decibel",
  "dynamics_core",
- "mix_law",
  "warmth",
  "waveshaping",
 ]

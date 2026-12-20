@@ -714,7 +714,11 @@ Letters are chronological. **Done** (`plans/done/`):
   named by what they do and sit in three label-left panes, Detect / Shape / Out: Transient gain
   (was Attack), Tail gain (Sustain), Sensitivity (Detail), Transient length (Speed, now a 2..30 ms
   knob), Tail length (Release), Bite/Round and Drop/Fade (the curves), Low band freq (Split), Low
-  band share (Low), Auto level (Link), Ceiling (Clip).
+  band share (Low), Auto level (Link; the plugin's pill and parameter were removed 2026-12-20 because
+  it measured louder-moving with Tail gain, the plugin runs `link: false`; the engine keeps Link
+  for the Drum Kit's `drum_punch`), Ceiling (Clip). Mix is the linear crossfade of the Compressor
+  and Gate since then (the spillover law gave +6 dB at 50 %); the parameter ids after Auto level
+  moved down by one.
   2026-11-20: the first hit after digital silence measured 39 dB from the -120 dB floor (the 15 dB
   cap, audible distortion, against 18 dB for a loop's hits), so the detector's fast follower is
   never read more than 20 dB above the slow one (`MAX_RISE_DB`) and its followers hold still under

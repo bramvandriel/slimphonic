@@ -48,6 +48,9 @@ pub struct ShaperParams {
     pub mix_pct: f32,
     /// -12..12 dB
     pub output_db: f32,
+    /// Subtracts a 300 ms average of the applied gain, so loudness stays near unity. Only the
+    /// Drum Kit's Transients knob (`drum_punch`) turns it on; the Transient Shaper plugin has
+    /// no such control and runs with it off.
     pub link: bool,
     pub clip: bool,
 }
@@ -155,8 +158,9 @@ impl Derived {
             self.drive = sane(p.drive_pct, 0.0, 100.0, 0.0) / 100.0;
         }
         if changed(old.mix_pct, p.mix_pct) {
-            (self.dry_gain, self.wet_gain) =
-                mix_law::dry_wet_gains(sane(p.mix_pct, 0.0, 100.0, d.mix_pct) / 100.0);
+            // Linear crossfade on purpose: the wet is the dry, gained (not `mix_law`).
+            let mix = sane(p.mix_pct, 0.0, 100.0, d.mix_pct) / 100.0;
+            (self.dry_gain, self.wet_gain) = (1.0 - mix, mix);
         }
         if changed(old.output_db, p.output_db) {
             self.out_gain = decibel::db_to_gain(sane(p.output_db, -12.0, 12.0, 0.0));
