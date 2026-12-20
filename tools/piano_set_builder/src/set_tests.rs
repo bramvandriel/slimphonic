@@ -549,3 +549,47 @@ fn a_tuning_override_replaces_the_measured_cents_of_its_root_only() {
     assert_eq!(named.stored_cents(108, 43.0), 36.0);
     assert_eq!(named.stored_cents(105, 20.5), 20.5);
 }
+
+/// A synthetic harpsichord source: two keys, one file each for the note and its release, no
+/// layer in the names and no pedal folders.
+fn harpsichord(dir: &TestDir) -> std::path::PathBuf {
+    let src = dir.join("Harpsichord, Unk");
+    for (folder, kind) in [("Sustains", "Sus"), ("Releases", "Rel")] {
+        std::fs::create_dir_all(src.join(folder)).unwrap();
+        for name in ["F0", "G#0"] {
+            let audio: Vec<f32> = (0..RATE as usize * 2)
+                .flat_map(|i| {
+                    let t = i as f32 / RATE as f32;
+                    let v = 0.3 * (-t * 2.0).exp() * (2.0 * std::f32::consts::PI * 300.0 * t).cos();
+                    [v, v]
+                })
+                .collect();
+            let path = src.join(format!("{folder}/Harpsi4_{kind}_Main_{name}_rr1.wav"));
+            wav_writer::write_wav_f32(&path, 2, RATE, &audio).unwrap();
+        }
+    }
+    src
+}
+
+#[test]
+fn a_one_layer_source_without_pedal_folders_builds_a_harpsichord_set_that_loads() {
+    let dir = TestDir::new("piano_set_harpsichord");
+    let out = dir.join("out");
+    let mut a = args(harpsichord(&dir), out.clone(), 1);
+    a.layers = None;
+    a.root_step = Some(3);
+    let (manifest, _) = build(&a).unwrap();
+    assert_eq!(manifest.kind, piano_core::SetKind::Harpsichord);
+    assert_eq!(manifest.layers.len(), 1);
+    let noises = manifest.noises.as_ref().expect("the release sounds");
+    assert_eq!(
+        (
+            noises.release.len(),
+            noises.pedal_down.len(),
+            noises.pedal_up.len()
+        ),
+        (2, 0, 0)
+    );
+    let set = piano_core::SoundSet::load(&out).unwrap();
+    assert_eq!(set.kind, piano_core::SetKind::Harpsichord);
+}

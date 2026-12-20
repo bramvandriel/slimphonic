@@ -91,14 +91,15 @@ pub fn scan_source(dir: &Path) -> Result<Vec<SourceNote>, String> {
     scan_with(dir, parse_note_file)
 }
 
-/// Every file in `dir` the pattern reads as a note, by root then layer.
+/// Every file in `dir` the pattern reads as a note, by root then layer (a pattern with no
+/// `{layer}` is a one-layer source: layer 0).
 pub fn scan_named(
     dir: &Path,
     pattern: &str,
     octave_offset: i32,
 ) -> Result<Vec<SourceNote>, String> {
     scan_with(dir, |name| {
-        parse_named_file(pattern, octave_offset, name).and_then(|(m, l)| Some((m, l?)))
+        parse_named_file(pattern, octave_offset, name).map(|(m, l)| (m, l.unwrap_or(0)))
     })
 }
 

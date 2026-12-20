@@ -5,7 +5,7 @@ use crate::encode::{parse_codec, Codec};
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "usage: piano_set_builder --source <dir> --out <dir> \
-[--layers 2|3|4|5] [--root-step N] [--length short|medium|long] [--codec vorbis:q6|vorbis:q8|flac|wav] \
+[--layers 1|2|3|4|5] [--root-step N] [--length short|medium|long] [--codec vorbis:q6|vorbis:q8|flac|wav] \
 [--borrow-noises <set dir>] [--noise-source <source dir>] [--allow-in-repo]";
 
 const DEFAULT_LAYERS: usize = 4;
@@ -59,11 +59,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--out" => out = Some(PathBuf::from(value)),
             "--layers" => {
                 layers = match value.as_str() {
+                    "1" => Some(1),
                     "2" => Some(2),
                     "3" => Some(3),
                     "4" => Some(4),
                     "5" => Some(5),
-                    _ => return Err(format!("--layers {value}: expected 2, 3, 4 or 5")),
+                    _ => return Err(format!("--layers {value}: expected 1, 2, 3, 4 or 5")),
                 }
             }
             "--length" => {

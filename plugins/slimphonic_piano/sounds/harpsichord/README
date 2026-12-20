@@ -1,0 +1,3 @@
+The Slim Piano's harpsichord set: one .ogg per root (every third key, one layer), the key-release
+sounds (n_*.ogg) and manifest.json, written by the set builder (tools/piano_set_builder). The set
+is data read at run time, never linked into the plugin. Credits: CREDITS.txt; licence: LICENSE.

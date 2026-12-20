@@ -41,6 +41,9 @@ pub struct Regions {
     pub release: Vec<(u8, Region)>,
     pub pedal_down: Vec<Region>,
     pub pedal_up: Vec<Region>,
+    /// The share of a file's peak where its strike starts, for a source the flux detector
+    /// misplaces (`cut::onset_frame`).
+    pub onset: Option<f32>,
 }
 
 impl Regions {
@@ -117,8 +120,8 @@ pub fn read_regions(sfz_path: &Path) -> Result<Regions, String> {
 }
 
 /// The noise cut for storing: onset 2 ms in, the tail trimmed, the end faded.
-pub fn cut_noise(mono: &[f32], rate: u32) -> Result<Vec<f32>, String> {
-    let onset = onset_frame(mono, 1, rate).ok_or("no onset found: the noise is silent")?;
+pub fn cut_noise(mono: &[f32], rate: u32, share: Option<f32>) -> Result<Vec<f32>, String> {
+    let onset = onset_frame(mono, 1, rate, share).ok_or("no onset found: the noise is silent")?;
     let pre = pre_roll_frames(rate);
     let (pad, start) = (pre.saturating_sub(onset), onset.saturating_sub(pre));
     let window = ((WINDOW_SECS * rate as f32) as usize).max(1);
@@ -148,13 +151,14 @@ pub fn cut_noise(mono: &[f32], rate: u32) -> Result<Vec<f32>, String> {
 
 /// The noise files of a source with no SFZ, found by name: `release` is a path pattern relative
 /// to `base` (`Releases/rel_{note}.wav`, as `select::parse_named_file` reads it), the pedal
-/// takes every audio file of a folder. Each plays at the level it was recorded at.
+/// takes every audio file of a folder (none where a source has no pedal folder). Each plays at
+/// the level it was recorded at.
 pub fn regions_from_files(
     base: &Path,
     release: &str,
     octave_offset: i32,
-    pedal_down_dir: &str,
-    pedal_up_dir: &str,
+    pedal_down_dir: Option<&str>,
+    pedal_up_dir: Option<&str>,
 ) -> Result<Regions, String> {
     let (dir, pattern) = release.rsplit_once('/').unwrap_or((".", release));
     let listing = |dir: &str| -> Result<Vec<String>, String> {
@@ -178,14 +182,17 @@ pub fn regions_from_files(
         }
     }
     out.release.sort_by_key(|(key, _)| *key);
-    out.pedal_down = listing(pedal_down_dir)?
-        .into_iter()
-        .map(|n| region(pedal_down_dir, n))
-        .collect();
-    out.pedal_up = listing(pedal_up_dir)?
-        .into_iter()
-        .map(|n| region(pedal_up_dir, n))
-        .collect();
+    let takes = |folder: Option<&str>| -> Result<Vec<Region>, String> {
+        let Some(folder) = folder else {
+            return Ok(Vec::new());
+        };
+        Ok(listing(folder)?
+            .into_iter()
+            .map(|n| region(folder, n))
+            .collect())
+    };
+    out.pedal_down = takes(pedal_down_dir)?;
+    out.pedal_up = takes(pedal_up_dir)?;
     Ok(out)
 }
 
@@ -201,16 +208,16 @@ pub struct Built {
 fn write_one(
     region: &Region,
     notes_dir: &Path,
-    stem: &str,
-    out: &Path,
+    stem: &Path,
     codec: Codec,
     rate: u32,
+    share: Option<f32>,
     log: &mut Vec<String>,
 ) -> Result<Option<NoiseSample>, String> {
     let path = notes_dir.join(&region.file);
     let d = decode_file(&path, Some(rate))?;
     let mono = onsets::mono_of(&d.samples, usize::from(d.channels));
-    let mut cut = cut_noise(&mono, rate).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut cut = cut_noise(&mono, rate, share).map_err(|e| format!("{}: {e}", path.display()))?;
     let rms_db =
         10.0 * (cut.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / cut.len() as f64).log10();
     if rms_db < f64::from(SILENT_DB) {
@@ -221,7 +228,7 @@ fn write_one(
         return Ok(None);
     }
     let restore = normalise_peak(&mut cut).map_err(|e| format!("{}: {e}", path.display()))?;
-    let file = encode(&out.join(stem), codec, 1, rate, &cut)?;
+    let file = encode(stem, codec, 1, rate, &cut)?;
     log.push(format!(
         "{}: {:.2} s kept, rms {rms_db:.1} dBFS as recorded, played at {:+.1} dB",
         region.file,
@@ -253,21 +260,15 @@ pub fn build(
     }
     let mut log = Vec::new();
     let mut release = Vec::new();
+    let share = regions.onset;
     for &key in keys {
         let (_, region) = regions
             .release
             .iter()
             .find(|(k, _)| *k == key)
             .ok_or(format!("{from}: no release noise for key {key}"))?;
-        let sample = write_one(
-            region,
-            notes_dir,
-            &format!("n_rel{key:03}"),
-            out,
-            codec,
-            rate,
-            &mut log,
-        )?;
+        let stem = out.join(format!("n_rel{key:03}"));
+        let sample = write_one(region, notes_dir, &stem, codec, rate, share, &mut log)?;
         release.extend(sample.map(|sample| ReleaseNoise { midi: key, sample }));
     }
     let mut takes = |regions: &[Region], name: &str| {
@@ -275,15 +276,8 @@ pub fn build(
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                write_one(
-                    r,
-                    notes_dir,
-                    &format!("n_{name}{}", i + 1),
-                    out,
-                    codec,
-                    rate,
-                    &mut log,
-                )
+                let stem = out.join(format!("n_{name}{}", i + 1));
+                write_one(r, notes_dir, &stem, codec, rate, share, &mut log)
             })
             .collect::<Result<Vec<_>, _>>()
             .map(|takes| takes.into_iter().flatten().collect::<Vec<_>>())

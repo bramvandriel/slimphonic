@@ -13,6 +13,7 @@ use crate::select::{
     VelocityRange,
 };
 use crate::tail::{splice_tail, tail_db, TAIL_EXCESS_DB};
+use decibel::db_to_gain;
 use piano_core::balance::write_balanced;
 use piano_core::manifest::{Layer, Manifest, Root, Sample, SetKind, VERSION};
 use serde::Deserialize;
@@ -52,6 +53,13 @@ pub(crate) struct Named {
     release_db: f32,
     #[serde(default)]
     pedal_db: f32,
+    /// Added to the level of the notes only, not of the noises (the harpsichord's, voiced by
+    /// rendering against the grand).
+    #[serde(default)]
+    notes_db: f32,
+    /// Where a strike starts, as a share of the file's peak (`cut::onset_frame`), for a source
+    /// whose notes the piano's detector misplaces.
+    onset: Option<f32>,
     /// Tunings, in cents, that replace the measured ones where the measuring is known to be
     /// off (the Meta Piano's C8: its short note's strongest of three detuned strings read 7 ct
     /// over their centre, which the neighbouring roots' trend confirms).
@@ -73,8 +81,8 @@ impl Named {
 #[derive(Deserialize)]
 struct NamedNoises {
     release: String,
-    pedal_down_dir: String,
-    pedal_up_dir: String,
+    pedal_down_dir: Option<String>,
+    pedal_up_dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +90,8 @@ pub(crate) struct SourceEntry {
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) kind: Kind,
+    /// What the built set is, for the engine; a grand where the entry says nothing.
+    set_kind: Option<SetKind>,
     /// The keygroup table of a `Kind::Mda` source.
     pub(crate) mda: Option<mda::Table>,
     /// The naming of a `Kind::Named` source.
@@ -103,6 +113,7 @@ pub(crate) struct SourceEntry {
 struct Identity {
     name: String,
     kind: Kind,
+    set_kind: SetKind,
     mda: Option<mda::Table>,
     named: Option<Named>,
     source: std::path::PathBuf,
@@ -129,6 +140,7 @@ fn identify(source: &std::path::Path) -> Result<Identity, String> {
         .map(|e| Identity {
             name: e.id,
             kind: e.kind,
+            set_kind: e.set_kind.unwrap_or(SetKind::Grand),
             mda: e.mda,
             named: e.named,
             source: source.to_path_buf(),
@@ -238,6 +250,7 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
             };
             let mut regions = named_noises(noise_base, theirs)?;
             regions.voice(named.release_db, named.pedal_db);
+            regions.onset = named.onset;
             let from = "the source's noise files";
             build_notes(args, &id, notes, ranges, noise_base, &regions, from)
         }
@@ -258,8 +271,8 @@ fn named_noises(source: &std::path::Path, named: &Named) -> Result<noises::Regio
             source,
             &n.release,
             named.octave_offset,
-            &n.pedal_down_dir,
-            &n.pedal_up_dir,
+            n.pedal_down_dir.as_deref(),
+            n.pedal_up_dir.as_deref(),
         ),
         None => Ok(Default::default()),
     }
@@ -284,8 +297,8 @@ fn splice_noisy_tail(
     };
     let ch = usize::from(d.channels);
     let (soft_onset, next_onset) = (
-        cut::onset_frame(&d.samples, ch, d.sample_rate),
-        cut::onset_frame(&n.samples, ch, n.sample_rate),
+        cut::onset_frame(&d.samples, ch, d.sample_rate, None),
+        cut::onset_frame(&n.samples, ch, n.sample_rate, None),
     );
     let spliced = match soft_onset.zip(next_onset) {
         Some((a, b)) => splice_tail(&mut d.samples, a, &n.samples, b, ch, d.sample_rate),
@@ -324,6 +337,8 @@ fn build_notes(
         .map(read_level_factors)
         .transpose()?;
     let mut log: Vec<String> = Vec::new();
+    let share = id.named.as_ref().and_then(|n| n.onset);
+    let notes_gain = db_to_gain(id.named.as_ref().map_or(0.0, |n| n.notes_db));
 
     let mut layers: Vec<Layer> = choose_layers(
         &ranges,
@@ -371,14 +386,15 @@ fn build_notes(
             }
             let ch = usize::from(d.channels);
             if i == 0 {
-                if let Some(next) = notes
-                    .iter()
-                    .find(|n| n.midi == midi && n.layer == ranges[1].layer)
-                {
+                if let Some(next) = ranges.get(1).and_then(|next| {
+                    notes
+                        .iter()
+                        .find(|n| n.midi == midi && n.layer == next.layer)
+                }) {
                     splice_noisy_tail(&mut d, note, next, target_rate, &mut log)?;
                 }
             }
-            let equalised = cut::level_db(&d.samples, d.channels, d.sample_rate)
+            let equalised = cut::level_db(&d.samples, d.channels, d.sample_rate, share)
                 .map_err(|e| format!("{}: {e}", note.path.display()))?;
             let factor = match &factors {
                 None => 0.0,
@@ -393,7 +409,8 @@ fn build_notes(
             };
             level_sums[i] = (level_sums[i].0 + equalised - factor, level_sums[i].1 + 1);
             let fail = |e: String| format!("{}: {e}", note.path.display());
-            let mut cut = cut::cut(&d.samples, d.channels, d.sample_rate, args.length(), midi)
+            let length = args.length();
+            let mut cut = cut::cut(&d.samples, d.channels, d.sample_rate, length, midi, share)
                 .map_err(fail)?;
             let stem = args.out.join(format!("m{midi:03}_l{i}"));
             let label = format!("m{midi:03}_l{i} ({})", file_name(note));
@@ -418,7 +435,7 @@ fn build_notes(
                 }
             }
             let upstream = onsets::mono_of(&d.samples, ch);
-            let onset = cut::onset_frame(&d.samples, ch, d.sample_rate).unwrap_or(0);
+            let onset = cut::onset_frame(&d.samples, ch, d.sample_rate, share).unwrap_or(0);
             let decay = fit_decay(&upstream, d.sample_rate, onset)
                 .map_err(|e| log.push(format!("{label}: no decay, built without a loop: {e}")))
                 .ok();
@@ -431,7 +448,7 @@ fn build_notes(
                 flatten(&mut cut, d.channels, d.sample_rate, pre, lp, decay);
                 cut.truncate(lp.end as usize * ch);
             }
-            let gain = normalise_peak(&mut cut).map_err(|e| format!("{label}: {e}"))?;
+            let gain = normalise_peak(&mut cut).map_err(|e| format!("{label}: {e}"))? * notes_gain;
             let file = encode(&stem, args.codec, d.channels, d.sample_rate, &cut)?;
             samples.push(Sample::new(file, (cut.len() / ch) as u64, gain, lp, decay));
         }
@@ -478,7 +495,7 @@ fn build_notes(
     let mut manifest = Manifest {
         version: VERSION,
         name: id.name.clone(),
-        kind: SetKind::Grand,
+        kind: id.set_kind,
         sample_rate,
         channels,
         codec: args.codec.name().to_string(),

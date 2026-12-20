@@ -19,7 +19,7 @@ const FADE_TO_SECS: f32 = 0.7;
 /// the window or the note is silent.
 pub fn tail_db(interleaved: &[f32], channels: u16, rate: u32) -> Option<f32> {
     let ch = usize::from(channels);
-    let onset = onset_frame(interleaved, ch, rate)?;
+    let onset = onset_frame(interleaved, ch, rate, None)?;
     let at = |secs: f32| onset + (secs * rate as f32) as usize;
     if at(1.5) > interleaved.len() / ch {
         return None;

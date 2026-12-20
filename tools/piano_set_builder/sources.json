@@ -127,5 +127,30 @@
     "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
     "url": "https://github.com/sgossner/VCSL",
     "original_url": "https://vis.versilstudios.com/vcsl.html"
+  },
+  {
+    "id": "harpsichord",
+    "kind": "named",
+    "set_kind": "harpsichord",
+    "dir": "Harpsichord, Unk",
+    "notes_dir": "Sustains",
+    "named": {
+      "pattern": "Harpsi4_Sus_Main_{note}_rr1.wav",
+      "octave_offset": 1,
+      "velocity_ranges": [[1, 127]],
+      "onset": 0.1,
+      "notes_db": 8.6,
+      "release_db": 15.1,
+      "noises": {
+        "release": "Releases/Harpsi4_Rel_Main_{note}_rr1.wav"
+      }
+    },
+    "name": "Harpsichord, Unk",
+    "version": "VCSL",
+    "author": "Versilian Studios, Versilian Community Sample Library",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VCSL",
+    "original_url": "https://vis.versilstudios.com/vcsl.html"
   }
 ]

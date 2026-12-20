@@ -84,7 +84,7 @@ fn a_release_region_that_follows_the_pitch_or_spans_keys_is_refused_naming_the_f
 
 #[test]
 fn a_noise_is_cut_with_its_onset_on_the_two_millisecond_pre_roll() {
-    let cut = cut_noise(&burst(4_800, 0.2, 0.5, 0, 0.0), RATE).unwrap();
+    let cut = cut_noise(&burst(4_800, 0.2, 0.5, 0, 0.0), RATE, None).unwrap();
     let pre = (0.002 * RATE as f32) as usize;
     assert!(rms(&cut[..pre / 2]) < 0.02, "the lead is nearly silent");
     // The burst's body follows within a couple of milliseconds of the pre-roll.
@@ -98,20 +98,25 @@ fn a_noise_is_cut_with_its_onset_on_the_two_millisecond_pre_roll() {
 #[test]
 fn a_noise_is_trimmed_where_its_tail_has_died_away_and_never_past_the_cap() {
     // 0.1 s of noise, then 3 s at -90 dB re it: kept to about the burst.
-    let cut = cut_noise(&burst(2_400, 0.1, 0.5, 3 * RATE as usize, 0.5 * 3e-5), RATE).unwrap();
+    let cut = cut_noise(
+        &burst(2_400, 0.1, 0.5, 3 * RATE as usize, 0.5 * 3e-5),
+        RATE,
+        None,
+    )
+    .unwrap();
     assert!(
         (cut.len() as f32 / RATE as f32) < 0.2,
         "{} s",
         cut.len() as f32 / RATE as f32
     );
     // 5 s of steady noise: the cap.
-    let long = cut_noise(&burst(2_400, 5.0, 0.5, 0, 0.0), RATE).unwrap();
+    let long = cut_noise(&burst(2_400, 5.0, 0.5, 0, 0.0), RATE, None).unwrap();
     assert!((long.len() as f32 / RATE as f32 - 1.5).abs() < 0.02);
 }
 
 #[test]
 fn a_cut_noise_fades_to_silence_so_the_cut_never_clicks() {
-    let cut = cut_noise(&burst(2_400, 5.0, 0.5, 0, 0.0), RATE).unwrap();
+    let cut = cut_noise(&burst(2_400, 5.0, 0.5, 0, 0.0), RATE, None).unwrap();
     let last = cut.len() - 1;
     assert!(cut[last].abs() < 0.01 && cut[last - 1].abs() < 0.02);
     assert!(rms(&cut[last - 100..]) < 0.15 * rms(&cut[1_000..5_000]));
@@ -119,7 +124,7 @@ fn a_cut_noise_fades_to_silence_so_the_cut_never_clicks() {
 
 #[test]
 fn a_silent_noise_file_is_an_error() {
-    assert!(cut_noise(&vec![0.0; 10_000], RATE).is_err());
+    assert!(cut_noise(&vec![0.0; 10_000], RATE, None).is_err());
 }
 
 /// A source folder with stereo noise files for keys 21 and 24 and two takes of each pedal noise.
@@ -330,7 +335,14 @@ fn noise_files_found_by_name_give_a_release_per_key_and_the_pedal_takes() {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
         std::fs::write(dir.join(folder).join(name), b"x").unwrap();
     }
-    let found = regions_from_files(&dir.join("."), "Rel/r_{note}.wav", 1, "On", "Off").unwrap();
+    let found = regions_from_files(
+        &dir.join("."),
+        "Rel/r_{note}.wav",
+        1,
+        Some("On"),
+        Some("Off"),
+    )
+    .unwrap();
     assert_eq!(
         found.release,
         vec![
@@ -412,6 +424,7 @@ fn voicing_moves_the_release_and_the_pedal_noises_by_their_own_decibels() {
         release: vec![(21, region("r", -3.0))],
         pedal_down: vec![region("d", 0.0)],
         pedal_up: vec![region("u", 1.0)],
+        onset: None,
     };
     regions.voice(-2.5, -10.0);
     assert_eq!(regions.release[0].1.db, -5.5);

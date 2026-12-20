@@ -32,17 +32,27 @@ pub fn kept_seconds(length: Length, midi: u8) -> f32 {
     TABLE[length as usize][group]
 }
 
-/// The frame where the first strike starts.
-pub fn onset_frame(interleaved: &[f32], channels: usize, rate: u32) -> Option<usize> {
+/// The frame where the first strike starts: the first sample at `share` of the loudest when a
+/// source asks for that (a pluck the piano's flux detector places late), else the flux peak, or
+/// with none the first sample at `ATTACK_SHARE`.
+pub fn onset_frame(
+    interleaved: &[f32],
+    channels: usize,
+    rate: u32,
+    share: Option<f32>,
+) -> Option<usize> {
     let mono = onsets::mono_of(interleaved, channels);
-    if let Some(&frame) = onsets::detect(&mono, rate, &Config::DEFAULT).first() {
-        return Some(frame);
+    if share.is_none() {
+        if let Some(&frame) = onsets::detect(&mono, rate, &Config::DEFAULT).first() {
+            return Some(frame);
+        }
     }
     let peak = mono.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     if peak == 0.0 {
         return None;
     }
-    mono.iter().position(|s| s.abs() >= peak * ATTACK_SHARE)
+    let share = share.unwrap_or(ATTACK_SHARE);
+    mono.iter().position(|s| s.abs() >= peak * share)
 }
 
 /// The note with its onset on the pre-roll, cut to the kept length (or what the source has).
@@ -52,9 +62,11 @@ pub fn cut(
     rate: u32,
     length: Length,
     midi: u8,
+    share: Option<f32>,
 ) -> Result<Vec<f32>, String> {
     let ch = usize::from(channels);
-    let onset = onset_frame(interleaved, ch, rate).ok_or("no onset found: the note is silent")?;
+    let onset =
+        onset_frame(interleaved, ch, rate, share).ok_or("no onset found: the note is silent")?;
     let pre = pre_roll_frames(rate);
     let wanted = pre + (kept_seconds(length, midi) * rate as f32).round() as usize;
     let (pad, start) = (pre.saturating_sub(onset), onset.saturating_sub(pre));
@@ -66,9 +78,15 @@ pub fn cut(
 }
 
 /// RMS in dB of the first 200 ms from the onset, all channels together.
-pub fn level_db(interleaved: &[f32], channels: u16, rate: u32) -> Result<f32, String> {
+pub fn level_db(
+    interleaved: &[f32],
+    channels: u16,
+    rate: u32,
+    share: Option<f32>,
+) -> Result<f32, String> {
     let ch = usize::from(channels);
-    let onset = onset_frame(interleaved, ch, rate).ok_or("no onset found: the note is silent")?;
+    let onset =
+        onset_frame(interleaved, ch, rate, share).ok_or("no onset found: the note is silent")?;
     let end = (onset + (LEVEL_SECS * rate as f32) as usize).min(interleaved.len() / ch);
     let window = &interleaved[onset * ch..end * ch];
     let mean = window.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / window.len() as f64;

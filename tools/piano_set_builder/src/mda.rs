@@ -215,7 +215,7 @@ pub fn build(args: &Args, name: String, table: &Table) -> Result<(Manifest, Vec<
                 .iter()
                 .map(|&s| f32::from(s) / 32768.0)
                 .collect();
-            *level_sum += level_db(&raw, 1, SOURCE_RATE)
+            *level_sum += level_db(&raw, 1, SOURCE_RATE, None)
                 .map_err(|e| format!("keygroup {}: {e}", k * LAYERS + layer))?;
             if done[g].is_none() {
                 let label = format!("m{:03}_l{layer}", key.root);

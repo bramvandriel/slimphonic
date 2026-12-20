@@ -1,0 +1,1077 @@
+{
+  "version": 1,
+  "name": "harpsichord",
+  "kind": "harpsichord",
+  "sample_rate": 44100,
+  "channels": 2,
+  "codec": "vorbis",
+  "pre_roll_frames": 88,
+  "layers": [
+    {
+      "source_layer": 0,
+      "level_db": -23.523163,
+      "velocity_centre": 64
+    }
+  ],
+  "roots": [
+    {
+      "midi": 29,
+      "cents": 0.0,
+      "samples": [
+        {
+          "file": "m029_l0.ogg",
+          "frames": 529057,
+          "gain": 0.6494028,
+          "loop": {
+            "start": 450149,
+            "end": 529057,
+            "seam_mismatch": 1.0955124
+          },
+          "decay": {
+            "a": 0.54907006,
+            "tau1_secs": 0.42210045,
+            "tau2_secs": 2.9907176,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.06638258,
+            0.06614755
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 32,
+      "cents": 0.0,
+      "samples": [
+        {
+          "file": "m032_l0.ogg",
+          "frames": 529262,
+          "gain": 0.6420317,
+          "loop": {
+            "start": 503683,
+            "end": 529262,
+            "seam_mismatch": 0.87261206
+          },
+          "decay": {
+            "a": 0.000014662743,
+            "tau1_secs": 2.4171765,
+            "tau2_secs": 2.4947228,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.17748298,
+            0.17746697
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 35,
+      "cents": 0.0,
+      "samples": [
+        {
+          "file": "m035_l0.ogg",
+          "frames": 441070,
+          "gain": 0.57882535,
+          "loop": {
+            "start": 353243,
+            "end": 441070,
+            "seam_mismatch": 0.69435674
+          },
+          "decay": {
+            "a": 0.5809948,
+            "tau1_secs": 0.5114296,
+            "tau2_secs": 2.4476058,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.14677663,
+            0.14617363
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 38,
+      "cents": 0.0,
+      "samples": [
+        {
+          "file": "m038_l0.ogg",
+          "frames": 441038,
+          "gain": 0.71578115,
+          "loop": {
+            "start": 385730,
+            "end": 441038,
+            "seam_mismatch": 0.70730215
+          },
+          "decay": {
+            "a": 0.40620178,
+            "tau1_secs": 0.17470579,
+            "tau2_secs": 2.3708892,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.13263537,
+            0.1325149
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 41,
+      "cents": 0.0,
+      "samples": [
+        {
+          "file": "m041_l0.ogg",
+          "frames": 441088,
+          "gain": 0.68739325,
+          "loop": {
+            "start": 401630,
+            "end": 441088,
+            "seam_mismatch": 0.55671084
+          },
+          "decay": {
+            "a": 0.7444547,
+            "tau1_secs": 1.925109,
+            "tau2_secs": 1.9719796,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.11267591,
+            0.11258607
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 44,
+      "cents": 0.0,
+      "samples": [
+        {
+          "file": "m044_l0.ogg",
+          "frames": 441088,
+          "gain": 0.6131837,
+          "loop": {
+            "start": 377300,
+            "end": 441088,
+            "seam_mismatch": 0.82163715
+          },
+          "decay": {
+            "a": 0.68853486,
+            "tau1_secs": 1.856041,
+            "tau2_secs": 1.8832769,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.1566789,
+            0.15666054
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 47,
+      "cents": 1.3889313,
+      "samples": [
+        {
+          "file": "m047_l0.ogg",
+          "frames": 352785,
+          "gain": 0.8507087,
+          "loop": {
+            "start": 264706,
+            "end": 352785,
+            "seam_mismatch": 0.2671512
+          },
+          "decay": {
+            "a": 0.6566249,
+            "tau1_secs": 0.34731942,
+            "tau2_secs": 1.7029425,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.06903195,
+            0.0689276
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 50,
+      "cents": 1.7181396,
+      "samples": [
+        {
+          "file": "m050_l0.ogg",
+          "frames": 352684,
+          "gain": 0.6204706,
+          "loop": {
+            "start": 321315,
+            "end": 352684,
+            "seam_mismatch": 1.0888423
+          },
+          "decay": {
+            "a": 0.46808583,
+            "tau1_secs": 0.32999685,
+            "tau2_secs": 1.3117584,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.18881747,
+            0.1888041
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 53,
+      "cents": 2.7729034,
+      "samples": [
+        {
+          "file": "m053_l0.ogg",
+          "frames": 346881,
+          "gain": 1.0128696,
+          "loop": null,
+          "decay": {
+            "a": 0.72534996,
+            "tau1_secs": 1.1573793,
+            "tau2_secs": 1.1978648,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.14665909,
+            0.14633124
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 56,
+      "cents": 0.58135986,
+      "samples": [
+        {
+          "file": "m056_l0.ogg",
+          "frames": 352888,
+          "gain": 0.82395446,
+          "loop": null,
+          "decay": {
+            "a": 0.80858636,
+            "tau1_secs": 0.34647864,
+            "tau2_secs": 1.6187056,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.100981936,
+            0.10087333
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 59,
+      "cents": 0.9098053,
+      "samples": [
+        {
+          "file": "m059_l0.ogg",
+          "frames": 264683,
+          "gain": 0.6730905,
+          "loop": {
+            "start": 231599,
+            "end": 264683,
+            "seam_mismatch": 0.91587996
+          },
+          "decay": {
+            "a": 0.85882986,
+            "tau1_secs": 0.46181157,
+            "tau2_secs": 1.1661037,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.1275093,
+            0.12750213
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 62,
+      "cents": 0.2670288,
+      "samples": [
+        {
+          "file": "m062_l0.ogg",
+          "frames": 264688,
+          "gain": 0.5951841,
+          "loop": null,
+          "decay": {
+            "a": 0.5618535,
+            "tau1_secs": 0.0346362,
+            "tau2_secs": 0.8594161,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.29298425,
+            0.29297525
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 65,
+      "cents": 0.6980896,
+      "samples": [
+        {
+          "file": "m065_l0.ogg",
+          "frames": 264661,
+          "gain": 0.8649012,
+          "loop": {
+            "start": 242542,
+            "end": 264661,
+            "seam_mismatch": 0.4445507
+          },
+          "decay": {
+            "a": 0.79055053,
+            "tau1_secs": 0.24518204,
+            "tau2_secs": 1.3120705,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.18458755,
+            0.18444584
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 68,
+      "cents": -0.03967285,
+      "samples": [
+        {
+          "file": "m068_l0.ogg",
+          "frames": 264688,
+          "gain": 0.88690406,
+          "loop": null,
+          "decay": {
+            "a": 0.62481296,
+            "tau1_secs": 0.9327914,
+            "tau2_secs": 0.97048134,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.25862,
+            0.2585524
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 71,
+      "cents": -0.16326904,
+      "samples": [
+        {
+          "file": "m071_l0.ogg",
+          "frames": 176408,
+          "gain": 0.853498,
+          "loop": {
+            "start": 151994,
+            "end": 176408,
+            "seam_mismatch": 0.42019257
+          },
+          "decay": {
+            "a": 0.70917076,
+            "tau1_secs": 0.12500155,
+            "tau2_secs": 1.0809976,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.2998682,
+            0.2997476
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 74,
+      "cents": -2.531433,
+      "samples": [
+        {
+          "file": "m074_l0.ogg",
+          "frames": 176488,
+          "gain": 0.7102601,
+          "loop": {
+            "start": 121395,
+            "end": 176488,
+            "seam_mismatch": 0.6642671
+          },
+          "decay": {
+            "a": 0.8935523,
+            "tau1_secs": 0.5243314,
+            "tau2_secs": 0.9691825,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.3572983,
+            0.35724714
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 77,
+      "cents": 0.0,
+      "samples": [
+        {
+          "file": "m077_l0.ogg",
+          "frames": 176487,
+          "gain": 0.94493526,
+          "loop": {
+            "start": 154410,
+            "end": 176487,
+            "seam_mismatch": 1.0976014
+          },
+          "decay": {
+            "a": 0.8785686,
+            "tau1_secs": 0.20953518,
+            "tau2_secs": 0.89202577,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.36541733,
+            0.36541343
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 80,
+      "cents": -2.2117615,
+      "samples": [
+        {
+          "file": "m080_l0.ogg",
+          "frames": 176487,
+          "gain": 0.8956533,
+          "loop": {
+            "start": 153828,
+            "end": 176487,
+            "seam_mismatch": 0.61404276
+          },
+          "decay": {
+            "a": 0.85744417,
+            "tau1_secs": 0.25814936,
+            "tau2_secs": 0.79663754,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.22290784,
+            0.22287206
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 83,
+      "cents": -6.0531616,
+      "samples": [
+        {
+          "file": "m083_l0.ogg",
+          "frames": 132383,
+          "gain": 0.91610813,
+          "loop": {
+            "start": 110321,
+            "end": 132383,
+            "seam_mismatch": 0.56106114
+          },
+          "decay": {
+            "a": 0.9321589,
+            "tau1_secs": 0.18911095,
+            "tau2_secs": 0.9829576,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.38158476,
+            0.38155478
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 86,
+      "cents": -3.6651611,
+      "samples": [
+        {
+          "file": "m086_l0.ogg",
+          "frames": 132380,
+          "gain": 0.65792924,
+          "loop": {
+            "start": 100744,
+            "end": 132380,
+            "seam_mismatch": 1.0146497
+          },
+          "decay": {
+            "a": 0.87851083,
+            "tau1_secs": 0.1947951,
+            "tau2_secs": 0.68179035,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.48254365,
+            0.4825365
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 89,
+      "cents": -4.634094,
+      "samples": [
+        {
+          "file": "m089_l0.ogg",
+          "frames": 132383,
+          "gain": 0.647606,
+          "loop": {
+            "start": 95501,
+            "end": 132383,
+            "seam_mismatch": 0.38249174
+          },
+          "decay": {
+            "a": 0.90155125,
+            "tau1_secs": 0.121347785,
+            "tau2_secs": 0.58566827,
+            "from_strike": false
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.49035302,
+            0.49029553
+          ]
+        }
+      ]
+    }
+  ],
+  "noises": {
+    "sample_rate": 44100,
+    "release": [
+      {
+        "midi": 29,
+        "sample": {
+          "file": "n_rel029.ogg",
+          "frames": 30471,
+          "gain": 0.19826925
+        }
+      },
+      {
+        "midi": 30,
+        "sample": {
+          "file": "n_rel030.ogg",
+          "frames": 30041,
+          "gain": 0.08053727
+        }
+      },
+      {
+        "midi": 31,
+        "sample": {
+          "file": "n_rel031.ogg",
+          "frames": 32650,
+          "gain": 0.049347706
+        }
+      },
+      {
+        "midi": 32,
+        "sample": {
+          "file": "n_rel032.ogg",
+          "frames": 18522,
+          "gain": 0.04090548
+        }
+      },
+      {
+        "midi": 33,
+        "sample": {
+          "file": "n_rel033.ogg",
+          "frames": 26460,
+          "gain": 0.093247965
+        }
+      },
+      {
+        "midi": 34,
+        "sample": {
+          "file": "n_rel034.ogg",
+          "frames": 33075,
+          "gain": 0.06678493
+        }
+      },
+      {
+        "midi": 35,
+        "sample": {
+          "file": "n_rel035.ogg",
+          "frames": 31384,
+          "gain": 0.046105266
+        }
+      },
+      {
+        "midi": 36,
+        "sample": {
+          "file": "n_rel036.ogg",
+          "frames": 21650,
+          "gain": 0.043254286
+        }
+      },
+      {
+        "midi": 37,
+        "sample": {
+          "file": "n_rel037.ogg",
+          "frames": 31311,
+          "gain": 0.05894227
+        }
+      },
+      {
+        "midi": 38,
+        "sample": {
+          "file": "n_rel038.ogg",
+          "frames": 19435,
+          "gain": 0.051699933
+        }
+      },
+      {
+        "midi": 39,
+        "sample": {
+          "file": "n_rel039.ogg",
+          "frames": 30870,
+          "gain": 0.11449525
+        }
+      },
+      {
+        "midi": 40,
+        "sample": {
+          "file": "n_rel040.ogg",
+          "frames": 26019,
+          "gain": 0.11526792
+        }
+      },
+      {
+        "midi": 41,
+        "sample": {
+          "file": "n_rel041.ogg",
+          "frames": 30057,
+          "gain": 0.15488145
+        }
+      },
+      {
+        "midi": 42,
+        "sample": {
+          "file": "n_rel042.ogg",
+          "frames": 29626,
+          "gain": 0.057519447
+        }
+      },
+      {
+        "midi": 43,
+        "sample": {
+          "file": "n_rel043.ogg",
+          "frames": 22566,
+          "gain": 0.028535267
+        }
+      },
+      {
+        "midi": 44,
+        "sample": {
+          "file": "n_rel044.ogg",
+          "frames": 29628,
+          "gain": 0.023255592
+        }
+      },
+      {
+        "midi": 45,
+        "sample": {
+          "file": "n_rel045.ogg",
+          "frames": 35280,
+          "gain": 0.06770635
+        }
+      },
+      {
+        "midi": 46,
+        "sample": {
+          "file": "n_rel046.ogg",
+          "frames": 19404,
+          "gain": 0.11981867
+        }
+      },
+      {
+        "midi": 47,
+        "sample": {
+          "file": "n_rel047.ogg",
+          "frames": 26966,
+          "gain": 0.1129347
+        }
+      },
+      {
+        "midi": 48,
+        "sample": {
+          "file": "n_rel048.ogg",
+          "frames": 24731,
+          "gain": 0.104886614
+        }
+      },
+      {
+        "midi": 49,
+        "sample": {
+          "file": "n_rel049.ogg",
+          "frames": 33138,
+          "gain": 0.083885856
+        }
+      },
+      {
+        "midi": 50,
+        "sample": {
+          "file": "n_rel050.ogg",
+          "frames": 27417,
+          "gain": 0.020832224
+        }
+      },
+      {
+        "midi": 51,
+        "sample": {
+          "file": "n_rel051.ogg",
+          "frames": 20286,
+          "gain": 0.10560981
+        }
+      },
+      {
+        "midi": 52,
+        "sample": {
+          "file": "n_rel052.ogg",
+          "frames": 36235,
+          "gain": 0.03450961
+        }
+      },
+      {
+        "midi": 53,
+        "sample": {
+          "file": "n_rel053.ogg",
+          "frames": 31380,
+          "gain": 0.06541157
+        }
+      },
+      {
+        "midi": 54,
+        "sample": {
+          "file": "n_rel054.ogg",
+          "frames": 27861,
+          "gain": 0.099202916
+        }
+      },
+      {
+        "midi": 55,
+        "sample": {
+          "file": "n_rel055.ogg",
+          "frames": 36162,
+          "gain": 0.043154996
+        }
+      },
+      {
+        "midi": 56,
+        "sample": {
+          "file": "n_rel056.ogg",
+          "frames": 26901,
+          "gain": 0.11457095
+        }
+      },
+      {
+        "midi": 57,
+        "sample": {
+          "file": "n_rel057.ogg",
+          "frames": 28288,
+          "gain": 0.0908071
+        }
+      },
+      {
+        "midi": 58,
+        "sample": {
+          "file": "n_rel058.ogg",
+          "frames": 34471,
+          "gain": 0.12241971
+        }
+      },
+      {
+        "midi": 59,
+        "sample": {
+          "file": "n_rel059.ogg",
+          "frames": 25137,
+          "gain": 0.07955954
+        }
+      },
+      {
+        "midi": 60,
+        "sample": {
+          "file": "n_rel060.ogg",
+          "frames": 31311,
+          "gain": 0.029766733
+        }
+      },
+      {
+        "midi": 61,
+        "sample": {
+          "file": "n_rel061.ogg",
+          "frames": 15093,
+          "gain": 0.021175377
+        }
+      },
+      {
+        "midi": 62,
+        "sample": {
+          "file": "n_rel062.ogg",
+          "frames": 22559,
+          "gain": 0.04190603
+        }
+      },
+      {
+        "midi": 63,
+        "sample": {
+          "file": "n_rel063.ogg",
+          "frames": 35779,
+          "gain": 0.08044711
+        }
+      },
+      {
+        "midi": 64,
+        "sample": {
+          "file": "n_rel064.ogg",
+          "frames": 36240,
+          "gain": 0.062998086
+        }
+      },
+      {
+        "midi": 65,
+        "sample": {
+          "file": "n_rel065.ogg",
+          "frames": 36587,
+          "gain": 0.10235557
+        }
+      },
+      {
+        "midi": 66,
+        "sample": {
+          "file": "n_rel066.ogg",
+          "frames": 35746,
+          "gain": 0.08430433
+        }
+      },
+      {
+        "midi": 67,
+        "sample": {
+          "file": "n_rel067.ogg",
+          "frames": 35794,
+          "gain": 0.103525795
+        }
+      },
+      {
+        "midi": 68,
+        "sample": {
+          "file": "n_rel068.ogg",
+          "frames": 28750,
+          "gain": 0.073951945
+        }
+      },
+      {
+        "midi": 69,
+        "sample": {
+          "file": "n_rel069.ogg",
+          "frames": 36245,
+          "gain": 0.0630327
+        }
+      },
+      {
+        "midi": 70,
+        "sample": {
+          "file": "n_rel070.ogg",
+          "frames": 26511,
+          "gain": 0.10275923
+        }
+      },
+      {
+        "midi": 71,
+        "sample": {
+          "file": "n_rel071.ogg",
+          "frames": 36613,
+          "gain": 0.055454068
+        }
+      },
+      {
+        "midi": 72,
+        "sample": {
+          "file": "n_rel072.ogg",
+          "frames": 33133,
+          "gain": 0.06253471
+        }
+      },
+      {
+        "midi": 73,
+        "sample": {
+          "file": "n_rel073.ogg",
+          "frames": 20366,
+          "gain": 0.052564282
+        }
+      },
+      {
+        "midi": 74,
+        "sample": {
+          "file": "n_rel074.ogg",
+          "frames": 35358,
+          "gain": 0.054261785
+        }
+      },
+      {
+        "midi": 75,
+        "sample": {
+          "file": "n_rel075.ogg",
+          "frames": 28299,
+          "gain": 0.048204884
+        }
+      },
+      {
+        "midi": 76,
+        "sample": {
+          "file": "n_rel076.ogg",
+          "frames": 36188,
+          "gain": 0.048844013
+        }
+      },
+      {
+        "midi": 77,
+        "sample": {
+          "file": "n_rel077.ogg",
+          "frames": 31836,
+          "gain": 0.058124334
+        }
+      },
+      {
+        "midi": 78,
+        "sample": {
+          "file": "n_rel078.ogg",
+          "frames": 36589,
+          "gain": 0.111671664
+        }
+      },
+      {
+        "midi": 79,
+        "sample": {
+          "file": "n_rel079.ogg",
+          "frames": 32717,
+          "gain": 0.051774498
+        }
+      },
+      {
+        "midi": 81,
+        "sample": {
+          "file": "n_rel081.ogg",
+          "frames": 26525,
+          "gain": 0.040563088
+        }
+      },
+      {
+        "midi": 82,
+        "sample": {
+          "file": "n_rel082.ogg",
+          "frames": 36613,
+          "gain": 0.057712328
+        }
+      },
+      {
+        "midi": 83,
+        "sample": {
+          "file": "n_rel083.ogg",
+          "frames": 20372,
+          "gain": 0.05645917
+        }
+      },
+      {
+        "midi": 84,
+        "sample": {
+          "file": "n_rel084.ogg",
+          "frames": 26019,
+          "gain": 0.05874863
+        }
+      },
+      {
+        "midi": 85,
+        "sample": {
+          "file": "n_rel085.ogg",
+          "frames": 24339,
+          "gain": 0.047112655
+        }
+      },
+      {
+        "midi": 86,
+        "sample": {
+          "file": "n_rel086.ogg",
+          "frames": 26508,
+          "gain": 0.05864401
+        }
+      },
+      {
+        "midi": 87,
+        "sample": {
+          "file": "n_rel087.ogg",
+          "frames": 19038,
+          "gain": 0.04989401
+        }
+      },
+      {
+        "midi": 88,
+        "sample": {
+          "file": "n_rel088.ogg",
+          "frames": 16401,
+          "gain": 0.06725249
+        }
+      },
+      {
+        "midi": 89,
+        "sample": {
+          "file": "n_rel089.ogg",
+          "frames": 30511,
+          "gain": 0.025729941
+        }
+      }
+    ],
+    "pedal_down": [],
+    "pedal_up": []
+  }
+}
