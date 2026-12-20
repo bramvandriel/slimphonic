@@ -1431,24 +1431,65 @@ mod tests {
     fn a_driven_bass_note_stays_on_the_curve_in_every_blocked_character() {
         // Tube, Diode and Custom (the default soft clip) end near 1: a 40 Hz sine at full level
         // and Drive 24 must not carry its linear part past the curve (it peaked at 5.7).
-        for character in [0.0, 3.0, CUSTOM] {
-            let mut inst = instance_with_params(
-                48_000.0,
-                &[
-                    (PARAM_CHARACTER, character),
-                    (PARAM_DRIVE_DB, 24.0),
-                    (PARAM_MIX, 100.0),
-                    (PARAM_AUTO_GAIN, 0.0),
-                ],
-            );
+        // A steep curve (slope 10 at the origin) and Punish must not leak it either.
+        let steep: Vec<(u32, f64)> = [(-1.0, -1.0), (-0.1, -1.0), (0.1, 1.0), (1.0, 1.0)]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &(x, y))| {
+                [
+                    (slot_id(i, SlotField::In), x),
+                    (slot_id(i, SlotField::Out), y),
+                    (slot_id(i, SlotField::Tension), 0.0),
+                ]
+            })
+            .chain([(PARAM_CHARACTER, CUSTOM), (PARAM_CUSTOM_POINTS, 4.0)])
+            .collect();
+        let rows: [(Vec<(u32, f64)>, f32); 5] = [
+            (vec![(PARAM_CHARACTER, 0.0)], 1.5),
+            (vec![(PARAM_CHARACTER, 3.0)], 1.5),
+            (vec![(PARAM_CHARACTER, CUSTOM)], 1.5),
+            (vec![(PARAM_CHARACTER, 0.0), (PARAM_PUNISH, 1.0)], 1.1),
+            (steep, 1.1),
+        ];
+        for (n, (extra, limit)) in rows.into_iter().enumerate() {
+            let mut params = vec![
+                (PARAM_DRIVE_DB, 24.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_AUTO_GAIN, 0.0),
+            ];
+            params.extend(extra);
+            let mut inst = instance_with_params(48_000.0, &params);
             let input: Vec<f32> = (0..96_000)
                 .map(|i| (std::f32::consts::TAU * 40.0 * i as f32 / 48_000.0).sin())
                 .collect();
             let (mut l, mut r) = (vec![0.0f32; 96_000], vec![0.0f32; 96_000]);
             inst.process_block(&input, &input, &mut l, &mut r);
             let peak = l[48_000..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
-            assert!(peak < 1.5, "character {character}: peak {peak}");
+            assert!(peak < limit, "row {n}: peak {peak}");
         }
+    }
+
+    #[test]
+    fn a_character_without_offset_removal_leaves_no_offset_behind() {
+        // Tube builds an offset, Tape (unblocked) runs, and Tube back in silence stays silent.
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_CHARACTER, 0.0),
+                (PARAM_DRIVE_DB, 12.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_AUTO_GAIN, 0.0),
+            ],
+        );
+        run_sine(&mut inst, 200.0, 48_000.0, 24_000);
+        inst.set_value(PARAM_CHARACTER, 1.0);
+        run_sine(&mut inst, 200.0, 48_000.0, 4096);
+        inst.set_value(PARAM_CHARACTER, 0.0);
+        let quiet = vec![0.0f32; 4096];
+        let (mut l, mut r) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        inst.process_block(&quiet, &quiet, &mut l, &mut r);
+        let peak = l[512..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak < 0.01, "{peak} left after the switch");
     }
 
     #[test]
@@ -1552,6 +1593,6 @@ mod render_pin_tests {
 
     #[test]
     fn the_custom_curve_renders_to_its_pinned_bits() {
-        assert_eq!(hash(6.0), 0x68cba7d2e95eebd5);
+        assert_eq!(hash(6.0), 0x600862b17af957a1);
     }
 }

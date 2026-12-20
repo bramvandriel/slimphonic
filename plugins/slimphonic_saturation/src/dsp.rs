@@ -358,7 +358,8 @@ pub(crate) fn process_waveshaped(
     if needs_dc_block {
         // The distortion's mean is far below any note, so it only follows the offset; a small
         // signal makes no distortion and passes in step with the dry.
-        let distortion = f64::from(waveshaped - slope * aligned);
+        // The linear part is clamped to the curve's own range, or a steep one leaks through the mean.
+        let distortion = f64::from(waveshaped - (slope * aligned).clamp(-1.0, 1.0));
         ch.offset = ch.offset * ch.offset_coeff + distortion * (1.0 - ch.offset_coeff);
         waveshaped - ch.offset as f32
     } else {
