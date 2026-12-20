@@ -12,16 +12,13 @@ const TAG_PAD: f32 = 3.0;
 const NAME_MAX_WIDTH: f32 = 70.0;
 pub(super) const GONE_GREY: u8 = 110;
 
-/// The tag's text, laid out in the dark or light colour its background wants, and the background.
-fn layout(painter: &Painter, tag: &Tag, mark: &str) -> (Arc<Galley>, Color32) {
-    let bg = tag
-        .hue
-        .map_or(Color32::from_gray(GONE_GREY), name_color::person_color);
-    let luma = 0.299 * f32::from(bg.r()) + 0.587 * f32::from(bg.g()) + 0.114 * f32::from(bg.b());
-    let fg = if luma > 140.0 {
-        Color32::BLACK
-    } else {
-        Color32::WHITE
+/// The tag's text (and `mark` behind the name), laid out in the colour its background wants
+/// (black on a person's hue, white on the grey), and the background; the name is cut to
+/// `max_width`.
+fn layout(painter: &Painter, tag: &Tag, mark: &str, max_width: f32) -> (Arc<Galley>, Color32) {
+    let (bg, fg) = match tag.hue {
+        Some(hue) => (name_color::person_color(hue), Color32::BLACK),
+        None => (Color32::from_gray(GONE_GREY), Color32::WHITE),
     };
     let font = crate::fonts::small_font();
     let width = |text: &str| {
@@ -29,8 +26,8 @@ fn layout(painter: &Painter, tag: &Tag, mark: &str) -> (Arc<Galley>, Color32) {
         galley.size().x
     };
     let mut name = tag.name.to_string();
-    if width(&name) > NAME_MAX_WIDTH {
-        while width(&format!("{name}…")) > NAME_MAX_WIDTH {
+    if width(&name) > max_width {
+        while !name.is_empty() && width(&format!("{name}…")) > max_width {
             name.pop();
         }
         name.push('…');
@@ -60,7 +57,7 @@ pub(crate) fn paint_name_tag(
     tag: &Tag,
     mark: &str,
 ) -> Rect {
-    let (galley, bg) = layout(painter, tag, mark);
+    let (galley, bg) = layout(painter, tag, mark, NAME_MAX_WIDTH);
     let rect = align.anchor_size(corner, size_of(&galley));
     paint_at(painter, rect, galley, bg);
     rect
@@ -78,17 +75,18 @@ pub(crate) fn with_name_tag<R>(
     };
     let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
     ui.with_layout(right_to_left, |ui| {
-        name_tag(ui, &tag, "");
+        name_tag(ui, &tag);
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), add)
             .inner
     })
     .inner
 }
 
-/// The tag in a row's flow, with its hover text; returns its rect.
+/// The tag in a row's flow, with its hover text; its name is cut to the room the row has left.
 // not a pill: a label, it takes no click and has no hover face.
-pub(crate) fn name_tag(ui: &mut egui::Ui, tag: &Tag, mark: &str) -> Rect {
-    let (galley, bg) = layout(ui.painter(), tag, mark);
+pub(crate) fn name_tag(ui: &mut egui::Ui, tag: &Tag) {
+    let room = (ui.available_width() - 2.0 * TAG_PAD).clamp(0.0, NAME_MAX_WIDTH);
+    let (galley, bg) = layout(ui.painter(), tag, "", room);
     let (rect, response) = ui.allocate_exact_size(size_of(&galley), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         paint_at(ui.painter(), rect, galley, bg);
@@ -100,5 +98,4 @@ pub(crate) fn name_tag(ui: &mut egui::Ui, tag: &Tag, mark: &str) -> Rect {
         (false, None) => crate::texts::fill("tags.gone", &[("name", name)]),
     };
     response.on_hover_text(hover);
-    rect
 }

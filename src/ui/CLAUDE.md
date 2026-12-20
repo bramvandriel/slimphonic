@@ -325,7 +325,7 @@ Paths are relative to `src/`.
 | `ui/tracks/midi_instance_drag_tests.rs` | Test-only: MIDI instance edge hit-testing and drag position, grow and shrink. |
 | `ui/tracks/midi_take_visual_tests.rs` | Test-only: a MIDI take's armed pulse and growing box, the note silhouette, the performed mark. |
 | `ui/tracks/mute_solo_vertical_centering_tests.rs` | Test-only: the mute/solo block centred in its row. |
-| `ui/tracks/name_tag_tests.rs` | Test-only: the tags a lane paints through real frames: Sound and Lane (one tag for one holder, " S" and " L" for two or for one), a held clip, a Bus's Sound at the empty lane's left, nobody holding nothing, and the lane's tag painted over a clip's. |
+| `ui/tracks/name_tag_tests.rs` | Test-only: the tags a lane paints through real frames: Sound and Lane (one tag for one holder, " S" and " L" for two or for one), a held clip, a Bus's Sound at the empty lane's left, a clip past the view's edge, a sample clip another covers, nobody holding nothing. |
 | `ui/tracks/name_pill_tests.rs` | Test-only: the name pill and the add pill sharing one height. |
 | `ui/tracks/row_background_tests.rs` | Test-only: an armed audio row's background pulse. |
 | `ui/tracks/row_drop_target_tests.rs` | Test-only: which row a dragged plugin or clip lights as its drop target. |

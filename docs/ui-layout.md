@@ -1400,10 +1400,10 @@ they are not seen any more, a name past 70 px cut with "…"; not a button) name
 (`SaveState::holder_tag`: mine too, nothing while I am alone in the song). Where: the Tracks lane's left
 edge, bottom left (a track's Sound and Lane: one tag when one person holds both, " S" and " L" marked when
 they differ or only one is held; a lane-less Bus or Group shows its Sound's at the same spot of the empty
-area; not on a Collapsed row or a layer row), a clip's box bottom right (only where the box is 60 x 28 px;
-the lane's tag is painted last and wins where they meet), the right end of a Clips-tab MIDI or automation
-row and of a Samples-tab Project row (the name is cut before it), beside the tempo field (the Song) and
-behind the Master label. Hover (only where a `Ui` paints it: rows, tempo field, Master) `tags.*` in
+area; not on a Collapsed row or a layer row), a clip's box bottom right (the visible part of the box, only
+where it is 60 x 28 px, and for a sample clip only where no clip above covers the corner), the right end of
+a Clips-tab MIDI or automation row and of a Samples-tab Project row (the name is cut before it), last in
+the Top menu's row (the Song), and right-aligned on the Master label's line (cut to the pane; no knob moves). Hover (only where a `Ui` paints it: rows, tempo field, Master) `tags.*` in
 `config/texts/en.json`.
 
 ## Waveform height

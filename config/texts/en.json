@@ -144,8 +144,8 @@
   },
   "tags": {
     "editing": "{name} is editing this",
-    "mine": "You are editing this: others can't change it until it has rested for 2 minutes",
-    "gone": "{name} has not been seen for a while: you can take this over"
+    "mine": "You are editing this. It is free for others 2 minutes after your last edit, once the song is saved and its editor is closed",
+    "gone": "{name} has not been seen for a while: try to edit it to take it over"
   },
   "tracks": {
     "frozen_wet": "Frozen with effects",

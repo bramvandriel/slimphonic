@@ -532,6 +532,11 @@ impl SlimphonicApp {
                     scale_keyboard_picker_button(ui, &mut layout);
                     self.set_keyboard_layout(layout);
 
+                    // Last in the row, so it moves nothing when it comes and goes.
+                    if let Some(tag) = self.save.holder_tag(PieceName::Song) {
+                        crate::ui::widgets::name_tag(ui, &tag);
+                    }
+
                     if let Some(err) = &self.audio_error {
                         ui.separator();
                         ui.colored_label(
@@ -1001,12 +1006,6 @@ impl SlimphonicApp {
                     .sense(egui::Sense::click()),
             );
             response = response.union(marker);
-        }
-        if let Some(tag) = self
-            .save
-            .holder_tag(crate::project::pieces::PieceName::Song)
-        {
-            crate::ui::widgets::name_tag(ui, &tag, "");
         }
         response
             .on_hover_text(link.tooltip.unwrap_or(view.tooltip))

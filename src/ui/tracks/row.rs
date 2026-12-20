@@ -631,33 +631,39 @@ const CLIP_TAG_ROOM: egui::Vec2 = egui::vec2(60.0, 28.0);
 
 const TAG_INSET: f32 = 2.0;
 
-/// The name tags of the clips on a lane: at the bottom right of each clip box that has room,
-/// the clip's holder. `clips` are `(clip piece id, start beat, length)`; a clip on several
-/// lanes shows the tag on each. Painted before `draw_lane_tags`, which wins where they meet.
-fn draw_clip_tags(
+/// One placed clip for a name tag: its piece id, start beat and length, and for a sample clip
+/// the placement itself, whose tag stays hidden while another clip covers its corner.
+type TagClip<'a> = (u64, f32, f32, Option<&'a SampleClipInstance>);
+
+/// The name tags of the clips on a lane: at the bottom right of the visible part of each clip
+/// box that has room, the clip's holder; a clip on several lanes shows the tag on each. Painted
+/// before `draw_lane_tags`, whose tag is the one that shows where they meet.
+fn draw_clip_tags<'a>(
     painter: &egui::Painter,
     lane_rect: egui::Rect,
-    clips: impl Iterator<Item = (u64, f32, f32)>,
+    clips: impl Iterator<Item = TagClip<'a>>,
+    samples: &super::lane_draw::SampleClips,
     row: &RowCtx<'_>,
 ) {
     use crate::project::pieces::PieceName;
-    for (id, start, len) in clips {
-        let clip_rect = super::automation_lane::clip_box(
-            lane_rect,
-            row.view.beat_to_x(lane_rect, start),
-            row.view.beat_to_x(lane_rect, start + len),
-        );
-        if clip_rect.width() >= CLIP_TAG_ROOM.x && clip_rect.height() >= CLIP_TAG_ROOM.y {
-            if let Some(tag) = row.save.holder_tag(PieceName::Clip(id)) {
-                let corner = clip_rect.right_bottom() - egui::vec2(TAG_INSET, TAG_INSET);
-                crate::ui::widgets::paint_name_tag(
-                    painter,
-                    corner,
-                    egui::Align2::RIGHT_BOTTOM,
-                    &tag,
-                    "",
-                );
-            }
+    for (id, start, len, sample) in clips {
+        let x = |beat| row.view.beat_to_x(lane_rect, beat);
+        let clip_rect = super::automation_lane::clip_box(lane_rect, x(start), x(start + len));
+        let seen = clip_rect.intersect(lane_rect);
+        if seen.width() < CLIP_TAG_ROOM.x || seen.height() < CLIP_TAG_ROOM.y {
+            continue;
+        }
+        let Some(tag) = row.save.holder_tag(PieceName::Clip(id)) else {
+            continue;
+        };
+        let corner = seen.right_bottom() - egui::vec2(TAG_INSET, TAG_INSET);
+        let covered = sample.is_some_and(|inst| {
+            let region = super::lane_draw::lane_region(samples, inst, row.view, lane_rect);
+            !samples.on_row && region.is_some_and(|r| !r.sees(corner))
+        });
+        if !covered {
+            let align = egui::Align2::RIGHT_BOTTOM;
+            crate::ui::widgets::paint_name_tag(painter, corner, align, &tag, "");
         }
     }
 }
@@ -671,21 +677,15 @@ fn draw_lane_tags(painter: &egui::Painter, track_id: u64, lane_rect: egui::Rect,
     if lane_rect.height() < CLIP_TAG_ROOM.y || !matches!(row.lane_clips, LaneClips::Heard) {
         return;
     }
-    let (sound, lane) = (
-        row.save.holder_tag(PieceName::Sound(track_id)),
-        row.save.holder_tag(PieceName::Lane(track_id)),
-    );
-    let tags = match (sound, lane) {
-        (Some(s), Some(l)) if s == l => vec![(s, "")],
-        (Some(s), Some(l)) => vec![(s, " S"), (l, " L")],
-        (Some(s), None) => vec![(s, " S")],
-        (None, Some(l)) => vec![(l, " L")],
-        (None, None) => return,
-    };
+    let sound = row.save.holder_tag(PieceName::Sound(track_id));
+    let lane = row.save.holder_tag(PieceName::Lane(track_id));
+    let same = sound.is_some() && sound == lane;
+    let marks = if same { ["", ""] } else { [" S", " L"] };
     let mut corner = lane_rect.left_bottom() + egui::vec2(TAG_INSET, -TAG_INSET);
-    for (tag, mark) in &tags {
-        let rect = widgets::paint_name_tag(painter, corner, egui::Align2::LEFT_BOTTOM, tag, mark);
-        corner.x = rect.right() + TAG_INSET;
+    for (tag, mark) in [sound, lane.filter(|_| !same)].into_iter().zip(marks) {
+        let Some(tag) = tag else { continue };
+        let align = egui::Align2::LEFT_BOTTOM;
+        corner.x = widgets::paint_name_tag(painter, corner, align, &tag, mark).right() + TAG_INSET;
     }
 }
 
@@ -873,25 +873,19 @@ fn draw_lane_contents(
         let bar_beats = row.beats_per_bar;
         let spans = (lane_instances.iter())
             .map(|c| {
-                (
-                    c.midi_id,
-                    c.start_beat,
-                    c.effective_length(row.libs.midi, bar_beats),
-                )
+                let len = c.effective_length(row.libs.midi, bar_beats);
+                (c.midi_id, c.start_beat, len, None)
             })
             .chain(lane_sample_instances.iter().map(|c| {
                 let len = c.length_beats(row.libs.sample, &row.libs.map);
-                (c.sample_id, c.start_beat, len)
+                (c.sample_id, c.start_beat, len, Some(c))
             }))
             .chain(lane_automation_instances.iter().map(|c| {
-                (
-                    c.clip_id,
-                    c.start_beat,
-                    c.effective_length(row.libs.automation),
-                )
+                let len = c.effective_length(row.libs.automation);
+                (c.clip_id, c.start_beat, len, None)
             }));
         let painter = ui.painter().with_clip_rect(lane_rect);
-        draw_clip_tags(&painter, lane_rect, spans, row);
+        draw_clip_tags(&painter, lane_rect, spans, &sample_clips, row);
         draw_lane_tags(&painter, track.id, lane_rect, row);
     }
     // A dropped clip on its way to this row (rule 16): the row's own clip drawing, once, on a

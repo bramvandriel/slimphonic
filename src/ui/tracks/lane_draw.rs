@@ -476,7 +476,7 @@ pub(super) fn draw_sample_clips(
 }
 
 /// Where `inst` is seen on this lane; `None` is the whole box (what a plain row draws).
-fn lane_region(
+pub(super) fn lane_region(
     clips: &SampleClips,
     inst: &SampleClipInstance,
     view: TimelineView,
