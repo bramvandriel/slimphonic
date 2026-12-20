@@ -128,7 +128,7 @@ fn a_note_starts_where_it_plays_and_runs_at_the_speed_it_is_heard() {
     // (Stretch's ratio, Step, selected slice) -> (start fraction, picture seconds per second).
     let cases = [
         (None, 12.0, None, (0.25, 2.0)),
-        (Some(0.5), 12.0, None, (0.25, 2.0)),
+        (Some(0.5), 7.0, None, (0.25, 2.0)),
         (Some(1.0), 0.0, Some(slice(12.0, false)), (0.29, 2.0)),
         (None, 0.0, Some(slice(-12.0, true)), (0.5, -0.5)),
     ];

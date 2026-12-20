@@ -139,14 +139,21 @@ impl AudioState {
             self.voice_pool.fade_out_all(frames);
         }
         let (start_frame, end_frame) = self.slice_span(params, &slice);
+        let ratio = self.tuned_ratio(params, key as i32, false);
+        let tune = (slice.pitch / 12.0).exp2();
+        let fade_in_frames = self.fade_frames(SLICE_FADE_IN_SECS);
+        // The slice's own ending fades over Release; never longer than the slice less its fade in.
+        let slice_frames = ((end_frame - start_frame).abs() / f64::from(ratio * tune)) as usize;
+        let end_fade_frames = self
+            .fade_frames(params.slice_end_fade_secs())
+            .min(slice_frames.saturating_sub(fade_in_frames));
         let span = VoiceSpan {
             start_frame,
             end_frame: Some(end_frame),
-            end_fade_frames: self.fade_frames(SLICE_FADE_OUT_SECS),
-            fade_in_frames: self.fade_frames(SLICE_FADE_IN_SECS),
-            tune: (slice.pitch / 12.0).exp2(),
+            end_fade_frames,
+            fade_in_frames,
+            tune,
         };
-        let ratio = self.tuned_ratio(params, key as i32, false);
         self.voice_pool.note_on_slice(
             key,
             note_id,

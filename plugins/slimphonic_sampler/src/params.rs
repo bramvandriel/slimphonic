@@ -286,6 +286,16 @@ impl Params {
             .clamp(1.0, MAX_POLYPHONY as f32) as usize
     }
 
+    /// How long a One-shot slice fades out at its own end: the envelope's Release while the
+    /// Envelope switch is on, else the fixed slice fade.
+    pub(crate) fn slice_end_fade_secs(&self) -> f32 {
+        if self.envelope_active.get() >= 0.5 {
+            self.release.get().max(0.0) / 1000.0
+        } else {
+            sample_asset::SLICE_FADE_OUT_SECS
+        }
+    }
+
     /// `AdsrParams` is in seconds; the params are stored in milliseconds
     /// (what the shared knob cluster assumes), converted here.
     pub(crate) fn envelope_params(&self) -> AdsrParams {

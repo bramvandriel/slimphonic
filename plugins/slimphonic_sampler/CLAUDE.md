@@ -78,7 +78,8 @@ both (`docs/ui-layout.md`, "Sampler"). Design and decisions: `docs/design-notes.
   slice fades, the sample's pitch plus Step, Fine and the slice's pitch (Root and Key track
   do not apply), velocity times the slice's gain, never a stretcher (Keys Keep Tempo is off
   in Slicer mode, latency 0). No Loop, no pool-wide play end. Every way a slice stops is a
-  fade, never a cut: its end, a Gate note-off (the envelope's Release, or the slice fade-out
+  fade, never a cut: its end (over the envelope's Release while the Envelope switch is on, read
+  at the note-on and never past the slice's length less its fade in, else the slice fade-out), a Gate note-off (the envelope's Release, or the slice fade-out
   with the Envelope switch off), Mono (the sounding slices fade as a new one starts), a
   choke or a wildcard note-off, a steal or a lowered Polyphony (the pool's steals fade in
   both modes, `resampling::STEAL_FADE_SECS`; so is the Keys Keep Tempo key that takes a stretcher from the oldest stretched voice), and a Mode change (5 ms, both ways). Two stated exceptions cut: `reset` on Stop and a

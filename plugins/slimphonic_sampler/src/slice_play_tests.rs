@@ -229,7 +229,8 @@ fn mid_block_slice_events_match_a_block_split_at_their_frames() {
 #[test]
 fn a_slice_ends_at_the_next_slices_start_after_a_fade() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = slicer(&level_pcm(), &divisions(4), &[]);
+    // Envelope off: the fixed slice fade (with it on, the fade is Release).
+    let plugin = slicer(&level_pcm(), &divisions(4), &[(PARAM_ENVELOPE_ACTIVE, 0.0)]);
     let (l, _) = render(&plugin, 60, |b| {
         if b == 0 {
             vec![On(0, BASE, 1.0)]
@@ -251,6 +252,40 @@ fn a_slice_ends_at_the_next_slices_start_after_a_fade() {
         "silent from the next start"
     );
     assert_eq!(audio_of(&plugin).voice_pool.active_voice_count(), 0);
+}
+
+/// A One-shot slice of 12,000 frames fades out over Release with the Envelope on, over the
+/// fixed slice fade with it off; Release read at the note-on moves no sounding voice.
+#[test]
+fn a_one_shot_slice_fades_out_over_release_with_the_envelope_on() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for (envelope, release_ms, fade) in [(1.0, 10.0, 480), (1.0, 100.0, 4_800), (0.0, 100.0, 96)] {
+        let plugin = slicer(
+            &level_pcm(),
+            &divisions(4),
+            &[
+                (PARAM_ENVELOPE_ACTIVE, envelope),
+                (PARAM_RELEASE, release_ms),
+            ],
+        );
+        let (l, _) = render(&plugin, 60, |b| match b {
+            0 => vec![On(0, BASE, 1.0)],
+            // Turned while the slice plays: this voice keeps its fade.
+            8 => vec![TimedEvent::Param(0, PARAM_RELEASE, 1_000.0)],
+            _ => vec![],
+        });
+        let starts = (1_000..12_000)
+            .find(|&i| (l[i] - 0.5).abs() > 2e-5)
+            .unwrap();
+        assert!(
+            starts.abs_diff(12_000 - fade) <= 2,
+            "Release {release_ms} ms, Envelope {envelope}: fade starts at {starts}"
+        );
+        assert!(
+            l[12_000..].iter().all(|&s| s == 0.0),
+            "silent at the slice end"
+        );
+    }
 }
 
 #[test]
