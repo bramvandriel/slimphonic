@@ -24,15 +24,16 @@
 //!
 //! The audio, dry and wet alike, always runs `LOOKAHEAD_SECS` behind,
 //! reported through a constant `clap.latency`. For the first moments of
-//! signal after a reset or a silence the detector reads the input that
+//! signal after a reset or at least `FAST_START_QUIET_SECS` of digital silence
+//! (sleep time counts; shorter gaps between a loop's hits keep the set Attack) the detector reads the input that
 //! full 10 ms ahead and the attack runs fast (`fast_start_for`, set
 //! through `DynamicsProcessor::set_fast_start`): with the RMS detector's
 //! bias-corrected start, the reduction is in place when the first
 //! transient reaches the output instead of building up over it. Then the
 //! detector's own delay grows, one sample every `DETECTOR_DELAY_STEP`
 //! samples, until it reads only `SETTLED_DETECTOR_LOOKAHEAD_SECS` ahead,
-//! so a slow attack lets a transient through again. A silence (the RMS
-//! detector's) restarts the gain and the detector's lookahead. A reset
+//! so a slow attack lets a transient through again. That silence restarts
+//! the gain and the detector's lookahead. A reset
 //! (Stop, a fresh Play) restarts those too, so every Play sounds the
 //! same.
 //!
@@ -45,7 +46,7 @@ use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, port_channels, returns_true, stereo_slices,
     stereo_slices_mut, AudioPort, Instance, LatencyCell, ParamSpec, PluginAudioPorts, PluginInfo,
-    PluginLatency, PluginParams, SegmentWalker,
+    PluginLatency, PluginParams, SegmentWalker, SleepGap,
 };
 use dynamics_core::{
     amount_to_ratio, level_db, ChannelGain, DetectorMode, DynamicsProcessor, GainComputer,
@@ -113,6 +114,9 @@ const RMS_WINDOW_MS: f32 = 5.0;
 /// How long the fast start runs (seconds of signal after a reset or a
 /// silence): the detector reads the full lookahead ahead meanwhile.
 const FAST_START_SECS: f32 = 0.010;
+/// How much digital silence (exact zeros at the detector, time the host let the plugin sleep
+/// included) re-arms the fast start; shorter gaps between hits keep the set Attack.
+const FAST_START_QUIET_SECS: f32 = 1.0;
 /// The slowest attack the fast start runs at.
 const FAST_START_MAX_ATTACK_SECS: f32 = 0.003;
 
@@ -305,6 +309,14 @@ struct AudioState {
     /// Counts samples between the detector delay's steps.
     detector_step_phase: u32,
     fast_start_samples: u32,
+    /// The fast start's (seconds, attack divisor) for the set Attack, used while armed.
+    fast_start: (f32, f32),
+    /// Armed by a reset or `FAST_START_QUIET_SECS` of digital silence, disarmed once the
+    /// fast start has run.
+    fast_start_armed: bool,
+    /// Frames of digital silence at the detector so far (sleep included).
+    quiet_samples: u64,
+    sleep_gap: SleepGap,
     /// The detector high-pass's frequency (`None`: Ignore Bass off), so
     /// a change sets it only once.
     applied_high_pass: Option<Option<f32>>,
@@ -346,6 +358,10 @@ impl AudioState {
             settled_detector_delay: audio_delay.saturating_sub(settled_lookahead),
             detector_step_phase: 0,
             fast_start_samples: 0,
+            fast_start: (0.0, 1.0),
+            fast_start_armed: true,
+            quiet_samples: 0,
+            sleep_gap: SleepGap::default(),
             applied_high_pass: Some(None),
             events: clap_plugin_support::ParamEvents::new(),
         }
@@ -392,7 +408,8 @@ impl AudioState {
         self.processor
             .set_envelope_times(attack_secs, param(PARAM_RELEASE) / 1000.0, sr);
         let (fast_secs, divisor) = fast_start_for(attack_secs);
-        self.processor.set_fast_start(fast_secs, divisor, sr);
+        self.fast_start = (fast_secs, divisor);
+        self.set_fast_start_armed(self.fast_start_armed);
         self.fast_start_samples = (fast_secs.max(0.0) * sr).round() as u32;
 
         // Whichever signal drives the detector, main or sidechain.
@@ -412,33 +429,63 @@ impl AudioState {
         self.audio_l.delay_samples()
     }
 
+    /// The processor attacks fast out of silence only while armed.
+    fn set_fast_start_armed(&mut self, armed: bool) {
+        self.fast_start_armed = armed;
+        let (secs, divisor) = if armed { self.fast_start } else { (0.0, 1.0) };
+        self.processor
+            .set_fast_start(secs, divisor, self.sample_rate);
+    }
+
     fn set_detector_delay(&mut self, samples: u32) {
         self.detector_delay = samples;
         self.detector_l.set_delay_samples(samples);
         self.detector_r.set_delay_samples(samples);
     }
 
+    /// No reduction, the detector reading the full lookahead ahead again.
+    fn restart_gain(&mut self) {
+        self.processor.reset_envelopes();
+        self.detector_step_phase = 0;
+        if self.detector_delay != 0 {
+            self.set_detector_delay(0);
+        }
+    }
+
     /// One frame: the gains for this frame's detector input, then the
     /// detector's lookahead moved on. A silence (the detector starting
-    /// over) is a reset for the gain and the lookahead.
+    /// over) is a reset for the gain and the lookahead, but only while the fast start is
+    /// armed: after a reset or a long digital silence, never between a loop's hits.
     fn detect(&mut self, detector_l: f32, detector_r: f32) -> (ChannelGain, ChannelGain) {
+        if !self.fast_start_armed
+            && self.quiet_samples >= (FAST_START_QUIET_SECS * self.sample_rate) as u64
+        {
+            self.set_fast_start_armed(true);
+            self.restart_gain();
+        }
+        self.quiet_samples = if detector_l == 0.0 && detector_r == 0.0 {
+            self.quiet_samples.saturating_add(1)
+        } else {
+            0
+        };
         let in_l = self.detector_l.process(detector_l);
         let in_r = self.detector_r.process(detector_r);
         let (gain_l, gain_r) = self.processor.process_stereo(in_l, in_r);
         let signal_samples = self.processor.signal_samples();
         if signal_samples <= 1 {
-            self.processor.reset_envelopes();
-            self.detector_step_phase = 0;
-            if self.detector_delay != 0 {
-                self.set_detector_delay(0);
+            if self.fast_start_armed {
+                self.restart_gain();
             }
-        } else if signal_samples >= self.fast_start_samples
-            && self.detector_delay < self.settled_detector_delay
-        {
-            self.detector_step_phase += 1;
-            if self.detector_step_phase >= DETECTOR_DELAY_STEP {
-                self.detector_step_phase = 0;
-                self.set_detector_delay(self.detector_delay + 1);
+        } else if signal_samples >= self.fast_start_samples {
+            if self.fast_start_armed {
+                self.set_fast_start_armed(false);
+            }
+            if self.detector_delay < self.settled_detector_delay {
+                self.detector_step_phase += 1;
+                if self.detector_step_phase >= DETECTOR_DELAY_STEP {
+                    self.detector_step_phase = 0;
+                    self.set_detector_delay(self.detector_delay + 1);
+                }
             }
         }
         (gain_l, gain_r)
@@ -480,6 +527,8 @@ impl AudioState {
         self.detector_r.reset();
         self.detector_step_phase = 0;
         self.set_detector_delay(0);
+        self.quiet_samples = 0;
+        self.set_fast_start_armed(true);
     }
 }
 
@@ -565,6 +614,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             return CLAP_PROCESS_CONTINUE;
         };
         let (main_l, main_r) = stereo_slices(main_in, frame_count);
+        // Time the host let the plugin sleep was quiet input.
+        let slept = inst.sleep_gap.skipped(proc.steady_time, frame_count as u32);
+        inst.quiet_samples = inst.quiet_samples.saturating_add(slept);
 
         let sidechain: Option<(&[f32], &[f32])> =
             port_channels(proc.audio_inputs, proc.audio_inputs_count, 1, 1)

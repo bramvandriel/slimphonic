@@ -928,7 +928,11 @@ Letters are chronological. **Done** (`plans/done/`):
   (bit for bit the same; the Gate and Limiter benefit when next rebuilt).
   Partly superseded the same day by "20261017. Simple Compressor": the
   Lookahead switch and Makeup went, and the fast start became a law of
-  the Attack.
+  the Attack. 2026-12-20 (Bram): the fast start runs only after a reset or
+  at least 1 s of digital silence at the detector (host sleep counted),
+  not after every silence: a loop whose hits have shorter gaps keeps its
+  set Attack (a third hit after 200 ms of silence passed at 3 ms whatever
+  the Attack said).
 - **20261017. Simple Compressor** (`plans/20261017.SimpleCompressor.md`,
   v2) — Bram: fewer knobs, no manual makeup, a curve that gets steeper
   instead of lower. 14 params became 8 (state version 3, renumbered):

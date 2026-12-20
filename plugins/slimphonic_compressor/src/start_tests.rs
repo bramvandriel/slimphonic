@@ -59,14 +59,14 @@ fn a_reset_sounds_like_a_fresh_activate() {
     assert!(render(&used, &x) == fresh);
 }
 
-/// A silence restarts the gain path: a run that played something else,
-/// then paused, then `x`, plays `x` bit for bit like a reset run.
+/// A second of silence restarts the gain path: a run that played something else, then
+/// paused, then `x`, plays `x` bit for bit like a reset run.
 #[test]
-fn after_a_silence_a_run_matches_a_reset_one_bit_for_bit() {
+fn after_a_second_of_silence_a_run_matches_a_reset_one_bit_for_bit() {
     let x = drums_and_bass(3);
     let (shared, mut continuous) = direct(&[]);
     let mut lead_in = sine(0.9, 220.0, 0.5);
-    lead_in.extend(std::iter::repeat_n(0.0, SR / 2));
+    lead_in.extend(std::iter::repeat_n(0.0, SR));
     run_direct(&shared, &mut continuous, &lead_in, None);
     let (b, _) = run_direct(&shared, &mut continuous, &x, None);
 
@@ -134,4 +134,45 @@ fn at_a_30_ms_attack_the_settled_drum_peaks_are_within_1_db_of_no_lookahead() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0f32, f32::max);
     assert!(worst <= 1.0, "{worst}");
+}
+
+/// The peak (dB) of each of three 100 ms 1 kHz bursts, `gap_ms` of digital silence between
+/// them, through the plugin at `attack_ms`; the host sleeps it for `slept` frames before the
+/// third.
+fn burst_peaks(attack_ms: f64, gap_ms: usize, slept: i64) -> Vec<f32> {
+    let p = plugin(&[
+        (PARAM_ATTACK, attack_ms),
+        (PARAM_THRESHOLD, -30.0),
+        (PARAM_AMOUNT, 100.0),
+    ]);
+    let period = (100 + gap_ms) * MS;
+    let mut x = Vec::new();
+    for _ in 0..3 {
+        let mut burst = sine(0.9, 1000.0, 0.1);
+        burst.resize(period, 0.0);
+        x.extend(burst);
+    }
+    p.set_steady_time(0);
+    let mut out = render(&p, &x[..2 * period]);
+    p.set_steady_time(slept);
+    out.extend(render(&p, &x[2 * period..]));
+    (0..3)
+        .map(|k| peak_db(&out[latency(&p) + k * period..][..100 * MS]))
+        .collect()
+}
+
+/// The fast start runs after a reset or a second of silence (a host sleep counts), not between
+/// hits closer than that: there the set Attack lets more of the hit through.
+#[test]
+fn the_fast_start_runs_only_after_a_reset_or_a_second_of_silence() {
+    // (gap between hits in ms, frames the host slept before the third hit, fast start runs)
+    for (gap_ms, slept, runs) in [(200, 0, false), (1200, 0, true), (200, SR as i64, true)] {
+        let [short, long] = [3.0, 100.0].map(|attack| burst_peaks(attack, gap_ms, slept));
+        let note = format!("{gap_ms} ms, slept {slept}: {short:?} {long:?}");
+        // The first hit after Play is attacked fast whatever the knob says.
+        assert!((long[0] - short[0]).abs() < 0.5, "{note}");
+        let third = long[2] - short[2];
+        assert_eq!(third.abs() < 0.5, runs, "{note}");
+        assert!(runs || third > 6.0, "{note}");
+    }
 }

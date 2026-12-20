@@ -250,8 +250,8 @@ Luthier's residual table). What each returns, and why:
   always. **Compressor, Limiter, Gate: `CONTINUE_IF_NOT_QUIET`** only once
   their gain is at rest (no reduction; the Gate fully closed), or a sleep
   mid-release would wake to a stale gain. (The Compressor's slow release
-  follower would take seconds; a silence, -120 dBFS in its RMS detector,
-  resets its gain at once, as a `reset` does; the makeup carries over it,
+  follower would take seconds; a second of digital silence (host sleep counted) or a
+  `reset` resets its gain at once; the makeup carries over it,
   so it stands where it was after a sleep too.) After a sleep the Saturation's
   Auto-Gain and the Drum Kit's Glue envelope stand where the silence
   would have taken them. The host keeps every plugin awake a second
