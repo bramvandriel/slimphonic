@@ -34,6 +34,8 @@ pub(crate) struct TracksView {
     pub(crate) tool: crate::ui::widgets::EditTool,
     /// The Listen press in progress and what it puts back (`app_listen.rs`). Not saved.
     pub(crate) listening: Option<crate::app_listen::Listening>,
+    /// The sample clip a Listen press plays, rendered a chunk per frame while it is held.
+    pub(crate) listen_feed: Option<crate::app_listen::ClipFeed>,
     /// The lanes' left edge as of the last drawn frame, where the header's pills start.
     pub(crate) lanes_left: Option<f32>,
     /// The A/B switch: the Reference heard instead of the song. Not saved, no undo step.
@@ -89,6 +91,7 @@ impl TracksView {
             clip_trim: None,
             tool: Default::default(),
             listening: None,
+            listen_feed: None,
             lanes_left: None,
             ab: Default::default(),
             meter_lit_at: f64::NEG_INFINITY,

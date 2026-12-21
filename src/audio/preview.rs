@@ -14,16 +14,24 @@ pub struct PreviewStream {
     pub(super) ring: rt_handoff::SpscRing,
     pub(super) finished: AtomicBool,
     pub(super) cancelled: AtomicBool,
+    /// The linear (left, right) gain it plays at alone, without the Preview gain (the Listen
+    /// tool's fader and pan); `None` plays at the Preview gain.
+    pub(super) gain: Option<[f32; 2]>,
 }
 
 impl PreviewStream {
     /// `capacity` in samples (frames x 2); one slot stays empty to tell
     /// full from empty.
     pub fn new(capacity: usize) -> Self {
+        Self::with_gain(capacity, None)
+    }
+
+    pub fn with_gain(capacity: usize, gain: Option<[f32; 2]>) -> Self {
         Self {
             ring: rt_handoff::SpscRing::new(capacity),
             finished: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            gain,
         }
     }
 
@@ -70,16 +78,7 @@ impl PreviewStream {
 /// "never collide" rule between the cached and the streamed preview.
 #[derive(Clone)]
 pub(super) enum PreviewSource {
-    /// `start..end` of `buffer`: the whole file at the Preview gain for the Browser, or one
-    /// clip's played span for the Listen tool at its own per-channel `gain` (clip gain, fader
-    /// and pan) alone, no Preview gain.
-    Buffer {
-        buffer: Arc<AudioBuffer>,
-        start: usize,
-        end: usize,
-        gain: [f32; 2],
-        by_preview_gain: bool,
-    },
+    Buffer(Arc<AudioBuffer>),
     Stream(Arc<PreviewStream>),
 }
 
@@ -138,48 +137,7 @@ impl PreviewPlayer {
     /// Starts `buffer` from the top, replacing any current preview
     /// (a running stream is cancelled so its producer stops too).
     pub(super) fn play(&self, buffer: Arc<AudioBuffer>) {
-        let end = buffer.frames;
-        self.replace_source(Some(PreviewSource::Buffer {
-            buffer,
-            start: 0,
-            end,
-            gain: [1.0; 2],
-            by_preview_gain: true,
-        }));
-    }
-
-    /// Plays frames `start..end` of `buffer` at the linear (left, right) `gain`, without the
-    /// Preview gain, replacing any current preview.
-    pub(super) fn play_span(
-        &self,
-        buffer: Arc<AudioBuffer>,
-        start: usize,
-        end: usize,
-        gain: [f32; 2],
-    ) {
-        self.replace_source(Some(PreviewSource::Buffer {
-            buffer,
-            start,
-            end,
-            gain,
-            by_preview_gain: false,
-        }));
-    }
-
-    /// The span the installed source plays, while one does.
-    #[cfg(test)]
-    pub(super) fn playing_span(&self) -> Option<(usize, usize, [f32; 2])> {
-        let guard = self.source.current()?;
-        let (generation, source) = &**guard;
-        if *generation != self.playing_generation.load(Ordering::Acquire) {
-            return None;
-        }
-        match source {
-            Some(PreviewSource::Buffer {
-                start, end, gain, ..
-            }) => Some((*start, *end, *gain)),
-            _ => None,
-        }
+        self.replace_source(Some(PreviewSource::Buffer(buffer)));
     }
 
     /// Plays `stream` as it fills, replacing any current preview.
@@ -223,12 +181,7 @@ impl PreviewPlayer {
     pub(super) fn process_into(&self, output: &mut [f32], channels: usize) {
         let target = self.gain.get();
         if self.source.refresh() {
-            let start = self.source.current().and_then(|guard| match &guard.1 {
-                Some(PreviewSource::Buffer { start, .. }) => Some(*start as u64),
-                _ => None,
-            });
-            self.position_frames
-                .store(start.unwrap_or(0), Ordering::Relaxed);
+            self.position_frames.store(0, Ordering::Relaxed);
             // A new preview starts at the gain as it is, not ramping from the last one's.
             self.applied_gain.set(target);
         }
@@ -248,24 +201,17 @@ impl PreviewPlayer {
         let mut finished = false;
         match source.as_ref() {
             None => finished = true,
-            Some(PreviewSource::Buffer {
-                buffer,
-                end,
-                gain,
-                by_preview_gain,
-                ..
-            }) => {
-                let end = (*end).min(buffer.frames);
+            Some(PreviewSource::Buffer(buffer)) => {
                 let mut pos = self.position_frames.load(Ordering::Relaxed) as usize;
                 for frame in 0..frame_count {
-                    if pos >= end {
+                    if pos >= buffer.frames {
                         finished = true;
                         break;
                     }
                     let (l, r) = (buffer.samples[pos * 2], buffer.samples[pos * 2 + 1]);
-                    let g = if *by_preview_gain { ramp.value() } else { 1.0 };
+                    let g = ramp.value();
                     ramp.step();
-                    mix_preview_frame(output, channels, frame, l * g * gain[0], r * g * gain[1]);
+                    mix_preview_frame(output, channels, frame, l * g, r * g);
                     pos += 1;
                 }
                 self.position_frames.store(pos as u64, Ordering::Relaxed);
@@ -283,9 +229,19 @@ impl PreviewPlayer {
                         if stream.pop(&mut pair) < 2 {
                             break;
                         }
-                        let g = ramp.value();
+                        // A stream with its own gain plays at that alone, not the Preview gain.
+                        let (g, [gl, gr]) = match stream.gain {
+                            Some(gain) => (1.0, gain),
+                            None => (ramp.value(), [1.0; 2]),
+                        };
                         ramp.step();
-                        mix_preview_frame(output, channels, frame, pair[0] * g, pair[1] * g);
+                        mix_preview_frame(
+                            output,
+                            channels,
+                            frame,
+                            pair[0] * g * gl,
+                            pair[1] * g * gr,
+                        );
                         frames_read += 1;
                     }
                     if frames_read < frame_count && stream.is_finished() && stream.queued() < 2 {
@@ -397,41 +353,16 @@ mod preview_player_tests {
         assert!(render(&player).iter().all(|&s| s == 0.0), "stopped");
     }
 
-    /// A span plays exactly its frames, each channel times the span's gain for it, and ends at
-    /// its end, whatever the Preview gain is; the whole buffer at gain 1 is the buffer itself.
+    /// A stream with its own gain plays each channel at that gain alone, whatever the Preview
+    /// gain is.
     #[test]
-    fn a_span_plays_its_frames_at_its_gain_bit_exact_and_finishes_at_its_end() {
-        let samples: Vec<f32> = (0..400).map(|i| (i + 1) as f32 / 1000.0).collect();
-        let buffer = Arc::new(AudioBuffer {
-            samples: samples.clone(),
-            frames: 200,
-        });
-        for (start, end, gain) in [
-            (0, 200, [1.0; 2]),
-            (50, 120, [0.5, 0.25]),
-            (199, 5_000, [2.0; 2]),
-        ] {
-            let player = player();
-            player.set_gain_db(PREVIEW_GAIN_MIN_DB);
-            player.play_span(buffer.clone(), start, end, gain);
-            let mut played = Vec::new();
-            for _ in 0..8 {
-                played.extend(render(&player));
-            }
-            let end = end.min(200);
-            let n = (end - start) * 2;
-            let want: Vec<f32> = samples[start * 2..end * 2]
-                .iter()
-                .enumerate()
-                .map(|(i, s)| s * gain[i % 2])
-                .collect();
-            assert_eq!(played[..n], want[..], "{start}..{end}");
-            let last = n - 2;
-            assert!(
-                played[last + 2..].iter().all(|&s| s == 0.0),
-                "ends at {end}"
-            );
-            assert_eq!(player.playing_span(), None, "finished");
-        }
+    fn a_stream_with_its_own_gain_ignores_the_preview_gain() {
+        let player = player();
+        player.set_gain_db(PREVIEW_GAIN_MIN_DB);
+        let stream = Arc::new(PreviewStream::with_gain(1024, Some([0.5, 0.25])));
+        player.play_stream(stream.clone());
+        stream.push(&[0.8; 128]);
+        let out = render(&player);
+        assert_eq!((out[0], out[1]), (0.4, 0.2));
     }
 }

@@ -187,7 +187,10 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   audible forward in-edges, through `TrackHandle::own_sound_wait` (a `StereoDelay`, up to
   `MAX_ALIGN_FRAMES`, longer counted in `sidechain_misaligned_blocks`), and the received sum
   by the track's instrument latency (`received_wait`, only with such an edge), so both reach
-  the chain `instrument + incoming` late. An Input Bus with a hardware return skips the own-sound
+  the chain `instrument + incoming` late. Each of these lines and `sidechain_wait` is skipped at
+  a wait of 0 (bit-identical to no line) and emptied when it did not run in the block before
+  (`StereoDelay::ran_before`, the block serial: a wait that was 0, a muted or wet-frozen
+  track), so a rising wait or an unmute never plays audio from before. An Input Bus with a hardware return skips the own-sound
   wait: its return is already lined up with what feeds it. The Master has neither delay. A track whose only cables to other tracks carry no
   audio is aligned to the Master arrival; a Master edge at gain 0 (a Reference's computed cable)
   still counts. Dragging an audible cable from a late track to exactly 0 drops the receiver's
@@ -515,7 +518,7 @@ render, stale marking, the `frozen/` files): `docs/session-model.md`,
 (`metering::LevelMeter`), the Browser's sample preview and the metronome (both after the meter
 point, so neither passes the Master chain, its delay or the readings, and neither plays in an
 export; the preview adds at `PreviewPlayer`'s Preview gain, -24..0 dB, default -6, a
-`smoothing::LinearRamp` across each block; a source plays `start..end` of its buffer times its own linear gain, the Listen tool's one sample clip, the Browser's the whole file), the oversampled hard clip, then the knob VUs and the
+`smoothing::LinearRamp` across each block; the Browser's preview is a whole buffer or a `PreviewStream`; a stream made `with_gain` plays at that gain alone, no Preview gain: the Listen tool's one sample clip, which the GUI renders through the clip player (`render_clips`: gain, fades, edge declick; `Start::Ramped` for the first second at the press, `Start::Steady` chunks of half a second topped up once a frame while under a second is queued, `app_listen::ClipFeed`) with the track's fader and pan as the stream's gain), the oversampled hard clip, then the knob VUs and the
 smoke run's peak hold (both post-clip). The chart's three readings are taken at the meter
 point: peak dBFS before the clip (overs show above 0), and short-term LUFS (K-weighted,
 channels summed, the same as Export's `LoudnessMeter`, over the last 3 s: thirty 100 ms sub-blocks, silence

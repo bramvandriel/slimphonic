@@ -29,6 +29,47 @@ pub(crate) struct ListenPress {
     pub(crate) clip: Option<(usize, ClipKind, u64)>,
 }
 
+/// A listened clip, rendered by the clip player into its preview stream a chunk at a time, so a
+/// press on a long clip costs a second of audio, not the clip.
+pub(crate) struct ClipFeed {
+    stream: std::sync::Arc<crate::audio::PreviewStream>,
+    schedule: crate::audio::ClipSchedule,
+    map: crate::tempo_map::TempoMap,
+    rate: u32,
+    /// The next song frame to render, and where the clip ends.
+    next: i64,
+    end: i64,
+}
+
+impl ClipFeed {
+    /// Renders `secs` more of the clip (less at its end) into the stream, which ends with it.
+    fn render(&mut self, secs: f64, start_as: crate::audio::Start) {
+        let frames = ((secs * f64::from(self.rate)) as i64).min(self.end - self.next);
+        let (schedule, map) = (&self.schedule, &self.map);
+        let samples = crate::audio::render_clips(
+            schedule,
+            map,
+            self.rate,
+            self.next,
+            frames as usize,
+            start_as,
+        );
+        self.stream.push(&samples);
+        self.next += frames;
+        if self.next >= self.end {
+            self.stream.finish();
+        }
+    }
+
+    /// Once a frame: keeps a second queued; true while the clip has more to render.
+    fn top_up(&mut self) -> bool {
+        if self.next < self.end && self.stream.queued() < self.rate as usize * 2 {
+            self.render(0.5, crate::audio::Start::Steady);
+        }
+        self.next < self.end
+    }
+}
+
 impl ListenPress {
     /// A press on the empty lane: the whole song from `beat`.
     #[cfg(test)]
@@ -63,11 +104,12 @@ impl SlimphonicApp {
         }
         if let Some((track, _, id)) = press.clip {
             // A clip not rendered yet plays nothing; the press still ends on release.
-            if let Some((buffer, gain)) = self.listen_clip_span(track, id, beat) {
+            if let Some(mut feed) = self.listen_clip_feed(track, id, beat) {
+                feed.render(1.0, crate::audio::Start::Ramped);
                 if let Some(audio) = &self.audio {
-                    let frames = buffer.frames;
-                    audio.preview_play_span(buffer, 0, frames, gain);
+                    audio.preview_play_stream(feed.stream.clone());
                 }
+                self.tracks_view.listen_feed = Some(feed);
             }
             self.tracks_view.listening = Some(remembered);
             return;
@@ -90,16 +132,10 @@ impl SlimphonicApp {
         self.tracks_view.listening = Some(remembered);
     }
 
-    /// The pressed sample clip alone, from the press beat to its end, rendered by the clip
-    /// player (its gain, fades and edge declick, the first frame ramped in), and the linear
-    /// (left, right) gains of the track's fader and pan, no effects; `None` until the clip's
-    /// audio is rendered.
-    pub(crate) fn listen_clip_span(
-        &self,
-        track: usize,
-        id: u64,
-        beat: f32,
-    ) -> Option<(std::sync::Arc<crate::audio::AudioBuffer>, [f32; 2])> {
+    /// The pressed sample clip alone, from the press beat to its end, to be rendered by the clip
+    /// player (its gain, fades and edge declick) into a stream that plays at the track's fader
+    /// and pan alone, no effects; `None` until the clip's audio is rendered.
+    fn listen_clip_feed(&self, track: usize, id: u64, beat: f32) -> Option<ClipFeed> {
         let audio = self.audio.as_ref()?;
         let (rate, generation) = (audio.sample_rate, audio.map_generation());
         let map = self.played_map();
@@ -117,26 +153,31 @@ impl SlimphonicApp {
             &map,
             (rate, generation, self.declick_clip_edges),
         )?;
-        let clip = &schedule.clips.first()?.clip;
+        let scheduled = schedule.clips.first()?;
+        // A file that cannot be read has no audio: nothing to listen to.
+        scheduled.buffer.as_ref()?;
+        let clip = &scheduled.clip;
         // The press may be left of the clip's start (the grid line): it plays from the start.
         let clock = crate::tempo_map::SongClock::new(&map, f64::from(rate));
         let into =
             (crate::time::frame_at_seconds(clock.seconds_at(f64::from(beat)), f64::from(rate))
                 - clip.start_frame)
                 .clamp(0, clip.len_frames);
-        let frames = (clip.len_frames - into) as usize;
-        let samples = crate::audio::render_clips(
-            &schedule,
-            &map,
-            rate,
-            clip.start_frame + into,
-            frames,
-            true,
-        );
         let fader = handle.output_gain() / 100.0;
         let (pan_l, pan_r) = crate::audio::pan_law(handle.pan() / 100.0);
-        let buffer = crate::audio::AudioBuffer { samples, frames };
-        Some((std::sync::Arc::new(buffer), [fader * pan_l, fader * pan_r]))
+        // Two seconds of ring: a second queued, a half-second chunk on top.
+        let ring = rate as usize * 4;
+        Some(ClipFeed {
+            stream: std::sync::Arc::new(crate::audio::PreviewStream::with_gain(
+                ring,
+                Some([fader * pan_l, fader * pan_r]),
+            )),
+            next: clip.start_frame + into,
+            end: clip.start_frame + clip.len_frames,
+            schedule,
+            map,
+            rate,
+        })
     }
 
     /// The texts key of why Listen cannot play now: only a stopped song with no take and no
@@ -182,10 +223,18 @@ impl SlimphonicApp {
         if listening.clip {
             if ended || over {
                 self.tracks_view.listening = None;
+                self.tracks_view.listen_feed = None;
                 self.stop_clip_preview();
                 if let Some(audio) = &self.audio {
                     audio.preview_stop();
                 }
+            } else if self
+                .tracks_view
+                .listen_feed
+                .as_mut()
+                .is_some_and(ClipFeed::top_up)
+            {
+                crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Live);
             }
             return;
         }

@@ -714,7 +714,14 @@ mod tests {
         assert!(set.clips[0].swap.is_none());
         let clip = &set.clips[0];
         let (start, buffer) = (clip.clip.start_frame, clip.buffer.clone().unwrap());
-        let got = crate::audio::render_clips(&set, &map, RATE, start + 1000, 500, false);
+        let got = crate::audio::render_clips(
+            &set,
+            &map,
+            RATE,
+            start + 1000,
+            500,
+            crate::audio::Start::Steady,
+        );
         assert_eq!(got[..], buffer.samples[2000..3000]);
         std::fs::remove_file(path).ok();
     }

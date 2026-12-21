@@ -294,7 +294,14 @@ fn a_start_a_seek_and_a_loop_wrap_inside_a_crossfade_are_exact_after_the_ramp() 
 /// `render_clips` over `frames` from `from`, the left channel.
 fn rendered_left(set: &ClipSchedule, from: u64, frames: usize) -> Vec<f32> {
     let map = crate::tempo_map::TempoMap::flat(120.0);
-    let both = clip_player::render_clips(set, &map, 48_000, from as i64, frames, false);
+    let both = clip_player::render_clips(
+        set,
+        &map,
+        48_000,
+        from as i64,
+        frames,
+        clip_player::Start::Steady,
+    );
     assert_eq!(both.len(), frames * 2);
     both.chunks(2).map(|f| f[0]).collect()
 }

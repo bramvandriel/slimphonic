@@ -214,7 +214,8 @@ fn sample_rig(
     app.tracks[idx].sample_instances[0].placement.trim_start = 1.0;
     let key = crate::app_clip_audio::ClipAudioKey::of(sample_id, 1.0);
     let buffer = std::sync::Arc::new(crate::audio::AudioBuffer {
-        samples: vec![0.1; 960_000],
+        // A ramp: frame `f` holds f * 1e-6, so what plays says where in the file it came from.
+        samples: (0..960_000).map(|i| (i / 2) as f32 * 1e-6).collect(),
         frames: 480_000,
     });
     app.clip_audio.cache.insert(key, 48_000, buffer);
@@ -222,8 +223,9 @@ fn sample_rig(
     (app, ctx, driver)
 }
 
-/// Presses on `row` at `beat` and holds it a frame (`false` releases it); the preview's span.
-fn listen_span(
+/// Presses on `row` at `beat` (`false` releases it) and returns the next 64k-frame output block,
+/// interleaved stereo: the first 1.4 s of what the press plays.
+fn listen_heard(
     (app, ctx, driver): (
         &mut SlimphonicApp,
         &egui::Context,
@@ -232,7 +234,9 @@ fn listen_span(
     row: usize,
     beat: f32,
     down: bool,
-) -> Option<(usize, usize, [f32; 2])> {
+) -> Vec<f32> {
+    // A block before, so the master's own gain ramp has settled.
+    driver.pump(256);
     let at = point(view_of(app), ctx, row, beat);
     let t = ctx.input(|i| i.time) + 1.0;
     let button = egui::Event::PointerButton {
@@ -253,10 +257,13 @@ fn listen_span(
             vec![button]
         },
     );
-    driver.pump(256);
-    frame(app, ctx, t + 0.1, NONE, Vec::new());
-    driver.pump(256);
-    app.audio.as_ref().unwrap().preview_span()
+    driver.pump(65_536);
+    driver.output()
+}
+
+/// The ramp fixture's value `frame` frames after `source_frame`, times `gain`.
+fn ramp_at(source_frame: usize, frame: usize, gain: f32) -> f32 {
+    (source_frame + frame) as f32 * 1e-6 * gain
 }
 
 #[test]
@@ -267,17 +274,23 @@ fn a_held_press_on_a_trimmed_sample_clip_plays_its_span_alone_from_the_press_and
     app.tracks[3].track.set_output_gain(50.0);
     app.tracks[3].track.set_pan(0.0);
     // 4.1 snaps to 4.0: two beats (48_000 frames at 120 bpm) into a clip trimmed by 24_000.
-    let span = listen_span((&mut app, &ctx, &driver), 3, 4.1, true);
-    let (start, end, [left, right]) = span.expect("plays");
-    assert_eq!((start, end), (0, 48_000));
+    let out = listen_heard((&mut app, &ctx, &driver), 3, 4.1, true);
+    let want = ramp_at(72_000, 1_000, crate::clip_mix::gain_linear(6.0) * 0.5);
     assert!(
-        (left - 0.5).abs() < 1e-6,
-        "the clip's own gain is in the audio: {left}"
+        (out[2_000] - want).abs() < 1e-4,
+        "{} for {want}",
+        out[2_000]
     );
-    assert!(right.abs() < 1e-6, "hard left: {right}");
+    assert!(out[2_001].abs() < 1e-9, "hard left: {}", out[2_001]);
+    assert!(
+        // The master stage adds a few frames of delay.
+        out[2 * 48_100..].iter().all(|&s| s == 0.0),
+        "ends with the clip"
+    );
     assert!(!app.playing && app.audio.as_ref().unwrap().playhead_beats() == 0.0);
     assert!(app.tracks_view.listening.is_some());
-    assert_eq!(listen_span((&mut app, &ctx, &driver), 3, 4.1, false), None);
+    let released = listen_heard((&mut app, &ctx, &driver), 3, 4.1, false);
+    assert!(released.iter().all(|&s| s == 0.0));
 }
 
 #[test]
@@ -287,48 +300,70 @@ fn listen_plays_a_silent_clip_alone() {
     let id = app.tracks[3].sample_instances[0].id;
     let clip = Some((3, crate::ClipKind::Sample, id));
     app.start_listening(crate::app_listen::ListenPress { beat: 4.0, clip });
-    driver.pump(256);
-    let span = app.audio.as_ref().unwrap().preview_span();
-    assert_eq!(span.map(|s| (s.0, s.1)), Some((0, 48_000)));
+    driver.pump(4_096);
+    assert!(driver.output().iter().any(|&s| s > 0.01));
 }
 
 #[test]
 fn a_listen_from_the_middle_of_a_clip_ramps_in_and_follows_its_fade_out() {
-    let (mut app, _ctx, _driver) = sample_rig(false);
-    let clip = &mut app.tracks[3].sample_instances[0];
-    clip.fade_out.manual_secs = Some(1.0);
-    let id = clip.id;
-    // Two beats in: the last second of the clip is its fade-out, at +6 dB over a 0.1 level.
-    let (buffer, _) = app.listen_clip_span(3, id, 4.0).expect("rendered");
-    let left = |frame: usize| buffer.samples[frame * 2].abs();
-    assert!(left(0) < 0.05, "the first frame ramps in: {}", left(0));
-    assert!((left(1_000) - 0.2).abs() < 0.02, "{}", left(1_000));
-    assert!((0.05..0.17).contains(&left(24_000)), "{}", left(24_000));
-    assert!(left(47_999) < 0.01, "{}", left(47_999));
+    let (mut app, ctx, driver) = sample_rig(false);
+    app.tracks[3].sample_instances[0].fade_out.manual_secs = Some(1.0);
+    // Two beats in: the last second of the clip is its fade-out, 72_000 frames into the file.
+    let out = listen_heard((&mut app, &ctx, &driver), 3, 4.0, true);
+    let gain = crate::clip_mix::gain_linear(6.0) * crate::audio::pan_law(0.5).0;
+    let fade = |f: usize| out[2 * f] / ramp_at(72_000, f, gain);
+    assert!(fade(60) < 0.6, "the start ramps in: {}", fade(60));
+    assert!(fade(1_000) > 0.9, "{}", fade(1_000));
+    assert!((0.3..0.8).contains(&fade(24_000)), "{}", fade(24_000));
+    assert!(fade(47_999) < 0.01, "{}", fade(47_999));
+}
+
+#[test]
+fn a_listen_on_a_long_clip_renders_a_second_at_the_press_and_the_rest_a_chunk_a_frame() {
+    let (mut app, ctx, driver) = sample_rig(false);
+    app.tracks[3].sample_instances[0].placement.length =
+        crate::clip_placement::PlacementLength::Pinned(8.0);
+    let out = listen_heard((&mut app, &ctx, &driver), 3, 4.0, true);
+    assert!(
+        out[2 * 47_990] != 0.0 && out[2 * 48_100] == 0.0,
+        "one second, then a gap"
+    );
+    // The next frame renders the half second after it, the file's frame 120_000 on, unramped.
+    let t = ctx.input(|i| i.time) + 0.1;
+    frame(&mut app, &ctx, t, NONE, Vec::new());
+    driver.pump(256);
+    let gain = crate::clip_mix::gain_linear(6.0) * crate::audio::pan_law(0.5).0;
+    let want = ramp_at(120_000, 200, gain);
+    let got = driver.output()[400];
+    assert!((got - want).abs() < 1e-4, "{got} for {want}");
 }
 
 #[test]
 fn a_press_on_overlapping_sample_clips_plays_the_one_on_top_and_a_frozen_one_the_song() {
     let (mut app, ctx, driver) = sample_rig(true);
-    let span = listen_span((&mut app, &ctx, &driver), 3, 4.1, true);
-    let (center, _) = crate::audio::pan_law(0.5);
-    assert_eq!(
-        span,
-        Some((0, 48_000, [center; 2])),
-        "the clip drawn on top, at the centred track's level"
+    let heard = listen_heard((&mut app, &ctx, &driver), 3, 4.1, true);
+    // The clip drawn on top: one beat (24_000 frames) into it, at the centred track's level.
+    let want = ramp_at(24_000, 1_000, crate::audio::pan_law(0.5).0);
+    assert!(
+        (heard[2_000] - want).abs() < 1e-4,
+        "{} for {want}",
+        heard[2_000]
     );
-    listen_span((&mut app, &ctx, &driver), 3, 4.1, false);
+    listen_heard((&mut app, &ctx, &driver), 3, 4.1, false);
     // Listen is no edit: a Lane another holds still plays its clip.
     let held = crate::project::pieces::PieceName::Lane(app.tracks[3].id);
     app.save.locks.others.insert(held, "studio-pc".into());
-    assert_eq!(listen_span((&mut app, &ctx, &driver), 3, 4.1, true), span);
-    listen_span((&mut app, &ctx, &driver), 3, 4.1, false);
+    assert_eq!(listen_heard((&mut app, &ctx, &driver), 3, 4.1, true), heard);
+    listen_heard((&mut app, &ctx, &driver), 3, 4.1, false);
     let frozen = app.tracks.len() - 1;
     app.tracks[frozen].frozen = Some(crate::Frozen::stub());
     for row in [3, 0] {
-        let span = listen_span((&mut app, &ctx, &driver), row, 4.1, true);
-        assert!(span.is_none() && app.playing, "row {row} plays the song");
-        listen_span((&mut app, &ctx, &driver), row, 4.1, false);
+        listen_heard((&mut app, &ctx, &driver), row, 4.1, true);
+        assert!(
+            app.tracks_view.listen_feed.is_none() && app.playing,
+            "row {row} plays the song"
+        );
+        listen_heard((&mut app, &ctx, &driver), row, 4.1, false);
     }
 }
 
