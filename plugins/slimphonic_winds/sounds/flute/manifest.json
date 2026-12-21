@@ -9,12 +9,12 @@
   "layers": [
     {
       "source_layer": 0,
-      "level_db": -34.244556,
+      "level_db": -33.500816,
       "velocity_centre": 40
     },
     {
       "source_layer": 2,
-      "level_db": -20.881996,
+      "level_db": -22.406553,
       "velocity_centre": 127
     }
   ],
@@ -27,7 +27,7 @@
         {
           "file": "m060_l0.ogg",
           "frames": 148433,
-          "gain": 0.01430147,
+          "gain": 0.015514336,
           "loop": {
             "start": 38194,
             "end": 148433,
@@ -44,7 +44,7 @@
         {
           "file": "m060_l1.ogg",
           "frames": 148433,
-          "gain": 0.10488003,
+          "gain": 0.07764802,
           "loop": {
             "start": 38194,
             "end": 148433,
@@ -68,7 +68,7 @@
         {
           "file": "m064_l0.ogg",
           "frames": 136701,
-          "gain": 0.024730112,
+          "gain": 0.025598286,
           "loop": {
             "start": 26460,
             "end": 136701,
@@ -85,7 +85,7 @@
         {
           "file": "m064_l1.ogg",
           "frames": 136701,
-          "gain": 0.12027171,
+          "gain": 0.08899063,
           "loop": {
             "start": 26460,
             "end": 136701,
@@ -109,7 +109,7 @@
         {
           "file": "m069_l0.ogg",
           "frames": 136710,
-          "gain": 0.030273598,
+          "gain": 0.02955216,
           "loop": {
             "start": 26460,
             "end": 136710,
@@ -126,7 +126,7 @@
         {
           "file": "m069_l1.ogg",
           "frames": 136710,
-          "gain": 0.15765563,
+          "gain": 0.116565295,
           "loop": {
             "start": 26460,
             "end": 136710,
@@ -150,7 +150,7 @@
         {
           "file": "m072_l0.ogg",
           "frames": 136699,
-          "gain": 0.03710345,
+          "gain": 0.034967426,
           "loop": {
             "start": 26460,
             "end": 136699,
@@ -167,7 +167,7 @@
         {
           "file": "m072_l1.ogg",
           "frames": 136699,
-          "gain": 0.18323517,
+          "gain": 0.13541788,
           "loop": {
             "start": 26460,
             "end": 136699,
@@ -191,7 +191,7 @@
         {
           "file": "m076_l0.ogg",
           "frames": 136701,
-          "gain": 0.073637895,
+          "gain": 0.06621907,
           "loop": {
             "start": 26460,
             "end": 136701,
@@ -208,7 +208,7 @@
         {
           "file": "m076_l1.ogg",
           "frames": 136701,
-          "gain": 0.30992025,
+          "gain": 0.22890766,
           "loop": {
             "start": 26460,
             "end": 136701,
@@ -232,7 +232,7 @@
         {
           "file": "m081_l0.ogg",
           "frames": 136710,
-          "gain": 0.09655797,
+          "gain": 0.081886105,
           "loop": {
             "start": 26460,
             "end": 136710,
@@ -249,7 +249,7 @@
         {
           "file": "m081_l1.ogg",
           "frames": 136710,
-          "gain": 0.38638765,
+          "gain": 0.28517574,
           "loop": {
             "start": 26460,
             "end": 136710,
@@ -273,7 +273,7 @@
         {
           "file": "m084_l0.ogg",
           "frames": 139413,
-          "gain": 0.11222679,
+          "gain": 0.09188462,
           "loop": {
             "start": 29174,
             "end": 139413,
@@ -290,7 +290,7 @@
         {
           "file": "m084_l1.ogg",
           "frames": 139413,
-          "gain": 0.3928772,
+          "gain": 0.28983682,
           "loop": {
             "start": 29174,
             "end": 139413,
@@ -307,6 +307,47 @@
       ]
     },
     {
+      "midi": 88,
+      "cents": 0.0,
+      "settled": 17640,
+      "samples": [
+        {
+          "file": "m088_l0.ogg",
+          "frames": 149931,
+          "gain": 0.27735108,
+          "loop": {
+            "start": 39690,
+            "end": 149931,
+            "seam_mismatch": 0.1113702
+          },
+          "decay": null,
+          "tilt_to_next_db": -24.0,
+          "coherence_to_next": 0.17155233,
+          "shelf_power": [
+            0.3277985,
+            0.3275459
+          ]
+        },
+        {
+          "file": "m088_l1.ogg",
+          "frames": 149931,
+          "gain": 0.38182443,
+          "loop": {
+            "start": 39690,
+            "end": 149931,
+            "seam_mismatch": 0.53121483
+          },
+          "decay": null,
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.3035952,
+            0.3034966
+          ]
+        }
+      ]
+    },
+    {
       "midi": 93,
       "cents": 0.0,
       "settled": 21674,
@@ -314,7 +355,7 @@
         {
           "file": "m093_l0.ogg",
           "frames": 140744,
-          "gain": 0.36141288,
+          "gain": 0.26627022,
           "loop": {
             "start": 30494,
             "end": 140744,
@@ -331,7 +372,7 @@
         {
           "file": "m093_l1.ogg",
           "frames": 140744,
-          "gain": 0.671547,
+          "gain": 0.4947609,
           "loop": {
             "start": 30494,
             "end": 140744,

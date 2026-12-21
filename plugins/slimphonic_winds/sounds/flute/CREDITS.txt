@@ -5,7 +5,7 @@ Source: Flute, sustained non-vibrato (folder Woodwinds/Flute/susNV), VSCO 2 Comm
 https://github.com/sgossner/VSCO-2-CE
 
 What was changed: of the notes, every third to fifth one that has a soft and a loud take (at C6
-the louder take is a mezzo, the loudest the source has), each in its softest and its
+and E6 the louder take is a mezzo, the loudest the source has), each in its softest and its
 loudest take, the start is kept as recorded; from where the note has settled
 on, the pitch is held at the key's exact equal-tempered pitch, every overtone's level and phase is
 steadied (the loud take given the soft take's phases), and the note ends in a loop of whole

@@ -1,4 +1,4 @@
 The Slim Winds flute set: per root two takes of a held note (soft and loud) as .ogg, and
 manifest.json, written by the set builder (tools/piano_set_builder). The set is data read at run
 time, never linked into the plugin. Credits: CREDITS.txt; licence: LICENSE.
-The loud take of the root C6 is a mezzo: the source recorded that note at no louder level.
+The loud take of the roots C6 and E6 is a mezzo: the source recorded those notes at no louder level.
