@@ -328,6 +328,10 @@ impl Engine {
             Event::On { .. } => {}
             Event::Off(key) => {
                 self.stack.remove(key);
+                // A note struck and let go on one frame never sounds.
+                if self.frame.struck == Some(key) {
+                    self.frame.struck = None;
+                }
                 if self.solo && self.frame.line == Some(key) {
                     self.frame.released = true;
                 } else {

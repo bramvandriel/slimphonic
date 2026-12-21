@@ -679,6 +679,20 @@ fn keys_struck_or_let_go_on_one_frame_make_one_slur() {
             "{a} {b}"
         );
     }
+    // A key struck and let go on one frame, the On listed first, never sounds: after silence,
+    // over a held line, and on the line's own key (which just falls).
+    let nothing = |events: &[(usize, Ev)]| play(&mut pitched(), events, 40_000, &[256]);
+    let both = |key| [(30_000, On(key, 100.0)), (30_000, Off(key))];
+    assert!(
+        nothing(&both(52)).iter().flatten().all(|&v| v == 0.0),
+        "after silence"
+    );
+    let held = |extra: &[(usize, Ev)]| nothing(&[&[(0, On(48, 100.0))][..], extra].concat());
+    assert!(held(&both(52)) == held(&[]), "over a held line");
+    assert!(
+        held(&both(48)) == held(&[(30_000, Off(48))]),
+        "on the line's key"
+    );
     // 48, 52 and 55 held in turn; 55 and 52 let go together: one slur from 55 to 48 whichever
     // goes first, and 48 sounds alone at its pitch.
     let release = |a, b| [&line[..], &[(30_000, Off(a)), (30_000, Off(b))]].concat();
