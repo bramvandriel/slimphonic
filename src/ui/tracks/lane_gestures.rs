@@ -23,7 +23,7 @@ pub(super) struct LaneIds {
     /// A gain semicircle press: the clip whose gain is being dragged.
     pub(super) gain_drag: egui::Id,
     /// A stretch grip press: the `StretchDrag` in progress.
-    stretch_drag: egui::Id,
+    pub(super) stretch_drag: egui::Id,
 }
 
 impl LaneIds {
@@ -303,40 +303,9 @@ pub(super) fn lane_hover_cursor(
             .flatten()
             .is_some();
     let near_edge = resizing_now
-        || (lane_response
+        || lane_response
             .hover_pos()
-            .map(|pos| {
-                let hit = if is_automation_track {
-                    hit_test_edges(
-                        &track.automation_instances,
-                        |inst| inst.effective_length(row.libs.automation),
-                        row.view,
-                        lane_rect,
-                        pos,
-                    )
-                } else if is_sample_track {
-                    hit_test_edges(
-                        &sample_grab_candidates(track, row, lane_rect, pos),
-                        |inst| inst.length_beats(row.libs.sample, &row.libs.map),
-                        row.view,
-                        lane_rect,
-                        pos,
-                    )
-                } else {
-                    hit_test_edges(
-                        &track.midi_instances,
-                        |inst| inst.effective_length(row.libs.midi, row.beats_per_bar),
-                        row.view,
-                        lane_rect,
-                        pos,
-                    )
-                };
-                matches!(
-                    hit,
-                    Some(InstanceHit::LeftEdge(_)) | Some(InstanceHit::RightEdge(_))
-                )
-            })
-            .unwrap_or(false));
+            .is_some_and(|pos| edge_under(track, lane_rect, row, pos).is_some());
     // On a sample lane the handles decide: a fade-length handle keeps the normal pointer
     // even on the clip's edge, so the resize cursor means trim and nothing else.
     let handle_hit = if is_sample_track {
@@ -382,6 +351,98 @@ pub(super) fn lane_hover_cursor(
             }
         }
     }
+}
+
+/// The edge of a clip a press at `pos` would grab on this lane: the one hit test the press,
+/// the resize cursor and the light line read. On an automation lane a point wins over it.
+fn edge_under(
+    track: &Track,
+    lane_rect: egui::Rect,
+    row: &RowCtx<'_>,
+    pos: egui::Pos2,
+) -> Option<InstanceHit> {
+    let hit = if track.kind == crate::TrackKind::Automation {
+        let on_point = automation_instance_at(
+            row.view,
+            lane_rect,
+            &track.automation_instances,
+            row.libs.automation,
+            pos,
+        )
+        .is_some_and(|(_, clip, map)| point_grab(clip, &map, pos).is_some());
+        if on_point {
+            return None;
+        }
+        hit_test_edges(
+            &track.automation_instances,
+            |inst| inst.effective_length(row.libs.automation),
+            row.view,
+            lane_rect,
+            pos,
+        )
+    } else if track.kind.supports_sample_clips() {
+        hit_test_edges(
+            &sample_grab_candidates(track, row, lane_rect, pos),
+            |inst| inst.length_beats(row.libs.sample, &row.libs.map),
+            row.view,
+            lane_rect,
+            pos,
+        )
+    } else {
+        hit_test_edges(
+            &track.midi_instances,
+            |inst| inst.effective_length(row.libs.midi, row.beats_per_bar),
+            row.view,
+            lane_rect,
+            pos,
+        )
+    };
+    hit.filter(|h| matches!(h, InstanceHit::LeftEdge(_) | InstanceHit::RightEdge(_)))
+}
+
+/// Lights the crop edge a press would grab (the hit `edge_under` finds, unless a fade, gain
+/// or stretch handle wins there; never under Cut), or the one being trimmed: of several
+/// clips dragged together, the grabbed one alone.
+pub(super) fn paint_lit_edge(
+    ui: &egui::Ui,
+    track: &Track,
+    lane_rect: egui::Rect,
+    lane_response: &egui::Response,
+    row: &RowCtx<'_>,
+) {
+    let lit = if lane_response.dragged_by(egui::PointerButton::Primary) {
+        row.actions.clip_trim.as_ref().map(|trim| {
+            let state = &trim.state;
+            (
+                state.instance_id,
+                state.kind == InstanceDragKind::ResizeLeft,
+            )
+        })
+    } else if row.tool == crate::ui::widgets::EditTool::Cut {
+        None
+    } else {
+        lane_response.hover_pos().and_then(|pos| {
+            if track_fade_handles(track, lane_rect, row, Some(pos))
+                .0
+                .hit(pos)
+                .is_some()
+            {
+                return None;
+            }
+            match edge_under(track, lane_rect, row, pos)? {
+                InstanceHit::LeftEdge(id) => Some((id, true)),
+                InstanceHit::RightEdge(id) => Some((id, false)),
+                _ => None,
+            }
+        })
+    };
+    let Some((id, left)) = lit else { return };
+    let Some((start, len)) = row.libs.span(track, track.lane_clip_kind(), id) else {
+        return;
+    };
+    let x = |beat| row.view.beat_to_x(lane_rect, beat);
+    let clip = clip_box(lane_rect, x(start), x(start + len));
+    crate::ui::widgets::paint_crop_edge(&ui.painter_at(lane_rect), clip, left);
 }
 
 /// Where placement `instance_id` is drawn on screen: its span on the

@@ -1894,3 +1894,51 @@ fn ctrl_plus_and_ctrl_minus_zoom_the_time_axis_one_step_and_back() {
     }
     assert!((clip.visible_bars - before).abs() < 1e-4);
 }
+
+#[test]
+fn the_note_edge_a_press_would_resize_lights_a_short_line_inside_the_note() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    let light = crate::theme::palette().selection_stroke;
+    // The light 2 px vertical lines of the last frame: (x, top, bottom).
+    let lines = |h: &Harness| -> Vec<(f32, f32, f32)> {
+        (h.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment {
+                    points: [a, b],
+                    stroke,
+                } if stroke.width == 2.0 && stroke.color == light => Some((a.x, a.y, b.y)),
+                _ => None,
+            })
+            .collect()
+    };
+    let at = |x: f32| egui::pos2(x, 200.0);
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(at(540.0))]);
+    let note = (h.shapes.iter())
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.contains(at(540.0)) && r.stroke.width > 0.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("the note is outlined");
+    assert!(lines(&h).is_empty(), "the body lights no edge");
+    let edge = at(note.right() - 1.5);
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(edge)]);
+    let [(x, top, bottom)] = lines(&h)[..] else {
+        panic!("one line on the edge: {:?}", lines(&h));
+    };
+    let inside = (note.right() - 2.0..=note.right()).contains(&x);
+    assert!(inside && top >= note.top() + 3.0 && bottom <= note.bottom() - 3.0);
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(edge), button(true, edge)],
+    );
+    for dx in [-10.0, -25.0] {
+        h.frame(
+            &mut clip,
+            vec![egui::Event::PointerMoved(edge + egui::vec2(dx, 0.0))],
+        );
+    }
+    assert_eq!(lines(&h).len(), 1, "lit while dragged");
+}

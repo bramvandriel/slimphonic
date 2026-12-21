@@ -1558,34 +1558,39 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         Vec::new()
     };
 
-    // Resize cursor near an edge, hovering or mid-resize.
-    let active_kind_is_resize = matches!(
-        ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
-            .flatten(),
-        Some(DragState::Resize { .. })
-    );
-    let near_resize_edge = if !mode.edits() || mode == EditTool::Cut {
-        false
-    } else if response.dragged() && active_kind_is_resize {
-        true
+    // The note edge a press would resize, hovering or mid-resize (a group resize: the grabbed
+    // note's): its box and whether it is the left edge. It gets the resize cursor and a light line.
+    let resizing = match ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
+        Some(Some(DragState::Resize {
+            anchor_id, edge, ..
+        })) if response.dragged() => Some((anchor_id, edge == ResizeEdge::Left)),
+        _ => None,
+    };
+    let resize_edge = if !mode.edits() || mode == EditTool::Cut {
+        None
+    } else if let Some((anchor_id, left)) = resizing {
+        notes
+            .iter()
+            .find(|n| n.id == anchor_id)
+            .map(|n| (note_rect(n), left))
     } else if let Some(pos) = response
         .hover_pos()
         .filter(|_| !ui.input(|i| crate::controls::current().value_drag(&i.modifiers)))
     {
-        hit_test(pos, notes)
-            .map(|idx| {
-                let left_x = view.beat_to_x(grid_rect, notes[idx].start_beat);
-                let right_x =
-                    view.beat_to_x(grid_rect, notes[idx].start_beat + notes[idx].length_beats);
-                matches!(
-                    edge_grab_inside(left_x, right_x, pos.x),
-                    Some(EdgeGrab::Left | EdgeGrab::Right)
-                )
-            })
-            .unwrap_or(false)
+        hit_test(pos, notes).and_then(|idx| {
+            let rect = note_rect(&notes[idx]);
+            match edge_grab_inside(rect.left(), rect.right(), pos.x) {
+                Some(EdgeGrab::Left) => Some((rect, true)),
+                Some(EdgeGrab::Right) => Some((rect, false)),
+                _ => None,
+            }
+        })
     } else {
-        false
+        None
     };
+    if let Some((rect, left)) = resize_edge {
+        crate::ui::widgets::paint_crop_edge(&grid_painter, rect, left);
+    }
     // The box's border handle under `pos`: Edit only, and a note under the pointer wins.
     let strip_at = |pos: egui::Pos2, notes: &[MidiNote]| {
         let rect = box_rect.filter(|_| mode == EditTool::Edit && pos.x >= grid_rect.left())?;
@@ -1607,7 +1612,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                 .on_hover_text(texts::text("piano_roll.stretch_handle"));
         }
     }
-    if near_resize_edge || handle_edge.is_some() {
+    if resize_edge.is_some() || handle_edge.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
 

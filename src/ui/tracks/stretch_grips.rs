@@ -42,7 +42,8 @@ pub(crate) fn grip_rects(
     ]
 }
 
-/// Paints one grip: two short slanted lines, mirrored for the left corner.
+/// Paints one grip: two short slanted lines, mirrored for the left corner; `near` (hovered
+/// or being dragged) draws them 2 px in the crop edge's light colour.
 pub(crate) fn paint_grip(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -50,7 +51,11 @@ pub(crate) fn paint_grip(
     near: bool,
     color: egui::Color32,
 ) {
-    let stroke = egui::Stroke::new(if near { 2.0_f32 } else { 1.0 }, color); // line, not a border: the grip handle
+    let stroke = if near {
+        egui::Stroke::new(2.0_f32, crate::theme::palette().selection_stroke) // line, not a border: the grip handle
+    } else {
+        egui::Stroke::new(1.0_f32, color) // line, not a border: the grip handle
+    };
     let (x_edge, dir) = match side {
         GripSide::Right => (rect.right() - 1.0, -1.0),
         GripSide::Left => (rect.left() + 1.0, 1.0),

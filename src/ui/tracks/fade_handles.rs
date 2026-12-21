@@ -419,6 +419,8 @@ pub(crate) struct FadeHandles {
     pub clips: Vec<ClipHandles>,
     /// The clip whose gain is being dragged: its readout stays up wherever the pointer is.
     pub gain_active: Option<u64>,
+    /// The grip being dragged: it stays lit wherever the pointer is.
+    pub stretch_active: Option<(u64, GripSide)>,
 }
 
 impl FadeHandles {
@@ -530,6 +532,7 @@ impl FadeHandles {
         Self {
             clips,
             gain_active: None,
+            stretch_active: None,
         }
     }
 

@@ -29,6 +29,7 @@ mod callout;
 mod callout_tests;
 mod control_widgets;
 mod correlation;
+mod crop_edge;
 mod cut_line;
 #[cfg(test)]
 mod cut_line_tests;
@@ -95,6 +96,7 @@ pub(crate) use buttons::*;
 pub(crate) use callout::*;
 pub(crate) use control_widgets::*;
 pub(crate) use correlation::*;
+pub(crate) use crop_edge::paint_crop_edge;
 pub(crate) use cut_line::CutLine;
 pub(crate) use drag_field::{fine_scale, DragField};
 pub(crate) use dynamics::*;

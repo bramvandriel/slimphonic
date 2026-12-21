@@ -322,7 +322,7 @@ pub(super) fn draw_collapsed_lane(
     let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     let has_lane = !track.kind.is_bus_like() || row.midi_lanes.contains(&track.id);
     if has_lane {
-        draw_lane_contents(ui, 0, track, lane_rect, None, row);
+        draw_lane_contents(ui, 0, track, lane_rect, (None, None), row);
     }
     lane_rect
 }
@@ -586,7 +586,7 @@ pub(super) fn draw_track_lane(
         {
             row.actions.frozen_refused = Some(i);
         }
-        draw_lane_contents(ui, i, track, lane_rect, None, row);
+        draw_lane_contents(ui, i, track, lane_rect, (None, None), row);
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
         return lane_rect;
     }
@@ -617,8 +617,17 @@ pub(super) fn draw_track_lane(
         .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
         .flatten()
         .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary));
-    draw_lane_contents(ui, i, track, lane_rect, gain_active, row);
+    let stretch_active = ui
+        .memory(|m| {
+            m.data
+                .get_temp::<Option<super::stretch_grips::StretchDrag>>(ids.stretch_drag)
+        })
+        .flatten()
+        .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary))
+        .map(|d| (d.instance_id, d.side));
+    draw_lane_contents(ui, i, track, lane_rect, (gain_active, stretch_active), row);
     if edits {
+        super::lane_gestures::paint_lit_edge(ui, track, lane_rect, &lane_response, row);
         super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
     } else {
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
@@ -702,7 +711,7 @@ fn draw_lane_contents(
     i: usize,
     track: &Track,
     lane_rect: egui::Rect,
-    gain_active: Option<u64>,
+    (gain_active, stretch_active): (Option<u64>, Option<(u64, super::stretch_grips::GripSide)>),
     row: &mut RowCtx<'_>,
 ) {
     // Hide a dragged instance in its old spot; the landing
@@ -819,6 +828,7 @@ fn draw_lane_contents(
         !on_row,
     );
     fade_handles.gain_active = gain_active;
+    fade_handles.stretch_active = stretch_active;
     // A running Groovebox Play silences the placed clips of every lane whose whole MIDI
     // destination it has taken over (`pattern_silences_lane`).
     let pattern_wins = row.pattern_silenced.contains(&track.id);

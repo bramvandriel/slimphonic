@@ -259,7 +259,16 @@ conversation, not ad hoc descriptions like "the left panel":
   stretches the clip to a new length: the clip redraws at once, the end snaps to the grid
   while Snap is on, a readout names ratio, tempo and bars, and the drop is one
   undo step; the clip's edge still crops. The Play menu's "Declick clip edges" switch is the
-  project option for the 3 ms edge ramp.
+  project option for the 3 ms edge ramp. **What a press would grab lights up** (the mouse
+  pointers stay as they are): the crop edge (`lane_gestures::edge_under`, the hit test the press
+  and the resize cursor read; a handle under the pointer wins, none under Cut or Listen) gets
+  `widgets::paint_crop_edge`, a 2 px `selection_stroke` line just inside the clip's edge, centred
+  and shorter than the clip (off the rounded corners, never the Cut line's full height), also
+  while the edge is dragged and for the grabbed clip alone; a stretch grip's two lines turn the
+  same colour, 2 px, hovered and for the whole drag. Sample, MIDI and automation clips on a lane
+  light this way (layer rows and folded lanes included); the tempo row and the sections lane do not
+  yet. A single note in the piano roll lights the same line while its edge would resize
+  (the press's own `edge_grab_inside`); the selection box's border keeps its own 1 px line.
   The **sections lane** (`ui/tracks/sections_lane.rs`, plan `20261210.Sections.md`) is one row between the
   ruler and the tempo row, one ruler-height tall (`app_sections::ROW_HEIGHT`), drawn only while the song has a
   section (no toggle; the last removal takes it away). Like the ruler it is pinned above the scrolling list;

@@ -1405,3 +1405,87 @@ fn a_silent_clip_is_not_drawn_hit_or_grabbed_on_the_lane() {
         }
     });
 }
+
+use crate::ui::widgets::EditTool;
+
+/// The lit crop edge (a vertical line) and lit grip (two slanted ones): the 2 px light line
+/// segments one frame paints.
+fn light_lines(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<[egui::Pos2; 2]> {
+    let light = crate::theme::palette().selection_stroke;
+    let shapes = super::clip_selection_and_rename::shapes_of(app, ctx);
+    (shapes.into_iter())
+        .filter_map(|s| match s {
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.width == 2.0 && stroke.color == light =>
+            {
+                Some(points)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_edge_a_press_would_grab_lights_a_short_line_inside_the_clip_and_the_grip_lights_alone() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        // A MIDI, a sample and an automation clip: the span index in track order, and its row.
+        for (span, row) in [(0, 0), (1, 2), (3, 4)] {
+            let lane = layout_at(&mut app, &ctx, 1200.0).rows[row].1;
+            let (left, right, y) = placement_spans(&mut app, &ctx)[span];
+            let hover = |app: &mut SlimphonicApp, x: f32, y: f32| {
+                frame(app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(x, y))]);
+                light_lines(app, &ctx)
+            };
+            assert!(
+                hover(&mut app, (left + right) / 2.0, y).is_empty(),
+                "{row}: body"
+            );
+            let [[a, b]] = hover(&mut app, right - 1.5, y)[..] else {
+                panic!("row {row}: one line on the edge");
+            };
+            let off_corners =
+                a.y.min(b.y) >= lane.top() + 3.0 && a.y.max(b.y) <= lane.bottom() - 3.0;
+            assert!(a.x == b.x && off_corners && (b.y - a.y).abs() < lane.height() - 6.0);
+            app.tracks_view.tool = EditTool::Cut;
+            assert!(
+                hover(&mut app, right - 1.5, y).is_empty(),
+                "row {row}: none under Cut"
+            );
+            app.tracks_view.tool = EditTool::Edit;
+            // A drag from `from` by `by` in timed frames; the lines painted before its release.
+            let drag_lit = |app: &mut SlimphonicApp, from: egui::Pos2, by: egui::Vec2| {
+                hover(app, from.x, from.y); // a frame in Edit: Cut's overlay takes no press now
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let t0 = ctx.input(|i| i.time) + 1.0;
+                frame_at(app, &ctx, t0, vec![button(from, true)]);
+                for k in 1..=3 {
+                    let to = egui::Event::PointerMoved(from + by * (k as f32 / 3.0));
+                    frame_at(app, &ctx, t0 + 0.1 * k as f64, vec![to]);
+                }
+                let lit = light_lines(app, &ctx);
+                frame_at(app, &ctx, t0 + 1.0, vec![button(from + by, false)]);
+                lit
+            };
+            let lit = drag_lit(&mut app, egui::pos2(right - 1.5, y), egui::vec2(-40.0, 0.0));
+            assert_eq!(lit.len(), 1, "row {row}: the edge stays lit while dragged");
+            if row == 2 {
+                let right = placement_spans(&mut app, &ctx)[span].1;
+                let grip = egui::pos2(right - 4.0, lane.bottom() - 4.0);
+                let lit = drag_lit(&mut app, grip, egui::vec2(30.0, -20.0));
+                let slanted = lit.iter().all(|[a, b]| a.x != b.x);
+                assert!(
+                    lit.len() == 2 && slanted,
+                    "the grip alone, lit while dragged"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    });
+}
