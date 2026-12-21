@@ -1317,7 +1317,7 @@ mod piano_hosting_tests {
 
     /// One round: a note struck, its peak, then released and rung out (so no round starts on a
     /// held one), then the host's main-thread callback, which starts a load the plugin asked for.
-    fn winds_round(winds: &mut Box<dyn crate::instrument::Instrument>) -> f32 {
+    fn winds_round(winds: &mut Box<dyn crate::instrument::Instrument>, key: u8) -> f32 {
         let transport = TransportInfo {
             tempo_bpm: 120.0,
             time_sig_num: 4,
@@ -1327,13 +1327,13 @@ mod piano_hosting_tests {
         let mut out = vec![0.0f32; 256 * 2];
         let mut peak = 0.0f32;
         crate::audio_role::run_as_audio_role(|| {
-            winds.note_on_at(60, 100, 0, 0, false);
+            winds.note_on_at(key, 100, 0, 0, false);
             for _ in 0..40 {
                 out.fill(0.0);
                 winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
                 peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
             }
-            winds.note_off_at(60, 64, 0, 0, false);
+            winds.note_off_at(key, 64, 0, 0, false);
             for _ in 0..40 {
                 out.fill(0.0);
                 winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
@@ -1353,12 +1353,12 @@ mod piano_hosting_tests {
     /// strike counter makes its later rounds differ from its first, so each round is compared
     /// with the trumpet's of the same round). Loaded: two rounds alike in a row, both unlike the
     /// trumpet's. `None` when it never did.
-    fn winds_peak(value: f32) -> Option<f32> {
+    fn winds_peak(value: f32, key: u8) -> Option<f32> {
         let (mut winds, mut trumpet) = (winds_with(value), winds_with(0.0));
         let unlike = |a: f32, b: f32| (a - b).abs() > 0.01 * b;
         let mut previous = (f32::NAN, f32::NAN);
         for _ in 0..2000 {
-            let (peak, reference) = (winds_round(&mut winds), winds_round(&mut trumpet));
+            let (peak, reference) = (winds_round(&mut winds, key), winds_round(&mut trumpet, key));
             if unlike(peak, reference)
                 && unlike(previous.0, previous.1)
                 && !unlike(peak, previous.0)
@@ -1374,17 +1374,20 @@ mod piano_hosting_tests {
     #[test]
     fn the_bundled_winds_play_all_committed_instruments() {
         assert!(
-            winds_round(&mut winds_with(0.0)) > 0.01,
+            winds_round(&mut winds_with(0.0), 60) > 0.01,
             "Trumpet is silent: sounds/ not found?"
         );
-        for (value, name) in [
-            (1.0, "Sax"),
-            (2.0, "Clarinet"),
-            (3.0, "Flute"),
-            (4.0, "Bassoon"),
-            (5.0, "Oboe"),
+        // The key struck lies inside the instrument's roots (the tuba's top root is B-flat 3).
+        for (value, name, key) in [
+            (1.0, "Sax", 60),
+            (2.0, "Clarinet", 60),
+            (3.0, "Flute", 60),
+            (4.0, "Bassoon", 60),
+            (5.0, "Oboe", 60),
+            (6.0, "Horn", 60),
+            (7.0, "Tuba", 58),
         ] {
-            let peak = winds_peak(value);
+            let peak = winds_peak(value, key);
             assert!(
                 peak.is_some_and(|p| p > 0.01),
                 "{name} never played: sounds/ not found? {peak:?}"
@@ -1438,6 +1441,8 @@ mod piano_hosting_tests {
             (3.0, 60..=93, "the flute"),
             (4.0, 34..=72, "the bassoon"),
             (5.0, 58..=89, "the oboe"),
+            (6.0, 33..=77, "the horn"),
+            (7.0, 34..=62, "the tuba"),
         ] {
             instrument.value.set(value);
             // The plugin applies the new value in its next block.

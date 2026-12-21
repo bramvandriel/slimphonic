@@ -381,6 +381,43 @@ fn a_root_can_take_another_source_layer_as_its_loud_take() {
 }
 
 #[test]
+fn a_note_that_ends_inside_the_loop_is_refused_and_a_shorter_loop_secs_is_honoured() {
+    let dir = TestDir::new("winds_dying_note");
+    let src = dir.join("src");
+    std::fs::create_dir(&src).unwrap();
+    // The level halves every 0.3 s from 1.5 s on, as a short recording dies away.
+    let mut x = note(7.0, (0.0, 0.5, 1.0, 0.05));
+    for (i, s) in x.iter_mut().enumerate() {
+        let t = (i / 2) as f64 / f64::from(RATE);
+        *s *= 0.5f64.powf(((t - 1.5) / 0.3).max(0.0)) as f32;
+    }
+    for v in 1..=2 {
+        wav_writer::write_wav_f32(&src.join(format!("nA3_v{v}.wav")), 2, RATE, &x).unwrap();
+    }
+    let with = |loop_secs: f64| {
+        let cfg: Sustained = serde_json::from_str(&format!(
+            r#"{{"pattern": "n{{note}}_v{{layer}}.wav", "layers": [[0, 40], [1, 127]],
+                "onset": 0.03, "keep": 0.0, "loop_secs": {loop_secs}}}"#
+        ))
+        .unwrap();
+        let out = dir.join("out");
+        let args = [
+            "--source",
+            "x",
+            "--out",
+            out.to_str().unwrap(),
+            "--codec",
+            "wav",
+        ];
+        let args = parse_args(&args.map(String::from)).unwrap();
+        build(&args, "wind", &src, None, &cfg).map(|(m, _)| m)
+    };
+    assert!(with(2.5).unwrap_err().contains("falls"));
+    let l = with(0.5).unwrap().roots[0].samples[0].loop_points.unwrap();
+    assert_eq!(l.end - l.start, 4_000);
+}
+
+#[test]
 fn a_source_that_is_not_the_note_it_is_named_is_refused() {
     let dir = TestDir::new("winds_wrong_note");
     let src = dir.join("src");

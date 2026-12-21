@@ -272,5 +272,48 @@
       "onset": 0.1,
       "roots": [34, 37, 41, 45, 48, 55, 60, 63, 68, 72]
     }
+  },
+  {
+    "id": "horn",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "F Horn/sus",
+    "name": "French horn, sustained",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "MOHorn_sus_{note}_v{layer}_1.wav",
+      "octave_offset": 1,
+      "layers": [[0, 40], [2, 127]],
+      "onset": 0.1,
+      "roots": [33, 36, 39, 43, 46, 50, 53, 57, 60, 74, 77],
+      "loud_override": [[33, 0], [74, 0], [77, 0]]
+    }
+  },
+  {
+    "id": "tuba",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "Tuba/sus",
+    "name": "Tuba, sustained",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "Tuba3_sus_{note}_v{layer}_rr1_Mid.wav",
+      "octave_offset": 1,
+      "layers": [[0, 40], [2, 127]],
+      "onset": 0.1,
+      "roots": [34, 39, 41, 46, 50, 53, 58, 62],
+      "loud_override": [[62, 0]],
+      "loop_secs": 0.8
+    }
   }
 ]

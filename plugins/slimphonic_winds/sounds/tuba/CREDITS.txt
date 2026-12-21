@@ -1,0 +1,14 @@
+Slim Winds tuba. With thanks to Versilian Studios (Sam Gossner, Simon Dalzell) and everyone
+behind VSCO 2 Community Edition, who recorded this tuba and gave it to the world.
+
+Source: Tuba, sustained (folder Brass/Tuba/sus), VSCO 2 Community Edition,
+https://github.com/sgossner/VSCO-2-CE
+
+What was changed: of the notes, eight, each in its soft and a loud take (D4 was recorded once:
+that one take serves as both), the start is kept as recorded; from where the note has settled on,
+the pitch is held at the key's exact equal-tempered pitch, every overtone's level and phase is
+steadied (the loud take given the soft take's phases), and the note ends in a loop of 0.8 s of
+whole periods, the recordings being short; the levels follow one smooth curve over the keys;
+re-encoded to Ogg Vorbis.
+
+Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/

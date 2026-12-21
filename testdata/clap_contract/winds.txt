@@ -9,7 +9,7 @@ note_ports in 1
   id=0 dialects=3 preferred=1 name="Notes In"
 note_ports out 0
 params 8
-  #0 id=0 name="Instrument" module="" min=0.0 max=5.0 flags=0x21
+  #0 id=0 name="Instrument" module="" min=0.0 max=7.0 flags=0x21
   #1 id=1 name="Breath" module="" min=0.0 max=1.0 flags=0x20
   #2 id=2 name="Level" module="" min=-24.0 max=6.0 flags=0x20
   #3 id=3 name="Tune" module="" min=-50.0 max=50.0 flags=0x20

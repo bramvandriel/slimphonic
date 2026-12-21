@@ -1,0 +1,13 @@
+Slim Winds horn. With thanks to Versilian Studios (Sam Gossner, Simon Dalzell) and everyone
+behind VSCO 2 Community Edition, who recorded this French horn and gave it to the world.
+
+Source: F Horn, sustained (folder Brass/F Horn/sus), VSCO 2 Community Edition,
+https://github.com/sgossner/VSCO-2-CE
+
+What was changed: of the notes, eleven, each in its soft and a loud take (A1, D5 and F5 were
+recorded once: that one take serves as both), the start is kept as recorded; from where the note
+has settled on, the pitch is held at the key's exact equal-tempered pitch, every overtone's level
+and phase is steadied (the loud take given the soft take's phases), and the note ends in a loop of
+whole periods; the levels follow one smooth curve over the keys; re-encoded to Ogg Vorbis.
+
+Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/

@@ -61,9 +61,45 @@ fn the_partials_that_pass_are_those_between_the_nearest_the_target_kept() {
 
 #[test]
 fn every_fingering_puts_its_note_on_an_open_partial() {
-    for (i, &valves) in FINGERING.iter().enumerate() {
-        let note = FIRST + i as u8;
-        assert!(OPEN.contains(&(note + lowering(valves))), "note {note}");
+    for family in [Family::Trumpet, Family::Horn, Family::Tuba] {
+        let brass = family.brass().unwrap();
+        for (i, &valves) in brass.fingering.iter().enumerate() {
+            let note = brass.first + i as u8;
+            assert!(
+                brass.open.contains(&(note + lowering(valves))),
+                "{family:?} note {note}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_horn_and_the_tuba_slur_by_their_own_tables() {
+    // (family, from, to, passing offsets from the target, the scoop's direction against the
+    // slur's: -1 a flip, +1 a valve break): the horn's F2 and C3 are neighbours, F2 to F3
+    // passes C3, C3 to D#3 changes valves; the tuba's Bb1 to Bb2 passes F2, F2 to G2 changes
+    // valves.
+    for (family, from, to, passing, scoop) in [
+        (Family::Horn, 41, 48, vec![], -1.0),
+        (Family::Horn, 41, 53, vec![-5.0], 0.0),
+        (Family::Horn, 48, 51, vec![], 1.0),
+        (Family::Horn, 60, 72, vec![-7.0, -5.0, -3.0], 0.0),
+        (Family::Tuba, 58, 62, vec![-2.0], 0.0),
+        (Family::Tuba, 34, 46, vec![-5.0], 0.0),
+        (Family::Tuba, 41, 43, vec![], 1.0),
+    ] {
+        let t = make(family, from, to, 0, 60.0);
+        let toward = if to > from { 1.0 } else { -1.0 };
+        assert_eq!(
+            &t.passing[..t.count],
+            &passing[..],
+            "{family:?} {from}-{to}"
+        );
+        assert_eq!(
+            t.scoop.signum() * toward * f64::from(t.scoop != 0.0),
+            scoop,
+            "{family:?} {from}-{to}"
+        );
     }
 }
 

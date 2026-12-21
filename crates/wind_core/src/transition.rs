@@ -1,8 +1,8 @@
 //! What sounds between two slurred notes (the first forms of the plan's rule 7b): an imitation
 //! per instrument family, laid over the plain slur as a level dip, a brightness lift and a pitch
-//! offset that follow the frames since the slur. Saxophone: a key change. Trumpet: a lip flip
-//! between neighbouring partials of one valve combination, the partials in between passing
-//! when there are some (a pitch staircase), a valve break between two combinations. Every
+//! offset that follow the frames since the slur. Saxophone: a key change. Trumpet, horn, tuba: a
+//! lip flip between neighbouring partials of one valve combination, the partials in between
+//! passing when there are some (a pitch staircase), a valve break between two combinations. Every
 //! amount is a pure function of the two keys, the target's strike count and the frames since
 //! the slur, read on the engine's grid: the same bits however the block is cut. Breath is never
 //! touched; only the sound dips.
@@ -17,18 +17,21 @@ pub enum Family {
     #[default]
     Plain,
     Saxophone,
+    /// The brass with valves: each has its own fingering table.
     Trumpet,
+    Horn,
+    Tuba,
 }
 
 /// Per family: false plays the plain slur, so a family whose transition does not convince is
 /// switched off here.
 const SAXOPHONE_ON: bool = true;
-const TRUMPET_ON: bool = true;
+const BRASS_ON: bool = true;
 
 /// Tags the seed, so these draws are not another module's.
 const TAG: u64 = 0x5749_4e44_5452_414e;
-/// The most partials that can pass (the open series has seven).
-const MAX_PASS: usize = 6;
+/// The most partials that can pass (the horn's open series has ten, eight lie between its ends).
+const MAX_PASS: usize = 8;
 /// Lengths in ms: the key change's minimum and its natural growth per semitone and cap, the
 /// flip's, the valve break's and a passing partial's minimum.
 const KEY_MIN_MS: f64 = 30.0;
@@ -51,29 +54,71 @@ const BLIP: f64 = 0.25;
 const KEY_DIP_DB: (f64, f64, f64) = (0.8, 0.4, 4.0);
 const KEY_LIFT: (f64, f64) = (0.04, 0.25);
 
-/// The B-flat trumpet's open series in sounding MIDI notes from the second partial (Bb3), the
-/// seventh (a flat Ab5) left out, so F5 to Bb5, both open, count as neighbours and make a flip.
+/// One valved instrument's data: its open series in sounding MIDI notes (a flat seventh partial
+/// left out, so its neighbours count as neighbours and make a flip), and the primary valve
+/// combination of each sounding note from `first` up (bit 0 the first valve, bit 1 the second,
+/// bit 2 the third), the nearest open partial above it reached with the fewest valves.
+struct Brass {
+    open: &'static [u8],
+    first: u8,
+    fingering: &'static [u8],
+}
+
 /// VSCO 2's trumpet is a B-flat: its lowest recorded note sounds F3, which a C trumpet cannot
-/// play.
-const OPEN: [u8; 8] = [58, 65, 70, 74, 77, 82, 84, 86];
-/// The lowest note of `FINGERING`: E3.
-const FIRST: u8 = 52;
-/// The primary valve combination of each sounding note from E3 to D6 (bit 0 the first valve,
-/// bit 1 the second, bit 2 the third); C#6 and D6 lie within two semitones of the top root.
-const FINGERING: [u8; 35] = [
-    7, 5, 6, 3, 1, 2, 0, 7, 5, 6, 3, 1, 2, 0, 6, 3, 1, 2, 0, 3, 1, 2, 0, 1, 2, 0, 6, 3, 1, 2, 0, 3,
-    1, 2, 0,
-];
+/// play. Notes from E3 to D6; C#6 and D6 lie within two semitones of the top root.
+const TRUMPET: Brass = Brass {
+    open: &[58, 65, 70, 74, 77, 82, 84, 86],
+    first: 52,
+    fingering: &[
+        7, 5, 6, 3, 1, 2, 0, 7, 5, 6, 3, 1, 2, 0, 6, 3, 1, 2, 0, 3, 1, 2, 0, 1, 2, 0, 6, 3, 1, 2,
+        0, 3, 1, 2, 0,
+    ],
+};
+
+/// The F horn on its F side (the recordings do not say whether they are a B-flat/F double's):
+/// notes from B1, the lowest its three valves reach, to F5, the top root.
+const HORN: Brass = Brass {
+    open: &[41, 48, 53, 57, 60, 65, 67, 69, 72, 77],
+    first: 35,
+    fingering: &[
+        7, 5, 6, 3, 1, 2, 0, 7, 5, 6, 3, 1, 2, 0, 6, 3, 1, 2, 0, 3, 1, 2, 0, 1, 2, 0, 6, 3, 1, 2,
+        0, 2, 0, 2, 0, 1, 2, 0, 6, 3, 1, 2, 0,
+    ],
+};
+
+/// The B-flat tuba (most recorded roots sit on its open partials, D#2 does not), three valves:
+/// notes from E1 to D4.
+const TUBA: Brass = Brass {
+    open: &[34, 41, 46, 50, 53, 58, 60, 62],
+    first: 28,
+    fingering: &[
+        7, 5, 6, 3, 1, 2, 0, 7, 5, 6, 3, 1, 2, 0, 6, 3, 1, 2, 0, 3, 1, 2, 0, 1, 2, 0, 6, 3, 1, 2,
+        0, 2, 0, 2, 0,
+    ],
+};
+
+impl Family {
+    fn brass(self) -> Option<&'static Brass> {
+        match self {
+            Family::Trumpet => Some(&TRUMPET),
+            Family::Horn => Some(&HORN),
+            Family::Tuba => Some(&TUBA),
+            Family::Plain | Family::Saxophone => None,
+        }
+    }
+}
 
 /// Semitones a valve combination lowers a partial by (valves of 2, 1 and 3 semitones).
 fn lowering(valves: u8) -> u8 {
     2 * (valves & 1) + (valves >> 1 & 1) + 3 * (valves >> 2 & 1)
 }
 
-fn fingering(note: u8) -> Option<u8> {
-    FINGERING
-        .get(usize::from(note.checked_sub(FIRST)?))
-        .copied()
+impl Brass {
+    fn fingering(&self, note: u8) -> Option<u8> {
+        self.fingering
+            .get(usize::from(note.checked_sub(self.first)?))
+            .copied()
+    }
 }
 
 /// One transition: the length, depths and pitch path of a slur, as `at` frames after it began.
@@ -102,7 +147,7 @@ impl Transition {
         let on = match family {
             Family::Plain => false,
             Family::Saxophone => SAXOPHONE_ON,
-            Family::Trumpet => TRUMPET_ON,
+            Family::Trumpet | Family::Horn | Family::Tuba => BRASS_ON,
         };
         let mut rng = XorShift64Star::new(seed(&[TAG, from.into(), to.into(), strikes.into()]));
         let (spread, depth) = (
@@ -135,7 +180,10 @@ impl Transition {
                 ..this
             };
         }
-        let (Some(a), Some(b)) = (fingering(from), fingering(to)) else {
+        let Some(brass) = family.brass() else {
+            return Self::default();
+        };
+        let (Some(a), Some(b)) = (brass.fingering(from), brass.fingering(to)) else {
             return Self::default();
         };
         let break_ = Self {
@@ -144,7 +192,8 @@ impl Transition {
             scoop: BLIP * toward,
             ..this
         };
-        let place = |note: u8, valves| OPEN.iter().position(|&p| p == note + lowering(valves));
+        let open = brass.open;
+        let place = |note: u8, valves| open.iter().position(|&p| p == note + lowering(valves));
         let (Some(i), Some(j)) = (place(from, a), place(to, b)) else {
             return break_;
         };
@@ -172,7 +221,7 @@ impl Transition {
         let mut passing = [0.0; MAX_PASS];
         for (slot, step) in passing.iter_mut().zip(between - kept + 1..=between) {
             let at = if j > i { i + step } else { i - step };
-            *slot = f64::from(OPEN[at] - lowering(a)) - f64::from(to);
+            *slot = f64::from(open[at] - lowering(a)) - f64::from(to);
         }
         Self {
             len: kept as u64 * hop,

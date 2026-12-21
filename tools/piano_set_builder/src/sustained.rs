@@ -20,6 +20,9 @@ use serde::Deserialize;
 use std::path::Path;
 
 const LOOP_SECS: f64 = 2.5;
+/// A take whose source falls this far under its median inside the loop is refused: its note
+/// ended before the loop did.
+const MAX_LOOP_DIP_DB: f64 = 10.0;
 /// The level a note's onset is judged by is measured over this long.
 const ONSET_WINDOW_SECS: f64 = 0.005;
 /// A take starts where its level reaches 0.3 of the onset's (about -30 dB of the loudest), but at most
@@ -74,10 +77,18 @@ pub(crate) struct Sustained {
     /// recorded at two levels only, the quieter pair): `(root, source layer)`.
     #[serde(default)]
     loud_override: Vec<(u8, u32)>,
+    /// The loop's length in seconds (whole periods of each root): a source whose notes stop
+    /// early needs a shorter one, or the loop runs over the note's end.
+    #[serde(default = "default_loop_secs")]
+    loop_secs: f64,
 }
 
 fn default_keep() -> f64 {
     0.25
+}
+
+fn default_loop_secs() -> f64 {
+    LOOP_SECS
 }
 
 /// One take as recorded, cut so that its start sits on the pre-roll.
@@ -265,6 +276,26 @@ fn steadied(
     (built, used)
 }
 
+/// How far the source's quietest 100 ms lies below its median where the loop reads it, in dB.
+fn dip_db(take: &Take, pos: &[f64], (start, end): (usize, usize), rate: f64) -> f64 {
+    let w = (SWING_WINDOW_SECS * rate) as usize;
+    let levels: Vec<f64> = (start..end.saturating_sub(w))
+        .step_by(w)
+        .map(|i| {
+            let (a, b) = (pos[i] as usize, pos[i + w] as usize);
+            let (n, sum) = take.channels.iter().fold((0, 0.0), |(n, sum), c| {
+                let part = &c[a.min(c.len())..b.min(c.len())];
+                (
+                    n + part.len(),
+                    sum + part.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>(),
+                )
+            });
+            10.0 * (sum / n.max(1) as f64 + 1e-12).log10()
+        })
+        .collect();
+    median(levels.clone()) - levels.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
 /// The level each layer is set to at each root: a straight line over the keys through that
 /// take's measured levels, the loud one lifted as a whole to lie at least `MIN_SPREAD_DB` above
 /// the soft one at every key. A key whose pair is no true soft and loud one (`paired` false: a
@@ -338,7 +369,7 @@ pub(crate) fn build(
         }
         let rate_f = f64::from(sr);
         let nominal = hz_of(midi);
-        let periods = (LOOP_SECS * nominal).round();
+        let periods = (cfg.loop_secs * nominal).round();
         let len = (periods * rate_f / nominal).round() as usize;
         let f = periods * rate_f / len as f64;
         let settled = soft.0.settled.max(loud.0.settled);
@@ -364,6 +395,13 @@ pub(crate) fn build(
                         } else {
                             ""
                         }
+                    ));
+                }
+                let drop = dip_db(t, &pos, (start, end), rate_f);
+                if drop > MAX_LOOP_DIP_DB {
+                    return Err(format!(
+                        "root {midi}: the source falls {drop:.0} dB inside the loop (the note \
+                         ends before it: a shorter `loop_secs`)"
                     ));
                 }
                 reads.push(pos);

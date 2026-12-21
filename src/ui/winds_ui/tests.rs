@@ -71,7 +71,7 @@ fn a_family_with_no_instrument_draws_no_row_and_the_others_one_pill_width() {
     assert_eq!(
         rows,
         [
-            ("Brass", vec![(0, "Trumpet")]),
+            ("Brass", vec![(0, "Trumpet"), (6, "Horn"), (7, "Tuba")]),
             (
                 "Woodwinds",
                 vec![

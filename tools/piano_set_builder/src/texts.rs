@@ -115,6 +115,20 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "CREDITS.txt",
         include_str!("../texts/oboe/CREDITS.txt"),
     ),
+    ("horn", "README", include_str!("../texts/horn/README")),
+    ("horn", "LICENSE", include_str!("../texts/horn/LICENSE")),
+    (
+        "horn",
+        "CREDITS.txt",
+        include_str!("../texts/horn/CREDITS.txt"),
+    ),
+    ("tuba", "README", include_str!("../texts/tuba/README")),
+    ("tuba", "LICENSE", include_str!("../texts/tuba/LICENSE")),
+    (
+        "tuba",
+        "CREDITS.txt",
+        include_str!("../texts/tuba/CREDITS.txt"),
+    ),
 ];
 
 /// Writes the texts of the set `name` into `out`; a set with none (a trial) gets none.
