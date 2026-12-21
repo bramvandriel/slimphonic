@@ -54,7 +54,7 @@ Guards that can trip a change: `docs/guards.md`.
 - Add a widget the button audit accepts: build it on `widgets::pill_core`; a deliberate stock widget gets `// not a pill: <why>`.
 - A new source file's Map row: the Map table of the `CLAUDE.md` in its directory (`docs/code-map.md` for files directly in `src/`); `docs_map_tests` fails without it.
 - Make a bundled plugin emit notes: `clap_plugin_support::note_out` (`impl PluginNotePorts` with `INPUTS`/`OUTPUTS` tables, `Instance::note_ports_ext()` as its `clap.note-ports`, `push_note_on`/`push_note_off` at a frame in `process`); a MIDI effect also declares the `note-effect` feature. `plugins/slimphonic_arpeggiatore/src/lib.rs` does all of it.
-- Rebuild a `.clap`: `scripts/ritual.sh rebuild-clap <plugin>` (writes `plugins/<crate>/<host triple>/`). A bundled `.clap` path in code: `plugin_library::bundled_clap(crate_dir, file)`.
+- Rebuild a `.clap`: `scripts/ritual.sh rebuild-clap <plugin>` (writes `plugins/<crate>/<host triple>/`; it remaps the checkout, `CARGO_HOME` and `RUSTUP_HOME` and refuses a binary that still contains `$HOME`). A bundled `.clap` path in code: `plugin_library::bundled_clap(crate_dir, file)`.
 - Regenerate a plugin's contract golden (needed only when a parameter id, name, range or flag, a port or the descriptor changes, not for a default or display text): `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract` after rebuilding its `.clap` (`src/clap_host/contract_tests.rs`, goldens in `testdata/clap_contract/`).
 - Put an OS call anywhere near the audio path: behind `src/platform/`.
 - A symbol or icon glyph: `ui::icons`, never a literal.

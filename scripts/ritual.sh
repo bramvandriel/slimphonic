@@ -18,7 +18,9 @@
 #                                          (the list is empty) and on any warning;
 #                                          on demand and in CI, not in the full ritual
 #   scripts/ritual.sh rebuild-clap reverb  release-build a plugin and replace its
-#                                          committed .clap through X.clap.tmp + mv
+#                                          committed .clap through X.clap.tmp + mv; the build
+#                                          remaps the checkout, CARGO_HOME and RUSTUP_HOME, and a
+#                                          result still containing $HOME is refused
 #   scripts/ritual.sh deps <unit>          the dependency baseline (needs the network): available
 #                                          updates, release binary size, tree lines, duplicates,
 #                                          OSV advisories over every Cargo.lock, licences; written
@@ -147,11 +149,25 @@ rebuild_clap() {
     so="$target/release/lib$crate.so"
     started=$SECONDS
     echo "== rebuild-clap: $crate -> ${out#"$REPO"/}/$clap"
-    (cd "$dir" && cargo build --release --quiet) || {
+    # The binary must not carry this machine's home folder (panic locations, debug paths):
+    # the checkout, CARGO_HOME and RUSTUP_HOME are remapped. rustc lets the LAST matching
+    # prefix win, so the longest path goes last. The target's own RUSTFLAGS variable, never
+    # RUSTFLAGS: that would drop the target-cpu flag of .cargo/config.toml.
+    local cargo_home="${CARGO_HOME:-$HOME/.cargo}" rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+    [[ "$REPO$cargo_home$rustup_home" != *" "* ]] || die "a path with a space cannot be remapped"
+    local flags flags_var
+    flags="$(printf '%s=/build/checkout\n%s=/build/cargo\n%s=/build/rustup\n' \
+        "$REPO" "$cargo_home" "$rustup_home" |
+        awk -F= '{print length($1), $0}' | sort -n | cut -d' ' -f2- |
+        sed 's/^/--remap-path-prefix=/' | tr '\n' ' ')"
+    flags_var="CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$triple")_RUSTFLAGS"
+    (cd "$dir" && env "$flags_var=${!flags_var:+${!flags_var} }$flags" \
+        cargo build --release --quiet) || {
         echo "ritual: rebuild-clap $crate FAILED (build)"
         exit 1
     }
     [[ -f "$so" ]] || die "built, but $so is missing"
+    ! grep -qaF -- "$HOME" "$so" || die "$crate still contains $HOME: nothing replaced"
     # Never cp onto the .clap itself: a running host has it mmap'd and
     # dies with SIGBUS. Write beside it and rename over it.
     cp "$so" "$out/$clap.tmp" && mv "$out/$clap.tmp" "$out/$clap" || {
