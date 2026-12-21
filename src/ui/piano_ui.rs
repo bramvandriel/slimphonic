@@ -19,7 +19,7 @@ use crate::texts;
 use super::panel_probe::{probe_controls_from, probe_instrument_handle, PerScale};
 use super::widgets::{
     button_pill, callout, db_format, labeled_knob_control_sized, pill_width_for, playable_strip,
-    CalloutKind, KnobFormat, KnobSize, PANEL_ROW_GAP,
+    selector_rule, CalloutKind, KnobFormat, KnobSize, PANEL_ROW_GAP,
 };
 use crate::effects::{self, find_control as find};
 use crate::{parameters, plugin_log, InstrumentHandle};
@@ -276,7 +276,7 @@ pub(crate) fn draw_view(
             &Sound::all_credits(),
         );
     });
-    ui.add_space(4.0);
+    selector_rule(ui, row_width);
     if let Some(failure) = &view.failure {
         ui.label(failure);
     } else {
