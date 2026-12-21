@@ -1302,19 +1302,22 @@ mod piano_hosting_tests {
         }
     }
 
-    /// The peak of a note of the bundled winds with Instrument set to `value`. The chosen
-    /// instrument loads on a worker thread after the host's main-thread callback, so a note is
-    /// struck in rounds until its peak is no longer `not_this` (the trumpet's, the one that
-    /// plays meanwhile).
-    fn winds_peak(value: f32, not_this: f32) -> f32 {
+    /// A bundled winds instance with Instrument set to `value`.
+    fn winds_with(value: f32) -> Box<dyn crate::instrument::Instrument> {
         let info = super::bundled("slimphonic_winds", "winds.clap");
-        let (mut winds, controls) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
+        let (winds, controls) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
         controls
             .iter()
             .find(|c| c.has_name("Instrument"))
             .expect("the Instrument choice")
             .value
             .set(value);
+        winds
+    }
+
+    /// One round: a note struck, its peak, then released and rung out (so no round starts on a
+    /// held one), then the host's main-thread callback, which starts a load the plugin asked for.
+    fn winds_round(winds: &mut Box<dyn crate::instrument::Instrument>) -> f32 {
         let transport = TransportInfo {
             tempo_bpm: 120.0,
             time_sig_num: 4,
@@ -1322,48 +1325,63 @@ mod piano_hosting_tests {
             ..Default::default()
         };
         let mut out = vec![0.0f32; 256 * 2];
-        let (mut peak, mut previous) = (0.0f32, f32::NAN);
-        for _ in 0..2000 {
-            peak = 0.0;
-            crate::audio_role::run_as_audio_role(|| {
-                winds.note_on_at(60, 100, 0, 0, false);
-                for _ in 0..40 {
-                    out.fill(0.0);
-                    winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
-                    peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
-                }
-                // Let the note ring out, so a round's note is never a held one of the last.
-                winds.note_off_at(60, 64, 0, 0, false);
-                for _ in 0..40 {
-                    out.fill(0.0);
-                    winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
-                }
-            });
-            let main = winds
-                .as_any_mut()
-                .downcast_mut::<ClapInstrument>()
-                .and_then(|i| i.main_thread_mut())
-                .expect("the main-thread half");
-            main.run_requested_main_thread_callback();
-            // Two rounds alike that are not the trumpet's: the new engine is in.
-            if (peak - not_this).abs() > 0.01 * not_this && (peak - previous).abs() < 0.01 * peak {
-                break;
+        let mut peak = 0.0f32;
+        crate::audio_role::run_as_audio_role(|| {
+            winds.note_on_at(60, 100, 0, 0, false);
+            for _ in 0..40 {
+                out.fill(0.0);
+                winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+                peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
             }
-            previous = peak;
+            winds.note_off_at(60, 64, 0, 0, false);
+            for _ in 0..40 {
+                out.fill(0.0);
+                winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+            }
+        });
+        let main = winds
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .and_then(|i| i.main_thread_mut())
+            .expect("the main-thread half");
+        main.run_requested_main_thread_callback();
+        peak
+    }
+
+    /// The peak of a note of the instrument `value`, once it plays: the chosen instrument loads
+    /// on a worker thread, so notes are struck in rounds beside a trumpet's (the trumpet's
+    /// strike counter makes its later rounds differ from its first, so each round is compared
+    /// with the trumpet's of the same round). Loaded: two rounds alike in a row, both unlike the
+    /// trumpet's. `None` when it never did.
+    fn winds_peak(value: f32) -> Option<f32> {
+        let (mut winds, mut trumpet) = (winds_with(value), winds_with(0.0));
+        let unlike = |a: f32, b: f32| (a - b).abs() > 0.01 * b;
+        let mut previous = (f32::NAN, f32::NAN);
+        for _ in 0..2000 {
+            let (peak, reference) = (winds_round(&mut winds), winds_round(&mut trumpet));
+            if unlike(peak, reference)
+                && unlike(previous.0, previous.1)
+                && !unlike(peak, previous.0)
+            {
+                return Some(peak);
+            }
+            previous = (peak, reference);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        peak
+        None
     }
 
     #[test]
     fn the_bundled_winds_play_all_four_committed_instruments() {
-        let trumpet = winds_peak(0.0, 0.0);
-        assert!(trumpet > 0.01, "Trumpet is silent: sounds/ not found?");
+        assert!(
+            winds_round(&mut winds_with(0.0)) > 0.01,
+            "Trumpet is silent: sounds/ not found?"
+        );
         for (value, name) in [(1.0, "Sax"), (2.0, "Clarinet"), (3.0, "Flute")] {
-            let peak = winds_peak(value, trumpet);
+            let peak = winds_peak(value);
             assert!(
-                peak > 0.01 && (peak - trumpet).abs() > 0.01 * trumpet,
-                "{name} never played: sounds/ not found? peak {peak}, trumpet {trumpet}"
+                peak.is_some_and(|p| p > 0.01),
+                "{name} never played: sounds/ not found? {peak:?}"
             );
         }
         // The Generic tab shows the instrument's name, not its number.
