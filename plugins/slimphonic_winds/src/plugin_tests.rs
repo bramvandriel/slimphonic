@@ -295,10 +295,7 @@ fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state(
         ("Vibrato", 0.0, 1.0, 0.0),
         ("Vibrato rate", 3.0, 8.0, 5.5),
     ];
-    assert_eq!(
-        PARAM_SPECS[PARAM_INSTRUMENT].labels(),
-        ["Trumpet", "Tenor sax"]
-    );
+    assert_eq!(PARAM_SPECS[PARAM_INSTRUMENT].labels(), ["Trumpet", "Sax"]);
     assert_eq!(
         PARAM_SPECS[PARAM_PLAY].labels(),
         ["Chords", "Mono", "Mono glide"]

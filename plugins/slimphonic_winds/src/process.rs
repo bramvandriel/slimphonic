@@ -153,7 +153,9 @@ impl AudioState {
             }
             PARAM_PLAY => {
                 for engine in self.engines.iter_mut().flatten() {
-                    engine.set_play(PLAYS[self.p[id].round().clamp(0.0, 2.0) as usize]);
+                    engine.set_play(
+                        PLAYS[self.p[id].round().clamp(0.0, (PLAYS.len() - 1) as f64) as usize],
+                    );
                 }
             }
             PARAM_GLIDE => {

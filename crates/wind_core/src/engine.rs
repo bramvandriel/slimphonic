@@ -30,7 +30,7 @@ pub const MAX_NOTES: usize = 16;
 pub const MAX_BEND: f64 = 2.0;
 /// Tune's range in cents either way.
 pub const MAX_TUNE_CENTS: f64 = 50.0;
-/// A Colour slur whose two notes correlate under this (0..1) cross-fades on equal power.
+/// A glided slur whose two notes correlate under this (0..1) cross-fades on equal power.
 const POOR_MATCH: f32 = 0.6;
 /// Events the engine holds for a block; one past it is dropped.
 const EVENTS: usize = 1024;
@@ -78,7 +78,7 @@ struct Frame {
     released: bool,
 }
 
-/// A slur whose new note waits for the end of the old note's Colour glide.
+/// A slur whose new note waits for the end of the old note's glide.
 #[derive(Clone, Copy)]
 struct Pending {
     at: u64,
@@ -267,7 +267,7 @@ impl Engine {
     }
 
     /// Applies what is due at `now`: note-offs first (unless the same key's note-on came before
-    /// in the batch), in Solo the lower note-ons of the batch as held keys only, then the rest
+    /// in the batch), in a line the lower note-ons of the batch as held keys only, then the rest
     /// in the order they came.
     fn apply_due(&mut self, now: u64) {
         let mut batch = std::mem::take(&mut self.batch);
@@ -363,7 +363,7 @@ impl Engine {
 
     fn apply(&mut self, event: Event, now: u64) {
         match event {
-            // In Solo what the frame's notes do to the line is settled once they are all in.
+            // In a line what the frame's notes do to the line is settled once they are all in.
             Event::On { key, velocity } if self.hold(key, velocity) => {
                 if self.lines() {
                     self.frame.struck = Some(key);
@@ -489,7 +489,7 @@ impl Engine {
         true
     }
 
-    /// The end of a Colour glide: the old note, now at the new note's pitch, fades out over the
+    /// The end of a glide: the old note, now at the new note's pitch, fades out over the
     /// slur's cross-fade and the new note enters at its own pitch, in phase with what the old one
     /// sounds. A key struck meanwhile has made a slur of its own, which replaced this one. If the
     /// new key was let go the line goes back to the key still held (the old note glides there),

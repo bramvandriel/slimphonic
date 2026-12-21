@@ -251,7 +251,7 @@ pub(crate) struct Voice {
     rise: f32,
     rise_step: f32,
     slide: Slide,
-    /// Set while a slide moves the pitch of a Colour voice.
+    /// Set while a slide moves the pitch of a glided voice.
     grains: Option<GrainReader>,
     /// The cross-fade this voice is in runs on equal power, not equal amplitude.
     pub(crate) power: bool,

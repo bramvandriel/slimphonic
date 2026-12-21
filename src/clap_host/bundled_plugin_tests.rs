@@ -1304,7 +1304,7 @@ mod piano_hosting_tests {
 
     #[test]
     fn the_bundled_winds_play_both_committed_instruments() {
-        for (value, name) in [(0.0, "Trumpet"), (1.0, "Tenor sax")] {
+        for (value, name) in [(0.0, "Trumpet"), (1.0, "Sax")] {
             let peak = peak_of_a_note_in("slimphonic_winds", "winds.clap", "Instrument", value);
             assert!(
                 peak > 0.01,
@@ -1323,7 +1323,7 @@ mod piano_hosting_tests {
             .downcast_mut::<ClapInstrument>()
             .and_then(|i| i.main_thread_mut())
             .expect("the main-thread half");
-        assert_eq!(main.param_text(index, 1.0).as_deref(), Some("Tenor sax"));
+        assert_eq!(main.param_text(index, 1.0).as_deref(), Some("Sax"));
     }
 
     #[test]

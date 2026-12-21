@@ -27,7 +27,7 @@ pub(crate) const PLAYS: [wind_core::Play; 3] = [
 ];
 
 /// The instruments, in the order of the engines and of the sets' folders.
-pub(crate) const INSTRUMENT_NAMES: [&str; INSTRUMENT_COUNT] = ["Trumpet", "Tenor sax"];
+pub(crate) const INSTRUMENT_NAMES: [&str; INSTRUMENT_COUNT] = ["Trumpet", "Sax"];
 pub(crate) const INSTRUMENT_COUNT: usize = 2;
 /// Whose slur transition each instrument plays (`wind_core::Family`).
 pub(crate) const FAMILIES: [wind_core::Family; INSTRUMENT_COUNT] =

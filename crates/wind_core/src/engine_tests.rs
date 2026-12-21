@@ -1013,6 +1013,23 @@ fn centroid(x: &[f32]) -> f64 {
 }
 
 #[test]
+fn a_glide_dips_at_most_2_5_db_at_the_shipped_default_and_at_the_longest() {
+    for (from, to, glide) in [
+        (62, 69, 0.015),
+        (69, 62, 0.015),
+        (62, 69, 0.06),
+        (69, 62, 0.06),
+    ] {
+        let mut e = colour_engine(Family::Plain);
+        e.set_glide_secs(glide);
+        let events = [(0, Ev::On(from, 100.0)), (20_000, Ev::On(to, 100.0))];
+        let x = play(&mut e, &events, 36_000, &[256])[0].clone();
+        let dip = dip(&x, 20_000, 1);
+        assert!(dip < 2.5, "{from} -> {to} glide {glide}: {dip} dB");
+    }
+}
+
+#[test]
 fn a_glide_keeps_the_old_notes_centroid_through_a_fifth() {
     // The old note's last 10 ms of the glide against its steady 10 ms before the slur.
     for (from, to) in [(62, 69), (69, 62)] {
@@ -1093,6 +1110,28 @@ fn letting_go_of_the_old_key_mid_glide_does_not_restart_the_slur() {
         play(&mut colour_engine(Family::Plain), &events, 24_000, &[256])[0].clone()
     };
     assert!(run(12_500) == run(13_500));
+}
+
+#[test]
+fn a_family_transition_over_the_default_glide_shows_only_part_of_its_drawn_dip() {
+    // What Mono glide does today at the shipped 15 ms glide on the formant set: the glide carries
+    // the old note, so a transition shows less than the dip it draws (here sax 62 -> 63 0.16 of
+    // 1.03 dB, trumpet 64 -> 65 3.07 of 4.24). A bound for Bram's ear, not a claim it is right.
+    let law = Law::new(&formant_set(), f64::from(COLOUR_RATE));
+    for (family, from, to) in [(Family::Saxophone, 62, 63), (Family::Trumpet, 64, 65)] {
+        let line = |family| {
+            let mut e = colour_engine(family);
+            e.set_glide_secs(0.015);
+            let events = [(0, Ev::On(from, 100.0)), (30_000, Ev::On(to, 100.0))];
+            play(&mut e, &events, 40_000, &[256])[0].clone()
+        };
+        let extra = trough(&line(Family::Plain)) - trough(&line(family));
+        let drawn = Transition::new(family, from, to, 0, 0, &law).dip_db;
+        assert!(
+            extra > 0.0 && extra < 0.8 * drawn,
+            "{family:?}: {extra} of {drawn}"
+        );
+    }
 }
 
 #[test]
