@@ -670,6 +670,25 @@ fn song_files_skips_a_symlink() {
     assert_eq!(warnings.into_list().len(), 2);
 }
 
+#[cfg(unix)]
+#[test]
+fn read_one_says_so_when_a_companion_is_a_symlink() {
+    let dir = TestDir::new("read_one_link");
+    let outside = TestDir::new("read_one_outside");
+    let sound = rich().sounds.remove(0);
+    let file = sound_file(sound.id);
+    let state = BTreeMap::from([("abc.clapstate".to_string(), sha256_hex(b"s"))]);
+    let path = dir.join(&file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, encode(&sound, state).unwrap()).unwrap();
+    std::fs::write(outside.join("s"), b"s").unwrap();
+    std::os::unix::fs::symlink(outside.join("s"), path.with_file_name("abc.clapstate")).unwrap();
+    let mut warnings = LoadWarnings::default();
+    let read = read_one(dir.path(), PieceName::Sound(sound.id), &mut warnings);
+    assert!(matches!(read, PieceOnDisk::Read { have: 0, of: 1, .. }));
+    assert_eq!(warnings.into_list().len(), 1);
+}
+
 #[test]
 fn a_manifest_names_exactly_the_pieces_state_files() {
     let pieces = rich();

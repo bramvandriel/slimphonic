@@ -866,7 +866,9 @@ impl SlimphonicApp {
                 ui.close();
             }
 
-            let has_versions = !self.list_versions().is_empty();
+            let has_versions = refreshed_on_open(ui, ui.id().with("has_versions"), || {
+                !self.list_versions().is_empty()
+            });
             // not a pill: menu entry
             let revert = ui.add_enabled(has_versions, egui::Button::new("Versions…"));
             let revert = if has_versions {
@@ -2371,7 +2373,8 @@ fn sync_port_row(
             }
         }
         ui.menu_button(label, |ui| {
-            let ports = ports_refreshed_on_open(ui, ui.id().with(label), direction);
+            let ports =
+                refreshed_on_open(ui, ui.id().with(label), || crate::midi::ports(direction));
             if ports.is_empty() {
                 ui.weak("No MIDI ports found");
             }
@@ -2386,21 +2389,21 @@ fn sync_port_row(
     });
 }
 
-/// The port list for a submenu, enumerated once when it opens rather than
-/// on every frame it stays open (each listing opens an ALSA client).
-fn ports_refreshed_on_open(
+/// What a menu or submenu reads from outside, read once when it opens rather than on every
+/// frame it stays open (a port listing opens an ALSA client, the versions a folder).
+fn refreshed_on_open<T: Clone + Send + Sync + 'static>(
     ui: &egui::Ui,
     id: egui::Id,
-    direction: Direction,
-) -> Vec<(DeviceId, String)> {
+    read: impl FnOnce() -> T,
+) -> T {
     let frame = ui.ctx().cumulative_pass_nr();
-    let cached: Option<(u64, Vec<(DeviceId, String)>)> = ui.data(|d| d.get_temp(id));
-    let ports = match cached {
-        Some((seen, ports)) if !submenu_just_opened(Some(seen), frame) => ports,
-        _ => crate::midi::ports(direction),
+    let cached: Option<(u64, T)> = ui.data(|d| d.get_temp(id));
+    let value = match cached {
+        Some((seen, value)) if !submenu_just_opened(Some(seen), frame) => value,
+        _ => read(),
     };
-    ui.data_mut(|d| d.insert_temp(id, (frame, ports.clone())));
-    ports
+    ui.data_mut(|d| d.insert_temp(id, (frame, value.clone())));
+    value
 }
 
 /// One flat entry of the tempo menu; whether it was clicked.

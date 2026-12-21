@@ -234,9 +234,16 @@ pub(crate) fn groovebox_from_data(
     use crate::midi_generator::groovebox::{self as gb, Groovebox, MAX_ROWS, SLOTS};
     let mut g = Groovebox::new(ts);
     g.name = d.name.trim().to_string();
-    g.rows = clamp_groove(i32::from(d.rows), 1, MAX_ROWS as i32, "row count", warnings) as u8;
-    g.selected =
-        clamp_groove(i32::from(d.selected), 0, SLOTS as i32 - 1, "slot", warnings) as usize;
+    let rows = clamp_warn(
+        i32::from(d.rows),
+        1,
+        MAX_ROWS as i32,
+        "groovebox: row count",
+        warnings,
+    );
+    g.rows = rows as u8;
+    let last = SLOTS as i32 - 1;
+    g.selected = clamp_warn(i32::from(d.selected), 0, last, "groovebox: slot", warnings) as usize;
     g.length = gb::nearest_length(ts, d.length);
     if g.length != d.length {
         warnings.push(format!(
@@ -282,16 +289,17 @@ fn groove_row_from_data(
         ));
     }
     let field = |f: &str| format!("{what} {f}");
+    let said = |f: &str| format!("groovebox: {}", field(f));
     GrooveRow {
-        note_length: clamp_groove(
+        note_length: clamp_warn(
             i32::from(d.note_length),
             1,
             MAX_STEPS as i32,
-            &field("note length"),
+            &said("note length"),
             warnings,
         ) as u8,
-        offset_pct: clamp_groove(d.offset_pct, 0, 100, &field("offset"), warnings) as i8,
-        velocity: clamp_groove(i32::from(d.velocity), 1, 127, &field("velocity"), warnings) as u8,
+        offset_pct: clamp_warn(d.offset_pct, 0, 100, &said("offset"), warnings) as i8,
+        velocity: clamp_warn(i32::from(d.velocity), 1, 127, &said("velocity"), warnings) as u8,
         pitch: step_lane(
             &d.pitch,
             &steps,
@@ -302,14 +310,6 @@ fn groove_row_from_data(
         pan: step_lane(&d.pan, &steps, steps::PAN_STEPS, &field("pan"), warnings),
         steps,
     }
-}
-
-fn clamp_groove(value: i32, min: i32, max: i32, what: &str, warnings: &mut LoadWarnings) -> i32 {
-    let clamped = value.clamp(min, max);
-    if clamped != value {
-        warnings.push(format!("groovebox: {what} {value} clamped to {clamped}"));
-    }
-    clamped
 }
 
 /// Which plugin, as `plugin_source::PluginSource` names it. Library paths
@@ -1893,7 +1893,7 @@ fn schrittmacher_from_data(d: SchrittmacherData, warnings: &mut LoadWarnings) ->
 }
 
 fn row_from_data(d: SchrittmacherRowData, number: usize, warnings: &mut LoadWarnings) -> Row {
-    let what = |field: &str| format!("row {number} {field}");
+    let what = |field: &str| format!("generator: row {number} {field}");
     let rate = Rate::ALL
         .into_iter()
         .find(|r| r.label() == d.rate)
@@ -1929,16 +1929,10 @@ fn row_from_data(d: SchrittmacherRowData, number: usize, warnings: &mut LoadWarn
             &d.pitch,
             &steps,
             steps::PITCH_RANGE,
-            &format!("generator: {}", what("pitch")),
+            &what("pitch"),
             warnings,
         ),
-        pan: step_lane(
-            &d.pan,
-            &steps,
-            steps::PAN_STEPS,
-            &format!("generator: {}", what("pan")),
-            warnings,
-        ),
+        pan: step_lane(&d.pan, &steps, steps::PAN_STEPS, &what("pan"), warnings),
         steps,
     }
 }
@@ -1970,10 +1964,11 @@ fn step_lane<const N: usize>(
     lane
 }
 
+/// `value` within `min..=max`; a clamp is one warning that starts with `what`.
 fn clamp_warn(value: i32, min: i32, max: i32, what: &str, warnings: &mut LoadWarnings) -> i32 {
     let clamped = value.clamp(min, max);
     if clamped != value {
-        warnings.push(format!("generator: {what} {value} clamped to {clamped}"));
+        warnings.push(format!("{what} {value} clamped to {clamped}"));
     }
     clamped
 }

@@ -84,6 +84,12 @@ pub(crate) fn is_quiet(samples: &[f32]) -> bool {
     samples.iter().all(|s| s.abs() <= QUIET_PEAK)
 }
 
+/// An effect's input for the sleep rules: the main input and the sidechain, quiet only when
+/// both are.
+pub(crate) fn effect_input_quiet(input: &[f32], sidechain: Option<&[f32]>) -> bool {
+    is_quiet(input) && sidechain.is_none_or(is_quiet)
+}
+
 /// The notes an instrument holds (a note-on not yet followed by its
 /// note-off), per channel and key; see the module comment. Fixed size,
 /// no allocation.

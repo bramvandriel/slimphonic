@@ -1605,6 +1605,9 @@ pub fn read_one(dir: &Path, name: PieceName, warnings: &mut LoadWarnings) -> Pie
             ));
         }
     }
+    for reason in own.into_list() {
+        warnings.push(reason);
+    }
     PieceOnDisk::Read {
         have: files.len() - 1,
         of: manifest.len(),

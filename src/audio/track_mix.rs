@@ -1158,9 +1158,13 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         // pre-mix — before it's forwarded onward.
         // A slower sidechain source: the whole input waits for it.
         if ctx.sidechain_wait[i] > 0 {
-            if let Ok(mut wait) = track.sidechain_wait.try_lock_ignore_poison() {
-                wait.process(track_scratch, out_channels, ctx.sidechain_wait[i] as usize);
-            }
+            align_wait(
+                track,
+                &track.sidechain_wait,
+                track_scratch,
+                out_channels,
+                ctx.sidechain_wait[i] as usize,
+            );
         }
         // The notes a slot takes from another track: only from a track
         // that routes to this one (the rope is the route), is not muted

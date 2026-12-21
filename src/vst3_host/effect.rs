@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::effects::EffectRole;
+use crate::plugin_sleep::effect_input_quiet;
 
 /// Loads `info` as an audio effect (tests).
 #[cfg(test)]
@@ -440,10 +441,4 @@ impl Effect for Vst3Effect {
             frame_count,
         );
     }
-}
-
-/// An effect's input for the sleep rules: the main input and the
-/// sidechain both quiet.
-fn effect_input_quiet(input: &[f32], sidechain: Option<&[f32]>) -> bool {
-    crate::plugin_sleep::is_quiet(input) && sidechain.is_none_or(crate::plugin_sleep::is_quiet)
 }

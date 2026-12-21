@@ -211,15 +211,11 @@ impl SlimphonicApp {
     }
 
     /// Removes a take as if it had never been recorded (the export's real-time pass): its
-    /// library entry, every placement, its file and the undo step that made it.
+    /// library entry, every placement and the undo step that made it. The file stays in the
+    /// machine folder's `takes/`, where the 30-day cleanup removes it.
     pub(crate) fn discard_take_sample_clip(&mut self, sample_id: u64) {
-        let path = self.remove_sample_clip_everywhere(sample_id);
+        self.remove_sample_clip_everywhere(sample_id);
         self.forget_discarded_clip(crate::ClipRef::Sample(sample_id));
-        // The file stays when anything else still names it (the same bytes are one file).
-        let dir = self.save.home.dir().to_path_buf();
-        if let Some(path) = path.filter(|p| self.sample_file_may_go(&dir, p)) {
-            let _ = std::fs::remove_file(path);
-        }
     }
 
     /// The Browser's Delete on a Project sample, one undo step: the library entry and every

@@ -839,6 +839,8 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                 track_index + 1
             ));
         }
+        // The next track's ticks start at 0: a note left open here is not its to close.
+        active.clear();
         pos = track_end;
     }
 
@@ -1169,6 +1171,26 @@ mod tests {
         file.extend_from_slice(&(track.len() as u32).to_be_bytes());
         file.extend_from_slice(&track);
         file
+    }
+
+    #[test]
+    fn a_note_left_open_at_a_track_end_does_not_reach_into_the_next_track() {
+        let track = |events: &[u8]| {
+            let mut chunk = b"MTrk".to_vec();
+            chunk.extend_from_slice(&(events.len() as u32).to_be_bytes());
+            chunk.extend_from_slice(events);
+            chunk
+        };
+        let mut file = b"MThd".to_vec();
+        file.extend_from_slice(&[0, 0, 0, 6, 0, 1, 0, 2, 0x01, 0xE0]);
+        // Track 1 opens a note late and never closes it; track 2 closes one early.
+        file.extend(track(&[0x83, 0x60, 0x90, 60, 100, 0, 0xFF, 0x2F, 0]));
+        file.extend(track(&[0, 0x80, 60, 64, 0, 0xFF, 0x2F, 0]));
+        let dir = test_tmp::TestDir::new("smf_open_note");
+        let path = dir.join("open.mid");
+        std::fs::write(&path, file).unwrap();
+        let (contents, _) = read_smf(&path).unwrap();
+        assert!(contents.notes.is_empty());
     }
 
     #[test]

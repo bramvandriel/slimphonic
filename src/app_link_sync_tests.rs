@@ -255,8 +255,14 @@ fn without_a_callback_the_gui_commits_the_tempo_itself() {
             0,
             "a quiet callback is not yet a stalled one"
         );
-        r.app.ui_time += 0.3;
-        r.frame();
+        // A stamp whose clock reads were far apart is dropped; the next frame pair carries it.
+        for _ in 0..MAX_SETTLE_STEPS {
+            r.app.ui_time += 0.3;
+            r.frame();
+            if r.app.audio.as_ref().unwrap().link().reading().is_some() {
+                break;
+            }
+        }
         assert!(r.fake.app_ticks() > 0);
         assert_eq!(r.session_tempo(), 97.0);
     });

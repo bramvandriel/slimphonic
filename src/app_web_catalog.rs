@@ -257,11 +257,11 @@ impl WebCatalog {
             );
         }
         let records = settings::load_web_installed();
+        let recorded: Vec<PathBuf> = records
+            .iter()
+            .flat_map(|r| r.data_dirs.iter().cloned())
+            .collect();
         for root in &data_roots {
-            let recorded: Vec<PathBuf> = records
-                .iter()
-                .flat_map(|r| r.data_dirs.iter().cloned())
-                .collect();
             crate::web_catalog::install::sweep_orphaned_data(root, &recorded);
         }
         let mut web = Self::with_parts(

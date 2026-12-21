@@ -4,7 +4,7 @@ use super::note_events::push_tap_events;
 use super::*;
 use crate::note_input::NOTE_EVENT_ROOM;
 use crate::note_log::{NoteList, TapEvent};
-use crate::plugin_sleep::HeldNotes;
+use crate::plugin_sleep::{effect_input_quiet, HeldNotes};
 
 /// The audio half of a hosted CLAP effect: non-interleaved per-port
 /// buffers, params delivered as `CLAP_EVENT_PARAM_VALUE` events. Every
@@ -509,12 +509,6 @@ impl ClapEffect {
                 .set_envelope_phase(ok.then_some((reading.phase, reading.cycle_samples)));
         }
     }
-}
-
-/// An effect's input for the sleep rules: the main input and the
-/// sidechain, quiet only when both are.
-fn effect_input_quiet(input: &[f32], sidechain: Option<&[f32]>) -> bool {
-    crate::plugin_sleep::is_quiet(input) && sidechain.is_none_or(crate::plugin_sleep::is_quiet)
 }
 
 /// Loads `info` as an effect: ports, params, extensions.

@@ -21,7 +21,7 @@ use crate::{
     RouteEdge, RouteTarget, SampleClipInstance, SampleLibraryClip, TrackKind, DEFAULT_PAN,
     DEFAULT_VOLUME, VOLUME_MAX,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// What building reads besides the piece, and what it leaves for the open to finish.
@@ -35,9 +35,9 @@ pub(super) struct SnapCx<'a> {
     pub warnings: &'a mut LoadWarnings,
     pub audit: &'a mut PlacementAudit,
     pub taken_ids: &'a mut HashSet<u64>,
-    /// A saved track id and the id the first track that had it carries: another track in the
-    /// file that claims it gets a new one, and every reference goes to the first.
-    pub track_ids: HashMap<u64, u64>,
+    /// The saved track ids the file has: another track that claims one gets a new id, and
+    /// every reference goes to the first.
+    pub track_ids: HashSet<u64>,
     /// Track index, saved id and freeze of each frozen track: read from disk after the install.
     pub frozen: Vec<(usize, u64, project::FrozenData)>,
     /// Sample and Recording tracks saved with a hidden Sampler (track numbers).
@@ -106,7 +106,7 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
         audio_input_bound: _,
     } = machine;
     let at = idx + 1;
-    let id = if cx.track_ids.contains_key(&saved_id) {
+    let id = if cx.track_ids.contains(&saved_id) {
         cx.warnings.push(format!(
             "track {at}: its id {saved_id} was already taken by another track; references to it go to the first"
         ));
@@ -114,7 +114,7 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     } else {
         saved_id
     };
-    cx.track_ids.entry(saved_id).or_insert(id);
+    cx.track_ids.insert(saved_id);
     let known = TrackKind::from_project_str(&kind);
     let kind = known.unwrap_or_else(|| {
         cx.warnings.push(format!(
@@ -500,10 +500,10 @@ fn effect_snap(
 /// dropped.
 pub(super) fn settle_references(
     snaps: &mut [TrackSnap],
-    track_ids: &HashMap<u64, u64>,
+    track_ids: &HashSet<u64>,
     warnings: &mut LoadWarnings,
 ) {
-    let carried = |saved: u64| track_ids.get(&saved).copied();
+    let carried = |saved: u64| track_ids.contains(&saved).then_some(saved);
     // A track that is not in the song keeps its saved id: it may arrive, and it reads "waiting".
     let keep_or_map = |saved: u64| carried(saved).unwrap_or(saved);
     for (idx, snap) in snaps.iter_mut().enumerate() {

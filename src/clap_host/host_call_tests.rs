@@ -28,3 +28,29 @@ fn host_calls_from_the_plugin_increment_their_own_counters() {
     assert_eq!(calls.count(HostCall::Restart), 1);
     assert_eq!(calls.count(HostCall::Process), 1);
 }
+
+#[test]
+fn every_host_callback_refuses_a_null_host() {
+    let null: *const ClapHost = std::ptr::null();
+    let ext = |id: &[u8]| host_ext::offered_extension(id);
+    unsafe {
+        let gui = &*(ext(b"clap.gui") as *const ClapHostGui);
+        assert!(!(gui.request_resize)(null, 1, 1));
+        (gui.closed)(null, true);
+        let params = &*(ext(b"clap.params") as *const ClapHostParams);
+        (params.rescan)(null, 0);
+        (params.clear)(null, 0, CLAP_PARAM_CLEAR_ALL);
+        (params.request_flush)(null);
+        let check = &*(ext(b"clap.thread-check") as *const ClapHostThreadCheck);
+        assert!(!(check.is_main_thread)(null));
+        let pool = &*(ext(b"clap.thread-pool") as *const ClapHostThreadPool);
+        assert!(!(pool.request_exec)(null, 1));
+        let log = &*(ext(b"clap.log") as *const ClapHostLog);
+        (log.log)(null, 0, c"hello".as_ptr());
+        let latency = &*(ext(b"clap.latency") as *const ClapHostLatency);
+        (latency.changed)(null);
+        host_ext::host_request_process(null);
+        host_ext::host_request_callback(null);
+        host_ext::host_request_restart(null);
+    }
+}

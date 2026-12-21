@@ -2760,9 +2760,7 @@ fn draw_note_value_lane(
         }
     };
     // Selected notes last so they draw over their neighbours.
-    let mut order: Vec<&MidiNote> = notes.iter().collect();
-    order.sort_by_key(|n| selected_notes.contains(&n.id));
-    for n in order {
+    for n in notes_selected_last(notes, selected_notes) {
         let x = view.beat_to_x(grid_rect, n.start_beat);
         if x < grid_rect.left() - 4.0 || x > grid_rect.right() + 4.0 {
             continue;
