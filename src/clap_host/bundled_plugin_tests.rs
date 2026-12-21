@@ -1372,12 +1372,17 @@ mod piano_hosting_tests {
     }
 
     #[test]
-    fn the_bundled_winds_play_all_four_committed_instruments() {
+    fn the_bundled_winds_play_all_committed_instruments() {
         assert!(
             winds_round(&mut winds_with(0.0)) > 0.01,
             "Trumpet is silent: sounds/ not found?"
         );
-        for (value, name) in [(1.0, "Sax"), (2.0, "Clarinet"), (3.0, "Flute")] {
+        for (value, name) in [
+            (1.0, "Sax"),
+            (2.0, "Clarinet"),
+            (3.0, "Flute"),
+            (4.0, "Bassoon"),
+        ] {
             let peak = winds_peak(value);
             assert!(
                 peak.is_some_and(|p| p > 0.01),
@@ -1430,6 +1435,7 @@ mod piano_hosting_tests {
             (1.0, 44..=86, "the tenor sax"),
             (2.0, 50..=86, "the clarinet"),
             (3.0, 60..=93, "the flute"),
+            (4.0, 34..=72, "the bassoon"),
         ] {
             instrument.value.set(value);
             // The plugin applies the new value in its next block.

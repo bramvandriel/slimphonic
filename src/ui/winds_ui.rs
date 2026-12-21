@@ -57,7 +57,7 @@ struct Instrument {
 }
 
 /// The instruments, in the plugin's order: a new one is one line here.
-const INSTRUMENTS: [Instrument; 4] = [
+const INSTRUMENTS: [Instrument; 5] = [
     Instrument {
         family: Family::Brass,
         name: "Trumpet",
@@ -89,6 +89,14 @@ const INSTRUMENTS: [Instrument; 4] = [
                  everyone behind VSCO 2 Community Edition. Sustained notes selected, held at \
                  their exact pitch, steadied, looped, re-encoded; C6's loudest take is a mezzo. \
                  Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/",
+    },
+    Instrument {
+        family: Family::Woodwinds,
+        name: "Bassoon",
+        credit: "Bassoon. With thanks to Versilian Studios (Sam Gossner, Simon Dalzell) and \
+                 everyone behind VSCO 2 Community Edition. Sustained notes selected, held at \
+                 their exact pitch, steadied, looped, re-encoded. Licence: CC0 1.0, \
+                 https://creativecommons.org/publicdomain/zero/1.0/",
     },
 ];
 

@@ -19,7 +19,8 @@ use std::thread::JoinHandle;
 use wind_core::Engine;
 
 /// The sets' folders under `sounds/`, in the order of the Instrument parameter's values.
-pub(crate) const SET_DIRS: [&str; INSTRUMENT_COUNT] = ["trumpet", "tenor_sax", "clarinet", "flute"];
+pub(crate) const SET_DIRS: [&str; INSTRUMENT_COUNT] =
+    ["trumpet", "tenor_sax", "clarinet", "flute", "bassoon"];
 
 pub(crate) type SetResult = Result<Arc<SoundSet>, LoadFailure>;
 

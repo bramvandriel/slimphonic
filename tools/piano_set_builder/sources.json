@@ -232,5 +232,25 @@
       "roots": [60, 64, 69, 72, 76, 81, 84, 93],
       "loud_override": [[84, 1]]
     }
+  },
+  {
+    "id": "bassoon",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "susBassoon",
+    "name": "Bassoon, sustained",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "PSBassoon_{note}_v{layer}_1.wav",
+      "octave_offset": 1,
+      "layers": [[0, 40], [1, 127]],
+      "onset": 0.1,
+      "roots": [34, 37, 41, 45, 48, 55, 60, 63, 68, 72]
+    }
   }
 ]
