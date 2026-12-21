@@ -848,8 +848,9 @@ fn a_family_transition_dips_by_its_figure_over_the_plain_slur_and_never_clicks()
     use Family::{Saxophone as S, Trumpet as T};
     // The dip beyond the plain slur's is the one the transition draws for these keys (the key
     // change 0.8 + 0.4 per semitone up to 4, the flip 3, the break 4, a passing partial 6, each
-    // times 0.85 to 1.15), within 1.5 dB (the passing partial's staircase, no glide under it,
-    // reads 1.3 dB deeper than drawn; the rest within 0.3).
+    // times 0.85 to 1.15), within 0.5 dB, or 1.5 dB under a staircase of passing partials: it
+    // runs with the glide off while the plain slur it is measured against glides, and reads
+    // 1.3 dB deeper than drawn.
     let mut law = Law::new(&set(0.0), f64::from(RATE));
     law.set_glide_secs(0.06);
     for (family, from, to) in [
@@ -860,13 +861,17 @@ fn a_family_transition_dips_by_its_figure_over_the_plain_slur_and_never_clicks()
         (T, 58, 59),
         (T, 55, 67),
     ] {
-        let drawn = Transition::new(family, from, to, 0, 0, &law).dip_db;
+        let transition = Transition::new(family, from, to, 0, 0, &law);
+        let (drawn, tolerance) = (
+            transition.dip_db,
+            if transition.steps() { 1.5 } else { 0.5 },
+        );
         let plain = family_line(Family::Plain, from, to, &[256]);
         let x = family_line(family, from, to, &[256]);
         let extra = trough(&plain) - trough(&x);
         eprintln!("{family:?} {from} -> {to}: {extra:.2} dB of {drawn:.2}");
         assert!(
-            (extra - drawn).abs() < 1.5,
+            (extra - drawn).abs() < tolerance,
             "{family:?} {from} -> {to}: {extra} dB of {drawn}"
         );
         assert_no_steps(&x[28_000..], &format!("{family:?} {from} -> {to}"));
