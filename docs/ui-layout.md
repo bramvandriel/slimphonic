@@ -1237,8 +1237,8 @@ name): one labelled row of pills per instrument family (Brass, Woodwinds, Harmon
 family, so a new one is one line; a family without an instrument draws no row), every instrument pill one width (measured over all planned names, so the rows
 stay columns when instruments arrive), the credits behind the (i) mark at the end of the first row, a rule under the rows
 (`widgets::selector_rule`, the Piano's too), four knobs (Breath, Vibrato, Vibrato rate, Level) and, as a fifth column
-under the caption "Play", one tri-state pill as big as a knob (`control_cycle_pill`: "Mono" unlit for Chords, lit for Mono,
-"Mono" over "glide" in the bright state for Mono glide; one hover) and the key strip with only
+under the caption "Play", one tri-state one-line pill twice a knob's face wide, centred on the knob faces (`control_cycle_pill`:
+"Mono" unlit for Chords, lit for Mono, "Glide" bright; one hover) and the key strip with only
 the chosen instrument's keys lit. Texts: `winds.*` in the texts file. A failed set load replaces the knobs with one line.
 
 ## The Chorus's panel

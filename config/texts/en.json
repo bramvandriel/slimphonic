@@ -659,7 +659,7 @@
   },
   "winds": {
     "breath": "Louder and brighter, up from how the note was struck. The mod wheel does the same.",
-    "play": "Unlit: chords, every key sounds. Lit: mono, one note at a time, each with its own attack. Mono glide: slides from note to note.",
+    "play": "Off: plays chords. Mono: plays one note at a time, each with its own attack. Glide: mono with slides from note to note.",
     "vibrato": "How far the pitch wavers while a note is held.",
     "vibrato_rate": "How fast the pitch wavers."
   },

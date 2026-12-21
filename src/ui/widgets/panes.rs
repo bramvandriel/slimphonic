@@ -1058,8 +1058,7 @@ pub(crate) fn selector_rule(ui: &mut egui::Ui, width: f32) {
     });
 }
 
-/// [`pill_button_look`] in any [`PillLit`] state and of any `size`; a `\n` in `text` makes a
-/// second centred line.
+/// [`pill_button_look`] in any [`PillLit`] state and of any `size`.
 pub(crate) fn pill_button_lit_sized(
     ui: &mut egui::Ui,
     text: &str,
@@ -1085,17 +1084,13 @@ fn pill_button_lit_font(
         accent,
         true,
         |painter, rect, color| {
-            let lines = text.lines().count().max(1) as f32;
-            for (n, line) in text.lines().enumerate() {
-                let y = (n as f32 - (lines - 1.0) / 2.0) * font_size * 1.2;
-                painter.text(
-                    rect.center() + egui::vec2(0.0, y),
-                    egui::Align2::CENTER_CENTER,
-                    line,
-                    egui::FontId::proportional(font_size),
-                    color,
-                );
-            }
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(font_size),
+                color,
+            );
         },
     )
 }

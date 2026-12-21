@@ -1,7 +1,7 @@
 //! The Slim Wind Instruments' editor panel, the Slim Piano's shape: one row of pills per
 //! instrument family (Brass, Woodwinds, Harmonica; a family without an instrument draws no row),
 //! a rule under them, the credits behind an (i) mark, a row of four knobs and the Play pill
-//! (Chords | Mono | Mono glide, one tri-state pill as big as a knob) and the key strip with only
+//! (Chords | Mono | Glide, one tri-state one-line pill twice a knob's face wide) and the key strip with only
 //! the instrument's keys lit. Every instrument pill has one width, measured over the names
 //! planned for later, so adding an instrument changes no width. The plugin's
 //! params (`plugins/slimphonic_winds/src/params.rs`'s `PARAM_SPECS`) are looked up by name; Tune
@@ -139,8 +139,13 @@ const PILL_NAMES: [&str; 10] = [
     "Harmonica",
 ];
 
-/// What the Play pill reads in each of the parameter's steps (Chords, Mono, Mono glide).
-const PLAY_LABELS: [&str; 3] = ["Mono", "Mono", "Mono\nglide"];
+/// What the Play pill reads in each of the parameter's steps (Chords, Mono, Mono glide); one line each.
+const PLAY_LABELS: [&str; 3] = ["Mono", "Mono", "Glide"];
+
+/// The Play pill: twice a knob's face, so its word always fits on one line.
+fn play_pill_width() -> f32 {
+    2.0 * KNOB.px()
+}
 const PLAY_STEPS: CycleValues = CycleValues {
     off: 0,
     once: 1,
@@ -368,12 +373,21 @@ fn draw_knob_row(
                 response.on_hover_text(texts::text(key));
             }
         }
-        // Play is one more column: the caption over a pill as big as a knob's face.
+        // Play is one more column: the caption over a one-line pill twice a knob's face wide,
+        // centred on the knob faces' middle.
         if let Some(play) = find(controls, PLAY_PARAM) {
             knob_column(ui, PLAY_PARAM, COLUMN_WIDTH, |ui| {
-                let size = egui::Vec2::splat(KNOB.px());
-                control_cycle_pill(ui, play, PLAY_LABELS, PLAY_STEPS, size)
-                    .on_hover_text(texts::text("winds.play"));
+                let cell = egui::vec2(play_pill_width(), KNOB.px());
+                fixed_cell(
+                    ui,
+                    cell,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let size = egui::vec2(cell.x, PILL_HEIGHT);
+                        control_cycle_pill(ui, play, PLAY_LABELS, PLAY_STEPS, size)
+                            .on_hover_text(texts::text("winds.play"))
+                    },
+                );
             });
         }
     });

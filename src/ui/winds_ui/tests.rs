@@ -101,19 +101,33 @@ fn an_instrument_pill_sets_the_instrument_parameter() {
 }
 
 #[test]
-fn the_play_pill_cycles_the_three_steps_and_reads_two_lines_in_the_last() {
+fn the_play_pill_cycles_the_three_steps_and_reads_one_line_in_each() {
     let ctx = crate::fonts::context();
     let h = handle();
-    // (the line clicked, the value after the click, whether "glide" is drawn before it)
-    for (line, value, glide) in [
+    // (the word clicked, the value after the click, whether "Glide" is drawn before it)
+    for (word, value, glide) in [
         ("Mono", 1.0, false),
         ("Mono", 2.0, false),
-        ("glide", 0.0, true),
+        ("Glide", 0.0, true),
     ] {
         let (_, shapes) = frame(&ctx, &h, u128::MAX, vec![]);
-        assert_eq!(find_text(&shapes, "glide").is_some(), glide, "{value}");
-        click(&ctx, &h, find_text(&shapes, line).unwrap().center());
+        assert_eq!(find_text(&shapes, "Glide").is_some(), glide, "{value}");
+        click(&ctx, &h, find_text(&shapes, word).unwrap().center());
         assert_eq!(find(&h.controls, PLAY_PARAM).unwrap().value.get(), value);
+    }
+}
+
+#[test]
+fn each_play_label_fits_the_pill_with_its_normal_margin_at_every_scale() {
+    for scale in [1.0_f32, 1.5] {
+        let ctx = crate::fonts::context_at(scale);
+        crate::ui::panel_probe::probe_frame_in(ctx, |ui| {
+            for label in PLAY_LABELS {
+                let needed = pill_width_tight(ui, &[label]);
+                assert!(needed <= play_pill_width(), "{label} at {scale}: {needed}");
+                assert_eq!(label.lines().count(), 1, "{label}");
+            }
+        });
     }
 }
 
