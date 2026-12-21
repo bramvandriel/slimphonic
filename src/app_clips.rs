@@ -433,8 +433,8 @@ impl ClipInstanceCopy {
     }
 
     /// Where the copy lands when dragged to start at `beat`: the one snap for a drop, a set
-    /// drag and the ghost (`snapped_move_in_secs` for a clip that keeps its seconds,
-    /// `snapped_move_by` for the rest).
+    /// drag and the ghost (`snapped_move_in_secs` for a sample clip, `snapped_move` for the
+    /// rest).
     pub(crate) fn snapped_move(
         &self,
         beat: f32,
@@ -442,17 +442,12 @@ impl ClipInstanceCopy {
         snap: bool,
         libs: &ClipLibraries,
     ) -> f32 {
+        let len = self.drawn_length_at(beat, libs);
         match self {
-            Self::Sample(c) if c.stretch != crate::clip_mix::ClipStretch::ToTempo => {
-                let len = self.drawn_length_at(beat, libs);
+            Self::Sample(_) => {
                 crate::clip_placement::snapped_move_in_secs(beat, len, &libs.map, grid, snap)
             }
-            _ => crate::clip_placement::snapped_move_by(
-                beat,
-                |start| self.drawn_length_at(start, libs),
-                grid,
-                snap,
-            ),
+            _ => crate::clip_placement::snapped_move(beat, len, grid, snap),
         }
     }
 

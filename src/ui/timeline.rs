@@ -35,7 +35,7 @@ impl TimelineView {
         span_to_x(rect, beat, self.scroll_beats, self.visible_beats)
     }
     pub(crate) fn x_to_beat(&self, rect: egui::Rect, x: f32) -> f32 {
-        x_to_span(rect, x, self.scroll_beats, self.visible_beats).max(0.0)
+        self.x_to_beat_f64(rect, x) as f32
     }
     /// `x_to_beat` in f64: far into a song at the closest zoom an f32 beat is coarser than a pixel.
     pub(crate) fn x_to_beat_f64(&self, rect: egui::Rect, x: f32) -> f64 {
@@ -98,9 +98,6 @@ pub(crate) fn preserve_zoom_across_resize(
 /// The pure "visible span + scroll offset -> x" mapping, in any unit.
 pub(crate) fn span_to_x(rect: egui::Rect, value: f32, scroll: f32, visible: f32) -> f32 {
     rect.left() + (value - scroll) / visible.max(0.0001) * rect.width()
-}
-pub(crate) fn x_to_span(rect: egui::Rect, x: f32, scroll: f32, visible: f32) -> f32 {
-    scroll + (x - rect.left()) / rect.width().max(1.0) * visible
 }
 
 /// Ctrl+scroll zoom in any unit, around the point under the pointer so

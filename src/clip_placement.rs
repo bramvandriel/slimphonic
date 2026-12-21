@@ -138,9 +138,10 @@ pub(crate) fn snapped_move(
     snapped_move_with(beat, len, grid, snap, |line| line - len)
 }
 
-/// `snapped_move` for a clip that keeps its seconds (a sample clip not stretched to the song
-/// tempo): its end snaps to a line and the start is the beat that many seconds before, so
-/// the end lands on the line across a tempo change too.
+/// `snapped_move` for a sample clip: its end snaps to a line and the start is the beat that
+/// many seconds before, so the end lands on the line across a tempo change too. `len` is the
+/// length at `beat`; when the start itself crosses the change (a clip stretched to the song
+/// tempo keeps its beats, so its length jumps) the end can still miss the line.
 pub(crate) fn snapped_move_in_secs(
     beat: f32,
     len: f32,
@@ -148,7 +149,7 @@ pub(crate) fn snapped_move_in_secs(
     grid: crate::span_edit::SnapGrid,
     snap: bool,
 ) -> f32 {
-    let secs = map.secs_between(f64::from(beat), f64::from(beat + len));
+    let secs = map.secs_between(f64::from(beat), f64::from(beat) + f64::from(len));
     snapped_move_with(beat, len, grid, snap, |line| {
         map.beat_before(f64::from(line), secs) as f32
     })
@@ -173,20 +174,6 @@ fn snapped_move_with(
     } else {
         by_start
     }
-}
-
-/// `snapped_move` for a clip whose drawn length depends on where it lands (`len_at(start)`):
-/// the end snaps with the length the clip has at the start it lands on. Two passes only
-/// approach the line where the length jumps with the start (a clip stretched to the song
-/// tempo across a change): an accepted miss there.
-pub(crate) fn snapped_move_by(
-    beat: f32,
-    len_at: impl Fn(f32) -> f32,
-    grid: crate::span_edit::SnapGrid,
-    snap: bool,
-) -> f32 {
-    let first = snapped_move(beat, len_at(beat), grid, snap);
-    snapped_move(beat, len_at(first), grid, snap)
 }
 
 /// Where a clip newly placed (stamped or dropped) at `beat` lands: the
@@ -691,6 +678,23 @@ mod placement_tests {
             0.0,
             "never before the start"
         );
+    }
+
+    /// A sample clip whose length is whole beats at a flat tempo lands on the grid exactly, as
+    /// `snapped_move` does, whatever the start (no rounding step off the line).
+    #[test]
+    fn a_whole_beat_sample_clip_snaps_exactly_at_a_flat_tempo() {
+        let grid = crate::span_edit::SnapGrid::new(1, crate::time_signature::TimeSignature::COMMON);
+        let map = crate::tempo_map::TempoMap::flat(120.0);
+        for len in [1.0, 2.0, 4.0] {
+            for beat in [0.3, 1.7, 12.7, 100.1, 333.3, 1000.3] {
+                assert_eq!(
+                    snapped_move_in_secs(beat, len, &map, grid, true),
+                    snapped_move(beat, len, grid, true),
+                    "{len} beats from {beat}"
+                );
+            }
+        }
     }
 
     #[test]

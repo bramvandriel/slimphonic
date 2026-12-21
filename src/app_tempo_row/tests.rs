@@ -770,7 +770,12 @@ fn a_sample_clip_dragged_across_a_tempo_change_snaps_by_the_end_it_lands_with() 
 
 #[test]
 fn a_sample_clip_straddling_a_tempo_step_lands_with_its_end_on_the_line() {
-    for (case, factor) in [("up", 1.4), ("down", 0.8)] {
+    use crate::clip_mix::ClipStretch::{Off, ToTempo};
+    for (case, factor, stretch) in [
+        ("up", 1.4, Off),
+        ("down", 0.8, Off),
+        ("to tempo", 1.4, ToTempo),
+    ] {
         let mut app = SlimphonicApp::for_test();
         let step = adjustment(&mut app, factor, 100.0);
         on_row(&mut app, step, 8.0);
@@ -779,12 +784,13 @@ fn a_sample_clip_straddling_a_tempo_step_lands_with_its_end_on_the_line() {
         let path = crate::app_samples::sample_clip_instance_tests::temp_wav("step", 44100, 44100);
         app.create_sample_instance(track, &path, 0.0);
         let id = app.tracks[track].sample_instances[0].id;
+        app.tracks[track].sample_instances[0].stretch = stretch;
         app.tracks[track].sample_instances[0].placement.length =
-            crate::clip_placement::PlacementLength::Pinned(5.7);
+            crate::clip_placement::PlacementLength::Pinned(9.7);
         let map = app.project_map();
-        let secs = crate::time::seconds_at_beat(5.7, map.bpm_at(0.0));
-        // The end would sit a little past the line at 12.
-        let raw = map.beat_before(12.0, secs) as f32 + 0.02;
+        let secs = crate::time::seconds_at_beat(9.7, map.bpm_at(0.0));
+        // The end would sit well past the line at 12, the start nearer a line than that.
+        let raw = map.beat_before(12.0, secs) as f32 + 0.3;
         app.move_sample_instance(track, id, track, raw, true);
         let i = &app.tracks[track].sample_instances[0];
         let end = i.start_beat + i.length_beats(&app.sample_library, &map);
