@@ -111,7 +111,7 @@ impl ScannedPlugin for Vst3PluginInfo {
     fn name(&self) -> &str {
         &self.name
     }
-    // A VST3 MIDI effect is named by the catalogue or the user's override, not the scan.
+    // A VST3 MIDI effect is named by the catalogue, not the scan.
     fn kind(&self) -> HostedKind {
         if self.is_instrument {
             HostedKind::Instrument

@@ -1,7 +1,7 @@
 //! Every per-plugin preference, in one place: who hides a plugin from the Browser (the
 //! Editor's catalogue list, the user's own Hide and Unhide), which category it is filed under
 //! (the user's override, the catalogue's curated row, its own metadata), which kind it is
-//! (instrument, audio effect or MIDI effect, in the same three layers) and the scale its
+//! (instrument, audio effect or MIDI effect: the catalogue's curated row, else the scan's) and the scale its
 //! native GUI is created at (the wrapper bar's choice; Auto follows the display). All of them are
 //! keyed by `PluginKey` and looked up the same way (`lookup`): the plugin's own key first, then
 //! its other format's key through `FormatAliases`, so a setting made on a VST3 row still holds
@@ -812,9 +812,10 @@ mod tests {
         }
     }
 
-    /// Every `midi-effect` entry of the vendored catalogue is curated as a MIDI effect under
-    /// each id it declares, CLAP and VST3 alike (a VST3 has no MIDI effect class to scan), and
-    /// declares at least one id.
+    /// Every `midi-effect` entry of the vendored catalogue resolves to a MIDI effect through
+    /// `kind_of` for each id it declares, as the scan shapes it (a CLAP with no features, a VST3
+    /// by its class id: a VST3 has no MIDI effect class to scan), and no format block of it is
+    /// empty.
     #[test]
     #[cfg(target_os = "linux")]
     fn every_catalogue_midi_effect_is_curated_under_all_its_ids() {
@@ -829,23 +830,39 @@ mod tests {
             .filter(|e| e.kind == PluginKind::MidiEffect)
         {
             midi_effects += 1;
-            let clap = entry.formats.clap.iter().flat_map(|c| &c.plugin_ids);
-            let vst3 = entry.formats.vst3.iter().flat_map(|v| &v.class_ids);
-            let keys: Vec<PluginKey> = clap
-                .map(|id| PluginKey::new(crate::plugin_format::PluginFormat::Clap, id.as_str()))
-                .chain(vst3.map(|id| {
-                    PluginKey::new(
-                        crate::plugin_format::PluginFormat::Vst3,
-                        id.to_ascii_lowercase(),
-                    )
-                }))
-                .collect();
-            if keys.is_empty() {
-                bad.push(format!("{}: no plugin id in any format", entry.catalog_id));
+            let name = &entry.catalog_id;
+            let clap_ids = entry.formats.clap.as_ref().map(|c| &c.plugin_ids);
+            let vst3_ids = entry.formats.vst3.as_ref().map(|v| &v.class_ids);
+            if clap_ids.is_none() && vst3_ids.is_none() {
+                bad.push(format!("{name}: no format"));
             }
-            for key in keys {
-                if prefs.curated_kinds.get(&key) != Some(&HostedKind::MidiEffect) {
-                    bad.push(format!("{}: {key} is not a MIDI effect", entry.catalog_id));
+            for (format, ids) in [("CLAP", clap_ids), ("VST3", vst3_ids)] {
+                if ids.is_some_and(|ids| ids.is_empty()) {
+                    bad.push(format!("{name}: {format} block lists no id"));
+                }
+            }
+            let scanned_clap = clap_ids.into_iter().flatten().map(|id| {
+                AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
+                    plugin_id: id.clone(),
+                    ..Default::default()
+                }))
+            });
+            let scanned_vst3 = vst3_ids.into_iter().flatten().map(|id| {
+                let class_id = std::array::from_fn(|i| {
+                    u8::from_str_radix(&id[2 * i..2 * i + 2], 16).expect("32 hex digits")
+                });
+                AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
+                    class_id,
+                    so_path: Default::default(),
+                    name: String::new(),
+                    is_instrument: true,
+                    sub_categories: String::new(),
+                    replaces: Vec::new(),
+                }))
+            });
+            for plugin in scanned_clap.chain(scanned_vst3) {
+                if prefs.kind_of(&plugin) != HostedKind::MidiEffect {
+                    bad.push(format!("{name}: {} is not a MIDI effect", plugin.key()));
                 }
             }
         }

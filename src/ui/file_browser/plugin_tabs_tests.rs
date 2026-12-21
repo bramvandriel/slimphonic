@@ -356,6 +356,40 @@ fn a_discovered_midi_effect_is_listed_under_discovered_midi_first() {
     });
 }
 
+/// The catalogue's kind beats the scan's: Surge XT scans as an instrument, the catalogue
+/// files it as a MIDI effect, so it leaves the Instruments tab for the Effects tab's MIDI group.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_scanned_instrument_the_catalogue_calls_a_midi_effect_is_listed_as_one() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.web_catalog.prefs = crate::plugin_prefs::PluginPrefs::from_catalog(
+            &crate::web_catalog::manifest::Catalog::embedded_with_midi_effect("surge-xt"),
+        );
+        let surge = clap(
+            "Surge Row",
+            "org.surge-synth-team.surge-xt",
+            &["instrument"],
+            "/s.clap",
+        );
+        assert_eq!(
+            surge.kind(),
+            crate::HostedKind::Instrument,
+            "the scan's answer"
+        );
+        app.available_plugins.push(surge);
+        app.left_tab = LeftTab::Instruments;
+        assert!(!lists(&frame(&mut app, &ctx, Vec::new()), "Surge Row"));
+        app.left_tab = LeftTab::Effects;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            y_of(&texts, "MIDI") < y_of(&texts, "Surge Row"),
+            "{texts:?}"
+        );
+    });
+}
+
 #[test]
 fn a_midi_row_has_no_category_menu_and_a_search_finds_it() {
     with_temp_config_home(|| {

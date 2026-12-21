@@ -64,11 +64,19 @@ fn is_stock_control(line: &str) -> bool {
         ".radio(",
         ".radio_value(",
         ".checkbox(",
-        ".menu_button(",
         "egui::Checkbox",
     ]
     .iter()
     .any(|p| code.contains(p))
+}
+
+/// egui's own submenu entry: its arrow is a box in our fonts, so a submenu is
+/// `widgets::submenu`. No marker excuses it.
+fn is_bare_menu_button(line: &str) -> bool {
+    line.split("//")
+        .next()
+        .unwrap_or("")
+        .contains(".menu_button(")
 }
 
 /// Whether `lines[i]` is a stock widget with no marker on its line or the three above.
@@ -109,6 +117,31 @@ fn no_bare_button_in_the_daw_chrome() {
         bad.is_empty(),
         "a stock egui button, toggle, radio, checkbox or slider in the DAW chrome: use \
          widgets::pill_button / pill / pill_toggle / flat_field, or mark a menu entry with `{MARKER} <why>`:\n{}",
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn no_bare_menu_button_anywhere() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect(&root.join("src"), &mut files);
+    let mut bad = Vec::new();
+    for path in files {
+        if path.file_name().is_some_and(|n| n == "button_audit.rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        for (n, line) in crate::source_audit::production_lines(&source) {
+            if is_bare_menu_button(line) {
+                let rel = crate::source_audit::rel_slash(&path, &root);
+                bad.push(format!("{rel}:{n}: {}", line.trim()));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a bare `.menu_button(`: use widgets::submenu:\n{}",
         bad.join("\n")
     );
 }
@@ -192,6 +225,12 @@ fn the_audit_finds_a_bare_button_and_honours_the_marker() {
         assert!(is_stock_control(line), "{line}");
     }
     assert!(!is_stock_control("    // a ui.checkbox( in a comment"));
+    assert!(is_bare_menu_button(
+        "ui.menu_button(\"x\", |ui| {}); // not a pill: x"
+    ));
+    assert!(!is_bare_menu_button(
+        "    // a ui.menu_button( in a comment"
+    ));
     let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    ui.button(\"x\");\n}\nfn b() {}\n";
     assert_eq!(crate::source_audit::production_lines(source).len(), 2);
 }

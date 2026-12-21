@@ -23,7 +23,7 @@ fn clap_plugin(features: &[&str]) -> DragPayload {
     )))
 }
 
-/// The dragged plugin's kind with no catalogue or user choice: the scan's.
+/// The dragged plugin's kind with no catalogue row: the scan's.
 pub(super) fn kind_of_drag(payload: &DragPayload) -> Option<crate::HostedKind> {
     dragged_plugin_kind(&Default::default(), Some(payload))
 }
@@ -59,6 +59,31 @@ fn a_midi_effect_lights_only_an_instrument_row() {
             }
         }
     }
+}
+
+/// The catalogue's kind beats the scan's for a dragged plugin: a scanned instrument the
+/// catalogue files as a MIDI effect is dragged as one (it does not light a Group that takes
+/// no MIDI, as an instrument would).
+#[test]
+#[cfg(target_os = "linux")]
+fn a_dragged_plugin_the_catalogue_calls_a_midi_effect_is_one() {
+    let prefs = crate::plugin_prefs::PluginPrefs::from_catalog(
+        &crate::web_catalog::manifest::Catalog::embedded_with_midi_effect("surge-xt"),
+    );
+    let surge = DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
+        crate::clap_host::ClapPluginInfo {
+            plugin_id: "org.surge-synth-team.surge-xt".into(),
+            features: vec!["instrument".into()],
+            ..Default::default()
+        },
+    )));
+    assert_eq!(kind_of_drag(&surge), Some(crate::HostedKind::Instrument));
+    let kind = dragged_plugin_kind(&prefs, Some(&surge));
+    assert_eq!(kind, Some(crate::HostedKind::MidiEffect));
+    assert_eq!(
+        row_drop_target(TrackKind::Group, false, &surge, kind, false),
+        None
+    );
 }
 
 /// A slot carried out of the MIDI block lights only a row whose track has a MIDI block; one

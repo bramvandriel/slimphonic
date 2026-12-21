@@ -1959,7 +1959,7 @@ fn clicking_a_category_shows_its_plugins_and_a_plugin_joins_the_chain_of_its_kin
     });
 }
 
-/// A right-click on a menu row opens no Hide / Kind / Category menu; a hidden plugin is not
+/// A right-click on a menu row opens no Hide / Category menu; a hidden plugin is not
 /// listed.
 #[test]
 fn the_add_menu_has_no_row_menu_and_lists_no_hidden_plugin() {
@@ -1985,7 +1985,7 @@ fn the_add_menu_has_no_row_menu_and_lists_no_hidden_plugin() {
         frame(&mut app, &ctx, vec![button(false)]);
         let out = frame(&mut app, &ctx, Vec::new());
         let texts = all_texts(&out);
-        for entry in ["Hide", "Unhide", "Kind", "Category", "Uninstall"] {
+        for entry in ["Hide", "Unhide", "Category", "Uninstall"] {
             assert!(!texts.iter().any(|t| t == entry), "no {entry:?}: {texts:?}");
         }
         assert!(
