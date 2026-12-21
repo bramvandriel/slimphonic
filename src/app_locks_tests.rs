@@ -875,6 +875,11 @@ fn taking_over_one_half_of_a_track_its_holder_deleted_takes_the_other_half_too()
                 let holder = locks::holder(&piece.file(), me, &read_locks(&rig));
                 assert_eq!(holder, locks::Holder::Me, "{piece:?}");
             }
+            let said = app.status.text().unwrap_or_default();
+            assert!(
+                said.starts_with("You now hold 2 parts"),
+                "asked for one: {said}"
+            );
         }
     });
 }

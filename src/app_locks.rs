@@ -337,9 +337,9 @@ impl SlimphonicApp {
         if !self.store_locks(&dir, files, me, None) {
             return;
         }
-        let text = match holder.filter(|_| pieces.len() > 1) {
-            Some(who) => format!("You now hold {} parts that {who} held", pieces.len()),
-            None => format!("You now hold {}", self.piece_label(pieces[0])),
+        let text = match holder.filter(|_| taken.len() > 1) {
+            Some(who) => format!("You now hold {} parts that {who} held", taken.len()),
+            None => format!("You now hold {}", self.piece_label(taken[0])),
         };
         let (now, save) = (self.ui_time, &mut self.save);
         for p in &taken {
