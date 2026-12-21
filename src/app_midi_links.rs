@@ -1410,7 +1410,7 @@ mod automation_record_tests {
                 },
                 1.0,
             ),
-            &Default::default(),
+            None,
         );
         r.app.record_captured(
             note(
@@ -1420,7 +1420,7 @@ mod automation_record_tests {
                 },
                 2.0,
             ),
-            &Default::default(),
+            None,
         );
         move_at_beat(&mut r.app, 64, 1);
         let depth = r.app.undo.undo_stack.len();
