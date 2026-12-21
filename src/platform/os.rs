@@ -13,7 +13,7 @@
 
 use std::fmt;
 
-// The variants and `target_folder` have no caller until W2b/W2c (the per-target plugin folder).
+// A variant is constructed only by `CURRENT` on its own OS; the tables match on all three.
 #[allow(dead_code, clippy::enum_variant_names)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Os {
@@ -75,7 +75,6 @@ pub(crate) fn login_name() -> Option<String> {
     name.ok().filter(|name| !name.trim().is_empty())
 }
 
-#[allow(dead_code)]
 impl Os {
     /// The system this build runs on. Anything else (the BSDs) is untested and counts as Linux.
     #[cfg(target_os = "windows")]

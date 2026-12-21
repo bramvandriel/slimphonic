@@ -111,7 +111,6 @@ pub(crate) fn own_executable() -> std::io::Result<PathBuf> {
 /// process that is gone, or not ours, is ignored.
 // WINDOWS: `TerminateProcess` on the child's handle.
 #[cfg(target_os = "linux")]
-#[cfg_attr(not(test), allow(dead_code))] // the watchdog kills a hung host (sandbox unit U3a)
 pub(crate) fn kill(pid: u32) {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return;

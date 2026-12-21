@@ -172,6 +172,7 @@ impl LinkSession for FakeLink {
         self.with(|s| s.sync = on);
         Ok(())
     }
+    #[cfg(test)]
     fn num_peers(&self) -> usize {
         self.with(|s| s.peers)
     }

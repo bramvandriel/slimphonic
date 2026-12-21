@@ -1,4 +1,4 @@
-//! MIDI out: notes, controllers and program changes leave through a chosen
+//! MIDI out: notes, controllers and pitch bend leave through a chosen
 //! output port, named by its stable `DeviceId` (it survives a replug on
 //! another ALSA client number). The shape is the clock's: the audio
 //! callback pushes `(due_ns, NoteMessage)` into a fixed ring (`NoteOutQueue`,
@@ -31,11 +31,6 @@ pub(crate) enum NoteMessage {
         controller: u8,
         value: u8,
     },
-    #[cfg_attr(not(test), allow(dead_code))] // nothing sends a program change yet
-    ProgramChange {
-        channel: u8,
-        program: u8,
-    },
     /// 14-bit, 8192 is the centre.
     PitchBend {
         channel: u8,
@@ -66,9 +61,6 @@ impl OutMessage for NoteMessage {
                 [0xB0 | (channel & 0x0F), controller & 0x7F, value & 0x7F],
                 3,
             ),
-            Self::ProgramChange { channel, program } => {
-                ([0xC0 | (channel & 0x0F), program & 0x7F, 0], 2)
-            }
             Self::PitchBend { channel, value } => (
                 [
                     0xE0 | (channel & 0x0F),
@@ -215,16 +207,10 @@ mod tests {
     }
 
     #[test]
-    fn notes_cc_and_program_change_reach_a_fake_port_in_order() {
+    fn notes_and_cc_reach_a_fake_port_in_order() {
         let queue = NoteOutQueue::new();
         // Pushed out of due order.
-        queue.push(
-            3_000_000,
-            NoteMessage::ProgramChange {
-                channel: 2,
-                program: 5,
-            },
-        );
+        queue.push(3_000_000, note_on(62));
         queue.push(1_000_000, note_on(60));
         queue.push(
             2_000_000,
@@ -243,7 +229,7 @@ mod tests {
         assert_eq!(schedule.send_due(10_000_000, &mut sink), None);
         assert_eq!(
             sink.0,
-            vec![vec![0x92, 60, 100], vec![0xB2, 7, 90], vec![0xC2, 5]]
+            vec![vec![0x92, 60, 100], vec![0xB2, 7, 90], vec![0x92, 62, 100]]
         );
     }
 

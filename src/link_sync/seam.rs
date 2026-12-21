@@ -41,6 +41,7 @@ pub struct Stamp {
 pub struct LinkError(pub &'static str);
 
 /// What the stub's `Link::new` reports off Linux.
+#[cfg(any(test, not(target_os = "linux")))]
 pub const UNAVAILABLE: &str = "Ableton Link is not available in this build";
 
 /// One Link session. The GUI-side calls take `&self`; the two ticks take `&mut self` because
@@ -50,7 +51,8 @@ pub trait LinkSession: Send {
     fn enable(&self, on: bool) -> Result<(), LinkError>;
     /// Start Stop Sync, opt-in per peer (U11).
     fn set_start_stop_sync(&self, on: bool) -> Result<(), LinkError>;
-    /// Peers found, for the BPM field's tooltip and the join logic (U10).
+    /// Peers found; the app reads the count from the stamp, only tests ask the session.
+    #[cfg(test)]
     fn num_peers(&self) -> usize;
     /// The audio thread's one call per callback: tempo, align and start/stop requests in, the
     /// session's reading out (U9 and later).

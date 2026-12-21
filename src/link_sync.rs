@@ -68,6 +68,7 @@ impl LinkSession for Link {
         code(unsafe { ffi::slim_link_set_start_stop_sync(self.0.as_ptr(), on.into()) })
     }
 
+    #[cfg(test)]
     fn num_peers(&self) -> usize {
         // SAFETY: as `enable`.
         unsafe { ffi::slim_link_num_peers(self.0.as_ptr()) }.max(0) as usize
@@ -115,6 +116,7 @@ impl LinkSession for Link {
     fn set_start_stop_sync(&self, _on: bool) -> Result<(), LinkError> {
         unreachable!("no Link session exists off Linux")
     }
+    #[cfg(test)]
     fn num_peers(&self) -> usize {
         unreachable!("no Link session exists off Linux")
     }

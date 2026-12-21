@@ -146,7 +146,7 @@ impl Client {
 
     /// The quantum. Before the buffer-size callback has run after `activate` it can read 0 or
     /// only the request; do not trust it until then.
-    #[allow(dead_code)] // read by the live test; the stream open (J1b1) uses it
+    #[cfg(test)]
     pub fn buffer_size(&self) -> u32 {
         // SAFETY: as above.
         unsafe { (self.api.fns.get_buffer_size)(self.handle) }

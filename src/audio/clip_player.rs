@@ -213,7 +213,6 @@ pub(crate) fn render_clips(
     frames: usize,
 ) -> Vec<f32> {
     debug_assert_eq!(schedule.rate, rate);
-    debug_assert!(from_frame >= 0);
     let song = SongClock::new(map, f64::from(rate));
     let ramp_len = ((RAMP_SECS * f64::from(rate)).round() as i64).max(1);
     let from = from_frame.max(0);
