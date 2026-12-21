@@ -137,25 +137,36 @@ struct HeldNote {
     curves: [Vec<ExpressionPoint>; 3],
 }
 
-/// What a crafted file may cost: notes held at once per member channel (MPE gives a note its
-/// own channel) and points on one curve. Together they bound the work per event and the memory.
-const MAX_HELD_PER_CHANNEL: usize = 16;
+/// What a crafted file may cost per event: a curve is thinned in place when it reaches
+/// `MAX_POINTS_PER_CURVE`, and a channel holding more than `MAX_CURVED_PER_CHANNEL` notes (more
+/// than MPE gives one channel; our writer omits their curves too) gets no in-note points.
+const MAX_CURVED_PER_CHANNEL: usize = 16;
 const MAX_POINTS_PER_CURVE: usize = 16 * crate::midi_clip::MAX_EXPRESSION_POINTS;
 
-/// Adds a point to a curve being read: at the same offset it replaces the last one, an
-/// unchanged value adds nothing. False when the curve is full and the point was dropped.
-fn push_point(points: &mut Vec<ExpressionPoint>, offset_beats: f32, value: f32) -> bool {
-    let full = points.len() >= MAX_POINTS_PER_CURVE;
+/// Adds a point to the curve of `kind` being read: at the same offset it replaces the last
+/// one, an unchanged value adds nothing; a full curve is thinned and goes on.
+fn push_point(
+    points: &mut Vec<ExpressionPoint>,
+    kind: NoteExpressionKind,
+    offset_beats: f32,
+    value: f32,
+) {
     match points.last_mut() {
         Some(last) if last.offset_beats == offset_beats => last.value = value,
         Some(last) if last.value == value => {}
-        _ if full => return false,
         _ => points.push(ExpressionPoint {
             offset_beats,
             value,
         }),
     }
-    true
+    if points.len() >= MAX_POINTS_PER_CURVE {
+        let mut curve = NoteExpression {
+            kind,
+            points: std::mem::take(points),
+        };
+        curve.thin(kind.thin_tolerance());
+        *points = curve.points;
+    }
 }
 
 fn beat_to_ticks(beat: f32) -> u32 {
@@ -487,30 +498,52 @@ pub fn smf_bytes(notes: &[SmfNote], loop_beats: Option<(f32, f32)>) -> (Vec<u8>,
     (file, warning)
 }
 
-/// Sounding notes by (channel, key), oldest first: overlapping notes of one key (the piano roll
-/// allows them) each end at their own note-off, first in, first out.
-type HeldNotes = std::collections::HashMap<(u8, u8), std::collections::VecDeque<HeldNote>>;
+/// Sounding notes by channel and key, oldest first: overlapping notes of one key (the piano
+/// roll allows them) each end at their own note-off, first in, first out. A key with no note
+/// has no entry, so a channel's map holds only what sounds.
+#[derive(Default)]
+struct HeldNotes {
+    keys: [std::collections::HashMap<u8, std::collections::VecDeque<HeldNote>>; 16],
+    count: [usize; 16],
+}
 
-/// A bend (curve 0), pressure (1) or CC74 (2) value arriving on a member channel: a point on
-/// the curve of every note sounding on it, `tick - start` after its note-on. False when a
-/// full curve dropped a point.
-fn add_points(
-    active: &mut HeldNotes,
-    channel: u8,
-    tick: u32,
-    division: u32,
-    curve: usize,
-    value: f32,
-) -> bool {
-    let mut all_kept = true;
-    for key in 0..128u8 {
-        let held = active.get_mut(&(channel, key)).into_iter().flatten();
-        for held in held.filter(|h| h.start <= tick) {
-            let offset = (tick - held.start) as f32 / division as f32;
-            all_kept &= push_point(&mut held.curves[curve], offset, value);
+impl HeldNotes {
+    fn push(&mut self, channel: u8, key: u8, note: HeldNote) {
+        let c = usize::from(channel);
+        self.keys[c].entry(key).or_default().push_back(note);
+        self.count[c] += 1;
+    }
+
+    fn pop(&mut self, channel: u8, key: u8) -> Option<HeldNote> {
+        let c = usize::from(channel);
+        let queue = self.keys[c].get_mut(&key)?;
+        let note = queue.pop_front();
+        if queue.is_empty() {
+            self.keys[c].remove(&key);
+        }
+        self.count[c] -= usize::from(note.is_some());
+        note
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A bend (curve 0), pressure (1) or CC74 (2) value arriving on a member channel: a point
+    /// on the curve of every note sounding on it, `tick - start` after its note-on.
+    fn add_points(&mut self, channel: u8, tick: u32, division: u32, curve: usize, value: f32) {
+        let c = usize::from(channel);
+        if self.count[c] > MAX_CURVED_PER_CHANNEL {
+            return;
+        }
+        let kind = SMF_KINDS[curve];
+        for held in self.keys[c].values_mut().flatten() {
+            if held.start <= tick {
+                let offset = (tick - held.start) as f32 / division as f32;
+                push_point(&mut held.curves[curve], kind, offset, value);
+            }
         }
     }
-    all_kept
 }
 
 /// A bounds-checked read cursor over one track's own byte range — every
@@ -601,7 +634,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let mut loop_end_beat = None;
     let mut loop_start_beat = None;
     // Sounding notes by (channel, key).
-    let mut active = HeldNotes::new();
+    let mut active = HeldNotes::default();
     // MPE: the member channels of the lower zone once its configuration message is read,
     // each channel's selected RPN, pitch-bend range, bend and pressure.
     let mut mpe_members = 0u8;
@@ -611,7 +644,6 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let mut pressure = [0.0f32; 16];
     let mut brightness = [neutral_brightness; 16];
     let mut tunings_clamped = false;
-    let mut expression_dropped = false;
 
     for track_index in 0..ntrks.max(1) {
         if pos + 8 > data.len() || &data[pos..pos + 4] != b"MTrk" {
@@ -761,8 +793,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                             let value = crate::midi_clip::brightness_from_cc74(vel);
                             brightness[c] = value;
                             if member {
-                                expression_dropped |=
-                                    !add_points(&mut active, channel, tick, division, 2, value);
+                                active.add_points(channel, tick, division, 2, value);
                             }
                         }
                         _ => {}
@@ -779,27 +810,15 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                         let tuning = semitones.clamp(-MPE_WIDE_BEND_RANGE, MPE_WIDE_BEND_RANGE);
                         // To the cent: a 14-bit bend gives back what was written.
                         let tuning = (tuning * 100.0).round() / 100.0;
-                        expression_dropped |=
-                            !add_points(&mut active, channel, tick, division, 0, tuning);
+                        active.add_points(channel, tick, division, 0, tuning);
                     }
                 } else if hi == 0xD0 {
                     let value = f32::from(note.min(127)) / 127.0;
                     pressure[usize::from(channel)] = value;
                     if member {
-                        expression_dropped |=
-                            !add_points(&mut active, channel, tick, division, 1, value);
+                        active.add_points(channel, tick, division, 1, value);
                     }
                 } else if hi == 0x90 && vel > 0 {
-                    let held_on_channel = |active: &HeldNotes| -> usize {
-                        (0..128u8)
-                            .filter_map(|key| active.get(&(channel, key)))
-                            .map(|queue| queue.len())
-                            .sum()
-                    };
-                    if member && held_on_channel(&active) >= MAX_HELD_PER_CHANNEL {
-                        expression_dropped = true;
-                        continue 'events;
-                    }
                     let starts = if member {
                         let c = usize::from(channel);
                         let semitones = (f32::from(bend[c]) - 8192.0) / 8192.0 * bend_range[c];
@@ -817,14 +836,12 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                             value,
                         }]
                     };
-                    active
-                        .entry((channel, note))
-                        .or_default()
-                        .push_back(HeldNote {
-                            start: tick,
-                            velocity: vel,
-                            curves: starts.map(start_point),
-                        });
+                    let held = HeldNote {
+                        start: tick,
+                        velocity: vel,
+                        curves: starts.map(start_point),
+                    };
+                    active.push(channel, note, held);
                 } else if hi == 0x80 || hi == 0x90 {
                     // Note-on velocity 0 is a note-off with no velocity of its own.
                     let release_velocity = if hi == 0x80 {
@@ -832,8 +849,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                     } else {
                         crate::midi_clip::DEFAULT_RELEASE_VELOCITY
                     };
-                    let held = active.get_mut(&(channel, note)).and_then(|q| q.pop_front());
-                    if let Some(held) = held {
+                    if let Some(held) = active.pop(channel, note) {
                         let mut expressions = Vec::new();
                         for (kind, points) in SMF_KINDS.into_iter().zip(held.curves) {
                             if points.iter().all(|p| p.value == kind.default_value()) {
@@ -871,12 +887,6 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
         warnings.push(format!(
             "pitch bends beyond ±{MPE_WIDE_BEND_RANGE} semitones were clamped to it"
         ));
-    }
-    if expression_dropped {
-        warnings.push(
-            "notes or expression points beyond what an MPE channel can hold were dropped"
-                .to_string(),
-        );
     }
     Ok((
         SmfContents {
@@ -1668,27 +1678,55 @@ mod tests {
     }
 
     #[test]
-    fn a_crafted_file_holds_a_bounded_number_of_notes_and_points() {
-        let mut events = vec![0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 6, 0x00, 0xB0, 6, 15];
-        for key in 0..100u8 {
-            events.extend_from_slice(&[0x00, 0x91, key, 100]);
+    fn a_song_with_forty_notes_ending_together_loses_none_of_them() {
+        use NoteExpressionKind as K;
+        let notes: Vec<SmfNote> = (0..40).map(|i| tuned(40 + i, 0.0, 1.0, 0.0, 0.5)).collect();
+        let (back, _) = round_trip("forty", &notes);
+        assert_eq!(back.len(), 40);
+        assert!(back
+            .iter()
+            .all(|n| approx(kind_curve(n, K::Pressure)[0].1, 0.5)));
+    }
+
+    fn held_note(start: u32) -> HeldNote {
+        let point = vec![ExpressionPoint {
+            offset_beats: 0.0,
+            value: 0.0,
+        }];
+        HeldNote {
+            start,
+            velocity: 100,
+            curves: [point.clone(), point.clone(), point],
         }
-        for i in 0..20_000u32 {
-            let value = 1000 + i % 15000;
-            events.extend_from_slice(&[0x01, 0xE1, (value & 0x7F) as u8, (value >> 7) as u8]);
+    }
+
+    #[test]
+    fn notes_sharing_a_channel_get_no_points_however_many_events_arrive() {
+        let mut held = HeldNotes::default();
+        for key in 0..100 {
+            held.push(1, key, held_note(0));
         }
-        for key in 0..100u8 {
-            events.extend_from_slice(&[0x01, 0x81, key, 64]);
+        for i in 1..=20_000u32 {
+            held.add_points(1, i, 480, 0, i as f32);
         }
-        let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
-        let (contents, warnings) = read_smf(&path).unwrap();
-        std::fs::remove_file(&path).ok();
-        assert_eq!(contents.notes.len(), MAX_HELD_PER_CHANNEL);
-        let warnings = warnings.into_list();
-        assert!(
-            warnings.iter().any(|w| w.contains("were dropped")),
-            "{warnings:?}"
-        );
+        let longest = held.keys[1]
+            .values()
+            .flatten()
+            .map(|n| n.curves[0].len())
+            .max();
+        assert_eq!(longest, Some(1));
+    }
+
+    #[test]
+    fn a_curve_past_its_point_cap_is_thinned_and_keeps_its_last_value() {
+        let mut held = HeldNotes::default();
+        held.push(1, 60, held_note(0));
+        for i in 1..=20_000u32 {
+            held.add_points(1, i, 480, 0, i as f32);
+        }
+        let curve = &held.pop(1, 60).unwrap().curves[0];
+        assert!(curve.len() <= MAX_POINTS_PER_CURVE);
+        assert_eq!(curve.last().map(|p| p.value), Some(20_000.0));
     }
 
     #[test]
