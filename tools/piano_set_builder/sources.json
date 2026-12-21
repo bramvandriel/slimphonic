@@ -257,7 +257,7 @@
     "id": "bassoon",
     "kind": "sustained",
     "set_kind": "wind",
-    "dir": "susBassoon",
+    "dir": "Bassoon/sus",
     "name": "Bassoon, sustained",
     "version": "VSCO-2-CE",
     "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
