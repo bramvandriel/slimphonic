@@ -3,7 +3,8 @@
 //! grid with the shared zoom/scroll machinery, a fixed `0..100%` grid of
 //! the target knob's travel in place of piano keys (never the target's
 //! own values: the curve is where the knob is turned to, whatever the
-//! knob's taper). Double-click the curve itself to add a point there, a point to type its
+//! knob's taper). Double-click the curve itself to add a point there, past the last point to
+//! add a new last one (the clip grows to it), a point to type its
 //! value; drag a point to move it (clamped between its neighbors; the
 //! first point only moves in value); right-click an interior point
 //! to delete it; drag on the curve (not on a point) to bend that
@@ -327,10 +328,11 @@ fn draw_automation_clip_editor(
             &mut clip.grid_division,
             snap_enabled,
         );
-        if let Some((points, mode)) =
-            undo_redo_controls(ui, &mut clip.history, || (clip.points.clone(), clip.mode))
-        {
+        if let Some((points, mode, length)) = undo_redo_controls(ui, &mut clip.history, || {
+            (clip.points.clone(), clip.mode, clip.length_beats)
+        }) {
             clip.points = points;
+            clip.length_beats = length;
             // A mode the clip's placement no longer offers (it was placed on a lane that
             // refuses it since) stays as it is; the points still come back.
             if offers.modes.contains(&mode) {
@@ -548,7 +550,7 @@ fn handle_point_and_curve_interaction(
         new_point_id: clip.next_point_id,
         value_axis: EditorProfile::of(clip.domain, clip.mode).axis(),
     };
-    let (history, mode) = (&mut clip.history, clip.mode);
+    let (history, mode, length) = (&mut clip.history, clip.mode, clip.length_beats);
     let result = edit_curve_points(
         ui,
         id,
@@ -556,7 +558,7 @@ fn handle_point_and_curve_interaction(
         &mut clip.points,
         &mapping,
         &rules,
-        &mut |before| history.push((before.to_vec(), mode)),
+        &mut |before| history.push((before.to_vec(), mode, length)),
     );
     if matches!(result.edit, Some(CurveEdit::Inserted { .. })) {
         clip.next_point_id += 1;
@@ -707,9 +709,10 @@ fn edit_curve_points_with(
         // too; `press_origin()` is already `None` there). Only the segment
         // memory is this function's own to clear.
         ui.memory_mut(|m| m.data.remove::<u64>(id.with("grabbed_segment")));
-        // Double-click *on the line itself* adds a point there; one on an
-        // existing point opens its value entry (no point is ever added on
-        // top of one); anywhere else empty does nothing. Both clicks must
+        // Double-click *on the line itself* adds a point there, one past a free
+        // last point adds the new last point; one on an existing point opens
+        // its value entry (no point is ever added on top of one); anywhere
+        // else empty does nothing. Both clicks must
         // land on the same point or grid cell (`curve_click_target`).
         let click = response
             .interact_pointer_pos()
@@ -2083,9 +2086,12 @@ mod tests {
                 "{domain:?}"
             );
             assert_eq!(clip.length_beats, dragged.length_beats, "{domain:?}");
-            let (before, _) = clip.history.undo((clip.points.clone(), clip.mode)).unwrap();
-            assert_eq!(before.len(), 2, "{domain:?}");
+            let now = (clip.points.clone(), clip.mode, clip.length_beats);
+            let (before, _, length) = clip.history.undo(now.clone()).unwrap();
+            assert_eq!((before.len(), length), (2, 8.0), "{domain:?}");
             assert!(!clip.history.can_undo(), "{domain:?}: one undo step");
+            let redone = clip.history.redo((before, clip.mode, length)).unwrap();
+            assert_eq!((redone.0.len(), redone.2), (3, 12.0), "{domain:?}");
         }
     }
 

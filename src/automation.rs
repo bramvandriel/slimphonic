@@ -216,8 +216,9 @@ pub(crate) struct AutomationLibraryClip {
     /// `MidiClip::grid_division`/`grid_seeded`.
     pub grid_division: u32,
     pub grid_seeded: bool,
-    /// The editor's own undo/redo over the point list and the mode.
-    pub history: crate::edit_history::EditHistory<(Vec<AutomationPoint>, ClipMode)>,
+    /// The editor's own undo/redo over the point list, the mode and the length (the last
+    /// point is the clip's end, so an edit of it changes the length too).
+    pub history: crate::edit_history::EditHistory<(Vec<AutomationPoint>, ClipMode, f32)>,
     /// A clip just made by double-clicking an Automation track's lane, as
     /// it was made: closing its first editor with the curve and name still
     /// like this discards it, as an empty new MIDI clip is
@@ -351,7 +352,9 @@ impl AutomationLibraryClip {
     pub fn push_history(&mut self) {
         match &self.generator {
             Some(generator) => self.generator_history.push((generator.clone(), self.mode)),
-            None => self.history.push((self.points.clone(), self.mode)),
+            None => self
+                .history
+                .push((self.points.clone(), self.mode, self.length_beats)),
         }
     }
 

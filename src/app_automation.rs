@@ -1042,7 +1042,7 @@ impl SlimphonicApp {
                 let before = clip.points.clone();
                 let deleted = automation_ui::delete_point(&mut clip.points, point_id);
                 if deleted {
-                    clip.history.push((before, clip.mode));
+                    clip.history.push((before, clip.mode, clip.length_beats));
                 }
                 deleted
             }

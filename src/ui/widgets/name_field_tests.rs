@@ -409,7 +409,7 @@ fn ctrl_z_in_the_name_field_leaves_the_piano_rolls_and_the_automation_editors_ed
                     .iter_mut()
                     .find(|c| c.id == id)
                     .unwrap();
-                clip.history.push((clip.points.clone(), clip.mode));
+                clip.push_history();
                 let point = clip.points[0];
                 clip.points.insert(1, point);
             }
