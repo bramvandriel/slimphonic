@@ -984,3 +984,83 @@ fn a_number_typed_into_a_continuous_parameter_without_a_unit_is_read() {
     assert_eq!(typed_into_the_delay("Time L", "250 ms"), Some(250.0));
     assert_eq!(typed_into_the_delay("Time L", "loud"), None);
 }
+
+/// The head rows and the parameters are one scroll area; an instrument's keyboard stays put.
+#[test]
+fn the_whole_generic_tab_scrolls_as_one_above_a_fixed_keyboard() {
+    let names: Vec<String> = (0..40).map(|i| format!("Q{i}")).collect();
+    let controls = named(&names);
+    let track = crate::audio::TrackHandle::new(1);
+    let ctx = crate::fonts::context();
+    let facts = PluginFacts::default();
+    // One frame with the pointer over the area and `wheel` points scrolled: the text
+    // positions drawn, and the bottom of everything drawn (the keyboard's).
+    let frame = |wheel: f32| {
+        let mut held = false;
+        let mut bottom = 0.0;
+        let mut events = vec![egui::Event::PointerMoved(egui::pos2(200.0, 100.0))];
+        if wheel != 0.0 {
+            events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, wheel),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(460.0, 300.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                draw_generic_panel(
+                    ui,
+                    &controls,
+                    None,
+                    &facts,
+                    Some((&track, &mut held)),
+                    Some(true),
+                    None,
+                    false,
+                    None,
+                );
+                bottom = ui.min_rect().bottom();
+            });
+        });
+        let texts: Vec<(String, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos.y)),
+                _ => None,
+            })
+            .collect();
+        (texts, bottom)
+    };
+    let y_of =
+        |texts: &[(String, f32)], name: &str| texts.iter().find(|t| t.0 == name).map(|t| t.1);
+    frame(0.0);
+    let (before, bottom_before) = frame(0.0);
+    let reload = y_of(&before, "Reload plugin").expect("the head is drawn");
+    let mut after = Vec::new();
+    let mut bottom_after = 0.0;
+    for _ in 0..12 {
+        (after, bottom_after) = frame(-400.0);
+    }
+    assert!(
+        y_of(&after, "Reload plugin").is_none_or(|y| y < reload - 20.0),
+        "the head rows scroll with the list"
+    );
+    assert!(
+        y_of(&after, "Q39").is_some(),
+        "the last parameter comes into view"
+    );
+    assert_eq!(
+        bottom_before, bottom_after,
+        "the keyboard stays at the foot"
+    );
+}

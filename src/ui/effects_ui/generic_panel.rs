@@ -698,64 +698,62 @@ pub(super) fn draw_generic_panel(
 ) -> DrawnRows {
     ui.scope(|ui| {
         ui.visuals_mut().override_text_color = Some(theme::plain_text_color());
-        // `horizontal`, not `horizontal_centered`: the latter claims the whole remaining
-        // height for this one row and left nothing for the list (seen live: an empty
-        // Generic tab).
-        ui.horizontal(|ui| {
-            draw_facts_line(ui, facts);
-        });
         let mut head = GenericHeadActions::default();
         let keyboard = test_note.is_some();
-        ui.horizontal(|ui| {
-            if super::super::widgets::pill_button(ui, "Reload plugin")
-                .on_hover_text(texts::text("plugin.reload"))
-                .clicked()
-            {
-                head.reload = true;
-            }
-            if facts.loads_files {
-                head.preset_file = load_preset_file_pill(ui);
-            }
-            if let Some((track, held)) = test_note {
-                test_note_button(ui, track, held);
-            }
-        });
-        if let Some(extra_head) = extra_head {
-            ui.horizontal(|ui| extra_head(ui));
-        }
-        if let Some(mut checked) = may_sleep {
-            if super::super::widgets::checkbox_ui(
-                ui,
-                &mut checked,
-                "May be put to sleep when silent",
-            )
-            .on_hover_text(texts::text("plugin.sleep_when_silent"))
-            .changed()
-            {
-                head.may_sleep = Some(checked);
-            }
-        }
-        if let Some(one_core) = facts.one_core {
-            head.keep_on_one_core = keep_on_one_core_row(ui, one_core);
-        }
-        if let Some(running) = facts.sandboxed {
-            head.crash_protection = crash_protection_row(ui, running);
-        }
-        ui.separator();
-        // An instrument's keyboard pane sits fixed at the foot: the list takes the height
-        // left above it.
+        // One scroll area holds the head rows and the list; an instrument's keyboard pane sits
+        // fixed at the foot, so the area takes the height left above it. Not shrunk sideways:
+        // the bar stays at the panel's right edge when every module is collapsed.
         let keyboard_reserve = KEYBOARD_PANE_HEIGHT + 2.0 * ui.spacing().item_spacing.y;
-        let mut list_area = egui::ScrollArea::vertical();
-        list_area = if keyboard {
-            list_area
-                .max_height((ui.available_height() - keyboard_reserve).max(MIN_LIST_HEIGHT))
+        let mut area = egui::ScrollArea::vertical();
+        area = if keyboard {
+            area.max_height((ui.available_height() - keyboard_reserve).max(MIN_LIST_HEIGHT))
                 .auto_shrink([false, false])
         } else {
-            // Not shrunk sideways: the bar stays at the panel's right edge when every
-            // module is collapsed.
-            list_area.auto_shrink([false, true])
+            area.auto_shrink([false, true])
         };
-        let list = list_area.show(ui, |ui| {
+        let list = area.show(ui, |ui| {
+            // `horizontal`, not `horizontal_centered`: the latter claims the whole remaining
+            // height for this one row and left nothing for the list (seen live: an empty
+            // Generic tab).
+            ui.horizontal(|ui| {
+                draw_facts_line(ui, facts);
+            });
+            ui.horizontal(|ui| {
+                if super::super::widgets::pill_button(ui, "Reload plugin")
+                    .on_hover_text(texts::text("plugin.reload"))
+                    .clicked()
+                {
+                    head.reload = true;
+                }
+                if facts.loads_files {
+                    head.preset_file = load_preset_file_pill(ui);
+                }
+                if let Some((track, held)) = test_note {
+                    test_note_button(ui, track, held);
+                }
+            });
+            if let Some(extra_head) = extra_head {
+                ui.horizontal(|ui| extra_head(ui));
+            }
+            if let Some(mut checked) = may_sleep {
+                if super::super::widgets::checkbox_ui(
+                    ui,
+                    &mut checked,
+                    "May be put to sleep when silent",
+                )
+                .on_hover_text(texts::text("plugin.sleep_when_silent"))
+                .changed()
+                {
+                    head.may_sleep = Some(checked);
+                }
+            }
+            if let Some(one_core) = facts.one_core {
+                head.keep_on_one_core = keep_on_one_core_row(ui, one_core);
+            }
+            if let Some(running) = facts.sandboxed {
+                head.crash_protection = crash_protection_row(ui, running);
+            }
+            ui.separator();
             generic_control_list(
                 ui,
                 controls,
