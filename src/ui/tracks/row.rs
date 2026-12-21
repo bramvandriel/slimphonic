@@ -322,7 +322,7 @@ pub(super) fn draw_collapsed_lane(
     let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     let has_lane = !track.kind.is_bus_like() || row.midi_lanes.contains(&track.id);
     if has_lane {
-        draw_lane_contents(ui, 0, track, lane_rect, (None, None), row);
+        draw_lane_contents(ui, 0, track, lane_rect, None, row);
     }
     lane_rect
 }
@@ -586,7 +586,7 @@ pub(super) fn draw_track_lane(
         {
             row.actions.frozen_refused = Some(i);
         }
-        draw_lane_contents(ui, i, track, lane_rect, (None, None), row);
+        draw_lane_contents(ui, i, track, lane_rect, None, row);
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
         return lane_rect;
     }
@@ -594,9 +594,9 @@ pub(super) fn draw_track_lane(
     // Under Listen only the secondary button acts: the primary gestures below are skipped, a
     // press is reported instead (`lane_listen`).
     let edits = row.tool.edits();
-    if edits {
-        lane_hover_cursor(ui, track, lane_rect, &lane_response, &ids, row);
-    }
+    let hovered_edge = edits
+        .then(|| lane_hover_cursor(ui, track, lane_rect, &lane_response, &ids, row))
+        .flatten();
     let automation_click = (track.lane_clip_kind() == ClipKind::Automation)
         .then(|| automation_lane(ui, i, track, lane_rect, &lane_response, row));
     lane_clicks(
@@ -613,21 +613,10 @@ pub(super) fn draw_track_lane(
         lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
         lane_drag_continue(ui, i, track, lane_rect, &lane_response, &ids, row);
     }
-    let gain_active = ui
-        .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
-        .flatten()
-        .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary));
-    let stretch_active = ui
-        .memory(|m| {
-            m.data
-                .get_temp::<Option<super::stretch_grips::StretchDrag>>(ids.stretch_drag)
-        })
-        .flatten()
-        .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary))
-        .map(|d| (d.instance_id, d.side));
-    draw_lane_contents(ui, i, track, lane_rect, (gain_active, stretch_active), row);
+    let active = super::lane_gestures::dragged_handle(ui, &ids, &lane_response);
+    draw_lane_contents(ui, i, track, lane_rect, active, row);
     if edits {
-        super::lane_gestures::paint_lit_edge(ui, track, lane_rect, &lane_response, row);
+        paint_lit_edge(ui, track, lane_rect, &lane_response, hovered_edge, row);
         super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
     } else {
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
@@ -711,7 +700,7 @@ fn draw_lane_contents(
     i: usize,
     track: &Track,
     lane_rect: egui::Rect,
-    (gain_active, stretch_active): (Option<u64>, Option<(u64, super::stretch_grips::GripSide)>),
+    active: Option<InstanceHit>,
     row: &mut RowCtx<'_>,
 ) {
     // Hide a dragged instance in its old spot; the landing
@@ -816,19 +805,26 @@ fn draw_lane_contents(
         .filter(|h| !resolved_clips.iter().any(|r| r.id == h.id))
         .cloned()
         .collect();
+    // A dragged gain or grip keeps its clip's handles, though the pointer left it.
+    let dragged_clip = active.as_ref().and_then(|h| {
+        let (gain, grip) = (fade_handles::hit_gain(h), fade_handles::hit_stretch(h));
+        gain.or(grip.map(|(id, _)| id))
+    });
+    let handle_clips: Vec<_> = (selected_here.iter().copied())
+        .chain(dragged_clip.map(|id| (ClipKind::Sample, id)))
+        .collect();
     let mut fade_handles = FadeHandles::build(
         row.view,
         lane_rect,
         &handled,
-        &selected_here,
+        &handle_clips,
         row.pointer_pos,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
             && !track.is_frozen()
             && !row.lane_held(track.id),
         !on_row,
     );
-    fade_handles.gain_active = gain_active;
-    fade_handles.stretch_active = stretch_active;
+    fade_handles.active = active;
     // A running Groovebox Play silences the placed clips of every lane whose whole MIDI
     // destination it has taken over (`pattern_silences_lane`).
     let pattern_wins = row.pattern_silenced.contains(&track.id);

@@ -716,17 +716,11 @@ fn draw_sample_pass(
         return;
     }
     // The handles go over the curves.
-    let dragged_grip = fade_handles.stretch_active.map(|(id, side)| match side {
-        super::stretch_grips::GripSide::Left => InstanceHit::StretchLeft(id),
-        super::stretch_grips::GripSide::Right => InstanceHit::StretchRight(id),
-    });
-    let hovered = dragged_grip.or_else(|| pointer_pos.and_then(|p| fade_handles.hit(p)));
+    let dragged = fade_handles.active;
+    let hovered = dragged.or_else(|| pointer_pos.and_then(|p| fade_handles.hit(p)));
     for handles in &fade_handles.clips {
-        handles.paint(
-            painter,
-            hovered.as_ref(),
-            fade_handles.gain_active == Some(handles.id),
-        );
+        let gain_dragged = dragged.as_ref().and_then(super::fade_handles::hit_gain);
+        handles.paint(painter, hovered.as_ref(), gain_dragged == Some(handles.id));
     }
 }
 

@@ -411,14 +411,15 @@ pub(super) fn select_placements(
     }
 }
 
-/// A primary drag from `start` to `end` with `mods` held throughout.
+/// A primary drag from `start` to `end` with `mods` held throughout; returns the shapes the
+/// last frame before the release painted.
 pub(super) fn drag_with(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     start: egui::Pos2,
     end: egui::Pos2,
     mods: egui::Modifiers,
-) {
+) -> Vec<egui::Shape> {
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -436,9 +437,10 @@ pub(super) fn drag_with(
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| {
             app.draw_central_panel(ui);
         });
+        flat_shapes(&output.shapes)
     };
     let t0 = ctx.input(|i| i.time) + 1.0;
     run(
@@ -446,9 +448,10 @@ pub(super) fn drag_with(
         t0,
         vec![egui::Event::PointerMoved(start), button(start, true)],
     );
+    let mut moving = Vec::new();
     for step in 1..=20 {
         let pos = start + (end - start) * (step as f32 / 20.0);
-        run(
+        moving = run(
             app,
             t0 + step as f64 * 0.05,
             vec![egui::Event::PointerMoved(pos)],
@@ -456,6 +459,7 @@ pub(super) fn drag_with(
     }
     run(app, t0 + 1.1, vec![button(end, false)]);
     run(app, t0 + 1.2, Vec::new());
+    moving
 }
 
 /// A point on row `row`'s lane at `beat`.

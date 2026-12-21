@@ -286,7 +286,7 @@ pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneA
 
 /// What part of an instance the pointer landed on — decides whether a
 /// drag moves the whole instance or trims one of its edges.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum InstanceHit {
     Body(u64),
     LeftEdge(u64),

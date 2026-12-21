@@ -137,6 +137,7 @@ pub(crate) fn draw_sections_lane(ui: &mut egui::Ui, v: &SectionsView<'_>) -> Vec
         }
     }
     let mut preview = None;
+    let mut lit_edge = None;
     let held = response.dragged_by(egui::PointerButton::Primary);
     let released = response.drag_stopped_by(egui::PointerButton::Primary);
     if held || released {
@@ -203,17 +204,21 @@ pub(crate) fn draw_sections_lane(ui: &mut egui::Ui, v: &SectionsView<'_>) -> Vec
             out.push(SectionAction::Remove(id));
         }
     } else if let Some(pos) = response.hover_pos() {
-        if matches!(
-            hit_test_edges(
-                v.sections,
-                |s| s.placement.effective_length(0.0),
-                v.view,
-                v.lane,
-                pos
-            ),
-            Some(InstanceHit::LeftEdge(_) | InstanceHit::RightEdge(_))
+        let edge = match hit_test_edges(
+            v.sections,
+            |s| s.placement.effective_length(0.0),
+            v.view,
+            v.lane,
+            pos,
         ) {
+            Some(InstanceHit::LeftEdge(id)) => Some((id, true)),
+            Some(InstanceHit::RightEdge(id)) => Some((id, false)),
+            _ => None,
+        };
+        if let Some((id, left)) = edge {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            let section = v.sections.iter().find(|s| s.id == id);
+            lit_edge = section.map(|s| (v.bar(&s.placement), left));
         }
     }
 
@@ -226,6 +231,9 @@ pub(crate) fn draw_sections_lane(ui: &mut egui::Ui, v: &SectionsView<'_>) -> Vec
     }
 
     paint_sections(ui, v, preview);
+    if let Some((bar, left)) = lit_edge {
+        crate::ui::widgets::paint_crop_edge(&ui.painter().with_clip_rect(v.lane), bar, left);
+    }
     out
 }
 
