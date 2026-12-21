@@ -1,6 +1,6 @@
 //! The Manage plugins dialog, opened from the Instruments and Effects tabs: every plugin the
-//! scan found and every catalogue entry as a tree on the left (Instruments, Effects, Both,
-//! each split by who installed it), the selected one's details on the right. A catalogue
+//! scan found and every catalogue entry as a tree on the left (Instruments, Effects, MIDI
+//! effects, each split by who installed it), the selected one's details on the right. A catalogue
 //! entry shows the inspector's own content and buttons (`web_inspector`), acting through
 //! the Manage plugins dialog's `apply` like the row menu does; a plugin the catalogue does not list shows
 //! what the scan knows of it. Slimphonic's bundled plugins are not listed: there is nothing
@@ -107,23 +107,16 @@ pub(super) enum Kind {
     Instruments,
     Effects,
     MidiEffects,
-    Both,
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [
-        Kind::Instruments,
-        Kind::Effects,
-        Kind::MidiEffects,
-        Kind::Both,
-    ];
+    const ALL: [Kind; 3] = [Kind::Instruments, Kind::Effects, Kind::MidiEffects];
 
     fn label(self) -> &'static str {
         match self {
             Kind::Instruments => "Instruments",
             Kind::Effects => "Effects",
             Kind::MidiEffects => "MIDI effects",
-            Kind::Both => "Both",
         }
     }
 
@@ -182,13 +175,13 @@ pub(super) fn entry_place(status: &EntryStatus, recorded: bool) -> Place {
     }
 }
 
-/// The tree's branch for an entry's kind.
-fn entry_kind(kind: PluginKind) -> Kind {
+/// The tree's branches for an entry's kind: a bundle of both is listed under each.
+fn entry_kinds(kind: PluginKind) -> &'static [Kind] {
     match kind {
-        PluginKind::Instrument => Kind::Instruments,
-        PluginKind::Effect => Kind::Effects,
-        PluginKind::Both => Kind::Both,
-        PluginKind::MidiEffect => Kind::MidiEffects,
+        PluginKind::Instrument => &[Kind::Instruments],
+        PluginKind::Effect => &[Kind::Effects],
+        PluginKind::Both => &[Kind::Instruments, Kind::Effects],
+        PluginKind::MidiEffect => &[Kind::MidiEffects],
     }
 }
 
@@ -199,17 +192,18 @@ pub(super) fn tree_items(catalog: &WebCatalog, plugins: &[AnyPluginInfo]) -> Vec
         .catalog
         .plugins
         .iter()
-        .map(|entry| {
+        .flat_map(|entry| {
             let status = row_status(catalog, &entry.catalog_id);
-            TreeItem {
+            let row = move |&kind: &Kind| TreeItem {
                 item: ManagedItem::Entry(entry.catalog_id.clone()),
                 name: entry.name.clone(),
                 note: state_label(&status).0,
                 vendor: entry.vendor.clone(),
-                kind: entry_kind(entry.kind),
+                kind,
                 place: entry_place(&status, catalog.is_recorded(&entry.catalog_id)),
                 pick: entry.score.editors_pick,
-            }
+            };
+            entry_kinds(entry.kind).iter().map(row)
         })
         .collect();
     let mut seen = std::collections::HashSet::new();

@@ -134,15 +134,34 @@ fn each_entry_and_plugin_sits_under_its_kind_and_who_installed_it() {
         let items = tree_items(&f.app.web_catalog, &f.app.available_plugins);
         let managed = find(&items, &ManagedItem::Entry(f.managed.catalog_id.clone()));
         assert_eq!(managed.place, Place::Managed);
-        assert_eq!(managed.kind, entry_kind(f.managed.kind));
+        assert_eq!(managed.kind, entry_kinds(f.managed.kind)[0]);
         let system = find(&items, &ManagedItem::Entry(f.system.catalog_id.clone()));
         assert_eq!(system.place, Place::System);
         // Every other entry is not installed.
         let not_installed = items
             .iter()
-            .filter(|i| matches!(i.item, ManagedItem::Entry(_)))
             .filter(|i| i.place == Place::NotInstalled)
-            .count();
+            .filter_map(|i| match &i.item {
+                ManagedItem::Entry(id) => Some(id),
+                ManagedItem::Scanned(_) => None,
+            })
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        // An entry of both kinds is one row under Instruments and one under Effects.
+        for entry in &f.app.web_catalog.catalog.plugins {
+            let item = ManagedItem::Entry(entry.catalog_id.clone());
+            let kinds: Vec<Kind> = items
+                .iter()
+                .filter(|i| i.item == item)
+                .map(|i| i.kind)
+                .collect();
+            match entry.kind {
+                PluginKind::Both => {
+                    assert_eq!(kinds, [Kind::Instruments, Kind::Effects], "{}", entry.name)
+                }
+                _ => assert_eq!(kinds.len(), 1, "{}", entry.name),
+            }
+        }
         let link_only_installed = 0;
         assert_eq!(
             not_installed + 2 + link_only_installed,

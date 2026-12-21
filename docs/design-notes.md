@@ -2178,7 +2178,8 @@ Added the same evening: a `manual-link` entry
   Clips tabs tidied (broom on the Project heading, a Libraries heading); the Instruments and
   Effects tabs became one tree each (Native, Discovered, From web with Editor's picks / All
   other, Hidden), the From web rows drawn by the old Web tab's row code; both tabs end in a
-  "Manage plugins" button opening `ui/plugin_manager.rs` (Instruments / Effects / Both, each
+  "Manage plugins" button opening `ui/plugin_manager.rs` (Instruments / Effects, a both-kinds
+  entry listed in the two, each
   System-installed / Slimphonic-managed / Not yet installed, details and actions on the
   right). The Web tab was then removed and the Insts tab renamed Instruments (the Browser's
   minimum width 227 to 237 pt for it); a missing plugin's Install opens the dialog on its
