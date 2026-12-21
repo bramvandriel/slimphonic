@@ -33,9 +33,6 @@ impl CalloutKind {
     }
 }
 
-/// The gap between the mark and its popup.
-const POPUP_GAP: f32 = 4.0;
-
 /// The mark's own size: a pill's height, so it sits level with the bar's pills.
 pub(crate) fn callout_size(ui: &egui::Ui, kind: CalloutKind) -> egui::Vec2 {
     let font = egui::TextStyle::Body.resolve(ui.style());

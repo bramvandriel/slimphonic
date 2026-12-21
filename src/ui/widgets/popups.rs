@@ -16,6 +16,11 @@ use super::*;
 pub(crate) const DIALOG_ORDER: egui::Order = egui::Order::Foreground;
 pub(crate) const CABLE_ORDER: egui::Order = egui::Order::Middle;
 
+/// The one gap between whatever opens a popup (a button, a dropdown, the pointer of a
+/// right-click) and the popup, in points; it holds when the popup flips above. Every popup
+/// opens through this file, a test keeps `Popup::menu` and its kin out of the rest.
+pub(crate) const POPUP_GAP: f32 = 2.0;
+
 /// A pick-one-item popup below `anchor`, in the look of an egui menu:
 /// flat, full-width items with a hover highlight and no button frames,
 /// exactly as a track's "Change Instrument" submenu. egui's own popup
@@ -66,15 +71,23 @@ pub(crate) fn popup_below<R>(
         .id(popup_id)
         .open_memory(None)
         .align(egui::RectAlign::BOTTOM_START)
+        .gap(POPUP_GAP)
         .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
         .width(anchor.rect.width())
         .close_behavior(close_behavior)
         .show(|ui| {
-            ui.set_min_width(ui.available_width());
+            // An entry is one line and the menu as wide as its widest entry; past
+            // `MENU_MAX_WIDTH` an entry is cut with an ellipsis.
+            ui.set_min_width(ui.available_width().min(MENU_MAX_WIDTH));
+            ui.set_max_width(MENU_MAX_WIDTH);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             add_contents(ui)
         })
         .map(|shown| shown.inner)
 }
+
+/// The widest a menu entry grows, in points.
+const MENU_MAX_WIDTH: f32 = 480.0;
 
 /// Our menus close through `ui.close()` or a click outside, never on any click inside:
 /// entries such as Tap, a checkbox or a radio keep the menu open (egui 0.32 closes on every
@@ -108,6 +121,7 @@ impl MenuUntilClosedExt for egui::Response {
         let config = menu_config();
         egui::Popup::context_menu(self)
             .close_behavior(config.close_behavior)
+            .gap(POPUP_GAP)
             .show(add_contents)
     }
 
@@ -128,6 +142,7 @@ impl MenuUntilClosedExt for egui::Response {
         };
         egui::Popup::context_menu(self)
             .close_behavior(menu_config().close_behavior)
+            .gap(POPUP_GAP)
             .open_memory(open)
             .show(add_contents)
     }
@@ -154,9 +169,19 @@ pub(crate) fn menu_button_until_closed<R>(
     atoms: impl for<'a> egui::IntoAtoms<'a>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
-    let (response, inner) = egui::containers::menu::MenuButton::new(atoms)
-        .config(menu_config())
-        .ui(ui, add_contents);
+    // egui's `MenuButton` has no gap, so its button and menu are built here.
+    // not a pill: the button of egui's own `MenuButton`, which it replaces
+    let response = ui.add(egui::Button::new(atoms));
+    let config = menu_config();
+    let inner = egui::Popup::menu(&response)
+        .close_behavior(config.close_behavior)
+        .style(config.style.clone())
+        .gap(POPUP_GAP)
+        .info(
+            egui::UiStackInfo::new(egui::UiKind::Menu)
+                .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config),
+        )
+        .show(add_contents);
     egui::InnerResponse::new(inner.map(|i| i.inner), response)
 }
 
@@ -238,24 +263,35 @@ pub(crate) fn dropdown<R>(
         }
         let (font, pad, icon_room) = label_metrics(ui);
         let natural = text_width(ui, &opts.selected_text, &font);
-        let mut combo = egui::ComboBox::from_id_salt(id_salt)
-            .icon(paint_flat_down_triangle)
-            // The box's own text is invisible and only sizes the box, as egui sizes it
-            // (padding, the text, the arrow); the label is painted over it.
-            .selected_text(
-                egui::RichText::new(&opts.selected_text).color(egui::Color32::TRANSPARENT),
-            )
-            .width(opts.width.unwrap_or(natural + 2.0 * pad + icon_room));
-        if opts.truncate {
-            combo = combo.wrap_mode(egui::TextWrapMode::Truncate);
-        }
-        let mut inner = None;
-        let response = super::flat_field(ui, |ui| {
-            let shown = combo.show_ui(ui, add_contents);
-            inner = shown.inner;
-            shown.response
-        });
-        paint_dropdown_label(ui, &response, &opts, accent);
+        let popup_id = ui.make_persistent_id(id_salt).with("popup");
+        let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        let width = opts.width.unwrap_or(natural + 2.0 * pad + icon_room);
+        // `lit` means the caller's accent, which a plugin panel's visuals replaced above.
+        let color = if opts.lit { Some(accent) } else { opts.color };
+        let face = DropdownOpts {
+            width: Some(width),
+            lit: false,
+            color,
+            ..opts
+        };
+        let response = dropdown_face(ui, face, open);
+        let inner = egui::Popup::menu(&response)
+            .id(popup_id)
+            .width(response.rect.width())
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .gap(POPUP_GAP)
+            .show(|ui| {
+                ui.set_min_width(ui.available_width());
+                egui::ScrollArea::vertical()
+                    .max_height(ui.spacing().combo_height)
+                    .show(ui, |ui| {
+                        // The box is often narrower than its entries: they widen the list.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        add_contents(ui)
+                    })
+                    .inner
+            })
+            .map(|r| r.inner);
         egui::InnerResponse::new(inner, response)
     })
     .inner
@@ -465,7 +501,7 @@ pub(crate) fn dialog_popup_with<R>(
     let area = egui::Area::new(id)
         .kind(egui::UiKind::Popup)
         .order(DIALOG_ORDER)
-        .fixed_pos(anchor.rect.left_bottom())
+        .fixed_pos(anchor.rect.left_bottom() + egui::vec2(0.0, POPUP_GAP))
         .default_width(min_width)
         .pivot(egui::Align2::LEFT_TOP)
         .show(ui.ctx(), |ui| {
@@ -1534,27 +1570,32 @@ mod dropdown_tests {
         files
     }
 
-    /// `ComboBox::` lives only in `dropdown`.
+    /// Every popup opens through this file, so every one keeps `POPUP_GAP` and the flat look.
     #[test]
-    fn every_dropdown_is_flat() {
+    fn every_popup_opens_through_popups_rs() {
+        let bare = [
+            "Popup::menu(",
+            "Popup::from_response(",
+            "Popup::context_menu(",
+            "egui::ComboBox",
+            "MenuButton::new(",
+        ];
         let mut offenders = Vec::new();
         for path in rust_files() {
+            if path.ends_with("ui/widgets/popups.rs") {
+                continue;
+            }
             let text = std::fs::read_to_string(&path).unwrap();
-            let here = path.display().to_string();
-            if text.contains("ComboBox::") && !path.ends_with("ui/widgets/popups.rs") {
-                offenders.push(here);
+            for (n, line) in crate::source_audit::production_lines(&text) {
+                if bare.iter().any(|b| line.contains(b)) {
+                    offenders.push(format!("{}:{n}", path.display()));
+                }
             }
         }
-        assert!(offenders.is_empty(), "use widgets::dropdown: {offenders:?}");
-        let popups = std::fs::read_to_string(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/ui/widgets/popups.rs"),
-        )
-        .unwrap();
-        let combo_boxes = crate::source_audit::production_lines(&popups)
-            .iter()
-            .filter(|l| l.1.contains("ComboBox::"))
-            .count();
-        assert_eq!(combo_boxes, 1);
+        assert!(
+            offenders.is_empty(),
+            "use dropdown, popup_below or *_until_closed: {offenders:?}"
+        );
     }
 
     /// A right-click menu keeps the house close rule (egui 0.32 closes a menu on any click).

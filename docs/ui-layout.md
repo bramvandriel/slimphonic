@@ -1445,6 +1445,8 @@ and the Sampler's envelope overlay (both are drawn from the bottom edge on their
 
 ## `src/ui/` beyond the five regions
 
+**Popups, one rule** (Bram, 2026-12-21): every menu, dropdown, picker and right-click menu opens `widgets::POPUP_GAP` (2 points) from what opened it (below it, or above when it flips; from the pointer for a right-click), and no entry wraps: a menu is as wide as its widest entry, one longer than 480 points is cut with an ellipsis (`popups.rs`: `popup_below`, `dropdown`, `menu_button_until_closed`, the `*_until_closed` openers; submenus keep egui's own offset).
+
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `arpeggiatore_ui.rs` (a MIDI effect's: one Arp pane with Pattern and Rate
 dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidechain tap),

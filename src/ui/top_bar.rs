@@ -2408,6 +2408,9 @@ fn tempo_field_width(ui: &egui::Ui) -> f32 {
 }
 
 #[cfg(test)]
+mod popup_rule_tests;
+
+#[cfg(test)]
 mod save_as_picker_tests;
 
 #[cfg(test)]

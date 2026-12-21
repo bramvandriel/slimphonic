@@ -29,9 +29,6 @@ impl BarLayer {
     }
 }
 
-/// Between a bar control and the overlay under it.
-const OVERLAY_GAP: f32 = 4.0;
-
 /// The overlay's own id for the picker or hover text `id`: its viewport and,
 /// headless (an embedded viewport), its area.
 pub(super) fn overlay_id(id: egui::Id) -> egui::Id {
@@ -67,7 +64,7 @@ pub(super) fn hover_text(
     let galley = ctx.fonts_mut(|f| f.layout(text.clone(), font, egui::Color32::WHITE, wrap));
     // A point of slack, so the label never wraps one word early.
     let size = galley.size() + egui::vec2(1.0, 0.0);
-    let anchor = response.rect.left_bottom() + egui::vec2(0.0, OVERLAY_GAP);
+    let anchor = response.rect.left_bottom() + egui::vec2(0.0, super::widgets::POPUP_GAP);
     overlay_window(
         &ctx,
         response.id,
@@ -134,7 +131,7 @@ pub(super) fn bar_picker(
         })
         .flatten();
     };
-    let pos = anchor.rect.left_bottom() + egui::vec2(0.0, OVERLAY_GAP);
+    let pos = anchor.rect.left_bottom() + egui::vec2(0.0, super::widgets::POPUP_GAP);
     overlay_list(
         ui.ctx(),
         plugin_focused,
