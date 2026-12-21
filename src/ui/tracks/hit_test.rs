@@ -304,6 +304,24 @@ pub(crate) enum InstanceHit {
     StretchRight(u64),
 }
 
+impl InstanceHit {
+    /// The placement the hit belongs to, whichever part it is.
+    pub(crate) fn id(self) -> u64 {
+        match self {
+            Self::Body(id)
+            | Self::LeftEdge(id)
+            | Self::RightEdge(id)
+            | Self::FadeIn(id)
+            | Self::FadeOut(id)
+            | Self::FadeInTension(id)
+            | Self::FadeOutTension(id)
+            | Self::Gain(id)
+            | Self::StretchLeft(id)
+            | Self::StretchRight(id) => id,
+        }
+    }
+}
+
 /// Which part of an item spanning `[left_x, right_x]` on screen a press
 /// grabs. Shared by the Tracks lanes and the piano roll's notes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

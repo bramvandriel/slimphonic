@@ -266,8 +266,9 @@ conversation, not ad hoc descriptions like "the left panel":
   and shorter than the clip (off the rounded corners, never the Cut line's full height), also
   while the edge is dragged and for the grabbed clip alone; a stretch grip's two lines turn the
   same colour, 2 px, hovered and for the whole drag. Sample, MIDI and automation clips on a lane
-  light this way (layer rows and folded lanes included); the tempo row and the sections lane do not
-  yet. A single note in the piano roll lights the same line while its edge would resize
+  light this way (layer rows and folded lanes included), and so does the sections lane (its hovered
+  edge, not while dragged); the tempo row does not. A dragged gain dot or stretch grip keeps its
+  clip's handles shown. A single note in the piano roll lights the same line while its edge would resize
   (the press's own `edge_grab_inside`); the selection box's border keeps its own 1 px line.
   The **sections lane** (`ui/tracks/sections_lane.rs`, plan `20261210.Sections.md`) is one row between the
   ruler and the tempo row, one ruler-height tall (`app_sections::ROW_HEIGHT`), drawn only while the song has a

@@ -395,6 +395,37 @@ fn a_stereo_band_has_its_one_token_in_the_mid_half_and_dragging_it_moves_one_ban
 }
 
 #[test]
+fn a_right_click_on_a_token_selects_its_band() {
+    let ctx = crate::fonts::context();
+    let controls = probe_controls();
+    set_channel(&controls, 2, 1.0); // splits the graph, as the drag test above
+    let band = 3; // 1 kHz
+    let selected = || ctx.memory(|m| m.data.get_temp::<usize>(selected_band_id(9_105)));
+    let (shapes, _) = panel_frame(&ctx, 9_105, &controls, None, vec![]);
+    let [left, _] = halves_of(&shapes);
+    let at = egui::pos2(freq_to_x(1000.0, left), db_to_y(0.0, left));
+    assert_ne!(selected(), Some(band));
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(at)],
+        vec![button(true)],
+        vec![button(false)],
+    ] {
+        panel_frame(&ctx, 9_105, &controls, None, events);
+    }
+    assert_eq!(
+        selected(),
+        Some(band),
+        "the band is selected by the right-click"
+    );
+}
+
+#[test]
 fn a_mid_band_has_no_token_in_the_side_half_and_the_reverse() {
     let ctx = crate::fonts::context();
     let controls = probe_controls();

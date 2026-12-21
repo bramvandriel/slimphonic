@@ -100,7 +100,9 @@ impl SlimphonicApp {
                     "a reference track is outside the mix"
                 } else if self.kind_of(child) == Some(TrackKind::Group) {
                     "a Group can't go into another track"
-                } else if self.kind_of(parent).is_some_and(TrackKind::links_children) {
+                } else if self.kind_of(child) == Some(TrackKind::Automation)
+                    && self.kind_of(parent).is_some_and(TrackKind::links_children)
+                {
                     "only a free Automation track can be linked to it"
                 } else {
                     "only a Group takes dropped tracks"

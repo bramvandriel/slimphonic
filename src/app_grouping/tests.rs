@@ -334,6 +334,19 @@ fn an_illegal_drop_snaps_back_with_a_reason() {
         ids[3],
         DropSlot::Into(g1)
     ));
+    // The reason names the child: an Automation track is only linked free, any other child of a
+    // parent that links wants a Group.
+    let automation = app.add_top_level_automation(false);
+    for (child, expected) in [
+        (automation, "only a free Automation track can be linked"),
+        (ids[3], "only a Group takes dropped tracks"),
+    ] {
+        let msg = app.refusal_message(Refusal::ParentRefuses {
+            child,
+            parent: ids[0],
+        });
+        assert!(msg.contains(expected), "{msg}");
+    }
 }
 
 #[test]

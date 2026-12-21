@@ -11,8 +11,9 @@ pub(crate) enum RowDropTarget {
     WholeRow,
 }
 
-/// The kind a dragged plugin is dropped as: the catalogue's, then the scan's (`PluginPrefs::kind_of`); `None` when the drag is no plugin. Resolved once per
-/// frame, so the row checks need no prefs.
+/// The kind a dragged plugin is dropped as: the catalogue's, then the scan's
+/// (`PluginPrefs::kind_of`); `None` when the drag is no plugin. Resolved once per frame, so the
+/// row checks need no prefs.
 pub(crate) fn dragged_plugin_kind(
     prefs: &crate::plugin_prefs::PluginPrefs,
     dragging: Option<&DragPayload>,

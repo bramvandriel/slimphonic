@@ -1,9 +1,9 @@
 //! Every per-plugin preference, in one place: who hides a plugin from the Browser (the
 //! Editor's catalogue list, the user's own Hide and Unhide), which category it is filed under
 //! (the user's override, the catalogue's curated row, its own metadata), which kind it is
-//! (instrument, audio effect or MIDI effect: the catalogue's curated row, else the scan's) and the scale its
-//! native GUI is created at (the wrapper bar's choice; Auto follows the display). All of them are
-//! keyed by `PluginKey` and looked up the same way (`lookup`): the plugin's own key first, then
+//! (instrument, audio effect or MIDI effect: the catalogue's curated row, else the scan's) and the
+//! scale its native GUI is created at (the wrapper bar's choice; Auto follows the display). All
+//! of them are keyed by `PluginKey` and looked up the same way (`lookup`): the plugin's own key first, then
 //! its other format's key through `FormatAliases`, so a setting made on a VST3 row still holds
 //! once the same plugin's CLAP is installed and listed in its place. Nothing here changes how
 //! a plugin loads or plays, but for one bundled plugin's own row: the Slicer method and knobs a
@@ -535,7 +535,7 @@ fn beat_grid_id(grid: sample_asset::BeatGrid) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::load_safety::LoadWarnings;
     use std::sync::Arc;
@@ -848,11 +848,11 @@ mod tests {
                 }))
             });
             let scanned_vst3 = vst3_ids.into_iter().flatten().map(|id| {
-                let class_id = std::array::from_fn(|i| {
+                let canonical = std::array::from_fn(|i| {
                     u8::from_str_radix(&id[2 * i..2 * i + 2], 16).expect("32 hex digits")
                 });
                 AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
-                    class_id,
+                    class_id: vst3_abi::from_canonical(canonical),
                     so_path: Default::default(),
                     name: String::new(),
                     is_instrument: true,
@@ -872,7 +872,7 @@ mod tests {
 
     /// Surge XT filed as a MIDI effect by the catalogue: its scan says instrument.
     #[cfg(target_os = "linux")]
-    fn prefs_with_surge_a_midi_effect() -> PluginPrefs {
+    pub(crate) fn prefs_with_surge_a_midi_effect() -> PluginPrefs {
         PluginPrefs::from_catalog(&Catalog::embedded_with_midi_effect("surge-xt"))
     }
 

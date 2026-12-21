@@ -806,10 +806,7 @@ fn draw_lane_contents(
         .cloned()
         .collect();
     // A dragged gain or grip keeps its clip's handles, though the pointer left it.
-    let dragged_clip = active.as_ref().and_then(|h| {
-        let (gain, grip) = (fade_handles::hit_gain(h), fade_handles::hit_stretch(h));
-        gain.or(grip.map(|(id, _)| id))
-    });
+    let dragged_clip = active.map(|h| h.id());
     let handle_clips: Vec<_> = (selected_here.iter().copied())
         .chain(dragged_clip.map(|id| (ClipKind::Sample, id)))
         .collect();

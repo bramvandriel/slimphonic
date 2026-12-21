@@ -1612,8 +1612,8 @@ fn draw_graph(
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
         // Grabbing a token selects its band, so the readout row below
-        // follows the drag live.
-        if response.clicked() || response.drag_started() {
+        // follows the drag live; a right-click selects it as its Type menu opens.
+        if response.clicked() || response.drag_started() || response.secondary_clicked() {
             *selected = band;
         }
         if response.secondary_clicked() {

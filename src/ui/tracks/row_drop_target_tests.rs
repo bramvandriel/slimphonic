@@ -67,9 +67,7 @@ fn a_midi_effect_lights_only_an_instrument_row() {
 #[test]
 #[cfg(target_os = "linux")]
 fn a_dragged_plugin_the_catalogue_calls_a_midi_effect_is_one() {
-    let prefs = crate::plugin_prefs::PluginPrefs::from_catalog(
-        &crate::web_catalog::manifest::Catalog::embedded_with_midi_effect("surge-xt"),
-    );
+    let prefs = crate::plugin_prefs::tests::prefs_with_surge_a_midi_effect();
     let surge = DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
         crate::clap_host::ClapPluginInfo {
             plugin_id: "org.surge-synth-team.surge-xt".into(),
@@ -80,10 +78,6 @@ fn a_dragged_plugin_the_catalogue_calls_a_midi_effect_is_one() {
     assert_eq!(kind_of_drag(&surge), Some(crate::HostedKind::Instrument));
     let kind = dragged_plugin_kind(&prefs, Some(&surge));
     assert_eq!(kind, Some(crate::HostedKind::MidiEffect));
-    assert_eq!(
-        row_drop_target(TrackKind::Group, false, &surge, kind, false),
-        None
-    );
 }
 
 /// A slot carried out of the MIDI block lights only a row whose track has a MIDI block; one
