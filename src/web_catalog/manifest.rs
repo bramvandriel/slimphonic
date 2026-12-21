@@ -1317,7 +1317,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 66);
+        assert_eq!(catalog.plugins.len(), 69);
         assert_eq!(catalog.hidden.len(), 33);
         let picks = catalog
             .plugins
@@ -1389,15 +1389,21 @@ mod tests {
                 "graillon",
                 "sforzando",
                 "tyrelln6",
-                "charlatan3"
+                "charlatan3",
+                "moon-echo",
+                "roughrider3",
+                "shin-ronin"
             ]
         );
         for e in catalog.plugins.iter().filter(|e| e.is_closed_source()) {
             assert!(e.source.is_none() && e.github.is_none(), "{}", e.catalog_id);
             let install = e.linux_install().unwrap();
-            // sforzando's Linux installer needs root, so it is a link (Bram's pick for full SFZ).
-            let link = e.catalog_id == "sforzando";
-            let kind = if link {
+            // Links: sforzando's installer needs root (Bram's pick for full SFZ), Audio Damage
+            // ships installer programs, Moon Echo's download needs an account.
+            let sforzando = e.catalog_id == "sforzando";
+            let linked =
+                ["moon-echo", "roughrider3", "shin-ronin"].contains(&e.catalog_id.as_str());
+            let kind = if sforzando || linked {
                 InstallKind::ManualLink
             } else {
                 InstallKind::VendorDownload
@@ -1411,7 +1417,7 @@ mod tests {
             let tal_vocoder = e.catalog_id == "tal-vocoder";
             assert_eq!(
                 e.score.editors_pick,
-                uhe || link || charlatan || tal_vocoder,
+                uhe || sforzando || charlatan || tal_vocoder,
                 "{}",
                 e.catalog_id
             );

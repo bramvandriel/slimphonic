@@ -4787,6 +4787,156 @@
           "link_label": null
         }
       }
+    },
+    {
+      "catalog_id": "moon-echo",
+      "name": "Moon Echo",
+      "vendor": "AudioThing",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (AudioThing EULA)",
+        "url": "https://www.audiothing.net/eula/",
+        "kind": "free-closed-source"
+      },
+      "description": "AudioThing's free \"moon bounce\" effect, made with Hainbach. The download is free but needs an account at audiothing.net. AudioThing also makes many paid effects and instruments for Linux: their demos fall silent for 3 seconds every 45 seconds and cannot save presets until you buy them.",
+      "image": null,
+      "homepage": "https://www.audiothing.net/effects/moon-echo/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free with an account.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [],
+          "features": [
+            "audio-effect"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download needs a free account at audiothing.net. After installing, restart Slimphonic.",
+          "link_url": "https://www.audiothing.net/effects/moon-echo/",
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "roughrider3",
+      "name": "RoughRider3",
+      "vendor": "Audio Damage",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (Audio Damage)",
+        "url": "https://www.audiodamage.com/pages/roughrider3",
+        "kind": "free-closed-source"
+      },
+      "description": "Audio Damage's free compressor with a lot of character: ratios up to 1:1000 and a sidechain input with a high-pass filter. The download is an installer, so it is a link here. Free, closed source.",
+      "image": null,
+      "homepage": "https://www.audiodamage.com/pages/roughrider3",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free, no account; ships as an installer.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [],
+          "features": [
+            "audio-effect"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Linux download is a zip holding an installer program: unpack it, run the installer, then restart Slimphonic.",
+          "link_url": "https://www.audiodamage.com/pages/roughrider3",
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "shin-ronin",
+      "name": "ShinRonin",
+      "vendor": "Audio Damage",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (Audio Damage)",
+        "url": "https://www.audiodamage.com/pages/shin-ronin",
+        "kind": "free-closed-source"
+      },
+      "description": "Audio Damage's free modular filter and delay: two tempo-synced delay lines feeding two morphing multimode filters, with signal and modulation matrices. The download is an installer, so it is a link here. Free, closed source.",
+      "image": null,
+      "homepage": "https://www.audiodamage.com/pages/shin-ronin",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free, no account; ships as an installer.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [],
+          "features": [
+            "audio-effect"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Linux download is a zip holding an installer program: unpack it, run the installer, then restart Slimphonic.",
+          "link_url": "https://www.audiodamage.com/pages/shin-ronin",
+          "link_label": null
+        }
+      }
     }
   ],
   "hidden": [
