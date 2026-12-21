@@ -5,14 +5,20 @@ use crate::note_log::{TapEvent, TapKind};
 
 /// Delays `buffer` by `frames` through one of the track's preallocated alignment delays. A
 /// wait past the delay's capacity is clamped and counted in `sidechain_misaligned_blocks`,
-/// which counts any alignment wait that had to be clamped (the GUI does not read it).
+/// which counts any alignment wait that had to be clamped (the GUI does not read it). A wait of
+/// 0 skips the line; a line that did not run in the block before (`serial`: a wait of 0, a muted
+/// or wet-frozen track) is emptied first, so a rising wait never plays what it held earlier.
 fn align_wait(
     track: &TrackHandle,
     delay: &Mutex<stereo_delay::StereoDelay>,
     buffer: &mut [f32],
     channels: usize,
     frames: usize,
+    serial: u64,
 ) {
+    if frames == 0 {
+        return;
+    }
     if frames > stereo_delay::MAX_ALIGN_FRAMES {
         track
             .effects
@@ -20,6 +26,9 @@ fn align_wait(
             .fetch_add(1, Ordering::Relaxed);
     }
     if let Ok(mut wait) = delay.try_lock_ignore_poison() {
+        if !wait.ran_before(serial) {
+            wait.reset();
+        }
         wait.process(buffer, channels, frames);
     }
 }
@@ -1126,8 +1135,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         // monitoring on such a track is late by design; an exemption would move the live input
         // out of `track_scratch` first. An Input Bus's hardware return is already lined up with
         // what feeds it (`return_latency`), so its own sound does not wait again.
-        // Every line runs every block, a wait of 0 included (it returns the frame just
-        // written): a line left unwritten would play its old audio when the wait rises.
+        // A line at wait 0 is skipped; `align_wait` empties one that did not run last block.
         let own_wait = match incoming {
             Some(incoming) if track.return_latency() == 0 => incoming,
             _ => 0,
@@ -1138,6 +1146,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             track_scratch,
             out_channels,
             own_wait,
+            ctx.block_serial,
         );
         let received_wait = match incoming {
             Some(_) => track.instrument_latency_in_use() as usize,
@@ -1149,6 +1158,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             received,
             out_channels,
             received_wait,
+            ctx.block_serial,
         );
         for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
             *d += *s;
@@ -1166,6 +1176,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             track_scratch,
             out_channels,
             ctx.sidechain_wait[i] as usize,
+            ctx.block_serial,
         );
         // The notes a slot takes from another track: only from a track
         // that routes to this one (the rope is the route), is not muted

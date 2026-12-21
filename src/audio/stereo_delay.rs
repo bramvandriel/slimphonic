@@ -13,6 +13,8 @@ pub(crate) const MAX_ALIGN_FRAMES: usize = 16_384;
 pub(crate) struct StereoDelay {
     left: delay_line::DelayLine,
     right: delay_line::DelayLine,
+    /// The block serial `ran_before` last saw: a track's alignment line.
+    last_serial: u64,
 }
 
 impl StereoDelay {
@@ -25,7 +27,16 @@ impl StereoDelay {
         Self {
             left: delay_line::DelayLine::new(frames + 8),
             right: delay_line::DelayLine::new(frames + 8),
+            last_serial: 0,
         }
+    }
+
+    /// Notes that the line runs in block `serial` and says whether it also ran in the one
+    /// before (a fresh line counts as having: it is empty).
+    pub(crate) fn ran_before(&mut self, serial: u64) -> bool {
+        let before = self.last_serial.wrapping_add(1) == serial;
+        self.last_serial = serial;
+        before
     }
 
     /// Writes `buffer` into the line and leaves it as it is.
