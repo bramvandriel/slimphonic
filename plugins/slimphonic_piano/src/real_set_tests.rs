@@ -109,7 +109,8 @@ fn real_set_sizes_load_times_and_noise_levels() {
     let mut sets = Vec::new();
     for name in crate::loader::SET_DIRS {
         let started = Instant::now();
-        let set = crate::loader::load(&sounds.join(name), false).expect("the set loads");
+        let set =
+            crate::loader::load(&sounds.join(name), &crate::loader::KINDS).expect("the set loads");
         eprintln!(
             "[sets] {name}: {:.1} MB decoded, {} ms alone",
             set.bytes as f64 / 1e6,

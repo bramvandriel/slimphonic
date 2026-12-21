@@ -1,8 +1,9 @@
 //! The loader: the cache's sharing, freeing and retry rules, the failure report, the folder
 //! rule. Every set here is a small synthetic one in a `TestDir`.
 
-use crate::loader::{decode_count, load, load_counted, load_sets_in, sounds_dir, SET_DIRS};
+use crate::loader::{decode_count, load, load_counted, load_sets_in, sounds_dir, KINDS, SET_DIRS};
 use crate::test_set::write_set;
+use piano_core::SetKind;
 use std::sync::Arc;
 use test_tmp::TestDir;
 
@@ -15,21 +16,26 @@ fn set_dir(name: &str) -> TestDir {
 #[test]
 fn a_set_of_the_wrong_kind_fails_to_load_like_a_missing_one() {
     let dir = set_dir("piano-loader-kind");
-    let failure = load(dir.path(), true).expect_err("a grand is no wind set");
+    load(dir.path(), &KINDS).expect("the piano plays it");
+    // The kind comes from the manifest: the audio is never opened (it is gone here).
+    std::fs::remove_file(dir.join("r0l0.wav")).expect("remove");
+    let failure = load(dir.path(), &[SetKind::Wind]).expect_err("a grand is no wind set");
     assert_eq!(failure.path, dir.path());
-    assert!(
-        failure.reason.contains("does not play"),
-        "{}",
-        failure.reason
+    assert_eq!(
+        failure.reason,
+        "a grand set, which this plugin does not play"
     );
-    load(dir.path(), false).expect("the piano plays it");
+    assert_eq!(
+        failure.status(),
+        format!("Not a wind sound set: {}", dir.path().display())
+    );
 }
 
 #[test]
 fn a_second_instance_takes_the_first_ones_set() {
     let dir = set_dir("piano-loader-share");
-    let (first, decoded) = load_counted(dir.path(), false).expect("loads");
-    let (second, decoded_again) = load_counted(dir.path(), false).expect("loads");
+    let (first, decoded) = load_counted(dir.path(), &KINDS).expect("loads");
+    let (second, decoded_again) = load_counted(dir.path(), &KINDS).expect("loads");
     assert!(decoded && !decoded_again);
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(decode_count(dir.path()), 1);
@@ -38,14 +44,14 @@ fn a_second_instance_takes_the_first_ones_set() {
 #[test]
 fn the_set_is_freed_with_its_last_holder_and_the_next_load_decodes_again() {
     let dir = set_dir("piano-loader-free");
-    let first = load(dir.path(), false).expect("loads");
+    let first = load(dir.path(), &KINDS).expect("loads");
     let weak = Arc::downgrade(&first);
     let other = first.clone();
     drop(first);
     assert!(weak.upgrade().is_some(), "one holder is left");
     drop(other);
     assert!(weak.upgrade().is_none(), "the cache keeps nothing alive");
-    let again = load(dir.path(), false).expect("loads");
+    let again = load(dir.path(), &KINDS).expect("loads");
     assert_eq!(decode_count(dir.path()), 2);
     drop(again);
 }
@@ -59,7 +65,7 @@ fn two_threads_asking_for_one_folder_decode_it_once() {
             .map(|_| {
                 s.spawn(|| {
                     barrier.wait();
-                    load(dir.path(), false).expect("loads")
+                    load(dir.path(), &KINDS).expect("loads")
                 })
             })
             .collect();
@@ -73,7 +79,7 @@ fn two_threads_asking_for_one_folder_decode_it_once() {
 fn a_missing_folder_reports_its_path_and_a_later_load_finds_the_files() {
     let parent = TestDir::new("piano-loader-missing");
     let dir = parent.join("grand");
-    let failure = load(&dir, false).expect_err("nothing is there");
+    let failure = load(&dir, &KINDS).expect_err("nothing is there");
     assert_eq!(failure.path, dir);
     assert_eq!(
         failure.status(),
@@ -81,7 +87,7 @@ fn a_missing_folder_reports_its_path_and_a_later_load_finds_the_files() {
     );
     std::fs::create_dir(&dir).expect("folder");
     write_set(&dir);
-    load(&dir, false).expect("the files are back");
+    load(&dir, &KINDS).expect("the files are back");
 }
 
 #[test]
@@ -90,11 +96,11 @@ fn a_corrupt_set_fails_with_its_path_is_not_cached_and_the_next_load_retries() {
     let file = dir.join("r0l0.wav");
     let good = std::fs::read(&file).expect("read");
     std::fs::write(&file, &good[..good.len() / 3]).expect("truncate");
-    let failure = load(dir.path(), false).expect_err("a cut file fails");
+    let failure = load(dir.path(), &KINDS).expect_err("a cut file fails");
     assert_eq!(failure.path, dir.path());
     assert!(failure.reason.contains("r0l0.wav"), "{}", failure.reason);
     std::fs::write(&file, good).expect("repair");
-    load(dir.path(), false).expect("loads once repaired");
+    load(dir.path(), &KINDS).expect("loads once repaired");
     assert_eq!(decode_count(dir.path()), 2);
 }
 

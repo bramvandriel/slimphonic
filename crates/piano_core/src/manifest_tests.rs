@@ -447,6 +447,11 @@ fn a_wind_set_needs_a_settling_frame_before_its_loop_and_no_other_kind_has_one()
     }
     let err = parse(&|m| m.roots[0].samples[1].loop_points.as_mut().unwrap().end = 3_000);
     assert!(err.unwrap_err().contains("share one loop"));
+    let err = parse(&|m| {
+        m.layers.truncate(1);
+        m.roots.iter_mut().for_each(|r| r.samples.truncate(1));
+    });
+    assert!(err.unwrap_err().contains("holds two takes"));
     assert!(serde_json::to_string(&manifest())
         .unwrap()
         .find("settled")

@@ -172,6 +172,18 @@ pub enum SetKind {
     Wind,
 }
 
+/// The word the manifest writes.
+impl std::fmt::Display for SetKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Grand => "grand",
+            Self::Electric => "electric",
+            Self::Harpsichord => "harpsichord",
+            Self::Wind => "wind",
+        })
+    }
+}
+
 impl SetKind {
     pub(crate) fn plucked(self) -> bool {
         self == Self::Harpsichord
@@ -261,6 +273,10 @@ impl Manifest {
         }
         if self.layers.is_empty() {
             return bad("layers", "is empty");
+        }
+        // `wind_core::Engine::new` asserts it.
+        if self.kind == SetKind::Wind && self.layers.len() != 2 {
+            return bad("layers", "a wind set holds two takes");
         }
         let mut last_velocity = 0;
         for (i, l) in self.layers.iter().enumerate() {

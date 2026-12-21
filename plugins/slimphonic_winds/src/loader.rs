@@ -18,6 +18,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use wind_core::Engine;
 
+/// The kinds of set the winds play (the manifest's `kind`).
+pub(crate) const KINDS: [piano_core::SetKind; 1] = [piano_core::SetKind::Wind];
+
 /// The sets' folders under `sounds/`, in the order of the Instrument parameter's values.
 pub(crate) const SET_DIRS: [&str; INSTRUMENT_COUNT] = [
     "trumpet",
@@ -35,7 +38,7 @@ pub(crate) type SetResult = Result<Arc<SoundSet>, LoadFailure>;
 pub(crate) fn load_set_in(sounds: &Path, instrument: usize) -> SetResult {
     let start = std::time::Instant::now();
     let (set, decoded) =
-        piano_core::shared::load_counted(&sounds.join(SET_DIRS[instrument]), true)?;
+        piano_core::shared::load_counted(&sounds.join(SET_DIRS[instrument]), &KINDS)?;
     if decoded {
         eprintln!(
             "Slim Wind Instruments: {} playable in {} ms, {:.1} MB",
@@ -59,6 +62,7 @@ pub(crate) fn load_set(instrument: usize) -> SetResult {
         None => Err(LoadFailure {
             path: "sounds".into(),
             reason: "the host gave no usable plugin path".into(),
+            refused: None,
         }),
     }
 }

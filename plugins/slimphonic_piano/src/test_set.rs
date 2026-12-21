@@ -75,6 +75,7 @@ pub(crate) fn shared_sets() -> Sets {
     let failure = || LoadFailure {
         path: "no-sounds".into(),
         reason: "the test asked for no set".into(),
+        refused: None,
     };
     if NO_SET.with(Cell::get) {
         return Sets::all_failed(&failure());
@@ -105,7 +106,7 @@ pub(crate) fn shared_sets() -> Sets {
 fn build(flavour: Flavour, noisy: bool) -> Arc<SoundSet> {
     let dir = test_tmp::TestDir::new("piano-plugin-set");
     write(dir.path(), flavour, noisy);
-    crate::loader::load(dir.path(), false).expect("the test set loads")
+    crate::loader::load(dir.path(), &crate::loader::KINDS).expect("the test set loads")
 }
 
 /// Four roots (MIDI 40, 52, 64, 76), two layers, stereo sines with a loop and no decay,

@@ -17,6 +17,13 @@ pub(crate) use piano_core::shared::{sounds_dir, LoadFailure, Loaded};
 use std::ffi::CString;
 use std::path::Path;
 
+/// The kinds of set the piano plays (the manifest's `kind`); a wind set is the Winds'.
+pub(crate) const KINDS: [piano_core::SetKind; 3] = [
+    piano_core::SetKind::Grand,
+    piano_core::SetKind::Electric,
+    piano_core::SetKind::Harpsichord,
+];
+
 /// The sets' folders under `sounds/`, in the order of the Sound parameter's values.
 pub(crate) const SET_DIRS: [&str; SOUND_COUNT] = ["grand", "upright", "electric", "harpsichord"];
 
@@ -25,7 +32,7 @@ pub(crate) type Sets = Loaded<SOUND_COUNT>;
 
 /// Loads the sets of `sounds`, each on a thread of its own.
 pub(crate) fn load_sets_in(sounds: &Path) -> Sets {
-    Loaded::load_in("Slim Piano", sounds, SET_DIRS, false)
+    Loaded::load_in("Slim Piano", sounds, SET_DIRS, &KINDS)
 }
 
 /// The sets this instance plays: beside the `.clap` for real, the synthetic set in tests.
@@ -39,6 +46,7 @@ pub(crate) fn load_sets() -> Sets {
         let missing = |reason: &str| LoadFailure {
             path: std::path::PathBuf::from("sounds"),
             reason: reason.into(),
+            refused: None,
         };
         match clap_plugin_support::plugin_path().and_then(sounds_dir) {
             Some(dir) => load_sets_in(&dir),

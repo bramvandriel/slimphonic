@@ -344,8 +344,16 @@ fn a_set_that_fails_to_load_silences_its_instrument_and_is_reported() {
     std::fs::create_dir(sounds.join(SET_DIRS[0])).expect("folder");
     test_set::write_set(&sounds.join(SET_DIRS[0]), 0);
     assert!(load_set_in(sounds.path(), 0).is_ok());
-    let piano_only = piano_core::shared::load(&sounds.join(SET_DIRS[0]), false);
-    assert!(piano_only.is_err(), "a wind set is no piano set");
+    let piano_only =
+        piano_core::shared::load(&sounds.join(SET_DIRS[0]), &[piano_core::SetKind::Grand]);
+    let failure = piano_only.expect_err("a wind set is no piano set");
+    assert_eq!(
+        failure.status(),
+        format!(
+            "A wind sound set, not a piano set: {}",
+            failure.path.display()
+        )
+    );
     let failure = load_set_in(sounds.path(), 1).expect_err("the sax folder is missing");
     assert_eq!(failure.path, sounds.join(SET_DIRS[1]));
     assert_eq!(

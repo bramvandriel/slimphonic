@@ -26,13 +26,14 @@ pub(crate) fn shared_set(instrument: usize) -> SetResult {
         return Err(LoadFailure {
             path: "no-test-set".into(),
             reason: "the test has no set for this instrument".into(),
+            refused: None,
         });
     };
     Ok(cell
         .get_or_init(|| {
             let dir = test_tmp::TestDir::new("winds-plugin-set");
             write_set(dir.path(), instrument);
-            load(dir.path(), true).expect("the test set loads")
+            load(dir.path(), &crate::loader::KINDS).expect("the test set loads")
         })
         .clone())
 }
