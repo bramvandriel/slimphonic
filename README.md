@@ -58,7 +58,13 @@ and the UI are strictly separated.
 
 ## Building and running
 
-Requires a stable Rust toolchain.
+Requires a stable Rust toolchain, a C++17 compiler (g++ 10 or newer; the Ableton Link shim is
+built by `build.rs`) and, on Debian and Ubuntu, these development packages (CI's list):
+
+```sh
+sudo apt-get install pkg-config libasound2-dev libxkbcommon-dev libwayland-dev \
+  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev libpulse-dev
+```
 
 ```sh
 cargo run --release

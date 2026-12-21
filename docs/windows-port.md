@@ -220,7 +220,7 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
 - MMCSS priority for the audio thread: which task name and class, and whether it needs the
   `AvSetMmThreadCharacteristics` handle kept alive.
 - WASAPI shared versus exclusive mode, and the buffer sizes each allows.
-- `scripts/ritual.sh rebuild-clap` and `tools/install_clap_plugins.sh` are bash and `.so`-shaped (they write `plugins/<crate>/<host triple>/`); what replaces them on Windows.
+- `tools/install_clap_plugins.sh` is bash and `.so`-shaped (it symlinks into `~/.clap`); what replaces it on Windows. `scripts/rebuild-clap.ps1` stands in for `rebuild-clap`.
 - The smoke run there: it plays out loud on the real device.
 - Test builds use a `cfg!(test)` temporary root set before `main` through `.init_array`
   (`platform/test_tmp.rs`); Windows needs another way.

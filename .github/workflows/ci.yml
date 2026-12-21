@@ -30,6 +30,8 @@ jobs:
             pkg-config libasound2-dev libxkbcommon-dev libwayland-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libgl1-mesa-dev libpulse-dev
+      - name: Archive tools for the web catalogue's archive tests (they pass early without them)
+        run: sudo apt-get install -y --no-install-recommends unzip p7zip-full binutils
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -38,6 +40,10 @@ jobs:
       - run: cargo build --quiet
       - run: cargo test --quiet
       - run: cargo clippy --quiet --all-targets
+      - name: The committed THIRD-PARTY-LICENSES.txt match a fresh generation
+        run: |
+          cargo install cargo-about --locked
+          scripts/ritual.sh licenses-check
 
   # The pinned-toolchain clippy (the version lives here only; the crates_and_plugins job
   # below runs the same one).
@@ -100,7 +106,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo fetch --locked
-          for dir in crates/*/ plugins/slimphonic_*/; do (cd "$dir" && cargo fetch --locked); done
+          for dir in crates/*/ plugins/slimphonic_*/ tools/*/; do
+            [ -f "$dir/Cargo.toml" ] || continue
+            (cd "$dir" && cargo fetch --locked)
+          done
       - name: The ritual's tier decisions
         run: scripts/ritual.sh --self-test
       - name: Test every crate on its own
@@ -112,10 +121,11 @@ jobs:
               && cargo +1.99.1 clippy --quiet --all-targets)
             echo "::endgroup::"
           done
-      - name: Build and test every plugin on its own
+      - name: Build and test every plugin and tool on its own
         run: |
           set -euo pipefail
-          for dir in plugins/slimphonic_*/; do
+          for dir in plugins/slimphonic_*/ tools/*/; do
+            [ -f "$dir/Cargo.toml" ] || continue
             echo "::group::$dir"
             (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets \
               && cargo +1.99.1 clippy --quiet --all-targets)

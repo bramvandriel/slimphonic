@@ -28,7 +28,8 @@
 #                                          each plugin with cargo-about (needs the network); the
 #                                          default ritual only checks them (skipped without
 #                                          cargo-about)
-#   scripts/ritual.sh --auto               pick the cheapest safe tier from the changed files
+#   scripts/ritual.sh licenses-check       only that check (CI runs it)
+#   scripts/ritual.sh --auto              pick the cheapest safe tier from the changed files
 #                                          and say which tier, which file decided it and which
 #                                          steps run. It judges the uncommitted changes, new
 #                                          files included (run it BEFORE committing; a clean tree
@@ -282,6 +283,12 @@ licenses_check() {
     [[ $bad == 0 ]] || echo "licences out of date: run scripts/ritual.sh licenses"
     return $bad
 }
+
+if [[ "${1:-}" == "licenses-check" ]]; then
+    SKIPPED=77 # no network is a skip inside the check; CI has one
+    licenses_check
+    exit $?
+fi
 
 if [[ "${1:-}" == "licenses" ]]; then
     licenses_generate "$REPO" || die "cargo about failed (a licence outside about.toml's accepted list?)"
