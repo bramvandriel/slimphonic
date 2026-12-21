@@ -64,6 +64,7 @@ fn is_stock_control(line: &str) -> bool {
         ".radio(",
         ".radio_value(",
         ".checkbox(",
+        ".menu_button(",
         "egui::Checkbox",
     ]
     .iter()

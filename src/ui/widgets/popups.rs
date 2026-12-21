@@ -133,8 +133,22 @@ impl MenuUntilClosedExt for egui::Response {
     }
 }
 
+/// A submenu inside a menu, inheriting the house close rule. It carries the Browser folders'
+/// triangle: egui's own "⏵" is a glyph our fonts lack and shows as a box.
+pub(crate) fn submenu<'a, R>(
+    ui: &mut egui::Ui,
+    label: impl egui::IntoAtoms<'a>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    // not a pill: the submenu entry of a menu
+    let button = egui::Button::new(label).right_text(crate::ui::icons::FOLD_CLOSED);
+    let (response, inner) =
+        egui::containers::menu::SubMenuButton::from_button(button).ui(ui, add_contents);
+    egui::InnerResponse::new(inner.map(|i| i.inner), response)
+}
+
 /// A button that opens a menu below it, with the house close rule. For a submenu inside a
-/// menu use `ui.menu_button`, which inherits the rule.
+/// menu use [`submenu`].
 pub(crate) fn menu_button_until_closed<R>(
     ui: &mut egui::Ui,
     atoms: impl for<'a> egui::IntoAtoms<'a>,

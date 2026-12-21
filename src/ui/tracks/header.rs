@@ -1161,7 +1161,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 match track.kind {
                     crate::TrackKind::Instrument => {
                         ui.separator();
-                        ui.menu_button("Change Instrument", |ui| {
+                        crate::ui::widgets::submenu(ui, "Change Instrument", |ui| {
                             instrument_picker_ui(ui, row.instrument_plugins, |slot| {
                                 row.actions.change_instrument_action = Some((i, slot))
                             });

@@ -304,7 +304,7 @@ fn category_menu<T: FileUnder>(
     (current, chosen, default): (T, Option<T>, T),
     slot: &mut Option<(PluginKey, Option<T>)>,
 ) {
-    ui.menu_button("Category", |ui| {
+    crate::ui::widgets::submenu(ui, "Category", |ui| {
         for &group in T::options() {
             // not a pill: Category submenu entry
             if ui.radio(group == current, group.label()).clicked() {
@@ -334,7 +334,7 @@ fn kind_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowEnv<'
     let current = prefs.kind_of(plugin);
     let chosen = prefs.kind_override(plugin);
     let default = prefs.default_kind_of(plugin);
-    ui.menu_button("Kind", |ui| {
+    crate::ui::widgets::submenu(ui, "Kind", |ui| {
         for kind in KIND_CHOICES {
             // not a pill: Kind submenu entry
             if ui.radio(kind == current, kind_menu_label(kind)).clicked() {

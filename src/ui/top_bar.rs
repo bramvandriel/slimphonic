@@ -2345,7 +2345,7 @@ fn sync_port_row(
                 *choice = Some(make_choice(port.clone()));
             }
         }
-        ui.menu_button(label, |ui| {
+        crate::ui::widgets::submenu(ui, label, |ui| {
             let ports =
                 refreshed_on_open(ui, ui.id().with(label), || crate::midi::ports(direction));
             if ports.is_empty() {

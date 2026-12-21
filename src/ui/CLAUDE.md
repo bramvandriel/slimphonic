@@ -414,7 +414,7 @@ dropdown and field is ours, built on one primitive, and a test fails on a stray 
 | Text or number field | wrap it in `widgets::flat_field` |
 | A filter or search field | `widgets::filter_field` |
 | A message in a plugin panel | none: a panel shows no message text. Its own warnings and failures sit behind `widgets::callout(.., CalloutKind::Warning, ..)` beside Browse (closing its popup drops them), neutral facts behind `CalloutKind::Info`; outcomes go to the Status bar (`KitWindow::post`, `InstrumentWindowAction::Status`) |
-| Menu entry (context menu, `menu_button`, `picker_popup`) | stays a flat egui entry, marked `// not a pill: <why>`; a top-level menu opens through `context_menu_until_closed` / `menu_button_until_closed` (closes on `ui.close()` or a click outside; egui 0.32 closes on every click otherwise) |
+| Menu entry (context menu, `menu_button`, `picker_popup`) | stays a flat egui entry, marked `// not a pill: <why>`; a submenu inside a menu is `widgets::submenu` (never `.menu_button(`: egui's arrow is a box in our fonts); a top-level menu opens through `context_menu_until_closed` / `menu_button_until_closed` (closes on `ui.close()` or a click outside; egui 0.32 closes on every click otherwise) |
 | Plugin-panel button or toggle | `button_pill` / `toggle_pill` / `pill_button_lit_sized` (`control_pills` for a stepped param) |
 
 **Two families, one primitive.** `widgets::pill_core` (`buttons.rs`) paints every pill.

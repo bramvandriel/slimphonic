@@ -47,7 +47,7 @@ pub(crate) struct ColorMenu {
 /// reset entry while overridden.
 pub(crate) fn change_color_menu(ui: &mut egui::Ui, menu: ColorMenu) -> Option<ColorPick> {
     let mut pick = None;
-    ui.menu_button("Change color", |ui| {
+    crate::ui::widgets::submenu(ui, "Change color", |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
         for row in 0..name_color::SWATCH_ROWS {
             ui.horizontal(|ui| {
