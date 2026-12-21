@@ -137,17 +137,25 @@ struct HeldNote {
     curves: [Vec<ExpressionPoint>; 3],
 }
 
+/// What a crafted file may cost: notes held at once per member channel (MPE gives a note its
+/// own channel) and points on one curve. Together they bound the work per event and the memory.
+const MAX_HELD_PER_CHANNEL: usize = 16;
+const MAX_POINTS_PER_CURVE: usize = 16 * crate::midi_clip::MAX_EXPRESSION_POINTS;
+
 /// Adds a point to a curve being read: at the same offset it replaces the last one, an
-/// unchanged value adds nothing.
-fn push_point(points: &mut Vec<ExpressionPoint>, offset_beats: f32, value: f32) {
+/// unchanged value adds nothing. False when the curve is full and the point was dropped.
+fn push_point(points: &mut Vec<ExpressionPoint>, offset_beats: f32, value: f32) -> bool {
+    let full = points.len() >= MAX_POINTS_PER_CURVE;
     match points.last_mut() {
         Some(last) if last.offset_beats == offset_beats => last.value = value,
         Some(last) if last.value == value => {}
+        _ if full => return false,
         _ => points.push(ExpressionPoint {
             offset_beats,
             value,
         }),
     }
+    true
 }
 
 fn beat_to_ticks(beat: f32) -> u32 {
@@ -484,7 +492,8 @@ pub fn smf_bytes(notes: &[SmfNote], loop_beats: Option<(f32, f32)>) -> (Vec<u8>,
 type HeldNotes = std::collections::HashMap<(u8, u8), std::collections::VecDeque<HeldNote>>;
 
 /// A bend (curve 0), pressure (1) or CC74 (2) value arriving on a member channel: a point on
-/// the curve of every note sounding on it, `tick - start` after its note-on.
+/// the curve of every note sounding on it, `tick - start` after its note-on. False when a
+/// full curve dropped a point.
 fn add_points(
     active: &mut HeldNotes,
     channel: u8,
@@ -492,16 +501,16 @@ fn add_points(
     division: u32,
     curve: usize,
     value: f32,
-) {
-    for held in active
-        .iter_mut()
-        .filter(|(&(ch, _), _)| ch == channel)
-        .flat_map(|(_, queue)| queue.iter_mut())
-        .filter(|h| h.start <= tick)
-    {
-        let offset = (tick - held.start) as f32 / division as f32;
-        push_point(&mut held.curves[curve], offset, value);
+) -> bool {
+    let mut all_kept = true;
+    for key in 0..128u8 {
+        let held = active.get_mut(&(channel, key)).into_iter().flatten();
+        for held in held.filter(|h| h.start <= tick) {
+            let offset = (tick - held.start) as f32 / division as f32;
+            all_kept &= push_point(&mut held.curves[curve], offset, value);
+        }
     }
+    all_kept
 }
 
 /// A bounds-checked read cursor over one track's own byte range — every
@@ -602,6 +611,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let mut pressure = [0.0f32; 16];
     let mut brightness = [neutral_brightness; 16];
     let mut tunings_clamped = false;
+    let mut expression_dropped = false;
 
     for track_index in 0..ntrks.max(1) {
         if pos + 8 > data.len() || &data[pos..pos + 4] != b"MTrk" {
@@ -751,7 +761,8 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                             let value = crate::midi_clip::brightness_from_cc74(vel);
                             brightness[c] = value;
                             if member {
-                                add_points(&mut active, channel, tick, division, 2, value);
+                                expression_dropped |=
+                                    !add_points(&mut active, channel, tick, division, 2, value);
                             }
                         }
                         _ => {}
@@ -768,15 +779,27 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                         let tuning = semitones.clamp(-MPE_WIDE_BEND_RANGE, MPE_WIDE_BEND_RANGE);
                         // To the cent: a 14-bit bend gives back what was written.
                         let tuning = (tuning * 100.0).round() / 100.0;
-                        add_points(&mut active, channel, tick, division, 0, tuning);
+                        expression_dropped |=
+                            !add_points(&mut active, channel, tick, division, 0, tuning);
                     }
                 } else if hi == 0xD0 {
                     let value = f32::from(note.min(127)) / 127.0;
                     pressure[usize::from(channel)] = value;
                     if member {
-                        add_points(&mut active, channel, tick, division, 1, value);
+                        expression_dropped |=
+                            !add_points(&mut active, channel, tick, division, 1, value);
                     }
                 } else if hi == 0x90 && vel > 0 {
+                    let held_on_channel = |active: &HeldNotes| -> usize {
+                        (0..128u8)
+                            .filter_map(|key| active.get(&(channel, key)))
+                            .map(|queue| queue.len())
+                            .sum()
+                    };
+                    if member && held_on_channel(&active) >= MAX_HELD_PER_CHANNEL {
+                        expression_dropped = true;
+                        continue 'events;
+                    }
                     let starts = if member {
                         let c = usize::from(channel);
                         let semitones = (f32::from(bend[c]) - 8192.0) / 8192.0 * bend_range[c];
@@ -848,6 +871,12 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
         warnings.push(format!(
             "pitch bends beyond ±{MPE_WIDE_BEND_RANGE} semitones were clamped to it"
         ));
+    }
+    if expression_dropped {
+        warnings.push(
+            "notes or expression points beyond what an MPE channel can hold were dropped"
+                .to_string(),
+        );
     }
     Ok((
         SmfContents {
@@ -1635,6 +1664,30 @@ mod tests {
         assert!(
             (2..=crate::midi_clip::MAX_EXPRESSION_POINTS).contains(&n),
             "{n}"
+        );
+    }
+
+    #[test]
+    fn a_crafted_file_holds_a_bounded_number_of_notes_and_points() {
+        let mut events = vec![0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 6, 0x00, 0xB0, 6, 15];
+        for key in 0..100u8 {
+            events.extend_from_slice(&[0x00, 0x91, key, 100]);
+        }
+        for i in 0..20_000u32 {
+            let value = 1000 + i % 15000;
+            events.extend_from_slice(&[0x01, 0xE1, (value & 0x7F) as u8, (value >> 7) as u8]);
+        }
+        for key in 0..100u8 {
+            events.extend_from_slice(&[0x01, 0x81, key, 64]);
+        }
+        let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
+        let (contents, warnings) = read_smf(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(contents.notes.len(), MAX_HELD_PER_CHANNEL);
+        let warnings = warnings.into_list();
+        assert!(
+            warnings.iter().any(|w| w.contains("were dropped")),
+            "{warnings:?}"
         );
     }
 
