@@ -1244,7 +1244,7 @@ mod flanger_hosting_tests {
     }
 }
 
-/// Hosts the bundled Slim Piano and Slim Winds through the real path: their sound sets are the
+/// Hosts the bundled Slim Piano and Slim Wind Instruments through the real path: their sound sets are the
 /// committed `sounds/` folders beside the plugin folder, found from the committed binary.
 #[cfg(test)]
 mod piano_hosting_tests {

@@ -1,5 +1,5 @@
 id com.slimphonic.winds
-name Slim Winds
+name Slim Wind Instruments
 features instrument, sampler, stereo
 extensions clap.audio-ports, clap.note-ports, clap.params, clap.state
 audio_ports in 0

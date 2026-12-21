@@ -15,7 +15,7 @@ pub(crate) const SET_DIRS: [&str; INSTRUMENT_COUNT] = ["trumpet", "tenor_sax"];
 pub(crate) type Sets = Loaded<INSTRUMENT_COUNT>;
 
 pub(crate) fn load_sets_in(sounds: &Path) -> Sets {
-    Loaded::load_in("Slim Winds", sounds, SET_DIRS)
+    Loaded::load_in("Slim Wind Instruments", sounds, SET_DIRS)
 }
 
 /// The sets this instance plays: beside the `.clap` for real, the synthetic ones in tests.
@@ -46,7 +46,7 @@ pub(crate) unsafe fn report(sets: &Sets, host: *const ClapHost) {
     }
     let log = clap_plugin_support::host_extension::<ClapHostLog>(host, CLAP_EXT_LOG);
     for failure in sets.sets.iter().filter_map(|r| r.as_ref().err()) {
-        eprintln!("Slim Winds: {} ({})", failure.status(), failure.reason);
+        eprintln!("Slim Wind Instruments: {} ({})", failure.status(), failure.reason);
         if let Some(log) = log {
             let text = CString::new(failure.status().replace('\0', "")).unwrap_or_default();
             (log.log)(host, CLAP_LOG_ERROR, text.as_ptr());

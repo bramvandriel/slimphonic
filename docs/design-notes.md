@@ -4390,6 +4390,8 @@ easy distribution on the most common Linux versions? Mint has this nice Software
 
 ## Slim Winds: the first listen (`plans/20261220.SlimWinds.md` v02, 2026-12-20)
 
+Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and folder keep `winds`.
+
 - **What shipped (W3):** `plugins/slimphonic_winds` (`com.slimphonic.winds`) over `crates/wind_core`,
   a trumpet and a tenor sax, four parameters (Instrument, Breath, Level, Tune) on the Generic tab,
   no panel. This is a FIRST LISTEN, not the instrument: the parameter list and its order may

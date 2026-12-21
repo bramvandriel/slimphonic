@@ -1,7 +1,7 @@
-//! The bundled Slim Winds, a CLAP instrument: a thin wrapper over `wind_core`, a trumpet and a
-//! tenor sax played one note per key, each note pushed up from how it was struck by the breath
-//! (the mod wheel, the Breath parameter, a note's Pressure: the highest counts). First listen:
-//! four parameters, no panel (the app shows the Generic tab); the list may change until stage
+//! The bundled Slim Wind Instruments, a CLAP instrument: a thin wrapper over `wind_core`, a
+//! trumpet and a tenor sax played one note per key, each note pushed up from how it was struck by
+//! the breath (the mod wheel, the Breath parameter, a note's Pressure: the highest counts). First
+//! listen: four parameters, no panel (the app shows the Generic tab); the list may change until stage
 //! S3, and a saved project stores it by id. The wrapper owns the parameters (`params.rs`),
 //! `clap.state` (parameters only), the event walk and the sleep rule (`process.rs`) and finds
 //! the sound sets (`loader.rs`: the process-wide cache of the sets beside the `.clap`; without
@@ -161,7 +161,7 @@ const PLUGIN_ID: &CStr = c"com.slimphonic.winds";
 
 static PLUGIN_INFO: PluginInfo = PluginInfo {
     id: PLUGIN_ID,
-    name: c"Slim Winds",
+    name: c"Slim Wind Instruments",
     vendor: c"Slimphonic",
     version: c"0.1.0",
     description: c"Slimphonic's built-in sampled wind instruments",

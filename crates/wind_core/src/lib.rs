@@ -1,4 +1,4 @@
-//! The Slim Winds' engine: plays a wind `piano_core::SoundSet` (two takes per root, a steadied
+//! The Slim Wind Instruments' engine: plays a wind `piano_core::SoundSet` (two takes per root, a steadied
 //! loop, a settling frame) one note per key, level and brightness pushed up from the strike by
 //! breath, with a slow drift of pitch and level so a held note lives.
 

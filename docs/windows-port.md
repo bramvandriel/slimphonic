@@ -18,7 +18,7 @@ only the app): all are OK, no errors and no warnings, except:
   Check it on Windows with MSVC.
 - `plugins/slimphonic_piano`: one test used `std::os::unix::fs::symlink`; now `#[cfg(unix)]`.
 
-Slim Piano and Slim Winds find their `sounds/` as decision 6 says; read from the code, not run on
+Slim Piano and Slim Wind Instruments find their `sounds/` as decision 6 says; read from the code, not run on
 Windows: on Windows `canonicalize` returns a `\\?\` path, which `join` handles, and no part of it
 is built with `/`.
 
@@ -80,7 +80,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 6. Bundled `.clap` plugins live in `plugins/<crate>/<target>/x.clap`, the folder chosen by
    `platform::Os::target_folder`; the Windows session adds `x86_64-pc-windows-msvc/`.
    A plugin may also carry data beside its target folders: the Slim Piano reads
-   `plugins/slimphonic_piano/sounds/{grand,upright,electric,harpsichord}` and the Slim Winds
+   `plugins/slimphonic_piano/sounds/{grand,upright,electric,harpsichord}` and the Slim Wind Instruments
    `plugins/slimphonic_winds/sounds/{trumpet,tenor_sax}` from `<folder of the real .clap>/../sounds/`
    (`loader.rs`, `piano_core::shared::sounds_dir`; the path comes from `clap_plugin_support::plugin_path()`, byte-exact on Unix and
    lossy UTF-8 elsewhere), so the Windows `piano.clap` finds the same `sounds/` one level above
