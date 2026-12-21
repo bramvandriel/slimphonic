@@ -269,10 +269,10 @@ fn a_held_press_on_a_trimmed_sample_clip_plays_its_span_alone_from_the_press_and
     // 4.1 snaps to 4.0: two beats (48_000 frames at 120 bpm) into a clip trimmed by 24_000.
     let span = listen_span((&mut app, &ctx, &driver), 3, 4.1, true);
     let (start, end, [left, right]) = span.expect("plays");
-    assert_eq!((start, end), (72_000, 120_000));
+    assert_eq!((start, end), (0, 48_000));
     assert!(
-        (left - crate::clip_mix::gain_linear(6.0) * 0.5).abs() < 1e-6,
-        "{left}"
+        (left - 0.5).abs() < 1e-6,
+        "the clip's own gain is in the audio: {left}"
     );
     assert!(right.abs() < 1e-6, "hard left: {right}");
     assert!(!app.playing && app.audio.as_ref().unwrap().playhead_beats() == 0.0);
@@ -289,7 +289,22 @@ fn listen_plays_a_silent_clip_alone() {
     app.start_listening(crate::app_listen::ListenPress { beat: 4.0, clip });
     driver.pump(256);
     let span = app.audio.as_ref().unwrap().preview_span();
-    assert_eq!(span.map(|s| (s.0, s.1)), Some((72_000, 120_000)));
+    assert_eq!(span.map(|s| (s.0, s.1)), Some((0, 48_000)));
+}
+
+#[test]
+fn a_listen_from_the_middle_of_a_clip_ramps_in_and_follows_its_fade_out() {
+    let (mut app, _ctx, _driver) = sample_rig(false);
+    let clip = &mut app.tracks[3].sample_instances[0];
+    clip.fade_out.manual_secs = Some(1.0);
+    let id = clip.id;
+    // Two beats in: the last second of the clip is its fade-out, at +6 dB over a 0.1 level.
+    let (buffer, _) = app.listen_clip_span(3, id, 4.0).expect("rendered");
+    let left = |frame: usize| buffer.samples[frame * 2].abs();
+    assert!(left(0) < 0.05, "the first frame ramps in: {}", left(0));
+    assert!((left(1_000) - 0.2).abs() < 0.02, "{}", left(1_000));
+    assert!((0.05..0.17).contains(&left(24_000)), "{}", left(24_000));
+    assert!(left(47_999) < 0.01, "{}", left(47_999));
 }
 
 #[test]
@@ -299,7 +314,7 @@ fn a_press_on_overlapping_sample_clips_plays_the_one_on_top_and_a_frozen_one_the
     let (center, _) = crate::audio::pan_law(0.5);
     assert_eq!(
         span,
-        Some((24_000, 72_000, [center; 2])),
+        Some((0, 48_000, [center; 2])),
         "the clip drawn on top, at the centred track's level"
     );
     listen_span((&mut app, &ctx, &driver), 3, 4.1, false);

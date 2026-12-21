@@ -201,22 +201,28 @@ const RENDER_BLOCK: usize = 512;
 
 /// The schedule's clips as the lane plays them over `frames` song frames from `from_frame`
 /// (interleaved stereo, `frames * 2` samples), through `play_block` itself. The fresh player
-/// would ramp in over 3 ms, so the pass starts one ramp length before the span and drops those
-/// frames; a span starting within a ramp of the song's start begins at frame 0, where playback
-/// from the start ramps the same way. No loop wrap, no stop. A held `swap` would play its
-/// crossfade, so callers pass a schedule without any.
+/// ramps in over 3 ms: with `ramp_in` the span begins with that ramp (a start in the middle of a
+/// clip, as Listen does); without it the pass starts one ramp length before the span and drops
+/// those frames, so the span is the steady lane (a span starting within a ramp of the song's start
+/// begins at frame 0, where playback from the start ramps the same way). No loop wrap, no stop.
+/// A held `swap` would play its crossfade, so callers pass a schedule without any.
 pub(crate) fn render_clips(
     schedule: &ClipSchedule,
     map: &crate::tempo_map::TempoMap,
     rate: u32,
     from_frame: i64,
     frames: usize,
+    ramp_in: bool,
 ) -> Vec<f32> {
     debug_assert_eq!(schedule.rate, rate);
     let song = SongClock::new(map, f64::from(rate));
     let ramp_len = ((RAMP_SECS * f64::from(rate)).round() as i64).max(1);
     let from = from_frame.max(0);
-    let start = (from - ramp_len).max(0);
+    let start = if ramp_in {
+        from
+    } else {
+        (from - ramp_len).max(0)
+    };
     let skip = (from - start) as usize * 2;
     let total = (from - start) as usize + frames;
     let state = PlayerState::new();

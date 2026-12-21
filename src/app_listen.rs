@@ -63,9 +63,10 @@ impl SlimphonicApp {
         }
         if let Some((track, _, id)) = press.clip {
             // A clip not rendered yet plays nothing; the press still ends on release.
-            if let Some((buffer, start, end, gain)) = self.listen_clip_span(track, id, beat) {
+            if let Some((buffer, gain)) = self.listen_clip_span(track, id, beat) {
                 if let Some(audio) = &self.audio {
-                    audio.preview_play_span(buffer, start, end, gain);
+                    let frames = buffer.frames;
+                    audio.preview_play_span(buffer, 0, frames, gain);
                 }
             }
             self.tracks_view.listening = Some(remembered);
@@ -89,53 +90,53 @@ impl SlimphonicApp {
         self.tracks_view.listening = Some(remembered);
     }
 
-    /// The pressed sample clip's cached buffer, the frames of it from the press beat to the
-    /// clip's trimmed end, and its linear (left, right) gains: the clip's gain times the track's
-    /// fader and pan, no effects; `None` until the buffer is rendered.
-    fn listen_clip_span(
+    /// The pressed sample clip alone, from the press beat to its end, rendered by the clip
+    /// player (its gain, fades and edge declick, the first frame ramped in), and the linear
+    /// (left, right) gains of the track's fader and pan, no effects; `None` until the clip's
+    /// audio is rendered.
+    pub(crate) fn listen_clip_span(
         &self,
         track: usize,
         id: u64,
         beat: f32,
-    ) -> Option<(
-        std::sync::Arc<crate::audio::AudioBuffer>,
-        usize,
-        usize,
-        [f32; 2],
-    )> {
-        let rate = self.audio.as_ref()?.sample_rate;
+    ) -> Option<(std::sync::Arc<crate::audio::AudioBuffer>, [f32; 2])> {
+        let audio = self.audio.as_ref()?;
+        let (rate, generation) = (audio.sample_rate, audio.map_generation());
         let map = self.played_map();
-        let t = self.tracks.get(track)?;
-        let handle = &t.track;
-        let instances = &t.sample_instances;
-        let inst = instances.iter().find(|c| c.id == id)?;
-        let lib = self
-            .sample_library
-            .iter()
-            .find(|c| c.id == inst.sample_id)?;
+        let handle = &self.tracks.get(track)?.track;
         // A silent clip is auditioned as if it played.
-        let mut as_played = instances.clone();
-        as_played.iter_mut().find(|c| c.id == id)?.plays = true;
-        let clip =
-            crate::clip_mix::resolve_track(&as_played, &self.sample_library, &map, rate, false)
-                .into_iter()
-                .find(|r| r.id == id)?;
-        let key = crate::app_clip_audio::ClipAudioKey::of(
-            inst.sample_id,
-            inst.stretch_ratio(lib.tempo_bpm, &map),
-        );
-        let buffer = self.clip_audio.cache.get(&key, rate)?.clone();
+        let mut inst = self.tracks[track]
+            .sample_instances
+            .iter()
+            .find(|c| c.id == id)?
+            .clone();
+        inst.plays = true;
+        let schedule = self.clip_audio.schedule_for(
+            &[inst],
+            &self.sample_library,
+            &map,
+            (rate, generation, self.declick_clip_edges),
+        )?;
+        let clip = &schedule.clips.first()?.clip;
         // The press may be left of the clip's start (the grid line): it plays from the start.
         let clock = crate::tempo_map::SongClock::new(&map, f64::from(rate));
         let into =
             (crate::time::frame_at_seconds(clock.seconds_at(f64::from(beat)), f64::from(rate))
                 - clip.start_frame)
                 .clamp(0, clip.len_frames);
-        let start = (clip.source_offset_frames + into) as usize;
-        let end = (clip.source_offset_frames + clip.len_frames) as usize;
-        let fader = clip.gain * handle.output_gain() / 100.0;
+        let frames = (clip.len_frames - into) as usize;
+        let samples = crate::audio::render_clips(
+            &schedule,
+            &map,
+            rate,
+            clip.start_frame + into,
+            frames,
+            true,
+        );
+        let fader = handle.output_gain() / 100.0;
         let (pan_l, pan_r) = crate::audio::pan_law(handle.pan() / 100.0);
-        Some((buffer, start, end, [fader * pan_l, fader * pan_r]))
+        let buffer = crate::audio::AudioBuffer { samples, frames };
+        Some((std::sync::Arc::new(buffer), [fader * pan_l, fader * pan_r]))
     }
 
     /// The texts key of why Listen cannot play now: only a stopped song with no take and no
