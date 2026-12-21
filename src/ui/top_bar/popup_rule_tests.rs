@@ -71,3 +71,58 @@ fn a_long_recent_song_name_stays_one_line_and_an_absurd_one_is_cut_at_480() {
         );
     });
 }
+
+#[test]
+fn a_menu_without_long_entries_is_not_stretched_to_the_cap() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::for_test();
+        let screen = Screen::new();
+        let mut file = |ui: &mut egui::Ui| app.draw_file_menu(ui);
+        let button = screen.centre_of("File", &mut file);
+        screen.click(button, &mut file);
+        screen.settle(&mut file);
+        let width = open_popup(&screen.ctx).width();
+        assert!(width < 300.0, "the File menu is {width} wide");
+    });
+}
+
+#[test]
+fn a_dropdown_keeps_the_height_and_the_text_of_egui_s_combo_box_and_a_point_menu_the_gap() {
+    let screen = Screen::new();
+    let shown = Cell::new(egui::Rect::NOTHING);
+    let expected_height = Cell::new(0.0);
+    let mut list = |ui: &mut egui::Ui| {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let text = ui
+            .painter()
+            .layout_no_wrap("Wide text".into(), font, egui::Color32::WHITE);
+        let spacing = ui.spacing();
+        expected_height.set(
+            (text.size().y.max(spacing.icon_width) + 2.0 * spacing.button_padding.y)
+                .max(spacing.interact_size.y),
+        );
+        shown.set(
+            dropdown(ui, "h", DropdownOpts::new("Wide text").width(20.0), |_| {})
+                .response
+                .rect,
+        );
+    };
+    screen.settle(&mut list);
+    assert_eq!(shown.get().height(), expected_height.get());
+    assert!(
+        shown.get().width() > 20.0,
+        "an explicit width still shows the text"
+    );
+    let mut menu = |ui: &mut egui::Ui| {
+        let at = egui::pos2(100.0, 100.0);
+        let rect =
+            crate::ui::widgets::menu_at_point(ui.ctx(), egui::Id::new("m"), at, 50.0, |ui| {
+                ui.label("x");
+            })
+            .response
+            .rect;
+        shown.set(rect);
+    };
+    screen.settle(&mut menu);
+    assert_eq!(shown.get().top(), 100.0 + POPUP_GAP);
+}

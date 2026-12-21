@@ -831,73 +831,71 @@ impl SlimphonicApp {
                 }),
             _ => None,
         };
-        let area = egui::Area::new(egui::Id::new("placed_clip_menu"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(menu.pos)
-            .show(ctx, |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    crate::ui::widgets::apply_menu_style(ui.style_mut());
-                    ui.set_min_width(110.0);
-                    // not a pill: menu entry
-                    if clip_menu_has_open(menu.kind) && ui.button("Open").clicked() {
-                        pick = Some(ClipMenuPick::Open);
+        let area = crate::ui::widgets::menu_at_point(
+            ctx,
+            egui::Id::new("placed_clip_menu"),
+            menu.pos,
+            110.0,
+            |ui| {
+                // not a pill: menu entry
+                if clip_menu_has_open(menu.kind) && ui.button("Open").clicked() {
+                    pick = Some(ClipMenuPick::Open);
+                }
+                // not a pill: menu entry
+                if ui.button("Rename\u{2026}").clicked() {
+                    pick = Some(ClipMenuPick::Rename);
+                }
+                if let Some((on, tempo, bars)) = stretch_state {
+                    ui.separator();
+                    let toggle = ui
+                        .add_enabled(
+                            tempo.is_some() || on,
+                            // not a pill: menu entry
+                            egui::Button::new("Stretch to song tempo").selected(on),
+                        )
+                        .on_disabled_hover_text(crate::texts::text("tracks.stretch_no_tempo"));
+                    if toggle.clicked() {
+                        pick = Some(ClipMenuPick::ToggleStretch);
                     }
+                    ui.label(match (tempo, bars) {
+                        (Some(bpm), Some(bars)) => {
+                            format!("Sample tempo: {bpm:.1} BPM \u{b7} {bars:.3} bars")
+                        }
+                        _ => "Sample tempo: unknown".to_string(),
+                    });
                     // not a pill: menu entry
-                    if ui.button("Rename\u{2026}").clicked() {
-                        pick = Some(ClipMenuPick::Rename);
-                    }
-                    if let Some((on, tempo, bars)) = stretch_state {
-                        ui.separator();
-                        let toggle = ui
-                            .add_enabled(
-                                tempo.is_some() || on,
-                                // not a pill: menu entry
-                                egui::Button::new("Stretch to song tempo").selected(on),
-                            )
-                            .on_disabled_hover_text(crate::texts::text("tracks.stretch_no_tempo"));
-                        if toggle.clicked() {
-                            pick = Some(ClipMenuPick::ToggleStretch);
-                        }
-                        ui.label(match (tempo, bars) {
-                            (Some(bpm), Some(bars)) => {
-                                format!("Sample tempo: {bpm:.1} BPM \u{b7} {bars:.3} bars")
-                            }
-                            _ => "Sample tempo: unknown".to_string(),
-                        });
-                        // not a pill: menu entry
-                        if ui
-                            .add_enabled(tempo.is_some(), egui::Button::new("Halve tempo"))
-                            .clicked()
-                        {
-                            pick = Some(ClipMenuPick::HalveTempo);
-                        }
-                        // not a pill: menu entry
-                        if ui
-                            .add_enabled(tempo.is_some(), egui::Button::new("Double tempo"))
-                            .clicked()
-                        {
-                            pick = Some(ClipMenuPick::DoubleTempo);
-                        }
-                        // not a pill: menu entry
-                        if ui.button("Detect tempo").clicked() {
-                            pick = Some(ClipMenuPick::DetectTempo);
-                        }
-                        ui.separator();
+                    if ui
+                        .add_enabled(tempo.is_some(), egui::Button::new("Halve tempo"))
+                        .clicked()
+                    {
+                        pick = Some(ClipMenuPick::HalveTempo);
                     }
                     // not a pill: menu entry
-                    let consolidate = egui::Button::new("Consolidate").shortcut_text(
-                        crate::actions::chord_texts(ctx, crate::actions::Action::Consolidate)
-                            .join(" "),
-                    );
-                    if several && ui.add(consolidate).clicked() {
-                        pick = Some(ClipMenuPick::Consolidate);
+                    if ui
+                        .add_enabled(tempo.is_some(), egui::Button::new("Double tempo"))
+                        .clicked()
+                    {
+                        pick = Some(ClipMenuPick::DoubleTempo);
                     }
                     // not a pill: menu entry
-                    if ui.button("Remove").clicked() {
-                        pick = Some(ClipMenuPick::Remove);
+                    if ui.button("Detect tempo").clicked() {
+                        pick = Some(ClipMenuPick::DetectTempo);
                     }
-                });
-            });
+                    ui.separator();
+                }
+                // not a pill: menu entry
+                let consolidate = egui::Button::new("Consolidate").shortcut_text(
+                    crate::actions::chord_texts(ctx, crate::actions::Action::Consolidate).join(" "),
+                );
+                if several && ui.add(consolidate).clicked() {
+                    pick = Some(ClipMenuPick::Consolidate);
+                }
+                // not a pill: menu entry
+                if ui.button("Remove").clicked() {
+                    pick = Some(ClipMenuPick::Remove);
+                }
+            },
+        );
         if pick.is_some() || menu_dismissed(ctx, area.response.rect) {
             self.dialogs.clip_menu = None;
         }
@@ -965,17 +963,16 @@ impl SlimphonicApp {
             return;
         }
         let mut picked = false;
-        let area = egui::Area::new(egui::Id::new("automation_lane_menu"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(menu.pos)
-            .show(ctx, |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    crate::ui::widgets::apply_menu_style(ui.style_mut());
-                    ui.set_min_width(110.0);
-                    // not a pill: menu entry
-                    picked = ui.button("New LFO-macher").clicked();
-                });
-            });
+        let area = crate::ui::widgets::menu_at_point(
+            ctx,
+            egui::Id::new("automation_lane_menu"),
+            menu.pos,
+            110.0,
+            |ui| {
+                // not a pill: menu entry
+                picked = ui.button("New LFO-macher").clicked();
+            },
+        );
         if picked || menu_dismissed(ctx, area.response.rect) {
             self.dialogs.lane_menu = None;
         }

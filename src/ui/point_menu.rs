@@ -4,7 +4,7 @@
 //! the Wummsgeber's and LFO-macher's curves) and the lane gestures on placed automation
 //! clips both open it and apply its outcome.
 
-use super::widgets::{apply_menu_style, flat_field, menu_dismissed};
+use super::widgets::{flat_field, menu_dismissed};
 use eframe::egui;
 use std::rc::Rc;
 
@@ -145,23 +145,16 @@ pub(crate) fn draw_point_menu(
     }
     let mut outcome = PointMenuOutcome::Open;
     let mut start_typing = false;
-    let area = egui::Area::new(id.with("menu"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(menu.pos)
-        .show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                apply_menu_style(ui.style_mut());
-                ui.set_min_width(90.0);
-                // not a pill: menu entry
-                if ui.button("Set value\u{2026}").clicked() {
-                    start_typing = true;
-                }
-                // not a pill: menu entry
-                if menu.interior && ui.button("Delete").clicked() {
-                    outcome = PointMenuOutcome::Delete;
-                }
-            });
-        });
+    let area = crate::ui::widgets::menu_at_point(ctx, id.with("menu"), menu.pos, 90.0, |ui| {
+        // not a pill: menu entry
+        if ui.button("Set value\u{2026}").clicked() {
+            start_typing = true;
+        }
+        // not a pill: menu entry
+        if menu.interior && ui.button("Delete").clicked() {
+            outcome = PointMenuOutcome::Delete;
+        }
+    });
     if start_typing {
         menu.start_typing(axis.text(current));
     } else if outcome == PointMenuOutcome::Open && menu_dismissed(ctx, area.response.rect) {
