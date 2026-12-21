@@ -570,9 +570,15 @@ pub(crate) fn next_take_number(
 ) -> u32 {
     // A take's sample is named after its file, so the scan looks for the file's stem.
     let prefix = format!("{} take {day} ", crate::names::file_stem(track_name));
-    existing_names
+    next_number_after(existing_names, &prefix)
+}
+
+/// One more than the highest number that follows `prefix` in `names` (digits only, anything
+/// after them ignored), 1 when none does: the one rule of every "<name> take N".
+pub(crate) fn next_number_after(names: impl Iterator<Item = impl AsRef<str>>, prefix: &str) -> u32 {
+    names
         .filter_map(|n| {
-            let digits = n.as_ref().strip_prefix(&prefix)?;
+            let digits = n.as_ref().strip_prefix(prefix)?;
             let end = digits
                 .find(|c: char| !c.is_ascii_digit())
                 .unwrap_or(digits.len());

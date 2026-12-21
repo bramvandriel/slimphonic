@@ -62,12 +62,15 @@ pub(crate) fn controller_percent(event: &LiveEvent) -> f32 {
     }
 }
 
-/// "<Track> take N", N one more than the library clips already named
-/// "<Track> take *".
+/// "<Track> take N", N one more than the highest number the library clips already named
+/// "<Track> take N" carry, so a deleted take's number is not given twice
+/// (`take_writer::next_number_after`).
 pub(crate) fn take_name<'a>(track_name: &str, existing: impl Iterator<Item = &'a str>) -> String {
     let prefix = format!("{track_name} take ");
-    let taken = existing.filter(|name| name.starts_with(&prefix)).count();
-    format!("{prefix}{}", taken + 1)
+    format!(
+        "{prefix}{}",
+        crate::take_writer::next_number_after(existing, &prefix)
+    )
 }
 
 /// One track's running take. Notes are relative to `start_bar_beat` (the
@@ -404,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn take_naming_counts_existing_takes() {
+    fn take_naming_goes_one_past_the_highest_existing_number() {
         let names = [
             "Keys take 1",
             "Keys take 2",
@@ -414,6 +417,12 @@ mod tests {
         ];
         assert_eq!(take_name("Keys", names.iter().copied()), "Keys take 3");
         assert_eq!(take_name("Bass", names.iter().copied()), "Bass take 1");
+        let after_a_delete = ["Keys take 2", "Keys take 4 (edited)"];
+        assert_eq!(
+            take_name("Keys", after_a_delete.into_iter()),
+            "Keys take 5",
+            "the gap and the deleted takes' numbers are not counted"
+        );
     }
 
     fn event(event: LiveEvent, channel: u8, song_beat: f64) -> CapturedEvent {
