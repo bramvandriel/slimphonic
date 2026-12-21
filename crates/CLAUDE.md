@@ -409,7 +409,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   allocates in `process` and gives the same estimates however the stream is cut
   into blocks. A voice outside `floor..ceiling` (each with a 6 % margin) is unvoiced, never read an octave
   off; four octave guards (first dip, continuity, 4/8-hop jump proof, move toward
-  the note) hold a tracked note; voicing starts at -50 dB, ends at -55 dB or after
+  the note) hold a tracked note (continuity may swap the first dip only for an octave of
+  it: a pure tone dips as deep at 3T, and a held twelfth-down lock would never end); voicing starts at -50 dB, ends at -55 dB or after
   3 hops with no dip, and the last pitch is held 20 ms. Read `voiced`, not
   `f0_hz > 0`. Stamps are strictly increasing: a consumer fills every ring slot
   between two stamps with the newer estimate (module doc in `tracker.rs`). Known

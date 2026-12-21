@@ -49,6 +49,10 @@ pub const CEILING_MARGIN: f32 = 1.06;
 
 /// A dip counts at or below this CMNDF depth (YIN's absolute threshold).
 const DIP_THRESHOLD: f32 = 0.12;
+/// The dip depth that marks a tone above the ceiling: looser than `DIP_THRESHOLD`, because
+/// such a tone's period falls between two lags (a C7 dips only to 0.165 at lag 6) while its
+/// multiple at 3T lands on one and would be read a twelfth down.
+const ABOVE_CEILING_THRESHOLD: f32 = 0.2;
 /// A first estimate (no note tracked yet, or an octave jump about to be accepted) looks one
 /// octave down, at twice its lag, and takes that lag when its dip is under this share of the
 /// first one's and the first one is at least this deep: a strong second harmonic dips at
@@ -361,7 +365,7 @@ impl PitchTracker {
             // whose own period is out of range: the dip the search finds would be its octave
             // below. (A tone at the ceiling itself only falls toward `tau_min`: no dip below.)
             usable = !(2..=self.tau_min).any(|t| {
-                self.dn[t] < DIP_THRESHOLD
+                self.dn[t] < ABOVE_CEILING_THRESHOLD
                     && self.dn[t] <= self.dn[t - 1]
                     && self.dn[t + 1] > self.dn[t]
                     && yin::parabolic(&self.d, t) < self.ceiling_lag
@@ -464,11 +468,16 @@ impl PitchTracker {
             return (first.period, first.depth, false);
         };
         // Guard 2: among dips nearly as deep as the first, the one nearest the previous
-        // period, so two near-equal candidates do not flip from hop to hop.
+        // period, so two near-equal candidates do not flip from hop to hop. Only an octave of
+        // the first dip may replace it: a pure tone dips as deep at 3T, and a held 3T lock
+        // (a twelfth down) would never be left.
         let away = |p: f32| (p / note.period).log2().abs();
         let mut pick = first;
         for d in &dips[1..] {
-            if d.depth <= first.depth + DIP_TIE && away(d.period) < away(pick.period) {
+            if d.depth <= first.depth + DIP_TIE
+                && octave(d.period, first.period).is_some()
+                && away(d.period) < away(pick.period)
+            {
                 pick = *d;
             }
         }

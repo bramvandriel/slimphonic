@@ -1145,3 +1145,33 @@ fn kept_dips_alone_cannot_hold_the_relaxed_limit_for_ever() {
     assert_eq!(running_depth(Some((0.05, 7)), 0.1), (0.1, 0));
     assert_eq!(running_depth(Some((0.1, 7)), 0.05), (0.1 * DEPTH_DECAY, 0));
 }
+
+#[test]
+fn a_tone_above_the_ceiling_with_a_weak_fundamental_is_not_read_a_twelfth_down() {
+    // C7: its period falls between two lags, so only its triple (a twelfth down) dips deep.
+    for amps in [[0.1, 1.0, 0.3], [0.3, 1.0, 0.0], [0.05, 0.6, 1.0]] {
+        let est = run(FLOORS[0], &steady(2093.0, &amps, 1.0), 512);
+        let voiced = settled(&est, 0.3).iter().filter(|e| e.voiced).count();
+        assert_eq!(voiced, 0, "{amps:?}");
+    }
+}
+
+#[test]
+fn a_note_over_a_fourth_below_its_tail_is_not_held_a_twelfth_down() {
+    // D4 starting over a G4 tail at -6 dB: the mixture can start a lock at 3T (G2), and a
+    // pure tone dips as deep there as at T, so only an octave may replace the first dip.
+    let (d4, g4) = (293.66, 392.0);
+    let tail_len = seconds(0.5);
+    let mut signal = steady(d4, &[1.0, 0.4, 0.2], 1.5);
+    let tail = steady(g4, &[0.5, 0.2, 0.1], 0.5);
+    for (i, (s, t)) in signal.iter_mut().zip(&tail).enumerate() {
+        *s += t * (1.0 - i as f32 / tail_len as f32);
+    }
+    let est = run(FLOORS[0], &signal, 512);
+    let after = settled(&est, 0.8);
+    let wrong = after
+        .iter()
+        .filter(|e| e.voiced && cents(e.f0_hz, d4).abs() > 50.0)
+        .count();
+    assert_eq!(wrong, 0, "{wrong} of {} estimates off D4", after.len());
+}
