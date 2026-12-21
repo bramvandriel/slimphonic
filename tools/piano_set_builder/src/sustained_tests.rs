@@ -298,6 +298,39 @@ fn the_settling_frame_of_a_root_is_the_later_of_its_two_takes() {
 }
 
 #[test]
+fn a_root_can_take_another_source_layer_as_its_loud_take() {
+    let dir = TestDir::new("winds_loud_override");
+    let src = dir.join("src");
+    std::fs::create_dir(&src).unwrap();
+    for v in 1..=2 {
+        let x = note(7.0, (0.0, 0.5, 1.0, 0.05));
+        wav_writer::write_wav_f32(&src.join(format!("nA3_v{v}.wav")), 2, RATE, &x).unwrap();
+    }
+    let with = |override_json: &str| {
+        let cfg: Sustained = serde_json::from_str(&format!(
+            r#"{{"pattern": "n{{note}}_v{{layer}}.wav", "layers": [[0, 40], [2, 127]],
+                "onset": 0.03, "keep": 0.0, "loud_override": {override_json}}}"#
+        ))
+        .unwrap();
+        let out = dir.join("out");
+        let args = [
+            "--source",
+            "x",
+            "--out",
+            out.to_str().unwrap(),
+            "--codec",
+            "wav",
+        ];
+        let args = parse_args(&args.map(String::from)).unwrap();
+        build(&args, "wind", &src, None, &cfg).map(|(m, _)| m)
+    };
+    assert!(with("[]")
+        .unwrap_err()
+        .contains("no file for source layer 2"));
+    assert!(with("[[57, 1]]").is_ok());
+}
+
+#[test]
 fn a_source_that_is_not_the_note_it_is_named_is_refused() {
     let dir = TestDir::new("winds_wrong_note");
     let src = dir.join("src");

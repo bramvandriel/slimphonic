@@ -13,8 +13,9 @@ use piano_core::SoundSet;
 use rt_handoff::Mailbox;
 use std::ffi::CString;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use wind_core::Engine;
 
 /// The sets' folders under `sounds/`, in the order of the Instrument parameter's values.
@@ -81,7 +82,12 @@ pub(crate) unsafe fn report(failure: Option<&LoadFailure>, host: *const ClapHost
 /// freed on the main thread. `engine` is `None` for a set that failed to load: silence.
 pub(crate) struct Swap {
     pub(crate) engine: Option<Engine>,
+    /// The `Loader::generation` it was built in: an `activate` since makes it stale.
+    pub(crate) generation: u32,
 }
+
+/// `Loader::failed` and `loaded` value for none.
+const NONE: u8 = u8::MAX;
 
 /// What the audio thread, the main thread and the loading worker share.
 pub(crate) struct Loader {
@@ -91,9 +97,15 @@ pub(crate) struct Loader {
     /// once silent, so that engine too is freed on the main thread.
     pub(crate) release: Mailbox<Swap>,
     rate: AtomicU64,
+    /// Bumped by every `activate` (which also sets the rate): what a worker built before it
+    /// was built for the old rate.
+    generation: AtomicU32,
     /// The instrument the audio thread wants, and the one the worker last built.
     target: AtomicU8,
     loaded: AtomicU8,
+    /// The instrument whose set failed to load last, or `NONE`: it sounds no key.
+    failed: AtomicU8,
+    worker: Mutex<Option<JoinHandle<()>>>,
     /// A worker runs or was asked for.
     busy: AtomicBool,
     /// Audio to main: start a worker.
@@ -109,8 +121,11 @@ impl Loader {
             install: Mailbox::new(),
             release: Mailbox::new(),
             rate: AtomicU64::new(48_000f64.to_bits()),
+            generation: AtomicU32::new(0),
             target: AtomicU8::new(0),
             loaded: AtomicU8::new(0),
+            failed: AtomicU8::new(NONE),
+            worker: Mutex::new(None),
             busy: AtomicBool::new(false),
             spawn: AtomicBool::new(false),
             wake: AtomicBool::new(false),
@@ -118,11 +133,50 @@ impl Loader {
         })
     }
 
-    /// Main thread, from `activate`: `instrument` is playing at `rate`.
-    pub(crate) fn start_at(&self, instrument: usize, rate: f64) {
+    /// Main thread, from `activate`: `instrument` plays at `rate` (its set loaded, or not).
+    /// Whatever a worker built or offered before is stale.
+    pub(crate) fn start_at(&self, instrument: usize, rate: f64, loaded: bool) {
         self.rate.store(rate.to_bits(), Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.target.store(instrument as u8, Ordering::SeqCst);
         self.loaded.store(instrument as u8, Ordering::SeqCst);
+        self.failed.store(
+            if loaded { NONE } else { instrument as u8 },
+            Ordering::SeqCst,
+        );
+        self.install.collect_retired();
+        self.release.collect_retired();
+    }
+
+    pub(crate) fn generation(&self) -> u32 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Whether the set of `instrument` failed to load the last time it was asked for.
+    pub(crate) fn failed(&self, instrument: usize) -> bool {
+        self.failed.load(Ordering::Relaxed) == instrument as u8
+    }
+
+    /// Audio thread: an engine built for an earlier `activate` was dropped; builds the wanted
+    /// one again.
+    pub(crate) fn reload(&self) {
+        self.loaded.store(NONE, Ordering::SeqCst);
+        if !self.busy.swap(true, Ordering::SeqCst) {
+            self.spawn.store(true, Ordering::Release);
+            self.wake.store(true, Ordering::Release);
+        }
+    }
+
+    /// Main thread: waits for the worker that may still run (a plugin is never destroyed under it).
+    pub(crate) fn join_worker(&self) {
+        let handle = self
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
     }
 
     /// Audio thread: the instrument the parameter now asks for; starts a worker when it is not
@@ -169,13 +223,20 @@ impl Loader {
             report(failure.as_ref(), host);
         }
         if self.spawn.swap(false, Ordering::AcqRel) {
+            // The last worker has finished (`busy` was clear): joining it is instant.
+            self.join_worker();
             let loader = self.clone();
-            if let Err(e) = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name("winds-load".into())
                 .spawn(move || loader.work())
             {
-                eprintln!("Slim Wind Instruments: no loading thread ({e})");
-                self.busy.store(false, Ordering::SeqCst);
+                Ok(handle) => {
+                    *self.worker.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle)
+                }
+                Err(e) => {
+                    eprintln!("Slim Wind Instruments: no loading thread ({e})");
+                    self.busy.store(false, Ordering::SeqCst);
+                }
             }
         }
     }
@@ -188,6 +249,7 @@ impl Loader {
                 if want == self.loaded.load(Ordering::SeqCst) {
                     break;
                 }
+                let generation = self.generation();
                 let rate = f64::from_bits(self.rate.load(Ordering::Relaxed));
                 let engine = load_set(usize::from(want)).map(|set| {
                     let mut engine = Engine::new(set, rate);
@@ -198,12 +260,18 @@ impl Loader {
                     Ok(engine) => (Some(engine), None),
                     Err(failure) => (None, Some(failure)),
                 };
+                let failed = if failure.is_some() { want } else { NONE };
+                self.failed.store(failed, Ordering::SeqCst);
                 if failure.is_some() {
                     *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
                 }
-                self.release.offer(Box::new(Swap { engine: None }));
-                self.install.offer(Box::new(Swap { engine }));
+                // `loaded` before the offer: a stale offer's `reload` must come after it.
                 self.loaded.store(want, Ordering::SeqCst);
+                self.release.offer(Box::new(Swap {
+                    engine: None,
+                    generation,
+                }));
+                self.install.offer(Box::new(Swap { engine, generation }));
             }
             // A request that came in after the last look but before `busy` fell is not lost.
             self.busy.store(false, Ordering::SeqCst);

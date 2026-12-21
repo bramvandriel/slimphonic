@@ -6,8 +6,9 @@
 //! What a parameter does:
 //! - Instrument asks `loader` for that instrument's engine. Until it arrives (`install`) new
 //!   notes start on the old one; then the old one rings out beside it until silent (freed
-//!   through `loader.release`), so a switch cuts nothing; every other event goes to both, only
-//!   a note-on picks the new one.
+//!   through `loader.release`), so a switch cuts nothing unless a third one comes before the
+//!   first one's old engine is silent (`install`); every other event goes to both, only a
+//!   note-on picks the new one.
 //! - Breath is one source of the channel's breath, the highest of it, the mod wheel (CC 1) and
 //!   the breath controller (CC 2); a note's own Pressure is the engine's. Stop (`reset`) puts
 //!   both controllers back to 0.
@@ -107,7 +108,8 @@ impl AudioState {
             }),
             None,
         ];
-        self.loader.start_at(instrument, sample_rate);
+        self.loader
+            .start_at(instrument, sample_rate, self.engines[0].is_some());
         self.gain_coeff = smoothing::one_pole_gain_secs(LEVEL_GLIDE_SECS, sample_rate);
         for id in 0..PARAM_COUNT {
             self.p[id] = sanitized(id, shared.value(id as u32).unwrap_or(f64::NAN));
@@ -251,11 +253,20 @@ impl AudioState {
 
     /// Puts the engine a worker built in front: the one that played new notes rings out beside
     /// it, the one that was ringing is cut and handed back with the mailbox's box. Every held
-    /// key's expressions now belong to the ringing engine.
+    /// key's expressions now belong to the ringing engine. Accepted edge: a third switch
+    /// before the first one's old engine has fallen silent cuts that engine's notes.
+    /// An engine built for an earlier `activate` (another rate) is handed back unused and
+    /// built again.
     fn install(&mut self) {
         let Some(mut swap) = self.loader.install.take() else {
             return;
         };
+        if swap.generation != self.loader.generation() {
+            self.loader.install.retire(swap);
+            self.loader.reload();
+            self.loader.wake_main();
+            return;
+        }
         self.engines.swap(0, 1);
         std::mem::swap(&mut self.engines[0], &mut swap.engine);
         self.key_engine = [1; 128];

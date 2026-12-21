@@ -68,6 +68,10 @@ pub(crate) struct Sustained {
     keep: f64,
     /// The roots built; every key the source has when absent.
     roots: Option<Vec<u8>>,
+    /// Roots whose loud take is another source layer than `layers` names (a note the source
+    /// recorded at two levels only, the quieter pair): `(root, source layer)`.
+    #[serde(default)]
+    loud_override: Vec<(u8, u32)>,
 }
 
 fn default_keep() -> f64 {
@@ -315,7 +319,10 @@ pub(crate) fn build(
                 .ok_or(format!("root {midi} has no file for source layer {layer}"))
         };
         let soft = prepare(&path(cfg.layers[0].0)?, cfg, midi, rate)?;
-        let loud = prepare(&path(cfg.layers[1].0)?, cfg, midi, rate)?;
+        let loud_layer = (cfg.loud_override.iter())
+            .find(|(root, _)| *root == midi)
+            .map_or(cfg.layers[1].0, |&(_, layer)| layer);
+        let loud = prepare(&path(loud_layer)?, cfg, midi, rate)?;
         let (sr, ch) = (soft.1, soft.0.channels.len());
         if *format.get_or_insert((sr, ch)) != (sr, ch)
             || (loud.1, loud.0.channels.len()) != (sr, ch)

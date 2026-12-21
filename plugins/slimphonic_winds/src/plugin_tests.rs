@@ -283,6 +283,49 @@ fn a_switch_loads_the_new_instrument_off_the_audio_thread_and_the_old_one_sounds
 }
 
 #[test]
+fn an_engine_built_before_a_new_activation_is_built_again_for_the_new_rate() {
+    let winds = new_winds();
+    play_blocks(&winds, &[param(0, PARAM_INSTRUMENT, 2.0)], 256, 256);
+    load_chosen(&winds); // built for 48 kHz
+    let plugin = winds.ptr();
+    unsafe {
+        ((*plugin).deactivate)(plugin);
+        assert!(((*plugin).activate)(plugin, 96_000.0, 1, 8192));
+    }
+    // The block drops the stale engine; the worker builds the instrument again.
+    play_blocks(&winds, &[], 256, 256);
+    load_chosen(&winds);
+    let (l, _) = play_blocks(&winds, &[TimedEvent::On(0, 60, 0.8)], 9600, 256);
+    // 600 Hz for 0.1 s at 96 kHz: an engine still built for 48 kHz would sound 120 cycles.
+    assert!((cycles(&l) - 60.0).abs() <= 2.0, "{} cycles", cycles(&l));
+}
+
+#[test]
+fn installing_and_releasing_an_engine_allocates_and_frees_nothing_on_the_audio_thread() {
+    let winds = new_winds();
+    play_blocks(&winds, &[param(0, PARAM_INSTRUMENT, 2.0)], 256, 256);
+    load_chosen(&winds);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    let none = EventList::new(&[]);
+    let counts = || {
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        )
+    };
+    let before = counts();
+    // The first block installs the engine and releases the silent one that was playing.
+    for _ in 0..50 {
+        winds.process_events(None, &mut l, &mut r, &none);
+    }
+    assert_eq!(counts(), before);
+    assert!(
+        !loader_of(&winds).release.has_offer(),
+        "the carrier was used"
+    );
+}
+
+#[test]
 fn a_set_that_fails_to_load_silences_its_instrument_and_is_reported() {
     let winds = new_winds();
     let missing = [param(0, PARAM_INSTRUMENT, test_set::NO_SET as f64)];
@@ -291,6 +334,11 @@ fn a_set_that_fails_to_load_silences_its_instrument_and_is_reported() {
     let (l, r) = play_blocks(&winds, &[TimedEvent::On(0, 60, 1.0)], 2400, 256);
     assert!(l.iter().chain(&r).all(|&s| s == 0.0));
     winds.on_main_thread();
+    assert_eq!(
+        playable(&winds),
+        0,
+        "a set that failed to load sounds no key"
+    );
 
     let sounds = TestDir::new("winds-loader-one-gone");
     std::fs::create_dir(sounds.join(SET_DIRS[0])).expect("folder");

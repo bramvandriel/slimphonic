@@ -9,12 +9,12 @@
   "layers": [
     {
       "source_layer": 0,
-      "level_db": -35.757343,
+      "level_db": -34.244556,
       "velocity_centre": 40
     },
     {
       "source_layer": 2,
-      "level_db": -21.931526,
+      "level_db": -20.881996,
       "velocity_centre": 127
     }
   ],
@@ -27,7 +27,7 @@
         {
           "file": "m060_l0.ogg",
           "frames": 148433,
-          "gain": 0.014297602,
+          "gain": 0.01430147,
           "loop": {
             "start": 38194,
             "end": 148433,
@@ -44,7 +44,7 @@
         {
           "file": "m060_l1.ogg",
           "frames": 148433,
-          "gain": 0.10350171,
+          "gain": 0.10488003,
           "loop": {
             "start": 38194,
             "end": 148433,
@@ -68,7 +68,7 @@
         {
           "file": "m064_l0.ogg",
           "frames": 136701,
-          "gain": 0.024731144,
+          "gain": 0.024730112,
           "loop": {
             "start": 26460,
             "end": 136701,
@@ -85,7 +85,7 @@
         {
           "file": "m064_l1.ogg",
           "frames": 136701,
-          "gain": 0.118914805,
+          "gain": 0.12027171,
           "loop": {
             "start": 26460,
             "end": 136701,
@@ -109,7 +109,7 @@
         {
           "file": "m069_l0.ogg",
           "frames": 136710,
-          "gain": 0.030286677,
+          "gain": 0.030273598,
           "loop": {
             "start": 26460,
             "end": 136710,
@@ -126,7 +126,7 @@
         {
           "file": "m069_l1.ogg",
           "frames": 136710,
-          "gain": 0.15624426,
+          "gain": 0.15765563,
           "loop": {
             "start": 26460,
             "end": 136710,
@@ -150,7 +150,7 @@
         {
           "file": "m072_l0.ogg",
           "frames": 136699,
-          "gain": 0.03712817,
+          "gain": 0.03710345,
           "loop": {
             "start": 26460,
             "end": 136699,
@@ -167,7 +167,7 @@
         {
           "file": "m072_l1.ogg",
           "frames": 136699,
-          "gain": 0.18185145,
+          "gain": 0.18323517,
           "loop": {
             "start": 26460,
             "end": 136699,
@@ -191,7 +191,7 @@
         {
           "file": "m076_l0.ogg",
           "frames": 136701,
-          "gain": 0.073709965,
+          "gain": 0.073637895,
           "loop": {
             "start": 26460,
             "end": 136701,
@@ -208,7 +208,7 @@
         {
           "file": "m076_l1.ogg",
           "frames": 136701,
-          "gain": 0.30815956,
+          "gain": 0.30992025,
           "loop": {
             "start": 26460,
             "end": 136701,
@@ -232,7 +232,7 @@
         {
           "file": "m081_l0.ogg",
           "frames": 136710,
-          "gain": 0.09669019,
+          "gain": 0.09655797,
           "loop": {
             "start": 26460,
             "end": 136710,
@@ -249,7 +249,7 @@
         {
           "file": "m081_l1.ogg",
           "frames": 136710,
-          "gain": 0.38509783,
+          "gain": 0.38638765,
           "loop": {
             "start": 26460,
             "end": 136710,
@@ -266,6 +266,47 @@
       ]
     },
     {
+      "midi": 84,
+      "cents": 0.0,
+      "settled": 20354,
+      "samples": [
+        {
+          "file": "m084_l0.ogg",
+          "frames": 139413,
+          "gain": 0.11222679,
+          "loop": {
+            "start": 29174,
+            "end": 139413,
+            "seam_mismatch": 0.06474747
+          },
+          "decay": null,
+          "tilt_to_next_db": -24.0,
+          "coherence_to_next": -0.50487304,
+          "shelf_power": [
+            0.23370408,
+            0.23325904
+          ]
+        },
+        {
+          "file": "m084_l1.ogg",
+          "frames": 139413,
+          "gain": 0.3928772,
+          "loop": {
+            "start": 29174,
+            "end": 139413,
+            "seam_mismatch": 0.033045363
+          },
+          "decay": null,
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.22031508,
+            0.22013423
+          ]
+        }
+      ]
+    },
+    {
       "midi": 93,
       "cents": 0.0,
       "settled": 21674,
@@ -273,7 +314,7 @@
         {
           "file": "m093_l0.ogg",
           "frames": 140744,
-          "gain": 0.3622469,
+          "gain": 0.36141288,
           "loop": {
             "start": 30494,
             "end": 140744,
@@ -290,7 +331,7 @@
         {
           "file": "m093_l1.ogg",
           "frames": 140744,
-          "gain": 0.6730967,
+          "gain": 0.671547,
           "loop": {
             "start": 30494,
             "end": 140744,

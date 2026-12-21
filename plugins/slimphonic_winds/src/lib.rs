@@ -80,7 +80,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         desc,
         plugin_data: Instance::new(host, shared, AudioState::new(loader)).into_plugin_data(),
         init: returns_true,
-        destroy: Plugin::destroy,
+        destroy: plugin_destroy,
         activate: plugin_activate,
         deactivate: does_nothing,
         start_processing: returns_true,
@@ -98,9 +98,20 @@ unsafe extern "C" fn key_range_get(plugin: *const ClapPlugin, out: *mut [u64; 2]
     clap_abi::ffi_guard((), || {
         let shared = Plugin::shared_of(plugin);
         let instrument = instrument_of(shared.value(PARAM_INSTRUMENT as u32).unwrap_or(f64::NAN));
-        let (lowest, highest) = KEY_RANGES[instrument];
+        // A set that failed to load sounds no key.
+        let (lowest, highest) = if shared.loader.failed(instrument) {
+            (255, 0)
+        } else {
+            KEY_RANGES[instrument]
+        };
         *out = key_mask(lowest, highest);
     })
+}
+
+/// Waits for a loading worker, so none outlives the plugin.
+unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || Plugin::shared_of(plugin).loader.join_worker());
+    Plugin::destroy(plugin);
 }
 
 /// Frees what `process` handed back, tells the host of a set that failed to load and starts the

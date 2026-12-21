@@ -1322,7 +1322,7 @@ mod piano_hosting_tests {
             ..Default::default()
         };
         let mut out = vec![0.0f32; 256 * 2];
-        let mut peak = 0.0f32;
+        let (mut peak, mut previous) = (0.0f32, f32::NAN);
         for _ in 0..2000 {
             peak = 0.0;
             crate::audio_role::run_as_audio_role(|| {
@@ -1332,6 +1332,12 @@ mod piano_hosting_tests {
                     winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
                     peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
                 }
+                // Let the note ring out, so a round's note is never a held one of the last.
+                winds.note_off_at(60, 64, 0, 0, false);
+                for _ in 0..40 {
+                    out.fill(0.0);
+                    winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+                }
             });
             let main = winds
                 .as_any_mut()
@@ -1339,9 +1345,11 @@ mod piano_hosting_tests {
                 .and_then(|i| i.main_thread_mut())
                 .expect("the main-thread half");
             main.run_requested_main_thread_callback();
-            if (peak - not_this).abs() > 0.01 * not_this {
+            // Two rounds alike that are not the trumpet's: the new engine is in.
+            if (peak - not_this).abs() > 0.01 * not_this && (peak - previous).abs() < 0.01 * peak {
                 break;
             }
+            previous = peak;
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         peak
