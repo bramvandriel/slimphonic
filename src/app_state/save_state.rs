@@ -167,8 +167,6 @@ pub(crate) struct SaveState {
     pub(crate) samples: crate::project::SamplesChoice,
     /// Sample files the last user's Save left outside the project (the Status line's count).
     pub(crate) left_outside: usize,
-    /// Whether the last user's Save emptied Undo and Redo (a take's temporary file went).
-    pub(crate) history_cleared: bool,
     /// The open song's id (`song.json`): kept by Save, read on open, new for a new song and
     /// for a Save As into another folder.
     pub(crate) project_id: u64,
@@ -210,7 +208,6 @@ impl SaveState {
             safe_mode_kept: 0,
             samples: crate::settings::load_samples_choice(),
             left_outside: 0,
-            history_cleared: false,
             project_id: super::id_counters::new_project_id(),
             presence: Default::default(),
             read_only: None,

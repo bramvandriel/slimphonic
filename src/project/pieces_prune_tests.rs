@@ -65,6 +65,8 @@ fn the_30_day_cleanup_of_takes() {
         Unreadable,
         Gone,
         GoneWithItsParent,
+        /// The song names nothing; a version that many days old names the take.
+        Version(u64),
     }
     // (case, the song on disk, a live session has it open, the take's age in days, the take survives)
     for (name, song, open, days, kept) in [
@@ -93,6 +95,20 @@ fn the_30_day_cleanup_of_takes() {
             true,
         ),
         (
+            "old, a version of 5 days names it",
+            Song::Version(5),
+            false,
+            40,
+            true,
+        ),
+        (
+            "old, a version of 40 days names it",
+            Song::Version(40),
+            false,
+            40,
+            false,
+        ),
+        (
             "a live session has the song open",
             Song::Unnamed,
             true,
@@ -112,7 +128,13 @@ fn the_30_day_cleanup_of_takes() {
             if !matches!(song, Song::Gone | Song::GoneWithItsParent) {
                 fs::create_dir_all(&song_dir).unwrap();
             }
-            if matches!(song, Song::Unnamed | Song::Named) {
+            if let Song::Version(version_days) = song {
+                let version = song_dir.join("versions").join("20260101-100000-timed");
+                fs::create_dir_all(&version).unwrap();
+                fs::write(version.join("song.json"), r#"{"clip":"Take 1.wav"}"#).unwrap();
+                age(&version, days_ago(now, version_days));
+            }
+            if matches!(song, Song::Unnamed | Song::Named | Song::Version(_)) {
                 let text = if song == Song::Named {
                     r#"{"clip":"Take 1.wav"}"#
                 } else {

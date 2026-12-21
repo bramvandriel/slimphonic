@@ -1312,10 +1312,6 @@ fn a_failed_save_or_pack_deletes_no_take() {
             "a failed save deletes no take"
         );
         app.save_project(SaveTier::Manual).expect("the retry");
-        assert!(
-            !take.exists() && !unreadable.exists(),
-            "the retry moves both in"
-        );
         let samples = app.save.home.dir().join("samples");
         assert!(app
             .sample_library

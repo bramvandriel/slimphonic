@@ -126,7 +126,7 @@ pub(crate) fn named_by_unsaved_projects(
             unnamed = crate::app_versions::without_files_named_in(&folder, &folder, unnamed)
                 .map_err(unreadable)?;
         }
-        unnamed = crate::app_versions::without_files_versions_name(&folder, unnamed)
+        unnamed = crate::app_versions::without_files_versions_name(&folder, unnamed, |_| true)
             .map_err(|v| format!("{} (version {v}) could not be read", folder.display()))?;
     }
     Ok(candidates
@@ -174,7 +174,7 @@ impl SlimphonicApp {
         let dir = self.save.home.dir();
         let open = self.files_in_use(dir);
         let unused: Vec<PathBuf> = old.iter().filter(|f| !open.contains(*f)).cloned().collect();
-        let unused = match crate::app_versions::without_files_versions_name(dir, unused) {
+        let unused = match crate::app_versions::without_files_versions_name(dir, unused, |_| true) {
             Ok(unused) => unused,
             Err(version) => {
                 eprintln!("[housekeeping] staged downloads kept: version {version} unreadable");

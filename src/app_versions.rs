@@ -193,14 +193,18 @@ fn list_dir(root: &Path) -> Vec<Version> {
 }
 
 /// `unused` (files in `samples/`) without the ones any version under `<project_dir>/versions`
-/// names, so Clean Up followed by Revert loses no sound. `Err` holds the name of the first
+/// that `counts` names, so Clean Up followed by Revert loses no sound. `Err` holds the name of the first
 /// version that could not be read (the caller then parks nothing).
 pub(crate) fn without_files_versions_name(
     project_dir: &Path,
     unused: Vec<PathBuf>,
+    counts: impl Fn(&Version) -> bool,
 ) -> Result<Vec<PathBuf>, String> {
     let mut remaining = unused;
-    for version in list_dir(&project_dir.join(VERSIONS_DIR)) {
+    for version in list_dir(&project_dir.join(VERSIONS_DIR))
+        .iter()
+        .filter(|v| counts(v))
+    {
         remaining =
             without_files_named_in(&version.path, project_dir, remaining).map_err(|()| {
                 version
@@ -562,8 +566,8 @@ impl SlimphonicApp {
 
     /// The one keep path: makes the version folder `version` a kept one named `name` (its
     /// `name.txt`, then the folder renamed to `-kept`). Refused, nothing changed, when it names
-    /// a recording that still sits in the machine folder's `takes/`, which the next Save
-    /// deletes once it is copied into the song. `copied_now`: the call is the save's own, whose
+    /// a recording that still sits in the machine folder's `takes/`, which the 30-day cleanup
+    /// removes once the song no longer names it. `copied_now`: the call is the save's own, whose
     /// copies of takes (`plugin_file_copies`) do not count as loose; an old version's do. A kept
     /// folder is renamed onto itself, so this also renames one.
     pub(crate) fn keep_version(
@@ -579,7 +583,7 @@ impl SlimphonicApp {
             .flatten()
             .flatten()
             .map(|entry| entry.path())
-            // Copied into the song by this save, which deletes it next (`retire_copied_takes`).
+            // Copied into the song by this save: the version names the copy, not the original.
             .filter(|take| !(copied_now && self.plugin_file_copies.contains_key(take)))
             .collect();
         if !without_files_named_in(version, &song_dir, loose.clone())

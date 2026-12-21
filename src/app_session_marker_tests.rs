@@ -656,11 +656,9 @@ fn a_crashed_sessions_take_is_recovered_at_its_track_and_beat_when_the_song_open
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(placements(&app), vec![(track.name.clone(), 4.0)]);
         let wav = app.sample_library[0].path.clone();
-        assert!(crate::project::pieces::is_takes_file_of(
-            &wav,
-            &project,
-            app.save.project_id
-        ));
+        let takes = crate::project::pieces::machine_folder_or_temp(&project, app.save.project_id)
+            .join("takes");
+        assert_eq!(wav.parent(), Some(takes.as_path()));
         let status = app.status.text().unwrap().to_string();
         assert!(status.contains("recovered 1 recording(s)"), "{status}");
         // The crashed session's marker stands until the first frame; then this session's lists it.

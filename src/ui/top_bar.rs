@@ -721,20 +721,11 @@ impl SlimphonicApp {
     /// A save that worked: its load-safety issues as a Warn, else `saved` (an ordinary save's
     /// "Project saved." gives way to the notes, any other leads them).
     pub(crate) fn post_save_result(&mut self, issues: Option<String>, lead: Option<&str>) {
-        let outside = match self.save.left_outside {
-            0 => None,
-            1 => Some(format!("1 sample stays {OUTSIDE_NOTE}")),
-            n => Some(format!("{n} samples stay {OUTSIDE_NOTE}")),
+        let notes = match self.save.left_outside {
+            0 => String::new(),
+            1 => format!("1 sample stays {OUTSIDE_NOTE}"),
+            n => format!("{n} samples stay {OUTSIDE_NOTE}"),
         };
-        let cleared = self
-            .save
-            .history_cleared
-            .then(|| "Undo history cleared: the recorded takes moved into the song".to_string());
-        let notes = [outside, cleared]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(". ");
         match (issues, notes.is_empty(), lead) {
             (Some(issues), false, _) => self.status.warn(format!("{issues} {notes}")),
             (Some(issues), true, _) => self.status.warn(issues),

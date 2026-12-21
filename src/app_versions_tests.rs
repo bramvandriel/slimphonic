@@ -426,12 +426,14 @@ fn save_version_names_the_version_its_save_wrote() {
         app.open_save_version_dialog();
         frame(&mut app, &ctx, vec![key(Key::Escape)]);
         assert!(app.dialogs.save_version.is_none());
-        // A save's own notes (the save resets this flag itself) follow the sentence.
-        app.save.history_cleared = true;
+        // A save's own notes follow the sentence.
+        app.save.left_outside = 1;
         app.post_saved(None, Some(&AfterSave::KeepVersion("mix".into())));
-        let line =
-            "Saved version \"mix\". Undo history cleared: the recorded takes moved into the song";
-        assert_eq!(app.status.text(), Some(line));
+        let text = app.status.text().unwrap();
+        assert!(
+            text.starts_with("Saved version \"mix\". 1 sample stays"),
+            "{text}"
+        );
     });
 }
 

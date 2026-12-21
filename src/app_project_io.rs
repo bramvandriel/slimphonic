@@ -2297,7 +2297,6 @@ impl SlimphonicApp {
         let mut warnings = files.take_warnings();
         if tier == SaveTier::Manual {
             self.pack_working_folder(&mut warnings)?;
-            self.retire_copied_takes(&dir);
         }
         let took = started.elapsed();
         if took > crate::app_state::SLOW_SAVE {
@@ -2495,29 +2494,6 @@ impl SlimphonicApp {
         Ok(())
     }
 
-    /// After a Manual save that succeeded (written, and packed for a package): deletes the
-    /// originals of this song's machine takes the save copied into `samples/`. Undo and Redo
-    /// are emptied when one went (their steps name it); the Status line says so. A Save As
-    /// leaves the originals to the song it left. The one place a save deletes a take file.
-    fn retire_copied_takes(&mut self, dir: &Path) {
-        // The clip piece that names an original may be one the save skipped.
-        let locks = &self.save.locks;
-        let held = !locks.others.is_empty() || !locks.diverged.is_empty();
-        let mut removed = false;
-        for (from, to) in &self.plugin_file_copies {
-            if !held
-                && to.starts_with(dir)
-                && project::pieces::is_takes_file_of(from, dir, self.save.project_id)
-            {
-                removed |= std::fs::remove_file(from).is_ok();
-            }
-        }
-        self.save.history_cleared = removed;
-        if removed {
-            self.undo.clear_history();
-        }
-    }
-
     /// Writes every plugin's state to `<project>/<folder>/<hash>.<extension>` and notes the path
     /// each got in `w.fresh_paths`; a failed write leaves none and the plugin reloads from its
     /// parameter values. The Model tier asks no running plugin (it keeps its last path); a
@@ -2657,7 +2633,7 @@ impl SlimphonicApp {
     }
 
     fn without_versions(&self, dir: &Path, unused: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
-        crate::app_versions::without_files_versions_name(dir, unused)
+        crate::app_versions::without_files_versions_name(dir, unused, |_| true)
             .map_err(|version| format!("Clean Up skipped: version {version} could not be read"))
     }
 

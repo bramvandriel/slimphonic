@@ -506,16 +506,6 @@ pub fn song_record(dir: &Path, project_id: u64) -> Option<PathBuf> {
     machine_folder(dir, project_id).map(|folder| folder.join(SONG_RECORD))
 }
 
-/// Whether `path` sits directly in the `takes/` of the machine folder of the song in `dir`.
-pub fn is_takes_file_of(path: &Path, dir: &Path, project_id: u64) -> bool {
-    path.parent()
-        == Some(
-            machine_folder_or_temp(dir, project_id)
-                .join("takes")
-                .as_path(),
-        )
-}
-
 /// Deletes this machine's folder and side file of the song in `dir` (a project that is gone).
 pub fn forget_machine(dir: &Path, project_id: u64) {
     remove_machine_folder(&machine_folder_or_temp(dir, project_id));
@@ -604,8 +594,21 @@ fn prune_old_takes(takes: &Path, song: &Path, old: impl Fn(std::time::SystemTime
     if aged.is_empty() || (!song.exists() && !song.parent().is_some_and(Path::exists)) {
         return;
     }
+    // A version younger than the limit can be reverted to: the takes it names stay, whatever
+    // their own age (an older version's are the 30-day rule's like any other).
+    let young = |v: &crate::app_versions::Version| {
+        v.path
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| !old(t))
+    };
     let unnamed = if song.exists() {
-        crate::app_versions::without_files_named_in(song, song, aged).unwrap_or_default()
+        crate::app_versions::without_files_named_in(song, song, aged)
+            .ok()
+            .and_then(|rest| {
+                crate::app_versions::without_files_versions_name(song, rest, young).ok()
+            })
+            .unwrap_or_default()
     } else {
         aged
     };

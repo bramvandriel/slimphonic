@@ -3461,7 +3461,7 @@ pub(crate) mod take_tests {
     }
 
     #[test]
-    fn save_brings_a_take_into_samples_and_deletes_the_temp_file() {
+    fn save_copies_a_take_into_samples_and_leaves_the_original_for_the_cleanup() {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-save-brings");
             let (mut app, idx) = app_with_armed_track("save_brings");
@@ -3474,14 +3474,37 @@ pub(crate) mod take_tests {
             let kept = app.sample_library[0].path.clone();
             assert_eq!(kept.parent(), Some(song.join("samples").as_path()));
             assert_eq!(std::fs::read(&kept).unwrap(), bytes);
-            assert!(!temporary.exists(), "the temp file is cleaned up");
+            assert!(temporary.exists(), "an older version may still name it");
             assert!(marker_take_paths().is_empty());
             app.remove_session_marker();
         });
     }
 
     #[test]
-    fn a_save_that_brings_a_take_in_empties_undo_and_redo_and_says_so() {
+    fn reverting_to_a_version_made_before_the_save_still_finds_the_take() {
+        crate::settings::with_temp_config_home(|| {
+            let song = test_tmp::TestDir::new("take-save-revert");
+            let (mut app, idx) = app_with_armed_track("save_revert");
+            app.save_project_as(song.to_path_buf()).unwrap();
+            finished_take(&mut app, idx);
+            app.save_project(crate::app_state::SaveTier::Full).unwrap();
+            app.write_version(crate::app_versions::VersionWhy::Timed)
+                .unwrap();
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .unwrap();
+            let before_save = app
+                .list_versions()
+                .into_iter()
+                .find(|v| v.why == crate::app_versions::VersionWhy::Timed)
+                .unwrap();
+            app.revert_to(&before_save).unwrap();
+            assert!(app.sample_library[0].path.is_file());
+            app.remove_session_marker();
+        });
+    }
+
+    #[test]
+    fn a_save_that_brings_a_take_in_keeps_undo_and_redo() {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-save-undo");
             let (mut app, idx) = app_with_armed_track("save_undo");
@@ -3495,21 +3518,14 @@ pub(crate) mod take_tests {
                 .save_project(crate::app_state::SaveTier::Manual)
                 .unwrap();
             app.post_save_result(issues, None);
-            assert!(!temporary.exists());
-            assert!(app.undo.undo_stack.is_empty() && app.undo.redo_stack.is_empty());
-            assert!(app.status.text().unwrap().contains("Undo history cleared"));
+            assert!(temporary.exists());
+            assert!(!app.undo.undo_stack.is_empty() && !app.undo.redo_stack.is_empty());
             let clip = &app.sample_library[0];
             assert!(clip.path.starts_with(song.join("samples")));
             let frames = crate::audio::AudioFileDecoder::open(&clip.path)
                 .unwrap()
                 .frame_count();
             assert_eq!(frames, Some(960));
-
-            // A save with nothing to bring in leaves the history alone.
-            app.push_app_undo();
-            app.save_project(crate::app_state::SaveTier::Manual)
-                .unwrap();
-            assert_eq!(app.undo.undo_stack.len(), 1);
             app.remove_session_marker();
         });
     }
