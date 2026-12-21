@@ -298,7 +298,8 @@ pub(crate) struct EngineShared {
     pass_stamps: PassStampCell,
     /// Whether the previous block ran with a take: its rise resets `pass_stamps`. Here,
     /// not in the stream's scratch, so a rebuild in the middle of a take keeps the stamps.
-    /// Written by the callback only.
+    /// Accepted edge: a take that ends and a new one that starts while no callback runs (a
+    /// rebuild between them) keeps the old stamps. Written by the callback only.
     was_take_running: AtomicBool,
     /// `transport_stamps`' play-start count when the GUI last started the
     /// transport: the start a take armed with it waits for.
