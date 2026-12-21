@@ -1,8 +1,8 @@
 //! The bundled Slim Wind Instruments, a CLAP instrument: a thin wrapper over `wind_core`, a trumpet
 //! and a tenor sax played one note per key, each note pushed up from how it was struck by the breath
-//! (the mod wheel, the Breath parameter, a note's Pressure: the highest counts). First listen:
-//! eight parameters, no panel (the app shows the Generic tab); the list may change until stage
-//! S3, and a saved project stores it by id. The wrapper owns the parameters (`params.rs`),
+//! (the mod wheel, the Breath parameter, a note's Pressure: the highest counts). Eight
+//! parameters, drawn by the app's own panel (`src/ui/winds_ui.rs`; Tune and Glide only on the
+//! Generic tab); a saved project stores them by id. The wrapper owns the parameters (`params.rs`),
 //! `clap.state` (parameters only), the event walk and the sleep rule (`process.rs`) and finds
 //! the sound sets (`loader.rs`: the process-wide cache of the sets beside the `.clap`; without
 //! one that instrument plays silence and tells the host).

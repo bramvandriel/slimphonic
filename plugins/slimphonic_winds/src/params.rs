@@ -1,7 +1,6 @@
 //! The Slim Wind Instruments' parameters: ids, the one spec table every `params_*` function and the initial
 //! values read, and the text a value shows. Ids are dense, in this order, and a saved project
-//! stores them by id. The order and the list may still change until the panel (stage S3); new
-//! ones append.
+//! stores them by id; new ones append (the panel, `src/ui/winds_ui.rs`, looks them up by name).
 
 use clap_plugin_support::ParamSpec;
 
