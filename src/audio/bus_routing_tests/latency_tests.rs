@@ -586,3 +586,23 @@ fn a_cable_closing_a_loop_does_not_make_its_target_wait() {
     };
     assert_eq!(arrival(true), arrival(false));
 }
+
+/// An alignment delay whose wait fell to 0 keeps writing, so a later rise plays what the track
+/// made just before, not what it held when it was last in use.
+#[test]
+fn a_wait_that_rises_again_plays_no_old_audio() {
+    let slot = latency_slot(100);
+    let slow = sync_latency_tests::chain_track(1, vec![slot.clone()]);
+    let own = impulse_track(2, 0);
+    slow.set_route_targets(vec![(own.clone(), 100.0)]);
+    slow.set_routes_to_master(false);
+    let harness = MixHarness::new(vec![slow, own]);
+    harness.playing.store(true, Ordering::Relaxed);
+    // The impulse enters the waiting line while the cable is late.
+    harness.render_frames(64);
+    slot.store_latency(0);
+    harness.render_frames(64);
+    slot.store_latency(100);
+    let heard = harness.render_frames(256);
+    assert!(heard.iter().all(|s| s.abs() < 1e-6), "old audio woke");
+}

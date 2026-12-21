@@ -1126,27 +1126,30 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         // monitoring on such a track is late by design; an exemption would move the live input
         // out of `track_scratch` first. An Input Bus's hardware return is already lined up with
         // what feeds it (`return_latency`), so its own sound does not wait again.
-        if let Some(incoming) = incoming {
-            if incoming > 0 && track.return_latency() == 0 {
-                align_wait(
-                    track,
-                    &track.own_sound_wait,
-                    track_scratch,
-                    out_channels,
-                    incoming,
-                );
-            }
-            let instrument = track.instrument_latency_in_use() as usize;
-            if instrument > 0 {
-                align_wait(
-                    track,
-                    &track.received_wait,
-                    received,
-                    out_channels,
-                    instrument,
-                );
-            }
-        }
+        // Every line runs every block, a wait of 0 included (it returns the frame just
+        // written): a line left unwritten would play its old audio when the wait rises.
+        let own_wait = match incoming {
+            Some(incoming) if track.return_latency() == 0 => incoming,
+            _ => 0,
+        };
+        align_wait(
+            track,
+            &track.own_sound_wait,
+            track_scratch,
+            out_channels,
+            own_wait,
+        );
+        let received_wait = match incoming {
+            Some(_) => track.instrument_latency_in_use() as usize,
+            None => 0,
+        };
+        align_wait(
+            track,
+            &track.received_wait,
+            received,
+            out_channels,
+            received_wait,
+        );
         for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
             *d += *s;
         }
@@ -1157,15 +1160,13 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         // Insert effects run on the combined signal — post-gain,
         // pre-mix — before it's forwarded onward.
         // A slower sidechain source: the whole input waits for it.
-        if ctx.sidechain_wait[i] > 0 {
-            align_wait(
-                track,
-                &track.sidechain_wait,
-                track_scratch,
-                out_channels,
-                ctx.sidechain_wait[i] as usize,
-            );
-        }
+        align_wait(
+            track,
+            &track.sidechain_wait,
+            track_scratch,
+            out_channels,
+            ctx.sidechain_wait[i] as usize,
+        );
         // The notes a slot takes from another track: only from a track
         // that routes to this one (the rope is the route), is not muted
         // and is listened to; or this track's own, logged above before its chain runs.
