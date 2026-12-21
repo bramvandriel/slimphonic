@@ -29,7 +29,7 @@
 #                                          default ritual only checks them (skipped without
 #                                          cargo-about)
 #   scripts/ritual.sh licenses-check       only that check (CI runs it)
-#   scripts/ritual.sh --auto              pick the cheapest safe tier from the changed files
+#   scripts/ritual.sh --auto               pick the cheapest safe tier from the changed files
 #                                          and say which tier, which file decided it and which
 #                                          steps run. It judges the uncommitted changes, new
 #                                          files included (run it BEFORE committing; a clean tree

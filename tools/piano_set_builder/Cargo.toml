@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 # Offline tool: cuts a small Slim Piano sound set out of a large sampled source and writes its
-# manifest. Never shipped and not built by CI. Not part of the app's workspace on purpose: it
+# manifest. Never shipped. Not part of the app's workspace on purpose: it
 # pulls in vorbis_rs (libvorbis built from source), which the app does not depend on.
 
 [dependencies]

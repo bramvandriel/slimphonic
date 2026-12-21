@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Benchmarks the Online libraries pages (the web child's `bench` mode) under three WebKit
-# environment variants, one summary table each. Builds nothing: needs target/release/slimphonic.
+# Benchmarks the Online libraries pages (the web child's `bench` mode) under WebKit
+# environment variants (none, no DMABUF, optionally a given render node), one table each. Builds nothing: needs target/release/slimphonic.
 set -u
 
 usage() {
