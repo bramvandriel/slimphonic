@@ -72,7 +72,7 @@ fn a_family_with_no_instrument_draws_no_row_and_the_others_one_pill_width() {
         rows,
         [
             ("Brass", vec![(0, "Trumpet")]),
-            ("Woodwinds", vec![(1, "Sax")])
+            ("Woodwinds", vec![(1, "Sax"), (2, "Clarinet"), (3, "Flute")])
         ]
     );
     let (_, shapes) = frame(&ctx, &handle(), u128::MAX, vec![]);

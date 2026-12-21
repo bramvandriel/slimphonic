@@ -57,7 +57,7 @@ struct Instrument {
 }
 
 /// The instruments, in the plugin's order: a new one is one line here.
-const INSTRUMENTS: [Instrument; 2] = [
+const INSTRUMENTS: [Instrument; 4] = [
     Instrument {
         family: Family::Brass,
         name: "Trumpet",
@@ -73,6 +73,22 @@ const INSTRUMENTS: [Instrument; 2] = [
                  Versilian Community Sample Library (VCSL). Notes selected, held at their exact \
                  pitch, steadied, looped, re-encoded. Licence: CC0 1.0, \
                  https://creativecommons.org/publicdomain/zero/1.0/",
+    },
+    Instrument {
+        family: Family::Woodwinds,
+        name: "Clarinet",
+        credit: "Clarinet. With thanks to Versilian Studios (Sam Gossner, Simon Dalzell) and \
+                 everyone behind VSCO 2 Community Edition. Sustained notes selected, held at \
+                 their exact pitch, steadied, looped, re-encoded. Licence: CC0 1.0, \
+                 https://creativecommons.org/publicdomain/zero/1.0/",
+    },
+    Instrument {
+        family: Family::Woodwinds,
+        name: "Flute",
+        credit: "Flute. With thanks to Versilian Studios (Sam Gossner, Simon Dalzell) and \
+                 everyone behind VSCO 2 Community Edition. Sustained notes selected, held at \
+                 their exact pitch, steadied, looped, re-encoded; C6's loudest take is a mezzo. \
+                 Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/",
     },
 ];
 
@@ -359,7 +375,12 @@ pub(crate) fn draw_panel(
 /// The controls the panel is measured on: the plugin's own names, ranges and defaults.
 fn probe_controls(instrument: usize) -> Vec<effects::EffectControl> {
     probe_controls_from([
-        (INSTRUMENT_PARAM, 0.0, 1.0, instrument as f32),
+        (
+            INSTRUMENT_PARAM,
+            0.0,
+            (INSTRUMENTS.len() - 1) as f32,
+            instrument as f32,
+        ),
         ("Breath", 0.0, 1.0, 0.0),
         ("Level", -24.0, 6.0, 0.0),
         (PLAY_PARAM, 0.0, 2.0, 0.0),
