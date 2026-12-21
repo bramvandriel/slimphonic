@@ -699,7 +699,7 @@ conversation, not ad hoc descriptions like "the left panel":
   dialog alone), the external-window and retry buttons, an
   effect's pickers and Mix knob, and always undo/redo; a pick made while the Native tab is
   not shown only stores the choice. An instrument's "Claim MIDI: [summary]" dropdown is not in
-  the bar: it sits on the Generic tab's own row under "Reload plugin" (`draw_generic_panel`'s
+  the bar: it sits on the Generic tab's own row under "Keep on one core" (`draw_generic_panel`'s
   `extra_head`; `claim_devices`, `bar_picker`): one check per device (no keys/pads halves), each pick one undo step and closing the list (the track then hears only its claims;
   `docs/session-model.md`, "Live input").
   The accent (the open tab's label, the bar's knob, the panel or Generic tab) is the
@@ -737,7 +737,7 @@ conversation, not ad hoc descriptions like "the left panel":
   `draw_generic_panel`: the facts line (`ui/plugin_facts.rs`: format,
   version, licence; vendor and path on hover; bundled ids are MIT OR Apache-2.0, the
   rest from the catalogue entry whose ids include the plugin; the loaded
-  instance's latency ends the line), then a row with "Reload plugin" (state
+  instance's latency ends the line), a separator, then a row with "Reload plugin" (state
   saved, a new instance with it under the same slot id, applied after the
   frame by `reload_effect`/`reload_instrument`) and, for instruments, Test
   Note, then the "May be put to sleep when silent" checkbox (per plugin type,
@@ -746,7 +746,7 @@ conversation, not ad hoc descriptions like "the left panel":
   `app_tracks::KEEP_ON_ONE_CORE`) with its "Auto: ..." line, for a third-party CLAP or VST3
   plugin the "Crash protection (sandbox)" checkbox (shows whether this instance runs in a host
   child; a toggle is `apply_crash_protection_pick`: pref saved, this slot reloaded, one Status
-  line, no undo step; the facts line adds ", sandboxed" for a sandboxed instance), a separator (all of these head rows and the parameter list are one vertical scroll area; an instrument's key strip stays fixed under it), then each parameter as
+  line, no undo step; the facts line adds ", sandboxed" for a sandboxed instance), an instrument's Claim MIDI row, a separator (all of these head rows and the parameter list are one vertical scroll area; an instrument's key strip stays fixed under it), then each parameter as
   a row (name left, a fixed slider+value column flush right, so the
   rails line up; the value box is one fixed width, sized for the
   Compressor's "82 % ~4.5:1" (`VALUE_BOX_SAMPLE`): numbers keep at most

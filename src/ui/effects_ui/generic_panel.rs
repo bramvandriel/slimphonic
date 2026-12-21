@@ -62,10 +62,10 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
 /// root, so a freshly loaded sample auditions at its own pitch.
 pub(crate) const TEST_NOTE: u8 = 60;
 
-/// The keyboard pane's height under the parameter list.
+/// The keyboard pane's height under the Generic tab's scroll area.
 const KEYBOARD_PANE_HEIGHT: f32 = super::super::sampler_ui::STRIP_HEIGHT;
 
-/// The least height the parameter list keeps in a window too short for the keyboard pane.
+/// The least height the scroll area keeps in a window too short for the keyboard pane.
 const MIN_LIST_HEIGHT: f32 = 40.0;
 
 /// A press-and-hold button that plays `TEST_NOTE` on `track` while held;
@@ -440,7 +440,8 @@ pub(crate) struct DrawnRows {
     pub headers: Vec<String>,
     /// What the Generic tab's head asked for (`draw_generic_panel` fills it).
     pub head: GenericHeadActions,
-    /// The parameter list's scroll area, where `generic_panel` drew it.
+    /// The Generic tab's one scroll area (head rows and parameter list), where
+    /// `draw_generic_panel` drew it.
     pub list: Option<egui::Rect>,
 }
 
@@ -678,8 +679,11 @@ pub(super) fn clap_menu_picker_items(
 }
 
 /// The Generic tab of every wrapper (CLAP or VST3 instrument, CLAP, VST3 or
-/// LADSPA effect): the facts line, the Reload button (and an instrument's Test Note
-/// button), the sleep checkbox (`may_sleep` is its state; `None` offers none), a separator, then every parameter as one plain row in parameter order. Nothing
+/// LADSPA effect), all in one vertical scroll area: the facts line, a separator, the Reload
+/// button (and an instrument's Test Note button), the sleep checkbox (`may_sleep` is its
+/// state; `None` offers none), the one-core and crash-protection rows, `extra_head` (Claim
+/// MIDI), a separator, then every parameter as one plain row in parameter order. An
+/// instrument's keyboard strip stays fixed under the area. Nothing
 /// is matched by name, so the look is the same whatever it wraps; `header_knob`
 /// is the control an effect's header already shows. Plain on purpose: every text
 /// is the default light grey (`theme::plain_text_color`), only the sliders'
@@ -718,6 +722,7 @@ pub(super) fn draw_generic_panel(
             ui.horizontal(|ui| {
                 draw_facts_line(ui, facts);
             });
+            ui.separator();
             ui.horizontal(|ui| {
                 if super::super::widgets::pill_button(ui, "Reload plugin")
                     .on_hover_text(texts::text("plugin.reload"))
@@ -732,9 +737,6 @@ pub(super) fn draw_generic_panel(
                     test_note_button(ui, track, held);
                 }
             });
-            if let Some(extra_head) = extra_head {
-                ui.horizontal(|ui| extra_head(ui));
-            }
             if let Some(mut checked) = may_sleep {
                 if super::super::widgets::checkbox_ui(
                     ui,
@@ -752,6 +754,9 @@ pub(super) fn draw_generic_panel(
             }
             if let Some(running) = facts.sandboxed {
                 head.crash_protection = crash_protection_row(ui, running);
+            }
+            if let Some(extra_head) = extra_head {
+                ui.horizontal(|ui| extra_head(ui));
             }
             ui.separator();
             generic_control_list(

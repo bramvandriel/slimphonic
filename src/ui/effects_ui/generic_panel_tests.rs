@@ -994,10 +994,12 @@ fn the_whole_generic_tab_scrolls_as_one_above_a_fixed_keyboard() {
     let ctx = crate::fonts::context();
     let facts = PluginFacts::default();
     // One frame with the pointer over the area and `wheel` points scrolled: the text
-    // positions drawn, and the bottom of everything drawn (the keyboard's).
+    // positions drawn and the top of a white key.
     let frame = |wheel: f32| {
         let mut held = false;
-        let mut bottom = 0.0;
+        let mut extra = |ui: &mut egui::Ui| {
+            ui.label("Extra");
+        };
         let mut events = vec![egui::Event::PointerMoved(egui::pos2(200.0, 100.0))];
         if wheel != 0.0 {
             events.push(egui::Event::MouseWheel {
@@ -1026,30 +1028,47 @@ fn the_whole_generic_tab_scrolls_as_one_above_a_fixed_keyboard() {
                     Some(true),
                     None,
                     false,
-                    None,
+                    Some(&mut extra),
                 );
-                bottom = ui.min_rect().bottom();
             });
         });
-        let texts: Vec<(String, f32)> = out
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos.y)),
-                _ => None,
-            })
-            .collect();
-        (texts, bottom)
+        let mut texts: Vec<(String, f32)> = Vec::new();
+        // A white key spans the strip's whole height.
+        let mut key_top = f32::NAN;
+        for shape in &out.shapes {
+            crate::ui::panel_probe::walk(&shape.shape, &mut |s| match s {
+                egui::Shape::Text(t) => texts.push((t.galley.text().to_string(), t.pos.y)),
+                egui::Shape::Rect(r)
+                    if r.rect.height() == super::super::sampler_ui::STRIP_HEIGHT
+                        && r.fill.a() == 255 =>
+                {
+                    key_top = r.rect.top();
+                }
+                _ => {}
+            });
+        }
+        (texts, key_top)
     };
     let y_of =
         |texts: &[(String, f32)], name: &str| texts.iter().find(|t| t.0 == name).map(|t| t.1);
     frame(0.0);
-    let (before, bottom_before) = frame(0.0);
+    let (before, key_before) = frame(0.0);
     let reload = y_of(&before, "Reload plugin").expect("the head is drawn");
+    let order = [
+        "Reload plugin",
+        "May be put to sleep when silent",
+        "Extra",
+        "Q0",
+    ]
+    .map(|n| y_of(&before, n).unwrap_or(f32::NAN));
+    assert!(
+        order.windows(2).all(|w| w[0] < w[1]),
+        "head order {order:?}"
+    );
     let mut after = Vec::new();
-    let mut bottom_after = 0.0;
+    let mut key_after = 0.0;
     for _ in 0..12 {
-        (after, bottom_after) = frame(-400.0);
+        (after, key_after) = frame(-400.0);
     }
     assert!(
         y_of(&after, "Reload plugin").is_none_or(|y| y < reload - 20.0),
@@ -1059,8 +1078,6 @@ fn the_whole_generic_tab_scrolls_as_one_above_a_fixed_keyboard() {
         y_of(&after, "Q39").is_some(),
         "the last parameter comes into view"
     );
-    assert_eq!(
-        bottom_before, bottom_after,
-        "the keyboard stays at the foot"
-    );
+    assert!(key_before.is_finite(), "the keyboard is drawn");
+    assert_eq!(key_before, key_after, "the keyboard stays at the foot");
 }

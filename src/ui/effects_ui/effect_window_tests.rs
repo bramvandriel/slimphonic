@@ -222,13 +222,13 @@ pub(super) mod wrapper_one_bar {
     }
 
     #[test]
-    fn claim_midi_sits_under_reload_plugin_on_an_instrument_s_generic_tab_only() {
+    fn claim_midi_sits_under_keep_on_one_core_on_an_instrument_s_generic_tab_only() {
         let ctx = crate::fonts::context();
         let mut app = instrument_app(true, crate::WrapperTab::Generic);
         let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_instruments);
-        let reload = text_rect(&out, "Reload plugin").expect("Reload plugin");
+        let core = text_rect(&out, "Keep on one core").expect("Keep on one core");
         let claim = text_rect(&out, "Claim MIDI:").expect("Claim MIDI on the Generic tab");
-        assert!(claim.top() >= reload.bottom(), "{claim:?} under {reload:?}");
+        assert!(claim.top() >= core.bottom(), "{claim:?} under {core:?}");
         let mut app = instrument_app(true, crate::WrapperTab::Native);
         let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_instruments);
         assert_eq!(
@@ -756,7 +756,7 @@ mod wrapper_consistency {
     }
 
     #[test]
-    fn a_separator_sits_between_the_facts_line_and_the_parameters() {
+    fn a_separator_sits_under_the_facts_line_and_another_above_the_parameters() {
         let frame = generic_frame(&named(&["Alpha", "Beta"]));
         let facts = frame
             .texts
@@ -778,13 +778,14 @@ mod wrapper_consistency {
                 _ => None,
             })
             .collect();
-        assert_eq!(separators.len(), 1, "{separators:?}");
-        let (a, b) = separators[0];
-        assert!(
-            (b - a).abs() >= frame.panel.width() - 1.0,
-            "spans the panel: {separators:?} {:?}",
-            frame.panel
-        );
+        assert_eq!(separators.len(), 2, "{separators:?}");
+        for (a, b) in separators {
+            assert!(
+                (b - a).abs() >= frame.panel.width() - 1.0,
+                "spans the panel: {a} {b} {:?}",
+                frame.panel
+            );
+        }
     }
 
     #[test]
