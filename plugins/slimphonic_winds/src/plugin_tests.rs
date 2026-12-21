@@ -307,5 +307,11 @@ fn the_playable_keys_are_the_chosen_instruments_lowest_to_highest_root() {
         0,
         "a sax that failed to load sounds no key"
     );
-    assert_eq!(key_mask(127, 127)[1], 1 << 63);
+}
+
+#[test]
+fn a_key_mask_spans_both_words_and_is_empty_for_no_range() {
+    assert_eq!(key_mask(60, 70), [0xF << 60, 0x7F]);
+    assert_eq!(key_mask(127, 127), [0, 1 << 63]);
+    assert_eq!(key_mask(255, 0), [0, 0]);
 }

@@ -4403,3 +4403,8 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   `piano_core::fade_frames` is public and the set builder calls it.
 - **Only Bram's ear can judge:** the plan's five "Listen for" questions (a held note for 20 s, the
   wheel swell, strike hard then fade, low to high, next to the piano).
+- **Playable keys (2026-12-21):** the Generic tab's keyboard greys the keys outside the chosen
+  instrument's roots through the custom `com.slimphonic.key-range` (a 128-bit mask, read at each
+  draw: no `changed`). The standard `clap.note-name` was rejected: a non-empty list hides the piano
+  roll's Scale tab, forces its Piano view and turns ghost notes off, so it would have changed the
+  roll for a plugin that only wants a greyed strip. A plugin without the extension plays every key.

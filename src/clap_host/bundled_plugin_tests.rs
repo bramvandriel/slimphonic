@@ -1327,27 +1327,37 @@ mod piano_hosting_tests {
     }
 
     #[test]
-    fn a_plugin_without_the_key_range_extension_plays_every_key_and_the_winds_their_range() {
-        for (dir, file, all_keys) in [
-            ("slimphonic_piano", "piano.clap", true),
-            ("slimphonic_winds", "winds.clap", false),
-        ] {
-            let info = super::bundled(dir, file);
-            let (mut plugin, _) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
-            let main = plugin
+    fn the_bundled_winds_report_the_keys_of_the_instrument_they_play() {
+        let info = super::bundled("slimphonic_winds", "winds.clap");
+        let (mut winds, controls) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
+        let instrument = controls
+            .iter()
+            .find(|c| c.has_name("Instrument"))
+            .expect("the Instrument choice");
+        let transport = TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            ..Default::default()
+        };
+        let mut out = vec![0.0f32; 256 * 2];
+        let range_of = |winds: &mut Box<dyn crate::instrument::Instrument>| {
+            let main = winds
                 .as_any_mut()
                 .downcast_mut::<ClapInstrument>()
                 .and_then(|i| i.main_thread_mut())
                 .expect("the main-thread half");
             let keys = main.playable_keys();
-            assert_eq!(keys == u128::MAX, all_keys, "{file}");
-            // The winds' range is one run of keys from the lowest to the highest root.
-            let run = keys >> keys.trailing_zeros();
-            assert!(
-                keys != 0 && run.checked_add(1).is_none_or(u128::is_power_of_two),
-                "{file}: {keys:#x}"
-            );
-        }
+            let lowest = keys.trailing_zeros();
+            lowest..=127 - keys.leading_zeros()
+        };
+        assert_eq!(range_of(&mut winds), 53..=84, "the trumpet");
+        instrument.value.set(1.0);
+        // The plugin applies the new value in its next block.
+        crate::audio_role::run_as_audio_role(|| {
+            winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+        });
+        assert_eq!(range_of(&mut winds), 44..=86, "the tenor sax");
     }
 
     #[test]

@@ -721,7 +721,9 @@ conversation, not ad hoc descriptions like "the left panel":
   An instrument's Generic tab ends in a piano strip (`piano_strip`, the Sampler's height and
   range) under the parameter list: the held key plays the track like the Sampler's, through
   `GenericHeadActions::held_key` and `step_strip_key`, so a closed tab or hidden window
-  releases it. An effect's Generic tab has none.
+  releases it. A plugin that answers `com.slimphonic.key-range` (the Slim Wind Instruments) has the
+  keys it cannot sound greyed on that strip; they still play when clicked, and nothing else reads
+  the range. An effect's Generic tab has no strip.
   Instrument and effect wrappers alike: an instrument's grabbed letters play its own track,
   an effect's play where the computer keyboard plays (`play_effect_wrapper_keys`, the focus
   track's MIDI destination, `live_routes`), both through `play_grabbed_keys`. A VST3
