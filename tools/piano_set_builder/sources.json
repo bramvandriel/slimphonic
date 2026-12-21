@@ -191,5 +191,45 @@
       "onset": 0.1,
       "roots": [44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 86]
     }
+  },
+  {
+    "id": "clarinet",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "susLong",
+    "name": "Clarinet, sustained",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "DCClar_susLong_{note}_v{layer}_rr1_sum.wav",
+      "octave_offset": 1,
+      "layers": [[0, 40], [2, 127]],
+      "onset": 0.1,
+      "roots": [50, 53, 58, 62, 65, 70, 74, 77, 82, 86]
+    }
+  },
+  {
+    "id": "flute",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "susNV",
+    "name": "Flute, sustained non-vibrato",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "LDFlute_susNV_{note}_v{layer}_1.wav",
+      "octave_offset": 1,
+      "layers": [[0, 40], [2, 127]],
+      "onset": 0.1,
+      "roots": [60, 64, 69, 72, 76, 81, 93]
+    }
   }
 ]
