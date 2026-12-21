@@ -84,6 +84,17 @@ fn the_frame_clock_advances_once_per_block_and_keeps_counting_across_a_rebuild()
 }
 
 #[test]
+fn a_rebuild_in_the_middle_of_an_audio_take_keeps_the_pass_stamps() {
+    let (mut engine, driver) = fake_engine((44_100, 96_000));
+    engine.set_take_flags(true, false);
+    driver.pump_blocks(1, 512);
+    engine.shared.pass_stamps.push(512, 0.0, 0);
+    engine.set_buffer_size(Some(128)).unwrap();
+    driver.pump_blocks(2, 128);
+    assert_eq!(engine.pass_stamps().wraps, 1, "the take went on");
+}
+
+#[test]
 fn a_rate_change_reopens_the_stream_and_a_refused_one_falls_back() {
     let (mut engine, driver) = fake_engine((44_100, 96_000));
     add_constant_track(&engine, 1);

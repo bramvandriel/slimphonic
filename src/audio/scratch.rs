@@ -24,8 +24,6 @@ pub(super) struct CallbackScratch {
     /// The output frame (`FrameClock`) of the next `mix_callback` block:
     /// set per backend block, advanced per rendered block.
     pub(super) next_out_frame: u64,
-    /// The previous block ran with an audio take: its rise resets the pass stamps.
-    pub(super) was_audio_take: bool,
     /// When this callback's first frame is heard, for the one Link tick the callback's first
     /// block makes once its clock is known, and the callback's whole period; `None` for a render
     /// and after the tick.
@@ -106,7 +104,6 @@ impl CallbackScratch {
             ab: ab_stage::AbStage::new(),
             clock_out: Default::default(),
             next_out_frame: 0,
-            was_audio_take: false,
             link_heard_ns: None,
             phases: None,
             cost: cost_log::CostChunks::new(),
