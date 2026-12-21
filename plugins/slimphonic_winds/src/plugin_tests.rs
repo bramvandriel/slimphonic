@@ -284,9 +284,10 @@ fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state(
         ("Level", -24.0, 6.0, 0.0),
         ("Tune", -50.0, 50.0, 0.0),
         ("Play", 0.0, 1.0, 0.0),
-        ("Glide", 0.0, 500.0, 60.0),
+        ("Glide", 0.0, 80.0, 60.0),
         ("Vibrato", 0.0, 1.0, 0.0),
         ("Vibrato rate", 3.0, 8.0, 5.5),
+        ("Colour", 0.0, 1.0, 0.0),
     ];
     assert_eq!(
         PARAM_SPECS[PARAM_INSTRUMENT].labels(),

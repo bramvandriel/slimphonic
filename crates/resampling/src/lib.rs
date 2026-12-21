@@ -13,6 +13,9 @@ pub mod batch;
 mod bench;
 #[cfg(test)]
 mod expression_tests;
+mod grains;
+#[cfg(test)]
+mod grains_tests;
 mod keep_tempo;
 #[cfg(test)]
 mod keep_tempo_tests;
@@ -21,6 +24,7 @@ mod sinc_kernel;
 mod voice_end_tests;
 
 pub use batch::{convert, output_len, SampleRateConverter};
+pub use grains::GrainReader;
 pub use keep_tempo::{
     keep_tempo_latency, KeepTempoStretcher, KEEP_TEMPO_BLOCK_SECS, KEEP_TEMPO_MAX_PITCH,
     KEEP_TEMPO_VOICES,

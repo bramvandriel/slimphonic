@@ -28,6 +28,8 @@ pub const MAX_NOTES: usize = 16;
 pub const MAX_BEND: f64 = 2.0;
 /// Tune's range in cents either way.
 pub const MAX_TUNE_CENTS: f64 = 50.0;
+/// A Colour slur whose two notes correlate under this (0..1) cross-fades on equal power.
+const POOR_MATCH: f32 = 0.6;
 /// Events the engine holds for a block; one past it is dropped.
 const EVENTS: usize = 1024;
 
@@ -63,6 +65,15 @@ struct Frame {
     released: bool,
 }
 
+/// A slur whose new note waits for the end of the old note's Colour glide.
+#[derive(Clone, Copy)]
+struct Pending {
+    at: u64,
+    from: u8,
+    to: u8,
+    transition: Transition,
+}
+
 pub struct Engine {
     set: Arc<SoundSet>,
     plan: [KeyPlan; 128],
@@ -90,6 +101,7 @@ pub struct Engine {
     bend: f64,
     bend_now: f64,
     tune_ratio: f64,
+    pending: Option<Pending>,
 }
 
 impl Engine {
@@ -117,6 +129,7 @@ impl Engine {
             bend: 0.0,
             bend_now: 0.0,
             tune_ratio: 1.0,
+            pending: None,
             set,
         }
     }
@@ -190,6 +203,12 @@ impl Engine {
             .set_glide_secs(if secs.is_nan() { 0.0 } else { secs });
     }
 
+    /// Colour: a slur's glide moves the old note by grains, which keep its recording's colour, and
+    /// the new note enters at its own pitch when the glide ends. From the next slur on.
+    pub fn set_colour(&mut self, on: bool) {
+        self.law.colour = on;
+    }
+
     /// Whose transition a slur gets (rule 7b); `Plain` is the plain slur. From the next slur on.
     pub fn set_family(&mut self, family: Family) {
         self.family = family;
@@ -217,6 +236,7 @@ impl Engine {
     pub fn reset(&mut self) {
         self.voices.fill(Voice::idle());
         self.events.clear();
+        self.pending = None;
         self.stack.clear();
         self.strikes = [0; 128];
         self.next_age = 0;
@@ -413,6 +433,17 @@ impl Engine {
             rate,
             cells,
         });
+        if self.law.colour && cells > 0 {
+            // The old note glides the whole way by grains; the new one enters then, unbent.
+            let at = now + self.law.glide_cells_frames();
+            self.pending = Some(Pending {
+                at,
+                from,
+                to,
+                transition,
+            });
+            return true;
+        }
         old.steal(self.law.slur_step);
         let slide = Slide {
             semitones: now_new,
@@ -425,9 +456,53 @@ impl Engine {
             pos,
             slide,
             transition,
+            power: false,
         };
         self.start(to, now, Some(slur));
         true
+    }
+
+    /// The end of a Colour glide: the old note, now at the new note's pitch, fades out over the
+    /// slur's cross-fade and the new note enters at its own pitch, in phase with what the old one
+    /// sounds. A key struck or let go meanwhile has made a slur of its own, which replaced this
+    /// one; if the new key was let go with nothing struck, the old note falls (an accepted edge:
+    /// a key held under 80 ms with Colour on).
+    fn glide_end(&mut self, now: u64) {
+        let Some(p) = self.pending.take() else {
+            return;
+        };
+        if self.stack.top() != Some(p.to) {
+            self.fall(|v| v.counts_on(p.from));
+            return;
+        }
+        let newest = (self.voices.iter().enumerate())
+            .filter(|(_, v)| v.counts_on(p.from) && !v.releasing())
+            .max_by_key(|(_, v)| v.age);
+        let Some((i, _)) = newest else {
+            self.start(p.to, now, None);
+            return;
+        };
+        let plan = self.plan[usize::from(p.to)];
+        let rate = plan.ratio * self.tune_ratio;
+        let period = self.law.period_frames(f64::from(p.to));
+        let (pos, like) = self.voices[i].phase_match_rendered(
+            &self.set,
+            &self.law,
+            (self.breath, self.bend_ratio()),
+            now,
+            (plan.root, rate, period),
+        );
+        self.voices[i].steal(self.law.slur_step);
+        // Two waves that do not agree add in power, not amplitude, so the fade follows suit.
+        let power = like < POOR_MATCH;
+        self.voices[i].power = power;
+        let slur = Slur {
+            pos,
+            slide: Slide::default(),
+            transition: p.transition,
+            power,
+        };
+        self.start(p.to, now, Some(slur));
     }
 
     fn start(&mut self, key: u8, now: u64, slur: Option<Slur>) {
@@ -494,6 +569,9 @@ impl Engine {
         while at < frames {
             let now = self.clock + at as u64;
             self.apply_due(now);
+            if self.pending.is_some_and(|p| p.at == now) {
+                self.glide_end(now);
+            }
             if now.is_multiple_of(GRID) {
                 self.bend_now += (self.bend - self.bend_now) * f64::from(self.law.smooth);
                 let (breath, bend) = (self.breath, self.bend_ratio());
@@ -501,7 +579,11 @@ impl Engine {
                     v.aim(&self.set, &self.law, breath, bend, now);
                 }
             }
-            let next_event = self.events.next_frame().map_or(end, |f| f.max(now + 1));
+            // The queue is first in, first out, so a glide's end is no event in it.
+            let glide_end = self.pending.map(|p| p.at);
+            let next_event = (self.events.next_frame().into_iter().chain(glide_end))
+                .min()
+                .map_or(end, |f| f.max(now + 1));
             let cut = (next_event.min(grid::next_line(now)).min(end) - self.clock) as usize;
             for v in self.voices.iter_mut().filter(|v| v.active) {
                 v.render(&self.set, now, &mut left[at..cut], &mut right[at..cut]);

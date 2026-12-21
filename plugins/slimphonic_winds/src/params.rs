@@ -16,7 +16,9 @@ pub(crate) const PARAM_PLAY: usize = 4;
 pub(crate) const PARAM_GLIDE: usize = 5;
 pub(crate) const PARAM_VIBRATO: usize = 6;
 pub(crate) const PARAM_VIBRATO_RATE: usize = 7;
-pub(crate) const PARAM_COUNT: usize = 8;
+/// Whether a slur's glide keeps each recording's colour (`wind_core::Engine::set_colour`).
+pub(crate) const PARAM_COLOUR: usize = 8;
+pub(crate) const PARAM_COUNT: usize = 9;
 
 pub(crate) const PLAY_NAMES: [&str; 2] = ["Solo", "Chords"];
 
@@ -33,9 +35,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Level", -24.0, 6.0, 0.0),
     ParamSpec::new("Tune", -50.0, 50.0, 0.0),
     ParamSpec::choice("Play", &PLAY_NAMES, 0),
-    ParamSpec::new("Glide", 0.0, 500.0, 60.0),
+    ParamSpec::new("Glide", 0.0, 80.0, 60.0),
     ParamSpec::new("Vibrato", 0.0, 1.0, 0.0),
     ParamSpec::new("Vibrato rate", 3.0, 8.0, 5.5),
+    ParamSpec::switch("Colour", false),
 ];
 
 /// The instrument an Instrument value picks (a NaN is the trumpet, an out-of-range value the

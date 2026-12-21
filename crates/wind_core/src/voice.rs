@@ -11,7 +11,7 @@ use decibel::db_to_gain_f64;
 use note_expression::{Kind, NoteExpressions, Tilt};
 use piano_core::grid::GRID;
 use piano_core::{position, tilt_db, SoundSet};
-use resampling::{cubic_interpolate_at, PlaybackSource};
+use resampling::{cubic_interpolate_at, GrainReader, PlaybackSource};
 
 /// The dynamic follows its target with this time constant.
 const DYNAMIC_SECS: f64 = 0.02;
@@ -21,7 +21,10 @@ const JOIN_SECS: f64 = 0.1;
 pub(crate) const FALL_SECS: f64 = 0.08;
 /// A slur cross-fades the two notes over this long.
 const SLUR_SECS: f64 = 0.04;
-pub const MAX_GLIDE_SECS: f64 = 0.5;
+/// A horn's lip slur takes 80 to 100 ms; a longer glide is heard as a portamento.
+pub const MAX_GLIDE_SECS: f64 = 0.08;
+/// A pitch ratio this near 1 is 1: the grains hand over to plain playback.
+const RATIO_ONE: f64 = 1e-9;
 /// What the vibrato reaches at full depth and full breath: cents, dB and tilt gain.
 const VIBRATO_CENTS: f64 = 25.0;
 const VIBRATO_DB: f64 = 1.0;
@@ -50,6 +53,8 @@ pub(crate) struct Law {
     pub(crate) slur_step: f32,
     /// The glide of a slur in grid cells (0: the pitch moves at once).
     pub(crate) glide_cells: u32,
+    /// Colour: a pitch move of the slide keeps each recording's colour (grains, not resampling).
+    pub(crate) colour: bool,
     /// The vibrato knob (0..1) and its rate in Hz.
     pub(crate) vibrato: f64,
     pub(crate) vibrato_hz: f64,
@@ -128,6 +133,7 @@ impl Law {
             tilt: Tilt::new(rate as f32),
             slur_step: (1.0 / (SLUR_SECS * rate)) as f32,
             glide_cells: 0,
+            colour: false,
             vibrato: 0.0,
             vibrato_hz: 5.5,
         }
@@ -183,6 +189,9 @@ struct Cell {
     tilt: f32,
     /// The factor on the playback step: bend and drift.
     ratio: f64,
+    /// The slide's and the transition's share of `ratio`: what grains move instead of the
+    /// reading speed.
+    rs: f64,
 }
 
 /// What `Voice::start` needs.
@@ -206,6 +215,8 @@ pub(crate) struct Slur {
     pub pos: f64,
     pub slide: Slide,
     pub transition: Transition,
+    /// The cross-fade runs on equal power.
+    pub power: bool,
 }
 
 /// A pitch offset in semitones that moves by `rate` per grid cell for `cells` cells: one line
@@ -247,6 +258,10 @@ pub(crate) struct Voice {
     rise: f32,
     rise_step: f32,
     slide: Slide,
+    /// Set while a slide moves the pitch of a Colour voice.
+    grains: Option<GrainReader>,
+    /// The cross-fade this voice is in runs on equal power, not equal amplitude.
+    pub(crate) power: bool,
     /// What sounds over the slur this note is part of.
     transition: Transition,
 }
@@ -282,6 +297,8 @@ impl Voice {
             rise: 1.0,
             rise_step: 0.0,
             slide: Slide::default(),
+            grains: None,
+            power: false,
             transition: Transition::default(),
         }
     }
@@ -309,6 +326,7 @@ impl Voice {
             rise_step: law.slur_step,
             slide: s.slur.map_or_else(Slide::default, |s| s.slide),
             transition: s.slur.map_or_else(Transition::default, |s| s.transition),
+            power: s.slur.is_some_and(|s| s.power),
             drift: Drift::new(s.key, s.strikes),
             vibrato: Vibrato::new(s.key, s.strikes),
             own: s.own,
@@ -367,6 +385,8 @@ impl Voice {
         let jump = ((slide.semitones - self.slide.semitones) / 12.0).exp2();
         self.from.ratio *= jump;
         self.to.ratio *= jump;
+        self.from.rs *= jump;
+        self.to.rs *= jump;
         self.slide = slide;
     }
 
@@ -406,12 +426,29 @@ impl Voice {
             let gain = f64::from(root.samples[i].gain) * drift_gain;
             (gain * ((1.0 - j) * own + j * mixed[i])) as f32
         });
+        let rs = ((self.slide.semitones + semis) / 12.0).exp2();
         self.from = self.to;
         self.to = Cell {
             w,
             tilt: ((1.0 - j) * (db_to_gain_f64(tilt_db) - 1.0) + VIBRATO_TILT * vib + lift) as f32,
-            ratio: bend * (cents / 1200.0).exp2() * ((self.slide.semitones + semis) / 12.0).exp2(),
+            ratio: bend * (cents / 1200.0).exp2() * rs,
+            rs,
         };
+        // Only a glide is coloured: a jump (no glide, passing partials) stays as it was.
+        if law.colour && self.grains.is_none() && self.slide.cells > 0 {
+            // The loop is whole periods of the root's exact pitch, so its grid is known.
+            let key = f64::from(root.midi) + f64::from(root.cents) / 100.0;
+            let period = f64::from(set.sample_rate) / (440.0 * ((key - 69.0) / 12.0).exp2());
+            // Its marks sit on the strongest peak of a period.
+            let src = root.samples[self.take].source(0);
+            let at = |i: usize| self.pos + i as f64 * 0.5;
+            let peak = (0..(2.0 * period) as usize).max_by(|&a, &b| {
+                read_at(&src, at(a))
+                    .abs()
+                    .total_cmp(&read_at(&src, at(b)).abs())
+            });
+            self.grains = Some(GrainReader::new(period, self.pos, at(peak.unwrap_or(0))));
+        }
         self.amp = w[0] + w[1];
     }
 
@@ -449,18 +486,29 @@ impl Voice {
             }
             let k = ((now + i as u64) % GRID) as f32 / GRID as f32;
             let lerp = |a: f32, b: f32| a + (b - a) * k;
-            let t = (self.pos - floor as f64) as f32;
+            let rs = self.from.rs + (self.to.rs - self.from.rs) * f64::from(k);
             let (mut l, mut r) = (0.0, 0.0);
-            for take in (0..2).filter(|&t| used[t]) {
-                let w = lerp(self.from.w[take], self.to.w[take]);
-                let a = cubic_interpolate_at(&src[take][0], floor, t, None);
-                let b = if mono {
-                    a
-                } else {
-                    cubic_interpolate_at(&src[take][1], floor, t, None)
-                };
-                l += w * a;
-                r += w * b;
+            let mut tap = |x: f64, window: f32| {
+                let (floor, t) = (x.floor(), (x - x.floor()) as f32);
+                for take in (0..2).filter(|&t| used[t]) {
+                    let w = lerp(self.from.w[take], self.to.w[take]) * window;
+                    let a = cubic_interpolate_at(&src[take][0], floor as i64, t, None);
+                    let b = if mono {
+                        a
+                    } else {
+                        cubic_interpolate_at(&src[take][1], floor as i64, t, None)
+                    };
+                    l += w * a;
+                    r += w * b;
+                }
+            };
+            match &self.grains {
+                None => tap(self.pos, 1.0),
+                Some(g) => g.for_each_tap(tap),
+            }
+            if self.grains.is_some() {
+                let norm = GrainReader::gain(rs);
+                (l, r) = (l * norm, r * norm);
             }
             let bright = if self.own.expressions.brightness_is_neutral() {
                 1.0
@@ -480,14 +528,27 @@ impl Voice {
                 self.own.expressions.next_gains()
             };
             let level = self.fade * self.rise;
+            let level = if self.power { level.sqrt() } else { level };
             left[i] += l * gl * level;
             right[i] += r * gr * level;
             let ratio = self.from.ratio + (self.to.ratio - self.from.ratio) * f64::from(k);
-            self.pos += self.step * tune * ratio;
+            // Grains play the source at the unbent rate; the pitch is their spacing.
+            let step = self.step * tune * ratio / if self.grains.is_some() { rs } else { 1.0 };
+            let started = self
+                .grains
+                .as_mut()
+                .is_some_and(|g| g.advance(self.pos, step, rs, lap));
+            self.pos += step;
             // Kept inside the loop, one frame past its end: the cubic's four taps then read the
             // wrap through the source, which the load-time cross-fade made continuous.
             if let Some((start, end)) = lap.filter(|&(_, end)| self.pos >= end + 1.0) {
                 self.pos -= end - start;
+            }
+            // At a grain start with the pitch back on the recording's, plain playback goes on
+            // from where the grains read.
+            let home = |c: &Cell| (c.rs - 1.0).abs() < RATIO_ONE;
+            if started && home(&self.from) && home(&self.to) {
+                self.pos = self.grains.take().map_or(self.pos, |g| g.position());
             }
         }
     }
@@ -505,6 +566,43 @@ impl Voice {
         let old = set.roots[self.root].samples[self.take].source(0);
         let reference: [f32; PTS] =
             std::array::from_fn(|j| read_at(&old, self.pos + j as f64 * PTS_STRIDE * self.rate()));
+        Self::align(&reference, set, root, rate, period).0
+    }
+
+    /// [`Self::phase_match`] for a note that enters at frame `now` whose old note plays by grains:
+    /// the match is against a render of a copy of this voice (no allocation) from `now` on.
+    pub(crate) fn phase_match_rendered(
+        &self,
+        set: &SoundSet,
+        law: &Law,
+        (breath, bend): (f32, f64),
+        now: u64,
+        (root, rate, period): (usize, f64, f64),
+    ) -> (f64, f32) {
+        const SPAN: usize = PTS * PTS_STRIDE as usize;
+        let (mut copy, mut l, mut r) = (self.clone(), [0.0; SPAN], [0.0; SPAN]);
+        let mut at = 0;
+        while at < SPAN {
+            let t = now + at as u64;
+            if t.is_multiple_of(GRID) {
+                copy.aim(set, law, breath, bend, t);
+            }
+            let cut = ((piano_core::grid::next_line(t) - now) as usize).min(SPAN);
+            copy.render(set, t, &mut l[at..cut], &mut r[at..cut]);
+            at = cut;
+        }
+        let reference = std::array::from_fn(|j| l[j * PTS_STRIDE as usize]);
+        Self::align(&reference, set, root, rate, period)
+    }
+
+    /// [`Self::phase_match`] against any stretch of output, `PTS` points `PTS_STRIDE` frames apart.
+    fn align(
+        reference: &[f32; PTS],
+        set: &SoundSet,
+        root: usize,
+        rate: f64,
+        period: f64,
+    ) -> (f64, f32) {
         let take = &set.roots[root].samples[0];
         let new = take.source(0);
         let start = take.loop_points.map_or(0.0, |l| l.start as f64);
@@ -525,6 +623,13 @@ impl Voice {
         let steps = (period / COARSE_STEP).ceil() as usize;
         let coarse = best(&mut (0..steps).map(|i| i as f64 * COARSE_STEP));
         let fine = best(&mut (-3..=3).map(|d| (coarse + f64::from(d)).max(0.0)));
-        start + fine * rate
+        // The normalised correlation at the best place: how alike the two notes' waves are there.
+        let norm = reference
+            .iter()
+            .map(|r| r * r)
+            .sum::<f32>()
+            .sqrt()
+            .max(1e-9);
+        (start + fine * rate, score(fine) / norm)
     }
 }

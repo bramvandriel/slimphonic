@@ -161,6 +161,11 @@ impl AudioState {
                     engine.set_glide_secs(self.p[id] / 1000.0);
                 }
             }
+            PARAM_COLOUR => {
+                for engine in self.engines.iter_mut().flatten() {
+                    engine.set_colour(self.p[id] == 1.0);
+                }
+            }
             PARAM_VIBRATO | PARAM_VIBRATO_RATE => {
                 for engine in self.engines.iter_mut().flatten() {
                     engine.set_vibrato(self.p[PARAM_VIBRATO], self.p[PARAM_VIBRATO_RATE]);

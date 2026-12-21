@@ -533,12 +533,16 @@ fn the_drift_stays_in_its_reach_is_smooth_and_differs_by_strike() {
 
 #[test]
 fn rendering_and_events_allocate_nothing_in_chords_and_in_solo() {
-    for (solo, family) in [
-        (false, Family::Plain),
-        (true, Family::Saxophone),
-        (true, Family::Trumpet),
+    for (solo, family, colour) in [
+        (false, Family::Plain, false),
+        (true, Family::Saxophone, false),
+        (true, Family::Trumpet, false),
+        (true, Family::Saxophone, true),
+        (true, Family::Trumpet, true),
     ] {
         let mut e = engine(0.5);
+        e.set_colour(colour);
+        e.set_glide_secs(0.06);
         e.set_solo(solo);
         e.set_family(family);
         e.set_vibrato(1.0, 5.0);
@@ -562,7 +566,7 @@ fn rendering_and_events_allocate_nothing_in_chords_and_in_solo() {
         assert_eq!(
             (thread_alloc_count(), thread_free_count()),
             before,
-            "solo {solo} {family:?}"
+            "solo {solo} {family:?} colour {colour}"
         );
     }
 }
@@ -912,5 +916,190 @@ fn transitions_render_the_same_bits_however_the_block_is_cut() {
                 "{family:?} {cuts:?}"
             );
         }
+    }
+}
+
+const COLOUR_RATE: u32 = 44_000;
+
+/// Roots at 220, 440 and 880 Hz (periods of whole frames at 44 kHz) whose overtones follow one
+/// fixed bump at 1.1 kHz, so where the energy sits in Hz is the colour a pitch move may not shift.
+fn formant_set() -> Arc<SoundSet> {
+    let periods = [(57u8, 200usize), (69, 100), (81, 50)];
+    let roots = periods.map(|(midi, period)| (midi, period, 0, [-24.0, -12.0]));
+    let mut set = Arc::into_inner(set_at(COLOUR_RATE, 0.0, roots)).expect("one owner");
+    for (root, (_, period)) in set.roots.iter_mut().zip(periods) {
+        let x: Vec<i16> = (0..LOOP.1 as usize)
+            .map(|i| {
+                let t = std::f32::consts::TAU * (i % period) as f32 / period as f32;
+                let bump = |k: f32| {
+                    let hz = k * COLOUR_RATE as f32 / period as f32;
+                    (-((hz / 220.0 - 5.0) / 1.5).powi(2)).exp()
+                };
+                let tone: f32 = (1..=12)
+                    .map(|k| bump(k as f32) * (k as f32 * t).sin())
+                    .sum();
+                (tone * (i as f32 / RAMP as f32).min(1.0) * 6_000.0) as i16
+            })
+            .collect();
+        let audio = Arc::new(Audio {
+            channels: 1,
+            frames: x.len(),
+            samples: x.into(),
+        });
+        root.samples
+            .iter_mut()
+            .for_each(|s| s.audio = audio.clone());
+    }
+    Arc::new(set)
+}
+
+fn colour_engine(colour: bool, family: Family) -> Engine {
+    let mut e = Engine::new(formant_set(), f64::from(COLOUR_RATE));
+    e.set_solo(true);
+    e.set_glide_secs(0.06);
+    e.set_colour(colour);
+    e.set_family(family);
+    e
+}
+
+/// The power-weighted mean frequency of `x` (Hann window).
+fn centroid(x: &[f32]) -> f64 {
+    let n = x.len();
+    let bin = |b: usize| {
+        let at = |f: fn(f64) -> f64| {
+            let w = |i: usize| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos();
+            (0..n)
+                .map(|i| {
+                    f64::from(x[i]) * w(i) * f(std::f64::consts::TAU * (b * i) as f64 / n as f64)
+                })
+                .sum::<f64>()
+        };
+        at(f64::sin).hypot(at(f64::cos)).powi(2)
+    };
+    let power: Vec<f64> = (1..n / 2).map(bin).collect();
+    let total: f64 = power.iter().sum();
+    let weighted: f64 = power
+        .iter()
+        .enumerate()
+        .map(|(b, p)| (b + 1) as f64 * p)
+        .sum();
+    weighted / total * f64::from(COLOUR_RATE) / n as f64
+}
+
+#[test]
+fn a_colour_glide_keeps_the_old_notes_centroid_through_a_fifth_while_resampling_moves_it() {
+    // The old note's last 10 ms of the glide against its steady 10 ms before the slur.
+    for (from, to) in [(62, 69), (69, 62)] {
+        let events = [(0, Ev::On(from, 100.0)), (20_000, Ev::On(to, 100.0))];
+        let run = |colour| {
+            play(
+                &mut colour_engine(colour, Family::Plain),
+                &events,
+                26_000,
+                &[256],
+            )[0]
+            .clone()
+        };
+        let (on, off) = (run(true), run(false));
+        let moved = |x: &[f32]| centroid(&x[22_100..22_540]) / centroid(&x[18_000..18_440]);
+        assert!(
+            (moved(&on) - 1.0).abs() < 0.1,
+            "{from} -> {to}: coloured {}",
+            moved(&on)
+        );
+        assert!(
+            (moved(&off) - 1.0).abs() > 0.25,
+            "{from} -> {to}: resampled {}",
+            moved(&off)
+        );
+        assert_no_steps(&on[19_000..], &format!("{from} -> {to}"));
+    }
+}
+
+#[test]
+fn colour_slurs_render_the_same_bits_however_the_block_is_cut_and_never_click() {
+    // A slur, a return to the key still held and a slur to a third key struck mid-glide, with the
+    // family transitions on top (one trumpet, one saxophone).
+    for (family, from, to) in [(Family::Trumpet, 62, 69), (Family::Saxophone, 60, 67)] {
+        let events = [
+            (0, Ev::On(from, 100.0)),
+            (12_000, Ev::On(to, 100.0)),
+            (12_000, Ev::Off(from)),
+            (20_000, Ev::On(from, 90.0)),
+            (21_000, Ev::On(to + 2, 90.0)),
+            (30_000, Ev::Off(to + 2)),
+        ];
+        let run = |cuts: &[usize]| {
+            play(&mut colour_engine(true, family), &events, 40_000, cuts)[0].clone()
+        };
+        let whole = run(&[40_000]);
+        assert_no_steps(&whole, &format!("{family:?}"));
+        for cuts in [&[1][..], &[32], &[31], &[7, 64, 33, 250, 31]] {
+            assert!(run(cuts) == whole, "{family:?} {cuts:?}");
+        }
+    }
+}
+
+#[test]
+fn colour_changes_only_a_glide_a_slur_without_one_and_chords_render_as_with_it_off() {
+    let events = [
+        (0, Ev::On(62, 100.0)),
+        (9_000, Ev::On(69, 100.0)),
+        (9_500, Ev::On(64, 100.0)),
+    ];
+    for (solo, glide) in [(true, 0.0), (false, 0.06)] {
+        let run = |colour| {
+            let mut e = colour_engine(colour, Family::Saxophone);
+            e.set_solo(solo);
+            e.set_glide_secs(glide);
+            play(&mut e, &events, 20_000, &[256])[0].clone()
+        };
+        assert!(run(true) == run(false), "solo {solo} glide {glide}");
+    }
+}
+
+#[test]
+fn glide_is_capped_at_80_ms() {
+    let mut law = Law::new(&set(0.0), f64::from(RATE));
+    law.set_glide_secs(0.08);
+    let cap = law.glide_cells_frames();
+    law.set_glide_secs(0.5);
+    assert_eq!((law.glide_cells_frames(), cap), (cap, 3_840));
+}
+
+/// FNV-1a over the bits of a render.
+fn fnv(x: &[f32]) -> u64 {
+    x.iter().fold(0xcbf2_9ce4_8422_2325, |h, v| {
+        (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+#[test]
+fn with_colour_off_slur_lines_render_to_their_pinned_bits() {
+    // Plain, saxophone and trumpet over a glided slur and a return, vibrato on.
+    let pinned = [
+        0xec6a_38ef_e655_5d35,
+        0x4132_bf59_2464_8a18,
+        0xf278_0bbf_5db4_f68b,
+    ];
+    for ((family, from, to), want) in [
+        (Family::Plain, 48, 55),
+        (Family::Saxophone, 48, 55),
+        (Family::Trumpet, 55, 67),
+    ]
+    .into_iter()
+    .zip(pinned)
+    {
+        let mut e = pitched();
+        e.set_family(family);
+        e.set_vibrato(1.0, 6.0);
+        let events = [
+            (100, Ev::On(from, 90.0)),
+            (9_000, Ev::On(to, 100.0)),
+            (9_000, Ev::Off(from)),
+            (20_000, Ev::On(from, 100.0)),
+        ];
+        let x = play(&mut e, &events, 40_000, &[256])[0].clone();
+        assert_eq!(fnv(&x), want, "{family:?} {:#x}", fnv(&x));
     }
 }
