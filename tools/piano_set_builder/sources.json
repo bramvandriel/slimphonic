@@ -157,7 +157,7 @@
     "id": "trumpet",
     "kind": "sustained",
     "set_kind": "wind",
-    "dir": "sus",
+    "dir": "Trumpet/sus",
     "name": "Trumpet, sustained",
     "version": "VSCO-2-CE",
     "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",

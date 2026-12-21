@@ -267,18 +267,19 @@ fn steadied(
 
 /// The level each layer is set to at each root: a straight line over the keys through that
 /// take's measured levels, the loud one lifted as a whole to lie at least `MIN_SPREAD_DB` above
-/// the soft one at every key.
-pub(crate) fn curve(keys: &[f64], db: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    let n = keys.len() as f64;
-    let mean_key = keys.iter().sum::<f64>() / n;
-    let den: f64 = keys.iter().map(|k| (k - mean_key).powi(2)).sum();
+/// the soft one at every key. A key whose loud take is no true loud one (`loud_fitted` false: a
+/// quieter source layer standing in) lies on the loud line but does not take part in fitting it.
+pub(crate) fn curve(keys: &[f64], db: &[[f64; 2]], loud_fitted: &[bool]) -> Vec<[f64; 2]> {
     let fit = |l: usize| {
-        let mean = db.iter().map(|d| d[l]).sum::<f64>() / n;
-        let num: f64 = keys
-            .iter()
-            .zip(db)
-            .map(|(k, d)| (k - mean_key) * (d[l] - mean))
-            .sum();
+        let points: Vec<(f64, f64)> = (keys.iter().zip(db).zip(loud_fitted))
+            .filter(|&(_, &fitted)| l == 0 || fitted || !loud_fitted.contains(&true))
+            .map(|((k, d), _)| (*k, d[l]))
+            .collect();
+        let n = points.len() as f64;
+        let mean_key = points.iter().map(|p| p.0).sum::<f64>() / n;
+        let den: f64 = points.iter().map(|p| (p.0 - mean_key).powi(2)).sum();
+        let mean = points.iter().map(|p| p.1).sum::<f64>() / n;
+        let num: f64 = points.iter().map(|p| (p.0 - mean_key) * (p.1 - mean)).sum();
         let slope = if den > 0.0 { num / den } else { 0.0 };
         move |k: f64| mean + slope * (k - mean_key)
     };
@@ -312,6 +313,7 @@ pub(crate) fn build(
     std::fs::create_dir_all(&args.out).map_err(|e| format!("{}: {e}", args.out.display()))?;
     let (mut log, mut format) = (Vec::new(), None);
     let mut built: Vec<(u8, usize, usize, [Built; 2])> = Vec::new();
+    let mut loud_fitted = Vec::new();
     for &midi in &keys {
         let path = |layer: u32| {
             notes
@@ -321,9 +323,9 @@ pub(crate) fn build(
                 .ok_or(format!("root {midi} has no file for source layer {layer}"))
         };
         let soft = prepare(&path(cfg.layers[0].0)?, cfg, midi, rate)?;
-        let loud_layer = (cfg.loud_override.iter())
-            .find(|(root, _)| *root == midi)
-            .map_or(cfg.layers[1].0, |&(_, layer)| layer);
+        let overridden = cfg.loud_override.iter().find(|(root, _)| *root == midi);
+        let loud_layer = overridden.map_or(cfg.layers[1].0, |&(_, layer)| layer);
+        loud_fitted.push(overridden.is_none());
         let loud = prepare(&path(loud_layer)?, cfg, midi, rate)?;
         let (sr, ch) = (soft.1, soft.0.channels.len());
         if *format.get_or_insert((sr, ch)) != (sr, ch)
@@ -353,8 +355,14 @@ pub(crate) fn build(
                 let pos = positions(&t.track, f, fade, end + tail);
                 let source = t.channels[0].len();
                 if pos.last().is_none_or(|p| *p + 32.0 >= source as f64) {
+                    let moved = after > LOOP_AFTER_SETTLED_SECS;
                     return Err(format!(
-                        "root {midi}: the steady part ends before the loop ({source} frames)"
+                        "root {midi}: the steady part ends before the loop ({source} frames){}",
+                        if moved {
+                            ": the cross-fade never fit before the file's end"
+                        } else {
+                            ""
+                        }
                     ));
                 }
                 reads.push(pos);
@@ -373,7 +381,7 @@ pub(crate) fn build(
             after += LOOP_SEARCH_STEP_SECS;
         };
         log.push(format!(
-            "m{midi:03}: tuned {:+.1} / {:+.1} ct, settled {:.2} s, own swing {:.1} / {:.1} dB, loudness {:.1} / {:.1} dB, seam {:.2} / {:.2}",
+            "m{midi:03}: tuned {:+.1} / {:+.1} ct, settled {:.2} s, own swing {:.1} / {:.1} dB, loudness {:.1} / {:.1} dB, seam {:.2} / {:.2}, loop starts {after:.1} s after settling",
             1200.0 * (soft.0.track.hz[soft.0.track.hz.len() / 2] / nominal).log2(),
             1200.0 * (loud.0.track.hz[loud.0.track.hz.len() / 2] / nominal).log2(),
             settled as f64 / rate_f, soft.0.swing_db, loud.0.swing_db, a.loudness, b.loudness, a.seam, b.seam
@@ -387,6 +395,7 @@ pub(crate) fn build(
             .iter()
             .map(|b| [b.3[0].loudness, b.3[1].loudness])
             .collect::<Vec<_>>(),
+        &loud_fitted,
     );
     let level_db = [0, 1].map(|l| targets.iter().map(|t| t[l]).sum::<f64>() / targets.len() as f64);
     let mut roots = Vec::new();

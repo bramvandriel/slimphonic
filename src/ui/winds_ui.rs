@@ -87,7 +87,7 @@ const INSTRUMENTS: [Instrument; 6] = [
         name: "Flute",
         credit: "Flute. With thanks to Versilian Studios (Sam Gossner, Simon Dalzell) and \
                  everyone behind VSCO 2 Community Edition. Sustained notes selected, held at \
-                 their exact pitch, steadied, looped, re-encoded; C6's loudest take is a mezzo. \
+                 their exact pitch, steadied, looped, re-encoded; C6's and E6's loudest takes are a mezzo. \
                  Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/",
     },
     Instrument {

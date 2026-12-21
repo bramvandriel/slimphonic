@@ -225,7 +225,7 @@ fn the_levels_follow_one_straight_line_with_the_loud_take_at_least_six_db_above(
         [-33.0, -32.0],
         [-21.0, -22.0],
     ];
-    let target = curve(&keys, &measured);
+    let target = curve(&keys, &measured, &[true; 4]);
     let slope = |k: usize, l: usize| (target[k][l] - target[k - 1][l]) / 4.0;
     for (k, l) in [(2, 0), (3, 0), (2, 1), (3, 1)] {
         assert!((slope(k, l) - slope(1, l)).abs() < 1e-9);
@@ -235,6 +235,21 @@ fn the_levels_follow_one_straight_line_with_the_loud_take_at_least_six_db_above(
         (slope(1, 0) - slope(1, 1)).abs() > 0.1,
         "one slope for both"
     );
+}
+
+#[test]
+fn a_stand_in_loud_take_lies_on_the_loud_line_without_pulling_it() {
+    let keys = [48.0, 52.0, 56.0, 60.0];
+    let measured = [
+        [-40.0, -20.0],
+        [-40.0, -18.0],
+        [-40.0, -16.0],
+        [-40.0, -30.0],
+    ];
+    let target = curve(&keys, &measured, &[true, true, true, false]);
+    for (k, want) in [-20.0, -18.0, -16.0, -14.0].into_iter().enumerate() {
+        assert!((target[k][1] - want).abs() < 1e-9, "{k}: {}", target[k][1]);
+    }
 }
 
 /// The overtones' levels of `x`'s loop in dB per hop, for each of the first `count`.

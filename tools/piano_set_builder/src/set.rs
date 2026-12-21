@@ -135,13 +135,12 @@ pub(crate) fn entries() -> Result<Vec<SourceEntry>, String> {
 }
 
 /// The set's identity: the `sources.json` entry whose `dir` ends the source folder's path (two
-/// instruments' `sus` folders differ in the parent: `Trumpet/sus`); the longest `dir` wins.
+/// instruments' `sus` folders differ in the parent: `Trumpet/sus`, `Bassoon/sus`).
 fn identify(source: &std::path::Path) -> Result<Identity, String> {
     let dir = source.display().to_string();
     entries()?
         .into_iter()
-        .filter(|e| source.ends_with(&e.dir))
-        .max_by_key(|e| e.dir.len())
+        .find(|e| source.ends_with(&e.dir))
         .map(|e| Identity {
             name: e.id,
             kind: e.kind,

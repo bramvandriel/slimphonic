@@ -178,7 +178,12 @@ fn a_source_folder_the_catalogue_does_not_know_is_refused_naming_it() {
 #[test]
 fn a_source_is_known_by_its_parent_folder_and_its_own_so_two_sus_folders_do_not_collide() {
     let dir = TestDir::new("piano_set_path_identity");
-    for (path, known) in [("Oboe/Sus", true), ("Other/Sus", false)] {
+    for (path, known) in [
+        ("Oboe/Sus", true),
+        ("Other/Sus", false),
+        ("Trumpet/sus", true),
+        ("Other/sus", false),
+    ] {
         let src = dir.join(path);
         std::fs::create_dir_all(&src).unwrap();
         let err = build(&args(src, dir.join("out"), 3)).unwrap_err();
