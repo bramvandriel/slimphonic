@@ -62,13 +62,13 @@ pub(crate) fn controller_percent(event: &LiveEvent) -> f32 {
 }
 
 /// "<Track> take N", N one more than the highest number the library clips already named
-/// "<Track> take N" carry, so a deleted take's number is not given twice
-/// (`take_writer::next_number_after`).
+/// "<Track> take N" carry, so a deleted middle take's number is not given twice
+/// (`names::next_number_after`).
 pub(crate) fn take_name<'a>(track_name: &str, existing: impl Iterator<Item = &'a str>) -> String {
     let prefix = format!("{track_name} take ");
     format!(
         "{prefix}{}",
-        crate::take_writer::next_number_after(existing, &prefix)
+        crate::names::next_number_after(existing, &prefix)
     )
 }
 
@@ -419,6 +419,12 @@ mod tests {
             take_name("Keys", after_a_delete.into_iter()),
             "Keys take 5",
             "the gap and the deleted takes' numbers are not counted"
+        );
+        let renamed = ["Keys take 4294967295"];
+        assert_eq!(
+            take_name("Keys", renamed.into_iter()),
+            "Keys take 4294967295",
+            "a renamed clip cannot overflow the count"
         );
     }
 

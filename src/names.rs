@@ -195,5 +195,21 @@ pub(crate) fn letter_group(name: &str) -> Option<&str> {
     (digit.is_ascii_digit() && letter.is_ascii_lowercase()).then(|| &name[..name.len() - 1])
 }
 
+/// One more than the highest number that follows `prefix` in `names` (digits only, anything
+/// after them ignored), 1 when none does: the one rule of every "<name> take N". Deleting the
+/// highest take gives its number again; only a gap below it is never filled.
+pub(crate) fn next_number_after(names: impl Iterator<Item = impl AsRef<str>>, prefix: &str) -> u32 {
+    names
+        .filter_map(|n| {
+            let digits = n.as_ref().strip_prefix(prefix)?;
+            let end = digits
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(digits.len());
+            digits[..end].parse::<u32>().ok()
+        })
+        .max()
+        .map_or(1, |highest| highest.saturating_add(1))
+}
+
 #[cfg(test)]
 mod tests;

@@ -570,22 +570,7 @@ pub(crate) fn next_take_number(
 ) -> u32 {
     // A take's sample is named after its file, so the scan looks for the file's stem.
     let prefix = format!("{} take {day} ", crate::names::file_stem(track_name));
-    next_number_after(existing_names, &prefix)
-}
-
-/// One more than the highest number that follows `prefix` in `names` (digits only, anything
-/// after them ignored), 1 when none does: the one rule of every "<name> take N".
-pub(crate) fn next_number_after(names: impl Iterator<Item = impl AsRef<str>>, prefix: &str) -> u32 {
-    names
-        .filter_map(|n| {
-            let digits = n.as_ref().strip_prefix(prefix)?;
-            let end = digits
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(digits.len());
-            digits[..end].parse::<u32>().ok()
-        })
-        .max()
-        .map_or(1, |highest| highest + 1)
+    crate::names::next_number_after(existing_names, &prefix)
 }
 
 /// Defends `next_take_number`'s guess: increments `take_number` while the file name it would
@@ -893,10 +878,17 @@ pub(crate) mod tests {
             path: dir.join("part0.wav"),
             start_frame: 0,
         }]);
-        let read_only = |mode| std::fs::set_permissions(&take_dir, Permissions::from_mode(mode));
-        read_only(0o555).unwrap();
+        /// Puts the folder's write permission back however the test ends.
+        struct Writable<'a>(&'a Path);
+        impl Drop for Writable<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, Permissions::from_mode(0o755));
+            }
+        }
+        let _writable = Writable(&take_dir);
+        std::fs::set_permissions(&take_dir, Permissions::from_mode(0o555)).unwrap();
         writer.stop_and_join();
-        read_only(0o755).unwrap();
+        drop(_writable);
         assert!(writer.error().is_some_and(|e| e.contains("drift")));
         assert!(writer.take_parts().is_empty() && writer.split_error().is_none());
         assert!(!dir.join("part0.wav").exists());
