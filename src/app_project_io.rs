@@ -2223,8 +2223,8 @@ impl SlimphonicApp {
         let gather = if tier == SaveTier::Manual {
             crate::plugin_files::Gather {
                 all: self.save.samples == project::SamplesChoice::Collect,
-                // This song's machine `takes/` (copied in, the originals deleted after the
-                // save), and what a Save As leaves: its home, and its machine `takes/` (a
+                // This song's machine `takes/` (copied in; the originals stay for the
+                // 30-day cleanup), and what a Save As leaves: its home, and its machine `takes/` (a
                 // never-saved song's whole machine folder, frozen renders too).
                 owned: [
                     project::pieces::machine_folder_or_temp(&dir, self.save.project_id)

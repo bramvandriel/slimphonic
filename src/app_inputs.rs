@@ -3512,20 +3512,27 @@ pub(crate) mod take_tests {
             let temporary = finished_take(&mut app, idx);
             app.push_app_undo();
             app.add_track(crate::InstrumentKind::Bus);
-            app.undo();
-            assert!(!app.undo.redo_stack.is_empty());
             let issues = app
                 .save_project(crate::app_state::SaveTier::Manual)
                 .unwrap();
             app.post_save_result(issues, None);
             assert!(temporary.exists());
-            assert!(!app.undo.undo_stack.is_empty() && !app.undo.redo_stack.is_empty());
             let clip = &app.sample_library[0];
             assert!(clip.path.starts_with(song.join("samples")));
             let frames = crate::audio::AudioFileDecoder::open(&clip.path)
                 .unwrap()
                 .frame_count();
             assert_eq!(frames, Some(960));
+
+            // Undo past the save names the original again; it is still there, and the next
+            // save copies it under the same content name.
+            assert!(!app.undo.undo_stack.is_empty());
+            app.undo();
+            assert_eq!(app.sample_library[0].path, temporary);
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .unwrap();
+            let copies = std::fs::read_dir(song.join("samples")).unwrap().count();
+            assert_eq!(copies, 1, "one copy, however often it was saved");
             app.remove_session_marker();
         });
     }

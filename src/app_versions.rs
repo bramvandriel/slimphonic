@@ -590,7 +590,8 @@ impl SlimphonicApp {
             .is_ok_and(|rest| rest.len() == loose.len())
         {
             return Err(
-                "This version uses a recording that is not saved into the song yet".to_string(),
+                "This version uses a recording from before the last save. Revert to it, then save a version."
+                    .to_string(),
             );
         }
         let when = Version::parse(version.to_path_buf()).map(|v| v.when);

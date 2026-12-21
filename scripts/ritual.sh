@@ -167,7 +167,13 @@ rebuild_clap() {
         exit 1
     }
     [[ -f "$so" ]] || die "built, but $so is missing"
-    ! grep -qaF -- "$HOME" "$so" || die "$crate still contains $HOME: nothing replaced"
+    # Only grep's exit 1 ("not found") is clean: 0 found it, 2 could not look.
+    local home found
+    for home in "$HOME" "$(readlink -f "$HOME")"; do
+        found=0
+        grep -qaF -- "$home" "$so" || found=$?
+        [[ $found -eq 1 ]] || die "$crate contains $home or could not be checked: nothing replaced"
+    done
     # Never cp onto the .clap itself: a running host has it mmap'd and
     # dies with SIGBUS. Write beside it and rename over it.
     cp "$so" "$out/$clap.tmp" && mv "$out/$clap.tmp" "$out/$clap" || {
