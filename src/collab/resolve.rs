@@ -70,7 +70,8 @@ pub(crate) struct TargetView {
     pub(crate) slot: Option<u64>,
 }
 
-/// A clip as the library names it: its kind and id (one id source numbers every clip, so the kind is only for lookup).
+/// A clip as the library names it: its kind and id (one id source numbers every clip, so the
+/// kind is only for lookup).
 pub(crate) type ClipId = (ClipKind, u64);
 
 /// Everything `resolve` reads.

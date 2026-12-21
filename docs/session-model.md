@@ -1981,7 +1981,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   (`take_track_plays`: unmuted and not recording). D13: `recompute_daw_mutes` (`app_transport.rs`) silences a take track
   exactly when its Input Bus is silent, so soloing the Bus keeps its take track.
 - **`connection_edges()`** (`app_routing.rs`) appends two computed kinds beside the route and
-  sidechain edges: each take track to its Bus (`take_feed_edge`) and each hardware rope, Output Bus to
+  sidechain edges: each take track to its Bus (`extend_take_feeds`) and each hardware rope, Output Bus to
   Input Bus (`hardware_rope_edges`), so the three `would_create_cycle` callers (routing, effect
   moves, project load) refuse a loop back (D14).
 - **The project file.** A Bus's `Sound::hardware` (`BusHardwareData`), `returns_from`,

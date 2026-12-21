@@ -707,10 +707,10 @@ feature that may come back: the git history keeps it, the entry keeps
 the reasons.
 
 **Worked example (2026-10-29).** Asked which choices drove up
-complexity, Bram reversed five in one go: Keys Keep Tempo shelved, kept
-again later as D15 (three review findings, a 64 ms latency and a
-per-voice stretcher for a niche use); the draft `clap.scratch-memory` extension dropped (a slot scheme
-for up to eight buffers per plugin, for an extension few plugins use);
+complexity, Bram reversed five in one go: Keys Keep Tempo shelved
+(three review findings, a 64 ms latency and a per-voice stretcher for a
+niche use); later kept as ReviewFixes D15; the draft `clap.scratch-memory`
+extension dropped (a slot scheme for up to eight buffers per plugin, for an extension few plugins use);
 "view state is not unsaved work" replaced by one rule (everything saved
 counts); the JACK placeholders deleted (code with no caller queued); and
 offline stretch rendering given a cheap live preview, shown by one
