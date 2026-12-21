@@ -34,7 +34,8 @@ pub(crate) type SetResult = Result<Arc<SoundSet>, LoadFailure>;
 
 pub(crate) fn load_set_in(sounds: &Path, instrument: usize) -> SetResult {
     let start = std::time::Instant::now();
-    let (set, decoded) = piano_core::shared::load_counted(&sounds.join(SET_DIRS[instrument]))?;
+    let (set, decoded) =
+        piano_core::shared::load_counted(&sounds.join(SET_DIRS[instrument]), true)?;
     if decoded {
         eprintln!(
             "Slim Wind Instruments: {} playable in {} ms, {:.1} MB",

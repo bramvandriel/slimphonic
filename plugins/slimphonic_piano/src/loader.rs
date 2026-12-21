@@ -25,7 +25,7 @@ pub(crate) type Sets = Loaded<SOUND_COUNT>;
 
 /// Loads the sets of `sounds`, each on a thread of its own.
 pub(crate) fn load_sets_in(sounds: &Path) -> Sets {
-    Loaded::load_in("Slim Piano", sounds, SET_DIRS)
+    Loaded::load_in("Slim Piano", sounds, SET_DIRS, false)
 }
 
 /// The sets this instance plays: beside the `.clap` for real, the synthetic set in tests.

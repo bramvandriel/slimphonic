@@ -105,7 +105,7 @@ pub(crate) fn shared_sets() -> Sets {
 fn build(flavour: Flavour, noisy: bool) -> Arc<SoundSet> {
     let dir = test_tmp::TestDir::new("piano-plugin-set");
     write(dir.path(), flavour, noisy);
-    crate::loader::load(dir.path()).expect("the test set loads")
+    crate::loader::load(dir.path(), false).expect("the test set loads")
 }
 
 /// Four roots (MIDI 40, 52, 64, 76), two layers, stereo sines with a loop and no decay,

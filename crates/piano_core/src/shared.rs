@@ -6,7 +6,7 @@
 //! next asker decodes again. A failed load is never cached. Two threads asking for one folder
 //! decode it once.
 
-use crate::SoundSet;
+use crate::{SetKind, SoundSet};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
@@ -42,8 +42,20 @@ fn slot_of(canonical: &Path) -> Arc<Mutex<Slot>> {
 }
 
 /// The set in `dir`, shared with every live holder, decoded when none has it. The flag says
-/// this call decoded.
-pub fn load_counted(dir: &Path) -> Result<(Arc<SoundSet>, bool), LoadFailure> {
+/// this call decoded. `wind`: the plugin plays wind sets (and no other kind); a set of the
+/// other side fails like a missing one, the engines would otherwise assert on it.
+pub fn load_counted(dir: &Path, wind: bool) -> Result<(Arc<SoundSet>, bool), LoadFailure> {
+    let (set, decoded) = load_shared(dir)?;
+    if (set.kind == SetKind::Wind) != wind {
+        return Err(LoadFailure {
+            path: dir.to_path_buf(),
+            reason: format!("a {:?} set, which this plugin does not play", set.kind),
+        });
+    }
+    Ok((set, decoded))
+}
+
+fn load_shared(dir: &Path) -> Result<(Arc<SoundSet>, bool), LoadFailure> {
     let fail = |reason: String| LoadFailure {
         path: dir.to_path_buf(),
         reason,
@@ -61,8 +73,8 @@ pub fn load_counted(dir: &Path) -> Result<(Arc<SoundSet>, bool), LoadFailure> {
 }
 
 /// [`load_counted`] without the flag.
-pub fn load(dir: &Path) -> Result<Arc<SoundSet>, LoadFailure> {
-    load_counted(dir).map(|(set, _)| set)
+pub fn load(dir: &Path, wind: bool) -> Result<Arc<SoundSet>, LoadFailure> {
+    load_counted(dir, wind).map(|(set, _)| set)
 }
 
 /// How many decodes of `dir` were tried in this process (tests).
@@ -91,11 +103,11 @@ impl<const N: usize> Loaded<N> {
     }
 
     /// Loads the sets of `dirs` under `sounds`, each on a thread of its own; `plugin` names the
-    /// timing line.
-    pub fn load_in(plugin: &str, sounds: &Path, dirs: [&str; N]) -> Self {
+    /// timing line; `wind` as for [`load_counted`].
+    pub fn load_in(plugin: &str, sounds: &Path, dirs: [&str; N], wind: bool) -> Self {
         let start = std::time::Instant::now();
         let loaded: [_; N] = std::thread::scope(|s| {
-            let threads = dirs.map(|name| s.spawn(move || load_counted(&sounds.join(name))));
+            let threads = dirs.map(|name| s.spawn(move || load_counted(&sounds.join(name), wind)));
             let mut names = dirs.into_iter();
             threads.map(|handle| {
                 let name = names.next().unwrap_or_default();
