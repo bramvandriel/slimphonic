@@ -1317,7 +1317,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 70);
+        assert_eq!(catalog.plugins.len(), 71);
         assert_eq!(catalog.hidden.len(), 33);
         let picks = catalog
             .plugins

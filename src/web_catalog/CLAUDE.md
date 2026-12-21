@@ -175,7 +175,7 @@ equal one counts as up to date. Copy `linux.json` into this repo's `catalog/` as
 is the embedded fallback. A manifest using a kind or field an older app does not parse (`midi-effect` and
 `gitlab-asset` need 0.7.2) raises `min_app_version` (the generator's `MIN_APP_VERSION`) and the app's version with it.
 
-`catalog/linux.json` is the vendored manifest (70 entries, 29 editor's
+`catalog/linux.json` is the vendored manifest (71 entries, 29 editor's
 picks; 17 entries free closed source; two `midi-effect`s, TeAr (CLAP only) and LibreArp (VST3
 only, the one `gitlab-asset`)), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through

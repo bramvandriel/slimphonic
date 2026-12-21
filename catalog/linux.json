@@ -4989,6 +4989,66 @@
           "link_label": null
         }
       }
+    },
+    {
+      "catalog_id": "drumcraker",
+      "name": "DrumCraker",
+      "vendor": "Wamphyre",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "MIT",
+        "url": "https://github.com/Wamphyre/DrumCraker/blob/v1.3.4/LICENSE",
+        "kind": "open-source"
+      },
+      "description": "A player for DrumGizmo's acoustic drum kits, with velocity and timing humanization. The plugin is small, but it makes no sound until you download a kit from drumgizmo.org, and kits can be big: several gigabytes to download, and a lot of memory to use.",
+      "image": null,
+      "homepage": "https://github.com/Wamphyre/DrumCraker",
+      "source": "https://github.com/Wamphyre/DrumCraker",
+      "github": {
+        "owner": "Wamphyre",
+        "repo": "DrumCraker",
+        "snapshot": {
+          "stars": 40,
+          "pushed_at": "2026-07-18T23:00:38Z",
+          "latest_release": "v1.3.4",
+          "at": "2026-12-21"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Needs a separately downloaded DrumGizmo kit.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb57616d7044637674"
+          ],
+          "bundles": [
+            "DrumCraker.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.3.4",
+          "url": "https://github.com/Wamphyre/DrumCraker/releases/download/v1.3.4/DrumCraker-Linux.vst3.zip",
+          "sha256": "14ec7c52110b08ea9b050982390dbbb05d8a91c9b38ff4750e4987739fb4af31",
+          "size_bytes": 5511536,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": "2.38",
+          "distro_hint": null,
+          "post_install_notes": "DrumCraker makes no sound without a drum kit. Download one from drumgizmo.org (kits can be several gigabytes and are held in memory), then load its kit and MIDI map files inside the plugin.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
     }
   ],
   "hidden": [
@@ -5420,6 +5480,11 @@
       "key": "vst3:abcdef019182faeb54696c7252697078",
       "name": "RipplerX",
       "category": "physical"
+    },
+    {
+      "key": "vst3:abcdef019182faeb57616d7044637674",
+      "name": "DrumCraker",
+      "category": "drums"
     },
     {
       "key": "vst3:d39d5b69d6af42fa12345678506f646f",
