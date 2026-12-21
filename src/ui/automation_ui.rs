@@ -558,13 +558,15 @@ fn handle_point_and_curve_interaction(
         &rules,
         &mut |before| history.push((before.to_vec(), mode)),
     );
-    match result.edit {
-        Some(CurveEdit::Inserted { .. }) => clip.next_point_id += 1,
-        // The last point is the clip's end: moving it in time resizes it.
-        Some(CurveEdit::Moved { index }) if index + 1 == clip.points.len() => {
+    if matches!(result.edit, Some(CurveEdit::Inserted { .. })) {
+        clip.next_point_id += 1;
+    }
+    // The last point is the clip's end: moving it in time, or adding a new last one past
+    // the end, resizes the clip.
+    if let Some(CurveEdit::Moved { index } | CurveEdit::Inserted { index }) = result.edit {
+        if index + 1 == clip.points.len() {
             clip.length_beats = clip.points[index].time_beats.max(0.01);
         }
-        _ => {}
     }
 }
 
@@ -727,10 +729,17 @@ fn edit_curve_points_with(
                 }
                 let near_line =
                     curve_distance(points, &time_to_x, &value_to_y, pos) <= LINE_HIT_DISTANCE;
-                if room && near_line {
+                // Past a free last point (the clip's end) the add makes the new last point.
+                let last_time = points.last().map(|p| p.time_beats);
+                let past_end = rules.end_times == EndPointTimes::LastFree
+                    && last_time.is_some_and(|t| (mapping.x_to_time)(pos.x) > t);
+                if room && (near_line || past_end) {
                     before_edit(points);
-                    let time = snap_time((mapping.x_to_time)(pos.x), rules.snap)
-                        .clamp(rules.time_range.0, rules.time_range.1);
+                    let time = snap_time((mapping.x_to_time)(pos.x), rules.snap);
+                    let time = match last_time.filter(|_| past_end) {
+                        Some(last) => time.max(last + rules.min_time_gap),
+                        None => time.clamp(rules.time_range.0, rules.time_range.1),
+                    };
                     let value = rules
                         .value_axis
                         .snap((mapping.y_to_value)(pos.y), rules.snap.is_some());
@@ -2053,6 +2062,30 @@ mod tests {
             let mut clip = flat_clip(domain);
             assert!(click_grid(&mut clip, &[10.0, 10.0]).is_none(), "{domain:?}");
             assert_eq!(clip.points.len(), 3, "{domain:?}: the line add is gone");
+        }
+    }
+
+    /// Past the end, on either clip kind, the add is the new last point and the clip's
+    /// length follows exactly as dragging the last point there does, in one undo step.
+    #[test]
+    fn a_double_click_past_the_end_adds_a_last_point_like_dragging_the_last_one() {
+        for domain in [ClipDomain::Knob, ClipDomain::Tempo] {
+            let mut clip = flat_clip(domain);
+            clip.length_beats = 8.0;
+            clip.points[1].time_beats = 8.0;
+            let mut dragged = clip.clone();
+            move_point(&mut dragged, 2, 12.0, 50.0);
+            assert_eq!(click_grid(&mut clip, &[12.0, 12.0]), None);
+            let last = clip.points.last().unwrap();
+            assert_eq!(
+                (clip.points.len(), last.time_beats),
+                (3, 12.0),
+                "{domain:?}"
+            );
+            assert_eq!(clip.length_beats, dragged.length_beats, "{domain:?}");
+            let (before, _) = clip.history.undo((clip.points.clone(), clip.mode)).unwrap();
+            assert_eq!(before.len(), 2, "{domain:?}");
+            assert!(!clip.history.can_undo(), "{domain:?}: one undo step");
         }
     }
 
