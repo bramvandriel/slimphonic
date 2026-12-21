@@ -51,6 +51,17 @@ enum Event {
     Nop,
 }
 
+/// What Solo has seen of the frame being applied.
+#[derive(Default)]
+struct Frame {
+    /// The key whose note sounded the line when the frame began.
+    line: Option<u8>,
+    /// The highest key struck.
+    struck: Option<u8>,
+    /// The line's key was let go.
+    released: bool,
+}
+
 pub struct Engine {
     set: Arc<SoundSet>,
     plan: [KeyPlan; 128],
@@ -63,6 +74,7 @@ pub struct Engine {
     /// The events due on the frame being applied, in the order they apply.
     batch: Vec<Event>,
     solo: bool,
+    frame: Frame,
     /// The keys held, in range, oldest first.
     stack: NoteStack,
     /// What each held key keeps of its own: velocity, pressure, expressions.
@@ -93,6 +105,7 @@ impl Engine {
             events: FrameQueue::new(Overflow::Drop),
             batch: Vec::with_capacity(EVENTS),
             solo: false,
+            frame: Frame::default(),
             stack: NoteStack::default(),
             strikes: [0; 128],
             next_age: 0,
@@ -222,6 +235,15 @@ impl Engine {
         while let Some((_, event)) = self.events.pop_before(now + 1) {
             batch.push(event);
         }
+        if self.solo && !batch.is_empty() {
+            let line = (self.voices.iter())
+                .filter(|v| v.counted() && !v.releasing())
+                .max_by_key(|v| v.age);
+            self.frame = Frame {
+                line: line.map(|v| v.key),
+                ..Frame::default()
+            };
+        }
         for i in 0..batch.len() {
             let Event::Off(key) = batch[i] else { continue };
             if !batch[..i]
@@ -247,6 +269,39 @@ impl Engine {
             self.apply(event, now);
         }
         self.batch = batch;
+        self.settle_line(now);
+    }
+
+    /// Solo, once a frame's events are in: the line moves from the note that sounded to the
+    /// highest key struck, or, when that note was let go, back to the newest key still held;
+    /// with no slur to make (a gap, or a note ending where another starts) a struck key attacks
+    /// and a released note falls.
+    fn settle_line(&mut self, now: u64) {
+        let Frame {
+            line,
+            struck,
+            released,
+        } = std::mem::take(&mut self.frame);
+        let (from, to) = match (struck, line) {
+            (Some(to), from) => (from, Some(to)),
+            (None, Some(from)) if released => (Some(from), self.stack.top()),
+            _ => return,
+        };
+        let slurred = match (from, to) {
+            (Some(from), Some(to)) if !(released && struck.is_some()) && from != to => {
+                self.slur(from, to, now)
+            }
+            _ => false,
+        };
+        if slurred {
+            return;
+        }
+        if let (Some(from), true) = (from, released) {
+            self.fall(|v| v.counts_on(from));
+        }
+        if let (Some(to), true) = (to, struck.is_some()) {
+            self.start(to, now, None);
+        }
     }
 
     /// Takes `key` as held, with its own velocity and neutral expressions; false outside the
@@ -262,20 +317,20 @@ impl Engine {
 
     fn apply(&mut self, event: Event, now: u64) {
         match event {
-            Event::On { key, velocity } => {
-                let prior = self.stack.top().filter(|&k| k != key);
-                if !self.hold(key, velocity) {
-                    return;
-                }
-                if !(self.solo && prior.is_some_and(|from| self.slur(from, key, now))) {
+            // In Solo what the frame's notes do to the line is settled once they are all in.
+            Event::On { key, velocity } if self.hold(key, velocity) => {
+                if self.solo {
+                    self.frame.struck = Some(key);
+                } else {
                     self.start(key, now, None);
                 }
             }
+            Event::On { .. } => {}
             Event::Off(key) => {
-                let sounding_line = self.stack.top() == Some(key);
                 self.stack.remove(key);
-                let back = self.stack.top().filter(|_| self.solo && sounding_line);
-                if !back.is_some_and(|to| self.slur(key, to, now)) {
+                if self.solo && self.frame.line == Some(key) {
+                    self.frame.released = true;
+                } else {
                     self.fall(|v| v.counts_on(key));
                 }
             }
@@ -338,7 +393,8 @@ impl Engine {
             rate,
             cells,
         };
-        let pos = old.phase_match(&self.set, plan.root, step * (now_new / 12.0).exp2());
+        let period = self.law.period_frames(f64::from(to) + now_new);
+        let pos = old.phase_match(&self.set, plan.root, step * (now_new / 12.0).exp2(), period);
         self.start(to, now, Some(Slur { pos, slide }));
         true
     }

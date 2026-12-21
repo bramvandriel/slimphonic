@@ -25,11 +25,12 @@ pub const MAX_GLIDE_SECS: f64 = 0.5;
 const VIBRATO_CENTS: f64 = 25.0;
 const VIBRATO_DB: f64 = 1.0;
 const VIBRATO_TILT: f64 = 0.15;
-/// A slur's phase search: the stretch compared (`PTS` points `PTS_STRIDE` frames apart) and the
-/// longest period looked through, in output frames.
+/// A slur's phase search: the stretch compared (`PTS` points `PTS_STRIDE` frames apart), the
+/// coarse step in frames and the share of a period looked through.
 const PTS: usize = 96;
 const PTS_STRIDE: f64 = 3.0;
-const MAX_PERIOD: f64 = 960.0;
+const COARSE_STEP: f64 = 4.0;
+const PERIOD_MARGIN: f64 = 1.1;
 
 /// What the set and the sample rate fix for every voice.
 pub(crate) struct Law {
@@ -129,6 +130,12 @@ impl Law {
             vibrato: 0.0,
             vibrato_hz: 5.5,
         }
+    }
+
+    /// Output frames in one period of the pitch of key `key` (fractional: a key and a glide's
+    /// offset), a few percent over for a root recorded off its nominal pitch.
+    pub(crate) fn period_frames(&self, key: f64) -> f64 {
+        PERIOD_MARGIN * self.rate / (440.0 * ((key - 69.0) / 12.0).exp2())
     }
 
     pub(crate) fn set_glide_secs(&mut self, secs: f64) {
@@ -472,7 +479,7 @@ impl Voice {
     /// phase with this one as it plays on: the stretch this note is about to play against the
     /// stretch each position of one period would play (both at the same pitch), the best
     /// normalised correlation, coarse then fine.
-    pub(crate) fn phase_match(&self, set: &SoundSet, root: usize, rate: f64) -> f64 {
+    pub(crate) fn phase_match(&self, set: &SoundSet, root: usize, rate: f64, period: f64) -> f64 {
         let old = set.roots[self.root].samples[self.take].source(0);
         let reference: [f32; PTS] =
             std::array::from_fn(|j| read_at(&old, self.pos + j as f64 * PTS_STRIDE * self.rate()));
@@ -493,7 +500,8 @@ impl Voice {
                 .max_by(|a, b| a.1.total_cmp(&b.1))
                 .map_or(0.0, |(k, _)| k)
         };
-        let coarse = best(&mut (0..(MAX_PERIOD / 4.0) as usize).map(|i| i as f64 * 4.0));
+        let steps = (period / COARSE_STEP).ceil() as usize;
+        let coarse = best(&mut (0..steps).map(|i| i as f64 * COARSE_STEP));
         let fine = best(&mut (-3..=3).map(|d| (coarse + f64::from(d)).max(0.0)));
         start + fine * rate
     }

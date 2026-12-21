@@ -3,7 +3,7 @@
 //! 127. The roots have different levels (soft, loud) so a law shared by all roots shows. 2 kHz
 //! is the tilt's corner, where its shelf power terms are exactly 0.5.
 
-use crate::life::Drift;
+use crate::life::{Drift, Vibrato};
 use crate::{Engine, DRIFT_CENTS, DRIFT_DB};
 use alloc_counter::{thread_alloc_count, thread_free_count};
 use note_expression::Kind;
@@ -69,6 +69,11 @@ fn set(overtone: f32) -> Arc<SoundSet> {
 }
 
 fn set_of(overtone: f32, roots: impl IntoIterator<Item = Root>) -> Arc<SoundSet> {
+    set_at(RATE, overtone, roots)
+}
+
+/// A set whose files were recorded at `rate`.
+fn set_at(rate: u32, overtone: f32, roots: impl IntoIterator<Item = Root>) -> Arc<SoundSet> {
     let root = |(midi, period, shift, levels): Root| SetRoot {
         midi,
         cents: 0.0,
@@ -83,7 +88,7 @@ fn set_of(overtone: f32, roots: impl IntoIterator<Item = Root>) -> Arc<SoundSet>
     Arc::new(SoundSet {
         name: "synthetic".into(),
         kind: SetKind::Wind,
-        sample_rate: RATE,
+        sample_rate: rate,
         channels: 1,
         pre_roll_frames: 0,
         layers: (0..2)
@@ -571,12 +576,13 @@ fn pitched() -> Engine {
 }
 
 /// How far the level falls under the lower of the steady levels before and after frame `at`,
-/// in 10 ms windows from just before it to 100 ms after.
-fn dip(x: &[f32], at: usize) -> f64 {
-    let steady = db(&x[at - 4_800..at - 480]).min(db(&x[at + 9_600..at + 14_400]));
-    let lowest = (at - 480..at + 4_800)
-        .step_by(48)
-        .map(|i| db(&x[i..i + WINDOW]))
+/// in 10 ms windows from just before it to 100 ms after (`k` times as many frames at `k` times
+/// the sample rate).
+fn dip(x: &[f32], at: usize, k: usize) -> f64 {
+    let steady = db(&x[at - 4_800 * k..at - 480 * k]).min(db(&x[at + 9_600 * k..at + 14_400 * k]));
+    let lowest = (at - 480 * k..at + 4_800 * k)
+        .step_by(48 * k)
+        .map(|i| db(&x[i..i + WINDOW * k]))
         .fold(f64::MAX, f64::min);
     steady - lowest
 }
@@ -612,7 +618,7 @@ fn a_plain_slur_dips_at_most_2_5_db_and_never_clicks() {
         e.set_glide_secs(glide);
         let events = [(0, On(from, 100.0)), (30_000, On(to, 100.0))];
         let x = play(&mut e, &events, 46_000, &[256])[0].clone();
-        let dip = dip(&x, 30_000);
+        let dip = dip(&x, 30_000, 1);
         assert!(dip < 2.5, "{from} -> {to} glide {glide}: {dip} dB");
         assert_no_steps(&x[28_000..], &format!("{from} -> {to} glide {glide}"));
     }
@@ -631,7 +637,7 @@ fn touching_notes_do_not_overlap_but_a_short_overlap_slurs() {
         (vec![(0, a), (30_000, b), (31_500, Off(48))], true),
     ] {
         let x = pitched_left(&events, 46_000);
-        let dip = dip(&x, 30_000);
+        let dip = dip(&x, 30_000, 1);
         assert_eq!(dip < 2.5, slurs, "{events:?}: {dip} dB");
     }
 }
@@ -649,6 +655,59 @@ fn a_drawn_chord_sounds_its_highest_key_and_the_line_returns_down_the_held_keys(
     assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
 }
 
+/// Keys struck or let go together make one slur, from the note that sounds to the line's new
+/// top, whatever order the host lists them in.
+#[test]
+fn keys_struck_or_let_go_on_one_frame_make_one_slur() {
+    use Ev::{Off, On};
+    let line = [
+        (0, On(48, 100.0)),
+        (12_000, On(52, 100.0)),
+        (20_000, On(55, 100.0)),
+    ];
+    // 48 held, 60 and 64 together: a slur to 64 and nothing else, as if 64 came alone.
+    let alone = [(0, On(48, 100.0)), (30_000, On(64, 100.0))];
+    for (a, b) in [(60, 64), (64, 60)] {
+        let events = [
+            (0, On(48, 100.0)),
+            (30_000, On(a, 100.0)),
+            (30_000, On(b, 100.0)),
+        ];
+        let played = play(&mut pitched(), &events, 40_000, &[256]);
+        assert!(
+            played == play(&mut pitched(), &alone, 40_000, &[256]),
+            "{a} {b}"
+        );
+    }
+    // 48, 52 and 55 held in turn; 55 and 52 let go together: one slur from 55 to 48 whichever
+    // goes first, and 48 sounds alone at its pitch.
+    let release = |a, b| [&line[..], &[(30_000, Off(a)), (30_000, Off(b))]].concat();
+    let x = pitched_left(&release(55, 52), 46_000);
+    assert!(x == pitched_left(&release(52, 55), 46_000), "order");
+    let long = pitched_left(&line[..1], 46_000);
+    let ratio = crossings(&x, 36_000, 46_000) / crossings(&long, 36_000, 46_000);
+    assert!((ratio - 1.0).abs() < 0.02, "{ratio}");
+    assert!(dip(&x, 30_000, 1) < 2.5);
+}
+
+#[test]
+fn the_phase_search_covers_a_whole_period_of_a_low_note_at_192_khz() {
+    use Ev::On;
+    // 44 kHz files whose tones are the pitch of their keys (110 Hz at 45, 220 at 57, the latter
+    // 100 frames out of step), played at 192 kHz: 1,745 output frames to the lower note's period.
+    let levels = [-24.0, -12.0];
+    let roots = [(45, 400, 0, levels), (57, 200, 100, levels)];
+    for at in [120_000, 122_800, 125_200, 128_400] {
+        let mut e = Engine::new(set_at(44_000, 0.3, roots), 192_000.0);
+        e.set_solo(true);
+        e.set_glide_secs(0.06);
+        let events = [(0, On(45, 100.0)), (at, On(57, 100.0))];
+        let x = play(&mut e, &events, at + 60_000, &[256])[0].clone();
+        let dip = dip(&x, at, 4);
+        assert!(dip < 2.5, "at {at}: {dip} dB");
+    }
+}
+
 #[test]
 fn a_short_note_inside_a_long_one_slurs_in_and_back_to_the_long_one() {
     use Ev::{Off, On};
@@ -659,7 +718,7 @@ fn a_short_note_inside_a_long_one_slurs_in_and_back_to_the_long_one() {
     ];
     let x = pitched_left(&events, 46_000);
     let long = pitched_left(&events[..1], 46_000);
-    assert!(dip(&x, 26_000) < 2.5);
+    assert!(dip(&x, 26_000, 1) < 2.5);
     let ratio = crossings(&x, 28_000, 46_000) / crossings(&long, 28_000, 46_000);
     assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
     // In between it was the short note's pitch.
@@ -708,12 +767,16 @@ fn the_vibrato_enters_late_seeded_by_the_strike_and_a_slur_counts_as_one() {
         swing(&wave(&events, 0.0)[40_000..60_000]) < 0.7,
         "knob at 0"
     );
-    // A second strike of the key, and a slur to it, start from other phases.
-    let again = [events[0], events[1], (50_000, On(48, 100.0))];
-    let second = wave(&again, 1.0);
-    assert!(second[80_000..90_000] != vibrato[30_000..40_000]);
-    let slurred = wave(&[events[0], events[1], (50_000, On(50, 100.0))], 1.0);
-    assert!(slurred[80_000..90_000] != wave(&[events[0], (0, On(50, 100.0))], 1.0)[30_000..40_000]);
+    // The wave is a function of the key and its strike count alone: the same strike repeats it,
+    // another strike or another key does not.
+    let walk = |key, strikes| {
+        let mut v = Vibrato::new(key, strikes);
+        (0..2_000)
+            .map(|n| v.step(48_000 + n * 32, 5.0, 48_000.0))
+            .collect::<Vec<_>>()
+    };
+    assert!(walk(48, 0) == walk(48, 0));
+    assert!(walk(48, 0) != walk(48, 1) && walk(48, 0) != walk(50, 0));
 }
 
 /// A script of slurs and returns, with vibrato, that every block cut must render alike.

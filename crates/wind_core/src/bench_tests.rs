@@ -33,6 +33,8 @@ enum Play {
     Held,
     /// Solo with vibrato: one slur every cycle, on a key a whole tone up.
     Slurs,
+    /// Solo: a drawn trill, 16 slurs in one block, every cycle.
+    Trill,
 }
 
 fn row(name: &str, set: &Arc<SoundSet>, play: Play) {
@@ -40,7 +42,7 @@ fn row(name: &str, set: &Arc<SoundSet>, play: Play) {
     let lowest = set.roots.iter().map(|r| r.midi).min().unwrap_or(0);
     let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
     let mut times = Vec::new();
-    if play == Play::Slurs {
+    if matches!(play, Play::Slurs | Play::Trill) {
         e.set_solo(true);
         e.set_vibrato(1.0, 5.5);
         e.set_glide_secs(0.06);
@@ -55,6 +57,8 @@ fn row(name: &str, set: &Arc<SoundSet>, play: Play) {
             Play::Slurs if block % CYCLE == 0 => {
                 e.note_on(lowest + 2 * ((block / CYCLE) % 8) as u8, 100.0, 0)
             }
+            Play::Trill if block % CYCLE == 0 => (0..16)
+                .for_each(|i| e.note_on(lowest + 4 + 2 * (i % 2) as u8, 100.0, i * BLOCK / 16)),
             _ => {}
         }
         e.set_breath(0.5 + 0.5 * (block as f64 * 0.01).sin(), 0);
@@ -82,5 +86,6 @@ fn bench_wind_engine() {
         row(&format!("{name} 16 restruck"), &set, Play::Restruck);
         row(&format!("{name} 16 held, breath moving"), &set, Play::Held);
         row(&format!("{name} Solo slurs, vibrato"), &set, Play::Slurs);
+        row(&format!("{name} Solo 16 slurs a block"), &set, Play::Trill);
     }
 }
