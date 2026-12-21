@@ -328,6 +328,8 @@ impl Engine {
             self.fall(|v| v.counts_on(from));
         }
         if let (Some(to), true) = (to, struck.is_some()) {
+            // An attack ends the slur still gliding: its new note never enters.
+            self.pending = None;
             self.start(to, now, None);
         }
     }

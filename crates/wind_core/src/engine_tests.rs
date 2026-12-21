@@ -1065,6 +1065,24 @@ fn a_key_tapped_during_a_colour_glide_leaves_the_held_key_sounding() {
 }
 
 #[test]
+fn striking_the_old_key_again_mid_glide_attacks_and_the_glide_end_leaves_it_alone() {
+    // 62 held, 69 struck at 12,000, 62 struck again at 12,500: the new attack runs on, so once the
+    // old note is gone (88 frames) the glide's length, which sets when the glide would end, is
+    // irrelevant to what sounds.
+    let events = [
+        (0, Ev::On(62, 100.0)),
+        (12_000, Ev::On(69, 100.0)),
+        (12_500, Ev::On(62, 100.0)),
+    ];
+    let run = |glide| {
+        let mut e = colour_engine(true, Family::Plain);
+        e.set_glide_secs(glide);
+        play(&mut e, &events, 24_000, &[256])[0][12_800..].to_vec()
+    };
+    assert!(run(0.06) == run(0.05));
+}
+
+#[test]
 fn letting_go_of_the_old_key_mid_glide_does_not_restart_the_slur() {
     // The glide ends at 14,640 whenever the old key is let go within it.
     let run = |off: usize| {
