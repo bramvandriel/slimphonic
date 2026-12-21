@@ -406,6 +406,7 @@ fn run_writer(
     }
     // A take that ended on a failure keeps what it has, uncorrected.
     let correction = writer.correction.lock_ignore_poison().take();
+    let asked = correction.is_some();
     let mut corrected = false;
     if let Some(correction) = correction.filter(|_| !failed) {
         let mut corrected_fold = OverviewFoldState::new(sink.sample_rate(), overview_channels);
@@ -431,9 +432,10 @@ fn run_writer(
         }
     }
     // The sink writes straight to its file (no buffer), so a second handle reads what the
-    // header flush above sealed, corrected or not.
+    // header flush above sealed, corrected or not. The parts' positions are those of the
+    // corrected file: a correction asked and not done leaves the take whole.
     let parts = std::mem::take(&mut *writer.parts.lock_ignore_poison());
-    if !failed && !parts.is_empty() {
+    if !failed && (corrected || !asked) && !parts.is_empty() {
         let mut done = Vec::new();
         let total = writer.frames_written.load(Ordering::Relaxed);
         match write_parts(
@@ -860,6 +862,37 @@ pub(crate) mod tests {
         let (writer, ramp, path) = split_take(&dir, None, &[0, 1000, 2500], true);
         assert!(writer.is_ready() && writer.error().is_none() && writer.split_error().is_some());
         assert!(writer.take_parts().is_empty());
+        assert!(!dir.join("part0.wav").exists());
+        assert_eq!(floats_of(&path), ramp);
+    }
+
+    /// The parts' starts are frames of the corrected file: a correction that could not be done
+    /// (no room beside the take for its temporary file) leaves the take whole, uncut.
+    #[test]
+    fn a_failed_drift_correction_leaves_the_take_whole_and_no_parts() {
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_tmp::TestDir::new("take_parts_uncorrected");
+        let take_dir = dir.join("take");
+        std::fs::create_dir(&take_dir).unwrap();
+        let path = take_dir.join("take.wav");
+        let ramp: Vec<f32> = (0..3000).map(|i| i as f32 / 3000.0).collect();
+        let capture = Arc::new(SyntheticCapture {
+            remaining: Mutex::new(ramp.clone()),
+        });
+        let writer = TakeWriter::start(capture, path.clone(), 1, 8_000).unwrap();
+        assert!(wait_for(|| writer.frames_written() == 3000));
+        writer.set_correction(take_drift::DeviceTakeMap::new(0, 0, None).correction(0, 0, 3000));
+        writer.set_parts(vec![TakePart {
+            path: dir.join("part0.wav"),
+            start_frame: 0,
+        }]);
+        let read_only = |mode| std::fs::set_permissions(&take_dir, Permissions::from_mode(mode));
+        read_only(0o555).unwrap();
+        writer.stop_and_join();
+        read_only(0o755).unwrap();
+        assert!(writer.error().is_some_and(|e| e.contains("drift")));
+        assert!(writer.take_parts().is_empty() && writer.split_error().is_none());
         assert!(!dir.join("part0.wav").exists());
         assert_eq!(floats_of(&path), ramp);
     }
