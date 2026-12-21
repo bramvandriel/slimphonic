@@ -4,7 +4,8 @@
 //! fills a service's folder fast, so each day gets a folder of its own), under its cleaned
 //! name, so a half file never lists as a sample. A file of the same name is replaced, in
 //! that day's folder and every earlier one, never kept beside as "name (2)" (Bram,
-//! 2026-10-30: the same sample downloaded twice must not show twice). No GTK here: the web
+//! 2026-10-30: the same sample downloaded twice must not show twice); a download to the project
+//! never replaces a file there, it takes a free "name (2)". No GTK here: the web
 //! child calls it from WebKit's download signals, and the tests call it directly.
 
 use std::collections::HashMap;
@@ -118,14 +119,32 @@ impl Downloads {
         Ok((id, planned))
     }
 
-    /// The download finished: moves it into place, replacing a file of the same name, and
-    /// returns its final path.
+    /// The download finished: moves it into place and returns its final path. A day folder
+    /// replaces a file of the same name; any other folder (the project's) keeps it and
+    /// numbers the new one, the name reserved by creating it so no second download can take
+    /// it between the check and the move.
     pub(crate) fn finish(&mut self, id: u64) -> Result<(String, PathBuf), String> {
         let planned = self
             .running
             .remove(&id)
             .ok_or_else(|| format!("no download {id}"))?;
-        let target = planned.folder.join(&planned.name);
+        let in_day_folder = planned
+            .folder
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_day_folder);
+        let name = if in_day_folder {
+            planned.name.clone()
+        } else {
+            crate::names::unique_name(&planned.name, |n| {
+                let reserved = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(planned.folder.join(n));
+                matches!(reserved, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists)
+            })
+        };
+        let target = planned.folder.join(&name);
         std::fs::rename(&planned.incoming, &target).map_err(|e| {
             let _ = std::fs::remove_file(&planned.incoming);
             format!("could not move {} into place: {e}", planned.name)

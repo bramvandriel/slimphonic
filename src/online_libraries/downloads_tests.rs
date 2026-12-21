@@ -171,6 +171,27 @@ fn a_target_folder_takes_downloads_instead_of_the_services() {
 }
 
 #[test]
+fn two_downloads_of_one_name_to_the_project_keep_both_files() {
+    let root = temp_root("project_twice");
+    let project = root.join("for-project");
+    let mut d = Downloads::with_today(root.clone(), day);
+    d.set_target(Some(project.clone()));
+    let mut paths = Vec::new();
+    for content in ["first", "second"] {
+        let (id, planned) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
+        std::fs::write(&planned.incoming, content).unwrap();
+        paths.push(d.finish(id).unwrap().1);
+    }
+    assert_eq!(
+        paths,
+        [project.join("loop.wav"), project.join("loop (2).wav")]
+    );
+    assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "first");
+    assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "second");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_hostile_suggestion_stays_in_its_folder() {
     let root = temp_root("hostile");
     let mut d = Downloads::with_today(root.clone(), day);
