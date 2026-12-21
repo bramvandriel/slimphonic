@@ -26,7 +26,7 @@ fn a_finished_download_moves_from_incoming_into_its_folder() {
     assert_eq!(planned.name, "Kick 01.wav");
     std::fs::write(&planned.incoming, b"RIFF").unwrap();
     assert_eq!(d.active(), 1);
-    let (site, path) = d.finish(id).unwrap();
+    let (site, _, path) = d.finish(id).unwrap();
     assert_eq!(
         (site.as_str(), path),
         ("splice", root.join("Splice/2026-10-30/Kick 01.wav"))
@@ -53,11 +53,11 @@ fn two_downloads_of_one_name_at_once_end_as_one_file() {
     std::fs::write(&pb.incoming, b"b").unwrap();
     std::fs::write(&pa.incoming, b"a").unwrap();
     assert_eq!(
-        d.finish(b).unwrap().1,
+        d.finish(b).unwrap().2,
         root.join("BandLab/2026-10-30/loop.wav")
     );
     assert_eq!(
-        d.finish(a).unwrap().1,
+        d.finish(a).unwrap().2,
         root.join("BandLab/2026-10-30/loop.wav")
     );
     assert_eq!(
@@ -163,7 +163,7 @@ fn a_target_folder_takes_downloads_instead_of_the_services() {
     d.set_target(Some(project.clone()));
     let (id, planned) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
     std::fs::write(&planned.incoming, b"x").unwrap();
-    assert_eq!(d.finish(id).unwrap().1, project.join("loop.wav"));
+    assert_eq!(d.finish(id).unwrap().2, project.join("loop.wav"));
     d.set_target(None);
     let (_, planned) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
     assert_eq!(planned.folder, root.join("BandLab/2026-10-30"));
@@ -180,7 +180,12 @@ fn two_downloads_of_one_name_to_the_project_keep_both_files() {
     for content in ["first", "second"] {
         let (id, planned) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
         std::fs::write(&planned.incoming, content).unwrap();
-        paths.push(d.finish(id).unwrap().1);
+        let (_, name, path) = d.finish(id).unwrap();
+        assert_eq!(
+            name, "loop.wav",
+            "the planned name stays, the file is numbered"
+        );
+        paths.push(path);
     }
     assert_eq!(
         paths,
@@ -188,6 +193,21 @@ fn two_downloads_of_one_name_to_the_project_keep_both_files() {
     );
     assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "first");
     assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "second");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_failed_move_to_the_project_leaves_no_reserved_file_behind() {
+    let root = temp_root("project_failed_move");
+    let project = root.join("for-project");
+    let mut d = Downloads::with_today(root.clone(), day);
+    d.set_target(Some(project.clone()));
+    let (id, _) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
+    assert!(d.finish(id).is_err(), "nothing was written to incoming");
+    assert_eq!(std::fs::read_dir(&project).unwrap().count(), 0);
+    let (id, planned) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
+    std::fs::write(&planned.incoming, b"x").unwrap();
+    assert_eq!(d.finish(id).unwrap().2, project.join("loop.wav"));
     std::fs::remove_dir_all(&root).unwrap();
 }
 

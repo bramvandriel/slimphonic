@@ -119,11 +119,12 @@ impl Downloads {
         Ok((id, planned))
     }
 
-    /// The download finished: moves it into place and returns its final path. A day folder
+    /// The download finished: moves it into place and returns its site, its planned name and
+    /// its final path. A day folder
     /// replaces a file of the same name; any other folder (the project's) keeps it and
     /// numbers the new one, the name reserved by creating it so no second download can take
     /// it between the check and the move.
-    pub(crate) fn finish(&mut self, id: u64) -> Result<(String, PathBuf), String> {
+    pub(crate) fn finish(&mut self, id: u64) -> Result<(String, String, PathBuf), String> {
         let planned = self
             .running
             .remove(&id)
@@ -147,10 +148,14 @@ impl Downloads {
         let target = planned.folder.join(&name);
         std::fs::rename(&planned.incoming, &target).map_err(|e| {
             let _ = std::fs::remove_file(&planned.incoming);
+            if !in_day_folder {
+                // The empty file this call reserved; a day folder's target may be a real one.
+                let _ = std::fs::remove_file(&target);
+            }
             format!("could not move {} into place: {e}", planned.name)
         })?;
         remove_earlier_copies(&planned.folder, &planned.name);
-        Ok((planned.site, target))
+        Ok((planned.site, planned.name, target))
     }
 
     /// The download failed or was cancelled: its partial file goes.

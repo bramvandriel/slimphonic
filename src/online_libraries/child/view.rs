@@ -1077,8 +1077,9 @@ unsafe extern "C" fn on_download_finished(download: GPointer, _data: GPointer) {
         let (done, active) = with_state(|s| (s.downloads.finish(id), s.downloads.active()))
             .unwrap_or((Err("the child is closing".into()), 0));
         match done {
-            Ok((site, path)) => emit(&Event::Downloaded {
+            Ok((site, name, path)) => emit(&Event::Downloaded {
                 site,
+                name,
                 path: path.to_string_lossy().into_owned(),
             }),
             Err(error) => emit(&Event::DownloadFailed {

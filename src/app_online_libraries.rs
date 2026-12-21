@@ -651,14 +651,17 @@ impl OnlineLibraries {
                     t.total = total;
                 }
             }
-            Event::Downloaded { site, path } => {
+            Event::Downloaded {
+                site,
+                name: planned,
+                path,
+            } => {
                 let path = PathBuf::from(path);
-                let file = path.file_name().unwrap_or_default().to_string_lossy();
                 let now = self.now;
                 if let Some(t) = self
                     .transfers
                     .iter_mut()
-                    .find(|t| t.finished_at.is_none() && t.site == site && t.name == file)
+                    .find(|t| t.finished_at.is_none() && t.site == site && t.name == planned)
                 {
                     t.finished_at = Some(now);
                 }

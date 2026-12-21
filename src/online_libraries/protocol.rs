@@ -58,9 +58,11 @@ pub(crate) enum Event {
         received: u64,
         total: Option<u64>,
     },
-    /// A finished file, already in its site's folder under its final name.
+    /// A finished file, already in its site's folder under its final name (`path`); `name` is
+    /// the one the download was announced under, which a numbered file name no longer is.
     Downloaded {
         site: String,
+        name: String,
         path: String,
     },
     DownloadFailed {

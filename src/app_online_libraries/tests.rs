@@ -82,10 +82,12 @@ fn a_download_inside_its_folder_is_noticed_and_one_outside_is_not() {
     std::fs::write(f.dir.join("outside.wav"), b"x").unwrap();
     f.say(&Event::Downloaded {
         site: "splice".into(),
+        name: "outside.wav".into(),
         path: folder.join("../../outside.wav").to_string_lossy().into(),
     });
     f.say(&Event::Downloaded {
         site: "splice".into(),
+        name: "kick.wav".into(),
         path: folder.join("kick.wav").to_string_lossy().into(),
     });
     f.say(&Event::DownloadsActive(9));
@@ -359,6 +361,7 @@ fn a_project_download_becomes_a_project_sample_notice() {
     std::fs::write(&path, b"x").unwrap();
     f.say(&Event::Downloaded {
         site: "bandlab".into(),
+        name: "loop.wav".into(),
         path: path.to_string_lossy().into(),
     });
     f.say(&Event::DownloadsActive(3));
@@ -589,9 +592,11 @@ fn a_running_download_is_tracked_from_start_to_arrival() {
         "the toggle does not move a running one"
     );
     f.online.set_to_project(false);
+    // The file arrives numbered: the row is still found by the name it was announced under.
     f.say(&Event::Downloaded {
         site: site.clone(),
-        path: folder.join("kick.wav").to_string_lossy().into(),
+        name: "kick.wav".into(),
+        path: folder.join("kick (2).wav").to_string_lossy().into(),
     });
     f.poll_until(|o| o.transfers.first().is_some_and(|t| t.finished_at.is_some()));
     f.online.now = SHOW_AFTER_ARRIVAL_SECS + 0.1;
@@ -619,6 +624,7 @@ fn a_pack_downloaded_for_the_project_unpacks_into_the_library() {
     let site = f.online.recipes[0].id.clone();
     f.say(&Event::Downloaded {
         site: site.clone(),
+        name: "pack.zip".into(),
         path: zip.to_string_lossy().into(),
     });
     let unpacked = f
@@ -646,6 +652,7 @@ fn a_download_that_arrives_at_once_still_shows_for_its_minimum_time() {
     });
     f.say(&Event::Downloaded {
         site,
+        name: "kick.wav".into(),
         path: folder.join("kick.wav").to_string_lossy().into(),
     });
     f.say(&Event::DownloadsActive(0));
