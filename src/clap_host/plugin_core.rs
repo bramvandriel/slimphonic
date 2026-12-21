@@ -30,6 +30,7 @@ pub(super) const QUERIED_EXTENSIONS: &[&[u8]] = &[
     CLAP_EXT_DYNAMICS_METER,
     CLAP_EXT_ENVELOPE_PHASE,
     CLAP_EXT_SWEEP,
+    CLAP_EXT_KEY_RANGE,
     CLAP_EXT_DRUMKIT_LAYERS,
     CLAP_EXT_DRUMKIT_PAD,
     CLAP_EXT_LUTHIER_READOUTS,
@@ -193,6 +194,7 @@ pub(crate) struct ClapPluginCore {
     pub(super) dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
     pub(super) envelope_phase_ext: Option<*const ClapPluginEnvelopePhase>,
     pub(super) sweep_ext: Option<*const ClapPluginSweep>,
+    pub(super) key_range_ext: Option<*const ClapPluginKeyRange>,
     pub(super) luthier_readouts_ext: Option<*const ClapPluginLuthierReadouts>,
     pub(super) zuiver_readouts_ext: Option<*const ClapPluginZuiverReadouts>,
     /// `clap.track-info` (or its draft id): told when the track changes.
@@ -892,6 +894,7 @@ pub(super) unsafe fn create_and_activate(
         dynamics_meter_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER),
         envelope_phase_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_ENVELOPE_PHASE),
         sweep_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_SWEEP),
+        key_range_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_KEY_RANGE),
         luthier_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LUTHIER_READOUTS),
         zuiver_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_ZUIVER_READOUTS),
         track_info_ext: query_ext_any(

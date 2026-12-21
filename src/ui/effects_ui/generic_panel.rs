@@ -65,6 +65,9 @@ pub(crate) const TEST_NOTE: u8 = 60;
 /// The keyboard pane's height under the parameter list.
 const KEYBOARD_PANE_HEIGHT: f32 = super::super::sampler_ui::STRIP_HEIGHT;
 
+/// How far a key the plugin cannot sound is tinted toward the panel colour.
+const UNPLAYABLE_KEY_SHARE: f32 = 0.6;
+
 /// The least height the parameter list keeps in a window too short for the keyboard pane.
 const MIN_LIST_HEIGHT: f32 = 40.0;
 
@@ -766,6 +769,12 @@ pub(super) fn draw_generic_panel(
         });
         if keyboard {
             ui.separator();
+            // Keys the plugin cannot sound are greyed; they still play when clicked.
+            let mut playable = u128::MAX;
+            if let Some(call) = call_main {
+                call(&mut |gui| playable = gui.playable_keys());
+            }
+            let grey = (ui.visuals().panel_fill, UNPLAYABLE_KEY_SHARE);
             head.held_key = super::super::widgets::piano_strip(
                 ui,
                 ui.id().with("generic_keyboard"),
@@ -774,7 +783,7 @@ pub(super) fn draw_generic_panel(
                 super::super::sampler_ui::STRIP_RANGE,
                 None,
                 false,
-                &|_| None,
+                &|key| (playable >> key & 1 == 0).then_some(grey),
             )
             .held;
         }

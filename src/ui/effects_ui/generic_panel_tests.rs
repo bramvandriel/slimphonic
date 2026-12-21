@@ -371,6 +371,59 @@ fn the_test_note_button_is_for_instruments_only() {
     );
 }
 
+#[test]
+fn the_keyboard_greys_the_keys_a_plugin_cannot_sound_and_only_those() {
+    use crate::clap_host::{instantiate_instrument, plugins_in_file, ClapInstrument};
+    // The winds sound a few octaves of the strip; the piano names no range, so all keys play.
+    for (dir, file, distinct_white_fills) in [
+        ("slimphonic_winds", "winds.clap", 2),
+        ("slimphonic_piano", "piano.clap", 1),
+    ] {
+        let info = plugins_in_file(&crate::plugin_library::bundled_clap(dir, file))
+            .unwrap_or_default()
+            .remove(0);
+        let (mut plugin, controls) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
+        let main = std::cell::RefCell::new(
+            plugin
+                .as_any_mut()
+                .downcast_mut::<ClapInstrument>()
+                .and_then(|i| i.main_thread_mut())
+                .expect("the main-thread half"),
+        );
+        let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+            f(&mut **main.borrow_mut());
+        };
+        let track = crate::audio::TrackHandle::new(1);
+        let (mut held, facts) = (false, PluginFacts::default());
+        let shapes = crate::ui::panel_probe::painted_shapes(|ui| {
+            draw_generic_panel(
+                ui,
+                &controls,
+                None,
+                &facts,
+                Some((&track, &mut held)),
+                Some(true),
+                Some(&call_main),
+                false,
+                None,
+            );
+        });
+        // A white key spans the strip's whole height; a black one does not.
+        let mut fills = Vec::new();
+        for shape in shapes {
+            crate::ui::panel_probe::walk(&shape, &mut |s| {
+                if let egui::Shape::Rect(r) = s {
+                    let tall = r.rect.height() == super::super::sampler_ui::STRIP_HEIGHT;
+                    if tall && r.fill.a() == 255 && !fills.contains(&r.fill) {
+                        fills.push(r.fill);
+                    }
+                }
+            });
+        }
+        assert_eq!(fills.len(), distinct_white_fills, "{file}: {fills:?}");
+    }
+}
+
 mod generic_control_list {
     use super::*;
     use crate::clap_host::{instantiate, plugins_in_file, ClapEffect};

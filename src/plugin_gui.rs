@@ -278,6 +278,12 @@ pub(crate) trait NativeGui: Send {
         Vec::new()
     }
 
+    /// The keys the plugin sounds, bit `k` for key `k` (`com.slimphonic.key-range`); every key
+    /// for any other plugin, which only the Generic tab's keyboard reads.
+    fn playable_keys(&mut self) -> u128 {
+        u128::MAX
+    }
+
     /// Whether `note_names` would read the plugin again: its list changed since the last read
     /// (a sandboxed plugin's host child sends the new one to the app then).
     fn note_names_changed(&mut self) -> bool {

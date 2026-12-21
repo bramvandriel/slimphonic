@@ -770,6 +770,18 @@ pub struct ClapPluginSweep {
     pub get: unsafe extern "C" fn(*const ClapPlugin) -> f32,
 }
 
+// com.slimphonic.key-range: the keys an instrument sounds, so a keyboard can grey the rest. A
+// plugin without it plays every key.
+
+pub const CLAP_EXT_KEY_RANGE: &[u8] = b"com.slimphonic.key-range\0";
+
+#[repr(C)]
+pub struct ClapPluginKeyRange {
+    /// Writes the playable keys into `out`: key `k` is bit `k % 64` of word `k / 64`.
+    /// `[main-thread]`; the host asks again whenever it draws, so there is no `changed`.
+    pub get: unsafe extern "C" fn(*const ClapPlugin, *mut [u64; 2]),
+}
+
 // com.slimphonic.drumkit.pad: a custom extension only the Drum Kit
 // implements, to target one pad (a WAV dropped onto pad 7) without
 // resending the whole `clap.state`. What a pad holds is read back

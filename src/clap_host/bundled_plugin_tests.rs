@@ -1327,6 +1327,30 @@ mod piano_hosting_tests {
     }
 
     #[test]
+    fn a_plugin_without_the_key_range_extension_plays_every_key_and_the_winds_their_range() {
+        for (dir, file, all_keys) in [
+            ("slimphonic_piano", "piano.clap", true),
+            ("slimphonic_winds", "winds.clap", false),
+        ] {
+            let info = super::bundled(dir, file);
+            let (mut plugin, _) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
+            let main = plugin
+                .as_any_mut()
+                .downcast_mut::<ClapInstrument>()
+                .and_then(|i| i.main_thread_mut())
+                .expect("the main-thread half");
+            let keys = main.playable_keys();
+            assert_eq!(keys == u128::MAX, all_keys, "{file}");
+            // The winds' range is one run of keys from the lowest to the highest root.
+            let run = keys >> keys.trailing_zeros();
+            assert!(
+                keys != 0 && run.checked_add(1).is_none_or(u128::is_power_of_two),
+                "{file}: {keys:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn the_committed_sets_are_the_four_the_loader_reads() {
         let sounds = crate::plugin_library::bundled_plugin_dir("slimphonic_piano")
             .parent()

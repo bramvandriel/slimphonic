@@ -284,3 +284,28 @@ fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state(
         assert_eq!(other.get_value(id), Some(value), "param {id}");
     }
 }
+
+/// The keys the plugin reports for the chosen instrument, as a 128-bit mask.
+fn playable(winds: &TestPlugin) -> u128 {
+    let ext =
+        unsafe { winds.extension::<ClapPluginKeyRange>(CLAP_EXT_KEY_RANGE) }.expect("offered");
+    let mut words = [0u64; 2];
+    unsafe { (ext.get)(winds.ptr(), &mut words) };
+    u128::from(words[0]) | u128::from(words[1]) << 64
+}
+
+#[test]
+fn the_playable_keys_are_the_chosen_instruments_lowest_to_highest_root() {
+    test_set::NO_SAX.with(|n| n.set(true));
+    let winds = new_winds();
+    test_set::NO_SAX.with(|n| n.set(false));
+    let roots_48_to_72 = (48..=72).fold(0u128, |mask, key| mask | 1 << key);
+    assert_eq!(playable(&winds), roots_48_to_72, "the trumpet");
+    winds.flush_values(&[(PARAM_INSTRUMENT as u32, 1.0)]);
+    assert_eq!(
+        playable(&winds),
+        0,
+        "a sax that failed to load sounds no key"
+    );
+    assert_eq!(key_mask(127, 127)[1], 1 << 63);
+}

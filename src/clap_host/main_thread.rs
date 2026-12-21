@@ -733,6 +733,17 @@ impl ClapMainThread {
         names
     }
 
+    /// The keys the plugin sounds as a 128-bit mask (`com.slimphonic.key-range`), every key
+    /// without the extension.
+    pub fn playable_keys(&self) -> u128 {
+        let Some(ext) = self.core.key_range_ext else {
+            return u128::MAX;
+        };
+        let mut words = [0u64; 2];
+        unsafe { ((*ext).get)(self.core.plugin_ptr, &mut words) };
+        u128::from(words[0]) | u128::from(words[1]) << 64
+    }
+
     fn read_note_names(&self) -> Vec<ClapNoteNameEntry> {
         let Some(ext) = self.core.note_name_ext else {
             return Vec::new();
@@ -1124,6 +1135,10 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
 
     fn note_names(&mut self) -> Vec<ClapNoteNameEntry> {
         ClapMainThread::note_names(self)
+    }
+
+    fn playable_keys(&mut self) -> u128 {
+        ClapMainThread::playable_keys(self)
     }
 
     fn note_names_changed(&mut self) -> bool {

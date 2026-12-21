@@ -46,7 +46,11 @@ pub(crate) unsafe fn report(sets: &Sets, host: *const ClapHost) {
     }
     let log = clap_plugin_support::host_extension::<ClapHostLog>(host, CLAP_EXT_LOG);
     for failure in sets.sets.iter().filter_map(|r| r.as_ref().err()) {
-        eprintln!("Slim Wind Instruments: {} ({})", failure.status(), failure.reason);
+        eprintln!(
+            "Slim Wind Instruments: {} ({})",
+            failure.status(),
+            failure.reason
+        );
         if let Some(log) = log {
             let text = CString::new(failure.status().replace('\0', "")).unwrap_or_default();
             (log.log)(host, CLAP_LOG_ERROR, text.as_ptr());

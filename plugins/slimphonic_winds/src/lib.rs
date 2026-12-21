@@ -25,7 +25,7 @@ use clap_plugin_support::{
 use params::*;
 use process::AudioState;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -35,6 +35,9 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 /// What every thread touches: each param's `f64` bits.
 pub(crate) struct Shared {
     params: [AtomicU64; PARAM_COUNT],
+    /// Per instrument the keys its set sounds, `lowest | highest << 8` (lowest above highest:
+    /// none, a set that failed to load); written once in `init`.
+    key_ranges: [AtomicU16; INSTRUMENT_COUNT],
 }
 
 impl PluginParams for Shared {
@@ -68,6 +71,7 @@ type Plugin = Instance<Shared, AudioState>;
 fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
     let shared = Shared {
         params: std::array::from_fn(|i| AtomicU64::new(PARAM_SPECS[i].default.to_bits())),
+        key_ranges: [const { AtomicU16::new(NO_KEYS) }; INSTRUMENT_COUNT],
     };
     ClapPlugin {
         desc,
@@ -91,10 +95,35 @@ unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
     clap_abi::ffi_guard(false, || {
         let sets = loader::load_sets();
         loader::report(&sets, Plugin::host_of(plugin));
+        for (range, set) in Plugin::shared_of(plugin).key_ranges.iter().zip(&sets.sets) {
+            let roots = set.iter().flat_map(|set| set.roots.iter().map(|r| r.midi));
+            let packed = roots
+                .clone()
+                .min()
+                .zip(roots.max())
+                .map_or(NO_KEYS, |(lo, hi)| u16::from(lo) | u16::from(hi) << 8);
+            range.store(packed, Ordering::Relaxed);
+        }
         Plugin::audio_of(plugin).keep_sets(sets);
         true
     })
 }
+
+/// `key_ranges` value for no key: lowest 255 is above any highest.
+const NO_KEYS: u16 = 0x00FF;
+
+/// `com.slimphonic.key-range`: the chosen instrument's lowest to highest root. Main thread; it
+/// reads only atomics.
+unsafe extern "C" fn key_range_get(plugin: *const ClapPlugin, out: *mut [u64; 2]) {
+    clap_abi::ffi_guard((), || {
+        let shared = Plugin::shared_of(plugin);
+        let instrument = instrument_of(shared.value(PARAM_INSTRUMENT as u32).unwrap_or(f64::NAN));
+        let packed = shared.key_ranges[instrument].load(Ordering::Relaxed);
+        *out = key_mask(packed as u8, (packed >> 8) as u8);
+    })
+}
+
+static KEY_RANGE_EXT: ClapPluginKeyRange = ClapPluginKeyRange { get: key_range_get };
 
 unsafe extern "C" fn plugin_activate(
     plugin: *const ClapPlugin,
@@ -125,6 +154,7 @@ unsafe extern "C" fn plugin_get_extension(
     ext_lookup(
         id,
         &[
+            (CLAP_EXT_KEY_RANGE, ext(&KEY_RANGE_EXT)),
             (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
             (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
