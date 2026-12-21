@@ -73,6 +73,42 @@ fn a_long_recent_song_name_stays_one_line_and_an_absurd_one_is_cut_at_480() {
 }
 
 #[test]
+fn a_menu_reopened_with_a_longer_entry_grows_to_it_and_settles() {
+    crate::settings::with_temp_config_home(|| {
+        let place = test_tmp::TestDir::new("popup_rule_reopen");
+        let mut app = SlimphonicApp::for_test();
+        let screen = Screen::new();
+        let mut file = |ui: &mut egui::Ui| app.draw_file_menu(ui);
+        let button = screen.centre_of("File", &mut file);
+        screen.click(button, &mut file);
+        screen.settle(&mut file);
+        let before = open_popup(&screen.ctx).width();
+        egui::Popup::close_all(&screen.ctx);
+        screen.settle(&mut file);
+        let name = "x".repeat(60);
+        let dir = place.join(&name);
+        std::fs::create_dir(&dir).unwrap();
+        crate::settings::remember_recent_project(&dir).unwrap();
+        screen.click(button, &mut file);
+        let widths: Vec<f32> = (0..6)
+            .map(|_| {
+                screen.settle(&mut file);
+                open_popup(&screen.ctx).width()
+            })
+            .collect();
+        let out = screen.frame(Vec::new(), &mut file);
+        let line = find_text(&out.shapes, "File").unwrap().height();
+        let entry = find_text(&out.shapes, &name).expect("the new song is listed whole");
+        assert!(entry.height() < 1.5 * line, "one line: {}", entry.height());
+        assert!(widths[0] > before + 50.0, "wider than {before}: {widths:?}");
+        assert!(
+            widths[1..].iter().all(|w| *w == widths[5]),
+            "settled: {widths:?}"
+        );
+    });
+}
+
+#[test]
 fn a_menu_without_long_entries_is_not_stretched_to_the_cap() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::for_test();
@@ -92,6 +128,8 @@ fn a_dropdown_keeps_the_height_and_the_text_of_egui_s_combo_box_and_a_point_menu
     let shown = Cell::new(egui::Rect::NOTHING);
     let expected_height = Cell::new(0.0);
     let mut list = |ui: &mut egui::Ui| {
+        // Padding that makes the text row taller than `interact_size.y`.
+        ui.spacing_mut().button_padding.y = 8.0;
         let font = egui::TextStyle::Button.resolve(ui.style());
         let text = ui
             .painter()

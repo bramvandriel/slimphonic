@@ -88,16 +88,30 @@ const MENU_MAX_WIDTH: f32 = 480.0;
 
 /// Every entry of the menu `ui` is one line and the menu as wide as its widest entry; past
 /// [`MENU_MAX_WIDTH`] an entry is cut with an ellipsis. egui sizes a menu in its first pass
-/// with justified layout off, so only later frames are held to the width that pass found
-/// (a cap of 480 then would stretch every justified entry to 480).
+/// with justified layout off; after it the menu keeps the width it found (a cap of 480 would
+/// stretch every justified entry to 480). Under the cap entries then `Extend`, so a longer
+/// entry than the first pass saw widens the menu one frame later; at the cap they truncate.
 fn one_line_entries(ui: &mut egui::Ui) {
-    let cap = if ui.is_sizing_pass() {
+    let sizing = ui.is_sizing_pass();
+    let available = ui.available_width();
+    ui.set_max_width(if sizing {
         MENU_MAX_WIDTH
     } else {
-        ui.available_width().min(MENU_MAX_WIDTH)
-    };
-    ui.set_max_width(cap);
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        available.min(MENU_MAX_WIDTH)
+    });
+    ui.style_mut().wrap_mode = Some(if !sizing && available < MENU_MAX_WIDTH {
+        egui::TextWrapMode::Extend
+    } else {
+        egui::TextWrapMode::Truncate
+    });
+}
+
+/// `add_contents` run with [`one_line_entries`] applied: what a menu opener shows.
+fn one_line<R>(add_contents: impl FnOnce(&mut egui::Ui) -> R) -> impl FnOnce(&mut egui::Ui) -> R {
+    move |ui| {
+        one_line_entries(ui);
+        add_contents(ui)
+    }
 }
 
 /// Our menus close through `ui.close()` or a click outside, never on any click inside:
@@ -133,10 +147,7 @@ impl MenuUntilClosedExt for egui::Response {
         egui::Popup::context_menu(self)
             .close_behavior(config.close_behavior)
             .gap(POPUP_GAP)
-            .show(|ui| {
-                one_line_entries(ui);
-                add_contents(ui)
-            })
+            .show(one_line(add_contents))
     }
 
     fn item_menu_until_closed(
@@ -158,10 +169,7 @@ impl MenuUntilClosedExt for egui::Response {
             .close_behavior(menu_config().close_behavior)
             .gap(POPUP_GAP)
             .open_memory(open)
-            .show(|ui| {
-                one_line_entries(ui);
-                add_contents(ui)
-            })
+            .show(one_line(add_contents))
     }
 }
 
@@ -198,10 +206,7 @@ pub(crate) fn menu_button_until_closed<R>(
             egui::UiStackInfo::new(egui::UiKind::Menu)
                 .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config),
         )
-        .show(|ui| {
-            one_line_entries(ui);
-            add_contents(ui)
-        });
+        .show(one_line(add_contents));
     egui::InnerResponse::new(inner.map(|i| i.inner), response)
 }
 
@@ -286,7 +291,7 @@ pub(crate) fn dropdown<R>(
             spacing.interact_size.y = PLUGIN_DROPDOWN_HEIGHT;
         }
         let (font, pad, icon_room) = label_metrics(ui);
-        let natural = text_width(ui, &opts.selected_text, &font);
+        let natural = text_size(ui, &opts.selected_text, &font).x;
         let box_id = ui.make_persistent_id(id_salt);
         let popup_id = box_id.with("popup");
         let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
@@ -341,7 +346,7 @@ pub(crate) fn dropdown_width_for<'a>(
     };
     let widest = labels
         .into_iter()
-        .map(|label| text_width(ui, label, &font))
+        .map(|label| text_size(ui, label, &font).x)
         .fold(0.0, f32::max);
     (widest + 2.0 * pad + icon_room).ceil()
 }
@@ -356,11 +361,10 @@ fn label_metrics(ui: &egui::Ui) -> (egui::FontId, f32, f32) {
     )
 }
 
-fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+fn text_size(ui: &egui::Ui, text: &str, font: &egui::FontId) -> egui::Vec2 {
     ui.painter()
         .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
         .size()
-        .x
 }
 
 /// A closed dropdown's label over its box `response.rect`: centred in the whole box while it
@@ -409,21 +413,11 @@ fn paint_dropdown_label(
 pub(crate) fn dropdown_face(ui: &mut egui::Ui, opts: DropdownOpts, open: bool) -> egui::Response {
     let accent = ui.visuals().selection.bg_fill;
     let (font, pad, icon_room) = label_metrics(ui);
-    let width = opts
-        .width
-        .unwrap_or_else(|| text_width(ui, &opts.selected_text, &font) + 2.0 * pad + icon_room);
+    let text = text_size(ui, &opts.selected_text, &font);
+    let width = opts.width.unwrap_or(text.x + 2.0 * pad + icon_room);
     // The height egui's own combo box had, so no row moves.
-    let text_height = ui
-        .painter()
-        .layout_no_wrap(
-            opts.selected_text.clone(),
-            font.clone(),
-            egui::Color32::WHITE,
-        )
-        .size()
-        .y;
     let spacing = ui.spacing();
-    let height = (text_height.max(spacing.icon_width) + 2.0 * spacing.button_padding.y)
+    let height = (text.y.max(spacing.icon_width) + 2.0 * spacing.button_padding.y)
         .max(spacing.interact_size.y);
     let response = super::flat_field(ui, |ui| {
         let (auto_id, rect) = ui.allocate_space(egui::vec2(width, height));

@@ -668,3 +668,26 @@ fn dropping_a_file_on_the_add_row_still_makes_a_sample_track() {
     assert_eq!(added.kind, crate::TrackKind::Sample);
     assert_eq!(added.sample_instances.len(), 1);
 }
+
+#[test]
+fn a_reference_strip_taller_than_the_window_draws_without_panicking() {
+    let (mut app, ctx, _wav) = song(5);
+    for track in app.tracks.iter_mut().filter(|t| t.kind.is_outside_mix()) {
+        track.height.state = HeightState::Expanded;
+    }
+    app.refresh_track_layout();
+    for _ in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 260.0),
+            )),
+            ..Default::default()
+        };
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            app.draw_mixer(ui);
+            app.draw_bottom_panel(ui);
+            app.draw_central_panel(ui);
+        });
+    }
+}

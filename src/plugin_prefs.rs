@@ -3,11 +3,11 @@
 //! (the user's override, the catalogue's curated row, its own metadata), which kind it is
 //! (instrument, audio effect or MIDI effect: the catalogue's curated row, else the scan's) and the
 //! scale its native GUI is created at (the wrapper bar's choice; Auto follows the display). All
-//! of them are keyed by `PluginKey` and looked up the same way (`lookup`): the plugin's own key first, then
-//! its other format's key through `FormatAliases`, so a setting made on a VST3 row still holds
-//! once the same plugin's CLAP is installed and listed in its place. Nothing here changes how
-//! a plugin loads or plays, but for one bundled plugin's own row: the Slicer method and knobs a
-//! new Sampler starts from.
+//! of them are keyed by `PluginKey` and looked up the same way (`lookup`): the plugin's own
+//! key first, then its other format's key through `FormatAliases`, so a setting made on a VST3
+//! row still holds once the same plugin's CLAP is installed and listed in its place. Nothing
+//! here changes how a plugin loads or plays, but for one bundled plugin's own row: the Slicer
+//! method and knobs a new Sampler starts from.
 
 use std::collections::{HashMap, HashSet};
 
