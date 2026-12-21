@@ -110,12 +110,13 @@ use clap_plugin_support::{
 };
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, NoiseSlope};
+use note_expression::NoteStack;
 use params::*;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 #[cfg(test)]
 use voice::STEAL_FADE_SECS;
-use voice::{NoteStack, Voice, VOICE_SLOTS};
+use voice::{Voice, VOICE_SLOTS};
 use xorshift::XorShift64Star;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).

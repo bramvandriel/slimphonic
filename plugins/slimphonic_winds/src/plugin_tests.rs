@@ -92,6 +92,8 @@ fn the_highest_breath_source_counts_and_stop_puts_the_wheel_back_to_zero() {
     assert_eq!(with(wheel(0, 30)), base, "a lower wheel changes nothing");
     let pushed = with(wheel(0, 127));
     assert!(db_between(&pushed.0[tail.clone()], &base.0[tail.clone()]) > 1.0);
+    let controller = with(cc(0, 2, 127));
+    assert!(db_between(&controller.0[tail.clone()], &base.0[tail.clone()]) > 1.0);
     let pressed = with(TimedEvent::Expression(
         0,
         60,
@@ -103,7 +105,7 @@ fn the_highest_breath_source_counts_and_stop_puts_the_wheel_back_to_zero() {
     let winds = new_winds();
     play_blocks(
         &winds,
-        &[TimedEvent::On(0, 40, 0.5), wheel(0, 127)],
+        &[TimedEvent::On(0, 40, 0.5), wheel(0, 127), cc(0, 2, 127)],
         2400,
         256,
     );
@@ -210,6 +212,27 @@ fn an_export_equals_what_was_played() {
     }
 }
 
+/// Solo slurs a key over a held one and returns to it; Chords plays every key on its own.
+#[test]
+fn play_picks_between_a_slur_and_every_key_on_its_own() {
+    let notes = [
+        TimedEvent::On(0, 60, 0.8),
+        TimedEvent::On(4000, 72, 0.8),
+        TimedEvent::Off(6000, 72),
+    ];
+    let solo = play_blocks(&new_winds(), &notes, 12_000, 256);
+    let chords = play_blocks(
+        &new_winds(),
+        &[&[param(0, PARAM_PLAY, 1.0)][..], &notes[..]].concat(),
+        12_000,
+        256,
+    );
+    assert_eq!(solo.0[..4000], chords.0[..4000]);
+    assert_ne!(solo.0[4500..], chords.0[4500..]);
+    // Both still sound the held key after the second one ends.
+    assert!(rms(&solo.0[10_000..]) > 0.01 && rms(&chords.0[10_000..]) > 0.01);
+}
+
 #[test]
 fn an_instrument_switch_cuts_no_note_and_a_new_note_plays_the_new_instrument() {
     let held = [TimedEvent::On(0, 60, 0.6)];
@@ -260,11 +283,16 @@ fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state(
         ("Breath", 0.0, 1.0, 0.0),
         ("Level", -24.0, 6.0, 0.0),
         ("Tune", -50.0, 50.0, 0.0),
+        ("Play", 0.0, 1.0, 0.0),
+        ("Glide", 0.0, 500.0, 60.0),
+        ("Vibrato", 0.0, 1.0, 0.0),
+        ("Vibrato rate", 3.0, 8.0, 5.5),
     ];
     assert_eq!(
         PARAM_SPECS[PARAM_INSTRUMENT].labels(),
         ["Trumpet", "Tenor sax"]
     );
+    assert_eq!(PARAM_SPECS[PARAM_PLAY].labels(), ["Solo", "Chords"]);
     let winds = new_winds();
     let params = winds.params();
     assert_eq!(params.len(), table.len());

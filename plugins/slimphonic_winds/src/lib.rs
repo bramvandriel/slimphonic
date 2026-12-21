@@ -1,8 +1,8 @@
-//! The bundled Slim Wind Instruments, a CLAP instrument: a thin wrapper over `wind_core`, a
-//! trumpet and a tenor sax played one note per key, each note pushed up from how it was struck by
-//! the breath (the mod wheel, the Breath parameter, a note's Pressure: the highest counts). First
-//! listen: four parameters, no panel (the app shows the Generic tab); the list may change until
-//! stage S3, and a saved project stores it by id. The wrapper owns the parameters (`params.rs`),
+//! The bundled Slim Wind Instruments, a CLAP instrument: a thin wrapper over `wind_core`, a trumpet
+//! and a tenor sax played one note per key, each note pushed up from how it was struck by the breath
+//! (the mod wheel, the Breath parameter, a note's Pressure: the highest counts). First listen:
+//! eight parameters, no panel (the app shows the Generic tab); the list may change until stage
+//! S3, and a saved project stores it by id. The wrapper owns the parameters (`params.rs`),
 //! `clap.state` (parameters only), the event walk and the sleep rule (`process.rs`) and finds
 //! the sound sets (`loader.rs`: the process-wide cache of the sets beside the `.clap`; without
 //! one that instrument plays silence and tells the host).
@@ -182,7 +182,7 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 const STATE_MAGIC: u32 = 0x444E_5753; // "SWND"
 /// Bumped whenever the param list changes: a blob of another layout must fail cleanly rather
 /// than land its values on the wrong params.
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 /// The generic f64 state: parameters only (the sound sets are never saved).
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();

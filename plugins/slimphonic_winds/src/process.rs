@@ -7,8 +7,10 @@
 //! - Instrument picks the engine new notes start on. Both engines are alive from `activate`, so
 //!   a note already sounding finishes on its own and a switch cuts nothing; every other event
 //!   goes to both, only a note-on picks one.
-//! - Breath is one source of the channel's breath, the highest of it and the mod wheel (CC 1);
-//!   a note's own Pressure is the engine's. Stop (`reset`) puts the wheel back to 0.
+//! - Breath is one source of the channel's breath, the highest of it, the mod wheel (CC 1) and
+//!   the breath controller (CC 2); a note's own Pressure is the engine's. Stop (`reset`) puts
+//!   both controllers back to 0.
+//! - Play, Glide, Vibrato and Vibrato rate go to every engine (`wind_core::Engine`'s setters).
 //! - Level is the plugin's output gain, a 10 ms one-pole glide per sample.
 //! - Tune shapes notes that start afterwards.
 
@@ -29,6 +31,7 @@ const CHUNK: usize = 256;
 const LEVEL_GLIDE_SECS: f64 = 0.010;
 
 const CC_MOD_WHEEL: u8 = 1;
+const CC_BREATH: u8 = 2;
 const CC_SOUND_OFF: u8 = 120;
 const CC_ALL_NOTES_OFF: u8 = 123;
 
@@ -63,8 +66,9 @@ pub(crate) struct AudioState {
     sets: [Option<Arc<SoundSet>>; INSTRUMENT_COUNT],
     /// This block's parameter values, updated by its own events in order.
     p: [f64; PARAM_COUNT],
-    /// The mod wheel, 0..1; Stop puts it back to 0.
+    /// The mod wheel (CC 1) and the breath controller (CC 2), 0..1; Stop puts both back to 0.
     wheel: f64,
+    controller: f64,
     /// The breath the engines were last given.
     breath: f64,
     gain: f64,
@@ -81,6 +85,7 @@ impl AudioState {
             sets: [const { None }; INSTRUMENT_COUNT],
             p: std::array::from_fn(|i| PARAM_SPECS[i].default),
             wheel: 0.0,
+            controller: 0.0,
             breath: 0.0,
             gain: 1.0,
             gain_coeff: 1.0,
@@ -115,6 +120,7 @@ impl AudioState {
         }
         self.key_instrument = [0; 128];
         self.wheel = 0.0;
+        self.controller = 0.0;
         self.breath = 0.0;
         self.push_breath();
         self.gain = db_to_gain_f64(self.p[PARAM_LEVEL]);
@@ -122,7 +128,7 @@ impl AudioState {
 
     /// Tells the engines the highest of the breath sources, when it changed.
     fn push_breath(&mut self) {
-        let breath = self.wheel.max(self.p[PARAM_BREATH]);
+        let breath = self.wheel.max(self.controller).max(self.p[PARAM_BREATH]);
         if breath != self.breath {
             self.breath = breath;
             for engine in self.engines.iter_mut().flatten() {
@@ -138,6 +144,21 @@ impl AudioState {
             PARAM_TUNE => {
                 for engine in self.engines.iter_mut().flatten() {
                     engine.set_tune_cents(self.p[id]);
+                }
+            }
+            PARAM_PLAY => {
+                for engine in self.engines.iter_mut().flatten() {
+                    engine.set_solo(self.p[id] == 0.0);
+                }
+            }
+            PARAM_GLIDE => {
+                for engine in self.engines.iter_mut().flatten() {
+                    engine.set_glide_secs(self.p[id] / 1000.0);
+                }
+            }
+            PARAM_VIBRATO | PARAM_VIBRATO_RATE => {
+                for engine in self.engines.iter_mut().flatten() {
+                    engine.set_vibrato(self.p[PARAM_VIBRATO], self.p[PARAM_VIBRATO_RATE]);
                 }
             }
             _ => {}
@@ -264,6 +285,10 @@ impl AudioState {
         match (status & 0xF0, a) {
             (0xB0, CC_MOD_WHEEL) => {
                 self.wheel = f64::from(b) / 127.0;
+                self.push_breath();
+            }
+            (0xB0, CC_BREATH) => {
+                self.controller = f64::from(b) / 127.0;
                 self.push_breath();
             }
             (0xB0, CC_SOUND_OFF | CC_ALL_NOTES_OFF) => {

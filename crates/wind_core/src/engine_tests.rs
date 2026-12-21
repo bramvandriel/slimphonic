@@ -28,10 +28,11 @@ const ROOTS: [u8; 2] = [48, 72];
 /// Each root's soft and loud level in dB.
 const LEVELS: [[f64; 2]; 2] = [[-30.0, -14.0], [-24.0, -12.0]];
 
-/// A mono take: the tone rising over the attack, then steady; its gain sets the steady rms.
-fn take(overtone: f32, level_db: f64) -> SetSample {
+/// A mono take of a tone of `period` frames, `shift` frames late: the tone rising over the
+/// attack, then steady; its gain sets the steady rms.
+fn take(period: usize, shift: usize, overtone: f32, level_db: f64) -> SetSample {
     let tone = |i: usize| {
-        let t = std::f32::consts::TAU * (i % PERIOD) as f32 / PERIOD as f32;
+        let t = std::f32::consts::TAU * ((i + shift) % period) as f32 / period as f32;
         (t.sin() + overtone * (2.0 * t).sin()) * (i as f32 / RAMP as f32).min(1.0) * 0.5
     };
     let x: Vec<f32> = (0..LOOP.1 as usize).map(tone).collect();
@@ -54,12 +55,28 @@ fn take(overtone: f32, level_db: f64) -> SetSample {
     }
 }
 
+/// A root: its key, the tone's period and shift in its files, its two takes' levels.
+type Root = (u8, usize, usize, [f64; 2]);
+
 fn set(overtone: f32) -> Arc<SoundSet> {
-    let root = |(midi, levels): (u8, [f64; 2])| SetRoot {
+    set_of(
+        overtone,
+        [
+            (ROOTS[0], PERIOD, 0, LEVELS[0]),
+            (ROOTS[1], PERIOD, 0, LEVELS[1]),
+        ],
+    )
+}
+
+fn set_of(overtone: f32, roots: impl IntoIterator<Item = Root>) -> Arc<SoundSet> {
+    let root = |(midi, period, shift, levels): Root| SetRoot {
         midi,
         cents: 0.0,
         settled: Some(SETTLED),
-        samples: vec![take(0.0, levels[0]), take(overtone, levels[1])],
+        samples: vec![
+            take(period, shift, 0.0, levels[0]),
+            take(period, shift, overtone, levels[1]),
+        ],
         gaps: [6.0].into(),
         coherence: [0.5].into(),
     };
@@ -76,9 +93,7 @@ fn set(overtone: f32) -> Arc<SoundSet> {
                 velocity_centre: CENTRES[i],
             })
             .collect(),
-        roots: [(ROOTS[0], LEVELS[0]), (ROOTS[1], LEVELS[1])]
-            .map(root)
-            .into(),
+        roots: roots.into_iter().map(root).collect(),
         noises: None,
         files_decoded: 4,
         bytes: 0,
@@ -89,7 +104,7 @@ fn engine(overtone: f32) -> Engine {
     Engine::new(set(overtone), f64::from(RATE))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Ev {
     On(u8, f64),
     Off(u8),
@@ -134,6 +149,18 @@ fn render(overtone: f32, events: &[(usize, Ev)], frames: usize) -> Vec<f32> {
 
 fn db(x: &[f32]) -> f64 {
     10.0 * (x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / x.len() as f64).log10()
+}
+
+/// No sample steps away from the one before by more than 30 % of the peak around it.
+fn assert_no_steps(x: &[f32], what: &str) {
+    for i in 1..x.len() {
+        let near = &x[i.saturating_sub(250)..(i + 250).min(x.len())];
+        let peak = near.iter().fold(1e-4f32, |p, v| p.max(v.abs()));
+        assert!(
+            (x[i] - x[i - 1]).abs() < 0.3 * peak,
+            "{what}: a step at {i}"
+        );
+    }
 }
 
 /// The magnitude of `x` at `k` times the tone's frequency.
@@ -282,14 +309,7 @@ fn nothing_clicks_at_a_start_a_join_a_lap_a_breath_jump_or_a_release() {
     ];
     for (n, (events, frames, level_limit)) in rows.into_iter().enumerate() {
         let x = render(0.0, events, frames);
-        for i in 1..x.len() {
-            let near = &x[i.saturating_sub(250)..(i + 250).min(x.len())];
-            let peak = near.iter().fold(1e-4f32, |p, v| p.max(v.abs()));
-            assert!(
-                (x[i] - x[i - 1]).abs() < 0.3 * peak,
-                "row {n}: a step at {i}"
-            );
-        }
+        assert_no_steps(&x, &format!("row {n}"));
         for i in
             (level_limit.map_or(usize::MAX, |l| l.0)..x.len().saturating_sub(1_000)).step_by(96)
         {
@@ -505,23 +525,220 @@ fn the_drift_stays_in_its_reach_is_smooth_and_differs_by_strike() {
 }
 
 #[test]
-fn rendering_and_events_allocate_nothing() {
-    let mut e = engine(0.5);
-    let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
-    let before = (thread_alloc_count(), thread_free_count());
-    for block in 0..200 {
-        if block % 10 == 0 {
-            for key in 48..66 {
-                e.note_on(key, 100.0, 3);
-                e.express(key, Kind::Pan, 0.3, 4);
+fn rendering_and_events_allocate_nothing_in_chords_and_in_solo() {
+    for solo in [false, true] {
+        let mut e = engine(0.5);
+        e.set_solo(solo);
+        e.set_vibrato(1.0, 5.0);
+        let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
+        let before = (thread_alloc_count(), thread_free_count());
+        for block in 0..200 {
+            if block % 10 == 0 {
+                for key in 48..66 {
+                    e.note_on(key, 100.0, 3);
+                    e.express(key, Kind::Pan, 0.3, 4);
+                    e.note_off(key - 1, 8);
+                }
+                e.set_breath(f64::from(block) / 200.0, 5);
+                e.set_bend(1.0, 6);
             }
-            e.set_breath(f64::from(block) / 200.0, 5);
-            e.set_bend(1.0, 6);
+            if block == 150 {
+                e.all_off(10);
+            }
+            e.render(&mut l, &mut r);
         }
-        if block == 150 {
-            e.all_off(10);
-        }
-        e.render(&mut l, &mut r);
+        assert_eq!(
+            (thread_alloc_count(), thread_free_count()),
+            before,
+            "solo {solo}"
+        );
     }
-    assert_eq!((thread_alloc_count(), thread_free_count()), before);
+}
+
+/// Three roots an octave apart whose tones are the pitch their keys say (500 Hz at 48), the
+/// middle one a third of a period out of step, at equal levels, in Solo.
+fn pitched() -> Engine {
+    let levels = [-24.0, -12.0];
+    let roots = [
+        (48, 96, 0, levels),
+        (60, 48, 16, levels),
+        (72, 24, 0, levels),
+    ];
+    let mut e = Engine::new(set_of(0.3, roots), f64::from(RATE));
+    e.set_solo(true);
+    e.set_glide_secs(0.06);
+    e
+}
+
+/// How far the level falls under the lower of the steady levels before and after frame `at`,
+/// in 10 ms windows from just before it to 100 ms after.
+fn dip(x: &[f32], at: usize) -> f64 {
+    let steady = db(&x[at - 4_800..at - 480]).min(db(&x[at + 9_600..at + 14_400]));
+    let lowest = (at - 480..at + 4_800)
+        .step_by(48)
+        .map(|i| db(&x[i..i + WINDOW]))
+        .fold(f64::MAX, f64::min);
+    steady - lowest
+}
+
+fn pitched_left(events: &[(usize, Ev)], frames: usize) -> Vec<f32> {
+    play(&mut pitched(), events, frames, &[256])[0].clone()
+}
+
+/// Rising zero crossings in `x[from..to]`.
+fn crossings(x: &[f32], from: usize, to: usize) -> f64 {
+    x[from..to]
+        .windows(2)
+        .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+        .count() as f64
+}
+
+#[test]
+fn a_plain_slur_dips_at_most_2_5_db_and_never_clicks() {
+    use Ev::On;
+    // (from, to, glide): a semitone, two, a fifth and an octave, up and down, with and without
+    // a glide.
+    for (from, to, glide) in [
+        (48, 49, 0.06),
+        (48, 50, 0.06),
+        (48, 55, 0.06),
+        (48, 60, 0.06),
+        (60, 59, 0.06),
+        (60, 48, 0.06),
+        (48, 50, 0.0),
+        (48, 60, 0.0),
+    ] {
+        let mut e = pitched();
+        e.set_glide_secs(glide);
+        let events = [(0, On(from, 100.0)), (30_000, On(to, 100.0))];
+        let x = play(&mut e, &events, 46_000, &[256])[0].clone();
+        let dip = dip(&x, 30_000);
+        assert!(dip < 2.5, "{from} -> {to} glide {glide}: {dip} dB");
+        assert_no_steps(&x[28_000..], &format!("{from} -> {to} glide {glide}"));
+    }
+}
+
+#[test]
+fn touching_notes_do_not_overlap_but_a_short_overlap_slurs() {
+    use Ev::{Off, On};
+    let (a, b) = (On(48, 100.0), On(50, 100.0));
+    // Touching, whichever order the host lists the two events in, is a new note with its attack.
+    // A 1/64 note (31 ms at 120 BPM) of overlap is a slur: no dip, and the old note's off then
+    // changes nothing.
+    for (events, slurs) in [
+        (vec![(0, a), (30_000, Off(48)), (30_000, b)], false),
+        (vec![(0, a), (30_000, b), (30_000, Off(48))], false),
+        (vec![(0, a), (30_000, b), (31_500, Off(48))], true),
+    ] {
+        let x = pitched_left(&events, 46_000);
+        let dip = dip(&x, 30_000);
+        assert_eq!(dip < 2.5, slurs, "{events:?}: {dip} dB");
+    }
+}
+
+#[test]
+fn a_drawn_chord_sounds_its_highest_key_and_the_line_returns_down_the_held_keys() {
+    use Ev::{Off, On};
+    let chord = [(0, On(55, 100.0)), (0, On(48, 100.0)), (0, On(52, 100.0))];
+    let lone = pitched_left(&[(0, On(55, 100.0))], 20_000);
+    assert!(pitched_left(&chord, 20_000) == lone, "the highest alone");
+    // Letting go of it returns to the next highest key, 52, not to 48.
+    let x = pitched_left(&[chord.to_vec(), vec![(20_000, Off(55))]].concat(), 46_000);
+    let just_52 = pitched_left(&[(0, On(52, 100.0))], 46_000);
+    let ratio = crossings(&x, 28_000, 46_000) / crossings(&just_52, 28_000, 46_000);
+    assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
+}
+
+#[test]
+fn a_short_note_inside_a_long_one_slurs_in_and_back_to_the_long_one() {
+    use Ev::{Off, On};
+    let events = [
+        (0, On(48, 100.0)),
+        (20_000, On(52, 100.0)),
+        (26_000, Off(52)),
+    ];
+    let x = pitched_left(&events, 46_000);
+    let long = pitched_left(&events[..1], 46_000);
+    assert!(dip(&x, 26_000) < 2.5);
+    let ratio = crossings(&x, 28_000, 46_000) / crossings(&long, 28_000, 46_000);
+    assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
+    // In between it was the short note's pitch.
+    let between = crossings(&x, 22_000, 25_800) / crossings(&long, 22_000, 25_800);
+    assert!((between - 2f64.powf(4.0 / 12.0)).abs() < 0.04, "{between}");
+}
+
+#[test]
+fn each_held_key_keeps_its_own_expressions_for_the_return() {
+    use Ev::{Express, Off, On};
+    // 48 is panned hard left while 52 slurs over it; 52 itself stays in the middle.
+    let events = [
+        (0, On(48, 100.0)),
+        (100, Express(48, Kind::Pan, 0.0)),
+        (20_000, On(52, 100.0)),
+        (26_000, Off(52)),
+    ];
+    let [l, r] = play(&mut pitched(), &events, 46_000, &[256]);
+    let side = |from: usize, to: usize| db(&l[from..to]) - db(&r[from..to]);
+    assert!(side(12_000, 18_000) > 20.0 && side(34_000, 44_000) > 20.0);
+    assert!(side(24_000, 25_800).abs() < 1.0, "{}", side(24_000, 25_800));
+}
+
+#[test]
+fn the_vibrato_enters_late_seeded_by_the_strike_and_a_slur_counts_as_one() {
+    use Ev::{Breath, On};
+    let wave = |events: &[(usize, Ev)], depth: f64| {
+        let mut e = pitched();
+        e.set_vibrato(depth, 5.0);
+        play(&mut e, events, 100_000, &[256])[0].clone()
+    };
+    // The level's swing over a stretch, in dB.
+    let swing = |x: &[f32]| {
+        let levels: Vec<f64> = x.chunks(480).map(db).collect();
+        levels.iter().fold(f64::MIN, |m, &v| m.max(v))
+            - levels.iter().fold(f64::MAX, |m, &v| m.min(v))
+    };
+    let events = [(0, Breath(1.0)), (0, On(48, 100.0))];
+    let vibrato = wave(&events, 1.0);
+    assert!(swing(&vibrato[40_000..60_000]) > 1.5, "full by 0.8 s");
+    assert!(
+        swing(&vibrato[2_000..9_000]) < 0.7,
+        "none in the first 0.2 s"
+    );
+    assert!(
+        swing(&wave(&events, 0.0)[40_000..60_000]) < 0.7,
+        "knob at 0"
+    );
+    // A second strike of the key, and a slur to it, start from other phases.
+    let again = [events[0], events[1], (50_000, On(48, 100.0))];
+    let second = wave(&again, 1.0);
+    assert!(second[80_000..90_000] != vibrato[30_000..40_000]);
+    let slurred = wave(&[events[0], events[1], (50_000, On(50, 100.0))], 1.0);
+    assert!(slurred[80_000..90_000] != wave(&[events[0], (0, On(50, 100.0))], 1.0)[30_000..40_000]);
+}
+
+/// A script of slurs and returns, with vibrato, that every block cut must render alike.
+#[test]
+fn slurs_and_vibrato_render_the_same_bits_however_the_block_is_cut() {
+    use Ev::{AllOff, Express, Off, On};
+    let script = [
+        (100, On(48, 90.0)),
+        (6_000, On(55, 70.0)),
+        (9_000, Express(55, Kind::Pan, 0.2)),
+        (9_500, On(52, 80.0)),
+        (12_000, Off(52)),
+        (15_000, On(60, 100.0)),
+        (15_000, Off(55)),
+        (16_000, Off(60)),
+        (30_000, AllOff),
+    ];
+    let run = |cuts: &[usize]| {
+        let mut e = pitched();
+        e.set_vibrato(1.0, 6.0);
+        play(&mut e, &script, 40_000, cuts)
+    };
+    let whole = run(&[40_000]);
+    assert!(whole[0].iter().any(|&v| v != 0.0));
+    for cuts in [&[1][..], &[32], &[31], &[7, 64, 33, 250, 31]] {
+        assert!(run(cuts) == whole, "{cuts:?}");
+    }
 }

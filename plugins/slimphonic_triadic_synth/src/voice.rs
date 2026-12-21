@@ -271,55 +271,6 @@ impl Voice {
     }
 }
 
-/// The keys held in Mono and Legato, oldest first; each key at most once,
-/// so 128 entries always hold them (no allocation).
-#[derive(Clone, Copy)]
-pub(crate) struct NoteStack {
-    keys: [u8; 128],
-    len: usize,
-}
-
-impl Default for NoteStack {
-    fn default() -> Self {
-        Self {
-            keys: [0; 128],
-            len: 0,
-        }
-    }
-}
-
-impl NoteStack {
-    /// `key` as the newest held key.
-    pub(crate) fn push(&mut self, key: u8) {
-        self.remove(key);
-        if self.len < self.keys.len() {
-            self.keys[self.len] = key;
-            self.len += 1;
-        }
-    }
-
-    /// Forgets `key`, if held.
-    pub(crate) fn remove(&mut self, key: u8) {
-        if let Some(i) = self.keys[..self.len].iter().position(|&k| k == key) {
-            self.keys.copy_within(i + 1..self.len, i);
-            self.len -= 1;
-        }
-    }
-
-    /// The newest key still held.
-    pub(crate) fn top(&self) -> Option<u8> {
-        self.len.checked_sub(1).map(|i| self.keys[i])
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.len = 0;
-    }
-}
-
 impl AudioState {
     /// A steal's fade-out in frames, at least one.
     pub(crate) fn steal_frames(&self) -> u32 {

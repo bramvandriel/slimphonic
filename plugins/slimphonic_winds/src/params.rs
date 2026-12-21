@@ -1,6 +1,7 @@
-//! The Slim Wind Instruments' parameters: ids, the one spec table every `params_*` function and
-//! the initial values read, and the text a value shows. Ids are dense, in this order, and a saved
-//! project stores them by id. The order and the list may still change until the panel (stage S3).
+//! The Slim Wind Instruments' parameters: ids, the one spec table every `params_*` function and the initial
+//! values read, and the text a value shows. Ids are dense, in this order, and a saved project
+//! stores them by id. The order and the list may still change until the panel (stage S3); new
+//! ones append.
 
 use clap_plugin_support::ParamSpec;
 
@@ -9,7 +10,15 @@ pub(crate) const PARAM_INSTRUMENT: usize = 0;
 pub(crate) const PARAM_BREATH: usize = 1;
 pub(crate) const PARAM_LEVEL: usize = 2;
 pub(crate) const PARAM_TUNE: usize = 3;
-pub(crate) const PARAM_COUNT: usize = 4;
+/// Solo (overlapping keys slur) or Chords (every key on its own): an index into `PLAY_NAMES`.
+pub(crate) const PARAM_PLAY: usize = 4;
+/// How long a slur's pitch takes to reach the new note, in ms.
+pub(crate) const PARAM_GLIDE: usize = 5;
+pub(crate) const PARAM_VIBRATO: usize = 6;
+pub(crate) const PARAM_VIBRATO_RATE: usize = 7;
+pub(crate) const PARAM_COUNT: usize = 8;
+
+pub(crate) const PLAY_NAMES: [&str; 2] = ["Solo", "Chords"];
 
 /// The instruments, in the order of the engines and of the sets' folders.
 pub(crate) const INSTRUMENT_NAMES: [&str; INSTRUMENT_COUNT] = ["Trumpet", "Tenor sax"];
@@ -20,6 +29,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Breath", 0.0, 1.0, 0.0),
     ParamSpec::new("Level", -24.0, 6.0, 0.0),
     ParamSpec::new("Tune", -50.0, 50.0, 0.0),
+    ParamSpec::choice("Play", &PLAY_NAMES, 0),
+    ParamSpec::new("Glide", 0.0, 500.0, 60.0),
+    ParamSpec::new("Vibrato", 0.0, 1.0, 0.0),
+    ParamSpec::new("Vibrato rate", 3.0, 8.0, 5.5),
 ];
 
 /// The instrument an Instrument value picks (a NaN is the trumpet, an out-of-range value the
@@ -43,6 +56,8 @@ pub(crate) fn value_text(id: usize, value: f64) -> String {
     match id {
         PARAM_LEVEL => format!("{value:.1} dB"),
         PARAM_TUNE => format!("{value:.0} ct"),
+        PARAM_GLIDE => format!("{value:.0} ms"),
+        PARAM_VIBRATO_RATE => format!("{value:.1} Hz"),
         _ => PARAM_SPECS[id].text(value),
     }
 }

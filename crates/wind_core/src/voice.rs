@@ -5,7 +5,7 @@
 //! smooth change of every overtone) by the dynamic. The slow quantities (weights, tilt, pitch)
 //! are worked out on the 32-frame grid and interpolated between its lines.
 
-use crate::life::Drift;
+use crate::life::{Drift, Vibrato};
 use decibel::db_to_gain_f64;
 use note_expression::{Kind, NoteExpressions, Tilt};
 use piano_core::grid::GRID;
@@ -18,6 +18,18 @@ const DYNAMIC_SECS: f64 = 0.02;
 const JOIN_SECS: f64 = 0.1;
 /// A released note falls over this long; a stolen or struck-again one over `resampling`'s steal fade.
 pub(crate) const FALL_SECS: f64 = 0.08;
+/// A slur cross-fades the two notes over this long.
+const SLUR_SECS: f64 = 0.04;
+pub const MAX_GLIDE_SECS: f64 = 0.5;
+/// What the vibrato reaches at full depth and full breath: cents, dB and tilt gain.
+const VIBRATO_CENTS: f64 = 25.0;
+const VIBRATO_DB: f64 = 1.0;
+const VIBRATO_TILT: f64 = 0.15;
+/// A slur's phase search: the stretch compared (`PTS` points `PTS_STRIDE` frames apart) and the
+/// longest period looked through, in output frames.
+const PTS: usize = 96;
+const PTS_STRIDE: f64 = 3.0;
+const MAX_PERIOD: f64 = 960.0;
 
 /// What the set and the sample rate fix for every voice.
 pub(crate) struct Law {
@@ -32,6 +44,32 @@ pub(crate) struct Law {
     rate: f64,
     neutral: NoteExpressions,
     tilt: Tilt,
+    /// A slur's cross-fade, per frame.
+    pub(crate) slur_step: f32,
+    /// The glide of a slur in grid cells (0: the pitch moves at once).
+    pub(crate) glide_cells: u32,
+    /// The vibrato knob (0..1) and its rate in Hz.
+    pub(crate) vibrato: f64,
+    pub(crate) vibrato_hz: f64,
+}
+
+/// What a key keeps of its own while held, so a return to it loses nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct Own {
+    pub velocity: f32,
+    pressure: f32,
+    expressions: NoteExpressions,
+}
+
+impl Own {
+    /// A note's own pressure is its breath; the rest are the shared expressions.
+    pub(crate) fn express(&mut self, kind: Kind, value: f64) {
+        match kind {
+            Kind::Pressure if value.is_finite() => self.pressure = value.clamp(0.0, 1.0) as f32,
+            Kind::Pressure => {}
+            _ => self.expressions.set(kind, value),
+        }
+    }
 }
 
 /// What a root's two takes sound like as played: the rms of the loop times the make-up gain.
@@ -86,8 +124,31 @@ impl Law {
             rate,
             neutral: NoteExpressions::new(rate as f32),
             tilt: Tilt::new(rate as f32),
+            slur_step: (1.0 / (SLUR_SECS * rate)) as f32,
+            glide_cells: 0,
+            vibrato: 0.0,
+            vibrato_hz: 5.5,
         }
     }
+
+    pub(crate) fn set_glide_secs(&mut self, secs: f64) {
+        self.glide_cells =
+            (secs.clamp(0.0, MAX_GLIDE_SECS) * self.rate / GRID as f64).round() as u32;
+    }
+
+    /// A fresh note's own state at `velocity`.
+    pub(crate) fn own(&self, velocity: f32) -> Own {
+        Own {
+            velocity,
+            pressure: 0.0,
+            expressions: self.neutral,
+        }
+    }
+}
+
+fn read_at<S: PlaybackSource>(src: &S, pos: f64) -> f32 {
+    let floor = pos.floor();
+    cubic_interpolate_at(src, floor as i64, (pos - floor) as f32, None)
 }
 
 /// The strike sets the note, breath pushes it up from there; both 0..1.
@@ -114,8 +175,27 @@ pub(crate) struct Start {
     /// File frames per output frame at the recorded pitch.
     pub step: f64,
     pub strikes: u32,
-    pub velocity: f32,
+    pub own: Own,
     pub now: u64,
+    pub slur: Option<Slur>,
+}
+
+/// How a slurred note enters: in its steady part (both takes joined, in phase), rising over the
+/// slur's cross-fade, on the pitch the line has reached and gliding on with it.
+#[derive(Clone, Copy)]
+pub(crate) struct Slur {
+    /// The loop position that sounds in phase with the note it replaces.
+    pub pos: f64,
+    pub slide: Slide,
+}
+
+/// A pitch offset in semitones that moves by `rate` per grid cell for `cells` cells: one line
+/// shared by the note that goes and the note that comes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Slide {
+    pub semitones: f64,
+    pub rate: f64,
+    pub cells: u32,
 }
 
 #[derive(Clone)]
@@ -133,17 +213,21 @@ pub(crate) struct Voice {
     step: f64,
     born: u64,
     strike: f32,
-    pressure: f32,
+    own: Own,
     dynamic: f32,
     /// How far the second take has come in, 0..1; above 0 once the settling frame has passed.
     join: f32,
     from: Cell,
     to: Cell,
     drift: Drift,
-    expressions: NoteExpressions,
+    vibrato: Vibrato,
     tilt: Tilt,
     fade: f32,
     fade_step: f32,
+    /// A slurred note rises from 0 to 1 over the cross-fade.
+    rise: f32,
+    rise_step: f32,
+    slide: Slide,
 }
 
 impl Voice {
@@ -160,21 +244,28 @@ impl Voice {
             step: 0.0,
             born: 0,
             strike: 0.0,
-            pressure: 0.0,
+            own: Own {
+                velocity: 0.0,
+                pressure: 0.0,
+                expressions: NoteExpressions::default(),
+            },
             dynamic: 0.0,
             join: 0.0,
             from: Cell::default(),
             to: Cell::default(),
             drift: Drift::new(0, 0),
-            expressions: NoteExpressions::default(),
+            vibrato: Vibrato::new(0, 0),
             tilt: Tilt::new(48_000.0),
             fade: 1.0,
             fade_step: 0.0,
+            rise: 1.0,
+            rise_step: 0.0,
+            slide: Slide::default(),
         }
     }
 
     pub(crate) fn start(&mut self, s: Start, set: &SoundSet, law: &Law, breath: f32, bend: f64) {
-        let strike = s.velocity / 127.0;
+        let strike = s.own.velocity / 127.0;
         let dynamic = dynamic(strike, breath);
         let x = position(&law.centres, f64::from(dynamic) * 127.0, 0.0);
         // The take that supplies at least half the amplitude of the mix plays the attack.
@@ -186,16 +277,26 @@ impl Voice {
             age: s.age,
             root: s.root,
             take: usize::from(share[1] * amp[1] >= share[0] * amp[0]),
-            pos: f64::from(set.pre_roll_frames),
+            pos: s.slur.map_or(f64::from(set.pre_roll_frames), |s| s.pos),
             step: s.step,
             born: s.now,
             strike,
             dynamic,
+            join: f32::from(s.slur.is_some()),
+            rise: if s.slur.is_some() { 0.0 } else { 1.0 },
+            rise_step: law.slur_step,
+            slide: s.slur.map_or_else(Slide::default, |s| s.slide),
             drift: Drift::new(s.key, s.strikes),
-            expressions: law.neutral,
+            vibrato: Vibrato::new(s.key, s.strikes),
+            own: s.own,
             tilt: law.tilt,
             ..Self::idle()
         };
+        if self.slide.cells > 0 {
+            // The aim below is not a step of the line the old note is on.
+            self.slide.cells += 1;
+            self.slide.semitones -= self.slide.rate;
+        }
         self.aim(set, law, breath, bend, s.now);
         self.from = self.to;
     }
@@ -228,20 +329,37 @@ impl Voice {
         self.stolen = true;
     }
 
-    /// A note's own pressure is its breath; the rest are the shared expressions.
     pub(crate) fn express(&mut self, kind: Kind, value: f64) {
-        match kind {
-            Kind::Pressure if value.is_finite() => self.pressure = value.clamp(0.0, 1.0) as f32,
-            Kind::Pressure => {}
-            _ => self.expressions.set(kind, value),
-        }
+        self.own.express(kind, value);
+    }
+
+    /// Where the pitch line is, in key semitones from this note's own key.
+    pub(crate) fn slide(&self) -> f64 {
+        self.slide.semitones
+    }
+
+    /// The line the note follows from now on.
+    pub(crate) fn set_slide(&mut self, slide: Slide) {
+        // A jump takes effect now, not at the next grid line.
+        let jump = ((slide.semitones - self.slide.semitones) / 12.0).exp2();
+        self.from.ratio *= jump;
+        self.to.ratio *= jump;
+        self.slide = slide;
     }
 
     /// The grid line at frame `now`: the dynamic moves one cell towards its target and the
     /// weights, tilt and pitch are worked out for the cell that starts here.
     pub(crate) fn aim(&mut self, set: &SoundSet, law: &Law, breath: f32, bend: f64, now: u64) {
-        let target = dynamic(self.strike, breath.max(self.pressure));
+        let breath = breath.max(self.own.pressure);
+        let target = dynamic(self.strike, breath);
         self.dynamic += (target - self.dynamic) * law.smooth;
+        if self.slide.cells > 0 {
+            self.slide.cells -= 1;
+            self.slide.semitones += self.slide.rate;
+        }
+        // Deeper with more breath, and gone until about 0.4 s in.
+        let vib = law.vibrato * (0.5 + 0.5 * f64::from(breath));
+        let vib = vib * self.vibrato.step(now - self.born, law.vibrato_hz, law.rate);
         let root = &set.roots[self.root];
         if self.join > 0.0 || self.pos >= root.settled.unwrap_or(0) as f64 {
             self.join = (self.join + law.join_step).min(1.0);
@@ -252,6 +370,7 @@ impl Voice {
         let alone = a / law.levels[self.root].amp[self.take]
             * f64::from(root.samples[self.take].level_keep(tilt_db));
         let (cents, db) = self.drift.at(now - self.born, law.rate);
+        let (cents, db) = (cents + VIBRATO_CENTS * vib, db + VIBRATO_DB * vib);
         let (j, drift_gain) = (f64::from(self.join), db_to_gain_f64(db));
         let w = std::array::from_fn(|i| {
             let own = if i == self.take { alone } else { 0.0 };
@@ -261,8 +380,8 @@ impl Voice {
         self.from = self.to;
         self.to = Cell {
             w,
-            tilt: ((1.0 - j) * (db_to_gain_f64(tilt_db) - 1.0)) as f32,
-            ratio: bend * (cents / 1200.0).exp2(),
+            tilt: ((1.0 - j) * (db_to_gain_f64(tilt_db) - 1.0) + VIBRATO_TILT * vib) as f32,
+            ratio: bend * (cents / 1200.0).exp2() * (self.slide.semitones / 12.0).exp2(),
         };
         self.amp = w[0] + w[1];
     }
@@ -281,8 +400,8 @@ impl Voice {
             .map(|l| (l.start as f64, l.end as f64));
         let len = src[0][0].len() as i64;
         let used = [0, 1].map(|t| self.from.w[t] != 0.0 || self.to.w[t] != 0.0);
-        let tune = f64::from(self.expressions.tune_ratio());
-        self.expressions.begin_playing();
+        let tune = f64::from(self.own.expressions.tune_ratio());
+        self.own.expressions.begin_playing();
         for i in 0..left.len() {
             if self.fade_step != 0.0 {
                 self.fade -= self.fade_step;
@@ -290,6 +409,9 @@ impl Voice {
                     self.active = false;
                     return;
                 }
+            }
+            if self.rise < 1.0 {
+                self.rise = (self.rise + self.rise_step).min(1.0);
             }
             let floor = self.pos.floor() as i64;
             if floor > len {
@@ -311,11 +433,11 @@ impl Voice {
                 l += w * a;
                 r += w * b;
             }
-            let bright = if self.expressions.brightness_is_neutral() {
+            let bright = if self.own.expressions.brightness_is_neutral() {
                 1.0
             } else {
-                self.expressions.next_brightness();
-                self.expressions.tilt_gain()
+                self.own.expressions.next_brightness();
+                self.own.expressions.tilt_gain()
             };
             let gain = (1.0 + lerp(self.from.tilt, self.to.tilt)) * bright;
             if gain != 1.0 {
@@ -323,13 +445,14 @@ impl Voice {
             } else {
                 self.tilt.reset();
             }
-            let (gl, gr) = if self.expressions.gains_are_unity() {
+            let (gl, gr) = if self.own.expressions.gains_are_unity() {
                 (1.0, 1.0)
             } else {
-                self.expressions.next_gains()
+                self.own.expressions.next_gains()
             };
-            left[i] += l * gl * self.fade;
-            right[i] += r * gr * self.fade;
+            let level = self.fade * self.rise;
+            left[i] += l * gl * level;
+            right[i] += r * gr * level;
             let ratio = self.from.ratio + (self.to.ratio - self.from.ratio) * f64::from(k);
             self.pos += self.step * tune * ratio;
             // Kept inside the loop, one frame past its end: the cubic's four taps then read the
@@ -338,5 +461,40 @@ impl Voice {
                 self.pos -= end - start;
             }
         }
+    }
+
+    /// File frames per output frame this note plays at now, on the line it follows.
+    pub(crate) fn rate(&self) -> f64 {
+        self.step * (self.slide.semitones / 12.0).exp2()
+    }
+
+    /// Where in `root`'s loop a note that plays `rate` file frames per output frame sounds in
+    /// phase with this one as it plays on: the stretch this note is about to play against the
+    /// stretch each position of one period would play (both at the same pitch), the best
+    /// normalised correlation, coarse then fine.
+    pub(crate) fn phase_match(&self, set: &SoundSet, root: usize, rate: f64) -> f64 {
+        let old = set.roots[self.root].samples[self.take].source(0);
+        let reference: [f32; PTS] =
+            std::array::from_fn(|j| read_at(&old, self.pos + j as f64 * PTS_STRIDE * self.rate()));
+        let take = &set.roots[root].samples[0];
+        let new = take.source(0);
+        let start = take.loop_points.map_or(0.0, |l| l.start as f64);
+        let score = |k: f64| {
+            let (mut dot, mut energy) = (0.0f32, 1e-9f32);
+            for (j, r) in reference.iter().enumerate() {
+                let v = read_at(&new, start + (k + j as f64 * PTS_STRIDE) * rate);
+                dot += r * v;
+                energy += v * v;
+            }
+            dot / energy.sqrt()
+        };
+        let best = |ks: &mut dyn Iterator<Item = f64>| {
+            ks.map(|k| (k, score(k)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(0.0, |(k, _)| k)
+        };
+        let coarse = best(&mut (0..(MAX_PERIOD / 4.0) as usize).map(|i| i as f64 * 4.0));
+        let fine = best(&mut (-3..=3).map(|d| (coarse + f64::from(d)).max(0.0)));
+        start + fine * rate
     }
 }

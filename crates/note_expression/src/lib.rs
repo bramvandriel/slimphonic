@@ -8,11 +8,13 @@
 //! only; per frame there are ramps (linear, and geometric ones for the tilt's gain and the
 //! cutoff factor, one multiply each) that count frames, so the result does not depend on how a host cuts blocks.
 
+mod stack;
 mod tilt;
 
 use decibel::db_to_gain;
 use smoothing::LinearRamp;
 
+pub use stack::NoteStack;
 pub use tilt::{Tilt, TILT_CORNER_HZ};
 
 /// The four expressions an instrument can answer.

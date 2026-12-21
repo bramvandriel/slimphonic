@@ -1,6 +1,7 @@
-//! `#[ignore]`d benchmark of the engine on a real set: 16 notes restruck in one block, and 16
-//! held with the breath moving. Beside `piano_core`'s `bench_piano_engine` (same block size and
-//! rate). `SLIMPHONIC_WIND_SETS=<folder holding trumpet/ and tenor_sax/>` (default
+//! `#[ignore]`d benchmark of the engine on a real set: 16 notes restruck in one block, 16
+//! held with the breath moving, and a Solo line slurring every cycle with vibrato. Beside
+//! `piano_core`'s `bench_piano_engine` (same block size and rate).
+//! `SLIMPHONIC_WIND_SETS=<folder holding trumpet/ and tenor_sax/>` (default
 //! `~/.cache/slimphonic/winds-out`):
 //! `cargo test --release bench_wind_engine -- --ignored --nocapture`
 //! Note `powerprofilesctl get` with the numbers.
@@ -26,17 +27,35 @@ fn sets_dir() -> PathBuf {
     )
 }
 
-fn row(name: &str, set: &Arc<SoundSet>, restruck: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Play {
+    Restruck,
+    Held,
+    /// Solo with vibrato: one slur every cycle, on a key a whole tone up.
+    Slurs,
+}
+
+fn row(name: &str, set: &Arc<SoundSet>, play: Play) {
     let mut e = Engine::new(set.clone(), RATE);
     let lowest = set.roots.iter().map(|r| r.midi).min().unwrap_or(0);
     let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
     let mut times = Vec::new();
+    if play == Play::Slurs {
+        e.set_solo(true);
+        e.set_vibrato(1.0, 5.5);
+        e.set_glide_secs(0.06);
+    }
     for block in 0..CYCLE * 100 {
         let start = Instant::now();
-        if restruck && block % CYCLE == 0 {
-            (0..16).for_each(|k| e.note_on(lowest + 2 * k, 100.0, 0));
-        } else if !restruck && block == 0 {
-            (0..16).for_each(|k| e.note_on(lowest + 2 * k, 100.0, 0));
+        match play {
+            Play::Restruck if block % CYCLE == 0 => {
+                (0..16).for_each(|k| e.note_on(lowest + 2 * k, 100.0, 0))
+            }
+            Play::Held if block == 0 => (0..16).for_each(|k| e.note_on(lowest + 2 * k, 100.0, 0)),
+            Play::Slurs if block % CYCLE == 0 => {
+                e.note_on(lowest + 2 * ((block / CYCLE) % 8) as u8, 100.0, 0)
+            }
+            _ => {}
         }
         e.set_breath(0.5 + 0.5 * (block as f64 * 0.01).sin(), 0);
         e.render(&mut l, &mut r);
@@ -60,7 +79,8 @@ fn row(name: &str, set: &Arc<SoundSet>, restruck: bool) {
 fn bench_wind_engine() {
     for name in ["trumpet", "tenor_sax"] {
         let set = Arc::new(SoundSet::load(&sets_dir().join(name)).expect("the real set loads"));
-        row(&format!("{name} 16 restruck"), &set, true);
-        row(&format!("{name} 16 held, breath moving"), &set, false);
+        row(&format!("{name} 16 restruck"), &set, Play::Restruck);
+        row(&format!("{name} 16 held, breath moving"), &set, Play::Held);
+        row(&format!("{name} Solo slurs, vibrato"), &set, Play::Slurs);
     }
 }

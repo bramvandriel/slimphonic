@@ -1,15 +1,20 @@
-//! The wind engine: notes in, stereo out. Every key plays on its own (up to `MAX_NOTES`; the next
-//! note takes the quietest, a key struck again fades its older note); a key outside the set's
-//! range is silent and never held. Every array is sized in `new`; nothing after allocates or
-//! locks.
+//! The wind engine: notes in, stereo out. Chords: every key plays on its own (up to `MAX_NOTES`;
+//! the next note takes the quietest, a key struck again fades its older note). Solo: one line;
+//! a key struck while another is held slurs (no attack: the new note enters in its steady part,
+//! in phase, over 40 ms, on one gliding pitch), and letting go of the sounding key slurs back to
+//! the newest key still held, which kept its own velocity and expressions. A key outside the
+//! set's range is silent and never held. Every array is sized in `new`; nothing after
+//! allocates or locks.
 //!
 //! Calling rules: `frame` is an offset into the next `render` block, and events must come in
 //! order of frame, across all kinds; a later call with an earlier frame is applied at the later
 //! one. Events wait in a queue and are applied on their absolute frame, the block cut there, so
-//! a render cut anywhere gives the same bits.
+//! a render cut anywhere gives the same bits. Of the events due on one frame the note-offs go
+//! first (a note ending where another starts does not overlap it), and in Solo only the highest
+//! note-on sounds, the others being held keys the line returns to.
 
-use crate::voice::{Law, Start, Voice};
-use note_expression::Kind;
+use crate::voice::{Law, Own, Slide, Slur, Start, Voice};
+use note_expression::{Kind, NoteStack};
 use piano_core::frame_queue::{FrameQueue, Overflow};
 use piano_core::grid::{self, GRID};
 use piano_core::keymap::{self, KeyPlan};
@@ -42,6 +47,8 @@ enum Event {
     },
     Bend(f64),
     Breath(f32),
+    /// An event already applied out of order.
+    Nop,
 }
 
 pub struct Engine {
@@ -53,6 +60,13 @@ pub struct Engine {
     /// Room for the notes and as many again that are fading out.
     voices: Box<[Voice]>,
     events: FrameQueue<Event, EVENTS>,
+    /// The events due on the frame being applied, in the order they apply.
+    batch: Vec<Event>,
+    solo: bool,
+    /// The keys held, in range, oldest first.
+    stack: NoteStack,
+    /// What each held key keeps of its own: velocity, pressure, expressions.
+    held: Box<[Own]>,
     strikes: [u32; 128],
     next_age: u64,
     clock: u64,
@@ -69,12 +83,17 @@ impl Engine {
     pub fn new(set: Arc<SoundSet>, sample_rate: f64) -> Self {
         assert_eq!(set.layers.len(), 2, "a wind set holds two takes");
         let midis = set.roots.iter().map(|r| r.midi);
+        let law = Law::new(&set, sample_rate);
         Self {
             plan: keymap::plan(&set, sample_rate),
             range: (midis.clone().min().unwrap_or(0), midis.max().unwrap_or(0)),
-            law: Law::new(&set, sample_rate),
+            held: vec![law.own(0.0); 128].into_boxed_slice(),
+            law,
             voices: vec![Voice::idle(); 2 * MAX_NOTES].into_boxed_slice(),
             events: FrameQueue::new(Overflow::Drop),
+            batch: Vec::with_capacity(EVENTS),
+            solo: false,
+            stack: NoteStack::default(),
             strikes: [0; 128],
             next_age: 0,
             clock: 0,
@@ -142,6 +161,27 @@ impl Engine {
         }
     }
 
+    /// Solo (one line, overlapping keys slur) or Chords (every key on its own); from the next
+    /// note on.
+    pub fn set_solo(&mut self, solo: bool) {
+        self.solo = solo;
+    }
+
+    /// How long a slur's pitch takes to move to the new note, in seconds (0: at once); for the
+    /// slurs that start from now on.
+    pub fn set_glide_secs(&mut self, secs: f64) {
+        self.law
+            .set_glide_secs(if secs.is_nan() { 0.0 } else { secs });
+    }
+
+    /// The vibrato's depth (0..1, 0 is none) and rate in Hz, for every sounding and new note.
+    pub fn set_vibrato(&mut self, depth: f64, hz: f64) {
+        if !depth.is_nan() && !hz.is_nan() {
+            self.law.vibrato = depth.clamp(0.0, 1.0);
+            self.law.vibrato_hz = hz.clamp(0.1, 20.0);
+        }
+    }
+
     /// Whether nothing sounds and nothing will without a new event: the plugin's sleep decision.
     pub fn is_silent(&self) -> bool {
         self.events.is_empty() && self.voices.iter().all(|v| !v.active)
@@ -156,6 +196,7 @@ impl Engine {
     pub fn reset(&mut self) {
         self.voices.fill(Voice::idle());
         self.events.clear();
+        self.stack.clear();
         self.strikes = [0; 128];
         self.next_age = 0;
         self.clock = 0;
@@ -168,18 +209,89 @@ impl Engine {
         (self.bend_now / 12.0).exp2()
     }
 
+    fn in_range(&self, key: u8) -> bool {
+        (self.range.0..=self.range.1).contains(&key)
+    }
+
+    /// Applies what is due at `now`: note-offs first (unless the same key's note-on came before
+    /// in the batch), in Solo the lower note-ons of the batch as held keys only, then the rest
+    /// in the order they came.
+    fn apply_due(&mut self, now: u64) {
+        let mut batch = std::mem::take(&mut self.batch);
+        batch.clear();
+        while let Some((_, event)) = self.events.pop_before(now + 1) {
+            batch.push(event);
+        }
+        for i in 0..batch.len() {
+            let Event::Off(key) = batch[i] else { continue };
+            if !batch[..i]
+                .iter()
+                .any(|e| matches!(e, Event::On { key: k, .. } if *k == key))
+            {
+                self.apply(batch[i], now);
+                batch[i] = Event::Nop;
+            }
+        }
+        for i in 0..batch.len() {
+            let Event::On { key, velocity } = batch[i] else {
+                continue;
+            };
+            let higher =
+                |e: &Event| matches!(e, Event::On { key: k, .. } if *k > key && self.in_range(*k));
+            if self.solo && batch.iter().any(higher) {
+                self.hold(key, velocity);
+                batch[i] = Event::Nop;
+            }
+        }
+        for &event in &batch {
+            self.apply(event, now);
+        }
+        self.batch = batch;
+    }
+
+    /// Takes `key` as held, with its own velocity and neutral expressions; false outside the
+    /// set's range.
+    fn hold(&mut self, key: u8, velocity: f32) -> bool {
+        let held = self.in_range(key);
+        if held {
+            self.stack.push(key);
+            self.held[usize::from(key)] = self.law.own(velocity);
+        }
+        held
+    }
+
     fn apply(&mut self, event: Event, now: u64) {
         match event {
-            Event::On { key, velocity } => self.start(key, velocity, now),
-            Event::Off(key) => self.fall(|v| v.counts_on(key)),
+            Event::On { key, velocity } => {
+                let prior = self.stack.top().filter(|&k| k != key);
+                if !self.hold(key, velocity) {
+                    return;
+                }
+                if !(self.solo && prior.is_some_and(|from| self.slur(from, key, now))) {
+                    self.start(key, now, None);
+                }
+            }
+            Event::Off(key) => {
+                let sounding_line = self.stack.top() == Some(key);
+                self.stack.remove(key);
+                let back = self.stack.top().filter(|_| self.solo && sounding_line);
+                if !back.is_some_and(|to| self.slur(key, to, now)) {
+                    self.fall(|v| v.counts_on(key));
+                }
+            }
             Event::Choke(key) => {
+                self.stack.remove(key);
                 let step = self.law.steal_step;
                 for v in self.voices.iter_mut().filter(|v| v.counts_on(key)) {
                     v.steal(step);
                 }
             }
-            Event::AllOff => self.fall(|_| true),
+            Event::AllOff => {
+                self.stack.clear();
+                self.fall(|_| true);
+            }
             Event::Express { key, kind, value } => {
+                self.held[usize::from(key & 0x7F)].express(kind, value);
                 let newest = self.voices.iter_mut().filter(|v| v.counts_on(key));
                 if let Some(v) = newest.max_by_key(|v| v.age) {
                     v.express(kind, value);
@@ -187,6 +299,7 @@ impl Engine {
             }
             Event::Bend(semitones) => self.bend = semitones,
             Event::Breath(breath) => self.breath = breath,
+            Event::Nop => {}
         }
     }
 
@@ -196,10 +309,41 @@ impl Engine {
         }
     }
 
-    fn start(&mut self, key: u8, velocity: f32, now: u64) {
-        if key < self.range.0 || key > self.range.1 {
-            return;
-        }
+    /// Moves the line from the note sounding on `from` to `to` with no attack: `to` enters in
+    /// its steady part, in phase with `from`, and the two cross-fade on one gliding pitch.
+    /// False when nothing sounds on `from` to slur from.
+    fn slur(&mut self, from: u8, to: u8, now: u64) -> bool {
+        let newest = (self.voices.iter().enumerate())
+            .filter(|(_, v)| v.counts_on(from) && !v.releasing())
+            .max_by_key(|(_, v)| v.age);
+        let Some((i, _)) = newest else { return false };
+        let plan = self.plan[usize::from(to)];
+        let step = plan.ratio * self.tune_ratio;
+        let old = &mut self.voices[i];
+        // Where `to` must start so both sound the same pitch, and how the line then moves.
+        let gap = f64::from(from) + old.slide() - f64::from(to);
+        let cells = self.law.glide_cells;
+        let (rate, now_new, now_old) = match cells {
+            0 => (0.0, 0.0, old.slide() - gap),
+            _ => (-gap / f64::from(cells), gap, old.slide()),
+        };
+        old.set_slide(Slide {
+            semitones: now_old,
+            rate,
+            cells,
+        });
+        old.steal(self.law.slur_step);
+        let slide = Slide {
+            semitones: now_new,
+            rate,
+            cells,
+        };
+        let pos = old.phase_match(&self.set, plan.root, step * (now_new / 12.0).exp2());
+        self.start(to, now, Some(Slur { pos, slide }));
+        true
+    }
+
+    fn start(&mut self, key: u8, now: u64, slur: Option<Slur>) {
         // A note after silence starts on the bend, with no glide in from where it last was.
         if self.voices.iter().all(|v| !v.active) {
             self.bend_now = self.bend;
@@ -245,8 +389,9 @@ impl Engine {
             root: plan.root,
             step: plan.ratio * self.tune_ratio,
             strikes,
-            velocity,
+            own: self.held[usize::from(key)],
             now,
+            slur,
         };
         let (breath, bend) = (self.breath, self.bend_ratio());
         self.voices[slot].start(start, &self.set, &self.law, breath, bend);
@@ -261,9 +406,7 @@ impl Engine {
         let mut at = 0;
         while at < frames {
             let now = self.clock + at as u64;
-            while let Some((_, event)) = self.events.pop_before(now + 1) {
-                self.apply(event, now);
-            }
+            self.apply_due(now);
             if now.is_multiple_of(GRID) {
                 self.bend_now += (self.bend - self.bend_now) * f64::from(self.law.smooth);
                 let (breath, bend) = (self.breath, self.bend_ratio());
