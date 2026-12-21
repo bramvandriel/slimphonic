@@ -1148,11 +1148,19 @@ fn kept_dips_alone_cannot_hold_the_relaxed_limit_for_ever() {
 
 #[test]
 fn a_tone_above_the_ceiling_with_a_weak_fundamental_is_not_read_a_twelfth_down() {
-    // C7: its period falls between two lags, so only its triple (a twelfth down) dips deep.
-    for amps in [[0.1, 1.0, 0.3], [0.3, 1.0, 0.0], [0.05, 0.6, 1.0]] {
-        let est = run(FLOORS[0], &steady(2093.0, &amps, 1.0), 512);
+    // C7 and G6: the period falls between two lags, so only its triple (a twelfth down)
+    // dips deep.
+    let tones = [
+        (2093.0, [0.1, 1.0, 0.3]),
+        (2093.0, [0.3, 1.0, 0.0]),
+        (2093.0, [0.05, 0.6, 1.0]),
+        (1568.0, [0.32, 1.0, 0.3]),
+        (1600.0, [0.32, 1.0, 0.0]),
+    ];
+    for (hz, amps) in tones {
+        let est = run(FLOORS[0], &steady(hz, &amps, 1.0), 512);
         let voiced = settled(&est, 0.3).iter().filter(|e| e.voiced).count();
-        assert_eq!(voiced, 0, "{amps:?}");
+        assert_eq!(voiced, 0, "{hz} {amps:?}");
     }
 }
 
