@@ -35,7 +35,7 @@ impl Scale {
             Scale::Linear => peak,
             Scale::SquareRoot => peak.sqrt(),
             Scale::Decibel => {
-                let db = 20.0 * peak.log10();
+                let db = decibel::gain_to_db(peak);
                 if db <= DECIBEL_FLOOR_DB {
                     0.0
                 } else {

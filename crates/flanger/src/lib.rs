@@ -38,6 +38,7 @@ use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
 use delay_line::DelayLine;
 use smoothing::{LinearRamp, OnePoleSmoother};
 use sweep::Sweep;
+use sweep_clock::loop_clip;
 pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE, ENV_REACH_OCT};
 
 mod sweep;
@@ -69,8 +70,6 @@ pub const MIX_RAMP_MS: f32 = 10.0;
 const TAPE_FADE_MS: f32 = 20.0;
 /// Manual moves the delay by at most this many samples per sample (a pitch within 50 cents).
 const SLOPE_SAMPLES: f32 = 0.03;
-/// The loop term is clamped to this before the soft clip, whose ceiling it is.
-const LOOP_LIMIT: f32 = 1.5;
 /// Samples the interpolator reads beyond the longest delay.
 const MARGIN: usize = 4;
 /// The Style switch moves the Bucket ramp over this long.
@@ -194,29 +193,12 @@ fn tape_wet(line: &DelayLine, hp: Option<&mut Biquad>, delay: f32, s: f32) -> f3
     s * hp.map_or(read, |f| f.process(read))
 }
 
-/// A cubic soft clip: unity gain at 0, 4 % down at 0.5, flat at the ceiling 1 from 1.5 on.
-fn sat(x: f32) -> f32 {
-    x - x * x * x * (4.0 / 27.0)
-}
-
 /// What a channel's read passes through: the Low cut, and while Bucket is live its low-pass and
 /// the ramp `b` that morphs the low-pass and the clip.
 struct Filters<'a> {
     hp: Option<&'a mut Biquad>,
     lp: Option<&'a mut Biquad>,
     b: f32,
-}
-
-/// The loop's clip: the cubic `sat`, morphed by `b` into the driven one. A raw cubic, no ADAA
-/// (the exception to `plugins/CLAUDE.md`): ADAA's half-sample memory would detune the comb, whose
-/// wet and loop share this read, and the loop is solved in closed form by the response.
-fn loop_clip(y: f32, b: f32) -> f32 {
-    let clip = sat(y.clamp(-LOOP_LIMIT, LOOP_LIMIT));
-    if b == 0.0 {
-        return clip;
-    }
-    let driven = sat((BUCKET_DRIVE * y).clamp(-LOOP_LIMIT, LOOP_LIMIT)) / BUCKET_DRIVE;
-    clip + b * (driven - clip)
 }
 
 /// One channel's comb for one frame: reads the line, writes `x` plus the loop into it and
@@ -229,7 +211,7 @@ fn comb(line: &mut DelayLine, f: Filters, delay: f32, x: f32, g: f32, s: f32) ->
     if let Some(lp) = f.lp {
         h += f.b * (lp.process(h) - h);
     }
-    line.write(x + loop_clip(g * h, f.b));
+    line.write(x + loop_clip(g * h, f.b, BUCKET_DRIVE));
     (g + s) * h
 }
 

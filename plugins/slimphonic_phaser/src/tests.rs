@@ -176,6 +176,29 @@ fn the_reported_tail_covers_the_ring_out() {
     assert_eq!(again, tail, "activation reports the loaded values' tail");
 }
 
+/// At -90 % Feedback with 12 stages parked at 50 Hz one pass takes about 12 / (pi 50 Hz) =
+/// 76 ms, ten times the old figure: the ring-out stays inside the reported tail.
+#[test]
+fn the_tail_covers_a_slow_negative_loop() {
+    let p = plugin();
+    let mut x = vec![0.0f32; 14 * SR as usize];
+    x[0] = 1.0;
+    let values = [
+        (PARAM_CENTRE, 50.0),
+        (PARAM_DEPTH, 0.0),
+        (PARAM_STAGES, 5.0),
+        (PARAM_FEEDBACK, -90.0),
+        (PARAM_MIX, 100.0),
+    ];
+    let out = render_with(&p, &x, &at_start(&values), 512, |_, _| {});
+    let tail = unsafe { (p.extension::<ClapPluginTail>(CLAP_EXT_TAIL).unwrap().get)(p.ptr()) };
+    let last = out
+        .iter()
+        .rposition(|s| s.abs() > clap_plugin_support::QUIET_PEAK)
+        .expect("something is heard");
+    assert!(last < tail as usize, "heard to {last}, tail {tail}");
+}
+
 /// Env moves the sweep's centre by up to two octaves, whichever way it points, so the lowest
 /// frequency counted is the Centre two octaves down: Centre 400 Hz at Env +-100 reports the tail
 /// of Centre 100 Hz at Env 0.

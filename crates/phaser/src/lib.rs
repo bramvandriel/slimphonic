@@ -19,7 +19,7 @@
 //! Real-time safe: nothing allocates.
 
 use smoothing::{LinearRamp, OnePoleSmoother};
-use sweep_clock::{Cell, LogSweep};
+use sweep_clock::{loop_clip, Cell, LogSweep};
 pub use sweep_clock::{Clock, CELL, CLOCK_RATE_RANGE, ENV_REACH_OCT};
 
 /// Env release's range, in milliseconds.
@@ -42,8 +42,6 @@ const FEEDBACK_GLIDE_MS: f32 = 10.0;
 const MIX_RAMP_MS: f32 = 10.0;
 /// A change of Stages dips the loop and the shifted share over this long, down and up again.
 const DIP_MS: f32 = 5.0;
-/// The loop term is clamped to this before the soft clip, whose ceiling it is.
-const LOOP_LIMIT: f32 = 1.5;
 /// How far Depth 1 swings the sweep either side of Centre, in octaves.
 const SWING_OCTAVES: f32 = 2.5;
 /// The Style switch moves the Vintage ramp over this long.
@@ -164,23 +162,6 @@ pub fn level_gain(f: f32, p: f32, mix: f32) -> f32 {
     (mean_square(0.0, p, mix) / mean_square(f, p, mix).max(1e-9)).sqrt()
 }
 
-/// A cubic soft clip: unity gain at 0, flat at the ceiling 1 from 1.5 on.
-fn sat(x: f32) -> f32 {
-    x - x * x * x * (4.0 / 27.0)
-}
-
-/// The loop's clip: the cubic `sat`, morphed by `b` into the driven one. A raw cubic, no ADAA (the
-/// exception to `plugins/CLAUDE.md`): ADAA's half-sample memory would detune the notches, and the
-/// loop is solved in closed form.
-fn loop_clip(y: f32, b: f32) -> f32 {
-    let clip = sat(y.clamp(-LOOP_LIMIT, LOOP_LIMIT));
-    if b == 0.0 {
-        return clip;
-    }
-    let driven = sat((VINTAGE_DRIVE * y).clamp(-LOOP_LIMIT, LOOP_LIMIT)) / VINTAGE_DRIVE;
-    clip + b * (driven - clip)
-}
-
 /// The sweep's half-width in octaves (before the rate's scale): cut on both sides near an edge.
 fn swing(centre_log2: f32, depth: f32, fmax_log2: f32) -> f32 {
     (SWING_OCTAVES * depth)
@@ -214,7 +195,7 @@ impl Channel {
         };
         let lin = (x + fb * (ah * acc + bh)) / (1.0 - fb * ah * p);
         let lin = if lin.is_finite() { lin } else { x };
-        let u = x + loop_clip(lin - x, b);
+        let u = x + loop_clip(lin - x, b, VINTAGE_DRIVE);
         let mut v = u;
         for s in &mut self.s[..n] {
             let lp = g * (v - *s) + *s;
@@ -449,11 +430,13 @@ impl Phaser {
     }
 }
 
-/// The seconds the ring-out takes to fall about 130 dB: each stage rings for a few periods of
-/// the lowest centre, and the loop for 0.01 s per `-ln |fb|` (the plugin adds its padding).
+/// The seconds the ring-out takes to fall about 130 dB: each stage rings for a period of the
+/// lowest centre, and the loop for one pass per `-20 log10 |fb|` dB, a pass lasting what the
+/// stages delay at that centre (`stages / (pi fc)`; the plugin adds its padding).
 pub fn tail_seconds(stages: usize, feedback: f32, fc_min_hz: f32) -> f32 {
-    let loop_decay = 0.01 / -feedback.abs().clamp(0.01, 0.999).ln();
-    stages as f32 * (1.0 / fc_min_hz + loop_decay)
+    let passes = 130.0 / (-20.0 * feedback.abs().clamp(0.01, 0.999).log10());
+    let pass_s = stages as f32 / (std::f32::consts::PI * fc_min_hz);
+    stages as f32 / fc_min_hz + passes * pass_s
 }
 
 /// The magnitude (linear) at `f` Hz of `((1-m)(1-2m) + (2m(1-m) + m A) / (1 - fb H A))` with

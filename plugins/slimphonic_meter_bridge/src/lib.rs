@@ -9,7 +9,8 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, returns_true, AudioPort, PluginAudioPorts, PluginInfo,
+    does_nothing, ext, ext_lookup, port_channels, returns_true, AudioPort, PluginAudioPorts,
+    PluginInfo,
 };
 use std::ffi::{c_char, c_void, CStr};
 
@@ -50,27 +51,22 @@ unsafe extern "C" fn reset(_: *const ClapPlugin) {}
 unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         let proc = &*process;
-        if proc.audio_outputs_count == 0 || (*proc.audio_outputs).data32.is_null() {
+        let Some(outs) = port_channels(proc.audio_outputs, proc.audio_outputs_count, 0, 1) else {
             return CLAP_PROCESS_CONTINUE;
-        }
-        let output = &*proc.audio_outputs;
+        };
         let frames = proc.frames_count as usize;
-        let has_input = proc.audio_inputs_count > 0
-            && !(*proc.audio_inputs).data32.is_null()
-            && (*proc.audio_inputs).channel_count > 0;
-        for channel in 0..output.channel_count as usize {
-            let out = *output.data32.add(channel);
-            if !has_input {
-                std::ptr::write_bytes(out, 0, frames);
-                continue;
+        // A mono main input feeds both sides.
+        match port_channels(proc.audio_inputs, proc.audio_inputs_count, 0, 1) {
+            Some(ins) => {
+                for (from, out) in [(ins.0, outs.0), (ins.1, outs.1)] {
+                    if from != out {
+                        std::ptr::copy(from, out, frames);
+                    }
+                }
             }
-            let input = &*proc.audio_inputs;
-            // A mono main input feeds both sides.
-            let from = *input
-                .data32
-                .add(channel.min(input.channel_count as usize - 1));
-            if from != out {
-                std::ptr::copy(from, out, frames);
+            None => {
+                std::ptr::write_bytes(outs.0, 0, frames);
+                std::ptr::write_bytes(outs.1, 0, frames);
             }
         }
         CLAP_PROCESS_CONTINUE

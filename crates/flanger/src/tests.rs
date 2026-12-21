@@ -106,7 +106,7 @@ fn low_cut_off_is_the_plain_comb_bit_for_bit() {
     let gain = level_gain(g, -1.0, 1.0);
     for (x, y) in delayed(&input).iter().zip(&out) {
         let read = line.read_lagrange3(d);
-        line.write(x + sat((g * read).clamp(-LOOP_LIMIT, LOOP_LIMIT)));
+        line.write(x + sweep_clock::loop_clip(g * read, 0.0, 1.0));
         assert_eq!((gain * (x + (g - 1.0) * read)).to_bits(), y.to_bits());
     }
 }

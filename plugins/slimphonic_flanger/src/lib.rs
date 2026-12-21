@@ -20,7 +20,9 @@ use clap_plugin_support::{
     PluginAudioPorts, PluginInfo, PluginLatency, PluginParams, PluginRender, PluginTail,
     RenderMode, SegmentWalker, SleepGap, TailCell, INFINITE_TAIL,
 };
-use flanger::{Flanger, FlangerSettings, Style, CELL, LOW_CUT_RANGE_HZ, MAX_MS, MIN_MS};
+use flanger::{
+    Flanger, FlangerSettings, Style, BUCKET_FLOOR_MS, CELL, LOW_CUT_RANGE_HZ, MAX_MS, MIN_MS,
+};
 use note_values::{Length, CHORUS, CHORUS_LABELS};
 use std::ffi::{c_char, c_void, CStr};
 
@@ -48,6 +50,15 @@ const PARAM_COUNT: u32 = 12;
 /// Style's choices: `flanger::Style` order, then Tape (through-zero, the Clean loop style).
 const STYLE_LABELS: &[&str] = &["Clean", "Bucket", "Tape"];
 const STYLE_TAPE: f32 = 2.0;
+
+/// The comb's style for a Style value (Tape runs the Clean comb).
+fn style_of(value: f32) -> Style {
+    if (0.5..STYLE_TAPE).contains(&value) {
+        Style::Bucket
+    } else {
+        Style::Clean
+    }
+}
 
 /// Default "1 bar".
 const DEFAULT_DIVISION: usize = 2;
@@ -215,11 +226,7 @@ impl AudioState {
             tape: p(PARAM_STYLE) >= STYLE_TAPE,
             env: p(PARAM_ENV) / 100.0,
             env_release_ms: p(PARAM_ENV_RELEASE),
-            style: if (0.5..STYLE_TAPE).contains(&p(PARAM_STYLE)) {
-                Style::Bucket
-            } else {
-                Style::Clean
-            },
+            style: style_of(p(PARAM_STYLE)),
         });
         let locked = sync && self.transport.playing && self.transport.song_pos_beats.is_some();
         if !locked {
@@ -259,11 +266,16 @@ impl AudioState {
         let g = self.flanger.loop_gain() as f64;
         // The sweep's far end: Delay, moved down by Env's reach, x k, which never passes MAX_MS.
         let reach = (flanger::ENV_REACH_OCT as f64 * p(PARAM_ENV).abs() / 100.0).exp2();
-        let manual = (p(PARAM_DELAY) * reach).clamp(MIN_MS as f64, MAX_MS as f64);
-        let longest_s = (manual * (1.0 + 3.0 * p(PARAM_DEPTH) / 100.0))
-            .min(MAX_MS as f64)
-            .min(manual * manual / MIN_MS as f64)
-            / 1000.0;
+        // Bucket's floor lifts Manual and its sweep rises from the floor, past the Clean cap.
+        let bucket = style_of(p(PARAM_STYLE) as f32) == Style::Bucket;
+        let floor = if bucket { BUCKET_FLOOR_MS } else { MIN_MS } as f64;
+        let manual = (p(PARAM_DELAY) * reach).clamp(floor, MAX_MS as f64);
+        let swept = (manual * (1.0 + 3.0 * p(PARAM_DEPTH) / 100.0)).min(MAX_MS as f64);
+        let longest_s = if bucket {
+            swept
+        } else {
+            swept.min(manual * manual / MIN_MS as f64)
+        } / 1000.0;
         let build_up_db = decibel::gain_to_db_f64(2.0 / (1.0 - g));
         let low_cut = p(PARAM_LOW_CUT);
         let ring = if low_cut >= LOW_CUT_RANGE_HZ.0 as f64 {
@@ -312,6 +324,7 @@ unsafe extern "C" fn plugin_activate(
         let inst = Plugin::audio_of(plugin);
         // Allocates the lines: activate, never the callback.
         *inst = AudioState::new(sample_rate.max(1.0) as f32);
+        inst.configure(shared);
         shared.tail.set(inst.tail(shared));
         shared.latency.set(inst.flanger.latency());
         shared.render.set_active(true);

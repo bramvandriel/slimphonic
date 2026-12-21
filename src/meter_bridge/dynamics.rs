@@ -66,7 +66,7 @@ fn finite(db: f64) -> Option<f32> {
 }
 
 fn peak_db(linear: f32) -> Option<f32> {
-    (linear > 0.0).then(|| 20.0 * linear.log10())
+    (linear > 0.0).then(|| decibel::gain_to_db(linear))
 }
 
 impl Side {

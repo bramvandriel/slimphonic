@@ -32,3 +32,26 @@ fn the_follower_rises_in_5_ms_and_falls_at_the_release() {
     f.reset();
     assert_eq!(run(&mut f, 1, 0.0), 0.0, "reset: back at the floor");
 }
+
+/// The loop clip is the cubic clamped at 1.5 (ceiling 1), morphed by `b` into the driven one.
+#[test]
+fn the_loop_clip_is_the_clamped_cubic_morphed_by_b() {
+    let sat = |x: f32| {
+        let x = x.clamp(-1.5, 1.5);
+        x - x * x * x * (4.0 / 27.0)
+    };
+    for i in -400..=400 {
+        let y = i as f32 * 0.01;
+        for b in [0.0, 0.3, 1.0] {
+            let driven = sat(1.5 * y) / 1.5;
+            let expected = sat(y) + b * (driven - sat(y));
+            assert_eq!(
+                loop_clip(y, b, 1.5).to_bits(),
+                expected.to_bits(),
+                "{y} {b}"
+            );
+        }
+    }
+    assert_eq!(loop_clip(9.0, 0.0, 1.5), 1.0);
+    assert_eq!(loop_clip(-9.0, 0.0, 1.5), -1.0);
+}

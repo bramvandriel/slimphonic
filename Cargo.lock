@@ -3887,6 +3887,9 @@ dependencies = [
 [[package]]
 name = "waveform_scale"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "waveshaping"

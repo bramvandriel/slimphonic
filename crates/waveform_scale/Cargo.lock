@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "decibel"
+version = "0.1.0"
+
+[[package]]
 name = "waveform_scale"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]

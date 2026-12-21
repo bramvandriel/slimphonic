@@ -42,7 +42,7 @@ impl Character {
     }
 
     /// The inverse of `from_param`, used only by the round-trip test.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn to_param(self) -> f32 {
         match self {
             Character::Tube => 0.0,

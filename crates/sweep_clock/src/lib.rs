@@ -340,5 +340,21 @@ impl LogSweep {
     }
 }
 
+/// A feedback loop's clip for a modulated-delay effect: the cubic `x - 4/27 x^3` (unity gain at
+/// 0, flat at its ceiling 1 from 1.5 on), morphed by `b` into the same clip after `drive` (and
+/// divided by it again). A raw cubic, no ADAA (the exception to `plugins/CLAUDE.md`): ADAA's
+/// half-sample memory would detune the comb or the notches, and the loop is solved in closed form.
+pub fn loop_clip(y: f32, b: f32, drive: f32) -> f32 {
+    let sat = |x: f32| {
+        let x = x.clamp(-1.5, 1.5);
+        x - x * x * x * (4.0 / 27.0)
+    };
+    let clip = sat(y);
+    if b == 0.0 {
+        return clip;
+    }
+    clip + b * (sat(drive * y) / drive - clip)
+}
+
 #[cfg(test)]
 mod tests;

@@ -359,6 +359,38 @@ fn the_reported_tail_covers_the_ring_out() {
     );
 }
 
+/// Bucket's 1 ms floor lifts a short Delay, so its ring-out outlasts the Clean figure; and an
+/// activation reports the loaded values' tail, not the defaults'.
+#[test]
+fn the_tail_covers_a_floored_bucket_and_follows_the_values_at_activation() {
+    let p = plugin();
+    let frames = 10 * SR as usize;
+    let mut x = vec![0.0f32; frames];
+    x[0] = 1.0;
+    let values = [
+        (PARAM_STYLE, 1.0),
+        (PARAM_FEEDBACK, 95.0),
+        (PARAM_DELAY, 0.3),
+        (PARAM_DEPTH, 100.0),
+        (PARAM_MIX, 100.0),
+    ];
+    let out = render(&p, &x, &at_start(&values), &every(512, frames));
+    let tail = unsafe { (p.extension::<ClapPluginTail>(CLAP_EXT_TAIL).unwrap().get)(p.ptr()) };
+    let last = out
+        .iter()
+        .rposition(|s| s.abs() > clap_plugin_support::QUIET_PEAK)
+        .expect("something is heard");
+    assert!(last < tail as usize, "heard to {last}, tail {tail}");
+    let ptr = p.ptr();
+    unsafe {
+        ((*ptr).stop_processing)(ptr);
+        ((*ptr).deactivate)(ptr);
+        assert!(((*ptr).activate)(ptr, SR, 1, 8192));
+    }
+    let again = unsafe { (p.extension::<ClapPluginTail>(CLAP_EXT_TAIL).unwrap().get)(p.ptr()) };
+    assert_eq!(again, tail, "activation reports the loaded values' tail");
+}
+
 /// Env moves the sweep's centre up to two octaves, whichever way it points, so Manual 2 ms at
 /// Env +-100 reports the tail of Manual 8 ms at Env 0.
 #[test]
