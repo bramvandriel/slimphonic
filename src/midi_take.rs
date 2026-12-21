@@ -221,7 +221,22 @@ impl MidiTake {
             LiveEvent::NoteOn { note, velocity, .. } => {
                 self.open_note(captured.channel, note, velocity, relative);
             }
-            LiveEvent::NoteOff { note, .. } => self.close_note(captured.channel, note, relative),
+            LiveEvent::NoteOff { note, .. } => {
+                // A release before its press, in a loop: the turn went unnoticed (a loop of one
+                // beat or less jumps back by no more than `WRAP_JUMP_BEATS`), so the note runs
+                // to the loop end. Such passes are not told apart (accepted, Bram 2026-12-22).
+                let pressed = self
+                    .open
+                    .get(&(captured.channel, note))
+                    .map(|&i| self.notes[i].start_beat);
+                let end = match (pressed, loop_range) {
+                    (Some(start), Some((_, loop_end))) if relative < start => {
+                        loop_end - self.start_bar_beat
+                    }
+                    _ => relative,
+                };
+                self.close_note(captured.channel, note, end);
+            }
             LiveEvent::NoteExpression {
                 note, kind, value, ..
             } => self.add_expression(captured.channel, note, kind, value, relative),
@@ -559,6 +574,23 @@ mod tests {
         assert!(e.points.len() > 2);
         assert_eq!(e.points[0].offset_beats, 0.0);
         assert!((e.points.last().unwrap().offset_beats - 1.999).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_note_released_before_its_press_in_a_loop_runs_to_the_loop_end() {
+        let range = Some((8.0, 9.0));
+        let mut t = take();
+        t.apply(&on(60, 0, 8.8), range);
+        t.apply(&off(60, 0, 8.1), range);
+        assert!(
+            (t.notes[0].length_beats - 0.2).abs() < 1e-4,
+            "{:?}",
+            t.notes
+        );
+        let mut t = take();
+        t.apply(&on(60, 0, 8.8), None);
+        t.apply(&off(60, 0, 8.1), None);
+        assert_eq!(t.notes[0].length_beats, 0.0, "no loop: as before");
     }
 
     #[test]
