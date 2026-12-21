@@ -76,7 +76,7 @@ impl Rig {
         }
         let captured: Vec<_> = std::iter::from_fn(|| self.queue.pop()).collect();
         for event in &captured {
-            self.app.record_captured(*event, None);
+            self.app.record_captured(*event, &Default::default());
         }
         self.captured.extend(captured);
         delivered

@@ -360,14 +360,15 @@ fn the_callback_stamps_each_wrap_of_an_audio_take() {
     }
 }
 
-/// A MIDI-only take loops without stamps; the next audio take starts its count at zero.
+/// An audio or a MIDI take stamps its loop wraps; the next take starts its count at zero.
 #[test]
-fn only_an_audio_take_stamps_and_each_take_counts_afresh() {
+fn a_midi_take_stamps_like_an_audio_take_and_each_take_counts_afresh() {
     let harness = playing(16.0, 4.0, 8.0, 5.0);
     harness.midi_take.store(true, Ordering::Relaxed);
     wrap_before_beat_20(&harness).unwrap();
-    assert_eq!(harness.pass_stamps.read().wraps, 0);
+    assert_eq!(harness.pass_stamps.read().wraps, 1);
     harness.midi_take.store(false, Ordering::Relaxed);
+    harness.render_frames(256);
     harness.audio_take.store(true, Ordering::Relaxed);
     wrap_before_beat_20(&harness).unwrap();
     assert_eq!(harness.pass_stamps.read().wraps, 1);

@@ -294,12 +294,12 @@ pub(crate) struct EngineShared {
     /// started and stopped, in output frames, for frame-exact take starts
     /// and stops (`take_timing`). Written by the callback only.
     transport_stamps: TransportStampCell,
-    /// Where the transport wrapped while an audio take ran. Written by the callback only.
+    /// Where the transport wrapped while a take ran. Written by the callback only.
     pass_stamps: PassStampCell,
-    /// Whether the previous block ran with an audio take: its rise resets `pass_stamps`. Here,
+    /// Whether the previous block ran with a take: its rise resets `pass_stamps`. Here,
     /// not in the stream's scratch, so a rebuild in the middle of a take keeps the stamps.
     /// Written by the callback only.
-    was_audio_take: AtomicBool,
+    was_take_running: AtomicBool,
     /// `transport_stamps`' play-start count when the GUI last started the
     /// transport: the start a take armed with it waits for.
     play_request_base: AtomicU64,
@@ -500,7 +500,7 @@ impl EngineShared {
             output_latency_ns: AtomicU64::new(0),
             transport_stamps: TransportStampCell::default(),
             pass_stamps: PassStampCell::default(),
-            was_audio_take: AtomicBool::new(false),
+            was_take_running: AtomicBool::new(false),
             play_request_base: AtomicU64::new(0),
             audio_take: AtomicBool::new(false),
             midi_take: AtomicBool::new(false),
@@ -2182,13 +2182,15 @@ fn mix_callback(
             block_start_ns: clock.transport.system_time_ns as u64,
             beats_played: clock.beats_played,
         });
-    let audio_take = clock.audio_take;
-    let was_audio_take = shared.was_audio_take.swap(audio_take, Ordering::Relaxed);
-    if audio_take && !was_audio_take {
+    let take_running = clock.take_running;
+    let was_take = shared
+        .was_take_running
+        .swap(take_running, Ordering::Relaxed);
+    if take_running && !was_take {
         shared.pass_stamps.reset();
     }
     // A wrap only happens inside a looping pass, whose `cycle` starts at the range start.
-    if let (true, Some(w), Some((range_start, _))) = (audio_take, clock.wrap_at, clock.cycle) {
+    if let (true, Some(w), Some((range_start, _))) = (take_running, clock.wrap_at, clock.cycle) {
         let at = scratch.next_out_frame + w as u64;
         shared.pass_stamps.push(at, range_start, lateness);
     }

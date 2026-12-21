@@ -9,6 +9,7 @@ use crate::live_events::{CapturedEvent, LiveEvent};
 use crate::midi_clip::{MidiAutomationTarget, MidiNote};
 use crate::midi_take::{wants_midi_take, MidiTake, RecordQuantize};
 use crate::project::pieces::PieceName;
+use crate::take_timing::PassStamps;
 use crate::{automation, AutomationClipInstance, SlimphonicApp};
 
 /// Shortest note a take keeps: a release in the same tick as its press.
@@ -95,14 +96,15 @@ impl SlimphonicApp {
     pub(crate) fn update_midi_recording(&mut self) {
         let events = self.drain_captured();
         self.drop_takes_of_removed_tracks();
-        let range = self
-            .song_loop
-            .active()
-            .map(|range| (range.start(), range.end()));
+        let stamps = self
+            .audio
+            .as_ref()
+            .map(|audio| audio.pass_stamps())
+            .unwrap_or_default();
         for event in events {
-            self.record_captured(event, range);
+            self.record_captured(event, &stamps);
         }
-        self.follow_playhead(range);
+        self.follow_playhead(&stamps);
         self.follow_playhead_for_automation();
 
         let playing = self.playing;
@@ -152,31 +154,29 @@ impl SlimphonicApp {
 
     /// Keeps each take's stop beat on the playhead and sees a wrap at the
     /// loop range even when no event crosses it.
-    fn follow_playhead(&mut self, range: Option<(f32, f32)>) {
+    fn follow_playhead(&mut self, stamps: &PassStamps) {
         if !self.playing || self.takes.midi_takes.is_empty() {
-            self.takes.midi_last_playhead = self.playhead_beats;
             return;
         }
         let Some(audio) = &self.audio else { return };
         let now = audio.playhead_beats();
-        let wrapped = range.filter(|&(start, end)| {
-            now < self.takes.midi_last_playhead - 1.0
-                && now >= start - 0.01
-                && now < end
-                && self.takes.midi_last_playhead >= end - 2.0
-        });
+        let range = self.loop_range_bounds();
         for take in self.takes.midi_takes.values_mut() {
-            if let Some(range) = wrapped {
-                take.wrap(range);
-            }
+            take.follow_passes(stamps, u64::MAX, range);
             take.note_playhead(f64::from(now));
         }
-        self.takes.midi_last_playhead = now;
+    }
+
+    fn loop_range_bounds(&self) -> Option<(f32, f32)> {
+        self.song_loop
+            .active()
+            .map(|range| (range.start(), range.end()))
     }
 
     /// One captured event: into its lane's running take, else (a note-on)
-    /// possibly the start of one, else remembered as a key held before.
-    pub(crate) fn record_captured(&mut self, mut event: CapturedEvent, range: Option<(f32, f32)>) {
+    /// possibly the start of one, else remembered as a key held before. `stamps` are the
+    /// callback's loop turns: the take wraps at those, not at a guess from the beats.
+    pub(crate) fn record_captured(&mut self, mut event: CapturedEvent, stamps: &PassStamps) {
         // Played against a swung project, kept as written: playback swings it again.
         event.song_beat = self
             .swing
@@ -197,8 +197,10 @@ impl SlimphonicApp {
         if !event.playing {
             return;
         }
+        let range = self.loop_range_bounds();
         if let Some(take) = self.takes.midi_takes.get_mut(&event.lane) {
-            take.apply(&event, range);
+            take.follow_passes(stamps, event.frame_clock, range);
+            take.apply(&event);
             return;
         }
         let LiveEvent::NoteOn { note, velocity, .. } = event.event else {
@@ -229,7 +231,8 @@ impl SlimphonicApp {
             .retain(|(lane, ..), _| *lane != event.lane);
         let start_bar = self.floor_to_bar(event.song_beat as f32);
         let mut take = MidiTake::start(event.lane, event.song_beat, start_bar, held.into_iter());
-        take.apply(&event, range);
+        take.start_frame = event.frame_clock;
+        take.apply(&event);
         if let Some(track) = self.tracks.iter().find(|t| t.id == event.lane) {
             take.track_name = track.name.clone();
         }
@@ -449,7 +452,7 @@ mod live_group_tests;
 mod record_quantize_tests;
 
 #[cfg(test)]
-mod midi_record_tests {
+pub(super) mod midi_record_tests {
     use super::*;
     use crate::midi_clip::MidiAutomationTarget as Target;
 
@@ -491,13 +494,30 @@ mod midi_record_tests {
     }
 
     fn feed(app: &mut SlimphonicApp, events: &[CapturedEvent]) {
-        let range = app
-            .song_loop
-            .active()
-            .map(|range| (range.start(), range.end()));
-        for e in events {
-            app.record_captured(*e, range);
+        feed_with_turns(app, events, &[]);
+    }
+
+    /// `events` as the callback delivered them, the loop having turned at each of `turns`
+    /// (output frames); an event's frame says on which side of a turn it fell.
+    pub(super) fn feed_with_turns(
+        app: &mut SlimphonicApp,
+        events: &[CapturedEvent],
+        turns: &[u64],
+    ) {
+        let mut stamps = PassStamps {
+            wraps: turns.len() as u32,
+            ..Default::default()
+        };
+        for (stamp, &frame) in stamps.stamps.iter_mut().zip(turns) {
+            stamp.frame = frame;
         }
+        for e in events {
+            app.record_captured(*e, &stamps);
+        }
+    }
+
+    pub(super) fn at_frame(frame_clock: u64, e: CapturedEvent) -> CapturedEvent {
+        CapturedEvent { frame_clock, ..e }
     }
 
     fn stop(app: &mut SlimphonicApp) {
@@ -579,17 +599,40 @@ mod midi_record_tests {
     fn held_across_wrap_closed_at_range_end() {
         let (mut app, lane) = recording_app();
         app.song_loop.range = crate::loop_range::LoopRange::new(8.0, 16.0);
-        feed(
+        feed_with_turns(
             &mut app,
             &[
-                event(lane, on(60), 9.0),
-                event(lane, on(62), 15.5),
-                event(lane, off(62), 8.5),
+                at_frame(10, event(lane, on(60), 9.0)),
+                at_frame(20, event(lane, on(62), 15.5)),
+                at_frame(150, event(lane, off(62), 8.5)),
             ],
+            &[100],
         );
         stop(&mut app);
         let notes = lane_notes(&app, 0);
         assert!(notes.contains(&(62, 7.5, 0.5)), "closed at 16: {notes:?}");
+    }
+
+    #[test]
+    fn a_note_held_across_the_turn_of_a_one_beat_loop_is_closed_at_its_end_not_a_blip() {
+        let (mut app, lane) = recording_app();
+        app.song_loop.range = crate::loop_range::LoopRange::new(8.0, 9.0);
+        feed_with_turns(
+            &mut app,
+            &[
+                at_frame(10, event(lane, on(60), 8.8)),
+                at_frame(150, event(lane, off(60), 8.1)),
+            ],
+            &[100],
+        );
+        stop(&mut app);
+        let notes = lane_notes(&app, 0);
+        assert!(
+            notes.iter().any(|&(n, start, len)| n == 60
+                && (start - 0.8).abs() < 1e-4
+                && (len - 0.2).abs() < 1e-4),
+            "closed at the range end: {notes:?}"
+        );
     }
 
     #[test]
@@ -630,16 +673,17 @@ mod midi_record_tests {
     fn overdub_adds_notes_to_same_clip() {
         let (mut app, lane) = recording_app();
         app.song_loop.range = crate::loop_range::LoopRange::new(8.0, 16.0);
-        feed(
+        feed_with_turns(
             &mut app,
             &[
-                event(lane, on(60), 9.0),
-                event(lane, off(60), 9.5),
-                event(lane, on(64), 15.0),
-                event(lane, off(64), 15.5),
-                event(lane, on(67), 10.0),
-                event(lane, off(67), 10.5),
+                at_frame(10, event(lane, on(60), 9.0)),
+                at_frame(20, event(lane, off(60), 9.5)),
+                at_frame(30, event(lane, on(64), 15.0)),
+                at_frame(40, event(lane, off(64), 15.5)),
+                at_frame(150, event(lane, on(67), 10.0)),
+                at_frame(160, event(lane, off(67), 10.5)),
             ],
+            &[100],
         );
         stop(&mut app);
         assert_eq!(app.midi_library.len(), 1, "one clip for both passes");

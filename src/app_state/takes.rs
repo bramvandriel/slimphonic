@@ -27,8 +27,6 @@ pub(crate) struct Takes {
     /// to catch a Stop and a punch-out.
     pub(crate) midi_saw_playing: bool,
     pub(crate) midi_saw_recording: bool,
-    /// The engine's playhead as the last frame saw it, to catch a wrap.
-    pub(crate) midi_last_playhead: f32,
     /// Each capture device's record offset from the app settings, by
     /// source id (`settings::load_input_record_offsets`).
     pub(crate) record_offsets_us: std::collections::HashMap<String, i64>,
@@ -61,7 +59,6 @@ impl Takes {
             midi_held_before: std::collections::HashMap::new(),
             midi_saw_playing: false,
             midi_saw_recording: false,
-            midi_last_playhead: 0.0,
             record_offsets_us: crate::settings::load_input_record_offsets(),
             take_maps: std::collections::HashMap::new(),
             syncing_takes: Vec::new(),

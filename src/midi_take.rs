@@ -8,6 +8,7 @@ use crate::live_events::{CapturedEvent, LiveEvent};
 use crate::midi_clip::{
     ExpressionPoint, MidiAutomationTarget, MidiNote, NoteExpression, NoteExpressionKind,
 };
+use crate::take_timing::PassStamps;
 use std::collections::HashMap;
 
 /// Whether a note-on on a lane starts a take: the transport plays, the
@@ -92,11 +93,11 @@ pub(crate) struct MidiTake {
     /// The latest song beat seen, from an event or the playhead: where
     /// notes still held at Stop end.
     pub last_beat: f64,
-    last_event_beat: f64,
+    /// The output frame of the first event: the pass stamps before it are not this take's.
+    pub start_frame: u64,
+    /// How many of this take's passes `follow_passes` has taken.
+    passes_seen: u32,
 }
-
-/// A wrap is a jump back by more than this many beats between two events.
-const WRAP_JUMP_BEATS: f64 = 1.0;
 
 impl MidiTake {
     /// A take starting at `first_event_beat`; `held` are the keys already
@@ -118,7 +119,8 @@ impl MidiTake {
             wrapped: false,
             range: None,
             last_beat: first_event_beat,
-            last_event_beat: first_event_beat,
+            start_frame: 0,
+            passes_seen: 0,
         };
         for (channel, note, velocity) in held {
             take.open_note(channel, note, velocity, 0.0);
@@ -202,16 +204,32 @@ impl MidiTake {
         }
     }
 
-    /// Takes one captured event. `loop_range` is the active loop range, if
-    /// any: a jump back in time inside it is a wrap.
-    pub fn apply(&mut self, captured: &CapturedEvent, loop_range: Option<(f32, f32)>) {
-        let beat = captured.song_beat;
-        if let Some(range) = loop_range {
-            if beat < self.last_event_beat - WRAP_JUMP_BEATS {
+    /// Takes the loop turns the callback stamped (`PassStamps`) up to output frame `until`, so
+    /// an event is placed on the right side of a turn however short the loop. `range` is the
+    /// active loop range, if any.
+    pub fn follow_passes(&mut self, stamps: &PassStamps, until: u64, range: Option<(f32, f32)>) {
+        let stamped = stamps.filled();
+        // Stamps from before the take belong to an earlier take.
+        let before = stamped
+            .iter()
+            .filter(|s| s.frame < self.start_frame)
+            .count() as u32;
+        let total = stamps.wraps.saturating_sub(before);
+        while self.passes_seen < total {
+            let known = stamped.get((before + self.passes_seen) as usize);
+            if known.is_some_and(|s| s.frame > until) {
+                break;
+            }
+            if let Some(range) = range {
                 self.wrap(range);
             }
+            self.passes_seen += 1;
         }
-        self.last_event_beat = beat;
+    }
+
+    /// Takes one captured event.
+    pub fn apply(&mut self, captured: &CapturedEvent) {
+        let beat = captured.song_beat;
         self.note_playhead(beat);
         let relative = (beat - f64::from(self.start_bar_beat)) as f32;
         match captured.event {
@@ -451,13 +469,13 @@ mod tests {
     fn a_scripted_mpe_note_keeps_tuning_and_a_pressure_curve_from_offset_zero() {
         use NoteExpressionKind as K;
         let mut t = take();
-        t.apply(&on(60, 2, 1.0), None);
+        t.apply(&on(60, 2, 1.0));
         for (i, v) in [0.0f32, 1.0, 2.0, 3.0].into_iter().enumerate() {
-            t.apply(&expr(60, 2, K::Tuning, v, 1.0 + 0.1 * i as f64), None);
+            t.apply(&expr(60, 2, K::Tuning, v, 1.0 + 0.1 * i as f64));
         }
-        t.apply(&expr(60, 2, K::Pressure, 0.4, 1.25), None);
-        t.apply(&expr(60, 2, K::Pressure, 0.8, 1.5), None);
-        t.apply(&off(60, 2, 2.0), None);
+        t.apply(&expr(60, 2, K::Pressure, 0.4, 1.25));
+        t.apply(&expr(60, 2, K::Pressure, 0.8, 1.5));
+        t.apply(&off(60, 2, 2.0));
         let note = &t.notes[0];
         let tuning = curve(note, K::Tuning).expect("tuning curve");
         assert_eq!(tuning.points[0].offset_beats, 0.0);
@@ -479,12 +497,12 @@ mod tests {
     fn two_notes_on_one_key_on_two_channels_keep_separate_curves() {
         use NoteExpressionKind as K;
         let mut t = take();
-        t.apply(&on(60, 2, 1.0), None);
-        t.apply(&on(60, 3, 1.0), None);
-        t.apply(&expr(60, 2, K::Pressure, 0.5, 1.0), None);
-        t.apply(&expr(60, 3, K::Pressure, 0.9, 1.0), None);
-        t.apply(&off(60, 2, 2.0), None);
-        t.apply(&off(60, 3, 2.0), None);
+        t.apply(&on(60, 2, 1.0));
+        t.apply(&on(60, 3, 1.0));
+        t.apply(&expr(60, 2, K::Pressure, 0.5, 1.0));
+        t.apply(&expr(60, 3, K::Pressure, 0.9, 1.0));
+        t.apply(&off(60, 2, 2.0));
+        t.apply(&off(60, 3, 2.0));
         assert_eq!(
             curve(&t.notes[0], K::Pressure).unwrap().points[0].value,
             0.5
@@ -498,7 +516,7 @@ mod tests {
     #[test]
     fn an_expression_for_no_open_note_is_ignored() {
         let mut t = take();
-        t.apply(&expr(60, 2, NoteExpressionKind::Pressure, 0.5, 1.0), None);
+        t.apply(&expr(60, 2, NoteExpressionKind::Pressure, 0.5, 1.0));
         assert!(t.notes.is_empty());
     }
 
@@ -506,9 +524,9 @@ mod tests {
     fn values_are_clamped_to_the_kinds_range() {
         use NoteExpressionKind as K;
         let mut t = take();
-        t.apply(&on(60, 2, 1.0), None);
-        t.apply(&expr(60, 2, K::Tuning, 99.0, 1.0), None);
-        t.apply(&off(60, 2, 2.0), None);
+        t.apply(&on(60, 2, 1.0));
+        t.apply(&expr(60, 2, K::Tuning, 99.0, 1.0));
+        t.apply(&off(60, 2, 2.0));
         assert_eq!(curve(&t.notes[0], K::Tuning).unwrap().points[0].value, 48.0);
     }
 
@@ -516,14 +534,14 @@ mod tests {
     fn closing_a_note_thins_changes_under_the_tolerance_and_keeps_first_and_last() {
         use NoteExpressionKind as K;
         let mut t = take();
-        t.apply(&on(60, 2, 1.0), None);
+        t.apply(&on(60, 2, 1.0));
         for (i, v) in [0.0f32, 0.002, 0.003, 0.5, 0.502, 0.503]
             .into_iter()
             .enumerate()
         {
-            t.apply(&expr(60, 2, K::Pressure, v, 1.0 + 0.1 * i as f64), None);
+            t.apply(&expr(60, 2, K::Pressure, v, 1.0 + 0.1 * i as f64));
         }
-        t.apply(&off(60, 2, 2.0), None);
+        t.apply(&off(60, 2, 2.0));
         let values: Vec<f32> = curve(&t.notes[0], K::Pressure)
             .unwrap()
             .points
@@ -556,10 +574,10 @@ mod tests {
     fn a_curve_that_ends_flat_at_neutral_is_removed() {
         use NoteExpressionKind as K;
         let mut t = take();
-        t.apply(&on(60, 2, 1.0), None);
-        t.apply(&expr(60, 2, K::Brightness, 0.5, 1.0), None);
-        t.apply(&expr(60, 2, K::Brightness, 0.5, 1.5), None);
-        t.apply(&off(60, 2, 2.0), None);
+        t.apply(&on(60, 2, 1.0));
+        t.apply(&expr(60, 2, K::Brightness, 0.5, 1.0));
+        t.apply(&expr(60, 2, K::Brightness, 0.5, 1.5));
+        t.apply(&off(60, 2, 2.0));
         assert!(t.notes[0].expressions.is_empty());
     }
 

@@ -46,8 +46,8 @@ pub(super) struct BlockClock<'a> {
     /// `end` song time goes on from `start`. `None` when it does not wrap. The live hold's
     /// grid (`GridHold::cycle`) plays a target at or past `end` where the song wraps.
     pub(super) cycle: Option<(f64, f64)>,
-    /// `EngineShared::audio_take` as this block loaded it (the one load per block).
-    pub(super) audio_take: bool,
+    /// An audio or a MIDI take runs, as this block loaded the flags (the one load per block).
+    pub(super) take_running: bool,
     /// Where this block's song time starts (see `begin_block`).
     pub(super) effective_base: u64,
     /// A render runs (`render.rs`).
@@ -541,7 +541,7 @@ pub(super) fn begin_block<'a>(
         loop_start: plan.loop_start,
         next_playhead: plan.next_playhead,
         cycle,
-        audio_take,
+        take_running: recording,
         effective_base,
         rendering,
         stop_offset: stop_offset.flatten(),

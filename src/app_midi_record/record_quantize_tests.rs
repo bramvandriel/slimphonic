@@ -6,6 +6,8 @@ use crate::loop_range::LoopRange;
 use crate::midi_clip::{MidiNote, NoteExpressionKind};
 use crate::SlimphonicApp;
 
+use super::midi_record_tests::{at_frame, feed_with_turns};
+
 fn event(lane: u64, event: LiveEvent, song_beat: f64) -> CapturedEvent {
     CapturedEvent {
         event,
@@ -58,12 +60,9 @@ fn with_rig(
 }
 
 fn feed(app: &mut SlimphonicApp, events: &[CapturedEvent]) {
-    let range = app
-        .song_loop
-        .active()
-        .map(|range| (range.start(), range.end()));
+    // Played in the single pass of a loop that never turned.
     for e in events {
-        app.record_captured(*e, range);
+        app.record_captured(*e, &Default::default());
     }
 }
 
@@ -364,14 +363,15 @@ fn the_running_take_is_heard_moved_and_the_clip_made_on_stop_agrees() {
 fn a_target_on_the_loop_end_lands_on_the_range_start_and_one_on_the_start_stays() {
     with_rig(1, (4, 4), true, 1.0, |app, lane| {
         app.song_loop.range = LoopRange::new(8.0, 12.0);
-        feed(
+        feed_with_turns(
             app,
             &[
-                event(lane, on(60), 11.875),
-                event(lane, off(60), 8.125),
-                event(lane, on(62), 8.25),
-                event(lane, off(62), 8.5),
+                at_frame(10, event(lane, on(60), 11.875)),
+                at_frame(150, event(lane, off(60), 8.125)),
+                at_frame(160, event(lane, on(62), 8.25)),
+                at_frame(170, event(lane, off(62), 8.5)),
             ],
+            &[100],
         );
         let heard: Vec<(u8, f32, f32)> = app
             .takes
@@ -394,14 +394,15 @@ fn a_target_on_the_loop_end_lands_on_the_range_start_and_one_on_the_start_stays(
 fn a_note_pulled_back_across_an_off_grid_range_start_lands_that_far_before_its_end() {
     with_rig(1, (4, 4), true, 1.0, |app, lane| {
         app.song_loop.range = LoopRange::new(8.25, 12.25);
-        feed(
+        feed_with_turns(
             app,
             &[
-                event(lane, on(64), 12.0),
-                event(lane, off(64), 12.125),
-                event(lane, on(60), 8.3125),
-                event(lane, off(60), 8.5),
+                at_frame(10, event(lane, on(64), 12.0)),
+                at_frame(20, event(lane, off(64), 12.125)),
+                at_frame(150, event(lane, on(60), 8.3125)),
+                at_frame(160, event(lane, off(60), 8.5)),
             ],
+            &[100],
         );
         stop(app);
         let notes = song_notes(app, 0);
