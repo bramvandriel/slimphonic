@@ -15,17 +15,17 @@
 //! - An auto fade is computed against the highest clip below whose audible span contains
 //!   the edge (a clip the top clip covers completely is no such clip): the handover is
 //!   the overlap of the two, at most `HANDOVER_SHARE` of the shorter clip, always with
-//!   equal power (`AUTO_CROSSFADE_CURVE`, sin over cos), also for a clip inside another.
+//!   equal power (sin over cos at curve 0), also for a clip inside another.
 //! - A manual fade keeps its length. Both are clamped here, at resolve time, so a tempo
 //!   change never rewrites the stored value: each fade to the clip, the pair to the clip.
 //! - Every edge also gets a `DECLICK_SECS` raised-cosine ramp (a project option), which
 //!   is part of the clip's envelope `g`; the clip's gain is not.
 //! - Position-only on the tempo map: a clip starts at the map's second of its start beat and its
 //!   length, trim and fades are seconds at the tempo there (`clip_frames`, `TempoMap::drawn_len_beats`).
-//! - Every fade is one `curve::sine_fade` of its edge's curve (the user's, else the
-//!   automatic one). A clip below plays the mirror of every active clip above it
-//!   (`curve::sine_fade_mirror` of that clip's `g`: its fade turned round in time, Bram,
-//!   2026-10-31); its weight is its own `g` times those mirrors.
+//! - Every fade is one `curve::clip_fade_gain` of its edge's curve (the user's, else 0: the
+//!   drawn straight line, heard as a sine). A clip below plays `complement(g)`, the cosine
+//!   to the sine, of every active clip above it, whatever the curve (Bram, 2026-12-21: the
+//!   drawn line is the border between the two); its weight is its own `g` times those.
 
 use crate::tempo_map::{SongClock, TempoMap};
 use crate::time::{beat_at_seconds, frame_at_seconds, seconds_at_beat};
@@ -51,7 +51,7 @@ const EDGE_EPS_SECS: f64 = 1e-9;
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub(crate) struct ClipFade {
     pub manual_secs: Option<f32>,
-    /// The curve, `-1.0..=1.0` (`curve::sine_fade`).
+    /// The curve, `-1.0..=1.0` (`curve::clip_fade_shape`); `None` is 0, the straight line.
     pub tension: Option<f32>,
 }
 
@@ -62,12 +62,6 @@ impl ClipFade {
         self
     }
 }
-
-/// The automatic curve of a crossfade over the clip below: +1, a sine fade-in over the
-/// mirrored cosine, the equal-power crossfade.
-pub(crate) const AUTO_CROSSFADE_CURVE: f32 = 1.0;
-/// The automatic curve of a fade with no clip below: the straight line.
-pub(crate) const AUTO_PLAIN_CURVE: f32 = 0.0;
 
 /// How a sample clip's playing length relates to its sample's: the ratio is always
 /// played length / original length (a 100 BPM loop at song 120 is 100/120).
@@ -217,7 +211,7 @@ pub(crate) struct ResolvedClip {
     pub declick_frames: i64,
     pub fade_in_secs: f32,
     pub fade_out_secs: f32,
-    /// Each fade's curve (`curve::sine_fade`): the user's, else the automatic one.
+    /// Each fade's curve (`curve::clip_fade_shape`): the user's, else 0.
     pub fade_in_tension: f32,
     pub fade_out_tension: f32,
     /// Linear clip gain (kept out of the envelope and of the complements).
@@ -239,9 +233,8 @@ fn covers(top: &Span, below: &Span) -> bool {
     top.s <= below.s + EDGE_EPS_SECS && top.e >= below.e - EDGE_EPS_SECS
 }
 
-/// The auto length and curve of `top`'s left edge, against the highest clip below that
-/// contains it.
-fn left_edge(spans: &[Span], k: usize) -> Option<(f64, f32)> {
+/// The auto length of `top`'s left edge, against the highest clip below that contains it.
+fn left_edge(spans: &[Span], k: usize) -> Option<f64> {
     let top = &spans[k];
     let below = spans[..k]
         .iter()
@@ -251,13 +244,13 @@ fn left_edge(spans: &[Span], k: usize) -> Option<(f64, f32)> {
     Some(handover(overlap, top, below))
 }
 
-/// A handover's length and curve: the overlap, at most `HANDOVER_SHARE` of the shorter clip.
-fn handover(overlap: f64, top: &Span, below: &Span) -> (f64, f32) {
+/// A handover's length: the overlap, at most `HANDOVER_SHARE` of the shorter clip.
+fn handover(overlap: f64, top: &Span, below: &Span) -> f64 {
     let shorter = (top.e - top.s).min(below.e - below.s);
-    (overlap.min(HANDOVER_SHARE * shorter), AUTO_CROSSFADE_CURVE)
+    overlap.min(HANDOVER_SHARE * shorter)
 }
 
-fn right_edge(spans: &[Span], k: usize) -> Option<(f64, f32)> {
+fn right_edge(spans: &[Span], k: usize) -> Option<f64> {
     let top = &spans[k];
     let below = spans[..k]
         .iter()
@@ -342,8 +335,8 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
         let len_secs = e - s;
         let (start_frame, len_frames) = clip_frames(&clock, c.start_beat, spans[k].span_beats);
 
-        let (auto_in, curve_in) = left_edge(&spans, k).unzip();
-        let (auto_out, curve_out) = right_edge(&spans, k).unzip();
+        let auto_in = left_edge(&spans, k);
+        let auto_out = right_edge(&spans, k);
         let in_auto = c.fade_in.manual_secs.is_none();
         let out_auto = c.fade_out.manual_secs.is_none();
         let want_in = c
@@ -384,14 +377,8 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             declick_frames,
             fade_in_secs: fin as f32,
             fade_out_secs: fout as f32,
-            fade_in_tension: c
-                .fade_in
-                .tension
-                .unwrap_or(curve_in.unwrap_or(AUTO_PLAIN_CURVE)),
-            fade_out_tension: c
-                .fade_out
-                .tension
-                .unwrap_or(curve_out.unwrap_or(AUTO_PLAIN_CURVE)),
+            fade_in_tension: c.fade_in.tension.unwrap_or(0.0),
+            fade_out_tension: c.fade_out.tension.unwrap_or(0.0),
             gain: gain_linear(c.gain_db),
             above: Vec::new(),
         });
@@ -473,13 +460,13 @@ impl ResolvedClip {
         let from_end = len_frames - frame;
         let mut g = 1.0;
         if frame < self.fade_in_frames {
-            g *= curve::sine_fade(
+            g *= curve::clip_fade_gain(
                 frame as f32 / self.fade_in_frames as f32,
                 self.fade_in_tension,
             );
         }
         if from_end < self.fade_out_frames {
-            g *= curve::sine_fade(
+            g *= curve::clip_fade_gain(
                 from_end as f32 / self.fade_out_frames as f32,
                 self.fade_out_tension,
             );
@@ -496,26 +483,16 @@ impl ResolvedClip {
         g
     }
 
-    /// How much of the clips below this clip's `g` leaves, `frame` frames into a clip
-    /// `len_frames` long: the nearer fade's mirror (`curve::sine_fade_mirror`).
-    pub(crate) fn complement_in(&self, frame: i64, len_frames: i64, g: f32) -> f32 {
-        let tension = if frame < len_frames / 2 {
-            self.fade_in_tension
-        } else {
-            self.fade_out_tension
-        };
-        curve::sine_fade_mirror(g, tension)
-    }
-
     #[cfg(test)]
     pub(crate) fn envelope_at(&self, frame: i64) -> f32 {
         self.envelope_in(frame, self.len_frames)
     }
+}
 
-    #[cfg(test)]
-    pub(crate) fn complement_at(&self, frame: i64, g: f32) -> f32 {
-        self.complement_in(frame, self.len_frames, g)
-    }
+/// How much of the clips below a clip whose envelope is `g` leaves: the cosine to its sine,
+/// whatever the fade's curve, so two unrelated sounds keep a steady level.
+pub(crate) fn complement(g: f32) -> f32 {
+    (1.0 - g * g).max(0.0).sqrt()
 }
 
 /// What each clip contributes (envelope times the complements above, gain excluded) at
@@ -535,7 +512,7 @@ pub(crate) fn weights_at(clips: &[ResolvedClip], frame: i64) -> Vec<f32> {
         }
         let g = clip.envelope_at(at);
         weights[i] = g * remaining;
-        remaining *= clip.complement_at(at, g);
+        remaining *= complement(g);
     }
     weights
 }
@@ -682,12 +659,7 @@ mod tests {
                 near(r[1].fade_out_secs, fade_out as f32),
                 "{lower:?} {top:?}"
             );
-            for (tension, secs) in [
-                (r[1].fade_in_tension, fade_in),
-                (r[1].fade_out_tension, fade_out),
-            ] {
-                assert!(secs == 0.0 || tension == AUTO_CROSSFADE_CURVE);
-            }
+            assert_eq!((r[1].fade_in_tension, r[1].fade_out_tension), (0.0, 0.0));
             assert!(near(weights_at(&r, frame(mid))[1], 1.0));
             if lower.0 + lower.1 > end + 0.5 {
                 assert!(near(weights_at(&r, frame(end + 0.5))[0], 1.0));
@@ -695,28 +667,27 @@ mod tests {
         }
     }
 
-    /// The clip below follows the mirror of the top clip's own curve: a user's S-curve
-    /// fades the lower clip out along the same S turned round (Bram, 2026-10-31).
+    /// Whatever the top clip's curve, the clip below keeps the complement of its level: the
+    /// two weights' squares sum to 1 across the handover, and the top plays the curve's gain.
     #[test]
-    fn the_clip_below_follows_the_mirror_of_the_top_clips_curve() {
-        let mut top = clip(2, 3.0, 4.0);
-        top.fade_in = ClipFade {
-            manual_secs: None,
-            tension: Some(-0.5),
-        };
-        let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
-        assert_eq!(r[1].fade_in_tension, -0.5);
-        for secs in [3.1, 3.25, 3.5, 3.75, 3.9] {
-            let t = (secs - 3.0) as f32;
-            let w = weights_at(&r, frame(secs));
-            assert!(
-                (w[1] - curve::sine_fade(t, -0.5)).abs() < 1e-3,
-                "top at {secs}"
-            );
-            assert!(
-                (w[0] - curve::sine_fade(1.0 - t, -0.5)).abs() < 2e-3,
-                "below at {secs}"
-            );
+    fn the_clip_below_keeps_the_complement_of_the_top_clips_level_at_every_curve() {
+        for k in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+            let mut top = clip(2, 3.0, 4.0);
+            top.fade_in = ClipFade {
+                manual_secs: None,
+                tension: Some(k),
+            };
+            let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
+            assert_eq!(r[1].fade_in_tension, k);
+            for secs in [3.1, 3.25, 3.5, 3.75, 3.9] {
+                let w = weights_at(&r, frame(secs));
+                let want = curve::clip_fade_gain((secs - 3.0) as f32, k);
+                assert!((w[1] - want).abs() < 1e-3, "top at {secs}, curve {k}");
+                assert!(
+                    near(w[0] * w[0] + w[1] * w[1], 1.0),
+                    "power at {secs}, curve {k}"
+                );
+            }
         }
     }
 
@@ -746,8 +717,6 @@ mod tests {
         let mut b = clip(2, 1.0, 6.0);
         b.fade_in = manual(2.0);
         let r = resolve_clips(&[clip(1, 0.0, 12.0), b, c], &mix(false));
-        assert_eq!(r[2].fade_in_tension, AUTO_CROSSFADE_CURVE);
-        assert_eq!(r[1].fade_in_tension, AUTO_CROSSFADE_CURVE);
         let w = weights_at(&r, frame(2.5));
         let gb = r[1].envelope_at(frame(2.5) - r[1].start_frame);
         let gc = r[2].envelope_at(frame(2.5) - r[2].start_frame);
@@ -1159,7 +1128,6 @@ mod tests {
         let over = placed(2, 1.0, ClipStretch::Ratio(0.5), follows());
         let resolved = resolve_track(&[under, over], &library, &TempoMap::flat(60.0), RATE, false);
         assert_eq!(resolved.len(), 2);
-        assert_eq!(resolved[1].fade_in_tension, AUTO_CROSSFADE_CURVE);
         assert!((resolved[1].fade_in_secs - 0.5).abs() < 1e-6);
         assert_eq!(resolved[1].len_frames, 2 * 48_000);
     }

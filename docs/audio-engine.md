@@ -478,8 +478,8 @@ Tracks lane draws from too), pairs each with its decoded buffer and publishes a
   loop wrap into runs of consecutive song frames; the clip player and the frozen
   player both play per run, from song time, never from `playhead_samples`.
 - **Top-down weights.** Active clips are walked topmost first: `w = g * R`, then
-  `R *= complement(g)` (`ResolvedClip::envelope_in`, `complement_in`): each clip plays its
-  own fades and the mirror of the clips above it, with no per-crossfade law tag. A block
+  `R *= complement(g)` (`ResolvedClip::envelope_in`, `clip_mix::complement` = `sqrt(1 - g^2)`):
+  each clip plays its own fades and the complement of the clips above it, with no per-crossfade law tag. A block
   is split into runs where no clip is in a fade, declick or ramp, so a run is a copy
   times a constant per clip, and a clip in its body ends the walk. Only fade runs evaluate
   curves.

@@ -22,7 +22,7 @@ pub(super) struct Region {
 fn level(r: &ResolvedClip, beat: f64, min_beats: f64) -> f32 {
     let ramp = |into: f64, len: f64, tension: f32| {
         if len > 0.0 && len >= min_beats && into < len {
-            curve::sine_fade((into / len) as f32, tension)
+            curve::clip_fade_shape((into / len) as f32, tension)
         } else {
             1.0
         }

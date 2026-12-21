@@ -558,7 +558,7 @@ impl StretchData {
 
 /// One fade of a sample clip: `manual_secs` is `null` while the fade's length
 /// is automatic and `curve` while its curve is (both computed by
-/// `clip_mix::resolve_clips`); `curve` is `curve::sine_fade`'s tension.
+/// `clip_mix::resolve_clips`); `curve` is `curve::clip_fade_shape`'s tension.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct ClipFadeData {
     pub manual_secs: Option<f32>,

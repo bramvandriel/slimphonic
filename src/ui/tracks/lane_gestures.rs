@@ -203,21 +203,18 @@ fn track_fade_handles(
 }
 
 /// The fade edit a right-click at `pos` makes, if it lands on a handle: the curve or
-/// circle returns to the automatic curve, a triangle to the automatic length; a
-/// double-click (`toggle`) makes none (one curve covers every shape).
+/// circle returns to the automatic curve, a triangle to the automatic length.
 fn fade_click_edit(
     track: &Track,
     lane_rect: egui::Rect,
     row: &RowCtx<'_>,
     pos: egui::Pos2,
-    toggle: bool,
 ) -> Option<(u64, FadeEdit)> {
     let (handles, _) = track_fade_handles(track, lane_rect, row, Some(pos));
     let (instance_id, side, grab) = hit_fade(&handles.hit(pos)?)?;
-    let kind = match (grab, toggle) {
-        (_, true) => return None,
-        (FadeGrab::Tension, false) => FadeEditKind::ResetCurve,
-        (FadeGrab::Length, false) => FadeEditKind::ResetToAuto,
+    let kind = match grab {
+        FadeGrab::Tension => FadeEditKind::ResetCurve,
+        FadeGrab::Length => FadeEditKind::ResetToAuto,
     };
     Some((
         track.id,
@@ -250,7 +247,7 @@ fn heard_clip_on_row(
 }
 
 /// Right-click reset of the handle under `pos`, if any: a fade triangle returns to auto,
-/// its curve or circle to S-curve and no tension, the semicircle to 0 dB. The edit goes
+/// its curve or circle to the automatic curve, the straight line, the semicircle to 0 dB. The edit goes
 /// to the actions; `true` when `pos` lies on a handle, whatever the edit would change.
 fn handle_reset(
     track: &Track,
@@ -279,7 +276,7 @@ fn handle_reset(
             },
         ));
     } else {
-        row.actions.fade_edit = fade_click_edit(track, lane_rect, row, pos, false);
+        row.actions.fade_edit = fade_click_edit(track, lane_rect, row, pos);
     }
     true
 }
@@ -603,11 +600,8 @@ pub(super) fn lane_clicks(
         if let Some(pos) = lane_response.interact_pointer_pos() {
             let beat = row.view.x_to_beat(lane_rect, pos.x);
             match lane_kind {
-                // A sample clip has no editor to open; on its fade curve the
-                // double-click toggles S-curve / single.
-                ClipKind::Sample => {
-                    row.actions.fade_edit = fade_click_edit(track, lane_rect, row, pos, true);
-                }
+                // A sample clip has no editor to open.
+                ClipKind::Sample => {}
                 // The shared automation gestures took it (`automation_lane`).
                 ClipKind::Automation => {}
                 ClipKind::Midi => match row.libs.hit(track, lane_kind, beat) {

@@ -260,9 +260,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `curve` — the free-draw point+tension curve model automation and the
   Wummsgeber envelope shape are both built from; `eased` is the tension law
   alone, public for a ramp that is not a segment (the LFO-macher's fades).
-  `sine_fade` is the clip fades' one-value curve (a window on one sine wave:
-  sin at +1, the steepest S at +-0.5, the line at 0, the end of a cosine at -1)
-  and `sine_fade_mirror` the gain the clip below keeps under it.
+  `clip_fade_shape` is the clip fades' drawn one-value curve (`eased(t, -k)`: the
+  straight line at 0, a J towards -1, its mirror towards +1) and `clip_fade_gain` what
+  plays, `sin(pi/2 * shape)`; the clip below keeps `sqrt(1 - g^2)` (`clip_mix::complement`).
 - `decibel` — the one amplitude dB/gain pair, never inline `10f32.powf(db / 20.0)` or
   `20.0 * g.log10()`; a caller that must not see `-inf` uses `gain_to_db_floored` with its own
   named floor (`dynamics_core::level_db`, `sfz::amplitude_to_db`).

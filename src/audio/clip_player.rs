@@ -8,7 +8,7 @@
 //!   next block. The source offset (the trim) and the fade lengths are fixed in frames until
 //!   the republish.
 //! - Per frame, the active clips are walked top-down: `w = g * R; R *= complement(g)`
-//!   (`ResolvedClip::envelope_in`, `complement_in`). A block is split into runs in which no
+//!   (`ResolvedClip::envelope_in`, `clip_mix::complement`). A block is split into runs in which no
 //!   clip is in a fade, declick or the discontinuity ramp; such a run is a copy times a
 //!   constant per clip, and a clip that sits in its body ends the walk (nothing below is
 //!   heard). Only fade runs evaluate the curves.
@@ -23,7 +23,7 @@
 
 use super::wrap_split::for_each_run;
 use super::AudioBuffer;
-use crate::clip_mix::{clip_frames, ResolvedClip, MAX_CLIP_FRAMES};
+use crate::clip_mix::{clip_frames, complement, ResolvedClip, MAX_CLIP_FRAMES};
 use crate::tempo_map::SongClock;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -371,7 +371,7 @@ fn play_run(
                         }
                         _ => add_frame(&scheduled.buffer, a.offset + rel, weight, frame_out),
                     }
-                    remaining *= scheduled.clip.complement_in(rel, a.len, g);
+                    remaining *= complement(g);
                     if remaining <= 0.0 {
                         break;
                     }
@@ -400,7 +400,7 @@ fn play_run(
                     &mut out[dst..dst_end],
                     channels,
                 );
-                remaining *= scheduled.clip.complement_in(rel, a.len, g);
+                remaining *= complement(g);
                 if remaining <= 0.0 {
                     break;
                 }

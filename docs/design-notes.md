@@ -2111,7 +2111,12 @@ Added the same evening: a `manual-link` entry
     file's `shape`/`tension`, so those fades load automatic. Cost: about 18 ns a
     sample for a fade and its mirror against 7.5 for the old law (`bench_sine_fade`,
     balanced profile), only inside fades; `bench_mix_callback_clips`' crossfade-heavy
-    stack 49 us per 256-frame block.
+    stack 49 us per 256-frame block. 2026-12-21 (Bram: "flat-to-S-to-skewed-S, not very
+    intuitive"): the sine window and its time mirror are replaced. The drawn shape is
+    `eased(t, -k)` (0 the straight line, down a steep J, up its mirror), what plays is
+    `sin(pi/2 * shape)` (`clip_fade_gain`), and the clip below keeps `sqrt(1 - g^2)` for every
+    curve, so the drawn line is the border and two unrelated sounds keep a steady level; the
+    automatic curve is 0 everywhere (at 0 it is the old +100 % crossfade). Same architecture.
   - **Part B shipped separately** as MP2: a missing plugin keeps its slot and state
     as a placeholder (`missing_plugin.rs`, `app_missing.rs`).
 - **20261028. Sampler: simpler, then stretch** (`plans/20261028.Sampler.md`, reviewed

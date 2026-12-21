@@ -89,58 +89,18 @@ pub fn fade_gain(t: f32, shape: FadeShape, tension: f32) -> f32 {
     }
 }
 
-/// The phase window `[a, b]` (radians) of one sine wave that a sine fade of
-/// `tension` reads (see [`sine_fade`]).
-fn sine_window(tension: f32) -> (f32, f32) {
-    use std::f32::consts::{FRAC_PI_2, PI};
-    let k = tension.clamp(-1.0, 1.0);
-    if k.abs() <= 0.5 {
-        let w = PI * k.abs();
-        (-w, w)
-    } else if k > 0.0 {
-        (-PI * (1.0 - k), FRAC_PI_2)
-    } else {
-        (-FRAC_PI_2, PI * (1.0 + k))
-    }
+/// A clip fade's drawn shape `t` (0 = start, 1 = end) of the way through, 0 to 1, bent by one
+/// `tension` in `-1.0..=1.0`: `eased(t, -tension)`, the LFO-macher's and automation's law. 0 is
+/// the straight line, a positive tension rises early (a mirrored J), a negative one holds back
+/// (a J, up to exponent 8). Exactly 0 at `t = 0` and exactly 1 at `t = 1`, never falling.
+pub fn clip_fade_shape(t: f32, tension: f32) -> f32 {
+    eased(t, -tension)
 }
 
-/// Below this window width (radians) a sine fade is the straight line: it
-/// differs from it by about the width squared, and the division would not.
-const SINE_FADE_LINEAR_WIDTH: f32 = 1e-2;
-
-/// A fade's gain `t` (0 = start, 1 = end of the ramp) of the way through,
-/// 0 to 1, shaped by one `tension` in `-1.0..=1.0`: the rising part of one
-/// sine wave between two phases, scaled to 0..1 (Bram, 2026-10-31). 0 is
-/// the straight line; towards +-0.5 the window widens evenly to
-/// `[-90, 90]` degrees, an ever steeper S that both signs share; from +0.5
-/// to +1 its lower edge moves up to 0, ending at `sin(pi t / 2)` (up fast,
-/// then levelling); from -0.5 to -1 its upper edge moves down to 0, ending
-/// at `1 - cos(pi t / 2)` (slow first, then quick). The window always lies
-/// where the sine rises, so every tension gives a ramp from exactly 0 to
-/// exactly 1 that never falls back, and the shape changes smoothly with it.
-pub fn sine_fade(t: f32, tension: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let (a, b) = sine_window(tension);
-    if b - a < SINE_FADE_LINEAR_WIDTH {
-        return t;
-    }
-    let (sa, sb) = (a.sin(), b.sin());
-    ((a + (b - a) * t).sin() - sa) / (sb - sa)
-}
-
-/// The gain the clips below keep where a sine fade of `tension` stands at
-/// `g`: the same fade mirrored in time (`sine_fade(1 - t)` at the `t` where
-/// it reads `g`). At +1 that is `sqrt(1 - g^2)`, an equal-power crossfade;
-/// at 0 it is `1 - g`, equal gain.
-pub fn sine_fade_mirror(g: f32, tension: f32) -> f32 {
-    let g = g.clamp(0.0, 1.0);
-    let (a, b) = sine_window(tension);
-    if b - a < SINE_FADE_LINEAR_WIDTH {
-        return 1.0 - g;
-    }
-    let (sa, sb) = (a.sin(), b.sin());
-    let t = (((sa + g * (sb - sa)).clamp(-1.0, 1.0).asin() - a) / (b - a)).clamp(0.0, 1.0);
-    sine_fade(1.0 - t, tension)
+/// What a clip fade plays: `sin(pi/2 * shape)`. The clip below keeps `sqrt(1 - g^2)`, the
+/// cosine of the same angle, so two unrelated sounds keep a steady level at every bend.
+pub fn clip_fade_gain(t: f32, tension: f32) -> f32 {
+    (std::f32::consts::FRAC_PI_2 * clip_fade_shape(t, tension)).sin()
 }
 
 /// Interpolates between `a` and `b` at `time` using `a.tension`, unless
@@ -196,51 +156,49 @@ pub fn segment_index(times: impl Fn(usize) -> f32, len: usize, t: f32) -> usize 
 mod tests {
     use super::*;
 
-    /// The five shapes of Bram's sketch: sin at +1, the steepest S at +-0.5
-    /// (one curve), the line at 0, the end of a cosine at -1.
+    /// 0 draws the straight line and plays the sine; a tension and its negative mirror each
+    /// other through the middle of the ramp.
     #[test]
-    fn a_sine_fade_reads_sin_s_line_s_and_the_end_of_cos() {
-        use std::f32::consts::PI;
+    fn a_clip_fade_is_line_and_sine_at_0_and_mirrors_through_its_middle() {
         for i in 0..=20 {
             let t = i as f32 / 20.0;
-            let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
-            assert!(near(sine_fade(t, 1.0), (PI * t / 2.0).sin()), "sin at {t}");
-            let s = (1.0 - (PI * t).cos()) / 2.0;
-            assert!(
-                near(sine_fade(t, 0.5), s) && near(sine_fade(t, -0.5), s),
-                "S at {t}"
-            );
-            assert!(near(sine_fade(t, 0.0), t), "line at {t}");
-            assert!(
-                near(sine_fade(t, -1.0), 1.0 - (PI * t / 2.0).cos()),
-                "cos at {t}"
-            );
+            assert!((clip_fade_shape(t, 0.0) - t).abs() < 1e-6);
+            let sine = (std::f32::consts::FRAC_PI_2 * t).sin();
+            assert!((clip_fade_gain(t, 0.0) - sine).abs() < 1e-6);
+            for k in [-1.0, -0.4, 0.4, 1.0] {
+                let mirror = 1.0 - clip_fade_shape(1.0 - t, -k);
+                assert!((clip_fade_shape(t, k) - mirror).abs() < 1e-5, "{k} at {t}");
+            }
         }
+        // The steepest J holds back to exponent 8, its mirror rises that early.
+        let (j, mirrored_j) = (clip_fade_shape(0.5, -1.0), clip_fade_shape(0.5, 1.0));
+        assert!(
+            (j - 0.5f32.powi(8)).abs() < 1e-6 && (mirrored_j - (1.0 - 0.5f32.powi(8))).abs() < 1e-6
+        );
     }
 
-    /// Every tension ramps from exactly 0 to exactly 1 and never falls back,
-    /// and the shape moves smoothly with the tension (no jump anywhere).
+    /// Every tension ramps from exactly 0 to exactly 1 and never falls back.
     #[test]
-    fn every_sine_fade_rises_from_0_to_1_and_moves_smoothly() {
-        for j in -100..=100 {
-            let k = j as f32 / 100.0;
-            assert!(sine_fade(0.0, k).abs() < 1e-6 && (sine_fade(1.0, k) - 1.0).abs() < 1e-6);
-            let mut last = 0.0;
-            for i in 0..=100 {
-                let g = sine_fade(i as f32 / 100.0, k);
-                assert!(g >= last - 1e-6, "falls at tension {k}");
-                last = g;
-                let next = sine_fade(i as f32 / 100.0, k + 0.01);
-                assert!((next - g).abs() < 0.02, "jumps at tension {k}");
+    fn every_clip_fade_rises_exactly_from_0_to_1() {
+        for j in -20..=20 {
+            let k = j as f32 / 20.0;
+            for f in [clip_fade_shape, clip_fade_gain] {
+                assert_eq!((f(0.0, k), f(1.0, k)), (0.0, 1.0), "ends at {k}");
+                let mut last = 0.0;
+                for i in 0..=100 {
+                    let g = f(i as f32 / 100.0, k);
+                    assert!(g >= last, "falls at tension {k}");
+                    last = g;
+                }
             }
         }
     }
 
-    /// Per-sample cost of a crossfade's two gains, old law against new, interleaved:
-    /// `cargo test --release bench_sine_fade -- --ignored --nocapture`.
+    /// Per-sample cost of a crossfade's two gains, `eased` against the clip fade, interleaved:
+    /// `cargo test --release bench_clip_fade -- --ignored --nocapture`.
     #[test]
     #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture"]
-    fn bench_sine_fade_against_the_eased_curve() {
+    fn bench_clip_fade_against_the_eased_curve() {
         const N: usize = 1 << 20;
         let ts: Vec<f32> = (0..N).map(|i| i as f32 / N as f32).collect();
         let mut sums = [0.0f64; 2];
@@ -257,13 +215,13 @@ mod tests {
             let start = std::time::Instant::now();
             let mut acc = 0.0f32;
             for &t in &ts {
-                let g = sine_fade(t, 0.3);
-                acc += g + sine_fade_mirror(g, 0.3);
+                let g = clip_fade_gain(t, 0.3);
+                acc += g + (1.0 - g * g).max(0.0).sqrt();
             }
             times[1].push(start.elapsed().as_secs_f64() * 1e9 / N as f64);
             sums[1] += f64::from(acc);
         }
-        for (name, mut t) in ["eased + sqrt", "sine_fade + mirror"]
+        for (name, mut t) in ["eased + sqrt", "clip_fade_gain + sqrt"]
             .into_iter()
             .zip(times)
         {
@@ -271,25 +229,6 @@ mod tests {
             println!("[bench] {name}: {:.2} ns per sample (median of 7)", t[3]);
         }
         assert!(sums.iter().all(|s| s.is_finite()));
-    }
-
-    /// The mirror is the fade turned round in time: at +1 equal power, at 0
-    /// equal gain, and in between `sine_fade(1 - t)`.
-    #[test]
-    fn the_mirror_is_the_fade_turned_round() {
-        for i in 0..=20 {
-            let t = i as f32 / 20.0;
-            for k in [-1.0, -0.7, -0.3, 0.0, 0.2, 0.5, 0.8, 1.0] {
-                let mirrored = sine_fade_mirror(sine_fade(t, k), k);
-                assert!(
-                    (mirrored - sine_fade(1.0 - t, k)).abs() < 2e-3,
-                    "{k} at {t}"
-                );
-            }
-            let g = sine_fade(t, 1.0);
-            assert!((sine_fade_mirror(g, 1.0) - (1.0 - g * g).sqrt()).abs() < 1e-3);
-            assert!((sine_fade_mirror(t, 0.0) - (1.0 - t)).abs() < 1e-6);
-        }
     }
 
     #[test]

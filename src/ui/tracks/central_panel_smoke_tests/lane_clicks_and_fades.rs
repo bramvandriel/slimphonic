@@ -1178,7 +1178,7 @@ fn a_border_side_has_no_dot_circle_or_grip_and_a_free_side_keeps_them() {
             assert_eq!(clip.grips[side].is_some(), !border, "{case}");
             if border {
                 // Above the curve is the lower clip's region, yet the border is the handle.
-                let level = curve::sine_fade(0.25, up.fade_in_tension);
+                let level = curve::clip_fade_shape(0.25, up.fade_in_tension);
                 let x = view.beat_to_x(lane, (up.start_beat + up.fade_in_beats / 4.0) as f32);
                 let pos = egui::pos2(x, rect.bottom() - level * rect.height() - 3.0);
                 let hit =

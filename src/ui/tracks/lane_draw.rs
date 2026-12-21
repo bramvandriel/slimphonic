@@ -755,7 +755,7 @@ fn draw_fade_curves(
             return;
         }
         let points: Vec<(egui::Pos2, bool)> = crate::ui::widgets::envelope_polyline(24, |t| {
-            let gain = curve::sine_fade(if rising { t } else { 1.0 - t }, tension);
+            let gain = curve::clip_fade_shape(if rising { t } else { 1.0 - t }, tension);
             let beat = from_beat + beats * f64::from(t);
             egui::pos2(
                 view.beat_to_x(lane_rect, beat as f32),

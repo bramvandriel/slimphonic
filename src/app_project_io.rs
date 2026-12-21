@@ -141,7 +141,7 @@ fn sample_clip_fields_from_data(
 ) {
     let fade_in = clip_fade_from_data(sd.fade_in);
     let fade_out = clip_fade_from_data(sd.fade_out);
-    // An S-curve with a negative tension (a double S) loads clamped, and counts as invalid.
+    // A curve outside -1..=1 loads clamped, and counts as invalid.
     let clamped = |f: Option<crate::clip_mix::ClipFade>| f.map(|f| f.with_valid_tension());
     let (fade_in_valid, fade_out_valid) =
         (clamped(fade_in) == fade_in, clamped(fade_out) == fade_out);

@@ -213,8 +213,8 @@ pub(crate) fn set_manual_secs(fade: &mut ClipFade, secs: f32) {
 }
 
 /// The fade's curve after a vertical drag, through the LFO editor's drag law: up raises
-/// it towards +1 (a sine), down lowers it towards -1 (the end of a cosine), an S-curve
-/// either way through +-0.5. An automatic curve starts from `resolved`, its value now.
+/// it towards +1 (a mirrored J, rising early), down lowers it towards -1 (a J, holding
+/// back), the straight line at 0. An automatic curve starts from `resolved`, its value now.
 pub(crate) fn bend_tension(fade: &mut ClipFade, resolved: f32, drag_dy: f32) {
     fade.tension = Some(tension_after_drag(
         fade.tension.unwrap_or(resolved),
@@ -338,7 +338,7 @@ impl SideGeometry {
     }
 
     fn gain_at(&self, u: f32) -> f32 {
-        curve::sine_fade(if self.rising() { u } else { 1.0 - u }, self.tension)
+        curve::clip_fade_shape(if self.rising() { u } else { 1.0 - u }, self.tension)
     }
 
     /// The curve from the clip's edge to the fade's foot (inward for the fade-out).
@@ -991,7 +991,7 @@ mod tests {
 
     #[test]
     fn the_lfo_output_is_unchanged() {
-        // The LFO-macher keeps its own fade law (`Single`); clip fades are `sine_fade`.
+        // The LFO-macher keeps its own fade law (`Single`); clip fades are `clip_fade_shape`.
         for tension in [-1.0f32, -0.4, 0.0, 0.5, 1.0] {
             for t in [0.0f32, 0.1, 0.5, 0.9, 1.0] {
                 assert_eq!(

@@ -182,7 +182,7 @@ fn the_signal_line_follows_what_is_heard() {
     }
     // Half way through the handover (beats 4 to 6) the line is at the fade's own level.
     let resolved = resolve(&[(0.0, 8.0, 99.0, None), (4.0, 8.0, 99.0, Some(1.0))]);
-    let want = 10.0 + 20.0 * curve::sine_fade(0.5, resolved[1].fade_in_tension);
+    let want = 10.0 + 20.0 * curve::clip_fade_shape(0.5, resolved[1].fade_in_tension);
     let y = super::clip_shape::signal_y(&resolved, |id| Some(10.0 + 20.0 * id as f32), 5.0);
     assert!(y.is_some_and(|y| (y - want).abs() < 0.01), "{y:?} {want}");
 }
