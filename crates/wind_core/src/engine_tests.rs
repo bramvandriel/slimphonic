@@ -1041,6 +1041,50 @@ fn colour_slurs_render_the_same_bits_however_the_block_is_cut_and_never_click() 
 }
 
 #[test]
+fn a_key_tapped_during_a_colour_glide_leaves_the_held_key_sounding() {
+    // 62 held, 69 tapped for 1,000 frames (less than the 2,640-frame glide): the line returns.
+    let events = [
+        (0, Ev::On(62, 100.0)),
+        (12_000, Ev::On(69, 100.0)),
+        (13_000, Ev::Off(69)),
+    ];
+    for colour in [false, true] {
+        let x = play(
+            &mut colour_engine(colour, Family::Plain),
+            &events,
+            24_000,
+            &[256],
+        )[0]
+        .clone();
+        let (before, after) = (db(&x[10_000..11_000]), db(&x[20_000..22_000]));
+        assert!(
+            after > before - 6.0,
+            "colour {colour}: {before} dB then {after} dB"
+        );
+    }
+}
+
+#[test]
+fn letting_go_of_the_old_key_mid_glide_does_not_restart_the_slur() {
+    // The glide ends at 14,640 whenever the old key is let go within it.
+    let run = |off: usize| {
+        let events = [
+            (0, Ev::On(62, 100.0)),
+            (12_000, Ev::On(69, 100.0)),
+            (off, Ev::Off(62)),
+        ];
+        play(
+            &mut colour_engine(true, Family::Plain),
+            &events,
+            24_000,
+            &[256],
+        )[0]
+        .clone()
+    };
+    assert!(run(12_500) == run(13_500));
+}
+
+#[test]
 fn colour_changes_only_a_glide_a_slur_without_one_and_chords_render_as_with_it_off() {
     let events = [
         (0, Ev::On(62, 100.0)),

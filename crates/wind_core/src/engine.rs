@@ -360,7 +360,9 @@ impl Engine {
                 if self.frame.struck == Some(key) {
                     self.frame.struck = None;
                 }
-                if self.solo && self.frame.line == Some(key) {
+                if self.pending.is_some_and(|p| p.from == key) {
+                    // Overlapped legato: the old note's glide goes on to the new key.
+                } else if self.solo && self.frame.line == Some(key) {
                     self.frame.released = true;
                 } else {
                     self.fall(|v| v.counts_on(key));
@@ -396,14 +398,22 @@ impl Engine {
         }
     }
 
+    /// The newest note on `key` that is not letting go: the one the line sounds.
+    fn line_voice(&self, key: u8) -> Option<usize> {
+        let on_key = (self.voices.iter().enumerate()).filter(|(_, v)| v.counts_on(key));
+        on_key
+            .filter(|(_, v)| !v.releasing())
+            .max_by_key(|(_, v)| v.age)
+            .map(|(i, _)| i)
+    }
+
     /// Moves the line from the note sounding on `from` to `to` with no attack: `to` enters in
     /// its steady part, in phase with `from`, and the two cross-fade on one gliding pitch.
     /// False when nothing sounds on `from` to slur from.
     fn slur(&mut self, from: u8, to: u8, now: u64) -> bool {
-        let newest = (self.voices.iter().enumerate())
-            .filter(|(_, v)| v.counts_on(from) && !v.releasing())
-            .max_by_key(|(_, v)| v.age);
-        let Some((i, _)) = newest else { return false };
+        let Some(i) = self.line_voice(from) else {
+            return false;
+        };
         let plan = self.plan[usize::from(to)];
         let step = plan.ratio * self.tune_ratio;
         let transition = Transition::new(
@@ -456,7 +466,6 @@ impl Engine {
             pos,
             slide,
             transition,
-            power: false,
         };
         self.start(to, now, Some(slur));
         true
@@ -464,21 +473,27 @@ impl Engine {
 
     /// The end of a Colour glide: the old note, now at the new note's pitch, fades out over the
     /// slur's cross-fade and the new note enters at its own pitch, in phase with what the old one
-    /// sounds. A key struck or let go meanwhile has made a slur of its own, which replaced this
-    /// one; if the new key was let go with nothing struck, the old note falls (an accepted edge:
-    /// a key held under 80 ms with Colour on).
+    /// sounds. A key struck meanwhile has made a slur of its own, which replaced this one. If the
+    /// new key was let go the line goes back to the key still held (the old note glides there),
+    /// or ends with none.
     fn glide_end(&mut self, now: u64) {
         let Some(p) = self.pending.take() else {
             return;
         };
-        if self.stack.top() != Some(p.to) {
-            self.fall(|v| v.counts_on(p.from));
-            return;
+        match self.stack.top() {
+            Some(held) if held != p.to => {
+                if !self.slur(p.from, held, now) {
+                    self.start(held, now, None);
+                }
+                return;
+            }
+            None => {
+                self.fall(|v| v.counts_on(p.from));
+                return;
+            }
+            Some(_) => {}
         }
-        let newest = (self.voices.iter().enumerate())
-            .filter(|(_, v)| v.counts_on(p.from) && !v.releasing())
-            .max_by_key(|(_, v)| v.age);
-        let Some((i, _)) = newest else {
+        let Some(i) = self.line_voice(p.from) else {
             self.start(p.to, now, None);
             return;
         };
@@ -500,12 +515,13 @@ impl Engine {
             pos,
             slide: Slide::default(),
             transition: p.transition,
-            power,
         };
-        self.start(p.to, now, Some(slur));
+        let new = self.start(p.to, now, Some(slur));
+        self.voices[new].power = power;
     }
 
-    fn start(&mut self, key: u8, now: u64, slur: Option<Slur>) {
+    /// Starts a note and says which voice it took.
+    fn start(&mut self, key: u8, now: u64, slur: Option<Slur>) -> usize {
         // A note after silence starts on the bend, with no glide in from where it last was.
         if self.voices.iter().all(|v| !v.active) {
             self.bend_now = self.bend;
@@ -557,6 +573,7 @@ impl Engine {
         };
         let (breath, bend) = (self.breath, self.bend_ratio());
         self.voices[slot].start(start, &self.set, &self.law, breath, bend);
+        slot
     }
 
     /// Writes the next frames, replacing what the buffers held; the shorter sets how many.

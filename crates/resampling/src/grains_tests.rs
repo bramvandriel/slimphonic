@@ -19,13 +19,13 @@ fn play(ratio: f64, frames: usize) -> Vec<f32> {
             reader.for_each_tap(|x, window| sum += window * source(x));
             reader.advance(pos, 1.0, ratio, None);
             pos += 1.0;
-            sum * GrainReader::gain(ratio)
+            sum * ratio.powf(-0.5) as f32
         })
         .collect()
 }
 
 #[test]
-fn at_ratio_one_the_grains_play_the_source_the_first_frame_bit_for_bit() {
+fn at_ratio_one_the_grains_play_the_source_exactly_on_the_first_frame_and_within_1e_5_after() {
     let out = play(1.0, 2_000);
     assert_eq!(out[0], source(7.5));
     for (i, v) in out.iter().enumerate() {

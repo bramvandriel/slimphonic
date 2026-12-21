@@ -23,8 +23,6 @@ pub(crate) const FALL_SECS: f64 = 0.08;
 const SLUR_SECS: f64 = 0.04;
 /// A horn's lip slur takes 80 to 100 ms; a longer glide is heard as a portamento.
 pub const MAX_GLIDE_SECS: f64 = 0.08;
-/// A pitch ratio this near 1 is 1: the grains hand over to plain playback.
-const RATIO_ONE: f64 = 1e-9;
 /// What the vibrato reaches at full depth and full breath: cents, dB and tilt gain.
 const VIBRATO_CENTS: f64 = 25.0;
 const VIBRATO_DB: f64 = 1.0;
@@ -215,8 +213,6 @@ pub(crate) struct Slur {
     pub pos: f64,
     pub slide: Slide,
     pub transition: Transition,
-    /// The cross-fade runs on equal power.
-    pub power: bool,
 }
 
 /// A pitch offset in semitones that moves by `rate` per grid cell for `cells` cells: one line
@@ -326,7 +322,6 @@ impl Voice {
             rise_step: law.slur_step,
             slide: s.slur.map_or_else(Slide::default, |s| s.slide),
             transition: s.slur.map_or_else(Transition::default, |s| s.transition),
-            power: s.slur.is_some_and(|s| s.power),
             drift: Drift::new(s.key, s.strikes),
             vibrato: Vibrato::new(s.key, s.strikes),
             own: s.own,
@@ -504,11 +499,11 @@ impl Voice {
             };
             match &self.grains {
                 None => tap(self.pos, 1.0),
-                Some(g) => g.for_each_tap(tap),
-            }
-            if self.grains.is_some() {
-                let norm = GrainReader::gain(rs);
-                (l, r) = (l * norm, r * norm);
+                Some(g) => {
+                    g.for_each_tap(tap);
+                    let norm = rs.powf(-0.5) as f32;
+                    (l, r) = (l * norm, r * norm);
+                }
             }
             let bright = if self.own.expressions.brightness_is_neutral() {
                 1.0
@@ -534,21 +529,14 @@ impl Voice {
             let ratio = self.from.ratio + (self.to.ratio - self.from.ratio) * f64::from(k);
             // Grains play the source at the unbent rate; the pitch is their spacing.
             let step = self.step * tune * ratio / if self.grains.is_some() { rs } else { 1.0 };
-            let started = self
-                .grains
-                .as_mut()
-                .is_some_and(|g| g.advance(self.pos, step, rs, lap));
+            if let Some(g) = &mut self.grains {
+                g.advance(self.pos, step, rs, lap);
+            }
             self.pos += step;
             // Kept inside the loop, one frame past its end: the cubic's four taps then read the
             // wrap through the source, which the load-time cross-fade made continuous.
             if let Some((start, end)) = lap.filter(|&(_, end)| self.pos >= end + 1.0) {
                 self.pos -= end - start;
-            }
-            // At a grain start with the pitch back on the recording's, plain playback goes on
-            // from where the grains read.
-            let home = |c: &Cell| (c.rs - 1.0).abs() < RATIO_ONE;
-            if started && home(&self.from) && home(&self.to) {
-                self.pos = self.grains.take().map_or(self.pos, |g| g.position());
             }
         }
     }

@@ -55,22 +55,17 @@ impl GrainReader {
     }
 
     /// Calls `f(position, window)` for every live grain: the output is the sum of the source
-    /// read at each position times its window, times `ratio^-0.5` (`gain`).
+    /// read at each position times its window; the caller scales the sum by `ratio^-0.5`.
     pub fn for_each_tap(&self, mut f: impl FnMut(f64, f32)) {
         for g in self.grains.iter().filter(|g| g.live) {
             f(g.x, (0.5 - 0.5 * (PI * g.u / self.period).cos()) as f32);
         }
     }
 
-    /// The scale on the sum of the taps at pitch `ratio`.
-    pub fn gain(ratio: f64) -> f32 {
-        ratio.powf(-0.5) as f32
-    }
-
     /// One output frame on: the source clock, at `pos`, moves `step` source frames and the pitch
     /// is `ratio` times the recording's. Reads past `lap`'s end (`(start, end)`, one frame of
-    /// margin as the voices keep) wrap by its length. True when a grain started.
-    pub fn advance(&mut self, pos: f64, step: f64, ratio: f64, lap: Option<(f64, f64)>) -> bool {
+    /// margin as the voices keep) wrap by its length.
+    pub fn advance(&mut self, pos: f64, step: f64, ratio: f64, lap: Option<(f64, f64)>) {
         let p = self.period;
         for g in self.grains.iter_mut().filter(|g| g.live) {
             g.x += step;
@@ -78,8 +73,7 @@ impl GrainReader {
             g.live = g.u < 2.0 * p;
         }
         self.phase += step * ratio / p;
-        let started = self.phase >= 1.0;
-        if started {
+        if self.phase >= 1.0 {
             self.phase -= 1.0;
             let ahead = pos + p / ratio;
             let centre = self.mark + ((ahead - self.mark) / p).round() * p;
@@ -97,15 +91,5 @@ impl GrainReader {
                 g.x -= end - start;
             }
         }
-        started
-    }
-
-    /// Where plain playback carries on from: the newest grain's position (the others read
-    /// whole periods away from it).
-    pub fn position(&self) -> f64 {
-        let newest = self.grains.iter().filter(|g| g.live);
-        newest
-            .min_by(|a, b| a.u.total_cmp(&b.u))
-            .map_or(0.0, |g| g.x)
     }
 }
