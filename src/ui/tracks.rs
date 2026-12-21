@@ -39,11 +39,10 @@ use super::timeline::{
 };
 use super::widgets::{daw_toggle_button, picker_popup, InlineRename, RenameEvent};
 use super::window_placement::EditorWindow;
-use crate::app_clips::{ClipColor, ClipInstanceCopy, ClipLibraries, SelectionOwner};
+use crate::app_clips::{ClipColor, ClipLibraries, SelectionOwner};
 use crate::app_freeze::FreezeAction;
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{InstanceDragKind, InstanceDragState, PlacedClip};
-use crate::lane_owner::LaneOwner;
 use crate::texts;
 use crate::time_signature::TimeSignature;
 use crate::track_layout::{HeightState, HeightStep};
@@ -422,16 +421,7 @@ impl SlimphonicApp {
                     source,
                     instance_id,
                     ..
-                }) if set_drag_plan.is_none() => match source {
-                    LaneOwner::Track(i) => self
-                        .tracks
-                        .get(*i)
-                        .and_then(|t| t.clip_instance_copy(*kind, *instance_id)),
-                    _ => self
-                        .automation_instances_of(source)
-                        .and_then(|list| list.iter().find(|inst| inst.id == *instance_id))
-                        .map(|inst| ClipInstanceCopy::Automation(inst.clone())),
-                },
+                }) if set_drag_plan.is_none() => self.instance_copy(source, *kind, *instance_id),
                 _ => None,
             };
             // The length of what is dragged, looked up before the row loop so every row

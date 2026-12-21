@@ -769,6 +769,36 @@ fn a_sample_clip_dragged_across_a_tempo_change_snaps_by_the_end_it_lands_with() 
 }
 
 #[test]
+fn a_sample_clip_straddling_a_tempo_step_lands_with_its_end_on_the_line() {
+    for (case, factor) in [("up", 1.4), ("down", 0.8)] {
+        let mut app = SlimphonicApp::for_test();
+        let step = adjustment(&mut app, factor, 100.0);
+        on_row(&mut app, step, 8.0);
+        app.grid_division = 1;
+        let track = app.add_track(crate::InstrumentKind::Sample);
+        let path = crate::app_samples::sample_clip_instance_tests::temp_wav("step", 44100, 44100);
+        app.create_sample_instance(track, &path, 0.0);
+        let id = app.tracks[track].sample_instances[0].id;
+        app.tracks[track].sample_instances[0].placement.length =
+            crate::clip_placement::PlacementLength::Pinned(5.7);
+        let map = app.project_map();
+        let secs = crate::time::seconds_at_beat(5.7, map.bpm_at(0.0));
+        // The end would sit a little past the line at 12.
+        let raw = map.beat_before(12.0, secs) as f32 + 0.02;
+        app.move_sample_instance(track, id, track, raw, true);
+        let i = &app.tracks[track].sample_instances[0];
+        let end = i.start_beat + i.length_beats(&app.sample_library, &map);
+        assert!(
+            i.start_beat < 8.0 && end > 8.0,
+            "{case}: straddles at {}",
+            i.start_beat
+        );
+        assert!((end - 12.0).abs() < 1e-3, "{case}: ends at {end}");
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+#[test]
 fn a_sample_clip_nudged_across_a_tempo_change_keeps_its_trim_and_length_in_seconds() {
     let mut app = SlimphonicApp::for_test();
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);

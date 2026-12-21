@@ -266,9 +266,8 @@ pub(crate) struct SetDragPlan {
     pub members: Vec<SelectedMember>,
     dragged_start: f32,
     /// The dragged clip, whose length at each landing start decides how its edges snap
-    /// (`snapped_move_by`); `dragged_len` is the tempo row clip's, which has no copy.
-    dragged: Option<ClipInstanceCopy>,
-    dragged_len: f32,
+    /// (`ClipInstanceCopy::snapped_move`).
+    dragged: ClipInstanceCopy,
     grab_offset_beats: f32,
 }
 
@@ -284,13 +283,8 @@ impl SetDragPlan {
         snap: bool,
         libs: &ClipLibraries,
     ) -> f32 {
-        let len_at = |start| {
-            self.dragged
-                .as_ref()
-                .map_or(self.dragged_len, |c| c.drawn_length_at(start, libs))
-        };
         let raw = cursor_beat - self.grab_offset_beats;
-        let new_start = crate::clip_placement::snapped_move_by(raw, len_at, grid, snap);
+        let new_start = self.dragged.snapped_move(raw, grid, snap, libs);
         self.delta_to_start(new_start)
     }
 
@@ -436,6 +430,30 @@ impl ClipInstanceCopy {
         let mut moved = self.clone();
         moved.set_start(start, &libs.map);
         moved.drawn_length(libs)
+    }
+
+    /// Where the copy lands when dragged to start at `beat`: the one snap for a drop, a set
+    /// drag and the ghost (`snapped_move_in_secs` for a clip that keeps its seconds,
+    /// `snapped_move_by` for the rest).
+    pub(crate) fn snapped_move(
+        &self,
+        beat: f32,
+        grid: crate::span_edit::SnapGrid,
+        snap: bool,
+        libs: &ClipLibraries,
+    ) -> f32 {
+        match self {
+            Self::Sample(c) if c.stretch != crate::clip_mix::ClipStretch::ToTempo => {
+                let len = self.drawn_length_at(beat, libs);
+                crate::clip_placement::snapped_move_in_secs(beat, len, &libs.map, grid, snap)
+            }
+            _ => crate::clip_placement::snapped_move_by(
+                beat,
+                |start| self.drawn_length_at(start, libs),
+                grid,
+                snap,
+            ),
+        }
     }
 
     /// The length the lane draws, in map beats.
@@ -1304,7 +1322,7 @@ impl SlimphonicApp {
     }
 
     /// A clone of one placement on `owner`, for a duplicate or the clipboard.
-    fn instance_copy(
+    pub(crate) fn instance_copy(
         &self,
         owner: &LaneOwner,
         kind: ClipKind,
@@ -1312,11 +1330,13 @@ impl SlimphonicApp {
     ) -> Option<ClipInstanceCopy> {
         match owner {
             LaneOwner::Track(idx) => self.tracks.get(*idx)?.clip_instance_copy(kind, id),
-            LaneOwner::TempoRow => {
-                let inst = self.tempo_row.instances.iter().find(|c| c.id == id)?;
+            LaneOwner::TempoRow | LaneOwner::MidiLane { .. } => {
+                let inst = self
+                    .automation_instances_of(owner)?
+                    .iter()
+                    .find(|c| c.id == id)?;
                 Some(ClipInstanceCopy::Automation(inst.clone()))
             }
-            LaneOwner::MidiLane { .. } => None,
         }
     }
 
@@ -1491,12 +1511,10 @@ impl SlimphonicApp {
         }
         let dragged_start = members.iter().find(|m| m.1 == dragged)?.2.start_beat;
         let owner = self.lane_owner_of(&dragged)?;
-        let (_, dragged_len) = self.member_span(&owner, dragged.kind, dragged.instance_id)?;
         Some(SetDragPlan {
             members,
             dragged_start,
-            dragged: self.instance_copy(&owner, dragged.kind, dragged.instance_id),
-            dragged_len,
+            dragged: self.instance_copy(&owner, dragged.kind, dragged.instance_id)?,
             grab_offset_beats,
         })
     }
@@ -1998,25 +2016,12 @@ impl SlimphonicApp {
         self.push_app_undo();
         let new_start_beat = {
             let libs = self.clip_libraries();
-            let copy = match source {
-                LaneOwner::Track(idx) => self
-                    .tracks
-                    .get(*idx)
-                    .and_then(|track| track.clip_instance_copy(kind, instance_id)),
-                _ => None,
-            };
-            let fixed = match source {
-                LaneOwner::MidiLane { .. } | LaneOwner::TempoRow => self
-                    .automation_instances_of(source)
-                    .and_then(|l| l.iter().find(|c| c.id == instance_id))
-                    .map_or(0.0, |inst| inst.effective_length(&self.automation_library)),
-                LaneOwner::Track(_) => 0.0,
-            };
-            let len_at = |start| {
-                copy.as_ref()
-                    .map_or(fixed, |c| c.drawn_length_at(start, &libs))
-            };
-            crate::clip_placement::snapped_move_by(new_start_beat, len_at, self.snap_grid(), snap)
+            match self.instance_copy(source, kind, instance_id) {
+                Some(copy) => copy.snapped_move(new_start_beat, self.snap_grid(), snap, &libs),
+                None => {
+                    crate::clip_placement::snapped_start(new_start_beat, self.snap_grid(), snap)
+                }
+            }
         };
         let map = self.project_map();
         if source == target {

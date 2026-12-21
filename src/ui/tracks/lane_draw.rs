@@ -860,7 +860,7 @@ pub(super) fn draw_clip_waveform(
         map.beat_at(start_secs + secs) as f32
     };
     let local_beat_at = |x: f32| {
-        let secs = map.seconds_at(f64::from(view.x_to_beat(lane_rect, x))) - start_secs;
+        let secs = map.seconds_at(view.x_to_beat_f64(lane_rect, x)) - start_secs;
         let beats = f64::from(trim_start) + crate::time::beat_at_seconds(secs, bpm);
         beats.clamp(f64::from(content_start_beat), f64::from(content_end_beat))
     };
@@ -898,7 +898,8 @@ pub(super) fn draw_clip_waveform(
     let cols = match frames.filter(|_| overview_too_coarse) {
         Some(f) => {
             let len = (f.buffer.samples.len() / 2).min(f.buffer.frames);
-            // not song time: seconds a beat already is, times the buffer's rate
+            // not song time: the edges are clip beats, and this scale turns a clip beat into
+            // seconds and, times the buffer's rate, into frames
             let frame_scale = f64::from(f.song_secs_per_beat) * f64::from(f.rate);
             crate::waveform_overview::columns_from_frames(
                 &f.buffer.samples[..len * 2],

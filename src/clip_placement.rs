@@ -135,11 +135,39 @@ pub(crate) fn snapped_move(
     grid: crate::span_edit::SnapGrid,
     snap: bool,
 ) -> f32 {
+    snapped_move_with(beat, len, grid, snap, |line| line - len)
+}
+
+/// `snapped_move` for a clip that keeps its seconds (a sample clip not stretched to the song
+/// tempo): its end snaps to a line and the start is the beat that many seconds before, so
+/// the end lands on the line across a tempo change too.
+pub(crate) fn snapped_move_in_secs(
+    beat: f32,
+    len: f32,
+    map: &crate::tempo_map::TempoMap,
+    grid: crate::span_edit::SnapGrid,
+    snap: bool,
+) -> f32 {
+    let secs = map.secs_between(f64::from(beat), f64::from(beat + len));
+    snapped_move_with(beat, len, grid, snap, |line| {
+        map.beat_before(f64::from(line), secs) as f32
+    })
+}
+
+/// The nearer edge's snap (`snapped_move`); `start_of_end(line)` is where a clip whose end
+/// sits on `line` starts.
+fn snapped_move_with(
+    beat: f32,
+    len: f32,
+    grid: crate::span_edit::SnapGrid,
+    snap: bool,
+    start_of_end: impl Fn(f32) -> f32,
+) -> f32 {
     let by_start = snapped_start(beat, grid, snap);
     if !snap || len <= 0.0 {
         return by_start;
     }
-    let by_end = crate::span_edit::snap(beat + len, grid, true) - len;
+    let by_end = start_of_end(crate::span_edit::snap(beat + len, grid, true));
     if by_end >= 0.0 && (by_end - beat).abs() < (by_start - beat).abs() {
         by_end
     } else {
@@ -147,9 +175,10 @@ pub(crate) fn snapped_move(
     }
 }
 
-/// `snapped_move` for a clip whose drawn length depends on where it lands (`len_at(start)`, a
-/// sample clip under a tempo change): the end snaps with the length the clip has at the start
-/// it lands on, so it ends on the grid.
+/// `snapped_move` for a clip whose drawn length depends on where it lands (`len_at(start)`):
+/// the end snaps with the length the clip has at the start it lands on. Two passes only
+/// approach the line where the length jumps with the start (a clip stretched to the song
+/// tempo across a change): an accepted miss there.
 pub(crate) fn snapped_move_by(
     beat: f32,
     len_at: impl Fn(f32) -> f32,

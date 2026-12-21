@@ -37,6 +37,11 @@ impl TimelineView {
     pub(crate) fn x_to_beat(&self, rect: egui::Rect, x: f32) -> f32 {
         x_to_span(rect, x, self.scroll_beats, self.visible_beats).max(0.0)
     }
+    /// `x_to_beat` in f64: far into a song at the closest zoom an f32 beat is coarser than a pixel.
+    pub(crate) fn x_to_beat_f64(&self, rect: egui::Rect, x: f32) -> f64 {
+        let across = f64::from(x - rect.left()) / f64::from(rect.width().max(1.0));
+        (f64::from(self.scroll_beats) + across * f64::from(self.visible_beats)).max(0.0)
+    }
     /// The bars (counted from 0) that touch the view, capped at `total_bars`:
     /// the one range every grid and ruler iterates, so a frame's cost follows
     /// the zoom, not the song's length. A bar half in view is included.

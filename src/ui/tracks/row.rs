@@ -1321,18 +1321,22 @@ pub(super) fn draw_row_drop_targets(
                 // Keep the grab point under the cursor.
                 let raw_beat = lane_beat - row.dragging_grab_offset_beats;
                 let snapped = if row.dragging_is_move {
-                    // The length the clip has where it lands (a sample clip's changes with the
-                    // tempo there), as `move_placed_clip` snaps it.
-                    let len_at = |start| {
-                        row.dragging_copy
-                            .map_or(len, |copy| copy.drawn_length_at(start, row.libs))
-                    };
-                    crate::clip_placement::snapped_move_by(
-                        raw_beat,
-                        len_at,
-                        row.snap_grid(),
-                        row.effective_snap,
-                    )
+                    // As `move_placed_clip` snaps it (a sample clip's length changes with the
+                    // tempo where it lands).
+                    match row.dragging_copy {
+                        Some(copy) => copy.snapped_move(
+                            raw_beat,
+                            row.snap_grid(),
+                            row.effective_snap,
+                            row.libs,
+                        ),
+                        None => crate::clip_placement::snapped_move(
+                            raw_beat,
+                            len,
+                            row.snap_grid(),
+                            row.effective_snap,
+                        ),
+                    }
                 } else {
                     crate::clip_placement::snapped_place(
                         raw_beat,

@@ -248,17 +248,24 @@ fn moving_a_clip_across_a_change_keeps_its_seconds_and_what_it_plays() {
                 (2.0, 6.0),
                 "{case}: a ToTempo clip keeps its beats"
             );
-            let before = clip(from, Some(6.0));
-            let after = moved(&before);
-            let (a, b) = (secs(&before, &map), secs(&after, &map));
-            assert!(
-                (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
-                "{case}: {a:?} -> {b:?}"
-            );
-            let (offset_a, len_a) = played(&before, &map);
-            let (offset_b, len_b) = played(&after, &map);
-            assert_eq!(offset_a, offset_b, "{case}: the frame it starts from");
-            assert!((len_a - len_b).abs() <= 1, "{case}: the frames it plays");
+            for stretch in [
+                crate::clip_mix::ClipStretch::Off,
+                crate::clip_mix::ClipStretch::Ratio(1.5),
+            ] {
+                let case = format!("{case}, {stretch:?}");
+                let mut before = clip(from, Some(6.0));
+                before.stretch = stretch;
+                let after = moved(&before);
+                let (a, b) = (secs(&before, &map), secs(&after, &map));
+                assert!(
+                    (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                    "{case}: {a:?} -> {b:?}"
+                );
+                let (offset_a, len_a) = played(&before, &map);
+                let (offset_b, len_b) = played(&after, &map);
+                assert_eq!(offset_a, offset_b, "{case}: the frame it starts from");
+                assert!((len_a - len_b).abs() <= 1, "{case}: the frames it plays");
+            }
         }
     }
 }
