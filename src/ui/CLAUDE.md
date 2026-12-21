@@ -444,7 +444,7 @@ corners vanish. Dropdowns and flat fields draw the same hover.
 **Accent rules.** The DAW accent means "on" (a lit toggle, a selected pill). Red is only for
 record, arm and mute. Hover is a faint wash of the accent, never a fill of its own colour.
 
-**Dialog buttons in the Top menu** (Audio, MIDI, Links) share one width,
+**Dialog buttons in the Top menu** (MIDI, Links) share one width,
 `top_menu_button_width` (`top_bar.rs`), measured from the widest label; a new one joins the
 list there rather than sizing itself.
 

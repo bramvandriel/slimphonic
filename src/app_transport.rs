@@ -727,7 +727,7 @@ impl SlimphonicApp {
                 );
                 self.status.warn(
                     "Audio output is disconnected; automatic reconnect is off \
-                     (Audio > Reconnect audio).",
+                     (Settings > Audio… > Reconnect audio).",
                 );
             }
             return;

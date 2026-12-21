@@ -142,6 +142,48 @@ fn popup_frame(
     crate::headless_frame::run_frame(ctx, input, |ui| app.draw_top_bar(ui))
 }
 
+/// The Top menu has no Audio button; Settings lists "Audio…" first and it opens the dialog.
+#[test]
+fn settings_lists_audio_first_and_it_opens_the_dialog() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx) = engineless_app("failed");
+        app.dialogs.audio_settings_popup_open = false;
+        let mut time = 0.0;
+        popup_frame(&mut app, &ctx, &mut time, vec![]);
+        let bar = popup_frame(&mut app, &ctx, &mut time, vec![]);
+        let find = |o: &egui::FullOutput, t: &str| super::cpu_popup_tests::text_rect(o, t);
+        assert!(
+            find(&bar, "Audio").is_none(),
+            "no Audio button in the Top menu"
+        );
+        let click = |app: &mut SlimphonicApp, time: &mut f64, pos: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            popup_frame(app, &ctx, time, vec![egui::Event::PointerMoved(pos)]);
+            popup_frame(app, &ctx, time, vec![button(true)]);
+            popup_frame(app, &ctx, time, vec![button(false)])
+        };
+        click(
+            &mut app,
+            &mut time,
+            find(&bar, "Settings").expect("Settings").center(),
+        );
+        let menu = popup_frame(&mut app, &ctx, &mut time, vec![]);
+        let audio = find(&menu, "Audio…").expect("the Audio… entry");
+        assert!(audio.top() < find(&menu, "Control scheme…").unwrap().top());
+        click(&mut app, &mut time, audio.center());
+        let dialog = popup_frame(&mut app, &ctx, &mut time, vec![]);
+        assert!(
+            find(&dialog, "Backend").is_some(),
+            "the dialog shows its rows"
+        );
+    });
+}
+
 #[test]
 fn with_no_engine_the_audio_popup_still_offers_the_backend_row_and_the_failure() {
     crate::settings::with_temp_config_home(|| {

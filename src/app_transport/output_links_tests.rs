@@ -211,7 +211,7 @@ fn an_unknown_switch_value_is_refused_by_name() {
 }
 
 const RECONNECT_OFF: &str =
-    "Audio output is disconnected; automatic reconnect is off (Audio > Reconnect audio).";
+    "Audio output is disconnected; automatic reconnect is off (Settings > Audio… > Reconnect audio).";
 
 #[test]
 fn with_auto_reconnect_off_a_lost_output_is_said_once_and_never_relinked() {

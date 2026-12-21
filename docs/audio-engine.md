@@ -395,7 +395,7 @@ a target of it is there, else the default playback ports (`ports::links_to_resto
 mended from outside says "Audio output is connected again.". With `SLIMPHONIC_JACK_AUTO_RECONNECT`
 set to `0`, `false`, `off` or `no` (`env_switch::parse`, read once at startup into
 `PerfReadouts::jack_auto_reconnect`) a loss is not relinked, only said once: "Audio output is
-disconnected; automatic reconnect is off (Audio > Reconnect audio).". The Audio popup's
+disconnected; automatic reconnect is off (Settings > Audio… > Reconnect audio).". The Audio dialog's
 "Reconnect audio" relinks with the 2 s retry under JACK and recreates the stream
 (`rebuild_stream`) on cpal (`AudioEngine::reconnect_outputs`). A backend whose output is a device reports `Unchecked` and is
 never relinked; the extra outputs of an Output Bus are not checked.

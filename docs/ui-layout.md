@@ -10,11 +10,11 @@ region — use them consistently in code comments, commit messages, and
 conversation, not ad hoc descriptions like "the left panel":
 
 - **Top menu** (`TopBottomPanel::top`, id `"top_bar"`, `ui/top_bar.rs`)
-  — full width. Beside File the Settings menu (`draw_settings_menu`): Control scheme… opens its dialog (`ui/controls_ui.rs`); Collaboration… opens a modal with one field, "Your name" (the name others see in a shared song, `app_presence.rs`), Save (Enter) and Cancel (Escape). Leaving the project (Quit, File > New, Open) asks `leave_question`, always "There are still unsaved changes.", but only for a project that is not a saved folder: a song saved to a folder asks nothing, it is written (the same save as Ctrl+S; a read-only window writes nothing) and left, a
+  — full width. Beside File the Settings menu (`draw_settings_menu`): Audio… (first) opens the audio settings dialog (`draw_audio_settings_dialog`: device, sample rate, buffer, backend, status lines; closes on Escape or a click outside; it left the Top menu's row, whose width did not change); Control scheme… opens its dialog (`ui/controls_ui.rs`); Collaboration… opens a modal with one field, "Your name" (the name others see in a shared song, `app_presence.rs`), Save (Enter) and Cancel (Escape). Leaving the project (Quit, File > New, Open) asks `leave_question`, always "There are still unsaved changes.", but only for a project that is not a saved folder: a song saved to a folder asks nothing, it is written (the same save as Ctrl+S; a read-only window writes nothing) and left, a
   never-saved one Quit without saving / Save and Quit (Save As) / Cancel (Open has no Save As), a package with changes Save and Quit (which saves and packs first) / Quit without saving / Cancel (New and Open: Save and continue / Continue without saving); an empty untitled
   session and a clean saved project leave unasked; the title's " *" means a change is not yet
   on disk. File > Save Version… (Ctrl+Alt+S) names and keeps a version; File > Versions… opens the Versions modal (`ui/versions_ui.rs`, state in `app_versions.rs`; disabled with "No versions yet"): kept versions, a separator, the automatic ones; pick a row, then Revert or Cancel; F2 / the row menu renames, Delete removes. Global transport (Play/Pause, Stop, Record), tempo, time
-  signature with the unlabelled swing knob beside it (`swing.rs`), project name, the **Audio** settings popup (the CPU popup's
+  signature with the unlabelled swing knob beside it (`swing.rs`), project name, the CPU popup (its
   Threads rows read "using k of N cores" and "n of M workers real-time", M being
   the workers the mixer can use, in the warning colour while RealtimeKit refused
   some (`workers_text`), and end in an "Increase DAW priority" pill while fewer workers are
@@ -47,7 +47,7 @@ conversation, not ad hoc descriptions like "the left panel":
   silences everything (`stop_all`: the clip preview, a MIDI device's held
   notes, and `AudioEngine::panic`, which at the next block resets every
   instrument with CC 120/123 on all 16 channels and resets every effect,
-  Master's too; LADSPA has no reset). The MIDI button (the Top menu's dialog-button width, `top_menu_button_width`, shared with Audio and Links) opens the device list: every device
+  Master's too; LADSPA has no reset). The MIDI button (the Top menu's dialog-button width, `top_menu_button_width`, shared with Links) opens the device list: every device
   with its enable switch, presence, connect error and a Reassign for an absent one (rows "to <device>").
   Under the list, after a separator, the **Play helpers** group (`ui/play_helpers_ui.rs`): a
   Grid assist pill with the Top menu's grid beside it, read-only ("Grid 1/4"); Strength, a knob

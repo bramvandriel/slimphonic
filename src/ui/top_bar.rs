@@ -264,11 +264,11 @@ fn workers_text(real_time: usize, wanted: usize) -> (String, bool) {
     )
 }
 
-/// One width for the Top menu's dialog buttons (Audio, MIDI, Links): the widest of
+/// One width for the Top menu's dialog buttons (MIDI, Links): the widest of
 /// their labels, so they line up and the MIDI button's note readout never shifts the row.
 pub(crate) fn top_menu_button_width(ui: &egui::Ui) -> f32 {
     // The second is the shortest readout worth showing in the MIDI button ("<device> <note>").
-    ["Audio", "Device C4", "Links"]
+    ["Device C4", "Links"]
         .iter()
         .map(|label| crate::ui::widgets::pill_width(ui, label))
         .fold(0.0, f32::max)
@@ -485,10 +485,6 @@ impl SlimphonicApp {
                         "top_menu.snap",
                         &[("shortcut", &super::timeline::SNAP_SHORTCUT_LABEL)],
                     ));
-
-                    ui.separator();
-
-                    self.draw_audio_settings_button(ui);
 
                     ui.separator();
 
@@ -774,6 +770,13 @@ impl SlimphonicApp {
         let button = crate::ui::widgets::pill_button(ui, "Settings");
         dropdown_menu(ui, "settings_menu_popup", &button, |ui| {
             // not a pill: menu entry
+            let audio = ui.button("Audio…");
+            if audio.on_hover_text(texts::text("audio.settings")).clicked() {
+                self.dialogs.audio_settings_popup_open = true;
+                self.dialogs.audio_output_text = None;
+                ui.close();
+            }
+            // not a pill: menu entry
             let scheme = ui.button("Control scheme…");
             if scheme
                 .on_hover_text(texts::text("controls.button"))
@@ -789,6 +792,7 @@ impl SlimphonicApp {
             }
         });
         self.draw_control_scheme_dialog(ui, &button);
+        self.draw_audio_settings_dialog(ui, &button);
     }
 
     /// File > Save As…, greyed with the reason on hover while a take records.
@@ -1378,22 +1382,9 @@ impl SlimphonicApp {
         }
     }
 
-    fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
-        let width = top_menu_button_width(ui);
-        let button = crate::ui::widgets::pill(
-            ui,
-            "Audio",
-            Some(width),
-            false,
-            theme::palette().daw_accent,
-            true,
-        )
-        .on_hover_text(texts::text("audio.settings"));
-        if button.clicked() {
-            self.dialogs.audio_settings_popup_open = !self.dialogs.audio_settings_popup_open;
-            self.dialogs.audio_output_text = None;
-        }
-        let mut open = self.dialogs.audio_settings_popup_open;
+    /// The Audio dialog (Settings > Audio…) while it is open, under the Settings pill.
+    fn draw_audio_settings_dialog(&mut self, ui: &mut egui::Ui, button: &egui::Response) {
+        let mut open = self.dialogs.audio_settings_popup_open && !button.clicked();
         let id = egui::Id::new(AUDIO_SETTINGS_POPUP);
         // No dialog-width standard exists (the confirm modal's 380 is its own); this one is
         // about 66 characters of the body font, the longer lines wrap.
@@ -1406,7 +1397,7 @@ impl SlimphonicApp {
             )
             .size()
             .x;
-        dialog_popup_with(ui, id, &mut open, &button, width, |ui| {
+        dialog_popup_with(ui, id, &mut open, button, width, |ui| {
             // The plain theme, not the popup's menu look: these are combos
             // and labels, not menu entries.
             *ui.style_mut() = (*ui.ctx().global_style()).clone();
