@@ -40,6 +40,8 @@
 //! - the sleep side of `process` ([`is_quiet`], [`TailCell`] and
 //!   [`Instance::tail_ext`] for `clap.tail`, [`SleepGap`] for what slept,
 //!   [`request_process`] to be woken): see the `sleep` module;
+//! - [`PluginKeyRange`] and [`Instance::key_range_ext`] for `com.slimphonic.key-range` (the keys
+//!   played, as a [`key_mask`]);
 //! - [`LatencyCell`] and [`Instance::latency_ext`] for `clap.latency`, and
 //!   [`ext_lookup`] for `get_extension` as a table of [`ext`] pointers;
 //! - [`PluginRender`], [`RenderMode`] and [`Instance::render_ext`] for
@@ -60,6 +62,7 @@ mod event_walk;
 mod extension;
 mod host;
 mod instance;
+mod key_range;
 mod latency;
 mod main_thread;
 mod main_thread_report;
@@ -88,6 +91,7 @@ pub use host::{
     swing_ext, transport_tempo,
 };
 pub use instance::Instance;
+pub use key_range::{key_mask, PluginKeyRange, NO_KEYS};
 pub use latency::{LatencyCell, PluginLatency};
 pub use main_thread::MainThreadCell;
 pub use main_thread_report::{MainThreadReport, NoteNameHost, VoiceInfoHost};

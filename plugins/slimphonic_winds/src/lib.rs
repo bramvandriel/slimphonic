@@ -21,7 +21,7 @@ mod process;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, returns_true, AudioPort, Instance, NotePort, ParamSpec,
-    PluginAudioPorts, PluginInfo, PluginNotePorts, PluginParams,
+    PluginAudioPorts, PluginInfo, PluginKeyRange, PluginNotePorts, PluginParams, NO_KEYS,
 };
 use loader::Loader;
 use params::*;
@@ -92,20 +92,16 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
     }
 }
 
-/// `com.slimphonic.key-range`: the chosen instrument's lowest to highest root. Main thread; it
-/// reads only atomics.
-unsafe extern "C" fn key_range_get(plugin: *const ClapPlugin, out: *mut [u64; 2]) {
-    clap_abi::ffi_guard((), || {
-        let shared = Plugin::shared_of(plugin);
-        let instrument = instrument_of(shared.value(PARAM_INSTRUMENT as u32).unwrap_or(f64::NAN));
-        // A set that failed to load sounds no key.
-        let (lowest, highest) = if shared.loader.failed(instrument) {
-            (255, 0)
+/// The chosen instrument's lowest to highest root; a set that failed to load sounds no key.
+impl PluginKeyRange for Shared {
+    fn key_range(&self) -> (u8, u8) {
+        let instrument = instrument_of(self.value(PARAM_INSTRUMENT as u32).unwrap_or(f64::NAN));
+        if self.loader.failed(instrument) {
+            NO_KEYS
         } else {
             KEY_RANGES[instrument]
-        };
-        *out = key_mask(lowest, highest);
-    })
+        }
+    }
 }
 
 /// Waits for a loading worker, so none outlives the plugin.
@@ -124,7 +120,7 @@ unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
     })
 }
 
-static KEY_RANGE_EXT: ClapPluginKeyRange = ClapPluginKeyRange { get: key_range_get };
+static KEY_RANGE_EXT: ClapPluginKeyRange = Plugin::key_range_ext();
 
 unsafe extern "C" fn plugin_activate(
     plugin: *const ClapPlugin,

@@ -62,13 +62,6 @@ pub(crate) fn instrument_of(value: f64) -> usize {
     value.round().clamp(0.0, (INSTRUMENT_COUNT - 1) as f64) as usize
 }
 
-/// The keys `lowest..=highest` as `com.slimphonic.key-range`'s two words (none when
-/// `lowest > highest`).
-pub(crate) fn key_mask(lowest: u8, highest: u8) -> [u64; 2] {
-    let keys = (lowest..=highest.min(127)).fold(0u128, |mask, key| mask | 1 << key);
-    [keys as u64, (keys >> 64) as u64]
-}
-
 /// What the host shows for `value` of param `id`.
 pub(crate) fn value_text(id: usize, value: f64) -> String {
     match id {
