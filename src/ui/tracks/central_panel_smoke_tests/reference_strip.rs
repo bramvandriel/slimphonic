@@ -279,7 +279,7 @@ fn the_strip_shares_the_timelines_scroll_and_zoom() {
 }
 
 #[test]
-fn a_reference_row_has_collapsed_and_normal_heights_only() {
+fn a_reference_row_expands_like_a_samples_track() {
     let (mut app, ctx, _wav) = song(0);
     let reference = app
         .tracks
@@ -292,9 +292,14 @@ fn a_reference_row_has_collapsed_and_normal_heights_only() {
     app.refresh_track_layout();
     let standard = app.tracks_view.track_layout_config.standard_height;
     let row = app.tracks_view.track_layout.row(reference).unwrap();
-    assert_eq!(row.height, standard, "a stored Expanded reads as normal");
-    assert!(app.tracks_view.track_layout.row(0).unwrap().height > standard);
-    // Both selected: the song row grows further, the reference shows only the minus.
+    assert!(row.height > standard, "an Expanded reference is taller");
+    assert_eq!(
+        row.height,
+        app.tracks_view.track_layout.row(0).unwrap().height
+    );
+    // Standard again, both selected: the reference offers the plus as the song row does.
+    app.tracks[reference].height.state = HeightState::Standard;
+    app.refresh_track_layout();
     app.click_track(0, ClickMods::Plain);
     app.click_track(reference, ClickMods::Toggle);
     layout_at(&mut app, &ctx, 1200.0);
@@ -302,10 +307,7 @@ fn a_reference_row_has_collapsed_and_normal_heights_only() {
         ctx.data(|d| d.get_temp(egui::Id::new(("height_button_probe", id, step))))
     };
     assert!(button(reference_id, HeightStep::Smaller).is_some());
-    assert!(
-        button(reference_id, HeightStep::Larger).is_none(),
-        "no expanded height"
-    );
+    assert!(button(reference_id, HeightStep::Larger).is_some());
     assert!(button(song_id, HeightStep::Smaller).is_some());
     // The collapsed height is there for it, as for any row.
     app.tracks[reference].height.state = HeightState::Collapsed;
@@ -449,8 +451,17 @@ fn selecting_a_reference_shows_its_effect_chain() {
 #[test]
 fn tracks_and_mixer_reference_rows_align() {
     let (mut app, ctx, _wav) = song(2);
+    // One of them expanded: both strips draw it at the expanded height, level row for row.
+    let first = app
+        .tracks
+        .iter()
+        .position(|t| t.kind.is_outside_mix())
+        .unwrap();
+    app.tracks[first].height.state = HeightState::Expanded;
+    app.refresh_track_layout();
     let (probe, mixer) = both_panes(&mut app, &ctx);
     let strip: Vec<egui::Rect> = probe.reference_rows.iter().map(|(row, _)| *row).collect();
+    assert!(strip[0].height() > app.tracks_view.track_layout_config.standard_height);
     let pinned: Vec<egui::Rect> = app
         .tracks
         .iter()

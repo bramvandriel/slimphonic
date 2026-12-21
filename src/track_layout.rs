@@ -231,11 +231,7 @@ fn folded_away<T: LayoutNode>(nodes: &[T], id: u64) -> bool {
 /// Collapsed when a folded track holds it (unless Hidden). Every kind
 /// takes every state.
 pub(crate) fn effective_state<T: LayoutNode>(nodes: &[T], index: usize) -> HeightState {
-    let mut state = nodes[height_source(nodes, index)].height().state;
-    // A reference row has the collapsed and the normal height only.
-    if state == HeightState::Expanded && nodes[index].outside_mix() {
-        state = HeightState::Standard;
-    }
+    let state = nodes[height_source(nodes, index)].height().state;
     if state != HeightState::Hidden && folded_away(nodes, nodes[index].node_id()) {
         HeightState::Collapsed
     } else {
@@ -1241,22 +1237,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_reference_row_has_collapsed_and_normal_heights_only() {
+    fn a_reference_row_expands_like_a_song_row() {
         let mut rows = with_references();
         set(&mut rows, 2, Expanded);
         set(&mut rows, 1, Expanded);
         let layout = compute(&rows, &config());
-        assert_eq!(
-            layout.row(1).unwrap().state,
-            Standard,
-            "a stored Expanded reads as normal"
-        );
-        assert_eq!(layout.row(1).unwrap().height, 38.0);
-        assert_eq!(
-            layout.row(0).unwrap().state,
-            Expanded,
-            "a song row still grows"
-        );
+        assert_eq!(layout.row(1).unwrap().state, Expanded);
+        assert_eq!(layout.row(1).unwrap().height, layout.row(0).unwrap().height);
+        assert!(layout.row(1).unwrap().height > 38.0);
         set(&mut rows, 2, Collapsed);
         let layout = compute(&rows, &config());
         assert_eq!(layout.row(1).unwrap().height, config().collapsed_height);

@@ -219,9 +219,9 @@ conversation, not ad hoc descriptions like "the left panel":
   `MASTER_PANE_LINE_OFFSET`, 13 px) that makes both strips level row for row. The list's floor
   (`list_floor`) is what those panels leave; the list's content clip is cut to its own area
   (`tracks::clip_to_list_area`: egui widens it by 3 px, so a row would paint and take presses
-  over the pinned rows and the strip), the Mixer's list too. No row limit: it grows by a row per reference, and only Collapsed and Standard exist for
-  such a row (a stored Expanded reads as Standard; `draw_height_buttons` is called with
-  `can_grow = false`). A reference skips, by its kind, the row drag (`start_track_drag` only
+  over the pinned rows and the strip), the Mixer's list too. No row limit: it grows by a row per reference, and a reference takes every height state
+  as a Samples track does (the strip is a bottom panel sized by `reference_height`, so an
+  expanded one grows upwards). A reference skips, by its kind, the row drag (`start_track_drag` only
   selects), Shift ranges (`click_track` ranges within one stack), the rubber band (`empty_press`
   starts none; the band's rows are the Main stack's) and grouping (`group_tracks`); its clips are
   dragged to and from the song's tracks as between any two Samples lanes. Selecting one shows its effect chain.

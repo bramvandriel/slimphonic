@@ -87,14 +87,13 @@ pub(super) fn draw_segment_rows(
                 row::draw_row_drop_targets(ui, i, track, rect, lane_rect, row);
                 // Last, over the lane and its clips, so a hovered button wins its gestures.
                 if row.selection.contains(track.id) {
-                    // A reference row has the collapsed and the normal height only.
                     if let Some(step) = header::draw_height_buttons(
                         ui,
                         header::RowId::Track(track.id),
                         rect,
                         layout.state,
                         row.layout_config.standard_height,
-                        !track.kind.is_outside_mix(),
+                        true,
                     ) {
                         row.actions.height_step = Some((track.id, step));
                     }
