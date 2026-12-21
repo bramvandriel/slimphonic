@@ -590,7 +590,7 @@ impl SlimphonicApp {
             .is_ok_and(|rest| rest.len() == loose.len())
         {
             return Err(
-                "This version uses a recording from before the last save. Revert to it, then save a version."
+                "This version uses a recording that is not in the song's folder. Revert to it, then save a version."
                     .to_string(),
             );
         }

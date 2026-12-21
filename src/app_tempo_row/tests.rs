@@ -789,7 +789,7 @@ fn a_sample_clip_straddling_a_tempo_step_lands_with_its_end_on_the_line() {
             crate::clip_placement::PlacementLength::Pinned(9.7);
         let map = app.project_map();
         let secs = crate::time::seconds_at_beat(9.7, map.bpm_at(0.0));
-        // The end would sit well past the line at 12, the start nearer a line than that.
+        // The end sits 0.3 beat past the line at 12, the start farther from its own: the end wins.
         let raw = map.beat_before(12.0, secs) as f32 + 0.3;
         app.move_sample_instance(track, id, track, raw, true);
         let i = &app.tracks[track].sample_instances[0];

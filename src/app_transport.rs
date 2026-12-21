@@ -876,14 +876,14 @@ fn realtime_status_message(
         state.audio_warned = true;
         return Some(
             "Audio is not running at real-time priority; expect glitches under CPU load. \
-             See Audio settings.",
+             See Settings > Audio….",
         );
     }
     if !state.backend_warned && not_realtime(&status.backend_thread) {
         state.backend_warned = true;
         return Some(
             "PipeWire's audio thread is not running at real-time priority; expect glitches \
-             under CPU load. See Audio settings.",
+             under CPU load. See Settings > Audio….",
         );
     }
     None

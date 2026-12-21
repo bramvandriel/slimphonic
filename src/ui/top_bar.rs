@@ -910,15 +910,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// The "Audio" button and its Sample Rate / Buffer popup. Not
-    /// `popup_below`/`menu_button`: both share `Memory::popup`'s
-    /// single "open popup" slot, and the nested `ComboBox`es use the same
-    /// slot, so clicking either evicted this panel immediately (reported
-    /// twice, confirmed with a standalone repro; `PopupCloseBehavior`
-    /// can't fix it). This panel keeps its own bool
-    /// (`audio_settings_popup_open`), draws a bare `Area`, and dismisses
-    /// by hand: Escape, or a click outside both the button and last
-    /// frame's panel rect.
     /// The BPM field: editable normally, a read-only readout with an
     /// "EXT" marker while following a MIDI clock. Right-click opens the
     /// sync menu either way.

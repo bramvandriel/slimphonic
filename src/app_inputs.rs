@@ -3533,6 +3533,8 @@ pub(crate) mod take_tests {
                 .unwrap();
             let copies = std::fs::read_dir(song.join("samples")).unwrap().count();
             assert_eq!(copies, 1, "one copy, however often it was saved");
+            app.redo();
+            assert!(app.sample_library[0].path.is_file());
             app.remove_session_marker();
         });
     }

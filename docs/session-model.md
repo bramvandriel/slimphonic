@@ -2393,7 +2393,7 @@ song: the arm sets the slot before the save) or `save.after_save_as` (a never-sa
 SaveAs arm sets it before the Save As, so the first Save's picker comes first and a cancelled
 picker leaves nothing). `version_after_write(Manual)` takes the slot and runs the one keep path,
 `keep_version(path, name, true)`, on the path `write_version` returned: refused (nothing changed, the
-Status says "This version uses a recording from before the last save. Revert to it, then save a version.") when the version
+Status says "This version uses a recording that is not in the song's folder. Revert to it, then save a version.") when the version
 names a file in the machine folder's `takes/`; else `name.txt` by `write_atomic`, then the
 folder renamed to `-kept` (a failing rename reports its own error). Status: `Saved version
 "<name>"`. Refused while a take records, with the Revert's text. A Package home keeps the

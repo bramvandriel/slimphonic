@@ -95,8 +95,8 @@ one area file your files belong to; do not read the rest of `docs/`.
   backends: `cpal` output plus one libpulse capture per input device, and JACK
   (pipewire-jack's `libjack.so.0`, dlopened and bound by hand, so no build dependency;
   inputs arrive inside the process callback on the output's clock). `AutoBackend` picks
-  one: JACK first, cpal when no server answers, overridable by the Audio popup's Backend
-  row, `settings.json` or `SLIMPHONIC_BACKEND`. Under JACK lost output links are relinked
+  one: JACK first, cpal when no server answers, overridable by the Backend row of Settings >
+  Audio…, `settings.json` or `SLIMPHONIC_BACKEND`. Under JACK lost output links are relinked
   within a second; `SLIMPHONIC_JACK_AUTO_RECONNECT=0` turns that off. `NoInputs` stands in
   for capture elsewhere; tests run the engine on `audio_backend::fake`.
 - **Audio file decode:** `symphonia` (WAV, AIFF, MP3, AAC, MP4-container
@@ -216,7 +216,7 @@ use them in code comments, commit messages and conversation, never ad hoc
 descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
 
 - **Top menu** (`ui/top_bar.rs`) — full width: transport, tempo, time
-  signature, project name, the **Audio** settings popup.
+  signature, project name, the **Settings** menu (Audio…, Control scheme…, Collaboration…).
 - **Status bar** (id `"feedback_row"`) — full width, below the Top menu:
   transient feedback only. Not a right-click menu.
 - **Browser** (`ui/file_browser.rs`) — left: the Samples, Instruments,

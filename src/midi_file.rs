@@ -531,6 +531,8 @@ impl HeldNotes {
 
     /// A bend (curve 0), pressure (1) or CC74 (2) value arriving on a member channel: a point
     /// on the curve of every note sounding on it, `tick - start` after its note-on.
+    /// Accepted edge: while a member channel of a foreign file holds more notes than
+    /// `MAX_CURVED_PER_CHANNEL` they miss its events, a bend's reset among them.
     fn add_points(&mut self, channel: u8, tick: u32, division: u32, curve: usize, value: f32) {
         let c = usize::from(channel);
         if self.count[c] > MAX_CURVED_PER_CHANNEL {
