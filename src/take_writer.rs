@@ -1,7 +1,7 @@
 //! The take writer: turns a Recording track's bound input into a real
-//! WAV file in the project's `samples/` folder while it's live, then
+//! WAV file in the machine folder's `takes/` while it's live, then
 //! `app_inputs::update_recording` registers the finished file through
-//! `find_or_create_sample_clip` like any other dropped sample. It writes
+//! `register_take_sample_clip`. It writes
 //! through `wav_writer::WavFile` (periodic header flush, so a crash
 //! mid-take leaves a playable file), the writer the Recorder plugin uses
 //! too.

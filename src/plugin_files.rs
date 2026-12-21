@@ -80,7 +80,8 @@ pub(crate) struct ProjectFiles {
     copies: RefCell<FileCopies>,
     /// What this save copies into the project; an autosave copies nothing.
     gather: Gather,
-    /// Outside paths given an inside name so far (`renamed_so_far`).
+    /// Outside paths given an inside name so far (`renamed_so_far`): every `note_copy`, and an
+    /// `abstract_path` answer only for a file outside the folder that no earlier save copied.
     renamed: Cell<u32>,
     /// The outside files earlier saves had copied when this scope began; unchanging.
     started_with: HashSet<PathBuf>,

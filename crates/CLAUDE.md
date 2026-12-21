@@ -3,8 +3,8 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 55 of them) and `plugins/` (the bundled CLAP plugins
-themselves, 16 of them). Both follow the same convention — small, focused, one concern
+plugin plumbing, 57 of them) and `plugins/` (the bundled CLAP plugins
+themselves, 24 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
 compressor's own CLAP plumbing" are two different, smaller places to
@@ -367,7 +367,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `grand`, `electric`, `harpsichord` or `wind` (a wind root carries `settled`, the frame from where
   its note is the steadied one, required for that kind only and at or before the loop; `SoundSet::load`
   does not level a wind loop, its cross-fade stays, and `write_balanced` measures its tilt but trims
-  nothing; the engine does not play it yet); what follows from it:
+  nothing; `wind_core` plays it); what follows from it:
   a harpsichord (`plucked()`) has a light velocity law (`touch::plucked_db`: 8 dB x Touch x
   (velocity - 100) / 126, the tilt half of it, 0 dB at velocity 100 and Touch 0.5's calibration),
   ignores the soft pedal and the release velocity, has no unison and its own damper law (T60 0.5 s at F1 to 0.13 s at F6, full

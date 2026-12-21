@@ -239,7 +239,7 @@ Paths are relative to `src/`.
 | `project/presence_tests.rs` | Test-only: `Watch`'s table (marker liveness, a moving counter, 150 s of silence, a vanished file) and a hand-edited people file. |
 | `project/pieces_tests.rs` | Test-only: the `rich()` pieces fixture, `tracks`, `libraries` and `tempo_row`'s rules, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `project/pieces_prune_tests.rs` | Test-only: `prune_old_machine_folders` (age, the 30-day rule for takes, symlinks, layout shape). |
-| `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
+| `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. |
 | `collab/locks.rs` | Lock files (Collaboration C4): `LockFile`, `Entry`, `holder` (highest generation, a tie to the lower id), `take`, `prune`, `free_all`, `read`, `write`, `MyLocks` (`save.locks`). Pure rule over data. |
 | `collab/folder_worker.rs` | The worker that reads the song folder for the writing window (`Sweep`: people, locks, session markers, piece files by name, size and time; `FolderWatch`: one request in flight, the fence that drops an answer older than my last write). |
 | `collab/folder_worker_tests.rs` | Test-only: one rule of completeness per piece file, a sweep reading only what moved, a stale answer dropped. |
@@ -963,7 +963,7 @@ inventing a third way to shape new state.
   REAPER's "Beats (position only)" on the tempo map (`clip_mix::clip_frames`): it starts at
   `seconds_at(start_beat)`, its length, trim and fades are fixed in seconds at `bpm_at(start_beat)`
   (a `ToTempo` clip stretches by that ratio), and it is drawn to `beat_at(start + length)`
-  (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. The fade, trim and stretch drags put the edge on the pointer's beat through the map (`TempoMap::local_len_beats`, `secs_between`; `apply_resize_on_map`, `stretched_on_map`, `dragged_fade_secs_on_map`); a clip's project `.mid` carries no tempo and no meter (the file is a function of the clip alone, 4-beat bars of padding; a generator clip's is the empty clip). Readers of song time
+  (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. The fade, trim and stretch drags put the edge on the pointer's beat through the map (`TempoMap::local_len_beats`, `secs_between`; `resize_placement_on_map`, `stretched_on_map`, `dragged_fade_secs_on_map`); a clip's project `.mid` carries no tempo and no meter (the file is a function of the clip alone, 4-beat bars of padding; a generator clip's is the empty clip). Readers of song time
   take the map (`SlimphonicApp::project_map()` for what is rendered, hashed or saved,
   `played_map()` for what plays now): the Export dialog's length line, Freeze's crop and
   digest (a changed map marks a freeze stale), a generated (LFO-macher) clip's render (cached per
@@ -1293,7 +1293,7 @@ those of its members' clips).
 
 An effect slot has inputs from tracks: `EffectSlot::sidechain` and
 `EffectSlot::midi`, each a `SlotSource { id, cleared }` (`effects.rs`) with
-shared helpers (`get`, `set`, `disconnect_from`, `relink_target`,
+shared helpers (`get`, `set`,
 `fingerprint`) and two thin setters (`set_sidechain_source` keeps its extras:
 the `sidechain_delay` reset and the hidden follows-source param;
 `set_midi_source` bumps `midi_epoch` and makes the slot's `NoteInput`).
@@ -1981,7 +1981,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   (`take_track_plays`: unmuted and not recording). D13: `recompute_daw_mutes` (`app_transport.rs`) silences a take track
   exactly when its Input Bus is silent, so soloing the Bus keeps its take track.
 - **`connection_edges()`** (`app_routing.rs`) appends two computed kinds beside the route and
-  sidechain edges: each take track to its Bus (`take_feeds`) and each hardware rope, Output Bus to
+  sidechain edges: each take track to its Bus (`take_feed_edge`) and each hardware rope, Output Bus to
   Input Bus (`hardware_rope_edges`), so the three `would_create_cycle` callers (routing, effect
   moves, project load) refuse a loop back (D14).
 - **The project file.** A Bus's `Sound::hardware` (`BusHardwareData`), `returns_from`,
@@ -2013,7 +2013,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   Output Bus is refused by the one cycle check), v1 allows one Input Bus per Output Bus (one
   marked check), and a plain `connect_route` onto an Input Bus is refused. Disconnecting keeps
   base, trim and `measured_for`; reconnecting the pair measured for applies them again, any other
-  starts at 0 (D15). A deleted Bus or changed kind cuts the rope (`drop_stale_hardware_ropes`).
+  starts at 0 (D15). A deleted Bus or changed kind cuts the rope.
   Takes need no extra offset: the latency is the Bus's own, so the stamps' lateness carries it.
   Project keys on a Bus's `Sound` and `TrackMachine`: `returns_from`, `latency_base_frames`, `latency_trim`,
   `latency_measured_for`; a `returns_from` naming a missing or non-Output Bus stays stored and waits.
@@ -2517,11 +2517,10 @@ generation, and so does a rest: a held piece saved by a Full or Manual save that
 file, with no edit, no open editor on it and nothing recording for `REST_SECS` (2 minutes), is freed
 by `rest_pieces` (C10a). The People list's "Give back" frees one piece at once (`give_back`, the same one write of my file as a rest, `free_mine`; greyed while the piece has unsaved changes or a take records on it); the next edit takes it again. `MyLocks::others` (piece -> the holder's `Holding`: collaborator id and label (`person_label`, not a host label), `locks::held_by_others`, built
 through `holder` for each Song, Master, Sound, Lane and Clip the song has) is rebuilt from the
-files read at a take, at becoming the writer (`look_at`, `open_anyway`) and, only while anybody
-else is there (`others_here`: it is not empty, or a person of `Watch::people` is present), every `presence::POLL_SECS` in `presence_frame`; the read makes no id (my first people file write does). The
+files read at a take (`take_locks`, on every folder answer, alone or not: every `presence::POLL_SECS`) and at becoming the writer (`look_at`, `open_anyway`); `others_here` (it is not empty, or a person of `Watch::people` is present) only gates the name tags; the read makes no id (my first people file write does). The
 people file also says `id` (the collaborator id, the lock file's name) and `hue` (0..8, `name_color::PERSON_HUES`, read modulo 8): my first write
-takes the lowest hue no present person has and keeps it, unless a present person of a lower id has the same one (then I move, or stay when none is free). `Watch::people` keeps `{id, hue, label}` (`person_label`) of the people PRESENT at the last read (`is_gone`'s one rule; a gone person's file is deleted); a writer alone
-reads `people/` (and `locks/`) once per heartbeat, which is how a newcomer is found, and in every frame at most once; `SlimphonicApp::is_present(dir, id)` reads fresh at the click (a take-over judges now). `holder_tag(piece)` is what a name tag
+takes the lowest hue no present person has and keeps it, unless a present person of a lower id has the same one (then I move, or stay when none is free). `Watch::people` keeps `{id, hue, label}` (`person_label`) of the people PRESENT at the last read (`is_gone`'s one rule; a gone person's file is deleted); a writer, alone or not,
+reads `people/` and `locks/` through the folder worker every `POLL_SECS`, which is how a newcomer is found; `SlimphonicApp::is_present(dir, id)` reads fresh at the click (a take-over judges now). `holder_tag(piece)` is what a name tag
 paints: me, another with the hue of the person there (none when gone), nobody; `None` for every piece while I am alone in the song. A held
 Lane refuses what a frozen track refuses of the Lane (`refuse_lane_edit`: its clips, arm and
 record, the lane's gestures, an OS file drop, rename, colour, a MIDI take (silently, as a frozen
@@ -2581,7 +2580,7 @@ Recording (C11b): a Lane with a running audio or MIDI take is taken at once and 
 another's and recording and its holder is present (`is_present`: its people
 file not judged gone, a window of this computer alive by its session marker); a flag a crash left
 from a computer that is gone does not hold; the writer refreshes its sightings of the people files
-(`see_people`, shared with `look_at`) at each poll while `others` is not empty, so "gone" is judged
+(`see_people`, shared with `look_at`) at each poll, so "gone" is judged
 by a moving counter. Leaving a saved song: `has_unsaved_work` counts a non-empty `diverged`; a quit, New or Open whose save
 (`BusyJob::Save`) left `diverged` not empty asks first (`leave_unless_diverged`,
 `Dialogs::diverged_leave`, "Quit anyway" / "Continue anyway" / "Cancel").

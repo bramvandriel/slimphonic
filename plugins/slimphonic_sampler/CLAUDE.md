@@ -29,7 +29,7 @@ file; every file opens with what it owns and what it does not.
 | `src/note_off_tests.rs` | Tests: the note-off for every Envelope switch and Loop Mode, a note shorter and longer than a block. |
 | `src/slices_tests.rs` | Tests: the slice table as state, the extension, the four Slicer params. |
 | `src/slicing_tests.rs` | Tests: resolving where the sample arrives, the detector's two ways in, the base key, the zero-crossing snap, generations (C1), Sensitivity on a break. |
-| `src/slice_play_tests.rs` | Tests: slice playback, and Playback mode pinned bit for bit (`playback_mode_renders_bit_for_bit_as_before_slice_playback`). |
+| `src/slice_play_tests.rs` | Tests: slice playback, and Playback mode pinned bit for bit (`playback_mode_without_a_steal_renders_bit_for_bit_as_before_slice_playback`). |
 | `src/slice_stop_tests.rs` | Tests: every way a slice stops is a fade (one test each), `reset` and a swap still cut, `clap.note-name`. |
 | `src/mirror_tests.rs` | Tests: the mirror in Slicer mode and none in Playback, reverse per slice, the way back to Playback, memory given back. |
 | `src/slice_active_tests.rs` | Tests: a slice switched off has no key (the keys close up over it), no key plays it, the note names skip it, Play Through runs on through it. |

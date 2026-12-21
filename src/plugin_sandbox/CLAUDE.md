@@ -62,7 +62,7 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   (`draw_native_gui_or_fallback`, unchanged) calls `SandboxedGui`'s GUI rows every frame; they
   answer from `ChildWindow` and wait on the child only for a new window, scale or size. The 60 s
   rule is `app_tracks.rs` `destroy_long_hidden_editors` → `close_editor` → `destroy`.
-- Saves: `EffectSlot::save_state`, `plugin_host.rs` `save_state`, `app_project_io.rs` `plugin_to_data`.
+- Saves: `EffectSlot::save_state`, `plugin_host.rs` `save_state`, `app_project_io.rs` `source_to_data`.
 - The failure look reuses the missing-plugin UI (`ui/missing_plugin_ui.rs` `failed_notice`,
   `MissingAction::Restart`): the slot, the wrapper bars, an instrument's name pill
   (`ui/tracks/header.rs` `instrument_trouble`); `PluginHost::failure`; Freeze and Bake refuse in

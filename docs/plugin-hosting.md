@@ -111,7 +111,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   `set_instrument` are the same for a test double). Adoption of a plugin's own param change is `NativeGui::
   adopt_param_value` too. So the app's load, save and undo paths
   (`app_tracks::load_instrument_onto_track`/`load_effect`,
-  `app_project_io::plugin_to_data`/`read_saved_state`, `app_undo`'s
+  `app_project_io::source_to_data`/`read_saved_state`, `app_undo`'s
   `SlotSnap::Plugin`) never branch on the format: a new format adds a
   variant to `PluginSource`/`SavedPluginState` with its arms in
   `plugin_source.rs`, its `NativeGui` impl and its `PluginSourceData`
@@ -339,9 +339,9 @@ or a "Reload plugin" that fails still just says so. An instrument is
 so a site that means "a plugin is here" matches it explicitly); an effect is an
 `EffectSlot` with `missing: Some(..)`, built by `EffectSlot::new_missing`
 (`NoopEffect`, no controls, latency 0: audio passes through). Both save from the
-`MissingPlugin` (`missing_to_data`, the state blob byte for byte) and undo
+`MissingPlugin` (the state blob byte for byte) and undo
 captures `missing.saved`. Automation targets and controller links on it stay
-(`target_from_data` does not look at the controls) and write nothing
+(`resolve_target` does not look at the controls) and write nothing
 (`control_of` finds no control). Freeze, Refreeze and Bake are refused
 (`refuse_for_missing_plugin`, which also refuses a sandboxed effect whose
 child died: "Reverb crashed"); a frozen track keeps playing its file.

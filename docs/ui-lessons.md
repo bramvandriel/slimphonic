@@ -410,8 +410,7 @@ the panel's own knobs were tuned narrower). Instead:
   viewport, so a command sent every frame (the main window's `Title`,
   a wrapper's `Visible`) keeps the whole app repainting at the
   display's full rate, 240 Hz on Bram's laptop, forever. Send a
-  viewport command only when its value changes (`sent_window_title`,
-  `instrument_window_visible_sent`). (b) `request_repaint_after(d)`
+  viewport command only when its value changes (`sent_window_title`). (b) `request_repaint_after(d)`
   is brought forward by the viewport's predicted frame time (about
   17 ms), so any `d` below that is an immediate repaint: the plugin
   wrapper's old fixed 16 ms "service the timers" request was a loop at
@@ -884,7 +883,7 @@ every panel. Test the geometry (`test_geometry` rects), not the pixels.
 row, so the rows of a pill grid line up with whatever is drawn under them.
 
 **Fewer controls.** Bram removes what he would rarely touch: no undo/redo buttons in an
-editor window (Ctrl+Z / Ctrl+Y are enough, `undo_redo_key_request`); no button whose
+editor window (Ctrl+Z / Ctrl+Y are enough); no button whose
 effect another control already gives (Invert is Phase at 180°); no separate "New seed"
 when the click that picks a random shape can draw one. Hide a dropped knob's call, keep
 its code (`shape_detail_knobs`, `#[allow(dead_code)]` with the reason) in case it comes

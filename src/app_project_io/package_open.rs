@@ -403,8 +403,7 @@ impl SlimphonicApp {
 
     /// Deletes a working folder `working_to_leave` named, unless the open song is in it again.
     /// Frozen audio and a take still recording live in the machine folder keyed by the package,
-    /// not here, and stay; a finished take was moved into this folder's `samples/` and goes
-    /// with it.
+    /// not here, and stay; so does a finished take, which waits in the machine folder's `takes/`.
     pub(crate) fn remove_working_folder(&self, working: Option<PathBuf>) {
         if let Some(working) = working.filter(|w| self.save.home.dir() != w) {
             let _ = std::fs::remove_dir_all(working);

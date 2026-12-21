@@ -236,7 +236,6 @@ impl PlacementAudit {
     }
 }
 
-/// One beat value of a placement: finite and within `lo..=MAX_PLACEMENT_BEATS`.
 /// The largest id Slimphonic ever writes: ids stay exact in an `f64` and `+ 1` never wraps.
 const MAX_SAVED_ID: u64 = 1 << 53;
 
@@ -296,6 +295,7 @@ fn refuse_oversized_ids(song: &project::SongRead) -> Result<(), String> {
     Ok(())
 }
 
+/// One beat value of a placement: finite and within `lo..=MAX_PLACEMENT_BEATS`.
 fn placement_beats_ok(v: f32, lo: f32) -> Result<(), String> {
     if !v.is_finite() {
         Err("is not a number".to_string())

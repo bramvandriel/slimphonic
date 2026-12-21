@@ -13,7 +13,7 @@
 //! whose pieces read held until a take-over, and leaving an app that never took frees nothing
 //! then; two windows of one installation forced writable by "Open anyway" share one lock file
 //! and the one that leaves first frees both, and one's rest frees the other's pieces and may
-//! write over its takes; an edit in the first 0.25 s after a read-only open
+//! write over its lock entries; an edit in the first 0.25 s after a read-only open
 //! is part of the baseline; a hostile free entry at the generation cap ties with a capped take.
 
 use crate::app_state::{

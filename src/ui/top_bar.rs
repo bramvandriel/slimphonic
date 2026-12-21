@@ -1039,9 +1039,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// The BPM field's right-click menu: Internal, or follow/send MIDI
-    /// clock on a port (radio-style; a mode's own radio reuses its last
-    /// port, its submenu picks one).
     /// The Play button's right-click menu: how the Tracks pane follows the
     /// playhead, the project's count-in and the clip-edge declick. Plain state
     /// saved with the project; no undo step, but it marks the project changed
@@ -1099,6 +1096,9 @@ impl SlimphonicApp {
         }
     }
 
+    /// The BPM field's right-click menu: Internal, or follow/send MIDI
+    /// clock on a port (radio-style; a mode's own radio reuses its last
+    /// port, its submenu picks one).
     fn draw_sync_menu(&mut self, ui: &mut egui::Ui) {
         let settings = self.midi_sync.settings().clone();
         let mut choice = None;
