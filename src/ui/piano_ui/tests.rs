@@ -34,7 +34,7 @@ fn frame(
     let out = crate::headless_frame::run_frame(ctx, input, |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             let view = piano_view(&handle.controls, failure.clone());
-            actions = draw_view(ui, &view, &handle.controls, 1);
+            actions = draw_view(ui, &view, &handle.controls, 1).actions;
         });
     });
     let mut texts = Vec::new();
@@ -251,9 +251,11 @@ fn the_credits_sit_behind_a_permanent_info_mark_and_not_in_the_body() {
     let mark = label_rect(&texts, INFO_MARK);
     let electric = label_rect(&texts, "Electric");
     // The knob rows' right edge: the mark ends where the panel's widest row does.
+    // (the key strip's labels below the knobs are not a knob row)
+    let knobs_end = label_rect(&texts, "Level").max.y + KNOB.px();
     let widest = texts
         .iter()
-        .filter(|(t, _)| t != INFO_MARK)
+        .filter(|(t, r)| t != INFO_MARK && r.min.y < knobs_end)
         .map(|(_, r)| r.max.x)
         .fold(0.0, f32::max);
     assert!(
@@ -375,7 +377,32 @@ fn the_window_size_is_one_for_all_four_sounds_and_holds_two_rows_of_large_knobs(
         size.y >= grand + KNOB.px(),
         "two rows of knobs fit: {size:?}"
     );
+    assert!(
+        grand >= super::super::sampler_ui::STRIP_HEIGHT + KNOB.px(),
+        "the key strip is in the drawn height"
+    );
     assert!((400.0..=700.0).contains(&size.x), "{size:?}");
+}
+
+/// The strip lights only the keys the sound plays (the Harpsichord's F1 to F6).
+#[test]
+fn the_strip_greys_the_keys_outside_the_sounds_range() {
+    let ctx = crate::fonts::context();
+    let controls = probe_controls(Sound::Harpsichord);
+    let lit = |playable: u128| {
+        let view = PianoView {
+            playable,
+            ..piano_view(&controls, None)
+        };
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| draw_view(ui, &view, &controls, 1));
+        });
+        super::super::panel_probe::lit_white_keys(&out.shapes)
+    };
+    let harpsichord = (29..=89).fold(0u128, |mask, key| mask | 1 << key);
+    let (all, some, none) = (lit(u128::MAX), lit(harpsichord), lit(0));
+    assert!(all > some && some > 0, "{all} {some}");
+    assert_eq!(none, 0);
 }
 
 #[test]

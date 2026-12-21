@@ -327,6 +327,20 @@ pub(crate) fn find_text(shapes: &[egui::epaint::ClippedShape], text: &str) -> Op
     found
 }
 
+/// How many white keys a strip painted lit (not greyed toward the panel colour).
+#[cfg(test)]
+pub(crate) fn lit_white_keys(shapes: &[egui::epaint::ClippedShape]) -> usize {
+    let mut lit = 0;
+    for s in shapes {
+        walk(&s.shape, &mut |shape| {
+            if matches!(shape, egui::Shape::Rect(r) if r.fill == crate::ui::widgets::WHITE_KEY) {
+                lit += 1;
+            }
+        });
+    }
+    lit
+}
+
 /// Every colour a shape strokes or fills with.
 #[cfg(test)]
 pub(crate) fn shape_colours(shape: &egui::Shape) -> Vec<egui::Color32> {

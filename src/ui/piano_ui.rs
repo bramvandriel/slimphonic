@@ -1,6 +1,7 @@
 //! The Slim Piano's editor panel: a Grand | Upright | Electric | Harpsichord selector, the credits behind an (i) mark, a
 //! row of six knobs and, only while the sound is Electric, a second row of three, each under a
-//! column of the first. The window is one size for all four sounds. A failed set load replaces the knobs with
+//! column of the first, then the key strip (the keys the sound does not play greyed). The
+//! window is one size for all four sounds. A failed set load replaces the knobs with
 //! one line. Its params (`plugins/slimphonic_piano/src/params.rs`'s `PARAM_SPECS`) are looked
 //! up by name.
 //!
@@ -17,8 +18,8 @@ use crate::texts;
 
 use super::panel_probe::{probe_controls_from, probe_instrument_handle, PerScale};
 use super::widgets::{
-    button_pill, callout, db_format, labeled_knob_control_sized, pill_width_for, CalloutKind,
-    KnobFormat, KnobSize, PANEL_ROW_GAP,
+    button_pill, callout, db_format, labeled_knob_control_sized, pill_width_for, playable_strip,
+    CalloutKind, KnobFormat, KnobSize, PANEL_ROW_GAP,
 };
 use crate::effects::{self, find_control as find};
 use crate::{parameters, plugin_log, InstrumentHandle};
@@ -189,6 +190,15 @@ pub(crate) struct PianoView {
     pub(crate) second_row: Vec<KnobView>,
     /// The plugin's error when it could not load its sets: shown in place of the knobs.
     pub(crate) failure: Option<String>,
+    /// The keys the sound plays (`com.slimphonic.key-range`), for the key strip's greying.
+    pub(crate) playable: u128,
+}
+
+/// What a frame of the panel returns: the selector's actions and the strip key the mouse holds.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct PianoOut {
+    pub(crate) actions: Vec<PianoAction>,
+    pub(crate) held_key: Option<u8>,
 }
 
 /// What the selector asks for.
@@ -225,6 +235,7 @@ pub(crate) fn piano_view(
         knobs: row(&MAIN_KNOBS),
         second_row: row(electric),
         failure,
+        playable: u128::MAX,
     }
 }
 
@@ -235,15 +246,18 @@ pub(crate) fn apply_piano_action(controls: &[effects::EffectControl], action: Pi
     }
 }
 
-/// Paints `view`; returns the actions its selector asked for.
+/// Paints `view`; returns the actions its selector asked for and the strip key held.
 pub(crate) fn draw_view(
     ui: &mut egui::Ui,
     view: &PianoView,
     controls: &[effects::EffectControl],
     salt: usize,
-) -> Vec<PianoAction> {
+) -> PianoOut {
     let mut actions = Vec::new();
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+    // The widest knob row: the credits mark and the key strip end where it does.
+    let columns = view.knobs.len().max(view.second_row.len()) as f32;
+    let row_width = columns * (COLUMN_WIDTH + PANEL_ROW_GAP) - PANEL_ROW_GAP;
     ui.horizontal(|ui| {
         let width = pill_width_for(ui, &Sound::ALL.map(Sound::label));
         for sound in Sound::ALL {
@@ -255,12 +269,9 @@ pub(crate) fn draw_view(
         }
         // The credits are permanent: reading them does not remove the mark. It sits at the right
         // end of the widest knob row (the row's own width, so the measured size stays one).
-        let columns = view.knobs.len().max(view.second_row.len()) as f32;
         let gap = ui.spacing().item_spacing.x;
         let mark = super::widgets::callout_size(ui, CalloutKind::Info).x;
-        ui.add_space(
-            (columns * (COLUMN_WIDTH + gap) - gap - ui.min_rect().width() - gap - mark).max(0.0),
-        );
+        ui.add_space((row_width - ui.min_rect().width() - gap - mark).max(0.0));
         callout(
             ui,
             (salt, "credits"),
@@ -271,14 +282,15 @@ pub(crate) fn draw_view(
     ui.add_space(4.0);
     if let Some(failure) = &view.failure {
         ui.label(failure);
-        return actions;
-    }
-    for row in [&view.knobs, &view.second_row] {
-        if !row.is_empty() {
-            draw_knob_row(ui, row, controls, salt);
+    } else {
+        for row in [&view.knobs, &view.second_row] {
+            if !row.is_empty() {
+                draw_knob_row(ui, row, controls, salt);
+            }
         }
     }
-    actions
+    let held_key = playable_strip(ui, egui::Id::new((salt, "keys")), row_width, view.playable);
+    PianoOut { actions, held_key }
 }
 
 /// One row of knobs, every column `COLUMN_WIDTH` wide so a second row's knobs sit under the
@@ -316,15 +328,27 @@ fn draw_knob_row(
     });
 }
 
-/// Draws the panel for `handle` and applies the selector's actions. The window is
-/// `measure_panel_size`, the same for all four sounds.
-pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) {
+/// Draws the panel for `handle` and applies the selector's actions; the strip key the mouse
+/// holds. The window is `measure_panel_size`, the same for all four sounds.
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    track: &crate::audio::TrackHandle,
+) -> Option<u8> {
     let failure = plugin_log::last_error_of(&handle.display_name);
-    let view = piano_view(&handle.controls, failure);
+    let playable = track
+        .with_native_gui_mut(|gui| gui.playable_keys())
+        .unwrap_or(u128::MAX);
+    let view = PianoView {
+        playable,
+        ..piano_view(&handle.controls, failure)
+    };
     let salt = Arc::as_ptr(handle) as usize;
-    for action in draw_view(ui, &view, &handle.controls, salt) {
+    let out = draw_view(ui, &view, &handle.controls, salt);
+    for action in out.actions {
         apply_piano_action(&handle.controls, action);
     }
+    out.held_key
 }
 
 /// The controls the panel is measured on: the plugin's own names, ranges and defaults.

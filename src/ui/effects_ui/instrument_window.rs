@@ -225,9 +225,12 @@ fn draw_instrument_window(
                     }),
                     Fixed,
                 ),
-                // One size for both sounds: two knob rows.
+                // One size for all four sounds: two knob rows and the key strip.
                 BundledInstrumentKind::Piano => {
                     (Some(super::super::piano_ui::measure_panel_size()), Fixed)
+                }
+                BundledInstrumentKind::Winds => {
+                    (Some(super::super::winds_ui::measure_panel_size()), Fixed)
                 }
                 // Measured like TriadicSynth's.
                 BundledInstrumentKind::Luthier => {

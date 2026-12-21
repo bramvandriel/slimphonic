@@ -867,3 +867,32 @@ fn a_note_off_past_the_old_capacity_still_ends_its_note() {
         "the note-off was dropped: the note hangs"
     );
 }
+
+/// The keys the plugin reports for the chosen sound, as a 128-bit mask.
+fn playable(piano: &TestPlugin) -> u128 {
+    let ext =
+        unsafe { piano.extension::<ClapPluginKeyRange>(CLAP_EXT_KEY_RANGE) }.expect("offered");
+    let mut words = [0u64; 2];
+    unsafe { (ext.get)(piano.ptr(), &mut words) };
+    u128::from(words[0]) | u128::from(words[1]) << 64
+}
+
+/// Each sound answers its own set's lowest to highest root; a set that failed to load sounds
+/// no key.
+#[test]
+fn the_playable_keys_follow_the_chosen_sound_and_are_none_for_a_missing_set() {
+    let missing = test_set::missing_flags();
+    missing[3].with(|n| n.set(true));
+    let piano = new_piano();
+    missing[3].with(|n| n.set(false));
+    let roots_40_to_76 = (40..=76).fold(0u128, |mask, key| mask | 1 << key);
+    for sound in SOUNDS {
+        piano.flush_values(&[(PARAM_SOUND as u32, sound)]);
+        let expected = if sound == SOUND_HARPSICHORD {
+            0
+        } else {
+            roots_40_to_76
+        };
+        assert_eq!(playable(&piano), expected, "sound {sound}");
+    }
+}

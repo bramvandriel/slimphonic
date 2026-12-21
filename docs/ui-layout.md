@@ -1226,8 +1226,18 @@ When the plugin could not load its sets, its newest ERROR in `clap.log`
 (`plugin_log::last_error_of`, kept by display name; any INFO the plugin logs, its "Sounds
 loaded", clears it, so a second, healthy Piano clears the line of one that failed) replaces the knob row
 with one line; the selector stays. The window is fixed and the same for all four sounds: its content
-size (two knob rows; the four pills and the mark fit the six columns, also at 150 %) is measured once per display scale (`measure_panel_size`), so switching
-Sound never resizes it.
+size (two knob rows and the key strip; the four pills and the mark fit the six columns, also at 150 %) is measured once per display scale (`measure_panel_size`), so switching
+Sound never resizes it. At the foot sits the key strip as wide as the knob row (`widgets::playable_strip`, the Generic tab's): only the keys the Sound
+plays are lit (the plugin's `com.slimphonic.key-range`: each set's lowest to highest root), a click plays a key.
+
+## The Winds' panel
+
+`ui/winds_ui.rs` (`BundledInstrumentKind::Winds`), in the Piano's shape (`WindsView` in, `WindsAction`s out, params by
+name): one labelled row of pills per instrument family (Brass, Woodwinds, Harmonica; `INSTRUMENTS` holds each instrument's
+family, so a new one is one line; a family without an instrument draws no row), every instrument pill one width (measured over all planned names, so the rows
+stay columns when instruments arrive), the credits behind the (i) mark at the end of the first row, a Play row
+(Chords | Mono | Mono glide, one hover), four knobs (Breath, Vibrato, Vibrato rate, Level) and the key strip with only
+the chosen instrument's keys lit. Texts: `winds.*` in the texts file. A failed set load replaces the knobs with one line.
 
 ## The Chorus's panel
 

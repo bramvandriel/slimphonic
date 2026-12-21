@@ -150,6 +150,31 @@ pub(crate) fn piano_strip(
     )
 }
 
+/// How far a key the plugin cannot sound is tinted toward the panel colour.
+const UNPLAYABLE_KEY_SHARE: f32 = 0.6;
+
+/// The Sampler's strip `width` wide with the keys outside `playable` (bit `k` for key `k`,
+/// `com.slimphonic.key-range`) greyed; they still play when clicked. The key the pointer holds.
+pub(crate) fn playable_strip(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    width: f32,
+    playable: u128,
+) -> Option<u8> {
+    let grey = (ui.visuals().panel_fill, UNPLAYABLE_KEY_SHARE);
+    piano_strip(
+        ui,
+        id,
+        width,
+        crate::ui::sampler_ui::STRIP_HEIGHT,
+        crate::ui::sampler_ui::STRIP_RANGE,
+        None,
+        false,
+        &|key| (playable >> key & 1 == 0).then_some(grey),
+    )
+    .held
+}
+
 /// [`piano_strip`] with its own hover text and key `labels`, for a strip whose clicks mean
 /// something other than playing (read `clicked` and `right_clicked` from the response).
 #[allow(clippy::too_many_arguments)]

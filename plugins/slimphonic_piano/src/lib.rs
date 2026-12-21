@@ -24,7 +24,7 @@ use clap_plugin_support::{
 use params::*;
 use process::AudioState;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -38,6 +38,9 @@ pub(crate) struct Shared {
     /// The Polyphony the engine was built with, and whether a restart to change it is asked for.
     built_polyphony: AtomicU32,
     restart_asked: AtomicBool,
+    /// Per sound the keys its set sounds, `lowest | highest << 8` (lowest above highest: none, a
+    /// set that failed to load); written once in `init`.
+    key_ranges: [AtomicU16; SOUND_COUNT],
 }
 
 impl Shared {
@@ -98,6 +101,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         host: AtomicPtr::new(host as *mut ClapHost),
         built_polyphony: AtomicU32::new(DEFAULT_POLYPHONY as u32),
         restart_asked: AtomicBool::new(false),
+        key_ranges: [const { AtomicU16::new(NO_KEYS) }; SOUND_COUNT],
     };
     ClapPlugin {
         desc,
@@ -121,10 +125,35 @@ unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
     clap_abi::ffi_guard(false, || {
         let sets = loader::load_sets();
         loader::report(&sets, Plugin::host_of(plugin));
+        for (range, set) in Plugin::shared_of(plugin).key_ranges.iter().zip(&sets.sets) {
+            let roots = set.iter().flat_map(|set| set.roots.iter().map(|r| r.midi));
+            let packed = roots
+                .clone()
+                .min()
+                .zip(roots.max())
+                .map_or(NO_KEYS, |(lo, hi)| u16::from(lo) | u16::from(hi) << 8);
+            range.store(packed, Ordering::Relaxed);
+        }
         Plugin::audio_of(plugin).keep_sets(sets);
         true
     })
 }
+
+/// `key_ranges` value for no key: lowest 255 is above any highest.
+const NO_KEYS: u16 = 0x00FF;
+
+/// `com.slimphonic.key-range`: the chosen sound's lowest to highest root. Main thread; it reads
+/// only atomics.
+unsafe extern "C" fn key_range_get(plugin: *const ClapPlugin, out: *mut [u64; 2]) {
+    clap_abi::ffi_guard((), || {
+        let shared = Plugin::shared_of(plugin);
+        let sound = sound_of(shared.value(PARAM_SOUND as u32).unwrap_or(f64::NAN));
+        let packed = shared.key_ranges[sound].load(Ordering::Relaxed);
+        *out = key_mask(packed as u8, (packed >> 8) as u8);
+    })
+}
+
+static KEY_RANGE_EXT: ClapPluginKeyRange = ClapPluginKeyRange { get: key_range_get };
 
 unsafe extern "C" fn plugin_activate(
     plugin: *const ClapPlugin,
@@ -167,6 +196,7 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
             (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_KEY_RANGE, ext(&KEY_RANGE_EXT)),
         ],
     )
 }

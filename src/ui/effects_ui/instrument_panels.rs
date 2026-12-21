@@ -33,12 +33,14 @@ pub(crate) enum BundledInstrumentKind {
     Luthier,
     /// The Slim Piano: a Grand | Upright | Electric | Harpsichord selector, six knobs and a second row of three for the electric sound.
     Piano,
+    /// The Slim Wind Instruments: a row of pills per instrument family, Play, four knobs, a key strip.
+    Winds,
 }
 
 impl BundledInstrumentKind {
     /// Whether its panel draws the preset bar, which a dropped preset file loads through.
     pub(crate) fn has_preset_bar(self) -> bool {
-        !matches!(self, Self::Sampler | Self::Piano)
+        !matches!(self, Self::Sampler | Self::Piano | Self::Winds)
     }
 
     pub(crate) fn from_plugin_id(plugin_id: &str) -> Option<Self> {
@@ -54,6 +56,8 @@ impl BundledInstrumentKind {
             Some(Self::Luthier)
         } else if plugin_id == crate::BUNDLED_PIANO_ID {
             Some(Self::Piano)
+        } else if plugin_id == crate::BUNDLED_WINDS_ID {
+            Some(Self::Winds)
         } else {
             None
         }
@@ -103,6 +107,9 @@ pub(crate) fn panel_knob_formats(
             }
             (Some(BundledInstrumentKind::Piano), _) => {
                 super::super::piano_ui::tapered_knob_format(name)
+            }
+            (Some(BundledInstrumentKind::Winds), _) => {
+                super::super::winds_ui::tapered_knob_format(name)
             }
             (_, Some(effects::BundledEffectKind::Compressor)) => {
                 super::super::compressor_ui::tapered_knob_format(name)
@@ -220,6 +227,8 @@ pub(super) fn draw_instrument_panel(
     let kind = (!force_generic)
         .then(|| BundledInstrumentKind::from_plugin_id(handle.plugin_id()))
         .flatten();
+    // The key strip a bundled panel carries reports the key the mouse holds, as the Generic tab's.
+    let mut held_key = None;
     match kind {
         Some(BundledInstrumentKind::TriadicSynth) => {
             super::super::triadic_synth_ui::draw_triadic_synth_panel(
@@ -278,7 +287,10 @@ pub(super) fn draw_instrument_panel(
             *groovebox.out = Some(out);
         }
         Some(BundledInstrumentKind::Piano) => {
-            super::super::piano_ui::draw_panel(ui, handle);
+            held_key = super::super::piano_ui::draw_panel(ui, handle, track);
+        }
+        Some(BundledInstrumentKind::Winds) => {
+            held_key = super::super::winds_ui::draw_panel(ui, handle, track);
         }
         Some(BundledInstrumentKind::Luthier) => {
             let salt = Arc::as_ptr(handle) as usize;
@@ -328,7 +340,10 @@ pub(super) fn draw_instrument_panel(
             .head;
         }
     }
-    GenericHeadActions::default()
+    GenericHeadActions {
+        held_key,
+        ..Default::default()
+    }
 }
 
 /// Test-only: draws `draw` once headlessly (a panel over probe controls,

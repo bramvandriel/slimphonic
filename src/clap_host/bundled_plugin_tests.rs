@@ -1361,6 +1361,39 @@ mod piano_hosting_tests {
     }
 
     #[test]
+    fn the_bundled_piano_reports_the_keys_of_each_sound_it_plays() {
+        let info = super::bundled("slimphonic_piano", "piano.clap");
+        let (mut piano, controls) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
+        let sound = controls
+            .iter()
+            .find(|c| c.has_name("Sound"))
+            .expect("the Sound choice");
+        let transport = TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            ..Default::default()
+        };
+        let mut out = vec![0.0f32; 256 * 2];
+        let mut range_of = |sound_value: f32| {
+            sound.value.set(sound_value);
+            // The plugin applies the new value in its next block.
+            crate::audio_role::run_as_audio_role(|| {
+                piano.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+            });
+            let main = piano
+                .as_any_mut()
+                .downcast_mut::<ClapInstrument>()
+                .and_then(|i| i.main_thread_mut())
+                .expect("the main-thread half");
+            let keys = main.playable_keys();
+            keys.trailing_zeros()..=127 - keys.leading_zeros()
+        };
+        let ranges = [0.0, 1.0, 2.0, 3.0].map(&mut range_of);
+        assert_eq!(ranges, [21..=108, 21..=108, 36..=96, 29..=89]);
+    }
+
+    #[test]
     fn the_committed_sets_are_the_four_the_loader_reads() {
         let sounds = crate::plugin_library::bundled_plugin_dir("slimphonic_piano")
             .parent()

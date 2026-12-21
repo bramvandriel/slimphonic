@@ -657,6 +657,12 @@
       "harpsichord": "Harpsichord: Versilian Community Sample Library (VCSL). Licence: CC0."
     }
   },
+  "winds": {
+    "breath": "Louder and brighter, up from how the note was struck. The mod wheel does the same.",
+    "play": "Chords plays every key. Mono plays one note at a time, each with its own attack. Mono glide slides from note to note.",
+    "vibrato": "How far the pitch wavers while a note is held.",
+    "vibrato_rate": "How fast the pitch wavers."
+  },
   "step_row": {
     "velocity": "The row's level: every step scales with it. Drag a step to set its own.",
     "offset": "Pushes the whole row late, by a share of one step.",
