@@ -238,17 +238,26 @@ fn the_levels_follow_one_straight_line_with_the_loud_take_at_least_six_db_above(
 }
 
 #[test]
-fn a_stand_in_loud_take_lies_on_the_loud_line_without_pulling_it() {
+fn a_stand_in_pair_lies_on_both_lines_without_steering_them_or_the_lift() {
     let keys = [48.0, 52.0, 56.0, 60.0];
     let measured = [
-        [-40.0, -20.0],
-        [-40.0, -18.0],
-        [-40.0, -16.0],
-        [-40.0, -30.0],
+        [-26.0, -20.0],
+        [-24.0, -18.0],
+        [-22.0, -16.0],
+        [-80.0, -30.0],
     ];
     let target = curve(&keys, &measured, &[true, true, true, false]);
-    for (k, want) in [-20.0, -18.0, -16.0, -14.0].into_iter().enumerate() {
-        assert!((target[k][1] - want).abs() < 1e-9, "{k}: {}", target[k][1]);
+    for (k, (soft, loud)) in [
+        (-26.0, -20.0),
+        (-24.0, -18.0),
+        (-22.0, -16.0),
+        (-20.0, -14.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!((target[k][0] - soft).abs() < 1e-9, "{k}: {}", target[k][0]);
+        assert!((target[k][1] - loud).abs() < 1e-9, "{k}: {}", target[k][1]);
     }
 }
 

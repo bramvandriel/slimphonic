@@ -267,12 +267,13 @@ fn steadied(
 
 /// The level each layer is set to at each root: a straight line over the keys through that
 /// take's measured levels, the loud one lifted as a whole to lie at least `MIN_SPREAD_DB` above
-/// the soft one at every key. A key whose loud take is no true loud one (`loud_fitted` false: a
-/// quieter source layer standing in) lies on the loud line but does not take part in fitting it.
-pub(crate) fn curve(keys: &[f64], db: &[[f64; 2]], loud_fitted: &[bool]) -> Vec<[f64; 2]> {
+/// the soft one at every key. A key whose pair is no true soft and loud one (`paired` false: a
+/// quieter source layer stands in for the loud take) lies on both lines but fits neither, so it
+/// cannot steer them or the lift.
+pub(crate) fn curve(keys: &[f64], db: &[[f64; 2]], paired: &[bool]) -> Vec<[f64; 2]> {
     let fit = |l: usize| {
-        let points: Vec<(f64, f64)> = (keys.iter().zip(db).zip(loud_fitted))
-            .filter(|&(_, &fitted)| l == 0 || fitted || !loud_fitted.contains(&true))
+        let points: Vec<(f64, f64)> = (keys.iter().zip(db).zip(paired))
+            .filter(|&(_, &fitted)| fitted || !paired.contains(&true))
             .map(|((k, d), _)| (*k, d[l]))
             .collect();
         let n = points.len() as f64;
@@ -313,7 +314,7 @@ pub(crate) fn build(
     std::fs::create_dir_all(&args.out).map_err(|e| format!("{}: {e}", args.out.display()))?;
     let (mut log, mut format) = (Vec::new(), None);
     let mut built: Vec<(u8, usize, usize, [Built; 2])> = Vec::new();
-    let mut loud_fitted = Vec::new();
+    let mut paired = Vec::new();
     for &midi in &keys {
         let path = |layer: u32| {
             notes
@@ -325,7 +326,7 @@ pub(crate) fn build(
         let soft = prepare(&path(cfg.layers[0].0)?, cfg, midi, rate)?;
         let overridden = cfg.loud_override.iter().find(|(root, _)| *root == midi);
         let loud_layer = overridden.map_or(cfg.layers[1].0, |&(_, layer)| layer);
-        loud_fitted.push(overridden.is_none());
+        paired.push(overridden.is_none());
         let loud = prepare(&path(loud_layer)?, cfg, midi, rate)?;
         let (sr, ch) = (soft.1, soft.0.channels.len());
         if *format.get_or_insert((sr, ch)) != (sr, ch)
@@ -395,7 +396,7 @@ pub(crate) fn build(
             .iter()
             .map(|b| [b.3[0].loudness, b.3[1].loudness])
             .collect::<Vec<_>>(),
-        &loud_fitted,
+        &paired,
     );
     let level_db = [0, 1].map(|l| targets.iter().map(|t| t[l]).sum::<f64>() / targets.len() as f64);
     let mut roots = Vec::new();
