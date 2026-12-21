@@ -4,7 +4,7 @@
 //! is the tilt's corner, where its shelf power terms are exactly 0.5.
 
 use crate::life::{Drift, Vibrato};
-use crate::{Engine, DRIFT_CENTS, DRIFT_DB};
+use crate::{Engine, Family, DRIFT_CENTS, DRIFT_DB};
 use alloc_counter::{thread_alloc_count, thread_free_count};
 use note_expression::Kind;
 use piano_core::manifest::{Layer, LoopPoints};
@@ -58,7 +58,7 @@ fn take(period: usize, shift: usize, overtone: f32, level_db: f64) -> SetSample 
 /// A root: its key, the tone's period and shift in its files, its two takes' levels.
 type Root = (u8, usize, usize, [f64; 2]);
 
-fn set(overtone: f32) -> Arc<SoundSet> {
+pub(crate) fn set(overtone: f32) -> Arc<SoundSet> {
     set_of(
         overtone,
         [
@@ -531,9 +531,14 @@ fn the_drift_stays_in_its_reach_is_smooth_and_differs_by_strike() {
 
 #[test]
 fn rendering_and_events_allocate_nothing_in_chords_and_in_solo() {
-    for solo in [false, true] {
+    for (solo, family) in [
+        (false, Family::Plain),
+        (true, Family::Saxophone),
+        (true, Family::Trumpet),
+    ] {
         let mut e = engine(0.5);
         e.set_solo(solo);
+        e.set_family(family);
         e.set_vibrato(1.0, 5.0);
         let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
         let before = (thread_alloc_count(), thread_free_count());
@@ -555,7 +560,7 @@ fn rendering_and_events_allocate_nothing_in_chords_and_in_solo() {
         assert_eq!(
             (thread_alloc_count(), thread_free_count()),
             before,
-            "solo {solo}"
+            "solo {solo} {family:?}"
         );
     }
 }
@@ -817,5 +822,84 @@ fn slurs_and_vibrato_render_the_same_bits_however_the_block_is_cut() {
     assert!(whole[0].iter().any(|&v| v != 0.0));
     for cuts in [&[1][..], &[32], &[31], &[7, 64, 33, 250, 31]] {
         assert!(run(cuts) == whole, "{cuts:?}");
+    }
+}
+
+/// A Solo line through the pitched set, `from` struck at 0 and `to` at 30,000, in `family`.
+fn family_line(family: Family, from: u8, to: u8, cuts: &[usize]) -> Vec<f32> {
+    let mut e = pitched();
+    e.set_family(family);
+    let events = [(0, Ev::On(from, 100.0)), (30_000, Ev::On(to, 100.0))];
+    play(&mut e, &events, 40_000, cuts)[0].clone()
+}
+
+/// The lowest 2 ms level from just before the slur at 30,000 to 100 ms after it.
+fn trough(x: &[f32]) -> f64 {
+    (30_000 - 480..30_000 + 4_800)
+        .step_by(48)
+        .map(|i| db(&x[i..i + 96]))
+        .fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn a_family_transition_dips_by_its_figure_over_the_plain_slur_and_never_clicks() {
+    use Family::{Saxophone as S, Trumpet as T};
+    // (family, from, to, the dip in dB beyond the plain slur's, as the figures give it: the key
+    // change 0.8 + 0.4 per semitone up to 4, the flip 3, the break 4, a passing partial 6, each
+    // times 0.85 to 1.15).
+    for (family, from, to, figure) in [
+        (S, 48, 49, 1.2),
+        (S, 48, 55, 3.6),
+        (S, 55, 48, 3.6),
+        (T, 55, 62, 3.0),
+        (T, 58, 59, 4.0),
+        (T, 55, 67, 6.0),
+    ] {
+        let plain = family_line(Family::Plain, from, to, &[256]);
+        let x = family_line(family, from, to, &[256]);
+        let extra = trough(&plain) - trough(&x);
+        eprintln!("{family:?} {from} -> {to}: {extra:.2} dB");
+        assert!(
+            (0.5 * figure..=1.3 * figure).contains(&extra),
+            "{family:?} {from} -> {to}: {extra} dB"
+        );
+        assert_no_steps(&x[28_000..], &format!("{family:?} {from} -> {to}"));
+    }
+}
+
+#[test]
+fn a_detached_note_never_gets_a_transition() {
+    // The first key is let go before the second is struck, so there is no slur.
+    let events = [
+        (0, Ev::On(55, 100.0)),
+        (20_000, Ev::Off(55)),
+        (30_000, Ev::On(67, 100.0)),
+    ];
+    let run = |family| {
+        let mut e = pitched();
+        e.set_family(family);
+        play(&mut e, &events, 40_000, &[256])
+    };
+    let plain = run(Family::Plain);
+    assert!(plain[0].iter().any(|&v| v != 0.0));
+    for family in [Family::Saxophone, Family::Trumpet] {
+        assert!(run(family) == plain, "{family:?}");
+    }
+}
+
+#[test]
+fn transitions_render_the_same_bits_however_the_block_is_cut() {
+    for (family, from, to) in [
+        (Family::Saxophone, 48, 55),
+        (Family::Trumpet, 55, 67),
+        (Family::Trumpet, 58, 59),
+    ] {
+        let whole = family_line(family, from, to, &[40_000]);
+        for cuts in [&[1][..], &[32], &[31], &[7, 64, 33, 250, 31]] {
+            assert!(
+                family_line(family, from, to, cuts) == whole,
+                "{family:?} {cuts:?}"
+            );
+        }
     }
 }

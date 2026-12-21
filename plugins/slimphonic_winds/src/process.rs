@@ -104,6 +104,11 @@ impl AudioState {
                 .clone()
                 .map(|set| Engine::new(set, sample_rate))
         });
+        for (engine, family) in self.engines.iter_mut().zip(FAMILIES) {
+            if let Some(engine) = engine {
+                engine.set_family(family);
+            }
+        }
         self.gain_coeff = smoothing::one_pole_gain_secs(LEVEL_GLIDE_SECS, sample_rate);
         for id in 0..PARAM_COUNT {
             self.p[id] = sanitized(id, shared.value(id as u32).unwrap_or(f64::NAN));

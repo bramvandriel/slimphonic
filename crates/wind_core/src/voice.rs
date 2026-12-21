@@ -6,6 +6,7 @@
 //! are worked out on the 32-frame grid and interpolated between its lines.
 
 use crate::life::{Drift, Vibrato};
+use crate::transition::Transition;
 use decibel::db_to_gain_f64;
 use note_expression::{Kind, NoteExpressions, Tilt};
 use piano_core::grid::GRID;
@@ -138,6 +139,16 @@ impl Law {
         PERIOD_MARGIN * self.rate / (440.0 * ((key - 69.0) / 12.0).exp2())
     }
 
+    /// Frames in `ms` milliseconds.
+    pub(crate) fn frames(&self, ms: f64) -> u64 {
+        (ms * 1e-3 * self.rate).round() as u64
+    }
+
+    /// The glide in frames.
+    pub(crate) fn glide_cells_frames(&self) -> u64 {
+        u64::from(self.glide_cells) * GRID
+    }
+
     pub(crate) fn set_glide_secs(&mut self, secs: f64) {
         self.glide_cells =
             (secs.clamp(0.0, MAX_GLIDE_SECS) * self.rate / GRID as f64).round() as u32;
@@ -194,6 +205,7 @@ pub(crate) struct Slur {
     /// The loop position that sounds in phase with the note it replaces.
     pub pos: f64,
     pub slide: Slide,
+    pub transition: Transition,
 }
 
 /// A pitch offset in semitones that moves by `rate` per grid cell for `cells` cells: one line
@@ -235,6 +247,8 @@ pub(crate) struct Voice {
     rise: f32,
     rise_step: f32,
     slide: Slide,
+    /// What sounds over the slur this note is part of.
+    transition: Transition,
 }
 
 impl Voice {
@@ -268,6 +282,7 @@ impl Voice {
             rise: 1.0,
             rise_step: 0.0,
             slide: Slide::default(),
+            transition: Transition::default(),
         }
     }
 
@@ -293,6 +308,7 @@ impl Voice {
             rise: if s.slur.is_some() { 0.0 } else { 1.0 },
             rise_step: law.slur_step,
             slide: s.slur.map_or_else(Slide::default, |s| s.slide),
+            transition: s.slur.map_or_else(Transition::default, |s| s.transition),
             drift: Drift::new(s.key, s.strikes),
             vibrato: Vibrato::new(s.key, s.strikes),
             own: s.own,
@@ -354,6 +370,11 @@ impl Voice {
         self.slide = slide;
     }
 
+    /// The transition of the slur this note is leaving.
+    pub(crate) fn set_transition(&mut self, transition: Transition) {
+        self.transition = transition;
+    }
+
     /// The grid line at frame `now`: the dynamic moves one cell towards its target and the
     /// weights, tilt and pitch are worked out for the cell that starts here.
     pub(crate) fn aim(&mut self, set: &SoundSet, law: &Law, breath: f32, bend: f64, now: u64) {
@@ -377,7 +398,8 @@ impl Voice {
         let alone = a / law.levels[self.root].amp[self.take]
             * f64::from(root.samples[self.take].level_keep(tilt_db));
         let (cents, db) = self.drift.at(now - self.born, law.rate);
-        let (cents, db) = (cents + VIBRATO_CENTS * vib, db + VIBRATO_DB * vib);
+        let (dip, lift, semis) = self.transition.at(now);
+        let (cents, db) = (cents + VIBRATO_CENTS * vib, db + VIBRATO_DB * vib + dip);
         let (j, drift_gain) = (f64::from(self.join), db_to_gain_f64(db));
         let w = std::array::from_fn(|i| {
             let own = if i == self.take { alone } else { 0.0 };
@@ -387,8 +409,8 @@ impl Voice {
         self.from = self.to;
         self.to = Cell {
             w,
-            tilt: ((1.0 - j) * (db_to_gain_f64(tilt_db) - 1.0) + VIBRATO_TILT * vib) as f32,
-            ratio: bend * (cents / 1200.0).exp2() * (self.slide.semitones / 12.0).exp2(),
+            tilt: ((1.0 - j) * (db_to_gain_f64(tilt_db) - 1.0) + VIBRATO_TILT * vib + lift) as f32,
+            ratio: bend * (cents / 1200.0).exp2() * ((self.slide.semitones + semis) / 12.0).exp2(),
         };
         self.amp = w[0] + w[1];
     }

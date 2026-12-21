@@ -4,10 +4,12 @@
 
 mod engine;
 mod life;
+mod transition;
 mod voice;
 
 pub use engine::{Engine, MAX_BEND, MAX_NOTES, MAX_TUNE_CENTS};
 pub use life::{DRIFT_CENTS, DRIFT_DB};
+pub use transition::Family;
 
 #[cfg(test)]
 mod bench_tests;

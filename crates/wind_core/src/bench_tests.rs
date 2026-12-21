@@ -6,7 +6,7 @@
 //! `cargo test --release bench_wind_engine -- --ignored --nocapture`
 //! Note `powerprofilesctl get` with the numbers.
 
-use crate::Engine;
+use crate::{Engine, Family};
 use piano_core::SoundSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,14 +35,17 @@ enum Play {
     Slurs,
     /// Solo: a drawn trill, 16 slurs in one block, every cycle.
     Trill,
+    /// Solo, trumpet: a slur every cycle between G3 and G4, the partial between passing.
+    Passing,
 }
 
-fn row(name: &str, set: &Arc<SoundSet>, play: Play) {
+fn row(name: &str, set: &Arc<SoundSet>, family: Family, play: Play) {
     let mut e = Engine::new(set.clone(), RATE);
+    e.set_family(family);
     let lowest = set.roots.iter().map(|r| r.midi).min().unwrap_or(0);
     let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
     let mut times = Vec::new();
-    if matches!(play, Play::Slurs | Play::Trill) {
+    if matches!(play, Play::Slurs | Play::Trill | Play::Passing) {
         e.set_solo(true);
         e.set_vibrato(1.0, 5.5);
         e.set_glide_secs(0.06);
@@ -56,6 +59,9 @@ fn row(name: &str, set: &Arc<SoundSet>, play: Play) {
             Play::Held if block == 0 => (0..16).for_each(|k| e.note_on(lowest + 2 * k, 100.0, 0)),
             Play::Slurs if block % CYCLE == 0 => {
                 e.note_on(lowest + 2 * ((block / CYCLE) % 8) as u8, 100.0, 0)
+            }
+            Play::Passing if block % CYCLE == 0 => {
+                e.note_on(55 + 12 * ((block / CYCLE) % 2) as u8, 100.0, 0)
             }
             Play::Trill if block % CYCLE == 0 => (0..16)
                 .for_each(|i| e.note_on(lowest + 4 + 2 * (i % 2) as u8, 100.0, i * BLOCK / 16)),
@@ -81,11 +87,37 @@ fn row(name: &str, set: &Arc<SoundSet>, play: Play) {
 #[test]
 #[ignore = "benchmark on the real sets: run by hand, see the module docs"]
 fn bench_wind_engine() {
-    for name in ["trumpet", "tenor_sax"] {
+    for (name, family) in [
+        ("trumpet", Family::Trumpet),
+        ("tenor_sax", Family::Saxophone),
+    ] {
         let set = Arc::new(SoundSet::load(&sets_dir().join(name)).expect("the real set loads"));
-        row(&format!("{name} 16 restruck"), &set, Play::Restruck);
-        row(&format!("{name} 16 held, breath moving"), &set, Play::Held);
-        row(&format!("{name} Solo slurs, vibrato"), &set, Play::Slurs);
-        row(&format!("{name} Solo 16 slurs a block"), &set, Play::Trill);
+        row(&format!("{name} 16 restruck"), &set, family, Play::Restruck);
+        row(
+            &format!("{name} 16 held, breath moving"),
+            &set,
+            family,
+            Play::Held,
+        );
+        row(
+            &format!("{name} Solo slurs, vibrato"),
+            &set,
+            family,
+            Play::Slurs,
+        );
+        row(
+            &format!("{name} Solo 16 slurs a block"),
+            &set,
+            family,
+            Play::Trill,
+        );
+        if family == Family::Trumpet {
+            row(
+                &format!("{name} Solo passing partials"),
+                &set,
+                family,
+                Play::Passing,
+            );
+        }
     }
 }

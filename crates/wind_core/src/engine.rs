@@ -13,6 +13,7 @@
 //! first (a note ending where another starts does not overlap it), and in Solo only the highest
 //! note-on sounds, the others being held keys the line returns to.
 
+use crate::transition::{Family, Transition};
 use crate::voice::{Law, Own, Slide, Slur, Start, Voice};
 use note_expression::{Kind, NoteStack};
 use piano_core::frame_queue::{FrameQueue, Overflow};
@@ -74,6 +75,7 @@ pub struct Engine {
     /// The events due on the frame being applied, in the order they apply.
     batch: Vec<Event>,
     solo: bool,
+    family: Family,
     frame: Frame,
     /// The keys held, in range, oldest first.
     stack: NoteStack,
@@ -105,6 +107,7 @@ impl Engine {
             events: FrameQueue::new(Overflow::Drop),
             batch: Vec::with_capacity(EVENTS),
             solo: false,
+            family: Family::Plain,
             frame: Frame::default(),
             stack: NoteStack::default(),
             strikes: [0; 128],
@@ -185,6 +188,11 @@ impl Engine {
     pub fn set_glide_secs(&mut self, secs: f64) {
         self.law
             .set_glide_secs(if secs.is_nan() { 0.0 } else { secs });
+    }
+
+    /// Whose transition a slur gets (rule 7b); `Plain` is the plain slur. From the next slur on.
+    pub fn set_family(&mut self, family: Family) {
+        self.family = family;
     }
 
     /// The vibrato's depth (0..1, 0 is none) and rate in Hz, for every sounding and new note.
@@ -378,10 +386,24 @@ impl Engine {
         let Some((i, _)) = newest else { return false };
         let plan = self.plan[usize::from(to)];
         let step = plan.ratio * self.tune_ratio;
+        let transition = Transition::new(
+            self.family,
+            from,
+            to,
+            self.strikes[usize::from(to)],
+            now,
+            &self.law,
+        );
         let old = &mut self.voices[i];
-        // Where `to` must start so both sound the same pitch, and how the line then moves.
+        old.set_transition(transition);
+        // Where `to` must start so both sound the same pitch, and how the line then moves. Passing
+        // partials step the pitch themselves, so no glide runs under them.
         let gap = f64::from(from) + old.slide() - f64::from(to);
-        let cells = self.law.glide_cells;
+        let cells = if transition.steps() {
+            0
+        } else {
+            self.law.glide_cells
+        };
         let (rate, now_new, now_old) = match cells {
             0 => (0.0, 0.0, old.slide() - gap),
             _ => (-gap / f64::from(cells), gap, old.slide()),
@@ -399,7 +421,12 @@ impl Engine {
         };
         let period = self.law.period_frames(f64::from(to) + now_new);
         let pos = old.phase_match(&self.set, plan.root, step * (now_new / 12.0).exp2(), period);
-        self.start(to, now, Some(Slur { pos, slide }));
+        let slur = Slur {
+            pos,
+            slide,
+            transition,
+        };
+        self.start(to, now, Some(slur));
         true
     }
 

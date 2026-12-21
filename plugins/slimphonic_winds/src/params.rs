@@ -23,6 +23,9 @@ pub(crate) const PLAY_NAMES: [&str; 2] = ["Solo", "Chords"];
 /// The instruments, in the order of the engines and of the sets' folders.
 pub(crate) const INSTRUMENT_NAMES: [&str; INSTRUMENT_COUNT] = ["Trumpet", "Tenor sax"];
 pub(crate) const INSTRUMENT_COUNT: usize = 2;
+/// Whose slur transition each instrument plays (`wind_core::Family`).
+pub(crate) const FAMILIES: [wind_core::Family; INSTRUMENT_COUNT] =
+    [wind_core::Family::Trumpet, wind_core::Family::Saxophone];
 
 pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::choice("Instrument", &INSTRUMENT_NAMES, 0),
