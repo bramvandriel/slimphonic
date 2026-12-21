@@ -1046,42 +1046,56 @@ pub(crate) fn pill_button_look_font(
     } else {
         PillLit::Off
     };
-    pill_button_lit_font(ui, text, lit, width, font_size)
+    pill_button_lit_font(ui, text, lit, egui::vec2(width, PILL_HEIGHT), font_size)
 }
 
-/// [`pill_button_look`] in any [`PillLit`] state.
-pub(crate) fn pill_button_lit(
+/// The thin line under an instrument panel's selector, `width` wide, the panel's row gap above
+/// and below (the item spacing; the line itself takes 1 px).
+pub(crate) fn selector_rule(ui: &mut egui::Ui, width: f32) {
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.add(egui::Separator::default().horizontal().spacing(1.0));
+    });
+}
+
+/// [`pill_button_look`] in any [`PillLit`] state and of any `size`; a `\n` in `text` makes a
+/// second centred line.
+pub(crate) fn pill_button_lit_sized(
     ui: &mut egui::Ui,
     text: &str,
     lit: PillLit,
-    width: f32,
+    size: egui::Vec2,
 ) -> egui::Response {
-    pill_button_lit_font(ui, text, lit, width, crate::UI_FONT_SIZE)
+    pill_button_lit_font(ui, text, lit, size, crate::UI_FONT_SIZE)
 }
 
 fn pill_button_lit_font(
     ui: &mut egui::Ui,
     text: &str,
     lit: PillLit,
-    width: f32,
+    size: egui::Vec2,
     font_size: f32,
 ) -> egui::Response {
     let accent = ui.visuals().selection.bg_fill;
     super::pill_core(
         ui,
-        egui::vec2(width, PILL_HEIGHT),
+        size,
         super::PillStyle::PANEL,
         lit,
         accent,
         true,
         |painter, rect, color| {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                text,
-                egui::FontId::proportional(font_size),
-                color,
-            );
+            let lines = text.lines().count().max(1) as f32;
+            for (n, line) in text.lines().enumerate() {
+                let y = (n as f32 - (lines - 1.0) / 2.0) * font_size * 1.2;
+                painter.text(
+                    rect.center() + egui::vec2(0.0, y),
+                    egui::Align2::CENTER_CENTER,
+                    line,
+                    egui::FontId::proportional(font_size),
+                    color,
+                );
+            }
         },
     )
 }

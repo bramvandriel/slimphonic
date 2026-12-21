@@ -86,23 +86,28 @@ fn a_family_with_no_instrument_draws_no_row_and_the_others_one_pill_width() {
 }
 
 #[test]
-fn the_instrument_and_play_pills_set_their_parameters() {
+fn an_instrument_pill_sets_the_instrument_parameter() {
     let ctx = crate::fonts::context();
-    for (label, param, value) in [
-        ("Sax", INSTRUMENT_PARAM, 1.0),
-        ("Mono", PLAY_PARAM, 1.0),
-        ("Mono glide", PLAY_PARAM, 2.0),
+    let h = handle();
+    let (_, shapes) = frame(&ctx, &h, u128::MAX, vec![]);
+    let actions = click(&ctx, &h, find_text(&shapes, "Sax").unwrap().center());
+    assert_eq!(actions, [WindsAction::SetInstrument(1)]);
+}
+
+#[test]
+fn the_play_pill_cycles_the_three_steps_and_reads_two_lines_in_the_last() {
+    let ctx = crate::fonts::context();
+    let h = handle();
+    // (the line clicked, the value after the click, whether "glide" is drawn before it)
+    for (line, value, glide) in [
+        ("Mono", 1.0, false),
+        ("Mono", 2.0, false),
+        ("glide", 0.0, true),
     ] {
-        let h = handle();
         let (_, shapes) = frame(&ctx, &h, u128::MAX, vec![]);
-        let actions = click(&ctx, &h, find_text(&shapes, label).unwrap().center());
-        assert_eq!(actions.len(), 1, "{label}");
-        apply_winds_action(&h.controls, actions[0]);
-        assert_eq!(
-            find(&h.controls, param).unwrap().value.get(),
-            value,
-            "{label}"
-        );
+        assert_eq!(find_text(&shapes, "glide").is_some(), glide, "{value}");
+        click(&ctx, &h, find_text(&shapes, line).unwrap().center());
+        assert_eq!(find(&h.controls, PLAY_PARAM).unwrap().value.get(), value);
     }
 }
 

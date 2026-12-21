@@ -1218,7 +1218,7 @@ holding the four full credits, one per line: who made the samples, what was done
 the licence, the Grand's with its CC BY 3.0 link (the owner, 2026-11-29: CC-BY 3.0 asks for the
 credit in a reasonable manner, and the mark in the window plus the README's credits is that;
 reading it does not remove it; `Sound::credit_line`, in the code because the texts file takes
-short lines only). Then two rows of knobs, all the large size: row one Tone, Dynamics, Resonance, Mechanics, Width
+short lines only). A thin rule (`widgets::selector_rule`) separates the pills from the settings. Then two rows of knobs, all the large size: row one Tone, Dynamics, Resonance, Mechanics, Width
 (0..130 %) and Level (dB) for every sound; row two, only while the sound is Electric, Tremolo,
 Chorus and Drive, each centred under a row-one column starting at the leftmost (on the Grand,
 the Upright and the Harpsichord row two is empty; Tune, Polyphony, Pedal and Tremolo rate are on the Generic tab).
@@ -1227,7 +1227,7 @@ When the plugin could not load its sets, its newest ERROR in `clap.log`
 loaded", clears it, so a second, healthy Piano clears the line of one that failed) replaces the knob row
 with one line; the selector stays. The window is fixed and the same for all four sounds: its content
 size (two knob rows and the key strip; the four pills and the mark fit the six columns, also at 150 %) is measured once per display scale (`measure_panel_size`), so switching
-Sound never resizes it. At the foot sits the key strip as wide as the knob row (`widgets::playable_strip`, the Generic tab's), every key lit
+Sound never resizes it. At the foot sits the key strip, at one place for every Sound (the empty second row keeps its space), as wide as the knob row (`widgets::playable_strip`, the Generic tab's), every key lit
 (the engine sounds all of them, so the plugin offers no `com.slimphonic.key-range`); a click plays a key.
 
 ## The Winds' panel
@@ -1235,8 +1235,10 @@ Sound never resizes it. At the foot sits the key strip as wide as the knob row (
 `ui/winds_ui.rs` (`BundledInstrumentKind::Winds`), in the Piano's shape (`WindsView` in, `WindsAction`s out, params by
 name): one labelled row of pills per instrument family (Brass, Woodwinds, Harmonica; `INSTRUMENTS` holds each instrument's
 family, so a new one is one line; a family without an instrument draws no row), every instrument pill one width (measured over all planned names, so the rows
-stay columns when instruments arrive), the credits behind the (i) mark at the end of the first row, a Play row
-(Chords | Mono | Mono glide, one hover), four knobs (Breath, Vibrato, Vibrato rate, Level) and the key strip with only
+stay columns when instruments arrive), the credits behind the (i) mark at the end of the first row, a rule under the rows
+(`widgets::selector_rule`, the Piano's too), four knobs (Breath, Vibrato, Vibrato rate, Level) and, as a fifth column
+under the caption "Play", one tri-state pill as big as a knob (`control_cycle_pill`: "Mono" unlit for Chords, lit for Mono,
+"Mono" over "glide" in the bright state for Mono glide; one hover) and the key strip with only
 the chosen instrument's keys lit. Texts: `winds.*` in the texts file. A failed set load replaces the knobs with one line.
 
 ## The Chorus's panel

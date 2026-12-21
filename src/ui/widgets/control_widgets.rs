@@ -7,7 +7,7 @@
 use eframe::egui;
 
 use super::DragField;
-use super::{button_pill, commit_control_edit, pill_button_lit, pill_button_look, PillLit};
+use super::{button_pill, commit_control_edit, pill_button_lit_sized, pill_button_look, PillLit};
 use crate::effects::EffectControl;
 use crate::parameters;
 
@@ -101,12 +101,12 @@ pub(crate) fn control_cycle_pill(
     ctrl: &EffectControl,
     labels: [&str; 3],
     values: CycleValues,
-    width: f32,
+    size: egui::Vec2,
 ) -> egui::Response {
     let current = ctrl.value.get().round() as i32;
     let state = values.state(current);
     let lit = [PillLit::Off, PillLit::Selected, PillLit::Bright][state];
-    let response = pill_button_lit(ui, labels[state], lit, width);
+    let response = pill_button_lit_sized(ui, labels[state], lit, size);
     if response.clicked() {
         parameters::apply_user_edit(ctrl, values.next(current) as f32);
     }

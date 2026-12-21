@@ -1011,8 +1011,14 @@ fn filter_type_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
         ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
         control_pills(ui, ty, &indexed_pills(&["Off"]), PILL_WIDTH);
         for (label, values, hover) in FILTER_PILLS {
-            control_cycle_pill(ui, ty, [label; 3], values, PILL_WIDTH)
-                .on_hover_text(texts::text(hover));
+            control_cycle_pill(
+                ui,
+                ty,
+                [label; 3],
+                values,
+                egui::vec2(PILL_WIDTH, PILL_HEIGHT),
+            )
+            .on_hover_text(texts::text(hover));
         }
     });
 }
@@ -1101,7 +1107,8 @@ fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
                 once: 2,
                 twice: 1,
             };
-            control_cycle_pill(ui, mode, labels, values, width).on_hover_text(texts::text(hover));
+            control_cycle_pill(ui, mode, labels, values, egui::vec2(width, PILL_HEIGHT))
+                .on_hover_text(texts::text(hover));
         }
         // Active in all three states: Poly keeps its glide (Bram, 2026-12-14).
         if let Some(glide) = find(c, "Glide") {

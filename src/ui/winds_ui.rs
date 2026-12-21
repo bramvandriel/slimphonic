@@ -1,11 +1,11 @@
 //! The Slim Wind Instruments' editor panel, the Slim Piano's shape: one row of pills per
 //! instrument family (Brass, Woodwinds, Harmonica; a family without an instrument draws no row),
-//! a Play row (Chords | Mono | Mono glide), the credits behind an (i) mark, a row of four knobs
-//! and the key strip with only the instrument's keys lit. Every instrument pill has one width,
-//! measured over the names planned for later, so adding an instrument changes no width. The
-//! plugin's params (`plugins/slimphonic_winds/src/params.rs`'s `PARAM_SPECS`) are looked up by
-//! name; Tune and Glide stay on the Generic tab. A failed set load replaces the knobs with one
-//! line.
+//! a rule under them, the credits behind an (i) mark, a row of four knobs and the Play pill
+//! (Chords | Mono | Mono glide, one tri-state pill as big as a knob) and the key strip with only
+//! the instrument's keys lit. Every instrument pill has one width, measured over the names
+//! planned for later, so adding an instrument changes no width. The plugin's
+//! params (`plugins/slimphonic_winds/src/params.rs`'s `PARAM_SPECS`) are looked up by name; Tune
+//! and Glide stay on the Generic tab. A failed set load replaces the knobs with one line.
 //!
 //! A read-only view in, actions out (`piano_ui.rs`' shape): `winds_view` reads the controls,
 //! `draw_view` paints it and returns the pills' `WindsAction`s, `apply_winds_action` writes them.
@@ -18,9 +18,9 @@ use crate::texts;
 
 use super::panel_probe::{probe_controls_from, probe_instrument_handle, PerScale};
 use super::widgets::{
-    button_pill, callout, callout_size, db_format, fixed_cell, labeled_knob_control_sized,
-    pill_width_for, pill_width_tight, playable_strip, text_width_in_font, CalloutKind, KnobFormat,
-    KnobSize, PANEL_ROW_GAP, PILL_HEIGHT,
+    button_pill, callout, callout_size, control_cycle_pill, db_format, fixed_cell, knob_column,
+    labeled_knob_control_sized, pill_width_tight, playable_strip, selector_rule,
+    text_width_in_font, CalloutKind, CycleValues, KnobFormat, KnobSize, PANEL_ROW_GAP, PILL_HEIGHT,
 };
 use crate::effects::{self, find_control as find};
 use crate::{parameters, plugin_log, InstrumentHandle};
@@ -115,8 +115,13 @@ const PILL_NAMES: [&str; 10] = [
     "Harmonica",
 ];
 
-/// The Play parameter's steps, in the plugin's order.
-const PLAY_MODES: [&str; 3] = ["Chords", "Mono", "Mono glide"];
+/// What the Play pill reads in each of the parameter's steps (Chords, Mono, Mono glide).
+const PLAY_LABELS: [&str; 3] = ["Mono", "Mono", "Mono\nglide"];
+const PLAY_STEPS: CycleValues = CycleValues {
+    off: 0,
+    once: 1,
+    twice: 2,
+};
 
 const KNOB: KnobSize = KnobSize::L;
 const COLUMN_WIDTH: f32 = 72.0;
@@ -177,8 +182,6 @@ pub(crate) struct WindsView {
     /// The chosen instrument's Instrument value.
     pub(crate) instrument: usize,
     pub(crate) rows: Vec<FamilyRow>,
-    /// The chosen Play step.
-    pub(crate) play: usize,
     /// The knobs whose controls exist.
     pub(crate) knobs: Vec<&'static str>,
     /// The plugin's error when it could not load its sets: shown in place of the knobs.
@@ -191,7 +194,6 @@ pub(crate) struct WindsView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindsAction {
     SetInstrument(usize),
-    SetPlay(usize),
 }
 
 /// What a frame of the panel returns: the pills' actions and the strip key the mouse holds.
@@ -225,7 +227,6 @@ pub(crate) fn winds_view(
     WindsView {
         instrument: step(INSTRUMENT_PARAM, INSTRUMENTS.len() - 1),
         rows,
-        play: step(PLAY_PARAM, PLAY_MODES.len() - 1),
         knobs: KNOBS
             .iter()
             .filter(|k| find(controls, k.param).is_some())
@@ -237,27 +238,24 @@ pub(crate) fn winds_view(
 }
 
 pub(crate) fn apply_winds_action(controls: &[effects::EffectControl], action: WindsAction) {
-    let (name, step) = match action {
-        WindsAction::SetInstrument(step) => (INSTRUMENT_PARAM, step),
-        WindsAction::SetPlay(step) => (PLAY_PARAM, step),
-    };
-    if let Some(control) = find(controls, name) {
+    let WindsAction::SetInstrument(step) = action;
+    if let Some(control) = find(controls, INSTRUMENT_PARAM) {
         parameters::apply_user_edit(control, step as f32);
     }
 }
 
-/// The panel's width: the widest of the knob row, the family rows and the Play row.
-fn panel_width(ui: &egui::Ui, view: &WindsView, label_w: f32, pill_w: f32, play_w: f32) -> f32 {
+/// The panel's width: the widest of the knob row (the knobs and the Play pill) and the family
+/// rows.
+fn panel_width(ui: &egui::Ui, view: &WindsView, label_w: f32, pill_w: f32) -> f32 {
     let gap = PANEL_ROW_GAP;
     let pills = |count: usize, width: f32| label_w + gap + count as f32 * (width + gap) - gap;
-    let knobs = view.knobs.len() as f32 * (COLUMN_WIDTH + gap) - gap;
+    let knobs = (view.knobs.len() + 1) as f32 * (COLUMN_WIDTH + gap) - gap;
     let widest_row = view.rows.iter().map(|r| r.pills.len()).max().unwrap_or(0);
     // The credits mark ends the first row.
     let mark = callout_size(ui, CalloutKind::Info).x;
     let first = view.rows.first().map_or(0, |r| r.pills.len());
     knobs
         .max(pills(widest_row, pill_w))
-        .max(pills(PLAY_MODES.len(), play_w))
         .max(pills(first, pill_w) + gap + mark)
 }
 
@@ -274,13 +272,11 @@ pub(crate) fn draw_view(
     let label_w = Family::ALL
         .map(Family::label)
         .into_iter()
-        .chain(["Play"])
         .map(|t| text_width_in_font(ui, t, &font))
         .fold(0.0, f32::max)
         + PANEL_ROW_GAP;
     let pill_w = pill_width_tight(ui, &PILL_NAMES);
-    let play_w = pill_width_for(ui, &PLAY_MODES);
-    let width = panel_width(ui, view, label_w, pill_w, play_w);
+    let width = panel_width(ui, view, label_w, pill_w);
     let label_cell = |ui: &mut egui::Ui, text: &str| {
         fixed_cell(
             ui,
@@ -313,17 +309,7 @@ pub(crate) fn draw_view(
             }
         });
     }
-    ui.horizontal(|ui| {
-        label_cell(ui, "Play");
-        for (step, name) in PLAY_MODES.into_iter().enumerate() {
-            let response = button_pill(ui, name, view.play == step, play_w)
-                .on_hover_text(texts::text("winds.play"));
-            if response.clicked() && view.play != step {
-                actions.push(WindsAction::SetPlay(step));
-            }
-        }
-    });
-    ui.add_space(4.0);
+    selector_rule(ui, width);
     if let Some(failure) = &view.failure {
         ui.label(failure);
     } else {
@@ -357,6 +343,14 @@ fn draw_knob_row(
             if let Some(key) = spec.hover {
                 response.on_hover_text(texts::text(key));
             }
+        }
+        // Play is one more column: the caption over a pill as big as a knob's face.
+        if let Some(play) = find(controls, PLAY_PARAM) {
+            knob_column(ui, PLAY_PARAM, COLUMN_WIDTH, |ui| {
+                let size = egui::Vec2::splat(KNOB.px());
+                control_cycle_pill(ui, play, PLAY_LABELS, PLAY_STEPS, size)
+                    .on_hover_text(texts::text("winds.play"));
+            });
         }
     });
 }
