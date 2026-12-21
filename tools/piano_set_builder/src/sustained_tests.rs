@@ -54,8 +54,11 @@ fn built() -> Built {
 }
 
 fn built_with(takes: [Take; 2]) -> Built {
+    built_from(takes.map(|t| note(7.0, t)).to_vec())
+}
+
+fn built_from(source: Vec<Vec<f32>>) -> Built {
     let dir = TestDir::new("winds_sustained");
-    let source = takes.map(|t| note(7.0, t)).to_vec();
     let (src, out) = (dir.join("src"), dir.join("out"));
     std::fs::create_dir(&src).unwrap();
     for (i, x) in source.iter().enumerate() {
@@ -295,6 +298,29 @@ fn the_level_curve_is_applied_to_the_files() {
 fn the_settling_frame_of_a_root_is_the_later_of_its_two_takes() {
     let slow = built_with([(0.0, 0.5, 1.0, 1.0), (0.0, 2.0, 1.0, 0.05)]);
     assert!(slow.manifest.roots[0].settled.unwrap() >= 4_800);
+}
+
+#[test]
+fn a_breathy_take_starts_its_loop_late_enough_for_its_long_cross_fade() {
+    let mut state = 12_345u32;
+    let source = [(0.0, 0.5, 1.0, 0.05), (0.0, 2.0, 1.0, 0.05)]
+        .map(|t| {
+            let mut x = note(7.0, t);
+            for s in &mut x {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *s += (state >> 8) as f32 / (1 << 24) as f32 * 0.6 - 0.3;
+            }
+            x
+        })
+        .to_vec();
+    let b = built_from(source);
+    let (root, (start, _)) = (&b.manifest.roots[0], loop_of(&b, 0));
+    let cross = piano_core::fade_frames(&root.samples[0].loop_points.unwrap(), RATE);
+    let room = start - root.settled.unwrap() as usize;
+    assert!(
+        cross > 1_600 && cross <= room,
+        "cross-fade {cross}, room {room}"
+    );
 }
 
 #[test]

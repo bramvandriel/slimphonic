@@ -30,6 +30,8 @@ const ONSET_LEAD_SECS: f64 = 0.004;
 /// The loop starts this long after the settling frame: the cross-fade at its end blends frames
 /// from before its start, and they must be steadied ones.
 const LOOP_AFTER_SETTLED_SECS: f64 = 0.2;
+/// How much later the loop starts each time its cross-fade would reach before the settling frame.
+const LOOP_SEARCH_STEP_SECS: f64 = 0.1;
 /// The overtone and pitch correction fades in over this long before the settling frame.
 const FADE_SECS: f64 = 0.3;
 /// The settling frame lies within these bounds; the first 0.1 s of every note stays as recorded.
@@ -337,36 +339,39 @@ pub(crate) fn build(
         let len = (periods * rate_f / nominal).round() as usize;
         let f = periods * rate_f / len as f64;
         let settled = soft.0.settled.max(loud.0.settled);
-        let start = settled + (LOOP_AFTER_SETTLED_SECS * rate_f) as usize;
-        let end = start + len;
         let fade = (settled - (FADE_SECS * rate_f) as usize, settled);
         let tail = (0.1 * rate_f) as usize;
-        let mut reads = Vec::new();
-        for t in [&soft.0, &loud.0] {
-            let pos = positions(&t.track, f, fade, end + tail);
-            let source = t.channels[0].len();
-            if pos.last().is_none_or(|p| *p + 32.0 >= source as f64) {
-                return Err(format!(
-                    "root {midi}: the steady part ends before the loop ({source} frames)"
-                ));
-            }
-            reads.push(pos);
-        }
-        let at = (settled, start, end);
-        let (a, phases) = steadied(&soft.0, &reads[0], (f, rate_f), at, cfg.keep, None);
-        let (b, _) = steadied(&loud.0, &reads[1], (f, rate_f), at, cfg.keep, Some(&phases));
         // The loader's cross-fade (`piano_core::fade_frames`) blends frames from before the
-        // loop's start, and they must be steadied ones.
-        let seam = a.seam.max(b.seam);
-        let seam_loop = LoopPoints {
-            start: start as u64,
-            end: end as u64,
-            seam_mismatch: seam,
+        // loop's start, and they must be steadied ones: a rough seam (a breathy take) makes
+        // it long, so the loop starts later until the cross-fade fits behind the settling frame.
+        let mut after = LOOP_AFTER_SETTLED_SECS;
+        let (start, a, b) = loop {
+            let start = settled + (after * rate_f) as usize;
+            let end = start + len;
+            let mut reads = Vec::new();
+            for t in [&soft.0, &loud.0] {
+                let pos = positions(&t.track, f, fade, end + tail);
+                let source = t.channels[0].len();
+                if pos.last().is_none_or(|p| *p + 32.0 >= source as f64) {
+                    return Err(format!(
+                        "root {midi}: the steady part ends before the loop ({source} frames)"
+                    ));
+                }
+                reads.push(pos);
+            }
+            let at = (settled, start, end);
+            let (a, phases) = steadied(&soft.0, &reads[0], (f, rate_f), at, cfg.keep, None);
+            let (b, _) = steadied(&loud.0, &reads[1], (f, rate_f), at, cfg.keep, Some(&phases));
+            let seam_loop = LoopPoints {
+                start: start as u64,
+                end: end as u64,
+                seam_mismatch: a.seam.max(b.seam),
+            };
+            if fade_frames(&seam_loop, sr) <= start - settled {
+                break (start, a, b);
+            }
+            after += LOOP_SEARCH_STEP_SECS;
         };
-        let cross = fade_frames(&seam_loop, sr);
-        if cross > start - settled {
-            return Err(format!("root {midi}: the loop's cross-fade ({cross} frames, seam {seam:.2}) reaches before the settling frame"));
-        }
         log.push(format!(
             "m{midi:03}: tuned {:+.1} / {:+.1} ct, settled {:.2} s, own swing {:.1} / {:.1} dB, loudness {:.1} / {:.1} dB, seam {:.2} / {:.2}",
             1200.0 * (soft.0.track.hz[soft.0.track.hz.len() / 2] / nominal).log2(),

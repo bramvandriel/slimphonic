@@ -134,15 +134,14 @@ pub(crate) fn entries() -> Result<Vec<SourceEntry>, String> {
     serde_json::from_str(SOURCES).map_err(|e| format!("sources.json: {e}"))
 }
 
-/// The set's identity: the `sources.json` entry whose `dir` is the source folder's name.
+/// The set's identity: the `sources.json` entry whose `dir` ends the source folder's path (two
+/// instruments' `sus` folders differ in the parent: `Trumpet/sus`); the longest `dir` wins.
 fn identify(source: &std::path::Path) -> Result<Identity, String> {
-    let dir = source
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
+    let dir = source.display().to_string();
     entries()?
         .into_iter()
-        .find(|e| e.dir == dir)
+        .filter(|e| source.ends_with(&e.dir))
+        .max_by_key(|e| e.dir.len())
         .map(|e| Identity {
             name: e.id,
             kind: e.kind,

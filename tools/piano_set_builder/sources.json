@@ -229,8 +229,28 @@
       "octave_offset": 1,
       "layers": [[0, 40], [2, 127]],
       "onset": 0.1,
-      "roots": [60, 64, 69, 72, 76, 81, 84, 93],
-      "loud_override": [[84, 1]]
+      "roots": [60, 64, 69, 72, 76, 81, 84, 88, 93],
+      "loud_override": [[84, 1], [88, 1]]
+    }
+  },
+  {
+    "id": "oboe",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "Oboe/Sus",
+    "name": "Oboe, sustained",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "Oboe_Sus_{note}_v{layer}_Main.wav",
+      "octave_offset": 1,
+      "layers": [[0, 40], [2, 127]],
+      "onset": 0.1,
+      "roots": [58, 62, 65, 70, 74, 77, 82, 86, 89]
     }
   },
   {
