@@ -4643,6 +4643,150 @@
           "link_label": null
         }
       }
+    },
+    {
+      "catalog_id": "bombo",
+      "name": "Bombo",
+      "vendor": "Hyperfocus DSP",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "url": "https://github.com/hyperfocusdsp/bombo/blob/v1.0.1/LICENSE",
+        "kind": "open-source"
+      },
+      "description": "A kick drum designer: a synthesized sub layered with a sample, followed by a reorderable effects rack with drive, delay, reverb, filter and ducking.",
+      "image": null,
+      "homepage": "https://hyperfocusdsp.com/plugins/bombo",
+      "source": "https://github.com/hyperfocusdsp/bombo",
+      "github": {
+        "owner": "hyperfocusdsp",
+        "repo": "bombo",
+        "snapshot": {
+          "stars": 12,
+          "pushed_at": "2026-08-19T18:47:11Z",
+          "latest_release": "v1.0.1",
+          "at": "2026-12-21"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Young project (first release 2026).",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.hyperfocusdsp.bombo"
+          ],
+          "features": [
+            "instrument",
+            "drum",
+            "drum-machine"
+          ],
+          "paths": [
+            "bombo-*/Bombo.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb48666473426f6d62"
+          ],
+          "bundles": [
+            "bombo-*/Bombo.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.0.1",
+          "url": "https://github.com/hyperfocusdsp/bombo/releases/download/v1.0.1/bombo-linux-x86_64.zip",
+          "sha256": "dd0b8939d4100be9c0a9c5f15895d3438780a6534ea04898dcdad96c7a1e094e",
+          "size_bytes": 28024400,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": "2.35",
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "niner",
+      "name": "Niner",
+      "vendor": "Hyperfocus DSP",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "url": "https://github.com/hyperfocusdsp/niner/blob/v1.0.1/LICENSE",
+        "kind": "open-source"
+      },
+      "description": "A kick drum synthesizer with sub, mid and top layers, a clap voice after the 909 and a 16-step sequencer.",
+      "image": null,
+      "homepage": "https://hyperfocusdsp.com/plugins/niner",
+      "source": "https://github.com/hyperfocusdsp/niner",
+      "github": {
+        "owner": "hyperfocusdsp",
+        "repo": "niner",
+        "snapshot": {
+          "stars": 48,
+          "pushed_at": "2026-08-02T12:34:41Z",
+          "latest_release": "v1.0.1",
+          "at": "2026-12-21"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Young project (first release 2026).",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.hyperfocusdsp.niner"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "drum"
+          ],
+          "paths": [
+            "niner-linux-*/niner.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "4e696e65724b69636b53796e74683031"
+          ],
+          "bundles": [
+            "niner-linux-*/niner.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.0.1",
+          "url": "https://github.com/hyperfocusdsp/niner/releases/download/v1.0.1/niner-linux-x86_64.tar.gz",
+          "sha256": "75f15ba37ad99bf35322c63b831a208f07c1946290e86e9f0c2b424d4c48b0fb",
+          "size_bytes": 27891413,
+          "archive": "tar.gz",
+          "companions": [],
+          "min_glibc": "2.35",
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
     }
   ],
   "hidden": [
@@ -4859,6 +5003,16 @@
       "key": "clap:com.floe-audio.floe",
       "name": "Floe",
       "category": "sampler"
+    },
+    {
+      "key": "clap:com.hyperfocusdsp.bombo",
+      "name": "Bombo",
+      "category": "drums"
+    },
+    {
+      "key": "clap:com.hyperfocusdsp.niner",
+      "name": "Niner",
+      "category": "drums"
     },
     {
       "key": "clap:com.slimphonic.drumkit",
