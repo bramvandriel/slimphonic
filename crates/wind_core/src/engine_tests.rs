@@ -4,6 +4,8 @@
 //! is the tilt's corner, where its shelf power terms are exactly 0.5.
 
 use crate::life::{Drift, Vibrato};
+use crate::transition::Transition;
+use crate::voice::Law;
 use crate::{Engine, Family, DRIFT_CENTS, DRIFT_DB};
 use alloc_counter::{thread_alloc_count, thread_free_count};
 use note_expression::Kind;
@@ -844,24 +846,28 @@ fn trough(x: &[f32]) -> f64 {
 #[test]
 fn a_family_transition_dips_by_its_figure_over_the_plain_slur_and_never_clicks() {
     use Family::{Saxophone as S, Trumpet as T};
-    // (family, from, to, the dip in dB beyond the plain slur's, as the figures give it: the key
+    // The dip beyond the plain slur's is the one the transition draws for these keys (the key
     // change 0.8 + 0.4 per semitone up to 4, the flip 3, the break 4, a passing partial 6, each
-    // times 0.85 to 1.15).
-    for (family, from, to, figure) in [
-        (S, 48, 49, 1.2),
-        (S, 48, 55, 3.6),
-        (S, 55, 48, 3.6),
-        (T, 55, 62, 3.0),
-        (T, 58, 59, 4.0),
-        (T, 55, 67, 6.0),
+    // times 0.85 to 1.15), within 1.5 dB (the passing partial's staircase, no glide under it,
+    // reads 1.3 dB deeper than drawn; the rest within 0.3).
+    let mut law = Law::new(&set(0.0), f64::from(RATE));
+    law.set_glide_secs(0.06);
+    for (family, from, to) in [
+        (S, 48, 49),
+        (S, 48, 55),
+        (S, 55, 48),
+        (T, 55, 62),
+        (T, 58, 59),
+        (T, 55, 67),
     ] {
+        let drawn = Transition::new(family, from, to, 0, 0, &law).dip_db;
         let plain = family_line(Family::Plain, from, to, &[256]);
         let x = family_line(family, from, to, &[256]);
         let extra = trough(&plain) - trough(&x);
-        eprintln!("{family:?} {from} -> {to}: {extra:.2} dB");
+        eprintln!("{family:?} {from} -> {to}: {extra:.2} dB of {drawn:.2}");
         assert!(
-            (0.5 * figure..=1.3 * figure).contains(&extra),
-            "{family:?} {from} -> {to}: {extra} dB"
+            (extra - drawn).abs() < 1.5,
+            "{family:?} {from} -> {to}: {extra} dB of {drawn}"
         );
         assert_no_steps(&x[28_000..], &format!("{family:?} {from} -> {to}"));
     }

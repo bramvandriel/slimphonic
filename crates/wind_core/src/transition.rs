@@ -52,16 +52,17 @@ const KEY_DIP_DB: (f64, f64, f64) = (0.8, 0.4, 4.0);
 const KEY_LIFT: (f64, f64) = (0.04, 0.25);
 
 /// The B-flat trumpet's open series in sounding MIDI notes from the second partial (Bb3), the
-/// seventh (a flat Ab5) left out. VSCO 2's trumpet is a B-flat: its lowest recorded note sounds
-/// F3, which a C trumpet cannot play.
-const OPEN: [u8; 7] = [58, 65, 70, 74, 77, 82, 84];
+/// seventh (a flat Ab5) left out, so F5 to Bb5, both open, count as neighbours and make a flip.
+/// VSCO 2's trumpet is a B-flat: its lowest recorded note sounds F3, which a C trumpet cannot
+/// play.
+const OPEN: [u8; 8] = [58, 65, 70, 74, 77, 82, 84, 86];
 /// The lowest note of `FINGERING`: E3.
 const FIRST: u8 = 52;
-/// The primary valve combination of each sounding note from E3 to C6 (bit 0 the first valve,
-/// bit 1 the second, bit 2 the third).
-const FINGERING: [u8; 33] = [
-    7, 5, 6, 3, 1, 2, 0, 7, 5, 6, 3, 1, 2, 0, 6, 3, 1, 2, 0, 3, 1, 2, 0, 1, 2, 0, 6, 3, 1, 2, 0, 2,
-    0,
+/// The primary valve combination of each sounding note from E3 to D6 (bit 0 the first valve,
+/// bit 1 the second, bit 2 the third); C#6 and D6 lie within two semitones of the top root.
+const FINGERING: [u8; 35] = [
+    7, 5, 6, 3, 1, 2, 0, 7, 5, 6, 3, 1, 2, 0, 6, 3, 1, 2, 0, 3, 1, 2, 0, 1, 2, 0, 6, 3, 1, 2, 0, 3,
+    1, 2, 0,
 ];
 
 /// Semitones a valve combination lowers a partial by (valves of 2, 1 and 3 semitones).
@@ -81,7 +82,7 @@ pub(crate) struct Transition {
     at: u64,
     /// 0: no transition.
     len: u64,
-    dip_db: f64,
+    pub(crate) dip_db: f64,
     /// The tilt added at the deepest point.
     lift: f64,
     /// The pitch offset at the start, decaying to 0 over `len`: the flip's scoop, the break's blip.
