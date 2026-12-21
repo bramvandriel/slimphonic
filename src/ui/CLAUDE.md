@@ -323,6 +323,7 @@ Paths are relative to `src/`.
 | `ui/tracks/tracks_tool_tests.rs` | Test-only: the Tracks header's tool pills (at the lanes' left edge, a click switches) and keys 1 / 2 / 3. |
 | `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |
 | `ui/tracks/clip_shape_tests.rs` | Test-only: a clip's region per case on plain numbers, and the waveform columns cut to it. |
+| `ui/tracks/tempo_clip_tests.rs` | Test-only: a sample clip around a tempo step and ramp: the right-edge zone and body hit on the drawn box, the waveform where the engine plays it, a move keeping the clip's seconds. |
 | `ui/tracks/waveform_law_tests.rs` | Test-only: every waveform painter draws its heights through `waveform_scale` (quiet peaks by the square root, gain before the law, the law as a parameter). |
 | `ui/tracks/groovebox_pattern_wins_tests.rs` | Test-only: a Groovebox track's clips draw dimmed while its Play runs. |
 | `ui/tracks/lane_click_tests.rs` | Test-only: what counts as a double click in a lane. |

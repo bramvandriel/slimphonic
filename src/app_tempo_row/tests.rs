@@ -740,3 +740,42 @@ fn a_selected_tempo_clip_is_edited_by_key_in_internal_mode() {
     assert!(app.delete_selected_clips());
     assert!(app.tempo_row.instances.is_empty());
 }
+
+#[test]
+fn a_sample_clip_nudged_across_a_tempo_change_keeps_its_trim_and_length_in_seconds() {
+    let mut app = SlimphonicApp::for_test();
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    on_row(&mut app, ramp, 1.0);
+    let track = app.add_track(crate::InstrumentKind::Sample);
+    let path =
+        crate::app_samples::sample_clip_instance_tests::temp_wav("nudge_tempo", 44100, 44100);
+    app.create_sample_instance(track, &path, 0.0);
+    let id = app.tracks[track].sample_instances[0].id;
+    let placement = &mut app.tracks[track].sample_instances[0].placement;
+    placement.trim_start = 0.5;
+    placement.length = crate::clip_placement::PlacementLength::Pinned(1.0);
+    app.clip_selection
+        .replace(vec![crate::app_clips::SelectedClipInstance::on_track(
+            app.tracks[track].id,
+            crate::ClipKind::Sample,
+            id,
+        )]);
+    let map = app.project_map();
+    let secs = |app: &SlimphonicApp| {
+        let p = &app.tracks[track].sample_instances[0].placement;
+        let bpm = map.bpm_at(f64::from(p.start_beat));
+        (
+            crate::time::seconds_at_beat(f64::from(p.trim_start), bpm),
+            crate::time::seconds_at_beat(f64::from(p.effective_length(0.0)), bpm),
+        )
+    };
+    let before = secs(&app);
+    assert!(app.nudge_selected_clips(10.0));
+    let after = secs(&app);
+    assert!((before.0 - after.0).abs() < 1e-6 && (before.1 - after.1).abs() < 1e-6);
+    assert_ne!(
+        app.tracks[track].sample_instances[0].placement.trim_start,
+        0.5
+    );
+    std::fs::remove_file(&path).ok();
+}

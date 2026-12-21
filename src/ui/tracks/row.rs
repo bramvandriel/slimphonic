@@ -994,6 +994,7 @@ fn draw_lane_contents(
                         draw_clip_waveform(
                             painter,
                             row.view,
+                            &row.libs.map,
                             lane_rect,
                             rect,
                             start_beat,
@@ -1156,7 +1157,7 @@ fn draw_landed_copy(
 ) {
     use crate::app_clips::ClipInstanceCopy as C;
     let mut moved = copy.clone();
-    moved.shift_start(start - copy.start_beat());
+    moved.set_start(start, &row.libs.map);
     let painter = ui.painter().with_clip_rect(lane_rect);
     let color = track_color(track);
     let show_content =

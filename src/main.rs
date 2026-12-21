@@ -468,11 +468,20 @@ impl SampleClipInstance {
     /// The length the lane draws, in map beats: the stored (or natural) length is beats at the
     /// tempo of the clip's start, fixed in seconds, so on a ramp it spans more or fewer beats.
     fn length_beats(&self, sample_library: &[SampleLibraryClip], map: &tempo_map::TempoMap) -> f32 {
-        let local = self.placement.effective_length_of(
+        let local = self.local_length_beats(sample_library, map);
+        map.drawn_len_beats(f64::from(self.placement.start_beat), f64::from(local)) as f32
+    }
+
+    /// The length as stored: beats at the tempo of the clip's start, before the map draws it.
+    fn local_length_beats(
+        &self,
+        sample_library: &[SampleLibraryClip],
+        map: &tempo_map::TempoMap,
+    ) -> f32 {
+        self.placement.effective_length_of(
             self.natural_beats(sample_library, map),
             clip_placement::MISSING_CLIP_BEATS,
-        );
-        map.drawn_len_beats(f64::from(self.placement.start_beat), f64::from(local)) as f32
+        )
     }
 
     /// The most the right edge may drag this clip to, in map beats: the audio from the trim

@@ -998,7 +998,19 @@ pub(super) fn lane_drag_start(
                 start_body_drag(i, track, lane_kind, id, grab_offset_beats, copy, row);
                 None
             }
-            Some(PressAction::Resize(state)) => Some(state),
+            Some(PressAction::Resize(mut state)) => {
+                // `classify_press` knows the drawn length; a sample clip's drag runs on its local one.
+                if let ClipKind::Sample = lane_kind {
+                    let local = track
+                        .sample_instances
+                        .iter()
+                        .find(|c| c.id == state.instance_id);
+                    state.orig_length = local.map_or(state.orig_length, |c| {
+                        c.local_length_beats(row.libs.sample, &row.libs.map)
+                    });
+                }
+                Some(state)
+            }
             // Empty lane: the box selection starts here. The track
             // reorder grab lives on the header side only.
             None => {

@@ -4,19 +4,21 @@ use super::*;
 use crate::lane_owner::LaneOwner;
 
 /// Which instance (if any) on this lane `beat` falls within, for any
-/// placed-clip kind; `natural_length` is an instance's library clip's
-/// own length (what an unpinned placement follows).
+/// placed-clip kind; `drawn_length` is the length the lane draws.
 pub(crate) fn hit_test_body<T: PlacedClip>(
     instances: &[T],
     beat: f32,
-    natural_length: impl Fn(&T) -> f32,
+    drawn_length: impl Fn(&T) -> f32,
 ) -> Option<u64> {
     // Last match wins: instances are drawn in list order, so on an
     // overlap the one drawn on top is the one the pointer sees.
     instances
         .iter()
         .rev()
-        .find(|c| c.placement().contains(beat, natural_length(c)))
+        .find(|c| {
+            let start = c.placement().start_beat;
+            beat >= start && beat < start + drawn_length(c)
+        })
         .map(|c| c.id())
 }
 
@@ -366,7 +368,7 @@ pub(crate) fn edge_grab_outside(left_x: f32, right_x: f32, x: f32) -> Option<Edg
 /// range alike.
 pub(crate) fn hit_test_edges<T: PlacedClip>(
     instances: &[T],
-    natural_length: impl Fn(&T) -> f32,
+    drawn_length: impl Fn(&T) -> f32,
     view: TimelineView,
     rect: egui::Rect,
     pos: egui::Pos2,
@@ -379,7 +381,7 @@ pub(crate) fn hit_test_edges<T: PlacedClip>(
         .map(|inst| {
             let p = inst.placement();
             let start = p.start_beat;
-            let end = start + p.effective_length(natural_length(inst));
+            let end = start + drawn_length(inst);
             (
                 inst.id(),
                 view.beat_to_x(rect, start),
@@ -423,14 +425,14 @@ impl PressAction {
 
 pub(crate) fn classify_press<T: PlacedClip>(
     instances: &[T],
-    natural_length: impl Fn(&T) -> f32,
+    drawn_length: impl Fn(&T) -> f32,
     min_length: impl Fn(&T) -> Option<f32>,
     view: TimelineView,
     rect: egui::Rect,
     press_pos: Option<egui::Pos2>,
 ) -> Option<PressAction> {
     let pos = press_pos?;
-    let hit = hit_test_edges(instances, &natural_length, view, rect, pos)?;
+    let hit = hit_test_edges(instances, &drawn_length, view, rect, pos)?;
     let (id, kind) = match hit {
         InstanceHit::Body(id) => {
             let inst = instances.iter().find(|c| c.id() == id)?;
@@ -455,7 +457,7 @@ pub(crate) fn classify_press<T: PlacedClip>(
     Some(PressAction::Resize(InstanceDragState::begin(
         inst,
         kind,
-        natural_length(inst),
+        drawn_length(inst),
         min_length(inst),
     )))
 }

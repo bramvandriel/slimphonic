@@ -109,7 +109,7 @@ pub(crate) fn draw_sections_lane(ui: &mut egui::Ui, v: &SectionsView<'_>) -> Vec
     let drag_id = response.id.with("drag");
     let menu_id = response.id.with("menu_target");
     let pointer = ui.input(|i| i.pointer.interact_pos());
-    let on_beat = |beat| hit_test_body(v.sections, beat, |_| 0.0);
+    let on_beat = |beat| hit_test_body(v.sections, beat, |s| s.placement.effective_length(0.0));
     let under = |pos: egui::Pos2| on_beat(v.view.x_to_beat(v.lane, pos.x));
     let min_length = span_edit::min_span(v.grid, v.snap);
 
@@ -118,7 +118,7 @@ pub(crate) fn draw_sections_lane(ui: &mut egui::Ui, v: &SectionsView<'_>) -> Vec
         let pressed = press.and_then(|press| {
             classify_press(
                 v.sections,
-                |_| 0.0,
+                |s| s.placement.effective_length(0.0),
                 |_| Some(min_length),
                 v.view,
                 v.lane,
@@ -204,7 +204,13 @@ pub(crate) fn draw_sections_lane(ui: &mut egui::Ui, v: &SectionsView<'_>) -> Vec
         }
     } else if let Some(pos) = response.hover_pos() {
         if matches!(
-            hit_test_edges(v.sections, |_| 0.0, v.view, v.lane, pos),
+            hit_test_edges(
+                v.sections,
+                |s| s.placement.effective_length(0.0),
+                v.view,
+                v.lane,
+                pos
+            ),
             Some(InstanceHit::LeftEdge(_) | InstanceHit::RightEdge(_))
         ) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);

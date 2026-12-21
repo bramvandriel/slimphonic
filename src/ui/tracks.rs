@@ -1251,6 +1251,9 @@ mod clip_shape_tests;
 mod waveform_law_tests;
 
 #[cfg(test)]
+mod tempo_clip_tests;
+
+#[cfg(test)]
 mod groovebox_pattern_wins_tests;
 
 #[cfg(test)]

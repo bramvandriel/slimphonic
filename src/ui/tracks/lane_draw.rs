@@ -608,7 +608,7 @@ fn draw_sample_pass(
                             inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm),
                             tempo_bpm,
                         )
-                        .min(inst.trim_start + inst.length_beats(sample_library, map));
+                        .min(inst.trim_start + inst.local_length_beats(sample_library, map));
                     if content_end_beats > inst.trim_start {
                         let mut wave_color = name_color::lighten_toward_white(border, 0.55);
                         if provisional_clips.contains(&inst.id) {
@@ -634,6 +634,7 @@ fn draw_sample_pass(
                         draw_clip_waveform(
                             painter,
                             view,
+                            map,
                             rect,
                             clip_rect,
                             inst.start_beat,
@@ -827,6 +828,7 @@ const OVERVIEW_BUCKETS_PER_COLUMN: f32 = 0.5;
 pub(super) fn draw_clip_waveform(
     painter: &egui::Painter,
     view: TimelineView,
+    map: &crate::tempo_map::TempoMap,
     lane_rect: egui::Rect,
     clip_rect: egui::Rect,
     start_beat: f32,
@@ -847,9 +849,20 @@ pub(super) fn draw_clip_waveform(
     if vis_right <= vis_left || buckets.is_empty() {
         return;
     }
+    // Clip beats are beats at the tempo of the clip's start; the lane draws their seconds
+    // through the map, so a change under the clip bends them.
+    let (start_secs, bpm) = (
+        map.seconds_at(f64::from(start_beat)),
+        map.bpm_at(f64::from(start_beat)),
+    );
+    let drawn_beat = |clip_beat: f32| {
+        let secs = crate::time::seconds_at_beat(f64::from(clip_beat - trim_start), bpm);
+        map.beat_at(start_secs + secs) as f32
+    };
     let clip_beat_at = |x: f32| {
-        (view.x_to_beat(lane_rect, x) - start_beat + trim_start)
-            .clamp(content_start_beat, content_end_beat)
+        let secs = map.seconds_at(f64::from(view.x_to_beat(lane_rect, x))) - start_secs;
+        let beats = crate::time::beat_at_seconds(secs, bpm) as f32;
+        (trim_start + beats).clamp(content_start_beat, content_end_beat)
     };
     let first_beat = clip_beat_at(vis_left);
     let last_beat = clip_beat_at(vis_right);
@@ -858,7 +871,7 @@ pub(super) fn draw_clip_waveform(
     }
     // Only where the content plays: a box cropped past the sample's end stays bare
     // there, the waveform at its true playtime instead of spread over the box.
-    let content_x = |beat: f32| view.beat_to_x(lane_rect, start_beat + beat - trim_start);
+    let content_x = |beat: f32| view.beat_to_x(lane_rect, drawn_beat(beat));
     let wave_rect = egui::Rect::from_min_max(
         egui::pos2(content_x(first_beat).max(vis_left), clip_rect.top() + 2.0),
         egui::pos2(
@@ -875,25 +888,41 @@ pub(super) fn draw_clip_waveform(
         source_secs * buckets_per_second / (columns as f32) < OVERVIEW_BUCKETS_PER_COLUMN;
     // Zoomed in past the overview: the frames the clip plays, exact at any zoom (Bram,
     // 2026-10-30: edits at the 20 ms scale need the real waveform, not 4 ms blocks).
-    let cols = match frames.filter(|_| overview_too_coarse) {
+    // One column at a time: under a tempo change a pixel is not a fixed span of the source.
+    let column_beats = |col: usize| {
+        let x = wave_rect.left() + col as f32;
+        (clip_beat_at(x), clip_beat_at(x + 1.0))
+    };
+    let cols: Vec<[f32; 4]> = match frames.filter(|_| overview_too_coarse) {
         Some(f) => {
             let frame_at =
                 |beat: f32| f64::from(beat) * f64::from(f.song_secs_per_beat) * f64::from(f.rate);
             let len = (f.buffer.samples.len() / 2).min(f.buffer.frames);
-            crate::waveform_overview::columns_from_frames(
-                &f.buffer.samples[..len * 2],
-                frame_at(first_beat),
-                frame_at(last_beat),
-                columns,
-            )
+            let samples = &f.buffer.samples[..len * 2];
+            (0..columns)
+                .flat_map(|col| {
+                    let (a, b) = column_beats(col);
+                    crate::waveform_overview::columns_from_frames(
+                        samples,
+                        frame_at(a),
+                        frame_at(b),
+                        1,
+                    )
+                })
+                .collect()
         }
-        None => crate::waveform_overview::columns_for(
-            buckets,
-            buckets_per_second,
-            first_beat * source_secs_per_beat,
-            last_beat * source_secs_per_beat,
-            columns,
-        ),
+        None => (0..columns)
+            .flat_map(|col| {
+                let (a, b) = column_beats(col);
+                crate::waveform_overview::columns_for(
+                    buckets,
+                    buckets_per_second,
+                    a * source_secs_per_beat,
+                    b * source_secs_per_beat,
+                    1,
+                )
+            })
+            .collect(),
     };
     paint_waveform_columns(
         painter,

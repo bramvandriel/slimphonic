@@ -73,13 +73,20 @@ impl Placement {
         self.effective_length(natural_length.unwrap_or(self.trim_start + missing))
     }
 
-    pub(crate) fn end_beat(&self, natural_length: f32) -> f32 {
-        self.start_beat + self.effective_length(natural_length)
+    /// A sample clip's start moved to `new_start`: its trim and pinned length are seconds at the
+    /// tempo of its start, so they are rescaled to keep their seconds at the new tempo.
+    pub(crate) fn move_start_on_map(&mut self, new_start: f32, map: &crate::tempo_map::TempoMap) {
+        let keep =
+            (map.bpm_at(f64::from(new_start)) / map.bpm_at(f64::from(self.start_beat))) as f32;
+        self.trim_start *= keep;
+        if let PlacementLength::Pinned(v) = &mut self.length {
+            *v *= keep;
+        }
+        self.start_beat = new_start;
     }
 
-    /// Whether `beat` falls inside `[start, end)`.
-    pub(crate) fn contains(&self, beat: f32, natural_length: f32) -> bool {
-        beat >= self.start_beat && beat < self.end_beat(natural_length)
+    pub(crate) fn end_beat(&self, natural_length: f32) -> f32 {
+        self.start_beat + self.effective_length(natural_length)
     }
 }
 
@@ -211,24 +218,19 @@ pub(crate) struct InstanceDragState {
 }
 
 impl InstanceDragState {
-    /// Captures `inst`'s geometry at the press; `natural_length` is its
-    /// library clip's own length and `min_length` the shortest it may be
+    /// Captures `inst`'s geometry at the press; `length` is its resolved
+    /// length (a sample clip's local one, not the drawn) and `min_length` the shortest it may be
     /// dragged to (the library clip's call: the instance cannot know it).
     pub(crate) fn begin<T: PlacedClip>(
         inst: &T,
         kind: InstanceDragKind,
-        natural_length: f32,
+        length: f32,
         min_length: Option<f32>,
     ) -> Self {
         Self {
             content_bounded: inst.has_content_bounds(),
             min_length: min_length.unwrap_or(0.0).max(0.0),
-            ..Self::of_placement(
-                inst.id(),
-                inst.placement(),
-                kind,
-                inst.placement().effective_length(natural_length),
-            )
+            ..Self::of_placement(inst.id(), inst.placement(), kind, length)
         }
     }
 
@@ -653,7 +655,6 @@ mod placement_tests {
             "following: natural minus trim"
         );
         assert_eq!(p.end_beat(8.0), 10.0);
-        assert!(p.contains(9.9, 8.0) && !p.contains(10.0, 8.0));
         p.length = PlacementLength::Pinned(3.0);
         assert_eq!(
             p.effective_length(8.0),
@@ -803,7 +804,8 @@ mod placement_tests {
         let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeRight, 4.0, None);
         apply_resize(&mut list, &s, 2.0, g(2), true);
         assert_eq!(list[0].placement.length, PlacementLength::Pinned(6.0));
-        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeLeft, 4.0, None);
+        // `begin` takes the resolved length: the pinned 6 now.
+        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeLeft, 6.0, None);
         apply_resize(&mut list, &s, 1.0, g(2), true);
         assert_eq!(list[0].placement.start_beat, 3.0);
         assert_eq!(list[0].placement.trim_start, 1.0);

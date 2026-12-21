@@ -139,6 +139,7 @@ fn a_waveform_fills_a_taller_clip() {
             draw_clip_waveform(
                 &painter,
                 view,
+                &crate::tempo_map::TempoMap::flat(240.0),
                 lane,
                 clip,
                 0.0,
@@ -202,6 +203,7 @@ fn a_clip_zoomed_in_past_its_overview_draws_its_frames() {
             draw_clip_waveform(
                 &painter,
                 view,
+                &crate::tempo_map::TempoMap::flat(120.0),
                 lane,
                 lane,
                 0.0,

@@ -77,6 +77,16 @@ impl ClipColor for MidiClip {
 }
 
 /// `clip`'s colour and whether the user picked it, if its kind has one.
+/// The one place a placement's start changes by a move: a sample clip's trim and pinned length
+/// are seconds at the tempo of its start, so they follow the new start's tempo.
+fn move_start(p: &mut Placement, kind: ClipKind, start: f32, map: &crate::tempo_map::TempoMap) {
+    if kind == ClipKind::Sample {
+        p.move_start_on_map(start, map);
+    } else {
+        p.start_beat = start;
+    }
+}
+
 fn own_color_of<C: ClipColor>(list: &[C], id: u64) -> Option<(Color32, bool)> {
     if !C::HAS_OWN_COLOR {
         return None;
@@ -421,9 +431,14 @@ impl ClipInstanceCopy {
         self.as_placed().placement().start_beat
     }
 
-    /// Moves the copy's placement `by` beats later.
-    pub(crate) fn shift_start(&mut self, by: f32) {
-        self.as_placed_mut().placement_mut().start_beat += by;
+    /// Puts the copy's placement at `start` (a sample clip keeps its seconds, `move_start`).
+    pub(crate) fn set_start(&mut self, start: f32, map: &crate::tempo_map::TempoMap) {
+        let kind = match self {
+            Self::Midi(_) => ClipKind::Midi,
+            Self::Sample(_) => ClipKind::Sample,
+            Self::Automation(_) => ClipKind::Automation,
+        };
+        move_start(self.as_placed_mut().placement_mut(), kind, start, map);
     }
 
     /// The length the lane draws, in map beats.
@@ -693,6 +708,7 @@ impl SlimphonicApp {
             }
             return;
         }
+        let map = self.project_map();
         self.gesture_step(
             edge,
             |app| app.push_app_undo(),
@@ -700,7 +716,7 @@ impl SlimphonicApp {
                 app.within_last_undo_step(|app| {
                     for &start in starts {
                         let mut copy = loaded.copy.clone();
-                        copy.as_placed_mut().placement_mut().start_beat = start.max(0.0);
+                        copy.set_start(start.max(0.0), &map);
                         // A stamp plays, even when the clip picked up is silent (rule 1).
                         if let ClipInstanceCopy::Sample(s) = &mut copy {
                             s.plays = true;
@@ -1058,6 +1074,7 @@ impl SlimphonicApp {
             .map(|(start, len)| start + len)
             .fold(f32::NEG_INFINITY, f32::max);
         let block = latest - earliest;
+        let map = self.project_map();
         let copies = self.as_one_undo_step(|app| {
             let mut copies = Vec::new();
             for (owner, sel, _) in members {
@@ -1065,7 +1082,8 @@ impl SlimphonicApp {
                     continue;
                 };
                 let new_id = new_id();
-                copy.shift_start(block);
+                let start = copy.start_beat() + block;
+                copy.set_start(start, &map);
                 app.finish_duplicate_clip_instance(&owner, new_id, copy);
                 copies.push(SelectedClipInstance {
                     instance_id: new_id,
@@ -1415,6 +1433,7 @@ impl SlimphonicApp {
         if fitting.is_empty() {
             return (0, skipped);
         }
+        let map = self.project_map();
         let pasted = self.as_one_undo_step(|app| {
             let mut pasted = Vec::new();
             for (clip, owner) in fitting {
@@ -1422,9 +1441,7 @@ impl SlimphonicApp {
                 // The copy still sits at its source start: put the block's
                 // earliest start on the playhead.
                 let new_id = new_id();
-                let from = copy.start_beat();
-                let at = playhead + clip.offset_beats;
-                copy.shift_start(at - from);
+                copy.set_start(playhead + clip.offset_beats, &map);
                 let library = copy.clip_ref();
                 app.finish_duplicate_clip_instance(&owner, new_id, copy);
                 let sel = match owner {
@@ -1494,9 +1511,10 @@ impl SlimphonicApp {
 
     /// Puts every member of `plan` at its planned start plus `delta` (never before beat 0).
     pub(crate) fn shift_set(&mut self, plan: &SetDragPlan, delta: f32) {
+        let map = self.project_map();
         for (owner, sel, placement) in &plan.members {
             self.with_placement_mut(owner, sel.kind, sel.instance_id, |p| {
-                p.start_beat = (placement.start_beat + delta).max(0.0)
+                move_start(p, sel.kind, (placement.start_beat + delta).max(0.0), &map)
             });
             // Not on open layer rows: a move there keeps what is heard (rule 14).
             if let (ClipKind::Sample, LaneOwner::Track(idx)) = (sel.kind, owner) {
@@ -1828,10 +1846,11 @@ impl SlimphonicApp {
         if moves.is_empty() {
             return false;
         }
+        let map = self.project_map();
         self.as_one_undo_step(|app| {
             for (owner, sel, snapped) in moves {
                 app.with_placement_mut(&owner, sel.kind, sel.instance_id, |p| {
-                    p.start_beat = snapped
+                    move_start(p, sel.kind, snapped, &map)
                 });
             }
         });
@@ -1846,10 +1865,11 @@ impl SlimphonicApp {
         if members.is_empty() || members.iter().any(|(_, _, p)| p.start_beat + delta < -1e-4) {
             return false;
         }
+        let map = self.project_map();
         self.as_one_undo_step(|app| {
             for (owner, sel, _) in members {
                 app.with_placement_mut(&owner, sel.kind, sel.instance_id, |p| {
-                    p.start_beat = (p.start_beat + delta).max(0.0)
+                    move_start(p, sel.kind, (p.start_beat + delta).max(0.0), &map)
                 });
             }
         });
@@ -1978,11 +1998,12 @@ impl SlimphonicApp {
         .unwrap_or(0.0);
         let new_start_beat =
             crate::clip_placement::snapped_move(new_start_beat, len, self.snap_grid(), snap);
+        let map = self.project_map();
         if source == target {
             if let Some(inst) =
                 list(self, source).and_then(|l| l.iter_mut().find(|c| c.id() == instance_id))
             {
-                inst.placement_mut().start_beat = new_start_beat;
+                move_start(inst.placement_mut(), kind, new_start_beat, &map);
             }
             return;
         }
@@ -1994,7 +2015,7 @@ impl SlimphonicApp {
         let Some(mut inst) = list(self, source).map(|l| l.remove(pos)) else {
             return;
         };
-        inst.placement_mut().start_beat = new_start_beat;
+        move_start(inst.placement_mut(), kind, new_start_beat, &map);
         if let Some(l) = list(self, target) {
             l.push(inst);
         } else if let Some(l) = list(self, source) {
