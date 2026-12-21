@@ -46,7 +46,7 @@ fn row(name: &str, set: &Arc<SoundSet>, family: Family, play: Play) {
     let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
     let mut times = Vec::new();
     if matches!(play, Play::Slurs | Play::Trill | Play::Passing) {
-        e.set_solo(true);
+        e.set_play(crate::Play::MonoGlide);
         e.set_vibrato(1.0, 5.5);
         e.set_glide_secs(0.06);
     }

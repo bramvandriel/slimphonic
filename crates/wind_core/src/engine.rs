@@ -1,8 +1,10 @@
 //! The wind engine: notes in, stereo out. Chords: every key plays on its own (up to `MAX_NOTES`;
-//! the next note takes the quietest, a key struck again fades its older note). Solo: one line;
-//! a key struck while another is held slurs (no attack: the new note enters in its steady part,
-//! in phase, over 40 ms, on one gliding pitch), and letting go of the sounding key slurs back to
-//! the newest key still held, which kept its own velocity and expressions. A key outside the
+//! the next note takes the quietest, a key struck again fades its older note). Mono: one line;
+//! a key struck while another is held, or the sounding key let go with another held, ends the
+//! sounding note in the steal fade and attacks the new one. Mono glide: the same line, but the
+//! move slurs (no attack: the new note enters in its steady part, in phase, over 40 ms, on one
+//! gliding pitch); the line returns to the newest key still held, which kept its own velocity
+//! and expressions. A key outside the
 //! set's range is silent and never held. Every array is sized in `new`; nothing after
 //! allocates or locks.
 //!
@@ -10,7 +12,7 @@
 //! order of frame, across all kinds; a later call with an earlier frame is applied at the later
 //! one. Events wait in a queue and are applied on their absolute frame, the block cut there, so
 //! a render cut anywhere gives the same bits. Of the events due on one frame the note-offs go
-//! first (a note ending where another starts does not overlap it), and in Solo only the highest
+//! first (a note ending where another starts does not overlap it), and in a line only the highest
 //! note-on sounds, the others being held keys the line returns to.
 
 use crate::transition::{Family, Transition};
@@ -54,7 +56,18 @@ enum Event {
     Nop,
 }
 
-/// What Solo has seen of the frame being applied.
+/// How the held keys sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Play {
+    /// Every key on its own.
+    Chords,
+    /// One note at a time, every move a new attack.
+    Mono,
+    /// One note at a time, a move slurs on a short glide.
+    MonoGlide,
+}
+
+/// What a one-note line (Mono, Mono glide) has seen of the frame being applied.
 #[derive(Default)]
 struct Frame {
     /// The key whose note sounded the line when the frame began.
@@ -85,7 +98,7 @@ pub struct Engine {
     events: FrameQueue<Event, EVENTS>,
     /// The events due on the frame being applied, in the order they apply.
     batch: Vec<Event>,
-    solo: bool,
+    play: Play,
     family: Family,
     frame: Frame,
     /// The keys held, in range, oldest first.
@@ -118,7 +131,7 @@ impl Engine {
             voices: vec![Voice::idle(); 2 * MAX_NOTES].into_boxed_slice(),
             events: FrameQueue::new(Overflow::Drop),
             batch: Vec::with_capacity(EVENTS),
-            solo: false,
+            play: Play::Chords,
             family: Family::Plain,
             frame: Frame::default(),
             stack: NoteStack::default(),
@@ -190,23 +203,17 @@ impl Engine {
         }
     }
 
-    /// Solo (one line, overlapping keys slur) or Chords (every key on its own); from the next
-    /// note on.
-    pub fn set_solo(&mut self, solo: bool) {
-        self.solo = solo;
+    /// How the held keys sound; from the next note on.
+    pub fn set_play(&mut self, play: Play) {
+        self.play = play;
     }
 
-    /// How long a slur's pitch takes to move to the new note, in seconds (0: at once); for the
-    /// slurs that start from now on.
+    /// How long a slur's pitch takes to move to the new note, in seconds (0: at once; the glide's
+    /// old note moves by grains, which keep its recording's colour, and the new note enters at its
+    /// own pitch when the glide ends); for the slurs that start from now on.
     pub fn set_glide_secs(&mut self, secs: f64) {
         self.law
             .set_glide_secs(if secs.is_nan() { 0.0 } else { secs });
-    }
-
-    /// Colour: a slur's glide moves the old note by grains, which keep its recording's colour, and
-    /// the new note enters at its own pitch when the glide ends. From the next slur on.
-    pub fn set_colour(&mut self, on: bool) {
-        self.law.colour = on;
     }
 
     /// Whose transition a slur gets (rule 7b); `Plain` is the plain slur. From the next slur on.
@@ -250,6 +257,11 @@ impl Engine {
         (self.bend_now / 12.0).exp2()
     }
 
+    /// Whether the keys make one line of notes.
+    fn lines(&self) -> bool {
+        self.play != Play::Chords
+    }
+
     fn in_range(&self, key: u8) -> bool {
         (self.range.0..=self.range.1).contains(&key)
     }
@@ -263,7 +275,7 @@ impl Engine {
         while let Some((_, event)) = self.events.pop_before(now + 1) {
             batch.push(event);
         }
-        if self.solo && !batch.is_empty() {
+        if self.lines() && !batch.is_empty() {
             let line = (self.voices.iter())
                 .filter(|v| v.counted() && !v.releasing())
                 .max_by_key(|v| v.age);
@@ -288,7 +300,7 @@ impl Engine {
             };
             let higher =
                 |e: &Event| matches!(e, Event::On { key: k, .. } if *k > key && self.in_range(*k));
-            if self.solo && batch.iter().any(higher) {
+            if self.lines() && batch.iter().any(higher) {
                 self.hold(key, velocity);
                 batch[i] = Event::Nop;
             }
@@ -300,10 +312,10 @@ impl Engine {
         self.settle_line(now);
     }
 
-    /// Solo, once a frame's events are in: the line moves from the note that sounded to the
+    /// A line, once a frame's events are in: it moves from the note that sounded to the
     /// highest key struck, or, when that note was let go, back to the newest key still held;
-    /// with no slur to make (a gap, or a note ending where another starts) a struck key attacks
-    /// and a released note falls.
+    /// with no slur to make (Mono, a gap, or a note ending where another starts) a struck key
+    /// attacks and a released note falls.
     fn settle_line(&mut self, now: u64) {
         let Frame {
             line,
@@ -315,19 +327,23 @@ impl Engine {
             (None, Some(from)) if released => (Some(from), self.stack.top()),
             _ => return,
         };
-        let slurred = match (from, to) {
-            (Some(from), Some(to)) if !(released && struck.is_some()) && from != to => {
-                self.slur(from, to, now)
-            }
-            _ => false,
+        let moved = match (from, to) {
+            (Some(f), Some(t)) if f != t && !(released && struck.is_some()) => Some((f, t)),
+            _ => None,
         };
-        if slurred {
-            return;
+        // Mono makes the same move as an attack: the sounding note ends in the steal fade.
+        let restart = moved.is_some() && self.play == Play::Mono;
+        if let (Some((f, t)), false) = (moved, restart) {
+            if self.slur(f, t, now) {
+                return;
+            }
         }
-        if let (Some(from), true) = (from, released) {
+        if let (Some(from), true) = (from, restart) {
+            self.steal_key(from);
+        } else if let (Some(from), true) = (from, released) {
             self.fall(|v| v.counts_on(from));
         }
-        if let (Some(to), true) = (to, struck.is_some()) {
+        if let (Some(to), true) = (to, struck.is_some() || restart) {
             // An attack ends the slur still gliding: its new note never enters.
             self.pending = None;
             self.start(to, now, None);
@@ -349,7 +365,7 @@ impl Engine {
         match event {
             // In Solo what the frame's notes do to the line is settled once they are all in.
             Event::On { key, velocity } if self.hold(key, velocity) => {
-                if self.solo {
+                if self.lines() {
                     self.frame.struck = Some(key);
                 } else {
                     self.start(key, now, None);
@@ -364,7 +380,7 @@ impl Engine {
                 }
                 if self.pending.is_some_and(|p| p.from == key) {
                     // Overlapped legato: the old note's glide goes on to the new key.
-                } else if self.solo && self.frame.line == Some(key) {
+                } else if self.lines() && self.frame.line == Some(key) {
                     self.frame.released = true;
                 } else {
                     self.fall(|v| v.counts_on(key));
@@ -372,10 +388,7 @@ impl Engine {
             }
             Event::Choke(key) => {
                 self.stack.remove(key);
-                let step = self.law.steal_step;
-                for v in self.voices.iter_mut().filter(|v| v.counts_on(key)) {
-                    v.steal(step);
-                }
+                self.steal_key(key);
             }
             Event::AllOff => {
                 self.stack.clear();
@@ -391,6 +404,14 @@ impl Engine {
             Event::Bend(semitones) => self.bend = semitones,
             Event::Breath(breath) => self.breath = breath,
             Event::Nop => {}
+        }
+    }
+
+    /// Ends the notes of `key` in the short steal fade.
+    fn steal_key(&mut self, key: u8) {
+        let step = self.law.steal_step;
+        for v in self.voices.iter_mut().filter(|v| v.counts_on(key)) {
+            v.steal(step);
         }
     }
 
@@ -436,17 +457,13 @@ impl Engine {
         } else {
             self.law.glide_cells
         };
-        let (rate, now_new, now_old) = match cells {
-            0 => (0.0, 0.0, old.slide() - gap),
-            _ => (-gap / f64::from(cells), gap, old.slide()),
-        };
-        old.set_slide(Slide {
-            semitones: now_old,
-            rate,
-            cells,
-        });
-        if self.law.colour && cells > 0 {
+        if cells > 0 {
             // The old note glides the whole way by grains; the new one enters then, unbent.
+            old.set_slide(Slide {
+                semitones: old.slide(),
+                rate: -gap / f64::from(cells),
+                cells,
+            });
             let at = now + self.law.glide_cells_frames();
             self.pending = Some(Pending {
                 at,
@@ -456,17 +473,16 @@ impl Engine {
             });
             return true;
         }
+        old.set_slide(Slide {
+            semitones: old.slide() - gap,
+            ..Slide::default()
+        });
         old.steal(self.law.slur_step);
-        let slide = Slide {
-            semitones: now_new,
-            rate,
-            cells,
-        };
-        let period = self.law.period_frames(f64::from(to) + now_new);
-        let pos = old.phase_match(&self.set, plan.root, step * (now_new / 12.0).exp2(), period);
+        let period = self.law.period_frames(f64::from(to));
+        let pos = old.phase_match(&self.set, plan.root, step, period);
         let slur = Slur {
             pos,
-            slide,
+            slide: Slide::default(),
             transition,
         };
         self.start(to, now, Some(slur));
@@ -528,10 +544,8 @@ impl Engine {
         if self.voices.iter().all(|v| !v.active) {
             self.bend_now = self.bend;
         }
+        self.steal_key(key);
         let step = self.law.steal_step;
-        for v in self.voices.iter_mut().filter(|v| v.counts_on(key)) {
-            v.steal(step);
-        }
         if self.voices.iter().filter(|v| v.counted()).count() >= MAX_NOTES {
             let quietest = self
                 .voices

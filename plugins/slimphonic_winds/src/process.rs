@@ -153,17 +153,12 @@ impl AudioState {
             }
             PARAM_PLAY => {
                 for engine in self.engines.iter_mut().flatten() {
-                    engine.set_solo(self.p[id] == 0.0);
+                    engine.set_play(PLAYS[self.p[id].round().clamp(0.0, 2.0) as usize]);
                 }
             }
             PARAM_GLIDE => {
                 for engine in self.engines.iter_mut().flatten() {
                     engine.set_glide_secs(self.p[id] / 1000.0);
-                }
-            }
-            PARAM_COLOUR => {
-                for engine in self.engines.iter_mut().flatten() {
-                    engine.set_colour(self.p[id] == 1.0);
                 }
             }
             PARAM_VIBRATO | PARAM_VIBRATO_RATE => {

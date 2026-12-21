@@ -7,7 +7,7 @@ mod life;
 mod transition;
 mod voice;
 
-pub use engine::{Engine, MAX_BEND, MAX_NOTES, MAX_TUNE_CENTS};
+pub use engine::{Engine, Play, MAX_BEND, MAX_NOTES, MAX_TUNE_CENTS};
 pub use life::{DRIFT_CENTS, DRIFT_DB};
 pub use transition::Family;
 

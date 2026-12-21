@@ -21,8 +21,8 @@ const JOIN_SECS: f64 = 0.1;
 pub(crate) const FALL_SECS: f64 = 0.08;
 /// A slur cross-fades the two notes over this long.
 const SLUR_SECS: f64 = 0.04;
-/// A horn's lip slur takes 80 to 100 ms; a longer glide is heard as a portamento.
-pub const MAX_GLIDE_SECS: f64 = 0.08;
+/// A glide is a short, hidden lip slur, never a portamento.
+pub const MAX_GLIDE_SECS: f64 = 0.06;
 /// What the vibrato reaches at full depth and full breath: cents, dB and tilt gain.
 const VIBRATO_CENTS: f64 = 25.0;
 const VIBRATO_DB: f64 = 1.0;
@@ -51,8 +51,6 @@ pub(crate) struct Law {
     pub(crate) slur_step: f32,
     /// The glide of a slur in grid cells (0: the pitch moves at once).
     pub(crate) glide_cells: u32,
-    /// Colour: a pitch move of the slide keeps each recording's colour (grains, not resampling).
-    pub(crate) colour: bool,
     /// The vibrato knob (0..1) and its rate in Hz.
     pub(crate) vibrato: f64,
     pub(crate) vibrato_hz: f64,
@@ -131,7 +129,6 @@ impl Law {
             tilt: Tilt::new(rate as f32),
             slur_step: (1.0 / (SLUR_SECS * rate)) as f32,
             glide_cells: 0,
-            colour: false,
             vibrato: 0.0,
             vibrato_hz: 5.5,
         }
@@ -430,7 +427,7 @@ impl Voice {
             rs,
         };
         // Only a glide is coloured: a jump (no glide, passing partials) stays as it was.
-        if law.colour && self.grains.is_none() && self.slide.cells > 0 {
+        if self.grains.is_none() && self.slide.cells > 0 {
             // The loop is whole periods of the root's exact pitch, so its grid is known.
             let key = f64::from(root.midi) + f64::from(root.cents) / 100.0;
             let period = f64::from(set.sample_rate) / (440.0 * ((key - 69.0) / 12.0).exp2());

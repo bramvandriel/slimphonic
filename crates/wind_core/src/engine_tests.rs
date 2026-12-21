@@ -6,7 +6,7 @@
 use crate::life::{Drift, Vibrato};
 use crate::transition::Transition;
 use crate::voice::Law;
-use crate::{Engine, Family, DRIFT_CENTS, DRIFT_DB};
+use crate::{Engine, Family, Play, DRIFT_CENTS, DRIFT_DB};
 use alloc_counter::{thread_alloc_count, thread_free_count};
 use note_expression::Kind;
 use piano_core::manifest::{Layer, LoopPoints};
@@ -532,18 +532,16 @@ fn the_drift_stays_in_its_reach_is_smooth_and_differs_by_strike() {
 }
 
 #[test]
-fn rendering_and_events_allocate_nothing_in_chords_and_in_solo() {
-    for (solo, family, colour) in [
-        (false, Family::Plain, false),
-        (true, Family::Saxophone, false),
-        (true, Family::Trumpet, false),
-        (true, Family::Saxophone, true),
-        (true, Family::Trumpet, true),
+fn rendering_and_events_allocate_nothing_in_every_play_mode() {
+    for (play, family) in [
+        (Play::Chords, Family::Plain),
+        (Play::Mono, Family::Plain),
+        (Play::MonoGlide, Family::Saxophone),
+        (Play::MonoGlide, Family::Trumpet),
     ] {
         let mut e = engine(0.5);
-        e.set_colour(colour);
         e.set_glide_secs(0.06);
-        e.set_solo(solo);
+        e.set_play(play);
         e.set_family(family);
         e.set_vibrato(1.0, 5.0);
         let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
@@ -566,13 +564,14 @@ fn rendering_and_events_allocate_nothing_in_chords_and_in_solo() {
         assert_eq!(
             (thread_alloc_count(), thread_free_count()),
             before,
-            "solo {solo} {family:?} colour {colour}"
+            "{play:?} {family:?}"
         );
     }
 }
 
 /// Three roots an octave apart whose tones are the pitch their keys say (500 Hz at 48), the
-/// middle one a third of a period out of step, at equal levels, in Solo.
+/// middle one a third of a period out of step, at equal levels, in Mono glide with no glide: the
+/// slur alone (a glide is the formant set's, `colour_engine`).
 fn pitched() -> Engine {
     let levels = [-24.0, -12.0];
     let roots = [
@@ -581,8 +580,7 @@ fn pitched() -> Engine {
         (72, 24, 0, levels),
     ];
     let mut e = Engine::new(set_of(0.3, roots), f64::from(RATE));
-    e.set_solo(true);
-    e.set_glide_secs(0.06);
+    e.set_play(Play::MonoGlide);
     e
 }
 
@@ -613,25 +611,13 @@ fn crossings(x: &[f32], from: usize, to: usize) -> f64 {
 #[test]
 fn a_plain_slur_dips_at_most_2_5_db_and_never_clicks() {
     use Ev::On;
-    // (from, to, glide): a semitone, two, a fifth and an octave, up and down, with and without
-    // a glide.
-    for (from, to, glide) in [
-        (48, 49, 0.06),
-        (48, 50, 0.06),
-        (48, 55, 0.06),
-        (48, 60, 0.06),
-        (60, 59, 0.06),
-        (60, 48, 0.06),
-        (48, 50, 0.0),
-        (48, 60, 0.0),
-    ] {
-        let mut e = pitched();
-        e.set_glide_secs(glide);
+    // (from, to): a semitone, two, a fifth and an octave, up and down.
+    for (from, to) in [(48, 49), (48, 50), (48, 55), (48, 60), (60, 59), (60, 48)] {
         let events = [(0, On(from, 100.0)), (30_000, On(to, 100.0))];
-        let x = play(&mut e, &events, 46_000, &[256])[0].clone();
+        let x = pitched_left(&events, 46_000);
         let dip = dip(&x, 30_000, 1);
-        assert!(dip < 2.5, "{from} -> {to} glide {glide}: {dip} dB");
-        assert_no_steps(&x[28_000..], &format!("{from} -> {to} glide {glide}"));
+        assert!(dip < 2.5, "{from} -> {to}: {dip} dB");
+        assert_no_steps(&x[28_000..], &format!("{from} -> {to}"));
     }
 }
 
@@ -724,8 +710,7 @@ fn the_phase_search_covers_a_whole_period_of_a_low_note_at_192_khz() {
     let roots = [(45, 400, 0, levels), (57, 200, 100, levels)];
     for at in [120_000, 122_800, 125_200, 128_400] {
         let mut e = Engine::new(set_at(44_000, 0.3, roots), 192_000.0);
-        e.set_solo(true);
-        e.set_glide_secs(0.06);
+        e.set_play(Play::MonoGlide);
         let events = [(0, On(45, 100.0)), (at, On(57, 100.0))];
         let x = play(&mut e, &events, at + 60_000, &[256])[0].clone();
         let dip = dip(&x, at, 4);
@@ -819,19 +804,63 @@ fn slurs_and_vibrato_render_the_same_bits_however_the_block_is_cut() {
         (16_000, Off(60)),
         (30_000, AllOff),
     ];
-    let run = |cuts: &[usize]| {
-        let mut e = pitched();
-        e.set_vibrato(1.0, 6.0);
-        play(&mut e, &script, 40_000, cuts)
-    };
-    let whole = run(&[40_000]);
-    assert!(whole[0].iter().any(|&v| v != 0.0));
-    for cuts in [&[1][..], &[32], &[31], &[7, 64, 33, 250, 31]] {
-        assert!(run(cuts) == whole, "{cuts:?}");
+    for mode in [Play::MonoGlide, Play::Mono] {
+        let run = |cuts: &[usize]| {
+            let mut e = pitched();
+            e.set_play(mode);
+            e.set_vibrato(1.0, 6.0);
+            play(&mut e, &script, 40_000, cuts)
+        };
+        let whole = run(&[40_000]);
+        assert!(whole[0].iter().any(|&v| v != 0.0));
+        for cuts in [&[1][..], &[32], &[31], &[7, 64, 33, 250, 31]] {
+            assert!(run(cuts) == whole, "{mode:?} {cuts:?}");
+        }
     }
 }
 
-/// A Solo line through the pitched set, `from` struck at 0 and `to` at 30,000, in `family`.
+/// Mono after the steal fade (2 ms, 96 frames): what `events` render from frame 31,000 on.
+fn mono_after_the_fade(events: &[(usize, Ev)]) -> Vec<f32> {
+    let mut e = pitched();
+    e.set_play(Play::Mono);
+    play(&mut e, events, 40_000, &[256])[0][31_000..].to_vec()
+}
+
+#[test]
+fn mono_attacks_every_move_as_a_fresh_note_after_the_steal_fade() {
+    use Ev::{Off, On};
+    let (held, fresh_55) = ([(0, On(48, 100.0))], [(30_000, On(55, 100.0))]);
+    let with_held = |events: &[(usize, Ev)]| [&held[..], events].concat();
+    // (name, events, the same line without the old note): a key over a held one, two keys on one
+    // frame in either order, and the return to a held key, which is struck again (its second
+    // strike), so the line it matches struck it once before. After the fade nothing of the old
+    // note is left, which the 80 ms fall would not give.
+    let cases = [
+        ("over a held key", with_held(&fresh_55), fresh_55.to_vec()),
+        (
+            "two keys on one frame",
+            with_held(&[(30_000, On(52, 100.0)), (30_000, On(55, 100.0))]),
+            fresh_55.to_vec(),
+        ),
+        (
+            "two keys on one frame, the other way",
+            with_held(&[(30_000, On(55, 100.0)), (30_000, On(52, 100.0))]),
+            fresh_55.to_vec(),
+        ),
+        (
+            "return to the held key",
+            with_held(&[(12_000, On(52, 100.0)), (30_000, Off(52))]),
+            with_held(&[(12_000, Off(48)), (30_000, On(48, 100.0))]),
+        ),
+    ];
+    for (name, events, fresh) in cases {
+        let line = mono_after_the_fade(&events);
+        assert!(line.iter().any(|&v| v != 0.0), "{name}");
+        assert!(line == mono_after_the_fade(&fresh), "{name}");
+    }
+}
+
+/// A line through the pitched set, `from` struck at 0 and `to` at 30,000, in `family`.
 fn family_line(family: Family, from: u8, to: u8, cuts: &[usize]) -> Vec<f32> {
     let mut e = pitched();
     e.set_family(family);
@@ -852,11 +881,9 @@ fn a_family_transition_dips_by_its_figure_over_the_plain_slur_and_never_clicks()
     use Family::{Saxophone as S, Trumpet as T};
     // The dip beyond the plain slur's is the one the transition draws for these keys (the key
     // change 0.8 + 0.4 per semitone up to 4, the flip 3, the break 4, a passing partial 6, each
-    // times 0.85 to 1.15), within 0.5 dB, or 1.5 dB under a staircase of passing partials: it
-    // runs with the glide off while the plain slur it is measured against glides, and reads
-    // 1.3 dB deeper than drawn.
-    let mut law = Law::new(&set(0.0), f64::from(RATE));
-    law.set_glide_secs(0.06);
+    // times 0.85 to 1.15), within 0.8 dB, or 1.5 dB under a staircase of passing partials: no
+    // glide runs here, so a transition has its shortest length and reads a little shallow.
+    let law = Law::new(&set(0.0), f64::from(RATE));
     for (family, from, to) in [
         (S, 48, 49),
         (S, 48, 55),
@@ -868,7 +895,7 @@ fn a_family_transition_dips_by_its_figure_over_the_plain_slur_and_never_clicks()
         let transition = Transition::new(family, from, to, 0, 0, &law);
         let (drawn, tolerance) = (
             transition.dip_db,
-            if transition.steps() { 1.5 } else { 0.5 },
+            if transition.steps() { 1.5 } else { 0.8 },
         );
         let plain = family_line(Family::Plain, from, to, &[256]);
         let x = family_line(family, from, to, &[256]);
@@ -953,11 +980,10 @@ fn formant_set() -> Arc<SoundSet> {
     Arc::new(set)
 }
 
-fn colour_engine(colour: bool, family: Family) -> Engine {
+fn colour_engine(family: Family) -> Engine {
     let mut e = Engine::new(formant_set(), f64::from(COLOUR_RATE));
-    e.set_solo(true);
+    e.set_play(Play::MonoGlide);
     e.set_glide_secs(0.06);
-    e.set_colour(colour);
     e.set_family(family);
     e
 }
@@ -987,32 +1013,17 @@ fn centroid(x: &[f32]) -> f64 {
 }
 
 #[test]
-fn a_colour_glide_keeps_the_old_notes_centroid_through_a_fifth_while_resampling_moves_it() {
+fn a_glide_keeps_the_old_notes_centroid_through_a_fifth() {
     // The old note's last 10 ms of the glide against its steady 10 ms before the slur.
     for (from, to) in [(62, 69), (69, 62)] {
         let events = [(0, Ev::On(from, 100.0)), (20_000, Ev::On(to, 100.0))];
-        let run = |colour| {
-            play(
-                &mut colour_engine(colour, Family::Plain),
-                &events,
-                26_000,
-                &[256],
-            )[0]
-            .clone()
-        };
-        let (on, off) = (run(true), run(false));
-        let moved = |x: &[f32]| centroid(&x[22_100..22_540]) / centroid(&x[18_000..18_440]);
+        let x = play(&mut colour_engine(Family::Plain), &events, 26_000, &[256])[0].clone();
+        let moved = centroid(&x[22_100..22_540]) / centroid(&x[18_000..18_440]);
         assert!(
-            (moved(&on) - 1.0).abs() < 0.1,
-            "{from} -> {to}: coloured {}",
-            moved(&on)
+            (moved - 1.0).abs() < 0.1,
+            "{from} -> {to}: coloured {moved}"
         );
-        assert!(
-            (moved(&off) - 1.0).abs() > 0.25,
-            "{from} -> {to}: resampled {}",
-            moved(&off)
-        );
-        assert_no_steps(&on[19_000..], &format!("{from} -> {to}"));
+        assert_no_steps(&x[19_000..], &format!("{from} -> {to}"));
     }
 }
 
@@ -1029,9 +1040,8 @@ fn colour_slurs_render_the_same_bits_however_the_block_is_cut_and_never_click() 
             (21_000, Ev::On(to + 2, 90.0)),
             (30_000, Ev::Off(to + 2)),
         ];
-        let run = |cuts: &[usize]| {
-            play(&mut colour_engine(true, family), &events, 40_000, cuts)[0].clone()
-        };
+        let run =
+            |cuts: &[usize]| play(&mut colour_engine(family), &events, 40_000, cuts)[0].clone();
         let whole = run(&[40_000]);
         assert_no_steps(&whole, &format!("{family:?}"));
         for cuts in [&[1][..], &[32], &[31], &[7, 64, 33, 250, 31]] {
@@ -1048,20 +1058,9 @@ fn a_key_tapped_during_a_colour_glide_leaves_the_held_key_sounding() {
         (12_000, Ev::On(69, 100.0)),
         (13_000, Ev::Off(69)),
     ];
-    for colour in [false, true] {
-        let x = play(
-            &mut colour_engine(colour, Family::Plain),
-            &events,
-            24_000,
-            &[256],
-        )[0]
-        .clone();
-        let (before, after) = (db(&x[10_000..11_000]), db(&x[20_000..22_000]));
-        assert!(
-            after > before - 6.0,
-            "colour {colour}: {before} dB then {after} dB"
-        );
-    }
+    let x = play(&mut colour_engine(Family::Plain), &events, 24_000, &[256])[0].clone();
+    let (before, after) = (db(&x[10_000..11_000]), db(&x[20_000..22_000]));
+    assert!(after > before - 6.0, "{before} dB then {after} dB");
 }
 
 #[test]
@@ -1075,7 +1074,7 @@ fn striking_the_old_key_again_mid_glide_attacks_and_the_glide_end_leaves_it_alon
         (12_500, Ev::On(62, 100.0)),
     ];
     let run = |glide| {
-        let mut e = colour_engine(true, Family::Plain);
+        let mut e = colour_engine(Family::Plain);
         e.set_glide_secs(glide);
         play(&mut e, &events, 24_000, &[256])[0][12_800..].to_vec()
     };
@@ -1091,77 +1090,16 @@ fn letting_go_of_the_old_key_mid_glide_does_not_restart_the_slur() {
             (12_000, Ev::On(69, 100.0)),
             (off, Ev::Off(62)),
         ];
-        play(
-            &mut colour_engine(true, Family::Plain),
-            &events,
-            24_000,
-            &[256],
-        )[0]
-        .clone()
+        play(&mut colour_engine(Family::Plain), &events, 24_000, &[256])[0].clone()
     };
     assert!(run(12_500) == run(13_500));
 }
 
 #[test]
-fn colour_changes_only_a_glide_a_slur_without_one_and_chords_render_as_with_it_off() {
-    let events = [
-        (0, Ev::On(62, 100.0)),
-        (9_000, Ev::On(69, 100.0)),
-        (9_500, Ev::On(64, 100.0)),
-    ];
-    for (solo, glide) in [(true, 0.0), (false, 0.06)] {
-        let run = |colour| {
-            let mut e = colour_engine(colour, Family::Saxophone);
-            e.set_solo(solo);
-            e.set_glide_secs(glide);
-            play(&mut e, &events, 20_000, &[256])[0].clone()
-        };
-        assert!(run(true) == run(false), "solo {solo} glide {glide}");
-    }
-}
-
-#[test]
-fn glide_is_capped_at_80_ms() {
+fn glide_is_capped_at_60_ms() {
     let mut law = Law::new(&set(0.0), f64::from(RATE));
-    law.set_glide_secs(0.08);
+    law.set_glide_secs(0.06);
     let cap = law.glide_cells_frames();
     law.set_glide_secs(0.5);
-    assert_eq!((law.glide_cells_frames(), cap), (cap, 3_840));
-}
-
-/// FNV-1a over the bits of a render.
-fn fnv(x: &[f32]) -> u64 {
-    x.iter().fold(0xcbf2_9ce4_8422_2325, |h, v| {
-        (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-#[test]
-fn with_colour_off_slur_lines_render_to_their_pinned_bits() {
-    // Plain, saxophone and trumpet over a glided slur and a return, vibrato on.
-    let pinned = [
-        0xec6a_38ef_e655_5d35,
-        0x4132_bf59_2464_8a18,
-        0xf278_0bbf_5db4_f68b,
-    ];
-    for ((family, from, to), want) in [
-        (Family::Plain, 48, 55),
-        (Family::Saxophone, 48, 55),
-        (Family::Trumpet, 55, 67),
-    ]
-    .into_iter()
-    .zip(pinned)
-    {
-        let mut e = pitched();
-        e.set_family(family);
-        e.set_vibrato(1.0, 6.0);
-        let events = [
-            (100, Ev::On(from, 90.0)),
-            (9_000, Ev::On(to, 100.0)),
-            (9_000, Ev::Off(from)),
-            (20_000, Ev::On(from, 100.0)),
-        ];
-        let x = play(&mut e, &events, 40_000, &[256])[0].clone();
-        assert_eq!(fnv(&x), want, "{family:?} {:#x}", fnv(&x));
-    }
+    assert_eq!((law.glide_cells_frames(), cap), (cap, 2_880));
 }

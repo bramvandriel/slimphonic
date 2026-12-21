@@ -212,25 +212,32 @@ fn an_export_equals_what_was_played() {
     }
 }
 
-/// Solo slurs a key over a held one and returns to it; Chords plays every key on its own.
+/// Chords (the default) play every key on its own; Mono and Mono glide make one line that
+/// returns to the held key, each in its own way.
 #[test]
-fn play_picks_between_a_slur_and_every_key_on_its_own() {
+fn play_picks_between_every_key_on_its_own_and_a_line_that_attacks_or_glides() {
     let notes = [
         TimedEvent::On(0, 60, 0.8),
         TimedEvent::On(4000, 72, 0.8),
         TimedEvent::Off(6000, 72),
     ];
-    let solo = play_blocks(&new_winds(), &notes, 12_000, 256);
-    let chords = play_blocks(
-        &new_winds(),
-        &[&[param(0, PARAM_PLAY, 1.0)][..], &notes[..]].concat(),
-        12_000,
-        256,
+    let with_play = |step: f64| {
+        let events = [&[param(0, PARAM_PLAY, step)][..], &notes[..]].concat();
+        play_blocks(&new_winds(), &events, 12_000, 256)
+    };
+    let [chords, mono, glide] = [0.0, 1.0, 2.0].map(with_play);
+    assert_eq!(
+        chords,
+        play_blocks(&new_winds(), &notes, 12_000, 256),
+        "the default"
     );
-    assert_eq!(solo.0[..4000], chords.0[..4000]);
-    assert_ne!(solo.0[4500..], chords.0[4500..]);
-    // Both still sound the held key after the second one ends.
-    assert!(rms(&solo.0[10_000..]) > 0.01 && rms(&chords.0[10_000..]) > 0.01);
+    for (name, line) in [("Mono", &mono), ("Mono glide", &glide)] {
+        assert_eq!(line.0[..4000], chords.0[..4000], "{name}");
+        assert_ne!(line.0[4500..], chords.0[4500..], "{name}");
+        // The held key sounds again after the second one ends.
+        assert!(rms(&line.0[10_000..]) > 0.01, "{name}");
+    }
+    assert_ne!(mono.0[4500..], glide.0[4500..]);
 }
 
 #[test]
@@ -283,17 +290,19 @@ fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state(
         ("Breath", 0.0, 1.0, 0.0),
         ("Level", -24.0, 6.0, 0.0),
         ("Tune", -50.0, 50.0, 0.0),
-        ("Play", 0.0, 1.0, 0.0),
-        ("Glide", 0.0, 80.0, 60.0),
+        ("Play", 0.0, 2.0, 0.0),
+        ("Glide", 0.0, 60.0, 15.0),
         ("Vibrato", 0.0, 1.0, 0.0),
         ("Vibrato rate", 3.0, 8.0, 5.5),
-        ("Colour", 0.0, 1.0, 0.0),
     ];
     assert_eq!(
         PARAM_SPECS[PARAM_INSTRUMENT].labels(),
         ["Trumpet", "Tenor sax"]
     );
-    assert_eq!(PARAM_SPECS[PARAM_PLAY].labels(), ["Solo", "Chords"]);
+    assert_eq!(
+        PARAM_SPECS[PARAM_PLAY].labels(),
+        ["Chords", "Mono", "Mono glide"]
+    );
     let winds = new_winds();
     let params = winds.params();
     assert_eq!(params.len(), table.len());

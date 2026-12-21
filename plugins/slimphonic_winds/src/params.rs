@@ -10,17 +10,21 @@ pub(crate) const PARAM_INSTRUMENT: usize = 0;
 pub(crate) const PARAM_BREATH: usize = 1;
 pub(crate) const PARAM_LEVEL: usize = 2;
 pub(crate) const PARAM_TUNE: usize = 3;
-/// Solo (overlapping keys slur) or Chords (every key on its own): an index into `PLAY_NAMES`.
+/// Chords, Mono or Mono glide (`wind_core::Play`): an index into `PLAY_NAMES`.
 pub(crate) const PARAM_PLAY: usize = 4;
-/// How long a slur's pitch takes to reach the new note, in ms.
+/// How long a Mono glide's pitch takes to reach the new note, in ms (the panel does not show it).
 pub(crate) const PARAM_GLIDE: usize = 5;
 pub(crate) const PARAM_VIBRATO: usize = 6;
 pub(crate) const PARAM_VIBRATO_RATE: usize = 7;
-/// Whether a slur's glide keeps each recording's colour (`wind_core::Engine::set_colour`).
-pub(crate) const PARAM_COLOUR: usize = 8;
-pub(crate) const PARAM_COUNT: usize = 9;
+pub(crate) const PARAM_COUNT: usize = 8;
 
-pub(crate) const PLAY_NAMES: [&str; 2] = ["Solo", "Chords"];
+pub(crate) const PLAY_NAMES: [&str; 3] = ["Chords", "Mono", "Mono glide"];
+/// What each Play step is, in the order of `PLAY_NAMES`.
+pub(crate) const PLAYS: [wind_core::Play; 3] = [
+    wind_core::Play::Chords,
+    wind_core::Play::Mono,
+    wind_core::Play::MonoGlide,
+];
 
 /// The instruments, in the order of the engines and of the sets' folders.
 pub(crate) const INSTRUMENT_NAMES: [&str; INSTRUMENT_COUNT] = ["Trumpet", "Tenor sax"];
@@ -35,10 +39,9 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Level", -24.0, 6.0, 0.0),
     ParamSpec::new("Tune", -50.0, 50.0, 0.0),
     ParamSpec::choice("Play", &PLAY_NAMES, 0),
-    ParamSpec::new("Glide", 0.0, 80.0, 60.0),
+    ParamSpec::new("Glide", 0.0, 60.0, 15.0),
     ParamSpec::new("Vibrato", 0.0, 1.0, 0.0),
     ParamSpec::new("Vibrato rate", 3.0, 8.0, 5.5),
-    ParamSpec::switch("Colour", false),
 ];
 
 /// The instrument an Instrument value picks (a NaN is the trumpet, an out-of-range value the
