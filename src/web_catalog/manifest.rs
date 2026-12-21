@@ -1317,7 +1317,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 69);
+        assert_eq!(catalog.plugins.len(), 70);
         assert_eq!(catalog.hidden.len(), 33);
         let picks = catalog
             .plugins
@@ -1392,17 +1392,19 @@ mod tests {
                 "charlatan3",
                 "moon-echo",
                 "roughrider3",
-                "shin-ronin"
+                "shin-ronin",
+                "jellycomet"
             ]
         );
         for e in catalog.plugins.iter().filter(|e| e.is_closed_source()) {
             assert!(e.source.is_none() && e.github.is_none(), "{}", e.catalog_id);
             let install = e.linux_install().unwrap();
             // Links: sforzando's installer needs root (Bram's pick for full SFZ), Audio Damage
-            // ships installer programs, Moon Echo's download needs an account.
+            // ships installer programs, Moon Echo's download needs an account, JellyComet publishes
+            // no source and ships from GitHub.
             let sforzando = e.catalog_id == "sforzando";
-            let linked =
-                ["moon-echo", "roughrider3", "shin-ronin"].contains(&e.catalog_id.as_str());
+            let linked = ["moon-echo", "roughrider3", "shin-ronin", "jellycomet"]
+                .contains(&e.catalog_id.as_str());
             let kind = if sforzando || linked {
                 InstallKind::ManualLink
             } else {

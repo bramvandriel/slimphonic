@@ -4937,6 +4937,58 @@
           "link_label": null
         }
       }
+    },
+    {
+      "catalog_id": "jellycomet",
+      "name": "JellyComet",
+      "vendor": "JellyComet",
+      "kind": "both",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (MIT-licensed binaries)",
+        "url": "https://jelly-comet.github.io/",
+        "kind": "free-closed-source"
+      },
+      "description": "Eleven free plugins: a tube EQ, a resonance suppressor, a true-peak clipper, a ducking EQ, an air enhancer, a reverb, an optical compressor, pitch correction, a loop effect, an 808 bass and a scale and chord MIDI effect. They need a CPU with AVX2 and, for their editors, Vulkan. Each is a separate download, so this is a link. Free, closed source.",
+      "image": null,
+      "homepage": "https://jelly-comet.github.io/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Young project (first releases November 2026); source not published.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [],
+          "features": [
+            "audio-effect",
+            "instrument",
+            "note-effect"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the plugin you want, unpack it and copy the .clap file into ~/.clap. Then restart Slimphonic.",
+          "link_url": "https://jelly-comet.github.io/",
+          "link_label": null
+        }
+      }
     }
   ],
   "hidden": [
