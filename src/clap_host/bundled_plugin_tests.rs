@@ -1302,13 +1302,60 @@ mod piano_hosting_tests {
         }
     }
 
+    /// The peak of a note of the bundled winds with Instrument set to `value`. The chosen
+    /// instrument loads on a worker thread after the host's main-thread callback, so a note is
+    /// struck in rounds until its peak is no longer `not_this` (the trumpet's, the one that
+    /// plays meanwhile).
+    fn winds_peak(value: f32, not_this: f32) -> f32 {
+        let info = super::bundled("slimphonic_winds", "winds.clap");
+        let (mut winds, controls) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
+        controls
+            .iter()
+            .find(|c| c.has_name("Instrument"))
+            .expect("the Instrument choice")
+            .value
+            .set(value);
+        let transport = TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            ..Default::default()
+        };
+        let mut out = vec![0.0f32; 256 * 2];
+        let mut peak = 0.0f32;
+        for _ in 0..2000 {
+            peak = 0.0;
+            crate::audio_role::run_as_audio_role(|| {
+                winds.note_on_at(60, 100, 0, 0, false);
+                for _ in 0..40 {
+                    out.fill(0.0);
+                    winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+                    peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+                }
+            });
+            let main = winds
+                .as_any_mut()
+                .downcast_mut::<ClapInstrument>()
+                .and_then(|i| i.main_thread_mut())
+                .expect("the main-thread half");
+            main.run_requested_main_thread_callback();
+            if (peak - not_this).abs() > 0.01 * not_this {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        peak
+    }
+
     #[test]
-    fn the_bundled_winds_play_both_committed_instruments() {
-        for (value, name) in [(0.0, "Trumpet"), (1.0, "Sax")] {
-            let peak = peak_of_a_note_in("slimphonic_winds", "winds.clap", "Instrument", value);
+    fn the_bundled_winds_play_all_four_committed_instruments() {
+        let trumpet = winds_peak(0.0, 0.0);
+        assert!(trumpet > 0.01, "Trumpet is silent: sounds/ not found?");
+        for (value, name) in [(1.0, "Sax"), (2.0, "Clarinet"), (3.0, "Flute")] {
+            let peak = winds_peak(value, trumpet);
             assert!(
-                peak > 0.01,
-                "{name} is silent: sounds/ not found? peak {peak}"
+                peak > 0.01 && (peak - trumpet).abs() > 0.01 * trumpet,
+                "{name} never played: sounds/ not found? peak {peak}, trumpet {trumpet}"
             );
         }
         // The Generic tab shows the instrument's name, not its number.
@@ -1324,6 +1371,7 @@ mod piano_hosting_tests {
             .and_then(|i| i.main_thread_mut())
             .expect("the main-thread half");
         assert_eq!(main.param_text(index, 1.0).as_deref(), Some("Sax"));
+        assert_eq!(main.param_text(index, 3.0).as_deref(), Some("Flute"));
     }
 
     #[test]
@@ -1352,12 +1400,18 @@ mod piano_hosting_tests {
             lowest..=127 - keys.leading_zeros()
         };
         assert_eq!(range_of(&mut winds), 53..=84, "the trumpet");
-        instrument.value.set(1.0);
-        // The plugin applies the new value in its next block.
-        crate::audio_role::run_as_audio_role(|| {
-            winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
-        });
-        assert_eq!(range_of(&mut winds), 44..=86, "the tenor sax");
+        for (value, range, name) in [
+            (1.0, 44..=86, "the tenor sax"),
+            (2.0, 50..=86, "the clarinet"),
+            (3.0, 60..=93, "the flute"),
+        ] {
+            instrument.value.set(value);
+            // The plugin applies the new value in its next block.
+            crate::audio_role::run_as_audio_role(|| {
+                winds.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+            });
+            assert_eq!(range_of(&mut winds), range, "{name}");
+        }
     }
 
     #[test]

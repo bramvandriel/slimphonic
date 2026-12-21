@@ -18,6 +18,7 @@ smoothing = { path = "../../crates/smoothing" }
 piano_core = { path = "../../crates/piano_core" }
 wind_core = { path = "../../crates/wind_core" }
 note_expression = { path = "../../crates/note_expression" }
+rt_handoff = { path = "../../crates/rt_handoff" }
 
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }

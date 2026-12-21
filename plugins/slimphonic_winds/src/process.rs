@@ -4,9 +4,10 @@
 //! one before it applies), so a block renders as the same block cut at its events.
 //!
 //! What a parameter does:
-//! - Instrument picks the engine new notes start on. Both engines are alive from `activate`, so
-//!   a note already sounding finishes on its own and a switch cuts nothing; every other event
-//!   goes to both, only a note-on picks one.
+//! - Instrument asks `loader` for that instrument's engine. Until it arrives (`install`) new
+//!   notes start on the old one; then the old one rings out beside it until silent (freed
+//!   through `loader.release`), so a switch cuts nothing; every other event goes to both, only
+//!   a note-on picks the new one.
 //! - Breath is one source of the channel's breath, the highest of it, the mod wheel (CC 1) and
 //!   the breath controller (CC 2); a note's own Pressure is the engine's. Stop (`reset`) puts
 //!   both controllers back to 0.
@@ -14,7 +15,7 @@
 //! - Level is the plugin's output gain, a 10 ms one-pole glide per sample.
 //! - Tune shapes notes that start afterwards.
 
-use crate::loader::Sets;
+use crate::loader::Loader;
 use crate::params::*;
 use crate::Shared;
 use clap_abi::{ClapProcess, CLAP_PROCESS_CONTINUE, CLAP_PROCESS_SLEEP};
@@ -55,15 +56,13 @@ fn sanitized(id: usize, value: f64) -> f64 {
 }
 
 pub(crate) struct AudioState {
-    /// One engine per instrument; `None`: that set was not found, its notes play silence.
-    engines: [Option<Engine>; INSTRUMENT_COUNT],
-    /// The instrument new notes start on.
-    instrument: usize,
-    /// Per key, the instrument its latest note-on started on: its expressions belong there.
-    key_instrument: [u8; 128],
+    /// The engine new notes start on, then the one that is ringing out after a switch (freed
+    /// through `Loader::release` once silent); `None`: that set was not found, silence.
+    engines: [Option<Engine>; 2],
+    /// Per key, the engine slot its latest note-on started on: its expressions belong there.
+    key_engine: [u8; 128],
     scratch: [[f32; CHUNK]; 2],
-    /// The sets `init` loaded, kept until `destroy` so they are freed on the main thread.
-    sets: [Option<Arc<SoundSet>>; INSTRUMENT_COUNT],
+    loader: Arc<Loader>,
     /// This block's parameter values, updated by its own events in order.
     p: [f64; PARAM_COUNT],
     /// The mod wheel (CC 1) and the breath controller (CC 2), 0..1; Stop puts both back to 0.
@@ -76,13 +75,12 @@ pub(crate) struct AudioState {
 }
 
 impl AudioState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(loader: Arc<Loader>) -> Self {
         Self {
-            engines: [const { None }; INSTRUMENT_COUNT],
-            instrument: 0,
-            key_instrument: [0; 128],
+            engines: [const { None }; 2],
+            key_engine: [0; 128],
             scratch: [[0.0; CHUNK]; 2],
-            sets: [const { None }; INSTRUMENT_COUNT],
+            loader,
             p: std::array::from_fn(|i| PARAM_SPECS[i].default),
             wheel: 0.0,
             controller: 0.0,
@@ -92,23 +90,24 @@ impl AudioState {
         }
     }
 
-    /// Main thread, from `init`: takes the loaded sets (a failed one stays `None`: silence).
-    pub(crate) fn keep_sets(&mut self, sets: Sets) {
-        self.sets = sets.sets.map(Result::ok);
-    }
-
-    /// Builds the engines for `sample_rate` (main thread: it allocates).
-    pub(crate) fn activate(&mut self, shared: &Shared, sample_rate: f64) {
-        self.engines = std::array::from_fn(|i| {
-            self.sets[i]
-                .clone()
-                .map(|set| Engine::new(set, sample_rate))
-        });
-        for (engine, family) in self.engines.iter_mut().zip(FAMILIES) {
-            if let Some(engine) = engine {
-                engine.set_family(family);
-            }
-        }
+    /// Builds the engine of `instrument`, whose set loaded as `set` (a failed one is silence),
+    /// for `sample_rate` (main thread: it allocates).
+    pub(crate) fn activate(
+        &mut self,
+        shared: &Shared,
+        sample_rate: f64,
+        instrument: usize,
+        set: Option<Arc<SoundSet>>,
+    ) {
+        self.engines = [
+            set.map(|set| {
+                let mut engine = Engine::new(set, sample_rate);
+                engine.set_family(FAMILIES[instrument]);
+                engine
+            }),
+            None,
+        ];
+        self.loader.start_at(instrument, sample_rate);
         self.gain_coeff = smoothing::one_pole_gain_secs(LEVEL_GLIDE_SECS, sample_rate);
         for id in 0..PARAM_COUNT {
             self.p[id] = sanitized(id, shared.value(id as u32).unwrap_or(f64::NAN));
@@ -123,7 +122,7 @@ impl AudioState {
         for engine in self.engines.iter_mut().flatten() {
             engine.reset();
         }
-        self.key_instrument = [0; 128];
+        self.key_engine = [0; 128];
         self.wheel = 0.0;
         self.controller = 0.0;
         self.breath = 0.0;
@@ -144,7 +143,7 @@ impl AudioState {
 
     fn push_to_engines(&mut self, id: usize) {
         match id {
-            PARAM_INSTRUMENT => self.instrument = instrument_of(self.p[id]),
+            PARAM_INSTRUMENT => self.loader.want(instrument_of(self.p[id])),
             PARAM_BREATH => self.push_breath(),
             PARAM_TUNE => {
                 for engine in self.engines.iter_mut().flatten() {
@@ -217,6 +216,7 @@ impl AudioState {
     /// # Safety
     /// `proc` is the host's `clap_process` for this call.
     pub(crate) unsafe fn process(&mut self, shared: &Shared, proc: &ClapProcess) -> i32 {
+        self.install();
         for id in 0..PARAM_COUNT {
             self.p[id] = sanitized(id, shared.value(id as u32).unwrap_or(f64::NAN));
             self.push_to_engines(id);
@@ -240,18 +240,49 @@ impl AudioState {
                 Step::Note(event) => self.apply_note(event),
             }
         }
-        if self.engines.iter().flatten().all(Engine::is_silent) {
+        self.release_ringing();
+        let idle = self.engines.iter().flatten().all(Engine::is_silent);
+        if idle && self.engines[1].is_none() && !self.loader.pending() {
             CLAP_PROCESS_SLEEP
         } else {
             CLAP_PROCESS_CONTINUE
         }
     }
 
+    /// Puts the engine a worker built in front: the one that played new notes rings out beside
+    /// it, the one that was ringing is cut and handed back with the mailbox's box. Every held
+    /// key's expressions now belong to the ringing engine.
+    fn install(&mut self) {
+        let Some(mut swap) = self.loader.install.take() else {
+            return;
+        };
+        self.engines.swap(0, 1);
+        std::mem::swap(&mut self.engines[0], &mut swap.engine);
+        self.key_engine = [1; 128];
+        // The new engine knows nothing of the breath yet; the parameters follow with this block.
+        self.breath = f64::NAN;
+        self.loader.install.retire(swap);
+        self.loader.wake_main();
+    }
+
+    /// Hands the ringing engine back for the main thread to free once it is silent. A carrier
+    /// comes with every install; none yet (or the last not collected) tries again next block.
+    fn release_ringing(&mut self) {
+        if !self.engines[1].as_ref().is_some_and(Engine::is_silent) {
+            return;
+        }
+        if let Some(mut carrier) = self.loader.release.take() {
+            std::mem::swap(&mut self.engines[1], &mut carrier.engine);
+            self.loader.release.retire(carrier);
+            self.loader.wake_main();
+        }
+    }
+
     fn apply_note(&mut self, event: NoteEvent) {
         match event {
             NoteEvent::On { key, velocity, .. } => {
-                self.key_instrument[usize::from(key & 0x7F)] = self.instrument as u8;
-                if let Some(engine) = &mut self.engines[self.instrument] {
+                self.key_engine[usize::from(key & 0x7F)] = 0;
+                if let Some(engine) = &mut self.engines[0] {
                     engine.note_on(key, engine_velocity(velocity), 0);
                 }
             }
@@ -260,12 +291,12 @@ impl AudioState {
             NoteEvent::Midi(data) => self.midi(data),
             NoteEvent::Expression { note, kind, value } => {
                 if let Some(kind) = kind.known() {
-                    // The newest note on the key, on the instrument it started on.
-                    let instrument = note
+                    // The newest note on the key, on the engine it started on.
+                    let started_on = note
                         .key
-                        .map(|k| usize::from(self.key_instrument[usize::from(k & 0x7F)]));
+                        .map(|k| usize::from(self.key_engine[usize::from(k & 0x7F)]));
                     for (i, engine) in self.engines.iter_mut().enumerate() {
-                        if let (Some(engine), true) = (engine, instrument.is_none_or(|n| n == i)) {
+                        if let (Some(engine), true) = (engine, started_on.is_none_or(|n| n == i)) {
                             for_addressed(engine, note.key, |e, key| {
                                 e.express(key, kind, value, 0)
                             });

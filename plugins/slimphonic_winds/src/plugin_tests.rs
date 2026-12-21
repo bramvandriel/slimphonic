@@ -1,5 +1,5 @@
 use super::*;
-use crate::loader::{load_sets_in, SET_DIRS};
+use crate::loader::{load_set_in, SET_DIRS};
 use clap_test_host::{whole_and_split, EventList, TestPlugin, TimedEvent};
 use test_tmp::TestDir;
 
@@ -61,7 +61,7 @@ fn a_note_starts_on_its_own_frame() {
 }
 
 /// Notes, the wheel, a bend, a pressure, parameter steps and a choke mid-block render exactly as
-/// the block cut at their frames, across both instruments.
+/// the block cut at their frames.
 #[test]
 fn mid_block_events_match_a_block_split_at_their_frames() {
     let setup = [TimedEvent::On(0, 60, 0.8)];
@@ -240,42 +240,63 @@ fn play_picks_between_every_key_on_its_own_and_a_line_that_attacks_or_glides() {
     assert_ne!(mono.0[4500..], glide.0[4500..]);
 }
 
-#[test]
-fn an_instrument_switch_cuts_no_note_and_a_new_note_plays_the_new_instrument() {
-    let held = [TimedEvent::On(0, 60, 0.6)];
-    let switched = [param(2000, PARAM_INSTRUMENT, 1.0)];
-    let plain = play(&held);
-    assert_eq!(play(&[&held[..], &switched[..]].concat()), plain);
-    let on_trumpet = play(&[&held[..], &[TimedEvent::On(3000, 72, 0.6)]].concat());
-    let on_sax = play(&[&held[..], &switched[..], &[TimedEvent::On(3000, 72, 0.6)]].concat());
-    assert_eq!(on_trumpet.0[..3000], on_sax.0[..3000]);
-    assert_ne!(on_trumpet.0[3500..], on_sax.0[3500..]);
+fn loader_of(winds: &TestPlugin) -> &Loader {
+    unsafe { &Plugin::shared_of(winds.ptr()).loader }
+}
+
+/// Runs the main-thread callback (it starts the worker that loads a newly chosen instrument)
+/// and waits until the worker has offered the result to the audio thread.
+fn load_chosen(winds: &TestPlugin) {
+    winds.on_main_thread();
+    let loader = loader_of(winds);
+    for _ in 0..10_000 {
+        if loader.install.has_offer() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the worker never offered an engine");
 }
 
 #[test]
-fn a_missing_set_silences_its_instrument_only_and_is_reported() {
-    test_set::NO_SAX.with(|n| n.set(true));
-    let winds = new_winds();
-    test_set::NO_SAX.with(|n| n.set(false));
-    let sax = [param(0, PARAM_INSTRUMENT, 1.0), TimedEvent::On(0, 60, 1.0)];
-    let (l, r) = play_blocks(&winds, &sax, 2400, 256);
-    assert!(l.iter().chain(&r).all(|&s| s == 0.0));
-    let (l, _) = play_blocks(
-        &winds,
-        &[param(0, PARAM_INSTRUMENT, 0.0), TimedEvent::On(0, 60, 1.0)],
-        2400,
-        256,
+fn a_switch_loads_the_new_instrument_off_the_audio_thread_and_the_old_one_sounds_until_then() {
+    let held = [TimedEvent::On(0, 60, 0.6)];
+    let switch = [param(1000, PARAM_INSTRUMENT, 2.0)];
+    let (switched, stayed) = (new_winds(), new_winds());
+    // The load only starts in the main-thread callback: until then nothing differs.
+    let first = play_blocks(&switched, &[&held[..], &switch[..]].concat(), 2048, 256);
+    assert_eq!(first, play_blocks(&stayed, &held, 2048, 256));
+    assert!(loader_of(&switched).pending());
+    load_chosen(&switched);
+    let strike = [TimedEvent::On(1000, 72, 0.6)];
+    let on_new = play_blocks(&switched, &strike, 4096, 256);
+    let on_old = play_blocks(&stayed, &strike, 4096, 256);
+    assert_eq!(on_new.0[..1000], on_old.0[..1000], "the held note rings on");
+    assert_ne!(
+        on_new.0[1500..],
+        on_old.0[1500..],
+        "the new note plays the new instrument"
     );
-    assert!(l.iter().any(|s| s.abs() > 0.001), "the trumpet still plays");
+    // Once silent the old engine goes back to the main thread to be freed.
+    play_blocks(&switched, &[cc(0, 123, 0)], 48_000, 256);
+    assert!(!loader_of(&switched).release.has_offer());
+}
+
+#[test]
+fn a_set_that_fails_to_load_silences_its_instrument_and_is_reported() {
+    let winds = new_winds();
+    let missing = [param(0, PARAM_INSTRUMENT, test_set::NO_SET as f64)];
+    play_blocks(&winds, &missing, 512, 256);
+    load_chosen(&winds);
+    let (l, r) = play_blocks(&winds, &[TimedEvent::On(0, 60, 1.0)], 2400, 256);
+    assert!(l.iter().chain(&r).all(|&s| s == 0.0));
+    winds.on_main_thread();
 
     let sounds = TestDir::new("winds-loader-one-gone");
     std::fs::create_dir(sounds.join(SET_DIRS[0])).expect("folder");
     test_set::write_set(&sounds.join(SET_DIRS[0]), 0);
-    let sets = load_sets_in(sounds.path());
-    assert!(sets.sets[0].is_ok());
-    let failure = sets.sets[1]
-        .as_ref()
-        .expect_err("the sax folder is missing");
+    assert!(load_set_in(sounds.path(), 0).is_ok());
+    let failure = load_set_in(sounds.path(), 1).expect_err("the sax folder is missing");
     assert_eq!(failure.path, sounds.join(SET_DIRS[1]));
     assert_eq!(
         failure.status(),
@@ -286,7 +307,7 @@ fn a_missing_set_silences_its_instrument_only_and_is_reported() {
 #[test]
 fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state() {
     let table: [(&str, f64, f64, f64); PARAM_COUNT] = [
-        ("Instrument", 0.0, 1.0, 0.0),
+        ("Instrument", 0.0, 3.0, 0.0),
         ("Breath", 0.0, 1.0, 0.0),
         ("Level", -24.0, 6.0, 0.0),
         ("Tune", -50.0, 50.0, 0.0),
@@ -295,7 +316,10 @@ fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state(
         ("Vibrato", 0.0, 1.0, 0.0),
         ("Vibrato rate", 3.0, 8.0, 5.5),
     ];
-    assert_eq!(PARAM_SPECS[PARAM_INSTRUMENT].labels(), ["Trumpet", "Sax"]);
+    assert_eq!(
+        PARAM_SPECS[PARAM_INSTRUMENT].labels(),
+        ["Trumpet", "Sax", "Clarinet", "Flute"]
+    );
     assert_eq!(
         PARAM_SPECS[PARAM_PLAY].labels(),
         ["Chords", "Mono", "Mono glide"]
@@ -331,17 +355,23 @@ fn playable(winds: &TestPlugin) -> u128 {
 
 #[test]
 fn the_playable_keys_are_the_chosen_instruments_lowest_to_highest_root() {
-    test_set::NO_SAX.with(|n| n.set(true));
     let winds = new_winds();
-    test_set::NO_SAX.with(|n| n.set(false));
-    let roots_48_to_72 = (48..=72).fold(0u128, |mask, key| mask | 1 << key);
-    assert_eq!(playable(&winds), roots_48_to_72, "the trumpet");
-    winds.flush_values(&[(PARAM_INSTRUMENT as u32, 1.0)]);
-    assert_eq!(
-        playable(&winds),
-        0,
-        "a sax that failed to load sounds no key"
-    );
+    for (instrument, (lowest, highest)) in KEY_RANGES.into_iter().enumerate() {
+        winds.flush_values(&[(PARAM_INSTRUMENT as u32, instrument as f64)]);
+        let keys = (lowest..=highest).fold(0u128, |mask, key| mask | 1 << key);
+        assert_eq!(playable(&winds), keys, "{}", INSTRUMENT_NAMES[instrument]);
+    }
+}
+
+#[test]
+fn the_key_ranges_are_the_committed_sets_lowest_and_highest_root() {
+    let sounds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sounds");
+    for (instrument, range) in KEY_RANGES.into_iter().enumerate() {
+        let set = load_set_in(&sounds, instrument).expect("the committed set loads");
+        let roots = set.roots.iter().map(|r| r.midi);
+        let found = (roots.clone().min().unwrap_or(255), roots.max().unwrap_or(0));
+        assert_eq!(found, range, "{}", SET_DIRS[instrument]);
+    }
 }
 
 #[test]

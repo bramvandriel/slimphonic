@@ -1,12 +1,11 @@
 //! The synthetic wind sets the plugin's tests play (a "trumpet" and a "sax" an octave up):
 //! written once per test process, decoded into memory and their folders removed at once.
 
-use crate::loader::{LoadFailure, Sets};
+use crate::loader::{LoadFailure, SetResult};
 use piano_core::balance::write_balanced;
 use piano_core::manifest::{Layer, LoopPoints, Manifest, Root, Sample, SetKind, VERSION};
 use piano_core::shared::load;
 use piano_core::SoundSet;
-use std::cell::Cell;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -16,38 +15,26 @@ const FRAMES: usize = RATE as usize;
 const LOOP: (u64, u64) = (RATE as u64 * 3 / 10, RATE as u64 * 9 / 10);
 const SETTLED: u64 = RATE as u64 / 10;
 
-thread_local! {
-    /// Makes the sax set missing, for instances made on this thread.
-    pub(crate) static NO_SAX: Cell<bool> = const { Cell::new(false) };
-}
+/// The instrument that has no test set: its load fails, as a missing folder's does.
+pub(crate) const NO_SET: usize = 3;
 
-/// The test sets (one shared decode per process), or a failure for a sax this thread asked
-/// to be missing.
-pub(crate) fn shared_sets() -> Sets {
-    static SETS: [OnceLock<Arc<SoundSet>>; 2] = [const { OnceLock::new() }; 2];
-    let set = |i: usize| {
-        SETS[i]
-            .get_or_init(|| {
-                let dir = test_tmp::TestDir::new("winds-plugin-set");
-                write_set(dir.path(), i);
-                load(dir.path()).expect("the test set loads")
-            })
-            .clone()
+/// The test set of `instrument` (one shared decode per process; each a higher octave), or a
+/// failure for `NO_SET`.
+pub(crate) fn shared_set(instrument: usize) -> SetResult {
+    static SETS: [OnceLock<Arc<SoundSet>>; NO_SET] = [const { OnceLock::new() }; NO_SET];
+    let Some(cell) = SETS.get(instrument) else {
+        return Err(LoadFailure {
+            path: "no-test-set".into(),
+            reason: "the test has no set for this instrument".into(),
+        });
     };
-    Sets {
-        sets: [
-            Ok(set(0)),
-            if NO_SAX.with(Cell::get) {
-                Err(LoadFailure {
-                    path: "no-sax".into(),
-                    reason: "the test asked for no set".into(),
-                })
-            } else {
-                Ok(set(1))
-            },
-        ],
-        timing: None,
-    }
+    Ok(cell
+        .get_or_init(|| {
+            let dir = test_tmp::TestDir::new("winds-plugin-set");
+            write_set(dir.path(), instrument);
+            load(dir.path()).expect("the test set loads")
+        })
+        .clone())
 }
 
 /// Three roots (MIDI 48, 60, 72), a soft and a loud take each: mono sines at multiples of
