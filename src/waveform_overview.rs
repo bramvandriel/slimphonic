@@ -260,9 +260,9 @@ pub(crate) fn upmix_to_stereo(samples: &[f32], channels: u8) -> Vec<f32> {
     out
 }
 
-/// Reduces `buckets`' own `[first_second, last_second)` range into
-/// exactly `columns` `[l_lo, l_hi, r_lo, r_hi]` entries, one per pixel
-/// column: an exact min/max-merged reduction when there are more buckets
+/// Reduces `buckets` into one `[l_lo, l_hi, r_lo, r_hi]` entry per pixel
+/// column, column `i` spanning the seconds `edges[i]..edges[i + 1]` (the
+/// edges need not be evenly spaced: a tempo change bends them): an exact min/max-merged reduction when there are more buckets
 /// than columns (zoomed out -- no overdraw, no detail lost a column
 /// could show), and each bucket repeated across every column its own
 /// span covers when there are fewer (zoomed in past the overview's own
@@ -274,41 +274,33 @@ pub(crate) fn upmix_to_stereo(samples: &[f32], channels: u8) -> Vec<f32> {
 pub(crate) fn columns_for(
     buckets: &[[f32; 4]],
     buckets_per_second: f32,
-    first_second: f32,
-    last_second: f32,
-    columns: usize,
+    edges: &[f64],
 ) -> Vec<[f32; 4]> {
-    if columns == 0 || buckets.is_empty() || buckets_per_second <= 0.0 {
+    if buckets.is_empty() || buckets_per_second <= 0.0 {
         return Vec::new();
     }
-    let last_second = last_second.max(first_second);
     let bucket_count = buckets.len();
-    let mut out = Vec::with_capacity(columns);
-    for col in 0..columns {
-        let t0 = first_second + (last_second - first_second) * col as f32 / columns as f32;
-        let t1 = first_second + (last_second - first_second) * (col + 1) as f32 / columns as f32;
-        // Half-open on both sides: the bucket straddling `t1` belongs to
-        // the next column, so adjacent columns never share a bucket and a
-        // one-bucket spike lands in exactly one column.
-        let b0 = ((t0 * buckets_per_second).floor().max(0.0) as usize).min(bucket_count - 1);
-        let b1 = ((t1 * buckets_per_second).floor().max(0.0) as usize).clamp(b0 + 1, bucket_count);
-        out.push(merge_range(&buckets[b0..b1]));
-    }
-    out
+    let rate = f64::from(buckets_per_second);
+    edges
+        .windows(2)
+        .map(|pair| {
+            // Half-open on both sides: the bucket straddling the right edge belongs to
+            // the next column, so adjacent columns never share a bucket and a
+            // one-bucket spike lands in exactly one column.
+            let b0 = ((pair[0] * rate).floor().max(0.0) as usize).min(bucket_count - 1);
+            let b1 = ((pair[1] * rate).floor().max(0.0) as usize).clamp(b0 + 1, bucket_count);
+            merge_range(&buckets[b0..b1])
+        })
+        .collect()
 }
 
-/// One column per pixel straight from interleaved stereo `samples`, over the frame range
-/// `[first_frame, last_frame)`, for a zoom the overview is too coarse for: each column's
+/// One column per pixel straight from interleaved stereo `samples`, column `i` spanning the
+/// frames `edges[i]..edges[i + 1]`, for a zoom the overview is too coarse for: each column's
 /// min/max over the frames inside it and the values interpolated at its two edges, so where
 /// a frame is wider than a pixel neighbouring columns join into one continuous trace.
-pub(crate) fn columns_from_frames(
-    samples: &[f32],
-    first_frame: f64,
-    last_frame: f64,
-    columns: usize,
-) -> Vec<[f32; 4]> {
+pub(crate) fn columns_from_frames(samples: &[f32], edges: &[f64]) -> Vec<[f32; 4]> {
     let frames = samples.len() / 2;
-    if columns == 0 || frames == 0 {
+    if frames == 0 {
         return Vec::new();
     }
     let at = |frame: f64, ch: usize| {
@@ -318,11 +310,10 @@ pub(crate) fn columns_from_frames(
         let t = (frame - i as f64) as f32;
         samples[i * 2 + ch] + (samples[j * 2 + ch] - samples[i * 2 + ch]) * t
     };
-    let span = (last_frame - first_frame).max(0.0);
-    (0..columns)
-        .map(|col| {
-            let t0 = first_frame + span * col as f64 / columns as f64;
-            let t1 = first_frame + span * (col + 1) as f64 / columns as f64;
+    edges
+        .windows(2)
+        .map(|pair| {
+            let (t0, t1) = (pair[0], pair[1]);
             let inside = (t0.ceil().max(0.0) as usize).min(frames)
                 ..(t1.ceil().max(0.0) as usize).min(frames);
             let mut out = [0.0f32; 4];
@@ -640,6 +631,13 @@ mod tests {
 
     // --- columns_for -----------------------------------------------------
 
+    /// The `columns + 1` edges of equal columns over `first..last`.
+    fn evenly(first: f64, last: f64, columns: usize) -> Vec<f64> {
+        (0..=columns)
+            .map(|i| first + (last - first) * i as f64 / columns as f64)
+            .collect()
+    }
+
     #[test]
     fn more_buckets_than_columns_merges_min_max_exactly() {
         // A single spike in one bucket must survive into its column.
@@ -651,7 +649,7 @@ mod tests {
         ];
         // 4 buckets/second, asking for 2 columns over the whole second:
         // each column covers 2 buckets.
-        let cols = columns_for(&buckets, 4.0, 0.0, 1.0, 2);
+        let cols = columns_for(&buckets, 4.0, &evenly(0.0, 1.0, 2));
         assert_eq!(cols.len(), 2);
         assert_eq!(cols[0], [0.0, 0.0, 0.0, 0.0]);
         assert_eq!(cols[1], [-0.9, 0.9, -0.9, 0.9]);
@@ -662,7 +660,7 @@ mod tests {
         let buckets = vec![[-0.2, 0.2, -0.2, 0.2], [-0.8, 0.8, -0.8, 0.8]];
         // 2 buckets/second, 8 columns over the same second: each bucket
         // should repeat across exactly 4 columns, unblended.
-        let cols = columns_for(&buckets, 2.0, 0.0, 1.0, 8);
+        let cols = columns_for(&buckets, 2.0, &evenly(0.0, 1.0, 8));
         assert_eq!(cols.len(), 8);
         for c in &cols[0..4] {
             assert_eq!(*c, buckets[0]);
@@ -683,7 +681,7 @@ mod tests {
         // 10 buckets/second; asking only for the second half of the
         // second (buckets 5..10) should never see bucket 0's near-zero
         // values merged in.
-        let cols = columns_for(&buckets, 10.0, 0.5, 1.0, 5);
+        let cols = columns_for(&buckets, 10.0, &evenly(0.5, 1.0, 5));
         assert_eq!(cols.len(), 5);
         assert!(cols[0][1] >= 0.5 - 1e-4, "cols[0] was {:?}", cols[0]);
     }
@@ -815,7 +813,7 @@ mod tests {
     fn frame_columns_hold_each_columns_own_extremes() {
         // Frames 0..8, left = frame index, right = minus it.
         let samples: Vec<f32> = (0..8).flat_map(|i| [i as f32, -(i as f32)]).collect();
-        let cols = columns_from_frames(&samples, 0.0, 8.0, 2);
+        let cols = columns_from_frames(&samples, &evenly(0.0, 8.0, 2));
         assert_eq!(
             cols[0],
             [0.0, 4.0, -4.0, 0.0],
@@ -833,7 +831,7 @@ mod tests {
     #[test]
     fn frame_columns_interpolate_between_frames_when_zoomed_past_them() {
         let samples = [0.0, 0.0, 1.0, -1.0];
-        let cols = columns_from_frames(&samples, 0.0, 1.0, 4);
+        let cols = columns_from_frames(&samples, &evenly(0.0, 1.0, 4));
         assert_eq!(cols[0], [0.0, 0.25, -0.25, 0.0]);
         assert_eq!(cols[3], [0.75, 1.0, -1.0, -0.75]);
         for pair in cols.windows(2) {

@@ -73,8 +73,9 @@ impl Placement {
         self.effective_length(natural_length.unwrap_or(self.trim_start + missing))
     }
 
-    /// A sample clip's start moved to `new_start`: its trim and pinned length are seconds at the
-    /// tempo of its start, so they are rescaled to keep their seconds at the new tempo.
+    /// A sample clip's start moved to `new_start`: its trim and pinned length are beats at the
+    /// tempo of its start, so they are rescaled to keep their seconds at the new tempo (not for
+    /// a clip stretched to the song tempo: its beats never move, `ClipStretch::ToTempo`).
     pub(crate) fn move_start_on_map(&mut self, new_start: f32, map: &crate::tempo_map::TempoMap) {
         let keep =
             (map.bpm_at(f64::from(new_start)) / map.bpm_at(f64::from(self.start_beat))) as f32;
@@ -108,6 +109,12 @@ pub(crate) trait PlacedClip {
     fn has_content_bounds(&self) -> bool {
         true
     }
+
+    /// Puts the placement at `start`. A clip whose trim and length follow the tempo where it
+    /// starts (a sample clip) keeps what it plays, so it takes the map.
+    fn set_start(&mut self, start: f32, _map: &crate::tempo_map::TempoMap) {
+        self.placement_mut().start_beat = start;
+    }
 }
 
 /// Where a placement whose start was dragged or dropped at `beat` lands:
@@ -138,6 +145,19 @@ pub(crate) fn snapped_move(
     } else {
         by_start
     }
+}
+
+/// `snapped_move` for a clip whose drawn length depends on where it lands (`len_at(start)`, a
+/// sample clip under a tempo change): the end snaps with the length the clip has at the start
+/// it lands on, so it ends on the grid.
+pub(crate) fn snapped_move_by(
+    beat: f32,
+    len_at: impl Fn(f32) -> f32,
+    grid: crate::span_edit::SnapGrid,
+    snap: bool,
+) -> f32 {
+    let first = snapped_move(beat, len_at(beat), grid, snap);
+    snapped_move(beat, len_at(first), grid, snap)
 }
 
 /// Where a clip newly placed (stamped or dropped) at `beat` lands: the

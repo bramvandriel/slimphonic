@@ -1000,8 +1000,8 @@ fn draw_lane_contents(
                             start_beat,
                             skipped_beats,
                             skipped_beats,
-                            skipped_beats + length_beats,
-                            // The waveform is drawn linearly from the pass's start, at the tempo there.
+                            skipped_beats + local,
+                            // Clip beats are beats at the tempo of the pass's start; the map bends them.
                             secs_per_beat,
                             buckets,
                             take.writer.buckets_per_second(),
@@ -1321,9 +1321,15 @@ pub(super) fn draw_row_drop_targets(
                 // Keep the grab point under the cursor.
                 let raw_beat = lane_beat - row.dragging_grab_offset_beats;
                 let snapped = if row.dragging_is_move {
-                    crate::clip_placement::snapped_move(
+                    // The length the clip has where it lands (a sample clip's changes with the
+                    // tempo there), as `move_placed_clip` snaps it.
+                    let len_at = |start| {
+                        row.dragging_copy
+                            .map_or(len, |copy| copy.drawn_length_at(start, row.libs))
+                    };
+                    crate::clip_placement::snapped_move_by(
                         raw_beat,
-                        len,
+                        len_at,
                         row.snap_grid(),
                         row.effective_snap,
                     )

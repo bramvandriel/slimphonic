@@ -340,7 +340,7 @@ struct MidiClipInstance {
 /// `Deref`/`DerefMut` to the embedded `Placement` for every instance
 /// kind, so `inst.start_beat` reads and writes the shared field.
 macro_rules! placed_clip {
-    ($ty:ident) => {
+    ($ty:ident $({ $($extra:tt)* })?) => {
         impl std::ops::Deref for $ty {
             type Target = Placement;
             fn deref(&self) -> &Placement {
@@ -365,11 +365,22 @@ macro_rules! placed_clip {
             fn placement_mut(&mut self) -> &mut Placement {
                 &mut self.placement
             }
+            $($($extra)*)?
         }
     };
 }
 placed_clip!(MidiClipInstance);
-placed_clip!(SampleClipInstance);
+placed_clip!(SampleClipInstance {
+    /// A clip stretched to the song tempo is fixed in beats (its ratio follows the tempo); every
+    /// other keeps the seconds of its trim and length.
+    fn set_start(&mut self, start: f32, map: &tempo_map::TempoMap) {
+        if self.stretch == clip_mix::ClipStretch::ToTempo {
+            self.placement.start_beat = start;
+        } else {
+            self.placement.move_start_on_map(start, map);
+        }
+    }
+});
 placed_clip!(AutomationClipInstance);
 
 impl MidiClipInstance {

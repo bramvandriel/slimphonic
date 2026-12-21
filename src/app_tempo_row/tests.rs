@@ -742,6 +742,33 @@ fn a_selected_tempo_clip_is_edited_by_key_in_internal_mode() {
 }
 
 #[test]
+fn a_sample_clip_dragged_across_a_tempo_change_snaps_by_the_end_it_lands_with() {
+    let mut app = SlimphonicApp::for_test();
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    on_row(&mut app, ramp, 1.0);
+    let track = app.add_track(crate::InstrumentKind::Sample);
+    let path = crate::app_samples::sample_clip_instance_tests::temp_wav("snap_tempo", 44100, 44100);
+    app.create_sample_instance(track, &path, 0.0);
+    let id = app.tracks[track].sample_instances[0].id;
+    app.tracks[track].sample_instances[0].placement.length =
+        crate::clip_placement::PlacementLength::Pinned(1.3);
+    let probe = app.tracks[track]
+        .clip_instance_copy(crate::ClipKind::Sample, id)
+        .unwrap();
+    let landed = probe.drawn_length_at(12.0, &app.clip_libraries());
+    // Raw start a little past where the end would sit on the grid line at 12.
+    let raw = 12.0 - landed + 0.02;
+    app.move_sample_instance(track, id, track, raw, true);
+    let i = &app.tracks[track].sample_instances[0];
+    let end = i.start_beat + i.length_beats(&app.sample_library, &app.project_map());
+    assert!(
+        (end - 12.0).abs() < 1e-3,
+        "the clip ends at {end}, not on the grid line"
+    );
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn a_sample_clip_nudged_across_a_tempo_change_keeps_its_trim_and_length_in_seconds() {
     let mut app = SlimphonicApp::for_test();
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);

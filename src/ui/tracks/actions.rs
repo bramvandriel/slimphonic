@@ -1007,7 +1007,12 @@ impl SlimphonicApp {
         if plan.members.is_empty() {
             return true;
         }
-        let delta = plan.delta(beat, self.snap_grid(), effective_snap);
+        let delta = plan.delta(
+            beat,
+            self.snap_grid(),
+            effective_snap,
+            &self.clip_libraries(),
+        );
         let move_set = |app: &mut Self| app.move_clip_set(&plan, delta);
         if self.duplicating_instance.take().map(|d| d.copy) == Some((kind, instance_id)) {
             self.within_last_undo_step(move_set);

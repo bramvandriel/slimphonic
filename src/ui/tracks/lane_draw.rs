@@ -601,7 +601,7 @@ fn draw_sample_pass(
         if let Some(lib_clip) = lib_clip.filter(|_| show_content) {
             if let Some(overview) = &lib_clip.overview {
                 if !overview.buckets.is_empty() && lib_clip.natural_length_secs > 0.0 {
-                    // The waveform is drawn linearly from the clip's start, at the tempo there.
+                    // Clip beats are beats at the tempo of the clip's start; the map bends them.
                     let tempo_bpm = map.bpm_at(f64::from(inst.start_beat)) as f32;
                     let content_end_beats = lib_clip
                         .natural_length_beats(
@@ -859,11 +859,12 @@ pub(super) fn draw_clip_waveform(
         let secs = crate::time::seconds_at_beat(f64::from(clip_beat - trim_start), bpm);
         map.beat_at(start_secs + secs) as f32
     };
-    let clip_beat_at = |x: f32| {
+    let local_beat_at = |x: f32| {
         let secs = map.seconds_at(f64::from(view.x_to_beat(lane_rect, x))) - start_secs;
-        let beats = crate::time::beat_at_seconds(secs, bpm) as f32;
-        (trim_start + beats).clamp(content_start_beat, content_end_beat)
+        let beats = f64::from(trim_start) + crate::time::beat_at_seconds(secs, bpm);
+        beats.clamp(f64::from(content_start_beat), f64::from(content_end_beat))
     };
+    let clip_beat_at = |x: f32| local_beat_at(x) as f32;
     let first_beat = clip_beat_at(vis_left);
     let last_beat = clip_beat_at(vis_right);
     if last_beat <= first_beat {
@@ -888,41 +889,27 @@ pub(super) fn draw_clip_waveform(
         source_secs * buckets_per_second / (columns as f32) < OVERVIEW_BUCKETS_PER_COLUMN;
     // Zoomed in past the overview: the frames the clip plays, exact at any zoom (Bram,
     // 2026-10-30: edits at the 20 ms scale need the real waveform, not 4 ms blocks).
-    // One column at a time: under a tempo change a pixel is not a fixed span of the source.
-    let column_beats = |col: usize| {
-        let x = wave_rect.left() + col as f32;
-        (clip_beat_at(x), clip_beat_at(x + 1.0))
-    };
-    let cols: Vec<[f32; 4]> = match frames.filter(|_| overview_too_coarse) {
+    // The columns' edges in clip beats, once, in f64: under a tempo change a pixel is not a
+    // fixed span of the source.
+    let edges: Vec<f64> = (0..=columns)
+        .map(|col| local_beat_at(wave_rect.left() + col as f32))
+        .collect();
+    let scaled = |per_beat: f64| edges.iter().map(|b| b * per_beat).collect::<Vec<f64>>();
+    let cols = match frames.filter(|_| overview_too_coarse) {
         Some(f) => {
-            let frame_at =
-                |beat: f32| f64::from(beat) * f64::from(f.song_secs_per_beat) * f64::from(f.rate);
             let len = (f.buffer.samples.len() / 2).min(f.buffer.frames);
-            let samples = &f.buffer.samples[..len * 2];
-            (0..columns)
-                .flat_map(|col| {
-                    let (a, b) = column_beats(col);
-                    crate::waveform_overview::columns_from_frames(
-                        samples,
-                        frame_at(a),
-                        frame_at(b),
-                        1,
-                    )
-                })
-                .collect()
+            // not song time: seconds a beat already is, times the buffer's rate
+            let frame_scale = f64::from(f.song_secs_per_beat) * f64::from(f.rate);
+            crate::waveform_overview::columns_from_frames(
+                &f.buffer.samples[..len * 2],
+                &scaled(frame_scale),
+            )
         }
-        None => (0..columns)
-            .flat_map(|col| {
-                let (a, b) = column_beats(col);
-                crate::waveform_overview::columns_for(
-                    buckets,
-                    buckets_per_second,
-                    a * source_secs_per_beat,
-                    b * source_secs_per_beat,
-                    1,
-                )
-            })
-            .collect(),
+        None => crate::waveform_overview::columns_for(
+            buckets,
+            buckets_per_second,
+            &scaled(f64::from(source_secs_per_beat)),
+        ),
     };
     paint_waveform_columns(
         painter,

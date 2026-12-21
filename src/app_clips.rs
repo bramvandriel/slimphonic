@@ -77,16 +77,6 @@ impl ClipColor for MidiClip {
 }
 
 /// `clip`'s colour and whether the user picked it, if its kind has one.
-/// The one place a placement's start changes by a move: a sample clip's trim and pinned length
-/// are seconds at the tempo of its start, so they follow the new start's tempo.
-fn move_start(p: &mut Placement, kind: ClipKind, start: f32, map: &crate::tempo_map::TempoMap) {
-    if kind == ClipKind::Sample {
-        p.move_start_on_map(start, map);
-    } else {
-        p.start_beat = start;
-    }
-}
-
 fn own_color_of<C: ClipColor>(list: &[C], id: u64) -> Option<(Color32, bool)> {
     if !C::HAS_OWN_COLOR {
         return None;
@@ -271,11 +261,13 @@ pub(crate) type SelectedMember = (LaneOwner, SelectedClipInstance, Placement);
 
 /// A drag of one placement out of a selection of several: the whole set
 /// moves in time by one delta, each on its own track (or the tempo row).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct SetDragPlan {
     pub members: Vec<SelectedMember>,
     dragged_start: f32,
-    /// The dragged clip's length: either of its edges snaps (`snapped_move`).
+    /// The dragged clip, whose length at each landing start decides how its edges snap
+    /// (`snapped_move_by`); `dragged_len` is the tempo row clip's, which has no copy.
+    dragged: Option<ClipInstanceCopy>,
     dragged_len: f32,
     grab_offset_beats: f32,
 }
@@ -290,13 +282,15 @@ impl SetDragPlan {
         cursor_beat: f32,
         grid: crate::span_edit::SnapGrid,
         snap: bool,
+        libs: &ClipLibraries,
     ) -> f32 {
-        let new_start = crate::clip_placement::snapped_move(
-            cursor_beat - self.grab_offset_beats,
-            self.dragged_len,
-            grid,
-            snap,
-        );
+        let len_at = |start| {
+            self.dragged
+                .as_ref()
+                .map_or(self.dragged_len, |c| c.drawn_length_at(start, libs))
+        };
+        let raw = cursor_beat - self.grab_offset_beats;
+        let new_start = crate::clip_placement::snapped_move_by(raw, len_at, grid, snap);
         self.delta_to_start(new_start)
     }
 
@@ -431,14 +425,17 @@ impl ClipInstanceCopy {
         self.as_placed().placement().start_beat
     }
 
-    /// Puts the copy's placement at `start` (a sample clip keeps its seconds, `move_start`).
+    /// Puts the copy's placement at `start` (`PlacedClip::set_start`).
     pub(crate) fn set_start(&mut self, start: f32, map: &crate::tempo_map::TempoMap) {
-        let kind = match self {
-            Self::Midi(_) => ClipKind::Midi,
-            Self::Sample(_) => ClipKind::Sample,
-            Self::Automation(_) => ClipKind::Automation,
-        };
-        move_start(self.as_placed_mut().placement_mut(), kind, start, map);
+        self.as_placed_mut().set_start(start, map);
+    }
+
+    /// The length the lane draws once the clip starts at `start`: a sample clip's length in
+    /// beats changes with the tempo there.
+    pub(crate) fn drawn_length_at(&self, start: f32, libs: &ClipLibraries) -> f32 {
+        let mut moved = self.clone();
+        moved.set_start(start, &libs.map);
+        moved.drawn_length(libs)
     }
 
     /// The length the lane draws, in map beats.
@@ -1498,6 +1495,7 @@ impl SlimphonicApp {
         Some(SetDragPlan {
             members,
             dragged_start,
+            dragged: self.instance_copy(&owner, dragged.kind, dragged.instance_id),
             dragged_len,
             grab_offset_beats,
         })
@@ -1511,11 +1509,9 @@ impl SlimphonicApp {
 
     /// Puts every member of `plan` at its planned start plus `delta` (never before beat 0).
     pub(crate) fn shift_set(&mut self, plan: &SetDragPlan, delta: f32) {
-        let map = self.project_map();
         for (owner, sel, placement) in &plan.members {
-            self.with_placement_mut(owner, sel.kind, sel.instance_id, |p| {
-                move_start(p, sel.kind, (placement.start_beat + delta).max(0.0), &map)
-            });
+            let start = (placement.start_beat + delta).max(0.0);
+            self.set_clip_start(owner, sel.kind, sel.instance_id, start);
             // Not on open layer rows: a move there keeps what is heard (rule 14).
             if let (ClipKind::Sample, LaneOwner::Track(idx)) = (sel.kind, owner) {
                 if self.tracks[*idx].view.layers_unfolded() {
@@ -1700,6 +1696,27 @@ impl SlimphonicApp {
         ClipTrimPlan { members }
     }
 
+    /// Puts a placed clip at `start` (`PlacedClip::set_start`: a sample clip keeps what it plays).
+    pub(crate) fn set_clip_start(
+        &mut self,
+        owner: &LaneOwner,
+        kind: ClipKind,
+        id: u64,
+        start: f32,
+    ) {
+        if kind == ClipKind::Sample {
+            let map = self.project_map();
+            let found = self
+                .sample_instances_mut(owner)
+                .and_then(|l| l.iter_mut().find(|c| c.id == id));
+            if let Some(inst) = found {
+                inst.set_start(start, &map);
+            }
+        } else {
+            self.with_placement_mut(owner, kind, id, |p| p.start_beat = start);
+        }
+    }
+
     pub(crate) fn with_placement_mut(
         &mut self,
         owner: &LaneOwner,
@@ -1846,12 +1863,9 @@ impl SlimphonicApp {
         if moves.is_empty() {
             return false;
         }
-        let map = self.project_map();
         self.as_one_undo_step(|app| {
             for (owner, sel, snapped) in moves {
-                app.with_placement_mut(&owner, sel.kind, sel.instance_id, |p| {
-                    move_start(p, sel.kind, snapped, &map)
-                });
+                app.set_clip_start(&owner, sel.kind, sel.instance_id, snapped);
             }
         });
         true
@@ -1865,12 +1879,10 @@ impl SlimphonicApp {
         if members.is_empty() || members.iter().any(|(_, _, p)| p.start_beat + delta < -1e-4) {
             return false;
         }
-        let map = self.project_map();
         self.as_one_undo_step(|app| {
-            for (owner, sel, _) in members {
-                app.with_placement_mut(&owner, sel.kind, sel.instance_id, |p| {
-                    move_start(p, sel.kind, (p.start_beat + delta).max(0.0), &map)
-                });
+            for (owner, sel, placement) in members {
+                let start = (placement.start_beat + delta).max(0.0);
+                app.set_clip_start(&owner, sel.kind, sel.instance_id, start);
             }
         });
         true
@@ -1984,26 +1996,34 @@ impl SlimphonicApp {
             return;
         }
         self.push_app_undo();
-        let len = match source {
-            LaneOwner::Track(idx) => self
-                .tracks
-                .get(*idx)
-                .and_then(|track| self.clip_libraries().span(track, kind, instance_id))
-                .map(|(_, len)| len),
-            LaneOwner::MidiLane { .. } | LaneOwner::TempoRow => self
-                .automation_instances_of(source)
-                .and_then(|l| l.iter().find(|c| c.id == instance_id))
-                .map(|inst| inst.effective_length(&self.automation_library)),
-        }
-        .unwrap_or(0.0);
-        let new_start_beat =
-            crate::clip_placement::snapped_move(new_start_beat, len, self.snap_grid(), snap);
+        let new_start_beat = {
+            let libs = self.clip_libraries();
+            let copy = match source {
+                LaneOwner::Track(idx) => self
+                    .tracks
+                    .get(*idx)
+                    .and_then(|track| track.clip_instance_copy(kind, instance_id)),
+                _ => None,
+            };
+            let fixed = match source {
+                LaneOwner::MidiLane { .. } | LaneOwner::TempoRow => self
+                    .automation_instances_of(source)
+                    .and_then(|l| l.iter().find(|c| c.id == instance_id))
+                    .map_or(0.0, |inst| inst.effective_length(&self.automation_library)),
+                LaneOwner::Track(_) => 0.0,
+            };
+            let len_at = |start| {
+                copy.as_ref()
+                    .map_or(fixed, |c| c.drawn_length_at(start, &libs))
+            };
+            crate::clip_placement::snapped_move_by(new_start_beat, len_at, self.snap_grid(), snap)
+        };
         let map = self.project_map();
         if source == target {
             if let Some(inst) =
                 list(self, source).and_then(|l| l.iter_mut().find(|c| c.id() == instance_id))
             {
-                move_start(inst.placement_mut(), kind, new_start_beat, &map);
+                inst.set_start(new_start_beat, &map);
             }
             return;
         }
@@ -2015,7 +2035,7 @@ impl SlimphonicApp {
         let Some(mut inst) = list(self, source).map(|l| l.remove(pos)) else {
             return;
         };
-        move_start(inst.placement_mut(), kind, new_start_beat, &map);
+        inst.set_start(new_start_beat, &map);
         if let Some(l) = list(self, target) {
             l.push(inst);
         } else if let Some(l) = list(self, source) {

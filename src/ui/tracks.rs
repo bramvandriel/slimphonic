@@ -558,7 +558,7 @@ impl SlimphonicApp {
                     let cursor_beat = pointer_pos
                         .map(|p| view.x_to_beat(lane_axis, p.x))
                         .unwrap_or(0.0);
-                    (plan, plan.delta(cursor_beat, snap_grid, effective_snap))
+                    (plan, plan.delta(cursor_beat, snap_grid, effective_snap, &libs))
                 }),
                 mix_rate: self
                     .audio

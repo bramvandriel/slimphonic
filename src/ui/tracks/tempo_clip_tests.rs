@@ -227,14 +227,30 @@ fn moving_a_clip_across_a_change_keeps_its_seconds_and_what_it_plays() {
             ("out of a change", 10.0, 40.0),
             ("same tempo", 4.0, 8.0),
         ] {
-            let before = clip(from, Some(6.0));
-            let mut copy = ClipInstanceCopy::Sample(before.clone());
-            copy.set_start(to, &map);
-            let ClipInstanceCopy::Sample(after) = copy else {
-                unreachable!()
+            let moved = |before: &SampleClipInstance| {
+                let mut copy = ClipInstanceCopy::Sample(before.clone());
+                copy.set_start(to, &map);
+                let ClipInstanceCopy::Sample(after) = copy else {
+                    unreachable!()
+                };
+                after
             };
-            let (a, b) = (secs(&before, &map), secs(&after, &map));
             let case = format!("{map_name}, {name}");
+            // Stretched to the song tempo, a clip is fixed in beats.
+            let mut stretched = clip(from, Some(6.0));
+            stretched.stretch = crate::clip_mix::ClipStretch::ToTempo;
+            let after = moved(&stretched);
+            assert_eq!(
+                (
+                    after.placement.trim_start,
+                    after.placement.effective_length(0.0)
+                ),
+                (2.0, 6.0),
+                "{case}: a ToTempo clip keeps its beats"
+            );
+            let before = clip(from, Some(6.0));
+            let after = moved(&before);
+            let (a, b) = (secs(&before, &map), secs(&after, &map));
             assert!(
                 (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
                 "{case}: {a:?} -> {b:?}"
