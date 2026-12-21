@@ -49,13 +49,6 @@ pub(crate) fn sound_of(value: f64) -> usize {
     value.round().clamp(SOUND_GRAND, SOUND_HARPSICHORD) as usize
 }
 
-/// The keys `lowest..=highest` as `com.slimphonic.key-range`'s two words (none when
-/// `lowest > highest`).
-pub(crate) fn key_mask(lowest: u8, highest: u8) -> [u64; 2] {
-    let keys = (lowest..=highest.min(127)).fold(0u128, |mask, key| mask | 1 << key);
-    [keys as u64, (keys >> 64) as u64]
-}
-
 /// The Polyphony range: the engine's cap is built from it at `activate`.
 pub(crate) const MIN_POLYPHONY: f64 = 16.0;
 pub(crate) const MAX_POLYPHONY: f64 = 128.0;

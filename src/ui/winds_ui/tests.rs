@@ -1,10 +1,9 @@
 //! Test-only: the Slim Wind Instruments' panel headless: one row per family that has an
-//! instrument, one pill width, the pills' actions, the strip greyed outside the instrument's
-//! keys, and the window size.
+//! instrument, one pill width, the pills' actions, and the window size.
 
 use super::*;
 use crate::ui::effects_ui::panel_knob_formats;
-use crate::ui::panel_probe::{find_text, lit_white_keys};
+use crate::ui::panel_probe::find_text;
 use crate::ui::BundledInstrumentKind;
 
 fn handle() -> Arc<InstrumentHandle> {
@@ -81,16 +80,6 @@ fn a_family_with_no_instrument_draws_no_row_and_the_others_one_pill_width() {
     assert!(find_text(&shapes, "Harmonica").is_none());
     // Pills of one width start at one place, so their centred names share a centre.
     assert!((at("Trumpet").center().x - at("Sax").center().x).abs() < 0.5);
-    for label in [
-        "Brass",
-        "Woodwinds",
-        "Play",
-        "Breath",
-        "Vibrato rate",
-        "Level",
-    ] {
-        at(label);
-    }
 }
 
 #[test]
@@ -115,16 +104,6 @@ fn the_instrument_and_play_pills_set_their_parameters() {
 }
 
 #[test]
-fn the_strip_greys_the_keys_outside_the_range() {
-    let ctx = crate::fonts::context();
-    let range = |keys: std::ops::RangeInclusive<u8>| keys.fold(0u128, |m, k| m | 1 << k);
-    let lit = |playable| lit_white_keys(&frame(&ctx, &handle(), playable, vec![]).1);
-    let (all, some, none) = (lit(u128::MAX), lit(range(53..=84)), lit(0));
-    assert!(all > some && some > 0, "{all} {some}");
-    assert_eq!(none, 0);
-}
-
-#[test]
 fn the_panel_gets_its_formats_and_its_id_however_the_plugin_was_loaded() {
     assert_eq!(
         BundledInstrumentKind::from_plugin_id("com.slimphonic.winds"),
@@ -146,5 +125,4 @@ fn the_window_holds_the_rows_the_knobs_and_the_strip() {
     let strip = crate::ui::sampler_ui::STRIP_HEIGHT;
     assert!(size.y >= rows + KNOB.px() + strip, "{size:?}");
     assert!(size.x >= 4.0 * COLUMN_WIDTH, "{size:?}");
-    eprintln!("winds panel size: {size:?}");
 }

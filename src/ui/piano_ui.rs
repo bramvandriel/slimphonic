@@ -1,6 +1,6 @@
 //! The Slim Piano's editor panel: a Grand | Upright | Electric | Harpsichord selector, the credits behind an (i) mark, a
 //! row of six knobs and, only while the sound is Electric, a second row of three, each under a
-//! column of the first, then the key strip (the keys the sound does not play greyed). The
+//! column of the first, then the key strip (every key lit: the engine sounds them all). The
 //! window is one size for all four sounds. A failed set load replaces the knobs with
 //! one line. Its params (`plugins/slimphonic_piano/src/params.rs`'s `PARAM_SPECS`) are looked
 //! up by name.
@@ -190,8 +190,6 @@ pub(crate) struct PianoView {
     pub(crate) second_row: Vec<KnobView>,
     /// The plugin's error when it could not load its sets: shown in place of the knobs.
     pub(crate) failure: Option<String>,
-    /// The keys the sound plays (`com.slimphonic.key-range`), for the key strip's greying.
-    pub(crate) playable: u128,
 }
 
 /// What a frame of the panel returns: the selector's actions and the strip key the mouse holds.
@@ -235,7 +233,6 @@ pub(crate) fn piano_view(
         knobs: row(&MAIN_KNOBS),
         second_row: row(electric),
         failure,
-        playable: u128::MAX,
     }
 }
 
@@ -289,7 +286,8 @@ pub(crate) fn draw_view(
             }
         }
     }
-    let held_key = playable_strip(ui, egui::Id::new((salt, "keys")), row_width, view.playable);
+    // The engine sounds every key of every Sound (the nearest root, re-pitched): none is greyed.
+    let held_key = playable_strip(ui, egui::Id::new((salt, "keys")), row_width, u128::MAX);
     PianoOut { actions, held_key }
 }
 
@@ -330,19 +328,9 @@ fn draw_knob_row(
 
 /// Draws the panel for `handle` and applies the selector's actions; the strip key the mouse
 /// holds. The window is `measure_panel_size`, the same for all four sounds.
-pub(crate) fn draw_panel(
-    ui: &mut egui::Ui,
-    handle: &Arc<InstrumentHandle>,
-    track: &crate::audio::TrackHandle,
-) -> Option<u8> {
+pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) -> Option<u8> {
     let failure = plugin_log::last_error_of(&handle.display_name);
-    let playable = track
-        .with_native_gui_mut(|gui| gui.playable_keys())
-        .unwrap_or(u128::MAX);
-    let view = PianoView {
-        playable,
-        ..piano_view(&handle.controls, failure)
-    };
+    let view = piano_view(&handle.controls, failure);
     let salt = Arc::as_ptr(handle) as usize;
     let out = draw_view(ui, &view, &handle.controls, salt);
     for action in out.actions {

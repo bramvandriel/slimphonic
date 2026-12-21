@@ -384,27 +384,6 @@ fn the_window_size_is_one_for_all_four_sounds_and_holds_two_rows_of_large_knobs(
     assert!((400.0..=700.0).contains(&size.x), "{size:?}");
 }
 
-/// The strip lights only the keys the sound plays (the Harpsichord's F1 to F6).
-#[test]
-fn the_strip_greys_the_keys_outside_the_sounds_range() {
-    let ctx = crate::fonts::context();
-    let controls = probe_controls(Sound::Harpsichord);
-    let lit = |playable: u128| {
-        let view = PianoView {
-            playable,
-            ..piano_view(&controls, None)
-        };
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| draw_view(ui, &view, &controls, 1));
-        });
-        super::super::panel_probe::lit_white_keys(&out.shapes)
-    };
-    let harpsichord = (29..=89).fold(0u128, |mask, key| mask | 1 << key);
-    let (all, some, none) = (lit(u128::MAX), lit(harpsichord), lit(0));
-    assert!(all > some && some > 0, "{all} {some}");
-    assert_eq!(none, 0);
-}
-
 #[test]
 fn the_piano_panel_has_no_preset_bar() {
     assert!(!BundledInstrumentKind::Piano.has_preset_bar());

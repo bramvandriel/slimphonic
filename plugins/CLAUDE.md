@@ -142,9 +142,8 @@ Known limits, for a maintainer not to rediscover:
   ("Sound files missing: <path>", which the Status bar shows and the panel keeps as its failure
   line, and which replaces the knobs) and only that sound plays silence, the others play on;
   the plugin's INFO "Sounds loaded", logged when all four sets are in, ends the failure line.
-- **Key range**: `com.slimphonic.key-range` answers the chosen Sound's lowest to highest root (`key_ranges`,
-  filled in `init`, read as atomics on the main thread; none for a set that failed), so the panel's strip and the
-  Generic tab's keyboard grey the rest, as the winds' do.
+- **No key range**: the engine plays every key 0..=127 of every Sound (the nearest root, re-pitched,
+  `piano_core::keymap::plan`), so the piano does not offer `com.slimphonic.key-range` and no key is greyed.
 - **Four engines, so a Sound switch cuts nothing.** `activate` builds one `Engine` per set
   (`engines[sound_of(Sound)]`: Grand 0, Upright 1, Electric 2, Harpsichord 3); a note-on goes to the current
   Sound's engine, every other event (note-off, choke, pedals, every parameter) to all four, and

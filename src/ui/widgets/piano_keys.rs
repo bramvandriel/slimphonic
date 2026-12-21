@@ -772,4 +772,23 @@ mod tests {
         }
         assert_eq!(seen, [Some(60), None]);
     }
+
+    /// The panels' and the Generic tab's strip lights only the keys the plugin sounds.
+    #[test]
+    fn the_playable_strip_greys_the_keys_outside_the_mask() {
+        let ctx = crate::fonts::context();
+        let range = |keys: RangeInclusive<u8>| keys.fold(0u128, |mask, key| mask | 1 << key);
+        let mut lit = Vec::new();
+        for playable in [u128::MAX, range(53..=84), range(29..=89), 0] {
+            let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    playable_strip(ui, egui::Id::new("strip"), W, playable);
+                });
+            });
+            lit.push(crate::ui::panel_probe::lit_white_keys(&out.shapes));
+        }
+        // The narrower range lights fewer keys, the wider range more, an empty mask none.
+        assert!(lit[0] > lit[2] && lit[2] > lit[1] && lit[1] > 0, "{lit:?}");
+        assert_eq!(lit[3], 0);
+    }
 }

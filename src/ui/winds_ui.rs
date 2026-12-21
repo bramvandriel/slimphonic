@@ -78,7 +78,7 @@ const INSTRUMENTS: [Instrument; 2] = [
 
 /// Every instrument pill's name, planned ones too: the pills share the widest, so the rows
 /// line up as columns and stay as they are when an instrument arrives.
-const PILL_NAMES: [&str; 12] = [
+const PILL_NAMES: [&str; 10] = [
     "Trumpet",
     "Horn",
     "Trombone",
@@ -88,9 +88,7 @@ const PILL_NAMES: [&str; 12] = [
     "Oboe",
     "Bassoon",
     "Sax",
-    "Harmonica C",
-    "Harmonica F",
-    "Chromatic",
+    "Harmonica",
 ];
 
 /// The Play parameter's steps, in the plugin's order.

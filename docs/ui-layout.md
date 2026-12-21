@@ -1227,8 +1227,8 @@ When the plugin could not load its sets, its newest ERROR in `clap.log`
 loaded", clears it, so a second, healthy Piano clears the line of one that failed) replaces the knob row
 with one line; the selector stays. The window is fixed and the same for all four sounds: its content
 size (two knob rows and the key strip; the four pills and the mark fit the six columns, also at 150 %) is measured once per display scale (`measure_panel_size`), so switching
-Sound never resizes it. At the foot sits the key strip as wide as the knob row (`widgets::playable_strip`, the Generic tab's): only the keys the Sound
-plays are lit (the plugin's `com.slimphonic.key-range`: each set's lowest to highest root), a click plays a key.
+Sound never resizes it. At the foot sits the key strip as wide as the knob row (`widgets::playable_strip`, the Generic tab's), every key lit
+(the engine sounds all of them, so the plugin offers no `com.slimphonic.key-range`); a click plays a key.
 
 ## The Winds' panel
 
