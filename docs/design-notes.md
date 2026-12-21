@@ -4414,3 +4414,7 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   draw: no `changed`). The standard `clap.note-name` was rejected: a non-empty list hides the piano
   roll's Scale tab, forces its Piano view and turns ghost notes off, so it would have changed the
   roll for a plugin that only wants a greyed strip. A plugin without the extension plays every key.
+- **Kind menu removed (2026-12-21):** the Browser's Kind submenu and the user's kind override
+  (`plugin_kinds` in `settings.json`) are gone: the catalogue's few MIDI effects are curated and a
+  test checks every id in each format (Bram: "we need to make sure that we do not make errors
+  ourselves"); `kind_of` is the curated kind, else the scan's.

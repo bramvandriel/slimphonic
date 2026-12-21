@@ -231,9 +231,9 @@ manifest's `PluginKind` and the sandbox link's are other enums). The scan gives
 `ScannedPlugin::kind`: CLAP `note-effect` wins over `instrument`; a VST3 is an instrument by
 its sub-categories, else an effect (it has no MIDI effect class); LADSPA is always an effect.
 Everything that lists, drags, drops, picks or replaces a plugin asks
-`PluginPrefs::kind_of` instead: the user's choice (the Browser row's Kind menu, saved as
-`plugin_kinds` in `settings.json`), then the catalogue's curated kind (a `midi-effect` entry's
-ids, `curated_kinds`), then the scan's. A MIDI effect is never accepted as an instrument or an
+`PluginPrefs::kind_of` instead: the catalogue's curated kind (a `midi-effect` entry's ids in
+each format, `curated_kinds`; a test checks every entry), then the scan's. The user cannot
+change it (Bram, 2026-12-21). A MIDI effect is never accepted as an instrument or an
 audio effect, nor the other way round.
 
 ### Notes out of an effect (MIDI effects)

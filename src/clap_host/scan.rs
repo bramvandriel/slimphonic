@@ -526,6 +526,11 @@ mod tests {
             with_features(&["instrument"]).kind(),
             HostedKind::Instrument
         );
+        assert_eq!(
+            with_features(&["instrument", "audio-effect"]).kind(),
+            HostedKind::Instrument,
+            "a plugin listing both is filed as an instrument"
+        );
         assert_eq!(with_features(&["audio-effect"]).kind(), HostedKind::Effect);
         assert_eq!(with_features(&[]).kind(), HostedKind::Effect);
     }

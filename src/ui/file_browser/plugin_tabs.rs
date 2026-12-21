@@ -158,12 +158,6 @@ impl SlimphonicApp {
                     .error(format!("Could not save the effect category: {e}"));
             }
         }
-        if let Some((key, kind)) = row_actions.kind.take() {
-            if let Err(e) = self.web_catalog.prefs.set_kind(&key, kind) {
-                self.status
-                    .error(format!("Could not save the plugin kind: {e}"));
-            }
-        }
         if let Some(catalog_id) = row_actions.uninstall.take() {
             self.web_uninstall(&catalog_id);
         }

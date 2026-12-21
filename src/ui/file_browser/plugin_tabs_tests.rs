@@ -364,7 +364,7 @@ fn a_midi_row_has_no_category_menu_and_a_search_finds_it() {
         app.left_tab = LeftTab::Effects;
         let menu = open_menu(&mut app, &ctx, "Arp Thing");
         assert!(
-            lists(&menu, "Kind") && !lists(&menu, "Category"),
+            lists(&menu, "Hide") && !lists(&menu, "Category"),
             "{menu:?}"
         );
         let mut app = app_with_a_midi_effect();
@@ -529,82 +529,6 @@ fn the_committed_arpeggiatore_is_listed_under_native_midi_only() {
         assert!(
             track.effects.snapshot().is_empty(),
             "not on the audio chain"
-        );
-    });
-}
-
-/// Picks `label` in the row `name`'s Kind submenu.
-fn pick_kind(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str, label: &str) {
-    let menu = open_menu(app, ctx, name);
-    assert!(lists(&menu, "Kind"), "{name}'s menu: {menu:?}");
-    click_text(app, ctx, "Kind");
-    click_text(app, ctx, label);
-}
-
-#[test]
-fn an_instrument_overridden_to_midi_effect_leaves_the_instruments_tab_for_the_midi_group() {
-    with_temp_config_home(|| {
-        let ctx = crate::fonts::context();
-        let mut app = app();
-        app.left_tab = LeftTab::Instruments;
-        assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Plain Synth"));
-        pick_kind(&mut app, &ctx, "Plain Synth", "MIDI effect");
-        let texts = frame(&mut app, &ctx, Vec::new());
-        assert!(!lists(&texts, "Plain Synth"), "{texts:?}");
-        assert_eq!(
-            crate::settings::load_plugin_prefs().kinds,
-            [("clap:org.a.plain".to_string(), "midi-effect".to_string())].into()
-        );
-
-        app.left_tab = LeftTab::Effects;
-        let texts = frame(&mut app, &ctx, Vec::new());
-        let group = y_of(&texts, "MIDI");
-        let plain = y_of(&texts, "Plain Synth");
-        assert!(
-            group < plain && plain < y_of(&texts, "Plain Fx"),
-            "{texts:?}"
-        );
-
-        pick_kind(&mut app, &ctx, "Plain Synth", "Use default (Instrument)");
-        assert!(!lists(&frame(&mut app, &ctx, Vec::new()), "Plain Synth"));
-        app.left_tab = LeftTab::Instruments;
-        assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Plain Synth"));
-        assert!(crate::settings::load_plugin_prefs().kinds.is_empty());
-    });
-}
-
-#[test]
-fn the_kind_menu_is_offered_on_third_party_rows_not_native_ones() {
-    with_temp_config_home(|| {
-        let ctx = crate::fonts::context();
-        let mut app = app();
-        app.left_tab = LeftTab::Instruments;
-        let native = open_menu(&mut app, &ctx, "Test Synth");
-        assert!(
-            lists(&native, "Hide") && !lists(&native, "Kind"),
-            "{native:?}"
-        );
-        frame(
-            &mut app,
-            &ctx,
-            vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        app.left_tab = LeftTab::Effects;
-        pick_kind(&mut app, &ctx, "Plain Fx", "Instrument");
-        let fx = app
-            .available_plugins
-            .iter()
-            .find(|p| p.name() == "Plain Fx")
-            .unwrap();
-        assert_eq!(
-            app.web_catalog.prefs.kind_override(fx),
-            Some(crate::HostedKind::Instrument)
         );
     });
 }

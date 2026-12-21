@@ -41,8 +41,6 @@ pub(super) struct PluginRowActions {
     pub(super) category: Option<(PluginKey, Option<PluginCategory>)>,
     /// The same for an effect's Effects-tab group.
     pub(super) effect_group: Option<(PluginKey, Option<EffectGroup>)>,
-    /// List the plugin with this key as a kind, or (`None`) back as its default.
-    pub(super) kind: Option<(PluginKey, Option<HostedKind>)>,
 }
 
 /// A bundled "Slim <Name>" plugin: the "Native" section, flat and curated, so its rows have
@@ -98,7 +96,7 @@ pub(super) fn plugin_row_hover(
 
 /// One selectable plugin row, shared by the Browser's tabs and the effects pane's Add menu.
 /// With an `env` (the Browser) it is draggable, shows the displayed name ("Reverb") and has the
-/// right-click menu: Hide/Unhide, a Kind submenu for a non-bundled plugin, a Category submenu for
+/// right-click menu: Hide/Unhide, a Category submenu for
 /// a non-bundled instrument, plus Uninstall for a plugin the web catalogue installed. Without
 /// one (the Add menu) it is a plain clickable row with the plugin's full name ("Slim Reverb"),
 /// nothing to drag and no management menu. The caller classifies the click.
@@ -148,7 +146,6 @@ pub(super) fn plugin_row_ui(
             ui.close();
         }
         if !is_native(plugin) {
-            kind_menu(ui, plugin, env);
             let prefs = &env.catalog.prefs;
             match kind {
                 HostedKind::Instrument => category_menu(
@@ -324,52 +321,6 @@ fn category_menu<T: FileUnder>(
             }
         }
     });
-}
-
-/// The Kind submenu: Instrument, Audio effect, MIDI effect with the current one checked, and
-/// "Use default (<label>)" while the user's own choice is set, for a plugin the scan files
-/// under the wrong kind. Recorded, applied after the rows.
-fn kind_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowEnv<'_>) {
-    let prefs = &env.catalog.prefs;
-    let current = prefs.kind_of(plugin);
-    let chosen = prefs.kind_override(plugin);
-    let default = prefs.default_kind_of(plugin);
-    crate::ui::widgets::submenu(ui, "Kind", |ui| {
-        for kind in KIND_CHOICES {
-            // not a pill: Kind submenu entry
-            if ui.radio(kind == current, kind_menu_label(kind)).clicked() {
-                env.actions.kind = Some((plugin.key(), Some(kind)));
-                ui.close();
-            }
-        }
-        if chosen.is_some() {
-            ui.separator();
-            // not a pill: Kind submenu entry
-            if ui
-                .button(format!("Use default ({})", kind_menu_label(default)))
-                .clicked()
-            {
-                env.actions.kind = Some((plugin.key(), None));
-                ui.close();
-            }
-        }
-    });
-}
-
-/// The Kind submenu's entries, in order.
-const KIND_CHOICES: [HostedKind; 3] = [
-    HostedKind::Instrument,
-    HostedKind::Effect,
-    HostedKind::MidiEffect,
-];
-
-/// A kind as the Kind submenu names it.
-fn kind_menu_label(kind: HostedKind) -> &'static str {
-    match kind {
-        HostedKind::Instrument => "Instrument",
-        HostedKind::Effect => "Audio effect",
-        HostedKind::MidiEffect => "MIDI effect",
-    }
 }
 
 /// `filter_and_rank` for plugins: listed and ranked by the displayed name ("Sampler"), found

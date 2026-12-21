@@ -162,10 +162,7 @@ conversation, not ad hoc descriptions like "the left panel":
   "⚠ <file name>", never selectable, draggable or in the keyboard order, the format and
   the reason on hover (`draw_unloadable_rows`; a quarantined library too, a web install beside its
   status, with the start-up re-check's reason when it stayed out).
-  Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), a Kind
-  submenu on a non-bundled plugin (Instrument, Audio effect, MIDI effect, the current one
-  checked, and "Use default (<label>)" while the user's own choice is set: for a plugin the
-  scan files under the wrong kind, as a VST3 MIDI effect), a Category
+  Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), a Category
   submenu on a non-bundled instrument or audio effect (every category or effect group, the current one checked, and "Use
   default (<label>)" while the user's own choice is set; a deferred `PluginRowActions`
   action like Hide), plus Uninstall when Slimphonic installed it (`WebCatalog::record_for_path`); the Manual/Website/Support

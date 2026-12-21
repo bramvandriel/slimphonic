@@ -151,43 +151,6 @@ fn a_dragged_instrument_lights_only_an_instrument_row_and_a_group() {
     }
 }
 
-/// The row asks the user's kind, not the scan's: an instrument filed as an Effect lights
-/// every row an effect does, filed as a MIDI effect only an Instrument row.
-#[test]
-fn a_plugin_overridden_to_effect_lights_a_track_row_and_to_midi_effect_an_instrument_row() {
-    crate::settings::with_temp_config_home(|| {
-        let mut prefs = crate::plugin_prefs::PluginPrefs::default();
-        let synth = clap_plugin(&["instrument"]);
-        let DragPayload::Plugin(plugin) = &synth else {
-            unreachable!()
-        };
-        let target = |prefs: &crate::plugin_prefs::PluginPrefs, kind| {
-            let resolved = dragged_plugin_kind(prefs, Some(&synth));
-            row_drop_target(kind, false, &synth, resolved, false)
-        };
-        assert_eq!(target(&prefs, TrackKind::Bus), None, "an instrument");
-
-        prefs
-            .set_kind(&plugin.key(), Some(crate::HostedKind::Effect))
-            .unwrap();
-        for kind in [TrackKind::Bus, TrackKind::Instrument, TrackKind::Sample] {
-            assert_eq!(
-                target(&prefs, kind),
-                Some(RowDropTarget::WholeRow),
-                "{kind:?}"
-            );
-        }
-
-        prefs
-            .set_kind(&plugin.key(), Some(crate::HostedKind::MidiEffect))
-            .unwrap();
-        for kind in EVERY_KIND.into_iter().chain([TrackKind::Group]) {
-            let expected = (kind == TrackKind::Instrument).then_some(RowDropTarget::WholeRow);
-            assert_eq!(target(&prefs, kind), expected, "{kind:?}");
-        }
-    });
-}
-
 #[test]
 fn the_instrument_picker_lists_only_the_instrument_plugins() {
     let plugin = |name: &str, feature: &str| {
