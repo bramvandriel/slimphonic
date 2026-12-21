@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-26",
+  "generated_at": "2026-12-21",
   "min_app_version": "0.7.2",
   "plugins": [
     {
@@ -4555,6 +4555,94 @@
           "link_label": null
         }
       }
+    },
+    {
+      "catalog_id": "unracked",
+      "name": "Unracked",
+      "vendor": "Little Fish Audio",
+      "kind": "both",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "url": "https://github.com/stevelittlefish/unracked-vst/blob/v1.0.3/LICENSE",
+        "kind": "open-source"
+      },
+      "description": "Seven plugins from Little Fish Audio built on Mutable Instruments' Eurorack code: two granular effects (after Clouds and Beads), two multi-model synths (after Braids and Plaits), a physical modelling synth (after Elements) and a resonator (after Rings) as effect and instrument.",
+      "image": null,
+      "homepage": "https://www.littlefishaudio.co.uk/unracked",
+      "source": "https://github.com/stevelittlefish/unracked-vst",
+      "github": {
+        "owner": "stevelittlefish",
+        "repo": "unracked-vst",
+        "snapshot": {
+          "stars": 10,
+          "pushed_at": "2026-12-10T23:50:13Z",
+          "latest_release": "v1.0.3",
+          "at": "2026-12-21"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "New project (first release December 2026).",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "audio.littlefish.granular1",
+            "audio.littlefish.granular2",
+            "audio.littlefish.macro1",
+            "audio.littlefish.macro2",
+            "audio.littlefish.physical",
+            "audio.littlefish.resonator",
+            "audio.littlefish.resonator-instrument"
+          ],
+          "features": [
+            "instrument",
+            "audio-effect",
+            "synthesizer",
+            "granular",
+            "delay",
+            "filter",
+            "stereo"
+          ],
+          "paths": [
+            "Unracked-*/CLAP/*.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "2046504473616c63316172476873464c",
+            "2046504473616c63326172476873464c",
+            "2046504473616c633163614d6873464c",
+            "2046504473616c633263614d6873464c",
+            "2046504473616c63737968506873464c",
+            "2046504473616c636e6f73526873464c",
+            "2046504473616c636e4973526873464c"
+          ],
+          "bundles": [
+            "Unracked-*/VST3/*.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.0.3",
+          "url": "https://github.com/stevelittlefish/unracked-vst/releases/download/v1.0.3/Unracked-1.0.3-Linux-x86_64.tar.gz",
+          "sha256": "7e6b8c8b8d5f7cb39a8786bd410238d3d9c26ca2c4176398dc5f53b7c8c1a395",
+          "size_bytes": 24111003,
+          "archive": "tar.gz",
+          "companions": [],
+          "min_glibc": "2.35",
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
     }
   ],
   "hidden": [
@@ -4701,6 +4789,26 @@
       "key": "clap:OctaSine",
       "name": "OctaSine",
       "category": "fm"
+    },
+    {
+      "key": "clap:audio.littlefish.macro1",
+      "name": "Macro 1",
+      "category": "other"
+    },
+    {
+      "key": "clap:audio.littlefish.macro2",
+      "name": "Macro 2",
+      "category": "other"
+    },
+    {
+      "key": "clap:audio.littlefish.physical",
+      "name": "Physical Synth",
+      "category": "physical"
+    },
+    {
+      "key": "clap:audio.littlefish.resonator-instrument",
+      "name": "Resonator Instrument",
+      "category": "physical"
     },
     {
       "key": "clap:audio.vital.synth",
