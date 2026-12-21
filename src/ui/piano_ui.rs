@@ -280,27 +280,33 @@ pub(crate) fn draw_view(
     if let Some(failure) = &view.failure {
         ui.label(failure);
     } else {
+        let mut row_height = 0.0;
         for row in [&view.knobs, &view.second_row] {
             if !row.is_empty() {
-                draw_knob_row(ui, row, controls, salt);
+                row_height = draw_knob_row(ui, row, controls, salt);
             }
         }
+        // The second row's space stays reserved without it: the strip sits at one place.
+        if view.second_row.is_empty() {
+            ui.add_space(row_height + PANEL_ROW_GAP);
+        }
     }
+    ui.add_space(PANEL_ROW_GAP);
     // The engine sounds every key of every Sound (the nearest root, re-pitched): none is greyed.
     let held_key = playable_strip(ui, egui::Id::new((salt, "keys")), row_width, u128::MAX);
     PianoOut { actions, held_key }
 }
 
 /// One row of knobs, every column `COLUMN_WIDTH` wide so a second row's knobs sit under the
-/// first row's.
+/// first row's; returns the row's height.
 fn draw_knob_row(
     ui: &mut egui::Ui,
     knobs: &[KnobView],
     controls: &[effects::EffectControl],
     salt: usize,
-) {
+) -> f32 {
     let factor = COLUMN_WIDTH / KNOB.px();
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         for shown in knobs {
             // A knob only exists in the view when its control does.
             let Some(spec) = MAIN_KNOBS
@@ -324,6 +330,7 @@ fn draw_knob_row(
             );
         }
     });
+    row.response.rect.height()
 }
 
 /// Draws the panel for `handle` and applies the selector's actions; the strip key the mouse

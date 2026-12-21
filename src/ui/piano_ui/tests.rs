@@ -356,7 +356,7 @@ fn the_window_size_is_one_for_all_four_sounds_and_holds_two_rows_of_large_knobs(
         drawn(Sound::Upright),
         drawn(Sound::Electric),
     );
-    assert!(grand < electric, "the Grand's second row is empty");
+    assert_eq!(grand, electric, "the empty second row keeps its space");
     assert_eq!(grand, upright, "and the Upright's");
     // The four pills and the mark fit the six knob columns, so the header never widens the
     // window: the mark's right edge is the knob row's.
@@ -374,14 +374,38 @@ fn the_window_size_is_one_for_all_four_sounds_and_holds_two_rows_of_large_knobs(
     }
     assert!(electric + super::super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN <= size.y + 0.5);
     assert!(
-        size.y >= grand + KNOB.px(),
-        "two rows of knobs fit: {size:?}"
-    );
-    assert!(
         grand >= super::super::sampler_ui::STRIP_HEIGHT + KNOB.px(),
         "the key strip is in the drawn height"
     );
     assert!((400.0..=700.0).contains(&size.x), "{size:?}");
+}
+
+/// The strip is the panel's last part, so its top is the drawn height less the strip's.
+#[test]
+fn the_key_strip_sits_at_one_place_for_every_sound_below_the_electric_second_row() {
+    let ctx = crate::fonts::context();
+    let strip_top = |sound| {
+        let h = handle(sound);
+        let view = piano_view(&h.controls, None);
+        let mut bottom = 0.0;
+        crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                let rect = ui
+                    .scope(|ui| draw_view(ui, &view, &h.controls, 0))
+                    .response
+                    .rect;
+                bottom = rect.bottom() - super::super::sampler_ui::STRIP_HEIGHT;
+            });
+        });
+        bottom
+    };
+    let (_, texts) = frame(&ctx, &handle(Sound::Electric), None, vec![]);
+    let drive_bottom = label_rect(&texts, "Drive").max.y;
+    let electric = strip_top(Sound::Electric);
+    assert!(drive_bottom < electric, "{drive_bottom} {electric}");
+    for sound in Sound::ALL {
+        assert_eq!(strip_top(sound), electric, "{sound:?}");
+    }
 }
 
 #[test]
