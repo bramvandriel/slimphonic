@@ -3,8 +3,9 @@
 //! grid with the shared zoom/scroll machinery, a fixed `0..100%` grid of
 //! the target knob's travel in place of piano keys (never the target's
 //! own values: the curve is where the knob is turned to, whatever the
-//! knob's taper). Double-click the curve itself to add a point there; drag a point to move it (clamped between its neighbors; the
-//! first/last point only move in value); right-click an interior point
+//! knob's taper). Double-click the curve itself to add a point there, a point to type its
+//! value; drag a point to move it (clamped between its neighbors; the
+//! first point only moves in value); right-click an interior point
 //! to delete it; drag on the curve (not on a point) to bend that
 //! segment's tension. The row UI lives in `ui/tracks.rs` like every
 //! other track kind. The gestures and the curve drawing
@@ -704,11 +705,10 @@ fn edit_curve_points_with(
         // too; `press_origin()` is already `None` there). Only the segment
         // memory is this function's own to clear.
         ui.memory_mut(|m| m.data.remove::<u64>(id.with("grabbed_segment")));
-        // Double-click *on the line itself* adds a point there; a
-        // double-click on an existing point, or anywhere else empty, does
-        // nothing (no ambiguity with adding a point on top of one that's
-        // already there). Both clicks must land on the same point or grid
-        // cell (`curve_click_target`).
+        // Double-click *on the line itself* adds a point there; one on an
+        // existing point opens its value entry (no point is ever added on
+        // top of one); anywhere else empty does nothing. Both clicks must
+        // land on the same point or grid cell (`curve_click_target`).
         let click = response
             .interact_pointer_pos()
             .filter(|_| response.clicked())
@@ -718,12 +718,16 @@ fn edit_curve_points_with(
             });
         if click.is_double() {
             let room = rules.max_points.is_none_or(|max| points.len() < max);
-            if let Some(pos) = response.interact_pointer_pos().filter(|_| room) {
+            if let Some(pos) = response.interact_pointer_pos() {
                 let near_point =
                     point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS).is_some();
+                if near_point {
+                    open_point_menu(ui, id, points, mapping, rules, pos, true);
+                    return None;
+                }
                 let near_line =
                     curve_distance(points, &time_to_x, &value_to_y, pos) <= LINE_HIT_DISTANCE;
-                if near_line && !near_point {
+                if room && near_line {
                     before_edit(points);
                     let time = snap_time((mapping.x_to_time)(pos.x), rules.snap)
                         .clamp(rules.time_range.0, rules.time_range.1);
@@ -739,15 +743,7 @@ fn edit_curve_points_with(
             && !ui.input(|i| crate::controls::current().rmb_deletes(&i.modifiers))
         {
             if let Some(pos) = response.interact_pointer_pos() {
-                if let Some(point_id) =
-                    point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS)
-                {
-                    let interior =
-                        interior_point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS)
-                            .is_some();
-                    let menu = PointMenu::new(pos, point_id, None, interior);
-                    ui.memory_mut(|m| m.data.insert_temp(id.with("point_menu"), menu));
-                }
+                open_point_menu(ui, id, points, mapping, rules, pos, false);
             }
         } else if response.secondary_clicked()
             && ui.input(|i| crate::controls::current().rmb_deletes(&i.modifiers))
@@ -829,6 +825,32 @@ fn edit_curve_points_with(
         return index_of(points, left_id).map(|index| CurveEdit::Bent { index });
     }
     None
+}
+
+/// Opens the point menu on the point under `pos`; `typing` goes straight to the value entry.
+fn open_point_menu(
+    ui: &egui::Ui,
+    id: egui::Id,
+    points: &[AutomationPoint],
+    mapping: &CurveMapping,
+    rules: &CurveEditRules,
+    pos: egui::Pos2,
+    typing: bool,
+) {
+    let (time_to_x, value_to_y) = (mapping.time_to_x, mapping.value_to_y);
+    let Some(point_id) = point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS) else {
+        return;
+    };
+    let interior =
+        interior_point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS).is_some();
+    let mut menu = PointMenu::new(pos, point_id, None, interior);
+    if let Some(point) = typing
+        .then(|| points.iter().find(|p| p.id == point_id))
+        .flatten()
+    {
+        menu.start_typing(rules.value_axis.text(point.value));
+    }
+    ui.memory_mut(|m| m.data.insert_temp(id.with("point_menu"), menu));
 }
 
 /// Draws the point menu while one is open on this curve and applies what it did: `Some`
@@ -1945,17 +1967,14 @@ mod tests {
         assert!(moved, "points after a primary drag: {:?}", clip.points);
     }
 
-    /// Clicks the editor grid at each of `beats` (on a flat line at value
-    /// 50), 0.1 s apart; returns how many points the clip ends with.
-    fn click_line_at(beats: &[f32]) -> usize {
+    /// Clicks `clip`'s editor grid at each of `beats` (at value 50), 0.03 s
+    /// apart; returns the type-in text of the point menu left open, if any.
+    fn click_grid(clip: &mut AutomationLibraryClip, beats: &[f32]) -> Option<String> {
         let (view, rect) = grid();
         let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
         let y_to_value = |y: f32| (rect.bottom() - y) / rect.height() * 100.0;
-        let mut clip = AutomationLibraryClip::new(1, "test", 16.0);
-        clip.points = vec![point(1, 0.0, 50.0), point(2, 16.0, 50.0)];
-        clip.next_point_id = 3;
         let ctx = crate::fonts::context();
-        let mut time = 0.0;
+        let (mut time, mut typing) = (0.0, None);
         for &beat in beats {
             let pos = egui::pos2(view.beat_to_x(rect, beat), value_to_y(50.0));
             for button in [None, Some(true), Some(false)] {
@@ -1980,15 +1999,33 @@ mod tests {
                             ui,
                             rect,
                             &view,
-                            &mut clip,
+                            clip,
                             Some(editor_snap_grid(4)),
                             value_to_y,
                             y_to_value,
                         );
+                        let key = ui.id().with("automation_grid").with("point_menu");
+                        typing = ui
+                            .memory(|m| m.data.get_temp::<PointMenu>(key))
+                            .and_then(|menu| menu.typing);
                     });
                 });
             }
         }
+        typing
+    }
+
+    fn flat_clip(domain: ClipDomain) -> AutomationLibraryClip {
+        let mut clip = AutomationLibraryClip::new(1, "test", 16.0);
+        clip.domain = domain;
+        clip.points = vec![point(1, 0.0, 50.0), point(2, 16.0, 50.0)];
+        clip.next_point_id = 3;
+        clip
+    }
+
+    fn click_line_at(beats: &[f32]) -> usize {
+        let mut clip = flat_clip(ClipDomain::Knob);
+        click_grid(&mut clip, beats);
         clip.points.len()
     }
 
@@ -2002,6 +2039,21 @@ mod tests {
     #[test]
     fn a_double_click_on_the_line_adds_a_point() {
         assert_eq!(click_line_at(&[10.0, 10.0]), 3);
+    }
+
+    /// On a parameter lane's clip and on the tempo clip alike: a double-click on a point
+    /// opens that point's value entry and adds nothing; on the line it still adds one.
+    #[test]
+    fn a_double_click_on_a_point_opens_its_value_entry() {
+        for domain in [ClipDomain::Knob, ClipDomain::Tempo] {
+            let mut clip = flat_clip(domain);
+            insert_point(&mut clip, 8.0, 50.0);
+            assert!(click_grid(&mut clip, &[8.0, 8.0]).is_some(), "{domain:?}");
+            assert_eq!(clip.points.len(), 3, "{domain:?}: a point was added");
+            let mut clip = flat_clip(domain);
+            assert!(click_grid(&mut clip, &[10.0, 10.0]).is_none(), "{domain:?}");
+            assert_eq!(clip.points.len(), 3, "{domain:?}: the line add is gone");
+        }
     }
 
     /// A generated clip opens the LFO editor in its window, not the points

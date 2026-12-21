@@ -112,6 +112,12 @@ impl PointMenu {
             focus_pending: false,
         }
     }
+
+    /// Goes straight to the type-in box holding `text` (what "Set value…" does).
+    pub(crate) fn start_typing(&mut self, text: String) {
+        self.typing = Some(text);
+        self.focus_pending = true;
+    }
 }
 
 /// What the menu did this frame.
@@ -157,8 +163,7 @@ pub(crate) fn draw_point_menu(
             });
         });
     if start_typing {
-        menu.typing = Some(axis.text(current));
-        menu.focus_pending = true;
+        menu.start_typing(axis.text(current));
     } else if outcome == PointMenuOutcome::Open && menu_dismissed(ctx, area.response.rect) {
         outcome = PointMenuOutcome::Closed;
     }
