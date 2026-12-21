@@ -858,7 +858,7 @@ fn taking_over_a_held_piece_gives_me_the_next_generation_and_my_save_sets_the_ho
 fn taking_over_one_half_of_a_track_its_holder_deleted_takes_the_other_half_too() {
     let halves: [fn(u64) -> PieceName; 2] = [PieceName::Sound, PieceName::Lane];
     crate::settings::with_temp_config_home(|| {
-        for half in halves {
+        for (k, half) in halves.into_iter().enumerate() {
             let rig = TestDir::new("locks_deleted_track");
             let (mut app, _) = writer(&rig);
             let id = app.tracks[0].id;
@@ -869,6 +869,11 @@ fn taking_over_one_half_of_a_track_its_holder_deleted_takes_the_other_half_too()
             }
             plant(&rig, half(id), State::Held);
             app.reread_others();
+            // Without a known holder the line names the part asked for, not its twin.
+            let known = k == 0;
+            if !known {
+                app.save.locks.others.clear();
+            }
             app.take_over(&[half(id)]);
             let me = app.save.locks.me();
             for piece in [PieceName::Sound(id), PieceName::Lane(id)] {
@@ -876,10 +881,12 @@ fn taking_over_one_half_of_a_track_its_holder_deleted_takes_the_other_half_too()
                 assert_eq!(holder, locks::Holder::Me, "{piece:?}");
             }
             let said = app.status.text().unwrap_or_default();
-            assert!(
-                said.starts_with("You now hold 2 parts"),
-                "asked for one: {said}"
-            );
+            let expected = if known {
+                "You now hold 2 parts that".to_string()
+            } else {
+                format!("You now hold {}", app.piece_label(half(id)))
+            };
+            assert!(said.starts_with(&expected), "asked for one: {said}");
         }
     });
 }
