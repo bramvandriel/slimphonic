@@ -226,26 +226,37 @@ fn the_waveform_columns_stay_inside_their_ranges() {
     }
 }
 
-/// A fade-in with nothing below cuts into the clip: under the curve the solid part, above it
-/// the bare part, meeting at one y; past the fade the clip is whole.
+/// A fade with nothing below cuts into the clip, on either side and bend: under the curve the
+/// solid part, above it the bare part, meeting at one y; past the fade the clip is whole.
 #[test]
-fn a_fade_in_with_nothing_below_splits_the_clip_at_its_curve() {
-    let (regions, bounds) = regions(&[(0.0, 8.0, 99.0, Some(0.5))]);
-    let region = regions[0].as_ref().expect("a fade cuts in");
-    let (solid, bare) = (region.split_at_cut(false), region.split_at_cut(true));
-    for x in [10.5, 25.5, 40.5] {
-        let (curve, bottom) = solid.range_at(x).expect("solid under the curve");
-        let (top, meets) = bare.range_at(x).expect("bare above the curve");
-        assert_eq!((top, bottom), (bounds.top(), bounds.bottom()), "x {x}");
-        assert_eq!(meets, curve, "x {x}: one curve");
-        assert!(curve > top && curve < bottom, "x {x}: strictly inside");
+fn a_fade_with_nothing_below_splits_the_clip_at_its_curve() {
+    let view = TimelineView::new(4.0, 0.0, 4.0);
+    let lane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 60.0));
+    let bounds = clip_box(lane, 0.0, 400.0);
+    for (fade_in, tension) in [(true, 0.0), (true, -1.0), (false, 0.0), (false, -1.0)] {
+        let xs = [10.5, 25.5, 40.5].map(|x| if fade_in { x } else { 400.0 - x });
+        let mut resolved = resolve(&[(0.0, 8.0, 99.0, None)]);
+        let r = &mut resolved[0];
+        let (len, bend) = if fade_in {
+            (&mut r.fade_in_beats, &mut r.fade_in_tension)
+        } else {
+            (&mut r.fade_out_beats, &mut r.fade_out_tension)
+        };
+        (*len, *bend) = (1.0, tension);
+        let region = region(&resolved, 0, view, lane, bounds).expect("a fade cuts in");
+        let (solid, bare) = (region.split_at_cut(false), region.split_at_cut(true));
+        for x in xs {
+            let what = format!("fade-in {fade_in}, tension {tension}, x {x}");
+            let (curve, bottom) = solid.range_at(x).expect("solid under the curve");
+            let (top, meets) = bare.range_at(x).expect("bare above the curve");
+            assert_eq!((top, bottom), (bounds.top(), bounds.bottom()), "{what}");
+            assert_eq!(meets, curve, "{what}: one curve");
+            assert!(curve > top && curve < bottom, "{what}: strictly inside");
+        }
+        let whole = Some((bounds.top(), bounds.bottom()));
+        assert_eq!(solid.range_at(200.5), whole, "past the fade: whole");
+        assert_eq!(bare.range_at(200.5), None, "past the fade: nothing bare");
     }
-    assert_eq!(
-        solid.range_at(100.5),
-        Some((bounds.top(), bounds.bottom())),
-        "past the fade: whole"
-    );
-    assert_eq!(bare.range_at(100.5), None, "past the fade: nothing bare");
 }
 
 /// Two clips meeting along a fade leave a void of at least 2 px between their fills, across

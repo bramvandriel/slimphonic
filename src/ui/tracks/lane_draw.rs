@@ -629,7 +629,11 @@ fn draw_sample_pass(
                                     tempo_bpm.max(1.0),
                                 ),
                             });
-                        let bare_wave = bare.as_ref().map(|r| (Some(r), tone(track_bg_color)));
+                        let mut bare_color = track_bg_color;
+                        if provisional_clips.contains(&inst.id) {
+                            bare_color = bare_color.gamma_multiply(PROVISIONAL_WAVE_ALPHA);
+                        }
+                        let bare_wave = bare.as_ref().map(|r| (Some(r), tone(bare_color)));
                         for (region, color) in
                             [(solid.as_ref(), wave_color)].into_iter().chain(bare_wave)
                         {
