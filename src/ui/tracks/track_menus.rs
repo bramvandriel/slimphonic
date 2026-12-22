@@ -262,6 +262,7 @@ fn freeze_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
             ("Refreeze", "track_menu.refreeze", Refreeze),
             ("Unfreeze", "track_menu.unfreeze", Unfreeze),
         ];
+        // Drops the first (Refreeze) unless the freeze is stale.
         return action_entries(ui, &entries[usize::from(!menu.stale)..]);
     }
     let entries = [
@@ -288,6 +289,7 @@ fn bake_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
             BakeWithEffects,
         ),
     ];
+    // Drops the first (Audio only) unless an Instrument track.
     let shown = &entries[usize::from(!menu.instrument)..];
     widgets::submenu(ui, "Bake", |ui| action_entries(ui, shown))
         .inner

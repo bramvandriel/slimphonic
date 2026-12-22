@@ -523,8 +523,8 @@ fn add_automation_from_the_menu_and_a_linked_tracks_delete_only_menu() {
     assert!(app.tracks.iter().all(|t| t.id != linked_id));
 }
 
-/// Freeze and Freeze with effects are in the menu of Instrument, Sample and
-/// Recording tracks, Unfreeze instead on a frozen one, and none of them on
+/// The Freeze and Bake pop-outs are in the menu of Instrument, Sample and
+/// Recording tracks, Unfreeze instead of Freeze on a frozen one, and none of them on
 /// a Bus, Group or Automation track.
 #[test]
 fn the_freeze_entries_are_offered_on_the_kinds_that_can_be_frozen() {
@@ -583,8 +583,8 @@ fn the_name_pills_menu_has_no_record_now_entry() {
     }
 }
 
-/// A frozen track's menu offers Unfreeze in place of the two Freeze
-/// entries, and Freeze on an empty song says there is nothing to freeze.
+/// A frozen track's menu offers Unfreeze in place of the Freeze
+/// pop-out, and Freeze on an empty song says there is nothing to freeze.
 #[test]
 fn a_frozen_tracks_menu_offers_unfreeze_and_freeze_checks_the_song() {
     let (mut app, ctx, _) = empty_instruments(1);
@@ -683,27 +683,56 @@ fn the_track_menu_orders_its_entries_and_adds_a_track_below() {
     assert_eq!(popout(&mut app, 1, "Bake"), ["Audio and effects"]);
 
     let ids = app.track_order();
-    let add_bus_below = |app: &mut SlimphonicApp, row| {
+    let add_below = |app: &mut SlimphonicApp, row, entry: &str| {
         let probe = layout_at(app, &ctx, 1200.0);
         let texts = right_click_texts(app, &ctx, name_pos(&probe, row));
         click_text(app, &ctx, &texts, "Add Track below");
         let texts = painted_texts(app, &ctx, Vec::new());
-        click_text(app, &ctx, &texts, "+ Bus");
+        click_text(app, &ctx, &texts, entry);
     };
     app.undo.undo_stack.clear();
-    add_bus_below(&mut app, 0);
+    add_below(&mut app, 0, "+ Bus");
     assert_eq!(app.tracks[1].kind, crate::TrackKind::Bus);
     assert_eq!(app.track_order()[2..], ids[1..]);
     assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
+    let added = app.track_order();
+    app.undo();
+    assert_eq!(app.track_order(), ids);
+    app.redo();
+    assert_eq!(app.track_order(), added);
 
     let group = app.group_tracks(&[ids[1]]).expect("grouped");
     // Group, its member (the Sample track), then the new track's neighbours.
     let member_row = app.tracks.iter().position(|t| t.id == ids[1]).unwrap();
-    add_bus_below(&mut app, member_row);
+    add_below(&mut app, member_row, "+ Bus");
     let new = &app.tracks[member_row + 1];
     assert_eq!(
         (new.kind, new.parent_id),
         (crate::TrackKind::Bus, Some(group))
+    );
+
+    // A parent that refuses the kind (a Group takes no Group, a Linked Automation Track's
+    // Instrument takes no Bus): the track lands under the nearest ancestor that does.
+    let end_of = |app: &SlimphonicApp, id| {
+        let block = crate::track_hierarchy::subtree(&app.tracks, id);
+        app.tracks
+            .iter()
+            .rposition(|t| block.contains(&t.id))
+            .unwrap()
+            + 1
+    };
+    let at = end_of(&app, group);
+    add_below(&mut app, member_row, "+ Group");
+    assert_eq!(
+        (app.tracks[at].kind, app.tracks[at].parent_id),
+        (crate::TrackKind::Group, None)
+    );
+    let linked = app.add_automation_for(ids[0], false).expect("linked");
+    let at = end_of(&app, ids[0]);
+    app.add_track_below(linked, PickedInstrument::Bus);
+    assert_eq!(
+        (app.tracks[at].kind, app.tracks[at].parent_id),
+        (crate::TrackKind::Bus, None)
     );
 }
 

@@ -188,7 +188,7 @@ pub(super) struct TracksPaneActions {
     pub group_action: Option<(crate::app_grouping::GroupAction, Vec<u64>)>,
     /// "Add Automation" on this track id.
     pub add_automation_for: Option<u64>,
-    /// A track menu's Freeze, Freeze with effects or Unfreeze, on the menu's targets.
+    /// A track menu's Freeze, Bake or Unfreeze entry (any of its variants), on the menu's targets.
     pub freeze_action: Option<(Vec<u64>, crate::app_freeze::FreezeAction)>,
     /// The Listen tool's primary press is down on a lane: the grid line it started from
     /// (`lane_listen`), reported every frame the button stays down.
@@ -795,20 +795,12 @@ impl SlimphonicApp {
         })
     }
 
-    /// A new `kind` track under `below`'s subtree, in its Group if any: one undo step.
-    fn add_track_below(&mut self, below: u64, kind: PickedInstrument) {
-        use crate::track_hierarchy::{parent_in, subtree, DropSlot, HierarchyNode};
-        let Some(track) = self.tracks.iter().find(|t| t.id == below) else {
-            return;
+    /// A new `kind` track under `below`'s subtree, or under the subtree of the nearest ancestor
+    /// whose parent accepts it (the top level last): one undo step.
+    pub(super) fn add_track_below(&mut self, below: u64, kind: PickedInstrument) {
+        use crate::track_hierarchy::{
+            landing_refusal, parent_in, subtree, DropSlot, HierarchyNode,
         };
-        let parent = parent_in(&self.tracks, track).map(|p| p.node_id());
-        let block = subtree(&self.tracks, below);
-        let after = self
-            .tracks
-            .iter()
-            .rposition(|t| block.contains(&t.id))
-            .map_or(0, |at| at + 1);
-        let before = self.tracks.get(after).map(|t| t.id);
         self.as_one_undo_step(|app| {
             let Some(id) = app
                 .add_track_of_kind(kind)
@@ -817,6 +809,21 @@ impl SlimphonicApp {
             else {
                 return;
             };
+            let mut anchor = below;
+            let parent = loop {
+                let Some(track) = app.tracks.iter().find(|t| t.id == anchor) else {
+                    return;
+                };
+                let parent = parent_in(&app.tracks, track).map(|p| p.node_id());
+                match parent {
+                    Some(p) if landing_refusal(&app.tracks, id, p).is_some() => anchor = p,
+                    _ => break parent,
+                }
+            };
+            let block = subtree(&app.tracks, anchor);
+            let after = app.tracks.iter().rposition(|t| block.contains(&t.id));
+            let before = app.tracks.iter().skip(after.map_or(0, |at| at + 1));
+            let before = before.map(|t| t.id).find(|t| *t != id);
             app.drop_tracks(id, DropSlot::At { parent, before });
         });
     }

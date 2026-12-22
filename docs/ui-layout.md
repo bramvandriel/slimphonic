@@ -207,7 +207,10 @@ conversation, not ad hoc descriptions like "the left panel":
   knob carries a VU disc fed by the capture's latest block peak, `InputCapture::peak`; a plain Bus and an unbound Recording track draw none but keep the knobs and their values in the model, `Track::has_input_knobs`; only a Samples track has none, Bram 2026-11-28); every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
   Mixer's `pan_law` normalized to unity at the center), name (a button —
   clicking opens whatever picker/editor/rename that kind's name button
-  means, per `draw_track_name_button`), mute/solo (not on Automation),
+  means, per `draw_track_name_button`; its right-click menu has "Add Track below", the "+ Add"
+  menu as a pop-out: the new track lands right under the right-clicked track (the anchor even
+  with several selected) and its subtree, in its Group if the Group takes that kind, else under
+  the nearest ancestor whose parent does, the top level last; not on a Reference track), mute/solo (not on Automation),
   then the timeline lane. Deliberately not called "Sequencer." Mute and Solo only toggle: they
   never change which track is selected; switching Solo on for a muted track unmutes it (switching it off leaves Mute alone).
   **The reference strip.** Reference tracks (`TrackKind::is_outside_mix`) are not drawn among the
@@ -747,8 +750,9 @@ conversation, not ad hoc descriptions like "the left panel":
   the slot's, in the MIDI and audio effects pane). Every Generic tab is one
   `draw_generic_panel`: the facts line (`ui/plugin_facts.rs`: format,
   version, licence; vendor and path on hover; bundled ids are MIT OR Apache-2.0, the
-  rest from the catalogue entry whose ids include the plugin; the loaded
-  instance's latency ends the line), a separator, then a row with "Reload plugin" (state
+  rest from the catalogue entry whose ids include the plugin; then the loaded
+  instance's latency, an instrument's voices (`clap.voice-info`: "voices N/M", a static count)
+  and the host-call rates, in that order), a separator, then a row with "Reload plugin" (state
   saved, a new instance with it under the same slot id, applied after the
   frame by `reload_effect`/`reload_instrument`) and, for instruments, Test
   Note, then the "May be put to sleep when silent" checkbox (per plugin type,
