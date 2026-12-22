@@ -137,15 +137,16 @@ fn a_sleeping_effect_wakes_on_a_note_and_hears_it() {
 
 #[test]
 fn a_midi_dialect_port_gets_no_note_expression() {
+    // Both plugins share `state`, which holds the host of the one loaded last, `midi`'s, and
+    // `effect` reads it as it drops: `midi` is declared first so it drops last, on unwinding
+    // too (the other order read a freed host, a crash on Windows).
+    let mut midi: Box<dyn Effect>;
     let (state, mut effect) = fx(true, CLAP_PROCESS_CONTINUE);
     // A fresh load picks the dialect up.
     state
         .note_dialects
         .store(CLAP_NOTE_DIALECT_MIDI, Ordering::Relaxed);
-    let (_, mut midi) = {
-        let (e, _) = fake_effect_sized(state.clone(), "Fake FX", BLOCK);
-        (0, e)
-    };
+    midi = fake_effect_sized(state.clone(), "Fake FX", BLOCK).0;
     let pan = tap(
         TapKind::Expression(crate::midi_clip::NoteExpressionKind::Pan),
         60,
@@ -156,9 +157,6 @@ fn a_midi_dialect_port_gets_no_note_expression() {
     assert!(seen(&state).is_empty(), "a MIDI port has no expressions");
     block(&mut effect, &[pan], 0.1);
     assert_eq!(seen(&state).len(), 1, "the CLAP-dialect one does");
-    // The shared state holds the host of the plugin loaded last, `midi`'s: `effect` goes
-    // first, while that host lives (the other order read a freed host, a crash on Windows).
-    drop(effect);
 }
 
 #[test]
