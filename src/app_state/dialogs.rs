@@ -51,6 +51,8 @@ pub(crate) struct Dialogs {
     pub(crate) audio_output_text: Option<String>,
     /// The Control scheme dialog (`ui/controls_ui.rs`).
     pub(crate) controls_popup_open: bool,
+    /// The Play helpers dialog (`ui/play_helpers_ui.rs`).
+    pub(crate) play_helpers_popup_open: bool,
     /// The main window's F1 shortcuts list (`app_keys.rs`).
     pub(crate) show_shortcuts_help: bool,
     /// The MIDI device list popup (`dialog_popup_with`).
@@ -76,6 +78,7 @@ impl Dialogs {
             audio_settings_popup_open: false,
             audio_output_text: None,
             controls_popup_open: false,
+            play_helpers_popup_open: false,
             show_shortcuts_help: false,
             midi_devices_popup_open: false,
             links_popup_open: false,

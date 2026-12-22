@@ -51,9 +51,13 @@ conversation, not ad hoc descriptions like "the left panel":
   silences everything (`stop_all`: the clip preview, a MIDI device's held
   notes, and `AudioEngine::panic`, which at the next block resets every
   instrument with CC 120/123 on all 16 channels and resets every effect,
-  Master's too; LADSPA has no reset). The MIDI button (the Top menu's dialog-button width, `top_menu_button_width`, shared with Links) opens the device list: every device
-  with its enable switch, presence, connect error and a Reassign for an absent one (rows "to <device>").
-  Under the list, after a separator, the **Play helpers** group (`ui/play_helpers_ui.rs`): a
+  Master's too; LADSPA has no reset). The MIDI button (the Top menu's dialog-button width, `top_menu_button_width`, shared with Links) opens the device table, one line per device: the power glyph (`power_toggle`, enabled), the name
+  (weak when lost) with "(not connected)", "→ <claiming track>" and a red "(failed)" (the error on hover)
+  after it, and in the last column right-aligned the "MPE" pill of a present device or a "Reassign"
+  dropdown of a lost one (the connected devices as selectable rows, as the Bus window's source rows).
+  Key presses show only on the button. Under the table, after a separator, two weak lines say devices
+  connect by themselves and a fixed Instrument is claimed on its Generic tab ("Claim MIDI device:").
+  The **Play helpers** group sits in Settings > "Play helpers…" (`ui/play_helpers_ui.rs`): a
   Grid assist pill with the Top menu's grid beside it, read-only ("Grid 1/4"); Strength, a knob
   0..100 % with its value, inactive while Grid assist is off; a Latch pill. Grid assist and
   Strength are saved per machine, Latch starts off.

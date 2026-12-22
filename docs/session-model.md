@@ -47,7 +47,7 @@ Paths are relative to `src/`.
 | `app_state/frame_trace.rs` | `FrameTrace`: the GUI frame's marks (what each blocking per-frame pass took) and `slow_frame_line` / `slow_save_line`, the log lines for a frame over 200 ms and a save over 100 ms. |
 | `app_state/frame_trace_tests.rs` | Test-only: no line for a fast frame, the marks in order, the lap, the capacity, the line formats. |
 | `app_state/performed_notes.rs` | `PerformedNotes`: performed notes kept between frames: each open piano roll's played view (by clip, rebuilt on its `expansion_key`, pass or bar length) and the song build's placement memo (`PlacementBuild`, keyed on instance id and placement + clip hash, holding only the last build's placements). |
-| `app_state/play_helpers.rs` | `PlayHelpers`: the DAW-wide Play helpers set in the MIDI dialog: Grid assist and the record Strength (0..=1), kept in `settings.json` (`play_grid_assist`, `play_strength`), and Latch, off at every launch and never saved. |
+| `app_state/play_helpers.rs` | `PlayHelpers`: the DAW-wide Play helpers set in Settings > Play helpers…: Grid assist and the record Strength (0..=1), kept in `settings.json` (`play_grid_assist`, `play_strength`), and Latch, off at every launch and never saved. |
 | `app_state/piano_roll_windows.rs` | `PianoRollWindows`: each open piano roll window's own state, by clip id: the notes the mouse holds, a key-column key or a Listen press (`notes_held`) and its mode (`modes`, Edit or Paint; dropped when the window closes, so it opens in Edit). |
 | `app_state/autosave.rs` | `AutosaveState`, `SaveTier`, `StateOwner`: the pair each tier last wrote, the quiet (5 s) and cap (60 s) timers, `due`, the state files of the last Full or Manual write, the last failure, the revision. |
 | `app_session_marker.rs` | The session marker's owner: writes it when the project home changes (open, Save As, New, the first write into the hidden folder), removes it on a clean quit, reopens a crashed session's project at start, refuses a folder another live window has open. |
@@ -1334,7 +1334,7 @@ tracks through one route table, never through a per-device target list.
   take the same route.
 - **Claims.** `Track::midi_claims` (saved in `TrackMachine`, snapshotted for
   undo) lists the claimed devices (one entry per device, every channel; an
-  older file's keys/pads half loads as the whole device), chosen in the "Claim MIDI" dropdown on the instrument wrapper's Generic tab
+  older file's keys/pads half loads as the whole device), chosen in the "Claim MIDI device" dropdown on the instrument wrapper's Generic tab
   (one undo step per check). A claiming track hears only its
   claims, whatever has focus, and records them without the focus too
   (`midi_lane_is_target`). Several tracks may claim one device and all hear
@@ -1365,7 +1365,7 @@ tracks through one route table, never through a per-device target list.
   project load restore the slot's own notes) and again from a right-click on the panel's Fixed pill, one
   undo step each, never automatically (`app_tracks/zuiver_insert_tests.rs`).
 - **Latch** (Play helpers) lives in the same table, under the same lock: the
-  MIDI dialog's Latch pill, the one switch, sends `PlayHelpersAction::Latch`, which sets `MidiManager::set_latch` beside
+  Play helpers dialog's Latch pill, the one switch, sends `PlayHelpersAction::Latch`, which sets `MidiManager::set_latch` beside
   `PlayHelpers::latch`. With Latch on, a key let go marks its note latched
   instead of ending it. A press while none of that device's keys is down (an
   entry whose key is down, counted over every channel, so an MPE key counts
@@ -1389,7 +1389,7 @@ tracks through one route table, never through a per-device target list.
   ALSA software ports (clients under 16 or from 128 up) are off until the
   user enables them. The Top menu's device list shows presence, errors and
   the enable switch, and Reassign moves a vanished device's claims and
-  links to another (`rewrite_device`). Under the list sits the Play helpers group
+  links to another (`rewrite_device`). The Play helpers group (Settings > Play helpers…)
   (`app_state::PlayHelpers`, `ui/play_helpers_ui.rs`): Grid assist and the record Strength
   are saved per machine beside the devices (`play_grid_assist`, absent = off;
   `play_strength`, absent = 1, clamped to 0..=1); Latch always starts off.

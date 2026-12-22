@@ -4,7 +4,6 @@
 
 use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
 use super::people_ui::PeopleAction;
-use super::play_helpers_ui::draw_play_helpers;
 use super::widgets::popup_title;
 use crate::app_state::{AfterSave, BusyJob, Notice, ProjectHome, Severity, StatusAction};
 use crate::edit_history::GestureEdge;
@@ -726,12 +725,18 @@ impl SlimphonicApp {
                 ui.close();
             }
             // not a pill: menu entry
+            if ui.button("Play helpers…").clicked() {
+                self.dialogs.play_helpers_popup_open = true;
+                ui.close();
+            }
+            // not a pill: menu entry
             if ui.button("Collaboration…").clicked() {
                 self.dialogs.person_name = Some(crate::settings::person_name());
                 ui.close();
             }
         });
         self.draw_control_scheme_dialog(ui, &button);
+        self.draw_play_helpers_dialog(ui, &button);
         self.draw_audio_settings_dialog(ui, &button);
     }
 
@@ -1189,12 +1194,11 @@ impl SlimphonicApp {
         }
         let mut open = self.dialogs.midi_devices_popup_open;
         let id = egui::Id::new("midi_devices_popup");
-        let play_helpers = self.play_helpers_view();
-        let mut play_action = None;
-        dialog_popup_with(ui, id, &mut open, &button, 260.0, |ui| {
+        dialog_popup_with(ui, id, &mut open, &button, 360.0, |ui| {
             *ui.style_mut() = (*ui.ctx().global_style()).clone();
+            ui.set_min_width(360.0);
             popup_title(ui, "MIDI Devices");
-            // Collected first: the checkbox needs `&mut self.midi`.
+            // Collected first: the rows need `&mut self.midi`.
             let rows: Vec<_> = self
                 .midi
                 .devices()
@@ -1206,83 +1210,40 @@ impl SlimphonicApp {
             if rows.is_empty() {
                 ui.weak("No MIDI devices found");
             }
-            let reassign_key = egui::Id::new("midi_reassign_from");
             let mut toggled = None;
             let mut mpe_toggled = None;
             let mut reassign = None;
             for (index, device, enabled, present, mpe) in rows {
-                let id = device.as_str();
                 ui.horizontal(|ui| {
-                    if super::widgets::pill_toggle(ui, "On", enabled).clicked() {
+                    if super::widgets::power_toggle(ui, enabled).clicked() {
                         toggled = Some((index, !enabled));
                     }
-                    if super::widgets::pill_toggle(ui, "MPE", mpe)
-                        .on_hover_text(texts::text("top_menu.mpe"))
-                        .clicked()
-                    {
-                        mpe_toggled = Some((index, !mpe));
+                    let name = egui::RichText::new(device.as_str());
+                    ui.label(if present { name } else { name.weak() });
+                    if !present {
+                        ui.weak("(not connected)");
                     }
-                    let label = if present {
-                        egui::RichText::new(id)
-                    } else {
-                        egui::RichText::new(format!("{id} (not connected)")).weak()
-                    };
-                    ui.label(label);
-                    if let Some(error) = self.midi.connect_error(index) {
-                        ui.colored_label(theme::palette().status_error, "failed")
-                            .on_hover_text(error);
-                    }
-                    if let Some((_, _, note)) = activity.iter().find(|(i, _, _)| *i == index) {
-                        ui.monospace(note);
-                    }
-                });
-                for text in claim_texts(&self.tracks, &device) {
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
+                    for text in claim_texts(&self.tracks, &device) {
                         let text = egui::RichText::new(format!("{} {text}", icons::LEADS_TO));
                         ui.label(if present { text } else { text.weak() });
-                    });
-                }
-                if !present {
-                    let open = ui.data(|d| d.get_temp::<crate::midi::DeviceId>(reassign_key))
-                        == Some(device.clone());
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        let button = ui
-                            .selectable_label(open, "Reassign…")
-                            .on_hover_text(texts::text("top_menu.reassign"));
-                        if button.clicked() {
-                            ui.data_mut(|d| {
-                                if open {
-                                    d.remove::<crate::midi::DeviceId>(reassign_key);
-                                } else {
-                                    d.insert_temp(reassign_key, device.clone());
-                                }
-                            });
-                        }
-                    });
-                    if open {
-                        if present_ids.is_empty() {
-                            ui.horizontal(|ui| {
-                                ui.add_space(24.0);
-                                ui.weak("No connected device");
-                            });
-                        }
-                        for to in &present_ids {
-                            ui.horizontal(|ui| {
-                                ui.add_space(24.0);
-                                if super::widgets::pill_button(
-                                    ui,
-                                    &format!("to {}", to.short_label()),
-                                )
-                                .clicked()
-                                {
-                                    reassign = Some((device.clone(), to.clone()));
-                                }
-                            });
-                        }
                     }
-                }
+                    if let Some(error) = self.midi.connect_error(index) {
+                        ui.colored_label(theme::palette().status_error, "(failed)")
+                            .on_hover_text(error);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if present {
+                            if super::widgets::pill_toggle(ui, "MPE", mpe)
+                                .on_hover_text(texts::text("top_menu.mpe"))
+                                .clicked()
+                            {
+                                mpe_toggled = Some((index, !mpe));
+                            }
+                        } else if let Some(to) = reassign_dropdown(ui, index, &present_ids) {
+                            reassign = Some((device.clone(), to));
+                        }
+                    });
+                });
             }
             if let Some((index, on)) = toggled {
                 if let Err(e) = self.midi.set_enabled(index, on) {
@@ -1297,20 +1258,13 @@ impl SlimphonicApp {
                 }
             }
             if let Some((from, to)) = reassign {
-                ui.data_mut(|d| d.remove::<crate::midi::DeviceId>(reassign_key));
                 self.reassign_midi_device(&from, &to);
             }
             ui.separator();
-            ui.weak(
-                "Devices connect by themselves; claim one on a track from its instrument window",
-            );
-            ui.separator();
-            play_action = draw_play_helpers(ui, &play_helpers);
+            ui.weak(texts::text("top_menu.midi_connect_auto"));
+            ui.weak(texts::text("top_menu.midi_connect_fixed"));
         });
         self.dialogs.midi_devices_popup_open = open;
-        if let Some(action) = play_action {
-            self.apply_play_helpers_action(action);
-        }
     }
 
     /// The Audio dialog (Settings > Audio…) while it is open, under the Settings pill.
@@ -2235,6 +2189,29 @@ fn draw_status_notice(
 /// submenu listing the ports to pick from.
 /// The Play/Pause button's glyph and hover text: Pause while the song plays
 /// (or counts in), Play while it is stopped or paused.
+/// A lost device's "Reassign" dropdown: the connected devices as selectable rows, as the Bus
+/// window's source list draws its picks; the one picked this frame, if any.
+fn reassign_dropdown(
+    ui: &mut egui::Ui,
+    index: u16,
+    present: &[crate::midi::DeviceId],
+) -> Option<crate::midi::DeviceId> {
+    let opts = crate::ui::widgets::DropdownOpts::new("Reassign");
+    let list = crate::ui::widgets::dropdown(ui, ("midi_reassign", index), opts, |ui| {
+        if present.is_empty() {
+            ui.weak("No connected device");
+        }
+        // not a pill: a selectable list row, as the Bus window's source rows
+        present.iter().find(|to| {
+            ui.add(egui::Button::selectable(false, to.short_label()))
+                .clicked()
+        })
+    });
+    list.response
+        .on_hover_text(texts::text("top_menu.reassign"));
+    list.inner.flatten().cloned()
+}
+
 /// What claims `device` in the device list: the track names.
 fn claim_texts(tracks: &[crate::Track], device: &crate::midi::DeviceId) -> Vec<String> {
     tracks
@@ -2371,6 +2348,9 @@ fn tempo_field_width(ui: &egui::Ui) -> f32 {
     // egui rounds a widget's padding to whole points (`Margin` is an i8).
     text + 2.0 * ui.spacing().button_padding.x.round()
 }
+
+#[cfg(test)]
+mod midi_devices_tests;
 
 #[cfg(test)]
 mod popup_rule_tests;

@@ -1,12 +1,9 @@
-//! The Play helpers group through real frames of the Top menu with the MIDI dialog open.
+//! The Play helpers group through real frames of the Top menu with its Settings dialog open.
 
 use super::strength_knob_id;
 use crate::settings::{load_play_helpers, save_play_helpers, settings_dir, with_temp_config_home};
 use crate::SlimphonicApp;
 use eframe::egui;
-
-const DEVICES_HINT: &str =
-    "Devices connect by themselves; claim one on a track from its instrument window";
 
 struct Rig {
     ctx: egui::Context,
@@ -18,7 +15,7 @@ impl Rig {
     fn new() -> Self {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-        app.dialogs.midi_devices_popup_open = true;
+        app.dialogs.play_helpers_popup_open = true;
         let mut rig = Self {
             ctx,
             app,
@@ -118,17 +115,15 @@ fn settings_text() -> String {
 }
 
 #[test]
-fn the_three_play_helpers_sit_under_the_device_list() {
+fn the_three_play_helpers_sit_in_their_settings_dialog_under_its_title() {
     with_temp_config_home(|| {
         let mut rig = Rig::new();
         let output = rig.frame(vec![]);
-        let hint = text_rect(&output, DEVICES_HINT).expect("the device hint");
-        let heading = text_rect(&output, "Play helpers").expect("the heading");
+        let title = text_rect(&output, "Play helpers").expect("the title");
         let grid = text_rect(&output, "Grid assist").expect("Grid assist");
         let strength = text_rect(&output, "Strength").expect("Strength");
         let latch = text_rect(&output, "Latch").expect("Latch");
-        assert!(hint.bottom() < heading.top(), "{hint:?} {heading:?}");
-        assert!(heading.bottom() <= grid.top());
+        assert!(title.bottom() <= grid.top());
         assert!(grid.bottom() <= strength.top());
         assert!(strength.bottom() <= latch.top());
     });

@@ -280,7 +280,7 @@ pub(super) fn draw_claim_picker(
     devices: &[ClaimDevice],
     layer: BarLayer,
 ) -> Option<crate::midi::routing::ClaimAction> {
-    ui.label(bar_text("Claim MIDI:"));
+    ui.label(bar_text("Claim MIDI device:"));
     let popup_id = ui.make_persistent_id(("midi_claims", track_id));
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let summary = crate::midi::routing::claim_summary(claims);

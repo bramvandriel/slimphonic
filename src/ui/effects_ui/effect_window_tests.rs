@@ -227,18 +227,22 @@ pub(super) mod wrapper_one_bar {
         let mut app = instrument_app(true, crate::WrapperTab::Generic);
         let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_instruments);
         let core = text_rect(&out, "Keep on one core").expect("Keep on one core");
-        let claim = text_rect(&out, "Claim MIDI:").expect("Claim MIDI on the Generic tab");
+        let claim = text_rect(&out, "Claim MIDI device:").expect("Claim MIDI on the Generic tab");
         assert!(claim.top() >= core.bottom(), "{claim:?} under {core:?}");
         let mut app = instrument_app(true, crate::WrapperTab::Native);
         let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_instruments);
         assert_eq!(
-            text_rect(&out, "Claim MIDI:"),
+            text_rect(&out, "Claim MIDI device:"),
             None,
             "not on the Native tab"
         );
         let mut app = effect_app(true, crate::WrapperTab::Generic);
         let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_effects);
-        assert_eq!(text_rect(&out, "Claim MIDI:"), None, "never on an effect");
+        assert_eq!(
+            text_rect(&out, "Claim MIDI device:"),
+            None,
+            "never on an effect"
+        );
     }
 
     fn press(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
@@ -292,8 +296,10 @@ pub(super) mod wrapper_one_bar {
             )
         };
         let out = run(vec![]);
-        let combo =
-            text_rect(&out, "Claim MIDI:").expect("the row").center() + egui::vec2(120.0, 0.0);
+        let combo = text_rect(&out, "Claim MIDI device:")
+            .expect("the row")
+            .center()
+            + egui::vec2(120.0, 0.0);
         run(press(combo, true));
         run(press(combo, false));
         let out = run(vec![]);

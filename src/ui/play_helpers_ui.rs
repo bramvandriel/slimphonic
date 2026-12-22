@@ -1,15 +1,17 @@
-//! The MIDI dialog's "Play helpers" group (Top menu): Grid assist with the song grid beside
+//! The Play helpers dialog (Settings > Play helpers…): Grid assist with the song grid beside
 //! it, the record Strength and Latch. A read-only view in, an action out; the state is
 //! `app_state::PlayHelpers`.
 
 use crate::texts;
 use crate::ui::widgets::{
-    knob_ui_face, pill_toggle, widget_state_scope_why, KnobFace, KnobFormat, KnobSize, WidgetState,
+    dialog_popup_with, knob_ui_face, pill_toggle, popup_title, widget_state_scope_why, KnobFace,
+    KnobFormat, KnobSize, WidgetState,
 };
 use crate::SlimphonicApp;
 use eframe::egui;
 
 const LATCH_LABEL: &str = "Latch";
+const DIALOG_WIDTH: f32 = 260.0;
 
 const STRENGTH_KNOB: KnobSize = KnobSize::M;
 const STRENGTH_FORMAT: KnobFormat = KnobFormat::Percent {
@@ -67,18 +69,35 @@ impl SlimphonicApp {
     }
 }
 
+impl SlimphonicApp {
+    /// The Play helpers dialog (Settings > Play helpers…) while it is open, under `anchor`
+    /// (a click there closes it).
+    pub(crate) fn draw_play_helpers_dialog(&mut self, ui: &egui::Ui, anchor: &egui::Response) {
+        let mut open = self.dialogs.play_helpers_popup_open && !anchor.clicked();
+        let view = self.play_helpers_view();
+        let mut action = None;
+        let id = egui::Id::new("play_helpers_popup");
+        dialog_popup_with(ui, id, &mut open, anchor, DIALOG_WIDTH, |ui| {
+            *ui.style_mut() = (*ui.ctx().global_style()).clone();
+            ui.set_min_width(DIALOG_WIDTH);
+            popup_title(ui, "Play helpers");
+            action = draw_play_helpers(ui, &view);
+        });
+        self.dialogs.play_helpers_popup_open = open;
+        if let Some(action) = action {
+            self.apply_play_helpers_action(action);
+        }
+    }
+}
+
 /// The id of the Strength knob.
 pub(crate) fn strength_knob_id() -> egui::Id {
     egui::Id::new("play_helpers_strength")
 }
 
-/// The group, heading first, one line per helper, every element of a line on one centre.
-pub(crate) fn draw_play_helpers(
-    ui: &mut egui::Ui,
-    view: &PlayHelpersView,
-) -> Option<PlayHelpersAction> {
+/// The group, one line per helper, every element of a line on one centre.
+fn draw_play_helpers(ui: &mut egui::Ui, view: &PlayHelpersView) -> Option<PlayHelpersAction> {
     let mut action = None;
-    ui.strong("Play helpers");
     line(ui, |ui| {
         if pill_toggle(ui, "Grid assist", view.grid_assist)
             .on_hover_text(texts::text("play_helpers.grid_assist"))
