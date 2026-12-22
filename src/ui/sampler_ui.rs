@@ -1135,11 +1135,13 @@ fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
             ui.add_space(COLUMN_GAP);
             column(ui, col_w, 0.0, |ui| {
                 if let Some(keys) = p.control("Keys Keep Tempo") {
-                    // Only a stretched sample has a tempo to keep.
-                    widget_state_scope(ui, WidgetState::active_if(p.stretching()), |ui| {
-                        toggle_pill(ui, keys, KEYS_KEEP_TEMPO_LABEL, col_w)
-                            .on_hover_text(texts::text("sampler.keys_keep_tempo"));
-                    });
+                    let hover = if p.stretching() {
+                        "sampler.keys_keep_tempo_stretched"
+                    } else {
+                        "sampler.keys_keep_tempo"
+                    };
+                    toggle_pill(ui, keys, KEYS_KEEP_TEMPO_LABEL, col_w)
+                        .on_hover_text(texts::text(hover));
                 }
                 if let Some(c) = p.control("Reverse") {
                     toggle_pill(ui, c, "Reverse", col_w)

@@ -1617,16 +1617,15 @@ fn keys_keep_tempo_sits_in_keys_as_wide_as_the_other_pills() {
 }
 
 #[test]
-fn keys_keep_tempo_is_inactive_without_stretch() {
+fn keys_keep_tempo_toggles_with_stretch_off_and_on() {
     let mut h = Harness::loaded();
-    assert_eq!(h.get("Keys Keep Tempo"), 0.0);
-    click_text(&mut h, "Keep tempo");
-    assert_eq!(h.get("Keys Keep Tempo"), 0.0, "Stretch is off");
-    h.set("Stretch", 1.0);
-    click_text(&mut h, "Keep tempo");
-    assert_eq!(h.get("Keys Keep Tempo"), 1.0);
-    click_text(&mut h, "Keep tempo");
-    assert_eq!(h.get("Keys Keep Tempo"), 0.0);
+    for stretch in [0.0, 1.0] {
+        h.set("Stretch", stretch);
+        click_text(&mut h, "Keep tempo");
+        assert_eq!(h.get("Keys Keep Tempo"), 1.0, "Stretch {stretch}");
+        click_text(&mut h, "Keep tempo");
+        assert_eq!(h.get("Keys Keep Tempo"), 0.0, "Stretch {stretch}");
+    }
 }
 
 #[test]

@@ -494,7 +494,8 @@
     "normalize": "Normalize: peaks to -0.1 dBFS.",
     "swap_stereo": "Swap Stereo: the left and right channels trade places",
     "remove_dc": "Remove DC Offset: centre the waveform on zero",
-    "keys_keep_tempo": "Every key plays at song tempo, at its own pitch (with Stretch on). Adds 64 ms latency live; 12 keys at most.",
+    "keys_keep_tempo": "Every key plays as long as the sample at its own pitch. Adds 64 ms latency live; 12 keys at most.",
+    "keys_keep_tempo_stretched": "Every key plays at the song tempo at its own pitch. Adds 64 ms latency live; 12 keys at most.",
     "mode": {
       "playback": "Playback: every key plays the sample, from Root",
       "slicer": "Slicer: the sample cut into slices, each on its own key",

@@ -144,6 +144,25 @@ fn with_keys_keep_tempo_a_fifth_up_lasts_as_long_as_the_root() {
 }
 
 #[test]
+fn keys_keep_tempo_without_stretch_holds_the_samples_own_length_and_reports_the_latency() {
+    let _s = serial();
+    let pcm = tone_after_silence_pcm(48_000, 12_000);
+    let off = &[(PARAM_STRETCH, 0.0)];
+    let root = half_level_edges(&play_out(&sampler(&pcm, true, off), 60, 200_000));
+    let octave_plugin = sampler(&pcm, true, off);
+    let octave = half_level_edges(&play_out(&octave_plugin, 72, 200_000));
+    assert!(
+        root.1.abs_diff(octave.1) <= INTERVAL && root.0.abs_diff(octave.0) <= INTERVAL,
+        "root {root:?}, octave {octave:?}"
+    );
+    assert_eq!(
+        octave_plugin.latency(),
+        Some(resampling::keep_tempo_latency(48_000) as u32)
+    );
+    assert_eq!(sampler(&pcm, false, off).latency(), Some(0));
+}
+
+#[test]
 fn with_keys_keep_tempo_a_step_up_lasts_as_long_as_the_root_and_is_tuned_once() {
     let _s = serial();
     let pcm = tone_after_silence_pcm(48_000, 12_000);
@@ -221,15 +240,13 @@ fn switching_it_requests_a_restart_and_reports_the_latency() {
             .collect();
         plugin.process_params(None, &mut l, &mut r, &events);
     };
-    // Keys keep tempo needs Stretch: alone it costs nothing.
     set(&[(PARAM_KEYS_KEEP_TEMPO, 1.0)]);
-    assert_eq!(plugin.latency(), Some(0));
-    assert_eq!(plugin.restart_requests(), 0);
-    set(&[(PARAM_STRETCH, 1.0)]);
     let wanted = resampling::keep_tempo_latency(48_000) as u32;
     assert!(wanted > 0);
     assert_eq!(plugin.latency(), Some(wanted));
     assert_eq!(plugin.restart_requests(), 1);
+    set(&[(PARAM_STRETCH, 1.0)]);
+    assert_eq!(plugin.restart_requests(), 1, "Stretch moves no latency");
     set(&[]);
     assert_eq!(plugin.restart_requests(), 1, "asked once");
     set(&[(PARAM_KEYS_KEEP_TEMPO, 0.0)]);
@@ -251,17 +268,8 @@ fn off_by_default_and_bit_for_bit_as_before() {
     untouched.set_transport_tempo(Some(120.0));
     block(&untouched, &[]);
     let stretch_on = sampler(&pcm, false, &[(PARAM_ENVELOPE_ACTIVE, 1.0)]);
-    // Keys keep tempo on without Stretch does nothing either.
-    let switch_only = TestPlugin::new(&clap_entry, PLUGIN_ID);
-    assert!(switch_only.load(&pcm));
-    switch_only.flush_values(&[(PARAM_KEYS_KEEP_TEMPO, 1.0)]);
-    restart(&switch_only);
-    switch_only.set_transport_tempo(Some(120.0));
-    block(&switch_only, &[]);
     let reference = play_out(&untouched, 67, 100_000);
     assert_eq!(reference, play_out(&stretch_on, 67, 100_000));
-    assert_eq!(reference, play_out(&switch_only, 67, 100_000));
-    assert_eq!(switch_only.latency(), Some(0));
 }
 
 #[test]

@@ -189,7 +189,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::switch("Stretch", false),
     ParamSpec::new("Sample Tempo", 40.0, 300.0, 120.0),
     ParamSpec::switch("Keep Onsets", true),
-    // With Stretch on, every key plays at the song tempo at its own pitch (adds latency).
+    // Every key plays as long as the (stretched) sample at its own pitch (adds latency).
     ParamSpec::switch("Keys Keep Tempo", false),
     // How Decay and Release fall; Lin by default, set on the Generic tab.
     ParamSpec::choice("Envelope Curve", &["Lin", "Exp"], 0),
@@ -270,12 +270,13 @@ impl Params {
         self.mode.get() >= 0.5
     }
 
-    /// Keys keep tempo only works on a stretched sample, and never in Slicer mode: a slice
+    /// Keys keep tempo holds every key at the stretched length (the sample's own without
+    /// Stretch), and never in Slicer mode: a slice
     /// voice starts through the pool's own playhead, so the latency is 0 there. A Mode change
     /// moves the latency without a gate (C9): `sync_latency` publishes it and the host restarts
     /// in its per-frame pass, so the 5 ms Mode fade has normally finished by then.
     pub(crate) fn keep_tempo_active(&self) -> bool {
-        self.stretch.get() >= 0.5 && self.keys_keep_tempo.get() >= 0.5 && !self.slicer_mode()
+        self.keys_keep_tempo.get() >= 0.5 && !self.slicer_mode()
     }
 
     /// How many voices may sound at once, from `PARAM_POLYPHONY`.
