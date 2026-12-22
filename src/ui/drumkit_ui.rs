@@ -1002,6 +1002,7 @@ pub(crate) fn draw_panel(
                 if plain_pill_button(ui, "Export kit…", 0.0).clicked() {
                     export_dialog.toggle(ui);
                     ui.memory_mut(|m| m.data.remove_temp::<ExportState>(export_state_id(handle)));
+                    super::file_browser::forget_new_folder_dialog(ui.ctx(), &EXPORT_SCROLL_ID);
                 }
             },
         );
@@ -1501,6 +1502,9 @@ pub(crate) fn draw_kit_browser_dialog(
 /// pill), so a dialog closed by its window starts fresh like any other.
 type ExportState = (PathBuf, String);
 
+/// The export dialog's folder browser id (its New folder dialog is forgotten by it).
+const EXPORT_SCROLL_ID: &str = "drumkit_export_scroll";
+
 fn export_state_id(handle: &Arc<InstrumentHandle>) -> egui::Id {
     egui::Id::new(("drumkit_export_state", Arc::as_ptr(handle) as usize))
 }
@@ -1541,7 +1545,7 @@ fn export_dialog_body(
     let pick = super::file_browser::draw_folder_browser(
         ui,
         &dir,
-        "drumkit_export_scroll",
+        EXPORT_SCROLL_ID,
         |_, name| name,
         |_| false,
         None,

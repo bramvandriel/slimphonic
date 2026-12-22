@@ -14,7 +14,12 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use super::file_browser::{draw_confirm_row, draw_folder_browser, draw_folder_list, FolderPick};
+use super::file_browser::{
+    draw_confirm_row, draw_folder_browser, draw_folder_list, forget_new_folder_dialog, FolderPick,
+};
+
+/// The picker's folder browser id.
+const PICKER_BROWSER_ID: &str = "folder_picker_browser";
 use super::widgets::{
     daw_toggle_button_painted, dialog_popup_with, dialog_viewport, held_scope,
     scale_keyboard_picker_button, vu_light_ui, KnobSize,
@@ -2003,7 +2008,7 @@ impl SlimphonicApp {
                     let listed = draw_folder_list(
                         ui,
                         &picker.current_dir,
-                        "folder_picker_browser",
+                        PICKER_BROWSER_ID,
                         entry_label,
                         pickable,
                         None,
@@ -2022,7 +2027,7 @@ impl SlimphonicApp {
                     draw_folder_browser(
                         ui,
                         &picker.current_dir,
-                        "folder_picker_browser",
+                        PICKER_BROWSER_ID,
                         entry_label,
                         pickable,
                         picker.selected.as_deref(),
@@ -2067,6 +2072,10 @@ impl SlimphonicApp {
 
         let samples_picked = picker.samples;
         let format_picked = picker.format;
+        if action.is_some() {
+            // A window closed under its New folder dialog must not bring it back.
+            forget_new_folder_dialog(ctx, &PICKER_BROWSER_ID);
+        }
         match action {
             Some(PickerAction::Confirm(dir)) => {
                 self.folder_picker = None;

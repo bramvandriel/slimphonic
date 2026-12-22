@@ -350,7 +350,7 @@ pub(crate) fn draw_folder_list(
     selected: Option<&Path>,
 ) -> FolderPick {
     let mut result = FolderPick::None;
-    let modal_id = egui::Id::new(("new_folder_modal", &scroll_id));
+    let modal_id = new_folder_modal_id(&scroll_id);
     ui.horizontal(|ui| {
         if super::super::widgets::pill_button(ui, icons::UP_DIR)
             .on_hover_text(texts::text("browser.up_one_directory"))
@@ -369,12 +369,12 @@ pub(crate) fn draw_folder_list(
             |ui| ui.add(egui::Label::new(dir.display().to_string()).truncate()),
         );
         if new_folder_button(ui, egui::vec2(button_width, height)).clicked() {
-            ui.data_mut(|d| d.insert_temp(modal_id, (String::new(), false)));
+            ui.data_mut(|d| d.insert_temp(modal_id, NewFolderState::default()));
         }
     });
     ui.separator();
     egui::ScrollArea::vertical()
-        .id_salt(scroll_id)
+        .id_salt(&scroll_id)
         .max_height(220.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -408,14 +408,13 @@ pub(crate) fn draw_folder_list(
                 }
             }
         });
-    // The dialog's state: the typed name and whether its field has been focused yet.
-    if let Some(mut state) = ui.data(|d| d.get_temp::<(String, bool)>(modal_id)) {
+    if let Some(mut state) = ui.data(|d| d.get_temp::<NewFolderState>(modal_id)) {
         match draw_new_folder_modal(ui.ctx(), modal_id, dir, &mut state) {
             None => ui.data_mut(|d| {
                 d.insert_temp(modal_id, state);
             }),
             Some(made) => {
-                ui.data_mut(|d| d.remove_temp::<(String, bool)>(modal_id));
+                forget_new_folder_dialog(ui.ctx(), &scroll_id);
                 if let Some(folder) = made {
                     result = FolderPick::BrowseInto(folder);
                 }
@@ -423,6 +422,25 @@ pub(crate) fn draw_folder_list(
         }
     }
     result
+}
+
+/// The New folder dialog's state in egui memory: the typed name, whether its field has been
+/// focused yet, and why the last OK failed.
+#[derive(Clone, Default)]
+struct NewFolderState {
+    name: String,
+    focused: bool,
+    error: Option<String>,
+}
+
+fn new_folder_modal_id(scroll_id: &impl std::hash::Hash) -> egui::Id {
+    egui::Id::new(("new_folder_modal", scroll_id))
+}
+
+/// Drops a New folder dialog left open by a browser whose window closed.
+pub(crate) fn forget_new_folder_dialog(ctx: &egui::Context, scroll_id: &impl std::hash::Hash) {
+    let id = new_folder_modal_id(scroll_id);
+    ctx.data_mut(|d| d.remove_temp::<NewFolderState>(id));
 }
 
 /// The small pill that opens the New folder dialog: the drawn folder icon and a plus.
@@ -452,7 +470,7 @@ fn new_folder_refusal(dir: &Path, name: &str) -> Option<String> {
     if name.is_empty() {
         None
     } else if name.contains(['/', '\\']) || name == "." || name == ".." {
-        Some("A folder name cannot hold a slash or be . or ..".to_string())
+        Some(texts::text("browser.new_folder_refused").to_string())
     } else if dir.join(name).exists() {
         Some(format!("\"{name}\" is already there."))
     } else {
@@ -466,10 +484,15 @@ fn draw_new_folder_modal(
     ctx: &egui::Context,
     id: egui::Id,
     dir: &Path,
-    (name, focused): &mut (String, bool),
+    NewFolderState {
+        name,
+        focused,
+        error,
+    }: &mut NewFolderState,
 ) -> Option<Option<PathBuf>> {
     let refusal = new_folder_refusal(dir, name.trim());
     let usable = !name.trim().is_empty() && refusal.is_none();
+    let shown = refusal.or_else(|| error.clone());
     let (mut ok, mut cancel) = (false, false);
     crate::ui::widgets::modal_window(ctx, id, "Create new folder").show(ctx, |ui| {
         let field = crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(name));
@@ -477,8 +500,11 @@ fn draw_new_folder_modal(
             field.request_focus();
         }
         ok = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if let Some(refusal) = refusal {
-            ui.colored_label(crate::theme::palette().status_error, refusal);
+        if field.changed() {
+            *error = None;
+        }
+        if let Some(shown) = shown {
+            ui.colored_label(crate::theme::palette().status_error, shown);
         }
         ui.horizontal(|ui| {
             ok |= crate::ui::widgets::pill_button_enabled(ui, "OK", usable).clicked();
@@ -488,8 +514,15 @@ fn draw_new_folder_modal(
     cancel |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if ok && usable {
         let folder = dir.join(name.trim());
-        if std::fs::create_dir(&folder).is_ok() {
-            return Some(Some(folder));
+        match std::fs::create_dir(&folder) {
+            Ok(()) => return Some(Some(folder)),
+            Err(e) => {
+                let fill = texts::fill(
+                    "browser.new_folder_failed",
+                    &[("name", &name.trim()), ("error", &e)],
+                );
+                *error = Some(fill);
+            }
         }
     }
     cancel.then_some(None)

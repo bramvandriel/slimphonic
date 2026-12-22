@@ -263,6 +263,8 @@
     "open_folder_missing": "This folder does not exist (yet).",
     "up_one_directory": "Up one directory",
     "new_folder": "New folder",
+    "new_folder_refused": "A folder name cannot contain / or \\, or be . or ..",
+    "new_folder_failed": "Could not create \"{name}\": {error}",
     "instrument_row": "Click: new track. Drag onto a track: swap its instrument.",
     "effect_row": "Drag onto a track or Master's chain.",
     "midi_effect_row": "Double-click: add to the selected track's MIDI effects. Drag onto the MIDI block.",

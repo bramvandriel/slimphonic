@@ -36,7 +36,8 @@ pub(super) use navigation::{search_active, selectable_row};
 pub(crate) use navigation::{BrowserSelection, NavItem};
 pub(crate) use pickers::{
     default_sample_browse_dir, draw_confirm_row, draw_file_picker, draw_folder_browser,
-    draw_folder_list, draw_sample_picker, forget_dir_entries, shared_cache, FolderPick,
+    draw_folder_list, draw_sample_picker, forget_dir_entries, forget_new_folder_dialog,
+    shared_cache, FolderPick,
 };
 pub(super) use plugin_rows::{
     begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url,

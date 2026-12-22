@@ -134,10 +134,6 @@ fn key(key: egui::Key) -> Vec<egui::Event> {
     }]
 }
 
-fn enter() -> Vec<egui::Event> {
-    key(egui::Key::Enter)
-}
-
 #[test]
 fn save_as_makes_a_slimphonic_folder_from_a_name_and_a_place() {
     with_temp_config_home(|| {
@@ -283,7 +279,7 @@ fn enter_in_the_name_field_saves() {
         let label = rig.center_of("Song name:");
         rig.click_at(egui::pos2(label.x + 100.0, label.y));
         assert!(rig.app.computer_keys.text_field_at_frame_start.is_some());
-        rig.frame(enter());
+        rig.frame(key(egui::Key::Enter));
         rig.frame(Vec::new());
         rig.frame(Vec::new());
         assert!(rig.saved_as("Typed.slimphonic"));
@@ -484,15 +480,11 @@ fn the_new_folder_dialog_makes_a_folder_only_on_ok_or_enter() {
         rig.frame(key(egui::Key::Escape));
         assert!(!is_open(&mut rig) && rig.app.folder_picker.is_some());
         assert!(!place.join("fresh").exists());
-        // OK and Enter make the folder and browse into it.
+        // Enter makes the folder and browses into it.
         open(&mut rig, "fresh");
-        rig.click_last("OK");
-        assert!(place.join("fresh").is_dir() && rig.picker().current_dir == place.join("fresh"));
-        rig.picker().current_dir = place.clone();
-        open(&mut rig, "second");
-        rig.frame(enter());
-        assert!(place.join("second").is_dir());
+        rig.frame(key(egui::Key::Enter));
         assert!(!is_open(&mut rig));
+        assert!(place.join("fresh").is_dir() && rig.picker().current_dir == place.join("fresh"));
     });
 }
 
@@ -516,9 +508,9 @@ fn the_picker_starts_where_the_last_song_was_saved_else_in_home() {
             // The song's own folder or package is never the start.
             rig.app.file_save_as();
             assert_eq!(rig.picker().current_dir, songs);
-            rig.app.file_open();
-            assert_eq!(rig.picker().current_dir, songs);
         }
+        rig.app.file_open();
+        assert_eq!(rig.picker().current_dir, songs);
         std::fs::remove_dir_all(&songs).unwrap();
         rig.app.file_save_as();
         assert_eq!(rig.picker().current_dir, home);

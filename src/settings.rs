@@ -1523,22 +1523,17 @@ pub(crate) fn save_drumkit_export_folder(folder: &Path) -> Result<(), String> {
 /// Where Open and Save As start: the folder that held the last saved project while it is still
 /// there, else the user's home (Documents on Windows).
 pub(crate) fn load_project_start_folder() -> PathBuf {
-    let documents = if cfg!(windows) {
-        dirs::document_dir()
-    } else {
-        None
-    };
     read_settings_or_default()
         .project_folder
         .filter(|folder| folder.is_dir())
-        .or(documents)
+        .or(dirs::document_dir().filter(|_| cfg!(windows)))
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Remembers `folder`, the one a project was just saved in, as where Open and Save As start.
 pub(crate) fn save_project_folder(folder: &Path) -> Result<(), String> {
-    save(WriteKind::User, |file| {
+    save(WriteKind::Automatic, |file| {
         file.project_folder = Some(folder.to_path_buf());
     })
 }
