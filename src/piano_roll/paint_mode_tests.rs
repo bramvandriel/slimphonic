@@ -679,6 +679,35 @@ fn a_paint_drag_lays_notes_back_to_back_on_the_starting_row_with_the_last_clicke
 }
 
 #[test]
+fn a_paint_drag_steps_by_the_length_rounded_up_to_the_grid_only_with_snap_on() {
+    for (snap, length, want) in [
+        (true, 0.5, vec![2.0, 2.5, 3.0]),
+        (true, 0.3, vec![2.0, 2.5, 3.0]),
+        (false, 0.3, vec![2.0, 2.3, 2.6, 2.9]),
+    ] {
+        let mut h = Harness::new();
+        let mut clip = painting(&mut h);
+        clip.default_length = length;
+        h.snap_enabled = snap;
+        let path = [at(&h, &clip, 2.05, 66), at(&h, &clip, 3.1, 66)];
+        drag_through(&mut h, &mut clip, &path);
+        let got = starts(&clip, 66);
+        assert_eq!(
+            got.len(),
+            want.len(),
+            "snap {snap}, length {length}: {got:?}"
+        );
+        for (g, w) in got.iter().zip(&want) {
+            assert!(
+                (g - w).abs() < 1e-4,
+                "snap {snap}, length {length}: {got:?}"
+            );
+        }
+        assert!(row(&clip, 66).iter().all(|n| (n.1 - length).abs() < 1e-6));
+    }
+}
+
+#[test]
 fn a_paint_drag_to_the_left_lays_notes_leftwards() {
     let mut h = Harness::new();
     let mut clip = painting(&mut h);

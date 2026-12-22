@@ -436,6 +436,8 @@ enum DragState {
 #[derive(Clone)]
 struct PaintDrag {
     run: crate::span_edit::PaintRun,
+    /// Each note's own length; the run's step may be longer (rounded up to the grid).
+    length: f32,
     velocity: u8,
     /// The row the drag began on, where every note lands.
     row: u8,
@@ -466,7 +468,7 @@ impl PaintDrag {
                 next_note_id,
                 row,
                 slot.start,
-                self.run.step,
+                self.length,
                 self.velocity,
             );
             painted = true;
@@ -1811,7 +1813,16 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                         ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
                     } else {
                         let mut paint = PaintDrag {
-                            run: crate::span_edit::PaintRun::new(first_start, *default_length),
+                            run: crate::span_edit::PaintRun::new(
+                                first_start,
+                                crate::clip_placement::stamp_step(
+                                    first_start,
+                                    *default_length,
+                                    snap_grid,
+                                    snaps,
+                                ),
+                            ),
+                            length: *default_length,
                             velocity: *default_velocity,
                             row,
                         };
