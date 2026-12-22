@@ -549,15 +549,12 @@ fn a_clip_of_any_kind_takes_its_first_tracks_colour_and_is_grey_unplaced() {
         name_color::swatch_color(1, 2),
         name_color::swatch_color(4, 3),
     );
-    let on_track_of = |app: &SlimphonicApp, clip: ClipRef| {
-        app.tracks.iter().position(|t| match clip {
-            ClipRef::Sample(id) => t.sample_instances.iter().any(|i| i.sample_id == id),
-            ClipRef::Midi(id) => t.midi_instances.iter().any(|i| i.midi_id == id),
-            ClipRef::Automation(id) => t.automation_instances.iter().any(|i| i.clip_id == id),
-        })
-    };
     for clip in clips {
-        let first = on_track_of(&app, clip).expect("placed");
+        let first = app
+            .tracks
+            .iter()
+            .position(|t| t.places(clip))
+            .expect("placed");
         app.set_track_color(first, Some(a));
         assert_eq!(
             dot_of(&app, clip),

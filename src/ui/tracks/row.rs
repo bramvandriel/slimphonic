@@ -448,32 +448,22 @@ pub(super) fn draw_layer_rows(
         }
         let clip_rect =
             clip_shape::instance_box(inst, row.libs.sample, &row.libs.map, row.view, line);
-        let (outline, fill) = (track_color(track), track_color(track).gamma_multiply(0.35));
-        let draw = |rect: egui::Rect, outline: egui::Color32, fill: egui::Color32| {
+        let fill = track_color(track);
+        let draw = |rect: egui::Rect, fill: egui::Color32| {
             painter.rect_filled(rect, 2.0, fill);
-            painter.rect_stroke(
-                rect,
-                2.0,
-                egui::Stroke::new(theme::BORDER_WIDTH, outline),
-                egui::StrokeKind::Inside,
-            );
         };
-        draw(
-            clip_rect,
-            super::lane_draw::dark(outline),
-            super::lane_draw::dark(fill),
-        );
+        draw(clip_rect, super::lane_draw::dark(fill));
         // A clip the resolver left out is silent: it stays dark.
         if resolved.iter().any(|r| r.id == id) {
             match clip_shape::region(&resolved, id, row.view, line, clip_rect) {
-                None => draw(clip_rect, outline, fill),
+                None => draw(clip_rect, fill),
                 Some(region) => {
                     for (x, run) in region.runs() {
                         let lit = egui::Rect::from_x_y_ranges(
                             x..=x + run.len() as f32,
                             clip_rect.y_range(),
                         );
-                        draw(lit, outline, fill);
+                        draw(lit, fill);
                     }
                 }
             }

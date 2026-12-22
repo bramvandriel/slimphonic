@@ -142,7 +142,7 @@ pub(super) fn draw_midi_instance(
             egui::Align2::LEFT_TOP,
             label,
             crate::fonts::small_font(),
-            theme::palette().clip_text,
+            theme::palette().clip_name,
         );
     }
     if let Some(mark) = source_clip.and_then(|clip| performed_mark(clip_rect, clip)) {
@@ -151,7 +151,7 @@ pub(super) fn draw_midi_instance(
             egui::Align2::RIGHT_TOP,
             PERFORMED_MARK,
             crate::fonts::small_font(),
-            theme::palette().clip_text,
+            theme::palette().clip_name,
         );
     }
 }
@@ -516,8 +516,8 @@ fn draw_sample_pass(
         on_row,
     } = *clips;
     let tone = |colour: egui::Color32| if dark_pass { dark(colour) } else { colour };
-    // Placed sample clips: track-hued background, sample-name border,
-    // and that color lightened as the overview waveform.
+    // Placed sample clips: a solid box in the track's colour (no outline of its own: the 2 px
+    // void between two clips is the fill's `inner_at` gap alone) and the waveform in white.
     // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
     // later would otherwise paint its fill over the curves of one below.
     let mut curve_clips: Vec<(
@@ -544,7 +544,6 @@ fn draw_sample_pass(
             continue;
         }
         let name = lib_clip.map(|c| c.name.as_str()).unwrap_or("?");
-        let border = track_bg_color;
         let resolved_index = resolved_clips.iter().position(|r| r.id == inst.id);
         let lone = silent.iter().position(|r| r.id == inst.id);
         let resolved = resolved_index
@@ -560,7 +559,7 @@ fn draw_sample_pass(
         if region.as_ref().is_some_and(clip_shape::Region::is_empty) {
             continue;
         }
-        let fill = tone(track_bg_color.gamma_multiply(0.35));
+        let fill = tone(track_bg_color);
         match &region {
             None => {
                 painter.rect_filled(clip_rect, 2.0, fill);
@@ -570,10 +569,10 @@ fn draw_sample_pass(
                 for (x, run) in region.runs() {
                     for k in 0..run.len() {
                         let left = x + k as f32;
-                        // Not into a border's 1 px gap, which stays the lane's.
+                        // Not into the gap along a curve, which stays the lane's.
                         let Some((top, floor)) = region
                             .inner_at(left + 0.5)
-                            .filter(|(top, floor)| floor > top)
+                            .filter(|(top, floor)| floor - top >= 2.0)
                         else {
                             continue;
                         };
@@ -608,7 +607,7 @@ fn draw_sample_pass(
                         )
                         .min(inst.trim_start + inst.local_length_beats(sample_library, map));
                     if content_end_beats > inst.trim_start {
-                        let mut wave_color = name_color::lighten_toward_white(border, 0.55);
+                        let mut wave_color = clip_content_color();
                         if provisional_clips.contains(&inst.id) {
                             wave_color = wave_color.gamma_multiply(PROVISIONAL_WAVE_ALPHA);
                         }
@@ -653,7 +652,6 @@ fn draw_sample_pass(
             }
         }
 
-        let stroke = egui::Stroke::new(theme::BORDER_WIDTH, tone(border));
         // Where the name starts: the box's corner, or the first column the region is tall enough.
         let name_at = match &region {
             None => {
@@ -661,16 +659,6 @@ fn draw_sample_pass(
             }
             Some(region) => region.name_at(9.0, 24.0),
         };
-        match &region {
-            None => {
-                painter.rect_stroke(clip_rect, 2.0, stroke, egui::StrokeKind::Inside);
-            }
-            Some(region) => {
-                for outline in region.outlines() {
-                    painter.add(egui::Shape::closed_line(outline, stroke));
-                }
-            }
-        }
         // On a row each clip is named once: the dark pass leaves the name to the lit pass
         // wherever that one will draw it (at its region's first tall column).
         let lit_names = dark_pass
@@ -684,7 +672,7 @@ fn draw_sample_pass(
                 egui::Align2::LEFT_TOP,
                 name,
                 crate::fonts::small_font(),
-                tone(theme::palette().clip_text),
+                tone(theme::palette().clip_name),
             );
         }
         // The dark pass curves only a silent clip, alone: a heard one's are the lit pass's.
@@ -729,7 +717,7 @@ pub(crate) fn fade_curve_stroke() -> egui::Stroke {
 }
 
 /// The fade-in and fade-out curves of the clip `resolved[me]` as lines from its bottom edge
-/// up to full level. A part with a clip below is the border (drawn with the outlines); a
+/// up to full level. A part with a clip below is the void between the two clips, not stroked; a
 /// clip seen only in a `region` strokes only what lies inside it.
 #[allow(clippy::too_many_arguments)]
 fn draw_fade_curves(

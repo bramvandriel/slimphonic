@@ -158,7 +158,7 @@ pub(super) fn rich() -> Pieces {
         json!({"id": 100, "name": "Plain", "midi_file": "clips/100.mid",
                "automation_lanes": [], "generator": null}),
     ];
-    let sample = json!({"id": 200, "name": "Kick", "color": "#00ff00", "path": "samples/kick.wav",
+    let sample = json!({"id": 200, "name": "Kick", "path": "samples/kick.wav",
                         "natural_length_secs": 2.0, "tempo_bpm": 100.0});
     let automation =
         |index, id, domain, mode| clip(index, "Automation", automation_clip(id, domain, mode));

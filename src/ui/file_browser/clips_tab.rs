@@ -13,16 +13,11 @@ pub(crate) fn placed_clip_color(
     tempo_row: &[crate::AutomationClipInstance],
     clip: ClipRef,
 ) -> egui::Color32 {
-    let on_track = |t: &crate::Track| match clip {
-        ClipRef::Midi(id) => t.midi_instances.iter().any(|i| i.midi_id == id),
-        ClipRef::Sample(id) => t.sample_instances.iter().any(|i| i.sample_id == id),
-        ClipRef::Automation(id) => t.automation_instances.iter().any(|i| i.clip_id == id),
-    };
-    match tracks.iter().find(|t| on_track(t)) {
+    let on_tempo_row =
+        matches!(clip, ClipRef::Automation(id) if tempo_row.iter().any(|i| i.clip_id == id));
+    match tracks.iter().find(|t| t.places(clip)) {
         Some(track) => super::super::tracks::track_color(track),
-        None if matches!(clip, ClipRef::Automation(id) if tempo_row.iter().any(|i| i.clip_id == id)) => {
-            crate::theme::palette().daw_accent
-        }
+        None if on_tempo_row => crate::theme::palette().daw_accent,
         None => ui.visuals().widgets.inactive.bg_fill,
     }
 }

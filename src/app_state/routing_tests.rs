@@ -847,7 +847,7 @@ fn a_reference_takes_no_effects_and_an_old_songs_effects_go_on_load_with_a_warni
         assert!(back.tracks[reference].track.effects.snapshot().is_empty());
         let text = back.status.text().unwrap_or_default();
         assert!(
-            text.contains("were removed: a reference plays unprocessed"),
+            text.contains(crate::app_bus_hardware::REFERENCE_TAKES_NO_EFFECTS),
             "{text}"
         );
         for mut app in [app, back] {

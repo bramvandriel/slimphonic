@@ -478,7 +478,7 @@ pub(crate) fn draw_automation_instances(
                 egui::Align2::LEFT_TOP,
                 &label,
                 crate::fonts::small_font(),
-                theme::palette().clip_text,
+                theme::palette().clip_name,
             );
         }
     }

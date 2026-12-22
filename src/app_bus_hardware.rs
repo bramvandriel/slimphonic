@@ -37,7 +37,8 @@ pub(crate) const OUTPUT_BUS_TAKES_NO_EFFECTS: &str = "An Output Bus sends straig
 pub(crate) const NO_AUDIO_TAKES_NO_EFFECTS: &str = "This track carries no audio, so no effects";
 
 /// Said for a Reference track: it plays beside the song, unprocessed.
-pub(crate) const REFERENCE_TAKES_NO_EFFECTS: &str = "A reference plays unprocessed";
+pub(crate) const REFERENCE_TAKES_NO_EFFECTS: &str =
+    "A reference track plays unprocessed: no effects";
 
 /// How long a port listing is reused, and how often a device coming or going is looked for,
 /// in seconds of `ui_time`.

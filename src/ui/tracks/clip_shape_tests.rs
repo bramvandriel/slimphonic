@@ -225,3 +225,22 @@ fn the_waveform_columns_stay_inside_their_ranges() {
         );
     }
 }
+
+/// Two clips meeting along a fade leave a 2 px void between their fills, at every column where
+/// both are seen well inside the box (a box's own sides are not cut).
+#[test]
+fn two_clips_meeting_on_a_curve_leave_a_two_pixel_void() {
+    let (regions, _) = regions(&[(0.0, 8.0, 99.0, None), (4.0, 8.0, 99.0, None)]);
+    let (lower, upper) = (regions[0].as_ref().unwrap(), regions[1].as_ref().unwrap());
+    let mut checked = 0;
+    for x in (200..400).map(|x| x as f32 + 0.5) {
+        let (Some((_, floor)), Some((top, _))) = (lower.inner_at(x), upper.inner_at(x)) else {
+            continue;
+        };
+        if floor < 59.0 && top > 1.0 {
+            assert!((top - floor - 2.0).abs() < 0.01, "x {x}: {floor}..{top}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 20, "{checked} columns checked");
+}

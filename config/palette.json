@@ -3,6 +3,7 @@
   "clip_fill": "#4678A0",
   "clip_fill_off_key": "#4F6171",
   "clip_text": "#DCE6F0",
+  "clip_name": "#000000",
   "mute_active": "#8C2020",
   "record_active": "#B42828",
   "status_error": "#DC5A5A",

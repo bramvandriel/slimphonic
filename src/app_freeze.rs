@@ -171,18 +171,13 @@ impl SlimphonicApp {
         if self.refuse_clip_edit(clip) {
             return true;
         }
-        let lanes = |placed: &dyn Fn(&crate::Track) -> bool| -> Vec<PieceName> {
-            (self.tracks.iter().filter(|t| placed(t)))
+        let lanes = || -> Vec<PieceName> {
+            (self.tracks.iter().filter(|t| t.places(clip)))
                 .map(|t| PieceName::Lane(t.id))
                 .collect()
         };
         let pieces = match clip {
-            crate::ClipRef::Midi(id) => {
-                lanes(&|t| t.midi_instances.iter().any(|i| i.midi_id == id))
-            }
-            crate::ClipRef::Sample(id) => {
-                lanes(&|t| t.sample_instances.iter().any(|i| i.sample_id == id))
-            }
+            crate::ClipRef::Midi(_) | crate::ClipRef::Sample(_) => lanes(),
             crate::ClipRef::Automation(id) => (self.all_automation_instances())
                 .filter(|(_, inst)| inst.clip_id == id)
                 .filter_map(|(owner, _)| match owner {

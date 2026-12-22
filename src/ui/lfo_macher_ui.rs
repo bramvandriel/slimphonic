@@ -46,7 +46,7 @@ pub(crate) struct PanelCtx {
     pub meter: crate::time_signature::TimeSignature,
     /// The song's tempo: a free rate (Hz) is a number of beats per cycle at it.
     pub bpm: f32,
-    /// The panel's accent: the clip's colour (`automation_clip_color`).
+    /// The panel's accent: the clip's first track colour.
     pub accent: egui::Color32,
     /// The modes the header's dropdown offers, from where the clip is placed.
     pub offers: crate::automation::ModeOffers,

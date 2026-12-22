@@ -48,7 +48,7 @@ fn a_track_with_layers_grows_by_its_thin_lines_and_the_mixer_stays_level() {
         app.draw_central_panel(ui);
     });
     for (idx, heard) in [(2, true), (3, false)] {
-        let lit = track_color(&app.tracks[idx]).gamma_multiply(0.35);
+        let lit = track_color(&app.tracks[idx]);
         let row = probe.rows[idx].0;
         let fills: Vec<_> = flat_shapes(&shapes.shapes)
             .iter()
@@ -96,7 +96,7 @@ fn unfolded_paint(
     let c = &app.tracks_view.track_layout_config;
     let (std, gap) = (c.standard_height, c.track_spacing);
     let lane = probe.rows[idx].1;
-    let lit = track_color(&app.tracks[idx]).gamma_multiply(0.35);
+    let lit = track_color(&app.tracks[idx]);
     let row = move |k: usize| {
         let top = lane.bottom() + gap + k as f32 * (std + gap);
         egui::Rect::from_x_y_ranges(lane.x_range(), top..=top + std)

@@ -12,9 +12,6 @@ pub(super) struct Region {
     cols: Vec<Option<(f32, f32)>>,
     box_top: f32,
     box_bottom: f32,
-    /// The box runs on past the lane's left or right edge: no side is drawn there.
-    cut_left: bool,
-    cut_right: bool,
 }
 
 /// A clip's own level from its two fades (no declick, no gain), `beat` inside its audible span.
@@ -148,8 +145,6 @@ pub(super) fn region(
         cols,
         box_top: top,
         box_bottom: bottom,
-        cut_left: clip_rect.left() < lane.left(),
-        cut_right: clip_rect.right() > lane.right(),
     })
 }
 
@@ -251,8 +246,9 @@ impl Region {
         ((self.cols.len() - k) as f32 > min_w).then(|| egui::pos2(self.x0 + k as f32, top))
     }
 
-    /// The range at `x` without the 1 px gap of the 3 px border on each side that is a curve
-    /// (not the box's own top or bottom): where the waveform stops.
+    /// The range at `x` without 1 px on each side that is a curve (not the box's own top or
+    /// bottom), so two clips meeting there leave a 2 px void, cut square: where the fill and
+    /// the waveform stop.
     pub(super) fn inner_at(&self, x: f32) -> Option<(f32, f32)> {
         let (top, floor) = self.range_at(x)?;
         let gap = |own: bool| if own { 0.0 } else { 1.0 };
@@ -260,61 +256,5 @@ impl Region {
             top + gap(top <= self.box_top + 0.01),
             floor - gap(floor >= self.box_bottom - 0.01),
         ))
-    }
-
-    /// The closed outline of each run, one pixel inside the seen part along a curve (a side
-    /// that is not the box's own top or bottom), so two clips meeting there keep one pixel
-    /// between their outlines: a 3 px border. A region-drawn clip has square corners.
-    pub(super) fn outlines(&self) -> Vec<Vec<egui::Pos2>> {
-        let (box_top, box_bottom) = (self.box_top, self.box_bottom);
-        self.runs()
-            .into_iter()
-            .map(|(x, run)| {
-                // One vertical step along the normal (longer on a steep curve), never more
-                // than half the column's height so the outline stays inside the box.
-                let shift = |k: usize, y_of: &dyn Fn(usize) -> f32| {
-                    let slope =
-                        (y_of((k + 1).min(run.len() - 1)) - y_of(k.saturating_sub(1))) / 2.0;
-                    slope.hypot(1.0).min(4.0).min((run[k].1 - run[k].0) / 2.0)
-                };
-                // Stroked centred: the box's own sides sit half a pixel in, as `Inside` does.
-                let top_y = |k: usize| {
-                    let top = run[k].0;
-                    if top <= box_top + 0.01 {
-                        box_top + 0.5
-                    } else {
-                        top + shift(k, &|j| run[j].0)
-                    }
-                };
-                let floor_y = |k: usize| {
-                    let floor = run[k].1;
-                    if floor >= box_bottom - 0.01 {
-                        box_bottom - 0.5
-                    } else {
-                        floor - shift(k, &|j| run[j].1)
-                    }
-                };
-                // A column's point is its middle; the loop's closing segments are the sides.
-                // Where the box runs on past the lane, the end column's point lies outside the
-                // lane's clip, so no side shows there (a plain box has none either).
-                let end = self.x0 + self.cols.len() as f32;
-                let col_x = |k: usize| {
-                    let at = x + k as f32;
-                    if self.cut_left && k == 0 && x == self.x0 {
-                        at - 1.0
-                    } else if self.cut_right && at + 1.0 >= end {
-                        at + 2.0
-                    } else {
-                        at + 0.5
-                    }
-                };
-                let columns = 0..run.len();
-                let mut points: Vec<egui::Pos2> = (columns.clone())
-                    .map(|k| egui::pos2(col_x(k), top_y(k)))
-                    .collect();
-                points.extend(columns.rev().map(|k| egui::pos2(col_x(k), floor_y(k))));
-                points
-            })
-            .collect()
     }
 }

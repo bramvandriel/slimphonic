@@ -161,7 +161,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `polled_cache/tests.rs` | Test-only: what a sweep stats, read-once, several watched files. | `src/ui/CLAUDE.md` |
 | `names.rs` | Names a user gives things and the file names made of them: `file_stem` (a display name as a file stem every OS accepts: separators and forbidden characters to `_`, no leading dots, device names prefixed), `safe_file_name` under it, `unique_name` (a free file name), `make_unique_name` (a free display name). Takes, bakes, export files, `.mid` files, samples and library folders are named through it. | `docs/session-model.md` |
 | `names/tests.rs` | Test-only: the stem rule's table (each forbidden character, dots, device names, empty, long, other scripts) and the free names. | `docs/session-model.md` |
-| `name_color.rs` | A stable OKLCH color derived purely from a name, so a clip's color matches everywhere. | `docs/session-model.md` |
+| `name_color.rs` | A stable OKLCH color derived purely from a name, so a track's color matches everywhere. | `docs/session-model.md` |
 | `note_input.rs` | `NoteInput`: an effect slot's delay queue that puts the notes of its MIDI source on the slot's own clock, and the held notes it ends on a break. | `src/audio/CLAUDE.md` |
 | `note_log.rs` | `TapEvent` and the `RecordingSink` decorator: the per-block log of the notes a track sends, for effects that take its MIDI. | `src/audio/CLAUDE.md` |
 | `note_queue.rs` | The one admission rule of every note queue: `EventClass`, `class_of_midi`/`class_of_tap`, `admit_with` (the capacity and the room kept for releases as arguments) and `admit`, with `HELD_NOTE_SLOTS`, `NOTE_RESERVE` and what ends sound. | `src/audio/CLAUDE.md` |

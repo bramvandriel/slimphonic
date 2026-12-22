@@ -18,6 +18,7 @@ struct RawPalette {
     clip_fill: String,
     clip_fill_off_key: String,
     clip_text: String,
+    clip_name: String,
     mute_active: String,
     record_active: String,
     status_error: String,
@@ -51,6 +52,8 @@ pub struct Palette {
     /// greyer at about its lightness, so velocity shading reads alike.
     pub clip_fill_off_key: Color32,
     pub clip_text: Color32,
+    /// A clip's name on its solid box: black, clear of the white notes and waveform.
+    pub clip_name: Color32,
     pub mute_active: Color32,
     /// Mute lit by someone else's Solo: `mute_active` at 0.6 lightness.
     pub mute_by_solo: Color32,
@@ -103,6 +106,7 @@ fn load() -> Palette {
         clip_fill: hex_to_color32(&raw.clip_fill),
         clip_fill_off_key: hex_to_color32(&raw.clip_fill_off_key),
         clip_text: hex_to_color32(&raw.clip_text),
+        clip_name: hex_to_color32(&raw.clip_name),
         mute_active,
         // Derived, not a second hex, so the pair cannot drift apart.
         mute_by_solo: crate::name_color::scale_lightness(mute_active, 0.6),

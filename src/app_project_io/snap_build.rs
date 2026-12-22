@@ -351,7 +351,8 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
         &[]
     } else if reference_effects {
         cx.warnings.push(format!(
-            "Effects on the reference track {name} were removed: a reference plays unprocessed."
+            "track \"{name}\": {}, its effects were dropped",
+            crate::app_bus_hardware::REFERENCE_TAKES_NO_EFFECTS
         ));
         &[]
     } else {

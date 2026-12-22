@@ -1401,6 +1401,15 @@ impl Track {
         self.live_targets().any(|t| t == target)
     }
 
+    /// Whether a placement of the library clip `clip` sits on this track.
+    pub(crate) fn places(&self, clip: ClipRef) -> bool {
+        match clip {
+            ClipRef::Midi(id) => self.midi_instances.iter().any(|i| i.midi_id == id),
+            ClipRef::Sample(id) => self.sample_instances.iter().any(|i| i.sample_id == id),
+            ClipRef::Automation(id) => self.automation_instances.iter().any(|i| i.clip_id == id),
+        }
+    }
+
     /// Whether this track gets a real name-derived color: every kind but a Reference, which
     /// stays neutral grey.
     pub(crate) fn has_own_color(&self) -> bool {

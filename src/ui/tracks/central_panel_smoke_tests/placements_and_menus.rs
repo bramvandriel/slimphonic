@@ -906,6 +906,28 @@ fn every_track_kind_survives_a_hover_and_click_sweep() {
     let _ = std::fs::remove_file(path);
 }
 
+/// One library clip placed on two tracks is a solid box in each row's own track colour.
+#[test]
+fn a_sample_clip_on_two_tracks_is_a_solid_box_in_each_rows_colour() {
+    let (mut app, path) = populated_app();
+    let _ = std::fs::remove_file(path);
+    let ctx = crate::fonts::context();
+    let (a, b) = (2, 3);
+    let clip = app.tracks[a].sample_instances[0].sample_id;
+    app.place_sample_instance(b, clip, 6.0);
+    let colours = [a, b].map(|t| crate::ui::tracks::track_color(&app.tracks[t]));
+    assert_ne!(colours[0], colours[1]);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let shapes = crate::ui::tracks::tempo_row_tests::shapes(&mut app, &ctx);
+    for (row, colour) in [a, b].into_iter().zip(colours) {
+        let lane = probe.rows[row].1;
+        let solid = shapes.iter().any(|s| {
+            matches!(s, egui::Shape::Rect(r) if r.fill == colour && lane.contains(r.rect.center()))
+        });
+        assert!(solid, "row {row}");
+    }
+}
+
 /// While a clip is dragged its contents are drawn where it will land, and none at its old place.
 #[test]
 fn a_dragged_clip_shows_its_contents_where_it_will_land() {
@@ -927,13 +949,6 @@ fn a_dragged_clip_shows_its_contents_where_it_will_land() {
         buckets_per_second: 100.0,
         buckets: vec![[-1.0, 1.0, -1.0, 1.0]; 100],
     });
-    let sample = crate::ui::tracks::track_color(
-        app.tracks
-            .iter()
-            .find(|t| !t.sample_instances.is_empty())
-            .expect("a track holds the sample clip"),
-    );
-    let wave = crate::name_color::lighten_toward_white(sample, 0.55);
     let content = crate::ui::tracks::clip_content_color();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let view = view_of(&app);
@@ -957,7 +972,7 @@ fn a_dragged_clip_shows_its_contents_where_it_will_land() {
     // Kind, press (row, beat), landing row, the colour of what shows its content.
     for (kind, (row, beat), to_row, colour) in [
         ("midi", (0, 1.0), 1, content),
-        ("sample", (2, 1.5), 3, wave),
+        ("sample", (2, 1.5), 3, content),
         ("automation", (4, 1.0), 4, content),
     ] {
         let before = drawn(&mut app, colour, row, (0.0, 4.0));
@@ -969,21 +984,14 @@ fn a_dragged_clip_shows_its_contents_where_it_will_land() {
             0,
             "{kind}: old place"
         );
-        // A clip takes the colour of the track it lands on.
-        let landed = if kind == "sample" {
-            let track = crate::ui::tracks::track_color(&app.tracks[to_row]);
-            crate::name_color::lighten_toward_white(track, 0.55)
-        } else {
-            colour
-        };
         assert!(
-            drawn(&mut app, landed, to_row, (9.0, 17.0)) > 0,
+            drawn(&mut app, colour, to_row, (9.0, 17.0)) > 0,
             "{kind}: landing"
         );
         if kind == "sample" {
             // A silent clip (dragged from a layer row) shows dark.
             app.tracks[row].sample_instances[0].plays = false;
-            let dark = crate::ui::tracks::lane_draw::dark(landed);
+            let dark = crate::ui::tracks::lane_draw::dark(colour);
             assert!(drawn(&mut app, dark, to_row, (9.0, 17.0)) > 0, "silent");
             app.tracks[row].sample_instances[0].plays = true;
         }
