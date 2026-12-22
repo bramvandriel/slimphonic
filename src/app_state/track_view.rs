@@ -59,10 +59,10 @@ pub(crate) struct TrackView {
     /// OurPreset`), loaded by the window's next frame through its preset bar's reader, which
     /// needs the window's own egui state.
     pub(crate) pending_preset_drops: Vec<std::path::PathBuf>,
-    /// Files dropped on this track's editor that the plugin has no way to load
+    /// A file dropped on this track's editor that the plugin has no way to load
     /// (`FileLoad::Unsupported`), for the window's next frame to hand to its docked GUI over
-    /// XDND (`EmbeddedPluginGui::offer_paths`).
-    pub(crate) pending_native_offers: Vec<std::path::PathBuf>,
+    /// XDND (`EmbeddedPluginGui::offer_path`).
+    pub(crate) pending_native_offer: Option<std::path::PathBuf>,
     /// The layer row of each clip (id, row): empty unless two clips overlap or one is silent.
     /// Written only by `SlimphonicApp::refresh_track_layout`.
     pub(crate) layer_rows: Vec<(u64, usize)>,
@@ -114,7 +114,7 @@ impl TrackView {
             input_vu_peak_hold: hold(),
             param_undo: Default::default(),
             pending_preset_drops: Vec::new(),
-            pending_native_offers: Vec::new(),
+            pending_native_offer: None,
             layer_rows: Vec::new(),
             layers_open: false,
             layers_from: 0.0,

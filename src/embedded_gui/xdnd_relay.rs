@@ -12,7 +12,7 @@
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The XDND protocol version spoken to either side at most.
@@ -143,13 +143,24 @@ pub(crate) enum Incoming {
     Selection(Selection),
     /// A timer tick: the relay checks its deadlines against `now`.
     Tick,
-    /// A plugin window asks R, the owner of `XdndSelection`, for the files of an offer.
-    SelectionRequest {
-        requestor: u32,
-        target: u32,
-        property: u32,
-        time: u32,
+    /// Start dropping `path` on the XDND-aware plugin window under `point` (root coordinates),
+    /// R as the source, owning `XdndSelection`. Ends in one [`Outgoing::OfferDone`]; one at a
+    /// time, none during a drag.
+    Offer {
+        path: PathBuf,
+        point: (i32, i32),
     },
+    /// A plugin window asks R, the owner of `XdndSelection`, for the offered file.
+    SelectionRequest(SelectionRequest),
+}
+
+/// A `SelectionRequest` event, and what an [`Outgoing::AnswerSelection`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SelectionRequest {
+    pub requestor: u32,
+    pub target: u32,
+    pub property: u32,
+    pub time: u32,
 }
 
 /// `XdndEnter`: `[S, version << 24 | more_types, t1, t2, t3]`.
@@ -224,15 +235,10 @@ pub(crate) enum Outgoing {
     ConvertSelection { time: u32 },
     /// The files a drop handled by the relay itself brought.
     DeliverPaths(Vec<PathBuf>),
-    /// Make R the owner of `XdndSelection`, for an offer.
-    OwnSelection,
-    /// Answer a [`Incoming::SelectionRequest`]: write `bytes` as `property` of `requestor`, or
-    /// refuse with `None`.
+    /// Answer a [`Incoming::SelectionRequest`]: write `bytes` as its property, or refuse with
+    /// `None`.
     AnswerSelection {
-        requestor: u32,
-        target: u32,
-        property: u32,
-        time: u32,
+        request: SelectionRequest,
         bytes: Option<Vec<u8>>,
     },
     /// An offer ended: the plugin took the files (`accepted`) or did not.
@@ -320,7 +326,7 @@ enum Phase {
 /// Files of our own (an in-app Browser drag) being dropped on a plugin window, R as the source.
 #[derive(Clone, Debug)]
 struct Offer {
-    paths: Vec<PathBuf>,
+    path: PathBuf,
     /// Where the pointer was, in root coordinates.
     point: (i32, i32),
     /// The plugin window; it answers with a Status, then (once `dropped`) a Finished.
@@ -367,27 +373,20 @@ impl Relay {
         self.drag.is_some() || self.offer.is_some()
     }
 
-    /// Starts dropping `paths` on the XDND-aware plugin window under `point` (root
-    /// coordinates): R owns the selection and plays the source, answering the window's request
-    /// with the file list. Ends in one [`Outgoing::OfferDone`]; one offer at a time, none
-    /// during a drag.
-    pub(crate) fn offer(
-        &mut self,
-        paths: Vec<PathBuf>,
-        point: (i32, i32),
-        now: Duration,
-    ) -> Vec<Outgoing> {
-        if self.is_active() || paths.is_empty() {
-            return vec![Outgoing::OfferDone { accepted: false }];
+    fn offer(&mut self, path: PathBuf, point: (i32, i32), now: Duration, out: &mut Vec<Outgoing>) {
+        if self.is_active() {
+            out.push(Outgoing::OfferDone { accepted: false });
+            return;
         }
+        let deadline = now + FINISHED_TIMEOUT;
         self.offer = Some(Offer {
-            paths,
+            path,
             point,
             target: None,
             dropped: false,
-            deadline: now + FINISHED_TIMEOUT,
+            deadline,
         });
-        vec![Outgoing::OwnSelection, Outgoing::SnapshotTree]
+        out.push(Outgoing::SnapshotTree);
     }
 
     /// The offer's reaction to a message; `None` when it is not one the offer is waiting for.
@@ -426,17 +425,9 @@ impl Relay {
             Incoming::Finished(f) if offer.target == Some(f.target) && offer.dropped => {
                 self.end_offer(f.accepted, out);
             }
-            Incoming::SelectionRequest {
-                requestor,
-                target,
-                property,
-                time,
-            } => out.push(Outgoing::AnswerSelection {
-                requestor: *requestor,
-                target: *target,
-                property: *property,
-                time: *time,
-                bytes: (*target == atoms.uri_list).then(|| uri_list(&offer.paths)),
+            Incoming::SelectionRequest(request) => out.push(Outgoing::AnswerSelection {
+                request: *request,
+                bytes: (request.target == atoms.uri_list).then(|| uri_list(&offer.path)),
             }),
             _ => return None,
         }
@@ -482,7 +473,8 @@ impl Relay {
             }
             Incoming::Selection(selection) => self.selection(selection, &mut out),
             Incoming::Tick => self.tick(now, &mut out),
-            Incoming::SelectionRequest { .. } => {}
+            Incoming::Offer { path, point } => self.offer(path, point, now, &mut out),
+            Incoming::SelectionRequest(_) => {}
         }
         out
     }
@@ -715,21 +707,17 @@ pub(crate) fn parse_uri_list(bytes: &[u8]) -> Vec<PathBuf> {
     paths
 }
 
-/// The `text/uri-list` naming `paths`, the inverse of [`parse_uri_list`]: every byte but a
-/// path-safe ASCII one percent-encoded, CRLF after each line.
-pub(crate) fn uri_list(paths: &[PathBuf]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for path in paths {
-        out.extend_from_slice(b"file://");
-        for &b in path.as_os_str().as_encoded_bytes() {
-            if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-                out.push(b);
-            } else {
-                out.extend_from_slice(format!("%{b:02X}").as_bytes());
-            }
+/// The `text/uri-list` naming `path`: every byte but a path-safe ASCII one percent-encoded.
+fn uri_list(path: &Path) -> Vec<u8> {
+    let mut out = b"file://".to_vec();
+    for &b in path.as_os_str().as_encoded_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(b);
+        } else {
+            out.extend_from_slice(format!("%{b:02X}").as_bytes());
         }
-        out.extend_from_slice(b"\r\n");
     }
+    out.extend_from_slice(b"\r\n");
     out
 }
 

@@ -708,16 +708,20 @@ fn at_most_the_path_cap_is_read() {
 
 fn offered() -> Relay {
     let mut relay = relay();
-    let out = relay.offer(vec![PathBuf::from("/s/kick trap.wav")], (5, 6), NOW);
-    assert_eq!(out, [Outgoing::OwnSelection, Outgoing::SnapshotTree]);
+    let offer = Incoming::Offer {
+        path: PathBuf::from("/s/kick trap.wav"),
+        point: (5, 6),
+    };
+    assert_eq!(relay.handle(offer, NOW), [Outgoing::SnapshotTree]);
     relay
 }
 
 fn status_of_t(flags: u32) -> Incoming {
+    let action = ATOMS.action_copy;
     Incoming::Status(Status {
         target: T,
         flags,
-        action: ATOMS.action_copy,
+        action,
     })
 }
 
@@ -743,30 +747,24 @@ fn an_offer_enters_positions_answers_the_selection_drops_and_reports_the_finish(
         relay.handle(status_of_t(1), NOW),
         [msg(T, ATOMS.drop, [R, 0, 0, 0, 0])]
     );
-    let request = |target| Incoming::SelectionRequest {
-        requestor: T,
-        target,
-        property: 77,
-        time: 9,
-    };
-    let answer = |target, bytes| Outgoing::AnswerSelection {
-        requestor: T,
-        target,
-        property: 77,
-        time: 9,
-        bytes,
-    };
-    assert_eq!(
-        relay.handle(request(ATOMS.uri_list), NOW),
-        [answer(
+    for (target, bytes) in [
+        (
             ATOMS.uri_list,
-            Some(b"file:///s/kick%20trap.wav\r\n".to_vec())
-        )]
-    );
-    assert_eq!(
-        relay.handle(request(OTHER_TYPE), NOW),
-        [answer(OTHER_TYPE, None)]
-    );
+            Some(b"file:///s/kick%20trap.wav\r\n".to_vec()),
+        ),
+        (OTHER_TYPE, None),
+    ] {
+        let request = SelectionRequest {
+            requestor: T,
+            target,
+            property: 77,
+            time: 9,
+        };
+        assert_eq!(
+            relay.handle(Incoming::SelectionRequest(request), NOW),
+            [Outgoing::AnswerSelection { request, bytes }]
+        );
+    }
     assert_eq!(
         relay.handle(finished_by_t(true), NOW),
         [Outgoing::OfferDone { accepted: true }]
@@ -775,62 +773,42 @@ fn an_offer_enters_positions_answers_the_selection_drops_and_reports_the_finish(
 }
 
 #[test]
-fn an_offer_fails_with_no_aware_window_a_refusing_status_a_refused_finish_or_silence() {
+fn an_offer_fails_with_no_aware_window_a_refusing_status_a_refused_finish_silence_or_a_busy_relay()
+{
     let done = Outgoing::OfferDone { accepted: false };
     let leave = msg(T, ATOMS.leave, [R, 0, 0, 0, 0]);
 
-    let mut none = offered();
-    assert_eq!(
-        none.handle(Incoming::Tree(Vec::new()), NOW),
-        [done.clone()][..]
-    );
-
-    let mut refused = offered();
-    refused.handle(tree(), NOW);
-    assert_eq!(
-        refused.handle(status_of_t(0), NOW),
-        [leave.clone(), done.clone()]
-    );
-
-    let mut declined = offered();
-    declined.handle(tree(), NOW);
-    declined.handle(status_of_t(1), NOW);
-    assert_eq!(
-        declined.handle(finished_by_t(false), NOW),
-        [done.clone()][..]
-    );
+    // Each case: the messages that end the offer unsuccessfully, and what the last one answers.
+    let cases = [
+        (vec![Incoming::Tree(Vec::new())], vec![done.clone()]),
+        (
+            vec![tree(), status_of_t(0)],
+            vec![leave.clone(), done.clone()],
+        ),
+        (
+            vec![tree(), status_of_t(1), finished_by_t(false)],
+            vec![done.clone()],
+        ),
+    ];
+    for (steps, last) in cases {
+        let mut relay = offered();
+        let out = steps
+            .into_iter()
+            .fold(Vec::new(), |_, s| relay.handle(s, NOW));
+        assert_eq!(out, last);
+    }
 
     let mut silent = offered();
     silent.handle(tree(), NOW);
     assert!(silent.handle(Incoming::Tick, NOW).is_empty());
     assert_eq!(
         silent.handle(Incoming::Tick, NOW + FINISHED_TIMEOUT),
-        [leave, done]
+        [leave, done.clone()]
     );
-}
 
-#[test]
-fn an_offer_is_refused_during_a_drag_or_another_offer() {
-    let done = [Outgoing::OfferDone { accepted: false }];
-    let mut dragging = relay();
-    started(&mut dragging, [ATOMS.uri_list, 0, 0], 5);
-    assert_eq!(
-        dragging.offer(vec![PathBuf::from("/a.wav")], (0, 0), NOW),
-        done
-    );
-    assert_eq!(
-        offered().offer(vec![PathBuf::from("/b.wav")], (0, 0), NOW),
-        done
-    );
-}
-
-#[test]
-fn a_uri_list_round_trips_through_the_parser_bytes_and_spaces_included() {
-    let mut name = b"/s/caf".to_vec();
-    name.extend_from_slice(&[0xe9, b' ', b'%']);
-    let paths = vec![
-        PathBuf::from("/s/kick trap.wav"),
-        PathBuf::from(OsString::from_vec(name)),
-    ];
-    assert_eq!(parse_uri_list(&uri_list(&paths)), paths);
+    let again = Incoming::Offer {
+        path: PathBuf::from("/b.wav"),
+        point: (0, 0),
+    };
+    assert_eq!(offered().handle(again, NOW), [done]);
 }

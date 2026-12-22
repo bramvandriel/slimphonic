@@ -357,9 +357,9 @@ fn draw_instrument_window(
     let track_handle = &track.track;
     let preset_host = InstrumentPresetHost::new(track_handle, heartbeat, ctx);
     let preset_drops = std::mem::take(&mut track.view.pending_preset_drops);
-    let mut native_offers = std::mem::take(&mut track.view.pending_native_offers);
-    // How a hand-over to the plugin's own window ended: its files and whether it took them.
-    let mut handed: Option<(Vec<PathBuf>, bool)> = None;
+    let native_offer = track.view.pending_native_offer.take();
+    // How a hand-over to the plugin's own window ended: its file and whether it took it.
+    let mut handed: Option<(PathBuf, bool)> = None;
     let mut close_requested = false;
     // Only meaningful for the Drum Kit arm below; every other
     // plugin ignores both. `drumkit_drag_path` is `Some` only
@@ -711,8 +711,10 @@ fn draw_instrument_window(
         // even active.
         match embedded_gui.as_mut() {
             Some(gui) => {
-                if !native_offers.is_empty() && !gui.offer_paths(native_offers.clone()) {
-                    handed = Some((std::mem::take(&mut native_offers), false));
+                if let Some(path) = native_offer.clone() {
+                    if !gui.offer_path(path.clone()) {
+                        handed = Some((path, false));
+                    }
                 }
                 if handed.is_none() {
                     handed = gui.take_offer_result();
@@ -760,9 +762,6 @@ fn draw_instrument_window(
                     }
                 }
             }
-            None if !native_offers.is_empty() => {
-                handed = Some((std::mem::take(&mut native_offers), false));
-            }
             None if !wrapper_keyboard_held_notes.is_empty() => {
                 // The embedded GUI just closed/was torn down with
                 // keys still held -- release them rather than
@@ -789,13 +788,14 @@ fn draw_instrument_window(
     let status = one_status_line(status, sampler_out.status.take());
     let actions = &mut outcome.actions;
     actions.extend(status.map(|text| InstrumentWindowAction::Status(Severity::Info, text)));
-    actions.extend(handed.map(|(paths, accepted)| {
-        let name = track.slot.handle().map(|h| h.display_name.clone());
-        let (severity, text) = crate::plugin_file_drop::handed_line(
-            &name.unwrap_or_else(|| track.name.clone()),
-            &paths,
-            accepted,
-        );
+    actions.extend(handed.map(|(path, accepted)| {
+        let name = track.slot.handle().map_or(&track.name, |h| &h.display_name);
+        let load = if accepted {
+            crate::plugin_gui::FileLoad::Loaded
+        } else {
+            crate::plugin_gui::FileLoad::Unsupported
+        };
+        let (severity, text) = crate::plugin_file_drop::offer_line(name, &path, &load);
         InstrumentWindowAction::Status(severity, text)
     }));
     actions

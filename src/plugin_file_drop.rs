@@ -101,30 +101,6 @@ pub(crate) fn offer_line(plugin: &str, path: &Path, load: &FileLoad) -> (Severit
     }
 }
 
-/// The Status bar line for files handed to `plugin`'s own window as an OS drop, once it ended:
-/// when the plugin did not take them, what `offer_line` says of each unsupported file.
-pub(crate) fn handed_line(plugin: &str, paths: &[PathBuf], accepted: bool) -> (Severity, String) {
-    if accepted {
-        let names: Vec<String> = paths.iter().map(|p| file_name(p)).collect();
-        return (
-            Severity::Info,
-            format!("Handed {} to {plugin}.", names.join(", ")),
-        );
-    }
-    let lines: Vec<(Severity, String)> = paths
-        .iter()
-        .map(|p| offer_line(plugin, p, &FileLoad::Unsupported))
-        .collect();
-    (
-        Severity::Warn,
-        lines
-            .into_iter()
-            .map(|(_, t)| t)
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
-}
-
 pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -222,8 +198,10 @@ impl SlimphonicApp {
                     // A docked plugin GUI may take it as an OS drop (the window's next frame).
                     if let (FileLoad::Unsupported, DropWindow::Instrument(id)) = (&load, &window) {
                         if let Some(t) = self.tracks.iter_mut().find(|t| t.id == *id) {
-                            if t.view.embedded_gui.is_some() {
-                                t.view.pending_native_offers.push(path);
+                            if t.view.embedded_gui.is_some()
+                                && t.view.pending_native_offer.is_none()
+                            {
+                                t.view.pending_native_offer = Some(path);
                                 continue;
                             }
                         }
