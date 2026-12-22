@@ -653,6 +653,21 @@ impl TestPlugin {
         }
     }
 
+    /// The name of parameter `id`.
+    pub fn param_name(&self, id: u32) -> Option<String> {
+        unsafe {
+            let ext = self.extension::<ClapPluginParams>(CLAP_EXT_PARAMS)?;
+            (0..(ext.count)(self.ptr)).find_map(|i| {
+                let mut info: ClapParamInfo = std::mem::zeroed();
+                ((ext.get_info)(self.ptr, i, &mut info) && info.id == id).then(|| {
+                    CStr::from_ptr(info.name.as_ptr())
+                        .to_string_lossy()
+                        .into_owned()
+                })
+            })
+        }
+    }
+
     /// The id of every stepped parameter.
     pub fn stepped_params(&self) -> Vec<u32> {
         unsafe {
