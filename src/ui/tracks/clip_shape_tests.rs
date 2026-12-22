@@ -226,21 +226,33 @@ fn the_waveform_columns_stay_inside_their_ranges() {
     }
 }
 
-/// Two clips meeting along a fade leave a 2 px void between their fills, at every column where
-/// both are seen well inside the box (a box's own sides are not cut).
+/// Two clips meeting along a fade leave a void of at least 2 px between their fills, across
+/// the curve too (a column's neighbours count), and it ends square: a lower clip that stops
+/// short of the box's bottom leaves a void of 2 px at least, never a sliver.
 #[test]
-fn two_clips_meeting_on_a_curve_leave_a_two_pixel_void() {
-    let (regions, _) = regions(&[(0.0, 8.0, 99.0, None), (4.0, 8.0, 99.0, None)]);
-    let (lower, upper) = (regions[0].as_ref().unwrap(), regions[1].as_ref().unwrap());
-    let mut checked = 0;
-    for x in (200..400).map(|x| x as f32 + 0.5) {
-        let (Some((_, floor)), Some((top, _))) = (lower.inner_at(x), upper.inner_at(x)) else {
-            continue;
-        };
-        if floor < 59.0 && top > 1.0 {
-            assert!((top - floor - 2.0).abs() < 0.01, "x {x}: {floor}..{top}");
-            checked += 1;
+fn two_clips_meeting_on_a_curve_leave_a_two_pixel_void_even_on_a_steep_one() {
+    for (name, fade) in [("a long crossfade", None), ("a 4 px fade", Some(0.04))] {
+        let (regions, bounds) = regions(&[(0.0, 8.0, 99.0, None), (4.0, 8.0, 99.0, fade)]);
+        let (lower, upper) = (regions[0].as_ref().unwrap(), regions[1].as_ref().unwrap());
+        // What the lane draws: a column of 2 px or more.
+        let drawn = |r: &Region, x: f32| r.inner_at(x).filter(|r| r.1 - r.0 >= 2.0);
+        let mut voids = 0;
+        for k in 200..400 {
+            let x = k as f32 + 0.5;
+            let Some((_, floor)) = drawn(lower, x).filter(|r| r.1 < bounds.bottom()) else {
+                continue;
+            };
+            voids += 1;
+            assert!(
+                bounds.bottom() - floor >= 2.0,
+                "{name}: x {x}: a sliver void"
+            );
+            for dx in [-1.0, 0.0, 1.0] {
+                if let Some((top, _)) = drawn(upper, x + dx) {
+                    assert!(top >= floor + 2.0 - 0.01, "{name}: x {x}: {floor} vs {top}");
+                }
+            }
         }
+        assert!(voids > 0, "{name}: no void found");
     }
-    assert!(checked > 20, "{checked} columns checked");
 }

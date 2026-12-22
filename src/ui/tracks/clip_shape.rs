@@ -246,15 +246,26 @@ impl Region {
         ((self.cols.len() - k) as f32 > min_w).then(|| egui::pos2(self.x0 + k as f32, top))
     }
 
-    /// The range at `x` without 1 px on each side that is a curve (not the box's own top or
-    /// bottom), so two clips meeting there leave a 2 px void, cut square: where the fill and
-    /// the waveform stop.
+    /// The range at `x` without 1 px on each side that is a curve, so two clips meeting there
+    /// leave a 2 px void, across a steep curve too (the neighbour columns count) and cut square
+    /// at the ends: a curve within 3 px of the box's own top or bottom is that edge. Where the
+    /// fill and the waveform stop.
     pub(super) fn inner_at(&self, x: f32) -> Option<(f32, f32)> {
         let (top, floor) = self.range_at(x)?;
-        let gap = |own: bool| if own { 0.0 } else { 1.0 };
+        let near = [x - 1.0, x + 1.0].map(|x| self.range_at(x));
+        let top = near.iter().flatten().fold(top, |t, r| t.max(r.0));
+        let floor = near.iter().flatten().fold(floor, |f, r| f.min(r.1));
         Some((
-            top + gap(top <= self.box_top + 0.01),
-            floor - gap(floor >= self.box_bottom - 0.01),
+            if top <= self.box_top + 3.0 {
+                self.box_top
+            } else {
+                top + 1.0
+            },
+            if floor >= self.box_bottom - 3.0 {
+                self.box_bottom
+            } else {
+                floor - 1.0
+            },
         ))
     }
 }

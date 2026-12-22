@@ -594,7 +594,7 @@ fn draw_sample_pass(
         // cropped at the sample's natural length so a stretch past the
         // content stays visibly bare. `None` until the background worker
         // (`waveform_overview.rs`) has an answer -- the clip still draws
-        // its box, border and name meanwhile.
+        // its box and name meanwhile.
         if let Some(lib_clip) = lib_clip.filter(|_| show_content) {
             if let Some(overview) = &lib_clip.overview {
                 if !overview.buckets.is_empty() && lib_clip.natural_length_secs > 0.0 {
