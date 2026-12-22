@@ -10,6 +10,9 @@ use crate::clip_mix::ResolvedClip;
 pub(super) struct Region {
     x0: f32,
     cols: Vec<Option<(f32, f32)>>,
+    /// Per column, the y of a fade's curve that cuts into the clip (nothing below it): the
+    /// part above is drawn bare, only its waveform in the accent.
+    cut: Vec<Option<f32>>,
     box_top: f32,
     box_bottom: f32,
 }
@@ -83,7 +86,8 @@ pub(super) fn border_sides(
 }
 
 /// The region of the clip `id` whose box is `clip_rect` on `lane`, or `None` where it is its
-/// whole box (nothing plays under it, the resolver left it out, or every handover is under 3 px).
+/// whole box (nothing plays under it and no fade cuts into it, the resolver left it out, or
+/// every handover is under 3 px).
 /// Accepted edge (Bram, 2026-12-14: "we will only draw two"): with three clips a middle clip
 /// can be heard quietly while its band is empty, the clip above it being nearly at full level.
 pub(super) fn region(
@@ -100,10 +104,13 @@ pub(super) fn region(
         f64::from(view.x_to_beat(lane, clip_rect.right())),
     );
     let others = |j: usize, o: &ResolvedClip| j != me && o.start_beat < b1 && o.end_beat > b0;
-    if !resolved.iter().enumerate().any(|(j, o)| others(j, o)) {
+    let min_beats = min_fade_beats(view, lane);
+    let fades = [r.fade_in_beats, r.fade_out_beats]
+        .iter()
+        .any(|&len| len > 0.0 && len >= min_beats);
+    if !fades && !resolved.iter().enumerate().any(|(j, o)| others(j, o)) {
         return None;
     }
-    let min_beats = min_fade_beats(view, lane);
     let (top, bottom, h) = (clip_rect.top(), clip_rect.bottom(), clip_rect.height());
     let x0 = clip_rect.left().max(lane.left());
     let width = (clip_rect.right().min(lane.right()) - x0).ceil().max(0.0) as usize;
@@ -116,13 +123,14 @@ pub(super) fn region(
                     .iter()
                     .enumerate()
                     .any(|(j, o)| j != me && holds(o, beat));
-                return (!played).then_some((top, bottom));
+                return ((!played).then_some((top, bottom)), None);
             }
-            let upper = if below_at(resolved, me, beat).is_some() {
-                bottom - level(r, beat, min_beats) * h
-            } else {
-                top
-            };
+            // With a clip below, the curve is where the two meet; with none, it cuts into
+            // the clip itself: the fill stops there and the waveform changes colour.
+            let curve = bottom - level(r, beat, min_beats) * h;
+            let below = below_at(resolved, me, beat).is_some();
+            let upper = if below { curve } else { top };
+            let cut = (!below && curve < bottom - 0.01).then_some(curve);
             let mut covering = 0.0_f32;
             for o in r.above.iter().map(|&j| &resolved[j]) {
                 if holds(o, beat) {
@@ -133,16 +141,18 @@ pub(super) fn region(
                 }
             }
             let floor = bottom - covering * h;
-            (upper < floor).then_some((upper, floor))
+            ((upper < floor).then_some((upper, floor)), cut)
         })
-        .collect::<Vec<_>>();
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+    let (cols, cut) = cols;
     // Every column whole (only handovers too narrow to show): the plain box path.
-    if cols.iter().all(|c| *c == Some((top, bottom))) {
+    if cut.iter().all(Option::is_none) && cols.iter().all(|c| *c == Some((top, bottom))) {
         return None;
     }
     Some(Region {
         x0,
         cols,
+        cut,
         box_top: top,
         box_bottom: bottom,
     })
@@ -219,6 +229,29 @@ impl Region {
         self.cols.get(k as usize).copied().flatten()
     }
 
+    /// The part of the seen columns below the cutting curves (`above` false: what is drawn
+    /// solid) or above them (`above` true: the bare part). A column no curve cuts is all
+    /// below.
+    pub(super) fn split_at_cut(&self, above: bool) -> Region {
+        let cols = (self.cols.iter().zip(&self.cut))
+            .map(|(col, cut)| match (*col, *cut) {
+                (col, None) => col.filter(|_| !above),
+                (Some((top, floor)), Some(cut)) if above => {
+                    (top < cut).then_some((top, cut.min(floor)))
+                }
+                (Some((top, floor)), Some(cut)) => (cut < floor).then_some((cut.max(top), floor)),
+                (None, Some(_)) => None,
+            })
+            .collect();
+        Region {
+            x0: self.x0,
+            cols,
+            cut: vec![None; self.cut.len()],
+            box_top: self.box_top,
+            box_bottom: self.box_bottom,
+        }
+    }
+
     /// Whether nothing of the box is seen.
     pub(super) fn is_empty(&self) -> bool {
         self.cols.iter().all(Option::is_none)
@@ -255,17 +288,17 @@ impl Region {
         let near = [x - 1.0, x + 1.0].map(|x| self.range_at(x));
         let top = near.iter().flatten().fold(top, |t, r| t.max(r.0));
         let floor = near.iter().flatten().fold(floor, |f, r| f.min(r.1));
-        Some((
-            if top <= self.box_top + 3.0 {
-                self.box_top
-            } else {
-                top + 1.0
-            },
-            if floor >= self.box_bottom - 3.0 {
-                self.box_bottom
-            } else {
-                floor - 1.0
-            },
-        ))
+        let top = if top <= self.box_top + 3.0 {
+            self.box_top
+        } else {
+            top + 1.0
+        };
+        let floor = if floor >= self.box_bottom - 3.0 {
+            self.box_bottom
+        } else {
+            floor - 1.0
+        };
+        // Under 2 px tall nothing is drawn: fill and waveform follow this one rule.
+        (floor - top >= 2.0).then_some((top, floor))
     }
 }

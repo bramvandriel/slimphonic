@@ -226,6 +226,28 @@ fn the_waveform_columns_stay_inside_their_ranges() {
     }
 }
 
+/// A fade-in with nothing below cuts into the clip: under the curve the solid part, above it
+/// the bare part, meeting at one y; past the fade the clip is whole.
+#[test]
+fn a_fade_in_with_nothing_below_splits_the_clip_at_its_curve() {
+    let (regions, bounds) = regions(&[(0.0, 8.0, 99.0, Some(0.5))]);
+    let region = regions[0].as_ref().expect("a fade cuts in");
+    let (solid, bare) = (region.split_at_cut(false), region.split_at_cut(true));
+    for x in [10.5, 25.5, 40.5] {
+        let (curve, bottom) = solid.range_at(x).expect("solid under the curve");
+        let (top, meets) = bare.range_at(x).expect("bare above the curve");
+        assert_eq!((top, bottom), (bounds.top(), bounds.bottom()), "x {x}");
+        assert_eq!(meets, curve, "x {x}: one curve");
+        assert!(curve > top && curve < bottom, "x {x}: strictly inside");
+    }
+    assert_eq!(
+        solid.range_at(100.5),
+        Some((bounds.top(), bounds.bottom())),
+        "past the fade: whole"
+    );
+    assert_eq!(bare.range_at(100.5), None, "past the fade: nothing bare");
+}
+
 /// Two clips meeting along a fade leave a void of at least 2 px between their fills, across
 /// the curve too (a column's neighbours count), and it ends square: a lower clip that stops
 /// short of the box's bottom leaves a void of 2 px at least, never a sliver.

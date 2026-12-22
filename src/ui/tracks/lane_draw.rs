@@ -559,8 +559,12 @@ fn draw_sample_pass(
         if region.as_ref().is_some_and(clip_shape::Region::is_empty) {
             continue;
         }
+        // A fade with nothing below cuts into the clip: below its curve the solid box and the
+        // white waveform, above it the lane shows and the waveform is the track's colour.
+        let solid = region.as_ref().map(|r| r.split_at_cut(false));
+        let bare = (region.as_ref().map(|r| r.split_at_cut(true))).filter(|r| !r.is_empty());
         let fill = tone(track_bg_color);
-        match &region {
+        match &solid {
             None => {
                 painter.rect_filled(clip_rect, 2.0, fill);
             }
@@ -570,10 +574,7 @@ fn draw_sample_pass(
                     for k in 0..run.len() {
                         let left = x + k as f32;
                         // Not into the gap along a curve, which stays the lane's.
-                        let Some((top, floor)) = region
-                            .inner_at(left + 0.5)
-                            .filter(|(top, floor)| floor - top >= 2.0)
-                        else {
+                        let Some((top, floor)) = region.inner_at(left + 0.5) else {
                             continue;
                         };
                         let right = (left + 1.0).min(clip_rect.right());
@@ -628,32 +629,37 @@ fn draw_sample_pass(
                                     tempo_bpm.max(1.0),
                                 ),
                             });
-                        draw_clip_waveform(
-                            painter,
-                            view,
-                            map,
-                            rect,
-                            clip_rect,
-                            inst.start_beat,
-                            inst.trim_start,
-                            inst.trim_start,
-                            content_end_beats,
-                            source_secs_per_beat,
-                            &overview.buckets,
-                            overview.buckets_per_second,
-                            overview.channels,
-                            wave_color,
-                            resolved.map_or(1.0, |r| r.gain),
-                            frames,
-                            region.as_ref(),
-                        );
+                        let bare_wave = bare.as_ref().map(|r| (Some(r), tone(track_bg_color)));
+                        for (region, color) in
+                            [(solid.as_ref(), wave_color)].into_iter().chain(bare_wave)
+                        {
+                            draw_clip_waveform(
+                                painter,
+                                view,
+                                map,
+                                rect,
+                                clip_rect,
+                                inst.start_beat,
+                                inst.trim_start,
+                                inst.trim_start,
+                                content_end_beats,
+                                source_secs_per_beat,
+                                &overview.buckets,
+                                overview.buckets_per_second,
+                                overview.channels,
+                                color,
+                                resolved.map_or(1.0, |r| r.gain),
+                                frames,
+                                region,
+                            );
+                        }
                     }
                 }
             }
         }
 
         // Where the name starts: the box's corner, or the first column the region is tall enough.
-        let name_at = match &region {
+        let name_at = match &solid {
             None => {
                 (clip_rect.width() > 24.0 && clip_rect.height() > 9.0).then(|| clip_rect.left_top())
             }
@@ -665,7 +671,7 @@ fn draw_sample_pass(
             && inst.plays
             && resolved_index.is_some()
             && clip_shape::region(resolved_clips, inst.id, view, rect, clip_rect)
-                .is_none_or(|r| r.name_at(9.0, 24.0).is_some());
+                .is_none_or(|r| r.split_at_cut(false).name_at(9.0, 24.0).is_some());
         if let Some(at) = name_at.filter(|_| !lit_names) {
             painter.text(
                 at + egui::vec2(3.0, 1.0),
