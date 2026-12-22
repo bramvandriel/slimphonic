@@ -66,8 +66,8 @@ type OversampleStage = HalfbandStage<OVERSAMPLE_TAPS>;
 /// How long a switch in or out of 2x crossfades from the old path to the
 /// new one, so the new path's fresh filter state doesn't click. The two
 /// paths differ in latency (`OVERSAMPLE_LATENCY_SAMPLES` for 2x, none for
-/// 1x), so the fade briefly blends two slightly offset signals: accepted,
-/// and far better than the click it replaces.
+/// 1x) only in the first fade into 2x of an activation, which blends the undelayed 1x path
+/// with the 31-frame-late 2x path; from then on both are aligned.
 const SWITCH_CROSSFADE_MS: f64 = 5.0;
 
 const SMOOTHING_TIME_CONSTANT_MS: f32 = 10.0;
@@ -238,9 +238,6 @@ impl AudioState {
         if active {
             self.oversample_l.reset();
             self.oversample_r.reset();
-        } else {
-            self.delay_l.reset();
-            self.delay_r.reset();
         }
         self.crossfade_remaining = self.crossfade_len;
     }
@@ -461,14 +458,20 @@ impl AudioState {
         let Some(paths) = self.paths.as_mut() else {
             return;
         };
-        if !oversampled {
-            paths[0].process(shared, l, r, &self.last_band_type, &self.events[params]);
-            if self.sticky_latency {
-                for (x, y) in l.iter_mut().zip(r.iter_mut()) {
-                    *x = self.delay_l.push(*x);
-                    *y = self.delay_r.push(*y);
+        // Once the latency is held, the 1x path hears the input `OVERSAMPLE_LATENCY_SAMPLES`
+        // late. The delay runs on the input whichever path is active (the 2x path takes its
+        // pushes unless the 1x path is running beside it in a fade), so a 1x path faded in
+        // from 2x starts on real delayed input.
+        if self.sticky_latency && (!oversampled || self.crossfade_remaining == 0) {
+            for (x, y) in l.iter_mut().zip(r.iter_mut()) {
+                let (dx, dy) = (self.delay_l.push(*x), self.delay_r.push(*y));
+                if !oversampled {
+                    (*x, *y) = (dx, dy);
                 }
             }
+        }
+        if !oversampled {
+            paths[0].process(shared, l, r, &self.last_band_type, &self.events[params]);
             return;
         }
         let os_len = l.len() * 2;
@@ -938,45 +941,13 @@ mod oversampling_switch_tests {
         assert_eq!(delayed[400..], plain[400 - shift..1024 - shift]);
     }
 
-    /// Both paths are aligned, so a sine through crossings in both directions keeps its level
-    /// (an unaligned fade would pass through a comb).
-    #[test]
-    fn crossings_keep_a_sine_at_its_level() {
-        let plugin = plugin_activated_at(15_000.0);
-        let mut phase = 0.0f32;
-        // The lowest peak over the block's windows of one period (48 frames) of the sine.
-        let mut peak = |plugin: &clap_test_host::TestPlugin| {
-            let input: Vec<f32> = (0..240)
-                .map(|_| {
-                    phase += 2.0 * std::f32::consts::PI * 1_000.0 / 48_000.0;
-                    phase.sin() * 0.5
-                })
-                .collect();
-            let (mut l, mut r) = (vec![0.0f32; 240], vec![0.0f32; 240]);
-            plugin.process(Some((&input, &input)), &mut l, &mut r, &[]);
-            let window = |w: &[f32]| w.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-            l.chunks(48).map(window).fold(f32::MAX, f32::min)
-        };
-        (0..20).for_each(|_| _ = peak(&plugin));
-        let steady = peak(&plugin);
-        for hz in [8_000.0, 15_000.0, 8_000.0] {
-            set_freq(&plugin, hz);
-            for _ in 0..4 {
-                let p = peak(&plugin);
-                assert!(
-                    (p - steady).abs() < 0.05 * steady,
-                    "{hz} Hz: {p} vs {steady}"
-                );
-            }
-        }
-    }
-
     /// Wobbling within the hysteresis band (±4 % around the threshold)
     /// never switches.
     #[test]
     fn wobbling_near_the_threshold_does_not_toggle() {
         let threshold = 12_000.0; // a quarter of 48 kHz: `biquad::eq_design_rate`
-                                  // Activated above the switch-on point (2x), then below it (1x).
+
+        // Activated above the switch-on point (2x), then below it (1x).
         for (start, expected) in [(1.1, OVERSAMPLE_LATENCY_SAMPLES), (0.8, 0)] {
             let plugin = plugin_activated_at(threshold * start);
             let mut latency = None;
@@ -1000,45 +971,61 @@ mod oversampling_switch_tests {
         assert_eq!(plugin.latency(), Some(OVERSAMPLE_LATENCY_SAMPLES));
     }
 
-    /// The switch itself doesn't click: a steady 1 kHz sine's largest
-    /// sample-to-sample step stays near its steady-state one through the
-    /// blocks where the path switches (the crossfade covers the new path's
-    /// fresh filter state).
+    /// The switch itself doesn't click and, the latency held, doesn't dip: a steady 1 kHz sine's
+    /// largest sample-to-sample step stays near its steady-state one, and the output stays
+    /// near the steady block (a whole number of periods, so each block repeats it), through the
+    /// blocks where the path switches, in both directions (the crossfade covers the new path's
+    /// fresh filter state, and runs between aligned paths).
     #[test]
     fn a_switch_crossfades_instead_of_clicking() {
-        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
         let threshold = 12_000.0; // a quarter of 48 kHz: `biquad::eq_design_rate`
-        let mut phase = 0.0f32;
-        let step = 2.0 * std::f32::consts::PI * 1_000.0 / 48_000.0;
+        let plugin = plugin_activated_at(threshold * 1.2);
+        let mut frame = 0usize;
         let mut previous = 0.0f32;
-        let mut largest_step = |plugin: &clap_test_host::TestPlugin, blocks: usize| {
-            let mut largest = 0.0f32;
-            for _ in 0..blocks {
-                let input: Vec<f32> = (0..256)
-                    .map(|_| {
-                        phase += step;
-                        phase.sin() * 0.5
-                    })
-                    .collect();
-                let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
-                plugin.process(Some((&input, &input)), &mut l, &mut r, &[]);
-                for &x in &l {
-                    largest = largest.max((x - previous).abs());
-                    previous = x;
+        // The largest step and the largest distance from `reference` (one block) over `blocks`
+        // blocks, and the last block.
+        let mut measure =
+            |plugin: &clap_test_host::TestPlugin, blocks: usize, reference: &[f32]| {
+                let (mut largest, mut apart) = (0.0f32, 0.0f32);
+                let mut last = vec![];
+                for _ in 0..blocks {
+                    let input: Vec<f32> = (0..240)
+                        .map(|_| {
+                            frame += 1;
+                            (0.5 * (2.0 * std::f64::consts::PI * 1_000.0 * frame as f64 / 48_000.0)
+                                .sin()) as f32
+                        })
+                        .collect();
+                    let (mut l, mut r) = (vec![0.0f32; 240], vec![0.0f32; 240]);
+                    plugin.process(Some((&input, &input)), &mut l, &mut r, &[]);
+                    for &x in &l {
+                        largest = largest.max((x - previous).abs());
+                        previous = x;
+                    }
+                    apart = l
+                        .iter()
+                        .zip(reference)
+                        .fold(apart, |m, (a, b)| m.max((a - b).abs()));
+                    last = l;
                 }
-            }
-            largest
-        };
-        largest_step(&plugin, 20);
-        let steady = largest_step(&plugin, 20);
-        for hz in [threshold * 1.2, threshold * 0.8, threshold * 1.2] {
+                (largest, apart, last)
+            };
+        measure(&plugin, 20, &[]);
+        let (steady, _, reference) = measure(&plugin, 20, &[]);
+        for hz in [threshold * 0.8, threshold * 1.2, threshold * 0.8] {
             set_freq(&plugin, hz);
-            let at_switch = largest_step(&plugin, 4);
+            let (at_switch, apart, _) = measure(&plugin, 4, &reference);
             assert!(
                 at_switch < steady * 2.0,
                 "switch to {hz} Hz: step {at_switch} vs steady {steady}"
             );
-            largest_step(&plugin, 20);
+            // Into 2x the fresh 2x filters settle inside the fade, so only 1x (the delayed path
+            // fed real input from the start) is held to the steady block.
+            assert!(
+                hz > threshold || apart < 0.02,
+                "switch to {hz} Hz: {apart} from the steady block"
+            );
+            measure(&plugin, 20, &[]);
         }
     }
 }

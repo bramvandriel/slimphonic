@@ -73,8 +73,13 @@ pub(crate) fn render_hash(extra_setup: &[(u32, f64)], extra_events: &[(u32, f64)
 /// Re-pin it only when the EQ's sound is meant to change. It moved once, when the 2x path's
 /// halfband pair went from 15 taps to 63 (the 63-tap Blackman pair alone; the reference
 /// render sweeps a band through 14 kHz). It moved again when the latency became sticky: the
-/// render sweeps through 2x and back, and 1x after the first 2x pass is delayed 31 frames.
-pub(crate) const EQ_REFERENCE_HASH: u64 = 0x12dd_e1f3_3a00_443d;
+/// render sweeps through 2x and back, and 1x after the first 2x pass is delayed 31 frames. And
+/// once more when that delay moved from the 1x path's output to its input: after each 2x to 1x
+/// switch the fresh 1x filter starts on real delayed input (not 31 zeros plus a step), and
+/// parameter events reach it on the same timeline as the 2x path. Frames differ from each switch
+/// through the following 1x stretch, settling over a few thousand frames; 2x stretches are
+/// bit-identical.
+pub(crate) const EQ_REFERENCE_HASH: u64 = 0x225a_faea_07ee_d785;
 
 pub(crate) fn channel_id(band: usize) -> u32 {
     band_param_id(band, SLOT_CHANNEL)
