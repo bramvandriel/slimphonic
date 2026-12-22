@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
-use super::file_browser::{FoldKey, TreeNav};
+use super::file_browser::TreeNav;
 use super::list_click::list_click;
 use super::widgets::{picker_popup_with, pill_button_enabled, pill_painted};
 use crate::parameters::{Parameter, ParameterId, ParameterOwner};
@@ -72,13 +72,6 @@ enum TreeNode {
 enum Key {
     Node(TreeNode),
     Param(ParameterId),
-}
-
-/// The folders fold through `DialogState::expanded`, not egui.
-impl FoldKey for Key {
-    fn fold_id(&self) -> Option<egui::Id> {
-        None
-    }
 }
 
 fn state_id(track_id: u64) -> egui::Id {
@@ -254,7 +247,7 @@ fn draw_add_column(
             ui.label("Recently tweaked");
             for (id, name) in recent {
                 let label = first_and_last_part(name);
-                let row = param_row(ui, state, *id, &label, targets, Some(name), true);
+                let row = param_row(ui, state, *id, &label, targets, Some(name));
                 if let Some(a) = row {
                     action = Some(a);
                 }
@@ -374,7 +367,7 @@ fn draw_tree(
                 continue;
             }
             for p in params.iter().filter(|p| owner_of(p.id) == owner) {
-                if let Some(a) = param_row(ui, state, p.id, &p.name, targets, None, false) {
+                if let Some(a) = param_row(ui, state, p.id, &p.name, targets, None) {
                     action = Some(a);
                 }
             }
@@ -393,9 +386,9 @@ fn param_row(
     label: &str,
     targets: &[ParameterId],
     full_name: Option<&str>,
-    recent: bool,
 ) -> Option<AutomationTargetsAction> {
-    let depth = if recent { 0 } else { 2 };
+    // A recent row (with a full name) sits at the top level.
+    let depth = if full_name.is_some() { 0 } else { 2 };
     let before = state.nav.selected;
     let response = state.nav.row(Key::Param(id), depth, None, |sel| {
         tree_row(ui, TREE_INDENT * 2.0, None, label, sel)
@@ -411,7 +404,7 @@ fn param_row(
     // One id per list: the two rows of one parameter must not count as one double-click.
     let click = list_click(
         ui,
-        egui::Id::new(("automation_target", recent, id)),
+        egui::Id::new(("automation_target", full_name.is_some(), id)),
         &response,
     );
     click

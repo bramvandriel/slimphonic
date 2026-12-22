@@ -30,10 +30,7 @@ mod sample_search;
 mod samples_tab;
 
 pub(super) use clips_tab::placed_clip_color;
-pub(super) use navigation::{
-    handle_tree_navigation, search_active, selectable_row, set_group_open, BrowserKeys, FoldKey,
-    TreeNav,
-};
+pub(super) use navigation::{search_active, selectable_row, TreeNav};
 pub(crate) use navigation::{BrowserSelection, NavItem, NavRow};
 pub(crate) use pickers::{
     default_sample_browse_dir, draw_confirm_row, draw_file_picker, draw_folder_browser,

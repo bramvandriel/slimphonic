@@ -375,11 +375,9 @@ fn the_arrow_keys_fold_the_tree_and_enter_installs_the_selected_entry() {
         };
         let drawn = settle(&mut f, &ctx);
         assert!(has(&drawn, &f.managed.name));
-        let group = |f: &Fixture| {
-            let nav = &f.app.web_tab.manager.as_ref().unwrap().nav;
-            nav.selected
-                .as_ref()
-                .and_then(super::super::file_browser::FoldKey::fold_id)
+        let group = |f: &Fixture| match f.app.web_tab.manager.as_ref().unwrap().nav.selected {
+            Some(NavItem::Group(id)) => Some(id),
+            _ => None,
         };
         assert!(group(&f).is_none());
         // Down rests on the first header; Left closes it and Right opens it, staying on it.

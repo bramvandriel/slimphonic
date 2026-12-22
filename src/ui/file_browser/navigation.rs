@@ -126,7 +126,7 @@ pub(in crate::ui) struct NavOutcome<K> {
 /// the parent; Enter on a folder folds it, on a leaf it is `enter`: "activate the selection"
 /// (as a double-click does). A key `keys` leaves out is not read, so a stray Enter (confirming
 /// a rename elsewhere, a search in a text field) can never activate a stale selection.
-pub(in crate::ui) fn handle_tree_navigation<K: PartialEq + Clone>(
+pub(super) fn handle_tree_navigation<K: PartialEq + Clone>(
     ctx: &egui::Context,
     order: &[NavRow<K>],
     selected: &mut Option<K>,
@@ -196,31 +196,17 @@ pub(in crate::ui) fn handle_tree_navigation<K: PartialEq + Clone>(
 /// The id under which a `CollapsingHeader` with `salt` keeps its fold. It lives in the header's
 /// own `ui.vertical` child, so the id is derived the way that child derives it; an actual
 /// `new_child` would shift later auto ids and register a widget every frame.
-pub(in crate::ui) fn header_fold_id(ui: &egui::Ui, salt: impl std::hash::Hash) -> egui::Id {
+pub(super) fn header_fold_id(ui: &egui::Ui, salt: impl std::hash::Hash) -> egui::Id {
     ui.id()
         .with(egui::Id::new("child"))
         .with(egui::Id::new(salt))
 }
 
 /// Opens or closes the `CollapsingHeader` under `id`, as its click does.
-pub(in crate::ui) fn set_group_open(ctx: &egui::Context, id: egui::Id, open: bool) {
+pub(super) fn set_group_open(ctx: &egui::Context, id: egui::Id, open: bool) {
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, open);
     state.set_open(open);
     state.store(ctx);
-}
-
-/// A key that may stand for a `CollapsingHeader`: its egui fold id, which the keys fold through.
-pub(in crate::ui) trait FoldKey {
-    fn fold_id(&self) -> Option<egui::Id>;
-}
-
-impl<T> FoldKey for NavItem<T> {
-    fn fold_id(&self) -> Option<egui::Id> {
-        match self {
-            Self::Group(id) => Some(*id),
-            _ => None,
-        }
-    }
 }
 
 /// One tree or list view's keyboard state: the selected key, this frame's visible rows
@@ -232,6 +218,8 @@ pub(in crate::ui) struct TreeNav<K> {
     /// Whether the view has the keyboard: the selected row's fill (`selected_row_fill`).
     pub(in crate::ui) active: bool,
     order: Vec<NavRow<K>>,
+    /// The rows that are egui `CollapsingHeader`s, with their fold ids.
+    folds: Vec<(K, egui::Id)>,
     scroll: bool,
     /// A text field had the keyboard at the end of last frame: Enter was its.
     typing: bool,
@@ -249,6 +237,7 @@ impl<K> TreeNav<K> {
             selected,
             active,
             order: Vec::new(),
+            folds: Vec::new(),
             scroll: false,
             typing: false,
         }
@@ -256,6 +245,7 @@ impl<K> TreeNav<K> {
 
     pub(in crate::ui) fn begin(&mut self) {
         self.order.clear();
+        self.folds.clear();
     }
 }
 
@@ -272,7 +262,7 @@ impl<K: PartialEq + Clone> TreeNav<K> {
     }
 }
 
-impl<K: PartialEq + Clone + FoldKey> TreeNav<K> {
+impl<K: PartialEq + Clone> TreeNav<K> {
     /// Registers a row; whether it is the selected one.
     fn enter_row(&mut self, key: &K, depth: usize, open: Option<bool>) -> bool {
         self.order.push(NavRow::new(key.clone(), depth, open));
@@ -323,13 +313,11 @@ impl<K: PartialEq + Clone + FoldKey> TreeNav<K> {
         });
         let mut out = handle_tree_navigation(ctx, &self.order, &mut self.selected, keys);
         self.scroll = out.moved;
-        let egui_fold = out
-            .fold
-            .as_ref()
-            .and_then(|(k, open)| Some((k.fold_id()?, *open)));
-        if let Some((id, open)) = egui_fold {
-            set_group_open(ctx, id, open);
-            out.fold = None;
+        if let Some((key, open)) = &out.fold {
+            if let Some((_, id)) = self.folds.iter().find(|(k, _)| k == key) {
+                set_group_open(ctx, *id, *open);
+                out.fold = None;
+            }
         }
         out
     }
@@ -353,6 +341,7 @@ impl<T: PartialEq + Clone> TreeNav<NavItem<T>> {
             default_open,
         );
         let key = NavItem::Group(id);
+        self.folds.push((key.clone(), id));
         let selected = self.enter_row(&key, depth, Some(state.is_open()));
         let header = selectable_row(ui, selected, self.active, |ui| {
             egui::CollapsingHeader::new(title)
