@@ -1659,6 +1659,8 @@ impl SlimphonicApp {
             let _ = crate::settings::remember_recent_project(home.known_path());
         }
         self.save.home = home;
+        // A freeze keeps the audio of clips the load dropped or clamped (a hand-edited
+        // project.json); accepted: the load warns, and unfreezing rebuilds it.
         self.settle_freezes();
         audit.finish(&mut warnings);
         self.mark_saved();
