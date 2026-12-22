@@ -370,16 +370,7 @@ pub(crate) fn absolute_path(stored: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic_plugin_files_{name}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use test_tmp::TestDir;
 
     /// The name a save gives the copy of `source` named `stem`, relative to `project`.
     fn copy_name(project: &Path, stem: &str, source: &Path) -> String {
@@ -393,14 +384,14 @@ mod tests {
     /// reports, so a Save As does not delete the folder the file is still only in.
     #[test]
     fn a_plugin_sample_that_cannot_be_copied_fails_the_save_as_and_keeps_the_hidden_folder() {
-        let (outside, project) = (temp_dir("fail_out"), temp_dir("fail_proj"));
+        let (outside, project) = (TestDir::new("out"), TestDir::new("proj"));
         let kick = outside.join("kick.wav");
         std::fs::write(&kick, b"kick").unwrap();
         // A file where the samples folder goes: nothing can be copied in.
         std::fs::write(project.join("samples"), b"in the way").unwrap();
         let gather = Gather {
             all: true,
-            owned: vec![outside.clone()],
+            owned: vec![outside.to_path_buf()],
         };
         let save = ProjectFiles::saving(&project, FileCopies::new(), gather);
         let mapped = save.run(|| abstract_path(&kick.to_string_lossy()));
@@ -409,13 +400,11 @@ mod tests {
         assert!(failure.contains("kick.wav"), "{failure}");
         assert!(kick.is_file());
         assert!(save.take_warnings().into_status_message("x").is_none());
-        let _ = std::fs::remove_dir_all(&outside);
-        let _ = std::fs::remove_dir_all(&project);
     }
 
     #[test]
     fn a_plugin_sample_outside_the_owned_folders_that_cannot_be_copied_is_only_a_warning() {
-        let (outside, project) = (temp_dir("warn_out"), temp_dir("warn_proj"));
+        let (outside, project) = (TestDir::new("out"), TestDir::new("proj"));
         let kick = outside.join("kick.wav");
         std::fs::write(&kick, b"kick").unwrap();
         std::fs::write(project.join("samples"), b"in the way").unwrap();
@@ -423,20 +412,16 @@ mod tests {
         assert_eq!(save.run(|| abstract_path(&kick.to_string_lossy())), None);
         assert_eq!(save.take_failure(), None);
         assert!(save.take_warnings().into_status_message("x").is_some());
-        let _ = std::fs::remove_dir_all(&outside);
-        let _ = std::fs::remove_dir_all(&project);
     }
 
     #[test]
     fn a_missing_plugin_sample_is_still_only_a_warning() {
-        let (outside, project) = (temp_dir("gone_out"), temp_dir("gone_proj"));
+        let (outside, project) = (TestDir::new("out"), TestDir::new("proj"));
         let gone = outside.join("gone.wav");
         let save = ProjectFiles::saving(&project, FileCopies::new(), Gather::everything());
         assert_eq!(save.run(|| abstract_path(&gone.to_string_lossy())), None);
         assert_eq!(save.take_failure(), None);
         assert!(save.take_warnings().into_status_message("x").is_some());
-        let _ = std::fs::remove_dir_all(&outside);
-        let _ = std::fs::remove_dir_all(&project);
     }
 
     #[test]
@@ -450,7 +435,11 @@ mod tests {
     /// into the file in its own folder.
     #[test]
     fn a_save_copies_in_and_an_open_maps_back() {
-        let (outside, project, moved) = (temp_dir("out"), temp_dir("proj"), temp_dir("moved"));
+        let (outside, project, moved) = (
+            TestDir::new("out"),
+            TestDir::new("proj"),
+            TestDir::new("moved"),
+        );
         let kick = outside.join("kick.wav");
         std::fs::write(&kick, b"kick").unwrap();
         let kick_str = kick.to_string_lossy().into_owned();
@@ -531,16 +520,13 @@ mod tests {
         );
         assert_eq!(std::fs::read(moved.join(&kick_rel)).unwrap(), b"kick");
         assert_eq!(save_as.copies().get(&kick), Some(&moved.join(&kick_rel)));
-        for dir in [outside, project, moved] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     /// Two kits' `kick.wav` land as two content-named files; every later save, with the copies
     /// carried over, names the same two and writes nothing, until an original changes.
     #[test]
     fn a_later_save_reuses_the_copies_it_made_and_copies_only_a_changed_original() {
-        let (outside, project) = (temp_dir("again_out"), temp_dir("again_proj"));
+        let (outside, project) = (TestDir::new("out"), TestDir::new("proj"));
         let (a, b) = (outside.join("a"), outside.join("b"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
@@ -567,9 +553,6 @@ mod tests {
         let changed = ProjectFiles::saving(&project, copies, Gather::everything());
         assert_eq!(names(&changed)[1], copy_name(&project, "kick", &kick_b));
         assert_eq!(count(), 3);
-        for dir in [outside, project] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     fn set_age(path: &Path, to: std::time::SystemTime) {
@@ -596,7 +579,7 @@ mod tests {
     /// by reading both.
     #[test]
     fn a_fresh_save_finds_the_existing_copies_by_content_and_writes_nothing() {
-        let (outside, project) = (temp_dir("fresh_out"), temp_dir("fresh_proj"));
+        let (outside, project) = (TestDir::new("out"), TestDir::new("proj"));
         let sources: Vec<PathBuf> = (0..5)
             .map(|n| {
                 let path = outside.join(format!("kick{n}.wav"));
@@ -622,16 +605,13 @@ mod tests {
             },
             "nothing written, every file read twice"
         );
-        for dir in [outside, project] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     /// Unchanged bytes are reused (and counted as read twice), changed bytes are copied under
     /// the name of their new content, the old copy staying.
     #[test]
     fn a_changed_original_is_copied_under_its_new_content_name() {
-        let (outside, project) = (temp_dir("newer_out"), temp_dir("newer_proj"));
+        let (outside, project) = (TestDir::new("out"), TestDir::new("proj"));
         let (same, changed) = (outside.join("same.wav"), outside.join("changed.wav"));
         std::fs::write(&same, b"AAAA").unwrap();
         std::fs::write(&changed, b"BBBB").unwrap();
@@ -657,15 +637,12 @@ mod tests {
             }
         );
         assert_eq!(std::fs::read(project.join(&names[1])).unwrap(), b"BBBB");
-        for dir in [outside, project] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     /// Two different files of one name and length keep their own content and their own names.
     #[test]
     fn two_sources_of_one_name_and_length_in_one_save_keep_their_own_content() {
-        let (outside, project) = (temp_dir("pair_out"), temp_dir("pair_proj"));
+        let (outside, project) = (TestDir::new("out"), TestDir::new("proj"));
         let (a, b) = (outside.join("a"), outside.join("b"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
@@ -679,16 +656,13 @@ mod tests {
             [&a.join("kick.wav"), &b.join("kick.wav")].map(|k| copy_name(&project, "kick", k))
         );
         assert_eq!(counts.files, 0);
-        for dir in [outside, project] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     /// An autosave leaves an outside file where it is, still counted as used; a Manual save
     /// after it gathers the file, and an autosave after that names the copy.
     #[test]
     fn only_a_gathering_save_copies_an_outside_file_in() {
-        let (outside, project) = (temp_dir("gather_out"), temp_dir("gather_proj"));
+        let (outside, project) = (TestDir::new("out"), TestDir::new("proj"));
         let kick = outside.join("kick.wav");
         std::fs::write(&kick, b"kick").unwrap();
         let kick_str = kick.to_string_lossy().into_owned();
@@ -720,8 +694,5 @@ mod tests {
             later.named_files().into_iter().collect::<Vec<_>>(),
             [project.join(&kick_rel)]
         );
-        for dir in [outside, project] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 }

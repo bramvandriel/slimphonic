@@ -1029,6 +1029,7 @@ mod tests {
     use crate::ui::effects_ui::InstrumentPresetHost;
     use crate::ui::panel_probe::probe_frame;
     use std::sync::Arc;
+    use test_tmp::TestDir;
 
     type Loaded = (
         crate::SlimphonicApp,
@@ -1059,31 +1060,11 @@ mod tests {
         json["detached"].as_array().expect("a detached list").len()
     }
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic_preset_ui_{tag}_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     /// The preset bar of a Drum Kit in a host child (the user's pref sends a third-party copy
     /// out of process): Init, Load, Save and the editor's undo reach the plugin's state
     /// through `NativeGui`, and a load the user picked leaves the project unsaved.
     #[test]
     fn a_sandboxed_drum_kit_s_preset_bar_inits_loads_saves_and_undoes_its_state() {
-        /// The preset folder, removed however the test ends.
-        struct Folder(PathBuf);
-        impl Drop for Folder {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
         crate::settings::with_temp_config_home(|| {
             let mut rig = crate::plugin_sandbox::Rig::with_drum_kit("preset-bar");
             let idx = rig.track_index();
@@ -1128,15 +1109,15 @@ mod tests {
             let named = host.save_state().unwrap();
             assert_ne!(named, start);
 
-            let dir = Folder(temp_dir("sandboxed"));
+            let dir = TestDir::new("preset_ui_sandboxed");
             let draft = SaveDraft {
-                target_dir: dir.0.clone(),
+                target_dir: dir.to_path_buf(),
                 name: "Kick".to_string(),
                 ..Default::default()
             };
             perform_save(&draft, &target).expect("saves");
             let ext = presets::preset_extension(handle.plugin_id());
-            let path = dir.0.join(format!("Kick.{ext}"));
+            let path = dir.join(format!("Kick.{ext}"));
 
             init(&target);
             assert_eq!(
@@ -1146,7 +1127,7 @@ mod tests {
             );
             host.replaced.take();
 
-            rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
+            rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
             rig.app.mark_saved();
             assert!(!rig.app.has_unsaved_work());
             let epoch = track.instrument_state_dirty_epoch();
@@ -1208,9 +1189,9 @@ mod tests {
             "dragging detaches"
         );
 
-        let dir = temp_dir("luthier");
+        let dir = TestDir::new("preset_ui_luthier");
         let draft = SaveDraft {
-            target_dir: dir.clone(),
+            target_dir: dir.to_path_buf(),
             name: "Detached".to_string(),
             ..Default::default()
         };
@@ -1256,7 +1237,6 @@ mod tests {
         assert!(undo.redo(controls, Some(&host)));
         assert_eq!(slider.value.get(), -0.77);
         assert_eq!(detached(&host.save_state().unwrap()), 1, "redo detaches");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A factory preset is exactly what was designed: loaded over a
@@ -1332,7 +1312,7 @@ mod tests {
             host: Some(&host),
         };
         let slider = find_control(target.controls, "Protrusion key").unwrap();
-        let dir = temp_dir("corrupt");
+        let dir = TestDir::new("preset_ui_corrupt");
         let ext = presets::preset_extension(handle.plugin_id());
         let rejected = presets::encode_state(b"not a Luthier state");
         for (state, expect) in [("%%%", "base64"), (rejected.as_str(), "rejected")] {
@@ -1359,7 +1339,6 @@ mod tests {
         assert!(!load(&dir.join(format!("Garbage.{ext}")), &target));
         let status = host.status.take().expect("reported");
         assert!(status.contains("Couldn't load preset"), "{status}");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1394,7 +1373,7 @@ mod tests {
         };
         let control = &handle.controls[0];
         let at = |t: f32| control.min() + t * (control.max() - control.min());
-        let dir = temp_dir("arrows");
+        let dir = TestDir::new("preset_ui_arrows");
         let ext = presets::preset_extension(handle.plugin_id());
         for (name, t) in [("B", 0.75), ("A", 0.25)] {
             let preset = presets::PresetFile::new(
@@ -1409,7 +1388,7 @@ mod tests {
         let ctx = crate::fonts::context();
         let open_id = egui::Id::new("arrows_probe");
         let last_id = open_id.with("last");
-        ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), dir.clone()));
+        ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), dir.to_path_buf()));
         let mut undo = ParamUndo::default();
         undo.bind(target.controls);
         let mut step = |forward: bool| {
@@ -1438,16 +1417,14 @@ mod tests {
         assert!(undo.undo(target.controls, None));
         assert_eq!(control.value.get(), at(0.25), "each step is one undo entry");
 
-        let empty = temp_dir("arrows_empty");
+        let empty = TestDir::new("preset_ui_arrows_empty");
         let ctx = crate::fonts::context();
-        ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), empty.clone()));
+        ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), empty.to_path_buf()));
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 assert!(!step_and_load(ui, &target, open_id, last_id, true));
             });
         });
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::remove_dir_all(&empty).ok();
     }
 
     /// A Drum Kit preset is the whole kit: its pads' samples (by path)
@@ -1463,7 +1440,7 @@ mod tests {
             controls: &handle.controls,
             host: Some(&host),
         };
-        let dir = temp_dir("drumkit");
+        let dir = TestDir::new("preset_ui_drumkit");
         let wav = dir.join("kick.wav");
         let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
         wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
@@ -1479,7 +1456,7 @@ mod tests {
         assert!(names_kick(&host.save_state().unwrap()));
 
         let draft = SaveDraft {
-            target_dir: dir.clone(),
+            target_dir: dir.to_path_buf(),
             name: "Kit".to_string(),
             ..Default::default()
         };
@@ -1512,7 +1489,6 @@ mod tests {
                 && status.contains("kick.wav"),
             "{status}"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A Triadic preset has no state and needs none: its params load and
@@ -1538,7 +1514,7 @@ mod tests {
             String::new(),
             [(control.name().to_string(), value)].into_iter().collect(),
         );
-        let dir = temp_dir("triadic");
+        let dir = TestDir::new("preset_ui_triadic");
         let path = dir.join(format!(
             "Plain.{}",
             presets::preset_extension(handle.plugin_id())
@@ -1549,7 +1525,6 @@ mod tests {
         assert_eq!(control.value.get(), value);
         assert!(host.replaced.take().is_none(), "no state loaded");
         assert!(host.status.take().is_none());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     const BAR_SALT: usize = 77;

@@ -735,10 +735,7 @@ pub(crate) mod tests {
     use crate::{InstrumentKind, InstrumentSlot, MidiClipInstance, RouteTarget, Selection};
     use eframe::egui;
     use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
 
     /// Silent for the first beat at 120 bpm, then a constant until the end of
     /// the bar: a sound that starts late, so the crop has a start beat to
@@ -804,14 +801,8 @@ pub(crate) mod tests {
         _driver: FakeDriver,
         idx: usize,
         id: u64,
-        dir: PathBuf,
-    }
-
-    /// Each rig's project folder holds its baked files (megabytes per test).
-    impl Drop for Rig {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
+        /// Holds the baked files (megabytes per test); removed with the rig.
+        dir: test_tmp::TestDir,
     }
 
     impl Rig {
@@ -854,17 +845,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic-bake-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     /// A saved-looking project on the fake backend with one Instrument track
     /// named `name` that plays a late constant through a halving effect, and
     /// a one-bar MIDI clip so the song has a length. Nothing is selected.
@@ -872,8 +852,8 @@ pub(crate) mod tests {
         let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
-        let dir = temp_dir();
-        app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+        let dir = test_tmp::TestDir::new("bake");
+        app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
         let idx = app.add_empty_instrument_track();
         app.tracks[idx].name = name.to_string();
         let id = app.tracks[idx].id;

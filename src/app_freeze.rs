@@ -1960,19 +1960,6 @@ mod tests {
         }
     }
 
-    static NEXT_SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic-freeze-{name}-{}-{}",
-            std::process::id(),
-            NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     fn peak(path: &Path) -> f32 {
         audio::load_audio_file_resampled(path, 48_000)
             .unwrap()
@@ -1985,7 +1972,8 @@ mod tests {
     fn a_frozen_file_with_nan_reads_back_silenced_and_the_status_names_it() {
         crate::settings::with_temp_config_home(|| {
             let mut app = SlimphonicApp::for_test();
-            app.freeze.dir = temp_dir("frozen-nan");
+            let scratch = test_tmp::TestDir::new("freeze-frozen-nan");
+            app.freeze.dir = scratch.to_path_buf();
             let path = app.frozen_path(7, 1);
             let samples = [0.5, f32::NAN, f32::INFINITY, -0.5, 1.0e30, 0.25];
             wav_writer::write_wav_f32(&path, 2, 48_000, &samples).unwrap();
@@ -1999,7 +1987,6 @@ mod tests {
                 )),
                 "{said}"
             );
-            std::fs::remove_dir_all(&app.freeze.dir).ok();
         });
     }
 
@@ -2281,13 +2268,13 @@ mod tests {
     }
 
     /// A project saved with a frozen track, in a folder the freeze wrote to.
-    fn saved_frozen(name: &str) -> (PathBuf, u64, PathBuf) {
-        let dir = temp_dir(name);
+    fn saved_frozen(name: &str) -> (test_tmp::TestDir, u64, PathBuf) {
+        let dir = test_tmp::TestDir::new(&format!("freeze-{name}"));
         let mut r = rig();
-        r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+        r.app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
         r.freeze(TapPoint::Wet);
         assert!(r.app.tracks[r.idx].is_frozen());
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.to_path_buf()).unwrap();
         let frozen = r.app.frozen_dir();
         (dir, r.id, frozen)
     }
@@ -2326,7 +2313,6 @@ mod tests {
             "nothing frozen in the song folder"
         );
         drop(driver);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2364,7 +2350,6 @@ mod tests {
         assert!(app.tracks.iter().any(|t| t.is_frozen()));
         assert_eq!(app.frozen_dir(), first_frozen);
         drop(driver);
-        let _ = std::fs::remove_dir_all(&first);
     }
 
     #[cfg(unix)]
@@ -2419,7 +2404,6 @@ mod tests {
             "neither read nor deleted"
         );
         drop(driver);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Reopens `dir` after `damage` and expects the freeze dropped with one
@@ -2435,7 +2419,6 @@ mod tests {
             "{name}: {status}"
         );
         drop(driver);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn edit_project(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
@@ -2611,13 +2594,13 @@ mod tests {
 
     #[test]
     fn saving_an_unsaved_project_copies_its_frozen_files_to_its_machine_folder() {
-        let dir = temp_dir("moves-in");
+        let dir = test_tmp::TestDir::new("freeze-moves-in");
         let mut r = rig();
         r.freeze(TapPoint::Wet);
         let scratch_file = r.app.frozen_path(r.id, 1);
         assert!(scratch_file.starts_with(&r.app.freeze.scratch));
         assert!(scratch_file.is_file());
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.to_path_buf()).unwrap();
         // The hidden song's machine folder is left to the 30-day cleanup: the copy is the song's.
         assert_eq!(
             r.app.frozen_dir(),
@@ -2629,39 +2612,36 @@ mod tests {
         assert!(app.tracks.iter().any(|t| t.is_frozen()));
         assert_loaded_but_for_the_test_effect(&app);
         drop(driver);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn save_as_carries_the_frozen_audio_to_the_new_machine_folder() {
         let (old, id, old_frozen) = saved_frozen("save-as-old");
-        let new = temp_dir("save-as-new");
+        let new = test_tmp::TestDir::new("freeze-save-as-new");
         let (mut app, driver) = reopen(&old);
         assert!(app.tracks.iter().any(|t| t.is_frozen()));
-        app.save_project_as(new.clone()).unwrap();
+        app.save_project_as(new.to_path_buf()).unwrap();
         drop(driver);
         let new_frozen = app.frozen_dir();
         assert_ne!(new_frozen, old_frozen, "a new song id and a new key");
         assert!(old_frozen.join(file_name(id, 1)).is_file());
         assert!(new_frozen.join(file_name(id, 1)).is_file());
         assert!(!old.join("frozen").exists() && !new.join("frozen").exists());
-        for dir in [&old, &new] {
+        for dir in [old.path(), new.path()] {
             let (app, driver) = reopen(dir);
             assert!(app.tracks.iter().any(|t| t.is_frozen()), "{dir:?}");
             assert_loaded_but_for_the_test_effect(&app);
             drop(driver);
         }
-        let _ = std::fs::remove_dir_all(&old);
-        let _ = std::fs::remove_dir_all(&new);
     }
 
     #[test]
     fn a_save_sweeps_files_nothing_names_but_keeps_undo_steps_and_strangers() {
-        let dir = temp_dir("sweep");
+        let dir = test_tmp::TestDir::new("freeze-sweep");
         let mut r = rig();
         r.freeze(TapPoint::Dry);
         r.app.unfreeze_tracks(&[r.id]);
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.to_path_buf()).unwrap();
         let frozen = r.app.frozen_dir();
         let render = file_name(r.id, 1);
         assert!(frozen.join(&render).is_file(), "undo names it");
@@ -2675,38 +2655,35 @@ mod tests {
         assert!(!frozen.join(&render).exists(), "nothing names it");
         assert!(frozen.join("notes.txt").is_file());
         assert!(frozen.join("99-1.wav.d").is_dir());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_missing_frozen_file_warns_at_save_instead_of_failing() {
-        let dir = temp_dir("missing-at-save");
+        let dir = test_tmp::TestDir::new("freeze-missing-at-save");
         let mut r = rig();
         r.freeze(TapPoint::Dry);
         std::fs::remove_file(r.app.frozen_path(r.id, 1)).unwrap();
         let name = r.app.tracks[r.idx].name.clone();
-        let saved = r.app.save_project_as(dir.clone()).unwrap().unwrap();
+        let saved = r.app.save_project_as(dir.to_path_buf()).unwrap().unwrap();
         assert!(
             saved.contains(&name) && saved.contains("not found"),
             "{saved}"
         );
         assert!(dir.join("song.json").is_file());
         assert!(frozen_names(&r.app.frozen_dir()).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn file_new_points_freezes_back_at_the_scratch_folder() {
-        let dir = temp_dir("file-new");
+        let dir = test_tmp::TestDir::new("freeze-file-new");
         let mut r = rig();
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.to_path_buf()).unwrap();
         assert_eq!(
             r.app.frozen_dir(),
             frozen_dir_of(&dir, r.app.save.project_id)
         );
         r.app.reset_to_blank_project();
         assert_eq!(r.app.frozen_dir(), r.app.freeze.scratch);
-        let _ = std::fs::remove_dir_all(&dir);
         // The unsaved project's files go with it.
         let mut r = rig();
         r.freeze(TapPoint::Dry);
@@ -3116,10 +3093,10 @@ mod tests {
 
     #[test]
     fn a_stale_freeze_reopens_stale_and_a_clean_one_reopens_clean() {
-        let dir = temp_dir("stale-save");
+        let dir = test_tmp::TestDir::new("freeze-stale-save");
         let mut r = frozen_rig(TapPoint::Wet);
-        r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
+        r.app.save_project_as(dir.to_path_buf()).unwrap();
         let (mut clean, driver) = reopen(&dir);
         let id = clean.tracks[0].id;
         assert!(clean.tracks[0].is_frozen());
@@ -3131,19 +3108,18 @@ mod tests {
 
         r.app.tempo_bpm = 90.0;
         assert!(goes_stale(&mut r.app, r.id));
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.to_path_buf()).unwrap();
         let (mut stale, driver) = reopen(&dir);
         let id = stale.tracks[0].id;
         assert!(stale.tracks[0].is_frozen_stale());
         assert!(goes_stale(&mut stale, id));
         assert!(why(&stale, id).starts_with("Out of date"));
         drop(driver);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_reopened_project_with_a_clap_effect_is_not_stale() {
-        let dir = temp_dir("stale-clap");
+        let dir = test_tmp::TestDir::new("freeze-stale-clap");
         let mut r = rig();
         let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
         let info = crate::clap_host::plugins_in_file(&path)
@@ -3155,8 +3131,8 @@ mod tests {
             &crate::AnyPluginInfo::from_arc(Arc::new(info)),
         );
         r.freeze(TapPoint::Wet);
-        r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
+        r.app.save_project_as(dir.to_path_buf()).unwrap();
         let (mut app, driver) = reopen(&dir);
         let id = app.tracks[0].id;
         assert!(app.tracks[0].is_frozen());
@@ -3168,7 +3144,6 @@ mod tests {
         }
         assert!(!goes_stale(&mut app, id));
         drop(driver);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

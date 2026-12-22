@@ -2231,15 +2231,7 @@ mod unsaved_plugin_state_tests {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic_unsaved_state_{name}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use test_tmp::TestDir;
 
     fn noop_slot(name: &str) -> Arc<EffectSlot> {
         let control = EffectControl::new(
@@ -2366,8 +2358,8 @@ mod unsaved_plugin_state_tests {
             let state = Arc::new(FakeState::default());
             state.answers.lock_ignore_poison().push(c"clap.state");
             let mut app = saved_project_with(vec![fake_slot(state.clone())]);
-            let dir = temp_dir("mark_dirty");
-            app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+            let dir = TestDir::new("mark_dirty");
+            app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
             app.save_project(crate::app_state::SaveTier::Manual)
                 .expect("save should succeed");
             assert!(!app.has_unsaved_work());
@@ -2377,7 +2369,6 @@ mod unsaved_plugin_state_tests {
             app.save_project(crate::app_state::SaveTier::Manual)
                 .expect("save should succeed");
             assert!(!app.has_unsaved_work(), "the save saw it");
-            let _ = std::fs::remove_dir_all(&dir);
         });
     }
 
@@ -2425,17 +2416,16 @@ mod unsaved_plugin_state_tests {
             assert_eq!(chain.effects.snapshot().len(), 1, "the Gate loaded");
             chain.effects.snapshot()[0].controls[0].value.set(0.3);
 
-            let dir = temp_dir("open");
-            app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+            let dir = TestDir::new("open");
+            app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
             app.save_project(crate::app_state::SaveTier::Manual)
                 .expect("save should succeed");
             assert!(!app.has_unsaved_work());
 
             let mut reopened = SlimphonicApp::for_test();
-            reopened.open_project(dir.clone()).expect("opens");
+            reopened.open_project(dir.to_path_buf()).expect("opens");
             assert_eq!(reopened.tracks[0].track.effects.snapshot().len(), 1);
             assert!(!reopened.has_unsaved_work(), "an opened project is saved");
-            let _ = std::fs::remove_dir_all(&dir);
         });
     }
 }
@@ -2658,25 +2648,18 @@ mod unsaved_rule_tests {
 
     #[test]
     fn a_reopened_project_starts_clean() {
-        struct Dir(std::path::PathBuf);
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
         crate::settings::with_temp_config_home(|| {
-            let dir = Dir(std::env::temp_dir()
-                .join(format!("slimphonic_reopen_clean_{}", std::process::id())));
+            let dir = test_tmp::TestDir::new("reopen_clean");
             let mut a = app();
             a.add_track(InstrumentKind::Bus);
             a.push_app_undo();
-            a.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
+            a.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
             a.save_project(crate::app_state::SaveTier::Manual)
                 .expect("save should succeed");
             assert!(!a.has_unsaved_work());
 
             let mut reopened = SlimphonicApp::for_test();
-            reopened.open_project(dir.0.clone()).expect("opens");
+            reopened.open_project(dir.to_path_buf()).expect("opens");
             assert!(!reopened.has_unsaved_work());
         });
     }

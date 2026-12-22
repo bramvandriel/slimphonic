@@ -2189,12 +2189,7 @@ fn int_in<T: Copy + Into<i32> + TryFrom<i32>>(
 mod tests {
     use super::*;
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("project_test_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use test_tmp::TestDir;
 
     /// No "color" key means the colour comes from the name.
     #[test]
@@ -2212,8 +2207,8 @@ mod tests {
 
     #[test]
     fn the_same_sample_imported_twice_is_one_file() {
-        let dir = temp_dir("copy_twice");
-        let outside = temp_dir("copy_twice_src");
+        let dir = TestDir::new("copy_twice");
+        let outside = TestDir::new("copy_twice_src");
         let (a, b) = (outside.join("a"), outside.join("b"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
@@ -2233,19 +2228,15 @@ mod tests {
             "the hash decides, not the stem"
         );
         // A copy of the copy (Save As) keeps its name instead of adding the hash again.
-        let other = temp_dir("copy_twice_other");
+        let other = TestDir::new("copy_twice_other");
         assert_eq!(copy(&other, &first).file_name(), first.file_name());
-        std::fs::remove_dir_all(&other).ok();
         assert_eq!(std::fs::read_dir(dir.join("samples")).unwrap().count(), 1);
-
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::remove_dir_all(&outside).ok();
     }
 
     #[test]
     fn a_file_already_at_the_name_with_other_bytes_is_never_overwritten() {
-        let dir = temp_dir("copy_taken");
-        let outside = temp_dir("copy_taken_src");
+        let dir = TestDir::new("copy_taken");
+        let outside = TestDir::new("copy_taken_src");
         std::fs::write(outside.join("Kick.wav"), b"AAAA").unwrap();
         // Someone's other bytes sit at the very name this file would get.
         let taken = sample_path_for(&dir.join("samples"), "Kick", &outside.join("Kick.wav"));
@@ -2258,14 +2249,12 @@ mod tests {
         assert_eq!(std::fs::read(&taken).unwrap(), b"other bytes");
         assert_eq!(std::fs::read(&stored).unwrap(), b"AAAA");
         assert_eq!(copy(&dir, &outside.join("Kick.wav")), stored, "found again");
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::remove_dir_all(&outside).ok();
     }
 
     #[test]
     fn two_samples_with_one_name_and_other_bytes_get_two_files() {
-        let dir = temp_dir("copy_names");
-        let outside = temp_dir("copy_names_src");
+        let dir = TestDir::new("copy_names");
+        let outside = TestDir::new("copy_names_src");
         let (a, b) = (outside.join("a"), outside.join("b"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
@@ -2289,9 +2278,6 @@ mod tests {
         assert_eq!(std::fs::read(&two).unwrap(), b"1235");
         assert_eq!(copy(&dir, &b.join("kick.wav")), two);
         assert_eq!(std::fs::read_dir(dir.join("samples")).unwrap().count(), 2);
-
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::remove_dir_all(&outside).ok();
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use test_tmp::TestDir;
 
 use super::probe::*;
 use super::tools::Invocation;
@@ -39,13 +40,6 @@ fn bundled_claps() -> Vec<PathBuf> {
     found
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("slimphonic_probe_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 #[test]
 fn every_bundled_clap_probes_ok_in_process() {
     let claps = bundled_claps();
@@ -62,7 +56,7 @@ fn every_bundled_clap_probes_ok_in_process() {
 
 #[test]
 fn a_non_library_is_rejected_with_a_reason() {
-    let dir = temp_dir("notlib");
+    let dir = TestDir::new("probe_notlib");
     for name in ["junk.clap", "junk.so", "junk.txt"] {
         let file = dir.join(name);
         std::fs::write(&file, b"this is not an ELF file").unwrap();
@@ -87,7 +81,7 @@ fn the_parent_probes_a_bundled_plugin_through_a_child_process() {
 
 #[test]
 fn the_parent_reports_a_non_library_as_rejected() {
-    let dir = temp_dir("rejected");
+    let dir = TestDir::new("probe_rejected");
     let file = dir.join("junk.clap");
     std::fs::write(&file, b"not a library").unwrap();
     assert!(matches!(probe(&file), ProbeResult::Rejected(why) if !why.is_empty()));
@@ -111,7 +105,7 @@ const entry_t clap_entry = { {1, 2, 0}, init, deinit, get_factory };
 
 #[test]
 fn a_plugin_that_aborts_in_init_is_reported_crashed_and_we_survive() {
-    let dir = temp_dir("crash");
+    let dir = TestDir::new("probe_crash");
     let source = dir.join("crash.c");
     let library = dir.join("crash.clap");
     std::fs::write(&source, CRASHING_ENTRY).unwrap();
@@ -145,7 +139,7 @@ fn a_plugin_that_aborts_in_init_is_reported_crashed_and_we_survive() {
 
 #[test]
 fn the_quarantine_marker_round_trips() {
-    let dir = temp_dir("quarantine");
+    let dir = TestDir::new("probe_quarantine");
     let q = Quarantine::new(dir.join("quarantine"));
     let a = Path::new("/home/x/.clap/Some Plugin.clap");
     let b = Path::new("/home/x/.clap/Other.clap");
@@ -181,19 +175,20 @@ fn marker_files(q_dir: &Path) -> Vec<String> {
 
 #[test]
 fn a_quarantine_marker_is_named_by_a_hash_that_never_changes() {
-    let dir = temp_dir("marker_name").join("quarantine");
+    let base = TestDir::new("probe_marker_name");
+    let dir = base.join("quarantine");
     let q = Quarantine::new(dir.clone());
     std::mem::forget(q.arm(Path::new("/home/x/.clap/Some Plugin.clap")).unwrap());
     assert_eq!(
         marker_files(&dir),
         vec!["Some_Plugin.clap-467ff9025611245b.json"]
     );
-    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
 #[test]
 fn a_marker_from_a_previous_run_is_found_reported_and_released() {
-    let dir = temp_dir("marker_restart").join("quarantine");
+    let base = TestDir::new("probe_marker_restart");
+    let dir = base.join("quarantine");
     let a = PathBuf::from("/home/x/.clap/Some Plugin.clap");
     std::mem::forget(Quarantine::new(dir.clone()).arm(&a).unwrap());
 
@@ -205,12 +200,12 @@ fn a_marker_from_a_previous_run_is_found_reported_and_released() {
     Quarantine::new(dir.clone()).clear(&a);
     assert!(q.pending().is_empty());
     assert!(marker_files(&dir).is_empty());
-    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
 #[test]
 fn a_marker_under_an_old_style_name_is_dropped_not_kept_forever() {
-    let dir = temp_dir("marker_old").join("quarantine");
+    let base = TestDir::new("probe_marker_old");
+    let dir = base.join("quarantine");
     std::fs::create_dir_all(&dir).unwrap();
     let old = dir.join("Old.clap-0123456789abcdef.json");
     std::fs::write(&old, r#"{"path":"/home/x/.clap/Old.clap","written_at":1}"#).unwrap();
@@ -219,7 +214,6 @@ fn a_marker_under_an_old_style_name_is_dropped_not_kept_forever() {
     assert!(q.unreported().is_empty());
     assert!(q.pending_editors().is_empty());
     assert!(!old.exists(), "an unreleasable marker is deleted");
-    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
 #[test]
@@ -235,9 +229,11 @@ fn display_texts_are_status_bar_ready() {
 }
 
 /// A scan root with a plain web-installed `.clap`, a web-installed `.clap` bundle directory
-/// (Cardinal's layout) and a plugin the user brought: (root, watched files, the user's file).
-fn scan_rig(tag: &str) -> (PathBuf, Vec<PathBuf>, PathBuf) {
-    let root = temp_dir(tag).join("clap");
+/// (Cardinal's layout) and a plugin the user brought: (folder holding `clap/` and the
+/// quarantine, root, watched files, the user's file).
+fn scan_rig(tag: &str) -> (TestDir, PathBuf, Vec<PathBuf>, PathBuf) {
+    let base = TestDir::new(&format!("probe_{tag}"));
+    let root = base.join("clap");
     let plugin = |dir: &str, file: &str| crate::plugin_library::bundled_clap(dir, file);
     std::fs::create_dir_all(root.join("Bundle.clap")).unwrap();
     std::fs::copy(
@@ -257,7 +253,7 @@ fn scan_rig(tag: &str) -> (PathBuf, Vec<PathBuf>, PathBuf) {
     .unwrap();
     let watched = vec![root.join("Gate.clap"), root.join("Bundle.clap")];
     let own = root.join("Own.clap");
-    (root, watched, own)
+    (base, root, watched, own)
 }
 
 /// Each file's marker exists only while that file loads: when one is armed no other marker is
@@ -265,7 +261,7 @@ fn scan_rig(tag: &str) -> (PathBuf, Vec<PathBuf>, PathBuf) {
 /// own path. A finished scan leaves no marker.
 #[test]
 fn a_scan_arms_each_library_only_around_its_own_load() {
-    let (root, watched, own) = scan_rig("scan_arms");
+    let (_base, root, watched, own) = scan_rig("scan_arms");
     let q = Quarantine::new(root.with_file_name("quarantine"));
     let watch = QuarantineWatch::new(&q, watched.clone());
     let armed = std::cell::RefCell::new(Vec::new());
@@ -307,7 +303,7 @@ fn a_scan_arms_each_library_only_around_its_own_load() {
 /// web-installed plugin.
 #[test]
 fn a_crash_while_scanning_marks_only_the_file_it_happened_in() {
-    let (root, watched, _) = scan_rig("scan_crash");
+    let (_base, root, watched, _) = scan_rig("scan_crash");
     let q = Quarantine::new(root.with_file_name("quarantine"));
     let watch = QuarantineWatch::new(&q, watched.clone());
     let culprit = root.join("Bundle.clap").join("Delay.clap");
@@ -342,7 +338,7 @@ fn a_bundled_plugin_is_never_watched() {
 /// next automated scan skips it; a scan that returns leaves nothing.
 #[test]
 fn a_crash_in_the_users_own_library_leaves_its_marker() {
-    let (root, _, own) = scan_rig("own_crash");
+    let (_base, root, _, own) = scan_rig("own_crash");
     let q = Quarantine::new(root.with_file_name("quarantine"));
     let watch = QuarantineWatch::new(&q, Vec::new());
     let arm = |library: &Path| {
@@ -372,7 +368,8 @@ fn a_crash_in_the_users_own_library_leaves_its_marker() {
 /// A user VST3 is marked by its bundle folder, so the Status line and the skip name the bundle.
 #[test]
 fn a_users_vst3_is_marked_by_its_bundle() {
-    let q = Quarantine::new(temp_dir("vst3_bundle").join("quarantine"));
+    let base = TestDir::new("probe_vst3_bundle");
+    let q = Quarantine::new(base.join("quarantine"));
     let watch = QuarantineWatch::new(&q, Vec::new());
     let bundle = Path::new("/x/Own.vst3");
     std::mem::forget(watch.arm(&bundle.join("Contents/x86_64-linux/Own.so")));
