@@ -75,11 +75,12 @@ pub(crate) struct InputAudioView {
 }
 
 /// Which way a latency row's rope runs from the window's own Bus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LatencyDirection {
     /// An Output Bus's row: its rope runs to an Input Bus.
     ToInput,
     /// An Input Bus's row: its rope comes from an Output Bus.
+    #[default]
     FromOutput,
 }
 
@@ -94,7 +95,7 @@ impl LatencyDirection {
 
 /// One rope's latency as the window shows it. Both ends of a rope show the same numbers: they
 /// are the Input Bus's (`input_bus_id`), and every action names that Bus.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct LatencyRow {
     pub other_bus_id: u64,
     pub other_bus_name: String,
@@ -658,17 +659,8 @@ pub(crate) fn bus_viewport(track_id: u64) -> egui::ViewportId {
 /// A latency row with its first-time hint above it, the tallest one a row takes.
 fn unmeasured_latency_row() -> LatencyRow {
     LatencyRow {
-        other_bus_id: 1,
-        other_bus_name: String::new(),
-        direction: LatencyDirection::FromOutput,
-        input_bus_id: 0,
-        frames_per_ms: 48.0,
-        applied_ms: 0.0,
-        trim: 0.0,
-        measured: false,
-        playing_takes: false,
-        measuring: None,
         hint: Some(NO_ROPE_HINT.to_string()),
+        ..Default::default()
     }
 }
 
