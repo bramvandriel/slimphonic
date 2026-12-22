@@ -2103,8 +2103,9 @@ Added the same evening: a `manual-link` entry
     the border, layers and the mark").
   - **Complement follows the correlation** (Bram, 2026-12-22): the clip below plays
     `-r g + sqrt(1 - g^2 (1 - r^2))` of the clip above, `r` the measured correlation of the
-    two over their overlap (per channel, the lower, 1/64 steps, first 3 s, GUI side, no
-    hold during a drag as a measure costs about 0.2 ms): equal power for strangers, equal
+    two over their overlap (the lower of the channels both sound in, 1/64 steps, first 3 s,
+    GUI side, measured on the drop and not during a drag; `r_in` and `r_out` each against the
+    clip their fade crosses): equal power for strangers, equal
     gain for a cut clip's halves. One `r` per overlap is accepted; the freeze hash needs no
     `r` as it follows from the hashed sample paths and placements.
   - **One curve per fade** (Bram, 2026-10-31): the S/single shapes and the

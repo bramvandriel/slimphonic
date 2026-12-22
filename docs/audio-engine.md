@@ -483,9 +483,11 @@ Tracks lane draws from too), pairs each with its decoded buffer and publishes a
 - **Top-down weights.** Active clips are walked topmost first: `w = g * R`, then
   `R *= complement(g, r)` (`ResolvedClip::envelope_in`, `clip_mix::complement` = `-r g + sqrt(1 - g^2 (1 - r^2))`):
   each clip plays its own fades and the complement of the clips above it, with no per-crossfade law tag.
-  `r` is the clip's `overlap_correlation`: its zero-lag correlation with the clip it fades over (the lower
-  of the two channels, steps of 1/64, the first 3 s of the overlap), measured on the GUI in
-  `ClipAudio::overlap_correlation` and cached by sample, source offsets and length. 0 is equal power
+  `r` is the clip's `r_in` while the frame is inside its fade-in, else `r_out` (`ResolvedClip::complement_in`):
+  the zero-lag correlation with the clip that fade crosses (the lower of the channels both clips sound in,
+  steps of 1/64, the first 3 s of the overlap), measured on the GUI in `ClipAudio::fade_correlation`
+  and cached by sample, source offsets and length. It is measured on the drop, not during a drag (a held
+  miss is 0 and the clip is rebuilt on release). 0 is equal power
   (unrelated audio), 1 equal gain (a cut clip's two halves, no +3 dB bump). A block
   is split into runs where no clip is in a fade, declick or ramp, so a run is a copy
   times a constant per clip, and a clip in its body ends the walk. Only fade runs evaluate

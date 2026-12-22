@@ -71,10 +71,8 @@ pub(crate) struct ClipAudio {
     pub(crate) released: bool,
     /// Decodes asked of the worker so far (tests: a cached sample is not asked twice).
     pub(crate) requests: usize,
-    /// `layers_held`: a drag measures nothing, the drop does.
-    held: bool,
-    /// Instances whose last build deferred a measure to the drop.
-    deferred: RefCell<HashSet<u64>>,
+    /// Instances whose last publish deferred a measure to the drop (`layers_held`).
+    deferred: HashSet<u64>,
     /// Measured overlaps, filled by whichever build asks first.
     correlations: RefCell<HashMap<OverlapKey, f32>>,
 }
@@ -88,6 +86,8 @@ struct BuiltClip {
     instance_id: u64,
     /// Its buffer is not the full render and the file is not known to be unreadable.
     provisional: bool,
+    /// A fade's measure waits for the drop.
+    deferred: bool,
 }
 
 impl ClipAudio {
@@ -101,7 +101,7 @@ impl ClipAudio {
         resolved: &[ResolvedClip],
         sources: &[(ClipAudioKey, Option<Arc<AudioBuffer>>, bool)],
         (k, from, to): (usize, i64, i64),
-        rate: u32,
+        (rate, held): (u32, bool),
     ) -> Option<f32> {
         let crossed = |i: &usize| {
             let c = &resolved[*i];
@@ -115,7 +115,7 @@ impl ClipAudio {
             return Some(0.0);
         };
         let rate = i64::from(rate);
-        let start = top.start_frame.max(below.start_frame);
+        let start = top.start_frame.max(below.start_frame).max(from);
         let end = (top.start_frame + top.len_frames).min(below.start_frame + below.len_frames);
         let (from_a, from_b) = (
             top.source_offset_frames + start - top.start_frame,
@@ -133,7 +133,7 @@ impl ClipAudio {
         if let Some(&r) = cache.get(&key) {
             return Some(r);
         }
-        if self.held {
+        if held {
             return None;
         }
         fn ch(s: &[f32], from: i64, c: usize, n: i64) -> impl Iterator<Item = f32> + '_ {
@@ -163,8 +163,7 @@ impl ClipAudio {
         instances: &[crate::SampleClipInstance],
         library: &[crate::SampleLibraryClip],
         map: &crate::tempo_map::TempoMap,
-        rate: u32,
-        declick: bool,
+        (rate, declick, held): (u32, bool, bool),
     ) -> Vec<BuiltClip> {
         let resolved = crate::clip_mix::resolve_track_with(
             instances,
@@ -193,7 +192,9 @@ impl ClipAudio {
             .map(|k| {
                 let c = &resolved[k];
                 let end = c.start_frame + c.len_frames;
-                let at = |from, to| self.fade_correlation(&resolved, &sources, (k, from, to), rate);
+                let at = |from, to| {
+                    self.fade_correlation(&resolved, &sources, (k, from, to), (rate, held))
+                };
                 (
                     at(c.start_frame, c.start_frame + c.fade_in_frames),
                     at(end - c.fade_out_frames, end),
@@ -208,17 +209,12 @@ impl ClipAudio {
                 let inst = &instances[clip.input_index];
                 // The UI draws from `above`; the engine does not read it.
                 clip.above = Vec::new();
-                let miss = r_in.is_none() || r_out.is_none();
-                let mut deferred = self.deferred.borrow_mut();
-                let _ = if miss {
-                    deferred.insert(inst.id)
-                } else {
-                    deferred.remove(&inst.id)
-                };
+                let deferred = r_in.is_none() || r_out.is_none();
                 (clip.r_in, clip.r_out) = (r_in.unwrap_or(0.0), r_out.unwrap_or(0.0));
                 BuiltClip {
                     provisional: !full && !self.failed.contains_key(&key.sample_id),
                     instance_id: inst.id,
+                    deferred,
                     scheduled: ScheduledClip {
                         clip,
                         buffer,
@@ -238,7 +234,7 @@ impl ClipAudio {
         map: &crate::tempo_map::TempoMap,
         (rate, map_generation, declick): (u32, u64, bool),
     ) -> Option<ClipSchedule> {
-        let built = self.build_clips(instances, library, map, rate, declick);
+        let built = self.build_clips(instances, library, map, (rate, declick, false));
         if built.iter().any(|b| b.provisional) {
             return None;
         }
@@ -263,6 +259,7 @@ impl ClipAudio {
         self.published.clear();
         self.swaps.clear();
         self.provisional.clear();
+        self.deferred.clear();
         self.correlations.borrow_mut().clear();
     }
 }
@@ -281,10 +278,10 @@ fn clip_schedule_key(
     library: &[crate::SampleLibraryClip],
     map: &crate::tempo_map::TempoMap,
     audio: &ClipAudio,
-    (rate, map_generation, declick): (u32, u64, bool),
+    (rate, map_generation, declick, held): (u32, u64, bool, bool),
 ) -> u64 {
     use std::hash::{Hash, Hasher};
-    let deferred = |id| !audio.held && audio.deferred.borrow().contains(id);
+    let deferred = |id| !held && audio.deferred.contains(id);
     if instances
         .iter()
         .any(|inst| audio.swaps.contains_key(&inst.id) || deferred(&inst.id))
@@ -405,7 +402,7 @@ impl SlimphonicApp {
         let library = &self.sample_library;
         let declick = self.declick_clip_edges;
         let audio = &mut self.clip_audio;
-        audio.held = self.tracks_view.layers_held;
+        let held = self.tracks_view.layers_held;
         let mut seen: HashSet<u64> = HashSet::new();
         for track in &self.tracks {
             if !track.kind.supports_sample_clips() {
@@ -418,7 +415,7 @@ impl SlimphonicApp {
                 library,
                 &map,
                 audio,
-                (rate, map_generation, declick),
+                (rate, map_generation, declick, held),
             );
             track.track.publish_clip_schedule(key, || {
                 #[cfg(test)]
@@ -426,13 +423,18 @@ impl SlimphonicApp {
                 for inst in instances.iter() {
                     audio.provisional.remove(&inst.id);
                 }
-                let built = audio.build_clips(instances, library, &map, rate, declick);
+                let built = audio.build_clips(instances, library, &map, (rate, declick, held));
                 let clips = built
                     .into_iter()
                     .map(|b| {
                         let (id, buffer) = (b.instance_id, b.scheduled.buffer.clone());
                         if b.provisional {
                             audio.provisional.insert(id);
+                        }
+                        if b.deferred {
+                            audio.deferred.insert(id);
+                        } else {
+                            audio.deferred.remove(&id);
                         }
                         let changed = audio
                             .published
@@ -934,7 +936,11 @@ mod tests {
         let noise: Vec<f32> = (0..4 * RATE as usize)
             .flat_map(|i| [(i as f32 * 0.77).sin() * 0.3; 2])
             .collect();
-        let (mut app, path) = app_with_clip_of("a_d_b", &test_signal::stereo(4 * RATE as usize));
+        // S sounds on the left only: the silent right channel must not pull r down.
+        let left_only: Vec<f32> = (0..4 * RATE as usize)
+            .flat_map(|i| [test_signal::frame(i), 0.0])
+            .collect();
+        let (mut app, path) = app_with_clip_of("a_d_b", &left_only);
         let noise_path = path.with_extension("noise.wav");
         wav_writer::write_wav_f32(&noise_path, 2, RATE, &noise).unwrap();
         let idx = app
