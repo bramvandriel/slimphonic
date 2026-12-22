@@ -121,6 +121,11 @@ impl HeldNotes {
         self.keys.any()
     }
 
+    /// The held keys of every channel as one mask (`PluginReadouts::set_held_keys`).
+    pub(crate) fn keys_mask(&self) -> u128 {
+        self.keys.keys_mask()
+    }
+
     pub(crate) fn is_held(&self, channel: u8, key: u8) -> bool {
         self.keys.contains(channel, key)
     }
@@ -403,5 +408,43 @@ mod tests {
         assert!(!is_quiet(&[0.0, 2.0e-6]));
         assert!(!is_quiet(&[f32::NAN]));
         assert!(is_quiet(&[]));
+    }
+
+    #[test]
+    fn held_keys_reach_the_readouts_across_channels_without_allocating() {
+        let readouts = crate::plugin_readouts::PluginReadouts::default();
+        let mut held = HeldNotes::default();
+        let mut seen = Vec::with_capacity(5);
+        let (a, f) = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        for message in [
+            [0x90, 60, 90],
+            [0x91, 100, 90],
+            [0x80, 60, 0],
+            [0x91, 127, 90],
+            [0xB1, 123, 0],
+        ] {
+            held.follow_midi(message);
+            readouts.set_held_keys(held.keys_mask());
+            seen.push(readouts.held_keys());
+        }
+        let (allocs, frees) = (
+            alloc_counter::thread_alloc_count() - a,
+            alloc_counter::thread_free_count() - f,
+        );
+        assert_eq!((allocs, frees), (0, 0));
+        let bit = |key: u32| 1u128 << key;
+        assert_eq!(
+            seen,
+            [
+                bit(60),
+                bit(60) | bit(100),
+                bit(100),
+                bit(100) | bit(127),
+                0
+            ]
+        );
     }
 }

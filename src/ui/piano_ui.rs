@@ -190,6 +190,8 @@ pub(crate) struct PianoView {
     pub(crate) second_row: Vec<KnobView>,
     /// The plugin's error when it could not load its sets: shown in place of the knobs.
     pub(crate) failure: Option<String>,
+    /// The keys the instrument sounds now, for the strip to light.
+    pub(crate) sounding: u128,
 }
 
 /// What a frame of the panel returns: the selector's actions and the strip key the mouse holds.
@@ -233,6 +235,7 @@ pub(crate) fn piano_view(
         knobs: row(&MAIN_KNOBS),
         second_row: row(electric),
         failure,
+        sounding: 0,
     }
 }
 
@@ -293,7 +296,13 @@ pub(crate) fn draw_view(
     }
     ui.add_space(PANEL_ROW_GAP);
     // The engine sounds every key of every Sound (the nearest root, re-pitched): none is greyed.
-    let held_key = playable_strip(ui, egui::Id::new((salt, "keys")), row_width, u128::MAX);
+    let held_key = playable_strip(
+        ui,
+        egui::Id::new((salt, "keys")),
+        row_width,
+        u128::MAX,
+        view.sounding,
+    );
     PianoOut { actions, held_key }
 }
 
@@ -335,9 +344,14 @@ fn draw_knob_row(
 
 /// Draws the panel for `handle` and applies the selector's actions; the strip key the mouse
 /// holds. The window is `measure_panel_size`, the same for all four sounds.
-pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) -> Option<u8> {
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    track: &crate::audio::TrackHandle,
+) -> Option<u8> {
     let failure = plugin_log::last_error_of(&handle.display_name);
-    let view = piano_view(&handle.controls, failure);
+    let mut view = piano_view(&handle.controls, failure);
+    view.sounding = track.instrument_readouts().held_keys();
     let salt = Arc::as_ptr(handle) as usize;
     let out = draw_view(ui, &view, &handle.controls, salt);
     for action in out.actions {

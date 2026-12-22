@@ -361,6 +361,8 @@ impl Instrument for Vst3Instrument {
             self.core.param_delivery.acknowledge(delivery_request);
             self.pending_notes.clear();
             self.pending_midi.clear();
+            self.held_notes.clear();
+            self.core.processor_out.readouts().set_held_keys(0);
             self.sleep.clear(self.core.processor_out.readouts());
             return;
         }
@@ -465,6 +467,8 @@ impl Instrument for Vst3Instrument {
             self.held_notes.any(),
             self.buses.plan().event_out > 0,
         );
+        let readouts = self.core.processor_out.readouts();
+        readouts.set_held_keys(self.held_notes.keys_mask());
         let buses = &self.buses;
         self.sleep.after_block(
             self.core.processor_out.readouts(),

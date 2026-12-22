@@ -294,6 +294,9 @@ pub struct PluginReadouts {
     /// half never lets it sleep and wakes it if it does. Inverted so the default is a
     /// plugin that may sleep.
     keep_awake: AtomicBool,
+    /// The keys the instrument holds (bit `k` for key `k`, every channel folded) as the low and
+    /// high 64 keys: what a panel's key strip lights.
+    held_keys: [AtomicU64; 2],
     /// The last blocks' applied gain, for a panel's scrolling scope.
     gain_ring: GainRing,
     /// Where the note and MIDI events the plugin sends go (`note_out`). Unset in the app's
@@ -792,6 +795,26 @@ impl PluginReadouts {
     /// GUI thread: the per-plugin "May be put to sleep when silent" setting.
     pub fn set_may_sleep(&self, may_sleep: bool) {
         self.keep_awake.store(!may_sleep, Ordering::Relaxed);
+    }
+
+    /// Audio thread, once per block (single writer): the keys the instrument holds. Stores
+    /// only on a change.
+    pub fn set_held_keys(&self, keys: u128) {
+        for (word, bits) in self
+            .held_keys
+            .iter()
+            .zip([keys as u64, (keys >> 64) as u64])
+        {
+            if word.load(Ordering::Relaxed) != bits {
+                word.store(bits, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// GUI thread: the keys the instrument holds, 0 for none.
+    pub fn held_keys(&self) -> u128 {
+        let word = |i: usize| u128::from(self.held_keys[i].load(Ordering::Relaxed));
+        word(0) | word(1) << 64
     }
 
     /// Audio thread, once per block: the plugin must not sleep.

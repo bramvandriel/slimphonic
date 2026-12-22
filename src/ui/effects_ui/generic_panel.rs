@@ -704,6 +704,9 @@ pub(super) fn draw_generic_panel(
         ui.visuals_mut().override_text_color = Some(theme::plain_text_color());
         let mut head = GenericHeadActions::default();
         let keyboard = test_note.is_some();
+        let sounding = test_note
+            .as_ref()
+            .map_or(0, |(track, _)| track.instrument_readouts().held_keys());
         // One scroll area holds the head rows and the list; an instrument's keyboard pane sits
         // fixed at the foot, so the area takes the height left above it. Not shrunk sideways:
         // the bar stays at the panel's right edge when every module is collapsed.
@@ -779,6 +782,7 @@ pub(super) fn draw_generic_panel(
                 ui.id().with("generic_keyboard"),
                 ui.available_width(),
                 playable,
+                sounding,
             );
         }
         let mut drawn = list.inner;

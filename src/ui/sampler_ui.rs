@@ -724,7 +724,13 @@ fn draw_panel(
         }
         apply_loop_clicks(&p, cache, clicks);
         // The keys at the panel's foot (Bram, 2026-10-31), under the panes.
-        let strip = draw_strip(ui, &p, sizes.width, view.as_ref().map(|v| (v, sounding)));
+        let strip = draw_strip(
+            ui,
+            &p,
+            sizes.width,
+            view.as_ref().map(|v| (v, sounding)),
+            track.instrument_readouts().held_keys(),
+        );
         SamplerPanelOutput {
             browse: picked,
             held_strip_key: strip.or(waveform.held_key),
@@ -888,6 +894,7 @@ fn draw_strip(
     p: &Panes,
     width: f32,
     slices: Option<(&slice_pane::SliceView, Option<usize>)>,
+    held_keys: u128,
 ) -> Option<u8> {
     let root = p.control("Root Key");
     let current = root.map_or(ROOT_DEFAULT, |c| c.value.get()).round() as u8;
@@ -903,6 +910,7 @@ fn draw_strip(
         slices.is_none().then_some(current),
         !tracking && slices.is_none(),
         &tint,
+        held_keys,
     );
     if let (Some(root), Some(note)) = (root, out.set_root) {
         crate::parameters::apply_user_edit(root, f32::from(note));

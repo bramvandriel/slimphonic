@@ -217,6 +217,8 @@ pub(crate) struct WindsView {
     pub(crate) failure: Option<String>,
     /// The keys the instrument plays (`com.slimphonic.key-range`), for the strip's greying.
     pub(crate) playable: u128,
+    /// The keys the instrument sounds now, for the strip to light.
+    pub(crate) sounding: u128,
 }
 
 /// What the pills ask for.
@@ -263,6 +265,7 @@ pub(crate) fn winds_view(
             .collect(),
         failure,
         playable,
+        sounding: 0,
     }
 }
 
@@ -344,7 +347,13 @@ pub(crate) fn draw_view(
     } else {
         draw_knob_row(ui, view, controls, salt);
     }
-    let held_key = playable_strip(ui, egui::Id::new((salt, "keys")), width, view.playable);
+    let held_key = playable_strip(
+        ui,
+        egui::Id::new((salt, "keys")),
+        width,
+        view.playable,
+        view.sounding,
+    );
     WindsOut { actions, held_key }
 }
 
@@ -403,7 +412,8 @@ pub(crate) fn draw_panel(
     let playable = track
         .with_native_gui_mut(|gui| gui.playable_keys())
         .unwrap_or(u128::MAX);
-    let view = winds_view(&handle.controls, failure, playable);
+    let mut view = winds_view(&handle.controls, failure, playable);
+    view.sounding = track.instrument_readouts().held_keys();
     let salt = Arc::as_ptr(handle) as usize;
     let out = draw_view(ui, &view, &handle.controls, salt);
     for action in out.actions {

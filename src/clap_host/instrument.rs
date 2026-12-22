@@ -341,6 +341,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         if !self.may_call_plugin() {
             self.pending.clear();
             self.held.clear();
+            self.readouts.set_held_keys(0);
             self.sleep.clear(&self.readouts);
             return;
         }
@@ -541,6 +542,7 @@ impl crate::instrument::Instrument for ClapInstrument {
                     rattle_impacts_per_s: r.rattle_impacts_per_s,
                 }));
         }
+        self.readouts.set_held_keys(self.held.keys_mask());
         let ports = &self.ports;
         self.sleep.after_block(
             &self.core,

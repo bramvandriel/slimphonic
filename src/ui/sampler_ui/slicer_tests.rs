@@ -1196,14 +1196,17 @@ fn the_lit_slice_follows_the_playhead_also_reversed() {
                 fills[0]
             );
             let key = s.slice.key.unwrap();
-            let plain = if is_black_key(key) {
-                BLACK_KEY
+            // The key is held by the note that plays it, so it also wears the press look.
+            let (plain, press) = if is_black_key(key) {
+                (BLACK_KEY, 2.0)
             } else {
-                WHITE_KEY
+                (WHITE_KEY, 0.85)
             };
             assert_eq!(
                 strip_keys(&rig.shapes)[&key],
-                plain.lerp_to_gamma(color, slice_pane::SOUNDING_KEY_TINT)
+                plain
+                    .lerp_to_gamma(color, slice_pane::SOUNDING_KEY_TINT)
+                    .gamma_multiply(press)
             );
             playhead
         };

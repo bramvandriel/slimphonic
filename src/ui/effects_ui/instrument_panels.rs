@@ -287,7 +287,7 @@ pub(super) fn draw_instrument_panel(
             *groovebox.out = Some(out);
         }
         Some(BundledInstrumentKind::Piano) => {
-            held_key = super::super::piano_ui::draw_panel(ui, handle);
+            held_key = super::super::piano_ui::draw_panel(ui, handle, track);
         }
         Some(BundledInstrumentKind::Winds) => {
             held_key = super::super::winds_ui::draw_panel(ui, handle, track);

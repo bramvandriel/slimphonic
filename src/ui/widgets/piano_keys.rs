@@ -127,7 +127,8 @@ fn key_at(local: egui::Vec2, range: &RangeInclusive<u8>, width: f32, height: f32
 /// Draws the strip `width` x `height` over `range` with `root` (if the strip has one) filled in
 /// the accent and named; without one a right-click does nothing. `dimmed` greys it (it still plays and sets the root).
 /// `key_tint` blends a key toward a colour by a share (the Sampler's slice keys); a held or
-/// hovered key still shows over it.
+/// hovered key still shows over it. `sounding` (bit `k` for key `k`) lights the keys the
+/// instrument plays, as a press does.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn piano_strip(
     ui: &mut egui::Ui,
@@ -138,6 +139,7 @@ pub(crate) fn piano_strip(
     root: Option<u8>,
     dimmed: bool,
     key_tint: &dyn Fn(u8) -> Option<(egui::Color32, f32)>,
+    sounding: u128,
 ) -> PianoStripResponse {
     let hint = if root.is_some() {
         "Click: play \u{b7} right-click: set root"
@@ -146,7 +148,7 @@ pub(crate) fn piano_strip(
     };
     let labels = KeyLabels::WithOctave;
     piano_strip_hinted(
-        ui, id, width, height, range, root, dimmed, key_tint, hint, labels,
+        ui, id, width, height, range, root, dimmed, key_tint, sounding, hint, labels,
     )
 }
 
@@ -160,6 +162,7 @@ pub(crate) fn playable_strip(
     id: egui::Id,
     width: f32,
     playable: u128,
+    sounding: u128,
 ) -> Option<u8> {
     let grey = (ui.visuals().panel_fill, UNPLAYABLE_KEY_SHARE);
     piano_strip(
@@ -171,6 +174,7 @@ pub(crate) fn playable_strip(
         None,
         false,
         &|key| (playable >> key & 1 == 0).then_some(grey),
+        sounding,
     )
     .held
 }
@@ -187,6 +191,7 @@ pub(crate) fn piano_strip_hinted(
     root: Option<u8>,
     dimmed: bool,
     key_tint: &dyn Fn(u8) -> Option<(egui::Color32, f32)>,
+    sounding: u128,
     hint: &str,
     labels: KeyLabels,
 ) -> PianoStripResponse {
@@ -237,7 +242,8 @@ pub(crate) fn piano_strip_hinted(
             egui::pos2(rect.left() + b, bottom),
         );
         let base = key_tint(note).map_or(plain, |(c, share)| plain.lerp_to_gamma(c, share));
-        let lit = out.held == Some(note) || hover_key == Some(note);
+        let lit =
+            out.held == Some(note) || hover_key == Some(note) || sounding >> (note & 0x7F) & 1 == 1;
         let fill = if Some(note) == root {
             accent
         } else if lit {
@@ -276,6 +282,10 @@ pub(crate) fn piano_strip_hinted(
             .clone()
             .filter(|n| is_black_key(*n) == black)
             .for_each(draw_key);
+    }
+    // The keys the instrument sounds change with no input event: keep frames coming.
+    if sounding != 0 {
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Live);
     }
     response.on_hover_text(hint);
     out
@@ -501,6 +511,7 @@ mod tests {
                             Some(60),
                             false,
                             &|_| None,
+                            0,
                         );
                     });
                 });
@@ -677,7 +688,7 @@ mod tests {
                 let id = egui::Id::new("strip");
                 match labels {
                     None => {
-                        piano_strip(ui, id, W, H, RANGE, Some(60), false, &|_| None);
+                        piano_strip(ui, id, W, H, RANGE, Some(60), false, &|_| None, 0);
                     }
                     Some(labels) => {
                         piano_strip_hinted(
@@ -689,6 +700,7 @@ mod tests {
                             Some(60),
                             false,
                             &|_| None,
+                            0,
                             "",
                             labels,
                         );
@@ -782,7 +794,7 @@ mod tests {
         for playable in [u128::MAX, range(53..=84), range(29..=89), 0] {
             let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
-                    playable_strip(ui, egui::Id::new("strip"), W, playable);
+                    playable_strip(ui, egui::Id::new("strip"), W, playable, 0);
                 });
             });
             lit.push(crate::ui::panel_probe::lit_white_keys(&out.shapes));
@@ -790,5 +802,37 @@ mod tests {
         // The narrower range lights fewer keys, the wider range more, an empty mask none.
         assert!(lit[0] > lit[2] && lit[2] > lit[1] && lit[1] > 0, "{lit:?}");
         assert_eq!(lit[3], 0);
+    }
+
+    #[test]
+    fn a_strip_lights_the_keys_the_instrument_sounds_as_a_press_does() {
+        let ctx = crate::fonts::context();
+        let pressed = WHITE_KEY.gamma_multiply(0.85);
+        let lit_keys = |sounding: u128| {
+            let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    piano_strip(
+                        ui,
+                        egui::Id::new("s"),
+                        W,
+                        H,
+                        RANGE,
+                        None,
+                        false,
+                        &|_| None,
+                        sounding,
+                    );
+                });
+            });
+            let mut lit = 0;
+            for s in &out.shapes {
+                crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                    lit += usize::from(matches!(shape, egui::Shape::Rect(r) if r.fill == pressed));
+                });
+            }
+            lit
+        };
+        assert_eq!(lit_keys(0), 0);
+        assert_eq!(lit_keys(1 << 60 | 1 << 64), 2);
     }
 }

@@ -41,6 +41,12 @@ impl KeySet {
         self.0.iter().any(|&keys| keys != 0)
     }
 
+    /// Every channel's keys in one mask, bit `k` for key `k`.
+    #[inline]
+    pub(crate) fn keys_mask(&self) -> u128 {
+        self.0.iter().fold(0, |all, keys| all | keys)
+    }
+
     /// Calls `f(channel, key)` for every member, channels then keys ascending, and empties the
     /// set.
     pub(crate) fn drain(&mut self, mut f: impl FnMut(u8, u8)) {
