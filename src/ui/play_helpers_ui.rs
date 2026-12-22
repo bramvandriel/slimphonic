@@ -79,7 +79,6 @@ impl SlimphonicApp {
         let id = egui::Id::new("play_helpers_popup");
         dialog_popup_with(ui, id, &mut open, anchor, DIALOG_WIDTH, |ui| {
             *ui.style_mut() = (*ui.ctx().global_style()).clone();
-            ui.set_min_width(DIALOG_WIDTH);
             popup_title(ui, "Play helpers");
             action = draw_play_helpers(ui, &view);
         });

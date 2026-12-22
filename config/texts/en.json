@@ -49,6 +49,8 @@
     "midi_devices": "MIDI input devices",
     "midi_none": "MIDI: no devices",
     "mpe": "Per-note pitch bend, pressure and slide from an MPE controller",
+    "device_on": "Enabled",
+    "device_off": "Disabled",
     "reassign": "Move this device's claims to a connected device",
     "midi_connect_auto": "Devices connect by themselves.",
     "midi_connect_fixed": "Connect a MIDI Device to a fixed Instrument using the Generic tab of that instrument.",

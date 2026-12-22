@@ -1196,7 +1196,6 @@ impl SlimphonicApp {
         let id = egui::Id::new("midi_devices_popup");
         dialog_popup_with(ui, id, &mut open, &button, 360.0, |ui| {
             *ui.style_mut() = (*ui.ctx().global_style()).clone();
-            ui.set_min_width(360.0);
             popup_title(ui, "MIDI Devices");
             // Collected first: the rows need `&mut self.midi`.
             let rows: Vec<_> = self
@@ -1215,7 +1214,14 @@ impl SlimphonicApp {
             let mut reassign = None;
             for (index, device, enabled, present, mpe) in rows {
                 ui.horizontal(|ui| {
-                    if super::widgets::power_toggle(ui, enabled).clicked() {
+                    let power = super::widgets::power_toggle(ui, enabled).on_hover_text(
+                        texts::text(if enabled {
+                            "top_menu.device_on"
+                        } else {
+                            "top_menu.device_off"
+                        }),
+                    );
+                    if power.clicked() {
                         toggled = Some((index, !enabled));
                     }
                     let name = egui::RichText::new(device.as_str());
@@ -2184,11 +2190,6 @@ fn draw_status_notice(
     }
 }
 
-/// One clock mode's row in the sync menu: a radio that switches to the
-/// mode on its remembered port (disabled until one was picked), and a
-/// submenu listing the ports to pick from.
-/// The Play/Pause button's glyph and hover text: Pause while the song plays
-/// (or counts in), Play while it is stopped or paused.
 /// A lost device's "Reassign" dropdown: the connected devices as selectable rows, as the Bus
 /// window's source list draws its picks; the one picked this frame, if any.
 fn reassign_dropdown(
@@ -2225,6 +2226,8 @@ fn claim_texts(tracks: &[crate::Track], device: &crate::midi::DeviceId) -> Vec<S
         .collect()
 }
 
+/// The Play/Pause button's glyph and hover text: Pause while the song plays
+/// (or counts in), Play while it is stopped or paused.
 fn play_button_face(playing: bool) -> (icons::PaintedIcon, &'static str) {
     if playing {
         (icons::PaintedIcon::Pause, texts::text("transport.pause"))
@@ -2263,6 +2266,9 @@ fn transport_button(
     })
 }
 
+/// One clock mode's row in the sync menu: a radio that switches to the
+/// mode on its remembered port (disabled until one was picked), and a
+/// submenu listing the ports to pick from.
 fn sync_port_row(
     ui: &mut egui::Ui,
     label: &str,

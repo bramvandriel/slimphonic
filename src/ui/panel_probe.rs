@@ -502,6 +502,18 @@ pub(crate) fn graph_frame(
     rect
 }
 
+/// `key` going down, no modifiers.
+#[cfg(test)]
+pub(crate) fn key_press(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 /// A primary or secondary button event at `at`.
 #[cfg(test)]
 fn button_event(at: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {

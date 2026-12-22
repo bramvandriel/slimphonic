@@ -16,6 +16,7 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
+use super::file_browser::{handle_tree_navigation, BrowserKeys, NavRow};
 use super::list_click::{list_click, ListClick};
 use super::widgets::{picker_popup_with, pill_button_enabled, pill_painted};
 use crate::parameters::{Parameter, ParameterId, ParameterOwner};
@@ -48,8 +49,15 @@ pub(crate) enum AutomationTargetsAction {
 #[derive(Clone, Default)]
 struct DialogState {
     expanded: HashSet<TreeNode>,
-    /// A parameter picked in the tree, not yet added.
-    selected_new: Option<ParameterId>,
+    /// What the keys or a click rest on: a folder, or a parameter picked in the tree, not yet
+    /// added.
+    selected: Option<Key>,
+    /// The keys moved the selection: its row scrolls into view.
+    scroll: bool,
+    /// This frame's visible rows, registered as they are drawn. A parameter that is both in
+    /// the Recently tweaked list and in the tree has two rows with one key: the keys then
+    /// step from the first (accepted: only a linked track lists both).
+    order: Vec<NavRow<Key>>,
     /// One of the track's own targets, picked in the right column.
     selected_existing: Option<usize>,
 }
@@ -61,6 +69,21 @@ struct DialogState {
 enum TreeNode {
     Element(Option<u64>),
     Plugin(ParameterOwner),
+}
+
+/// What the keys rest on: a folder or a parameter row.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Key {
+    Node(TreeNode),
+    Param(ParameterId),
+}
+
+impl DialogState {
+    /// Registers a row for the keys; whether it is the selected one.
+    fn register(&mut self, key: Key, depth: usize, open: Option<bool>) -> bool {
+        self.order.push(NavRow::new(key, depth, open));
+        self.selected == Some(key)
+    }
 }
 
 fn state_id(track_id: u64) -> egui::Id {
@@ -220,6 +243,7 @@ fn draw_add_column(
     linked: bool,
 ) -> Option<AutomationTargetsAction> {
     let mut action = None;
+    state.order.clear();
     if linked {
         // Same height as the button it replaces, so both columns' floors
         // still line up.
@@ -235,7 +259,8 @@ fn draw_add_column(
             ui.label("Recently tweaked");
             for (id, name) in recent {
                 let label = first_and_last_part(name);
-                if let Some(a) = param_row(ui, state, *id, &label, targets, Some(name)) {
+                let row = param_row(ui, state, *id, &label, targets, Some(name), true);
+                if let Some(a) = row {
                     action = Some(a);
                 }
             }
@@ -258,11 +283,26 @@ fn draw_add_column(
             action = Some(a);
         }
     });
-    let can_add = state.selected_new.is_some_and(|id| !targets.contains(&id));
-    if pill_button_enabled(ui, "Add target", can_add).clicked() {
-        if let Some(id) = state.selected_new {
-            action = Some(AutomationTargetsAction::Add(id));
+    let nav = handle_tree_navigation(
+        ui.ctx(),
+        &state.order,
+        &mut state.selected,
+        BrowserKeys::ALL,
+    );
+    state.scroll = nav.moved;
+    if let Some((Key::Node(node), open)) = nav.fold {
+        if open {
+            state.expanded.insert(node);
+        } else {
+            state.expanded.remove(&node);
         }
+    }
+    let pick = match state.selected {
+        Some(Key::Param(id)) if !targets.contains(&id) => Some(id),
+        _ => None,
+    };
+    if pill_button_enabled(ui, "Add target", pick.is_some()).clicked() || nav.enter {
+        action = pick.map(AutomationTargetsAction::Add).or(action);
     }
     action
 }
@@ -311,8 +351,10 @@ fn draw_tree(
     for (element_key, element_name) in elements {
         let node = TreeNode::Element(element_key);
         let open = state.expanded.contains(&node);
-        if tree_row(ui, 0.0, Some(open), element_name, false).clicked() {
+        let selected = state.register(Key::Node(node), 0, Some(open));
+        if tree_row(ui, 0.0, Some(open), element_name, selected, state.scroll).clicked() {
             toggle(&mut state.expanded, node);
+            state.selected = Some(Key::Node(node));
         }
         if !open {
             continue;
@@ -331,14 +373,25 @@ fn draw_tree(
         for (owner, plugin_name) in plugins {
             let node = TreeNode::Plugin(owner);
             let open = state.expanded.contains(&node);
-            if tree_row(ui, TREE_INDENT, Some(open), plugin_name, false).clicked() {
+            let selected = state.register(Key::Node(node), 1, Some(open));
+            if tree_row(
+                ui,
+                TREE_INDENT,
+                Some(open),
+                plugin_name,
+                selected,
+                state.scroll,
+            )
+            .clicked()
+            {
                 toggle(&mut state.expanded, node);
+                state.selected = Some(Key::Node(node));
             }
             if !open {
                 continue;
             }
             for p in params.iter().filter(|p| owner_of(p.id) == owner) {
-                if let Some(a) = param_row(ui, state, p.id, &p.name, targets, None) {
+                if let Some(a) = param_row(ui, state, p.id, &p.name, targets, None, false) {
                     action = Some(a);
                 }
             }
@@ -357,9 +410,10 @@ fn param_row(
     label: &str,
     targets: &[ParameterId],
     full_name: Option<&str>,
+    recent: bool,
 ) -> Option<AutomationTargetsAction> {
-    let selected = state.selected_new == Some(id);
-    let response = tree_row(ui, TREE_INDENT * 2.0, None, label, selected);
+    let selected = state.register(Key::Param(id), if recent { 0 } else { 2 }, None);
+    let response = tree_row(ui, TREE_INDENT * 2.0, None, label, selected, state.scroll);
     if targets.contains(&id) {
         response.on_hover_text(crate::texts::text("automation_targets.already"));
         return None;
@@ -367,9 +421,14 @@ fn param_row(
     if let Some(name) = full_name {
         response.clone().on_hover_text(name);
     }
-    let click = list_click(ui, egui::Id::new(("automation_target", id)), &response);
+    // One id per list: the two rows of one parameter must not count as one double-click.
+    let click = list_click(
+        ui,
+        egui::Id::new(("automation_target", recent, id)),
+        &response,
+    );
     if click != ListClick::None {
-        state.selected_new = Some(id);
+        state.selected = Some(Key::Param(id));
     }
     click
         .is_double()
@@ -440,6 +499,7 @@ fn tree_row(
     open: Option<bool>,
     text: &str,
     selected: bool,
+    scroll: bool,
 ) -> egui::Response {
     let label = match open {
         Some(true) => format!(
@@ -454,11 +514,16 @@ fn tree_row(
         ),
         None => truncate_label(text, ROW_MAX_CHARS),
     };
-    ui.horizontal(|ui| {
-        ui.add_space(indent);
-        ui.selectable_label(selected, label)
-    })
-    .inner
+    let response = ui
+        .horizontal(|ui| {
+            ui.add_space(indent);
+            ui.selectable_label(selected, label)
+        })
+        .inner;
+    if selected && scroll {
+        response.scroll_to_me(None);
+    }
+    response
 }
 
 fn toggle(set: &mut HashSet<TreeNode>, node: TreeNode) {
@@ -542,7 +607,7 @@ mod tests {
         let recent: Vec<&(ParameterId, String)> = recent.iter().collect();
         let ctx = crate::fonts::context();
         let mut state = DialogState {
-            selected_new: Some(other),
+            selected: Some(Key::Param(other)),
             ..Default::default()
         };
         // Clicks `text`'s row; the first action any of the click's frames returned.
@@ -561,13 +626,54 @@ mod tests {
         };
         // A taken row can't be selected; a free one replaces the tree's selection.
         click(&mut state, "Lead … Reso");
-        assert_eq!(state.selected_new, Some(other));
+        assert_eq!(state.selected, Some(Key::Param(other)));
         assert_eq!(click(&mut state, "Lead … Cutoff"), None);
-        assert_eq!(state.selected_new, Some(fresh));
+        assert_eq!(state.selected, Some(Key::Param(fresh)));
         assert_eq!(
             click(&mut state, "Add target"),
             Some(AutomationTargetsAction::Add(fresh))
         );
+    }
+
+    #[test]
+    fn the_keys_open_walk_and_add_in_the_targets_tree() {
+        let ctx = crate::fonts::context();
+        let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+        app.add_group_track();
+        let params = crate::parameters::list_parameters(&app.tracks, None);
+        let offered: Vec<&Parameter> = params.iter().collect();
+        let mut state = DialogState::default();
+        let press = |state: &mut DialogState, key: egui::Key| {
+            let event = crate::ui::panel_probe::key_press(key);
+            let mut action = None;
+            let mut draw = |ui: &mut egui::Ui| {
+                let a = draw_add_column(ui, state, &offered, &[], None, &[], false);
+                action = action.or(a);
+            };
+            crate::ui::panel_probe::accent_frame(&ctx, vec![event], &mut draw);
+            crate::ui::panel_probe::accent_frame(&ctx, Vec::new(), &mut draw);
+            action
+        };
+        let on = |state: &DialogState| state.selected;
+        press(&mut state, egui::Key::ArrowDown);
+        assert!(matches!(on(&state), Some(Key::Node(TreeNode::Element(_)))));
+        press(&mut state, egui::Key::ArrowRight);
+        assert!(!state.expanded.is_empty(), "Right opens the element");
+        assert!(matches!(on(&state), Some(Key::Node(TreeNode::Element(_)))));
+        press(&mut state, egui::Key::ArrowRight);
+        assert!(matches!(on(&state), Some(Key::Node(TreeNode::Plugin(_)))));
+        press(&mut state, egui::Key::ArrowRight);
+        press(&mut state, egui::Key::ArrowRight);
+        assert_eq!(on(&state), Some(Key::Param(params[0].id)));
+        assert_eq!(
+            press(&mut state, egui::Key::Enter),
+            Some(AutomationTargetsAction::Add(params[0].id)),
+            "Enter adds the selected parameter"
+        );
+        press(&mut state, egui::Key::ArrowLeft);
+        assert!(matches!(on(&state), Some(Key::Node(TreeNode::Plugin(_)))));
+        press(&mut state, egui::Key::ArrowLeft);
+        assert_eq!(state.expanded.len(), 1, "Left closes the open plugin");
     }
 
     #[test]

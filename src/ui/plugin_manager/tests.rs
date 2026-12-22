@@ -365,19 +365,79 @@ fn the_filter_lists_every_match_without_collapsing() {
 }
 
 #[test]
+fn the_arrow_keys_fold_the_tree_and_enter_installs_the_selected_entry() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        let ctx = crate::fonts::context();
+        f.app.open_plugin_manager();
+        let press = |f: &mut Fixture, key: egui::Key| {
+            frame(
+                &mut f.app,
+                &ctx,
+                vec![crate::ui::panel_probe::key_press(key)],
+            );
+            settle(f, &ctx)
+        };
+        let drawn = settle(&mut f, &ctx);
+        assert!(has(&drawn, &f.managed.name));
+        let group = |f: &Fixture| f.app.web_tab.manager.as_ref().unwrap().group;
+        assert!(group(&f).is_none());
+        // Down rests on the first header; Left closes it and Right opens it, staying on it.
+        press(&mut f, egui::Key::ArrowDown);
+        let header = group(&f);
+        let is_open = |id: Option<egui::Id>| {
+            egui::collapsing_header::CollapsingState::load(&ctx, id.unwrap())
+                .is_some_and(|s| s.is_open())
+        };
+        assert!(is_open(header));
+        press(&mut f, egui::Key::ArrowLeft);
+        assert!(!is_open(header));
+        press(&mut f, egui::Key::ArrowRight);
+        assert!(is_open(header));
+        assert_eq!(group(&f), header, "the cursor stays on the opened header");
+
+        let free = |e: &&Entry| {
+            matches!(
+                row_status(&f.app.web_catalog, &e.catalog_id),
+                EntryStatus::NotInstalled
+            ) && e.linux_install().is_some_and(|i| i.link_url.is_none())
+        };
+        let id = f
+            .app
+            .web_catalog
+            .catalog
+            .plugins
+            .iter()
+            .find(free)
+            .unwrap()
+            .catalog_id
+            .clone();
+        let manager = f.app.web_tab.manager.as_mut().unwrap();
+        (manager.selected, manager.group) = (Some(ManagedItem::Entry(id.clone())), None);
+        assert!(matches!(
+            row_status(&f.app.web_catalog, &id),
+            EntryStatus::NotInstalled
+        ));
+        press(&mut f, egui::Key::Enter);
+        let asked = f.app.web_tab.pending_download.is_some();
+        assert!(
+            asked
+                || !matches!(
+                    row_status(&f.app.web_catalog, &id),
+                    EntryStatus::NotInstalled
+                )
+        );
+    });
+}
+
+#[test]
 fn escape_closes_the_dialog() {
     with_temp_config_home(|| {
         let mut f = fixture();
         let ctx = crate::fonts::context();
         f.app.open_plugin_manager();
         frame(&mut f.app, &ctx, Vec::new());
-        let escape = egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
+        let escape = crate::ui::panel_probe::key_press(egui::Key::Escape);
         frame(&mut f.app, &ctx, vec![escape]);
         assert!(f.app.web_tab.manager.is_none());
     });

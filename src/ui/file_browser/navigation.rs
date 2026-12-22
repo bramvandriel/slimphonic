@@ -112,12 +112,12 @@ impl<K> NavRow<K> {
 
 /// What one frame's keys asked of a list. The caller applies `fold` (open or close that
 /// folder, however it stores it) and acts on `enter` for the selected leaf.
-pub(super) struct NavOutcome<K> {
-    pub(super) enter: bool,
+pub(in crate::ui) struct NavOutcome<K> {
+    pub(in crate::ui) enter: bool,
     /// The selection moved: scroll it into view next frame
     /// (`BrowserSelection::scroll_to_selection`).
-    pub(super) moved: bool,
-    pub(super) fold: Option<(K, bool)>,
+    pub(in crate::ui) moved: bool,
+    pub(in crate::ui) fold: Option<(K, bool)>,
 }
 
 /// Up/Down move `*selected` through `order` (rebuilt every frame), clamped at the ends; no
@@ -126,7 +126,7 @@ pub(super) struct NavOutcome<K> {
 /// the parent; Enter on a folder folds it, on a leaf it is `enter`: "activate the selection"
 /// (as a double-click does). A key `keys` leaves out is not read, so a stray Enter (confirming
 /// a rename elsewhere, a search in a text field) can never activate a stale selection.
-pub(super) fn handle_tree_navigation<K: PartialEq + Clone>(
+pub(in crate::ui) fn handle_tree_navigation<K: PartialEq + Clone>(
     ctx: &egui::Context,
     order: &[NavRow<K>],
     selected: &mut Option<K>,
@@ -194,10 +194,48 @@ pub(super) fn handle_tree_navigation<K: PartialEq + Clone>(
 /// The id under which a `CollapsingHeader` with `salt` keeps its fold. It lives in the header's
 /// own `ui.vertical` child, so the id is derived the way that child derives it; an actual
 /// `new_child` would shift later auto ids and register a widget every frame.
-pub(super) fn header_fold_id(ui: &egui::Ui, salt: impl std::hash::Hash) -> egui::Id {
+pub(in crate::ui) fn header_fold_id(ui: &egui::Ui, salt: impl std::hash::Hash) -> egui::Id {
     ui.id()
         .with(egui::Id::new("child"))
         .with(egui::Id::new(salt))
+}
+
+/// Registers a `CollapsingHeader` as a folder row of `order` (its `key` made from the egui fold
+/// id, which the keys fold through `set_group_open`); the id.
+pub(in crate::ui) fn register_fold<K>(
+    ui: &egui::Ui,
+    order: &mut Vec<NavRow<K>>,
+    depth: usize,
+    salt: impl std::hash::Hash,
+    default_open: bool,
+    key: impl FnOnce(egui::Id) -> K,
+) -> egui::Id {
+    let id = header_fold_id(ui, salt);
+    let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        id,
+        default_open,
+    );
+    order.push(NavRow::new(key(id), depth, Some(state.is_open())));
+    id
+}
+
+/// The header `register_fold` registered, drawn as a selectable row; the header's response.
+pub(in crate::ui) fn draw_fold_header(
+    ui: &mut egui::Ui,
+    (selected, active): (bool, bool),
+    salt: impl std::hash::Hash,
+    title: impl Into<egui::WidgetText>,
+    default_open: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    selectable_row(ui, selected, active, |ui| {
+        egui::CollapsingHeader::new(title)
+            .id_salt(salt)
+            .default_open(default_open)
+            .show(ui, body)
+            .header_response
+    })
 }
 
 /// The selected-row fill: a grey while the Browser is active, the panes' grey once the user

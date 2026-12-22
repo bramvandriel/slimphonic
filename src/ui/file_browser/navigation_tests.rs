@@ -481,14 +481,7 @@ impl Drop for KeyTree {
 
 /// One key press, two frames later: the browser's selected sample.
 fn press_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) -> Option<PathBuf> {
-    let event = egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(app, ctx, vec![event]);
+    frame(app, ctx, vec![crate::ui::panel_probe::key_press(key)]);
     frame(app, ctx, Vec::new());
     app.browser_selection.sample.clone()
 }

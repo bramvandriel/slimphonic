@@ -285,24 +285,10 @@ fn fold_header(
     default_open: bool,
     body: impl FnOnce(&mut egui::Ui, &mut PluginListCtx<'_, '_>),
 ) {
-    let id = header_fold_id(ui, salt);
-    let open = egui::collapsing_header::CollapsingState::load_with_default_open(
-        ui.ctx(),
-        id,
-        default_open,
-    )
-    .is_open();
-    cx.order
-        .push(NavRow::new(NavItem::Group(id), cx.depth, Some(open)));
-    let (selected, active) = (cx.selected_group == Some(id), cx.active);
+    let id = register_fold(ui, cx.order, cx.depth, salt, default_open, NavItem::Group);
+    let selected = (cx.selected_group == Some(id), cx.active);
     cx.depth += 1;
-    let header = selectable_row(ui, selected, active, |ui| {
-        egui::CollapsingHeader::new(title)
-            .id_salt(salt)
-            .default_open(default_open)
-            .show(ui, |ui| body(ui, cx))
-            .header_response
-    });
+    let header = draw_fold_header(ui, selected, salt, title, default_open, |ui| body(ui, cx));
     cx.depth -= 1;
     if header.clicked() {
         *cx.select_group = Some(id);
@@ -310,7 +296,7 @@ fn fold_header(
 }
 
 /// Opens or closes the header `id` (a `NavItem::Group`), as its click does.
-pub(super) fn set_group_open(ctx: &egui::Context, id: egui::Id, open: bool) {
+pub(in crate::ui) fn set_group_open(ctx: &egui::Context, id: egui::Id, open: bool) {
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, open);
     state.set_open(open);
     state.store(ctx);

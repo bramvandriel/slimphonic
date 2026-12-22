@@ -30,7 +30,10 @@ mod sample_search;
 mod samples_tab;
 
 pub(super) use clips_tab::placed_clip_color;
-pub(super) use navigation::{search_active, selectable_row};
+pub(super) use navigation::{
+    draw_fold_header, handle_tree_navigation, register_fold, search_active, selectable_row,
+    BrowserKeys,
+};
 pub(crate) use navigation::{BrowserSelection, NavItem, NavRow};
 pub(crate) use pickers::{
     default_sample_browse_dir, draw_confirm_row, draw_file_picker, draw_folder_browser,
@@ -38,7 +41,7 @@ pub(crate) use pickers::{
     shared_cache, FolderPick,
 };
 pub(super) use plugin_rows::{
-    begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url,
+    begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url, set_group_open,
 };
 pub(super) use sample_libraries::register_heading;
 pub(crate) use sample_libraries::{
