@@ -1408,14 +1408,14 @@ fn a_silent_clip_is_not_drawn_hit_or_grabbed_on_the_lane() {
 
 use crate::ui::widgets::EditTool;
 
-/// The lit crop edge (a vertical line) and lit grip (two slanted ones): the 2 px light line
-/// segments among `shapes`.
-fn light_lines(shapes: Vec<egui::Shape>) -> Vec<[egui::Pos2; 2]> {
+/// The lit crop edge (a vertical line, the outline's width) and lit grip (two slanted ones, 2 px):
+/// the light line segments of `width` among `shapes`.
+fn light_lines(shapes: Vec<egui::Shape>, width: f32) -> Vec<[egui::Pos2; 2]> {
     let light = crate::theme::palette().selection_stroke;
     (shapes.into_iter())
         .filter_map(|s| match s {
             egui::Shape::LineSegment { points, stroke }
-                if stroke.width == 2.0 && stroke.color == light =>
+                if stroke.width == width && stroke.color == light =>
             {
                 Some(points)
             }
@@ -1435,7 +1435,8 @@ fn the_edge_a_press_would_grab_lights_a_short_line_inside_the_clip_and_the_grip_
             let (left, right, y) = placement_spans(&mut app, &ctx)[span];
             let hover = |app: &mut SlimphonicApp, x: f32, y: f32| {
                 frame(app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(x, y))]);
-                light_lines(super::clip_selection_and_rename::shapes_of(app, &ctx))
+                let shapes = super::clip_selection_and_rename::shapes_of(app, &ctx);
+                light_lines(shapes, crate::theme::BORDER_WIDTH)
             };
             assert!(
                 hover(&mut app, (left + right) / 2.0, y).is_empty(),
@@ -1444,28 +1445,38 @@ fn the_edge_a_press_would_grab_lights_a_short_line_inside_the_clip_and_the_grip_
             let [[a, b]] = hover(&mut app, right - 1.5, y)[..] else {
                 panic!("row {row}: one line on the edge");
             };
-            let off_corners =
-                a.y.min(b.y) >= lane.top() + 3.0 && a.y.max(b.y) <= lane.bottom() - 3.0;
-            assert!(a.x == b.x && off_corners && (b.y - a.y).abs() < lane.height() - 6.0);
+            // Exactly over the outline's right edge, along its straight part.
+            let outline = super::super::automation_lane::clip_box(lane, left, right);
+            assert_eq!(a.x, outline.right() - crate::theme::BORDER_WIDTH / 2.0);
+            assert_eq!(a.x, b.x);
+            assert_eq!(
+                (a.y.min(b.y), a.y.max(b.y)),
+                (outline.top() + 2.0, outline.bottom() - 2.0),
+                "row {row}"
+            );
             app.tracks_view.tool = EditTool::Cut;
             assert!(
-                hover(&mut app, right - 1.5, y).is_empty(),
-                "row {row}: none under Cut"
+                // Only the Cut line (the lane's full height) is left.
+                (hover(&mut app, right - 1.5, y).iter())
+                    .all(|[a, b]| (b.y - a.y).abs() > outline.height()),
+                "row {row}: no crop edge under Cut"
             );
             app.tracks_view.tool = EditTool::Edit;
             // A drag from `from` by `by`; the lines painted before its release. One frame in
             // Edit first: Cut's overlay takes no press then.
             let drag_lit = |app: &mut SlimphonicApp, from: egui::Pos2, by: egui::Vec2| {
                 hover(app, from.x, from.y);
-                light_lines(drag_with(app, &ctx, from, from + by, egui::Modifiers::NONE))
+                drag_with(app, &ctx, from, from + by, egui::Modifiers::NONE)
             };
             let lit = drag_lit(&mut app, egui::pos2(right - 1.5, y), egui::vec2(-40.0, 0.0));
-            assert_eq!(lit.len(), 1, "row {row}: the edge stays lit while dragged");
+            let edge = light_lines(lit, crate::theme::BORDER_WIDTH);
+            assert_eq!(edge.len(), 1, "row {row}: the edge stays lit while dragged");
             if row == 2 {
                 // Off the clip upwards, its grip still lit.
                 let right = placement_spans(&mut app, &ctx)[span].1;
                 let grip = egui::pos2(right - 4.0, lane.bottom() - 4.0);
                 let lit = drag_lit(&mut app, grip, egui::vec2(30.0, -150.0));
+                let lit = light_lines(lit, 2.0);
                 let slanted = lit.iter().all(|[a, b]| a.x != b.x);
                 assert!(
                     lit.len() == 2 && slanted,

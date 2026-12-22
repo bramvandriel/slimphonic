@@ -1900,14 +1900,16 @@ fn the_note_edge_a_press_would_resize_lights_a_short_line_inside_the_note() {
     let mut h = Harness::new();
     let mut clip = two_clicked_notes(&mut h);
     let light = crate::theme::palette().selection_stroke;
-    // The light 2 px vertical lines of the last frame: (x, top, bottom).
+    // The light outline-wide vertical lines of the last frame: (x, top, bottom).
     let lines = |h: &Harness| -> Vec<(f32, f32, f32)> {
         (h.shapes.iter())
             .filter_map(|s| match &s.shape {
                 egui::Shape::LineSegment {
                     points: [a, b],
                     stroke,
-                } if stroke.width == 2.0 && stroke.color == light => Some((a.x, a.y, b.y)),
+                } if stroke.width == crate::theme::BORDER_WIDTH && stroke.color == light => {
+                    Some((a.x, a.y, b.y))
+                }
                 _ => None,
             })
             .collect()
@@ -1928,8 +1930,12 @@ fn the_note_edge_a_press_would_resize_lights_a_short_line_inside_the_note() {
     let [(x, top, bottom)] = lines(&h)[..] else {
         panic!("one line on the edge: {:?}", lines(&h));
     };
-    let inside = (note.right() - 2.0..=note.right()).contains(&x);
-    assert!(inside && top >= note.top() + 3.0 && bottom <= note.bottom() - 3.0);
+    // Exactly over the outline's right edge (inside-stroked), along its straight part.
+    let half = crate::theme::BORDER_WIDTH / 2.0;
+    assert_eq!(
+        (x, top, bottom),
+        (note.right() - half, note.top() + 2.0, note.bottom() - 2.0)
+    );
     h.frame(
         &mut clip,
         vec![egui::Event::PointerMoved(edge), button(true, edge)],
