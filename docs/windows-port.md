@@ -53,6 +53,10 @@ Link shim's compile and `tools/piano_set_builder` on MSVC.
   two fake plugins shared one `FakeState`, so the first dropped read the other's freed host
   (`effect_notes_tests.rs`); glibc's heap hid it on Linux. A vectored exception handler that
   prints a backtrace found it in three runs.
+- cpal 0.18's WASAPI lists one output config per rate, 8 kHz first; the cpal backend took the
+  first config and ran at 8 kHz (a second of sound, then every block refused as bad audio).
+  `devices` and `open` now read every config (`known_rates_in_ranges`): 48 kHz, smoke clean.
+  Left open: some bundled plugin produces bad audio at 8 kHz, on any system.
 - Three pinned renders (`time_gate` clips, the metering click, the master-clip oversampler)
   have a Windows value: their input goes through the C runtime's `sin`/`cos`.
 

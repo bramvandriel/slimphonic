@@ -57,14 +57,13 @@ impl AudioBackend for CpalBackend {
     /// Only the default output device: that's the one `open` uses.
     fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
         let device = default_output_device()?;
-        let range = pick_output_config(&device)?;
-        let (min_rate, max_rate) = (range.min_sample_rate(), range.max_sample_rate());
+        let ranges = rate_ranges(&output_configs(&device)?);
         Ok(vec![DeviceInfo {
             name: device
                 .description()
                 .map_or_else(|_| "<unknown>".to_string(), |d| d.name().to_string()),
-            rates: super::known_rates_in(min_rate, max_rate),
-            preferred_rate: pick_target_sample_rate(min_rate, max_rate),
+            rates: super::known_rates_in_ranges(&ranges),
+            preferred_rate: pick_target_sample_rate(&ranges),
         }])
     }
 
@@ -76,7 +75,13 @@ impl AudioBackend for CpalBackend {
         callbacks: StreamCallbacks,
     ) -> Result<Box<dyn AudioStream>, String> {
         let device = default_output_device()?;
-        let range = pick_output_config(&device)?;
+        let configs = output_configs(&device)?;
+        // WASAPI lists one config per rate (8 kHz first), PipeWire one wide range.
+        let range = configs
+            .iter()
+            .find(|c| (c.min_sample_rate()..=c.max_sample_rate()).contains(&request.sample_rate))
+            .copied()
+            .unwrap_or(configs[0]);
         let supported = range.with_sample_rate(request.sample_rate);
         let mut config: cpal::StreamConfig = supported.config();
         config.buffer_size = match request.buffer_frames {
@@ -101,7 +106,7 @@ impl AudioBackend for CpalBackend {
         let format = StreamFormat {
             sample_rate,
             out_channels,
-            rates: super::known_rates_in(range.min_sample_rate(), range.max_sample_rate()),
+            rates: super::known_rates_in_ranges(&rate_ranges(&configs)),
             rate_fixed_by_server: false,
         };
 
@@ -261,34 +266,52 @@ fn error_needs_rebuild(kind: cpal::ErrorKind) -> bool {
     )
 }
 
-/// Picks a well-known rate inside `[min_rate, max_rate]`, preferring
+/// Picks a well-known rate inside one of the device's `(min, max)` rate ranges, preferring
 /// 48kHz. "Always take the highest rate" was tried first: on a
 /// PipeWire/PulseAudio desktop the default device advertises a range
 /// like 1..384000Hz regardless of the graph's real rate (usually 48kHz),
 /// and running above it made the graph resample or renegotiate
 /// continuously — the cause of unexplained callback stalls. Falls back
-/// to `max_rate` only if no known rate fits.
-fn pick_target_sample_rate(min_rate: u32, max_rate: u32) -> u32 {
+/// to the highest maximum only if no known rate fits. WASAPI lists one range per rate, 8 kHz
+/// first, so every range is asked, never only the first.
+fn pick_target_sample_rate(ranges: &[(u32, u32)]) -> u32 {
     const PREFERRED_SAMPLE_RATES: [u32; 6] = [48_000, 44_100, 192_000, 176_400, 96_000, 88_200];
+    let fits = |r: &u32| ranges.iter().any(|(min, max)| (min..=max).contains(&r));
     PREFERRED_SAMPLE_RATES
         .into_iter()
-        .find(|r| (min_rate..=max_rate).contains(r))
-        .unwrap_or(max_rate)
+        .find(fits)
+        .unwrap_or_else(|| ranges.iter().map(|(_, max)| *max).max().unwrap_or(48_000))
 }
 
-/// The device's best f32 config, preferring stereo — some devices list a
-/// mono or multichannel config first, which silently breaks panning.
-fn pick_output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfigRange, String> {
-    let mut f32_configs: Vec<_> = device
+/// Each config's `(min, max)` sample rates, for the pickers above.
+fn rate_ranges(configs: &[cpal::SupportedStreamConfigRange]) -> Vec<(u32, u32)> {
+    configs
+        .iter()
+        .map(|c| (c.min_sample_rate(), c.max_sample_rate()))
+        .collect()
+}
+
+/// The device's f32 configs, only the stereo ones when it has any: some devices list a mono
+/// or multichannel config first, which silently breaks panning. Never empty.
+fn output_configs(device: &cpal::Device) -> Result<Vec<cpal::SupportedStreamConfigRange>, String> {
+    let f32_configs: Vec<_> = device
         .supported_output_configs()
         .map_err(|e| e.to_string())?
         .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
         .collect();
-    f32_configs.sort_by_key(|c| if c.channels() == 2 { 0 } else { 1 });
-    f32_configs
-        .into_iter()
-        .next()
-        .ok_or_else(|| "output device has no f32 stream format".to_string())
+    if f32_configs.is_empty() {
+        return Err("output device has no f32 stream format".to_string());
+    }
+    let stereo: Vec<_> = f32_configs
+        .iter()
+        .filter(|c| c.channels() == 2)
+        .cloned()
+        .collect();
+    Ok(if stereo.is_empty() {
+        f32_configs
+    } else {
+        stereo
+    })
 }
 
 /// Whether the time between two callbacks' output timestamps shows a gap
@@ -423,33 +446,49 @@ mod tests {
     #[test]
     fn prefers_48khz_in_a_wide_open_range() {
         // A PipeWire-style 1..384000 range: 48kHz must win over the top.
-        assert_eq!(pick_target_sample_rate(8_000, 192_000), 48_000);
+        assert_eq!(pick_target_sample_rate(&[(8_000, 192_000)]), 48_000);
     }
 
     #[test]
     fn prefers_48khz_even_when_a_lower_top_is_available() {
-        assert_eq!(pick_target_sample_rate(8_000, 96_000), 48_000);
+        assert_eq!(pick_target_sample_rate(&[(8_000, 96_000)]), 48_000);
     }
 
     #[test]
     fn does_not_blindly_chase_an_absurd_reported_maximum() {
         // 200kHz isn't a real rate; 48kHz inside the range wins.
-        assert_eq!(pick_target_sample_rate(44_100, 200_000), 48_000);
+        assert_eq!(pick_target_sample_rate(&[(44_100, 200_000)]), 48_000);
     }
 
     #[test]
     fn falls_back_to_max_rate_when_no_standard_rate_is_in_range() {
-        assert_eq!(pick_target_sample_rate(50_000, 60_000), 60_000);
+        assert_eq!(pick_target_sample_rate(&[(50_000, 60_000)]), 60_000);
     }
 
     #[test]
     fn common_44_1k_only_interface_still_gets_44_1k() {
-        assert_eq!(pick_target_sample_rate(44_100, 44_100), 44_100);
+        assert_eq!(pick_target_sample_rate(&[(44_100, 44_100)]), 44_100);
+    }
+
+    #[test]
+    fn a_device_listing_one_range_per_rate_gets_48k_and_every_rate() {
+        // WASAPI: one config per rate, 8 kHz first.
+        let ranges = [
+            (8_000, 8_000),
+            (44_100, 44_100),
+            (48_000, 48_000),
+            (96_000, 96_000),
+        ];
+        assert_eq!(pick_target_sample_rate(&ranges), 48_000);
+        assert_eq!(
+            super::super::known_rates_in_ranges(&ranges),
+            [44_100, 48_000, 96_000]
+        );
     }
 
     #[test]
     fn an_interface_without_48k_or_44_1k_still_gets_its_own_highest_rate() {
         // No 48k/44.1k available: climb to the highest known rate in range.
-        assert_eq!(pick_target_sample_rate(88_200, 96_000), 96_000);
+        assert_eq!(pick_target_sample_rate(&[(88_200, 96_000)]), 96_000);
     }
 }
