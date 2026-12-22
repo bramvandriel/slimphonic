@@ -1900,15 +1900,13 @@ fn the_note_edge_a_press_would_resize_lights_a_short_line_inside_the_note() {
     let mut h = Harness::new();
     let mut clip = two_clicked_notes(&mut h);
     let light = crate::theme::palette().selection_stroke;
-    // The light outline-wide vertical lines of the last frame: (x, top, bottom).
-    let lines = |h: &Harness| -> Vec<(f32, f32, f32)> {
+    // The light outlines of the last frame (a note's own outline drawn again, clipped to its
+    // edge), with the clip rect each was drawn in.
+    let lines = |h: &Harness| -> Vec<(egui::epaint::RectShape, egui::Rect)> {
         (h.shapes.iter())
             .filter_map(|s| match &s.shape {
-                egui::Shape::LineSegment {
-                    points: [a, b],
-                    stroke,
-                } if stroke.width == crate::theme::BORDER_WIDTH && stroke.color == light => {
-                    Some((a.x, a.y, b.y))
+                egui::Shape::Rect(r) if r.stroke.color == light && r.fill.a() == 0 => {
+                    Some((r.clone(), s.clip_rect))
                 }
                 _ => None,
             })
@@ -1927,14 +1925,26 @@ fn the_note_edge_a_press_would_resize_lights_a_short_line_inside_the_note() {
     assert!(lines(&h).is_empty(), "the body lights no edge");
     let edge = at(note.right() - 1.5);
     h.frame(&mut clip, vec![egui::Event::PointerMoved(edge)]);
-    let [(x, top, bottom)] = lines(&h)[..] else {
-        panic!("one line on the edge: {:?}", lines(&h));
+    let [(r, clip_rect)] = &lines(&h)[..] else {
+        panic!("one light outline on the edge");
     };
-    // Exactly over the outline's right edge (inside-stroked), along its straight part.
-    let half = crate::theme::BORDER_WIDTH / 2.0;
+    // The note's own outline again (same rect, radius, stroke kind: the same pixels at any
+    // scale), clipped to the right edge's strip along the straight part.
     assert_eq!(
-        (x, top, bottom),
-        (note.right() - half, note.top() + 2.0, note.bottom() - 2.0)
+        (r.rect, r.corner_radius, r.stroke.width, r.stroke_kind),
+        (
+            note,
+            2.0.into(),
+            crate::theme::BORDER_WIDTH,
+            egui::StrokeKind::Inside
+        )
+    );
+    assert_eq!(
+        *clip_rect,
+        egui::Rect::from_x_y_ranges(
+            note.right() - 2.0..=note.right() + 1.0,
+            note.top() + 2.0..=note.bottom() - 2.0
+        )
     );
     h.frame(
         &mut clip,
