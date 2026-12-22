@@ -1762,45 +1762,6 @@ impl SlimphonicApp {
         self.freeze.stale_checked = Some(self.change_key());
     }
 
-    /// A load that dropped or clamped clips on `changed` tracks (ids): every frozen
-    /// track that plays one, or hears one through its wet tap, is out of date. The
-    /// baseline `settle_freezes` took after the load would not notice by itself.
-    pub(crate) fn mark_freezes_stale_for(&mut self, changed: &[u64]) {
-        if changed.is_empty() {
-            return;
-        }
-        let mut stale: Vec<u64> = Vec::new();
-        for track in &self.tracks {
-            let Some(f) = track.frozen.as_ref().filter(|f| !f.stale) else {
-                continue;
-            };
-            let mut reach = Vec::new();
-            self.freeze_reach(track.id, f.tap, &mut reach);
-            if reach.iter().any(|id| changed.contains(id)) {
-                stale.push(track.id);
-            }
-        }
-        for track in self.tracks.iter_mut().filter(|t| stale.contains(&t.id)) {
-            if let Some(f) = track.frozen.as_mut() {
-                f.stale = true;
-                f.stale_why = "clips with impossible placements were dropped on load".to_string();
-            }
-        }
-    }
-
-    /// `id` and, at the wet tap, every track whose signal reaches it.
-    fn freeze_reach(&self, id: u64, tap: TapPoint, out: &mut Vec<u64>) {
-        if out.contains(&id) {
-            return;
-        }
-        out.push(id);
-        if tap == TapPoint::Wet {
-            for (source, _, _) in self.freeze_digest(id, tap).upstream {
-                self.freeze_reach(source, TapPoint::Wet, out);
-            }
-        }
-    }
-
     /// The dirty-check pass, for a changed `key` (`change_key`): marks every frozen
     /// track whose inputs differ from its baseline as stale (sticky).
     pub(crate) fn check_frozen_stale(&mut self, key: u64) {
@@ -2791,35 +2752,6 @@ mod tests {
         assert_eq!(r.app.undo.undo_stack.len(), 2);
         r.app.undo();
         assert!(r.app.tracks.iter().all(|t| t.is_frozen()));
-    }
-
-    #[test]
-    fn a_dropped_clip_on_a_frozen_track_marks_it_stale() {
-        crate::settings::with_temp_config_home(|| {
-            let dir = temp_dir("dropped-clip");
-            let mut r = rig();
-            r.freeze(TapPoint::Dry);
-            r.app.save_project_as(dir.clone()).unwrap();
-            for lane in crate::project::saved_lanes(&dir) {
-                let path = dir.join(crate::project::pieces::lane_file(lane.id));
-                crate::project::edit_piece(&path, |json: &mut serde_json::Value| {
-                    for instance in json["midi_instances"].as_array_mut().unwrap() {
-                        instance["placement"]["start_beat"] = serde_json::json!(-1.0);
-                    }
-                });
-            }
-            let mut app = SlimphonicApp::for_test();
-            app.open_project(dir.clone()).unwrap();
-            let track = app
-                .tracks
-                .iter()
-                .find(|t| t.is_frozen())
-                .expect("still frozen");
-            assert!(track.is_frozen_stale());
-            assert!(track.freeze_hover().unwrap().contains("dropped"));
-            assert!(!app.differs_from_saved());
-            let _ = std::fs::remove_dir_all(&dir);
-        });
     }
 
     #[test]

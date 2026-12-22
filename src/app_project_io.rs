@@ -191,8 +191,7 @@ pub(crate) const MAX_PLACEMENT_BEATS: f32 = 1.0e6;
 /// Per-clip lines a load reports before "and N more".
 const PLACEMENT_LINES: usize = 20;
 
-/// What a load did to impossible placements: one capped report, and which freezes it
-/// touches (a freeze renders from the clips, so a dropped clip makes it out of date).
+/// What a load did to impossible placements: one capped report.
 #[derive(Default)]
 pub(crate) struct PlacementAudit {
     /// Clips dropped, over the whole load.
@@ -200,12 +199,6 @@ pub(crate) struct PlacementAudit {
     /// Drops and clamps, so a caller can tell whether a call changed anything.
     events: usize,
     lines: usize,
-    /// Library entries whose placements or content changed, to find the tracks using them.
-    midi_ids: Vec<u64>,
-    sample_ids: Vec<u64>,
-    automation_ids: Vec<u64>,
-    /// Indices of tracks whose own instances changed.
-    tracks: Vec<usize>,
 }
 
 impl PlacementAudit {
@@ -1392,7 +1385,7 @@ impl SlimphonicApp {
                 }
                 (None, None) => continue,
             };
-            let (lane_owner, lane_owner_id) = (clip.name.clone(), clip.id);
+            let lane_owner = clip.name.clone();
             clip.automation_lanes = automation_lanes_data
                 .into_iter()
                 .map(|lane_data| {
@@ -1407,7 +1400,6 @@ impl SlimphonicApp {
                             midi_clip::MidiAutomationTarget::ModWheel
                         }
                     };
-                    let before = audit.events;
                     let instances = lane_data
                         .instances
                         .into_iter()
@@ -1427,9 +1419,6 @@ impl SlimphonicApp {
                             })
                         })
                         .collect();
-                    if audit.events > before {
-                        audit.midi_ids.push(lane_owner_id);
-                    }
                     midi_clip::MidiAutomationLane { target, instances }
                 })
                 .collect();
@@ -1499,7 +1488,6 @@ impl SlimphonicApp {
                         sld.name, sld.natural_length_secs
                     ),
                 );
-                audit.sample_ids.push(sld.id);
                 fixed
             };
             self.sample_library.push(SampleLibraryClip {
@@ -1591,7 +1579,6 @@ impl SlimphonicApp {
                         ald.name, ald.length_beats
                     ),
                 );
-                audit.automation_ids.push(ald.id);
             }
             let next_point_id = points.iter().map(|p| p.id + 1).max().unwrap_or(1);
             let generator = ald
@@ -1673,8 +1660,6 @@ impl SlimphonicApp {
         }
         self.save.home = home;
         self.settle_freezes();
-        let changed = self.tracks_touched_by(&audit);
-        self.mark_freezes_stale_for(&changed);
         audit.finish(&mut warnings);
         self.mark_saved();
         let issues = warnings.into_status_message("Project loaded with issues");
@@ -1998,9 +1983,6 @@ impl SlimphonicApp {
                 }
                 keep
             });
-            if !dropped.is_empty() {
-                audit.tracks.push(idx);
-            }
             for what in dropped {
                 audit.drop_line(warnings, &what, "its length is over the limit");
             }
@@ -2035,31 +2017,8 @@ impl SlimphonicApp {
                     &format!("MIDI clip {:?}, automation lane", clip.name),
                     "its length is over the limit",
                 );
-                audit.midi_ids.push(clip.id);
             }
         }
-    }
-
-    /// Ids of the tracks a load's drops and clamps touched: those whose own instances
-    /// changed and those playing a library entry that changed.
-    fn tracks_touched_by(&self, audit: &PlacementAudit) -> Vec<u64> {
-        self.tracks
-            .iter()
-            .enumerate()
-            .filter(|(idx, t)| {
-                audit.tracks.contains(idx)
-                    || t.midi_instances
-                        .iter()
-                        .any(|i| audit.midi_ids.contains(&i.midi_id))
-                    || t.sample_instances
-                        .iter()
-                        .any(|i| audit.sample_ids.contains(&i.sample_id))
-                    || t.automation_instances
-                        .iter()
-                        .any(|i| audit.automation_ids.contains(&i.clip_id))
-            })
-            .map(|(_, t)| t.id)
-            .collect()
     }
 
     /// `f` on the plugin at `owner`: its source, its controls (none while it is missing) and

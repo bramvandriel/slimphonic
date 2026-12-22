@@ -231,7 +231,6 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
 
     // References to tracks wait for `settle_references`. A placement of a clip that is not in
     // the library stays: it is drawn as a stub (`collab::resolve`).
-    let events_before = cx.audit.events;
     let mut midi_placed = Vec::new();
     for mid in midi_instances {
         let name = (cx.midi.iter().find(|c| c.id == mid.midi_id)).map_or("", |c| c.name.as_str());
@@ -297,9 +296,6 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
             clip_id: ad.clip_id,
             placement,
         });
-    }
-    if cx.audit.events > events_before {
-        cx.audit.tracks.push(idx);
     }
     // An id that names no track in the file stays as stored: the resolver shows the cable as
     // not in effect and a save writes it back (`collab::resolve`).
