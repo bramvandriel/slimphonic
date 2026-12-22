@@ -93,8 +93,6 @@ pub(super) struct TracksPaneActions {
     pub sections: Vec<super::SectionAction>,
     /// A drop released over a row: `(track_idx, lane rect, the clip drawn under the pointer)`.
     pub drop_target: Option<(usize, egui::Rect, Option<u64>)>,
-    /// A `.mid` file released over a row that takes no MIDI clips.
-    pub refused_midi_file_drop: Option<usize>,
     pub new_track_slot: Option<PickedInstrument>,
     /// A drop released below the last track: the track it creates, and
     /// the (unsnapped) beat under the pointer.
@@ -333,12 +331,30 @@ impl SlimphonicApp {
     /// Applies what the row loop recorded.
     pub(super) fn apply_tracks_pane_actions(
         &mut self,
-        actions: TracksPaneActions,
+        mut actions: TracksPaneActions,
         ctx: &egui::Context,
         view: TimelineView,
         pointer_pos: Option<egui::Pos2>,
         effective_snap: bool,
+        os_files: Vec<std::path::PathBuf>,
     ) {
+        // Files, dragged in-app or released from the OS, land through the one path.
+        let from_os = !os_files.is_empty();
+        let files = match (&self.dragging, from_os) {
+            (_, true) => os_files,
+            (Some(DragPayload::Wav(p) | DragPayload::MidiFile(p)), _) => vec![p.clone()],
+            _ => vec![],
+        };
+        if !files.is_empty() {
+            let target = actions.take_drop_target(pointer_pos, view);
+            if from_os || target.is_some() {
+                self.dragging = None;
+                self.land_files(
+                    files,
+                    target.unwrap_or(super::os_drop::DropTarget::Elsewhere),
+                );
+            }
+        }
         let TracksPaneActions {
             clear_clip_selection,
             eraser_hits,
@@ -348,7 +364,6 @@ impl SlimphonicApp {
             ruler,
             sections,
             drop_target,
-            refused_midi_file_drop,
             new_track_slot,
             drop_below_tracks,
             open_and_focus,
@@ -441,7 +456,7 @@ impl SlimphonicApp {
         }
         self.apply_ruler_output(ruler, effective_snap);
         self.apply_section_actions(sections);
-        if let Some((idx, drop_lane_rect, over)) = drop_target {
+        if let Some((idx, drop_lane_rect, _)) = drop_target {
             if let Some(DragPayload::EffectSlot { from, .. }) = &self.dragging {
                 // The same kind of chain on the row's track.
                 let role = from.role();
@@ -453,15 +468,7 @@ impl SlimphonicApp {
                     .map(|p| view.x_to_beat(drop_lane_rect, p.x))
                     .unwrap_or(0.0);
                 self.start_clip_flight(idx, &payload, drop_lane_rect);
-                match (payload, over) {
-                    (DragPayload::Wav(path), Some(id)) => self.drop_wav_on_clip(idx, id, &path),
-                    (payload, _) => self.drop_on_track(idx, payload, beat, effective_snap),
-                }
-            }
-        }
-        if let Some(idx) = refused_midi_file_drop {
-            if matches!(self.dragging.take(), Some(DragPayload::MidiFile(_))) {
-                self.refuse_midi_file_drop(idx);
+                self.drop_on_track(idx, payload, beat, effective_snap);
             }
         }
         if let Some(slot) = new_track_slot {
@@ -493,6 +500,7 @@ impl SlimphonicApp {
             }
         }
         if let Some((drop, beat)) = drop_below_tracks {
+            // (a dropped file went through `land_files` above)
             if let Some(payload) = self.dragging.take() {
                 let loads_instrument = matches!(&payload, DragPayload::Plugin(p)
                     if self.web_catalog.prefs.kind_of(p) == HostedKind::Instrument);
@@ -1052,7 +1060,12 @@ impl SlimphonicApp {
 
     /// A sample file dropped on the clip `instance_id` of track `idx` (the one drawn under the
     /// pointer, `lane_hit`) replaces that clip's content.
-    fn drop_wav_on_clip(&mut self, idx: usize, instance_id: u64, path: &std::path::Path) {
+    pub(super) fn drop_wav_on_clip(
+        &mut self,
+        idx: usize,
+        instance_id: u64,
+        path: &std::path::Path,
+    ) {
         if !self.refuse_lane_edit(idx) {
             self.replace_sample_instance_content(idx, instance_id, path);
             self.focus_track(idx);

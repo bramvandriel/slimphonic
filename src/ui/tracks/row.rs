@@ -1384,12 +1384,15 @@ pub(super) fn draw_row_drop_targets(
         row.lane_clips = own.0;
         row.actions.drop_target = Some((i, lane_rect, over));
     }
-    // A MIDI file let go over a row that takes no MIDI clips says why
-    // (other refused clips just don't land).
+    // A file let go over a row that takes it nowhere is still a drop on that lane: landing it
+    // says why it is refused (other refused clips just don't land).
     if target.is_none()
         && row.pointer_released
-        && matches!(row.dragging, Some(DragPayload::MidiFile(_)))
+        && matches!(
+            row.dragging,
+            Some(DragPayload::Wav(_) | DragPayload::MidiFile(_))
+        )
     {
-        row.actions.refused_midi_file_drop = Some(i);
+        row.actions.drop_target = Some((i, lane_rect, None));
     }
 }

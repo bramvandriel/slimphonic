@@ -1129,14 +1129,15 @@ impl SlimphonicApp {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new(TracksLayoutProbe::ID), layout_probe));
             }
 
-            // Dropped files land through the one path, whatever the rows resolved; the in-app
-            // apply must not take their stand-in payload as well.
             let dropped = std::mem::take(&mut os_drag.dropped);
-            if !dropped.is_empty() {
-                let target = actions.take_drop_target(pointer_pos.filter(|_| os_payload.is_some()), view);
-                self.land_files(dropped, target);
-            }
-            self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
+            self.apply_tracks_pane_actions(
+                actions,
+                ctx,
+                view,
+                pointer_pos,
+                effective_snap,
+                dropped,
+            );
         });
         if os_payload.is_some() {
             self.dragging = None;

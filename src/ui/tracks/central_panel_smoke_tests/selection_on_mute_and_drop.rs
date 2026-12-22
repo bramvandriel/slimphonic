@@ -158,7 +158,7 @@ fn a_mute_applied_to_a_sound_another_holds_is_refused_with_the_holders_name() {
             toggle_mute: Some(id),
             ..Default::default()
         };
-        app.apply_tracks_pane_actions(actions, &ctx, view_of(app), None, false);
+        app.apply_tracks_pane_actions(actions, &ctx, view_of(app), None, false, vec![]);
     };
     let piece = crate::project::pieces::PieceName::Sound(id);
     app.save.locks.others.insert(piece, "studio-pc".into());
@@ -196,7 +196,7 @@ fn a_rename_and_a_colour_over_two_tracks_skip_the_one_another_holds() {
         ..Default::default()
     };
     app.status.clear();
-    app.apply_tracks_pane_actions(actions, &ctx, view_of(&app), None, false);
+    app.apply_tracks_pane_actions(actions, &ctx, view_of(&app), None, false, vec![]);
     let colours = [app.tracks[0].color_override, app.tracks[1].color_override];
     assert_eq!(colours, [None, Some(egui::Color32::RED)]);
     assert_eq!(app.status.text(), Some(&*skipped));

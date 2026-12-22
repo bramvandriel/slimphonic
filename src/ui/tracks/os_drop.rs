@@ -13,8 +13,12 @@ use std::path::PathBuf;
 /// Where dropped files land, resolved once per frame from the rows the pointer is over.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum DropTarget {
-    /// A track's lane at a beat.
-    Lane { idx: usize, beat: f32 },
+    /// A track's lane at a beat, `over` the sample clip drawn under the pointer.
+    Lane {
+        idx: usize,
+        beat: f32,
+        over: Option<u64>,
+    },
     /// The empty space below the last track: a new track, at a beat.
     BelowTracks(NewTrackDrop, f32),
     /// No target under the pointer, or no pointer: the focus track at the playhead.
@@ -43,12 +47,27 @@ impl SlimphonicApp {
         for kit in &kits {
             self.add_drum_kit_track_with_kit(kit);
         }
+        // One sample file on a clip replaces that clip's sample.
+        if let (
+            DropTarget::Lane {
+                idx,
+                over: Some(id),
+                ..
+            },
+            [path],
+        ) = (target, files.as_slice())
+        {
+            if FileKind::of(path) == FileKind::Audio {
+                self.drop_wav_on_clip(idx, id, path);
+                return;
+            }
+        }
         let mark = self.undo_mark();
         // The track a file goes on: a lane's own track, or the focus track. A frozen track, or
         // one whose Lane another holds, takes no new clip (the holder is named); an Elsewhere
         // drop then goes to a new track instead.
         let (track, start, new_audio, lane) = match target {
-            DropTarget::Lane { idx, beat } => (
+            DropTarget::Lane { idx, beat, .. } => (
                 Some(idx),
                 beat,
                 NewTrackDrop::SamplesTrackWithClip,
@@ -220,6 +239,9 @@ impl SlimphonicApp {
         let Some((idx, sample_id)) = placed else {
             return;
         };
+        self.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Sample(
+            sample_id,
+        )));
         let map = self.played_map();
         let end = self.tracks[idx]
             .sample_instances
@@ -285,12 +307,23 @@ impl SlimphonicApp {
     }
 }
 
+/// The egui temp-data key a test stores the OS pointer (an `egui::Pos2`) under.
+#[cfg(test)]
+pub(crate) const TEST_POINTER: &str = "test_os_pointer";
+
 /// The file manager's drag over the main window: what hovers, the files released this frame
 /// and the pointer. Main window only: each editor window reads its own drops.
 pub(crate) fn read_os_file_drop(ctx: &eframe::egui::Context) -> OsFileDrop {
     let mut drop = OsFileDrop::capture(ctx);
     if drop.hovering || !drop.dropped.is_empty() {
         drop.pos = crate::embedded_gui::main_window_pointer(ctx.pixels_per_point());
+        // Headless there is no X11 window: a test says where the pointer is.
+        #[cfg(test)]
+        {
+            drop.pos = ctx
+                .data(|d| d.get_temp(eframe::egui::Id::new(TEST_POINTER)))
+                .or(drop.pos);
+        }
     }
     if drop.hovering {
         // winit reports the hover once, so no frame follows the pointer unless asked.
@@ -301,23 +334,23 @@ pub(crate) fn read_os_file_drop(ctx: &eframe::egui::Context) -> OsFileDrop {
 
 impl super::TracksPaneActions {
     /// The target the rows and the zones below the tracks resolved this frame, taken so no
-    /// in-app drop applies it too. A MIDI file refused by a row is still that row's lane.
+    /// in-app drop applies it too; `None` when no row and no zone took the drop. A file a row
+    /// refuses is still that row's lane (the landing says why).
     pub(super) fn take_drop_target(
         &mut self,
         pointer: Option<eframe::egui::Pos2>,
         view: super::TimelineView,
-    ) -> DropTarget {
+    ) -> Option<DropTarget> {
         let lane = self.drop_target.take();
         let below = self.drop_below_tracks.take();
-        let refused = self.refused_midi_file_drop.take();
-        match (lane, pointer, below, refused) {
-            (Some((idx, rect, _)), Some(p), ..) => DropTarget::Lane {
+        match (lane, pointer, below) {
+            (Some((idx, rect, over)), Some(p), _) => Some(DropTarget::Lane {
                 idx,
                 beat: view.x_to_beat(rect, p.x),
-            },
-            (_, _, Some((drop, beat)), _) => DropTarget::BelowTracks(drop, beat),
-            (.., Some(idx)) => DropTarget::Lane { idx, beat: 0.0 },
-            _ => DropTarget::Elsewhere,
+                over,
+            }),
+            (_, _, Some((drop, beat))) => Some(DropTarget::BelowTracks(drop, beat)),
+            _ => None,
         }
     }
 }
