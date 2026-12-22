@@ -208,6 +208,8 @@ impl SlimphonicApp {
         let extension = plugin_extension(missing.source.format());
         let dir = picker.dir.clone();
         let refused = picker.refused.clone();
+        // The list takes the arrows, so the Tracks selection must not move on them too.
+        crate::ui::window_placement::note_modal_dialog(ctx);
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut pick: Option<LocatePick> = escape.then_some(LocatePick::Cancel);
         egui::Window::new(format!("Locate {}", missing.display_name))

@@ -119,8 +119,9 @@ pub(super) fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
 /// preset's own details before committing to loading it. In that mode
 /// Up/Down also move `selected` through the listed files (unless a text
 /// field has focus), so a caller that acts on the selection (the preset
-/// Load dialog loads it) can be browsed from the keyboard. Returns the
-/// file picked (activated) this frame, if any.
+/// Load dialog loads it) can be browsed from the keyboard. In every mode
+/// Up/Down walk the folders too, and Enter opens a folder or picks a file.
+/// Returns the file picked (activated) this frame, if any.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_file_picker(
     ui: &mut egui::Ui,

@@ -395,6 +395,10 @@ fn draw_pick_folder(
                 add(ui);
             } else {
                 let key = NavItem::Item(pick.action.clone());
+                // The arrows start at the current pick.
+                if pick.lit && nav.selected.is_none() {
+                    nav.selected = Some(key.clone());
+                }
                 nav.row(key, depth + 1, None, |sel| {
                     selectable_row(ui, sel, active, &mut add)
                 });
@@ -1205,15 +1209,8 @@ mod tests {
         ] {
             // The key's frame, then a quiet one that draws what the key opened.
             for events in [vec![crate::ui::panel_probe::key_press(key)], Vec::new()] {
-                let input = egui::RawInput {
-                    events,
-                    ..Default::default()
-                };
-                crate::headless_frame::run_frame(&ctx, input, |ui| {
-                    picked = picked
-                        .take()
-                        .or(draw_source_tree(ui, SCOPE, &contents, 300.0));
-                });
+                let frame = tree_frame(&ctx, events, SCOPE, &contents);
+                picked = picked.or(frame.0);
             }
         }
         assert_eq!(

@@ -1,5 +1,5 @@
 //! Browser selection and list navigation: `NavItem`, `BrowserSelection`, Up/Down/Enter handling,
-//! the selected-row fill, and the search ranking and file stepping the tabs share.
+//! the selected-row fill, and the search ranking the tabs share.
 
 use super::*;
 use std::borrow::Cow;
@@ -17,15 +17,15 @@ pub(crate) enum NavItem<T> {
 
 /// The Instruments or Effects tab's navigator, kept across frames (so a key-moved row scrolls
 /// into view): its selection is one plugin row or one "From web" row, never two.
-pub(crate) type PluginTabSelection = TreeNav<NavItem<AnyPluginInfo>>;
+pub(crate) type PluginTabNav = TreeNav<NavItem<AnyPluginInfo>>;
 
 /// What each Browser tab has selected; a click or Up/Down moves it,
 /// double-click or Enter acts.
 #[derive(Default)]
 pub(crate) struct BrowserSelection {
     pub(crate) sample: Option<PathBuf>,
-    pub(crate) instrument: PluginTabSelection,
-    pub(crate) effect: PluginTabSelection,
+    pub(crate) instrument: PluginTabNav,
+    pub(crate) effect: PluginTabNav,
     /// The Clips tab: a MIDI clip, an automation clip, or a row of MIDI's
     /// "Browse for more" section (one at a time).
     pub(crate) midi_clip: Option<u64>,
@@ -228,22 +228,18 @@ pub(crate) struct TreeNav<K> {
 
 impl<K> Default for TreeNav<K> {
     fn default() -> Self {
-        Self::new(None, true)
-    }
-}
-
-impl<K> TreeNav<K> {
-    pub(in crate::ui) fn new(selected: Option<K>, active: bool) -> Self {
         Self {
-            selected,
-            active,
+            selected: None,
+            active: true,
             order: Vec::new(),
             folds: Vec::new(),
             scroll: false,
             typing: false,
         }
     }
+}
 
+impl<K> TreeNav<K> {
     pub(in crate::ui) fn begin(&mut self) {
         self.order.clear();
         self.folds.clear();
