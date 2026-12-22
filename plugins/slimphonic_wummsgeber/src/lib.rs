@@ -132,12 +132,8 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
             50.0,
             wummsgeber_core::DEFAULT_SMOOTH_MS as f64,
         ),
-        PARAM_RETRIGGER_GUARD => ParamSpec::new(
-            "Retrigger Guard",
-            0.0,
-            200.0,
-            wummsgeber_core::DEFAULT_RETRIGGER_GUARD_MS as f64,
-        ),
+        // A share of the cycle in percent; 0 is Auto (`retrigger_guard_share`).
+        PARAM_RETRIGGER_GUARD => ParamSpec::new("Retrigger Guard", 0.0, 100.0, 0.0),
         PARAM_SHAPE_POINTS => ParamSpec::new(
             "Shape Points",
             MIN_SHAPE_POINTS as f64,
@@ -239,7 +235,9 @@ impl PluginParams for Shared {
         Some(match id {
             PARAM_MIX => mix_text(value as f32),
             PARAM_SENSITIVITY => format!("{value:.1} dB"),
-            PARAM_SMOOTH | PARAM_RETRIGGER_GUARD => format!("{value:.1} ms"),
+            PARAM_SMOOTH => format!("{value:.1} ms"),
+            PARAM_RETRIGGER_GUARD if value <= 0.0 => "Auto".to_string(),
+            PARAM_RETRIGGER_GUARD => format!("{value:.0}%"),
             PARAM_OFFSET => format!("{value:.1}%"),
             PARAM_LOWS_FREQ => format!("{value:.0} Hz"),
             _ => match shape_param(id) {
@@ -255,6 +253,9 @@ impl PluginParams for Shared {
     /// Mix reads "-12 dB" as the amount 12, so "-12", "12" and "-12 dB"
     /// all land on the same value.
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        if id == PARAM_RETRIGGER_GUARD && text.trim().eq_ignore_ascii_case("auto") {
+            return Some(0.0);
+        }
         let value = Self::spec(id)?.value_of(text)?;
         Some(if id == PARAM_MIX { value.abs() } else { value })
     }
@@ -263,6 +264,8 @@ impl PluginParams for Shared {
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f32,
+    /// The block's tempo, which turns the guard's share of a cycle into frames.
+    tempo_bpm: f64,
     engine: WummsgeberEngine,
     /// Chases the engine's raw gain one sample at a time: the curve jumps
     /// to full reduction instantly at each cycle start (the sound this
@@ -350,10 +353,16 @@ impl AudioState {
         self.engine.mix_db = shared.params[PARAM_MIX as usize].get();
         self.engine.offset_cycles =
             (shared.params[PARAM_OFFSET as usize].get() / 100.0).clamp(0.0, 0.5);
+        // The guard is a share of the cycle, so a Rate or tempo change moves it with the cycle.
+        let cycle_frames =
+            self.engine.cycle_beats as f64 * 60.0 / self.tempo_bpm * self.sample_rate as f64;
+        let share = wummsgeber_core::retrigger_guard_share(
+            shared.params[PARAM_RETRIGGER_GUARD as usize].get(),
+        );
         self.engine.trigger.set_params(
             shared.params[PARAM_SENSITIVITY as usize].get(),
             shared.params[PARAM_SMOOTH as usize].get(),
-            shared.params[PARAM_RETRIGGER_GUARD as usize].get(),
+            share * cycle_frames as f32,
             self.sample_rate,
         );
     }
@@ -379,6 +388,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         },
         AudioState {
             sample_rate,
+            tempo_bpm: FALLBACK_BPM,
             engine: WummsgeberEngine::new(),
             gain_smoother: OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, sample_rate),
             lows_l: Lr4Crossover::new(LOWS_FREQ_DEFAULT_HZ as f32, sample_rate),
@@ -437,17 +447,17 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         if inst.events.iter().any(|e| mini_curve::moves_curve(e.1)) {
             mini_curve::note_changed(plugin);
         }
-        // Re-derived every block from the atomics as they stand before this
-        // block's events: param changes from `state_load`/`flush` (main
-        // thread) only write the atomics. The events follow at their frames.
-        inst.apply_derived_state(shared);
-        inst.apply_lows(shared);
-
         // The host's transport, falling back to 120 BPM, not playing. The
         // song position at a frame comes from `HostTransport::beat_at`, so a
         // tempo ramp is followed inside the block and a loop wraps where it
         // ends, at any buffer size.
         let transport = clap_plugin_support::host_transport(process);
+        inst.tempo_bpm = transport.tempo_bpm.unwrap_or(FALLBACK_BPM).max(1.0);
+        // Re-derived every block from the atomics as they stand before this
+        // block's events: param changes from `state_load`/`flush` (main
+        // thread) only write the atomics. The events follow at their frames.
+        inst.apply_derived_state(shared);
+        inst.apply_lows(shared);
         let is_playing = transport.playing;
         let sr = inst.sample_rate as f64;
         // The tempo's beats per sample at the block's start (the cycle

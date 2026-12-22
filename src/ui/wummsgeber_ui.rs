@@ -128,7 +128,7 @@ pub(crate) fn draw_panel(
     let top = ui
         .horizontal(|ui| {
             let size = egui::vec2(top_width, CYCLE_VIEW_HEIGHT);
-            draw_cycle_view(ui, c, slot, salt, size, cycle_grid, "cycle_waveform");
+            draw_cycle_view(ui, c, slot, salt, size, cycle_grid, "cycle_waveform", true);
         })
         .response
         .rect;
@@ -357,6 +357,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>, grid
         size,
         cycle_grid,
         "cycle_waveform_face",
+        false,
     );
 }
 
@@ -375,6 +376,7 @@ fn cycle_grid_visuals() -> egui::Visuals {
 /// overwritten when the next cycle (a new beat in Sync mode, a new
 /// detected transient in Audio mode) reaches it. The curve on top is the
 /// shape editor (`draw_shape_editor`).
+#[allow(clippy::too_many_arguments)]
 fn draw_cycle_view(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -383,6 +385,7 @@ fn draw_cycle_view(
     size: egui::Vec2,
     grid: CycleGrid,
     view: &'static str,
+    guard_line: bool,
 ) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let visuals = ui.visuals().clone();
@@ -442,12 +445,58 @@ fn draw_cycle_view(
     }
     let has_source = slot.sidechain_source().is_some();
     paint_missing_source_mark(ui, plot, (salt, view), audio_mode && !has_source);
+    if guard_line && audio_mode && has_source {
+        if let Some(guard) = find(c, "Retrigger Guard") {
+            draw_retrigger_guard_line(ui, plot, guard, (salt, view));
+        }
+    }
     ui.painter().rect_stroke(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside,
     );
+}
+
+/// The retrigger guard in Audio mode: a dotted line at its share of the cycle, where a new hit
+/// is let through again. A horizontal drag moves it (one undo step), a double-click puts Auto
+/// back (the parameter's 0). The x axis is time since the hit, so Rate and Offset leave it put.
+fn draw_retrigger_guard_line(
+    ui: &mut egui::Ui,
+    plot: egui::Rect,
+    guard: &effects::EffectControl,
+    salt: impl std::hash::Hash,
+) {
+    let share = wummsgeber_core::retrigger_guard_share(guard.value.get());
+    let x = plot.left() + share * plot.width();
+    let grab = egui::Rect::from_x_y_ranges(x - 4.0..=x + 4.0, plot.y_range());
+    let response = ui
+        .interact(
+            grab,
+            egui::Id::new((salt, "retrigger_guard")),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_text(texts::text("wummsgeber.retrigger_guard"));
+    if response.drag_started() {
+        guard.set_user_controlled(true);
+    }
+    if let (true, Some(pointer)) = (response.dragged(), response.interact_pointer_pos()) {
+        // 0 is Auto, so the line never goes below 1 %.
+        let share = ((pointer.x - plot.left()) / plot.width().max(1.0)).clamp(0.01, 1.0);
+        parameters::apply_user_edit(guard, share * 100.0);
+    }
+    if response.drag_stopped() {
+        guard.set_user_controlled(false);
+    }
+    if response.double_clicked() {
+        parameters::apply_user_edit(guard, 0.0);
+    }
+    ui.painter().add(egui::Shape::dashed_line(
+        &[egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+        egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()), // line, not a border: the retrigger guard
+        2.0,
+        3.0,
+    ));
 }
 
 /// Audio mode hears only a Sidechain source, so without one the cycle view says so.
@@ -760,9 +809,9 @@ impl CycleWaveform {
 
 /// Sync or Audio, plus the one detector setting worth exposing: how loud
 /// a hit must be to trigger (Audio mode only; hidden in Sync mode, its
-/// space kept so the pane doesn't change size). Smooth and Retrigger
-/// Guard keep their defaults (`wummsgeber_core::DEFAULT_SMOOTH_MS`,
-/// `DEFAULT_RETRIGGER_GUARD_MS`), still reachable from the Generic tab.
+/// space kept so the pane doesn't change size). Smooth keeps its default
+/// (`wummsgeber_core::DEFAULT_SMOOTH_MS`); it and Retrigger Guard (Auto, or
+/// the line in the cycle view) are reachable from the Generic tab.
 fn draw_trigger_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -1058,12 +1107,7 @@ pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
         ("Trigger Mode", 0.0, 1.0, 0.0),
         ("Sensitivity", -40.0, 0.0, -20.0),
         ("Smooth", 0.1, 50.0, wummsgeber_core::DEFAULT_SMOOTH_MS),
-        (
-            "Retrigger Guard",
-            0.0,
-            200.0,
-            wummsgeber_core::DEFAULT_RETRIGGER_GUARD_MS,
-        ),
+        ("Retrigger Guard", 0.0, 100.0, 0.0),
         ("Offset", 0.0, 50.0, 0.0),
         ("Lows Only", 0.0, 1.0, 0.0),
         ("Lows Freq", 40.0, 2000.0, 150.0),
@@ -2008,6 +2052,7 @@ mod backdrop_tests {
                     size,
                     AUDIO_MODE_GRID,
                     "cycle_waveform",
+                    false,
                 );
             });
         });
@@ -2380,6 +2425,79 @@ mod audio_mode_tests {
         };
         assert!(drawn(true));
         assert!(!drawn(false));
+    }
+
+    /// The guard line through the panel's cycle view, real frames and a `ParamUndo`: only in
+    /// Audio mode with a Sidechain source does a drag from its Auto place (50 %) set the
+    /// share (25 %, one undo step) and a double-click on it put Auto back (one more).
+    #[test]
+    fn the_guard_line_is_dragged_in_audio_with_a_source_and_a_double_click_sets_auto() {
+        use crate::param_undo::{GestureInput, ParamUndo};
+        let ctx = crate::fonts::context();
+        let mut time = 0.0;
+        for (audio, source, answers) in [(1.0, true, true), (0.0, true, false), (1.0, false, false)]
+        {
+            let controls = probe_controls();
+            find(&controls, "Trigger Mode").unwrap().value.set(audio);
+            let slot = probe_effect_slot("Wummsgeber", controls);
+            slot.publish_sources(source.then_some(1), None);
+            let guard = find(&slot.controls, "Retrigger Guard").unwrap();
+            let mut undo = ParamUndo::default();
+            undo.bind(&slot.controls);
+            let mut origin = egui::Pos2::ZERO;
+            let mut frame = |events: Vec<egui::Event>| {
+                time += 0.05;
+                let input = egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                crate::headless_frame::run_frame(&ctx, input, |ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
+                        origin = ui.cursor().min;
+                        let gesture = GestureInput::from_ctx(ui.ctx());
+                        undo.frame(&slot.controls, gesture, || {
+                            let size = egui::vec2(400.0, CYCLE_VIEW_HEIGHT);
+                            let grid = AUDIO_MODE_GRID;
+                            draw_cycle_view(ui, &slot.controls, &slot, 0, size, grid, "g", true);
+                        });
+                    });
+                });
+                origin
+            };
+            let at = |origin: egui::Pos2, share: f32| {
+                origin + egui::vec2(PLOT_INSET + share * (400.0 - 2.0 * PLOT_INSET), 80.0)
+            };
+            let origin = frame(vec![]);
+            let (auto, target) = (at(origin, 0.5), at(origin, 0.25));
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(auto)]);
+            frame(vec![button(auto, true)]);
+            frame(vec![egui::Event::PointerMoved(target)]);
+            frame(vec![button(target, false)]);
+            let what = format!("mode {audio}, source {source}");
+            if !answers {
+                assert_eq!(guard.value.get(), 0.0, "{what}");
+                continue;
+            }
+            assert!(
+                (guard.value.get() - 25.0).abs() < 1.0,
+                "{what}: {}",
+                guard.value.get()
+            );
+            for pressed in [true, false, true, false] {
+                frame(vec![button(target, pressed)]);
+            }
+            assert_eq!(guard.value.get(), 0.0);
+            assert!(undo.undo(&slot.controls, None) && (guard.value.get() - 25.0).abs() < 1.0);
+            assert!(undo.undo(&slot.controls, None) && guard.value.get() == 0.0);
+            assert!(!undo.undo(&slot.controls, None));
+        }
     }
 
     /// Every level the solid (played) lines draw at screen column `x`: one per line there.

@@ -213,8 +213,20 @@ pub fn mix_text(mix_db: f32) -> String {
 
 /// Default `Smooth` for the Audio-trigger detector, in ms.
 pub const DEFAULT_SMOOTH_MS: f32 = 5.0;
-/// Default `Retrigger Guard`, in ms.
-pub const DEFAULT_RETRIGGER_GUARD_MS: f32 = 50.0;
+/// What `Retrigger Guard` (a percentage of the cycle) means at its lowest value, 0: Auto.
+pub const AUTO_RETRIGGER_GUARD_SHARE: f32 = 0.5;
+/// The detector re-arms this long before the guard's end, so a real new hit exactly on the
+/// guard's line is never swallowed.
+pub const GUARD_MARGIN_MS: f32 = 5.0;
+
+/// The guard as a share of the cycle (0..1) from the parameter's percentage: 0 is Auto.
+pub fn retrigger_guard_share(percent: f32) -> f32 {
+    if percent > 0.0 {
+        (percent / 100.0).min(1.0)
+    } else {
+        AUTO_RETRIGGER_GUARD_SHARE
+    }
+}
 
 /// How far below the threshold (as a linear ratio, -6 dB) the level must
 /// fall before the detector re-arms. Without it, a decaying kick's
@@ -258,13 +270,13 @@ impl TransientTrigger {
     }
 
     /// `sensitivity_db`: the level the smoothed envelope must cross.
-    /// `smooth_ms`: the follower's time constant. `retrigger_guard_ms`:
-    /// the minimum gap between triggers.
+    /// `smooth_ms`: the follower's time constant. `guard_frames`: the minimum gap between
+    /// triggers (a share of the cycle in frames), `GUARD_MARGIN_MS` shorter.
     pub fn set_params(
         &mut self,
         sensitivity_db: f32,
         smooth_ms: f32,
-        retrigger_guard_ms: f32,
+        guard_frames: f32,
         sample_rate: f32,
     ) {
         self.threshold_linear = decibel::db_to_gain(sensitivity_db);
@@ -272,8 +284,8 @@ impl TransientTrigger {
         // Standard one-pole time-constant coefficient: reaches ~63% of
         // a step change after `smooth_secs`.
         self.smoothing_coeff = 1.0 - (-1.0 / (smooth_secs * sample_rate.max(1.0))).exp();
-        self.retrigger_guard_samples =
-            ((retrigger_guard_ms / 1000.0) * sample_rate.max(1.0)).max(0.0) as u32;
+        let margin_frames = GUARD_MARGIN_MS / 1000.0 * sample_rate.max(1.0);
+        self.retrigger_guard_samples = (guard_frames - margin_frames).max(0.0) as u32;
     }
 
     /// Feeds one sample; returns `true` on exactly the sample a new
@@ -719,22 +731,30 @@ mod tests {
         panic!("expected a trigger within 2000 samples of a sustained loud input");
     }
 
+    /// A second hit `gap` silent samples after the first: one inside the guard is consumed,
+    /// and the guard ends `GUARD_MARGIN_MS` before the frames it was given, so a hit exactly
+    /// on that line gets through.
     #[test]
-    fn retrigger_guard_blocks_a_second_hit_too_soon_after_the_first() {
-        let mut trigger = TransientTrigger::new();
-        trigger.set_params(-6.0, 0.5, 20.0, 48_000.0);
-        feed_until_triggered(&mut trigger, 0.9);
-        let mut refired = false;
-        for _ in 0..50 {
-            trigger.process(0.05); // drop back below threshold
-            if trigger.process(0.9) {
-                refired = true;
+    fn the_retrigger_guard_blocks_a_second_hit_until_its_line() {
+        let guard_frames = 2000.0 + GUARD_MARGIN_MS / 1000.0 * 48_000.0;
+        for (gap, passes) in [(100, false), (1900, false), (2000, true)] {
+            let mut trigger = TransientTrigger::new();
+            trigger.set_params(-6.0, 0.5, guard_frames, 48_000.0);
+            feed_until_triggered(&mut trigger, 0.9);
+            for _ in 0..gap {
+                trigger.process(0.0);
             }
+            let fired = (0..200).any(|_| trigger.process(0.9));
+            assert_eq!(fired, passes, "gap {gap}");
         }
-        assert!(
-            !refired,
-            "expected the retrigger guard to block a second hit within its own window"
-        );
+    }
+
+    /// 0 is Auto, half a cycle; any other percentage is that share.
+    #[test]
+    fn the_guard_share_is_half_a_cycle_for_auto_and_the_percentage_otherwise() {
+        for (percent, share) in [(0.0, 0.5), (40.0, 0.4), (100.0, 1.0), (250.0, 1.0)] {
+            assert_eq!(retrigger_guard_share(percent), share, "{percent}");
+        }
     }
 
     /// Audio mode skips each preset's wrap-back segment: the level late in
@@ -806,11 +826,11 @@ mod tests {
     /// Triggers counted for four kicks (a 50 Hz sine decaying over
     /// ~120 ms, one every 500 ms at 48 kHz) with the given detector
     /// settings at the default -20 dB sensitivity.
-    fn triggers_for_four_kicks(smooth_ms: f32, guard_ms: f32) -> usize {
+    fn triggers_for_four_kicks(smooth_ms: f32, guard_share: f32) -> usize {
         let sample_rate = 48_000.0;
         let mut trigger = TransientTrigger::new();
-        trigger.set_params(-20.0, smooth_ms, guard_ms, sample_rate);
         let per_kick = (0.5 * sample_rate) as usize;
+        trigger.set_params(-20.0, smooth_ms, guard_share * per_kick as f32, sample_rate);
         (0..4 * per_kick)
             .filter(|&n| {
                 let t = (n % per_kick) as f32 / sample_rate;
@@ -827,7 +847,7 @@ mod tests {
     #[test]
     fn default_detector_settings_trigger_once_per_kick() {
         assert_eq!(
-            triggers_for_four_kicks(DEFAULT_SMOOTH_MS, DEFAULT_RETRIGGER_GUARD_MS),
+            triggers_for_four_kicks(DEFAULT_SMOOTH_MS, retrigger_guard_share(0.0)),
             4
         );
     }

@@ -741,6 +741,7 @@
       "audio": "Duck on each hit of the Sidechain source. Choose one in the Sidechain list."
     },
     "needs_source": "Audio needs a Sidechain source.",
+    "retrigger_guard": "New hits are ignored until here. Drag to set. Double-click for automatic.",
     "sensitivity": "Sensitivity: how loud a hit must be to trigger (the level it must cross)",
     "mix": "How deep the curve's lowest level ducks",
     "lows_only": "Lows only: duck just the bass below Freq; the highs pass untouched.",
