@@ -1,7 +1,7 @@
 //! Files dragged in from the OS file manager, read the one way for every window that takes
 //! them (the main window, the Drum Kit, the instrument and effect editors), and the note that a
-//! window which takes none got a drop. X11's XDND carries no
-//! pointer position, so a drop lands on a selected target, never under the pointer.
+//! window which takes none got a drop. X11's XDND carries no pointer position: the main
+//! window asks for it itself (`pos`).
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -11,13 +11,13 @@ use std::path::PathBuf;
 pub(crate) struct OsFileDrop {
     /// Files are being dragged over the window (not yet released).
     pub hovering: bool,
-    /// How many files hover.
-    pub hovered: usize,
+    /// The files that hover, in order.
+    pub hovered: Vec<PathBuf>,
     /// The files released onto the window this frame (a one-frame edge), in order.
     pub dropped: Vec<PathBuf>,
     /// Where the pointer is in the main window while files hover and on the release frame:
     /// X11's XDND gives winit no pointer moves. Set by the main window only
-    /// (`take_os_file_drop`); `None` where the system cannot say.
+    /// (`read_os_file_drop`); `None` where the system cannot say.
     pub pos: Option<egui::Pos2>,
 }
 
@@ -25,7 +25,12 @@ impl OsFileDrop {
     pub(crate) fn capture(ctx: &egui::Context) -> Self {
         ctx.input(|i| Self {
             hovering: !i.raw.hovered_files.is_empty(),
-            hovered: i.raw.hovered_files.len(),
+            hovered: i
+                .raw
+                .hovered_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect(),
             dropped: i
                 .raw
                 .dropped_files

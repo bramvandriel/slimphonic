@@ -215,7 +215,11 @@ pub(crate) fn below_tracks_drop(
         }
         DragPayload::Wav(_) if lanes => Some(NewTrackDrop::SamplesTrackWithClip),
         DragPayload::Wav(_) => Some(NewTrackDrop::SamplerWithSample),
-        DragPayload::MidiFromLibrary(_) | DragPayload::NewGenerator(_) if lanes => {
+        DragPayload::MidiFromLibrary(_)
+        | DragPayload::MidiFile(_)
+        | DragPayload::NewGenerator(_)
+            if lanes =>
+        {
             Some(NewTrackDrop::EmptyInstrumentWithClip)
         }
         DragPayload::AutomationFromLibrary(_) | DragPayload::NewLfoMacher if lanes => {

@@ -186,7 +186,10 @@ fn a_lane_another_holds_refuses_its_edits_with_the_holders_name() {
                 let wav =
                     std::env::temp_dir().join(format!("edit_gate_{}.wav", std::process::id()));
                 write_test_wav(&wav, 44100, 22050);
-                app.land_os_file_drop(vec![wav.clone()]);
+                app.land_files(
+                    vec![wav.clone()],
+                    crate::ui::tracks::os_drop::DropTarget::Elsewhere,
+                );
                 let _ = std::fs::remove_file(wav);
             }),
             ("a knob take", auto, true, |app, l| {

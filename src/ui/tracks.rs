@@ -17,7 +17,7 @@ mod indent;
 mod lane_draw;
 mod lane_gestures;
 mod lane_selection;
-mod os_drop;
+pub(crate) mod os_drop;
 pub(in crate::ui) mod piano_roll_windows;
 mod reorder;
 mod row;
@@ -201,14 +201,29 @@ impl SlimphonicApp {
         let ctx = &ui.ctx().clone();
         self.ensure_track_layout();
         let config = self.tracks_view.track_layout_config;
-        let pointer_released = ctx.input(|i| i.pointer.any_released());
+        let mut pointer_released = ctx.input(|i| i.pointer.any_released());
         // An editor window covering the cursor takes a sample drop itself.
-        let pointer_pos = if self.wav_drop_claimed_by_editor(ctx) {
+        let mut pointer_pos = if self.wav_drop_claimed_by_editor(ctx) {
             None
         } else {
             ctx.input(|i| i.pointer.interact_pos())
         };
-        let os_drag = self.take_os_file_drop(ctx);
+        let mut os_drag = os_drop::read_os_file_drop(ctx);
+        // Files over the pane are judged as an in-app drag of the same kind would be: for this
+        // frame the first file is the payload, the OS pointer the pointer.
+        let os_files = if os_drag.dropped.is_empty() {
+            &os_drag.hovered
+        } else {
+            &os_drag.dropped
+        };
+        let os_payload = os_drag
+            .pos
+            .filter(|_| self.dragging.is_none())
+            .and_then(|pos| Some((pos, os_drop::os_drop_payload(os_files)?)));
+        if let Some((pos, payload)) = os_payload.clone() {
+            (pointer_pos, pointer_released) = (Some(pos), !os_drag.dropped.is_empty());
+            self.dragging = Some(payload);
+        }
 
         let central = egui::CentralPanel::default().show_inside(ui, |ui| {
             // The pills start at the lanes' left edge, which the ruler below fixes: last
@@ -1049,16 +1064,13 @@ impl SlimphonicApp {
                     pointer_released,
                 );
             }
-            if let (true, Some(add_rect)) = (os_drag.hovering, add_row_rect) {
-                self.paint_os_drop_target(
-                    ui,
-                    os_drag.hovered,
-                    split_x,
-                    &box_rows,
-                    egui::Rect::from_min_max(
-                        egui::pos2(split_x, add_rect.top()),
-                        egui::pos2(ruler.right(), list_floor),
-                    ),
+            if os_drag.hovering {
+                // Without a pointer position the label sits mid-pane.
+                let at = os_drag.pos.unwrap_or(ui.clip_rect().center());
+                super::widgets::draw_drag_ghost(
+                    ctx,
+                    Some(at),
+                    format!("{} files", os_drag.hovered.len()),
                 );
             }
             finish_box_select(
@@ -1117,8 +1129,18 @@ impl SlimphonicApp {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new(TracksLayoutProbe::ID), layout_probe));
             }
 
+            // Dropped files land through the one path, whatever the rows resolved; the in-app
+            // apply must not take their stand-in payload as well.
+            let dropped = std::mem::take(&mut os_drag.dropped);
+            if !dropped.is_empty() {
+                let target = actions.take_drop_target(pointer_pos.filter(|_| os_payload.is_some()), view);
+                self.land_files(dropped, target);
+            }
             self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
         });
+        if os_payload.is_some() {
+            self.dragging = None;
+        }
         if !self.browser_active {
             super::widgets::keyboard_frame(ui, central.response.rect);
         }

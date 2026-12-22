@@ -351,14 +351,10 @@ mod linux {
     /// The pointer in the main window's egui points: winit gets no pointer moves during an
     /// XDND file drag, so the caller asks only on the frames it needs (hover, release).
     pub fn main_window_pointer(pixels_per_point: f32) -> Option<egui::Pos2> {
+        let window = *MAIN_WINDOW.get()?;
         let conn = hint_connection()?;
         let guard = crate::lock::LockIgnorePoison::lock_ignore_poison(conn);
-        let reply = guard
-            .0
-            .query_pointer(*MAIN_WINDOW.get()?)
-            .ok()?
-            .reply()
-            .ok()?;
+        let reply = guard.0.query_pointer(window).ok()?.reply().ok()?;
         reply
             .same_screen
             .then(|| points_from_pixels(reply.win_x, reply.win_y, pixels_per_point))

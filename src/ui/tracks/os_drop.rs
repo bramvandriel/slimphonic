@@ -1,6 +1,8 @@
-//! Files dragged in from the OS file manager onto the main window. X11 gives no pointer
-//! position, so an audio or MIDI file lands on the selected track, or on a new one when none
-//! fits; a kit file makes a Drum Kit track, a project folder opens.
+//! Files dragged in from the OS file manager onto the main window. With the pointer's position
+//! they land where they are dropped, resolved by the rules an in-app drag uses (a lane, the
+//! space below the tracks); without one (`DropTarget::Elsewhere`) an audio or MIDI file lands
+//! on the selected track at the playhead, or on a new one when none fits. A kit file makes a
+//! Drum Kit track, a project folder opens.
 
 use super::NewTrackDrop;
 use crate::file_kind::FileKind;
@@ -8,10 +10,21 @@ use crate::ui::widgets::OsFileDrop;
 use crate::{DragPayload, SlimphonicApp};
 use std::path::PathBuf;
 
+/// Where dropped files land, resolved once per frame from the rows the pointer is over.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum DropTarget {
+    /// A track's lane at a beat.
+    Lane { idx: usize, beat: f32 },
+    /// The empty space below the last track: a new track, at a beat.
+    BelowTracks(NewTrackDrop, f32),
+    /// No target under the pointer, or no pointer: the focus track at the playhead.
+    Elsewhere,
+}
+
 impl SlimphonicApp {
-    /// Lands this frame's OS file drop (see the module doc) from the playhead, the files of
-    /// one drop following each other end to end and making one undo step.
-    pub(crate) fn land_os_file_drop(&mut self, files: Vec<PathBuf>) {
+    /// Lands dropped files on `target`, the files of one drop following each other end to end
+    /// and making one undo step.
+    pub(crate) fn land_files(&mut self, files: Vec<PathBuf>, target: DropTarget) {
         if files.is_empty() {
             return;
         }
@@ -31,28 +44,61 @@ impl SlimphonicApp {
             self.add_drum_kit_track_with_kit(kit);
         }
         let mark = self.undo_mark();
-        // A frozen track, or one whose Lane another holds, takes no new clip: the drop goes to
-        // a new track instead (the holder is named, so the redirect is not silent).
-        let focus = self.focus_track_idx();
-        let held = focus.is_some_and(|i| self.refuse_if_lane_held(i));
-        let focus = focus.filter(|&i| !held && !self.tracks[i].is_frozen());
-        let start = self.playhead_beats;
+        // The track a file goes on: a lane's own track, or the focus track. A frozen track, or
+        // one whose Lane another holds, takes no new clip (the holder is named); an Elsewhere
+        // drop then goes to a new track instead.
+        let (track, start, new_audio, lane) = match target {
+            DropTarget::Lane { idx, beat } => (
+                Some(idx),
+                beat,
+                NewTrackDrop::SamplesTrackWithClip,
+                Some((idx, beat)),
+            ),
+            DropTarget::BelowTracks(drop, beat) => {
+                let audio = match drop {
+                    NewTrackDrop::EmptyInstrumentWithClip => NewTrackDrop::SamplesTrackWithClip,
+                    other => other,
+                };
+                (None, beat, audio, None)
+            }
+            DropTarget::Elsewhere => (
+                self.focus_track_idx(),
+                self.playhead_beats,
+                NewTrackDrop::SamplesTrackWithClip,
+                None,
+            ),
+        };
+        let free = match target {
+            DropTarget::Elsewhere => {
+                track.filter(|&i| !self.refuse_if_lane_held(i) && !self.tracks[i].is_frozen())
+            }
+            _ => track.filter(|&i| !self.refuse_lane_edit(i)),
+        };
         // Where the next audio / MIDI file goes: track index and beat.
-        let mut audio_at = focus
+        let mut audio_at = free
             .filter(|&i| self.tracks[i].kind.supports_sample_clips())
             .map(|i| (i, start));
-        let mut midi_at = focus
+        let mut midi_at = free
             .filter(|&i| {
                 crate::track_hierarchy::accepts_midi_clips(&self.tracks, self.tracks[i].id)
             })
             .map(|i| (i, start));
         let mut skipped = Vec::new();
         for path in files {
-            let mut land = |app: &mut Self| match FileKind::of(&path) {
-                FileKind::Audio => app.land_dropped_audio(&path, start, &mut audio_at),
-                FileKind::Midi => app.land_dropped_midi(&path, start, &mut midi_at),
+            let mut land = |app: &mut Self| match (FileKind::of(&path), lane) {
+                // A lane that takes no such file: `drop_on_track` says why.
+                (FileKind::Audio, Some((idx, beat))) if audio_at.is_none() => {
+                    app.drop_on_track(idx, DragPayload::Wav(path.clone()), beat, true)
+                }
+                (FileKind::Midi, Some((idx, beat))) if midi_at.is_none() => {
+                    app.drop_on_track(idx, DragPayload::MidiFile(path.clone()), beat, true)
+                }
+                (FileKind::Audio, _) => {
+                    app.land_dropped_audio(&path, start, &mut audio_at, new_audio)
+                }
+                (FileKind::Midi, _) => app.land_dropped_midi(&path, start, &mut midi_at),
                 // Kits were made into tracks above; a project was acted on first.
-                FileKind::Kit | FileKind::Project | FileKind::Other => skipped.push(
+                _ => skipped.push(
                     path.file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
@@ -60,6 +106,10 @@ impl SlimphonicApp {
                 ),
             };
             self.land_in_one_step(mark, &mut land);
+        }
+        // As a clip dropped on a lane does; a refused drop selects nothing.
+        if let (Some((idx, _)), true) = (lane, self.made_step_since(mark)) {
+            self.focus_track(idx);
         }
         match skipped.len() {
             0 => {}
@@ -140,6 +190,7 @@ impl SlimphonicApp {
         path: &std::path::Path,
         start: f32,
         at: &mut Option<(usize, f32)>,
+        new_track: NewTrackDrop,
     ) {
         let snap =
             |app: &Self, beat| crate::clip_placement::snapped_place(beat, app.snap_grid(), true);
@@ -152,12 +203,7 @@ impl SlimphonicApp {
             None => {
                 let tracks = self.tracks.len();
                 let beat = snap(self, start);
-                self.drop_below_tracks(
-                    NewTrackDrop::SamplesTrackWithClip,
-                    DragPayload::Wav(path.to_path_buf()),
-                    beat,
-                    true,
-                );
+                self.drop_below_tracks(new_track, DragPayload::Wav(path.to_path_buf()), beat, true);
                 let idx = self
                     .tracks
                     .len()
@@ -237,58 +283,58 @@ impl SlimphonicApp {
             midi_id,
         )));
     }
+}
 
-    /// While files hover: tints where they would land (the focus track's lane when it takes
-    /// audio or MIDI, else the empty lanes below the tracks) and labels the drag.
-    pub(super) fn paint_os_drop_target(
-        &self,
-        ui: &eframe::egui::Ui,
-        count: usize,
-        split_x: f32,
-        rows: &[(u64, eframe::egui::Rect)],
-        below: eframe::egui::Rect,
-    ) {
-        let fits = |t: &crate::Track| {
-            t.kind.supports_sample_clips()
-                || crate::track_hierarchy::accepts_midi_clips(&self.tracks, t.id)
-        };
-        let target = self
-            .focus_track_idx()
-            .map(|i| &self.tracks[i])
-            .filter(|t| fits(t))
-            .and_then(|t| rows.iter().find(|(id, _)| *id == t.id))
-            .map(|(_, r)| {
-                eframe::egui::Rect::from_min_max(
-                    eframe::egui::pos2(split_x, r.top()),
-                    r.right_bottom(),
-                )
-            })
-            .unwrap_or(below);
-        let target = target.intersect(ui.clip_rect());
-        if target.is_positive() {
-            ui.painter()
-                .rect_filled(target, 0.0, eframe::egui::Color32::from_white_alpha(40));
-            crate::ui::widgets::draw_drag_ghost(
-                ui.ctx(),
-                Some(target.center()),
-                format!("{count} files"),
-            );
+/// The file manager's drag over the main window: what hovers, the files released this frame
+/// and the pointer. Main window only: each editor window reads its own drops.
+pub(crate) fn read_os_file_drop(ctx: &eframe::egui::Context) -> OsFileDrop {
+    let mut drop = OsFileDrop::capture(ctx);
+    if drop.hovering || !drop.dropped.is_empty() {
+        drop.pos = crate::embedded_gui::main_window_pointer(ctx.pixels_per_point());
+    }
+    if drop.hovering {
+        // winit reports the hover once, so no frame follows the pointer unless asked.
+        ctx.request_repaint();
+    }
+    drop
+}
+
+impl super::TracksPaneActions {
+    /// The target the rows and the zones below the tracks resolved this frame, taken so no
+    /// in-app drop applies it too. A MIDI file refused by a row is still that row's lane.
+    pub(super) fn take_drop_target(
+        &mut self,
+        pointer: Option<eframe::egui::Pos2>,
+        view: super::TimelineView,
+    ) -> DropTarget {
+        let lane = self.drop_target.take();
+        let below = self.drop_below_tracks.take();
+        let refused = self.refused_midi_file_drop.take();
+        match (lane, pointer, below, refused) {
+            (Some((idx, rect, _)), Some(p), ..) => DropTarget::Lane {
+                idx,
+                beat: view.x_to_beat(rect, p.x),
+            },
+            (_, _, Some((drop, beat)), _) => DropTarget::BelowTracks(drop, beat),
+            (.., Some(idx)) => DropTarget::Lane { idx, beat: 0.0 },
+            _ => DropTarget::Elsewhere,
         }
     }
+}
 
-    /// The file manager's drag over the Tracks pane: whether files hover (to tint the target)
-    /// and the files released this frame, landed. Main window only: each editor window reads
-    /// its own drops.
-    pub(crate) fn take_os_file_drop(&mut self, ctx: &eframe::egui::Context) -> OsFileDrop {
-        let mut drop = OsFileDrop::capture(ctx);
-        if drop.hovering || !drop.dropped.is_empty() {
-            drop.pos = crate::embedded_gui::main_window_pointer(ctx.pixels_per_point());
-        }
-        if drop.hovering {
-            // winit reports the hover once, so no frame follows the pointer unless asked.
-            ctx.request_repaint();
-        }
-        self.land_os_file_drop(std::mem::take(&mut drop.dropped));
-        drop
+/// The payload the rows and the zones below the tracks judge hovering or dropped files by, so
+/// an in-app drag and an OS drag resolve through the same rules: the first audio or MIDI file.
+/// `None` for a drop that holds a project (it replaces the session wherever it lands).
+pub(crate) fn os_drop_payload(files: &[PathBuf]) -> Option<DragPayload> {
+    if files
+        .iter()
+        .any(|p| FileKind::of_dropped(p) == FileKind::Project)
+    {
+        return None;
     }
+    files.iter().find_map(|p| match FileKind::of(p) {
+        FileKind::Audio => Some(DragPayload::Wav(p.clone())),
+        FileKind::Midi => Some(DragPayload::MidiFile(p.clone())),
+        _ => None,
+    })
 }

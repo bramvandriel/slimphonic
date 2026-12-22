@@ -401,3 +401,128 @@ fn a_dropped_package_file_opens() {
         app.remove_session_marker();
     });
 }
+
+/// Every instance on every track, as (track, start beat).
+fn landed(app: &SlimphonicApp) -> Vec<(usize, f32)> {
+    let mut all = Vec::new();
+    for (i, t) in app.tracks.iter().enumerate() {
+        all.extend(t.sample_instances.iter().map(|n| (i, n.start_beat)));
+        all.extend(t.midi_instances.iter().map(|n| (i, n.start_beat)));
+    }
+    all
+}
+
+#[test]
+fn files_land_where_their_target_says() {
+    use crate::ui::tracks::os_drop::DropTarget as T;
+    use crate::ui::tracks::NewTrackDrop as N;
+    let wav = temp_wav("os_drop_target_wav", 44100, 4410);
+    let mid = temp_midi_file("os_drop_target_mid");
+    // (target, file, where it lands: track 0 Samples, 1 Instrument, 2 a new one; Status text)
+    let rows = [
+        (T::Lane { idx: 0, beat: 8.0 }, &wav, vec![(0, 8.0)], None),
+        (T::Lane { idx: 1, beat: 4.0 }, &mid, vec![(1, 4.0)], None),
+        (
+            T::Lane { idx: 0, beat: 8.0 },
+            &mid,
+            vec![],
+            Some("Samples takes no MIDI clips"),
+        ),
+        (
+            T::Lane { idx: 1, beat: 4.0 },
+            &wav,
+            vec![],
+            Some("isn't a Samples track"),
+        ),
+        (
+            T::BelowTracks(N::SamplesTrackWithClip, 8.0),
+            &wav,
+            vec![(2, 8.0)],
+            None,
+        ),
+        (
+            T::BelowTracks(N::EmptyInstrumentWithClip, 4.0),
+            &mid,
+            vec![(2, 4.0)],
+            None,
+        ),
+        // No position: the focus track at the playhead, as before.
+        (T::Elsewhere, &wav, vec![(0, 0.0)], None),
+    ];
+    for (target, file, expected, status) in rows {
+        let mut app = app();
+        app.add_track(InstrumentKind::Sample);
+        app.add_empty_instrument_track();
+        app.tracks[0].name = "Samples".into();
+        app.focus_track(0);
+        let undo_depth = app.undo.undo_stack.len();
+        app.land_files(vec![file.clone()], target);
+        assert_eq!(landed(&app), expected, "{target:?}");
+        let steps = usize::from(!expected.is_empty());
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + steps);
+        assert!(status.is_none_or(|s| app.status.text().is_some_and(|t| t.contains(s))));
+    }
+    for p in [wav, mid] {
+        std::fs::remove_file(p).ok();
+    }
+}
+
+#[test]
+fn several_files_on_a_lane_follow_each_other_in_one_undo_step() {
+    use crate::ui::tracks::os_drop::DropTarget as T;
+    let (a, b) = (
+        temp_wav("os_drop_lane_a", 44100, 4410),
+        temp_wav("os_drop_lane_b", 44100, 4410),
+    );
+    let mut app = app();
+    let idx = app.add_track(InstrumentKind::Sample);
+    let undo_depth = app.undo.undo_stack.len();
+    app.land_files(vec![a.clone(), b.clone()], T::Lane { idx, beat: 8.0 });
+    let starts = landed(&app);
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[0], (idx, 8.0));
+    assert!(starts[1].1 > 8.0, "the second starts after the first");
+    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
+    app.undo();
+    assert!(landed(&app).is_empty());
+    for p in [a, b] {
+        std::fs::remove_file(p).ok();
+    }
+}
+
+#[test]
+fn the_first_audio_or_midi_file_is_the_payload_and_the_rows_resolve_the_target() {
+    use crate::ui::tracks::os_drop::{os_drop_payload, DropTarget as T};
+    let files = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    assert!(matches!(
+        os_drop_payload(&files(&["a.txt", "b.wav", "c.mid"])),
+        Some(DragPayload::Wav(p)) if p.ends_with("b.wav")
+    ));
+    assert!(matches!(
+        os_drop_payload(&files(&["c.mid"])),
+        Some(DragPayload::MidiFile(_))
+    ));
+    assert!(os_drop_payload(&files(&["a.txt"])).is_none());
+
+    let view = TimelineView::new(4.0, 0.0, 4.0);
+    let lane = egui::Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(400.0, 20.0));
+    let mut actions = TracksPaneActions::default();
+    let at = Some(egui::pos2(200.0, 5.0));
+    assert_eq!(actions.take_drop_target(at, view), T::Elsewhere);
+    actions.refused_midi_file_drop = Some(3);
+    assert_eq!(
+        actions.take_drop_target(at, view),
+        T::Lane { idx: 3, beat: 0.0 }
+    );
+    actions.drop_below_tracks = Some((NewTrackDrop::SamplesTrackWithClip, 2.0));
+    assert_eq!(
+        actions.take_drop_target(at, view),
+        T::BelowTracks(NewTrackDrop::SamplesTrackWithClip, 2.0)
+    );
+    actions.drop_target = Some((1, lane, None));
+    let T::Lane { idx, beat } = actions.take_drop_target(at, view) else {
+        panic!("a row's lane");
+    };
+    assert_eq!((idx, beat), (1, 4.0));
+    assert_eq!(actions.take_drop_target(at, view), T::Elsewhere, "taken");
+}
