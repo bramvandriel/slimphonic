@@ -49,21 +49,7 @@ impl SlimphonicApp {
         for kit in &kits {
             self.add_drum_kit_track_with_kit(kit);
         }
-        // One sample file on a clip replaces that clip's sample.
-        if let (
-            DropTarget::Lane {
-                idx,
-                over: Some(id),
-                ..
-            },
-            [path],
-        ) = (target, files.as_slice())
-        {
-            if FileKind::of(path) == FileKind::Audio {
-                self.drop_wav_on_clip(idx, id, path);
-                return;
-            }
-        }
+        let single = files.len() == 1;
         let mark = self.undo_mark();
         // Where the next audio / MIDI file goes: track index and beat, or `None` for a new
         // track at `start`. A lane takes every file (`drop_on_track` says why one is refused).
@@ -102,14 +88,26 @@ impl SlimphonicApp {
             }
         };
         let (mut skipped, mut sounds, mut clips) = (Vec::new(), 0, 0);
+        let mut listed = Vec::new();
         for path in files {
             let mut land = |app: &mut Self| match (FileKind::of(&path), target) {
-                (FileKind::Audio, DropTarget::Browser) => {
-                    sounds += usize::from(app.add_sample_to_project(&path))
-                }
+                (FileKind::Audio, DropTarget::Browser) => match app.add_sample_to_project(&path) {
+                    Some(true) => sounds += 1,
+                    Some(false) => listed.push(crate::plugin_file_drop::file_name(&path)),
+                    None => {}
+                },
                 (FileKind::Midi, DropTarget::Browser) => {
                     clips += usize::from(app.add_midi_to_project(&path))
                 }
+                // One sample file on a clip replaces that clip's sample.
+                (
+                    FileKind::Audio,
+                    DropTarget::Lane {
+                        idx,
+                        over: Some(id),
+                        ..
+                    },
+                ) if single => app.drop_wav_on_clip(idx, id, &path),
                 (FileKind::Audio, _) => {
                     let wav = DragPayload::Wav(path.clone());
                     audio_at = app.land_file(wav, audio_at, start, new_audio)
@@ -129,9 +127,15 @@ impl SlimphonicApp {
             .filter(|(n, _)| *n > 0)
             .map(|(n, what)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
             .collect();
+        // (A file that failed holds its error on the Status bar against these lines.)
         if !added.is_empty() {
             self.status
                 .info(format!("{} added to the project.", added.join(" and ")));
+        } else if !listed.is_empty() {
+            self.status.info(match listed.as_slice() {
+                [name] => format!("{name} is already in the project."),
+                _ => "These files are already in the project.".to_string(),
+            });
         }
         match skipped.len() {
             0 => {}
@@ -143,18 +147,19 @@ impl SlimphonicApp {
     }
 
     /// An audio file into the song's sample library (the Project list), placed nowhere; a file
-    /// already listed stays as it is. Whether one was added.
-    fn add_sample_to_project(&mut self, path: &std::path::Path) -> bool {
+    /// already listed stays as it is. `Some(whether one was added)`, `None` when it failed (the
+    /// error is on the Status bar).
+    fn add_sample_to_project(&mut self, path: &std::path::Path) -> Option<bool> {
         if self.existing_sample_clip_id(path).is_some() {
-            return false;
+            return Some(false);
         }
         self.push_app_undo();
         if let Err(e) = self.find_or_create_sample_clip(path) {
             self.status.error(e);
             self.cancel_pending_undo();
-            return false;
+            return None;
         }
-        true
+        Some(true)
     }
 
     /// A MIDI file into the Clips tab's Project list as a new clip, placed nowhere. Whether one
@@ -246,6 +251,7 @@ impl SlimphonicApp {
                 .map_or(0, |t| t.sample_instances.len() + t.midi_instances.len())
         };
         let tracks = self.tracks.len();
+        let is_sample = matches!(payload, DragPayload::Wav(_));
         let before = at.map(|(i, _)| clips_on(self, i));
         match at {
             Some((idx, beat)) => self.drop_on_track(idx, payload, beat, true),
@@ -261,20 +267,17 @@ impl SlimphonicApp {
         }
         let (map, bar) = (self.played_map(), self.bar_beats());
         let track = &self.tracks[idx];
-        let end = match self.loaded_clip.as_ref().map(|l| l.clip) {
-            Some(crate::ClipRef::Sample(id)) => track
+        // The clip placed is the last of its kind: a placement goes on top of the lane's.
+        let end = if is_sample {
+            track
                 .sample_instances
-                .iter()
-                .rev()
-                .find(|n| n.sample_id == id)
-                .map(|n| n.start_beat + n.length_beats(&self.sample_library, &map)),
-            Some(crate::ClipRef::Midi(id)) => track
+                .last()
+                .map(|n| n.start_beat + n.length_beats(&self.sample_library, &map))
+        } else {
+            track
                 .midi_instances
-                .iter()
-                .rev()
-                .find(|n| n.midi_id == id)
-                .map(|n| n.start_beat + n.effective_length(&self.midi_library, bar)),
-            _ => None,
+                .last()
+                .map(|n| n.start_beat + n.effective_length(&self.midi_library, bar))
         };
         end.map(|e| (idx, e)).or(at)
     }

@@ -519,6 +519,35 @@ fn files_dropped_on_the_browser_join_the_project_lists_in_one_undo_step() {
 }
 
 #[test]
+fn a_browser_drop_says_what_it_did_not_add_and_never_hides_an_error() {
+    use crate::ui::tracks::os_drop::DropTarget::Browser;
+    let wav = temp_wav("os_drop_browser_said", 44100, 4410);
+    let mid = temp_midi_file("os_drop_browser_said");
+    let broken = std::env::temp_dir().join("slimphonic_os_drop_broken.wav");
+    std::fs::write(&broken, b"not a wav").unwrap();
+    let mut app = app();
+    app.land_files(vec![wav.clone()], Browser);
+    // (files, the Status line they leave)
+    let rows: [(Vec<&PathBuf>, &str); 3] = [
+        (
+            vec![&wav],
+            &format!("{} is already in the project.", file_name(&wav)),
+        ),
+        (vec![&wav, &wav], "These files are already in the project."),
+        (vec![&broken, &mid], "Failed to open"),
+    ];
+    for (files, line) in rows {
+        app.status.clear();
+        app.land_files(files.into_iter().cloned().collect(), Browser);
+        let said = app.status.text().unwrap_or_default();
+        assert!(said.starts_with(line), "{said}");
+    }
+    for p in [wav, mid, broken] {
+        std::fs::remove_file(p).ok();
+    }
+}
+
+#[test]
 fn several_files_on_a_lane_follow_each_other_in_one_undo_step() {
     use crate::ui::tracks::os_drop::DropTarget as T;
     let (a, b) = (
