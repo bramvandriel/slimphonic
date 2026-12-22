@@ -19,7 +19,7 @@ use super::list_click::{list_click, ListClick};
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint, ClipDomain, ClipMode};
 use crate::project::pieces::PieceName;
 use crate::ui::editor_profile::EditorProfile;
-use crate::ui::file_browser::automation_clip_color;
+use crate::ui::file_browser::placed_clip_color;
 use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome, ValueAxis};
 use crate::ui::widgets::{drag_point_2d, name_field, undo_redo_controls, NAME_FIELD_WIDTH};
 use crate::ui::window_placement::EditorWindow;
@@ -165,7 +165,12 @@ impl SlimphonicApp {
                             let lfo_ctx = super::lfo_macher_ui::PanelCtx {
                                 meter,
                                 bpm,
-                                accent: automation_clip_color(ui, tracks, tempo_instances, clip.id),
+                                accent: placed_clip_color(
+                                    ui,
+                                    tracks,
+                                    tempo_instances,
+                                    crate::ClipRef::Automation(clip.id),
+                                ),
                                 offers: offers.clone(),
                             };
                             lfo_outputs.push((

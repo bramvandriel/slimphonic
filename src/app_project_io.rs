@@ -1460,7 +1460,6 @@ impl SlimphonicApp {
             ) else {
                 continue;
             };
-            let color_override = color_from_data(sld.color, &sld.name, &mut warnings);
             let tempo_bpm = match sld.tempo_bpm {
                 Some(t) if t.is_finite() && crate::time::TEMPO_RANGE.contains(&t) => Some(t),
                 Some(_) => {
@@ -1494,7 +1493,6 @@ impl SlimphonicApp {
             self.sample_library.push(SampleLibraryClip {
                 id: sld.id,
                 name: sld.name,
-                color_override,
                 path: abs_path.clone(),
                 natural_length_secs,
                 tempo_bpm,

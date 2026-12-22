@@ -341,18 +341,30 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     let to_hardware = hardware
         .as_ref()
         .is_some_and(|hw| hw.kind == crate::app_bus_hardware::HardwareKind::Output);
+    let reference_effects =
+        kind == TrackKind::Reference && !(effects.is_empty() && midi_effects.is_empty());
     let audio_slots = if to_hardware && !effects.is_empty() {
         cx.warnings.push(format!(
             "Bus \"{name}\": {}, its effects were dropped",
             crate::app_bus_hardware::OUTPUT_BUS_TAKES_NO_EFFECTS
         ));
         &[]
+    } else if reference_effects {
+        cx.warnings.push(format!(
+            "Effects on the reference track {name} were removed: a reference plays unprocessed."
+        ));
+        &[]
     } else {
         &effects[..]
     };
+    let midi_slots = if reference_effects {
+        &[]
+    } else {
+        &midi_effects[..]
+    };
     let chains = [
         chain_snap(cx, EffectRole::Audio, audio_slots, !effects_off),
-        chain_snap(cx, EffectRole::Midi, &midi_effects, !midi_effects_off),
+        chain_snap(cx, EffectRole::Midi, midi_slots, !midi_effects_off),
     ];
     if let Some(data) = frozen {
         cx.frozen.push((idx, saved_id, data));

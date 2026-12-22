@@ -424,9 +424,6 @@ struct SampleLibraryClip {
     /// A); `None` until the background worker's reply lands -- the clip
     /// still draws its box, border and name meanwhile.
     overview: Option<waveform_overview::WaveformOverview>,
-    /// The user's "Change color" pick; `None` = derived from the name.
-    /// Every placement follows it.
-    color_override: Option<egui::Color32>,
     /// `(rate, frames)` of the decoded original, set when a render reply carries it (the
     /// file as the engine reads it); `None` until then. Not saved.
     original_frames: Option<(u32, usize)>,
@@ -1024,7 +1021,8 @@ impl TrackKind {
 
     /// Whether a cable, a send or a membership can point at a track of this kind: a Group takes
     /// it as a child, a track as a route target, an effect as a sidechain source's destination.
-    /// False for a Reference, whose audio goes nowhere but Master's sidechain and the A/B.
+    /// False for a Reference, whose one computed cable to Master is at gain 0 (drawn,
+    /// dimmed): its audio is heard only through the A/B and as a sidechain source.
     pub(crate) fn is_target(self) -> bool {
         !self.is_outside_mix()
     }
@@ -1058,7 +1056,7 @@ impl TrackKind {
     /// effects block. Every drop target, the Mixer and the app's refusal ask it.
     pub(crate) fn chain_takes(self, accepts_midi: bool, role: effects::EffectRole) -> bool {
         match role {
-            effects::EffectRole::Audio => self.makes_audio(),
+            effects::EffectRole::Audio => self.makes_audio() && self != TrackKind::Reference,
             effects::EffectRole::Midi => self.takes_midi_effects(accepts_midi),
         }
     }
@@ -1403,14 +1401,10 @@ impl Track {
         self.live_targets().any(|t| t == target)
     }
 
-    /// Whether this track gets a real name-derived color: an Instrument
-    /// track with an instrument loaded, a Recording track with a
-    /// connected input (its name carries the input's own name, so the
-    /// color follows it the same way), or a Group or Bus (always named).
+    /// Whether this track gets a real name-derived color: every kind but a Reference, which
+    /// stays neutral grey.
     pub(crate) fn has_own_color(&self) -> bool {
-        matches!(self.kind, TrackKind::Group | TrackKind::Bus)
-            || (self.kind == TrackKind::Instrument && !matches!(self.slot, InstrumentSlot::Empty))
-            || (self.kind == TrackKind::Recording && self.audio_input.is_some())
+        self.kind != TrackKind::Reference
     }
 
     /// The track's own color: the user's "Change color" pick on any kind,

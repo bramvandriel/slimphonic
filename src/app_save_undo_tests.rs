@@ -28,7 +28,6 @@ fn add_sample(app: &mut SlimphonicApp, id: u64, path: &Path) {
         natural_length_secs: 1.0,
         tempo_bpm: None,
         overview: None,
-        color_override: None,
         original_frames: None,
     });
 }

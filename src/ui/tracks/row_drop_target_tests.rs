@@ -92,7 +92,10 @@ fn a_row_lights_for_an_effect_exactly_when_its_chain_takes_it() {
         for accepts_midi in [false, true] {
             for (role, plugin) in &plugins {
                 let takes = match role {
-                    Audio => !matches!(kind, TrackKind::Automation | TrackKind::Midi),
+                    Audio => !matches!(
+                        kind,
+                        TrackKind::Automation | TrackKind::Midi | TrackKind::Reference
+                    ),
                     Midi => {
                         kind == TrackKind::Instrument || (kind == TrackKind::Group && accepts_midi)
                     }

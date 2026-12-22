@@ -39,7 +39,7 @@ use super::timeline::{
 };
 use super::widgets::{daw_toggle_button, picker_popup, InlineRename, RenameEvent};
 use super::window_placement::EditorWindow;
-use crate::app_clips::{ClipColor, ClipLibraries, SelectionOwner};
+use crate::app_clips::{ClipLibraries, SelectionOwner};
 use crate::app_freeze::FreezeAction;
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{InstanceDragKind, InstanceDragState, PlacedClip};

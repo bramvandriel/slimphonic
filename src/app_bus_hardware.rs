@@ -36,6 +36,9 @@ pub(crate) const OUTPUT_BUS_TAKES_NO_EFFECTS: &str = "An Output Bus sends straig
 /// Said for a track that makes no audio (a MIDI track): an effect would hear nothing.
 pub(crate) const NO_AUDIO_TAKES_NO_EFFECTS: &str = "This track carries no audio, so no effects";
 
+/// Said for a Reference track: it plays beside the song, unprocessed.
+pub(crate) const REFERENCE_TAKES_NO_EFFECTS: &str = "A reference plays unprocessed";
+
 /// How long a port listing is reused, and how often a device coming or going is looked for,
 /// in seconds of `ui_time`.
 pub(crate) const PORT_LIST_LIFETIME: f64 = 2.0;
@@ -403,6 +406,8 @@ impl Track {
             Some(OUTPUT_BUS_TAKES_NO_EFFECTS)
         } else if !self.kind.makes_audio() {
             Some(NO_AUDIO_TAKES_NO_EFFECTS)
+        } else if self.kind == TrackKind::Reference {
+            Some(REFERENCE_TAKES_NO_EFFECTS)
         } else {
             None
         }

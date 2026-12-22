@@ -105,7 +105,6 @@ fn halves_keep_the_audio(map: TempoMap) {
         natural_length_secs: 8.0,
         tempo_bpm: None,
         overview: None,
-        color_override: None,
         original_frames: None,
     }];
     let libs = ClipLibraries {

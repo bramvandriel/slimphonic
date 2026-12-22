@@ -11,9 +11,7 @@ use eframe::egui;
 
 use super::library_dialog::LibraryDialog;
 use super::list_click::{list_click, rename_click, ListClick};
-use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
-use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_web_catalog::WebCatalog;
 use crate::midi_generator::GeneratorTemplate;
 use crate::plugin_category::{EffectGroup, PluginCategory};
@@ -31,7 +29,7 @@ mod sample_libraries;
 mod sample_search;
 mod samples_tab;
 
-pub(super) use clips_tab::automation_clip_color;
+pub(super) use clips_tab::placed_clip_color;
 pub(super) use navigation::{search_active, selectable_row};
 pub(crate) use navigation::{BrowserSelection, NavItem, NavRow};
 pub(crate) use pickers::{

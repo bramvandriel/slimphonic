@@ -281,7 +281,6 @@ impl SlimphonicApp {
             ClipBody::Sample(project::SampleLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
-                color: clip.color_override.map(name_color::color_to_hex),
                 path: project::relative_to(dir, &clip.path),
                 natural_length_secs: clip.natural_length_secs,
                 tempo_bpm: clip.tempo_bpm,

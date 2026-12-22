@@ -280,10 +280,8 @@ fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
     });
 }
 
-/// "Change color" picks on a track, a sample clip and an automation
-/// clip come back after a reload, as do picks on the normally neutral
-/// Bus, Automation and Samples tracks; an unpicked track stays
-/// name-derived.
+/// "Change color" picks on a track come back after a reload, as do picks on a Bus, Automation
+/// and Samples track; an unpicked track stays name-derived.
 #[test]
 fn colour_picks_survive_save_and_reload() {
     crate::settings::with_temp_config_home(|| {
@@ -296,13 +294,8 @@ fn colour_picks_survive_save_and_reload() {
         let automation = app.add_automation_track();
         let clip_id = app.create_automation_clip(4.0);
         app.create_automation_instance(automation, clip_id, 0.0);
-        let (a, b) = (
-            name_color::swatch_color(0, 1),
-            name_color::swatch_color(3, 4),
-        );
+        let a = name_color::swatch_color(0, 1);
         app.set_track_color(synth, Some(a));
-        let sample_id = app.sample_library[0].id;
-        app.set_clip_color(crate::ClipRef::Sample(sample_id), Some(b));
         let neutral = [
             app.add_track(InstrumentKind::Bus),
             automation,
@@ -319,7 +312,6 @@ fn colour_picks_survive_save_and_reload() {
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert_eq!(reopened.tracks[synth].color_override, Some(a));
         assert_eq!(reopened.tracks[samples].color_override, None);
-        assert_eq!(reopened.sample_library[0].color_override, Some(b));
         for (n, &idx) in neutral.iter().enumerate() {
             assert_eq!(reopened.tracks[idx].kind, app.tracks[idx].kind);
             assert_eq!(

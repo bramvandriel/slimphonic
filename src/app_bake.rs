@@ -610,8 +610,7 @@ impl SlimphonicApp {
         fresh.height = old.height;
         fresh.folded = old.folded;
         fresh.height_before_fold = old.height_before_fold;
-        // A Sample track has no name colour of its own: pin the one the old track showed.
-        fresh.color_override = old.color();
+        fresh.color_override = old.color_override;
         fresh.muted = old.muted;
         fresh.solo = old.solo;
         fresh.route_targets = old.route_targets.clone();
@@ -1321,7 +1320,6 @@ pub(crate) mod tests {
             natural_length_secs: 1.0,
             tempo_bpm: None,
             overview: None,
-            color_override: None,
             original_frames: None,
         });
         r.app.place_sample_instance(r.idx, sample_id, 0.0);

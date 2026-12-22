@@ -817,6 +817,46 @@ fn stored_cables_on_a_reference_are_dropped_on_load_with_one_warning() {
 }
 
 #[test]
+fn a_reference_takes_no_effects_and_an_old_songs_effects_go_on_load_with_a_warning() {
+    use crate::effects::EffectRole;
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("reference_effects");
+        let mut app = SlimphonicApp::for_test();
+        let reference = app.add_track(InstrumentKind::Reference);
+        let track = app.tracks[reference].track.clone();
+        for role in [EffectRole::Audio, EffectRole::Midi] {
+            assert!(!crate::track_hierarchy::chain_takes(
+                &app.tracks,
+                app.tracks[reference].id,
+                role
+            ));
+        }
+        let chain = crate::EffectChainId::Track(app.tracks[reference].id);
+        assert!(app.refuse_effect_edit(chain));
+        assert_eq!(
+            app.status.text(),
+            Some(crate::app_bus_hardware::REFERENCE_TAKES_NO_EFFECTS)
+        );
+        // An old song: the effect was added while the track was a Samples track.
+        app.tracks[reference].kind = crate::TrackKind::Sample;
+        app.add_effect_to_chain(&track.effects, &gate());
+        assert_eq!(track.effects.snapshot().len(), 1);
+        app.tracks[reference].kind = crate::TrackKind::Reference;
+        app.save_project_as(dir.to_path_buf()).expect("save");
+        let back = open_in(&dir);
+        assert!(back.tracks[reference].track.effects.snapshot().is_empty());
+        let text = back.status.text().unwrap_or_default();
+        assert!(
+            text.contains("were removed: a reference plays unprocessed"),
+            "{text}"
+        );
+        for mut app in [app, back] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}
+
+#[test]
 fn a_stored_mute_or_solo_on_a_reference_is_cleared_on_load_with_one_warning() {
     crate::settings::with_temp_config_home(|| {
         let dir = test_tmp::TestDir::new("reference_stored_mute");

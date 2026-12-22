@@ -927,7 +927,12 @@ fn a_dragged_clip_shows_its_contents_where_it_will_land() {
         buckets_per_second: 100.0,
         buckets: vec![[-1.0, 1.0, -1.0, 1.0]; 100],
     });
-    let sample = crate::app_clips::ClipColor::color(&app.sample_library[0]);
+    let sample = crate::ui::tracks::track_color(
+        app.tracks
+            .iter()
+            .find(|t| !t.sample_instances.is_empty())
+            .expect("a track holds the sample clip"),
+    );
     let wave = crate::name_color::lighten_toward_white(sample, 0.55);
     let content = crate::ui::tracks::clip_content_color();
     let probe = layout_at(&mut app, &ctx, 1200.0);
@@ -964,14 +969,21 @@ fn a_dragged_clip_shows_its_contents_where_it_will_land() {
             0,
             "{kind}: old place"
         );
+        // A clip takes the colour of the track it lands on.
+        let landed = if kind == "sample" {
+            let track = crate::ui::tracks::track_color(&app.tracks[to_row]);
+            crate::name_color::lighten_toward_white(track, 0.55)
+        } else {
+            colour
+        };
         assert!(
-            drawn(&mut app, colour, to_row, (9.0, 17.0)) > 0,
+            drawn(&mut app, landed, to_row, (9.0, 17.0)) > 0,
             "{kind}: landing"
         );
         if kind == "sample" {
             // A silent clip (dragged from a layer row) shows dark.
             app.tracks[row].sample_instances[0].plays = false;
-            let dark = crate::ui::tracks::lane_draw::dark(colour);
+            let dark = crate::ui::tracks::lane_draw::dark(landed);
             assert!(drawn(&mut app, dark, to_row, (9.0, 17.0)) > 0, "silent");
             app.tracks[row].sample_instances[0].plays = true;
         }

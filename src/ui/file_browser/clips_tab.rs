@@ -3,45 +3,28 @@
 use super::*;
 use crate::ui::widgets::MenuUntilClosedExt;
 
-/// A library clip's "Change color" entry, or `None` for a kind drawn in
-/// its track's colour (MIDI) and so without one.
-pub(super) fn clip_color_menu(libs: &ClipLibraries<'_>, clip: ClipRef) -> Option<ColorMenu> {
-    libs.own_color(clip).map(|(current, overridden)| ColorMenu {
-        current,
-        overridden,
-        reset_label: RESET_TO_NAME_COLOR,
-    })
-}
-
-/// The Clips tab's color dot for a MIDI clip: it carries no color of its
-/// own, so it shows the color of the first track it's placed on
-/// (`tracks::track_color`, the same color that track's row wears), and
+/// A clip's colour outside its lane, for every kind: no clip carries one of its own, so it is
+/// the colour of the first track it is placed on (`tracks::track_color`, the same colour that
+/// track's row wears), the DAW accent when only the Tempo row holds an Automation clip, and
 /// the inactive-button grey of Mute/Solo while it isn't placed anywhere.
-fn placed_clip_color(
-    ui: &egui::Ui,
-    tracks: &[crate::Track],
-    placed_on: impl Fn(&crate::Track) -> bool,
-) -> egui::Color32 {
-    tracks
-        .iter()
-        .find(|t| placed_on(t))
-        .map(super::super::tracks::track_color)
-        .unwrap_or(ui.visuals().widgets.inactive.bg_fill)
-}
-
-/// An Automation clip's dot: the colour of the first track whose lane holds it (as a MIDI
-/// clip's), the DAW accent when only the Tempo row holds it, the inactive grey when unplaced.
-pub(crate) fn automation_clip_color(
+pub(crate) fn placed_clip_color(
     ui: &egui::Ui,
     tracks: &[crate::Track],
     tempo_row: &[crate::AutomationClipInstance],
-    clip_id: u64,
+    clip: ClipRef,
 ) -> egui::Color32 {
-    let on_track = |t: &crate::Track| t.automation_instances.iter().any(|i| i.clip_id == clip_id);
-    if !tracks.iter().any(on_track) && tempo_row.iter().any(|i| i.clip_id == clip_id) {
-        return crate::theme::palette().daw_accent;
+    let on_track = |t: &crate::Track| match clip {
+        ClipRef::Midi(id) => t.midi_instances.iter().any(|i| i.midi_id == id),
+        ClipRef::Sample(id) => t.sample_instances.iter().any(|i| i.sample_id == id),
+        ClipRef::Automation(id) => t.automation_instances.iter().any(|i| i.clip_id == id),
+    };
+    match tracks.iter().find(|t| on_track(t)) {
+        Some(track) => super::super::tracks::track_color(track),
+        None if matches!(clip, ClipRef::Automation(id) if tempo_row.iter().any(|i| i.clip_id == id)) => {
+            crate::theme::palette().daw_accent
+        }
+        None => ui.visuals().widgets.inactive.bg_fill,
     }
-    placed_clip_color(ui, tracks, on_track)
 }
 
 /// `NavItem` for the Clips tab, whose `order` spans MIDI clip ids,
@@ -113,9 +96,12 @@ impl SlimphonicApp {
         ui.horizontal(|ui| {
             let (dot_rect, _) =
                 ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            let dot_color = placed_clip_color(ui, &self.tracks, |t| {
-                t.midi_instances.iter().any(|i| i.midi_id == midi_id)
-            });
+            let dot_color = placed_clip_color(
+                ui,
+                &self.tracks,
+                &self.tempo_row.instances,
+                ClipRef::Midi(midi_id),
+            );
             // A generator clip's dot is the ▦ glyph in the same colour, in the dot's own
             // slot, so every row's name starts at the same x.
             if generated {
@@ -335,8 +321,12 @@ impl SlimphonicApp {
             ui.horizontal(|ui| {
                 let (dot_rect, _) =
                     ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                let dot_color =
-                    automation_clip_color(ui, &self.tracks, &self.tempo_row.instances, clip_id);
+                let dot_color = placed_clip_color(
+                    ui,
+                    &self.tracks,
+                    &self.tempo_row.instances,
+                    ClipRef::Automation(clip_id),
+                );
                 // A generated clip's dot is the ▦ glyph, as a generated MIDI clip's.
                 if self.automation_clip_is_generated(clip_id) {
                     generated_glyph_in_slot(ui, dot_rect, dot_color);

@@ -299,7 +299,6 @@ impl SlimphonicApp {
             natural_length_secs,
             tempo_bpm,
             overview: None,
-            color_override: None,
             original_frames: None,
         });
         id

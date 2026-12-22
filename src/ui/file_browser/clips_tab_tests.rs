@@ -61,12 +61,11 @@ fn right_click_row(app: &mut SlimphonicApp, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// The Samples tab's Project section lists the sample clips; right-clicking
-/// a sample clip (Samples tab) or automation clip (Clips tab) offers "Change color" then "Rename" (an
-/// automation clip also "Delete"), a MIDI clip (drawn in its track's
-/// colour) keeps Clone/Rename/Delete.
+/// The Samples tab's Project section lists the sample clips; right-clicking a sample clip
+/// (Samples tab) offers "Rename" and "Delete", an automation clip (Clips tab) "Delete", a MIDI
+/// clip Clone; none offers a colour.
 #[test]
-fn library_clips_offer_change_color_in_the_browser() {
+fn library_clip_menus_in_the_browser_offer_no_colour() {
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
     app.left_tab = LeftTab::Clips;
     let synth = app.add_track(InstrumentKind::TriadicSynth);
@@ -83,10 +82,7 @@ fn library_clips_offer_change_color_in_the_browser() {
 
     app.left_tab = LeftTab::Samples;
     let shown = right_click_row(&mut app, "Kick");
-    let at = |entry: &str| shown.iter().position(|t| t == entry);
-    let (color, rename) = (at("Change color"), at("Rename"));
-    assert!(color.is_some(), "Kick: {shown:?}");
-    assert!(color < rename, "Kick: Change color comes first");
+    assert!(shown.iter().any(|t| t == "Rename"), "Kick: {shown:?}");
     app.left_tab = LeftTab::Clips;
     let shown = right_click_row(&mut app, "Sweep");
     assert!(shown.iter().any(|t| t == "Delete"), "{shown:?}");
@@ -435,23 +431,6 @@ fn a_generated_automation_clip_lists_under_automation_with_the_glyph() {
 }
 
 #[test]
-fn a_clips_color_menu_reflects_its_pick() {
-    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    let samples = app.add_track(InstrumentKind::Sample);
-    let path = temp_wav("clip_menu_pick", 44100, 4410);
-    app.create_sample_instance(samples, &path, 0.0);
-    let clip = ClipRef::Sample(app.sample_library[0].id);
-    let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
-    assert!(!menu.overridden);
-    assert_eq!(menu.reset_label, RESET_TO_NAME_COLOR);
-    let pick = name_color::swatch_color(1, 6);
-    app.set_clip_color(clip, Some(pick));
-    let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
-    assert_eq!((menu.current, menu.overridden), (pick, true));
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
 fn arrow_down_from_the_last_project_midi_clip_lands_on_the_first_automation_clip() {
     let mut app = app_with_a_generator_clip();
     let ctx = crate::fonts::context();
@@ -515,47 +494,86 @@ fn tempo_and_adjustment_clips_list_under_tempo_clips() {
     assert!(y("Ritardando") < y("Fermata (adj)"), "creation order");
 }
 
-/// The colour the Clips tab gives automation clip `id`'s dot.
-fn dot_of(app: &SlimphonicApp, id: u64) -> egui::Color32 {
+/// The colour the Clips tab gives `clip`'s dot.
+fn dot_of(app: &SlimphonicApp, clip: ClipRef) -> egui::Color32 {
     let mut out = egui::Color32::TRANSPARENT;
     let _ = crate::headless_frame::run_frame(
         &crate::fonts::context(),
         egui::RawInput::default(),
         |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                out = automation_clip_color(ui, &app.tracks, &app.tempo_row.instances, id);
+                out = placed_clip_color(ui, &app.tracks, &app.tempo_row.instances, clip);
             });
         },
     );
     out
 }
 
+/// A clip of every kind placed on two tracks takes the first track's colour, follows its
+/// changes, and is grey while unplaced.
 #[test]
-fn an_automation_clip_takes_its_first_tracks_colour_and_follows_a_colour_change() {
+fn a_clip_of_any_kind_takes_its_first_tracks_colour_and_is_grey_unplaced() {
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    let first = app.add_automation_track();
-    let second = app.add_automation_track();
-    let clip_id = app.create_automation_clip(4.0);
-    app.create_automation_instance(second, clip_id, 0.0);
-    app.create_automation_instance(first, clip_id, 4.0);
+    let wav = temp_wav("dot_colours", 44100, 4410);
+    let pairs = [
+        [
+            app.add_track(InstrumentKind::Sample),
+            app.add_track(InstrumentKind::Sample),
+        ],
+        [
+            app.add_empty_instrument_track(),
+            app.add_empty_instrument_track(),
+        ],
+        [app.add_automation_track(), app.add_automation_track()],
+    ];
+    let midi = app.create_kept_midi_clip(None);
+    let auto = app.create_automation_clip(4.0);
+    let mut sample = None;
+    // Placed on the second track first: the list's order decides, not the placement's.
+    for track in [pairs[0][1], pairs[0][0]] {
+        sample = sample.or(app.create_sample_instance(track, &wav, 0.0));
+    }
+    for track in [pairs[1][1], pairs[1][0]] {
+        app.create_midi_instance(track, midi, 0.0);
+    }
+    for track in [pairs[2][1], pairs[2][0]] {
+        app.create_automation_instance(track, auto, 0.0);
+    }
+    let _ = std::fs::remove_file(wav);
+    let clips = [
+        ClipRef::Sample(sample.expect("a sample clip")),
+        ClipRef::Midi(midi),
+        ClipRef::Automation(auto),
+    ];
     let (a, b) = (
         name_color::swatch_color(1, 2),
         name_color::swatch_color(4, 3),
     );
-    app.set_track_color(first, Some(a));
-    app.set_track_color(second, Some(b));
-    assert_eq!(dot_of(&app, clip_id), a, "the first track in the list");
-    app.set_track_color(first, Some(b));
-    assert_eq!(dot_of(&app, clip_id), b, "follows the track's colour");
-}
-
-#[test]
-fn an_unplaced_automation_clip_is_grey_in_the_clips_tab() {
-    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    app.add_automation_track();
-    let clip_id = app.create_automation_clip(4.0);
+    let on_track_of = |app: &SlimphonicApp, clip: ClipRef| {
+        app.tracks.iter().position(|t| match clip {
+            ClipRef::Sample(id) => t.sample_instances.iter().any(|i| i.sample_id == id),
+            ClipRef::Midi(id) => t.midi_instances.iter().any(|i| i.midi_id == id),
+            ClipRef::Automation(id) => t.automation_instances.iter().any(|i| i.clip_id == id),
+        })
+    };
+    for clip in clips {
+        let first = on_track_of(&app, clip).expect("placed");
+        app.set_track_color(first, Some(a));
+        assert_eq!(
+            dot_of(&app, clip),
+            a,
+            "{clip:?}: the first track in the list"
+        );
+        app.set_track_color(first, Some(b));
+        assert_eq!(
+            dot_of(&app, clip),
+            b,
+            "{clip:?}: follows the track's colour"
+        );
+    }
     let grey = egui::Visuals::dark().widgets.inactive.bg_fill;
-    assert_eq!(dot_of(&app, clip_id), grey);
+    let unplaced = app.create_automation_clip(4.0);
+    assert_eq!(dot_of(&app, ClipRef::Automation(unplaced)), grey);
 }
 
 #[test]
@@ -564,35 +582,10 @@ fn a_tempo_clip_is_the_daw_accent_in_the_clips_tab() {
     let id = app.push_library_automation_clip(Vec::new(), 4.0);
     app.automation_library[0].domain = crate::automation::ClipDomain::Tempo;
     assert!(app.place_automation_instance(&crate::lane_owner::LaneOwner::TempoRow, id, 0.0));
-    assert_eq!(dot_of(&app, id), crate::theme::palette().daw_accent);
-}
-
-#[test]
-fn an_automation_clip_has_no_change_color_entry() {
-    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    app.left_tab = LeftTab::Clips;
-    let automation = app.add_automation_track();
-    let clip_id = app.create_automation_clip(4.0);
-    app.create_automation_instance(automation, clip_id, 0.0);
-    app.automation_library[0].name = "Sweep".into();
-    let shown = right_click_row(&mut app, "Sweep");
-    assert!(shown.iter().any(|t| t == "Rename"), "{shown:?}");
-    assert!(!shown.iter().any(|t| t == "Change color"), "{shown:?}");
-    assert!(clip_color_menu(&app.clip_libraries(), ClipRef::Automation(clip_id)).is_none());
-}
-
-#[test]
-fn sample_clips_keep_their_own_colour() {
-    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    let samples = app.add_track(InstrumentKind::Sample);
-    let path = temp_wav("sample_own_colour", 44100, 4410);
-    app.create_sample_instance(samples, &path, 0.0);
-    let clip = ClipRef::Sample(app.sample_library[0].id);
-    let pick = name_color::swatch_color(2, 3);
-    app.set_clip_color(clip, Some(pick));
-    let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
-    assert_eq!((menu.current, menu.overridden), (pick, true));
-    let _ = std::fs::remove_file(path);
+    assert_eq!(
+        dot_of(&app, ClipRef::Automation(id)),
+        crate::theme::palette().daw_accent
+    );
 }
 
 /// A temp project folder, removed on drop.

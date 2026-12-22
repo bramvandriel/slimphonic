@@ -598,7 +598,7 @@ fn clip_world(dir: &TestDir) -> (SlimphonicApp, World) {
 fn clips_state(app: &SlimphonicApp) -> String {
     let midi: Vec<_> = app.midi_library.iter().map(|c| (c.id, &c.name)).collect();
     let samples: Vec<_> = (app.sample_library.iter())
-        .map(|c| (c.id, &c.name, c.tempo_bpm, c.color_override))
+        .map(|c| (c.id, &c.name, c.tempo_bpm))
         .collect();
     let auto: Vec<_> = (app.automation_library.iter())
         .map(|c| {
@@ -629,10 +629,7 @@ fn a_clip_another_holds_refuses_its_edits() {
         fn ok(renamed: Result<(), ()>) {
             assert!(renamed.is_ok());
         }
-        let rows: [ClipRow; 16] = [
-            ("a colour", sample, |a, w| {
-                a.set_clip_color(ClipRef::Sample(w.sample), Some(egui::Color32::RED))
-            }),
+        let rows: [ClipRow; 15] = [
             ("the sample sort", midi, |a, _| a.sort_sample_library()),
             ("the clip sort", auto, |a, _| a.sort_clip_libraries()),
             ("the clip sort under a held Song", tempo, |a, _| {

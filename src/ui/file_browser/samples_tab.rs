@@ -236,7 +236,6 @@ impl SlimphonicApp {
         if sort {
             self.sort_sample_library();
         }
-        let mut color_pick: Option<(ClipRef, ColorPick)> = None;
         let mut delete: Option<u64> = None;
         if self.sample_library.is_empty() {
             ui.weak("no project samples yet");
@@ -245,12 +244,7 @@ impl SlimphonicApp {
                 .id_salt("project_samples")
                 .max_height(PROJECT_SAMPLES_MAX_HEIGHT)
                 .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    self.draw_sample_clip_rows(ui, &mut color_pick, &mut delete)
-                });
-        }
-        if let Some((clip, pick)) = color_pick {
-            self.set_clip_color(clip, pick.as_override());
+                .show(ui, |ui| self.draw_sample_clip_rows(ui, &mut delete));
         }
         if let Some(sample_id) = delete {
             self.delete_sample_clip(sample_id);
@@ -336,12 +330,7 @@ impl SlimphonicApp {
 
     /// The rows of `draw_project_samples`: a clip each, except that clips named alike up to a
     /// final letter (`names::letter_group`, two or more) are one foldable row at the first's place.
-    fn draw_sample_clip_rows(
-        &mut self,
-        ui: &mut egui::Ui,
-        color_pick: &mut Option<(ClipRef, ColorPick)>,
-        delete: &mut Option<u64>,
-    ) {
+    fn draw_sample_clip_rows(&mut self, ui: &mut egui::Ui, delete: &mut Option<u64>) {
         let entries: Vec<(u64, String)> = self
             .sample_library
             .iter()
@@ -357,10 +346,10 @@ impl SlimphonicApp {
             match stem {
                 Some(stem) if members.len() > 1 => {
                     if members[0] == *sample_id {
-                        self.draw_sample_group(ui, stem, &members, color_pick, delete);
+                        self.draw_sample_group(ui, stem, &members, delete);
                     }
                 }
-                _ => self.draw_sample_clip_row(ui, *sample_id, color_pick, delete),
+                _ => self.draw_sample_clip_row(ui, *sample_id, delete),
             }
         }
     }
@@ -373,7 +362,6 @@ impl SlimphonicApp {
         ui: &mut egui::Ui,
         stem: &str,
         members: &[u64],
-        color_pick: &mut Option<(ClipRef, ColorPick)>,
         delete: &mut Option<u64>,
     ) {
         let id = ui.make_persistent_id(("sample_group", stem));
@@ -417,7 +405,7 @@ impl SlimphonicApp {
         if fold.is_open() {
             ui.indent(id, |ui| {
                 for &sample_id in members {
-                    self.draw_sample_clip_row(ui, sample_id, color_pick, delete);
+                    self.draw_sample_clip_row(ui, sample_id, delete);
                 }
             });
         }
@@ -429,14 +417,14 @@ impl SlimphonicApp {
         &mut self,
         ui: &mut egui::Ui,
         sample_id: u64,
-        color_pick: &mut Option<(ClipRef, ColorPick)>,
         delete: &mut Option<u64>,
     ) {
         let Some(clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
             return;
         };
-        let (name, path, dot_color) = (clip.name.clone(), clip.path.clone(), clip.color());
+        let (name, path) = (clip.name.clone(), clip.path.clone());
         let clip_ref = ClipRef::Sample(sample_id);
+        let dot_color = placed_clip_color(ui, &self.tracks, &self.tempo_row.instances, clip_ref);
         ui.horizontal(|ui| {
             let (dot_rect, _) =
                 ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -455,13 +443,6 @@ impl SlimphonicApp {
                 self.stop_sample_preview();
             }
             response.context_menu_until_closed(|ui| {
-                // Built when the menu opens, not for every row every frame.
-                if let Some(menu) = clip_color_menu(&self.clip_libraries(), clip_ref) {
-                    if let Some(pick) = change_color_menu(ui, menu) {
-                        *color_pick = Some((clip_ref, pick));
-                    }
-                    ui.separator();
-                }
                 // not a pill: menu entry
                 if ui.button("Rename").clicked() {
                     // The same floating dialog as a placement's rename,

@@ -1331,7 +1331,6 @@ mod song_end_tests {
             natural_length_secs: secs,
             tempo_bpm: Some((16.0 * 60.0 / f64::from(secs)) as f32),
             overview: None,
-            color_override: None,
             original_frames: Some((rate, frames)),
         });
         app.tracks[idx].sample_instances.push(SampleClipInstance {

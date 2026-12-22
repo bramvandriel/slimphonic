@@ -443,12 +443,12 @@ pub(super) fn draw_layer_rows(
         let Some(inst) = track.sample_instances.iter().find(|c| c.id == id) else {
             continue;
         };
-        let Some(library) = row.libs.sample.iter().find(|c| c.id == inst.sample_id) else {
+        if !row.libs.sample.iter().any(|c| c.id == inst.sample_id) {
             continue;
-        };
+        }
         let clip_rect =
             clip_shape::instance_box(inst, row.libs.sample, &row.libs.map, row.view, line);
-        let (outline, fill) = (library.color(), track_color(track).gamma_multiply(0.35));
+        let (outline, fill) = (track_color(track), track_color(track).gamma_multiply(0.35));
         let draw = |rect: egui::Rect, outline: egui::Color32, fill: egui::Color32| {
             painter.rect_filled(rect, 2.0, fill);
             painter.rect_stroke(

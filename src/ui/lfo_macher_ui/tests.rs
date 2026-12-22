@@ -1297,11 +1297,11 @@ fn the_panel_accent_is_the_clips_first_track_colour() {
     let mut accent = egui::Color32::TRANSPARENT;
     let _ = crate::headless_frame::run_frame(&w.ctx, egui::RawInput::default(), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            accent = crate::ui::file_browser::automation_clip_color(
+            accent = crate::ui::file_browser::placed_clip_color(
                 ui,
                 &w.app.tracks,
                 &w.app.tempo_row.instances,
-                w.clip_id,
+                crate::ClipRef::Automation(w.clip_id),
             );
         });
     });

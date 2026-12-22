@@ -209,7 +209,6 @@ fn second_clip_on_the_same_file(r: &mut Rig) -> u64 {
         natural_length_secs: r.app.sample_library[0].natural_length_secs,
         tempo_bpm: None,
         overview: None,
-        color_override: None,
         original_frames: None,
     };
     twin.id = new_id();

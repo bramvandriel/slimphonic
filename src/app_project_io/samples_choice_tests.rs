@@ -37,7 +37,6 @@ fn app_with_outside_sample(rig: &Rig) -> SlimphonicApp {
         natural_length_secs: 1.0,
         tempo_bpm: None,
         overview: None,
-        color_override: None,
         original_frames: None,
     });
     app
@@ -240,7 +239,6 @@ fn clip(id: u64, name: &str, path: &Path) -> SampleLibraryClip {
         natural_length_secs: 1.0,
         tempo_bpm: None,
         overview: None,
-        color_override: None,
         original_frames: None,
     }
 }

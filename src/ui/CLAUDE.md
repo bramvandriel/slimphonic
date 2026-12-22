@@ -282,7 +282,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/plugin_tabs.rs` | The Insts and Effects tabs: `draw_plugin_tab`, and the Clips tab's MIDI file browser. |
 | `ui/file_browser/sample_search.rs` | The Samples search: a per-library name index built on a `OneShot` (until it lands the library shows "Indexing…"), ranked results memoized per (query, index version) with display strings ready; `SampleDirCache` owns it, so `clear`, the 4 s idle mtime sweep and Rescan make an index rebuild. The typed query reaches it 200 ms after the last key or at once on Enter/Up/Down (`BrowserFilters::settle_samples`, `applied`). |
 | `ui/file_browser/samples_tab.rs` | The Samples tab body: `draw_samples_tab`, the Project section, sample clip rows in library order (clips named alike up to a final letter fold into one row, `draw_sample_group`); the `Sort` pill (`heading_with_sort`) reorders the library once. |
-| `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, the sample-clip colour menu, MIDI, generator and Automation rows; a MIDI or Automation clip wears its first track's colour (`automation_clip_color`: the DAW accent on the Tempo row only, grey unplaced); rows in library order, its own `Sort` pill reorders the MIDI and Automation libraries once. |
+| `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, MIDI, generator and Automation rows; every clip kind wears its first placing track's colour, in the Samples tab too (`placed_clip_color`: the DAW accent for an Automation clip on the Tempo row only, grey unplaced; on a lane a clip wears its own row's track colour); rows in library order, its own `Sort` pill reorders the MIDI and Automation libraries once. |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
 | `ui/tracks/stretch_grips.rs` | A sample clip's stretch grips in the lower corners: geometry and the drag-to-ratio function (`ClipStretch`), the readout text; hit-tested by `fade_handles.rs`, wired by `lane_gestures.rs`. |
 | `ui/tracks/fade_handles.rs` | A sample clip's fade triangles, tension circles and gain semicircle in the lane: geometry, hit-testing and gesture-to-data functions, wired by `lane_gestures.rs`, painted by `draw_lane`; handles only where seen; a border side has none, its curve is the handle. |
@@ -339,7 +339,7 @@ Paths are relative to `src/`.
 | `ui/tracks/row_drop_target_tests.rs` | Test-only: which row a dragged plugin or clip lights as its drop target. |
 | `ui/tracks/ruler_tests.rs` | Test-only: the Tracks ruler's loop-range gestures through the real pane, one undo step each. |
 | `ui/tracks/timeline_span_tests.rs` | Test-only: the Tracks pane's scroll span past the song. |
-| `ui/tracks/track_color_coding_tests.rs` | Test-only: which instrument tracks get their own colour. |
+| `ui/tracks/track_color_coding_tests.rs` | Test-only: every track kind but a Reference gets a name colour. |
 | `ui/tracks/tracks_drop_zone_tests.rs` | Test-only: the header/lane drop zones and the empty-area drop. |
 | `ui/effects_ui/generic_panel.rs` | The Generic tab: `PluginRow`, the value box, `generic_control_row`/`generic_control_list`, the CLAP parameter and global menus, `draw_generic_panel`, the keep-on-one-core row. |
 | `ui/effects_ui/control_layout.rs` | What the panels derive from a whole control list, memoized per list until `effects::control_info_generation` moves (a rescan, a swap, a new slot): the promoted control, the module grouping (`control_layout`) and the knob formats (`effect_knob_formats`). |

@@ -47,7 +47,6 @@ fn library() -> Vec<SampleLibraryClip> {
         natural_length_secs: 60.0,
         tempo_bpm: None,
         overview: None,
-        color_override: None,
         original_frames: None,
     }]
 }

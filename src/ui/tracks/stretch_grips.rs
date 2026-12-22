@@ -280,7 +280,6 @@ mod tests {
             natural_length_secs: secs,
             tempo_bpm: Some(100.0),
             overview: None,
-            color_override: None,
             original_frames: None,
         }
     }

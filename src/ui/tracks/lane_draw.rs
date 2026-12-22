@@ -544,9 +544,7 @@ fn draw_sample_pass(
             continue;
         }
         let name = lib_clip.map(|c| c.name.as_str()).unwrap_or("?");
-        let border = lib_clip
-            .map(|c| c.color())
-            .unwrap_or_else(|| name_color::color_for_name(name));
+        let border = track_bg_color;
         let resolved_index = resolved_clips.iter().position(|r| r.id == inst.id);
         let lone = silent.iter().position(|r| r.id == inst.id);
         let resolved = resolved_index

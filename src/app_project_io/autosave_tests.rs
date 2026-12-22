@@ -106,7 +106,6 @@ fn a_model_write_asks_no_plugin_for_state_and_copies_no_file() {
             natural_length_secs: 0.01,
             tempo_bpm: None,
             overview: None,
-            color_override: None,
             original_frames: None,
         });
         app.begin_playing();

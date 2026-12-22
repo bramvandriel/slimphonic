@@ -497,8 +497,6 @@ pub(crate) fn audio_input_checked(
 pub struct SampleLibraryData {
     pub id: u64,
     pub name: String,
-    /// As `Lane::color`.
-    pub color: Option<String>,
     /// Relative path (e.g. "samples/kick.wav") into the project folder,
     /// same convention as a Sampler instrument's own `sample_path`.
     pub path: String,
@@ -2190,16 +2188,6 @@ mod tests {
     use super::*;
 
     use test_tmp::TestDir;
-
-    /// No "color" key means the colour comes from the name.
-    #[test]
-    fn an_absent_colour_reads_as_no_pick() {
-        let data: SampleLibraryData = serde_json::from_str(
-            r#"{"id": 1, "name": "Kick", "path": "samples/kick.wav", "natural_length_secs": 1.0}"#,
-        )
-        .unwrap();
-        assert_eq!(data.color, None);
-    }
 
     fn copy(dir: &Path, source: &Path) -> PathBuf {
         copy_into_samples(dir, source, crate::platform::fs::Durability::Synced).unwrap()

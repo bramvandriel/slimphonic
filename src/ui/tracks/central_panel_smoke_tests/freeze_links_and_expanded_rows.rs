@@ -252,7 +252,7 @@ fn a_waveform_fills_its_untrimmed_clip_at_any_tempo() {
         buckets_per_second: 100.0,
         buckets: vec![[-1.0, 1.0, -1.0, 1.0]; 200],
     });
-    let border = crate::app_clips::ClipColor::color(&app.sample_library[0]);
+    let border = crate::ui::tracks::track_color(&app.tracks[track]);
     let wave = crate::name_color::lighten_toward_white(border, 0.55);
     let ctx = crate::fonts::context();
     for (tempo, beats) in [(120.0, 4.0), (60.0, 2.0)] {
@@ -312,7 +312,7 @@ fn a_waveform_stops_where_a_cropped_longer_clip_stops_playing() {
     app.tempo_bpm = 120.0;
     app.tracks[track].sample_instances[0].placement.length =
         crate::clip_placement::PlacementLength::Pinned(8.0);
-    let border = crate::app_clips::ClipColor::color(&app.sample_library[0]);
+    let border = crate::ui::tracks::track_color(&app.tracks[track]);
     let wave = crate::name_color::lighten_toward_white(border, 0.55);
     let ctx = crate::fonts::context();
     let (left, right, _) = placement_spans(&mut app, &ctx)[0];
