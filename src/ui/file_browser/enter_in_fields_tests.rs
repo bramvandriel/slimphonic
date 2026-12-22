@@ -284,14 +284,14 @@ fn enter_in_the_instruments_filter_box_never_adds_the_stale_selection() {
         rig.app.left_tab = LeftTab::Instruments;
         rig.frame(Vec::new());
         rig.click_filter_box();
-        rig.app.browser_selection.instrument = Some(NavItem::Item(synth));
+        rig.app.browser_selection.instrument.selected = Some(NavItem::Item(synth));
         let before = rig.app.tracks.len();
         rig.frame(key(egui::Key::Enter));
         rig.frame(Vec::new());
         assert_eq!(rig.app.tracks.len(), before);
         rig.type_text("x");
         assert!(
-            rig.app.browser_selection.instrument.is_none(),
+            rig.app.browser_selection.instrument.selected.is_none(),
             "typing clears"
         );
     });
@@ -344,7 +344,7 @@ fn enter_in_the_manage_plugins_filter_adds_no_instrument_selected_in_the_browser
         // The field may be reached without a click outside the Browser: only the field rule
         // keeps the Enter.
         rig.app.browser_active = true;
-        rig.app.browser_selection.instrument = Some(NavItem::Item(synth));
+        rig.app.browser_selection.instrument.selected = Some(NavItem::Item(synth));
         let before = rig.app.tracks.len();
         rig.frame_with(key(egui::Key::Enter), manager);
         assert_eq!(rig.app.tracks.len(), before);
@@ -449,7 +449,7 @@ fn enter_on_an_instrument_row_is_one_undo_step() {
         }
         rig.app.left_tab = LeftTab::Instruments;
         rig.click("Triadic Synth");
-        assert!(rig.app.browser_selection.instrument.is_some());
+        assert!(rig.app.browser_selection.instrument.selected.is_some());
         let (tracks, steps) = (rig.app.tracks.len(), rig.app.undo.undo_stack.len());
         rig.frame(key(egui::Key::Enter));
         assert_eq!(rig.app.tracks.len(), tracks + 1);

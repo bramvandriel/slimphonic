@@ -458,8 +458,8 @@ impl SlimphonicApp {
         let selection = &mut self.browser_selection;
         match tab {
             LeftTab::Samples => selection.sample = None,
-            LeftTab::Instruments => selection.instrument = None,
-            LeftTab::Effects => selection.effect = None,
+            LeftTab::Instruments => selection.instrument.selected = None,
+            LeftTab::Effects => selection.effect.selected = None,
             LeftTab::Clips => {
                 selection.midi_clip = None;
                 selection.automation_clip = None;

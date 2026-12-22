@@ -1,4 +1,4 @@
-//! Test-only: the Browser's list navigation, ranking and file stepping helpers.
+//! Test-only: the Browser's list navigation, ranking helpers.
 
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::write_test_wav;
@@ -284,40 +284,6 @@ fn in_the_filter_box_the_arrows_step_but_enter_waits_for_a_row_chosen_there() {
 
     let keys = BrowserKeys::for_frame(true, Some(filter_box), filter_box, true);
     assert_eq!(enter_and_down(keys).0, (true, true));
-}
-
-fn files() -> Vec<PathBuf> {
-    ["a", "b", "c"].iter().map(PathBuf::from).collect()
-}
-
-#[test]
-fn steps_down_and_up_and_stops_at_the_ends() {
-    let f = files();
-    let at = |p: &str| Some(PathBuf::from(p));
-    assert_eq!(step_file_selection(&f, Some(Path::new("a")), true), at("b"));
-    assert_eq!(
-        step_file_selection(&f, Some(Path::new("b")), false),
-        at("a")
-    );
-    assert_eq!(step_file_selection(&f, Some(Path::new("c")), true), at("c"));
-    assert_eq!(
-        step_file_selection(&f, Some(Path::new("a")), false),
-        at("a")
-    );
-}
-
-#[test]
-fn with_nothing_listed_selected_starts_at_the_near_end() {
-    let f = files();
-    assert_eq!(
-        step_file_selection(&f, None, true),
-        Some(PathBuf::from("a"))
-    );
-    assert_eq!(
-        step_file_selection(&f, Some(Path::new("elsewhere")), false),
-        Some(PathBuf::from("c"))
-    );
-    assert_eq!(step_file_selection(&[], None, true), None);
 }
 
 /// Every text the Browser draws this frame, with where.

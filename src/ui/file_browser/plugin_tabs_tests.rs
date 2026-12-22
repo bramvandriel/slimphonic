@@ -645,8 +645,8 @@ fn an_unloadable_file_is_listed_greyed_under_hidden_in_both_tabs() {
             // (The "Hidden" header clicked above is selected; its rows are what must not be.)
             assert!(
                 [
-                    &app.browser_selection.instrument,
-                    &app.browser_selection.effect
+                    &app.browser_selection.instrument.selected,
+                    &app.browser_selection.effect.selected
                 ]
                 .iter()
                 .all(|s| matches!(s, None | Some(NavItem::Group(_)))),
@@ -2031,10 +2031,10 @@ mod plugin_tab {
         frame(&mut app, &ctx, Vec::new()); // the pointer makes the Browser active
         assert!(app.browser_active);
         let before = app.tracks.len();
-        app.browser_selection.instrument = Some(NavItem::Item(synth));
+        app.browser_selection.instrument.selected = Some(NavItem::Item(synth));
         frame(&mut app, &ctx, vec![enter()]);
         assert_eq!(app.tracks.len(), before + 1);
-        assert!(app.browser_selection.instrument.is_none());
+        assert!(app.browser_selection.instrument.selected.is_none());
     }
 
     #[test]
@@ -2061,12 +2061,18 @@ mod plugin_tab {
             press(&mut app, egui::Key::ArrowDown),
             "the Native rows are listed"
         );
-        let group = matches!(app.browser_selection.instrument, Some(NavItem::Group(_)));
+        let group = matches!(
+            app.browser_selection.instrument.selected,
+            Some(NavItem::Group(_))
+        );
         assert!(group, "the first row is a header");
         for (arrow, listed) in [(egui::Key::ArrowLeft, false), (egui::Key::ArrowRight, true)] {
             assert_eq!(press(&mut app, arrow), listed, "{arrow:?}");
             assert!(
-                matches!(app.browser_selection.instrument, Some(NavItem::Group(_))),
+                matches!(
+                    app.browser_selection.instrument.selected,
+                    Some(NavItem::Group(_))
+                ),
                 "the cursor stays on the header"
             );
         }
@@ -2086,7 +2092,7 @@ mod plugin_tab {
             modifiers: egui::Modifiers::NONE,
         };
         frame(&mut app, &ctx, vec![down]);
-        match &app.browser_selection.effect {
+        match &app.browser_selection.effect.selected {
             Some(NavItem::Item(p)) => assert_ne!(
                 app.web_catalog.prefs.kind_of(p),
                 crate::HostedKind::Instrument,
@@ -2097,7 +2103,7 @@ mod plugin_tab {
             None => panic!("ArrowDown selects the first row"),
         }
         assert!(
-            app.browser_selection.instrument.is_none(),
+            app.browser_selection.instrument.selected.is_none(),
             "the Instruments tab is untouched"
         );
     }

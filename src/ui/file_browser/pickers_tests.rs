@@ -154,6 +154,38 @@ fn a_saved_preset_appears_in_the_open_dialog() {
 }
 
 #[test]
+fn the_arrows_walk_the_folder_list_and_enter_opens_or_confirms() {
+    let root = test_tmp::TestDir::new("folder_list_keys");
+    let project = root.join("a_project");
+    let plain = root.join("b_plain");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(project.join("song.json"), "{}").unwrap();
+    let ctx = crate::fonts::context();
+    let frame = |key: Option<egui::Key>| {
+        let input = egui::RawInput {
+            events: key
+                .map(crate::ui::panel_probe::key_press)
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let mut pick = FolderPick::None;
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let pickable = |d: &Path| d.join("song.json").is_file();
+            pick = draw_folder_list(ui, root.path(), "keys", |_, name| name, pickable, None);
+        });
+        pick
+    };
+    frame(None);
+    let key = egui::Key::ArrowDown;
+    assert!(matches!(frame(Some(key)), FolderPick::Select(d) if d == project));
+    assert!(matches!(frame(Some(egui::Key::Enter)), FolderPick::Confirmed(d) if d == project));
+    assert!(matches!(frame(Some(key)), FolderPick::None));
+    assert!(matches!(frame(Some(egui::Key::Enter)), FolderPick::BrowseInto(d) if d == plain));
+}
+
+#[test]
 fn an_edit_outside_the_app_shows_at_the_next_sweep() {
     let folder = PresetFolder::new("outside", 3);
     let ctx = crate::fonts::context();

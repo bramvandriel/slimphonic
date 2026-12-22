@@ -624,7 +624,7 @@ fn category_header_id<'a>(tab_salt: &'a str, section: &'a str, group: &'a str) -
 
 /// Forgets the row `draw_plugin_type_menu` under `id` had reached, for a menu opening afresh.
 pub(in crate::ui) fn forget_type_menu_selection(ctx: &egui::Context, id: egui::Id) {
-    ctx.data_mut(|d| d.remove::<Option<NavItem<AnyPluginInfo>>>(id.with("selected")));
+    ctx.data_mut(|d| d.remove::<TreeNav<NavItem<AnyPluginInfo>>>(id.with("nav")));
 }
 
 /// The effects pane's Add menu: `plugins` as the Effects tab's type tree (`effect_type_groups`:
@@ -642,13 +642,14 @@ pub(in crate::ui) fn draw_plugin_type_menu(
     max_height: f32,
 ) -> Option<AnyPluginInfo> {
     let searching = search_active(filter);
-    let selected_id = id.with("selected");
-    let selected = ui
-        .data(|d| d.get_temp::<Option<NavItem<AnyPluginInfo>>>(selected_id))
-        .flatten();
+    let nav_id = id.with("nav");
+    let mut nav = ui
+        .data(|d| d.get_temp::<TreeNav<NavItem<AnyPluginInfo>>>(nav_id))
+        .unwrap_or_default();
+    nav.begin();
     let (mut activate, mut dragging, mut web_intents) = (None, None, Vec::new());
     let mut cx = PluginListCtx {
-        nav: TreeNav::new(selected, true),
+        nav,
         dragging: &mut dragging,
         depth: 0,
         activate: &mut activate,
@@ -693,9 +694,10 @@ pub(in crate::ui) fn draw_plugin_type_menu(
         sideways: filter.is_empty(),
     };
     let out = nav.finish(ui.ctx(), Some(keys));
-    ui.data_mut(|d| d.insert_temp(selected_id, nav.selected.clone()));
-    activate.or_else(|| match nav.selected {
-        Some(NavItem::Item(p)) if out.enter => Some(p),
+    let picked = match &nav.selected {
+        Some(NavItem::Item(p)) if out.enter => Some(p.clone()),
         _ => None,
-    })
+    };
+    ui.data_mut(|d| d.insert_temp(nav_id, nav));
+    activate.or(picked)
 }

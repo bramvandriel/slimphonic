@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use eframe::egui;
 
 use super::bus_window::{audio_pick, port_rows_grouped_by_device, PortRow};
+use super::file_browser::{selectable_row, NavItem, TreeNav};
 use super::widgets::popup_title;
 use crate::app_bus_hardware::{PortGroup, PortPick};
 use crate::app_inputs::TrackInputOffers;
@@ -122,7 +123,7 @@ impl LevelInputs<'_> {
 }
 
 /// What a pick in the source tree asks for.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SourceAction {
     Connect {
         source: InputSource,
@@ -205,17 +206,15 @@ pub(crate) fn draw_source_tree(
     height: f32,
 ) -> Option<SourceAction> {
     let mut action = None;
+    let nav_id = egui::Id::new(("source_tree_nav", scope));
+    let mut nav: Nav = ui.data(|d| d.get_temp(nav_id)).unwrap_or_default();
+    nav.begin();
     egui::ScrollArea::vertical()
         .id_salt(("source_tree", scope.owner))
         .max_height(height)
         .min_scrolled_height(height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let folder = |name: &str, open: bool| {
-                egui::CollapsingHeader::new(name)
-                    .id_salt((name, scope))
-                    .default_open(open)
-            };
             match contents {
                 TreeContents::Inputs {
                     sources,
@@ -225,9 +224,17 @@ pub(crate) fn draw_source_tree(
                     categories,
                 } => {
                     if categories.tracks {
-                        folder("Connected tracks", true).show(ui, |ui| {
-                            action = draw_track_rows(ui, scope, *current, offers).or(action.take());
-                        });
+                        nav.fold(
+                            ui,
+                            0,
+                            ("Connected tracks", scope),
+                            "Connected tracks",
+                            true,
+                            |nav, ui| {
+                                action = draw_track_rows(ui, nav, scope, *current, offers)
+                                    .or(action.take());
+                            },
+                        );
                     }
                     // An empty category keeps its header and says so. An Application kind (not
                     // built, `plans/20260919.AudioInput.md`) never leaks into either list.
@@ -238,30 +245,35 @@ pub(crate) fn draw_source_tree(
                             .collect::<Vec<&InputSource>>()
                     };
                     if categories.interfaces {
-                        folder("Audio interfaces", true).show(ui, |ui| {
+                        let title = "Audio interfaces";
+                        nav.fold(ui, 0, (title, scope), title, true, |nav, ui| {
                             let interfaces = of_kind(InputSourceKind::Interface);
                             if interfaces.is_empty() {
                                 ui.weak("No input devices found (connecting…)");
                             }
                             let groups = device_groups(interfaces);
                             for (group, label) in groups.iter().zip(unique_labels(&groups)) {
-                                action = draw_device(ui, group, label, scope, *current, bound)
-                                    .or(action.take());
+                                action =
+                                    draw_device(ui, nav, 1, group, label, scope, *current, bound)
+                                        .or(action.take());
                             }
                         });
                     }
                     if categories.hidden {
-                        folder("Hidden", false).show(ui, |ui| {
-                            folder(INTERNAL_AUDIO_LABEL, false).show(ui, |ui| {
+                        nav.fold(ui, 0, ("Hidden", scope), "Hidden", false, |nav, ui| {
+                            let title = INTERNAL_AUDIO_LABEL;
+                            nav.fold(ui, 1, (title, scope), title, false, |nav, ui| {
                                 let monitors = of_kind(InputSourceKind::DesktopMonitor);
                                 if monitors.is_empty() {
                                     ui.weak("None");
                                 }
                                 for source in monitors {
                                     let label = source_row_label(source);
-                                    action =
-                                        draw_device(ui, &[source], label, scope, *current, bound)
-                                            .or(action.take());
+                                    let group = [source];
+                                    action = draw_device(
+                                        ui, nav, 2, &group, label, scope, *current, bound,
+                                    )
+                                    .or(action.take());
                                 }
                             });
                         });
@@ -276,18 +288,27 @@ pub(crate) fn draw_source_tree(
                         ui.weak("No ports found");
                     }
                     for group in *groups {
-                        action =
-                            draw_output_rows(ui, group, scope, *current, *stereo).or(action.take());
+                        action = draw_output_rows(ui, &mut nav, group, scope, *current, *stereo)
+                            .or(action.take());
                     }
                 }
             }
         });
+    let out = nav.finish(ui.ctx(), None);
+    if let (true, Some(NavItem::Item(pick))) = (out.enter, &nav.selected) {
+        action = Some(pick.clone());
+    }
+    ui.data_mut(|d| d.insert_temp(nav_id, nav));
     action
 }
+
+/// The tree's navigator: a folder is an egui header, a pick is the action Enter asks for.
+type Nav = TreeNav<NavItem<SourceAction>>;
 
 /// One playback device as a folder over its mono ports or stereo pairs.
 fn draw_output_rows(
     ui: &mut egui::Ui,
+    nav: &mut Nav,
     group: &PortGroup,
     scope: TreeScope,
     current: Option<&PortPick>,
@@ -311,6 +332,8 @@ fn draw_output_rows(
     let id = ("output_device", &group.device, scope);
     draw_pick_folder(
         ui,
+        nav,
+        0,
         scope,
         id,
         truncate_label(&group.label, SOURCE_LABEL_MAX_CHARS),
@@ -331,21 +354,23 @@ struct Pick {
 /// A source (a connected track or an interface) as a folder over its picks: the one row look
 /// both kinds share. Closed on a new opening unless it holds the lit pick, which is then
 /// scrolled into view once per opening.
+#[allow(clippy::too_many_arguments)]
 fn draw_pick_folder(
     ui: &mut egui::Ui,
+    nav: &mut Nav,
+    depth: usize,
     scope: TreeScope,
-    id: impl std::hash::Hash,
+    id: impl std::hash::Hash + Copy,
     header: String,
     hover: Option<String>,
     picks: Vec<Pick>,
 ) -> Option<SourceAction> {
     let mut action = None;
     let holds_lit = picks.iter().any(|p| p.lit);
-    let folder = egui::CollapsingHeader::new(header)
-        .id_salt(id)
-        .default_open(holds_lit)
-        .show(ui, |ui| {
-            for pick in picks {
+    let active = nav.active;
+    let folder = nav.fold(ui, depth, id, header, holds_lit, |nav, ui| {
+        for pick in picks {
+            let mut add = |ui: &mut egui::Ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
                     let response = ui.add_enabled(
@@ -356,16 +381,28 @@ fn draw_pick_folder(
                         scroll_to_lit_once(ui, scope, &response);
                     }
                     if response.clicked() {
-                        action = Some(pick.action);
+                        action = Some(pick.action.clone());
                     }
                     if let Some(other) = &pick.taken_by {
                         ui.weak(format!("(used by {other})"));
                     }
+                    response
+                })
+                .inner
+            };
+            // A row another track holds cannot be picked, so the keys skip it.
+            if pick.taken_by.is_some() {
+                add(ui);
+            } else {
+                let key = NavItem::Item(pick.action.clone());
+                nav.row(key, depth + 1, None, |sel| {
+                    selectable_row(ui, sel, active, &mut add)
                 });
             }
-        });
+        }
+    });
     if let Some(text) = hover {
-        folder.header_response.on_hover_text(text);
+        folder.on_hover_text(text);
     }
     action
 }
@@ -385,6 +422,7 @@ fn scroll_to_lit_once(ui: &egui::Ui, scope: TreeScope, row: &egui::Response) {
 /// Stereo picks. A new one comes from pulling a rope in the Mixer.
 fn draw_track_rows(
     ui: &mut egui::Ui,
+    nav: &mut Nav,
     scope: TreeScope,
     current: Option<&AudioInputBinding>,
     offers: &TrackInputOffers,
@@ -412,7 +450,7 @@ fn draw_track_rows(
         .collect();
         let header = truncate_label(name, SOURCE_LABEL_MAX_CHARS);
         let id = ("connected_track", id, scope);
-        if let Some(a) = draw_pick_folder(ui, scope, id, header, None, picks) {
+        if let Some(a) = draw_pick_folder(ui, nav, 1, scope, id, header, None, picks) {
             action = Some(a);
         }
     }
@@ -570,8 +608,11 @@ fn binds(
 }
 
 /// One device (an interface's card or a monitor) as a folder over its picks.
+#[allow(clippy::too_many_arguments)]
 fn draw_device(
     ui: &mut egui::Ui,
+    nav: &mut Nav,
+    depth: usize,
     group: &[&InputSource],
     label: String,
     scope: TreeScope,
@@ -604,6 +645,8 @@ fn draw_device(
     };
     draw_pick_folder(
         ui,
+        nav,
+        depth,
         scope,
         ("source_device", first, scope),
         label,
@@ -1073,7 +1116,8 @@ mod tests {
         let mut rect = egui::Rect::NOTHING;
         let output = crate::headless_frame::run_frame(ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                let scope = ui.scope(|ui| draw_track_rows(ui, SCOPE, None, offers));
+                let scope =
+                    ui.scope(|ui| draw_track_rows(ui, &mut Nav::default(), SCOPE, None, offers));
                 rect = scope.response.rect;
                 action = scope.inner;
             });
@@ -1129,6 +1173,56 @@ mod tests {
 
     fn no_offers() -> TrackInputOffers {
         TrackInputOffers::default()
+    }
+
+    #[test]
+    fn the_arrows_fold_and_walk_the_source_tree_and_enter_picks() {
+        let ctx = crate::fonts::context();
+        let offers = TrackInputOffers {
+            roped: vec![(7, "Drums".to_string())],
+            ..Default::default()
+        };
+        let contents = TreeContents::Inputs {
+            sources: &[],
+            bound: &HashMap::new(),
+            offers: &offers,
+            current: None,
+            categories: InputCategories {
+                tracks: true,
+                interfaces: false,
+                hidden: false,
+            },
+        };
+        use egui::Key;
+        let mut picked = None;
+        // Connected tracks, the Drums folder (Right opens it and stays), its Mono pick.
+        for key in [
+            Key::ArrowDown,
+            Key::ArrowDown,
+            Key::ArrowRight,
+            Key::ArrowDown,
+            Key::Enter,
+        ] {
+            // The key's frame, then a quiet one that draws what the key opened.
+            for events in [vec![crate::ui::panel_probe::key_press(key)], Vec::new()] {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                crate::headless_frame::run_frame(&ctx, input, |ui| {
+                    picked = picked
+                        .take()
+                        .or(draw_source_tree(ui, SCOPE, &contents, 300.0));
+                });
+            }
+        }
+        assert_eq!(
+            picked,
+            Some(SourceAction::ConnectTrack {
+                source_track_id: 7,
+                channels: InputChannels::Mono(0)
+            })
+        );
     }
 
     #[test]

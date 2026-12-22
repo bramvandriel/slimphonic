@@ -15,8 +15,9 @@ pub(crate) enum NavItem<T> {
     Group(egui::Id),
 }
 
-/// The Instruments or Effects tab's selection: one plugin row or one "From web" row, never two.
-pub(crate) type PluginTabSelection = Option<NavItem<AnyPluginInfo>>;
+/// The Instruments or Effects tab's navigator, kept across frames (so a key-moved row scrolls
+/// into view): its selection is one plugin row or one "From web" row, never two.
+pub(crate) type PluginTabSelection = TreeNav<NavItem<AnyPluginInfo>>;
 
 /// What each Browser tab has selected; a click or Up/Down moves it,
 /// double-click or Enter acts.
@@ -213,7 +214,7 @@ pub(super) fn set_group_open(ctx: &egui::Context, id: egui::Id, open: bool) {
 /// (registered as they are drawn) and the scroll request the keys left for the next frame.
 /// Per frame: `begin`, every row through `row` or `fold`, then `finish`.
 #[derive(Clone)]
-pub(in crate::ui) struct TreeNav<K> {
+pub(crate) struct TreeNav<K> {
     pub(in crate::ui) selected: Option<K>,
     /// Whether the view has the keyboard: the selected row's fill (`selected_row_fill`).
     pub(in crate::ui) active: bool,
@@ -333,7 +334,7 @@ impl<T: PartialEq + Clone> TreeNav<NavItem<T>> {
         title: impl Into<egui::WidgetText>,
         default_open: bool,
         body: impl FnOnce(&mut Self, &mut egui::Ui),
-    ) {
+    ) -> egui::Response {
         let id = header_fold_id(ui, salt);
         let state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
@@ -351,6 +352,7 @@ impl<T: PartialEq + Clone> TreeNav<NavItem<T>> {
                 .header_response
         });
         self.leave_row(key, selected, &header);
+        header
     }
 }
 
@@ -441,21 +443,4 @@ pub(super) fn rank_matches<'a, T>(
     prefix.sort_by(|a, b| crate::natural_order::natural_cmp(name_of(a), name_of(b)));
     contains.sort_by(|a, b| crate::natural_order::natural_cmp(name_of(a), name_of(b)));
     prefix.into_iter().chain(contains).collect()
-}
-
-/// The file one step down (or up) from `selected` in `files`, stopping at
-/// either end; the first (or last) when nothing listed is selected.
-pub(super) fn step_file_selection(
-    files: &[PathBuf],
-    selected: Option<&Path>,
-    down: bool,
-) -> Option<PathBuf> {
-    let last = files.len().checked_sub(1)?;
-    let index = match selected.and_then(|s| files.iter().position(|f| f == s)) {
-        Some(i) if down => (i + 1).min(last),
-        Some(i) => i.saturating_sub(1),
-        None if down => 0,
-        None => last,
-    };
-    Some(files[index].clone())
 }

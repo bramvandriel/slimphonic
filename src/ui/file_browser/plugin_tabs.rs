@@ -16,12 +16,13 @@ impl SlimphonicApp {
         instruments: bool,
         keys: BrowserKeys,
     ) -> Option<AnyPluginInfo> {
-        let selection = std::mem::take(if instruments {
+        let mut nav = std::mem::take(if instruments {
             &mut self.browser_selection.instrument
         } else {
             &mut self.browser_selection.effect
         });
-        let nav = TreeNav::new(selection, self.browser_active);
+        nav.active = self.browser_active;
+        nav.begin();
         let mut activate: Option<AnyPluginInfo> = None;
 
         // "Native": every bundled "Slim <Name>" plugin ahead of the
@@ -169,7 +170,7 @@ impl SlimphonicApp {
             &mut self.browser_selection.instrument
         } else {
             &mut self.browser_selection.effect
-        }) = nav.selected;
+        }) = nav;
         activate
     }
 

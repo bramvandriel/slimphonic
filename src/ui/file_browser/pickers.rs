@@ -161,18 +161,15 @@ pub(crate) fn draw_file_picker(
     crate::natural_order::sort_paths(&mut dirs);
     crate::natural_order::sort_paths(&mut files);
 
-    let mut keyboard_moved = false;
-    if pick_on_double_click && !files.is_empty() && ui.memory(|m| m.focused().is_none()) {
-        let (down, up) = ui.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-            )
-        });
-        if down != up {
-            *selected = step_file_selection(&files, selected.as_deref(), down);
-            keyboard_moved = true;
-        }
+    let nav_id = egui::Id::new(("file_picker_nav", &id_salt));
+    let mut nav: TreeNav<PathBuf> = ui.data(|d| d.get_temp(nav_id)).unwrap_or_default();
+    nav.begin();
+    // A file the caller selected (a preset it preloaded) is where the arrows start.
+    if pick_on_double_click
+        && selected.is_some()
+        && !nav.selected.as_ref().is_some_and(|s| dirs.contains(s))
+    {
+        nav.selected = selected.clone();
     }
 
     let mut picked = None;
@@ -180,14 +177,19 @@ pub(crate) fn draw_file_picker(
         .auto_shrink([false, false])
         .id_salt(id_salt)
         .show(ui, |ui| {
+            let active = nav.active;
             for dir in &dirs {
                 let name = dir
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_string();
-                if icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click()).clicked()
-                {
+                let row = nav.row(dir.clone(), 0, None, |sel| {
+                    selectable_row(ui, sel, active, |ui| {
+                        icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click())
+                    })
+                });
+                if row.clicked() {
                     *current_dir = dir.clone();
                 }
             }
@@ -201,14 +203,11 @@ pub(crate) fn draw_file_picker(
                     file.file_name()
                 };
                 let name = shown.unwrap_or_default().to_string_lossy().to_string();
-                let is_selected =
-                    pick_on_double_click && selected.as_deref() == Some(file.as_path());
-                let response = selectable_row(ui, is_selected, true, |ui| {
-                    icon_label(ui, file_icon, &name, egui::Sense::click())
+                let response = nav.row(file.clone(), 0, None, |sel| {
+                    selectable_row(ui, sel, active, |ui| {
+                        icon_label(ui, file_icon, &name, egui::Sense::click())
+                    })
                 });
-                if is_selected && keyboard_moved {
-                    response.scroll_to_me(None);
-                }
                 if pick_on_double_click {
                     match list_click(ui, egui::Id::new(("file_picker", file)), &response) {
                         ListClick::Double => picked = Some(file.clone()),
@@ -220,6 +219,21 @@ pub(crate) fn draw_file_picker(
                 }
             }
         });
+    // A text field keeps its own arrows and Enter.
+    let free = ui.memory(|m| m.focused().is_none());
+    let keys = BrowserKeys {
+        arrows: free,
+        enter: free,
+        sideways: false,
+    };
+    let out = nav.finish(ui.ctx(), Some(keys));
+    match nav.selected.clone() {
+        Some(path) if out.enter && dirs.contains(&path) => *current_dir = path,
+        Some(path) if out.enter => picked = Some(path),
+        Some(path) if out.moved && pick_on_double_click => *selected = Some(path),
+        _ => {}
+    }
+    ui.data_mut(|d| d.insert_temp(nav_id, nav));
     picked
 }
 
@@ -373,6 +387,16 @@ pub(crate) fn draw_folder_list(
         }
     });
     ui.separator();
+    let nav_id = egui::Id::new(("folder_list_nav", &scroll_id));
+    let mut nav: TreeNav<PathBuf> = ui.data(|d| d.get_temp(nav_id)).unwrap_or_default();
+    nav.begin();
+    // The caller's pick is where the arrows start, unless they sit on a folder that only browses.
+    if let Some(picked) = selected {
+        if nav.selected.as_deref().is_none_or(&pickable) {
+            nav.selected = Some(picked.to_path_buf());
+        }
+    }
+    let active = nav.active;
     egui::ScrollArea::vertical()
         .id_salt(&scroll_id)
         .max_height(220.0)
@@ -391,23 +415,32 @@ pub(crate) fn draw_folder_list(
                     .to_string_lossy()
                     .to_string();
                 let label = entry_label(&d, name);
-                let folder_row = |ui: &mut egui::Ui, is_selected: bool| {
-                    selectable_row(ui, is_selected, true, |ui| {
+                let row = nav.row(d.clone(), 0, None, |sel| {
+                    selectable_row(ui, sel, active, |ui| {
                         icon_label(ui, icons::PaintedIcon::Folder, &label, egui::Sense::click())
                     })
-                };
+                });
                 if pickable(&d) {
-                    let row = folder_row(ui, selected == Some(d.as_path()));
                     match list_click(ui, egui::Id::new(("folder_browser", &d)), &row) {
                         ListClick::Double => result = FolderPick::Confirmed(d),
                         ListClick::Single => result = FolderPick::Select(d),
                         ListClick::None => {}
                     }
-                } else if folder_row(ui, false).clicked() {
+                } else if row.clicked() {
                     result = FolderPick::BrowseInto(d);
                 }
             }
         });
+    let out = nav.finish(ui.ctx(), None);
+    if let Some(d) = nav.selected.clone() {
+        match (out.enter, out.moved && pickable(&d)) {
+            (true, _) if pickable(&d) => result = FolderPick::Confirmed(d),
+            (true, _) => result = FolderPick::BrowseInto(d),
+            (_, true) => result = FolderPick::Select(d),
+            _ => {}
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(nav_id, nav));
     if let Some(mut state) = ui.data(|d| d.get_temp::<NewFolderState>(modal_id)) {
         match draw_new_folder_modal(ui.ctx(), modal_id, dir, &mut state) {
             None => ui.data_mut(|d| {
