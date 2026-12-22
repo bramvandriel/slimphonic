@@ -94,12 +94,19 @@ impl Rig {
         self.click_at(at);
     }
 
-    /// Clicks the Save button, the last "Save" drawn.
-    fn save(&mut self) {
+    /// Clicks the last `label` drawn exactly (the top one of two stacked dialogs' buttons).
+    fn click_last(&mut self, label: &str) {
         let drawn = self.frame(Vec::new());
-        let button = drawn.iter().rfind(|(text, _)| text == "Save");
-        let at = button.expect("a Save button").1.center();
+        let button = drawn.iter().rfind(|(text, _)| text == label);
+        let at = button
+            .unwrap_or_else(|| panic!("a {label} button"))
+            .1
+            .center();
         self.click_at(at);
+    }
+
+    fn save(&mut self) {
+        self.click_last("Save");
     }
 
     fn saved_as(&self, folder: &str) -> bool {
@@ -117,14 +124,18 @@ fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     }
 }
 
-fn enter() -> Vec<egui::Event> {
+fn key(key: egui::Key) -> Vec<egui::Event> {
     vec![egui::Event::Key {
-        key: egui::Key::Enter,
-        physical_key: Some(egui::Key::Enter),
+        key,
+        physical_key: Some(key),
         pressed: true,
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     }]
+}
+
+fn enter() -> Vec<egui::Event> {
+    key(egui::Key::Enter)
 }
 
 #[test]
@@ -173,11 +184,9 @@ fn the_song_keeps_the_typed_name_while_the_folder_name_is_made_safe() {
 }
 
 #[test]
-fn save_as_inside_a_song_is_refused_and_its_new_folder_row_says_where() {
+fn save_as_inside_a_song_is_refused() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("Song");
-        let texts = rig.frame(Vec::new());
-        assert!(texts.iter().any(|(t, _)| t == "New folder in this place:"));
         let outer = rig.place.join("Outer.slimphonic");
         let inner = outer.join("deeper");
         std::fs::create_dir_all(&inner).unwrap();
@@ -281,11 +290,13 @@ fn enter_in_the_name_field_saves() {
     });
 }
 
-/// Bram's order, 2026-12-19, and the list keeping one height however full the place is.
+/// Bram's order, 2026-12-22 (the name, the folder browser, the options, the buttons), and the
+/// list keeping one height however full the place is.
 #[test]
-fn the_save_as_dialog_reads_folder_format_samples_name_buttons() {
+fn the_save_as_dialog_reads_name_folder_format_samples_buttons() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("Song");
+        let place = rig.place.display().to_string();
         let top_of = |drawn: &Texts, label: &str| {
             let found = drawn.iter().find(|(text, _)| text == label);
             found
@@ -295,23 +306,14 @@ fn the_save_as_dialog_reads_folder_format_samples_name_buttons() {
                 .y
         };
         let empty = rig.frame(Vec::new());
-        let rows = [
-            "Folder",
-            "New folder in this place:",
-            "Save as:",
-            "Samples:",
-            "Song name:",
-            "Save",
-        ];
+        let rows = ["Song name:", place.as_str(), "Save as:", "Samples:", "Save"];
         let left_of = |label: &str| empty.iter().rfind(|(t, _)| t == label).unwrap().1.min.x;
         assert!(left_of("Package") < left_of("Folder"));
         let tops = rows.map(|label| top_of(&empty, label));
         assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
-        let crowded = rig.place.join("crowded");
         for n in 0..40 {
-            std::fs::create_dir_all(crowded.join(format!("Album {n}"))).unwrap();
+            std::fs::create_dir_all(rig.place.join(format!("Album {n}"))).unwrap();
         }
-        rig.picker().current_dir = crowded;
         rig.frame(Vec::new());
         let full = rig.frame(Vec::new());
         assert!(full.iter().any(|(text, _)| text.contains("Album 0")));
@@ -450,5 +452,75 @@ fn save_and_quit_on_a_never_saved_song_quits_after_the_picker_saves_and_not_afte
         rig.picker().current_dir = place;
         rig.save();
         assert!(rig.saved_as("Quitter2.slimphonic") && rig.app.save.quit_allowed);
+    });
+}
+
+/// The New folder button opens a dialog: OK (or Enter) makes the folder and browses into it;
+/// Cancel, Escape and a name that is refused make nothing.
+#[test]
+fn the_new_folder_dialog_makes_a_folder_only_on_ok_or_enter() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Song");
+        std::fs::create_dir(rig.place.join("taken")).unwrap();
+        let place = rig.place.to_path_buf();
+        let open = |rig: &mut Rig, name: &str| {
+            rig.click("+");
+            rig.frame(vec![egui::Event::Text(name.to_string())]);
+        };
+        let is_open = |rig: &mut Rig| {
+            let drawn = rig.frame(Vec::new());
+            drawn.iter().any(|(t, _)| t == "Create new folder")
+        };
+        // A taken name says so and leaves OK without effect.
+        open(&mut rig, "taken");
+        let drawn = rig.frame(Vec::new());
+        assert!(drawn.iter().any(|(t, _)| t.contains("is already there")));
+        rig.click_last("OK");
+        assert!(is_open(&mut rig) && rig.picker().current_dir == place);
+        rig.click_last("Cancel");
+        assert!(!is_open(&mut rig));
+        // Escape closes the dialog alone.
+        open(&mut rig, "fresh");
+        rig.frame(key(egui::Key::Escape));
+        assert!(!is_open(&mut rig) && rig.app.folder_picker.is_some());
+        assert!(!place.join("fresh").exists());
+        // OK and Enter make the folder and browse into it.
+        open(&mut rig, "fresh");
+        rig.click_last("OK");
+        assert!(place.join("fresh").is_dir() && rig.picker().current_dir == place.join("fresh"));
+        rig.picker().current_dir = place.clone();
+        open(&mut rig, "second");
+        rig.frame(enter());
+        assert!(place.join("second").is_dir());
+        assert!(!is_open(&mut rig));
+    });
+}
+
+/// Save As and Open start in the folder that holds the last saved song, else in home.
+#[test]
+fn the_picker_starts_where_the_last_song_was_saved_else_in_home() {
+    use crate::app_state::SaveFormat;
+    with_temp_config_home(|| {
+        let home = dirs::home_dir().unwrap();
+        let mut rig = Rig::new("mysong");
+        rig.app.file_save_as();
+        assert_eq!(rig.picker().current_dir, home);
+        let songs = rig.place.join("Songs");
+        for format in [SaveFormat::Package, SaveFormat::Folder] {
+            std::fs::create_dir_all(&songs).unwrap();
+            rig.app.file_save_as();
+            rig.picker().current_dir = songs.clone();
+            rig.picker().format = format;
+            rig.picker().song_name = format!("mysong {format:?}");
+            rig.save();
+            // The song's own folder or package is never the start.
+            rig.app.file_save_as();
+            assert_eq!(rig.picker().current_dir, songs);
+            rig.app.file_open();
+            assert_eq!(rig.picker().current_dir, songs);
+        }
+        std::fs::remove_dir_all(&songs).unwrap();
+        rig.app.file_save_as();
+        assert_eq!(rig.picker().current_dir, home);
     });
 }

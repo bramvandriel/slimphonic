@@ -59,6 +59,10 @@ struct SettingsFile {
     /// The folder the Drum Kit's "Export kit..." last wrote into; absent means home.
     #[serde(default)]
     drumkit_export_folder: Option<PathBuf>,
+    /// The folder that holds the project last saved (never the project's own folder); Open and
+    /// Save As start there. Absent means the user's home (Documents on Windows).
+    #[serde(default)]
+    project_folder: Option<PathBuf>,
     /// This installation's id on each computer the settings folder lives on (`machine_stamp`,
     /// "" when unreadable), made at the first lock: it names the lock file in a song
     /// (`collab/locks.rs`), and two computers must not share one.
@@ -1513,6 +1517,29 @@ pub(crate) fn load_drumkit_export_folder() -> Option<PathBuf> {
 pub(crate) fn save_drumkit_export_folder(folder: &Path) -> Result<(), String> {
     save(WriteKind::User, |file| {
         file.drumkit_export_folder = Some(folder.to_path_buf());
+    })
+}
+
+/// Where Open and Save As start: the folder that held the last saved project while it is still
+/// there, else the user's home (Documents on Windows).
+pub(crate) fn load_project_start_folder() -> PathBuf {
+    let documents = if cfg!(windows) {
+        dirs::document_dir()
+    } else {
+        None
+    };
+    read_settings_or_default()
+        .project_folder
+        .filter(|folder| folder.is_dir())
+        .or(documents)
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Remembers `folder`, the one a project was just saved in, as where Open and Save As start.
+pub(crate) fn save_project_folder(folder: &Path) -> Result<(), String> {
+    save(WriteKind::User, |file| {
+        file.project_folder = Some(folder.to_path_buf());
     })
 }
 

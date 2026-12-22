@@ -78,7 +78,6 @@ enum PickerMode {
 pub(crate) struct FolderPicker {
     mode: PickerMode,
     current_dir: PathBuf,
-    new_folder_name: String,
     /// Open only: the highlighted project folder in the list.
     selected: Option<PathBuf>,
     /// Save As only: the Samples row's choice, starting as the project's own.
@@ -86,28 +85,16 @@ pub(crate) struct FolderPicker {
     /// Save As only: a folder or one package file; at first what the song is (`save_format`).
     format: crate::app_state::SaveFormat,
     /// Save As only: the song's name, which the app turns into `<name>.slimphonic` inside
-    /// `current_dir`. Not the browser's "New folder" field, which makes an ordinary folder.
+    /// `current_dir`.
     song_name: String,
 }
 
 impl FolderPicker {
-    /// Starts where the current project lives (its parent folder), else
-    /// in the working directory.
-    fn new(
-        mode: PickerMode,
-        project_dir: Option<&std::path::Path>,
-        samples: crate::project::SamplesChoice,
-        song_name: &str,
-    ) -> Self {
-        let current_dir = project_dir
-            .and_then(|d| d.parent())
-            .map(|d| d.to_path_buf())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
+    /// Starts in the folder that held the last saved project, else in the user's home.
+    fn new(mode: PickerMode, samples: crate::project::SamplesChoice, song_name: &str) -> Self {
         Self {
             mode,
-            current_dir,
-            new_folder_name: String::new(),
+            current_dir: crate::settings::load_project_start_folder(),
             selected: None,
             samples,
             format: Default::default(),
@@ -127,7 +114,6 @@ impl FolderPicker {
         Self {
             mode: PickerMode::ExportFolder,
             current_dir,
-            new_folder_name: String::new(),
             selected: None,
             samples: Default::default(),
             format: Default::default(),
@@ -668,12 +654,7 @@ impl SlimphonicApp {
 
     pub(crate) fn file_open(&mut self) {
         self.save.after_save_as = None;
-        self.folder_picker = Some(FolderPicker::new(
-            PickerMode::Open,
-            self.save.home.saved(),
-            self.save.samples,
-            "",
-        ));
+        self.folder_picker = Some(FolderPicker::new(PickerMode::Open, self.save.samples, ""));
     }
 
     /// Save; a never-saved project chooses where first, then saves.
@@ -704,12 +685,8 @@ impl SlimphonicApp {
 
     pub(crate) fn file_save_as(&mut self) {
         self.save.after_save_as = None;
-        let mut picker = FolderPicker::new(
-            PickerMode::SaveAs,
-            self.save.home.saved(),
-            self.save.samples,
-            &self.project_name,
-        );
+        let mut picker =
+            FolderPicker::new(PickerMode::SaveAs, self.save.samples, &self.project_name);
         picker.format = self.save.home.save_format();
         self.folder_picker = Some(picker);
     }
@@ -1968,9 +1945,9 @@ impl SlimphonicApp {
             PickerMode::ExportFolder => (format!("Export Into \"{target_name}\""), true, None),
         };
         let viewport_id = egui::ViewportId::from_hash_of("folder_picker");
-        // Save As has three rows more under the list.
+        // Save As has the name and two rows more around the list.
         let height = if mode == PickerMode::SaveAs {
-            500.0
+            460.0
         } else {
             400.0
         };
@@ -2020,22 +1997,20 @@ impl SlimphonicApp {
                         }
                 };
                 let pick = if mode == PickerMode::SaveAs {
-                    ui.strong("Folder");
+                    // Enter in the name field saves, as the button does.
+                    let entered = draw_song_name_row(ui, &mut picker.song_name) && confirm_enabled;
+                    ui.separator();
                     let listed = draw_folder_list(
                         ui,
                         &picker.current_dir,
                         "folder_picker_browser",
-                        &mut picker.new_folder_name,
                         entry_label,
                         pickable,
                         None,
-                        "New folder in this place:",
                     );
                     ui.separator();
                     draw_format_row(ui, &mut picker.format);
                     draw_samples_row(ui, &mut picker.samples);
-                    // Enter in the name field saves, as the button does.
-                    let entered = draw_song_name_row(ui, &mut picker.song_name) && confirm_enabled;
                     ui.separator();
                     match draw_confirm_row(ui, &confirm_label, confirm_enabled, "Cancel") {
                         Some(false) => FolderPick::Cancel,
@@ -2048,14 +2023,12 @@ impl SlimphonicApp {
                         ui,
                         &picker.current_dir,
                         "folder_picker_browser",
-                        &mut picker.new_folder_name,
                         entry_label,
                         pickable,
                         picker.selected.as_deref(),
                         &confirm_label,
                         confirm_enabled,
                         "Cancel",
-                        "New folder:",
                     )
                 };
                 match pick {
@@ -2143,18 +2116,18 @@ fn draw_song_name_row(ui: &mut egui::Ui, name: &mut String) -> bool {
 /// Save As's "Save as" row: a folder or one package file, the lit pill is the choice.
 fn draw_format_row(ui: &mut egui::Ui, format: &mut crate::app_state::SaveFormat) {
     use crate::app_state::SaveFormat;
-    ui.horizontal(|ui| {
-        ui.label("Save as:");
+    option_row(ui, "Save as:", |ui| {
+        // Added right to left: Package then Folder read left to right.
         for (option, label, hover) in [
-            (
-                SaveFormat::Package,
-                "Package",
-                texts::text("top_menu.save_package"),
-            ),
             (
                 SaveFormat::Folder,
                 "Folder",
                 texts::text("top_menu.save_folder"),
+            ),
+            (
+                SaveFormat::Package,
+                "Package",
+                texts::text("top_menu.save_package"),
             ),
         ] {
             if crate::ui::widgets::pill_toggle(ui, label, *format == option)
@@ -2169,9 +2142,8 @@ fn draw_format_row(ui: &mut egui::Ui, format: &mut crate::app_state::SaveFormat)
 
 /// Save As's "Samples" row: the two choices as pills, the lit one is the choice.
 fn draw_samples_row(ui: &mut egui::Ui, choice: &mut crate::project::SamplesChoice) {
-    ui.horizontal(|ui| {
-        ui.label("Samples:");
-        for option in crate::project::SamplesChoice::ALL {
+    option_row(ui, "Samples:", |ui| {
+        for option in crate::project::SamplesChoice::ALL.into_iter().rev() {
             let pill = crate::ui::widgets::pill_toggle(ui, option.label(), *choice == option)
                 .on_hover_text(option.hover());
             if pill.clicked() {
@@ -2179,6 +2151,23 @@ fn draw_samples_row(ui: &mut egui::Ui, choice: &mut crate::project::SamplesChoic
             }
         }
     });
+}
+
+/// One option row of Save As: the label left, the pills (added right to left) at the right edge.
+fn option_row(ui: &mut egui::Ui, label: &str, pills: impl FnOnce(&mut egui::Ui)) {
+    const LABEL_WIDTH: f32 = 80.0;
+    let right_w = ui.available_width() - LABEL_WIDTH - ui.spacing().item_spacing.x;
+    let row_h = ui.spacing().interact_size.y;
+    crate::ui::widgets::form_row(
+        ui,
+        LABEL_WIDTH,
+        right_w,
+        row_h,
+        |ui| {
+            ui.label(label);
+        },
+        pills,
+    );
 }
 
 /// What the user did to the Status bar's notice this frame.

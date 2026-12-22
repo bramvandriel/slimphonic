@@ -1497,9 +1497,9 @@ pub(crate) fn draw_kit_browser_dialog(
     }
 }
 
-/// The export dialog's state: the folder shown, the name and the new-folder field. Cleared at
-/// each open (the pill), so a dialog closed by its window starts fresh like any other.
-type ExportState = (PathBuf, String, String);
+/// The export dialog's state: the folder shown and the name. Cleared at each open (the
+/// pill), so a dialog closed by its window starts fresh like any other.
+type ExportState = (PathBuf, String);
 
 fn export_state_id(handle: &Arc<InstrumentHandle>) -> egui::Id {
     egui::Id::new(("drumkit_export_state", Arc::as_ptr(handle) as usize))
@@ -1529,15 +1529,9 @@ fn export_dialog_body(
     handle: &Arc<InstrumentHandle>,
 ) -> Option<Option<(PathBuf, String)>> {
     use super::file_browser::FolderPick;
-    let (mut dir, mut name, mut new_folder) = ui
+    let (mut dir, mut name) = ui
         .memory(|m| m.data.get_temp::<ExportState>(export_state_id(handle)))
-        .unwrap_or_else(|| {
-            (
-                sfz_export::start_folder(),
-                handle.display_name.clone(),
-                String::new(),
-            )
-        });
+        .unwrap_or_else(|| (sfz_export::start_folder(), handle.display_name.clone()));
     ui.horizontal(|ui| {
         ui.label("Name:");
         flat_field(ui, |ui| ui.text_edit_singleline(&mut name));
@@ -1548,14 +1542,12 @@ fn export_dialog_body(
         ui,
         &dir,
         "drumkit_export_scroll",
-        &mut new_folder,
         |_, name| name,
         |_| false,
         None,
         "Export",
         !name.trim().is_empty(),
         "Cancel",
-        "New folder:",
     );
     let done = match pick {
         FolderPick::BrowseInto(into) => {
@@ -1566,10 +1558,7 @@ fn export_dialog_body(
         FolderPick::Cancel => Some(None),
         FolderPick::Select(_) | FolderPick::None => None,
     };
-    ui.memory_mut(|m| {
-        m.data
-            .insert_temp(export_state_id(handle), (dir, name, new_folder))
-    });
+    ui.memory_mut(|m| m.data.insert_temp(export_state_id(handle), (dir, name)));
     done
 }
 

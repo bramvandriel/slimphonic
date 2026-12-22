@@ -284,10 +284,9 @@ pub(crate) enum FolderPick {
 /// merge, "ensure that all browsers will get that button thanks to
 /// making things more generic", which is why it's built into this
 /// function unconditionally rather than an opt-in flag one caller could
-/// forget to pass). Purely a function of `dir` and `new_folder_name` —
-/// the caller owns all persisted state (which directory is currently
-/// shown, the in-progress new-folder name, whether the picker is even
-/// open) and decides what a `Confirmed` pick means.
+/// forget to pass). Purely a function of `dir` — the caller owns all persisted state (which
+/// directory is currently shown, whether the picker is even open) and decides what a
+/// `Confirmed` pick means; the New folder dialog's own state lives in egui memory.
 ///
 /// `entry_label` is the one deliberate escape hatch: it turns a subfolder's own name into the
 /// row's text — the New/Open picker's "(project)" marker on a song folder and the song's name
@@ -303,33 +302,20 @@ pub(crate) enum FolderPick {
 /// set, else on `dir`, and is enabled per `confirm_enabled`. Callers
 /// that only pick plain folders pass `|_| false`, `None`, `true`.
 /// `dismiss_label` names the button beside it that answers `Cancel`
-/// ("Cancel" for a picker, "Close" where it closes a whole dialog). `new_folder_label` names the
-/// row that makes a folder ("New folder:"; Save As says where, so it is not taken for the song's
-/// name).
+/// ("Cancel" for a picker, "Close" where it closes a whole dialog).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_folder_browser(
     ui: &mut egui::Ui,
     dir: &Path,
     scroll_id: impl std::hash::Hash,
-    new_folder_name: &mut String,
     entry_label: impl Fn(&Path, String) -> String,
     pickable: impl Fn(&Path) -> bool,
     selected: Option<&Path>,
     confirm_label: &str,
     confirm_enabled: bool,
     dismiss_label: &str,
-    new_folder_label: &str,
 ) -> FolderPick {
-    let listed = draw_folder_list(
-        ui,
-        dir,
-        scroll_id,
-        new_folder_name,
-        entry_label,
-        pickable,
-        selected,
-        new_folder_label,
-    );
+    let listed = draw_folder_list(ui, dir, scroll_id, entry_label, pickable, selected);
     ui.separator();
     match draw_confirm_row(ui, confirm_label, confirm_enabled, dismiss_label) {
         Some(true) => FolderPick::Confirmed(selected.unwrap_or(dir).to_path_buf()),
@@ -354,19 +340,17 @@ pub(crate) fn draw_confirm_row(
 }
 
 /// `draw_folder_browser` without its buttons: the way up, the folders of `dir` in a list of one
-/// height (it scrolls) and the row that makes a folder.
-#[allow(clippy::too_many_arguments)]
+/// height (it scrolls); the New folder button sits at the right end of the way-up line.
 pub(crate) fn draw_folder_list(
     ui: &mut egui::Ui,
     dir: &Path,
     scroll_id: impl std::hash::Hash,
-    new_folder_name: &mut String,
     entry_label: impl Fn(&Path, String) -> String,
     pickable: impl Fn(&Path) -> bool,
     selected: Option<&Path>,
-    new_folder_label: &str,
 ) -> FolderPick {
     let mut result = FolderPick::None;
+    let modal_id = egui::Id::new(("new_folder_modal", &scroll_id));
     ui.horizontal(|ui| {
         if super::super::widgets::pill_button(ui, icons::UP_DIR)
             .on_hover_text(texts::text("browser.up_one_directory"))
@@ -376,7 +360,17 @@ pub(crate) fn draw_folder_list(
                 result = FolderPick::BrowseInto(parent.to_path_buf());
             }
         }
-        ui.add(egui::Label::new(dir.display().to_string()).truncate());
+        let height = ui.spacing().interact_size.y;
+        let button_width = height * 1.8;
+        let path_width = ui.available_width() - button_width - ui.spacing().item_spacing.x;
+        ui.allocate_ui_with_layout(
+            egui::vec2(path_width, height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| ui.add(egui::Label::new(dir.display().to_string()).truncate()),
+        );
+        if new_folder_button(ui, egui::vec2(button_width, height)).clicked() {
+            ui.data_mut(|d| d.insert_temp(modal_id, (String::new(), false)));
+        }
     });
     ui.separator();
     egui::ScrollArea::vertical()
@@ -414,19 +408,89 @@ pub(crate) fn draw_folder_list(
                 }
             }
         });
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label(new_folder_label);
-        crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(new_folder_name));
-        if crate::ui::widgets::pill_button(ui, "Create").clicked()
-            && !new_folder_name.trim().is_empty()
-        {
-            let new_dir = dir.join(new_folder_name.trim());
-            if std::fs::create_dir_all(&new_dir).is_ok() {
-                result = FolderPick::BrowseInto(new_dir);
-                new_folder_name.clear();
+    // The dialog's state: the typed name and whether its field has been focused yet.
+    if let Some(mut state) = ui.data(|d| d.get_temp::<(String, bool)>(modal_id)) {
+        match draw_new_folder_modal(ui.ctx(), modal_id, dir, &mut state) {
+            None => ui.data_mut(|d| {
+                d.insert_temp(modal_id, state);
+            }),
+            Some(made) => {
+                ui.data_mut(|d| d.remove_temp::<(String, bool)>(modal_id));
+                if let Some(folder) = made {
+                    result = FolderPick::BrowseInto(folder);
+                }
             }
         }
-    });
+    }
     result
+}
+
+/// The small pill that opens the New folder dialog: the drawn folder icon and a plus.
+fn new_folder_button(ui: &mut egui::Ui, size: egui::Vec2) -> egui::Response {
+    let accent = crate::theme::palette().daw_accent;
+    crate::ui::widgets::pill_painted(ui, size, false, accent, true, |painter, rect, color| {
+        let side = rect.height() * 0.7;
+        let icon = egui::Rect::from_center_size(
+            rect.center() - egui::vec2(side * 0.4, 0.0),
+            egui::Vec2::splat(side),
+        );
+        icons::paint_icon(painter, icon, icons::PaintedIcon::Folder, color);
+        painter.text(
+            egui::pos2(icon.right() + 2.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            "+",
+            egui::FontId::proportional(crate::UI_FONT_SIZE),
+            color,
+        );
+    })
+    .on_hover_text(texts::text("browser.new_folder"))
+}
+
+/// Why `name` cannot be a new folder in `dir`; `None` for an empty name (OK stays off, nothing
+/// to say yet) and for a usable one.
+fn new_folder_refusal(dir: &Path, name: &str) -> Option<String> {
+    if name.is_empty() {
+        None
+    } else if name.contains(['/', '\\']) || name == "." || name == ".." {
+        Some("A folder name cannot hold a slash or be . or ..".to_string())
+    } else if dir.join(name).exists() {
+        Some(format!("\"{name}\" is already there."))
+    } else {
+        None
+    }
+}
+
+/// The "Create new folder" modal. `None` while it is open; `Some(Some(folder))` once OK made
+/// `folder` (Enter does the same), `Some(None)` after Cancel or Escape.
+fn draw_new_folder_modal(
+    ctx: &egui::Context,
+    id: egui::Id,
+    dir: &Path,
+    (name, focused): &mut (String, bool),
+) -> Option<Option<PathBuf>> {
+    let refusal = new_folder_refusal(dir, name.trim());
+    let usable = !name.trim().is_empty() && refusal.is_none();
+    let (mut ok, mut cancel) = (false, false);
+    crate::ui::widgets::modal_window(ctx, id, "Create new folder").show(ctx, |ui| {
+        let field = crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(name));
+        if !std::mem::replace(focused, true) {
+            field.request_focus();
+        }
+        ok = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if let Some(refusal) = refusal {
+            ui.colored_label(crate::theme::palette().status_error, refusal);
+        }
+        ui.horizontal(|ui| {
+            ok |= crate::ui::widgets::pill_button_enabled(ui, "OK", usable).clicked();
+            cancel = crate::ui::widgets::pill_button(ui, "Cancel").clicked();
+        });
+    });
+    cancel |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if ok && usable {
+        let folder = dir.join(name.trim());
+        if std::fs::create_dir(&folder).is_ok() {
+            return Some(Some(folder));
+        }
+    }
+    cancel.then_some(None)
 }

@@ -33,8 +33,6 @@ pub(crate) struct LibraryDialog {
     tab: LibraryTab,
     /// The folder the Add tab is browsing.
     browsing: PathBuf,
-    /// `draw_folder_browser`'s own in-progress "New folder" field.
-    new_folder_name: String,
     rename: InlineRename<usize>,
     /// The Add tab's Close was clicked; `show_window` closes on it.
     close_requested: bool,
@@ -46,7 +44,6 @@ impl LibraryDialog {
         Self {
             tab: LibraryTab::Add,
             browsing: start,
-            new_folder_name: String::new(),
             rename: InlineRename::default(),
             close_requested: false,
         }
@@ -101,14 +98,12 @@ impl LibraryDialog {
             ui,
             &self.browsing,
             ("library_dialog_folder_browser", noun),
-            &mut self.new_folder_name,
             |_, name| name,
             |_| false,
             None,
             "Use This Folder",
             true,
             "Close",
-            "New folder:",
         ) {
             FolderPick::None | FolderPick::Select(_) => {}
             FolderPick::BrowseInto(d) => self.browsing = d,

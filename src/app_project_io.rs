@@ -2267,6 +2267,11 @@ impl SlimphonicApp {
         let mut warnings = files.take_warnings();
         if tier == SaveTier::Manual {
             self.pack_working_folder(&mut warnings)?;
+            // The folder that holds the song, never the song's own (a hidden one holds nothing).
+            let holder = self.save.home.known_path().parent();
+            if let Some(holder) = holder.filter(|_| !self.save.home.is_unsaved()) {
+                let _ = crate::settings::save_project_folder(holder);
+            }
         }
         let took = started.elapsed();
         if took > crate::app_state::SLOW_SAVE {

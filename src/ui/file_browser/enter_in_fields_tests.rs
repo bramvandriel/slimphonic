@@ -362,13 +362,14 @@ fn enter_in_the_new_folder_name_field_adds_no_sample() {
         };
         rig.frame_with(Vec::new(), picker);
         let drawn = rig.frame_with(Vec::new(), picker);
-        let label = drawn
+        let plus = drawn
             .iter()
-            .find(|(t, _)| t == "New folder:")
-            .expect("the picker's New folder row is drawn")
+            .find(|(t, _)| t == "+")
+            .expect("the picker's New folder button is drawn")
             .1;
-        let field = egui::pos2(label.right() + 40.0, label.center().y);
-        rig.click_at_with(field, picker);
+        // The dialog it opens focuses its name field.
+        rig.click_at_with(plus.center(), picker);
+        rig.frame_with(Vec::new(), picker);
         assert!(rig.app.computer_keys.text_field_at_frame_start.is_some());
         // As above: the field rule alone keeps the Enter.
         rig.app.browser_active = true;
