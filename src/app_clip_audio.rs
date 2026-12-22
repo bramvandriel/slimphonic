@@ -3,10 +3,12 @@
 //! `ClipSchedule` (`audio/clip_player.rs`) built from `clip_mix`.
 
 use crate::audio::{same_buffer, AudioBuffer, ClipSchedule, ScheduledClip, Swap};
+use crate::clip_mix::{correlation, ResolvedClip};
 use crate::decoded_audio::{
     ClipDecodeWorker, DecodeResult, Decoded, DecodedAudioCache, Quality, WantedKey,
 };
 use crate::SlimphonicApp;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -69,7 +71,15 @@ pub(crate) struct ClipAudio {
     pub(crate) released: bool,
     /// Decodes asked of the worker so far (tests: a cached sample is not asked twice).
     pub(crate) requests: usize,
+    /// Measured overlaps, filled by whichever build asks first.
+    correlations: RefCell<HashMap<OverlapKey, f32>>,
 }
+
+/// Both samples, each one's source frame at the overlap's start, measured length, rate.
+type OverlapKey = (ClipAudioKey, ClipAudioKey, i64, i64, i64, u32);
+
+/// A clip's cache key, buffer and whether that buffer is the full render.
+type Source = (ClipAudioKey, Option<Arc<AudioBuffer>>, bool);
 
 /// One clip of a built schedule and what the publish records about it.
 struct BuiltClip {
@@ -80,6 +90,59 @@ struct BuiltClip {
 }
 
 impl ClipAudio {
+    /// The lower channel's correlation of `top` and `below` over the start of their overlap, in
+    /// steps of 1/64 (a reload and a freeze agree to the bit); 0 until both are full renders.
+    /// Accepted: one value per overlap, so identical audio turning different midway gets one between.
+    fn overlap_correlation(
+        &self,
+        top: &ResolvedClip,
+        top_source: &Source,
+        below: &ResolvedClip,
+        below_source: &Source,
+        rate: u32,
+    ) -> f32 {
+        let ((key_a, Some(a), true), (key_b, Some(b), true)) = (top_source, below_source) else {
+            return 0.0;
+        };
+        let rate = i64::from(rate);
+        let start = top.start_frame.max(below.start_frame);
+        let end = (top.start_frame + top.len_frames).min(below.start_frame + below.len_frames);
+        let (from_a, from_b) = (
+            top.source_offset_frames + start - top.start_frame,
+            below.source_offset_frames + start - below.start_frame,
+        );
+        let frames = (end - start)
+            .min(3 * rate) // at most 3 s are read
+            .min(a.frames as i64 - from_a)
+            .min(b.frames as i64 - from_b);
+        if frames <= 0 || from_a < 0 || from_b < 0 {
+            return 0.0;
+        }
+        let key = (*key_a, *key_b, from_a, from_b, frames, rate as u32);
+        let mut cache = self.correlations.borrow_mut();
+        if let Some(&r) = cache.get(&key) {
+            return r;
+        }
+        let ch = |s: &'_ [f32], from: i64, c: usize| {
+            let (skip, n) = (from as usize * 2 + c, frames as usize);
+            s[skip..]
+                .iter()
+                .step_by(2)
+                .take(n)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let r = (0..2)
+            .map(|c| correlation(ch(&a.samples, from_a, c), ch(&b.samples, from_b, c)))
+            .fold(1.0, f32::min);
+        let r = (r * 64.0).round() / 64.0;
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(key, r);
+        r
+    }
+
     /// The scheduled clips for `instances` (swap-free), changing nothing: the one place a
     /// clip meets its buffer, for the per-frame publish and the join.
     fn build_clips(
@@ -99,19 +162,40 @@ impl ClipAudio {
             // The same rule as the lane's; a file that cannot be read covers nothing.
             |clip, ratio| (!self.failed.contains_key(&clip.id)).then(|| clip.source_secs(ratio)),
         );
-        resolved
-            .into_iter()
-            .map(|mut clip| {
+        let sources: Vec<_> = resolved
+            .iter()
+            .map(|clip| {
                 let inst = &instances[clip.input_index];
                 let ratio = library
                     .iter()
                     .find(|c| c.id == inst.sample_id)
                     .map_or(1.0, |c| inst.stretch_ratio(c.tempo_bpm, map));
                 let key = ClipAudioKey::of(inst.sample_id, ratio);
-                // The UI draws from `above`; the engine does not read it.
-                clip.above = Vec::new();
                 let buffer = self.cache.get(&key, rate).cloned();
                 let full = buffer.is_some() && !self.pending.contains(&(key, rate));
+                (key, buffer, full)
+            })
+            .collect();
+        // A clip fades over the highest clip below it that it overlaps.
+        let correlations: Vec<f32> = (0..resolved.len())
+            .map(|k| {
+                let below = (0..k).rev().find(|&i| resolved[i].above.contains(&k));
+                let measure = |i: usize| {
+                    let (top, under) = (&resolved[k], &resolved[i]);
+                    self.overlap_correlation(top, &sources[k], under, &sources[i], rate)
+                };
+                below.map_or(0.0, measure)
+            })
+            .collect();
+        resolved
+            .into_iter()
+            .zip(sources)
+            .zip(correlations)
+            .map(|((mut clip, (key, buffer, full)), correlation)| {
+                let inst = &instances[clip.input_index];
+                // The UI draws from `above`; the engine does not read it.
+                clip.above = Vec::new();
+                clip.overlap_correlation = correlation;
                 BuiltClip {
                     provisional: !full && !self.failed.contains_key(&key.sample_id),
                     instance_id: inst.id,
@@ -159,6 +243,7 @@ impl ClipAudio {
         self.published.clear();
         self.swaps.clear();
         self.provisional.clear();
+        self.correlations.borrow_mut().clear();
     }
 }
 

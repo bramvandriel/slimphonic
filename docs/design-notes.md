@@ -2101,6 +2101,12 @@ Added the same evening: a `manual-link` entry
     and the eraser skipping handles). The crossfade complements and the covered
     strip are gone since 2026-12-15 (see "Overlapping sample clips: the handover,
     the border, layers and the mark").
+  - **Complement follows the correlation** (Bram, 2026-12-22): the clip below plays
+    `-r g + sqrt(1 - g^2 (1 - r^2))` of the clip above, `r` the measured correlation of the
+    two over their overlap (per channel, the lower, 1/64 steps, first 3 s, GUI side, no
+    hold during a drag as a measure costs about 0.2 ms): equal power for strangers, equal
+    gain for a cut clip's halves. One `r` per overlap is accepted; the freeze hash needs no
+    `r` as it follows from the hashed sample paths and placements.
   - **One curve per fade** (Bram, 2026-10-31): the S/single shapes and the
     equal-power/equal-gain laws gave way to one value per fade, `curve::sine_fade`
     (a window on one sine wave: sin at +100 %, the steepest S at +-50 %, the line at
