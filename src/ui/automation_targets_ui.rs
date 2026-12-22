@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use eframe::egui;
 
 use super::list_click::{list_click, ListClick};
-use super::widgets::{picker_popup_with, pill, pill_button_enabled, pill_painted};
+use super::widgets::{picker_popup_with, pill_button_enabled, pill_painted};
 use crate::parameters::{Parameter, ParameterId, ParameterOwner};
 use crate::truncate_label;
 use crate::AutomationTarget;
@@ -234,18 +234,9 @@ fn draw_add_column(
         if !recent.is_empty() {
             ui.label("Recently tweaked");
             for (id, name) in recent {
-                let taken = targets.contains(id);
-                let response = pill(
-                    ui,
-                    &first_and_last_part(name),
-                    None,
-                    false,
-                    crate::theme::palette().daw_accent,
-                    !taken,
-                )
-                .on_hover_text(if taken { "Already a target" } else { name });
-                if response.clicked() && !taken {
-                    action = Some(AutomationTargetsAction::Add(*id));
+                let label = first_and_last_part(name);
+                if let Some(a) = param_row(ui, state, *id, &label, targets, Some(name)) {
+                    action = Some(a);
                 }
             }
         }
@@ -347,27 +338,42 @@ fn draw_tree(
                 continue;
             }
             for p in params.iter().filter(|p| owner_of(p.id) == owner) {
-                let already = targets.contains(&p.id);
-                let selected = state.selected_new == Some(p.id);
-                let response = tree_row(ui, TREE_INDENT * 2.0, None, &p.name, selected);
-                if already {
-                    response
-                        .clone()
-                        .on_hover_text(crate::texts::text("automation_targets.already"));
-                } else {
-                    match list_click(ui, egui::Id::new(("automation_target", p.id)), &response) {
-                        ListClick::Double => {
-                            state.selected_new = Some(p.id);
-                            action = Some(AutomationTargetsAction::Add(p.id));
-                        }
-                        ListClick::Single => state.selected_new = Some(p.id),
-                        ListClick::None => {}
-                    }
+                if let Some(a) = param_row(ui, state, p.id, &p.name, targets, None) {
+                    action = Some(a);
                 }
             }
         }
     }
     action
+}
+
+/// A parameter row of the tree or of the recent list, on the one selection: a click selects
+/// it, a double-click adds it. A parameter already targeted is shown but can't be picked.
+/// `full_name` is the hover of a row whose label is shortened.
+fn param_row(
+    ui: &mut egui::Ui,
+    state: &mut DialogState,
+    id: ParameterId,
+    label: &str,
+    targets: &[ParameterId],
+    full_name: Option<&str>,
+) -> Option<AutomationTargetsAction> {
+    let selected = state.selected_new == Some(id);
+    let response = tree_row(ui, TREE_INDENT * 2.0, None, label, selected);
+    if targets.contains(&id) {
+        response.on_hover_text(crate::texts::text("automation_targets.already"));
+        return None;
+    }
+    if let Some(name) = full_name {
+        response.clone().on_hover_text(name);
+    }
+    let click = list_click(ui, egui::Id::new(("automation_target", id)), &response);
+    if click != ListClick::None {
+        state.selected_new = Some(id);
+    }
+    click
+        .is_double()
+        .then_some(AutomationTargetsAction::Add(id))
 }
 
 fn draw_targets_column(
@@ -520,6 +526,48 @@ mod tests {
 
     fn param(owner: ParameterOwner, n: usize) -> ParameterId {
         ParameterId::PluginParam(owner, n)
+    }
+
+    #[test]
+    fn a_recent_row_selects_on_the_trees_one_selection_and_add_target_adds_it() {
+        let (fresh, taken, other) = (
+            param(ParameterOwner::Instrument(4), 0),
+            param(ParameterOwner::Instrument(4), 1),
+            param(ParameterOwner::Instrument(4), 2),
+        );
+        let recent = [
+            (fresh, "Lead — Synth — Cutoff".to_string()),
+            (taken, "Lead — Synth — Reso".to_string()),
+        ];
+        let recent: Vec<&(ParameterId, String)> = recent.iter().collect();
+        let ctx = crate::fonts::context();
+        let mut state = DialogState {
+            selected_new: Some(other),
+            ..Default::default()
+        };
+        // Clicks `text`'s row; the first action any of the click's frames returned.
+        let click = |state: &mut DialogState, text: &str| {
+            let mut action = None;
+            let mut draw = |ui: &mut egui::Ui| {
+                let a = draw_add_column(ui, state, &[], &[taken], None, &recent, true);
+                action = action.or(a);
+            };
+            let shapes = crate::ui::panel_probe::accent_frame(&ctx, Vec::new(), &mut draw).shapes;
+            let at = crate::ui::panel_probe::find_text(&shapes, text)
+                .unwrap()
+                .center();
+            crate::ui::panel_probe::hover_and_click(&ctx, at, &mut draw);
+            action
+        };
+        // A taken row can't be selected; a free one replaces the tree's selection.
+        click(&mut state, "Lead … Reso");
+        assert_eq!(state.selected_new, Some(other));
+        assert_eq!(click(&mut state, "Lead … Cutoff"), None);
+        assert_eq!(state.selected_new, Some(fresh));
+        assert_eq!(
+            click(&mut state, "Add target"),
+            Some(AutomationTargetsAction::Add(fresh))
+        );
     }
 
     #[test]
