@@ -245,8 +245,7 @@ conversation, not ad hoc descriptions like "the left panel":
   A **sample clip** on a Sample or Recording lane carries its handles
   (`ui/tracks/fade_handles.rs`; the data is on the instance, the fades the
   lane draws come from `clip_mix::resolve_clips`, the same call the engine plays):
-  a triangle in each top corner sets the fade length (snapped; the fine modifier
-  frees it), a circle at the fade's middle bends its curve by a vertical drag
+  a triangle in each top corner sets the fade length (it ignores the grid), a circle at the fade's middle bends its curve by a vertical drag
   (one value, `curve::clip_fade_shape`: 0 the straight line, up towards a steep
   mirrored J that rises early, down towards a steep J that holds back), and a right press on a triangle, a
   circle or the gain semicircle resets it (length and curve back to automatic:

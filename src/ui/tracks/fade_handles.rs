@@ -117,28 +117,22 @@ fn apply_edit(fade: &mut ClipFade, kind: FadeEditKind) {
 }
 
 /// The beats a fade covers when its triangle is dragged by `delta_beats` from where it was
-/// grabbed, as `(from, to)` song beats: the fade's far end snaps to the grid when `snap` is
-/// on (the fine modifier turns it off, `RowCtx::effective_snap`), the length never goes
-/// negative.
-#[allow(clippy::too_many_arguments)]
+/// grabbed, as `(from, to)` song beats: the far end lands exactly where the pointer put it (a
+/// fade ignores the grid), the length never goes negative.
 fn dragged_fade_span(
     side: FadeSide,
     clip_start_beat: f64,
     clip_end_beat: f64,
     start_len_beats: f64,
     delta_beats: f64,
-    grid: crate::span_edit::SnapGrid,
-    snap: bool,
 ) -> (f64, f64) {
     match side {
         FadeSide::In => {
             let foot = clip_start_beat + start_len_beats + delta_beats;
-            let foot = f64::from(crate::span_edit::snap(foot as f32, grid, snap));
             (clip_start_beat, foot.max(clip_start_beat))
         }
         FadeSide::Out => {
             let foot = clip_end_beat - start_len_beats + delta_beats;
-            let foot = f64::from(crate::span_edit::snap(foot as f32, grid, snap));
             (foot.min(clip_end_beat), clip_end_beat)
         }
     }
@@ -147,7 +141,6 @@ fn dragged_fade_span(
 /// The fade length (seconds) a triangle dragged by `delta_beats` from where it was
 /// grabbed gives, at one tempo. The value is stored as dragged; resolving clamps it to the
 /// clip (D5.7).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn dragged_fade_secs(
     side: FadeSide,
     clip_start_beat: f64,
@@ -155,8 +148,6 @@ pub(crate) fn dragged_fade_secs(
     start_len_beats: f64,
     delta_beats: f64,
     tempo_bpm: f32,
-    grid: crate::span_edit::SnapGrid,
-    snap: bool,
 ) -> f32 {
     let (from, to) = dragged_fade_span(
         side,
@@ -164,15 +155,12 @@ pub(crate) fn dragged_fade_secs(
         clip_end_beat,
         start_len_beats,
         delta_beats,
-        grid,
-        snap,
     );
     crate::time::seconds_at_beat(to - from, f64::from(tempo_bpm.max(1.0))) as f32
 }
 
 /// [`dragged_fade_secs`] through the tempo map: the seconds between the fade's two ends, so
 /// on a ramp the drawn triangle lands where the pointer is. A flat map is the one-tempo law.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn dragged_fade_secs_on_map(
     map: &crate::tempo_map::TempoMap,
     side: FadeSide,
@@ -180,8 +168,6 @@ pub(crate) fn dragged_fade_secs_on_map(
     clip_end_beat: f64,
     start_len_beats: f64,
     delta_beats: f64,
-    grid: crate::span_edit::SnapGrid,
-    snap: bool,
 ) -> f32 {
     if map.is_flat() {
         return dragged_fade_secs(
@@ -191,8 +177,6 @@ pub(crate) fn dragged_fade_secs_on_map(
             start_len_beats,
             delta_beats,
             map.bpm_at(clip_start_beat) as f32,
-            grid,
-            snap,
         );
     }
     let (from, to) = dragged_fade_span(
@@ -201,8 +185,6 @@ pub(crate) fn dragged_fade_secs_on_map(
         clip_end_beat,
         start_len_beats,
         delta_beats,
-        grid,
-        snap,
     );
     map.secs_between(from, to).max(0.0) as f32
 }
@@ -746,8 +728,6 @@ pub(crate) fn hit_gain(hit: &InstanceHit) -> Option<u64> {
 mod tests {
     use super::*;
     use crate::clip_mix::{resolve_clips, ClipInput, MixSettings};
-    use crate::span_edit::SnapGrid;
-    use crate::time_signature::TimeSignature;
 
     /// 10 points per beat, a 60 point lane from x = 0.
     fn view_and_lane() -> (TimelineView, egui::Rect) {
@@ -792,10 +772,6 @@ mod tests {
         FadeHandles::build(view, lane, resolved, &selected, None, show_content, true)
     }
 
-    fn grid() -> SnapGrid {
-        SnapGrid::new(4, TimeSignature::COMMON)
-    }
-
     #[test]
     fn a_press_on_a_fade_triangle_hits_it_before_the_clip_edge() {
         let (view, lane) = view_and_lane();
@@ -820,37 +796,19 @@ mod tests {
     }
 
     #[test]
-    fn dragging_a_triangle_sets_a_manual_fade_in_seconds_snapped_to_the_grid() {
-        let step = f64::from(grid().step());
-        let secs = dragged_fade_secs(FadeSide::In, 0.0, 16.0, 0.0, 2.3, 120.0, grid(), true);
-        let snapped_beats = (2.3 / step).round() * step;
-        assert!(
-            (f64::from(secs) - snapped_beats * 0.5).abs() < 1e-6,
-            "{secs}"
-        );
+    fn dragging_a_triangle_sets_a_manual_fade_in_seconds_ignoring_the_grid() {
+        // 2.3 beats at 120 bpm stays 1.15 s, off every grid line.
+        let secs = dragged_fade_secs(FadeSide::In, 0.0, 16.0, 0.0, 2.3, 120.0);
+        assert!((f64::from(secs) - 2.3 * 0.5).abs() < 1e-6, "{secs}");
         let mut fade = ClipFade::default();
         set_manual_secs(&mut fade, secs);
         assert_eq!(fade.manual_secs, Some(secs));
         // Dragged back past the clip's edge: no negative length.
-        let secs = dragged_fade_secs(FadeSide::In, 0.0, 16.0, 1.0, -5.0, 120.0, grid(), true);
+        let secs = dragged_fade_secs(FadeSide::In, 0.0, 16.0, 1.0, -5.0, 120.0);
         assert_eq!(secs, 0.0);
         // The fade-out grows leftwards from the clip's end.
-        let secs = dragged_fade_secs(FadeSide::Out, 0.0, 16.0, 0.0, -2.0, 120.0, grid(), false);
+        let secs = dragged_fade_secs(FadeSide::Out, 0.0, 16.0, 0.0, -2.0, 120.0);
         assert!((secs - 1.0).abs() < 1e-6, "{secs}");
-    }
-
-    #[test]
-    fn the_fine_modifier_turns_the_snap_off() {
-        let shift = egui::Modifiers {
-            shift: true,
-            ..Default::default()
-        };
-        let controls = crate::controls::Controls::default();
-        let snap = controls.snap(true, &shift);
-        assert!(!snap, "the precision modifier bypasses the grid");
-        let free = dragged_fade_secs(FadeSide::In, 0.0, 16.0, 0.0, 2.3, 120.0, grid(), snap);
-        assert!((f64::from(free) - 2.3 * 0.5).abs() < 1e-6, "{free}");
-        assert!(controls.snap(true, &egui::Modifiers::NONE));
     }
 
     #[test]
@@ -1111,22 +1069,19 @@ mod tests {
         let map = crate::tempo_map::test_ramp_map();
         let (start, end) = (2.0, 14.0);
         // The fade-in's far end follows the pointer from beat 2 to beat 9.5, across the knee.
-        let secs =
-            dragged_fade_secs_on_map(&map, FadeSide::In, start, end, 0.0, 7.5, grid(), false);
+        let secs = dragged_fade_secs_on_map(&map, FadeSide::In, start, end, 0.0, 7.5);
         let foot = map.beat_at(map.seconds_at(start) + f64::from(secs));
         assert!((foot - 9.5).abs() < 1e-4, "{foot}");
         // The fade-out grows leftwards from the end: grabbed at its end, dragged to beat 6.
-        let secs =
-            dragged_fade_secs_on_map(&map, FadeSide::Out, start, end, 0.0, -8.0, grid(), false);
+        let secs = dragged_fade_secs_on_map(&map, FadeSide::Out, start, end, 0.0, -8.0);
         let foot = map.beat_at(map.seconds_at(end) - f64::from(secs));
         assert!((foot - 6.0).abs() < 1e-4, "{foot}");
         // A flat map is the one-tempo law.
         let flat = crate::tempo_map::TempoMap::flat(120.0);
-        let secs =
-            dragged_fade_secs_on_map(&flat, FadeSide::In, 0.0, 16.0, 0.0, 2.3, grid(), false);
+        let secs = dragged_fade_secs_on_map(&flat, FadeSide::In, 0.0, 16.0, 0.0, 2.3);
         assert_eq!(
             secs,
-            dragged_fade_secs(FadeSide::In, 0.0, 16.0, 0.0, 2.3, 120.0, grid(), false)
+            dragged_fade_secs(FadeSide::In, 0.0, 16.0, 0.0, 2.3, 120.0)
         );
     }
 }

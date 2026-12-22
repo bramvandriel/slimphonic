@@ -1256,8 +1256,6 @@ fn fade_drag_continue(
                 drag.clip_end_beat,
                 drag.start_len_beats,
                 delta_beats,
-                row.snap_grid(),
-                row.effective_snap,
             );
             set_manual_secs(fade, secs);
             row.actions.fade_status = Some(drag_status(
