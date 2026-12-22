@@ -54,7 +54,14 @@ impl ClipFeed {
             frames as usize,
             start_as,
         );
-        self.stream.push(&samples);
+        // The feed keeps the ring below its size, so every sample fits; a later ring-size
+        // change must not drop audio silently.
+        let pushed = self.stream.push(&samples);
+        debug_assert_eq!(
+            pushed,
+            samples.len(),
+            "the preview ring took part of a render"
+        );
         self.next += frames;
         if self.next >= self.end {
             self.stream.finish();

@@ -15,6 +15,10 @@ pub(crate) struct StereoDelay {
     right: delay_line::DelayLine,
     /// The block serial `ran_before` last saw: a track's alignment line.
     last_serial: u64,
+    /// Frames written since the last `reset`: a read further back than this is 0, so a reset
+    /// costs no memset (the audio thread resets on every gap, and a Group waking many
+    /// members would clear megabytes in one block).
+    written: usize,
 }
 
 impl StereoDelay {
@@ -28,11 +32,12 @@ impl StereoDelay {
             left: delay_line::DelayLine::new(frames + 8),
             right: delay_line::DelayLine::new(frames + 8),
             last_serial: 0,
+            written: 0,
         }
     }
 
     /// Notes that the line runs in block `serial` and says whether it also ran in the one
-    /// before (a fresh line counts as having: it is empty).
+    /// before (a fresh line counts as having only when its first serial is 1).
     pub(crate) fn ran_before(&mut self, serial: u64) -> bool {
         let before = self.last_serial.wrapping_add(1) == serial;
         self.last_serial = serial;
@@ -46,6 +51,7 @@ impl StereoDelay {
             if channels >= 2 {
                 self.right.write(frame[1]);
             }
+            self.written += 1;
         }
     }
 
@@ -53,19 +59,24 @@ impl StereoDelay {
     pub(crate) fn push(&mut self, left: f32, right: f32) {
         self.left.write(left);
         self.right.write(right);
+        self.written += 1;
     }
 
-    /// The frame `frames_back` writes ago (1 is the newest), both channels.
+    /// The frame `frames_back` writes ago (1 is the newest), both channels; silence for one
+    /// from before the last `reset`.
     pub(crate) fn tap(&self, frames_back: usize) -> (f32, f32) {
+        if frames_back > self.written {
+            return (0.0, 0.0);
+        }
         (
             self.left.read_int(frames_back),
             self.right.read_int(frames_back),
         )
     }
 
+    /// Forgets everything written so far: no audio from before is heard again.
     pub(crate) fn reset(&mut self) {
-        self.left.reset();
-        self.right.reset();
+        self.written = 0;
     }
 
     /// Delays `buffer` by exactly `delay_frames` (at most `MAX_ALIGN_FRAMES`),
@@ -77,11 +88,13 @@ impl StereoDelay {
         // `read_int(1)` is the sample just written.
         let tap = delay_frames.min(MAX_ALIGN_FRAMES) + 1;
         for frame in buffer.chunks_exact_mut(channels) {
+            self.written += 1;
+            let heard = tap <= self.written;
             self.left.write(frame[0]);
-            frame[0] = self.left.read_int(tap);
+            frame[0] = if heard { self.left.read_int(tap) } else { 0.0 };
             if channels >= 2 {
                 self.right.write(frame[1]);
-                frame[1] = self.right.read_int(tap);
+                frame[1] = if heard { self.right.read_int(tap) } else { 0.0 };
             }
         }
     }
@@ -100,6 +113,32 @@ mod tests {
         delay.process(&mut buffer, 2, 3);
         assert_eq!((buffer[6], buffer[7]), (1.0, -1.0));
         assert_eq!(buffer.iter().filter(|s| **s != 0.0).count(), 2);
+    }
+
+    #[test]
+    fn a_reset_hears_nothing_from_before_it_and_everything_written_after() {
+        let mut delay = StereoDelay::new();
+        let mut before = vec![1.0; 16];
+        delay.process(&mut before, 2, 3);
+        delay.reset();
+        let mut after = vec![0.0; 16];
+        after[0] = 0.5;
+        after[1] = -0.5;
+        delay.process(&mut after, 2, 3);
+        // Frame 3 of this block is the first frame written after the reset, delayed by 3.
+        assert_eq!((after[6], after[7]), (0.5, -0.5));
+        assert_eq!(after.iter().filter(|s| **s != 0.0).count(), 2, "{after:?}");
+        assert_eq!(delay.tap(1), (0.0, 0.0));
+        delay.push(0.25, 0.75);
+        assert_eq!(delay.tap(1), (0.25, 0.75));
+        assert_eq!(delay.tap(2), (0.0, 0.0), "from before the reset");
+    }
+
+    #[test]
+    fn a_fresh_line_ran_before_only_at_serial_one() {
+        for (serial, expected) in [(1, true), (7, false)] {
+            assert_eq!(StereoDelay::new().ran_before(serial), expected);
+        }
     }
 
     #[test]
