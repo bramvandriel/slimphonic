@@ -326,13 +326,7 @@ pub(crate) fn draw_panel(
                 d.local_pos
                     .is_some_and(|p| ui.ctx().input(|i| i.content_rect()).contains(p))
             })
-            .map(|d| {
-                format!(
-                    "{} {}",
-                    super::icons::SAMPLE,
-                    d.path.file_name().unwrap_or_default().to_string_lossy()
-                )
-            });
+            .map(|d| crate::sample_drag_text(d.path));
         let drag = DragState::capture(ui.ctx(), ctx.app_drag);
         if let Some(text) = ghost_text {
             super::widgets::draw_drag_ghost(ui.ctx(), drag.pos(), text);

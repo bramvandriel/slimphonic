@@ -597,40 +597,8 @@ impl SlimphonicApp {
                                     }
                                 }
                             } else if let Some(payload) = &self.dragging {
-                                let what = match payload {
-                                    DragPayload::Wav(wav) => wav
-                                        .file_name()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .to_string(),
-                                    DragPayload::Instance {
-                                        kind: crate::ClipKind::Midi,
-                                        ..
-                                    }
-                                    | DragPayload::MidiFromLibrary(_)
-                                    | DragPayload::MidiFile(_)
-                                    | DragPayload::NewGenerator(_) => {
-                                        self.dragged_midi_name(payload)
-                                    }
-                                    DragPayload::Instance {
-                                        kind: crate::ClipKind::Sample,
-                                        ..
-                                    } => "sample clip".to_string(),
-                                    DragPayload::Instance {
-                                        kind: crate::ClipKind::Automation,
-                                        ..
-                                    }
-                                    | DragPayload::AutomationFromLibrary(_)
-                                    | DragPayload::NewLfoMacher => {
-                                        self.dragged_automation_name(payload)
-                                    }
-                                    DragPayload::Plugin(plugin) => {
-                                        plugin.display_name().to_string()
-                                    }
-                                    DragPayload::EffectSlot { name, .. } => name.clone(),
-                                    DragPayload::RouteConnection { .. } => "connection".to_string(),
-                                    DragPayload::TrackReorder { .. } => "track".to_string(),
-                                };
+                                let copy = crate::app_effect_move::copy_held(ui.ctx());
+                                let (_, what) = self.drag_label(payload, copy);
                                 let hint = match payload {
                             DragPayload::Plugin(p)
                                 if self.web_catalog.prefs.kind_of(p)

@@ -631,6 +631,65 @@ enum DragPayload {
     },
 }
 
+/// The ghost text of a sample file drag, from any window that shows one.
+pub(crate) fn sample_drag_text(path: &std::path::Path) -> String {
+    format!(
+        "{} {}",
+        icons::SAMPLE,
+        path.file_name().unwrap_or_default().to_string_lossy()
+    )
+}
+
+impl SlimphonicApp {
+    /// The one label of a drag payload: the glyph and the name the drag ghost shows
+    /// (`"{glyph} {name}"`) and the Status bar names it by. A carried effect says Move or
+    /// Copy by `copy`, the copy modifier being held.
+    pub(crate) fn drag_label(&self, payload: &DragPayload, copy: bool) -> (&'static str, String) {
+        match payload {
+            DragPayload::Wav(wav) => (
+                icons::SAMPLE,
+                wav.file_name().unwrap_or_default().to_string_lossy().into(),
+            ),
+            DragPayload::Instance {
+                kind: ClipKind::Midi,
+                ..
+            }
+            | DragPayload::MidiFromLibrary(_)
+            | DragPayload::MidiFile(_)
+            | DragPayload::NewGenerator(_) => (icons::INSTRUMENT, self.dragged_midi_name(payload)),
+            DragPayload::Instance {
+                kind: ClipKind::Sample,
+                source,
+                instance_id,
+                ..
+            } => (
+                icons::SAMPLE,
+                self.dragged_sample_name(source, *instance_id),
+            ),
+            DragPayload::Instance {
+                kind: ClipKind::Automation,
+                ..
+            }
+            | DragPayload::AutomationFromLibrary(_)
+            | DragPayload::NewLfoMacher => (icons::LINK, self.dragged_automation_name(payload)),
+            DragPayload::Plugin(plugin) => {
+                let glyph = if self.web_catalog.prefs.kind_of(plugin) == HostedKind::Instrument {
+                    icons::INSTRUMENT
+                } else {
+                    icons::EFFECT
+                };
+                (glyph, plugin.display_name().to_string())
+            }
+            DragPayload::EffectSlot { name, .. } => {
+                let verb = if copy { "Copy" } else { "Move" };
+                (icons::EFFECT, format!("{verb} {name}"))
+            }
+            DragPayload::RouteConnection { .. } => (icons::LINK, "Route".to_string()),
+            DragPayload::TrackReorder { .. } => (icons::REORDER, "Reorder".to_string()),
+        }
+    }
+}
+
 /// The bundled instruments' paths, baked in from the source tree; a
 /// distributed build would resolve these relative to the install.
 fn bundled_sampler_path() -> PathBuf {
@@ -2568,61 +2627,8 @@ impl eframe::App for SlimphonicApp {
         // pads call the same function with their own locally-resolved
         // text, from inside `drumkit_ui::draw_panel`).
         if let Some(payload) = &self.dragging {
-            let text = match payload {
-                DragPayload::Wav(wav) => format!(
-                    "{} {}",
-                    icons::SAMPLE,
-                    wav.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                DragPayload::Instance {
-                    kind: ClipKind::Midi,
-                    ..
-                }
-                | DragPayload::MidiFromLibrary(_)
-                | DragPayload::MidiFile(_)
-                | DragPayload::NewGenerator(_) => {
-                    format!("{} {}", icons::INSTRUMENT, self.dragged_midi_name(payload))
-                }
-                DragPayload::Instance {
-                    kind: ClipKind::Sample,
-                    source,
-                    instance_id,
-                    ..
-                } => format!(
-                    "{} {}",
-                    icons::SAMPLE,
-                    self.dragged_sample_name(source, *instance_id)
-                ),
-                DragPayload::Instance {
-                    kind: ClipKind::Automation,
-                    ..
-                }
-                | DragPayload::AutomationFromLibrary(_)
-                | DragPayload::NewLfoMacher => {
-                    format!("{} {}", icons::LINK, self.dragged_automation_name(payload))
-                }
-                DragPayload::Plugin(plugin)
-                    if self.web_catalog.prefs.kind_of(plugin) == HostedKind::Instrument =>
-                {
-                    format!("{} {}", icons::INSTRUMENT, plugin.display_name())
-                }
-                DragPayload::Plugin(plugin) => {
-                    format!("{} {}", icons::EFFECT, plugin.display_name())
-                }
-                DragPayload::EffectSlot { name, .. } => {
-                    let verb = if app_effect_move::copy_held(ctx) {
-                        "Copy"
-                    } else {
-                        "Move"
-                    };
-                    format!("{} {verb} {name}", icons::EFFECT)
-                }
-                DragPayload::RouteConnection { .. } => {
-                    format!("{} Route", icons::LINK)
-                }
-                DragPayload::TrackReorder { .. } => format!("{} Reorder", icons::REORDER),
-            };
-            ui::draw_drag_ghost(ctx, pointer_pos, text);
+            let (glyph, name) = self.drag_label(payload, app_effect_move::copy_held(ctx));
+            ui::draw_drag_ghost(ctx, pointer_pos, format!("{glyph} {name}"));
         }
 
         self.perf.frame_trace.mark("pre-draw");

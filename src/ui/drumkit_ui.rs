@@ -1031,13 +1031,7 @@ pub(crate) fn draw_panel(
             d.local_pos
                 .is_some_and(|p| ui.ctx().input(|i| i.content_rect()).contains(p))
         })
-        .map(|d| {
-            format!(
-                "{} {}",
-                icons::SAMPLE,
-                d.path.file_name().unwrap_or_default().to_string_lossy()
-            )
-        });
+        .map(|d| crate::sample_drag_text(d.path));
     let drag = DragState::capture(ui.ctx(), app_drag);
     // Files from the file manager fill the pads from the selected one to pad 16, or
     // import a kit; a drag from the Browser still lands on the pad under it (`draw_pad`).

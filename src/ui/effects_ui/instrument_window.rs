@@ -472,11 +472,7 @@ fn draw_instrument_window(
             let arrived =
                 this_local_pos.is_some_and(|p| ctx.input(|i| i.content_rect()).contains(p));
             if let Some(path) = generic_drag_path.filter(|_| arrived) {
-                let text = format!(
-                    "{} {}",
-                    icons::SAMPLE,
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                );
+                let text = crate::sample_drag_text(path);
                 super::super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
             }
             let os_dropped = super::super::widgets::OsFileDrop::capture(ctx).dropped;
