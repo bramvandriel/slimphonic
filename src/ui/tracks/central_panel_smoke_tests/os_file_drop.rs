@@ -598,11 +598,38 @@ fn a_dropped_zip_fills_the_lists_wherever_it_lands_and_places_nothing() {
         assert!(app.sample_library[0]
             .path
             .starts_with(staging.join("Loops [1]")));
-        assert!(!staging.join("Loops [1]/Loops/._kick.wav").exists());
+        assert!(!staging.join("Loops [1]/__MACOSX").exists());
+        // The zip's own dates are 1980: the prune of staged files must not read them as age.
+        let staged = std::fs::metadata(&app.sample_library[0].path).unwrap();
+        let age = staged.modified().unwrap().elapsed().unwrap_or_default();
+        assert!(
+            age.as_secs() < 3600,
+            "unpacked files are new, not {age:?} old"
+        );
         app.undo();
         assert_eq!((app.sample_library.len(), app.midi_library.len()), (0, 0));
         std::fs::remove_dir_all(&staging).unwrap();
     }
+    // A zip beside a file for a lane: one undo step takes both.
+    let (mut app, zip) = app_with_zip(&dir, &members);
+    app.add_track(InstrumentKind::Sample);
+    let undo_depth = app.undo.undo_stack.len();
+    let lane = T::Lane {
+        idx: 0,
+        beat: 4.0,
+        over: None,
+    };
+    app.land_files(vec![zip, wav.clone()], lane);
+    assert_eq!(
+        landed(&app).len(),
+        1,
+        "the wav is placed, the zip's files are not"
+    );
+    assert_eq!((app.sample_library.len(), app.midi_library.len()), (2, 1));
+    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
+    app.undo();
+    assert_eq!((app.sample_library.len(), app.midi_library.len()), (0, 0));
+    assert!(landed(&app).is_empty());
     for p in [wav, mid] {
         std::fs::remove_file(p).ok();
     }

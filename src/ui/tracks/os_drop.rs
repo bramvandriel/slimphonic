@@ -46,12 +46,7 @@ impl SlimphonicApp {
         let (zips, files): (Vec<PathBuf>, Vec<PathBuf>) = files
             .into_iter()
             .partition(|p| crate::file_kind::has_extension(p, &["zip"]));
-        for zip in &zips {
-            self.land_zip(zip);
-        }
-        if files.is_empty() {
-            return;
-        }
+        let unpacked: Vec<PathBuf> = zips.iter().flat_map(|z| self.unpack_zip(z)).collect();
         // A kit makes a Drum Kit track of its own, one undo step each, ahead of the files that
         // land on the focus track.
         let (kits, files): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -59,7 +54,13 @@ impl SlimphonicApp {
         for kit in &kits {
             self.add_drum_kit_track_with_kit(kit);
         }
-        let single = files.len() == 1;
+        let single = files.len() == 1 && unpacked.is_empty();
+        // The files' own target is moot when only a ZIP's contents are left.
+        let target = if files.is_empty() {
+            DropTarget::Browser
+        } else {
+            target
+        };
         let mark = self.undo_mark();
         // Where the next audio / MIDI file goes: track index and beat, or `None` for a new
         // track at `start`. A lane takes every file (`drop_on_track` says why one is refused).
@@ -99,7 +100,8 @@ impl SlimphonicApp {
         };
         let (mut skipped, mut sounds, mut clips) = (Vec::new(), 0, 0);
         let mut listed = Vec::new();
-        for path in files {
+        let unpacked = unpacked.into_iter().map(|p| (p, DropTarget::Browser));
+        for (path, target) in files.into_iter().map(|p| (p, target)).chain(unpacked) {
             let mut land = |app: &mut Self| match (FileKind::of(&path), target) {
                 (FileKind::Audio, DropTarget::Browser) => match app.add_sample_to_project(&path) {
                     Some(true) => sounds += 1,
@@ -159,9 +161,10 @@ impl SlimphonicApp {
     /// A dropped ZIP, unpacked like a downloaded sound pack (`extract_pack_to_temp`: listed,
     /// checked, extracted whole, litter removed) into the project's download staging as
     /// `<staging>/<zip's name>`: a Save copies what the song uses into `samples/`, and the
-    /// 30-day prune takes the rest. Its audio and MIDI files are then listed as a Browser
-    /// drop; anything else in it is left alone. Blocks on the GUI thread.
-    fn land_zip(&mut self, zip: &std::path::Path) {
+    /// 30-day prune takes the rest. Returns its audio and MIDI files, for the drop to list;
+    /// anything else in it is left alone. A failure says why and returns none. Blocks on the
+    /// GUI thread.
+    fn unpack_zip(&mut self, zip: &std::path::Path) -> Vec<PathBuf> {
         let name = crate::plugin_file_drop::file_name(zip);
         let (staging, incoming) = {
             let online = self.online();
@@ -173,7 +176,10 @@ impl SlimphonicApp {
         let (tmp, members) = match crate::app_online_libraries::extract_pack_to_temp(zip, &incoming)
         {
             Ok(unpacked) => unpacked,
-            Err(why) => return self.status.error(why),
+            Err(why) => {
+                self.status.error(why);
+                return Vec::new();
+            }
         };
         let stem = crate::online_libraries::names::archive_stem(&name);
         let dest = staging.join(crate::names::unique_name(&stem, |n| {
@@ -183,7 +189,8 @@ impl SlimphonicApp {
             std::fs::create_dir_all(&staging).and_then(|()| std::fs::rename(&tmp, &dest))
         {
             let _ = std::fs::remove_dir_all(&tmp);
-            return self.status.error(format!("could not unpack {name}: {e}"));
+            self.status.error(format!("could not unpack {name}: {e}"));
+            return Vec::new();
         }
         let files: Vec<PathBuf> = members
             .iter()
@@ -192,11 +199,10 @@ impl SlimphonicApp {
             .collect();
         if files.is_empty() {
             let _ = std::fs::remove_dir_all(&dest);
-            return self
-                .status
+            self.status
                 .warn(format!("{name} holds no audio or MIDI files."));
         }
-        self.land_files(files, DropTarget::Browser);
+        files
     }
 
     /// An audio file into the song's sample library (the Project list), placed nowhere; a file

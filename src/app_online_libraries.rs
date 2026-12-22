@@ -889,7 +889,7 @@ pub(crate) fn unpack_pack(
     incoming: &Path,
 ) -> Result<PathBuf, String> {
     let (tmp, _) = extract_pack_to_temp(archive, incoming)?;
-    let name = file_name_of(archive);
+    let name = crate::plugin_file_drop::file_name(archive);
     let stem = crate::online_libraries::names::archive_stem(&name);
     let target = folder.join(&stem);
     let placed = (|| {
@@ -915,12 +915,6 @@ pub(crate) fn unpack_pack(
     }
 }
 
-fn file_name_of(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 /// Lists and checks `archive` like a plugin archive and extracts it whole into a fresh
 /// `incoming/<stem>.tmp`, macOS litter removed: that folder and the paths (inside it) of the
 /// files that are left. On any failure the temporary folder goes and the archive stays.
@@ -931,7 +925,7 @@ pub(crate) fn extract_pack_to_temp(
     use crate::names::unique_name;
     use crate::online_libraries::names::{archive_kind, archive_stem, is_mac_junk};
     use crate::web_catalog::archive;
-    let name = file_name_of(archive);
+    let name = crate::plugin_file_drop::file_name(archive);
     let kind = archive_kind(&name).ok_or_else(|| format!("{name} is not an archive"))?;
     let size = std::fs::metadata(archive)
         .map_err(|e| format!("cannot read {name}: {e}"))?
@@ -953,6 +947,14 @@ pub(crate) fn extract_pack_to_temp(
         let members = archive::safe_pack_members(&members, size)?;
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
         archive::extract_whole(&ctx, &source, &members, &tmp)?;
+        // The tools keep the archive's dates, which the 30-day prune of staged files would
+        // read as the files' age.
+        let now = std::time::SystemTime::now();
+        for m in &members {
+            if let Ok(file) = std::fs::File::options().write(true).open(tmp.join(&m.path)) {
+                let _ = file.set_modified(now);
+            }
+        }
         for m in members.iter().filter(|m| is_mac_junk(&m.path)) {
             let _ = std::fs::remove_file(tmp.join(&m.path));
         }
