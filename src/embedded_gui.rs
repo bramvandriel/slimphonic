@@ -340,14 +340,6 @@ mod linux {
         set.is_ok() && conn.flush().is_ok()
     }
 
-    /// Window pixels to egui points.
-    fn points_from_pixels(x: i16, y: i16, pixels_per_point: f32) -> egui::Pos2 {
-        egui::pos2(
-            f32::from(x) / pixels_per_point,
-            f32::from(y) / pixels_per_point,
-        )
-    }
-
     /// The pointer in the main window's egui points: winit gets no pointer moves during an
     /// XDND file drag, so the caller asks only on the frames it needs (hover, release).
     pub fn main_window_pointer(pixels_per_point: f32) -> Option<egui::Pos2> {
@@ -355,16 +347,12 @@ mod linux {
         let conn = hint_connection()?;
         let guard = crate::lock::LockIgnorePoison::lock_ignore_poison(conn);
         let reply = guard.0.query_pointer(window).ok()?.reply().ok()?;
-        reply
-            .same_screen
-            .then(|| points_from_pixels(reply.win_x, reply.win_y, pixels_per_point))
-    }
-
-    #[cfg(test)]
-    #[test]
-    fn window_pixels_become_points_by_the_scale() {
-        assert_eq!(points_from_pixels(300, 150, 1.0), egui::pos2(300.0, 150.0));
-        assert_eq!(points_from_pixels(300, 150, 1.5), egui::pos2(200.0, 100.0));
+        reply.same_screen.then(|| {
+            egui::pos2(
+                f32::from(reply.win_x) / pixels_per_point,
+                f32::from(reply.win_y) / pixels_per_point,
+            )
+        })
     }
 
     pub fn map_main_window_without_focus() -> bool {

@@ -108,8 +108,10 @@ impl SlimphonicApp {
                     Some(false) => listed.push(crate::plugin_file_drop::file_name(&path)),
                     None => {}
                 },
+                // A MIDI file becomes a new clip in the Clips tab's Project list, placed nowhere.
                 (FileKind::Midi, DropTarget::Browser) => {
-                    clips += usize::from(app.add_midi_to_project(&path))
+                    let added = app.add_midi_file_to_library(&path);
+                    clips += usize::from(added.map_err(|e| app.status.error(e)).is_ok())
                 }
                 // One sample file on a clip replaces that clip's sample.
                 (
@@ -219,14 +221,6 @@ impl SlimphonicApp {
             return None;
         }
         Some(true)
-    }
-
-    /// A MIDI file into the Clips tab's Project list as a new clip, placed nowhere. Whether one
-    /// was added.
-    fn add_midi_to_project(&mut self, path: &std::path::Path) -> bool {
-        self.add_midi_file_to_library(path)
-            .map_err(|e| self.status.error(e))
-            .is_ok()
     }
 
     /// Opens the project a dropped folder or `project.json` names, through File > Open's own

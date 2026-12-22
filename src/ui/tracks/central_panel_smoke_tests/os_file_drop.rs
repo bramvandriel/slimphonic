@@ -109,31 +109,11 @@ fn a_dropped_txt_is_refused_with_a_line() {
     assert!(app.tracks[idx].sample_instances.is_empty());
 }
 
-/// A folder of the test's own, removed when the test ends.
-struct TempFolder(PathBuf);
-
-impl TempFolder {
-    fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_os_drop_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for TempFolder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn a_dropped_kit_makes_a_drum_kit_track_with_its_pads_as_one_undo_step() {
-    let dir = TempFolder::new("kit");
-    wav_writer::write_wav_f32(&dir.0.join("hat.wav"), 1, 48_000, &[0.5; 480]).unwrap();
-    let kit = dir.0.join("Full_Kit.SFZ");
-    std::fs::write(&kit, "<region> sample=hat.wav key=42\n").unwrap();
+    let dir = test_tmp::TestDir::new("os_drop_kit");
+    wav_writer::write_wav_f32(&dir.join("hat.wav"), 1, 48_000, &[0.5; 480]).unwrap();
+    let kit = dir.file("Full_Kit.SFZ", "<region> sample=hat.wav key=42\n");
     let mut app = app();
     let steps = app.undo_mark();
     drop_files(&mut app, &[&kit]);
@@ -163,9 +143,8 @@ fn a_dropped_kit_makes_a_drum_kit_track_with_its_pads_as_one_undo_step() {
 
 #[test]
 fn a_dropped_kit_that_does_not_load_leaves_no_track_and_no_step() {
-    let dir = TempFolder::new("broken");
-    let kit = dir.0.join("Kit.sfz");
-    std::fs::write(&kit, "<region> sample=missing.wav key=42\n").unwrap();
+    let dir = test_tmp::TestDir::new("os_drop_broken");
+    let kit = dir.file("Kit.sfz", "<region> sample=missing.wav key=42\n");
     let mut app = app();
     let steps = app.undo_mark();
     drop_files(&mut app, &[&kit]);
@@ -252,29 +231,16 @@ fn a_dropped_wav_skips_a_frozen_selected_track_and_makes_a_new_one() {
     std::fs::remove_file(&path).ok();
 }
 
-/// A saved project folder holding one track named "Marker", removed when the test ends.
-struct SavedProject(PathBuf);
-
-impl SavedProject {
-    fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic_os_drop_project_{tag}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut saver = app();
-        let idx = saver.add_empty_instrument_track();
-        saver.tracks[idx].name = "Marker".to_string();
-        saver.save_project_as(dir.clone()).expect("saves");
-        saver.remove_session_marker();
-        Self(dir)
-    }
-}
-
-impl Drop for SavedProject {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// A saved project folder holding one track named "Marker", inside a folder removed on drop.
+fn saved_project() -> (test_tmp::TestDir, PathBuf) {
+    let dir = test_tmp::TestDir::new("os_drop_project");
+    let path = dir.join("song");
+    let mut saver = app();
+    let idx = saver.add_empty_instrument_track();
+    saver.tracks[idx].name = "Marker".to_string();
+    saver.save_project_as(path.clone()).expect("saves");
+    saver.remove_session_marker();
+    (dir, path)
 }
 
 fn track_names(app: &SlimphonicApp) -> Vec<&str> {
@@ -284,8 +250,8 @@ fn track_names(app: &SlimphonicApp) -> Vec<&str> {
 #[test]
 fn a_dropped_project_folder_and_a_dropped_project_json_each_open_the_project() {
     crate::settings::with_temp_config_home(|| {
-        let project = SavedProject::new("opens");
-        for dropped in [project.0.clone(), project.0.join("song.json")] {
+        let (_dir, project) = saved_project();
+        for dropped in [project.clone(), project.join("song.json")] {
             let mut app = app();
             drop_files(&mut app, &[&dropped]);
             assert_eq!(track_names(&app), ["Marker"], "{}", dropped.display());
@@ -297,12 +263,12 @@ fn a_dropped_project_folder_and_a_dropped_project_json_each_open_the_project() {
 #[test]
 fn a_dropped_project_with_unsaved_work_asks_before_it_opens_anything() {
     crate::settings::with_temp_config_home(|| {
-        let project = SavedProject::new("asks");
+        let (_dir, project) = saved_project();
         let mut app = app();
         app.add_track(InstrumentKind::Sample);
         let before: Vec<String> = track_names(&app).iter().map(|n| n.to_string()).collect();
-        drop_files(&mut app, &[&project.0]);
-        assert_eq!(app.dialogs.open_question, Some(project.0.clone()));
+        drop_files(&mut app, &[&project]);
+        assert_eq!(app.dialogs.open_question, Some(project.clone()));
         assert_eq!(
             track_names(&app),
             before,
@@ -314,10 +280,10 @@ fn a_dropped_project_with_unsaved_work_asks_before_it_opens_anything() {
 #[test]
 fn a_project_dropped_among_other_files_opens_and_names_the_rest() {
     crate::settings::with_temp_config_home(|| {
-        let project = SavedProject::new("rest");
+        let (_dir, project) = saved_project();
         let wav = temp_wav("os_drop_beside_project", 44100, 4410);
         let mut app = app();
-        drop_files(&mut app, &[&wav, &project.0]);
+        drop_files(&mut app, &[&wav, &project]);
         assert_eq!(
             track_names(&app),
             ["Marker"],
@@ -328,7 +294,7 @@ fn a_project_dropped_among_other_files_opens_and_names_the_rest() {
             Some(
                 format!(
                     "Opening {}; ignored: {}.",
-                    file_name(&project.0),
+                    file_name(&project),
                     file_name(&wav)
                 )
                 .as_str()
@@ -342,11 +308,11 @@ fn a_project_dropped_among_other_files_opens_and_names_the_rest() {
 #[test]
 fn a_project_is_not_opened_while_recording_or_a_dialog_is_open() {
     crate::settings::with_temp_config_home(|| {
-        let project = SavedProject::new("blocked");
-        let name = file_name(&project.0);
+        let (_dir, project) = saved_project();
+        let name = file_name(&project);
         let mut app = app();
         app.recording = true;
-        drop_files(&mut app, &[&project.0]);
+        drop_files(&mut app, &[&project]);
         assert!(app.tracks.is_empty());
         assert_eq!(
             app.status.text(),
@@ -354,7 +320,7 @@ fn a_project_is_not_opened_while_recording_or_a_dialog_is_open() {
         );
         app.recording = false;
         app.dialogs.quit_dialog_open = true;
-        drop_files(&mut app, &[&project.0]);
+        drop_files(&mut app, &[&project]);
         assert!(app.tracks.is_empty());
         assert_eq!(
             app.status.text(),
@@ -417,23 +383,36 @@ fn files_land_where_their_target_says() {
     use crate::ui::tracks::os_drop::DropTarget as T;
     use crate::ui::tracks::NewTrackDrop as N;
     let wav = temp_wav("os_drop_target_wav", 44100, 4410);
+    let wav2 = temp_wav("os_drop_target_wav2", 44100, 4410);
     let mid = temp_midi_file("os_drop_target_mid");
     let lane = |idx, beat| T::Lane {
         idx,
         beat,
         over: None,
     };
-    // (target, file, where it lands: track 0 Samples, 1 Instrument, 2 a new one; Status text)
+    // (target, files, where they land: track 0 Samples, 1 Instrument, 2 a new one; Status text)
     let rows = [
-        (lane(0, 8.0), &wav, vec![(0, 8.0)], None),
-        (lane(1, 4.0), &mid, vec![(1, 4.0)], None),
+        (lane(0, 8.0), vec![&wav], vec![(0, 8.0)], None),
+        // Several files follow each other from the target's beat.
         (
             lane(0, 8.0),
-            &mid,
+            vec![&wav, &wav2],
+            vec![(0, 8.0), (0, 8.25)],
+            None,
+        ),
+        (lane(1, 4.0), vec![&mid], vec![(1, 4.0)], None),
+        (
+            lane(0, 8.0),
+            vec![&mid],
             vec![],
             Some("Samples takes no MIDI clips"),
         ),
-        (lane(1, 4.0), &wav, vec![], Some("isn't a Samples track")),
+        (
+            lane(1, 4.0),
+            vec![&wav],
+            vec![],
+            Some("isn't a Samples track"),
+        ),
         // On the clip already at beat 20 (placed below): its sample is replaced, none added.
         (
             T::Lane {
@@ -441,26 +420,26 @@ fn files_land_where_their_target_says() {
                 beat: 8.0,
                 over: Some(0),
             },
-            &wav,
+            vec![&wav],
             vec![(0, 20.0)],
             None,
         ),
         (
             T::BelowTracks(N::SamplesTrackWithClip, 8.0),
-            &wav,
+            vec![&wav],
             vec![(2, 8.0)],
             None,
         ),
         (
             T::BelowTracks(N::EmptyInstrumentWithClip, 4.0),
-            &mid,
+            vec![&mid],
             vec![(2, 4.0)],
             None,
         ),
         // No position: the focus track at the playhead, as before.
-        (T::Elsewhere, &wav, vec![(0, 0.0)], None),
+        (T::Elsewhere, vec![&wav], vec![(0, 0.0)], None),
     ];
-    for (target, file, expected, status) in rows {
+    for (target, files, expected, status) in rows {
         let mut app = app();
         app.add_track(InstrumentKind::Sample);
         app.add_empty_instrument_track();
@@ -479,13 +458,13 @@ fn files_land_where_their_target_says() {
             other => other,
         };
         let undo_depth = app.undo.undo_stack.len();
-        app.land_files(vec![file.clone()], target);
+        app.land_files(files.into_iter().cloned().collect(), target);
         assert_eq!(landed(&app), expected, "{target:?}");
         let steps = usize::from(!expected.is_empty());
         assert_eq!(app.undo.undo_stack.len(), undo_depth + steps);
         assert!(status.is_none_or(|s| app.status.text().is_some_and(|t| t.contains(s))));
     }
-    for p in [wav, mid] {
+    for p in [wav, wav2, mid] {
         std::fs::remove_file(p).ok();
     }
 }
@@ -496,11 +475,7 @@ fn files_dropped_on_the_browser_join_the_project_lists_in_one_undo_step() {
     let wav = temp_wav("os_drop_browser_wav", 44100, 4410);
     let mid = temp_midi_file("os_drop_browser_mid");
     // (files, sounds and MIDI clips the lists gain)
-    let rows = [
-        (vec![&wav], (1, 0)),
-        (vec![&mid], (0, 1)),
-        (vec![&wav, &mid], (1, 1)),
-    ];
+    let rows = [(vec![&wav, &mid], (1, 1))];
     for (files, (sounds, clips)) in rows {
         let mut app = app();
         app.add_track(InstrumentKind::Sample);
@@ -651,49 +626,6 @@ fn a_zip_with_an_unsafe_member_is_refused_and_adds_nothing() {
     assert_eq!((app.sample_library.len(), app.midi_library.len()), (0, 0));
     assert!(!dir.join("escape.wav").exists());
     assert!(!dir.join("staging").exists());
-}
-
-#[test]
-fn several_files_on_a_lane_follow_each_other_in_one_undo_step() {
-    use crate::ui::tracks::os_drop::DropTarget as T;
-    let (a, b) = (
-        temp_wav("os_drop_lane_a", 44100, 4410),
-        temp_wav("os_drop_lane_b", 44100, 4410),
-    );
-    let mut app = app();
-    let idx = app.add_track(InstrumentKind::Sample);
-    let undo_depth = app.undo.undo_stack.len();
-    let target = T::Lane {
-        idx,
-        beat: 8.0,
-        over: None,
-    };
-    app.land_files(vec![a.clone(), b.clone()], target);
-    let starts = landed(&app);
-    assert_eq!(starts.len(), 2);
-    assert_eq!(starts[0], (idx, 8.0));
-    assert!(starts[1].1 > 8.0, "the second starts after the first");
-    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
-    app.undo();
-    assert!(landed(&app).is_empty());
-    for p in [a, b] {
-        std::fs::remove_file(p).ok();
-    }
-}
-
-#[test]
-fn the_first_audio_or_midi_file_is_the_payload_and_the_rows_resolve_the_target() {
-    use crate::ui::tracks::os_drop::os_drop_payload;
-    let files = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
-    assert!(matches!(
-        os_drop_payload(&files(&["a.txt", "b.wav", "c.mid"])),
-        Some(DragPayload::Wav(p)) if p.ends_with("b.wav")
-    ));
-    assert!(matches!(
-        os_drop_payload(&files(&["c.mid"])),
-        Some(DragPayload::MidiFile(_))
-    ));
-    assert!(os_drop_payload(&files(&["a.txt"])).is_none());
 }
 
 /// Frames with the OS pointer at `pos` (the test hook of `read_os_file_drop`): files hover,

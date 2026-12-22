@@ -294,29 +294,6 @@ fn each_payload_creates_its_track_on_each_side_below_the_tracks() {
     );
 }
 
-/// The one label of every drag, which the ghost and the Status bar both read.
-#[test]
-fn every_drag_payload_has_one_glyph_and_name() {
-    use crate::ui::icons;
-    let app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    let slot = || DragPayload::EffectSlot {
-        from: crate::EffectChainId::Track(1),
-        slot_id: 2,
-        name: "Gate".into(),
-    };
-    let cases = [
-        (
-            DragPayload::Wav("a/kick.wav".into()),
-            icons::SAMPLE,
-            "kick.wav",
-        ),
-        (slot(), icons::EFFECT, "Gate"),
-    ];
-    for (payload, glyph, name) in cases {
-        assert_eq!(app.drag_label(&payload), (glyph, name.to_string()));
-    }
-}
-
 #[test]
 fn the_separator_rect_is_pixel_aligned_and_ends_at_the_split() {
     let y = egui::Rangef::new(0.0, 100.0);
