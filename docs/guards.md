@@ -107,6 +107,7 @@ a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs`
   song once per backend (`SLIMPHONIC_BACKEND=cpal`, then `jack`), each `[smoke]` line naming its
   backend; with no JACK server the jack run is reported as skipped, and `SLIMPHONIC_SMOKE_JACK=1`
   makes that a failure.
+- `clap_host/param_sweep_tests.rs` (`sweeping_every_bundled_parameter_never_restarts_or_changes_latency`) is ignored on purpose, run only in an adversarial review: `cargo test sweeping_ -- --ignored`.
 - The live JACK tests need a running server and are ignored: `SLIMPHONIC_JACK_LIVE=1 cargo test
   --release live_ -- --ignored --test-threads=1`. They are silent (our output is linked to nothing
   but a referee client inside the test). `jack/live_tests.rs`:

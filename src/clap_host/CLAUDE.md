@@ -24,6 +24,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/ext_id_tests.rs` | Test-only: draft extension ids answered as aliases of stable ones, and looked up under (`query_ext_any`). |
 | `clap_host/gui_scale_fallback_tests.rs` | Test-only: a native GUI that declines the host's scale but can resize gets its natural size times the scale; one that cannot is never sent a size. |
 | `clap_host/param_cookie_tests.rs` | Test-only: param events carry the plugin's own `clap_param_info.cookie`, never null (Charlatan 3 crashes on a null one). |
+| `clap_host/param_sweep_tests.rs` | Test-only, ignored (adversarial reviews only): every parameter of every bundled plugin swept inside `process`; none may ask for a restart or change its latency. |
 | `clap_host/note_expression_tests.rs` | Test-only: note expressions and release velocity from the instrument to a CLAP plugin: which events arrive, in which order, on which frame. |
 | `clap_host/external_window_tests.rs` | Test-only: a floating-only `clap.gui` gets its own window through `NativeGui`, proven with `fake_plugin`. |
 | `clap_host/fake_plugin.rs` | Test-only: a CLAP plugin written in the test (refusals, call counts, fds, dirty state, curves, restarts), made via a fake factory. |

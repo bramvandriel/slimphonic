@@ -386,6 +386,8 @@ order:**
   `-ffast-math` (changes float/NaN/denormal semantics, needs
   case-by-case justification, not a default).
 
+**Run the parameter sweep in every audio review:** `cargo test sweeping_ -- --ignored` (`clap_host/param_sweep_tests.rs`) sweeps every parameter of every bundled plugin inside `process` and lists each (plugin, parameter) that asked the host for a restart or changed its latency, an audible click when automated; an entry in its allow table needs a why read from the plugin's code.
+
 **Safe is not the same as cheap.** The checks above find work that is not real-time safe.
 Chapter 11 asks the other question for the same code: does per-sample or per-block work depend
 on inputs that did not change? For example, filter coefficients, tables or smoothing targets

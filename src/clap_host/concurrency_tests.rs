@@ -32,9 +32,8 @@ fn sampler_raw_pcm(round: u32) -> Vec<u8> {
     bytes
 }
 
-/// One plugin's run, with its own main-thread extras; the final state
-/// check compares `normalize`d states.
-fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path, normalize: fn(&[u8]) -> Vec<u8>) {
+/// Loads `info`'s file the way the host does, runs `body` with its entry, then deinits it.
+pub(super) fn with_entry<R>(info: &ClapPluginInfo, body: impl FnOnce(&ClapPluginEntry) -> R) -> R {
     let lib = unsafe { libloading::Library::new(&info.path) }
         .unwrap_or_else(|e| panic!("{}: {e}", info.path.display()));
     let entry: &ClapPluginEntry = unsafe {
@@ -53,36 +52,45 @@ fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path, normalize: fn(&[u8]) ->
             info.plugin_id
         );
     }
-    let id = CString::new(info.plugin_id.as_str()).unwrap();
-    let pad_path = pad_wav.to_string_lossy().into_owned();
-    let duration = Duration::from_secs(1);
-    clap_test_host::process_while_main_thread_runs_normalized(
-        entry,
-        &id,
-        info.kind() == crate::HostedKind::Instrument,
-        duration,
-        normalize,
-        |plugin, round| match info.plugin_id.as_str() {
-            SAMPLER_ID => assert!(plugin.load(&sampler_raw_pcm(round)), "sample load"),
-            DRUMKIT_ID => unsafe {
-                let ext = plugin
-                    .extension::<ClapPluginDrumkitPad>(CLAP_EXT_DRUMKIT_PAD)
-                    .expect("drum-pad extension");
-                let loaded = (ext.load_pad)(
-                    plugin.ptr(),
-                    round % 16,
-                    pad_path.as_ptr(),
-                    pad_path.len() as u32,
-                );
-                assert!(loaded, "pad load");
-            },
-            _ => {}
-        },
-    );
+    let result = body(entry);
     let _entry = crate::plugin_library::lock_module_entry();
     unsafe { (entry.deinit)() };
     // Never `dlclose`d, like the host's own `LeakedLibrary`.
     std::mem::forget(lib);
+    result
+}
+
+/// One plugin's run, with its own main-thread extras; the final state
+/// check compares `normalize`d states.
+fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path, normalize: fn(&[u8]) -> Vec<u8>) {
+    let id = CString::new(info.plugin_id.as_str()).unwrap();
+    let pad_path = pad_wav.to_string_lossy().into_owned();
+    let duration = Duration::from_secs(1);
+    with_entry(info, |entry| {
+        clap_test_host::process_while_main_thread_runs_normalized(
+            entry,
+            &id,
+            info.kind() == crate::HostedKind::Instrument,
+            duration,
+            normalize,
+            |plugin, round| match info.plugin_id.as_str() {
+                SAMPLER_ID => assert!(plugin.load(&sampler_raw_pcm(round)), "sample load"),
+                DRUMKIT_ID => unsafe {
+                    let ext = plugin
+                        .extension::<ClapPluginDrumkitPad>(CLAP_EXT_DRUMKIT_PAD)
+                        .expect("drum-pad extension");
+                    let loaded = (ext.load_pad)(
+                        plugin.ptr(),
+                        round % 16,
+                        pad_path.as_ptr(),
+                        pad_path.len() as u32,
+                    );
+                    assert!(loaded, "pad load");
+                },
+                _ => {}
+            },
+        );
+    });
 }
 
 #[test]
