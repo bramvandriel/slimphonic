@@ -547,6 +547,84 @@ fn a_browser_drop_says_what_it_did_not_add_and_never_hides_an_error() {
     }
 }
 
+/// An app whose ZIP unpacking happens under `dir`, and a ZIP of `members` in it.
+#[cfg(target_os = "linux")]
+fn app_with_zip(dir: &test_tmp::TestDir, members: &[(&str, &[u8])]) -> (SlimphonicApp, PathBuf) {
+    let app = app();
+    {
+        let mut online = app.online();
+        online.project_staging = dir.join("staging");
+        online.download_root = dir.join("downloads");
+    }
+    let zip = dir.join("Loops [1].zip");
+    let entries: Vec<(&str, &[u8], u32)> = members.iter().map(|(n, d)| (*n, *d, 0o644)).collect();
+    std::fs::write(&zip, crate::web_catalog::tools_tests::zip_bytes(&entries)).unwrap();
+    (app, zip)
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_dropped_zip_fills_the_lists_wherever_it_lands_and_places_nothing() {
+    use crate::ui::tracks::os_drop::DropTarget as T;
+    let dir = test_tmp::TestDir::new("os_drop_zip");
+    let (wav, mid) = (
+        temp_wav("os_drop_zip", 44100, 4410),
+        temp_midi_file("os_drop_zip"),
+    );
+    let members: [(&str, Vec<u8>); 4] = [
+        ("Loops/kick.wav", std::fs::read(&wav).unwrap()),
+        ("Loops/riff.mid", std::fs::read(&mid).unwrap()),
+        ("Loops/notes.txt", b"read me".to_vec()),
+        ("__MACOSX/Loops/._kick.wav", b"junk".to_vec()),
+    ];
+    let members: Vec<(&str, &[u8])> = members.iter().map(|(n, d)| (*n, d.as_slice())).collect();
+    for target in [
+        T::Elsewhere,
+        T::Lane {
+            idx: 0,
+            beat: 4.0,
+            over: None,
+        },
+        T::Browser,
+    ] {
+        let (mut app, zip) = app_with_zip(&dir, &members);
+        app.add_track(InstrumentKind::Sample);
+        let undo_depth = app.undo.undo_stack.len();
+        app.land_files(vec![zip], target);
+        assert!(landed(&app).is_empty(), "nothing is placed on a track");
+        assert_eq!((app.sample_library.len(), app.midi_library.len()), (1, 1));
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
+        let staging = app.online().project_staging.clone();
+        assert!(app.sample_library[0]
+            .path
+            .starts_with(staging.join("Loops [1]")));
+        assert!(!staging.join("Loops [1]/Loops/._kick.wav").exists());
+        app.undo();
+        assert_eq!((app.sample_library.len(), app.midi_library.len()), (0, 0));
+        std::fs::remove_dir_all(&staging).unwrap();
+    }
+    for p in [wav, mid] {
+        std::fs::remove_file(p).ok();
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_zip_with_an_unsafe_member_is_refused_and_adds_nothing() {
+    use crate::ui::tracks::os_drop::DropTarget::Browser;
+    let dir = test_tmp::TestDir::new("os_drop_zip_unsafe");
+    let (mut app, zip) = app_with_zip(&dir, &[("ok.wav", b"x"), ("../escape.wav", b"x")]);
+    app.land_files(vec![zip], Browser);
+    assert!(app
+        .status
+        .text()
+        .unwrap_or_default()
+        .contains("unsafe member name"));
+    assert_eq!((app.sample_library.len(), app.midi_library.len()), (0, 0));
+    assert!(!dir.join("escape.wav").exists());
+    assert!(!dir.join("staging").exists());
+}
+
 #[test]
 fn several_files_on_a_lane_follow_each_other_in_one_undo_step() {
     use crate::ui::tracks::os_drop::DropTarget as T;

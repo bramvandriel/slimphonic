@@ -888,13 +888,50 @@ pub(crate) fn unpack_pack(
     folder: &Path,
     incoming: &Path,
 ) -> Result<PathBuf, String> {
+    let (tmp, _) = extract_pack_to_temp(archive, incoming)?;
+    let name = file_name_of(archive);
+    let stem = crate::online_libraries::names::archive_stem(&name);
+    let target = folder.join(&stem);
+    let placed = (|| {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        // The same pack downloaded again replaces the first (as a file does), whichever
+        // day it came.
+        if target.is_dir() {
+            std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+        crate::online_libraries::downloads::remove_earlier_copies(folder, &stem);
+        Ok::<_, String>(())
+    })();
+    match placed {
+        Ok(()) => {
+            let _ = std::fs::remove_file(archive);
+            Ok(target)
+        }
+        Err(why) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            Err(format!("could not unpack {name}: {why}"))
+        }
+    }
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Lists and checks `archive` like a plugin archive and extracts it whole into a fresh
+/// `incoming/<stem>.tmp`, macOS litter removed: that folder and the paths (inside it) of the
+/// files that are left. On any failure the temporary folder goes and the archive stays.
+pub(crate) fn extract_pack_to_temp(
+    archive: &Path,
+    incoming: &Path,
+) -> Result<(PathBuf, Vec<String>), String> {
     use crate::names::unique_name;
     use crate::online_libraries::names::{archive_kind, archive_stem, is_mac_junk};
     use crate::web_catalog::archive;
-    let name = archive
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = file_name_of(archive);
     let kind = archive_kind(&name).ok_or_else(|| format!("{name} is not an archive"))?;
     let size = std::fs::metadata(archive)
         .map_err(|e| format!("cannot read {name}: {e}"))?
@@ -920,23 +957,16 @@ pub(crate) fn unpack_pack(
             let _ = std::fs::remove_file(tmp.join(&m.path));
         }
         let _ = std::fs::remove_dir_all(tmp.join("__MACOSX"));
-        let stem = archive_stem(&name);
-        let target = folder.join(&stem);
-        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-        // The same pack downloaded again replaces the first (as a file does), whichever
-        // day it came.
-        if target.is_dir() {
-            std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
-        crate::online_libraries::downloads::remove_earlier_copies(folder, &stem);
-        Ok::<_, String>(target)
+        Ok::<_, String>(
+            members
+                .into_iter()
+                .filter(|m| !is_mac_junk(&m.path))
+                .map(|m| m.path)
+                .collect(),
+        )
     })();
     match unpacked {
-        Ok(target) => {
-            let _ = std::fs::remove_file(archive);
-            Ok(target)
-        }
+        Ok(kept) => Ok((tmp, kept)),
         Err(why) => {
             let _ = std::fs::remove_dir_all(&tmp);
             Err(format!("could not unpack {name}: {why}"))

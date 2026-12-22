@@ -42,6 +42,16 @@ impl SlimphonicApp {
             self.open_dropped_project(&files, at);
             return;
         }
+        // A ZIP's sounds and MIDI files go to the lists wherever it is dropped.
+        let (zips, files): (Vec<PathBuf>, Vec<PathBuf>) = files
+            .into_iter()
+            .partition(|p| crate::file_kind::has_extension(p, &["zip"]));
+        for zip in &zips {
+            self.land_zip(zip);
+        }
+        if files.is_empty() {
+            return;
+        }
         // A kit makes a Drum Kit track of its own, one undo step each, ahead of the files that
         // land on the focus track.
         let (kits, files): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -144,6 +154,49 @@ impl SlimphonicApp {
                 .warn(format!("{}: not an audio or MIDI file", skipped[0])),
             n => self.status.warn(format!("{n} files skipped")),
         }
+    }
+
+    /// A dropped ZIP, unpacked like a downloaded sound pack (`extract_pack_to_temp`: listed,
+    /// checked, extracted whole, litter removed) into the project's download staging as
+    /// `<staging>/<zip's name>`: a Save copies what the song uses into `samples/`, and the
+    /// 30-day prune takes the rest. Its audio and MIDI files are then listed as a Browser
+    /// drop; anything else in it is left alone. Blocks on the GUI thread.
+    fn land_zip(&mut self, zip: &std::path::Path) {
+        let name = crate::plugin_file_drop::file_name(zip);
+        let (staging, incoming) = {
+            let online = self.online();
+            let incoming = online
+                .download_root
+                .join(crate::online_libraries::INCOMING_DIR);
+            (online.project_staging.clone(), incoming)
+        };
+        let (tmp, members) = match crate::app_online_libraries::extract_pack_to_temp(zip, &incoming)
+        {
+            Ok(unpacked) => unpacked,
+            Err(why) => return self.status.error(why),
+        };
+        let stem = crate::online_libraries::names::archive_stem(&name);
+        let dest = staging.join(crate::names::unique_name(&stem, |n| {
+            staging.join(n).exists()
+        }));
+        if let Err(e) =
+            std::fs::create_dir_all(&staging).and_then(|()| std::fs::rename(&tmp, &dest))
+        {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return self.status.error(format!("could not unpack {name}: {e}"));
+        }
+        let files: Vec<PathBuf> = members
+            .iter()
+            .map(|m| dest.join(m))
+            .filter(|p| matches!(FileKind::of(p), FileKind::Audio | FileKind::Midi))
+            .collect();
+        if files.is_empty() {
+            let _ = std::fs::remove_dir_all(&dest);
+            return self
+                .status
+                .warn(format!("{name} holds no audio or MIDI files."));
+        }
+        self.land_files(files, DropTarget::Browser);
     }
 
     /// An audio file into the song's sample library (the Project list), placed nowhere; a file
