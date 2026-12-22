@@ -11,7 +11,7 @@ use super::effects_ui::{
     draw_native_gui_or_fallback, plugin_wrapper_builder, wrapper_bar_panel, wrapper_bar_strip,
     PluginGuiAccess, WRAPPER_BAR_GAP,
 };
-use super::file_browser::open_folder_entry;
+use super::file_browser::{open_folder_entry, register_heading, selectable_row};
 use super::widgets::{
     back_forward_pair, checkbox_ui, flat_field, pill_button, pill_button_enabled, pill_toggle,
     widget_state_scope_why, MenuUntilClosedExt, WidgetState,
@@ -695,9 +695,21 @@ impl crate::SlimphonicApp {
                         }
                     }
                     let mut expanded = std::mem::take(&mut self.online().expanded[i]);
+                    if !searching {
+                        register_heading(ui, order, &folder, id, state.is_open());
+                    }
+                    let selected = self.browser_selection.sample.as_ref() == Some(&folder);
+                    let active = self.browser_active;
                     let (_, header, _) = state
                         .show_header(ui, |ui| {
-                            service_row_header(ui, &name, unavailable.is_none())
+                            let mut parts = None;
+                            selectable_row(ui, selected, active, |ui| {
+                                let (name_row, open) =
+                                    service_row_header(ui, &name, unavailable.is_none());
+                                parts = Some((name_row.clone(), open));
+                                name_row
+                            });
+                            parts.expect("selectable_row runs its closure")
                         })
                         .body(|ui| {
                             if folder.is_dir() {
@@ -732,6 +744,7 @@ impl crate::SlimphonicApp {
                     let name_hover =
                         texts::fill("online.service_row", &[("folder", &tilde(&folder))]);
                     if name_row.on_hover_text(name_hover).clicked() {
+                        self.browser_selection.sample = Some(folder.clone());
                         let mut state =
                             egui::collapsing_header::CollapsingState::load_with_default_open(
                                 ui.ctx(),

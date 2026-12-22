@@ -104,11 +104,9 @@ impl<K> NavRow<K> {
     pub(crate) fn new(key: K, depth: usize, open: Option<bool>) -> Self {
         Self { key, depth, open }
     }
-}
 
-impl<K: AsRef<Path>> AsRef<Path> for NavRow<K> {
-    fn as_ref(&self) -> &Path {
-        self.key.as_ref()
+    pub(crate) fn is_folder(&self) -> bool {
+        self.open.is_some()
     }
 }
 

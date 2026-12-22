@@ -40,6 +40,7 @@ pub(crate) use pickers::{
 pub(super) use plugin_rows::{
     begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url,
 };
+pub(super) use sample_libraries::register_heading;
 pub(crate) use sample_libraries::{
     remap_path, SampleDirCache, SampleLibrary, SAMPLE_LIBRARIES_BUTTON, SAMPLE_LIBRARIES_MENU_ENTRY,
 };

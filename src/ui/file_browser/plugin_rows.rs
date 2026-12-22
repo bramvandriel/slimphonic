@@ -285,12 +285,17 @@ fn fold_header(
     default_open: bool,
     body: impl FnOnce(&mut egui::Ui, &mut PluginListCtx<'_, '_>),
 ) {
-    // The fold is ours (`CollapsingHeader::open`), kept under an id we can name: egui keeps
-    // its own under one derived inside the header's child `Ui`.
-    let id = ui.make_persistent_id(egui::Id::new(salt));
-    let open = ui
-        .data_mut(|d| d.get_persisted::<bool>(id))
-        .unwrap_or(default_open);
+    // egui keeps the fold under the id its header derives inside its own `ui.vertical` child:
+    // an empty child built the same way names it.
+    let id = ui
+        .new_child(egui::UiBuilder::new())
+        .make_persistent_id(egui::Id::new(salt));
+    let open = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        id,
+        default_open,
+    )
+    .is_open();
     cx.order
         .push(NavRow::new(NavItem::Group(id), cx.depth, Some(open)));
     let (selected, active) = (cx.selected_group == Some(id), cx.active);
@@ -298,20 +303,21 @@ fn fold_header(
     let header = selectable_row(ui, selected, active, |ui| {
         egui::CollapsingHeader::new(title)
             .id_salt(salt)
-            .open(Some(open))
+            .default_open(default_open)
             .show(ui, |ui| body(ui, cx))
             .header_response
     });
     cx.depth -= 1;
     if header.clicked() {
-        set_group_open(ui.ctx(), id, !open);
         *cx.select_group = Some(id);
     }
 }
 
 /// Opens or closes the header `id` (a `NavItem::Group`), as its click does.
 pub(super) fn set_group_open(ctx: &egui::Context, id: egui::Id, open: bool) {
-    ctx.data_mut(|d| d.insert_persisted(id, open));
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, open);
+    state.set_open(open);
+    state.store(ctx);
 }
 
 /// A set of groups a plugin can be filed under: instrument categories or effect groups.

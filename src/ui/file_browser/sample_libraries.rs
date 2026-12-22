@@ -132,6 +132,23 @@ impl SampleDirCache {
     }
 }
 
+fn heading_key(root: &Path) -> egui::Id {
+    egui::Id::new(("sample_heading_fold", root))
+}
+
+/// A library's or Online service's heading as a keyboard row at depth 0 (its folders and files
+/// sit one deeper), folding through the egui `CollapsingState` under `fold_id`.
+pub(in crate::ui) fn register_heading(
+    ui: &egui::Ui,
+    order: &mut Vec<NavRow<PathBuf>>,
+    root: &Path,
+    fold_id: egui::Id,
+    open: bool,
+) {
+    order.push(NavRow::new(root.to_path_buf(), 0, Some(open)));
+    ui.data_mut(|d| d.insert_temp(heading_key(root), fold_id));
+}
+
 /// The Samples tab's button, opening the libraries dialog on its Add tab.
 pub(crate) const SAMPLE_LIBRARIES_BUTTON: &str = "Manage libraries";
 
@@ -175,8 +192,16 @@ impl SlimphonicApp {
         })
     }
 
-    /// Opens or closes a folder in place (the keyboard's fold, `NavOutcome::fold`).
-    pub(super) fn set_sample_dir_open(&mut self, dir: &Path, open: bool) {
+    /// Opens or closes a folder in place (the keyboard's fold, `NavOutcome::fold`); a library's
+    /// or service's heading folds through its `CollapsingState` (`register_heading`).
+    pub(super) fn set_sample_dir_open(&mut self, ctx: &egui::Context, dir: &Path, open: bool) {
+        if let Some(id) = ctx.data(|d| d.get_temp::<egui::Id>(heading_key(dir))) {
+            let mut state =
+                egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, open);
+            state.set_open(open);
+            state.store(ctx);
+            return;
+        }
         self.with_sample_tree(dir, |_, expanded| {
             if open {
                 expanded.insert(dir.to_path_buf());
@@ -297,7 +322,7 @@ impl SlimphonicApp {
         let active = self.browser_active;
         for child in &dirs {
             let is_expanded = expanded.contains(child);
-            order.push(NavRow::new(child.clone(), depth, Some(is_expanded)));
+            order.push(NavRow::new(child.clone(), depth + 1, Some(is_expanded)));
             let is_selected = self.browser_selection.sample.as_deref() == Some(child.as_path());
             let name = child
                 .file_name()
@@ -409,7 +434,7 @@ impl SlimphonicApp {
                 texts::text("browser.sample_file.select"),
                 texts::fill("browser.sample_file.drag", &[("rename", &rename_hint())])
             );
-            order.push(NavRow::new(wav.clone(), depth, None));
+            order.push(NavRow::new(wav.clone(), depth + 1, None));
             self.draw_sample_file_row(ui, wav, indent, &name, &hover, scroll_to_selection);
         }
     }

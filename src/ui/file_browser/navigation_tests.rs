@@ -110,12 +110,8 @@ fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
     let mut result = (false, false);
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
         let ctx = &ui.ctx().clone();
-        result = enter_moved(handle_tree_navigation(
-            ctx,
-            &order,
-            &mut selected,
-            BrowserKeys::NONE,
-        ));
+        let out = handle_tree_navigation(ctx, &order, &mut selected, BrowserKeys::NONE);
+        result = (out.enter, out.moved);
     });
     assert_eq!(result, (false, false), "an inactive Browser must report neither Enter nor a move, regardless of what was actually pressed");
     assert_eq!(
@@ -149,12 +145,8 @@ fn active_still_reports_enter_and_moves_the_selection() {
     let mut result = (false, false);
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
         let ctx = &ui.ctx().clone();
-        result = enter_moved(handle_tree_navigation(
-            ctx,
-            &order,
-            &mut selected,
-            BrowserKeys::ALL,
-        ));
+        let out = handle_tree_navigation(ctx, &order, &mut selected, BrowserKeys::ALL);
+        result = (out.enter, out.moved);
     });
     assert_eq!(result, (true, true));
     assert_eq!(selected, Some(PathBuf::from("b")));
@@ -178,7 +170,8 @@ fn enter_and_down(keys: BrowserKeys) -> ((bool, bool), Option<PathBuf>) {
     let mut result = (false, false);
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
         let ctx = &ui.ctx().clone();
-        result = enter_moved(handle_tree_navigation(ctx, &order, &mut selected, keys));
+        let out = handle_tree_navigation(ctx, &order, &mut selected, keys);
+        result = (out.enter, out.moved);
     });
     (result, selected)
 }
@@ -188,10 +181,6 @@ fn leaves<const N: usize>(names: [&str; N]) -> Vec<NavRow<PathBuf>> {
         .iter()
         .map(|n| NavRow::new(PathBuf::from(n), 0, None))
         .collect()
-}
-
-fn enter_moved(out: NavOutcome<PathBuf>) -> (bool, bool) {
-    (out.enter, out.moved)
 }
 
 /// The tree of the next test: an open folder `d` with a file and a closed folder `e`, a file
@@ -543,8 +532,16 @@ fn walk_folder_by_keys(
         "Left on the folder folds it"
     );
     assert!(!open(app));
-    assert_eq!(press(app, egui::Key::Enter), folder, "Enter opens it too");
-    assert!(open(app));
+    assert_eq!(
+        press(app, egui::Key::ArrowLeft),
+        folder
+            .as_ref()
+            .and_then(|f| f.parent())
+            .map(Path::to_path_buf),
+        "Left on a top-level folder climbs to its library's heading"
+    );
+    assert_eq!(press(app, egui::Key::ArrowDown), folder);
+    press(app, egui::Key::ArrowRight);
     press(app, egui::Key::ArrowRight);
     let tracks = app.tracks.len();
     assert_eq!(press(app, egui::Key::Enter), None, "the Enter is used up");

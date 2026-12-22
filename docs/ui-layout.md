@@ -153,9 +153,10 @@ conversation, not ad hoc descriptions like "the left panel":
   **Right** opens a closed folder and the cursor stays on it, on an open folder it steps to the
   first child; **Left** closes an open folder, else steps to the parent; **Enter** folds or
   unfolds a folder and on a leaf acts as a double-click does (adds the sample or plugin). The
-  Samples tab's library folders, the Instruments and Effects tabs' headers (Native, Discovered,
+  Samples tab's library and Online service headings (rows at depth 0, so Left on a top-level
+  folder climbs to its library) with their folders, the Instruments and Effects tabs' headers (Native, Discovered,
   From web, Hidden and the category groups: `fold_header`, a `NavItem::Group`, selectable, its
-  fold kept by us under its own id) and the effects pane's Add menu all use it; the Add menu
+  fold egui's own `CollapsingState`, found by the id the header derives) and the effects pane's Add menu all use it; the Add menu
   reads Left and Right only while its search box is empty (otherwise they move the caret).
   The Clips tab feeds it flat rows and reads Left and Right itself for its `.mid` folder.
   A From web row whose plugin is installed (an update waiting) drags onto a track like

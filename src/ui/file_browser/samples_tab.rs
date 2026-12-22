@@ -115,18 +115,35 @@ impl SlimphonicApp {
                                 );
                                 Some(header)
                             } else {
-                                let shown = egui::CollapsingHeader::new(&name)
-                                    .id_salt(("sample_library", i))
-                                    .default_open(true)
-                                    .show(ui, |ui| {
-                                        self.draw_sample_library_body(
-                                            ui,
-                                            i,
-                                            &mut order,
-                                            scroll_to_selection,
-                                        );
-                                    });
-                                Some(shown.header_response)
+                                // egui keeps the fold under the id its header derives in
+                                // its own child `Ui`; an empty child built alike names it.
+                                let fold_id = ui
+                                    .new_child(egui::UiBuilder::new())
+                                    .make_persistent_id(egui::Id::new(("sample_library", i)));
+                                let open = egui::collapsing_header::CollapsingState::load_with_default_open(
+                                    ui.ctx(), fold_id, true,
+                                )
+                                .is_open();
+                                register_heading(ui, &mut order, &root, fold_id, open);
+                                let selected = self.browser_selection.sample.as_ref() == Some(&root);
+                                let header = selectable_row(ui, selected, self.browser_active, |ui| {
+                                    egui::CollapsingHeader::new(&name)
+                                        .id_salt(("sample_library", i))
+                                        .default_open(true)
+                                        .show(ui, |ui| {
+                                            self.draw_sample_library_body(
+                                                ui,
+                                                i,
+                                                &mut order,
+                                                scroll_to_selection,
+                                            );
+                                        })
+                                        .header_response
+                                });
+                                if header.clicked() {
+                                    self.browser_selection.sample = Some(root.clone());
+                                }
+                                Some(header)
                             };
                             // A library's name is its display name, as in
                             // the Manage dialog; the folder keeps its own.
@@ -187,11 +204,11 @@ impl SlimphonicApp {
                     self.browser_selection.scroll_to_selection = true;
                 }
                 if let Some((dir, open)) = &nav.fold {
-                    self.set_sample_dir_open(dir, *open);
+                    self.set_sample_dir_open(ui.ctx(), dir, *open);
                 }
                 // A folder has nothing to preview or add.
                 let file = (self.browser_selection.sample.clone())
-                    .filter(|p| !self.sample_dir_cache.is_folder_row(p));
+                    .filter(|p| !order.iter().any(|r| r.key == *p && r.is_folder()));
                 if let Some(path) = file {
                     if nav.enter {
                         self.run_busy(move |app, _| {
@@ -208,8 +225,9 @@ impl SlimphonicApp {
                 // streamed preview the cursor has left; cheap when
                 // nothing moved (see `PreviewDecoder::set_window`).
                 if let Some(sample_rate) = self.audio.as_ref().map(|a| a.sample_rate) {
+                    let rows: Vec<PathBuf> = order.iter().map(|r| r.key.clone()).collect();
                     let window = crate::sample_preview::neighbour_window(
-                        &order,
+                        &rows,
                         self.browser_selection.sample.as_deref(),
                         |p| !self.sample_dir_cache.is_folder_row(p),
                     );
