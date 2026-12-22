@@ -271,10 +271,10 @@ impl Params {
     }
 
     /// Keys keep tempo holds every key at the stretched length (the sample's own without
-    /// Stretch), and never in Slicer mode: a slice
-    /// voice starts through the pool's own playhead, so the latency is 0 there. A Mode change
-    /// moves the latency without a gate (C9): `sync_latency` publishes it and the host restarts
-    /// in its per-frame pass, so the 5 ms Mode fade has normally finished by then.
+    /// Stretch), and never in Slicer mode: a slice voice starts through the pool's own
+    /// playhead, so the latency is 0 there. A Mode change moves the latency without a gate
+    /// (C9): `sync_latency` publishes it and the host restarts in its per-frame pass, so the
+    /// 5 ms Mode fade has normally finished by then.
     pub(crate) fn keep_tempo_active(&self) -> bool {
         self.keys_keep_tempo.get() >= 0.5 && !self.slicer_mode()
     }

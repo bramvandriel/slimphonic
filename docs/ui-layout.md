@@ -1149,9 +1149,9 @@ stretch the picture; peaks are bucketed one per drawn point (256..=4096).
   End, in the same undo step, so the same audio stays selected; in Slicer mode the waveform
   is drawn unreversed. In Slicer mode the Grid snap pill sits beside the toggle (Playback has
   it in its Loop pane; one state).
-- **The lower row in Playback:** Keys (two columns: Key track, the Root readout and Detect; Keep tempo (the Keys Keep Tempo switch; its hover starts "Keys keep tempo:") and the
+- **The lower row in Playback:** Keys (two columns: Key track, the Root readout and Detect; Keep tempo (the Keys Keep Tempo switch; its hover says every key plays at the song tempo with Stretch on, as long as the sample with it off) and the
   whole-sample Reverse; the pills all one width, the Root row's or wider; Keep
-  tempo is inactive with Stretch off, and has no pill in Slicer mode) | Loop (its switch in the
+  tempo is always usable, and has no pill in Slicer mode) | Loop (its switch in the
   heading, Loop Mode Off or not: off, everything under it is inactive and inert, as in
   Stretch, and on again it plays the mode last used, Forward at first
   (`WaveformCache::last_loop_mode`); the modes Forward, Fwd + release and Ping-Pong stacked;

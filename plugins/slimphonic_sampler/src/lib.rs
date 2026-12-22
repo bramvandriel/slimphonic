@@ -96,7 +96,8 @@ struct Shared {
     next_generation: AtomicU64,
     /// The host, for `request_callback` and its `clap.voice-info`.
     host: AtomicPtr<ClapHost>,
-    /// The latency `clap.latency` reports: Keys keep tempo's while it is on with Stretch, else 0.
+    /// The latency `clap.latency` reports: Keys keep tempo's while it is on (never in Slicer
+    /// mode), else 0.
     latency: LatencyCell,
     /// What Keys keep tempo costs at the rate `activate` last got.
     keep_tempo_latency: AtomicU32,
@@ -334,7 +335,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
 
 impl Shared {
     /// The latency the params ask for: every voice sounds that far behind its key while Keys
-    /// keep tempo is on with Stretch, so the host can compensate; none otherwise.
+    /// keep tempo is on (never in Slicer mode), so the host can compensate; none otherwise.
     fn wanted_latency(&self) -> u32 {
         if self.params.keep_tempo_active() {
             self.keep_tempo_latency.load(Ordering::Relaxed)
