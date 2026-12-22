@@ -1001,6 +1001,7 @@ impl SlimphonicApp {
     /// other's leftovers.
     fn clear_previous_project(&mut self) {
         self.save.autosave.forget_files();
+        self.save.states_in_staging = false;
         self.forget_diverged();
         self.save.pieces = Default::default();
         self.save.autosave.versioned_open = false;

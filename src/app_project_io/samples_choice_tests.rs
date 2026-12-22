@@ -361,6 +361,10 @@ fn a_staged_file_only_a_pad_state_names_keeps_the_star_until_a_user_save_and_a_g
             !app.differs_from_saved(),
             "a Save could not collect a missing file"
         );
+        app.save.states_in_staging = true;
+        app.reset_to_blank_project();
+        app.mark_saved();
+        assert!(!app.differs_from_saved(), "New starts clean");
         app.remove_session_marker();
     });
 }
