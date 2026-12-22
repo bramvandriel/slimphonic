@@ -252,7 +252,13 @@ fn a_fade_with_nothing_below_splits_the_clip_at_its_curve() {
             assert_eq!((top, bottom), (bounds.top(), bounds.bottom()), "{what}");
             assert_eq!(meets, curve, "{what}: one curve");
             assert!(curve > top && curve < bottom, "{what}: strictly inside");
+            assert!(solid.inner_at(x).is_none_or(|(t, _)| t == curve), "{what}");
+            assert!(bare.inner_at(x).is_none_or(|(_, f)| f == curve), "{what}");
         }
+        // The name sits under the highest top of the columns it spans.
+        let name = solid.name_at(1.0, 360.0).expect("room for a name");
+        let tops = (0..=360).map(|k| solid.range_at(name.x + k as f32 + 0.5).unwrap().0);
+        assert_eq!(name.y, tops.fold(f32::MIN, f32::max), "fade-in {fade_in}");
         let whole = Some((bounds.top(), bounds.bottom()));
         assert_eq!(solid.range_at(200.5), whole, "past the fade: whole");
         assert_eq!(bare.range_at(200.5), None, "past the fade: nothing bare");

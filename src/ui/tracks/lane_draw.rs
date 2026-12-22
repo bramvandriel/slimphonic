@@ -552,7 +552,11 @@ fn draw_sample_pass(
         // Only where it is seen; `None` is the whole box (and what a plain row draws). A clip
         // another covers completely has an empty region and is not drawn (nor outlined).
         let region = if dark_pass {
-            None
+            // A silent clip is resolved alone, its fades cut into its box as any clip's do.
+            lone.filter(|_| show_content).and_then(|j| {
+                let one = std::slice::from_ref(&silent[j]);
+                clip_shape::region(one, inst.id, view, rect, clip_rect)
+            })
         } else {
             lane_region(clips, inst, view, rect)
         };
@@ -578,13 +582,15 @@ fn draw_sample_pass(
                             continue;
                         };
                         let right = (left + 1.0).min(clip_rect.right());
-                        mesh.add_colored_rect(
-                            egui::Rect::from_min_max(
-                                egui::pos2(left, top),
-                                egui::pos2(right, floor),
-                            ),
-                            fill,
-                        );
+                        // A cut column's top slopes from its neighbours' mean to the next's.
+                        let (tl, tr) = region.cut_slope_at(left + 0.5, top);
+                        let (tl, tr) = (tl.min(floor), tr.min(floor));
+                        let base = mesh.vertices.len() as u32;
+                        for (x, y) in [(left, tl), (right, tr), (right, floor), (left, floor)] {
+                            mesh.colored_vertex(egui::pos2(x, y), fill);
+                        }
+                        mesh.add_triangle(base, base + 1, base + 2);
+                        mesh.add_triangle(base, base + 2, base + 3);
                     }
                 }
                 painter.add(egui::Shape::mesh(mesh));
@@ -608,11 +614,14 @@ fn draw_sample_pass(
                         )
                         .min(inst.trim_start + inst.local_length_beats(sample_library, map));
                     if content_end_beats > inst.trim_start {
-                        let mut wave_color = clip_content_color();
-                        if provisional_clips.contains(&inst.id) {
-                            wave_color = wave_color.gamma_multiply(PROVISIONAL_WAVE_ALPHA);
-                        }
-                        let wave_color = tone(wave_color);
+                        let dim = |c: egui::Color32| {
+                            if provisional_clips.contains(&inst.id) {
+                                c.gamma_multiply(PROVISIONAL_WAVE_ALPHA)
+                            } else {
+                                c
+                            }
+                        };
+                        let wave_color = tone(dim(clip_content_color()));
                         // The overview is the original audio; a beat of the stretched clip
                         // shows less (or more) of it, so the drawn length is the resolved one.
                         let ratio = inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm);
@@ -629,11 +638,7 @@ fn draw_sample_pass(
                                     tempo_bpm.max(1.0),
                                 ),
                             });
-                        let mut bare_color = track_bg_color;
-                        if provisional_clips.contains(&inst.id) {
-                            bare_color = bare_color.gamma_multiply(PROVISIONAL_WAVE_ALPHA);
-                        }
-                        let bare_wave = bare.as_ref().map(|r| (Some(r), tone(bare_color)));
+                        let bare_wave = bare.as_ref().map(|r| (Some(r), tone(dim(track_bg_color))));
                         for (region, color) in
                             [(solid.as_ref(), wave_color)].into_iter().chain(bare_wave)
                         {

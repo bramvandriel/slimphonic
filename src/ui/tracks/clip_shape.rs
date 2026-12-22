@@ -275,13 +275,30 @@ impl Region {
     /// Where a name of `min_h` height and `min_w` width starts: the first column where the
     /// region is at least as high as the text, with room to its right.
     pub(super) fn name_at(&self, min_h: f32, min_w: f32) -> Option<egui::Pos2> {
-        let tall = |c: &Option<(f32, f32)>| c.is_some_and(|(t, f)| f - t > min_h);
-        let k = self
+        // The window's largest top and smallest floor, so the name sits below every column's top.
+        let span = |w: &[Option<(f32, f32)>]| {
+            w.iter().try_fold((f32::MIN, f32::MAX), |(t, f), c| {
+                c.map(|(ct, cf)| (t.max(ct), f.min(cf)))
+            })
+        };
+        let (k, top) = self
             .cols
             .windows(min_w as usize + 1)
-            .position(|w| w.iter().all(tall))?;
-        let (top, _) = self.cols[k]?;
+            .enumerate()
+            .find_map(|(k, w)| span(w).filter(|(t, f)| f - t > min_h).map(|(t, _)| (k, t)))?;
         Some(egui::pos2(self.x0 + k as f32, top))
+    }
+
+    /// The y of a cut column's top at its left and right edge: the mean of its curve and the
+    /// neighbour's, so a steep fade is a slope, not steps. `top` itself where `x` is no cut.
+    pub(super) fn cut_slope_at(&self, x: f32, top: f32) -> (f32, f32) {
+        let k = (x - self.x0).floor() as usize;
+        let cut = |k: Option<usize>| k.and_then(|k| self.cut.get(k).copied().flatten());
+        if cut(Some(k)) != Some(top) {
+            return (top, top);
+        }
+        let mean = |n: Option<f32>| n.map_or(top, |n| (n + top) / 2.0);
+        (mean(cut(k.checked_sub(1))), mean(cut(Some(k + 1))))
     }
 
     /// The range at `x` without 1 px on each side that is a curve, so two clips meeting there
