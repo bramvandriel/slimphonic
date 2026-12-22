@@ -72,8 +72,9 @@ pub(crate) fn render_hash(extra_setup: &[(u32, f64)], extra_events: &[(u32, f64)
 /// The hash `render_hash(&[], &[])` gives: every band Stereo, both gains at 0 dB.
 /// Re-pin it only when the EQ's sound is meant to change. It moved once, when the 2x path's
 /// halfband pair went from 15 taps to 63 (the 63-tap Blackman pair alone; the reference
-/// render sweeps a band through 14 kHz).
-pub(crate) const EQ_REFERENCE_HASH: u64 = 0xb735_7f55_ac16_dce6;
+/// render sweeps a band through 14 kHz). It moved again when the latency became sticky: the
+/// render sweeps through 2x and back, and 1x after the first 2x pass is delayed 31 frames.
+pub(crate) const EQ_REFERENCE_HASH: u64 = 0x12dd_e1f3_3a00_443d;
 
 pub(crate) fn channel_id(band: usize) -> u32 {
     band_param_id(band, SLOT_CHANNEL)

@@ -99,7 +99,8 @@ pub(crate) fn response_db(shared: &Shared, freqs: &[f32]) -> Vec<f32> {
     let rate = shared.sample_rate.get();
     biquad::eq_curve_db(
         &curve_bands(shared),
-        // The latency says whether the 2x path runs now, which the hysteresis needs.
+        // A latency above 0 means the 2x path runs now or is held (the 1x path then delayed): the
+        // hysteresis needs it, and the two differ only inside its 10 % window.
         shared.design_rate(rate, shared.latency.get() > 0),
         freqs,
         &mut db,

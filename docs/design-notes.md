@@ -49,6 +49,7 @@ Letters are chronological. **Done** (`plans/done/`):
   per-lane curve, spectra and tokens) whenever a Channel or Mid/Side Gain base leaves Stereo/0
   (`parametric_eq_ui/split_tests.rs`; `SpectrumTap::copy_latest_mid_side` feeds the Side lane).
   The per-band Channel knob left the panel on 2026-12-13 for four layout pills (the param stays: Generic tab, automation).
+  2026-12-22 (Bram: the Demo Song's crackle at the start): the latency is sticky. A Low-pass automated across fs/4 restarted the plugin twice per Play and tripped the host's restart limiter; now once an activation has run at 2x it reports 31 frames until the next `activate` and the 1x path is delayed by the same 31 (aligned paths, no comb in the crossfade), so at most one restart per activation. `EQ_REFERENCE_HASH` moved for it (the render sweeps through 2x and back; verified by an independent reader). A fresh EQ that never needs 2x still reports 0.
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
   interpolation, AHDSR with the same tension curve as the Triadic
   Synth's) and

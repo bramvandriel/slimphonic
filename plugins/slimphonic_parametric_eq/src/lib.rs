@@ -8,7 +8,9 @@
 //! Whenever an active band's frequency crosses roughly a quarter of the
 //! session rate the whole cascade runs at 2x (`waveshaping::HalfbandStage`); the
 //! added latency is reported via `clap.latency` and `request_restart`
-//! asks the host to re-query. Minimum-phase IIR only, no linear-phase
+//! asks the host to re-query; it is then kept (the 1x path delayed to match) until the
+//! next `activate`, so an automated band restarts the plugin once, not at every crossing.
+//! Minimum-phase IIR only, no linear-phase
 //! FFT mode: at the 512-2048-tap impulse lengths one could afford, it
 //! resolves low bands worse than the biquads, for 5-40 ms of latency and
 //! pre-ringing. Every parameter is a plain atomic read fresh each
@@ -38,7 +40,7 @@ use biquad::{EqBand, FilterKind};
 use smoothing::OnePoleSmoother;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use waveshaping::HalfbandStage;
+use waveshaping::{HalfbandStage, LatencyDelay};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
@@ -57,6 +59,9 @@ const MAX_BLOCK_FRAMES: usize = 8192;
 /// 20 kHz at 44.1, none at 48), for 31 frames of latency.
 const OVERSAMPLE_TAPS: usize = 63;
 const OVERSAMPLE_LATENCY_SAMPLES: u32 = HalfbandStage::<OVERSAMPLE_TAPS>::LATENCY_FRAMES;
+// The 1x path's `LatencyDelay` is as long as the offline oversampler's latency.
+const _: () =
+    assert!(waveshaping::OfflineOversampler2x::latency_samples() == OVERSAMPLE_LATENCY_SAMPLES);
 type OversampleStage = HalfbandStage<OVERSAMPLE_TAPS>;
 /// How long a switch in or out of 2x crossfades from the old path to the
 /// new one, so the new path's fresh filter state doesn't click. The two
@@ -153,6 +158,13 @@ struct AudioState {
     /// Whether the 2x path is the active one; also what `clap.latency`
     /// reports off.
     oversampling_active: bool,
+    /// Whether this activation has run at 2x: the latency then stays at
+    /// `OVERSAMPLE_LATENCY_SAMPLES` until the next `activate` (a band automated across the
+    /// threshold would otherwise restart the plugin at every crossing), and the 1x path is
+    /// delayed by the same amount so both paths line up.
+    sticky_latency: bool,
+    delay_l: LatencyDelay,
+    delay_r: LatencyDelay,
     /// Samples left in a switch's crossfade from the other path to the
     /// active one (0: none), out of `crossfade_len`.
     crossfade_remaining: usize,
@@ -181,10 +193,14 @@ impl AudioState {
     }
 
     /// `activate()`: both paths built at their rates, the active one chosen
-    /// from the params (no hysteresis yet: nothing was active before).
+    /// from the params, with the hysteresis of a held latency: a restart that lands with a band
+    /// between 11.4 and 12.6 kHz keeps the 2x path and its 31 frames.
     fn build_paths(&mut self, shared: &Shared) {
-        self.oversampling_active = false;
+        self.oversampling_active = self.sticky_latency;
         self.oversampling_active = self.wants_oversampling(shared);
+        self.sticky_latency = self.oversampling_active;
+        self.delay_l.reset();
+        self.delay_r.reset();
         self.paths = Some(Box::new([
             BandSet::new(shared, self.sample_rate, MAX_BLOCK_FRAMES),
             BandSet::new(shared, self.sample_rate * 2.0, MAX_BLOCK_FRAMES * 2),
@@ -222,6 +238,9 @@ impl AudioState {
         if active {
             self.oversample_l.reset();
             self.oversample_r.reset();
+        } else {
+            self.delay_l.reset();
+            self.delay_r.reset();
         }
         self.crossfade_remaining = self.crossfade_len;
     }
@@ -396,6 +415,9 @@ impl AudioState {
                 |i| (len - (remaining - i)) as f32 / len as f32,
             );
             self.crossfade_remaining = remaining - k;
+            // The first fade into 2x runs against an undelayed 1x path; from its end the
+            // latency is held and the 1x path delayed.
+            self.sticky_latency |= self.oversampling_active && self.crossfade_remaining == 0;
         }
         self.apply_mid_side_gains(shared, out_l, out_r);
         let out_gain = decibel::db_to_gain(shared.output_gain_db.get());
@@ -441,6 +463,12 @@ impl AudioState {
         };
         if !oversampled {
             paths[0].process(shared, l, r, &self.last_band_type, &self.events[params]);
+            if self.sticky_latency {
+                for (x, y) in l.iter_mut().zip(r.iter_mut()) {
+                    *x = self.delay_l.push(*x);
+                    *y = self.delay_r.push(*y);
+                }
+            }
             return;
         }
         let os_len = l.len() * 2;
@@ -461,9 +489,9 @@ impl AudioState {
             .downsample(&self.os_scratch_r[..os_len], r);
     }
 
-    /// The reported `clap.latency`: the oversampling latency when active.
+    /// The reported `clap.latency`: the oversampling latency once 2x has run.
     fn current_latency_samples(&self) -> u32 {
-        if self.oversampling_active {
+        if self.oversampling_active || self.sticky_latency {
             OVERSAMPLE_LATENCY_SAMPLES
         } else {
             0
@@ -495,6 +523,9 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             oversample_l: OversampleStage::new(),
             oversample_r: OversampleStage::new(),
             oversampling_active: false,
+            sticky_latency: false,
+            delay_l: LatencyDelay::default(),
+            delay_r: LatencyDelay::default(),
             crossfade_remaining: 0,
             crossfade_len: 1,
             crossfade_l: vec![0.0; MAX_BLOCK_FRAMES],
@@ -546,6 +577,9 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         inst.snap_mid_side_gains(shared);
         inst.oversample_l.reset();
         inst.oversample_r.reset();
+        inst.delay_l.reset();
+        inst.delay_r.reset();
+        inst.sticky_latency |= inst.oversampling_active;
         inst.crossfade_remaining = 0;
     })
 }
@@ -838,55 +872,132 @@ mod oversampling_switch_tests {
         assert_eq!(latency, Some(0));
     }
 
-    /// A band swept across the threshold and back 100 times switches
-    /// exactly once per crossing, and `process` allocates and frees
+    /// A fresh plugin activated with the swept band at `hz` (2x when above the threshold).
+    fn plugin_activated_at(hz: f64) -> clap_test_host::TestPlugin {
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        set_freq(&plugin, hz);
+        reactivate(&plugin);
+        plugin
+    }
+
+    fn reactivate(plugin: &clap_test_host::TestPlugin) {
+        let ptr = plugin.ptr();
+        // SAFETY: this thread is the only one calling the plugin.
+        unsafe {
+            ((*ptr).deactivate)(ptr);
+            assert!(((*ptr).activate)(ptr, 48_000.0, 1, 8192));
+        }
+    }
+
+    /// A band swept across the threshold and back 100 times restarts the plugin once (the
+    /// latency goes up and stays) or, activated at 2x, never; `process` allocates and frees
     /// nothing through all of it.
     #[test]
-    fn sweeping_across_the_threshold_switches_once_per_crossing_without_allocating() {
-        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+    fn sweeping_across_the_threshold_restarts_at_most_once_without_allocating() {
         let threshold = 12_000.0; // a quarter of 48 kHz: `biquad::eq_design_rate`
-        let mut latency = None;
-        run(&plugin, 4, &mut latency);
-        let (mut toggles, mut allocs, mut frees) = (0, 0, 0);
-        for _ in 0..100 {
-            for hz in [threshold * 1.2, threshold * 0.8] {
-                set_freq(&plugin, hz);
-                let (t, a, f) = run(&plugin, 8, &mut latency);
-                toggles += t;
-                allocs += a;
-                frees += f;
+        for (start_hz, restarts) in [(threshold * 0.5, 1), (threshold * 1.5, 0)] {
+            let plugin = plugin_activated_at(start_hz);
+            let mut latency = None;
+            run(&plugin, 4, &mut latency);
+            let (mut allocs, mut frees) = (0, 0);
+            for _ in 0..100 {
+                for hz in [threshold * 1.2, threshold * 0.8] {
+                    set_freq(&plugin, hz);
+                    let (_, a, f) = run(&plugin, 8, &mut latency);
+                    allocs += a;
+                    frees += f;
+                }
+            }
+            assert_eq!(plugin.restart_requests(), restarts, "from {start_hz} Hz");
+            assert_eq!(latency, Some(OVERSAMPLE_LATENCY_SAMPLES));
+            assert_eq!((allocs, frees), (0, 0), "(allocations, frees) in process");
+        }
+    }
+
+    /// Once 2x has run, the 1x path is the plain 1x output delayed by exactly the reported
+    /// latency, bit for bit.
+    #[test]
+    fn the_delayed_1x_path_is_the_plain_one_shifted_by_the_latency() {
+        let input: Vec<f32> = (0..1024).map(|i| (i as f32 * 0.37).sin() * 0.5).collect();
+        let render = |plugin: &clap_test_host::TestPlugin| {
+            let (mut l, mut r) = (vec![0.0f32; 1024], vec![0.0f32; 1024]);
+            for (i, o) in input
+                .chunks(256)
+                .zip(l.chunks_mut(256).zip(r.chunks_mut(256)))
+            {
+                plugin.process(Some((i, i)), o.0, o.1, &[]);
+            }
+            l
+        };
+        let sticky = plugin_activated_at(15_000.0);
+        render(&sticky);
+        set_freq(&sticky, 8_000.0);
+        let delayed = render(&sticky);
+        let plain = render(&plugin_activated_at(8_000.0));
+        let shift = OVERSAMPLE_LATENCY_SAMPLES as usize;
+        assert_eq!(delayed[400..], plain[400 - shift..1024 - shift]);
+    }
+
+    /// Both paths are aligned, so a sine through crossings in both directions keeps its level
+    /// (an unaligned fade would pass through a comb).
+    #[test]
+    fn crossings_keep_a_sine_at_its_level() {
+        let plugin = plugin_activated_at(15_000.0);
+        let mut phase = 0.0f32;
+        // The lowest peak over the block's windows of one period (48 frames) of the sine.
+        let mut peak = |plugin: &clap_test_host::TestPlugin| {
+            let input: Vec<f32> = (0..240)
+                .map(|_| {
+                    phase += 2.0 * std::f32::consts::PI * 1_000.0 / 48_000.0;
+                    phase.sin() * 0.5
+                })
+                .collect();
+            let (mut l, mut r) = (vec![0.0f32; 240], vec![0.0f32; 240]);
+            plugin.process(Some((&input, &input)), &mut l, &mut r, &[]);
+            let window = |w: &[f32]| w.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            l.chunks(48).map(window).fold(f32::MAX, f32::min)
+        };
+        (0..20).for_each(|_| _ = peak(&plugin));
+        let steady = peak(&plugin);
+        for hz in [8_000.0, 15_000.0, 8_000.0] {
+            set_freq(&plugin, hz);
+            for _ in 0..4 {
+                let p = peak(&plugin);
+                assert!(
+                    (p - steady).abs() < 0.05 * steady,
+                    "{hz} Hz: {p} vs {steady}"
+                );
             }
         }
-        assert_eq!(toggles, 200, "one switch per crossing, 100 each way");
-        assert_eq!((allocs, frees), (0, 0), "(allocations, frees) in process");
     }
 
     /// Wobbling within the hysteresis band (±4 % around the threshold)
     /// never switches.
     #[test]
     fn wobbling_near_the_threshold_does_not_toggle() {
-        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
         let threshold = 12_000.0; // a quarter of 48 kHz: `biquad::eq_design_rate`
-        let mut latency = None;
-        // Into 2x first (above the switch-on point), then wobble.
-        set_freq(&plugin, threshold * 1.1);
-        run(&plugin, 4, &mut latency);
-        assert_eq!(latency, Some(OVERSAMPLE_LATENCY_SAMPLES));
-        let mut toggles = 0;
-        for i in 0..200 {
-            set_freq(&plugin, threshold * if i % 2 == 0 { 0.96 } else { 1.04 });
-            toggles += run(&plugin, 2, &mut latency).0;
+                                  // Activated above the switch-on point (2x), then below it (1x).
+        for (start, expected) in [(1.1, OVERSAMPLE_LATENCY_SAMPLES), (0.8, 0)] {
+            let plugin = plugin_activated_at(threshold * start);
+            let mut latency = None;
+            run(&plugin, 4, &mut latency);
+            assert_eq!(latency, Some(expected));
+            let mut toggles = 0;
+            for i in 0..200 {
+                set_freq(&plugin, threshold * if i % 2 == 0 { 0.96 } else { 1.04 });
+                toggles += run(&plugin, 2, &mut latency).0;
+            }
+            assert_eq!(toggles, 0);
         }
-        assert_eq!(toggles, 0);
-        // And from 1x: wobbling below the switch-on point stays at 1x.
-        set_freq(&plugin, threshold * 0.8);
-        run(&plugin, 4, &mut latency);
-        assert_eq!(latency, Some(0));
-        for i in 0..200 {
-            set_freq(&plugin, threshold * if i % 2 == 0 { 0.96 } else { 1.04 });
-            toggles += run(&plugin, 2, &mut latency).0;
-        }
-        assert_eq!(toggles, 0);
+    }
+
+    /// A restart that lands with the band inside the hysteresis window keeps the 2x latency.
+    #[test]
+    fn a_restart_inside_the_hysteresis_window_keeps_the_latency() {
+        let plugin = plugin_activated_at(13_000.0);
+        set_freq(&plugin, 12_000.0);
+        reactivate(&plugin);
+        assert_eq!(plugin.latency(), Some(OVERSAMPLE_LATENCY_SAMPLES));
     }
 
     /// The switch itself doesn't click: a steady 1 kHz sine's largest
