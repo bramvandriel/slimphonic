@@ -14,7 +14,10 @@ use crate::effects::find_control as find;
 use crate::plugin_readouts::EnvelopeReading;
 use wummsgeber_core::{ShapePreset, MAX_SHAPE_POINTS, MIN_SHAPE_POINTS, PRESETS};
 
-use super::automation_ui::{segment_screen_points, CurveEditRules, CurveMapping, EndPointTimes};
+use super::automation_ui::{
+    curve_distance, point_near, segment_screen_points, CurveEditRules, CurveMapping, EndPointTimes,
+    LINE_HIT_DISTANCE, POINT_HIT_RADIUS,
+};
 use super::panel_probe::{probe_controls_from, probe_effect_slot, probe_frame, PerScale};
 use super::timeline::paint_grid_line;
 use super::widgets::db_format;
@@ -46,8 +49,6 @@ const PLOT_INSET: f32 = 6.0;
 /// The closest two points may be dragged together, as a fraction of the
 /// cycle.
 const MIN_POINT_GAP: f32 = 0.005;
-/// The guard line yields to the curve within this many points of it (a handle is 4 wide).
-const GUARD_YIELDS_WITHIN: f32 = 6.0;
 const OFFSET_FORMAT: KnobFormat = KnobFormat::Raw {
     decimals: 1,
     suffix: "%",
@@ -450,9 +451,14 @@ fn draw_cycle_view(
     if guard_line && audio_mode && has_source {
         if let Some(guard) = find(c, "Retrigger Guard") {
             let pointer = ui.input(|i| i.pointer.latest_pos());
-            let on_curve = shape_controls(c)
-                .zip(pointer)
-                .is_some_and(|(shape, pos)| near_curve(&shape.read(), plot, offset, pos));
+            // The shape editor's own hit tests, on the curve as drawn (offset included).
+            let time_to_x = |t: f32| plot.left() + shifted_phase(t, offset) * plot.width();
+            let value_to_y = |v: f32| plot.bottom() - v / 100.0 * plot.height();
+            let on_curve = shape_controls(c).zip(pointer).is_some_and(|(shape, pos)| {
+                let points = shape.read();
+                point_near(&points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS).is_some()
+                    || curve_distance(&points, &time_to_x, &value_to_y, pos) <= LINE_HIT_DISTANCE
+            });
             draw_retrigger_guard_line(ui, plot, guard, (salt, view), on_curve);
         }
     }
@@ -464,30 +470,11 @@ fn draw_cycle_view(
     );
 }
 
-/// Whether `pos` is within a handle's reach of the drawn curve (its points and the line to
-/// bend), wrapped copies included.
-fn near_curve(points: &[AutomationPoint], plot: egui::Rect, offset: f32, pos: egui::Pos2) -> bool {
-    let x_of = |t: f32| plot.left() + (t + offset) * plot.width();
-    let y_of = |v: f32| plot.bottom() - v / 100.0 * plot.height();
-    points.windows(2).any(|pair| {
-        let line = segment_screen_points(&pair[0], &pair[1], &x_of, &y_of);
-        [-1.0, 0.0, 1.0].into_iter().any(|turn| {
-            line.windows(2).any(|s| {
-                let shift = egui::vec2(turn * plot.width(), 0.0);
-                let (a, b) = (s[0] + shift, s[1] + shift);
-                let ab = b - a;
-                let t = ((pos - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-                (a + ab * t).distance(pos) < GUARD_YIELDS_WITHIN
-            })
-        })
-    })
-}
-
 /// The retrigger guard in Audio mode: a dotted line at its share of the cycle, where a new hit
 /// is let through again. A horizontal drag moves it (one undo step), a double-click puts Auto
 /// back (the parameter's 0). The x axis is time since the hit, so Rate and Offset leave it put.
 /// While the pointer is `on_curve` (a point or the line to bend) the curve's handles win: the
-/// guard only hovers, unless its own drag is under way.
+/// line is only painted, with no hover text, unless its own drag is under way.
 fn draw_retrigger_guard_line(
     ui: &mut egui::Ui,
     plot: egui::Rect,
@@ -499,27 +486,24 @@ fn draw_retrigger_guard_line(
     let x = plot.left() + share * plot.width();
     let grab = egui::Rect::from_x_y_ranges(x - 4.0..=x + 4.0, plot.y_range());
     let id = egui::Id::new((salt, "retrigger_guard"));
-    let sense = if on_curve && ui.ctx().dragged_id() != Some(id) {
-        egui::Sense::hover()
-    } else {
-        egui::Sense::click_and_drag()
-    };
-    let response = ui
-        .interact(grab, id, sense)
-        .on_hover_text(texts::text("wummsgeber.retrigger_guard"));
-    if response.drag_started() {
-        guard.set_user_controlled(true);
-    }
-    if let (true, Some(pointer)) = (response.dragged(), response.interact_pointer_pos()) {
-        // 0 is Auto, so the line never goes below 1 %.
-        let share = ((pointer.x - plot.left()) / plot.width().max(1.0)).clamp(0.01, 1.0);
-        parameters::apply_user_edit(guard, share * 100.0);
-    }
-    if response.drag_stopped() {
-        guard.set_user_controlled(false);
-    }
-    if response.double_clicked() {
-        parameters::apply_user_edit(guard, 0.0);
+    if !on_curve || ui.ctx().dragged_id() == Some(id) {
+        let response = ui
+            .interact(grab, id, egui::Sense::click_and_drag())
+            .on_hover_text(texts::text("wummsgeber.retrigger_guard"));
+        if response.drag_started() {
+            guard.set_user_controlled(true);
+        }
+        if let (true, Some(pointer)) = (response.dragged(), response.interact_pointer_pos()) {
+            // 0 is Auto, so the line never goes below 1 %.
+            let share = ((pointer.x - plot.left()) / plot.width().max(1.0)).clamp(0.01, 1.0);
+            parameters::apply_user_edit(guard, share * 100.0);
+        }
+        if response.drag_stopped() {
+            guard.set_user_controlled(false);
+        }
+        if response.double_clicked() {
+            parameters::apply_user_edit(guard, 0.0);
+        }
     }
     ui.painter().add(egui::Shape::dashed_line(
         &[egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
@@ -2461,64 +2445,21 @@ mod audio_mode_tests {
         assert!(!drawn(false));
     }
 
-    /// The panel's cycle view paints the dotted guard line (vertical 1 px weak-grey segments
-    /// beyond the grid's) only in Audio mode with a Sidechain source.
+    /// The guard line through the panel's cycle view, real frames and a `ParamUndo`: only in
+    /// Audio mode with a Sidechain source does a drag of the line from beside the curve set the
+    /// share (25 %, one undo step) and a double-click on it put Auto back (one more); there a
+    /// point sitting on the Auto line (50 %) still drags as a point (a third step).
     #[test]
-    fn the_guard_line_is_painted_only_in_audio_with_a_source() {
-        let dash = crate::fonts::context()
-            .global_style()
-            .visuals
-            .weak_text_color();
-        let dashes = |audio: f32, source: bool| {
+    fn the_guard_line_is_dragged_in_audio_with_a_source_and_a_double_click_sets_auto() {
+        use crate::param_undo::{GestureInput, ParamUndo};
+        let ctx = crate::fonts::context();
+        let mut time = 0.0;
+        for (audio, source, answers) in [(1.0, true, true), (0.0, true, false), (1.0, false, false)]
+        {
             let controls = probe_controls();
             find(&controls, "Trigger Mode").unwrap().value.set(audio);
             let slot = probe_effect_slot("Wummsgeber", controls);
             slot.publish_sources(source.then_some(1), None);
-            let shapes = painted_shapes(|ui| {
-                let size = egui::vec2(400.0, CYCLE_VIEW_HEIGHT);
-                draw_cycle_view(
-                    ui,
-                    &slot.controls,
-                    &slot,
-                    0,
-                    size,
-                    AUDIO_MODE_GRID,
-                    "g",
-                    true,
-                );
-            });
-            let mut count = 0;
-            for shape in &shapes {
-                walk(shape, &mut |s| {
-                    if let egui::Shape::LineSegment { points, stroke } = s {
-                        count += usize::from(
-                            points[0].x == points[1].x
-                                && stroke.color == dash
-                                && stroke.width == 1.0,
-                        );
-                    }
-                });
-            }
-            count
-        };
-        let shown = dashes(1.0, true);
-        assert!(shown > dashes(0.0, true) && shown > dashes(1.0, false));
-    }
-
-    /// The guard line through the panel's cycle view, real frames and a `ParamUndo`: a point
-    /// sitting on the Auto line (50 %) still drags as a point, while a drag of the line from
-    /// beside the curve sets the share (25 %, one undo step) and a double-click on it puts
-    /// Auto back (one more).
-    #[test]
-    fn the_guard_line_is_dragged_and_a_double_click_sets_auto() {
-        use crate::param_undo::{GestureInput, ParamUndo};
-        let ctx = crate::fonts::context();
-        let mut time = 0.0;
-        {
-            let controls = probe_controls();
-            find(&controls, "Trigger Mode").unwrap().value.set(1.0);
-            let slot = probe_effect_slot("Wummsgeber", controls);
-            slot.publish_sources(Some(1), None);
             let guard = find(&slot.controls, "Retrigger Guard").unwrap();
             let mut undo = ParamUndo::default();
             undo.bind(&slot.controls);
@@ -2543,47 +2484,47 @@ mod audio_mode_tests {
                 });
                 origin
             };
-            let at = |origin: egui::Pos2, share: f32, y: f32| {
-                origin + egui::vec2(PLOT_INSET + share * (400.0 - 2.0 * PLOT_INSET), y)
+            // A position at `share` of the plot's width and `percent` of its height.
+            let at = |origin: egui::Pos2, share: f32, percent: f32| {
+                let plot =
+                    egui::vec2(400.0, CYCLE_VIEW_HEIGHT) - egui::Vec2::splat(2.0 * PLOT_INSET);
+                origin
+                    + egui::vec2(PLOT_INSET, PLOT_INSET + plot.y)
+                    + egui::vec2(share * plot.x, -percent / 100.0 * plot.y)
             };
             let button = |pos, pressed| {
                 shape_editor_tests::press(egui::PointerButton::Primary, pressed, pos)
             };
             let origin = frame(vec![]);
-            // The third point on the Auto line: a drag of it moves the point, not the guard.
-            find(&slot.controls, "Shape Point 3 Time")
-                .unwrap()
-                .value
-                .set(0.5);
-            let point = shape_controls(&slot.controls).unwrap().read()[2];
-            assert!((point.time_beats - 0.5).abs() < 1e-3);
-            let on_point = at(
-                origin,
-                0.5,
-                CYCLE_VIEW_HEIGHT
-                    - PLOT_INSET
-                    - point.value / 100.0 * (CYCLE_VIEW_HEIGHT - 2.0 * PLOT_INSET),
-            );
-            let up = on_point - egui::vec2(0.0, 20.0);
-            for event in [
-                egui::Event::PointerMoved(on_point),
-                button(on_point, true),
-                egui::Event::PointerMoved(up),
-                button(up, false),
-            ] {
+            let drag = |from, to| {
+                [
+                    egui::Event::PointerMoved(from),
+                    button(from, true),
+                    egui::Event::PointerMoved(to),
+                    button(to, false),
+                ]
+            };
+            let point =
+                |slot: &Arc<effects::EffectSlot>| shape_controls(&slot.controls).unwrap().read()[2];
+            if answers {
+                // The third point on the Auto line: a drag of it moves the point, not the guard.
+                find(&slot.controls, "Shape Point 3 Time")
+                    .unwrap()
+                    .value
+                    .set(0.5);
+                let on_point = at(origin, 0.5, point(&slot).value);
+                for event in drag(on_point, on_point - egui::vec2(0.0, 20.0)) {
+                    frame(vec![event]);
+                }
+            }
+            // Low on the line, far from the curve there, the guard takes the drag.
+            let (auto, target) = (at(origin, 0.5, 9.0), at(origin, 0.25, 9.0));
+            for event in drag(auto, target) {
                 frame(vec![event]);
             }
-            assert_eq!(guard.value.get(), 0.0);
-            assert!(shape_controls(&slot.controls).unwrap().read()[2].value > point.value + 5.0);
-            // Low on the line, far from the curve there, the guard takes the drag.
-            let (auto, target) = (at(origin, 0.5, 140.0), at(origin, 0.25, 140.0));
-            for event in [
-                egui::Event::PointerMoved(auto),
-                button(auto, true),
-                egui::Event::PointerMoved(target),
-                button(target, false),
-            ] {
-                frame(vec![event]);
+            if !answers {
+                assert_eq!(guard.value.get(), 0.0, "mode {audio}, source {source}");
+                continue;
             }
             assert!(
                 (guard.value.get() - 25.0).abs() < 1.0,
@@ -2591,7 +2532,7 @@ mod audio_mode_tests {
                 guard.value.get()
             );
             // The curve is low at the line there, so the double-click goes to its top.
-            let top = at(origin, 0.25, 8.0);
+            let top = at(origin, 0.25, 98.0);
             frame(vec![egui::Event::PointerMoved(top)]);
             for pressed in [true, false, true, false] {
                 frame(vec![button(top, pressed)]);
@@ -2599,6 +2540,9 @@ mod audio_mode_tests {
             assert_eq!(guard.value.get(), 0.0);
             assert!(undo.undo(&slot.controls, None) && (guard.value.get() - 25.0).abs() < 1.0);
             assert!(undo.undo(&slot.controls, None) && guard.value.get() == 0.0);
+            let level = point(&slot).value;
+            assert!(undo.undo(&slot.controls, None) && point(&slot).value < level - 5.0);
+            assert!(!undo.undo(&slot.controls, None));
         }
     }
 

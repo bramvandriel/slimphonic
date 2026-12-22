@@ -30,10 +30,10 @@ use crate::ui::{
 use crate::{texts, theme, SlimphonicApp};
 
 /// Pixel radius within which a press grabs an existing point.
-const POINT_HIT_RADIUS: f32 = 9.0;
+pub(crate) const POINT_HIT_RADIUS: f32 = 9.0;
 /// Vertical pixel distance within which a press bends the curve rather
 /// than adding a point.
-const LINE_HIT_DISTANCE: f32 = 10.0;
+pub(crate) const LINE_HIT_DISTANCE: f32 = 10.0;
 /// Samples per segment for drawing and hit-testing.
 const CURVE_SAMPLES_PER_SEGMENT: usize = 24;
 /// The value axis's grid, in steps over 0..100 %: the vertical snap
