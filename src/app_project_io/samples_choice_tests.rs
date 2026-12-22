@@ -329,6 +329,43 @@ fn a_staged_file_a_drum_pad_names_is_copied_in_even_under_keep_references() {
 }
 
 #[test]
+fn a_staged_file_only_a_pad_state_names_keeps_the_star_until_a_user_save_and_a_gone_one_never_does()
+{
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("staged_pad_star");
+        let mut app = SlimphonicApp::for_test();
+        let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+        let staging = rig.0.join("staging");
+        app.online().project_staging = staging.clone();
+        let staged = staging.join("pad.wav");
+        std::fs::create_dir_all(&staging).unwrap();
+        let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        wav_writer::write_wav_f32(&staged, 1, 48_000, &tone).unwrap();
+        save_as_job(&mut app, &rig.project());
+        let loaded = app.tracks[idx]
+            .track
+            .with_clap_main_thread(|main| main.load_drum_pad(0, &staged.display().to_string()));
+        assert_eq!(loaded, Some(true));
+        app.save_project(SaveTier::Full).unwrap();
+        assert!(
+            app.differs_from_saved(),
+            "the pad's staged file is uncollected"
+        );
+        save_job(&mut app);
+        assert!(!app.differs_from_saved(), "a user Save collected it");
+        let gone = staging.join("gone.wav");
+        app.sample_library.push(clip(1, "gone", &gone));
+        std::fs::remove_file(&gone).unwrap();
+        assert!(
+            !app.differs_from_saved(),
+            "a Save could not collect a missing file"
+        );
+        app.remove_session_marker();
+    });
+}
+
+#[test]
 fn a_failed_save_as_leaves_the_choice_alone() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("failed_save_as");

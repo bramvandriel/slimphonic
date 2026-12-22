@@ -1871,20 +1871,15 @@ impl SlimphonicApp {
     }
 
     /// `differs_from_saved` for a `change_pair` already computed this pass. The staging test is
-    /// a path-prefix check over the used samples.
+    /// a path-prefix check over the used samples; a staged file that is gone does not count
+    /// (a save keeps its path and could never collect it).
     pub(crate) fn differs_from(&self, pair: crate::app_state::ChangePair) -> bool {
         let staging = self.online().project_staging.clone();
-        let staged = |p: &Path| p.starts_with(&staging);
         self.save.kept_baseline() != Some(pair)
-            || self.sample_library.iter().any(|c| staged(&c.path))
-            || self.tracks.iter().any(|t| match &t.slot {
-                InstrumentSlot::Plugin(h) => h
-                    .sample_path
-                    .lock_ignore_poison()
-                    .as_deref()
-                    .is_some_and(staged),
-                _ => false,
-            })
+            || self.save.states_in_staging
+            || self
+                .own_sample_paths()
+                .any(|p| p.starts_with(&staging) && p.is_file())
     }
 
     /// What the session looks like to the saves: the edit revision and the plugins' hash.

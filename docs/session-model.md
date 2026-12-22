@@ -2213,10 +2213,13 @@ folder holding a `project.json` as "Unsaved <date time>" after the saved ones (n
 remembered as a saved recent), and `SlimphonicApp::new` prunes those older than 30 days, except one that another live session has open; a pruned one takes its audio and machine folder with it. The
 title and the `*` work for an unsaved project as for a saved one.
 
-**The baseline rule.** `SaveState::kept_baseline()` is the one thing the title's `*`
-(`SaveState::dirty`, `differs_from_saved`) and the quit / New / Open questions read: the last
-written pair for a folder, the last packed pair (`last_packed`, set only by a successful pack,
-an open or New) for a package. The Full autosave writes a package's working folder and never
+**The baseline rule.** `SaveState::kept_baseline()` is the one baseline the title's `*`
+(`SaveState::dirty`, `differs_from_saved`, `differs_from`) and the quit / New / Open questions
+read: the last written pair for a folder, the last packed pair (`last_packed`, set only by a
+successful pack, an open or New) for a package. One more clause keeps the `*`: the song still
+uses a sound in project staging (an online-library download, an unpacked ZIP) that exists on
+disk, named by a clip, an instrument slot or, as of the last Full or Manual write, a plugin
+state (`SaveState::states_in_staging`); only a user Save (Manual) collects it into the song. The Full autosave writes a package's working folder and never
 packs, so the `*` stays until the next user Save. `AutosaveState::last_full` is private to
 `app_state`: nothing else reads a baseline field.
 

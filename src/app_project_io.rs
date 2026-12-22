@@ -2244,6 +2244,14 @@ impl SlimphonicApp {
         if tier == SaveTier::Manual {
             self.save.left_outside = self.samples_outside(&dir, files.named_files());
         }
+        // A Model write asks no plugin: the last answer stands.
+        if tier != SaveTier::Model {
+            let staging = self.online().project_staging.clone();
+            self.save.states_in_staging = files
+                .named_files()
+                .iter()
+                .any(|p| p.starts_with(&staging) && p.is_file());
+        }
         // This write holds every clip a finished take placed: the marker need not list them.
         let running = &self.takes.active_takes;
         let still_recording = |take: &crate::app_state::TakeEntry| {
@@ -2344,7 +2352,7 @@ impl SlimphonicApp {
     }
 
     /// Every sample file the model itself names: each instrument's, then the library's clips.
-    fn own_sample_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+    pub(crate) fn own_sample_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
         let instruments = self.tracks.iter().filter_map(|track| match &track.slot {
             InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
             InstrumentSlot::Missing { sample_path, .. } => sample_path.clone(),

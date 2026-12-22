@@ -167,6 +167,9 @@ pub(crate) struct SaveState {
     pub(crate) samples: crate::project::SamplesChoice,
     /// Sample files the last user's Save left outside the project (the Status line's count).
     pub(crate) left_outside: usize,
+    /// A plugin state named a file still in project staging at the last Full or Manual write
+    /// (a Drum Kit pad's sample): the song is unsaved until a user Save collects it.
+    pub(crate) states_in_staging: bool,
     /// The open song's id (`song.json`): kept by Save, read on open, new for a new song and
     /// for a Save As into another folder.
     pub(crate) project_id: u64,
@@ -208,6 +211,7 @@ impl SaveState {
             safe_mode_kept: 0,
             samples: crate::settings::load_samples_choice(),
             left_outside: 0,
+            states_in_staging: false,
             project_id: super::id_counters::new_project_id(),
             presence: Default::default(),
             read_only: None,
