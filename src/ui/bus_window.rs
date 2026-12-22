@@ -9,6 +9,7 @@ use super::input_source_ui::{
     binding_title, draw_arm_pane, draw_source_tree, open_epoch, ArmPaneAction, InputCategories,
     LevelInputs, SourceAction, TreeContents, TreeScope,
 };
+use super::panel_probe::PerScale;
 use super::widgets::{
     dropdown, flat_field, form_row, pan_knob_ui, pill, pill_toggle, popup_title,
     widget_state_scope, DropdownOpts, KnobFormat, KnobSize, WidgetState,
@@ -32,8 +33,6 @@ const COLUMN_GAP: f32 = 8.0;
 /// The window's width: the two panes of an Input + Audio Bus side by side with the separator
 /// between them (two item gaps and a line); every other layout fills the same width.
 const WINDOW_WIDTH: f32 = 2.0 * PANE_WIDTH + PANE_GAP + 2.0 * PANEL_MARGIN;
-/// Its height until the first frame has measured the content (`draw_bus_window` follows it).
-const FIRST_HEIGHT: f32 = 280.0;
 const PANE_WIDTH: f32 = 220.0;
 const PANE_GAP: f32 = 17.0;
 /// The source tree's height in this window, shorter than the Recording dialog's.
@@ -246,7 +245,6 @@ pub(crate) fn clear_bus_window_memory(
 ) {
     ctx.data_mut(|d| {
         d.remove::<bool>(stereo_memory(track_id));
-        d.remove::<f32>(height_memory(track_id));
         for input in inputs {
             let (buffer, trim) = latency_memory_ids(track_id, input);
             d.remove::<String>(buffer);
@@ -654,9 +652,50 @@ pub(crate) fn bus_viewport(track_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("bus_window", track_id))
 }
 
-/// The height the window last asked its viewport for, so a change of layout resizes it once.
-fn height_memory(track_id: u64) -> egui::Id {
-    egui::Id::new(("bus_window_height", track_id))
+/// A latency row with its first-time hint above it, the tallest one a row takes.
+fn unmeasured_latency_row() -> LatencyRow {
+    LatencyRow {
+        other_bus_id: 1,
+        other_bus_name: String::new(),
+        direction: LatencyDirection::FromOutput,
+        input_bus_id: 0,
+        frames_per_ms: 48.0,
+        applied_ms: 0.0,
+        trim: 0.0,
+        measured: false,
+        playing_takes: false,
+        measuring: None,
+        hint: Some(NO_ROPE_HINT.to_string()),
+    }
+}
+
+/// The window's height, the same for every Kind and Signal so a pick never resizes it: the
+/// tallest layout (an Input + Audio Bus with a latency row and its hint), measured once per
+/// display scale.
+fn window_height() -> f32 {
+    static MEASURED: PerScale<f32> = PerScale::new();
+    MEASURED.measure(|ui| {
+        ui.set_max_width(WINDOW_WIDTH - 2.0 * PANEL_MARGIN);
+        let view = BusView {
+            track_id: 0,
+            name: String::new(),
+            color: egui::Color32::GRAY,
+            hardware: Some(BusHardware::new(HardwareKind::Input)),
+            lists: PortLists::default(),
+            missing_port: false,
+            latency_rows: vec![unmeasured_latency_row()],
+            transport_playing: false,
+            input: Some(InputAudioView {
+                sources: Vec::new(),
+                bound: HashMap::new(),
+                binding: None,
+                gain: None,
+                capture: None,
+            }),
+        };
+        let scoped = ui.scope(|ui| bus_window_body(ui, &view, &mut LevelRow::new()));
+        scoped.response.rect.height() + 2.0 * PANEL_MARGIN
+    })
 }
 
 /// The Bus window as its own OS window; returns the action of this frame, if any.
@@ -668,7 +707,7 @@ pub(crate) fn draw_bus_window(
 ) -> Option<BusAction> {
     let viewport = bus_viewport(view.track_id);
     let key = EditorWindow::Bus(view.track_id);
-    let size = egui::vec2(WINDOW_WIDTH, FIRST_HEIGHT);
+    let size = egui::vec2(WINDOW_WIDTH, window_height());
     let builder = egui::ViewportBuilder::default()
         .with_title(format!("Bus — {}", view.name))
         .with_inner_size(size)
@@ -680,18 +719,7 @@ pub(crate) fn draw_bus_window(
         crate::ui::widgets::note_misdrop(ctx);
         placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            // The window is as tall as its content, whatever the Kind and Signal show.
-            let content = ui.scope(|ui| bus_window_body(ui, view, level));
-            action = content.inner;
-            let wanted = content.response.rect.height() + 2.0 * PANEL_MARGIN;
-            let asked = ctx.data(|d| d.get_temp::<f32>(height_memory(view.track_id)));
-            if asked.is_none_or(|h| (h - wanted).abs() > 0.5) {
-                ctx.data_mut(|d| d.insert_temp(height_memory(view.track_id), wanted));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                    WINDOW_WIDTH,
-                    wanted,
-                )));
-            }
+            action = bus_window_body(ui, view, level);
         });
         if ctx.input(|i| i.viewport().close_requested()) {
             action = Some(BusAction::Close);
@@ -1321,25 +1349,41 @@ mod tests {
     }
 
     #[test]
-    fn the_window_content_height_per_layout() {
+    fn the_window_is_as_tall_as_its_tallest_layout_for_every_layout() {
         let ctx = crate::fonts::context();
         let (mut app, id) = input_app();
-        let measure = |app: &SlimphonicApp| {
-            let view = app.bus_view(id).unwrap();
-            let mut level = LevelRow::new();
-            let mut height = 0.0;
-            crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
-                egui::CentralPanel::default().show_inside(ui, |ui| {
-                    let scoped = ui.scope(|ui| bus_window_body(ui, &view, &mut level));
-                    height = scoped.response.rect.height();
+        let window = window_height();
+        let rows = [vec![], vec![unmeasured_latency_row()]];
+        let layouts = [
+            (None, Signal::Audio),
+            (Some(HardwareKind::Input), Signal::Audio),
+            (Some(HardwareKind::Input), Signal::Midi),
+            (Some(HardwareKind::Output), Signal::Audio),
+            (Some(HardwareKind::Output), Signal::Midi),
+        ];
+        for (kind, signal) in layouts {
+            app.apply_bus_action(id, BusAction::SetKind(kind));
+            if kind.is_some() {
+                app.apply_bus_action(id, BusAction::SetSignal(signal));
+            }
+            for latency_rows in &rows {
+                let mut view = app.bus_view(id).unwrap();
+                view.latency_rows = latency_rows.clone();
+                let mut content = 0.0;
+                crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
+                        ui.set_max_width(WINDOW_WIDTH - 2.0 * PANEL_MARGIN);
+                        let scoped =
+                            ui.scope(|ui| bus_window_body(ui, &view, &mut LevelRow::new()));
+                        content = scoped.response.rect.height();
+                    });
                 });
-            });
-            height
-        };
-        let input_audio = measure(&app);
-        app.apply_bus_action(id, BusAction::SetKind(None));
-        let none = measure(&app);
-        eprintln!("bus window content heights: none {none}, input audio {input_audio}");
-        assert!(none < input_audio);
+                assert!(
+                    window >= content + 2.0 * PANEL_MARGIN,
+                    "{kind:?} {signal:?} {} rows: content {content}, window {window}",
+                    latency_rows.len()
+                );
+            }
+        }
     }
 }
