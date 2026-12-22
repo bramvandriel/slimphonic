@@ -2083,8 +2083,9 @@ impl SlimphonicApp {
                     })
                     .collect();
                 let mut rows = clip_mix::layer_rows(&clips);
-                // Layers: two clips overlap, or one is silent.
-                if track.sample_instances.iter().all(|c| c.plays) && rows.iter().all(|r| r.1 == 0) {
+                // Layers: comping or a stack of clips (`needs_layers`), or one is silent.
+                if track.sample_instances.iter().all(|c| c.plays) && !clip_mix::needs_layers(&clips)
+                {
                     rows.clear();
                 }
                 track.view.layer_rows = rows;

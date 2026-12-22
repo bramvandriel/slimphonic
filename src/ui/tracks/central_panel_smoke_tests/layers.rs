@@ -370,6 +370,9 @@ fn a_clip_on_a_layer_row_moves_crops_and_fades_like_a_lone_clip() {
 #[test]
 fn a_move_on_a_layer_row_keeps_what_is_heard() {
     let (mut app, ctx, path) = unfolded();
+    // A silent third clip keeps the layers through moves that end the first two's overlap.
+    app.tracks[2].sample_instances[2].plays = false;
+    settle(&mut app);
     let order = |app: &SlimphonicApp| -> Vec<u64> {
         app.tracks[2]
             .sample_instances

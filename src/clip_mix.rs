@@ -398,6 +398,27 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
 /// Two placement boxes overlap only by more than this (`SlimphonicApp::split_at`'s tolerance).
 pub(crate) const ROW_EPS: f64 = 1e-4;
 
+/// Two clips overlapping by more than this share of the shorter one are comping, not a crossfade
+/// the fade lines manage (set to 1.0 to drop that rule).
+const COMPING_OVERLAP: f64 = 0.5;
+
+/// Whether a track's placement boxes `(start, end, ..)` need the layer view: two overlap by more
+/// than `COMPING_OVERLAP` of the shorter, or three meet at one point (touching counts).
+pub(crate) fn needs_layers(clips: &[(f64, f64, u64, usize)]) -> bool {
+    let comping = |a: &(f64, f64, u64, usize), b: &(f64, f64, u64, usize)| {
+        let shorter = (a.1 - a.0).min(b.1 - b.0);
+        a.1.min(b.1) - a.0.max(b.0) > COMPING_OVERLAP * shorter + ROW_EPS
+    };
+    let stacked = |at: f64| {
+        let here = |c: &&(f64, f64, u64, usize)| c.0 - ROW_EPS <= at && at <= c.1 + ROW_EPS;
+        clips.iter().filter(here).count()
+    };
+    clips
+        .iter()
+        .enumerate()
+        .any(|(i, a)| stacked(a.0) >= 3 || clips[..i].iter().any(|b| comping(a, b)))
+}
+
 /// The layer row of each placement box `(start, end, id, sample)` as `(id, row)`, in the order
 /// given. `sample` is the rank of the box's sample in name order (one rank per sample). Chops of
 /// one sample are packed by start beat (ties by id) into sub-rows; then, in sample order, each
@@ -1147,6 +1168,25 @@ mod tests {
         assert_eq!(ClipStretch::Ratio(f32::NAN).ratio(None, 120.0), 1.0);
         assert_eq!(ClipStretch::Ratio(f32::INFINITY).ratio(None, 120.0), 1.0);
         assert_eq!(ClipStretch::ToTempo.ratio(Some(100.0), 0.0), 1.0);
+    }
+
+    #[test]
+    fn layers_are_needed_only_for_comping_or_a_stack() {
+        let cases: [(&[(f64, f64)], bool); 7] = [
+            (&[(0.0, 10.0), (9.0, 19.0)], false),
+            (&[(0.0, 10.0), (4.0, 14.0)], true),
+            (&[(0.0, 10.0), (2.0, 4.0)], true),
+            (&[(0.0, 10.0), (6.0, 16.0), (12.0, 22.0)], false),
+            (&[(0.0, 10.0), (6.0, 16.0), (8.0, 22.0)], true),
+            (&[(0.0, 4.0), (4.0, 8.0), (4.0, 12.0)], true),
+            (&[(0.0, 10.0)], false),
+        ];
+        for (spans, want) in cases {
+            let clips: Vec<_> = (spans.iter().zip(1..))
+                .map(|(s, id)| (s.0, s.1, id, 0))
+                .collect();
+            assert_eq!(needs_layers(&clips), want, "{spans:?}");
+        }
     }
 
     #[test]
