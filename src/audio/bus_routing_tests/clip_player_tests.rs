@@ -336,30 +336,34 @@ fn a_clip_holding_dc_has_no_start_ramp_when_the_span_starts_inside_it() {
 
 #[test]
 fn two_overlapping_clips_with_different_samples_both_sound_through_the_crossfade() {
-    let (a, b) = (constant(300_000, 0.5), constant(300_000, 0.25));
-    let set = schedule(
-        true,
-        &[(input(1, 0.0, 4.0, &a), a), (input(2, 3.0, 4.0, &b), b)],
-    );
-    let track = track_with(set.clone());
-    // The middle of the overlap beat.
-    let song = 3 * BEAT + BEAT / 2;
-    let harness = playing_at(&track, song - 400);
-    block_left(&harness, &track, BLOCK);
-    let left = block_left(&harness, &track, BLOCK);
-    let from = (song - 400 + BLOCK as u64) as i64;
-    assert_reference(&set, &left, from, 0, "crossfade");
-    let clips: Vec<_> = set.clips.iter().map(|c| c.clip.clone()).collect();
-    let weights = clip_mix::weights_at(&clips, from + 144);
-    assert!(
-        weights[0] > 0.1 && weights[1] > 0.1,
-        "both clips have a share: {weights:?}"
-    );
-    let heard = left[144];
-    assert!(
-        heard > 0.25 && heard < 0.75,
-        "{heard} is neither clip alone"
-    );
+    // Both laws: the player's per-fade `r` must be the one the reference reads.
+    for r in [0.0, 0.5] {
+        let (a, b) = (constant(300_000, 0.5), constant(300_000, 0.25));
+        let mut set = schedule(
+            true,
+            &[(input(1, 0.0, 4.0, &a), a), (input(2, 3.0, 4.0, &b), b)],
+        );
+        set.clips[1].clip.r_in = r;
+        let track = track_with(set.clone());
+        // The middle of the overlap beat.
+        let song = 3 * BEAT + BEAT / 2;
+        let harness = playing_at(&track, song - 400);
+        block_left(&harness, &track, BLOCK);
+        let left = block_left(&harness, &track, BLOCK);
+        let from = (song - 400 + BLOCK as u64) as i64;
+        assert_reference(&set, &left, from, 0, "crossfade");
+        let clips: Vec<_> = set.clips.iter().map(|c| c.clip.clone()).collect();
+        let weights = clip_mix::weights_at(&clips, from + 144);
+        assert!(
+            weights[0] > 0.1 && weights[1] > 0.1,
+            "both clips have a share: {weights:?}"
+        );
+        let heard = left[144];
+        assert!(
+            heard > 0.25 && heard < 0.75,
+            "{heard} is neither clip alone"
+        );
+    }
 }
 
 #[test]

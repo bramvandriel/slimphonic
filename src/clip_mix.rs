@@ -26,8 +26,8 @@
 //!   drawn straight line, heard as a sine). A clip below plays `complement(g, r)` of every
 //!   active clip above it, whatever the curve (Bram, 2026-12-21: the drawn line is the border
 //!   between the two): the cosine to the sine for unrelated audio, equal gain as the two clips'
-//!   correlation `r` nears 1 (Bram, 2026-12-22; `ResolvedClip::overlap_correlation`, one `r` per
-//!   clip with the clip it fades over). Its weight is its own `g` times those.
+//!   correlation `r` nears 1 (Bram, 2026-12-22; `ResolvedClip::r_in` and `r_out`, one `r` per
+//!   fade with the clip it fades over). Its weight is its own `g` times those.
 
 use crate::tempo_map::{SongClock, TempoMap};
 use crate::time::{beat_at_seconds, frame_at_seconds, seconds_at_beat};
@@ -218,9 +218,9 @@ pub(crate) struct ResolvedClip {
     pub fade_out_tension: f32,
     /// Linear clip gain (kept out of the envelope and of the complements).
     pub gain: f32,
-    /// How alike this clip's audio and the clip it fades over are, `0..=1` in steps of 1/64
-    /// (`correlation`); measured by the app once the buffers are in, 0 until then.
-    pub overlap_correlation: f32,
+    /// `correlation` (`0..=1`, steps of 1/64) with the clip each fade crosses; 0 until measured.
+    pub r_in: f32,
+    pub r_out: f32,
     /// Indices into the resolved list of the clips above this one that overlap it.
     pub above: Vec<usize>,
 }
@@ -385,7 +385,8 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             fade_in_tension: c.fade_in.tension.unwrap_or(0.0),
             fade_out_tension: c.fade_out.tension.unwrap_or(0.0),
             gain: gain_linear(c.gain_db),
-            overlap_correlation: 0.0,
+            r_in: 0.0,
+            r_out: 0.0,
             above: Vec::new(),
         });
     }
@@ -510,6 +511,14 @@ impl ResolvedClip {
         g
     }
 
+    /// `complement(g, r)` with the `r` of the fade `frame` is in.
+    pub(crate) fn complement_in(&self, g: f32, frame: i64) -> f32 {
+        complement(
+            g,
+            [self.r_out, self.r_in][usize::from(frame < self.fade_in_frames)],
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn envelope_at(&self, frame: i64) -> f32 {
         self.envelope_in(frame, self.len_frames)
@@ -524,18 +533,18 @@ pub(crate) fn complement(g: f32, r: f32) -> f32 {
 }
 
 /// The zero-lag correlation of two signals (as many samples as the shorter), clamped to
-/// `0..=1`: opposite polarity and silence count as unrelated.
+/// `0..=1` (opposite polarity counts as unrelated); `None` when either is silent.
 pub(crate) fn correlation(
     a: impl IntoIterator<Item = f32>,
     b: impl IntoIterator<Item = f32>,
-) -> f32 {
+) -> Option<f32> {
     let (mut ab, mut aa, mut bb) = (0.0f64, 0.0f64, 0.0f64);
     for (x, y) in a.into_iter().zip(b) {
         let (x, y) = (f64::from(x), f64::from(y));
         (ab, aa, bb) = (ab + x * y, aa + x * x, bb + y * y);
     }
-    // Silence divides 0 by 0: NaN, which `max` turns into 0.
-    ((ab / (aa * bb).sqrt()).max(0.0) as f32).min(1.0)
+    let norm = (aa * bb).sqrt();
+    (norm > 0.0).then(|| (ab / norm).clamp(0.0, 1.0) as f32)
 }
 
 /// What each clip contributes (envelope times the complements above, gain excluded) at
@@ -555,7 +564,7 @@ pub(crate) fn weights_at(clips: &[ResolvedClip], frame: i64) -> Vec<f32> {
         }
         let g = clip.envelope_at(at);
         weights[i] = g * remaining;
-        remaining *= complement(g, clip.overlap_correlation);
+        remaining *= clip.complement_in(g, at);
     }
     weights
 }
@@ -747,17 +756,17 @@ mod tests {
     #[test]
     fn the_correlation_is_one_for_copies_and_zero_for_strangers_and_opposites() {
         let sine = |w: f32| (0..9000).map(move |i| (i as f32 * w).sin());
-        assert!(near(correlation(sine(0.1), sine(0.1)), 1.0));
-        assert!(correlation(sine(0.1), sine(0.37)) < 0.05);
-        assert_eq!(correlation(sine(0.1), sine(0.1).map(|x| -x)), 0.0);
-        assert_eq!(correlation(sine(0.1), [0.0; 9]), 0.0);
+        assert!(near(correlation(sine(0.1), sine(0.1)).unwrap(), 1.0));
+        assert!(correlation(sine(0.1), sine(0.37)).unwrap() < 0.05);
+        assert_eq!(correlation(sine(0.1), sine(0.1).map(|x| -x)), Some(0.0));
+        assert_eq!(correlation(sine(0.1), [0.0; 9]), None, "silent");
     }
 
     #[test]
     fn a_crossfade_of_correlated_clips_is_flat_and_of_unrelated_ones_keeps_its_power() {
         let mut r = resolve_clips(&[clip(1, 0.0, 4.0), clip(2, 3.0, 4.0)], &mix(false));
         for (corr, flat) in [(1.0, true), (0.0, false)] {
-            r[1].overlap_correlation = corr;
+            r[1].r_in = corr;
             for secs in [3.1, 3.5, 3.9] {
                 let w = weights_at(&r, frame(secs));
                 let (sum, power) = (w[0] + w[1], w[0] * w[0] + w[1] * w[1]);

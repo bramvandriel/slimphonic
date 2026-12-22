@@ -23,7 +23,7 @@
 
 use super::wrap_split::for_each_run;
 use super::AudioBuffer;
-use crate::clip_mix::{clip_frames, complement, ResolvedClip, MAX_CLIP_FRAMES};
+use crate::clip_mix::{clip_frames, ResolvedClip, MAX_CLIP_FRAMES};
 use crate::tempo_map::SongClock;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -383,7 +383,7 @@ fn play_run(
                         }
                         _ => add_frame(&scheduled.buffer, a.offset + rel, weight, frame_out),
                     }
-                    remaining *= complement(g, scheduled.clip.overlap_correlation);
+                    remaining *= scheduled.clip.complement_in(g, rel);
                     if remaining <= 0.0 {
                         break;
                     }
@@ -412,7 +412,7 @@ fn play_run(
                     &mut out[dst..dst_end],
                     channels,
                 );
-                remaining *= complement(g, scheduled.clip.overlap_correlation);
+                remaining *= scheduled.clip.complement_in(g, rel);
                 if remaining <= 0.0 {
                     break;
                 }

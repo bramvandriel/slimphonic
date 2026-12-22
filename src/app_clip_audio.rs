@@ -71,15 +71,16 @@ pub(crate) struct ClipAudio {
     pub(crate) released: bool,
     /// Decodes asked of the worker so far (tests: a cached sample is not asked twice).
     pub(crate) requests: usize,
+    /// `layers_held`: a drag measures nothing, the drop does.
+    held: bool,
+    /// Instances whose last build deferred a measure to the drop.
+    deferred: RefCell<HashSet<u64>>,
     /// Measured overlaps, filled by whichever build asks first.
     correlations: RefCell<HashMap<OverlapKey, f32>>,
 }
 
 /// Both samples, each one's source frame at the overlap's start, measured length, rate.
 type OverlapKey = (ClipAudioKey, ClipAudioKey, i64, i64, i64, u32);
-
-/// A clip's cache key, buffer and whether that buffer is the full render.
-type Source = (ClipAudioKey, Option<Arc<AudioBuffer>>, bool);
 
 /// One clip of a built schedule and what the publish records about it.
 struct BuiltClip {
@@ -90,19 +91,28 @@ struct BuiltClip {
 }
 
 impl ClipAudio {
-    /// The lower channel's correlation of `top` and `below` over the start of their overlap, in
-    /// steps of 1/64 (a reload and a freeze agree to the bit); 0 until both are full renders.
-    /// Accepted: one value per overlap, so identical audio turning different midway gets one between.
-    fn overlap_correlation(
+    /// The correlation of clip `k`'s frames `from..to` with the highest clip below crossing them:
+    /// the lowest of the channels both sound in (a left-only clip has no right), in steps of 1/64
+    /// (a reload and a freeze agree to the bit). 0 until both are full renders, `None` when
+    /// `held` defers it. Accepted: one value per overlap, so audio turning from identical to
+    /// different midway gets one between.
+    fn fade_correlation(
         &self,
-        top: &ResolvedClip,
-        top_source: &Source,
-        below: &ResolvedClip,
-        below_source: &Source,
+        resolved: &[ResolvedClip],
+        sources: &[(ClipAudioKey, Option<Arc<AudioBuffer>>, bool)],
+        (k, from, to): (usize, i64, i64),
         rate: u32,
-    ) -> f32 {
-        let ((key_a, Some(a), true), (key_b, Some(b), true)) = (top_source, below_source) else {
-            return 0.0;
+    ) -> Option<f32> {
+        let crossed = |i: &usize| {
+            let c = &resolved[*i];
+            c.above.contains(&k) && c.start_frame < to && c.start_frame + c.len_frames > from
+        };
+        let Some(i) = (0..k).rev().find(crossed) else {
+            return Some(0.0);
+        };
+        let (top, below) = (&resolved[k], &resolved[i]);
+        let ((key_a, Some(a), true), (key_b, Some(b), true)) = (&sources[k], &sources[i]) else {
+            return Some(0.0);
         };
         let rate = i64::from(rate);
         let start = top.start_frame.max(below.start_frame);
@@ -116,31 +126,34 @@ impl ClipAudio {
             .min(a.frames as i64 - from_a)
             .min(b.frames as i64 - from_b);
         if frames <= 0 || from_a < 0 || from_b < 0 {
-            return 0.0;
+            return Some(0.0);
         }
         let key = (*key_a, *key_b, from_a, from_b, frames, rate as u32);
         let mut cache = self.correlations.borrow_mut();
         if let Some(&r) = cache.get(&key) {
-            return r;
+            return Some(r);
         }
-        let ch = |s: &'_ [f32], from: i64, c: usize| {
-            let (skip, n) = (from as usize * 2 + c, frames as usize);
-            s[skip..]
+        if self.held {
+            return None;
+        }
+        fn ch(s: &[f32], from: i64, c: usize, n: i64) -> impl Iterator<Item = f32> + '_ {
+            s[from as usize * 2 + c..]
                 .iter()
                 .step_by(2)
-                .take(n)
+                .take(n as usize)
                 .copied()
-                .collect::<Vec<_>>()
-        };
+        }
+        let (sa, sb) = (&a.samples, &b.samples);
         let r = (0..2)
-            .map(|c| correlation(ch(&a.samples, from_a, c), ch(&b.samples, from_b, c)))
-            .fold(1.0, f32::min);
+            .filter_map(|c| correlation(ch(sa, from_a, c, frames), ch(sb, from_b, c, frames)))
+            .reduce(f32::min)
+            .unwrap_or(0.0);
         let r = (r * 64.0).round() / 64.0;
         if cache.len() > 256 {
             cache.clear();
         }
         cache.insert(key, r);
-        r
+        Some(r)
     }
 
     /// The scheduled clips for `instances` (swap-free), changing nothing: the one place a
@@ -176,26 +189,33 @@ impl ClipAudio {
                 (key, buffer, full)
             })
             .collect();
-        // A clip fades over the highest clip below it that it overlaps.
-        let correlations: Vec<f32> = (0..resolved.len())
+        let correlations: Vec<_> = (0..resolved.len())
             .map(|k| {
-                let below = (0..k).rev().find(|&i| resolved[i].above.contains(&k));
-                let measure = |i: usize| {
-                    let (top, under) = (&resolved[k], &resolved[i]);
-                    self.overlap_correlation(top, &sources[k], under, &sources[i], rate)
-                };
-                below.map_or(0.0, measure)
+                let c = &resolved[k];
+                let end = c.start_frame + c.len_frames;
+                let at = |from, to| self.fade_correlation(&resolved, &sources, (k, from, to), rate);
+                (
+                    at(c.start_frame, c.start_frame + c.fade_in_frames),
+                    at(end - c.fade_out_frames, end),
+                )
             })
             .collect();
         resolved
             .into_iter()
             .zip(sources)
             .zip(correlations)
-            .map(|((mut clip, (key, buffer, full)), correlation)| {
+            .map(|((mut clip, (key, buffer, full)), (r_in, r_out))| {
                 let inst = &instances[clip.input_index];
                 // The UI draws from `above`; the engine does not read it.
                 clip.above = Vec::new();
-                clip.overlap_correlation = correlation;
+                let miss = r_in.is_none() || r_out.is_none();
+                let mut deferred = self.deferred.borrow_mut();
+                let _ = if miss {
+                    deferred.insert(inst.id)
+                } else {
+                    deferred.remove(&inst.id)
+                };
+                (clip.r_in, clip.r_out) = (r_in.unwrap_or(0.0), r_out.unwrap_or(0.0));
                 BuiltClip {
                     provisional: !full && !self.failed.contains_key(&key.sample_id),
                     instance_id: inst.id,
@@ -264,9 +284,10 @@ fn clip_schedule_key(
     (rate, map_generation, declick): (u32, u64, bool),
 ) -> u64 {
     use std::hash::{Hash, Hasher};
+    let deferred = |id| !audio.held && audio.deferred.borrow().contains(id);
     if instances
         .iter()
-        .any(|inst| audio.swaps.contains_key(&inst.id))
+        .any(|inst| audio.swaps.contains_key(&inst.id) || deferred(&inst.id))
     {
         return 0;
     }
@@ -384,6 +405,7 @@ impl SlimphonicApp {
         let library = &self.sample_library;
         let declick = self.declick_clip_edges;
         let audio = &mut self.clip_audio;
+        audio.held = self.tracks_view.layers_held;
         let mut seen: HashSet<u64> = HashSet::new();
         for track in &self.tracks {
             if !track.kind.supports_sample_clips() {
@@ -903,6 +925,46 @@ mod tests {
             min(&edited)
         );
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_drag_defers_the_measure_and_the_drop_gives_each_fade_its_own_correlation() {
+        // A (S, beats 4..12) and D (S again, aligned with it, 7..12) overlap as a cut clip's
+        // halves; B (N, 8.5..) overlaps D's fade-out and not A's end.
+        let noise: Vec<f32> = (0..4 * RATE as usize)
+            .flat_map(|i| [(i as f32 * 0.77).sin() * 0.3; 2])
+            .collect();
+        let (mut app, path) = app_with_clip_of("a_d_b", &test_signal::stereo(4 * RATE as usize));
+        let noise_path = path.with_extension("noise.wav");
+        wav_writer::write_wav_f32(&noise_path, 2, RATE, &noise).unwrap();
+        let idx = app
+            .tracks
+            .iter()
+            .position(|t| !t.sample_instances.is_empty())
+            .unwrap();
+        app.create_sample_instance(idx, &noise_path, 8.5);
+        let mut d = app.tracks[idx].sample_instances[0].clone();
+        d.id += 100;
+        d.placement.start_beat = 7.0;
+        d.placement.trim_start = 3.0;
+        (d.fade_in.manual_secs, d.fade_out.manual_secs) = (Some(0.25), Some(0.25));
+        app.tracks[idx].sample_instances.push(d);
+        let fades = |app: &SlimphonicApp| {
+            let set = schedule_of(app);
+            let d = set.clips.iter().find(|c| c.clip.start_frame == 7 * 24_000);
+            let d = &d.unwrap().clip;
+            (d.r_in, d.r_out)
+        };
+        app.tracks_view.layers_held = true;
+        app.settle_clip_audio();
+        assert_eq!(fades(&app), (0.0, 0.0), "a drag measures nothing");
+        app.tracks_view.layers_held = false;
+        app.publish_clip_schedules();
+        let (r_in, r_out) = fades(&app);
+        assert_eq!(r_in, 1.0, "the copy of itself");
+        assert!(r_out < 0.25, "the stranger: {r_out}");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_file(noise_path).ok();
     }
 
     #[test]
