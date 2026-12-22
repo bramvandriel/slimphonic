@@ -4419,3 +4419,26 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   (`plugin_kinds` in `settings.json`) are gone: the catalogue's few MIDI effects are curated and a
   test checks every id in each format (Bram: "we need to make sure that we do not make errors
   ourselves"); `kind_of` is the curated kind, else the scan's.
+
+## 20261221. Drag and drop in one shape (`plans/20261221.DragAndDrop.md`, 2026-12-21 to 12-22)
+
+- **Decided** (Bram, 2026-12-21): one resolution and one apply path for in-app and OS drags, no
+  separate crate (everything is app vocabulary); XWayland is the route under Wayland; a dropped
+  ZIP's contents go only into the lists (sounds: Project list, MIDI files: Clips tab), wherever it
+  is dropped, nothing placed on a track; macOS position later, with the macOS port; an audio effect
+  on a MIDI track's row: "I go for option (3): don't light up", the drop adds nothing and the
+  Status bar says where to drop it.
+- **Shipped:** D1 one `drag_label` and one `chain_takes` rule (`0c22a3ba`, `5fb167f8`, review
+  follow-up `27e15772`); D2 the pointer seam, `OsFileDrop::pos` from an X11 `QueryPointer` on the
+  main window's kept connection (`embedded_gui::main_window_pointer`, `None` elsewhere); D3 OS
+  files resolved by position through the in-app rows and highlight, the OS path's own `fits` and
+  painter removed (`DropTarget`, `take_drop_target`, `land_files`); D4 a drop on the Browser joins
+  the Project lists and lands on no track, a drop on a clip replaces its sample; D5 a dropped ZIP
+  unpacked through the sound-pack path into the project's staging (files dated today, read-only
+  members too), one undo step and one Status line with the files beside it; D6 the docs.
+- **Left:** D0 (drop the Wayland features, XWayland only) is not done: Bram checks a Wayland
+  session first (starts, plugin GUIs dock) and whether QueryPointer follows a drag from a
+  Wayland-native file manager (else an XdndProxy on the main window, about +150 lines); the
+  Windows pointer (`GetCursorPos` + `ScreenToClient`) waits for the Windows day; the same ZIP
+  dropped twice lists twice (accepted); a project or kit among positioned files takes the
+  Elsewhere path (accepted).
