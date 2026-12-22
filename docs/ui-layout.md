@@ -449,8 +449,9 @@ conversation, not ad hoc descriptions like "the left panel":
   (`app_state::PianoRollWindows`), not saved: every piano roll opens in Edit. In Edit and Paint it
   changes only what a primary drag on empty space does: in Edit it draws a selection box; in Paint it
   lays notes back to back on the row the drag began on, the first where a click would place it
-  (`snap_place`, whatever Snap or the precision modifier say), slot k at `first + k * length` on either side once the pointer reaches it
-  (`edit_ops::paint_slots`). A slot a note of that pitch overlaps at all is skipped, never shortened
+  (`snap_place`, whatever Snap or the precision modifier say), slot k at `first + k * step` on either side once the pointer reaches it, the step being the
+  note length rounded up to the grid (`clip_placement::stamp_step`; the exact length with Snap off
+  or bypassed), each note keeping its own length (`span_edit::paint_slots`). A slot a note of that pitch overlaps at all is skipped, never shortened
   or removed, and stays visited; dragging back removes nothing; no slot starts before beat 0 or past
   the grid's end. With the control scheme's copy modifier held at the press
   (Ctrl by default), the drag instead places one note, one grid step long, and resizes its right edge
