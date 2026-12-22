@@ -858,7 +858,9 @@ pub(crate) mod tests {
     }
 
     /// The parts' starts are frames of the corrected file: a correction that could not be done
-    /// (no room beside the take for its temporary file) leaves the take whole, uncut.
+    /// (no room beside the take for its temporary file) leaves the take whole, uncut. Unix only:
+    /// the failure is made with a read-only folder's mode bits.
+    #[cfg(unix)]
     #[test]
     fn a_failed_drift_correction_leaves_the_take_whole_and_no_parts() {
         use std::fs::Permissions;
