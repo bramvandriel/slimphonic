@@ -96,6 +96,7 @@ pub(crate) use tempo_row::{draw_tempo_row, StartTempoDrag, TempoRowOutput, Tempo
 pub(crate) use track_menus::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 
 use automation_lane::*;
+pub(crate) use drop_zones::NewTrackDrop;
 use drop_zones::*;
 use header::*;
 use hit_test::*;

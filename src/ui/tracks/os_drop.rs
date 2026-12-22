@@ -21,6 +21,8 @@ pub(crate) enum DropTarget {
     },
     /// The empty space below the last track: a new track, at a beat.
     BelowTracks(NewTrackDrop, f32),
+    /// The Browser (OS files only): into the song's Project lists, onto no track.
+    Browser,
     /// No target under the pointer, or no pointer: the focus track at the playhead.
     Elsewhere,
 }
@@ -63,14 +65,15 @@ impl SlimphonicApp {
             }
         }
         let mark = self.undo_mark();
-        // The track a file goes on: a lane's own track, or the focus track. A frozen track, or
-        // one whose Lane another holds, takes no new clip (the holder is named); an Elsewhere
-        // drop then goes to a new track instead.
-        let (track, start, new_audio, lane) = match target {
+        // Where the next audio / MIDI file goes: track index and beat, or `None` for a new
+        // track at `start`. A lane takes every file (`drop_on_track` says why one is refused).
+        // A frozen focus track, or one whose Lane another holds, takes no new clip (the holder
+        // is named); an Elsewhere drop then goes to a new track instead.
+        let (start, new_audio, mut audio_at, mut midi_at) = match target {
             DropTarget::Lane { idx, beat, .. } => (
-                Some(idx),
                 beat,
                 NewTrackDrop::SamplesTrackWithClip,
+                Some((idx, beat)),
                 Some((idx, beat)),
             ),
             DropTarget::BelowTracks(drop, beat) => {
@@ -78,57 +81,57 @@ impl SlimphonicApp {
                     NewTrackDrop::EmptyInstrumentWithClip => NewTrackDrop::SamplesTrackWithClip,
                     other => other,
                 };
-                (None, beat, audio, None)
+                (beat, audio, None, None)
             }
-            DropTarget::Elsewhere => (
-                self.focus_track_idx(),
-                self.playhead_beats,
-                NewTrackDrop::SamplesTrackWithClip,
-                None,
-            ),
-        };
-        let free = match target {
+            DropTarget::Browser => (0.0, NewTrackDrop::SamplesTrackWithClip, None, None),
             DropTarget::Elsewhere => {
-                track.filter(|&i| !self.refuse_if_lane_held(i) && !self.tracks[i].is_frozen())
+                let start = self.playhead_beats;
+                let free = self
+                    .focus_track_idx()
+                    .filter(|&i| !self.refuse_if_lane_held(i) && !self.tracks[i].is_frozen());
+                let audio = free.filter(|&i| self.tracks[i].kind.supports_sample_clips());
+                let midi = free.filter(|&i| {
+                    crate::track_hierarchy::accepts_midi_clips(&self.tracks, self.tracks[i].id)
+                });
+                (
+                    start,
+                    NewTrackDrop::SamplesTrackWithClip,
+                    audio.map(|i| (i, start)),
+                    midi.map(|i| (i, start)),
+                )
             }
-            _ => track.filter(|&i| !self.refuse_lane_edit(i)),
         };
-        // Where the next audio / MIDI file goes: track index and beat.
-        let mut audio_at = free
-            .filter(|&i| self.tracks[i].kind.supports_sample_clips())
-            .map(|i| (i, start));
-        let mut midi_at = free
-            .filter(|&i| {
-                crate::track_hierarchy::accepts_midi_clips(&self.tracks, self.tracks[i].id)
-            })
-            .map(|i| (i, start));
-        let mut skipped = Vec::new();
+        let (mut skipped, mut sounds, mut clips) = (Vec::new(), 0, 0);
         for path in files {
-            let mut land = |app: &mut Self| match (FileKind::of(&path), lane) {
-                // A lane that takes no such file: `drop_on_track` says why.
-                (FileKind::Audio, Some((idx, beat))) if audio_at.is_none() => {
-                    app.drop_on_track(idx, DragPayload::Wav(path.clone()), beat, true)
+            let mut land = |app: &mut Self| match (FileKind::of(&path), target) {
+                (FileKind::Audio, DropTarget::Browser) => {
+                    sounds += usize::from(app.add_sample_to_project(&path))
                 }
-                (FileKind::Midi, Some((idx, beat))) if midi_at.is_none() => {
-                    app.drop_on_track(idx, DragPayload::MidiFile(path.clone()), beat, true)
+                (FileKind::Midi, DropTarget::Browser) => {
+                    clips += usize::from(app.add_midi_to_project(&path))
                 }
                 (FileKind::Audio, _) => {
-                    app.land_dropped_audio(&path, start, &mut audio_at, new_audio)
+                    let wav = DragPayload::Wav(path.clone());
+                    audio_at = app.land_file(wav, audio_at, start, new_audio)
                 }
-                (FileKind::Midi, _) => app.land_dropped_midi(&path, start, &mut midi_at),
+                (FileKind::Midi, _) => {
+                    let mid = DragPayload::MidiFile(path.clone());
+                    let new = NewTrackDrop::EmptyInstrumentWithClip;
+                    midi_at = app.land_file(mid, midi_at, start, new)
+                }
                 // Kits were made into tracks above; a project was acted on first.
-                _ => skipped.push(
-                    path.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string(),
-                ),
+                _ => skipped.push(crate::plugin_file_drop::file_name(&path)),
             };
             self.land_in_one_step(mark, &mut land);
         }
-        // As a clip dropped on a lane does; a refused drop selects nothing.
-        if let (Some((idx, _)), true) = (lane, self.made_step_since(mark)) {
-            self.focus_track(idx);
+        let added: Vec<String> = [(sounds, "sound"), (clips, "MIDI clip")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+            .collect();
+        if !added.is_empty() {
+            self.status
+                .info(format!("{} added to the project.", added.join(" and ")));
         }
         match skipped.len() {
             0 => {}
@@ -137,6 +140,29 @@ impl SlimphonicApp {
                 .warn(format!("{}: not an audio or MIDI file", skipped[0])),
             n => self.status.warn(format!("{n} files skipped")),
         }
+    }
+
+    /// An audio file into the song's sample library (the Project list), placed nowhere; a file
+    /// already listed stays as it is. Whether one was added.
+    fn add_sample_to_project(&mut self, path: &std::path::Path) -> bool {
+        if self.existing_sample_clip_id(path).is_some() {
+            return false;
+        }
+        self.push_app_undo();
+        if let Err(e) = self.find_or_create_sample_clip(path) {
+            self.status.error(e);
+            self.cancel_pending_undo();
+            return false;
+        }
+        true
+    }
+
+    /// A MIDI file into the Clips tab's Project list as a new clip, placed nowhere. Whether one
+    /// was added.
+    fn add_midi_to_project(&mut self, path: &std::path::Path) -> bool {
+        self.add_midi_file_to_library(path)
+            .map_err(|e| self.status.error(e))
+            .is_ok()
     }
 
     /// Opens the project a dropped folder or `project.json` names, through File > Open's own
@@ -204,106 +230,53 @@ impl SlimphonicApp {
         }
     }
 
-    fn land_dropped_audio(
+    /// One audio or MIDI file of a drop: a clip on track `at`'s index at its beat (snapped), or
+    /// on a new track made at `start` when `at` is `None`. Returns where the next file of its
+    /// kind goes: after the clip placed, `at` itself when none was.
+    pub(crate) fn land_file(
         &mut self,
-        path: &std::path::Path,
+        payload: DragPayload,
+        at: Option<(usize, f32)>,
         start: f32,
-        at: &mut Option<(usize, f32)>,
         new_track: NewTrackDrop,
-    ) {
-        let snap =
-            |app: &Self, beat| crate::clip_placement::snapped_place(beat, app.snap_grid(), true);
-        let placed = match *at {
-            Some((idx, beat)) => {
-                let beat = snap(self, beat);
-                self.create_sample_instance(idx, path, beat)
-                    .map(|id| (idx, id))
-            }
-            None => {
-                let tracks = self.tracks.len();
-                let beat = snap(self, start);
-                self.drop_below_tracks(new_track, DragPayload::Wav(path.to_path_buf()), beat, true);
-                let idx = self
-                    .tracks
-                    .len()
-                    .checked_sub(1)
-                    .filter(|_| self.tracks.len() > tracks);
-                idx.and_then(|i| {
-                    self.tracks[i]
-                        .sample_instances
-                        .last()
-                        .map(|n| (i, n.sample_id))
-                })
-            }
+    ) -> Option<(usize, f32)> {
+        let clips_on = |app: &Self, i: usize| {
+            app.tracks
+                .get(i)
+                .map_or(0, |t| t.sample_instances.len() + t.midi_instances.len())
         };
-        let Some((idx, sample_id)) = placed else {
-            return;
+        let tracks = self.tracks.len();
+        let before = at.map(|(i, _)| clips_on(self, i));
+        match at {
+            Some((idx, beat)) => self.drop_on_track(idx, payload, beat, true),
+            None => self.drop_below_tracks(new_track, payload, start, true),
+        }
+        let idx = match at {
+            Some((idx, _)) => idx,
+            None if self.tracks.len() > tracks => self.tracks.len() - 1,
+            None => return at,
         };
-        self.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Sample(
-            sample_id,
-        )));
-        let map = self.played_map();
-        let end = self.tracks[idx]
-            .sample_instances
-            .iter()
-            .rev()
-            .find(|n| n.sample_id == sample_id)
-            .map(|n| n.start_beat + n.length_beats(&self.sample_library, &map));
-        *at = end.map(|e| (idx, e));
-    }
-
-    /// A MIDI file as a clip on track `at`'s index at its beat (snapped), then the next beat
-    /// after it; a new instrument track when `at` is `None`.
-    pub(crate) fn land_dropped_midi(
-        &mut self,
-        path: &std::path::Path,
-        start: f32,
-        at: &mut Option<(usize, f32)>,
-    ) {
-        let snap =
-            |app: &Self, beat| crate::clip_placement::snapped_place(beat, app.snap_grid(), true);
-        let placed = match *at {
-            Some((idx, beat)) => {
-                let beat = snap(self, beat);
-                match self.drop_midi_file(idx, path, beat) {
-                    Ok(id) => Some((idx, id)),
-                    Err(e) => {
-                        self.status.error(e);
-                        None
-                    }
-                }
-            }
-            None => {
-                let tracks = self.tracks.len();
-                let beat = snap(self, start);
-                self.drop_below_tracks(
-                    NewTrackDrop::EmptyInstrumentWithClip,
-                    DragPayload::MidiFile(path.to_path_buf()),
-                    beat,
-                    true,
-                );
-                let idx = self
-                    .tracks
-                    .len()
-                    .checked_sub(1)
-                    .filter(|_| self.tracks.len() > tracks);
-                idx.and_then(|i| self.tracks[i].midi_instances.last().map(|n| (i, n.midi_id)))
-            }
+        if clips_on(self, idx) <= before.unwrap_or(0) {
+            return at;
+        }
+        let (map, bar) = (self.played_map(), self.bar_beats());
+        let track = &self.tracks[idx];
+        let end = match self.loaded_clip.as_ref().map(|l| l.clip) {
+            Some(crate::ClipRef::Sample(id)) => track
+                .sample_instances
+                .iter()
+                .rev()
+                .find(|n| n.sample_id == id)
+                .map(|n| n.start_beat + n.length_beats(&self.sample_library, &map)),
+            Some(crate::ClipRef::Midi(id)) => track
+                .midi_instances
+                .iter()
+                .rev()
+                .find(|n| n.midi_id == id)
+                .map(|n| n.start_beat + n.effective_length(&self.midi_library, bar)),
+            _ => None,
         };
-        let Some((idx, midi_id)) = placed else {
-            return;
-        };
-        let bar = self.bar_beats();
-        let end = self.tracks[idx]
-            .midi_instances
-            .iter()
-            .rev()
-            .find(|n| n.midi_id == midi_id)
-            .map(|n| n.start_beat + n.effective_length(&self.midi_library, bar));
-        *at = end.map(|e| (idx, e));
-        self.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Midi(
-            midi_id,
-        )));
+        end.map(|e| (idx, e)).or(at)
     }
 }
 

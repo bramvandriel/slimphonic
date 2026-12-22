@@ -491,6 +491,34 @@ fn files_land_where_their_target_says() {
 }
 
 #[test]
+fn files_dropped_on_the_browser_join_the_project_lists_in_one_undo_step() {
+    use crate::ui::tracks::os_drop::DropTarget as T;
+    let wav = temp_wav("os_drop_browser_wav", 44100, 4410);
+    let mid = temp_midi_file("os_drop_browser_mid");
+    // (files, sounds and MIDI clips the lists gain)
+    let rows = [
+        (vec![&wav], (1, 0)),
+        (vec![&mid], (0, 1)),
+        (vec![&wav, &mid], (1, 1)),
+    ];
+    for (files, (sounds, clips)) in rows {
+        let mut app = app();
+        app.add_track(InstrumentKind::Sample);
+        let undo_depth = app.undo.undo_stack.len();
+        app.land_files(files.into_iter().cloned().collect(), T::Browser);
+        assert_eq!(app.sample_library.len(), sounds);
+        assert_eq!(app.midi_library.len(), clips);
+        assert!(landed(&app).is_empty(), "nothing is placed on a track");
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
+        app.undo();
+        assert_eq!((app.sample_library.len(), app.midi_library.len()), (0, 0));
+    }
+    for p in [wav, mid] {
+        std::fs::remove_file(p).ok();
+    }
+}
+
+#[test]
 fn several_files_on_a_lane_follow_each_other_in_one_undo_step() {
     use crate::ui::tracks::os_drop::DropTarget as T;
     let (a, b) = (

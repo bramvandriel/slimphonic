@@ -608,11 +608,28 @@ impl SlimphonicApp {
         path: &Path,
         start_beat: f32,
     ) -> Result<u64, String> {
+        self.import_closed_midi(path, |app, id| {
+            app.create_midi_instance(track_idx, id, start_beat)
+        })
+    }
+
+    /// A `.mid` file as a new library clip, placed nowhere, its piano roll left closed; one
+    /// undo step, errors as `drop_midi_file`.
+    pub(crate) fn add_midi_file_to_library(&mut self, path: &Path) -> Result<u64, String> {
+        self.import_closed_midi(path, |_, _| {})
+    }
+
+    /// Imports `path` as a library clip and runs `then` on its id, one undo step.
+    fn import_closed_midi(
+        &mut self,
+        path: &Path,
+        then: impl FnOnce(&mut Self, u64),
+    ) -> Result<u64, String> {
         crate::load_safety::load_guarded(|| {
             let (contents, warnings) = read_midi_file(path)?;
             let id = self.as_one_undo_step(|app| {
                 let id = app.add_imported_midi_clip(path, contents);
-                app.create_midi_instance(track_idx, id, start_beat);
+                then(app, id);
                 id
             });
             if let Some(msg) = warnings.into_status_message(&format!("Imported {}", path.display()))

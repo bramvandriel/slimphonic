@@ -346,7 +346,13 @@ impl SlimphonicApp {
             _ => vec![],
         };
         if !files.is_empty() {
-            let target = actions.take_drop_target(pointer_pos, view);
+            let mut target = actions.take_drop_target(pointer_pos, view);
+            // Only OS files go to the Browser: an in-app sample dragged back is no new import.
+            let over_browser = (self.browser_selection.rect.zip(pointer_pos))
+                .is_some_and(|(rect, pos)| rect.contains(pos));
+            if from_os && over_browser {
+                target = Some(super::os_drop::DropTarget::Browser);
+            }
             if from_os || target.is_some() {
                 self.dragging = None;
                 self.land_files(

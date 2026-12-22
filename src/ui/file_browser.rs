@@ -424,6 +424,7 @@ impl SlimphonicApp {
                 }
             });
 
+        self.browser_selection.rect = Some(browser_panel_response.response.rect);
         // A click in the Browser unloads the clip cursor (see `loaded_clip`), except a click on a
         // project clip's row while Paint is the tool: that clip becomes the brush. A drag past
         // the click threshold isn't a click.

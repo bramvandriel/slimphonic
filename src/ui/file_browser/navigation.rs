@@ -35,6 +35,8 @@ pub(crate) struct BrowserSelection {
     pub(crate) scroll_to_selection: bool,
     /// The project clip whose row was clicked this frame: Paint loads it as the brush.
     pub(crate) clicked_clip: Option<crate::ClipRef>,
+    /// Where the Browser panel was drawn this frame: OS files released inside it go to the lists.
+    pub(crate) rect: Option<egui::Rect>,
 }
 
 /// Which keys the Browser's lists read this frame: worked out once per frame by

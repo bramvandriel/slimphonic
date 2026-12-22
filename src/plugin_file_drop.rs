@@ -25,7 +25,7 @@ pub(crate) enum DropUse {
     /// Loaded as the track's sample (`SlimphonicApp::load_wav_as_sampler`).
     Sample,
     /// A MIDI file on an instrument track: a clip on that track at the playhead
-    /// (`land_dropped_midi`, the main window's drop).
+    /// (`land_file`, the main window's drop).
     Midi,
     /// One of our own preset files for this plugin (`presets::is_preset_file`): loaded through
     /// the preset bar's reader, as picking it there would.
@@ -178,7 +178,9 @@ impl SlimphonicApp {
                 DropUse::Sample if sample.is_none() => sample = Some(path),
                 DropUse::Sample => left_out.push(file_name(&path)),
                 DropUse::Midi => self.land_in_one_step(mark, |app| {
-                    app.land_dropped_midi(&path, playhead, &mut midi_at)
+                    let mid = crate::DragPayload::MidiFile(path.clone());
+                    let new = crate::ui::tracks::NewTrackDrop::EmptyInstrumentWithClip;
+                    midi_at = app.land_file(mid, midi_at, playhead, new)
                 }),
                 DropUse::OurPreset => {
                     if let Some(idx) = track_index {
