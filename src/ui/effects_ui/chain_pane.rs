@@ -1236,7 +1236,13 @@ impl SlimphonicApp {
         let shows_midi_block = shown_no_effects.is_none()
             && shown_track
                 .and_then(|i| self.tracks.get(i))
-                .is_some_and(|t| crate::track_hierarchy::takes_midi_effects(&self.tracks, t.id));
+                .is_some_and(|t| {
+                    crate::track_hierarchy::chain_takes(
+                        &self.tracks,
+                        t.id,
+                        effects::EffectRole::Midi,
+                    )
+                });
         let in_hand_of = |chain: crate::EffectChainId| match &self.dragging {
             Some(DragPayload::EffectSlot { from, slot_id, .. }) if *from == chain => Some(*slot_id),
             _ => None,

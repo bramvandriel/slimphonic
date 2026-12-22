@@ -94,14 +94,21 @@ impl SlimphonicApp {
         dragged: effects::EffectRole,
         onto: EffectChainId,
     ) -> String {
-        if dragged == effects::EffectRole::Audio {
-            return "An audio effect belongs in the audio block".to_string();
-        }
-        match onto
+        let track = onto
             .track_id()
-            .and_then(|id| self.tracks.iter().find(|t| t.id == id))
-        {
-            Some(t) if crate::track_hierarchy::takes_midi_effects(&self.tracks, t.id) => {
+            .and_then(|id| self.tracks.iter().find(|t| t.id == id));
+        if dragged == effects::EffectRole::Audio {
+            return match track {
+                Some(t) if t.kind == TrackKind::Midi && onto.role() == dragged => {
+                    "Audio effects go on the audio Input Bus that brings this synth's sound back."
+                        .to_string()
+                }
+                Some(t) if onto.role() == dragged => format!("{} takes no effects.", t.name),
+                _ => "An audio effect belongs in the audio block".to_string(),
+            };
+        }
+        match track {
+            Some(t) if crate::track_hierarchy::chain_takes(&self.tracks, t.id, dragged) => {
                 "A MIDI effect belongs in the MIDI block".to_string()
             }
             Some(t) => match t.no_effects_reason() {
@@ -126,11 +133,10 @@ impl SlimphonicApp {
         onto: EffectChainId,
         dragged: effects::EffectRole,
     ) -> bool {
-        let midi_block = onto
-            .track_id()
-            .is_some_and(|id| crate::track_hierarchy::takes_midi_effects(&self.tracks, id));
-        let refused =
-            dragged != onto.role() || (onto.role() == effects::EffectRole::Midi && !midi_block);
+        let refused = dragged != onto.role()
+            || onto
+                .track_id()
+                .is_some_and(|id| !crate::track_hierarchy::chain_takes(&self.tracks, id, dragged));
         if refused {
             let why = self.misplaced_effect_message(dragged, onto);
             self.status.warn(why);

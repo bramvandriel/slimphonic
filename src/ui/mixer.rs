@@ -1073,7 +1073,7 @@ impl SlimphonicApp {
     fn carried_effect_over_mixer(
         &mut self,
         ctx: &egui::Context,
-        rows: &[(u64, crate::TrackKind, egui::Rect)],
+        rows: &[(u64, egui::Rect)],
         viewport: egui::Rect,
         master: egui::Rect,
     ) {
@@ -1085,17 +1085,17 @@ impl SlimphonicApp {
             return;
         };
         // A slot keeps its kind: a MIDI effect goes to a track's MIDI chain, never to Master.
-        let midi = from.role() == crate::effects::EffectRole::Midi;
+        let role = from.role();
         let (chain, takes, rect) = if master.contains(pos) {
-            (crate::EffectChainId::Master, !midi, master)
+            (
+                crate::EffectChainId::Master,
+                role == crate::effects::EffectRole::Audio,
+                master,
+            )
         } else if viewport.contains(pos) {
-            match rows.iter().find(|(_, _, r)| r.contains(pos)) {
-                Some((id, kind, r)) => {
-                    let takes = if midi {
-                        crate::track_hierarchy::takes_midi_effects(&self.tracks, *id)
-                    } else {
-                        kind.makes_audio()
-                    };
+            match rows.iter().find(|(_, r)| r.contains(pos)) {
+                Some((id, r)) => {
+                    let takes = crate::track_hierarchy::chain_takes(&self.tracks, *id, from.role());
                     (crate::EffectChainId::track(*id, from.role()), takes, *r)
                 }
                 None => return,

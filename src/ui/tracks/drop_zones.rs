@@ -27,9 +27,9 @@ pub(crate) fn dragged_plugin_kind(
 /// The one rule for dropping `payload` on a `track_kind` row, on its lane
 /// side (`on_lane`) or its header side; `None` means the row neither lights
 /// up nor accepts it. An Automation track takes only automation clips: it
-/// has no instrument and no effect chain. Every other kind takes an effect
-/// anywhere on the row (a MIDI effect only a track that takes MIDI effects,
-/// `TrackKind::takes_midi_effects`: a Group with `accepts_midi`), and an Instrument row an instrument plugin (a
+/// has no instrument and no effect chain. An effect lands anywhere on a row whose chain
+/// takes it (`TrackKind::chain_takes`: a MIDI track has no audio chain, a MIDI effect needs a
+/// Group with `accepts_midi` or an Instrument), and an Instrument row an instrument plugin (a
 /// Group gets a new Instrument track inside it for one,
 /// `add_instrument_into_group`; a track's kind never changes, so no other row takes one); a Bus has no lane, so a
 /// sample never lands there, and a Group's lane takes MIDI clips only
@@ -42,30 +42,24 @@ pub(crate) fn row_drop_target(
     plugin_kind: Option<crate::HostedKind>,
     on_lane: bool,
 ) -> Option<RowDropTarget> {
-    let automation = track_kind == crate::TrackKind::Automation;
     if let Some(accepted) = track_accepts_clip(track_kind, accepts_midi, payload) {
         return (on_lane && accepted).then_some(RowDropTarget::Lane);
     }
     match payload {
         // A MIDI effect, plugin or carried slot, lands on a track that plays notes.
-        DragPayload::Plugin(_) => (!automation
-            && match plugin_kind {
-                Some(crate::HostedKind::Instrument) => {
-                    matches!(
-                        track_kind,
-                        crate::TrackKind::Instrument | crate::TrackKind::Group
-                    )
-                }
-                Some(crate::HostedKind::Effect) => true,
-                Some(crate::HostedKind::MidiEffect) => track_kind.takes_midi_effects(accepts_midi),
-                None => false,
-            })
-        .then_some(RowDropTarget::WholeRow),
-        DragPayload::EffectSlot { from, .. } => match from.role() {
-            crate::effects::EffectRole::Audio => !automation,
-            crate::effects::EffectRole::Midi => track_kind.takes_midi_effects(accepts_midi),
+        DragPayload::Plugin(_) => match plugin_kind {
+            Some(crate::HostedKind::Instrument) => matches!(
+                track_kind,
+                crate::TrackKind::Instrument | crate::TrackKind::Group
+            ),
+            Some(kind) => crate::app_effect_move::effect_role_of(kind)
+                .is_some_and(|role| track_kind.chain_takes(accepts_midi, role)),
+            None => false,
         }
         .then_some(RowDropTarget::WholeRow),
+        DragPayload::EffectSlot { from, .. } => track_kind
+            .chain_takes(accepts_midi, from.role())
+            .then_some(RowDropTarget::WholeRow),
         // A Browser sample lands only on a Samples or Recording track's
         // lane (Bram 2026-10-10): never on an Instrument, Automation, Bus or
         // Group row, where it used to load into the track's Sampler.

@@ -998,6 +998,16 @@ impl TrackKind {
             || (self == TrackKind::Group && has_midi_destination)
     }
 
+    /// The one rule for whether a track of this kind has a chain of `role` that takes an
+    /// effect: the audio chain needs audio (a Midi track has none), the MIDI chain a MIDI
+    /// effects block. Every drop target, the Mixer and the app's refusal ask it.
+    pub(crate) fn chain_takes(self, accepts_midi: bool, role: effects::EffectRole) -> bool {
+        match role {
+            effects::EffectRole::Audio => self.makes_audio(),
+            effects::EffectRole::Midi => self.takes_midi_effects(accepts_midi),
+        }
+    }
+
     /// Whether MIDI clips sit on this kind's lane with nothing loaded to play them.
     pub(crate) fn takes_midi_clips_without_instrument(self) -> bool {
         self == TrackKind::Midi

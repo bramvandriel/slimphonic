@@ -10,8 +10,8 @@ use eframe::egui;
 /// Where a drawn row went, for the carried-effect drop and the tests.
 #[derive(Default)]
 pub(super) struct MixerRows {
-    /// `(track id, kind, rect)` of every drawn strip, on screen or not.
-    pub effect_rows: Vec<(u64, crate::TrackKind, egui::Rect)>,
+    /// `(track id, rect)` of every drawn strip, on screen or not.
+    pub effect_rows: Vec<(u64, egui::Rect)>,
     /// `(track id, drawn row rect)`, for the row-alignment tests.
     #[cfg(test)]
     pub probe: Vec<(u64, egui::Rect)>,
@@ -39,7 +39,7 @@ pub(super) fn draw_mixer_segment(
             continue;
         }
         let rect = layout.rect(origin, width);
-        out.effect_rows.push((track.id, track.kind, rect));
+        out.effect_rows.push((track.id, rect));
         let already_selected = frame.selected_source_id == Some(track.id);
         let builder = egui::UiBuilder::new()
             .id_salt(("mixer_row", track.id))

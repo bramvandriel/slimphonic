@@ -80,40 +80,53 @@ fn a_dragged_plugin_the_catalogue_calls_a_midi_effect_is_one() {
     assert_eq!(kind, Some(crate::HostedKind::MidiEffect));
 }
 
-/// A slot carried out of the MIDI block lights only a row whose track has a MIDI block; one
-/// carried out of an audio chain lights every row but an Automation one.
+/// The one rule `TrackKind::chain_takes` for every kind and role, and a row lights for a
+/// carried slot or a dragged effect of that role exactly when it holds: an audio chain needs
+/// audio (a Midi track, the note row of a hardware Bus, has none), a MIDI chain a track that
+/// plays notes into an instrument or a Group with `accepts_midi`.
 #[test]
-fn a_carried_midi_slot_lights_only_an_instrument_row() {
-    let carried = |from| DragPayload::EffectSlot {
-        from,
-        slot_id: 1,
-        name: "X".into(),
-    };
-    for kind in EVERY_KIND.into_iter().chain([TrackKind::Group]) {
-        let midi = row_drop_target(
-            kind,
-            false,
-            &carried(crate::EffectChainId::TrackMidi(9)),
-            None,
-            false,
-        );
-        let audio = row_drop_target(
-            kind,
-            false,
-            &carried(crate::EffectChainId::Track(9)),
-            None,
-            false,
-        );
-        assert_eq!(
-            midi,
-            (kind == TrackKind::Instrument).then_some(RowDropTarget::WholeRow),
-            "{kind:?}"
-        );
-        assert_eq!(
-            audio,
-            (kind != TrackKind::Automation).then_some(RowDropTarget::WholeRow),
-            "{kind:?}"
-        );
+fn a_row_lights_for_an_effect_exactly_when_its_chain_takes_it() {
+    use crate::effects::EffectRole::{Audio, Midi};
+    let every_kind = [
+        TrackKind::Instrument,
+        TrackKind::Bus,
+        TrackKind::Sample,
+        TrackKind::Recording,
+        TrackKind::Automation,
+        TrackKind::Group,
+        TrackKind::Midi,
+        TrackKind::Reference,
+    ];
+    let plugins = [(Audio, effect()), (Midi, clap_plugin(&["note-effect"]))];
+    for kind in every_kind {
+        for accepts_midi in [false, true] {
+            for (role, plugin) in &plugins {
+                let takes = match role {
+                    Audio => !matches!(kind, TrackKind::Automation | TrackKind::Midi),
+                    Midi => {
+                        kind == TrackKind::Instrument || (kind == TrackKind::Group && accepts_midi)
+                    }
+                };
+                let slot = DragPayload::EffectSlot {
+                    from: crate::EffectChainId::track(9, *role),
+                    slot_id: 1,
+                    name: "X".into(),
+                };
+                let lit = takes.then_some(RowDropTarget::WholeRow);
+                let msg = format!("{kind:?}, accepts MIDI {accepts_midi}, {role:?}");
+                assert_eq!(kind.chain_takes(accepts_midi, *role), takes, "{msg}");
+                assert_eq!(
+                    row_drop_target(kind, accepts_midi, &slot, None, false),
+                    lit,
+                    "slot, {msg}"
+                );
+                for on_lane in [false, true] {
+                    let target =
+                        row_drop_target(kind, accepts_midi, plugin, kind_of_drag(plugin), on_lane);
+                    assert_eq!(target, lit, "plugin, lane side {on_lane}, {msg}");
+                }
+            }
+        }
     }
 }
 
@@ -243,20 +256,6 @@ fn an_instrument_lights_a_group_but_never_a_bus() {
             Some(RowDropTarget::WholeRow),
             "an effect still lands on a Group"
         );
-    }
-}
-
-#[test]
-fn an_effect_lights_every_track_but_automation_on_both_sides() {
-    for kind in EVERY_KIND {
-        for on_lane in [false, true] {
-            let expected = (kind != TrackKind::Automation).then_some(RowDropTarget::WholeRow);
-            assert_eq!(
-                row_drop_target(kind, false, &effect(), kind_of_drag(&effect()), on_lane),
-                expected,
-                "{kind:?}, lane side {on_lane}"
-            );
-        }
     }
 }
 

@@ -1381,6 +1381,15 @@ fn a_midi_child_has_no_input_knobs_and_takes_no_effects() {
     let id = send.id;
     assert!(app.refuse_effect_edit(crate::EffectChainId::Track(id)));
     assert_eq!(app.status.text(), Some(NO_AUDIO_TAKES_NO_EFFECTS));
+    // The drop rule says where an audio effect does go.
+    assert!(app.refuse_wrong_block(
+        crate::EffectChainId::Track(id),
+        crate::effects::EffectRole::Audio
+    ));
+    assert_eq!(
+        app.status.text(),
+        Some("Audio effects go on the audio Input Bus that brings this synth's sound back.")
+    );
 }
 
 #[test]
