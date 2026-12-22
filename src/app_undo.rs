@@ -1864,9 +1864,27 @@ impl SlimphonicApp {
     }
 
     /// Whether the session differs from its last save: an undo step made, undone or redone
-    /// since (`edit_history::edit_revision`), or a plugin's own state changed.
+    /// since (`edit_history::edit_revision`), or a plugin's own state changed, or the song
+    /// still uses a sound in project staging (only a user Save collects it into the song).
     pub(crate) fn differs_from_saved(&self) -> bool {
-        self.save.kept_baseline() != Some(self.change_pair())
+        self.differs_from(self.change_pair())
+    }
+
+    /// `differs_from_saved` for a `change_pair` already computed this pass. The staging test is
+    /// a path-prefix check over the used samples.
+    pub(crate) fn differs_from(&self, pair: crate::app_state::ChangePair) -> bool {
+        let staging = self.online().project_staging.clone();
+        let staged = |p: &Path| p.starts_with(&staging);
+        self.save.kept_baseline() != Some(pair)
+            || self.sample_library.iter().any(|c| staged(&c.path))
+            || self.tracks.iter().any(|t| match &t.slot {
+                InstrumentSlot::Plugin(h) => h
+                    .sample_path
+                    .lock_ignore_poison()
+                    .as_deref()
+                    .is_some_and(staged),
+                _ => false,
+            })
     }
 
     /// What the session looks like to the saves: the edit revision and the plugins' hash.

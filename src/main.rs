@@ -2563,7 +2563,7 @@ impl eframe::App for SlimphonicApp {
         if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS {
             self.save.last_dirty_check = self.ui_time;
             let pair = self.change_pair();
-            self.save.dirty = self.save.kept_baseline() != Some(pair);
+            self.save.dirty = self.differs_from(pair);
             self.check_frozen_stale(self.change_key_with(pair.1));
             self.autosave_tick(pair);
             self.watch_pieces(false);

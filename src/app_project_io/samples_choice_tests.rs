@@ -537,3 +537,45 @@ fn a_pad_loaded_on_a_sound_another_holds_makes_my_save_leave_it_unwritten_and_sa
         app.remove_session_marker();
     });
 }
+
+#[test]
+fn a_staged_sample_a_folder_song_uses_survives_a_full_autosave_and_the_exit_prune_from_another_song(
+) {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("staged_survives");
+        let mut app = SlimphonicApp::for_test();
+        let staging = rig.0.join("staging");
+        app.online().project_staging = staging.clone();
+        let staged = staging.join("loop.wav");
+        save_as_job(&mut app, &rig.0.join("a"));
+        // Placed after the Save As; only the Full autosave writes the song from here on.
+        app.sample_library.push(clip(1, "loop", &staged));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(45 * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(&staged)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        app.save_project(SaveTier::Full).unwrap();
+        assert!(
+            app.differs_from_saved(),
+            "an autosave leaves the staged sound uncollected"
+        );
+        save_job(&mut app);
+        assert!(!app.differs_from_saved(), "a user Save collected it");
+        assert!(app.sample_library[0].path.starts_with(rig.0.join("a")));
+        // Quit from another song: its exit prune must leave song A's sound alone.
+        let mut other = SlimphonicApp::for_test();
+        other.online().project_staging = staging;
+        save_as_job(&mut other, &rig.0.join("b"));
+        other.prune_staged_downloads_on_exit();
+        let mut reopened = SlimphonicApp::for_test();
+        reopened.open_project(rig.0.join("a")).expect("opens");
+        let path = &reopened.sample_library[0].path;
+        assert!(path.is_file(), "the sample song A uses is gone: {path:?}");
+        for a in [&mut app, &mut other, &mut reopened] {
+            a.remove_session_marker();
+        }
+    });
+}
