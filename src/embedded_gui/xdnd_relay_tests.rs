@@ -806,6 +806,30 @@ fn an_offer_fails_with_no_aware_window_a_refusing_status_a_refused_finish_silenc
         [leave, done.clone()]
     );
 
+    // A plugin speaking XDND 4 (JUCE) leaves Finished's accepted word 0: its Status accepted.
+    let old = Incoming::Tree(vec![node(T, 1, rect(0, 0, 100, 100), true, Some(4))]);
+    let mut juce = offered();
+    let out = [old, status_of_t(1), finished_by_t(false)]
+        .into_iter()
+        .fold(Vec::new(), |_, s| juce.handle(s, NOW));
+    assert_eq!(out, [Outgoing::OfferDone { accepted: true }]);
+
+    // A request with no offer waiting is refused, not left hanging.
+    let request = SelectionRequest {
+        requestor: T,
+        target: ATOMS.uri_list,
+        property: 1,
+        time: 0,
+    };
+    let late = relay().handle(Incoming::SelectionRequest(request), NOW);
+    assert_eq!(
+        late,
+        [Outgoing::AnswerSelection {
+            request,
+            bytes: None
+        }]
+    );
+
     let again = Incoming::Offer {
         path: PathBuf::from("/b.wav"),
         point: (0, 0),

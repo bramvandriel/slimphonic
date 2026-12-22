@@ -332,6 +332,8 @@ struct Offer {
     /// The plugin window; it answers with a Status, then (once `dropped`) a Finished.
     target: Option<u32>,
     dropped: bool,
+    /// The version T speaks: below 5 its Finished leaves the accepted word 0 (JUCE does).
+    version: u32,
     deadline: Duration,
 }
 
@@ -384,6 +386,7 @@ impl Relay {
             point,
             target: None,
             dropped: false,
+            version: XDND_VERSION,
             deadline,
         });
         out.push(Outgoing::SnapshotTree);
@@ -406,6 +409,7 @@ impl Relay {
                     return Some(());
                 };
                 offer.target = Some(window);
+                offer.version = version.min(XDND_VERSION);
                 let (x, y) = offer.point;
                 let types = [atoms.uri_list, NONE_ATOM, NONE_ATOM];
                 let enter = enter_data(r, version.min(XDND_VERSION), false, types);
@@ -423,7 +427,9 @@ impl Relay {
                 }
             }
             Incoming::Finished(f) if offer.target == Some(f.target) && offer.dropped => {
-                self.end_offer(f.accepted, out);
+                // T's Status already accepted; only version 5 reports it again.
+                let accepted = f.accepted || offer.version < XDND_VERSION;
+                self.end_offer(accepted, out);
             }
             Incoming::SelectionRequest(request) => out.push(Outgoing::AnswerSelection {
                 request: *request,
@@ -474,7 +480,11 @@ impl Relay {
             Incoming::Selection(selection) => self.selection(selection, &mut out),
             Incoming::Tick => self.tick(now, &mut out),
             Incoming::Offer { path, point } => self.offer(path, point, now, &mut out),
-            Incoming::SelectionRequest(_) => {}
+            // No offer is waiting for it any more: refuse cleanly.
+            Incoming::SelectionRequest(request) => out.push(Outgoing::AnswerSelection {
+                request,
+                bytes: None,
+            }),
         }
         out
     }

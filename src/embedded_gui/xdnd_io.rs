@@ -369,12 +369,15 @@ impl XdndIo {
     /// Starts dropping `path` on the XDND-aware plugin window under the pointer, as a drag
     /// from R; false when the relay is off for this window. How it ends: `take_offer_result`.
     pub(super) fn offer(&mut self, conn: &RustConnection, path: PathBuf) -> bool {
+        if self.is_active() || self.routed.is_none() {
+            return false;
+        }
         let pointer = conn
             .query_pointer(self.root)
             .ok()
             .and_then(|c| c.reply().ok());
         let owned = conn.set_selection_owner(self.r, self.atoms.selection, x11rb::CURRENT_TIME);
-        let (Some(pointer), true, true) = (pointer, owned.is_ok(), self.routed.is_some()) else {
+        let (Some(pointer), true) = (pointer, owned.is_ok()) else {
             return false;
         };
         let point = (i32::from(pointer.root_x), i32::from(pointer.root_y));
