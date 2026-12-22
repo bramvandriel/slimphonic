@@ -4428,17 +4428,17 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   is dropped, nothing placed on a track; macOS position later, with the macOS port; an audio effect
   on a MIDI track's row: "I go for option (3): don't light up", the drop adds nothing and the
   Status bar says where to drop it.
-- **Shipped:** D1 one `drag_label` and one `chain_takes` rule (`0c22a3ba`, `5fb167f8`, review
-  follow-up `27e15772`); D2 the pointer seam, `OsFileDrop::pos` from an X11 `QueryPointer` on the
-  main window's kept connection (`embedded_gui::main_window_pointer`, `None` elsewhere); D3 OS
+- **Shipped:** D1 one `drag_label` and one `chain_takes` rule (`41f3e0bf`, `76c5681f`, review
+  follow-up `98defe50`); D2 the pointer seam, `OsFileDrop::pos` from an X11 `QueryPointer` on the
+  main window's kept connection (`embedded_gui::main_window_pointer`, `None` elsewhere; `48551de0`, `19a8956d`); D3 OS
   files resolved by position through the in-app rows and highlight, the OS path's own `fits` and
-  painter removed (`DropTarget`, `take_drop_target`, `land_files`); D4 a drop on the Browser joins
-  the Project lists and lands on no track, a drop on a clip replaces its sample; D5 a dropped ZIP
+  painter removed (`DropTarget`, `take_drop_target`, `land_files`; `d1c73955`, `3a5e80e8`); D4 a drop on the Browser joins
+  the Project lists and lands on no track, a drop on a clip replaces its sample (`9ddcd0bb`); D5 a dropped ZIP
   unpacked through the sound-pack path into the project's staging (files dated today, read-only
   members too), one undo step and one Status line with the files beside it; D6 the docs.
 - **Left:** D0 (drop the Wayland features, XWayland only) is not done: Bram checks a Wayland
   session first (starts, plugin GUIs dock) and whether QueryPointer follows a drag from a
   Wayland-native file manager (else an XdndProxy on the main window, about +150 lines); the
   Windows pointer (`GetCursorPos` + `ScreenToClient`) waits for the Windows day; the same ZIP
-  dropped twice lists twice (accepted); a project or kit among positioned files takes the
-  Elsewhere path (accepted).
+  dropped twice lists twice (accepted); a project or a kit ignores where it is dropped (no
+  row lights for one; accepted).
