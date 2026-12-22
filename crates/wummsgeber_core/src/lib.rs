@@ -288,6 +288,11 @@ impl TransientTrigger {
         self.retrigger_guard_samples = (guard_frames - margin_frames).max(0.0) as u32;
     }
 
+    /// The guard in frames, margin taken off: what `process` counts against.
+    pub fn guard_frames(&self) -> u32 {
+        self.retrigger_guard_samples
+    }
+
     /// Feeds one sample; returns `true` on exactly the sample a new
     /// trigger fires.
     pub fn process(&mut self, sample: f32) -> bool {

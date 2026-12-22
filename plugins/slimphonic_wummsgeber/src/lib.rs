@@ -767,6 +767,11 @@ mod param_tests {
             .map(|p| (p.time, p.value, p.tension))
             .collect();
         assert_eq!(points, DEFAULT_SHAPE.to_vec());
+        // The guard is a share of the cycle: 50 % of Rate 1/4 at 120 BPM and 48 kHz (24,000
+        // frames), less the 5 ms margin.
+        shared.set_value(PARAM_RETRIGGER_GUARD, 50.0);
+        audio.apply_derived_state(shared);
+        assert_eq!(audio.engine.trigger.guard_frames(), 12_000 - 240);
     }
 }
 
