@@ -951,7 +951,13 @@ pub(crate) fn extract_pack_to_temp(
         // read as the files' age.
         let now = std::time::SystemTime::now();
         for m in &members {
-            if let Ok(file) = std::fs::File::options().write(true).open(tmp.join(&m.path)) {
+            // A member stored read-only refuses a write open; futimens needs only ownership.
+            let path = tmp.join(&m.path);
+            if let Ok(file) = std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .or_else(|_| std::fs::File::open(&path))
+            {
                 let _ = file.set_modified(now);
             }
         }

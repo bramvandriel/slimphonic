@@ -547,7 +547,8 @@ fn a_browser_drop_says_what_it_did_not_add_and_never_hides_an_error() {
     }
 }
 
-/// An app whose ZIP unpacking happens under `dir`, and a ZIP of `members` in it.
+/// An app whose ZIP unpacking happens under `dir`, and a ZIP of `members` in it,
+/// every member read-only as many zips store them.
 #[cfg(target_os = "linux")]
 fn app_with_zip(dir: &test_tmp::TestDir, members: &[(&str, &[u8])]) -> (SlimphonicApp, PathBuf) {
     let app = app();
@@ -557,7 +558,7 @@ fn app_with_zip(dir: &test_tmp::TestDir, members: &[(&str, &[u8])]) -> (Slimphon
         online.download_root = dir.join("downloads");
     }
     let zip = dir.join("Loops [1].zip");
-    let entries: Vec<(&str, &[u8], u32)> = members.iter().map(|(n, d)| (*n, *d, 0o644)).collect();
+    let entries: Vec<(&str, &[u8], u32)> = members.iter().map(|(n, d)| (*n, *d, 0o444)).collect();
     std::fs::write(&zip, crate::web_catalog::tools_tests::zip_bytes(&entries)).unwrap();
     (app, zip)
 }
