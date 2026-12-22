@@ -67,7 +67,7 @@ fn drawn_sample_clip(
     lane_rect: egui::Rect,
     pos: egui::Pos2,
 ) -> Option<SampleClipInstance> {
-    // On a row a clip is drawn whole: its box is the hit, with no region.
+    // On a row a clip's whole box is the hit, with no region.
     let regions = if row.lane_clips.on_row() {
         Vec::new()
     } else {

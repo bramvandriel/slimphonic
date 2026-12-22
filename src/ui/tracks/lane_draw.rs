@@ -1,6 +1,7 @@
 //! A track's timeline lane: `draw_lane` and the clip, silhouette, crossfade, fade-curve and waveform drawing it uses.
 
 use super::*;
+use std::borrow::Cow;
 
 /// The lowest and highest pitch among `notes`, if any.
 pub(super) fn pitch_range(notes: impl Iterator<Item = u8> + Clone) -> Option<(u8, u8)> {
@@ -434,7 +435,7 @@ pub(super) struct SampleClips<'a> {
     /// As `clip_mix::resolve_clips` decided them this frame (fades, what a clip above covers).
     pub resolved: &'a [crate::clip_mix::ResolvedClip],
     /// On a row, each silent clip resolved alone as if it played (`handled_clips`): its dark
-    /// waveform at its own gain and its dark fade curves.
+    /// waveform at its own gain, its dark fade curves and its box cut by them.
     pub silent: &'a [crate::clip_mix::ResolvedClip],
     pub fade_handles: &'a fade_handles::FadeHandles,
     /// The placements selected on this lane, of every kind.
@@ -451,8 +452,8 @@ pub(super) struct SampleClips<'a> {
     /// The placements waiting for a clip, with the resolver's reasons: drawn as stubs.
     pub waiting: &'a [(ClipKind, u64, String)],
     pub pointer_pos: Option<egui::Pos2>,
-    /// `instances` are one layer row's clips, silent ones too: each is drawn whole and dark,
-    /// then lit where heard.
+    /// `instances` are one layer row's clips, silent ones too: each is drawn dark, its box cut
+    /// by its own fades, then lit where heard.
     pub on_row: bool,
 }
 
@@ -490,7 +491,7 @@ pub(super) fn lane_region(
 }
 
 /// One pass of `draw_sample_clips`: the clips as the lane draws them, or (`dark_pass`, a layer
-/// row's first) every clip whole, plain and dark.
+/// row's first) every clip alone, plain and dark, cut by its own fades only.
 fn draw_sample_pass(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -518,14 +519,9 @@ fn draw_sample_pass(
     let tone = |colour: egui::Color32| if dark_pass { dark(colour) } else { colour };
     // Placed sample clips: a solid box in the track's colour (no outline of its own: the 2 px
     // void between two clips is the fill's `inner_at` gap alone) and the waveform in white.
-    // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
-    // later would otherwise paint its fill over the curves of one below.
-    let mut curve_clips: Vec<(
-        egui::Rect,
-        &[crate::clip_mix::ResolvedClip],
-        usize,
-        Option<clip_shape::Region>,
-    )> = Vec::new();
+    // The fade curves are drawn after all the clips: a clip drawn later would otherwise
+    // paint its fill over the curves of one below.
+    let mut curve_clips = Vec::new();
     // A row's lit pass leaves out what the resolver left out: `clip_shape::region` answers
     // `None` for those as for a clip heard whole.
     let drawn = |inst: &&SampleClipInstance| {
@@ -549,17 +545,20 @@ fn draw_sample_pass(
         let resolved = resolved_index
             .map(|i| &resolved_clips[i])
             .or(lone.map(|j| &silent[j]));
-        // Only where it is seen; `None` is the whole box (and what a plain row draws). A clip
-        // another covers completely has an empty region and is not drawn (nor outlined).
-        let region = if dark_pass {
-            // A silent clip is resolved alone, its fades cut into its box as any clip's do.
-            lone.filter(|_| show_content).and_then(|j| {
-                let one = std::slice::from_ref(&silent[j]);
-                clip_shape::region(one, inst.id, view, rect, clip_rect)
+        // The resolved list the clip's region and curves come from: the lane's, or in the dark
+        // pass the clip's own record alone (nothing above it), so its fades cut into its box.
+        let pick: Option<(Cow<[crate::clip_mix::ResolvedClip]>, usize)> = if dark_pass {
+            resolved.cloned().map(|mut r| {
+                r.above.clear();
+                (Cow::Owned(vec![r]), 0)
             })
         } else {
-            lane_region(clips, inst, view, rect)
+            resolved_index.map(|i| (Cow::Borrowed(resolved_clips), i))
         };
+        // Only where it is seen; `None` is the whole box (and what a plain row draws). A clip
+        // another covers completely has an empty region and is not drawn (nor outlined).
+        let region = (pick.as_ref().filter(|_| show_content))
+            .and_then(|(all, _)| clip_shape::region(all, inst.id, view, rect, clip_rect));
         if region.as_ref().is_some_and(clip_shape::Region::is_empty) {
             continue;
         }
@@ -691,12 +690,8 @@ fn draw_sample_pass(
             );
         }
         // The dark pass curves only a silent clip, alone: a heard one's are the lit pass's.
-        match (dark_pass, resolved_index, lone) {
-            (false, Some(i), _) => curve_clips.push((clip_rect, resolved_clips, i, region)),
-            (true, None, Some(j)) => {
-                curve_clips.push((clip_rect, std::slice::from_ref(&silent[j]), 0, region));
-            }
-            _ => {}
+        if let Some((all, i)) = pick.filter(|_| !dark_pass || resolved_index.is_none()) {
+            curve_clips.push((clip_rect, all, i, region));
         }
     }
     let stroke = fade_curve_stroke();
@@ -707,7 +702,7 @@ fn draw_sample_pass(
             view,
             rect,
             *clip_rect,
-            (all, *i),
+            (all.as_ref(), *i),
             region.as_ref(),
             show_content,
             stroke,

@@ -104,6 +104,23 @@ fn unfolded_paint(
     (flat_shapes(&shapes.shapes), lit, lane, row)
 }
 
+/// The dark boxes of the clips: a rect filled with `dark(lit)`, or the bounds of a mesh of it
+/// (a box a fade cuts into).
+fn dark_boxes(shapes: &[egui::Shape], lit: egui::Color32) -> impl Iterator<Item = egui::Rect> + '_ {
+    let dark = lane_draw::dark(lit);
+    shapes.iter().filter_map(move |s| match s {
+        egui::Shape::Rect(r) if r.fill == dark => Some(r.rect),
+        egui::Shape::Mesh(m) => {
+            let at: Vec<_> = (m.vertices.iter())
+                .filter(|v| v.color == dark)
+                .map(|v| v.pos)
+                .collect();
+            (!at.is_empty()).then(|| egui::Rect::from_points(&at))
+        }
+        _ => None,
+    })
+}
+
 /// What `area` holds of one clip: its dark box (a rect filled with `dark(lit)`) and the x span
 /// of what is lit (a rect or the columns of a mesh, filled with `lit`). Dark and lit are told
 /// apart by their fill colour alone.
@@ -112,14 +129,7 @@ fn clip_paint(
     area: egui::Rect,
     lit: egui::Color32,
 ) -> (Option<egui::Rect>, Option<(f32, f32)>) {
-    let dark = shapes.iter().find_map(|s| match s {
-        egui::Shape::Rect(r)
-            if r.fill == lane_draw::dark(lit) && area.contains(r.rect.center()) =>
-        {
-            Some(r.rect)
-        }
-        _ => None,
-    });
+    let dark = dark_boxes(shapes, lit).find(|r| area.contains(r.center()));
     let lit_xs: Vec<f32> = shapes
         .iter()
         .flat_map(|s| match s {
@@ -758,18 +768,9 @@ fn a_dropped_clip_waits_for_the_rows_then_eases_to_its_row() {
                 .1;
             let (shapes, lit, lane, row) = unfolded_paint(app, &ctx, 2);
             let x = view_of(app).beat_to_x(lane, start + 0.1);
-            let dark = lane_draw::dark(lit);
-            let ys: Vec<f32> = (shapes.iter())
-                .filter_map(|s| match s {
-                    egui::Shape::Rect(r)
-                        if r.fill == dark
-                            && r.rect.x_range().contains(x)
-                            && r.rect.center().y < row(k).bottom() =>
-                    {
-                        Some(r.rect.center().y)
-                    }
-                    _ => None,
-                })
+            let ys: Vec<f32> = dark_boxes(&shapes, lit)
+                .filter(|r| r.x_range().contains(x) && r.center().y < row(k).bottom())
+                .map(|r| r.center().y)
                 .collect();
             (
                 ys,
