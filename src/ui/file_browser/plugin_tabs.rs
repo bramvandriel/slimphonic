@@ -16,23 +16,13 @@ impl SlimphonicApp {
         instruments: bool,
         keys: BrowserKeys,
     ) -> Option<AnyPluginInfo> {
-        let mut selection = std::mem::take(if instruments {
+        let selection = std::mem::take(if instruments {
             &mut self.browser_selection.instrument
         } else {
             &mut self.browser_selection.effect
         });
-        let mut order: Vec<NavRow<NavItem<AnyPluginInfo>>> = Vec::new();
-        let mut select: Option<AnyPluginInfo> = None;
-        let mut select_group: Option<egui::Id> = None;
-        let selected_group = match &selection {
-            Some(NavItem::Group(id)) => Some(*id),
-            _ => None,
-        };
+        let nav = TreeNav::new(selection, self.browser_active);
         let mut activate: Option<AnyPluginInfo> = None;
-        let selected_item = match &selection {
-            Some(NavItem::Item(p)) => Some(p.clone()),
-            _ => None,
-        };
 
         // "Native": every bundled "Slim <Name>" plugin ahead of the
         // alphabetical "Discovered" list (`is_native`). Every plugin is listed as the kind
@@ -65,10 +55,6 @@ impl SlimphonicApp {
             super::super::web_tab::from_web_rows(self, instruments, &filter)
         } else {
             (Vec::new(), Vec::new())
-        };
-        let selected_web = match &selection {
-            Some(NavItem::Web(id)) => Some(id.clone()),
-            _ => None,
         };
         let mut row_actions = PluginRowActions::default();
         let in_use = self.plugin_paths_in_use();
@@ -107,18 +93,12 @@ impl SlimphonicApp {
         ];
         let mut web_intents: Vec<super::super::web_tab::Intent> = Vec::new();
         let mut cx = PluginListCtx {
-            selected: selected_item.as_ref(),
-            active: self.browser_active,
+            nav,
             dragging: &mut self.dragging,
-            order: &mut order,
             depth: 0,
-            selected_group,
-            select_group: &mut select_group,
-            select: &mut select,
             activate: &mut activate,
             env: Some(&mut env),
             web_intents: &mut web_intents,
-            selected_web: selected_web.as_deref(),
         };
         let hidden = HiddenRows {
             plugins: &hidden,
@@ -147,6 +127,7 @@ impl SlimphonicApp {
             },
             &mut cx,
         );
+        let mut nav = cx.nav;
 
         if let Some((key, hide)) = row_actions.hide.take() {
             if let Err(e) = self.web_catalog.prefs.set_hidden(&key, hide) {
@@ -169,37 +150,26 @@ impl SlimphonicApp {
         if let Some(catalog_id) = row_actions.uninstall.take() {
             self.web_uninstall(&catalog_id);
         }
-        if let Some(group) = select_group {
-            selection = Some(NavItem::Group(group));
-        }
         for intent in web_intents {
-            if let Some(id) = super::super::web_tab::apply_intent(ui.ctx(), self, intent) {
-                selection = Some(NavItem::Web(id));
-            }
-        }
-        if let Some(plugin) = select {
-            selection = Some(NavItem::Item(plugin));
+            super::super::web_tab::apply_intent(ui.ctx(), self, intent);
         }
 
-        let nav = handle_tree_navigation(ui.ctx(), &order, &mut selection, keys);
-        if let Some((NavItem::Group(group), open)) = nav.fold {
-            set_group_open(ui.ctx(), group, open);
-        }
-        match selection.clone() {
-            Some(NavItem::Item(plugin)) if nav.enter => activate = Some(plugin),
-            Some(NavItem::Web(id)) if nav.enter => {
+        let out = nav.finish(ui.ctx(), Some(keys));
+        match nav.selected.clone() {
+            Some(NavItem::Item(plugin)) if out.enter => activate = Some(plugin),
+            Some(NavItem::Web(id)) if out.enter => {
                 super::super::web_tab::activate_entry(ui.ctx(), self, &id);
             }
             _ => {}
         }
         if activate.is_some() {
-            selection = None;
+            nav.selected = None;
         }
         *(if instruments {
             &mut self.browser_selection.instrument
         } else {
             &mut self.browser_selection.effect
-        }) = selection;
+        }) = nav.selected;
         activate
     }
 

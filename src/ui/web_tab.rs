@@ -301,7 +301,6 @@ pub(super) fn draw_download_bar(ui: &mut egui::Ui, fraction: f32) {
 
 /// What a frame's clicks asked for; applied after the rows are drawn.
 pub(in crate::ui) enum Intent {
-    Select(String),
     Do(String, RowAction),
     Details(String),
 }
@@ -389,19 +388,12 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
     (response, button_clicked)
 }
 
-/// Carries out one click's intent; a selection is the caller's (each list keeps its own), so
-/// it comes back as the entry's id.
-pub(in crate::ui) fn apply_intent(
-    ctx: &egui::Context,
-    app: &mut SlimphonicApp,
-    intent: Intent,
-) -> Option<String> {
+/// Carries out one click's intent.
+pub(in crate::ui) fn apply_intent(ctx: &egui::Context, app: &mut SlimphonicApp, intent: Intent) {
     match intent {
-        Intent::Select(id) => return Some(id),
         Intent::Do(id, action) => apply(ctx, app, &id, action),
         Intent::Details(id) => app.web_tab.inspector = Some(id),
     }
-    None
 }
 
 /// Enter on a selected row: what a double-click does, else the inspector.
@@ -463,12 +455,11 @@ pub(in crate::ui) fn from_web_rows(
 pub(in crate::ui) fn draw_one(
     ui: &mut egui::Ui,
     row: &Row,
-    selected: &Option<String>,
+    is_selected: bool,
     active: bool,
     intents: &mut Vec<Intent>,
     drag: &mut Option<crate::DragPayload>,
-) {
-    let is_selected = selected.as_deref() == Some(row.id.as_str());
+) -> egui::Response {
     let (response, button_clicked) = draw_row(ui, row, is_selected, active);
     let response = response.on_hover_text(&row.hover);
     if let Some(first) = row.plugins.first() {
@@ -485,8 +476,6 @@ pub(in crate::ui) fn draw_one(
                 Some(action) => Intent::Do(row.id.clone(), action),
                 None => Intent::Details(row.id.clone()),
             });
-        } else if click.is_single() {
-            intents.push(Intent::Select(row.id.clone()));
         }
     }
     response.context_menu_until_closed(|ui| {
@@ -523,6 +512,7 @@ pub(in crate::ui) fn draw_one(
             }
         });
     }
+    response
 }
 
 /// Only an entry with several plugins gets a chip per plugin; one plugin drags from its row.

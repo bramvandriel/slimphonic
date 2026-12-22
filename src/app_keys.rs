@@ -97,11 +97,12 @@ impl SlimphonicApp {
         let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
         let key = |action| crate::actions::pressed(ctx, action);
         use crate::actions::Action;
-        // The add-track popup answers Up / Down and Esc itself.
-        let add_popup = crate::ui::tracks::add_track_popup_open(ctx);
+        // An open popup (the add-track popup, the Automation targets) answers Up / Down and Esc
+        // itself.
+        let popup_open = egui::Popup::is_any_open(ctx);
         // Tab only moves the keyboard between the regions, whatever has focus; egui's own
         // traversal would step into the rows.
-        if !add_popup && !mods.command && !mods.alt && pressed(egui::Key::Tab) {
+        if !popup_open && !mods.command && !mods.alt && pressed(egui::Key::Tab) {
             self.browser_active = !self.browser_active;
             ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -177,7 +178,7 @@ impl SlimphonicApp {
         if plain && pressed(egui::Key::Escape) && self.link.launch.is_some() {
             self.cancel_link_launch();
         }
-        if plain && pressed(egui::Key::Escape) && self.dragging.is_none() && !add_popup {
+        if plain && pressed(egui::Key::Escape) && self.dragging.is_none() && !popup_open {
             self.deselect_clips_and_section();
         }
 
@@ -193,7 +194,7 @@ impl SlimphonicApp {
                 self.quantize_selected_clips_start();
             }
             // The Browser reads the arrows itself while it has the keyboard.
-            if !self.browser_active && !self.clip_selection.is_empty() {
+            if !self.browser_active && !popup_open && !self.clip_selection.is_empty() {
                 let fine = crate::controls::current().precision().held(&mods);
                 let step = if fine {
                     crate::span_edit::FINE_NUDGE_BEATS as f32
@@ -210,7 +211,7 @@ impl SlimphonicApp {
 
         // Tracks: the arrows walk and resize the tracks unless the Browser has them; with clips
         // selected Left / Right nudge those instead (above).
-        if plain && !self.browser_active && !add_popup {
+        if plain && !self.browser_active && !popup_open {
             use crate::track_layout::HeightStep;
             if pressed(egui::Key::ArrowDown) {
                 self.select_adjacent_track(1);
@@ -792,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn the_track_arrows_do_nothing_while_the_browser_is_active() {
+    fn the_track_arrows_do_nothing_while_the_browser_is_active_or_a_popup_is_open() {
         let (mut app, ctx, ids) = tracks_with_a_group(4);
         app.selection = crate::Selection::single(ids[0]);
         app.browser_active = true;
@@ -804,6 +805,11 @@ mod tests {
             app.tracks[0].height.state,
             crate::track_layout::HeightState::Standard
         );
+        // Any open popup (the Automation targets') keeps them too.
+        app.browser_active = false;
+        egui::Popup::open_id(&ctx, egui::Id::new("any_popup"));
+        press(&mut app, &ctx, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        assert_eq!(focus_index(&app), Some(0));
     }
 
     #[test]

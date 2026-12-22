@@ -6,10 +6,7 @@
 //! what the scan knows of it. Slimphonic's bundled plugins are not listed: there is nothing
 //! to manage about them.
 
-use super::file_browser::{
-    draw_fold_header, handle_tree_navigation, register_fold, search_active, selectable_row,
-    set_group_open, BrowserKeys, NavItem, NavRow,
-};
+use super::file_browser::{search_active, selectable_row, NavItem, TreeNav};
 use super::plugin_facts::{catalogue_id_of, plugin_facts, PluginFacts};
 use super::web_inspector::{
     draw_buttons, draw_content, inspector_buttons, run_button, Clicks, InspectorButton,
@@ -39,12 +36,10 @@ pub(crate) enum ManagedItem {
 
 /// The dialog's own state; only the star toggle is persisted (`settings`).
 pub(crate) struct PluginManager {
+    /// The entry or plugin the right side shows: the last item the tree's selection rested on
+    /// (the selection itself may sit on a fold header).
     pub(crate) selected: Option<ManagedItem>,
-    /// A fold header the keys or a click rest on; it wins over `selected` for the keys, while
-    /// the right side keeps showing `selected`.
-    group: Option<egui::Id>,
-    /// The keys moved the selection: its row scrolls into view on the next frame.
-    scroll: bool,
+    nav: Nav,
     pub(crate) filter: String,
     /// The star toggle: the tree keeps only the catalogue's editor's picks.
     pub(crate) picks_only: bool,
@@ -55,8 +50,7 @@ impl Default for PluginManager {
     fn default() -> Self {
         Self {
             selected: None,
-            group: None,
-            scroll: false,
+            nav: Nav::default(),
             filter: String::new(),
             picks_only: crate::settings::load_plugin_picks_only(),
             tree: TreeMemo::default(),
@@ -280,55 +274,11 @@ fn draw_item(ui: &mut egui::Ui, item: &TreeItem, selected: bool) -> egui::Respon
 
 type Key = NavItem<ManagedItem>;
 
-/// One frame's walk over the tree: registers every visible row for the keys, in draw order.
-struct Walk<'a> {
-    order: &'a mut Vec<NavRow<Key>>,
-    selected: Option<Key>,
-    /// The keys moved the selection last frame: bring its row into view.
-    scroll: bool,
-    clicked: Option<Key>,
-}
-
-impl Walk<'_> {
-    fn row(&mut self, ui: &mut egui::Ui, depth: usize, item: &TreeItem) {
-        let key = NavItem::Item(item.item.clone());
-        self.order.push(NavRow::new(key.clone(), depth, None));
-        let selected = self.selected.as_ref() == Some(&key);
-        let response = draw_item(ui, item, selected);
-        self.finish(&response, selected, key);
-    }
-
-    /// A fold header whose state is egui's own, so the keys fold it by its id.
-    fn fold(
-        &mut self,
-        ui: &mut egui::Ui,
-        depth: usize,
-        salt: impl std::hash::Hash + Copy,
-        title: impl Into<egui::WidgetText>,
-        default_open: bool,
-        body: impl FnOnce(&mut Self, &mut egui::Ui),
-    ) {
-        let id = register_fold(ui, self.order, depth, salt, default_open, NavItem::Group);
-        let key = NavItem::Group(id);
-        let selected = self.selected.as_ref() == Some(&key);
-        let at = (selected, true);
-        let response = draw_fold_header(ui, at, salt, title, default_open, |ui| body(self, ui));
-        self.finish(&response, selected, key);
-    }
-
-    fn finish(&mut self, response: &egui::Response, selected: bool, key: Key) {
-        if selected && self.scroll {
-            response.scroll_to_me(None);
-        }
-        if response.clicked() {
-            self.clicked = Some(key);
-        }
-    }
-}
+type Nav = TreeNav<Key>;
 
 /// The tree. While a query is typed every level is a plain heading, so a collapsed one cannot
 /// hide a match.
-fn draw_tree(ui: &mut egui::Ui, memo: &TreeMemo, walk: &mut Walk<'_>) {
+fn draw_tree(ui: &mut egui::Ui, memo: &TreeMemo, nav: &mut Nav) {
     let flat = search_active(&memo.query);
     for kind in Kind::ALL {
         let of_kind: Vec<&TreeItem> = memo
@@ -340,40 +290,36 @@ fn draw_tree(ui: &mut egui::Ui, memo: &TreeMemo, walk: &mut Walk<'_>) {
         if of_kind.is_empty() {
             continue;
         }
-        let places = |walk: &mut Walk<'_>, ui: &mut egui::Ui| {
+        let places = |nav: &mut Nav, ui: &mut egui::Ui| {
             for place in Place::ALL {
                 let rows: Vec<&&TreeItem> = of_kind.iter().filter(|i| i.place == place).collect();
                 if rows.is_empty() {
                     continue;
                 }
                 let title = format!("{} ({})", place.label(), rows.len());
-                let body = |walk: &mut Walk<'_>, ui: &mut egui::Ui| {
+                let body = |nav: &mut Nav, ui: &mut egui::Ui| {
                     for item in &rows {
-                        walk.row(ui, if flat { 0 } else { 2 }, item);
+                        let key = NavItem::Item(item.item.clone());
+                        let depth = if flat { 0 } else { 2 };
+                        nav.row(key, depth, None, |sel| draw_item(ui, item, sel));
                     }
                 };
                 if flat {
                     ui.weak(title);
-                    body(walk, ui);
+                    body(nav, ui);
                 } else {
                     let salt = ("plugin_manager_place", kind.label(), place.label());
-                    walk.fold(ui, 1, salt, title, place != Place::System, body);
+                    nav.fold(ui, 1, salt, title, place != Place::System, body);
                 }
             }
         };
         if flat {
             ui.strong(kind.label());
-            places(walk, ui);
+            places(nav, ui);
         } else {
             let title = egui::RichText::new(kind.label()).strong();
-            walk.fold(
-                ui,
-                0,
-                ("plugin_manager_kind", kind.label()),
-                title,
-                true,
-                places,
-            );
+            let salt = ("plugin_manager_kind", kind.label());
+            nav.fold(ui, 0, salt, title, true, places);
         }
     }
 }
@@ -441,17 +387,21 @@ impl SlimphonicApp {
     pub(crate) fn open_plugin_manager_at(&mut self, catalog_id: String) {
         self.open_plugin_manager();
         if let Some(manager) = &mut self.web_tab.manager {
-            manager.selected = Some(ManagedItem::Entry(catalog_id));
-            manager.group = None;
+            manager.nav.selected = Some(NavItem::Item(ManagedItem::Entry(catalog_id)));
             manager.filter.clear();
         }
     }
 
     /// Draws the Manage plugins dialog, if open, as its own native window.
     pub(crate) fn draw_plugin_manager(&mut self, ctx: &egui::Context) {
-        let Some(selected) = self.web_tab.manager.as_ref().map(|m| m.selected.clone()) else {
+        let Some(manager) = self.web_tab.manager.as_mut() else {
             return;
         };
+        // A fold header selected keeps the last item on the right.
+        if let Some(NavItem::Item(item)) = manager.nav.selected.clone() {
+            manager.selected = Some(item);
+        }
+        let selected = manager.selected.clone();
         let mut waiting = false;
         let entry_extras = match &selected {
             Some(ManagedItem::Entry(id)) => {
@@ -516,7 +466,7 @@ impl SlimphonicApp {
         let viewport = egui::ViewportId::from_hash_of("plugin_manager");
         let builder =
             super::window_placement::place_dialog_in_main_window(ctx, builder, viewport, SIZE, 0.5);
-        let (mut typing, mut enter) = (None, false);
+        let mut enter = false;
         let mut clicked_button = None;
         let mut clicks = Clicks::default();
         let mut answer = None;
@@ -566,11 +516,7 @@ impl SlimphonicApp {
                         let field = ui.available_width()
                             - super::widgets::pill_width(ui, star)
                             - ui.spacing().item_spacing.x;
-                        let filter =
-                            super::widgets::filter_field(ui, &mut manager.filter, "Filter…", field)
-                                .response;
-                        // Typing in the filter keeps the arrows; Enter there is the field's.
-                        typing = (filter.has_focus() || filter.lost_focus()).then_some(filter.id);
+                        super::widgets::filter_field(ui, &mut manager.filter, "Filter…", field);
                         if super::widgets::pill_toggle(ui, star, manager.picks_only)
                             .on_hover_text(texts::text("plugin_manager.picks_only"))
                             .clicked()
@@ -584,36 +530,12 @@ impl SlimphonicApp {
                         }
                     });
                     ui.separator();
-                    let mut order = Vec::new();
-                    let mut selected = (manager.group.map(NavItem::Group))
-                        .or_else(|| manager.selected.clone().map(NavItem::Item));
-                    let mut walk = Walk {
-                        order: &mut order,
-                        selected: selected.clone(),
-                        scroll: manager.scroll,
-                        clicked: None,
-                    };
+                    manager.nav.begin();
                     egui::ScrollArea::vertical()
                         .id_salt("plugin_manager_tree_scroll")
                         .auto_shrink([false, false])
-                        .show(ui, |ui| draw_tree(ui, &manager.tree, &mut walk));
-                    selected = walk.clicked.or(selected);
-                    let filter_id = typing.unwrap_or(egui::Id::NULL);
-                    let keys = BrowserKeys::for_frame(true, typing, filter_id, false);
-                    let nav = handle_tree_navigation(ctx, &order, &mut selected, keys);
-                    manager.scroll = nav.moved;
-                    enter = nav.enter;
-                    if let Some((NavItem::Group(id), open)) = nav.fold {
-                        set_group_open(ctx, id, open);
-                    }
-                    match selected {
-                        Some(NavItem::Group(id)) => manager.group = Some(id),
-                        Some(NavItem::Item(item)) => {
-                            manager.selected = Some(item);
-                            manager.group = None;
-                        }
-                        _ => {}
-                    }
+                        .show(ui, |ui| draw_tree(ui, &manager.tree, &mut manager.nav));
+                    enter = manager.nav.finish(ctx, None).enter;
                 });
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 egui::ScrollArea::vertical()

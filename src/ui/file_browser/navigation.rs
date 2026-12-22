@@ -149,6 +149,8 @@ pub(in crate::ui) fn handle_tree_navigation<K: PartialEq + Clone>(
     let at = selected
         .as_ref()
         .and_then(|s| order.iter().position(|row| row.key == *s));
+    // Enter never acts on a row the view no longer shows.
+    out.enter &= at.is_some();
     let mut goto = None;
     if (up || down) && !order.is_empty() {
         goto = Some(match at {
@@ -200,42 +202,167 @@ pub(in crate::ui) fn header_fold_id(ui: &egui::Ui, salt: impl std::hash::Hash) -
         .with(egui::Id::new(salt))
 }
 
-/// Registers a `CollapsingHeader` as a folder row of `order` (its `key` made from the egui fold
-/// id, which the keys fold through `set_group_open`); the id.
-pub(in crate::ui) fn register_fold<K>(
-    ui: &egui::Ui,
-    order: &mut Vec<NavRow<K>>,
-    depth: usize,
-    salt: impl std::hash::Hash,
-    default_open: bool,
-    key: impl FnOnce(egui::Id) -> K,
-) -> egui::Id {
-    let id = header_fold_id(ui, salt);
-    let state = egui::collapsing_header::CollapsingState::load_with_default_open(
-        ui.ctx(),
-        id,
-        default_open,
-    );
-    order.push(NavRow::new(key(id), depth, Some(state.is_open())));
-    id
+/// Opens or closes the `CollapsingHeader` under `id`, as its click does.
+pub(in crate::ui) fn set_group_open(ctx: &egui::Context, id: egui::Id, open: bool) {
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, open);
+    state.set_open(open);
+    state.store(ctx);
 }
 
-/// The header `register_fold` registered, drawn as a selectable row; the header's response.
-pub(in crate::ui) fn draw_fold_header(
-    ui: &mut egui::Ui,
-    (selected, active): (bool, bool),
-    salt: impl std::hash::Hash,
-    title: impl Into<egui::WidgetText>,
-    default_open: bool,
-    body: impl FnOnce(&mut egui::Ui),
-) -> egui::Response {
-    selectable_row(ui, selected, active, |ui| {
-        egui::CollapsingHeader::new(title)
-            .id_salt(salt)
-            .default_open(default_open)
-            .show(ui, body)
-            .header_response
-    })
+/// A key that may stand for a `CollapsingHeader`: its egui fold id, which the keys fold through.
+pub(in crate::ui) trait FoldKey {
+    fn fold_id(&self) -> Option<egui::Id>;
+}
+
+impl<T> FoldKey for NavItem<T> {
+    fn fold_id(&self) -> Option<egui::Id> {
+        match self {
+            Self::Group(id) => Some(*id),
+            _ => None,
+        }
+    }
+}
+
+/// One tree or list view's keyboard state: the selected key, this frame's visible rows
+/// (registered as they are drawn) and the scroll request the keys left for the next frame.
+/// Per frame: `begin`, every row through `row` or `fold`, then `finish`.
+#[derive(Clone)]
+pub(in crate::ui) struct TreeNav<K> {
+    pub(in crate::ui) selected: Option<K>,
+    /// Whether the view has the keyboard: the selected row's fill (`selected_row_fill`).
+    pub(in crate::ui) active: bool,
+    order: Vec<NavRow<K>>,
+    scroll: bool,
+    /// A text field had the keyboard at the end of last frame: Enter was its.
+    typing: bool,
+}
+
+impl<K> Default for TreeNav<K> {
+    fn default() -> Self {
+        Self::new(None, true)
+    }
+}
+
+impl<K> TreeNav<K> {
+    pub(in crate::ui) fn new(selected: Option<K>, active: bool) -> Self {
+        Self {
+            selected,
+            active,
+            order: Vec::new(),
+            scroll: false,
+            typing: false,
+        }
+    }
+
+    pub(in crate::ui) fn begin(&mut self) {
+        self.order.clear();
+    }
+}
+
+impl<K: PartialEq + Clone> TreeNav<K> {
+    /// A selection the view does not show falls back to its first row.
+    pub(in crate::ui) fn select_first_if_hidden(&mut self) {
+        if !self
+            .order
+            .iter()
+            .any(|r| Some(&r.key) == self.selected.as_ref())
+        {
+            self.selected = self.order.first().map(|r| r.key.clone());
+        }
+    }
+}
+
+impl<K: PartialEq + Clone + FoldKey> TreeNav<K> {
+    /// Registers a row; whether it is the selected one.
+    fn enter_row(&mut self, key: &K, depth: usize, open: Option<bool>) -> bool {
+        self.order.push(NavRow::new(key.clone(), depth, open));
+        self.selected.as_ref() == Some(key)
+    }
+
+    /// The selected row scrolls into view once, when the keys moved the selection; a click
+    /// selects.
+    fn leave_row(&mut self, key: K, selected: bool, response: &egui::Response) {
+        if selected && std::mem::take(&mut self.scroll) {
+            response.scroll_to_me(None);
+        }
+        if response.clicked() {
+            self.selected = Some(key);
+        }
+    }
+
+    /// A row `draw` paints; `open` is `None` for a leaf.
+    pub(in crate::ui) fn row(
+        &mut self,
+        key: K,
+        depth: usize,
+        open: Option<bool>,
+        draw: impl FnOnce(bool) -> egui::Response,
+    ) -> egui::Response {
+        let selected = self.enter_row(&key, depth, open);
+        let response = draw(selected);
+        self.leave_row(key, selected, &response);
+        response
+    }
+
+    /// Reads the keys: moves the selection, folds the egui folds (a site with its own applies
+    /// the returned `fold`), scrolls next frame. `None` for `keys` is a dialog: all keys, the
+    /// arrows alone while a text field has the keyboard.
+    pub(in crate::ui) fn finish(
+        &mut self,
+        ctx: &egui::Context,
+        keys: Option<BrowserKeys>,
+    ) -> NavOutcome<K> {
+        let typing = ctx
+            .memory(|m| m.focused())
+            .is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
+        let field = std::mem::replace(&mut self.typing, typing) || typing;
+        let keys = keys.unwrap_or(BrowserKeys {
+            arrows: true,
+            enter: !field,
+            sideways: !field,
+        });
+        let mut out = handle_tree_navigation(ctx, &self.order, &mut self.selected, keys);
+        self.scroll = out.moved;
+        let egui_fold = out
+            .fold
+            .as_ref()
+            .and_then(|(k, open)| Some((k.fold_id()?, *open)));
+        if let Some((id, open)) = egui_fold {
+            set_group_open(ctx, id, open);
+            out.fold = None;
+        }
+        out
+    }
+}
+
+impl<T: PartialEq + Clone> TreeNav<NavItem<T>> {
+    /// A `CollapsingHeader` as a folder row, keyed by its egui fold id.
+    pub(in crate::ui) fn fold(
+        &mut self,
+        ui: &mut egui::Ui,
+        depth: usize,
+        salt: impl std::hash::Hash + Copy,
+        title: impl Into<egui::WidgetText>,
+        default_open: bool,
+        body: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let id = header_fold_id(ui, salt);
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            default_open,
+        );
+        let key = NavItem::Group(id);
+        let selected = self.enter_row(&key, depth, Some(state.is_open()));
+        let header = selectable_row(ui, selected, self.active, |ui| {
+            egui::CollapsingHeader::new(title)
+                .id_salt(salt)
+                .default_open(default_open)
+                .show(ui, |ui| body(self, ui))
+                .header_response
+        });
+        self.leave_row(key, selected, &header);
+    }
 }
 
 /// The selected-row fill: a grey while the Browser is active, the panes' grey once the user

@@ -16,8 +16,8 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
-use super::file_browser::{handle_tree_navigation, BrowserKeys, NavRow};
-use super::list_click::{list_click, ListClick};
+use super::file_browser::{FoldKey, TreeNav};
+use super::list_click::list_click;
 use super::widgets::{picker_popup_with, pill_button_enabled, pill_painted};
 use crate::parameters::{Parameter, ParameterId, ParameterOwner};
 use crate::truncate_label;
@@ -50,14 +50,10 @@ pub(crate) enum AutomationTargetsAction {
 struct DialogState {
     expanded: HashSet<TreeNode>,
     /// What the keys or a click rest on: a folder, or a parameter picked in the tree, not yet
-    /// added.
-    selected: Option<Key>,
-    /// The keys moved the selection: its row scrolls into view.
-    scroll: bool,
-    /// This frame's visible rows, registered as they are drawn. A parameter that is both in
-    /// the Recently tweaked list and in the tree has two rows with one key: the keys then
-    /// step from the first (accepted: only a linked track lists both).
-    order: Vec<NavRow<Key>>,
+    /// added. A parameter that is both in the Recently tweaked list and in the tree has two
+    /// rows with one key: the keys then step from the first (accepted: only a linked track
+    /// lists both).
+    nav: TreeNav<Key>,
     /// One of the track's own targets, picked in the right column.
     selected_existing: Option<usize>,
 }
@@ -78,11 +74,10 @@ enum Key {
     Param(ParameterId),
 }
 
-impl DialogState {
-    /// Registers a row for the keys; whether it is the selected one.
-    fn register(&mut self, key: Key, depth: usize, open: Option<bool>) -> bool {
-        self.order.push(NavRow::new(key, depth, open));
-        self.selected == Some(key)
+/// The folders fold through `DialogState::expanded`, not egui.
+impl FoldKey for Key {
+    fn fold_id(&self) -> Option<egui::Id> {
+        None
     }
 }
 
@@ -243,7 +238,7 @@ fn draw_add_column(
     linked: bool,
 ) -> Option<AutomationTargetsAction> {
     let mut action = None;
-    state.order.clear();
+    state.nav.begin();
     if linked {
         // Same height as the button it replaces, so both columns' floors
         // still line up.
@@ -283,13 +278,7 @@ fn draw_add_column(
             action = Some(a);
         }
     });
-    let nav = handle_tree_navigation(
-        ui.ctx(),
-        &state.order,
-        &mut state.selected,
-        BrowserKeys::ALL,
-    );
-    state.scroll = nav.moved;
+    let nav = state.nav.finish(ui.ctx(), None);
     if let Some((Key::Node(node), open)) = nav.fold {
         if open {
             state.expanded.insert(node);
@@ -297,7 +286,7 @@ fn draw_add_column(
             state.expanded.remove(&node);
         }
     }
-    let pick = match state.selected {
+    let pick = match state.nav.selected {
         Some(Key::Param(id)) if !targets.contains(&id) => Some(id),
         _ => None,
     };
@@ -351,10 +340,12 @@ fn draw_tree(
     for (element_key, element_name) in elements {
         let node = TreeNode::Element(element_key);
         let open = state.expanded.contains(&node);
-        let selected = state.register(Key::Node(node), 0, Some(open));
-        if tree_row(ui, 0.0, Some(open), element_name, selected, state.scroll).clicked() {
+        let key = Key::Node(node);
+        let row = state.nav.row(key, 0, Some(open), |sel| {
+            tree_row(ui, 0.0, Some(open), element_name, sel)
+        });
+        if row.clicked() {
             toggle(&mut state.expanded, node);
-            state.selected = Some(Key::Node(node));
         }
         if !open {
             continue;
@@ -373,19 +364,11 @@ fn draw_tree(
         for (owner, plugin_name) in plugins {
             let node = TreeNode::Plugin(owner);
             let open = state.expanded.contains(&node);
-            let selected = state.register(Key::Node(node), 1, Some(open));
-            if tree_row(
-                ui,
-                TREE_INDENT,
-                Some(open),
-                plugin_name,
-                selected,
-                state.scroll,
-            )
-            .clicked()
-            {
+            let row = state.nav.row(Key::Node(node), 1, Some(open), |sel| {
+                tree_row(ui, TREE_INDENT, Some(open), plugin_name, sel)
+            });
+            if row.clicked() {
                 toggle(&mut state.expanded, node);
-                state.selected = Some(Key::Node(node));
             }
             if !open {
                 continue;
@@ -412,9 +395,13 @@ fn param_row(
     full_name: Option<&str>,
     recent: bool,
 ) -> Option<AutomationTargetsAction> {
-    let selected = state.register(Key::Param(id), if recent { 0 } else { 2 }, None);
-    let response = tree_row(ui, TREE_INDENT * 2.0, None, label, selected, state.scroll);
+    let depth = if recent { 0 } else { 2 };
+    let before = state.nav.selected;
+    let response = state.nav.row(Key::Param(id), depth, None, |sel| {
+        tree_row(ui, TREE_INDENT * 2.0, None, label, sel)
+    });
     if targets.contains(&id) {
+        state.nav.selected = before;
         response.on_hover_text(crate::texts::text("automation_targets.already"));
         return None;
     }
@@ -427,9 +414,6 @@ fn param_row(
         egui::Id::new(("automation_target", recent, id)),
         &response,
     );
-    if click != ListClick::None {
-        state.selected = Some(Key::Param(id));
-    }
     click
         .is_double()
         .then_some(AutomationTargetsAction::Add(id))
@@ -499,7 +483,6 @@ fn tree_row(
     open: Option<bool>,
     text: &str,
     selected: bool,
-    scroll: bool,
 ) -> egui::Response {
     let label = match open {
         Some(true) => format!(
@@ -514,16 +497,11 @@ fn tree_row(
         ),
         None => truncate_label(text, ROW_MAX_CHARS),
     };
-    let response = ui
-        .horizontal(|ui| {
-            ui.add_space(indent);
-            ui.selectable_label(selected, label)
-        })
-        .inner;
-    if selected && scroll {
-        response.scroll_to_me(None);
-    }
-    response
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        ui.selectable_label(selected, label)
+    })
+    .inner
 }
 
 fn toggle(set: &mut HashSet<TreeNode>, node: TreeNode) {
@@ -606,10 +584,8 @@ mod tests {
         ];
         let recent: Vec<&(ParameterId, String)> = recent.iter().collect();
         let ctx = crate::fonts::context();
-        let mut state = DialogState {
-            selected: Some(Key::Param(other)),
-            ..Default::default()
-        };
+        let mut state = DialogState::default();
+        state.nav.selected = Some(Key::Param(other));
         // Clicks `text`'s row; the first action any of the click's frames returned.
         let click = |state: &mut DialogState, text: &str| {
             let mut action = None;
@@ -626,9 +602,9 @@ mod tests {
         };
         // A taken row can't be selected; a free one replaces the tree's selection.
         click(&mut state, "Lead … Reso");
-        assert_eq!(state.selected, Some(Key::Param(other)));
+        assert_eq!(state.nav.selected, Some(Key::Param(other)));
         assert_eq!(click(&mut state, "Lead … Cutoff"), None);
-        assert_eq!(state.selected, Some(Key::Param(fresh)));
+        assert_eq!(state.nav.selected, Some(Key::Param(fresh)));
         assert_eq!(
             click(&mut state, "Add target"),
             Some(AutomationTargetsAction::Add(fresh))
@@ -654,7 +630,7 @@ mod tests {
             crate::ui::panel_probe::accent_frame(&ctx, Vec::new(), &mut draw);
             action
         };
-        let on = |state: &DialogState| state.selected;
+        let on = |state: &DialogState| state.nav.selected;
         press(&mut state, egui::Key::ArrowDown);
         assert!(matches!(on(&state), Some(Key::Node(TreeNode::Element(_)))));
         press(&mut state, egui::Key::ArrowRight);

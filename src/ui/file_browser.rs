@@ -31,8 +31,8 @@ mod samples_tab;
 
 pub(super) use clips_tab::placed_clip_color;
 pub(super) use navigation::{
-    draw_fold_header, handle_tree_navigation, register_fold, search_active, selectable_row,
-    BrowserKeys,
+    handle_tree_navigation, search_active, selectable_row, set_group_open, BrowserKeys, FoldKey,
+    TreeNav,
 };
 pub(crate) use navigation::{BrowserSelection, NavItem, NavRow};
 pub(crate) use pickers::{
@@ -41,7 +41,7 @@ pub(crate) use pickers::{
     shared_cache, FolderPick,
 };
 pub(super) use plugin_rows::{
-    begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url, set_group_open,
+    begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url,
 };
 pub(super) use sample_libraries::register_heading;
 pub(crate) use sample_libraries::{

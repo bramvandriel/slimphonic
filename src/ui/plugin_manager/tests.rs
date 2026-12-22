@@ -325,14 +325,9 @@ fn a_click_on_a_row_shows_its_details_and_close_closes() {
 
         click(&mut f.app, &ctx, "System-installed");
         click(&mut f.app, &ctx, "Loner Synth");
-        let selected = f.app.web_tab.manager.as_ref().unwrap().selected.clone();
-        assert_eq!(
-            selected,
-            Some(ManagedItem::Scanned(PluginKey::new(
-                PluginFormat::Clap,
-                "org.loner"
-            )))
-        );
+        let selected = f.app.web_tab.manager.as_ref().unwrap().nav.selected.clone();
+        let loner = PluginKey::new(PluginFormat::Clap, "org.loner");
+        assert!(selected == Some(NavItem::Item(ManagedItem::Scanned(loner))));
         let drawn = frame(&mut f.app, &ctx, Vec::new());
         assert!(has(&drawn, "Installed outside Slimphonic"));
         assert!(has(&drawn, "/usr/lib/clap/l.clap"));
@@ -380,7 +375,12 @@ fn the_arrow_keys_fold_the_tree_and_enter_installs_the_selected_entry() {
         };
         let drawn = settle(&mut f, &ctx);
         assert!(has(&drawn, &f.managed.name));
-        let group = |f: &Fixture| f.app.web_tab.manager.as_ref().unwrap().group;
+        let group = |f: &Fixture| {
+            let nav = &f.app.web_tab.manager.as_ref().unwrap().nav;
+            nav.selected
+                .as_ref()
+                .and_then(super::super::file_browser::FoldKey::fold_id)
+        };
         assert!(group(&f).is_none());
         // Down rests on the first header; Left closes it and Right opens it, staying on it.
         press(&mut f, egui::Key::ArrowDown);
@@ -413,20 +413,10 @@ fn the_arrow_keys_fold_the_tree_and_enter_installs_the_selected_entry() {
             .catalog_id
             .clone();
         let manager = f.app.web_tab.manager.as_mut().unwrap();
-        (manager.selected, manager.group) = (Some(ManagedItem::Entry(id.clone())), None);
-        assert!(matches!(
-            row_status(&f.app.web_catalog, &id),
-            EntryStatus::NotInstalled
-        ));
+        manager.nav.selected = Some(NavItem::Item(ManagedItem::Entry(id.clone())));
         press(&mut f, egui::Key::Enter);
-        let asked = f.app.web_tab.pending_download.is_some();
-        assert!(
-            asked
-                || !matches!(
-                    row_status(&f.app.web_catalog, &id),
-                    EntryStatus::NotInstalled
-                )
-        );
+        let job = matches!(row_status(&f.app.web_catalog, &id), EntryStatus::Busy(_));
+        assert!(job || f.app.web_tab.pending_download.is_some());
     });
 }
 

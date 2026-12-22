@@ -69,7 +69,8 @@ pub(crate) fn open_add_track_popup(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(id.with("highlight"), (0usize, true)));
 }
 
-/// Whether the "+ Add" popup is open: it answers Up / Down and Esc before the Tracks keys.
+/// Whether the "+ Add" popup is open (the keys test asks it).
+#[cfg(test)]
 pub(crate) fn add_track_popup_open(ctx: &egui::Context) -> bool {
     egui::Popup::is_id_open(ctx, add_track_popup_id())
 }
