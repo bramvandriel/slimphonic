@@ -114,12 +114,6 @@ pub fn remember_main_window(cc: &eframe::CreationContext<'_>) {
 #[cfg(not(target_os = "linux"))]
 pub fn remember_main_window(_cc: &eframe::CreationContext<'_>) {}
 
-/// The main window's X11 id once `remember_main_window` has run.
-#[cfg(target_os = "linux")]
-pub(crate) fn main_window_id() -> Option<u32> {
-    linux::MAIN_WINDOW.get().copied()
-}
-
 /// Marks the window with WM_CLASS `wm_class` (a wrapper's
 /// `wrapper_app_id`) as transient for the main window: the window manager
 /// keeps it above the main window and no other program's. True once set.
@@ -344,6 +338,37 @@ mod linux {
             &[main],
         );
         set.is_ok() && conn.flush().is_ok()
+    }
+
+    /// Window pixels to egui points.
+    fn points_from_pixels(x: i16, y: i16, pixels_per_point: f32) -> egui::Pos2 {
+        egui::pos2(
+            f32::from(x) / pixels_per_point,
+            f32::from(y) / pixels_per_point,
+        )
+    }
+
+    /// The pointer in the main window's egui points: winit gets no pointer moves during an
+    /// XDND file drag, so the caller asks only on the frames it needs (hover, release).
+    pub fn main_window_pointer(pixels_per_point: f32) -> Option<egui::Pos2> {
+        let conn = hint_connection()?;
+        let guard = crate::lock::LockIgnorePoison::lock_ignore_poison(conn);
+        let reply = guard
+            .0
+            .query_pointer(*MAIN_WINDOW.get()?)
+            .ok()?
+            .reply()
+            .ok()?;
+        reply
+            .same_screen
+            .then(|| points_from_pixels(reply.win_x, reply.win_y, pixels_per_point))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn window_pixels_become_points_by_the_scale() {
+        assert_eq!(points_from_pixels(300, 150, 1.0), egui::pos2(300.0, 150.0));
+        assert_eq!(points_from_pixels(300, 150, 1.5), egui::pos2(200.0, 100.0));
     }
 
     pub fn map_main_window_without_focus() -> bool {
@@ -1200,7 +1225,16 @@ mod linux {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{map_main_window_without_focus, set_transient_for_main, EmbeddedPluginGui};
+pub use linux::{
+    main_window_pointer, map_main_window_without_focus, set_transient_for_main, EmbeddedPluginGui,
+};
+
+#[cfg(not(target_os = "linux"))]
+pub fn main_window_pointer(_pixels_per_point: f32) -> Option<eframe::egui::Pos2> {
+    // WINDOWS: GetCursorPos + ScreenToClient on the main window, divided by the scale.
+    // macOS: NSWindow mouseLocationOutsideOfEventStream, flipped to the top-left origin.
+    None
+}
 
 #[cfg(not(target_os = "linux"))]
 pub struct EmbeddedPluginGui;

@@ -282,7 +282,11 @@ impl SlimphonicApp {
     pub(crate) fn take_os_file_drop(&mut self, ctx: &eframe::egui::Context) -> OsFileDrop {
         let mut drop = OsFileDrop::capture(ctx);
         if drop.hovering || !drop.dropped.is_empty() {
-            drop.pos = crate::platform::pointer::main_window_pointer(ctx.pixels_per_point());
+            drop.pos = crate::embedded_gui::main_window_pointer(ctx.pixels_per_point());
+        }
+        if drop.hovering {
+            // winit reports the hover once, so no frame follows the pointer unless asked.
+            ctx.request_repaint();
         }
         self.land_os_file_drop(std::mem::take(&mut drop.dropped));
         drop

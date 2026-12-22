@@ -11,7 +11,6 @@ pub(crate) mod fd;
 pub(crate) mod fs;
 pub(crate) mod memory;
 pub(crate) mod os;
-pub(crate) mod pointer;
 pub(crate) mod pressure;
 pub(crate) mod process;
 pub(crate) mod rt;
