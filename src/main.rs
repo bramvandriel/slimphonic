@@ -633,23 +633,22 @@ enum DragPayload {
 
 /// The ghost text of a sample file drag, from any window that shows one.
 pub(crate) fn sample_drag_text(path: &std::path::Path) -> String {
-    format!(
-        "{} {}",
-        icons::SAMPLE,
-        path.file_name().unwrap_or_default().to_string_lossy()
-    )
+    format!("{} {}", icons::SAMPLE, sample_name(path))
+}
+
+fn sample_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into()
 }
 
 impl SlimphonicApp {
-    /// The one label of a drag payload: the glyph and the name the drag ghost shows
-    /// (`"{glyph} {name}"`) and the Status bar names it by. A carried effect says Move or
-    /// Copy by `copy`, the copy modifier being held.
-    pub(crate) fn drag_label(&self, payload: &DragPayload, copy: bool) -> (&'static str, String) {
+    /// The one label of a drag payload: its glyph and a noun (the clip's or slot's name,
+    /// "connection", "track") that the Status bar's "Dragging ..." line and the ghost use.
+    pub(crate) fn drag_label(&self, payload: &DragPayload) -> (&'static str, String) {
         match payload {
-            DragPayload::Wav(wav) => (
-                icons::SAMPLE,
-                wav.file_name().unwrap_or_default().to_string_lossy().into(),
-            ),
+            DragPayload::Wav(wav) => (icons::SAMPLE, sample_name(wav)),
             DragPayload::Instance {
                 kind: ClipKind::Midi,
                 ..
@@ -680,12 +679,9 @@ impl SlimphonicApp {
                 };
                 (glyph, plugin.display_name().to_string())
             }
-            DragPayload::EffectSlot { name, .. } => {
-                let verb = if copy { "Copy" } else { "Move" };
-                (icons::EFFECT, format!("{verb} {name}"))
-            }
-            DragPayload::RouteConnection { .. } => (icons::LINK, "Route".to_string()),
-            DragPayload::TrackReorder { .. } => (icons::REORDER, "Reorder".to_string()),
+            DragPayload::EffectSlot { name, .. } => (icons::EFFECT, name.clone()),
+            DragPayload::RouteConnection { .. } => (icons::LINK, "connection".to_string()),
+            DragPayload::TrackReorder { .. } => (icons::REORDER, "track".to_string()),
         }
     }
 }
@@ -1050,7 +1046,7 @@ impl TrackKind {
     /// Whether a track of this kind has a MIDI effects block: it plays notes into an instrument
     /// that makes audio (a Midi track plays notes but has no effects at all), or it is a Group
     /// with instruments below it (`has_midi_destination`, `track_hierarchy::accepts_midi_clips`),
-    /// whose chain acts on the notes it sends them. `track_hierarchy::takes_midi_effects` asks
+    /// whose chain acts on the notes it sends them. `track_hierarchy::chain_takes` asks
     /// it for a track in the list.
     pub(crate) fn takes_midi_effects(self, has_midi_destination: bool) -> bool {
         (self.plays_notes() && self.makes_audio())
@@ -2627,8 +2623,18 @@ impl eframe::App for SlimphonicApp {
         // pads call the same function with their own locally-resolved
         // text, from inside `drumkit_ui::draw_panel`).
         if let Some(payload) = &self.dragging {
-            let (glyph, name) = self.drag_label(payload, app_effect_move::copy_held(ctx));
-            ui::draw_drag_ghost(ctx, pointer_pos, format!("{glyph} {name}"));
+            let (glyph, name) = self.drag_label(payload);
+            // The ghost adds its verb or caption to the noun the Status bar uses.
+            let text = match payload {
+                DragPayload::EffectSlot { .. } if app_effect_move::copy_held(ctx) => {
+                    format!("{glyph} Copy {name}")
+                }
+                DragPayload::EffectSlot { .. } => format!("{glyph} Move {name}"),
+                DragPayload::RouteConnection { .. } => format!("{glyph} Route"),
+                DragPayload::TrackReorder { .. } => format!("{glyph} Reorder"),
+                _ => format!("{glyph} {name}"),
+            };
+            ui::draw_drag_ghost(ctx, pointer_pos, text);
         }
 
         self.perf.frame_trace.mark("pre-draw");

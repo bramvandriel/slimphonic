@@ -597,8 +597,7 @@ impl SlimphonicApp {
                                     }
                                 }
                             } else if let Some(payload) = &self.dragging {
-                                let copy = crate::app_effect_move::copy_held(ui.ctx());
-                                let (_, what) = self.drag_label(payload, copy);
+                                let (_, what) = self.drag_label(payload);
                                 let hint = match payload {
                             DragPayload::Plugin(p)
                                 if self.web_catalog.prefs.kind_of(p)

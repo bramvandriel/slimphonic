@@ -86,9 +86,10 @@ impl SlimphonicApp {
         self.transfer_effect(from, slot_id, to, true)
     }
 
-    /// Why an effect of `dragged`'s kind does not go on chain `onto`, which is the other
-    /// kind: a track's MIDI block holds MIDI effects, its audio block audio effects; Master
-    /// and a track that plays no notes have no MIDI block.
+    /// Why an effect of `dragged`'s kind does not go on chain `onto`: it is the other kind (a
+    /// track's MIDI block holds MIDI effects, its audio block audio effects; Master and a
+    /// track that plays no notes have no MIDI block), or the track has no such chain (an audio
+    /// effect on a track with no audio).
     fn misplaced_effect_message(
         &self,
         dragged: effects::EffectRole,
@@ -99,11 +100,17 @@ impl SlimphonicApp {
             .and_then(|id| self.tracks.iter().find(|t| t.id == id));
         if dragged == effects::EffectRole::Audio {
             return match track {
-                Some(t) if t.kind == TrackKind::Midi && onto.role() == dragged => {
+                Some(t) if t.is_send_track() => {
                     "Audio effects go on the audio Input Bus that brings this synth's sound back."
                         .to_string()
                 }
-                Some(t) if onto.role() == dragged => format!("{} takes no effects.", t.name),
+                Some(t) if t.kind == TrackKind::Automation => {
+                    format!("{} takes no effects.", t.name)
+                }
+                Some(t) if onto.role() == dragged => t
+                    .no_effects_reason()
+                    .unwrap_or("An audio effect belongs in the audio block")
+                    .to_string(),
                 _ => "An audio effect belongs in the audio block".to_string(),
             };
         }

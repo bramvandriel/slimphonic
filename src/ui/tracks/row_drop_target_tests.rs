@@ -2,12 +2,15 @@ use super::*;
 use crate::lane_owner::LaneOwner;
 use crate::TrackKind;
 
-const EVERY_KIND: [TrackKind; 5] = [
+const EVERY_KIND: [TrackKind; 8] = [
     TrackKind::Instrument,
     TrackKind::Bus,
     TrackKind::Sample,
     TrackKind::Recording,
     TrackKind::Automation,
+    TrackKind::Group,
+    TrackKind::Midi,
+    TrackKind::Reference,
 ];
 
 fn clap_plugin(features: &[&str]) -> DragPayload {
@@ -39,10 +42,7 @@ fn effect() -> DragPayload {
 fn a_midi_effect_lights_only_an_instrument_row() {
     for features in [&["note-effect"][..], &["instrument", "note-effect"]] {
         let midi_effect = clap_plugin(features);
-        for kind in EVERY_KIND
-            .into_iter()
-            .chain([TrackKind::Group, TrackKind::Midi])
-        {
+        for kind in EVERY_KIND {
             for on_lane in [false, true] {
                 let expected = (kind == TrackKind::Instrument).then_some(RowDropTarget::WholeRow);
                 assert_eq!(
@@ -87,18 +87,8 @@ fn a_dragged_plugin_the_catalogue_calls_a_midi_effect_is_one() {
 #[test]
 fn a_row_lights_for_an_effect_exactly_when_its_chain_takes_it() {
     use crate::effects::EffectRole::{Audio, Midi};
-    let every_kind = [
-        TrackKind::Instrument,
-        TrackKind::Bus,
-        TrackKind::Sample,
-        TrackKind::Recording,
-        TrackKind::Automation,
-        TrackKind::Group,
-        TrackKind::Midi,
-        TrackKind::Reference,
-    ];
     let plugins = [(Audio, effect()), (Midi, clap_plugin(&["note-effect"]))];
-    for kind in every_kind {
+    for kind in EVERY_KIND {
         for accepts_midi in [false, true] {
             for (role, plugin) in &plugins {
                 let takes = match role {
@@ -169,10 +159,7 @@ fn a_midi_effect_and_a_carried_midi_slot_light_a_group_with_instruments_and_not_
 #[test]
 fn a_dragged_instrument_lights_only_an_instrument_row_and_a_group() {
     let synth = clap_plugin(&["instrument"]);
-    for kind in EVERY_KIND
-        .into_iter()
-        .chain([TrackKind::Group, TrackKind::Midi])
-    {
+    for kind in EVERY_KIND {
         let expected = matches!(kind, TrackKind::Instrument | TrackKind::Group)
             .then_some(RowDropTarget::WholeRow);
         assert_eq!(
@@ -263,8 +250,7 @@ fn an_instrument_lights_a_group_but_never_a_bus() {
 fn a_new_generator_is_accepted_exactly_where_a_library_midi_clip_is() {
     let template = DragPayload::NewGenerator(crate::midi_generator::GeneratorKind::Schrittmacher);
     let midi = DragPayload::MidiFromLibrary(1);
-    let kinds = EVERY_KIND.into_iter().chain([TrackKind::Group]);
-    for kind in kinds {
+    for kind in EVERY_KIND {
         for accepts_midi in [false, true] {
             for on_lane in [false, true] {
                 assert_eq!(

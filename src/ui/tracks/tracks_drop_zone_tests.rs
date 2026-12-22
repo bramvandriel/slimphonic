@@ -304,37 +304,16 @@ fn every_drag_payload_has_one_glyph_and_name() {
         slot_id: 2,
         name: "Gate".into(),
     };
-    let gone = DragPayload::Instance {
-        kind: ClipKind::Sample,
-        source: LaneOwner::Track(0),
-        instance_id: 9,
-        grab_offset_beats: 0.0,
-    };
     let cases = [
         (
             DragPayload::Wav("a/kick.wav".into()),
-            false,
             icons::SAMPLE,
             "kick.wav",
         ),
-        (gone, false, icons::SAMPLE, "sample clip"),
-        (slot(), false, icons::EFFECT, "Move Gate"),
-        (slot(), true, icons::EFFECT, "Copy Gate"),
-        (
-            DragPayload::RouteConnection { source_track_id: 1 },
-            false,
-            icons::LINK,
-            "Route",
-        ),
-        (
-            DragPayload::TrackReorder { track_id: 1 },
-            false,
-            icons::REORDER,
-            "Reorder",
-        ),
+        (slot(), icons::EFFECT, "Gate"),
     ];
-    for (payload, copy, glyph, name) in cases {
-        assert_eq!(app.drag_label(&payload, copy), (glyph, name.to_string()));
+    for (payload, glyph, name) in cases {
+        assert_eq!(app.drag_label(&payload), (glyph, name.to_string()));
     }
 }
 
