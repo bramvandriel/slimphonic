@@ -281,6 +281,9 @@ impl SlimphonicApp {
     /// its own drops.
     pub(crate) fn take_os_file_drop(&mut self, ctx: &eframe::egui::Context) -> OsFileDrop {
         let mut drop = OsFileDrop::capture(ctx);
+        if drop.hovering || !drop.dropped.is_empty() {
+            drop.pos = crate::platform::pointer::main_window_pointer(ctx.pixels_per_point());
+        }
         self.land_os_file_drop(std::mem::take(&mut drop.dropped));
         drop
     }

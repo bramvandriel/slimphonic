@@ -15,6 +15,10 @@ pub(crate) struct OsFileDrop {
     pub hovered: usize,
     /// The files released onto the window this frame (a one-frame edge), in order.
     pub dropped: Vec<PathBuf>,
+    /// Where the pointer is in the main window while files hover and on the release frame:
+    /// X11's XDND gives winit no pointer moves. Set by the main window only
+    /// (`take_os_file_drop`); `None` where the system cannot say.
+    pub pos: Option<egui::Pos2>,
 }
 
 impl OsFileDrop {
@@ -28,6 +32,7 @@ impl OsFileDrop {
                 .iter()
                 .filter_map(|f| f.path.clone())
                 .collect(),
+            pos: None,
         })
     }
 }

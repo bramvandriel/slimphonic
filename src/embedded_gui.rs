@@ -114,6 +114,12 @@ pub fn remember_main_window(cc: &eframe::CreationContext<'_>) {
 #[cfg(not(target_os = "linux"))]
 pub fn remember_main_window(_cc: &eframe::CreationContext<'_>) {}
 
+/// The main window's X11 id once `remember_main_window` has run.
+#[cfg(target_os = "linux")]
+pub(crate) fn main_window_id() -> Option<u32> {
+    linux::MAIN_WINDOW.get().copied()
+}
+
 /// Marks the window with WM_CLASS `wm_class` (a wrapper's
 /// `wrapper_app_id`) as transient for the main window: the window manager
 /// keeps it above the main window and no other program's. True once set.
