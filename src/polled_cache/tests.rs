@@ -27,6 +27,11 @@ fn the_polled_cache_stats_only_what_was_used() {
         "the unused one is dropped unseen"
     );
     assert_eq!(cache.get_or_load(&used, || read_text(&used)), "longer");
+    assert_eq!(
+        cache.get_or_load(&idle, || read_text(&idle)),
+        "longer",
+        "dropped, so read afresh"
+    );
 }
 
 #[test]

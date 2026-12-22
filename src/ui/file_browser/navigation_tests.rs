@@ -479,6 +479,20 @@ impl Drop for KeyTree {
     }
 }
 
+/// One key press, two frames later: the browser's selected sample.
+fn press_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) -> Option<PathBuf> {
+    let event = egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, ctx, vec![event]);
+    frame(app, ctx, Vec::new());
+    app.browser_selection.sample.clone()
+}
+
 /// Right and Enter open `tree.folder` with the cursor staying on it, Right again, Up and Down
 /// step between it and its file, Left steps out of the file and folds the folder, and Enter
 /// on the file adds a track with it, as the
@@ -489,18 +503,7 @@ fn walk_folder_by_keys(
     tree: &KeyTree,
     open: impl Fn(&SlimphonicApp) -> bool,
 ) {
-    let press = |app: &mut SlimphonicApp, key: egui::Key| {
-        let event = egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(app, ctx, vec![event]);
-        frame(app, ctx, Vec::new());
-        app.browser_selection.sample.clone()
-    };
+    let press = |app: &mut SlimphonicApp, key| press_key(app, ctx, key);
     frame(app, ctx, Vec::new());
     app.browser_active = true;
     app.browser_selection.sample = Some(tree.folder.clone());
@@ -566,6 +569,14 @@ fn the_keys_open_and_walk_a_folder_in_a_sample_library() {
         walk_folder_by_keys(&mut app, &ctx, &tree, |app| {
             app.sample_libraries[0].expanded.contains(&folder)
         });
+        app.browser_active = true;
+        app.browser_selection.sample = Some(tree.root.clone());
+        press_key(&mut app, &ctx, egui::Key::ArrowLeft);
+        let texts = frame_at(&mut app, &ctx, Some(50.0), Vec::new());
+        assert!(
+            !lists(&texts, "Kicks"),
+            "Left on the library heading folds it"
+        );
     });
 }
 

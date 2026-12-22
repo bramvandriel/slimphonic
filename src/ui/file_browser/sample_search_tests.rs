@@ -90,9 +90,7 @@ fn the_folder_sweep_runs_every_4_seconds_only_while_idle_and_only_for_tree_folde
     let rig = Rig::new("sweep");
     rig.wav("one.wav");
     let tree = rig.0.join("tree");
-    let hidden = rig.0.join("searched_only");
     std::fs::create_dir_all(&tree).unwrap();
-    std::fs::create_dir_all(&hidden).unwrap();
     let mut cache = SampleDirCache::default();
     let pause = || std::thread::sleep(std::time::Duration::from_millis(30));
     let wavs = |cache: &mut SampleDirCache, dir: &Path| cache.listing(dir).1.len();
@@ -116,7 +114,7 @@ fn the_folder_sweep_runs_every_4_seconds_only_while_idle_and_only_for_tree_folde
     cache.refresh(104.1, true);
     assert_eq!(wavs(&mut cache, &tree), 2, "4 s later: swept");
 
-    // A folder not drawn since the last sweep is dropped, not read.
+    // A folder listed since the last sweep is kept and read again by it.
     pause();
     write_test_wav(&tree.join("c.wav"), 44100, 441);
     cache.refresh(108.2, true);
@@ -125,8 +123,6 @@ fn the_folder_sweep_runs_every_4_seconds_only_while_idle_and_only_for_tree_folde
         3,
         "drawn since the last sweep: kept and swept"
     );
-    cache.refresh(112.3, true);
-    cache.refresh(116.4, true);
 }
 
 #[test]
