@@ -691,7 +691,14 @@ fn a_centred_master_pan_with_the_click_renders_its_pinned_bits() {
     assert!(output.iter().any(|s| s.abs() > 0.2), "the click is in it");
     // A golden pin of the live mix, recorded on the code before the click moved after the pan:
     // still valid because a centred pan multiplies by exactly 1.0.
-    assert_eq!(hash_bits(&output), 13_044_187_164_775_604_861);
+    // Per system: the click's `sin` and `exp` (`metronome.rs`) come from the C maths library,
+    // whose last bits differ between glibc and the MSVC runtime (pinned on Windows 2026-12-22).
+    let pinned = if cfg!(windows) {
+        12_061_667_745_141_989_588
+    } else {
+        13_044_187_164_775_604_861
+    };
+    assert_eq!(hash_bits(&output), pinned);
 }
 
 #[test]

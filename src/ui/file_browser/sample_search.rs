@@ -83,7 +83,7 @@ pub(super) fn scan(root: &Path) -> Vec<IndexedFile> {
     // Symlinked folders are followed, so a link back up the tree must not loop forever.
     let mut seen = std::collections::HashSet::new();
     while let Some(dir) = pending.pop() {
-        if !seen.insert(std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone())) {
+        if !seen.insert(crate::platform::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone())) {
             continue;
         }
         let (dirs, wavs) = read_dir_listing(&dir);

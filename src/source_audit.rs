@@ -744,6 +744,48 @@ fn the_undo_length_audit_flags_a_planted_read() {
     assert_eq!(undo_length_reads(&files), ["ui/new_drop.rs:2"]);
 }
 
+/// Every production line outside `platform/fs.rs` that canonicalizes through std, as
+/// `path:line`: on Windows std's form keeps `\\?\` and so never equals `platform::fs`'s.
+fn std_canonicalize_calls(files: &[(String, String)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (path, source) in files.iter().filter(|(path, _)| path != "platform/fs.rs") {
+        for (n, line) in production_lines(source) {
+            let code = line.split("//").next().unwrap_or("");
+            let std_call = code.contains(".canonicalize()")
+                || (code.contains("fs::canonicalize(")
+                    && !code.contains("platform::fs::canonicalize("));
+            if std_call {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn every_canonical_path_comes_from_platform_fs() {
+    let hits = std_canonicalize_calls(&production_files());
+    assert!(
+        hits.is_empty(),
+        "use crate::platform::fs::canonicalize: {hits:?}"
+    );
+}
+
+#[test]
+fn the_canonicalize_audit_flags_a_planted_call() {
+    let planted = "fn f(p: &Path) {\n    let a = p.canonicalize();\n    \
+                   let b = std::fs::canonicalize(p);\n    \
+                   let c = crate::platform::fs::canonicalize(p);\n}\n";
+    let files = [
+        ("ui/new_drop.rs".to_string(), planted.to_string()),
+        ("platform/fs.rs".to_string(), planted.to_string()),
+    ];
+    assert_eq!(
+        std_canonicalize_calls(&files),
+        ["ui/new_drop.rs:2", "ui/new_drop.rs:3"]
+    );
+}
+
 /// The marker for a line that scales to a share of a plot's half height without being a
 /// waveform's amplitude (a dB axis, a meter).
 const NOT_A_WAVEFORM_HEIGHT: &str = "// not a waveform height:";

@@ -9,10 +9,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 pub(crate) fn put(path: &Path, home: &Path) -> Result<PathBuf, String> {
     let name = path.file_name().ok_or("not a file")?;
-    let path = path
-        .parent()
-        .ok_or("not a file")?
-        .canonicalize()
+    let path = crate::platform::fs::canonicalize(path.parent().ok_or("not a file")?)
         .map_err(|e| e.to_string())?
         .join(name);
     match put_in(home, &path) {

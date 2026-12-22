@@ -558,7 +558,8 @@ mod navigation_tests;
 #[cfg(test)]
 mod open_folder_tests;
 
-#[cfg(test)]
+// The wastebasket is the Linux desktop's (`platform::trash`).
+#[cfg(all(test, target_os = "linux"))]
 mod sample_delete_tests;
 
 #[cfg(test)]

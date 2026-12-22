@@ -78,12 +78,12 @@ pub(crate) fn prune_staged_downloads(
     used: &HashSet<PathBuf>,
     now: SystemTime,
 ) -> Vec<PathBuf> {
-    let Ok(root) = staging.canonicalize() else {
+    let Ok(root) = crate::platform::fs::canonicalize(staging) else {
         return Vec::new();
     };
     let mut removed = Vec::new();
     for file in old_staged_files(staging, now) {
-        let Ok(real) = file.canonicalize() else {
+        let Ok(real) = crate::platform::fs::canonicalize(&file) else {
             continue;
         };
         if real.starts_with(&root) && !used.contains(&real) && std::fs::remove_file(&file).is_ok() {
@@ -166,7 +166,7 @@ impl SlimphonicApp {
         // Nothing old, nothing to ask the plugins about.
         let old: Vec<PathBuf> = old_staged_files(&staging, now)
             .into_iter()
-            .filter_map(|f| f.canonicalize().ok())
+            .filter_map(|f| crate::platform::fs::canonicalize(&f).ok())
             .collect();
         if old.is_empty() {
             return;

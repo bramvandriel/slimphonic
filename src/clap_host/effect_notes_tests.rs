@@ -156,6 +156,9 @@ fn a_midi_dialect_port_gets_no_note_expression() {
     assert!(seen(&state).is_empty(), "a MIDI port has no expressions");
     block(&mut effect, &[pan], 0.1);
     assert_eq!(seen(&state).len(), 1, "the CLAP-dialect one does");
+    // The shared state holds the host of the plugin loaded last, `midi`'s: `effect` goes
+    // first, while that host lives (the other order read a freed host, a crash on Windows).
+    drop(effect);
 }
 
 #[test]

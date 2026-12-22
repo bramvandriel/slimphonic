@@ -273,10 +273,14 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn existing_sample_clip_id(&self, path: &std::path::Path) -> Option<u64> {
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let canonical =
+            crate::platform::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.sample_library
             .iter()
-            .find(|c| c.path.canonicalize().unwrap_or_else(|_| c.path.clone()) == canonical)
+            .find(|c| {
+                crate::platform::fs::canonicalize(&c.path).unwrap_or_else(|_| c.path.clone())
+                    == canonical
+            })
             .map(|c| c.id)
     }
 

@@ -139,6 +139,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/suspend.rs` | `SuspendInhibitor` (`set(wanted, reason)`, released on drop): keeps the system from suspending while the app plays, records or exports; the bus calls run on its own worker thread, never a frame. Linux asks `org.gnome.SessionManager.Inhibit` (suspend only), logind's `sleep` lock when that fails; `SLIMPHONIC_INHIBIT=0` and test builds ask nothing. |
 | `platform/suspend/tests.rs` | Test-only: the inhibitor with a recording fake lock (`FakeLock`), the fallback order, and one ignored live test on the session bus. |
 | `platform/test_tmp.rs` | Test builds only: one temporary root per test run (`TMPDIR` set before `main`, removed at exit, roots of dead runs swept). |
+| `platform/test_stack.rs` | Windows test builds only: 8 MiB test threads (`RUST_MIN_STACK` set before `main`), as MSVC debug frames overflow libtest's 2 MiB. |
 | `platform/pressure.rs` | Linux pressure stall information: the share of the last ten seconds in which a runnable task waited for a CPU. |
 | `platform/rt/mod.rs` | Real-time scheduling primitives: what the OS offers, nothing about who asks (that is `rt_priority`). |
 | `platform/rt/linux.rs` | `SCHED_FIFO`, RealtimeKit over D-Bus, the `RLIMIT_RTTIME` guard and the PipeWire data-loop raise. |

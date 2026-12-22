@@ -1732,16 +1732,16 @@ fn recent_with_orphans() -> Vec<RecentProject> {
 /// Moves `dir` to the front of the "Recent" list (canonicalized,
 /// deduped, capped).
 pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
-    let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let canonical = crate::platform::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     // A hidden unsaved folder is listed by `load_recent_projects` itself, never remembered.
-    if unsaved_root()
-        .is_some_and(|root| canonical.starts_with(std::fs::canonicalize(&root).unwrap_or(root)))
-    {
+    if unsaved_root().is_some_and(|root| {
+        canonical.starts_with(crate::platform::fs::canonicalize(&root).unwrap_or(root))
+    }) {
         return Ok(());
     }
     save(WriteKind::Automatic, |file| {
         file.recent_projects.retain(|p| {
-            std::fs::canonicalize(PathBuf::from(p)).unwrap_or_else(|_| PathBuf::from(p))
+            crate::platform::fs::canonicalize(PathBuf::from(p)).unwrap_or_else(|_| PathBuf::from(p))
                 != canonical
         });
         file.recent_projects
@@ -2824,7 +2824,10 @@ mod tests {
             remember_recent_project(&dir).expect("remember should succeed");
             let loaded = load_recent_projects(None);
             assert_eq!(loaded.len(), 1);
-            assert_eq!(loaded[0].path, std::fs::canonicalize(&dir).unwrap());
+            assert_eq!(
+                loaded[0].path,
+                crate::platform::fs::canonicalize(&dir).unwrap()
+            );
             assert!(loaded[0].last_saved.is_some());
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -2846,7 +2849,10 @@ mod tests {
             );
             assert_eq!(
                 stored[0],
-                std::fs::canonicalize(&a).unwrap().display().to_string()
+                crate::platform::fs::canonicalize(&a)
+                    .unwrap()
+                    .display()
+                    .to_string()
             );
             std::fs::remove_dir_all(&a).ok();
             std::fs::remove_dir_all(&b).ok();

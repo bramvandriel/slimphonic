@@ -21,7 +21,7 @@ pub(crate) struct EditorMarks {
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    crate::platform::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Whether `plugin` is `file` or lies inside it (a VST3's library sits inside its bundle).

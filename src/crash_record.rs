@@ -447,6 +447,9 @@ impl Verdict {
     /// latency, and the user can untick it. Bundled plugins, our own code and unknown files
     /// change nothing.
     fn protect(&self, known: &[KnownPlugin], prefs: &mut PluginPrefs) -> Protection {
+        if !crate::plugin_sandbox::AVAILABLE {
+            return Protection::Unchanged;
+        }
         let Some(file) = self.culprit.as_ref().and_then(|c| c.third_party.as_ref()) else {
             return Protection::Unchanged;
         };

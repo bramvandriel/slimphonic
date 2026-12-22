@@ -1000,10 +1000,13 @@ mod tests {
         let mut c = Controls::preset_with(Preset::Ableton, true);
         c.set_note_double_click(NoteDoubleClick::Nothing);
         assert_eq!(c.preset_of(), Preset::Custom);
-        // Without it Ableton repairs to Bitwig's choices, and the row alone tells them apart.
-        let mut c = bitwig;
-        c.set_note_double_click(NoteDoubleClick::Delete);
-        assert_eq!(c.preset_of(), Preset::Ableton);
+        // Without it Ableton repairs to Bitwig's choices, and the row alone tells them apart
+        // (only where the desktop reserves Alt with the mouse).
+        if ALT_MOUSE_RESERVED_HERE {
+            let mut c = bitwig;
+            c.set_note_double_click(NoteDoubleClick::Delete);
+            assert_eq!(c.preset_of(), Preset::Ableton);
+        }
     }
 
     #[test]

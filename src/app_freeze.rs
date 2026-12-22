@@ -429,8 +429,8 @@ fn parse_file_name(name: &str) -> Option<(u64, u32)> {
 
 /// Whether two paths are one file (a re-save onto its own folder).
 fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+    use crate::platform::fs::canonicalize;
+    a == b || matches!((canonicalize(a), canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Cached frozen audio past this many bytes earns a Status bar warning.

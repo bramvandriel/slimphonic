@@ -19,6 +19,8 @@ pub(crate) mod signals;
 pub(crate) mod sleep;
 pub(crate) mod stdout;
 pub(crate) mod suspend;
+#[cfg(all(test, windows))]
+mod test_stack;
 #[cfg(all(test, target_os = "linux"))]
 mod test_tmp;
 pub(crate) mod trash;

@@ -474,7 +474,7 @@ fn canonical_or_planned(dir: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut ancestor = dir;
     loop {
-        if let Ok(real) = std::fs::canonicalize(ancestor) {
+        if let Ok(real) = crate::platform::fs::canonicalize(ancestor) {
             return rest.iter().rev().fold(real, |path, part| path.join(part));
         }
         match (ancestor.file_name(), ancestor.parent()) {

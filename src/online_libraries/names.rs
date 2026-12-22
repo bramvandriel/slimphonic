@@ -76,7 +76,10 @@ pub(crate) fn is_mac_junk(member: &str) -> bool {
 /// Whether `path` is an existing file inside `folder` once both are resolved (links,
 /// `..`). What the web child reports is believed only when this holds.
 pub(crate) fn path_is_inside(path: &Path, folder: &Path) -> bool {
-    match (path.canonicalize(), folder.canonicalize()) {
+    match (
+        crate::platform::fs::canonicalize(path),
+        crate::platform::fs::canonicalize(folder),
+    ) {
         (Ok(path), Ok(folder)) => path.is_file() && path.starts_with(folder),
         _ => false,
     }

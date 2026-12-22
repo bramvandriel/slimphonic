@@ -210,8 +210,7 @@ fn write_kit(
     // The folder is fresh and goes whole on an error, so the samples need one sync, not one
     // temp file each.
     for file in copies.values().flatten() {
-        std::fs::File::open(folder.join("samples").join(file))
-            .and_then(|f| f.sync_all())
+        crate::platform::fs::sync_file(&folder.join("samples").join(file))
             .map_err(|e| format!("Could not write {file}: {e}."))?;
     }
     let kit: Vec<KitPad> = pads.into_iter().map(|(_, pad)| pad).collect();

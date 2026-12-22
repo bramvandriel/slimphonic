@@ -234,7 +234,7 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
         );
         let states: Vec<String> = crate::project::pieces::state_files_in(&project_dir)
             .iter()
-            .map(|f| f.display().to_string())
+            .map(|f| f.display().to_string().replace('\\', "/"))
             .collect();
         // The TriadicSynth has no `clap.state`; the Drum Kit's and the
         // Sampler's hold the pad and the sample just loaded.

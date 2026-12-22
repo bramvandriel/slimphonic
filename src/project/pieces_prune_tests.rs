@@ -1,6 +1,6 @@
 //! Old per-machine song folders and the takes in them are removed at startup (the 30-day rule).
 
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -16,8 +16,7 @@ fn days_ago(now: SystemTime, days: u64) -> SystemTime {
 }
 
 fn age(path: &Path, when: SystemTime) {
-    let file = File::options().read(true).open(path).unwrap();
-    file.set_modified(when).unwrap();
+    crate::platform::fs::set_modified(path, when).unwrap();
 }
 
 /// `projects/7/<key>/frozen/a.wav` plus `<key>.json`, every one of them stamped `when`.

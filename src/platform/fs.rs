@@ -238,6 +238,95 @@ pub(crate) fn copy_atomic(from: &Path, to: &Path, durability: Durability) -> io:
     write_atomic_with(to, durability, |tmp| std::fs::copy(from, tmp))
 }
 
+/// Flushes a finished file to disk. Linux syncs through a read-only open, so a copy that kept
+/// a read-only source's mode still syncs.
+#[cfg(not(windows))]
+pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+/// Windows flushes only a handle that may write. A read-only file (a copy keeps its source's
+/// attribute) cannot be opened so; its bytes reach the disk with the cache's own write-back.
+#[cfg(windows)]
+pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
+    match std::fs::File::options().write(true).open(path) {
+        Ok(file) => file.sync_all(),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// `std::fs::canonicalize`, but on Windows without the `\\?\` prefix whenever the plain form
+/// names the same file (a drive path, or `\\?\UNC\` as `\\`): a verbatim path never equals the
+/// path a user picked or typed, and the Recent list and every message would show it. A path
+/// with a part the plain form would read as a device (`NUL`, `COM1`, a trailing dot) keeps its
+/// prefix. A long path is stripped too: std adds the prefix back itself when it opens one, and
+/// a length rule would give a folder and its deep child different forms. Every canonical path
+/// in `src/` comes from here, so two of them compare alike.
+pub(crate) fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        Ok(without_verbatim_prefix(real))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(real)
+    }
+}
+
+#[cfg(windows)]
+fn without_verbatim_prefix(real: PathBuf) -> PathBuf {
+    let Some(text) = real.to_str() else {
+        return real;
+    };
+    let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let drive = rest.as_bytes();
+        if drive.len() < 3 || !drive[0].is_ascii_alphabetic() || &drive[1..3] != b":\\" {
+            return real;
+        }
+        rest.to_string()
+    } else {
+        return real;
+    };
+    const RESERVED: [&str; 24] = [
+        "CONIN$", "CONOUT$", "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
+        "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+        "LPT8", "LPT9",
+    ];
+    let reserved = plain.split('\\').any(|part| {
+        let stem = part.split('.').next().unwrap_or("").trim_end();
+        RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) || part.ends_with(['.', ' '])
+    });
+    if reserved {
+        real
+    } else {
+        PathBuf::from(plain)
+    }
+}
+
+/// Stamps a file's or a folder's modification time. Windows opens a folder only with
+/// `FILE_FLAG_BACKUP_SEMANTICS` and sets a time only through a handle holding
+/// `FILE_WRITE_ATTRIBUTES`; elsewhere a read-only open suffices.
+#[cfg(test)]
+pub(crate) fn set_modified(path: &Path, when: std::time::SystemTime) -> io::Result<()> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::File::options()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(path)?;
+    file.set_modified(when)
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -352,5 +441,33 @@ mod tests {
         assert_eq!(copy_atomic(&from, &to, Durability::Synced).unwrap(), 3);
         assert_eq!(std::fs::read(&to).unwrap(), b"abc");
         assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 2);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn the_verbatim_prefix_goes_unless_the_plain_path_would_name_a_device() {
+        let long = format!(r"C:\{}\song", "x".repeat(300));
+        for (verbatim, plain) in [
+            (r"\\?\C:\Users\me\Songs", r"C:\Users\me\Songs".to_string()),
+            (
+                r"\\?\UNC\server\share\kit",
+                r"\\server\share\kit".to_string(),
+            ),
+            (&format!(r"\\?\{long}"), long.clone()),
+            (r"\\?\C:\songs\nul.wav", r"\\?\C:\songs\nul.wav".to_string()),
+            (r"\\?\C:\songs\take.", r"\\?\C:\songs\take.".to_string()),
+            (r"\\?\Volume{1234}\x", r"\\?\Volume{1234}\x".to_string()),
+        ] {
+            assert_eq!(
+                without_verbatim_prefix(PathBuf::from(verbatim)),
+                PathBuf::from(plain)
+            );
+        }
+        let here = canonicalize(".").unwrap();
+        assert!(!here.to_string_lossy().starts_with(r"\\?\"), "{here:?}");
     }
 }

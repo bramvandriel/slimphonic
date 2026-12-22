@@ -70,7 +70,7 @@ fn changed_files(before: &Snapshot, after: &Snapshot) -> Vec<String> {
     let all: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
     all.into_iter()
         .filter(|name| before.get(*name) != after.get(*name))
-        .map(|name| name.to_string_lossy().into_owned())
+        .map(|name| name.to_string_lossy().replace('\\', "/"))
         .collect()
 }
 
@@ -801,7 +801,7 @@ fn an_old_format_folder_can_be_picked_and_gets_the_older_slimphonic_message() {
 fn state_files(dir: &Path) -> Vec<String> {
     pieces::state_files_in(dir)
         .iter()
-        .map(|f| f.display().to_string())
+        .map(|f| f.display().to_string().replace('\\', "/"))
         .collect()
 }
 

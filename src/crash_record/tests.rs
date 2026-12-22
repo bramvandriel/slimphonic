@@ -259,6 +259,8 @@ fn report_bytes(tag: &str, bytes: Vec<u8>) -> (String, Vec<String>) {
     })
 }
 
+// Crash protection needs the host child (`plugin_sandbox::AVAILABLE`).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_crash_in_a_third_party_plugin_turns_its_crash_protection_on_and_says_so() {
     let (line, on) = report(0x7f0000100000 + 0x20, &[]);
@@ -270,6 +272,8 @@ fn a_crash_in_a_third_party_plugin_turns_its_crash_protection_on_and_says_so() {
     );
 }
 
+// Crash protection needs the host child (`plugin_sandbox::AVAILABLE`).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_crash_in_a_file_holding_several_plugins_protects_them_all() {
     let (line, on) = report(0x7f0000500000 + 0x40, &[]);
@@ -283,6 +287,8 @@ fn a_crash_in_a_file_holding_several_plugins_protects_them_all() {
     );
 }
 
+// Crash protection needs the host child (`plugin_sandbox::AVAILABLE`).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_probable_culprit_found_on_the_stack_is_protected_too_and_the_line_keeps_probably() {
     let (line, on) = report(0x7f0000300000 + 0x99, &[0x7f0000300010, 0x7f0000500040]);
@@ -314,6 +320,8 @@ fn a_crash_in_a_bundled_plugin_our_own_code_or_an_unknown_file_changes_no_pref()
     }
 }
 
+// Crash protection needs the host child (`plugin_sandbox::AVAILABLE`).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_crash_in_a_ladspa_plugin_changes_no_pref_and_says_protection_is_not_available() {
     let (line, on) = report(0x7f0000d00000 + 0x8, &[]);
@@ -331,6 +339,8 @@ const LIBC: u64 = 0x7f0000300010;
 const FOO: u64 = 0x7f0000500040;
 const OWN_CALLER: u64 = 0x55a000000080;
 
+// Crash protection needs the host child (`plugin_sandbox::AVAILABLE`).
+#[cfg(target_os = "linux")]
 #[test]
 fn an_exit_record_names_the_plugin_that_called_exit_and_turns_its_crash_protection_on() {
     let (line, on) = report_exit("exit_plugin", &[OWN_HOOK, LIBC, FOO, OWN_CALLER]);
@@ -417,6 +427,8 @@ fn the_log_block_of_an_exit_record_says_exit_record_and_gives_the_status() {
 
 /// The real app on the fake backend: an instance loaded before the crash is reported runs in
 /// process, the next load of that plugin (as a reopened project's would) runs in a host child.
+// Crash protection needs the host child (`plugin_sandbox::AVAILABLE`).
+#[cfg(target_os = "linux")]
 #[test]
 fn after_a_reported_crash_the_next_load_of_that_plugin_is_sandboxed() {
     crate::settings::with_temp_config_home(|| {

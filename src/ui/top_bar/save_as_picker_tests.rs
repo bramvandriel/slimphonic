@@ -493,7 +493,11 @@ fn the_new_folder_dialog_makes_a_folder_only_on_ok_or_enter() {
 fn the_picker_starts_where_the_last_song_was_saved_else_in_home() {
     use crate::app_state::SaveFormat;
     with_temp_config_home(|| {
-        let home = dirs::home_dir().unwrap();
+        // Documents on Windows, as `load_project_start_folder` says.
+        let home = dirs::document_dir()
+            .filter(|_| cfg!(windows))
+            .or_else(dirs::home_dir)
+            .unwrap();
         let mut rig = Rig::new("mysong");
         rig.app.file_save_as();
         assert_eq!(rig.picker().current_dir, home);

@@ -105,6 +105,8 @@ fn the_plugin_manager_says_files_are_not_dropped_there() {
     });
 }
 
+#[cfg(target_os = "linux")]
+// Needs the plugin catalogue: Linux only (docs/windows-port.md, decision 5).
 #[test]
 fn the_plugin_inspector_says_files_are_not_dropped_there() {
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);

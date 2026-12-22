@@ -32,9 +32,19 @@ pub(crate) fn is_alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// A process we may not open (another user's) exists, so access denied counts as alive.
+#[cfg(windows)]
+pub(crate) fn is_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED};
+    match windows::open(pid) {
+        Some(handle) => windows::running(&handle),
+        // SAFETY: no preconditions.
+        None => (unsafe { GetLastError() }) == ERROR_ACCESS_DENIED,
+    }
+}
+
 /// Never "dead", so a live concurrent install is never swept.
-// WINDOWS: `OpenProcess` + `GetExitCodeProcess` (STILL_ACTIVE).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn is_alive(_pid: u32) -> bool {
     true
 }
@@ -47,9 +57,15 @@ pub(crate) fn is_alive_since(pid: u32, start: u64) -> bool {
     start_time(pid) == Some(start)
 }
 
+/// An exited process keeps its creation time while any handle to it is open, so the exit code
+/// is asked too.
+#[cfg(windows)]
+pub(crate) fn is_alive_since(pid: u32, start: u64) -> bool {
+    windows::open(pid).is_some_and(|h| windows::running(&h) && windows::created(&h) == Some(start))
+}
+
 /// A marker holding a start time is never trusted on a system that cannot read one.
-// WINDOWS: `GetProcessTimes` creation time.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn is_alive_since(_pid: u32, _start: u64) -> bool {
     false
 }
@@ -69,9 +85,64 @@ pub(crate) fn start_time(pid: u32) -> Option<u64> {
     after_name.split_whitespace().nth(19)?.parse().ok()
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The creation time, in `FILETIME` units (100 ns since 1601).
+#[cfg(windows)]
+pub(crate) fn start_time(pid: u32) -> Option<u64> {
+    windows::created(&windows::open(pid)?)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn start_time(_pid: u32) -> Option<u64> {
     None
+}
+
+/// The process-handle calls behind `is_alive`, `is_alive_since` and `start_time`.
+#[cfg(windows)]
+mod windows {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    /// `GetExitCodeProcess`'s answer while the process runs.
+    const STILL_ACTIVE: u32 = 259;
+
+    pub(super) struct Handle(HANDLE);
+
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from `OpenProcess` and is closed once, here.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    pub(super) fn open(pid: u32) -> Option<Handle> {
+        // SAFETY: a plain call; a null handle is checked.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        (!handle.is_null()).then_some(Handle(handle))
+    }
+
+    /// A process that exited with code 259 itself reads as running: the API's own caveat, and
+    /// `is_alive_since` still needs the creation time to match.
+    pub(super) fn running(handle: &Handle) -> bool {
+        let mut code = 0u32;
+        // SAFETY: a valid process handle and a live out pointer.
+        let ok = unsafe { GetExitCodeProcess(handle.0, &mut code) };
+        ok != 0 && code == STILL_ACTIVE
+    }
+
+    pub(super) fn created(handle: &Handle) -> Option<u64> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: a valid process handle and four live out pointers.
+        let ok =
+            unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) };
+        (ok != 0)
+            .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
 }
 
 /// The signal that killed a child, when one did.
@@ -141,7 +212,7 @@ pub(crate) fn die_with_parent(_parent: u32) -> bool {
     true
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
     use super::*;
 
@@ -156,6 +227,7 @@ mod tests {
         assert!(!is_alive(u32::MAX - 1));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn own_executable_is_the_real_path_not_the_proc_link() {
         let exe = own_executable().unwrap();

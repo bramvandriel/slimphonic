@@ -301,7 +301,7 @@ fn serve(
             std::thread::sleep(Duration::from_millis(millis));
             return None;
         }
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         Request::FakeGui(act) => Reply::FakeGui(super::gui_tests::fake_gui(act)),
     })
 }
@@ -399,7 +399,7 @@ fn instantiate_effect(
     state: Option<&SavedPluginState>,
     role: crate::effects::EffectRole,
 ) -> Result<Instantiated<Box<dyn Effect>>, String> {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     if let Some(fake) = super::gui_tests::fake_with_gui(source)
         .or_else(|| super::midi_effect_tests::fake_midi_effect(source))
     {
@@ -910,6 +910,6 @@ pub(super) fn spin_for(ns: u32) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "child_tests.rs"]
 mod tests;

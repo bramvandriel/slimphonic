@@ -161,7 +161,7 @@ impl<T: Clone> PerLibrary<T> {
     ) -> Result<T, E> {
         use crate::lock::LockIgnorePoison;
         let _entry = lock_module_entry();
-        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let key = crate::platform::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let cached = self
             .opened
             .lock_ignore_poison()
@@ -184,7 +184,9 @@ fn is_skipped(path: &std::path::Path, skip: &[std::path::PathBuf]) -> bool {
     if skip.is_empty() {
         return false;
     }
-    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon = |p: &std::path::Path| {
+        crate::platform::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    };
     let path = canon(path);
     skip.iter().any(|s| path.starts_with(canon(s)))
 }

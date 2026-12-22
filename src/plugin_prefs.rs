@@ -651,6 +651,8 @@ pub(crate) mod tests {
     }
 
     #[test]
+    // Linux only: the VST3 and CLAP faces are one plugin through the catalogue's aliases.
+    #[cfg(target_os = "linux")]
     fn a_vst3_effect_can_be_filed_under_a_group() {
         crate::settings::with_temp_config_home(|| {
             let mut prefs = prefs();

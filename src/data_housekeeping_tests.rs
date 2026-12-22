@@ -86,7 +86,7 @@ fn aged_file(dir: &Path, name: &str, age: Duration) -> PathBuf {
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap()
+    crate::platform::fs::canonicalize(path).unwrap()
 }
 
 #[test]

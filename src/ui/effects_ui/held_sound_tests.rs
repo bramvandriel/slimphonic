@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use super::chain_pane::ChainEdits;
 use super::effect_drop_tests::{bundled, rig, Rig};
-use crate::app_missing::{MissingAction, MissingTarget};
+#[cfg(target_os = "linux")]
+use crate::app_missing::MissingAction;
+use crate::app_missing::MissingTarget;
 use crate::missing_plugin::{MissingPlugin, MissingReason};
 use crate::project::pieces::{order_keys, PieceName};
 use crate::ui::panel_probe::find_text;
@@ -415,6 +417,8 @@ fn lose_plugins(r: &mut Rig, i: &Ids) -> [MissingTarget; 2] {
 
 /// Only what concerns this machine passes on a held Sound, from a wrapper window
 /// (`apply_missing_action`) and from the pane (`ChainEdits::missing`).
+#[cfg(target_os = "linux")]
+// Needs the plugin catalogue: Linux only (docs/windows-port.md, decision 5).
 #[test]
 fn a_held_sound_allows_restart_retry_and_install_and_refuses_the_rest() {
     use MissingAction::*;
@@ -511,6 +515,8 @@ fn a_held_strip_knob_offers_the_controller_link_alone() {
 }
 
 /// On a held Sound a missing slot's right-click menu offers Retry and Install only.
+#[cfg(target_os = "linux")]
+// Needs the plugin catalogue: Linux only (docs/windows-port.md, decision 5).
 #[test]
 fn a_held_missing_slot_menu_offers_retry_and_install_only() {
     crate::settings::with_temp_config_home(|| {

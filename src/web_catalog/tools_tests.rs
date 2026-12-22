@@ -688,7 +688,7 @@ fn cwd_is_honoured() {
     let mut inv = fake.inv(Invocation::new(Tool::Ar, ["x"]));
     inv.cwd = Some(work.path().to_path_buf());
     let out = run(inv).unwrap();
-    let want = std::fs::canonicalize(work.path()).unwrap();
+    let want = crate::platform::fs::canonicalize(work.path()).unwrap();
     assert_eq!(Path::new(out.stdout.trim()), want);
 }
 
@@ -1064,7 +1064,10 @@ fn a_folder_opens_in_each_systems_file_manager() {
     assert_eq!(file_manager_program(Os::Linux), "xdg-open");
     assert_eq!(file_manager_program(Os::MacOs), "open");
     assert_eq!(file_manager_program(Os::Windows), "explorer");
-    assert_eq!(Tool::FileManager.program(), "xdg-open");
+    assert_eq!(
+        Tool::FileManager.program(),
+        file_manager_program(Os::CURRENT)
+    );
     assert!(
         !Tool::ALL.contains(&Tool::FileManager),
         "not a catalogue tool"

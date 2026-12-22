@@ -552,10 +552,10 @@ fn smoke_and_tests_never_probe_the_users_quarantine() {
 /// Whether the scan lists a plugin out of exactly this file (another copy of the same plugin
 /// elsewhere on the machine does not count).
 fn lists_plugin_from(app: &SlimphonicApp, file: &Path) -> bool {
-    let file = std::fs::canonicalize(file).unwrap();
+    let file = crate::platform::fs::canonicalize(file).unwrap();
     app.available_plugins.iter().any(|p| {
         p.format() == PluginFormat::Clap
-            && std::fs::canonicalize(p.path()).ok().as_ref() == Some(&file)
+            && crate::platform::fs::canonicalize(p.path()).ok().as_ref() == Some(&file)
     })
 }
 

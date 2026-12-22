@@ -1517,7 +1517,7 @@ pub fn unused_samples(
         if !path.is_file() {
             continue;
         }
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let canonical = crate::platform::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if !keep.contains(&canonical) {
             unused.push(path);
         }

@@ -450,7 +450,7 @@ fn song_files_lists_every_piece_and_nothing_else() {
     let mut warnings = LoadWarnings::default();
     let files: Vec<String> = song_files(root, &mut warnings)
         .iter()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
         .collect();
     assert!(warnings.into_list().is_empty());
 

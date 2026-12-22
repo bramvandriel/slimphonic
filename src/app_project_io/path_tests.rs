@@ -111,10 +111,16 @@ fn a_sample_path_with_dotdot_is_refused_in_the_library_and_on_an_instrument() {
 
 #[test]
 fn an_absolute_sample_path_and_a_subfolder_path_still_load() {
+    // Absolute on this system: Windows reads "/somewhere" as relative to the current drive.
+    const ELSEWHERE: &str = if cfg!(windows) {
+        "C:/somewhere/else/kick.wav"
+    } else {
+        "/somewhere/else/kick.wav"
+    };
     let (_dir, app) = opened_with("sample_ok", |dir| {
-        add_library_sample(dir, "/somewhere/else/kick.wav");
+        add_library_sample(dir, ELSEWHERE);
         project::edit_track(dir, 0, pieces::sound_file, |j: &mut Value| {
-            j["instrument"]["sample_path"] = json!("/somewhere/else/kick.wav")
+            j["instrument"]["sample_path"] = json!(ELSEWHERE)
         });
     });
     assert!(!status(&app).contains(REFUSED), "{}", status(&app));

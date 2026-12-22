@@ -1233,8 +1233,8 @@ pub(crate) fn adopt_unrecorded(
 /// under `dir` as given, the way an install records it; the containment check is on the
 /// canonical paths, so a link out of the folder is not ours.
 fn placed_in(format: PluginFormat, dir: &Path, scanned: &Path) -> Option<PathBuf> {
-    let dir_real = dir.canonicalize().ok()?;
-    let scanned_real = scanned.canonicalize().ok()?;
+    let dir_real = crate::platform::fs::canonicalize(dir).ok()?;
+    let scanned_real = crate::platform::fs::canonicalize(scanned).ok()?;
     let inside = scanned_real.strip_prefix(&dir_real).ok()?;
     let mut parts = inside.components();
     let top = parts.next()?.as_os_str().to_owned();

@@ -19,17 +19,13 @@ only the app): all are OK, no errors and no warnings, except:
 - `plugins/slimphonic_piano`: one test used `std::os::unix::fs::symlink`; now `#[cfg(unix)]`.
 
 Slim Piano and Slim Wind Instruments find their `sounds/` as decision 6 says; read from the code, not run on
-Windows: on Windows `canonicalize` returns a `\\?\` path, which `join` handles, and no part of it
+Windows: there (in the plugin crates, which use std's) `canonicalize` returns a `\\?\` path, which `join` handles, and no part of it
 is built with `/`.
 
-Plugins with no Windows `.clap` committed yet (they must be built on Windows with
-`scripts\rebuild-clap.ps1 -All`, then committed): `slimphonic_arpeggiatore`, `_chorus`, `_deesser`,
-`_flanger`, `_meter_bridge`, `_phaser`, `_piano` (with its four sets, harpsichord included),
-`_stereo_imager`, `_winds`, `_zuiver`. The fourteen others have one.
+All 24 plugins have a Windows `.clap`, rebuilt from master 999705f2 on 2026-12-22 (day 3, below).
 
 What remains for Windows, none of it checkable from Linux: every `// WINDOWS:` row below, the
-Link shim's compile, the `time_gate` Windows hash, `tools/piano_set_builder` on MSVC, and the ten
-`.clap` files above.
+Link shim's compile and `tools/piano_set_builder` on MSVC.
 
 ## Working on Windows (day 1, 2026-11-07)
 
@@ -41,6 +37,24 @@ Link shim's compile, the `time_gate` Windows hash, `tools/piano_set_builder` on 
 - Clippy on Windows denies every warning but dead code (`-- -D warnings -A dead_code`), the
   cross-check's rule: the Linux-only features leave unused helpers until their seams fill.
 - `cargo test` runs clean on Windows.
+
+## Day 3 on Windows (2026-12-22)
+
+- All 24 `.clap` files rebuilt; `cargo test` clean again.
+- Stack: Windows gives the main thread 1 MiB (Linux 8), and MSVC debug frames are larger, so
+  `.cargo/config.toml` links the app with `/STACK:8388608` and `platform/test_stack.rs` gives
+  test threads 8 MiB (`RUST_MIN_STACK`, set before `main`).
+- `platform::fs::canonicalize` is the only canonicalize in `src/` (`every_canonical_path_comes_from_platform_fs`): on Windows it drops the `\\?\`
+  prefix where the plain path names the same file, so canonical paths match picked ones.
+- `platform::process` is filled in (liveness, the creation time for the session marker).
+- The Crash protection sandbox is off on Windows (`plugin_sandbox::AVAILABLE`); its tests, the
+  wastebasket's and the catalogue's are gated to Linux.
+- The intermittent access violation in the plugin tests (since 2026-11-25) was a test whose
+  two fake plugins shared one `FakeState`, so the first dropped read the other's freed host
+  (`effect_notes_tests.rs`); glibc's heap hid it on Linux. A vectored exception handler that
+  prints a backtrace found it in three runs.
+- Three pinned renders (`time_gate` clips, the metering click, the master-clip oversampler)
+  have a Windows value: their input goes through the C runtime's `sin`/`cos`.
 
 ## Third-party plugins in tests (Bram, 2026-11-07)
 
@@ -114,7 +128,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `platform::dylib` | `dlopen` with `RTLD_NOW\|RTLD_LOCAL`; the VST3 `ModuleEntry` raw handle | `LoadLibraryExW`; `InitDll` | `platform::dylib` `file_names`, every plugin-loading test |
 | `platform::fd` | `poll(…, 0)` on the GUI thread, `POLL*` mapping | nothing: fd support is not offered on Windows; a plugin asking for `posix_fd_support` gets no extension | the run loop's tests |
 | `platform::fs` | `chmod 755`, `is_file` + mode bit, `statvfs`, `renameat2(RENAME_EXCHANGE)`, `getpwuid_r`, `gnu_get_libc_version` | no mode bits (no-op); `PATHEXT` via `candidate_names`; `GetDiskFreeSpaceExW`; `ReplaceFileW` or a `MoveFileExW` pair (`place` falls back to remove + rename on `Unsupported`); none (`dirs::home_dir` serves); none (an unknown glibc never blocks) | `platform::fs` tests, `web_catalog` install tests |
-| `platform::process` | `/proc/<pid>` exists; `ExitStatusExt::signal`; `/proc/self/exe` | `OpenProcess` + `GetExitCodeProcess` (stub says "alive"); none; `current_exe` | `platform::process` tests, `tools::candidate_names` test |
+| `platform::process` | `/proc/<pid>` exists; `ExitStatusExt::signal`; `/proc/self/exe` | filled in: `OpenProcess` + `GetExitCodeProcess` for liveness, `GetProcessTimes` creation time for the session marker's start time; none; `current_exe` | `platform::process` tests, `tools::candidate_names` test |
 | `platform::{cpu,memory,pressure}` | sysfs core topology, `/proc/self/statm`, `/proc/pressure/cpu` | half the logical CPUs; no memory reading; no pressure reading (all `None`): `GetLogicalProcessorInformationEx`, `GetProcessMemoryInfo` only if wanted | `platform::cpu`, `memory`, `pressure` tests |
 | `platform::stdout` | the process's stdout and stderr moved onto pipes, local calendar time (`localtime_r`) | filled in: `SetStdHandle` plus the C runtime's fd for the pipes, `SystemTimeToTzSpecificLocalTime` for the local time; the cross-check compiles both | `platform::stdout` tests |
 | `platform/os` | `Os::CURRENT`, `target_folder`, `Display` | nothing; the per-OS tables key on it | `platform::os` tests |
@@ -162,19 +176,17 @@ first day:
 | `platform/os.rs` | `login_name` (`$USER`, else `$USERNAME`) | `GetUserNameW`, or leave `%USERNAME%` |
 | the sessions folder | `settings::sessions_dir()` = `state_dir()/sessions`, one `<pid>.json` per window | nothing to fill: `state_dir()` maps to local app data |
 | `platform/signals.rs` | `install_crash_recorder` (the crash record) | `AddVectoredExceptionHandler`: exception code and address for the header, `RtlCaptureStackBackTrace` for the stack words, `EnumProcessModules` for the maps text (`crash_record.rs` parses Linux maps lines) |
-| `platform/process.rs` | `is_alive_since(pid, start)`, `start_time`, `own_start_time` (session marker liveness) | `GetProcessTimes` creation time (the stub says "not alive", so a marker is never trusted) |
-| `platform/process.rs` | `is_alive` | `OpenProcess` + `GetExitCodeProcess` (`STILL_ACTIVE`) |
 | `platform/process.rs` | `kill`, `die_with_parent` (the sandbox's host child) | `TerminateProcess`; a Job object with `KILL_ON_JOB_CLOSE` instead of `PR_SET_PDEATHSIG` |
 | `platform/doorbell.rs` | `Doorbell` (futex wake and wait on a shared word) | an inherited auto-reset Event behind the same API (`WaitOnAddress` is in-process only); the stub polls |
 | `platform/shm.rs` | `SharedMemory` (memfd, populate, touch, `mlock`) | `CreateFileMappingW` + `MapViewOfFile` with `VirtualLock`; the fd becomes a duplicated handle |
 | `platform/channel.rs` | `Channel` (socketpair as the child's fd 0, `SCM_RIGHTS`) | inherited anonymous pipes with the handle numbers in the child's config; the memory handle is duplicated into the child |
+| `plugin_sandbox/mod.rs` | `AVAILABLE` (`false` off Linux: every plugin in-process, no Generic-tab checkbox, a crash turns no protection on) | `true` once the three rows above and `die_with_parent` are filled; then lift the sandbox tests' `target_os = "linux"` gates |
 | `platform/dylib.rs` | `open` (non-Linux arm) | `LoadLibraryExW` flags; lazy binding does not exist on Windows |
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |
 | `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` when exported, `ExitDll` never (no unload) |
 | `plugin_format.rs` | `formats` | LADSPA stays absent (decision 3); nothing to fill in |
 | `web_catalog/mod.rs` | `available_on` | `windows.json` in the catalogue repo (decision 5) |
 | `online_libraries/child/mod.rs` | `NOT_AVAILABLE` | a WebView2 child, the first feature unit after audio |
-| `audio/bus_routing_tests/time_gate_tests.rs` | `AUDIO_HASHES[1]` (the clips project), Windows arm | re-pin from `time_gate_audio_matches`' failure message: the pinned value predates the handover rule of 2026-12-15 |
 
 `platform/rt/stub.rs` and the non-Linux arms of `audio_backend`, `embedded_gui` and `fd_waker`
 carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event waker).

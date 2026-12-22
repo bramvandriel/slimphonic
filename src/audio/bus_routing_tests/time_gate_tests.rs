@@ -1069,10 +1069,9 @@ const EVENT_HASHES: [u64; 3] = [0x0e9b332413aaf5c0, 0xbc08b05543a3098d, 0x300ec0
 /// platform's C maths library, whose last bits differ between glibc and the MSVC runtime.
 #[cfg(not(windows))]
 const AUDIO_HASHES: [u64; 3] = [0x9b9a3c41f1a6b745, 0xa58bf844cfc17b3d, 0x6390f8e4f233d535];
-// WINDOWS: the clips entry predates the handover rule (2026-12-15); re-pin it from the test's
-// failure message.
+// Re-pinned on Windows 2026-12-22.
 #[cfg(windows)]
-const AUDIO_HASHES: [u64; 3] = [0x9b9a3c41f1a6b745, 0x2cd07bf7f247c34d, 0x6390f8e4f233d535];
+const AUDIO_HASHES: [u64; 3] = [0x9b9a3c41f1a6b745, 0x095f200502c3bc49, 0x6390f8e4f233d535];
 
 #[test]
 fn time_gate_event_logs_match() {

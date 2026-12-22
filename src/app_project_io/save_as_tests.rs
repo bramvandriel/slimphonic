@@ -918,10 +918,7 @@ fn orphaned_unsaved_folders_are_listed_in_recent_and_old_ones_pruned() {
         let empty_old = root.join("20260901-090000-333");
         std::fs::create_dir_all(&empty_old).unwrap();
         let age = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86_400);
-        std::fs::File::open(&empty_old)
-            .unwrap()
-            .set_modified(age)
-            .unwrap();
+        crate::platform::fs::set_modified(&empty_old, age).unwrap();
         let own = app.save.home.dir().to_path_buf();
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("song.json"), "{}").unwrap();
@@ -2069,9 +2066,7 @@ fn old_unsaved_song() -> (PathBuf, u64) {
             if entry.path().is_dir() {
                 age(&entry.path());
             }
-            std::fs::File::open(entry.path())
-                .and_then(|f| f.set_modified(old))
-                .unwrap();
+            crate::platform::fs::set_modified(&entry.path(), old).unwrap();
         }
     }
     let mut app = SlimphonicApp::for_test();

@@ -21,6 +21,8 @@ fn a_file_the_song_uses_is_not_deleted() {
     });
 }
 
+// The wastebasket is the Linux desktop's (`platform::trash`).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_wastebasket_that_cannot_be_written_leaves_the_file_and_the_history() {
     crate::settings::with_temp_config_home(|| {
@@ -69,6 +71,8 @@ fn a_file_only_a_drum_kit_pad_or_a_kept_version_names_is_not_deleted() {
     }
 }
 
+// The wastebasket is the Linux desktop's (`platform::trash`).
+#[cfg(target_os = "linux")]
 #[test]
 fn undo_after_the_wastebasket_was_emptied_drops_only_that_step() {
     crate::settings::with_temp_config_home(|| {

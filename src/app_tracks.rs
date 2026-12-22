@@ -183,10 +183,13 @@ pub(crate) fn one_core_of(
 }
 
 /// `source`'s "Crash protection (sandbox)" row: whether this instance `running` sandboxed.
-/// `None` for a bundled plugin (never sandboxed) and for LADSPA, which has no key to store
-/// the pref under.
+/// `None` for a bundled plugin (never sandboxed), for LADSPA, which has no key to store
+/// the pref under, and where the sandbox does not exist yet (`plugin_sandbox::AVAILABLE`).
 pub(crate) fn sandbox_row_of(source: &PluginSource, running: bool) -> Option<bool> {
     source.key()?;
+    if !crate::plugin_sandbox::AVAILABLE {
+        return None;
+    }
     (!crate::clap_host::is_bundled_plugin_path(source.path())).then_some(running)
 }
 

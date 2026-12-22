@@ -167,5 +167,10 @@ fn a_panic_message_reaches_the_log() {
     run_child(&rig);
     let log = std::fs::read_to_string(rig.0.join("nested").join(FILE_NAME)).unwrap();
     assert!(log.contains("the caught panic"), "{log}");
-    assert!(log.contains("src/app_log/tests.rs:"), "the location: {log}");
+    // Windows writes the location with backslashes.
+    let location = log.replace('\\', "/");
+    assert!(
+        location.contains("src/app_log/tests.rs:"),
+        "the location: {log}"
+    );
 }

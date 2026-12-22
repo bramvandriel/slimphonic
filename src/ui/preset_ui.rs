@@ -1063,6 +1063,8 @@ mod tests {
     /// The preset bar of a Drum Kit in a host child (the user's pref sends a third-party copy
     /// out of process): Init, Load, Save and the editor's undo reach the plugin's state
     /// through `NativeGui`, and a load the user picked leaves the project unsaved.
+    // The Crash protection sandbox runs on Linux only (`plugin_sandbox::AVAILABLE`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_sandboxed_drum_kit_s_preset_bar_inits_loads_saves_and_undoes_its_state() {
         crate::settings::with_temp_config_home(|| {

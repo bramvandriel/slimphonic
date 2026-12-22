@@ -19,29 +19,30 @@ mod link;
 mod proxy;
 pub(crate) mod wire;
 
-#[cfg(test)]
+// The host child runs on Linux only (`AVAILABLE`), so its tests do too.
+#[cfg(all(test, target_os = "linux"))]
 mod bench;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod crash_protection_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod engine_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod failure_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod frame_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod gui_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod instrument_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod midi_effect_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod param_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod proxy_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod sync_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
 use crate::audio::AudioBuffer;
@@ -58,7 +59,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wire::Wire;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use failure_tests::Rig;
 #[cfg(test)]
 pub(crate) use gui::SandboxedGui;
@@ -98,6 +99,12 @@ pub(crate) enum Hosting {
     Sandboxed,
 }
 
+/// Whether this system has the host child. Only Linux does: elsewhere the shared memory, the
+/// doorbell and the channel are stubs (`platform/shm.rs`, `doorbell.rs`, `channel.rs`), so every
+/// plugin runs in-process whatever the pref says, and the Generic tab offers no checkbox.
+// WINDOWS: true once those three seams and `process::die_with_parent` are filled.
+pub(crate) const AVAILABLE: bool = cfg!(target_os = "linux");
+
 /// How `hosting_for` reads the world: tests force what the user's pref and the bundled rule
 /// would never allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +119,9 @@ pub(crate) enum Policy {
 /// Where `source` runs: the user's pref decides, except for a bundled plugin, which is ours
 /// and always in-process. LADSPA has no `PluginKey` to hold a pref under and stays in-process.
 pub(crate) fn hosting_for(source: &PluginSource, prefs: &PluginPrefs, policy: Policy) -> Hosting {
+    if !AVAILABLE {
+        return Hosting::InProcess;
+    }
     let bundled =
         policy == Policy::Normal && crate::clap_host::is_bundled_plugin_path(source.path());
     let wanted = source.key().is_some_and(|key| prefs.sandboxed(&key));

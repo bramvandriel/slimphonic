@@ -2581,7 +2581,7 @@ impl SlimphonicApp {
     /// sample library's clips (sample tracks reference `sample_library` directly).
     fn in_memory_sample_files(&self) -> std::collections::HashSet<PathBuf> {
         self.own_sample_paths()
-            .filter_map(|p| p.canonicalize().ok())
+            .filter_map(|p| crate::platform::fs::canonicalize(&p).ok())
             .collect()
     }
 
@@ -2592,7 +2592,7 @@ impl SlimphonicApp {
         keep.extend(
             self.files_plugin_states_name(dir)
                 .into_iter()
-                .filter_map(|file| file.canonicalize().ok()),
+                .filter_map(|file| crate::platform::fs::canonicalize(&file).ok()),
         );
         keep
     }
@@ -2614,18 +2614,20 @@ impl SlimphonicApp {
     /// file, the cheap checks first (the session's own users, then the plugin states, then the
     /// kept versions). A file that cannot be told is kept.
     pub(crate) fn sample_file_may_go(&self, dir: &Path, path: &Path) -> bool {
-        let Ok(canonical) = path.canonicalize() else {
+        let Ok(canonical) = crate::platform::fs::canonicalize(path) else {
             return false;
         };
-        let in_samples = path.parent().and_then(|p| p.canonicalize().ok())
-            == project::samples_dir(dir).canonicalize().ok();
+        let in_samples = path
+            .parent()
+            .and_then(|p| crate::platform::fs::canonicalize(p).ok())
+            == crate::platform::fs::canonicalize(project::samples_dir(dir)).ok();
         if !in_samples || self.in_memory_sample_files().contains(&canonical) {
             return false;
         }
         let named_by_a_state = self
             .files_plugin_states_name(dir)
             .into_iter()
-            .any(|file| file.canonicalize().ok().as_ref() == Some(&canonical));
+            .any(|file| crate::platform::fs::canonicalize(&file).ok().as_ref() == Some(&canonical));
         !named_by_a_state
             && self
                 .without_versions(dir, vec![path.to_path_buf()])
@@ -2824,8 +2826,7 @@ impl SlimphonicApp {
             if !self.sample_file_may_go(&dir, path) {
                 return Err(used);
             }
-        } else if path
-            .canonicalize()
+        } else if crate::platform::fs::canonicalize(path)
             .is_ok_and(|file| self.files_in_use(&dir).contains(&file))
         {
             return Err(used);

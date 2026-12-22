@@ -13,5 +13,7 @@
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["-C", "target-cpu=x86-64-v2"]
 
+# Windows gives a program's main thread 1 MiB of stack where Linux gives 8 MiB; the GUI runs
+# there, so the app asks for Linux's size (a DLL, so every plugin, ignores the flag).
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-cpu=x86-64-v2"]
+rustflags = ["-C", "target-cpu=x86-64-v2", "-C", "link-arg=/STACK:8388608"]

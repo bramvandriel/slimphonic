@@ -429,7 +429,10 @@ fn the_recent_list_and_the_title_name_the_package() {
             .expect("save");
         let recent = crate::settings::load_recent_projects(None);
         assert_eq!(recent.len(), 1);
-        assert_eq!(recent[0].path, std::fs::canonicalize(&package).unwrap());
+        assert_eq!(
+            recent[0].path,
+            crate::platform::fs::canonicalize(&package).unwrap()
+        );
         assert_eq!(recent[0].name, "Night Drive");
         assert_eq!(app.project_name, "Night Drive");
         let sessions = crate::settings::sessions_dir().unwrap();
@@ -533,7 +536,10 @@ fn a_package_opens_into_a_working_folder_and_is_the_same_song() {
             assert_eq!(std::fs::read(&app.sample_library[0].path).unwrap(), take);
         }
         let recent = crate::settings::load_recent_projects(None);
-        assert_eq!(recent[0].path, std::fs::canonicalize(&package).unwrap());
+        assert_eq!(
+            recent[0].path,
+            crate::platform::fs::canonicalize(&package).unwrap()
+        );
         assert!(!app.differs_from_saved(), "the package holds what is open");
         assert_eq!(
             app.status.text(),
@@ -1482,7 +1488,10 @@ fn revert_in_a_package_keeps_the_package_home_and_marks_it_changed() {
         assert!(!app.differs_from_saved());
         assert!(serial_in(&package) >= 3, "the Save packed");
         let recent = crate::settings::load_recent_projects(None);
-        assert_eq!(recent[0].path, std::fs::canonicalize(&package).unwrap());
+        assert_eq!(
+            recent[0].path,
+            crate::platform::fs::canonicalize(&package).unwrap()
+        );
     });
 }
 
@@ -1510,7 +1519,10 @@ fn a_recently_saved_package_sorts_among_the_recent_songs() {
             .unwrap();
         let recent = crate::settings::load_recent_projects(None);
         assert_eq!(recent.len(), 2);
-        assert_eq!(recent[1].path, std::fs::canonicalize(&package).unwrap());
+        assert_eq!(
+            recent[1].path,
+            crate::platform::fs::canonicalize(&package).unwrap()
+        );
         assert!(
             recent[1].last_saved.is_some(),
             "listed by its time, not last as unknown"

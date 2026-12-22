@@ -1704,7 +1704,7 @@ mod dropdown_tests {
     fn every_text_field_goes_through_flat_field() {
         let mut offenders = Vec::new();
         for path in rust_files() {
-            let rel = path.display().to_string();
+            let rel = path.display().to_string().replace('\\', "/");
             if !rel.contains("/src/ui/") || OWN_LOOK.iter().any(|(f, _)| rel.ends_with(f)) {
                 continue;
             }
@@ -1748,7 +1748,7 @@ mod dropdown_tests {
     fn drag_value_is_built_only_by_the_shared_drag_field() {
         let mut offenders = Vec::new();
         for path in rust_files() {
-            let rel = path.display().to_string();
+            let rel = path.display().to_string().replace('\\', "/");
             if rel.ends_with("ui/widgets/drag_field.rs") {
                 continue;
             }

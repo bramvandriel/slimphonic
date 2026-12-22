@@ -67,8 +67,9 @@ fn sample_files(dir: &Path) -> usize {
     std::fs::read_dir(dir.join("samples")).map_or(0, |entries| entries.count())
 }
 
+/// The saved text with JSON's escaped backslashes undone, so a Windows path is found as written.
 fn json(dir: &Path) -> String {
-    crate::project::saved_text(dir)
+    crate::project::saved_text(dir).replace(r"\\", r"\")
 }
 
 #[test]
@@ -453,7 +454,7 @@ fn named_by(dir: &Path, piece: PieceName) -> String {
             text += &String::from_utf8_lossy(&std::fs::read(state.path()).unwrap());
         }
     }
-    text
+    text.replace(r"\\", r"\")
 }
 
 #[test]

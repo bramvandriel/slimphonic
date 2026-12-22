@@ -507,8 +507,20 @@ mod tests {
             }
         }
         // Recorded on the code before the halfband moved to `waveshaping`, at 7bdc931e.
-        assert_eq!(
-            hashes,
+        // Windows: the input's `sin` comes from the MSVC runtime, whose last bits differ from
+        // glibc's (pinned there 2026-12-22).
+        let pinned: [u64; 8] = if cfg!(windows) {
+            [
+                0x7fa2406eaebc6553,
+                0x7fa2406eaebc6553,
+                0x6481975248712f4c,
+                0xcddb9f1b4cc8a975,
+                0xe1bc89c9e5860b97,
+                0xb426e971874e2ccf,
+                0x46ba442bf9eb54e5,
+                0xef454c458771158b,
+            ]
+        } else {
             [
                 0x90d63dd6e6f4bf63,
                 0x90d63dd6e6f4bf63,
@@ -519,7 +531,8 @@ mod tests {
                 0x3fe19dcc15173626,
                 0xc0402475f18b4501,
             ]
-        );
+        };
+        assert_eq!(hashes, pinned);
     }
 
     #[test]
