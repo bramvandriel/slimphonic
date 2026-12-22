@@ -3963,8 +3963,8 @@ rows change, and "I want to test it before iterating further".
   it. The schedule key and the freeze hash include the flag. A copy and a cut's halves keep
   it; a stamp and every new clip play; Listen plays a silent clip alone. No path loses a
   silent take: every "used" decision works from the whole sample library.
-- **Layers are derived, never stored (M2a).** A track has layers when two clips overlap (by
-  more than `ROW_EPS`) or one is silent. `clip_mix::layer_rows` packs per sample
+- **Layers are derived, never stored (M2a).** A track has layers (`clip_mix::needs_layers`) when two clips overlap by
+  more than half the shorter one (`COMPING_OVERLAP`), three or more sound at one point or one is silent. `clip_mix::layer_rows` packs per sample
   (2026-12-19, Bram: "Rows per sample in name order, second row only while chops overlap"):
   samples in name order each take the first row holding no sample they overlap, so a clip's
   row never follows its start time; only a sample's own overlapping chops are packed by start

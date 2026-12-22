@@ -403,14 +403,14 @@ pub(crate) const ROW_EPS: f64 = 1e-4;
 const COMPING_OVERLAP: f64 = 0.5;
 
 /// Whether a track's placement boxes `(start, end, ..)` need the layer view: two overlap by more
-/// than `COMPING_OVERLAP` of the shorter, or three meet at one point (touching counts).
+/// than `COMPING_OVERLAP` of the shorter, or three sound at one point (touching does not count).
 pub(crate) fn needs_layers(clips: &[(f64, f64, u64, usize)]) -> bool {
     let comping = |a: &(f64, f64, u64, usize), b: &(f64, f64, u64, usize)| {
         let shorter = (a.1 - a.0).min(b.1 - b.0);
         a.1.min(b.1) - a.0.max(b.0) > COMPING_OVERLAP * shorter + ROW_EPS
     };
     let stacked = |at: f64| {
-        let here = |c: &&(f64, f64, u64, usize)| c.0 - ROW_EPS <= at && at <= c.1 + ROW_EPS;
+        let here = |c: &&(f64, f64, u64, usize)| c.0 - ROW_EPS < at && at < c.1 - ROW_EPS;
         clips.iter().filter(here).count()
     };
     clips
@@ -1172,13 +1172,14 @@ mod tests {
 
     #[test]
     fn layers_are_needed_only_for_comping_or_a_stack() {
-        let cases: [(&[(f64, f64)], bool); 7] = [
+        let cases: [(&[(f64, f64)], bool); 8] = [
             (&[(0.0, 10.0), (9.0, 19.0)], false),
             (&[(0.0, 10.0), (4.0, 14.0)], true),
             (&[(0.0, 10.0), (2.0, 4.0)], true),
             (&[(0.0, 10.0), (6.0, 16.0), (12.0, 22.0)], false),
             (&[(0.0, 10.0), (6.0, 16.0), (8.0, 22.0)], true),
-            (&[(0.0, 4.0), (4.0, 8.0), (4.0, 12.0)], true),
+            (&[(0.0, 4.0), (4.0, 8.0), (8.0, 12.0)], false),
+            (&[(0.0, 10.0), (10.0, 20.0), (8.0, 12.0)], false),
             (&[(0.0, 10.0)], false),
         ];
         for (spans, want) in cases {
