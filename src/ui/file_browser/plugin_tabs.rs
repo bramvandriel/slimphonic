@@ -21,8 +21,13 @@ impl SlimphonicApp {
         } else {
             &mut self.browser_selection.effect
         });
-        let mut order: Vec<NavItem<AnyPluginInfo>> = Vec::new();
+        let mut order: Vec<NavRow<NavItem<AnyPluginInfo>>> = Vec::new();
         let mut select: Option<AnyPluginInfo> = None;
+        let mut select_group: Option<egui::Id> = None;
+        let selected_group = match &selection {
+            Some(NavItem::Group(id)) => Some(*id),
+            _ => None,
+        };
         let mut activate: Option<AnyPluginInfo> = None;
         let selected_item = match &selection {
             Some(NavItem::Item(p)) => Some(p.clone()),
@@ -106,6 +111,9 @@ impl SlimphonicApp {
             active: self.browser_active,
             dragging: &mut self.dragging,
             order: &mut order,
+            depth: 0,
+            selected_group,
+            select_group: &mut select_group,
             select: &mut select,
             activate: &mut activate,
             env: Some(&mut env),
@@ -161,6 +169,9 @@ impl SlimphonicApp {
         if let Some(catalog_id) = row_actions.uninstall.take() {
             self.web_uninstall(&catalog_id);
         }
+        if let Some(group) = select_group {
+            selection = Some(NavItem::Group(group));
+        }
         for intent in web_intents {
             if let Some(id) = super::super::web_tab::apply_intent(ui.ctx(), self, intent) {
                 selection = Some(NavItem::Web(id));
@@ -170,11 +181,13 @@ impl SlimphonicApp {
             selection = Some(NavItem::Item(plugin));
         }
 
-        let (enter_pressed, _moved) =
-            handle_list_navigation(ui.ctx(), &order, &mut selection, keys);
+        let nav = handle_tree_navigation(ui.ctx(), &order, &mut selection, keys);
+        if let Some((NavItem::Group(group), open)) = nav.fold {
+            set_group_open(ui.ctx(), group, open);
+        }
         match selection.clone() {
-            Some(NavItem::Item(plugin)) if enter_pressed => activate = Some(plugin),
-            Some(NavItem::Web(id)) if enter_pressed => {
+            Some(NavItem::Item(plugin)) if nav.enter => activate = Some(plugin),
+            Some(NavItem::Web(id)) if nav.enter => {
                 super::super::web_tab::activate_entry(ui.ctx(), self, &id);
             }
             _ => {}

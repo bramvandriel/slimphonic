@@ -448,7 +448,11 @@ impl SlimphonicApp {
                     .automation_clip
                     .map(ClipsNavItem::Automation)
             });
-        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined, keys);
+        let rows: Vec<_> = (order.into_iter())
+            .map(|item| NavRow::new(item, 0, None))
+            .collect();
+        let enter_pressed = handle_tree_navigation(ui.ctx(), &rows, &mut combined, keys).enter;
+        // Gated by `keys` like the navigation above.
         let (left_pressed, right_pressed) = if keys.sideways {
             ui.ctx().input(|i| {
                 (

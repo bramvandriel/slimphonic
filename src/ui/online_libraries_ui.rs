@@ -662,7 +662,7 @@ impl crate::SlimphonicApp {
     pub(crate) fn draw_online_libraries_section(
         &mut self,
         ui: &mut egui::Ui,
-        order: &mut Vec<std::path::PathBuf>,
+        order: &mut Vec<super::file_browser::NavRow<std::path::PathBuf>>,
         scroll_to_selection: bool,
     ) {
         let searching =

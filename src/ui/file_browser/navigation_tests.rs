@@ -90,7 +90,7 @@ fn a_single_character_query_does_not_filter_yet() {
 #[test]
 fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
     let ctx = crate::fonts::context();
-    let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+    let order = leaves(["a", "b", "c"]);
     let mut selected = Some(PathBuf::from("a"));
     let mut raw = egui::RawInput::default();
     raw.events.push(egui::Event::Key {
@@ -110,7 +110,12 @@ fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
     let mut result = (false, false);
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
         let ctx = &ui.ctx().clone();
-        result = handle_list_navigation(ctx, &order, &mut selected, BrowserKeys::NONE);
+        result = enter_moved(handle_tree_navigation(
+            ctx,
+            &order,
+            &mut selected,
+            BrowserKeys::NONE,
+        ));
     });
     assert_eq!(result, (false, false), "an inactive Browser must report neither Enter nor a move, regardless of what was actually pressed");
     assert_eq!(
@@ -124,7 +129,7 @@ fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
 #[test]
 fn active_still_reports_enter_and_moves_the_selection() {
     let ctx = crate::fonts::context();
-    let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+    let order = leaves(["a", "b", "c"]);
     let mut selected = Some(PathBuf::from("a"));
     let mut raw = egui::RawInput::default();
     raw.events.push(egui::Event::Key {
@@ -144,16 +149,21 @@ fn active_still_reports_enter_and_moves_the_selection() {
     let mut result = (false, false);
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
         let ctx = &ui.ctx().clone();
-        result = handle_list_navigation(ctx, &order, &mut selected, BrowserKeys::ALL);
+        result = enter_moved(handle_tree_navigation(
+            ctx,
+            &order,
+            &mut selected,
+            BrowserKeys::ALL,
+        ));
     });
     assert_eq!(result, (true, true));
     assert_eq!(selected, Some(PathBuf::from("b")));
 }
 
-/// Enter and Down in one frame, through `handle_list_navigation` with `keys`.
+/// Enter and Down in one frame, through `handle_tree_navigation` with `keys`.
 fn enter_and_down(keys: BrowserKeys) -> ((bool, bool), Option<PathBuf>) {
     let ctx = crate::fonts::context();
-    let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+    let order = leaves(["a", "b", "c"]);
     let mut selected = Some(PathBuf::from("a"));
     let mut raw = egui::RawInput::default();
     for key in [egui::Key::Enter, egui::Key::ArrowDown] {
@@ -168,9 +178,79 @@ fn enter_and_down(keys: BrowserKeys) -> ((bool, bool), Option<PathBuf>) {
     let mut result = (false, false);
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
         let ctx = &ui.ctx().clone();
-        result = handle_list_navigation(ctx, &order, &mut selected, keys);
+        result = enter_moved(handle_tree_navigation(ctx, &order, &mut selected, keys));
     });
     (result, selected)
+}
+
+fn leaves<const N: usize>(names: [&str; N]) -> Vec<NavRow<PathBuf>> {
+    names
+        .iter()
+        .map(|n| NavRow::new(PathBuf::from(n), 0, None))
+        .collect()
+}
+
+fn enter_moved(out: NavOutcome<PathBuf>) -> (bool, bool) {
+    (out.enter, out.moved)
+}
+
+/// The tree of the next test: an open folder `d` with a file and a closed folder `e`, a file
+/// `f` beside them.
+fn tree_rows() -> Vec<NavRow<PathBuf>> {
+    let row = |name: &str, depth, open| NavRow::new(PathBuf::from(name), depth, open);
+    vec![
+        row("d", 0, Some(true)),
+        row("d/a", 1, None),
+        row("e", 1, Some(false)),
+        row("f", 0, None),
+    ]
+}
+
+/// One frame with `key` pressed over `tree_rows()`, the selection on `at`: where it ends up and
+/// the fold asked for.
+fn press_on_tree(key: egui::Key, at: &str) -> (Option<PathBuf>, Option<(PathBuf, bool)>) {
+    let ctx = crate::fonts::context();
+    let order = tree_rows();
+    let mut selected = Some(PathBuf::from(at));
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut fold = None;
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        let ctx = &ui.ctx().clone();
+        fold = handle_tree_navigation(ctx, &order, &mut selected, BrowserKeys::ALL).fold;
+    });
+    (selected, fold)
+}
+
+#[test]
+fn right_and_left_open_close_and_climb_a_tree_and_the_selection_stays_on_an_opened_folder() {
+    use egui::Key::{ArrowLeft as L, ArrowRight as R, Enter};
+    let at = |p: &str| Some(PathBuf::from(p));
+    let fold = |p: &str, open| Some((PathBuf::from(p), open));
+    // (key, selected row, row after, fold asked for)
+    let table = [
+        (R, "e", at("e"), fold("e", true)), // a closed folder opens, the cursor stays
+        (R, "d", at("d/a"), None),          // an open one steps to its first child
+        (R, "f", at("f"), None),            // a leaf has no Right
+        (L, "d", at("d"), fold("d", false)), // an open folder closes
+        (L, "d/a", at("d"), None),          // a child steps to its parent
+        (L, "e", at("d"), None),            // a closed folder too
+        (Enter, "e", at("e"), fold("e", true)), // Enter on a folder folds it
+        (Enter, "d", at("d"), fold("d", false)),
+    ];
+    for (key, from, to, expected_fold) in table {
+        assert_eq!(
+            press_on_tree(key, from),
+            (to, expected_fold),
+            "{key:?} on {from}"
+        );
+    }
 }
 
 #[test]
@@ -410,8 +490,9 @@ impl Drop for KeyTree {
     }
 }
 
-/// Enter and Right open `tree.folder` onto its file, Up and Down step between them, Left
-/// folds it from the file or from itself, and Enter on the file adds a track with it, as the
+/// Right and Enter open `tree.folder` with the cursor staying on it, Right again, Up and Down
+/// step between it and its file, Left steps out of the file and folds the folder, and Enter
+/// on the file adds a track with it, as the
 /// Samples tab's rows do wherever the tree lives. `open` reads whether the folder is open.
 fn walk_folder_by_keys(
     app: &mut SlimphonicApp,
@@ -439,27 +520,31 @@ fn walk_folder_by_keys(
 
     assert_eq!(
         press(app, egui::Key::ArrowRight),
-        file,
-        "Right opens onto the file"
+        folder,
+        "Right opens the folder and the cursor stays on it"
     );
     assert!(open(app));
+    assert_eq!(
+        press(app, egui::Key::ArrowRight),
+        file,
+        "Right again steps in"
+    );
     assert_eq!(press(app, egui::Key::ArrowUp), folder, "Up steps out");
     assert_eq!(press(app, egui::Key::ArrowDown), file, "Down steps in");
     assert_eq!(
         press(app, egui::Key::ArrowLeft),
         folder,
-        "Left on the file folds"
+        "Left on the file steps out"
     );
-    assert!(!open(app));
-    assert_eq!(press(app, egui::Key::Enter), file, "Enter opens too");
     assert!(open(app));
-    press(app, egui::Key::ArrowUp);
     assert_eq!(
         press(app, egui::Key::ArrowLeft),
         folder,
         "Left on the folder folds it"
     );
     assert!(!open(app));
+    assert_eq!(press(app, egui::Key::Enter), folder, "Enter opens it too");
+    assert!(open(app));
     press(app, egui::Key::ArrowRight);
     let tracks = app.tracks.len();
     assert_eq!(press(app, egui::Key::Enter), None, "the Enter is used up");

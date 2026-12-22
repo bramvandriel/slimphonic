@@ -642,9 +642,14 @@ fn an_unloadable_file_is_listed_greyed_under_hidden_in_both_tabs() {
             );
 
             click_text(&mut app, &ctx, "Broken.clap");
+            // (The "Hidden" header clicked above is selected; its rows are what must not be.)
             assert!(
-                app.browser_selection.instrument.is_none()
-                    && app.browser_selection.effect.is_none(),
+                [
+                    &app.browser_selection.instrument,
+                    &app.browser_selection.effect
+                ]
+                .iter()
+                .all(|s| matches!(s, None | Some(NavItem::Group(_)))),
                 "{tab:?}: not selectable"
             );
             drag_text(&mut app, &ctx, "Broken.clap");
@@ -2033,6 +2038,41 @@ mod plugin_tab {
     }
 
     #[test]
+    fn right_and_left_fold_a_plugin_tabs_header_and_the_cursor_stays_on_it() {
+        let ctx = crate::fonts::context();
+        let mut app = super::app();
+        app.left_tab = LeftTab::Instruments;
+        let press = |app: &mut SlimphonicApp, key| {
+            let pointer = egui::Event::PointerMoved(egui::pos2(40.0, 300.0));
+            let key = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            super::frame(app, &ctx, vec![pointer, key]);
+            // Past the fold animation.
+            (0..10).for_each(|_| drop(super::frame(app, &ctx, Vec::new())));
+            lists(&super::frame(app, &ctx, Vec::new()), "Test Synth")
+        };
+        // The first row is the "Native" header, open at first.
+        assert!(
+            press(&mut app, egui::Key::ArrowDown),
+            "the Native rows are listed"
+        );
+        let group = matches!(app.browser_selection.instrument, Some(NavItem::Group(_)));
+        assert!(group, "the first row is a header");
+        for (arrow, listed) in [(egui::Key::ArrowLeft, false), (egui::Key::ArrowRight, true)] {
+            assert_eq!(press(&mut app, arrow), listed, "{arrow:?}");
+            assert!(
+                matches!(app.browser_selection.instrument, Some(NavItem::Group(_))),
+                "the cursor stays on the header"
+            );
+        }
+    }
+
+    #[test]
     fn the_effects_tab_keeps_its_own_selection_and_moves_it_with_the_arrows() {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
@@ -2053,7 +2093,7 @@ mod plugin_tab {
                 "{} is an instrument",
                 p.name()
             ),
-            Some(NavItem::Web(_)) => {}
+            Some(NavItem::Web(_) | NavItem::Group(_)) => {}
             None => panic!("ArrowDown selects the first row"),
         }
         assert!(

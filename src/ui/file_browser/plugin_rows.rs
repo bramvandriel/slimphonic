@@ -199,7 +199,12 @@ pub(super) struct PluginListCtx<'a, 'e> {
     pub(super) active: bool,
     pub(super) dragging: &'a mut Option<DragPayload>,
     /// Every drawn row in visual sequence, for keyboard navigation.
-    pub(super) order: &'a mut Vec<NavItem<AnyPluginInfo>>,
+    pub(super) order: &'a mut Vec<NavRow<NavItem<AnyPluginInfo>>>,
+    /// How many headers deep the rows being drawn sit.
+    pub(super) depth: usize,
+    /// The selected header, and the one a click selected this frame.
+    pub(super) selected_group: Option<egui::Id>,
+    pub(super) select_group: &'a mut Option<egui::Id>,
     pub(super) select: &'a mut Option<AnyPluginInfo>,
     pub(super) activate: &'a mut Option<AnyPluginInfo>,
     /// The Browser's row environment; `None` for the Add menu's rows (`plugin_row_ui`).
@@ -233,7 +238,8 @@ pub(super) fn draw_plugin_rows(
     cx: &mut PluginListCtx<'_, '_>,
 ) {
     for plugin in plugins {
-        cx.order.push(NavItem::Item(plugin.clone()));
+        cx.order
+            .push(NavRow::new(NavItem::Item(plugin.clone()), cx.depth, None));
         let is_selected = cx.selected == Some(&plugin);
         let in_menu = cx.env.is_none();
         let env = cx.env.as_deref_mut();
@@ -262,11 +268,50 @@ pub(super) fn draw_plugin_groups(
     cx: &mut PluginListCtx<'_, '_>,
 ) {
     for (group, members) in groups {
-        egui::CollapsingHeader::new(group)
-            .id_salt(id_of(group))
-            .default_open(default_open)
-            .show(ui, |ui| draw_plugin_rows(ui, members, cx));
+        fold_header(ui, cx, id_of(group), group, default_open, |ui, cx| {
+            draw_plugin_rows(ui, members, cx)
+        });
     }
+}
+
+/// A collapsible header that is also a keyboard row: it joins `cx.order` as a folder (Right
+/// and Left fold it, `set_group_open` applies that), lights while selected and selects on a
+/// click. Its rows sit one level deeper.
+fn fold_header(
+    ui: &mut egui::Ui,
+    cx: &mut PluginListCtx<'_, '_>,
+    salt: impl std::hash::Hash + Copy,
+    title: &str,
+    default_open: bool,
+    body: impl FnOnce(&mut egui::Ui, &mut PluginListCtx<'_, '_>),
+) {
+    // The fold is ours (`CollapsingHeader::open`), kept under an id we can name: egui keeps
+    // its own under one derived inside the header's child `Ui`.
+    let id = ui.make_persistent_id(egui::Id::new(salt));
+    let open = ui
+        .data_mut(|d| d.get_persisted::<bool>(id))
+        .unwrap_or(default_open);
+    cx.order
+        .push(NavRow::new(NavItem::Group(id), cx.depth, Some(open)));
+    let (selected, active) = (cx.selected_group == Some(id), cx.active);
+    cx.depth += 1;
+    let header = selectable_row(ui, selected, active, |ui| {
+        egui::CollapsingHeader::new(title)
+            .id_salt(salt)
+            .open(Some(open))
+            .show(ui, |ui| body(ui, cx))
+            .header_response
+    });
+    cx.depth -= 1;
+    if header.clicked() {
+        set_group_open(ui.ctx(), id, !open);
+        *cx.select_group = Some(id);
+    }
+}
+
+/// Opens or closes the header `id` (a `NavItem::Group`), as its click does.
+pub(super) fn set_group_open(ctx: &egui::Context, id: egui::Id, open: bool) {
+    ctx.data_mut(|d| d.insert_persisted(id, open));
 }
 
 /// A set of groups a plugin can be filed under: instrument categories or effect groups.
@@ -357,17 +402,17 @@ pub(super) fn draw_hidden_section(
     if shown.is_empty() && failed.is_empty() {
         return;
     }
-    let rows = |ui: &mut egui::Ui| {
-        draw_plugin_rows(ui, shown, cx);
-        draw_unloadable_rows(ui, &failed);
-    };
     entry_point(
         ui,
+        cx,
         (id_salt, "hidden"),
         "Hidden",
         search_active(filter),
         false,
-        rows,
+        |ui, cx| {
+            draw_plugin_rows(ui, shown, cx);
+            draw_unloadable_rows(ui, &failed);
+        },
     );
 }
 
@@ -478,27 +523,26 @@ pub(super) struct WebRows<'a> {
 /// would hide matches), as the Samples tab does.
 fn entry_point(
     ui: &mut egui::Ui,
-    id: impl std::hash::Hash,
+    cx: &mut PluginListCtx<'_, '_>,
+    id: impl std::hash::Hash + Copy,
     title: &str,
     searching: bool,
     default_open: bool,
-    body: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui, &mut PluginListCtx<'_, '_>),
 ) {
     if searching {
         ui.label(egui::RichText::new(title).weak());
-        body(ui);
+        body(ui, cx);
     } else {
-        egui::CollapsingHeader::new(title)
-            .id_salt(id)
-            .default_open(default_open)
-            .show(ui, body);
+        fold_header(ui, cx, id, title, default_open, body);
     }
 }
 
 fn draw_web_rows(ui: &mut egui::Ui, rows: &[Row], cx: &mut PluginListCtx<'_, '_>) {
     let selected = cx.selected_web.map(str::to_string);
     for row in rows {
-        cx.order.push(NavItem::Web(row.id.clone()));
+        cx.order
+            .push(NavRow::new(NavItem::Web(row.id.clone()), cx.depth, None));
         draw_one(ui, row, &selected, cx.active, cx.web_intents, cx.dragging);
     }
 }
@@ -539,11 +583,12 @@ pub(super) fn draw_plugin_tree(
                 any = true;
                 entry_point(
                     ui,
+                    cx,
                     (tab_salt, "section", section.title),
                     section.title,
                     searching,
                     true,
-                    |ui| {
+                    |ui, cx| {
                         if searching || !section.grouped {
                             draw_plugin_rows(ui, shown, cx);
                             return;
@@ -562,11 +607,12 @@ pub(super) fn draw_plugin_tree(
                 any = true;
                 entry_point(
                     ui,
+                    cx,
                     (tab_salt, "from_web"),
                     "From web",
                     searching,
                     false,
-                    |ui| {
+                    |ui, cx| {
                         for (title, rows, open) in [
                             ("Editor's picks", web.picks, true),
                             ("All other", web.others, false),
@@ -576,11 +622,12 @@ pub(super) fn draw_plugin_tree(
                             }
                             entry_point(
                                 ui,
+                                cx,
                                 (tab_salt, "from_web", title),
                                 title,
                                 searching,
                                 open,
-                                |ui| draw_web_rows(ui, rows, cx),
+                                |ui, cx| draw_web_rows(ui, rows, cx),
                             );
                         }
                     },
@@ -604,7 +651,7 @@ fn category_header_id<'a>(tab_salt: &'a str, section: &'a str, group: &'a str) -
 
 /// Forgets the row `draw_plugin_type_menu` under `id` had reached, for a menu opening afresh.
 pub(in crate::ui) fn forget_type_menu_selection(ctx: &egui::Context, id: egui::Id) {
-    ctx.data_mut(|d| d.remove::<Option<AnyPluginInfo>>(id.with("selected")));
+    ctx.data_mut(|d| d.remove::<Option<NavItem<AnyPluginInfo>>>(id.with("selected")));
 }
 
 /// The effects pane's Add menu: `plugins` as the Effects tab's type tree (`effect_type_groups`:
@@ -624,20 +671,24 @@ pub(in crate::ui) fn draw_plugin_type_menu(
     let searching = search_active(filter);
     let selected_id = id.with("selected");
     let mut selected: Option<NavItem<AnyPluginInfo>> = ui
-        .data(|d| d.get_temp::<Option<AnyPluginInfo>>(selected_id))
-        .flatten()
-        .map(NavItem::Item);
+        .data(|d| d.get_temp::<Option<NavItem<AnyPluginInfo>>>(selected_id))
+        .flatten();
     let (mut order, mut select, mut activate) = (Vec::new(), None, None);
     let (mut dragging, mut web_intents) = (None, Vec::new());
-    let current = match &selected {
-        Some(NavItem::Item(p)) => Some(p.clone()),
-        _ => None,
+    let (current, current_group) = match &selected {
+        Some(NavItem::Item(p)) => (Some(p.clone()), None),
+        Some(NavItem::Group(id)) => (None, Some(*id)),
+        _ => (None, None),
     };
+    let mut select_group = None;
     let mut cx = PluginListCtx {
         selected: current.as_ref(),
         active: true,
         dragging: &mut dragging,
         order: &mut order,
+        depth: 0,
+        selected_group: current_group,
+        select_group: &mut select_group,
         select: &mut select,
         activate: &mut activate,
         env: None,
@@ -670,26 +721,27 @@ pub(in crate::ui) fn draw_plugin_type_menu(
                 );
             }
         });
+    if let Some(group) = select_group {
+        selected = Some(NavItem::Group(group));
+    }
+    // The search field holds the keyboard: Left and Right move its caret once it has text.
     let keys = BrowserKeys {
         arrows: true,
         enter: true,
-        sideways: false,
+        sideways: filter.is_empty(),
     };
-    let (enter, _) = handle_list_navigation(ui.ctx(), &order, &mut selected, keys);
-    ui.data_mut(|d| {
-        d.insert_temp(
-            selected_id,
-            match &selected {
-                Some(NavItem::Item(p)) => Some(p.clone()),
-                _ => None,
-            },
-        )
-    });
+    let nav = handle_tree_navigation(ui.ctx(), &order, &mut selected, keys);
+    if let Some((NavItem::Group(group), open)) = nav.fold {
+        set_group_open(ui.ctx(), group, open);
+    }
+    ui.data_mut(|d| d.insert_temp(selected_id, selected.clone()));
     let from_enter = || match selected {
-        Some(item) if order.contains(&item) => Some(item),
-        _ => searching.then(|| order.first().cloned()).flatten(),
+        Some(item) if order.iter().any(|r| r.key == item) => Some(item),
+        _ => searching
+            .then(|| order.first().map(|r| r.key.clone()))
+            .flatten(),
     };
-    activate.or_else(|| match enter.then(from_enter).flatten() {
+    activate.or_else(|| match nav.enter.then(from_enter).flatten() {
         Some(NavItem::Item(p)) => Some(p),
         _ => None,
     })

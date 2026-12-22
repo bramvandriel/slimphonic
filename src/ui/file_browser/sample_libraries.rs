@@ -175,37 +175,15 @@ impl SlimphonicApp {
         })
     }
 
-    /// Expands a folder in place and moves the selection onto its first
-    /// row (Enter/Right); already expanded just moves onto the first child.
-    /// Untouched if the folder is empty.
-    pub(super) fn expand_sample_dir(&mut self, dir: &Path) {
-        if self
-            .with_sample_tree(dir, |_, expanded| expanded.insert(dir.to_path_buf()))
-            .is_none()
-        {
-            return;
-        }
-        let (dirs, wavs) = self.sample_dir_cache.listing(dir);
-        if let Some(first) = dirs.into_iter().next().or_else(|| wavs.into_iter().next()) {
-            self.browser_selection.sample = Some(first);
-        }
-    }
-
-    /// Collapses (Left): an expanded selected folder collapses in place;
-    /// otherwise the enclosing folder collapses and the selection lands on
-    /// it. No-op on a root-level row.
-    pub(super) fn collapse_sample_dir(&mut self, path: &Path) {
-        let parent = self.with_sample_tree(path, |root, expanded| {
-            if expanded.remove(path) {
-                return None;
+    /// Opens or closes a folder in place (the keyboard's fold, `NavOutcome::fold`).
+    pub(super) fn set_sample_dir_open(&mut self, dir: &Path, open: bool) {
+        self.with_sample_tree(dir, |_, expanded| {
+            if open {
+                expanded.insert(dir.to_path_buf());
+            } else {
+                expanded.remove(dir);
             }
-            let parent = path.parent().filter(|parent| *parent != root)?;
-            expanded.remove(parent);
-            Some(parent.to_path_buf())
         });
-        if let Some(parent) = parent.flatten() {
-            self.browser_selection.sample = Some(parent);
-        }
     }
 
     /// A library's tree, or in search mode a flat ranked list of every
@@ -216,7 +194,7 @@ impl SlimphonicApp {
         &mut self,
         ui: &mut egui::Ui,
         library_index: usize,
-        order: &mut Vec<PathBuf>,
+        order: &mut Vec<NavRow<PathBuf>>,
         scroll_to_selection: bool,
     ) {
         let root = self.sample_libraries[library_index].root.clone();
@@ -233,7 +211,7 @@ impl SlimphonicApp {
         ui: &mut egui::Ui,
         root: &Path,
         expanded: &mut std::collections::HashSet<PathBuf>,
-        order: &mut Vec<PathBuf>,
+        order: &mut Vec<NavRow<PathBuf>>,
         scroll_to_selection: bool,
     ) {
         let root = root.to_path_buf();
@@ -260,10 +238,13 @@ impl SlimphonicApp {
         &mut self,
         ui: &mut egui::Ui,
         hits: &[SearchHit],
-        order: &mut Vec<PathBuf>,
+        order: &mut Vec<NavRow<PathBuf>>,
         scroll_to_selection: bool,
     ) {
-        order.extend(hits.iter().map(|hit| hit.path.clone()));
+        order.extend(
+            hits.iter()
+                .map(|hit| NavRow::new(hit.path.clone(), 0, None)),
+        );
         let Some(first) = hits.first() else { return };
         let top = ui.cursor().top();
         self.draw_sample_file_row(ui, &first.path, 0.0, &first.display, &first.display, false);
@@ -307,7 +288,7 @@ impl SlimphonicApp {
         dir: &Path,
         depth: usize,
         expanded: &mut std::collections::HashSet<PathBuf>,
-        order: &mut Vec<PathBuf>,
+        order: &mut Vec<NavRow<PathBuf>>,
         scroll_to_selection: bool,
     ) {
         const INDENT_PX: f32 = 14.0;
@@ -315,8 +296,8 @@ impl SlimphonicApp {
         let (dirs, wavs) = self.sample_dir_cache.listing(dir);
         let active = self.browser_active;
         for child in &dirs {
-            order.push(child.clone());
             let is_expanded = expanded.contains(child);
+            order.push(NavRow::new(child.clone(), depth, Some(is_expanded)));
             let is_selected = self.browser_selection.sample.as_deref() == Some(child.as_path());
             let name = child
                 .file_name()
@@ -428,7 +409,7 @@ impl SlimphonicApp {
                 texts::text("browser.sample_file.select"),
                 texts::fill("browser.sample_file.drag", &[("rename", &rename_hint())])
             );
-            order.push(wav.clone());
+            order.push(NavRow::new(wav.clone(), depth, None));
             self.draw_sample_file_row(ui, wav, indent, &name, &hover, scroll_to_selection);
         }
     }

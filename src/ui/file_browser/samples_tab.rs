@@ -56,7 +56,7 @@ impl SlimphonicApp {
                     return;
                 }
 
-                let mut order: Vec<PathBuf> = Vec::new();
+                let mut order: Vec<NavRow<PathBuf>> = Vec::new();
                 // The one scrollbar for every library. Not animated: a
                 // keyboard step should land instantly, not slide.
                 // `auto_shrink([false, true])`: see the sibling
@@ -165,43 +165,35 @@ impl SlimphonicApp {
 
                 // A file renamed during a search is listed once its index is rebuilt: scroll then.
                 let selected = self.browser_selection.sample.as_ref();
-                if scroll_to_selection && searching && selected.is_some_and(|s| !order.contains(s))
+                if scroll_to_selection
+                    && searching
+                    && selected.is_some_and(|s| order.iter().all(|r| r.key != *s))
                 {
                     self.browser_selection.scroll_to_selection = true;
                 }
 
                 // Up/Down walk the flattened order across every
-                // library, previewing each sample; Enter/Right expands
-                // a folder, Left collapses. Space deliberately does not
+                // library, previewing each sample; the folds open and close
+                // (`handle_tree_navigation`). Space deliberately does not
                 // preview: it's the transport's Play/Stop.
                 let had_selection = self.browser_selection.sample.clone();
-                let (enter_pressed, moved) = handle_list_navigation(
+                let nav = handle_tree_navigation(
                     ui.ctx(),
                     &order,
                     &mut self.browser_selection.sample,
                     keys,
                 );
-                if moved {
+                if nav.moved {
                     self.browser_selection.scroll_to_selection = true;
                 }
-                // Gated by `keys` like `handle_list_navigation`.
-                let (left_pressed, right_pressed) = if keys.sideways {
-                    ui.ctx().input(|i| {
-                        (
-                            i.key_pressed(egui::Key::ArrowLeft),
-                            i.key_pressed(egui::Key::ArrowRight),
-                        )
-                    })
-                } else {
-                    (false, false)
-                };
-                if let Some(path) = self.browser_selection.sample.clone() {
-                    if self.sample_dir_cache.is_folder_row(&path) {
-                        if enter_pressed || right_pressed {
-                            self.expand_sample_dir(&path);
-                        }
-                    } else if enter_pressed {
-                        let path = path.clone();
+                if let Some((dir, open)) = &nav.fold {
+                    self.set_sample_dir_open(dir, *open);
+                }
+                // A folder has nothing to preview or add.
+                let file = (self.browser_selection.sample.clone())
+                    .filter(|p| !self.sample_dir_cache.is_folder_row(p));
+                if let Some(path) = file {
+                    if nav.enter {
                         self.run_busy(move |app, _| {
                             app.add_instrument_track_with_sample(&path);
                         });
@@ -210,9 +202,6 @@ impl SlimphonicApp {
                         self.browser_selection.sample = None;
                     } else if self.browser_selection.sample != had_selection {
                         self.preview_sample(&path);
-                    }
-                    if left_pressed {
-                        self.collapse_sample_dir(&path);
                     }
                 }
                 // Keep the rows around the cursor decoded, and stop a

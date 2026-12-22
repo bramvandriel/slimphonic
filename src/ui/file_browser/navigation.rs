@@ -11,6 +11,8 @@ pub(crate) enum NavItem<T> {
     Item(T),
     /// A "From web" row: a catalogue entry, by id.
     Web(String),
+    /// A collapsible header, by its `CollapsingState` id: a keyboard row that folds.
+    Group(egui::Id),
 }
 
 /// The Instruments or Effects tab's selection: one plugin row or one "From web" row, never two.
@@ -88,40 +90,107 @@ impl BrowserKeys {
     }
 }
 
-/// Up/Down moves `*selected` through `order` (rebuilt every frame),
-/// clamped at the ends; no valid selection picks the first item.
-/// Returns `(enter_pressed, moved)`: Enter means "activate the
-/// selection" (same as double-click); `moved` can only be acted on next
-/// frame, see `BrowserSelection::scroll_to_selection`. A key `keys` leaves out
-/// is not read, so a stray Enter (confirming a rename elsewhere, a search in a
-/// text field) can never activate a stale Browser selection.
-pub(super) fn handle_list_navigation<T: PartialEq + Clone>(
-    ctx: &egui::Context,
-    order: &[T],
-    selected: &mut Option<T>,
-    keys: BrowserKeys,
-) -> (bool, bool) {
-    let (up, down, enter) = ctx.input(|i| {
-        (
-            keys.arrows && i.key_pressed(egui::Key::ArrowUp),
-            keys.arrows && i.key_pressed(egui::Key::ArrowDown),
-            keys.enter && i.key_pressed(egui::Key::Enter),
-        )
-    });
-    let mut moved = false;
-    if (up || down) && !order.is_empty() {
-        let current_index = selected
-            .as_ref()
-            .and_then(|s| order.iter().position(|item| item == s));
-        let next_index = match current_index {
-            Some(i) if down => (i + 1).min(order.len() - 1),
-            Some(i) => i.saturating_sub(1), // up (the only other case `current_index` can reach here)
-            None => 0,
-        };
-        *selected = Some(order[next_index].clone());
-        moved = true;
+/// One visible row of a navigable list or tree, registered in draw order: its key, how deep
+/// it sits, and for a folder whether it is open.
+#[derive(Clone, PartialEq)]
+pub(crate) struct NavRow<K> {
+    pub(crate) key: K,
+    depth: usize,
+    open: Option<bool>,
+}
+
+impl<K> NavRow<K> {
+    /// `open`: `None` for a leaf, a folder's state otherwise.
+    pub(crate) fn new(key: K, depth: usize, open: Option<bool>) -> Self {
+        Self { key, depth, open }
     }
-    (enter, moved)
+}
+
+impl<K: AsRef<Path>> AsRef<Path> for NavRow<K> {
+    fn as_ref(&self) -> &Path {
+        self.key.as_ref()
+    }
+}
+
+/// What one frame's keys asked of a list. The caller applies `fold` (open or close that
+/// folder, however it stores it) and acts on `enter` for the selected leaf.
+pub(super) struct NavOutcome<K> {
+    pub(super) enter: bool,
+    /// The selection moved: scroll it into view next frame
+    /// (`BrowserSelection::scroll_to_selection`).
+    pub(super) moved: bool,
+    pub(super) fold: Option<(K, bool)>,
+}
+
+/// Up/Down move `*selected` through `order` (rebuilt every frame), clamped at the ends; no
+/// valid selection picks the first row. Right opens a closed folder and the selection stays on
+/// it, on an open one it steps to the first child; Left closes an open folder, else steps to
+/// the parent; Enter on a folder folds it, on a leaf it is `enter`: "activate the selection"
+/// (as a double-click does). A key `keys` leaves out is not read, so a stray Enter (confirming
+/// a rename elsewhere, a search in a text field) can never activate a stale selection.
+pub(super) fn handle_tree_navigation<K: PartialEq + Clone>(
+    ctx: &egui::Context,
+    order: &[NavRow<K>],
+    selected: &mut Option<K>,
+    keys: BrowserKeys,
+) -> NavOutcome<K> {
+    let pressed = |key| ctx.input(|i| i.key_pressed(key));
+    let (up, down) = (
+        keys.arrows && pressed(egui::Key::ArrowUp),
+        keys.arrows && pressed(egui::Key::ArrowDown),
+    );
+    let (left, right) = (
+        keys.sideways && pressed(egui::Key::ArrowLeft),
+        keys.sideways && pressed(egui::Key::ArrowRight),
+    );
+    let mut out = NavOutcome {
+        enter: keys.enter && pressed(egui::Key::Enter),
+        moved: false,
+        fold: None,
+    };
+    let at = selected
+        .as_ref()
+        .and_then(|s| order.iter().position(|row| row.key == *s));
+    let mut goto = None;
+    if (up || down) && !order.is_empty() {
+        goto = Some(match at {
+            Some(i) if down => (i + 1).min(order.len() - 1),
+            Some(i) => i.saturating_sub(1), // up (the only other case `at` can reach here)
+            None => 0,
+        });
+    } else if let Some(i) = at {
+        let row = &order[i];
+        let parent = order[..i].iter().rposition(|r| r.depth < row.depth);
+        match row.open {
+            Some(open) => {
+                let first_child = order
+                    .get(i + 1)
+                    .filter(|n| n.depth > row.depth)
+                    .map(|_| i + 1);
+                let set_open = if out.enter {
+                    Some(!open)
+                } else if right && !open {
+                    Some(true)
+                } else {
+                    (left && open).then_some(false)
+                };
+                out.fold = set_open.map(|o| (row.key.clone(), o));
+                if right && open {
+                    goto = first_child;
+                } else if left && !open {
+                    goto = parent;
+                }
+                out.enter = false;
+            }
+            None if left => goto = parent,
+            None => {}
+        }
+    }
+    if let Some(g) = goto {
+        *selected = Some(order[g].key.clone());
+        out.moved = true;
+    }
+    out
 }
 
 /// The selected-row fill: a grey while the Browser is active, the panes' grey once the user

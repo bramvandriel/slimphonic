@@ -146,8 +146,18 @@ conversation, not ad hoc descriptions like "the left panel":
   underlined "open" in parentheses after the name opens the Online libraries window on it; the
   name is cut short first so "(open)" always shows. Like a library's heading, the row is no
   keyboard item (the arrows pass over it); the folders and files under it take the keys as a
-  library's do: Enter or Right opens a folder, Left folds it, Up and Down step through, Enter on
-  a file adds a track with it (`with_sample_tree` finds a folder's tree, library or service).
+  library's do (`with_sample_tree` finds a folder's tree, library or service).
+  **One tree navigator for every Browser list** (`handle_tree_navigation`, `NavRow`): while
+  drawing, each visible row registers its key, depth and, for a folder, whether it is open; one
+  call after the rows reads the keys. Up / Down step to the previous / next visible row;
+  **Right** opens a closed folder and the cursor stays on it, on an open folder it steps to the
+  first child; **Left** closes an open folder, else steps to the parent; **Enter** folds or
+  unfolds a folder and on a leaf acts as a double-click does (adds the sample or plugin). The
+  Samples tab's library folders, the Instruments and Effects tabs' headers (Native, Discovered,
+  From web, Hidden and the category groups: `fold_header`, a `NavItem::Group`, selectable, its
+  fold kept by us under its own id) and the effects pane's Add menu all use it; the Add menu
+  reads Left and Right only while its search box is empty (otherwise they move the caret).
+  The Clips tab feeds it flat rows and reads Left and Right itself for its `.mid` folder.
   A From web row whose plugin is installed (an update waiting) drags onto a track like
   Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
   plugins, grouped }` per section, `Grouping { labels, group_of }` for Instruments, `effect_type_groups` for Effects (MIDI,

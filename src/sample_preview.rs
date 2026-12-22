@@ -409,19 +409,25 @@ fn probe(path: &Path) -> Probe {
 /// `order` (the Samples tab's flattened row order, folders included;
 /// `is_file` tells them apart). `None` slots at the ends of the list or
 /// when nothing is selected.
-pub(crate) fn neighbour_window(
-    order: &[PathBuf],
+pub(crate) fn neighbour_window<T: AsRef<Path>>(
+    order: &[T],
     selected: Option<&Path>,
     is_file: impl Fn(&Path) -> bool,
 ) -> [Option<PathBuf>; WINDOW_SIZE] {
     let Some(selected) = selected else {
         return [None, None, None];
     };
-    let Some(index) = order.iter().position(|p| p == selected) else {
+    let Some(index) = order.iter().position(|p| p.as_ref() == selected) else {
         return [None, None, None];
     };
-    let above = order[..index].iter().rev().find(|p| is_file(p)).cloned();
-    let below = order[index + 1..].iter().find(|p| is_file(p)).cloned();
+    let above = (order[..index].iter().rev())
+        .map(|p| p.as_ref())
+        .find(|p| is_file(p))
+        .map(Path::to_path_buf);
+    let below = (order[index + 1..].iter())
+        .map(|p| p.as_ref())
+        .find(|p| is_file(p))
+        .map(Path::to_path_buf);
     let current = is_file(selected).then(|| selected.to_path_buf());
     [above, current, below]
 }
