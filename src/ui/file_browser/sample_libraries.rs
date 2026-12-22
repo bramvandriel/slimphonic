@@ -119,17 +119,6 @@ impl SampleDirCache {
         self.listings.clear();
         self.search.mark_all_stale();
     }
-
-    /// Whether `path` is a folder row the tree drew, answered from the
-    /// listings already cached (a root is a key, any other folder is in
-    /// its parent's `dirs`), so no `stat` per frame.
-    pub(crate) fn is_folder_row(&self, path: &Path) -> bool {
-        self.listings.peek(path).is_some()
-            || path
-                .parent()
-                .and_then(|parent| self.listings.peek(parent))
-                .is_some_and(|(dirs, _)| dirs.iter().any(|d| d == path))
-    }
 }
 
 fn heading_key(root: &Path) -> egui::Id {
@@ -196,10 +185,7 @@ impl SlimphonicApp {
     /// or service's heading folds through its `CollapsingState` (`register_heading`).
     pub(super) fn set_sample_dir_open(&mut self, ctx: &egui::Context, dir: &Path, open: bool) {
         if let Some(id) = ctx.data(|d| d.get_temp::<egui::Id>(heading_key(dir))) {
-            let mut state =
-                egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, open);
-            state.set_open(open);
-            state.store(ctx);
+            set_group_open(ctx, id, open);
             return;
         }
         self.with_sample_tree(dir, |_, expanded| {

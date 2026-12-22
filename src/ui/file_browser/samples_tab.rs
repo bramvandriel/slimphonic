@@ -81,13 +81,14 @@ impl SlimphonicApp {
                             let name = self.sample_libraries[i].name.clone();
                             let root = self.sample_libraries[i].root.clone();
                             let header_id = ui.make_persistent_id(("sample_library", i));
+                            let fold_id = header_fold_id(ui, ("sample_library", i));
                             let header = if self.renames.sample_library_rename.is(&root) {
                                 self.draw_sample_library_rename(ui, i);
                                 // The body stays as it was, open or not.
                                 let open = searching
                                     || egui::collapsing_header::CollapsingState::load(
                                         ui.ctx(),
-                                        header_id,
+                                        fold_id,
                                     )
                                     .is_none_or(|s| s.is_open());
                                 if open {
@@ -115,11 +116,6 @@ impl SlimphonicApp {
                                 );
                                 Some(header)
                             } else {
-                                // egui keeps the fold under the id its header derives in
-                                // its own child `Ui`; an empty child built alike names it.
-                                let fold_id = ui
-                                    .new_child(egui::UiBuilder::new())
-                                    .make_persistent_id(egui::Id::new(("sample_library", i)));
                                 let open = egui::collapsing_header::CollapsingState::load_with_default_open(
                                     ui.ctx(), fold_id, true,
                                 )
@@ -225,11 +221,11 @@ impl SlimphonicApp {
                 // streamed preview the cursor has left; cheap when
                 // nothing moved (see `PreviewDecoder::set_window`).
                 if let Some(sample_rate) = self.audio.as_ref().map(|a| a.sample_rate) {
-                    let rows: Vec<PathBuf> = order.iter().map(|r| r.key.clone()).collect();
                     let window = crate::sample_preview::neighbour_window(
-                        &rows,
+                        &order,
+                        |r| &r.key,
                         self.browser_selection.sample.as_deref(),
-                        |p| !self.sample_dir_cache.is_folder_row(p),
+                        |r| !r.is_folder(),
                     );
                     self.preview_decoder.set_window(window, sample_rate);
                 }

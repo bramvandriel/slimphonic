@@ -407,22 +407,24 @@ fn probe(path: &Path) -> Probe {
 
 /// The cursor's file plus the nearest file above and below it in
 /// `order` (the Samples tab's flattened row order, folders included;
-/// `is_file` tells them apart). `None` slots at the ends of the list or
-/// when nothing is selected.
-pub(crate) fn neighbour_window(
-    order: &[PathBuf],
+/// `key` names a row's path, `is_file` tells files from folders). `None`
+/// slots at the ends of the list or when nothing is selected.
+pub(crate) fn neighbour_window<T>(
+    order: &[T],
+    key: impl Fn(&T) -> &Path,
     selected: Option<&Path>,
-    is_file: impl Fn(&Path) -> bool,
+    is_file: impl Fn(&T) -> bool,
 ) -> [Option<PathBuf>; WINDOW_SIZE] {
     let Some(selected) = selected else {
         return [None, None, None];
     };
-    let Some(index) = order.iter().position(|p| p == selected) else {
+    let Some(index) = order.iter().position(|r| key(r) == selected) else {
         return [None, None, None];
     };
-    let above = order[..index].iter().rev().find(|p| is_file(p)).cloned();
-    let below = order[index + 1..].iter().find(|p| is_file(p)).cloned();
-    let current = is_file(selected).then(|| selected.to_path_buf());
+    let path = |r: &T| key(r).to_path_buf();
+    let above = order[..index].iter().rev().find(|r| is_file(r)).map(path);
+    let below = order[index + 1..].iter().find(|r| is_file(r)).map(path);
+    let current = is_file(&order[index]).then(|| path(&order[index]));
     [above, current, below]
 }
 
@@ -563,9 +565,16 @@ mod tests {
             p("/b/y.wav"),
             p("/b/z.wav"),
         ];
-        let is_file = |path: &Path| path.extension().is_some();
+        let window = |selected: Option<&str>| {
+            neighbour_window(
+                &order,
+                |p| p,
+                selected.map(Path::new),
+                |p| p.extension().is_some(),
+            )
+        };
         assert_eq!(
-            neighbour_window(&order, Some(Path::new("/b/y.wav")), is_file),
+            window(Some("/b/y.wav")),
             [
                 Some(p("/a/x.wav")),
                 Some(p("/b/y.wav")),
@@ -573,19 +582,19 @@ mod tests {
             ]
         );
         assert_eq!(
-            neighbour_window(&order, Some(Path::new("/a/x.wav")), is_file),
+            window(Some("/a/x.wav")),
             [None, Some(p("/a/x.wav")), Some(p("/b/y.wav"))]
         );
         assert_eq!(
-            neighbour_window(&order, Some(Path::new("/b/z.wav")), is_file),
+            window(Some("/b/z.wav")),
             [Some(p("/b/y.wav")), Some(p("/b/z.wav")), None]
         );
         // A folder under the cursor still prefetches its neighbours.
         assert_eq!(
-            neighbour_window(&order, Some(Path::new("/b")), is_file),
+            window(Some("/b")),
             [Some(p("/a/x.wav")), None, Some(p("/b/y.wav"))]
         );
-        assert_eq!(neighbour_window(&order, None, is_file), [None, None, None]);
+        assert_eq!(window(None), [None, None, None]);
     }
 
     fn silent_wav(name: &str, frames: usize) -> PathBuf {

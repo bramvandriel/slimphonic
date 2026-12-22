@@ -658,7 +658,7 @@ impl crate::SlimphonicApp {
     /// closes it on the service's downloads, and the underlined "open" after the name
     /// (`service_row_header`) opens the window on that service. The files are ordinary
     /// sample rows (`draw_sample_folder_body`), listed nowhere else. Like a library's
-    /// heading, the row is no keyboard item; the rows under it are.
+    /// heading, the row is a keyboard item (`register_heading`).
     pub(crate) fn draw_online_libraries_section(
         &mut self,
         ui: &mut egui::Ui,

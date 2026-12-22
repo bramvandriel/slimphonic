@@ -26,7 +26,6 @@ fn the_polled_cache_stats_only_what_was_used() {
         vec![used.clone()],
         "the unused one is dropped unseen"
     );
-    assert!(cache.peek(&idle).is_none() && cache.peek(&used).is_none());
     assert_eq!(cache.get_or_load(&used, || read_text(&used)), "longer");
 }
 

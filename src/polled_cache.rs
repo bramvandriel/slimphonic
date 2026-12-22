@@ -100,11 +100,6 @@ impl<V> PolledCache<V> {
         &entry.value
     }
 
-    /// The cached value, without marking it used or reading anything.
-    pub(crate) fn peek(&self, key: &Path) -> Option<&V> {
-        self.entries.get(key).map(|e| &e.value)
-    }
-
     /// Every `SWEEP_INTERVAL_SECS`: forgets the entries not read since the previous sweep and
     /// those whose watched paths changed (or vanished); the next read loads them again.
     /// Returns the keys of the changed ones, so a caller can bump its own version. Call once

@@ -191,6 +191,15 @@ pub(super) fn handle_tree_navigation<K: PartialEq + Clone>(
     out
 }
 
+/// The id under which a `CollapsingHeader` with `salt` keeps its fold. It lives in the header's
+/// own `ui.vertical` child, so the id is derived the way that child derives it; an actual
+/// `new_child` would shift later auto ids and register a widget every frame.
+pub(super) fn header_fold_id(ui: &egui::Ui, salt: impl std::hash::Hash) -> egui::Id {
+    ui.id()
+        .with(egui::Id::new("child"))
+        .with(egui::Id::new(salt))
+}
+
 /// The selected-row fill: a grey while the Browser is active, the panes' grey once the user
 /// clicked elsewhere. The selection itself stays.
 pub(crate) fn selected_row_fill(active: bool) -> egui::Color32 {

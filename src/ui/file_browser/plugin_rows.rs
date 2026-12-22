@@ -285,11 +285,7 @@ fn fold_header(
     default_open: bool,
     body: impl FnOnce(&mut egui::Ui, &mut PluginListCtx<'_, '_>),
 ) {
-    // egui keeps the fold under the id its header derives inside its own `ui.vertical` child:
-    // an empty child built the same way names it.
-    let id = ui
-        .new_child(egui::UiBuilder::new())
-        .make_persistent_id(egui::Id::new(salt));
+    let id = header_fold_id(ui, salt);
     let open = egui::collapsing_header::CollapsingState::load_with_default_open(
         ui.ctx(),
         id,

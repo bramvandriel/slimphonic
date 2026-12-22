@@ -50,10 +50,6 @@ fn an_unchanged_query_does_no_work_on_later_frames() {
             assert!(lists(&frame(&mut app, &ctx, Vec::new()), "kick_drum"));
         }
         assert_eq!(app.sample_dir_cache.search.ranks, ranks);
-        assert!(
-            !app.sample_dir_cache.is_folder_row(rig.0.path()),
-            "a search lists no folder through the tree cache"
-        );
     });
 }
 
@@ -131,8 +127,6 @@ fn the_folder_sweep_runs_every_4_seconds_only_while_idle_and_only_for_tree_folde
     );
     cache.refresh(112.3, true);
     cache.refresh(116.4, true);
-    assert!(!cache.is_folder_row(&tree), "not drawn since: forgotten");
-    assert!(!cache.is_folder_row(&hidden), "a search never lists it");
 }
 
 #[test]
