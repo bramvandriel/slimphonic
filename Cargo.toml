@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
-eframe = { version = "0.34", default-features = false, features = ["glow", "wayland", "x11"] }
+eframe = { version = "0.34", default-features = false, features = ["glow", "x11"] }
 egui = { version = "0.34", default-features = false }
 cpal = "0.18"
 audio_decode = { path = "crates/audio_decode" }
@@ -105,7 +105,7 @@ libpulse-simple-binding = "2.29"
 # The same winit eframe already builds, not a new one: its X error hook
 # (`embedded_gui::keep_foreign_x_errors_from_winit`), and the live
 # native-GUI tests' X11 `with_any_thread`.
-winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06", "wayland-dlopen", "wayland-csd-adwaita"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 
 # Windows only: the OS calls behind src/platform/ (plain FFI declarations, the same crate
 # and version cpal and winit already build).

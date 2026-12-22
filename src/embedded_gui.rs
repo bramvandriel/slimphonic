@@ -17,7 +17,7 @@
 //! The wrapper's title can't identify it: winit's X11 `Window::title()`
 //! returns an empty string, so `ViewportInfo::title` is always `""` there.
 //!
-//! If docking fails (no X11 wrapper, e.g. a Wayland session), the
+//! If docking fails (no X11 wrapper), the
 //! companion stays a floating override-redirect window tracking the
 //! wrapper's rect, always shown while the wrapper is, and the failure is
 //! logged.

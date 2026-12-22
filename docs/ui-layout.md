@@ -3,6 +3,10 @@
 Moved from `src/ui/CLAUDE.md` so it does not load with every GUI file. Read the region or panel
 you are changing before you change it. The region names themselves are in the root `CLAUDE.md`.
 
+**Windowing backend:** the app is always an X11 client (eframe and winit are built without
+Wayland). On a Wayland desktop it runs under XWayland; fractional scaling under some compositors
+may render it slightly soft (a compositor setting, not ours).
+
 ## UI layout
 
 Five-region `eframe` layout. These are the agreed names for each
