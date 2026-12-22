@@ -528,7 +528,7 @@ const CLAP_DOWNCAST_FILES: &[(&str, &str)] = &[
         "dropped under the sandbox: the mini curve",
     ),
     (
-        "ui/tracks/track_menus.rs",
+        "ui/effects_ui/instrument_window.rs",
         "dropped under the sandbox: voice info",
     ),
     (

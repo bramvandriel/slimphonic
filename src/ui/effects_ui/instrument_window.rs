@@ -333,6 +333,12 @@ fn draw_instrument_window(
         .unwrap_or_default()
         .with_latency(track.track.instrument_latency(), sample_rate)
         .with_host_calls(track.track.instrument_readouts().host_calls.rates())
+        .with_voices(
+            track
+                .track
+                .with_clap_main_thread(|main| main.voice_info())
+                .flatten(),
+        )
         .with_one_core(slot.handle().and_then(|h| {
             crate::app_tracks::one_core_of(&h.source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
         }))

@@ -1,7 +1,7 @@
-//! The track header's context menu and its colour, freeze, bake and group entries, plus the voice readout.
+//! The track header's context menu and its colour, freeze, bake and group entries.
 
 use super::*;
-use crate::ui::widgets::MenuUntilClosedExt;
+use crate::ui::widgets::{self, MenuUntilClosedExt};
 
 /// What the "Change color" swatch grid picked.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -86,56 +86,61 @@ pub(crate) fn change_color_menu(ui: &mut egui::Ui, menu: ColorMenu) -> Option<Co
     pick
 }
 
-/// The polyphony line an Instrument track's name-button menu opens with,
-/// `(label, tooltip)`, for a plugin's `clap.voice-info`. That extension reports the
-/// patch's voice count (how many it can use; 1 = mono) and the allocated
-/// capacity, never how many voices are sounding now, so the readout is a
-/// static "voices N/M", or "N voices" when the two agree. A count outside
-/// the spec's `1..=capacity` shows the capacity alone.
-pub(super) fn voice_info_readout(info: &clap_abi::ClapVoiceInfo) -> Option<(String, String)> {
-    let (count, capacity) = (info.voice_count, info.voice_capacity);
-    let plural = |n: u32| if n == 1 { "voice" } else { "voices" };
-    if (1..=capacity).contains(&count) {
-        let label = if count == capacity {
-            format!("{count} {}", plural(count))
-        } else {
-            format!("voices {count}/{capacity}")
-        };
-        let tooltip = texts::fill(
-            "track_menu.polyphony",
-            &[
-                ("count", &count),
-                ("capacity", &capacity),
-                ("voices", &plural(capacity)),
-            ],
-        );
-        Some((label, tooltip))
-    } else if capacity > 0 {
-        Some((
-            format!("{capacity} {}", plural(capacity)),
-            texts::fill(
-                "track_menu.polyphony_capacity",
-                &[("capacity", &capacity), ("voices", &plural(capacity))],
-            ),
-        ))
-    } else {
-        None
-    }
+/// The "+ Add" menu's entries: label, the track made, hover key (empty for none).
+pub(super) fn add_track_kinds() -> [(&'static str, PickedInstrument, &'static str); 7] {
+    [
+        ("+ Instrument track", PickedInstrument::EmptyInstrument, ""),
+        ("+ Samples track", PickedInstrument::Sample, ""),
+        ("+ Recording track", PickedInstrument::Recording, ""),
+        ("+ Automation track", PickedInstrument::Automation, ""),
+        ("+ Bus", PickedInstrument::Bus, ""),
+        ("+ Group", PickedInstrument::Group, "tracks.add_group"),
+        (
+            "+ Reference track",
+            PickedInstrument::Reference,
+            "tracks.add_reference",
+        ),
+    ]
 }
 
-/// The voices line an Instrument track's name-button menu opens with:
-/// its plugin's `clap.voice-info`, `None` for a plugin without it (or any
-/// other kind of track). Asks the plugin's main-thread half, never the
-/// audio lock.
-pub(super) fn track_voices_line(track: &Track) -> Option<(String, String)> {
-    if track.kind != crate::TrackKind::Instrument {
-        return None;
+/// `add_track_kinds` as entries, `marked` the key row (Enter picks it); the kind picked.
+pub(super) fn add_track_entries(
+    ui: &mut egui::Ui,
+    marked: Option<usize>,
+    enter: bool,
+) -> Option<PickedInstrument> {
+    let mut picked = None;
+    for (i, (label, kind, hover)) in add_track_kinds().into_iter().enumerate() {
+        let is_marked = marked == Some(i);
+        // not a pill: menu entry
+        let mut item = ui.add(egui::Button::new(label).selected(is_marked));
+        if !hover.is_empty() {
+            item = item.on_hover_text(texts::text(hover));
+        }
+        if item.clicked() || (enter && is_marked) {
+            picked = Some(kind);
+        }
     }
-    track
-        .track
-        .with_clap_main_thread(|main| main.voice_info())
-        .flatten()
-        .and_then(|info| voice_info_readout(&info))
+    picked
+}
+
+/// "Add Track below": the "+ Add" menu as a pop-out; not on a Reference track (own strip).
+pub(super) fn add_track_below_entry(
+    ui: &mut egui::Ui,
+    track: &Track,
+    slot: &mut Option<(u64, PickedInstrument)>,
+) {
+    if track.kind.is_outside_mix() {
+        return;
+    }
+    ui.separator();
+    let picked = widgets::submenu(ui, "Add Track below", |ui| {
+        add_track_entries(ui, None, false)
+    });
+    if let Some(kind) = picked.inner.flatten() {
+        *slot = Some((track.id, kind));
+        ui.close();
+    }
 }
 
 /// The dimmed line a track menu opens with when it acts on several
@@ -150,15 +155,16 @@ pub(super) fn selection_line(target_count: usize) -> Option<(String, String)> {
 }
 
 /// The shared right-click menu on a track's name button: dimmed info lines
-/// (`info_lines`, asked only while the menu is open: `selection_line`, a
-/// voices line) and a separator, then "Change color", Rename and Delete,
-/// plus whatever `extra` adds (drawing its own leading separator).
+/// (`info_lines`, asked only while the menu is open: `selection_line`) and a
+/// separator, then "Change color", what `after_color` adds (Change Instrument), Rename and
+/// Delete, plus whatever `extra` adds (drawing its own leading separator).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_track_context_menu(
     response: &egui::Response,
     info_lines: impl FnOnce() -> Vec<(String, String)>,
     color: ColorMenu,
     on_color: impl FnOnce(ColorPick),
+    after_color: impl FnOnce(&mut egui::Ui),
     on_rename: impl FnOnce(),
     on_remove: impl FnOnce(),
     grouping: crate::app_grouping::GroupMenu,
@@ -179,6 +185,7 @@ pub(super) fn draw_track_context_menu(
         if let Some(pick) = change_color_menu(ui, color) {
             on_color(pick);
         }
+        after_color(ui);
         ui.separator();
         // not a pill: menu entry
         if ui.button("Rename").clicked() {
@@ -220,8 +227,7 @@ pub(super) fn freeze_menu_for(track: &crate::Track) -> Option<FreezeMenu> {
     })
 }
 
-/// Freeze and Freeze with effects, or Unfreeze on a frozen track; then the
-/// bake entries.
+/// The Freeze pop-out, or Unfreeze (Refreeze) plain on a frozen track; then the Bake pop-out.
 fn freeze_menu_entries(ui: &mut egui::Ui, menu: Option<FreezeMenu>) -> Option<FreezeAction> {
     let menu = menu?;
     ui.separator();
@@ -230,57 +236,62 @@ fn freeze_menu_entries(ui: &mut egui::Ui, menu: Option<FreezeMenu>) -> Option<Fr
     freeze.or(bake)
 }
 
-fn freeze_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
-    if menu.frozen {
-        if menu.stale
-            && ui
-                // not a pill: menu entry
-                .button("Refreeze")
-                .on_hover_text(texts::text("track_menu.refreeze"))
-                .clicked()
-        {
-            return Some(FreezeAction::Refreeze);
-        }
-        return ui
-            // not a pill: menu entry
-            .button("Unfreeze")
-            .on_hover_text(texts::text("track_menu.unfreeze"))
-            .clicked()
-            .then_some(FreezeAction::Unfreeze);
-    }
-    if ui
+/// Menu entries `(label, hover key, action)`; the action of the one clicked.
+fn action_entries(
+    ui: &mut egui::Ui,
+    entries: &[(&str, &str, FreezeAction)],
+) -> Option<FreezeAction> {
+    let mut picked = None;
+    for (label, hover, action) in entries {
         // not a pill: menu entry
-        .button("Freeze")
-        .on_hover_text(texts::text("track_menu.freeze"))
-        .clicked()
-    {
-        return Some(FreezeAction::Freeze);
+        if ui
+            .button(*label)
+            .on_hover_text(texts::text(hover))
+            .clicked()
+        {
+            picked = Some(*action);
+        }
     }
-    // not a pill: menu entry
-    ui.button("Freeze with effects")
-        .on_hover_text(texts::text("track_menu.freeze_with_effects"))
-        .clicked()
-        .then_some(FreezeAction::FreezeWithEffects)
+    picked
 }
 
-/// Bake audio (Instrument tracks only: the effects stay) and Bake audio +
-/// effects (the chain is removed).
-fn bake_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
-    ui.separator();
-    if menu.instrument
-        && ui
-            // not a pill: menu entry
-            .button("Bake audio")
-            .on_hover_text(texts::text("track_menu.bake_instrument"))
-            .clicked()
-    {
-        return Some(FreezeAction::Bake);
+fn freeze_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
+    use FreezeAction::*;
+    if menu.frozen {
+        let entries = [
+            ("Refreeze", "track_menu.refreeze", Refreeze),
+            ("Unfreeze", "track_menu.unfreeze", Unfreeze),
+        ];
+        return action_entries(ui, &entries[usize::from(!menu.stale)..]);
     }
-    // not a pill: menu entry
-    ui.button("Bake audio + effects")
-        .on_hover_text(texts::text("track_menu.bake_with_effects"))
-        .clicked()
-        .then_some(FreezeAction::BakeWithEffects)
+    let entries = [
+        ("Audio only", "track_menu.freeze", Freeze),
+        (
+            "Audio and effects",
+            "track_menu.freeze_with_effects",
+            FreezeWithEffects,
+        ),
+    ];
+    widgets::submenu(ui, "Freeze", |ui| action_entries(ui, &entries))
+        .inner
+        .flatten()
+}
+
+/// Bake's "Audio only" (the effects stay) is for Instrument tracks.
+fn bake_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
+    use FreezeAction::*;
+    let entries = [
+        ("Audio only", "track_menu.bake_instrument", Bake),
+        (
+            "Audio and effects",
+            "track_menu.bake_with_effects",
+            BakeWithEffects,
+        ),
+    ];
+    let shown = &entries[usize::from(!menu.instrument)..];
+    widgets::submenu(ui, "Bake", |ui| action_entries(ui, shown))
+        .inner
+        .flatten()
 }
 
 /// A track menu's Group / Ungroup entries (plan 1.6, 1.7): Group when

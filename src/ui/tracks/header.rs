@@ -882,6 +882,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 || selection_line(target_count).into_iter().collect(),
                 track_color_menu(track),
                 |pick| row.actions.set_track_color = Some((i, pick)),
+                |_| {},
                 || {
                     row.track_rename.start(track.id, track.name.clone());
                     *row.track_rename_group = targets;
@@ -891,8 +892,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 |action| row.actions.group_action = Some((action, group_targets)),
                 None,
                 |_| {},
-                // No extra options for Automation yet.
-                |_ui| {},
+                |ui| add_track_below_entry(ui, track, &mut row.actions.add_track_below),
             );
         }
         name_response.on_hover_ui(|ui| {
@@ -1032,6 +1032,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             || selection_line(target_count).into_iter().collect(),
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
+            |_| {},
             || {
                 row.track_rename.start(track.id, track.name.clone());
                 *row.track_rename_group = targets;
@@ -1041,7 +1042,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             |action| row.actions.group_action = Some((action, group_targets)),
             freeze_menu_for(track),
             |action| row.actions.freeze_action = Some((freeze_targets, action)),
-            |_ui| {},
+            |ui| add_track_below_entry(ui, track, &mut row.actions.add_track_below),
         );
         name_response.on_hover_text(match &track.audio_input {
             Some(binding) => {
@@ -1140,14 +1141,18 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let freeze_targets = targets.clone();
         draw_track_context_menu(
             &name_response,
-            || {
-                selection_line(target_count)
-                    .into_iter()
-                    .chain(track_voices_line(track))
-                    .collect()
-            },
+            || selection_line(target_count).into_iter().collect(),
             track_color_menu(track),
             |pick| row.actions.set_track_color = Some((i, pick)),
+            |ui| {
+                if track.kind == crate::TrackKind::Instrument {
+                    crate::ui::widgets::submenu(ui, "Change Instrument", |ui| {
+                        instrument_picker_ui(ui, row.instrument_plugins, |slot| {
+                            row.actions.change_instrument_action = Some((i, slot))
+                        });
+                    });
+                }
+            },
             || {
                 row.track_rename.start(track.id, track.name.clone());
                 *row.track_rename_group = targets;
@@ -1158,31 +1163,20 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             freeze_menu_for(track),
             |action| row.actions.freeze_action = Some((freeze_targets, action)),
             |ui| {
-                match track.kind {
-                    crate::TrackKind::Instrument => {
-                        ui.separator();
-                        crate::ui::widgets::submenu(ui, "Change Instrument", |ui| {
-                            instrument_picker_ui(ui, row.instrument_plugins, |slot| {
-                                row.actions.change_instrument_action = Some((i, slot))
-                            });
-                        });
-                    }
-                    kind if kind.is_bus_like() => {
-                        ui.separator();
-                        if ui
-                            // not a pill: menu entry
-                            .button("Clear incoming connections")
-                            .on_hover_text(texts::text("track_menu.clear_incoming"))
-                            .clicked()
-                        {
-                            row.actions.clear_incoming_connections_for = Some(track.id);
-                            ui.close();
-                        }
-                    }
-                    _ => {}
-                }
-                if let Some(hover) = crate::app_grouping::add_automation_hover(track.kind) {
+                if track.kind.is_bus_like() {
                     ui.separator();
+                    if ui
+                        // not a pill: menu entry
+                        .button("Clear incoming connections")
+                        .on_hover_text(texts::text("track_menu.clear_incoming"))
+                        .clicked()
+                    {
+                        row.actions.clear_incoming_connections_for = Some(track.id);
+                        ui.close();
+                    }
+                }
+                add_track_below_entry(ui, track, &mut row.actions.add_track_below);
+                if let Some(hover) = crate::app_grouping::add_automation_hover(track.kind) {
                     // not a pill: menu entry
                     if ui.button("Add Automation").on_hover_text(hover).clicked() {
                         row.actions.add_automation_for = Some(track.id);

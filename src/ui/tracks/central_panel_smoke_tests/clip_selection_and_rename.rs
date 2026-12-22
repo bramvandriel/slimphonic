@@ -542,7 +542,7 @@ fn the_freeze_entries_are_offered_on_the_kinds_that_can_be_frozen() {
         assert!(has("Delete"), "{kind:?}: the menu is open: {texts:?}");
         let freezable = crate::app_freeze::can_freeze(kind);
         assert_eq!(has("Freeze"), freezable, "{kind:?}");
-        assert_eq!(has("Freeze with effects"), freezable, "{kind:?}");
+        assert_eq!(has("Bake"), freezable, "{kind:?}");
         assert!(!has("Unfreeze"), "{kind:?}");
         // Closed again for the next row.
         click_with(
@@ -592,6 +592,8 @@ fn a_frozen_tracks_menu_offers_unfreeze_and_freeze_checks_the_song() {
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, 0));
     click_text(&mut app, &ctx, &texts, "Freeze");
+    let texts = painted_texts(&mut app, &ctx, Vec::new());
+    click_text(&mut app, &ctx, &texts, "Audio only");
     assert_eq!(
         app.status.text(),
         Some("Nothing to freeze: the song is empty.")
@@ -603,7 +605,106 @@ fn a_frozen_tracks_menu_offers_unfreeze_and_freeze_checks_the_song() {
     let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, 0));
     let has = |label: &str| texts.iter().any(|(t, _)| t == label);
     assert!(has("Unfreeze"), "{texts:?}");
-    assert!(!has("Freeze") && !has("Freeze with effects"));
+    assert!(!has("Freeze"));
+}
+
+/// The entries of the name menu opened on row `i`, top to bottom, from "Change color" on.
+fn name_menu_entries(app: &mut SlimphonicApp, ctx: &egui::Context, i: usize) -> Vec<String> {
+    let probe = layout_at(app, ctx, 1200.0);
+    let texts = right_click_texts(app, ctx, name_pos(&probe, i));
+    menu_column(&texts)
+}
+
+/// The labels in the column of "Change color", top to bottom.
+fn menu_column(texts: &[(String, egui::Pos2)]) -> Vec<String> {
+    let x = texts
+        .iter()
+        .rev()
+        .find(|(t, _)| t == "Change color")
+        .unwrap()
+        .1
+        .x;
+    let mut column: Vec<_> = texts
+        .iter()
+        .filter(|(_, p)| (p.x - x).abs() < 1.0)
+        .collect();
+    column.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    column.into_iter().map(|(t, _)| t.clone()).collect()
+}
+
+/// The track menu's order (Change Instrument under Change color, Freeze and Bake as pop-outs,
+/// Add Track below above Add Automation), what the pop-outs hold, and that Add Track below
+/// lands a new track under its track, a sibling inside a Group.
+#[test]
+fn the_track_menu_orders_its_entries_and_adds_a_track_below() {
+    let (mut app, ctx, _) = empty_instruments(3);
+    app.tracks[1].kind = crate::TrackKind::Sample;
+    let entries = |app: &mut SlimphonicApp, i| name_menu_entries(app, &ctx, i);
+    let close = |app: &mut SlimphonicApp| {
+        let away = egui::pos2(1190.0, 690.0);
+        click_with(
+            app,
+            &ctx,
+            away,
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+    };
+    let tail = ["Freeze", "Bake", "Add Track below", "Add Automation"];
+    let instrument = entries(&mut app, 0);
+    assert_eq!(
+        instrument[..4],
+        ["Change color", "Change Instrument", "Rename", "Delete"]
+    );
+    assert_eq!(instrument[instrument.len() - 4..], tail);
+    close(&mut app);
+    let sample = entries(&mut app, 1);
+    assert_eq!(sample[..3], ["Change color", "Rename", "Delete"]);
+    assert_eq!(sample[sample.len() - 4..], tail);
+    close(&mut app);
+
+    // Each pop-out's entries; Bake's "Audio only" is for an Instrument track alone.
+    let popout = |app: &mut SlimphonicApp, row, label: &str| {
+        let probe = layout_at(app, &ctx, 1200.0);
+        let texts = right_click_texts(app, &ctx, name_pos(&probe, row));
+        click_text(app, &ctx, &texts, label);
+        let opened = painted_texts(app, &ctx, Vec::new());
+        close(app);
+        let at = |t: &(String, egui::Pos2)| t.0.starts_with("Audio");
+        opened
+            .iter()
+            .filter(|t| at(t))
+            .map(|t| t.0.clone())
+            .collect::<Vec<_>>()
+    };
+    let both = ["Audio only", "Audio and effects"];
+    assert_eq!(popout(&mut app, 0, "Freeze"), both);
+    assert_eq!(popout(&mut app, 0, "Bake"), both);
+    assert_eq!(popout(&mut app, 1, "Bake"), ["Audio and effects"]);
+
+    let ids = app.track_order();
+    let add_bus_below = |app: &mut SlimphonicApp, row| {
+        let probe = layout_at(app, &ctx, 1200.0);
+        let texts = right_click_texts(app, &ctx, name_pos(&probe, row));
+        click_text(app, &ctx, &texts, "Add Track below");
+        let texts = painted_texts(app, &ctx, Vec::new());
+        click_text(app, &ctx, &texts, "+ Bus");
+    };
+    app.undo.undo_stack.clear();
+    add_bus_below(&mut app, 0);
+    assert_eq!(app.tracks[1].kind, crate::TrackKind::Bus);
+    assert_eq!(app.track_order()[2..], ids[1..]);
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
+
+    let group = app.group_tracks(&[ids[1]]).expect("grouped");
+    // Group, its member (the Sample track), then the new track's neighbours.
+    let member_row = app.tracks.iter().position(|t| t.id == ids[1]).unwrap();
+    add_bus_below(&mut app, member_row);
+    let new = &app.tracks[member_row + 1];
+    assert_eq!(
+        (new.kind, new.parent_id),
+        (crate::TrackKind::Bus, Some(group))
+    );
 }
 
 pub(super) fn frozen_at(tap: crate::audio::TapPoint) -> crate::Frozen {

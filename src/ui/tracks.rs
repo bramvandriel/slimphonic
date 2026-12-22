@@ -945,20 +945,7 @@ impl SlimphonicApp {
                             let shown = picker_popup(popup_id, &response, 160.0, |ui| {
                                 // A bare "+ Instrument track"; picking a plugin is the
                                 // empty track's name button's job.
-                                let kinds = [
-                                    ("+ Instrument track", PickedInstrument::EmptyInstrument, ""),
-                                    ("+ Samples track", PickedInstrument::Sample, ""),
-                                    ("+ Recording track", PickedInstrument::Recording, ""),
-                                    ("+ Automation track", PickedInstrument::Automation, ""),
-                                    ("+ Bus", PickedInstrument::Bus, ""),
-                                    ("+ Group", PickedInstrument::Group, "tracks.add_group"),
-                                    (
-                                        "+ Reference track",
-                                        PickedInstrument::Reference,
-                                        "tracks.add_reference",
-                                    ),
-                                ];
-                                let rows = kinds.len();
+                                let rows = track_menus::add_track_kinds().len();
                                 // (row, scroll the add row into view): set by Ctrl+T.
                                 let mut key_row: Option<(usize, bool)> =
                                     ui.data(|d| d.get_temp(highlight_id));
@@ -978,17 +965,10 @@ impl SlimphonicApp {
                                     let state = (*at, *scroll);
                                     ui.data_mut(|d| d.insert_temp(highlight_id, state));
                                 }
-                                for (i, (label, kind, hover)) in kinds.into_iter().enumerate() {
-                                    let marked = key_row.is_some_and(|(at, _)| at == i);
-                                    // not a pill: menu entry
-                                    let mut item = ui.add(egui::Button::new(label).selected(marked));
-                                    if !hover.is_empty() {
-                                        item = item.on_hover_text(texts::text(hover));
-                                    }
-                                    if item.clicked() || (enter && marked) {
-                                        row.actions.new_track_slot = Some(kind);
-                                        egui::Popup::close_id(ui.ctx(), popup_id);
-                                    }
+                                let marked = key_row.map(|(at, _)| at);
+                                if let Some(kind) = track_menus::add_track_entries(ui, marked, enter) {
+                                    row.actions.new_track_slot = Some(kind);
+                                    egui::Popup::close_id(ui.ctx(), popup_id);
                                 }
                             });
                             if shown.is_none() {
@@ -1303,9 +1283,6 @@ mod automation_lane_tests;
 
 #[cfg(test)]
 mod central_panel_smoke_tests;
-
-#[cfg(test)]
-mod voice_info_readout_tests;
 
 #[cfg(test)]
 mod tracks_drop_zone_tests;

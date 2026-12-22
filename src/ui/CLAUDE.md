@@ -81,7 +81,7 @@ Paths are relative to `src/`.
 | `ui/play_helpers_ui/tests.rs` | Test-only: the Play helpers group through real Top menu frames: placement under the devices, each control's effect and what is saved, the grid text, one centre per line. |
 | `ui/plugin_manager.rs` | The Manage plugins dialog (the Instruments and Effects tabs' bottom button, `MANAGE_PLUGINS_BUTTON`): its own OS window, a filterable tree Instruments / Effects / MIDI effects (a catalogue entry of both kinds is listed under the first two; a scanned plugin under the kind `PluginPrefs::kind_of` resolves), each split System-installed (collapsed by default) / Slimphonic-managed (has an install record) / Not yet installed (`tree_items`, `entry_place`), one selection; on the right a catalogue entry's inspector content and buttons (`web_inspector::draw_content`/`draw_buttons`/`run_button`), or a scanned plugin no entry lists (bundled ones are left out) with its facts; Close always in the footer; asks the large-download question in its own window. |
 | `ui/plugin_manager/tests.rs` | Test-only: the tree's placement rules and the dialog through real frames. |
-| `ui/plugin_facts.rs` | The wrapper window's facts line (format, version, licence), resolved from scan and catalogue. |
+| `ui/plugin_facts.rs` | The wrapper window's facts line (format, version, licence, latency, host calls, voices), resolved from scan and catalogue. |
 | `ui/preset_ui.rs` | The preset bar (Init/Load/Save) and its dialogs, shared by every instrument panel with presets; its buttons stand on the Drum Kit's pad grid (`BAR_CELL` wide, `BAR_GAP` apart, the arrow pair one cell). |
 | `ui/reverb_ui.rs` | The Reverb's editor panel: Space, Character and Output panes. |
 | `ui/online_libraries_ui/service_row_tests.rs` | Test-only: the Samples tab's Online libraries rows through real frames: the name folds, "open" opens the window, the downloads listed once as draggable sample rows, "No downloads yet", a long name cut short before "(open)", Open Folder. |
@@ -304,7 +304,7 @@ Paths are relative to `src/`.
 | `ui/tracks/lane_draw.rs` | A track's timeline lane: `draw_lane`, note silhouettes, the performed mark (`performed_mark`), sample clips drawn by their region, fade curves, clip waveforms. |
 | `ui/tracks/clip_shape.rs` | Where a sample clip is seen on its lane (`region`: per screen column the y range not covered by a clip above and not shown by one below, the two meeting along a fade's curve; `Region`'s runs, outlines with the 3 px border, name place; `below_at`, the highest clip below that plays at a beat; `signal_y`, the signal line's y at a beat from the resolved clips and each clip's row middle; `instance_box`, a placement's drawn box; `sample_clip_at`, the clip drawn at a point, which every press, click and hover on a sample lane asks through `lane_gestures::lane_hit`); pure, no painting; drawn by `lane_draw.rs`. |
 | `ui/tracks/piano_roll_windows.rs` | The piano-roll pop-out windows (`draw_piano_roll_windows`) and the ghost clips they show. |
-| `ui/tracks/track_menus.rs` | The track context menu and its colour, freeze, bake and group entries, plus the voices readout. |
+| `ui/tracks/track_menus.rs` | The track context menu and its colour, freeze, bake and group entries. |
 | `ui/tracks/armed_pulse_tests.rs` | Test-only: the armed-track pulse period and its bar timing. |
 | `ui/tracks/automation_lane_tests.rs` | Test-only: the lane's automation coordinate round-trips and press-priority routing. |
 | `ui/tracks/central_panel_smoke_tests.rs` | Test-only: the whole Tracks pane through a real frame: the shared fixtures (`populated_app`, `frame`, `click`, ...) and the topic files below. |
@@ -340,7 +340,6 @@ Paths are relative to `src/`.
 | `ui/tracks/timeline_span_tests.rs` | Test-only: the Tracks pane's scroll span past the song. |
 | `ui/tracks/track_color_coding_tests.rs` | Test-only: which instrument tracks get their own colour. |
 | `ui/tracks/tracks_drop_zone_tests.rs` | Test-only: the header/lane drop zones and the empty-area drop. |
-| `ui/tracks/voice_info_readout_tests.rs` | Test-only: the voices-of-capacity readout text. |
 | `ui/effects_ui/generic_panel.rs` | The Generic tab: `PluginRow`, the value box, `generic_control_row`/`generic_control_list`, the CLAP parameter and global menus, `draw_generic_panel`, the keep-on-one-core row. |
 | `ui/effects_ui/control_layout.rs` | What the panels derive from a whole control list, memoized per list until `effects::control_info_generation` moves (a rescan, a swap, a new slot): the promoted control, the module grouping (`control_layout`) and the knob formats (`effect_knob_formats`). |
 | `ui/effects_ui/header_controls.rs` | The slot header knob (`draw_header_knob`), `bypass_toggle`, the chain power toggle and the pane's heading row (`chain_header`). |

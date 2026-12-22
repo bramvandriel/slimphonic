@@ -94,6 +94,8 @@ pub(super) struct TracksPaneActions {
     /// A drop released over a row: `(track_idx, lane rect, the clip drawn under the pointer)`.
     pub drop_target: Option<(usize, egui::Rect, Option<u64>)>,
     pub new_track_slot: Option<PickedInstrument>,
+    /// "Add Track below" on the track with this id: the new track lands right under it.
+    pub add_track_below: Option<(u64, PickedInstrument)>,
     /// A drop released below the last track: the track it creates, and
     /// the (unsnapped) beat under the pointer.
     pub drop_below_tracks: Option<(NewTrackDrop, f32)>,
@@ -371,6 +373,7 @@ impl SlimphonicApp {
             sections,
             drop_target,
             new_track_slot,
+            add_track_below,
             drop_below_tracks,
             open_and_focus,
             focus_track_idx,
@@ -479,31 +482,16 @@ impl SlimphonicApp {
         }
         if let Some(slot) = new_track_slot {
             match slot {
-                PickedInstrument::Bus => {
-                    self.add_track(InstrumentKind::Bus);
-                }
-                PickedInstrument::Group => {
-                    self.add_group_track();
-                }
-                PickedInstrument::Sample => {
-                    self.add_track(InstrumentKind::Sample);
-                }
-                PickedInstrument::Recording => {
-                    self.add_track(InstrumentKind::Recording);
-                }
-                PickedInstrument::Reference => {
-                    self.add_reference_track();
-                }
-                PickedInstrument::EmptyInstrument => {
-                    self.add_empty_instrument_track();
-                }
-                PickedInstrument::Automation => {
-                    self.add_automation_track();
-                }
                 PickedInstrument::Plugin { source, name } => {
                     self.add_track_with_plugin_busy(source, name);
                 }
+                kind => {
+                    self.add_track_of_kind(kind);
+                }
             }
+        }
+        if let Some((below, kind)) = add_track_below {
+            self.add_track_below(below, kind);
         }
         if let Some((drop, beat)) = drop_below_tracks {
             // (a dropped file went through `land_files` above)
@@ -793,6 +781,46 @@ enum ClipMenuPick {
 }
 
 impl SlimphonicApp {
+    /// The track a "+ Add" menu entry makes, at the end; `Plugin` is not in that menu.
+    fn add_track_of_kind(&mut self, kind: PickedInstrument) -> Option<usize> {
+        Some(match kind {
+            PickedInstrument::Bus => self.add_track(InstrumentKind::Bus),
+            PickedInstrument::Group => self.add_group_track(),
+            PickedInstrument::Sample => self.add_track(InstrumentKind::Sample),
+            PickedInstrument::Recording => self.add_track(InstrumentKind::Recording),
+            PickedInstrument::Reference => self.add_reference_track(),
+            PickedInstrument::EmptyInstrument => self.add_empty_instrument_track(),
+            PickedInstrument::Automation => self.add_automation_track(),
+            PickedInstrument::Plugin { .. } => return None,
+        })
+    }
+
+    /// A new `kind` track under `below`'s subtree, in its Group if any: one undo step.
+    fn add_track_below(&mut self, below: u64, kind: PickedInstrument) {
+        use crate::track_hierarchy::{parent_in, subtree, DropSlot, HierarchyNode};
+        let Some(track) = self.tracks.iter().find(|t| t.id == below) else {
+            return;
+        };
+        let parent = parent_in(&self.tracks, track).map(|p| p.node_id());
+        let block = subtree(&self.tracks, below);
+        let after = self
+            .tracks
+            .iter()
+            .rposition(|t| block.contains(&t.id))
+            .map_or(0, |at| at + 1);
+        let before = self.tracks.get(after).map(|t| t.id);
+        self.as_one_undo_step(|app| {
+            let Some(id) = app
+                .add_track_of_kind(kind)
+                .and_then(|idx| app.tracks.get(idx))
+                .map(|t| t.id)
+            else {
+                return;
+            };
+            app.drop_tracks(id, DropSlot::At { parent, before });
+        });
+    }
+
     /// The placed clip's menu while `clip_menu` is set: Open (the clip's
     /// own editor), Rename (the library clip, every placement follows), a
     /// sample's stretch entries, Consolidate on one of several selected clips
