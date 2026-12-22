@@ -16,7 +16,7 @@ use std::time::Instant;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, GetPropertyReply,
-    MapState, PropMode, WindowClass,
+    MapState, PropMode, SelectionNotifyEvent, WindowClass, SELECTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -247,6 +247,9 @@ pub(super) struct XdndIo {
     accepted_status_relayed: bool,
     /// The targets whose first Status of this drag is logged.
     logged_status: Vec<u32>,
+    /// The files of the offer in flight, and how the last one ended, until `take_offer_result`.
+    offered: Vec<PathBuf>,
+    offer_done: Option<(Vec<PathBuf>, bool)>,
 }
 
 impl XdndIo {
@@ -299,6 +302,8 @@ impl XdndIo {
             decision_logged: false,
             accepted_status_relayed: false,
             logged_status: Vec::new(),
+            offered: Vec::new(),
+            offer_done: None,
         })
     }
 
@@ -361,6 +366,35 @@ impl XdndIo {
         std::mem::take(&mut self.paths)
     }
 
+    /// Starts dropping `paths` on the XDND-aware plugin window under the pointer, as a drag
+    /// from R; false when the relay is off for this window. How it ends: `take_offer_result`.
+    pub(super) fn offer(&mut self, conn: &RustConnection, paths: Vec<PathBuf>) -> bool {
+        let Some((_, relay)) = self.routed.as_mut() else {
+            return false;
+        };
+        let Ok(pointer) = conn
+            .query_pointer(self.root)
+            .map_err(|e| e.to_string())
+            .and_then(|c| c.reply().map_err(|e| e.to_string()))
+        else {
+            return false;
+        };
+        let point = (i32::from(pointer.root_x), i32::from(pointer.root_y));
+        self.offered = paths.clone();
+        let work = relay.offer(paths, point, self.started.elapsed());
+        self.run(conn, work);
+        true
+    }
+
+    /// The files of the last offer and whether the plugin took them, once it has ended.
+    pub(super) fn take_offer_result(&mut self) -> Option<(Vec<PathBuf>, bool)> {
+        self.offer_done.take()
+    }
+
+    fn end_offer(&mut self, accepted: bool) {
+        self.offer_done = Some((std::mem::take(&mut self.offered), accepted));
+    }
+
     /// Reads one event off the connection; true when it was R's (consumed here).
     pub(super) fn event(&mut self, conn: &RustConnection, event: &Event) -> bool {
         match event {
@@ -395,6 +429,18 @@ impl XdndIo {
                 self.selection_arrived(conn, ev.property);
                 true
             }
+            Event::SelectionRequest(ev) if ev.owner == self.r => {
+                self.feed(
+                    conn,
+                    Incoming::SelectionRequest {
+                        requestor: ev.requestor,
+                        target: ev.target,
+                        property: ev.property,
+                        time: ev.time,
+                    },
+                );
+                true
+            }
             Event::Error(error) if self.routed.is_some() => {
                 // Asynchronous (a send to a window that has just gone): noted, not fatal.
                 gui_debug!("xdnd: X error event {error:?}");
@@ -416,7 +462,13 @@ impl XdndIo {
         let Some((_, relay)) = self.routed.as_mut() else {
             return;
         };
-        let mut work: VecDeque<Outgoing> = relay.handle(incoming, self.started.elapsed()).into();
+        let work = relay.handle(incoming, self.started.elapsed());
+        self.run(conn, work);
+    }
+
+    /// Carries out what the relay asked for, feeding each answer back in.
+    fn run(&mut self, conn: &RustConnection, work: Vec<Outgoing>) {
+        let mut work: VecDeque<Outgoing> = work.into();
         while let Some(out) = work.pop_front() {
             match self.execute(conn, out) {
                 Ok(None) => {}
@@ -520,6 +572,42 @@ impl XdndIo {
                     paths.len()
                 );
                 self.paths.extend(paths);
+                Ok(None)
+            }
+            Outgoing::OwnSelection => {
+                conn.set_selection_owner(self.r, self.atoms.selection, x11rb::CURRENT_TIME)
+                    .map_err(|e| format!("set_selection_owner: {e}"))?;
+                Ok(None)
+            }
+            Outgoing::AnswerSelection {
+                requestor,
+                target,
+                property,
+                time,
+                bytes,
+            } => {
+                // An old client names no property: it means the target's own atom.
+                let property = if property == 0 { target } else { property };
+                let written = bytes.is_some_and(|bytes| {
+                    conn.change_property8(PropMode::REPLACE, requestor, property, target, &bytes)
+                        .is_ok()
+                });
+                let reply = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time,
+                    requestor,
+                    selection: self.atoms.selection,
+                    target,
+                    property: if written { property } else { 0 },
+                };
+                conn.send_event(false, requestor, EventMask::NO_EVENT, reply)
+                    .map_err(|e| format!("SelectionNotify to {requestor:#x}: {e}"))?;
+                Ok(None)
+            }
+            Outgoing::OfferDone { accepted } => {
+                gui_debug!("xdnd: offer ended, accepted: {accepted}");
+                self.end_offer(accepted);
                 Ok(None)
             }
         }
@@ -677,6 +765,9 @@ impl XdndIo {
             self.companion
         );
         self.failed = true;
+        if !self.offered.is_empty() {
+            self.end_offer(false);
+        }
         if let Some((w, _)) = self.routed.take() {
             let _ = conn.delete_property(w, self.atoms.proxy);
         }
@@ -745,7 +836,10 @@ impl XdndIo {
                     );
                 }
             }
-            Incoming::Position(_) | Incoming::Tree(_) | Incoming::Tick => {}
+            Incoming::Position(_)
+            | Incoming::Tree(_)
+            | Incoming::Tick
+            | Incoming::SelectionRequest { .. } => {}
         }
     }
 

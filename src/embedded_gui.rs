@@ -894,6 +894,21 @@ mod linux {
                 .unwrap_or_default()
         }
 
+        /// Hands `paths` to the XDND-aware window of the plugin GUI under the pointer, as an
+        /// OS file drag would reach it (a Browser drag is no X drag); false when the relay is
+        /// off, else the outcome comes through `take_offer_result`.
+        pub fn offer_paths(&mut self, paths: Vec<std::path::PathBuf>) -> bool {
+            let Some(io) = self.xdnd.as_mut() else {
+                return false;
+            };
+            io.offer(&self.conn, paths)
+        }
+
+        /// The files of the last `offer_paths` and whether the plugin took them, once it ended.
+        pub fn take_offer_result(&mut self) -> Option<(Vec<std::path::PathBuf>, bool)> {
+            self.xdnd.as_mut().and_then(|io| io.take_offer_result())
+        }
+
         /// A drag is being relayed: frames must keep coming so its timeout can fire.
         pub fn drop_relay_active(&self) -> bool {
             self.xdnd.as_ref().is_some_and(|io| io.is_active())
@@ -1270,6 +1285,13 @@ impl EmbeddedPluginGui {
     pub fn route_os_drops_to_plugin(&mut self, _on: bool) {}
     pub fn take_dropped_files(&mut self) -> Vec<std::path::PathBuf> {
         Vec::new()
+    }
+    // WINDOWS: an in-app drag released on a plugin GUI is handed to its drop target (OLE) here.
+    pub fn offer_paths(&mut self, _paths: Vec<std::path::PathBuf>) -> bool {
+        false
+    }
+    pub fn take_offer_result(&mut self) -> Option<(Vec<std::path::PathBuf>, bool)> {
+        None
     }
     pub fn drop_relay_active(&self) -> bool {
         false

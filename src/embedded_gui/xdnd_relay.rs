@@ -143,6 +143,13 @@ pub(crate) enum Incoming {
     Selection(Selection),
     /// A timer tick: the relay checks its deadlines against `now`.
     Tick,
+    /// A plugin window asks R, the owner of `XdndSelection`, for the files of an offer.
+    SelectionRequest {
+        requestor: u32,
+        target: u32,
+        property: u32,
+        time: u32,
+    },
 }
 
 /// `XdndEnter`: `[S, version << 24 | more_types, t1, t2, t3]`.
@@ -217,6 +224,19 @@ pub(crate) enum Outgoing {
     ConvertSelection { time: u32 },
     /// The files a drop handled by the relay itself brought.
     DeliverPaths(Vec<PathBuf>),
+    /// Make R the owner of `XdndSelection`, for an offer.
+    OwnSelection,
+    /// Answer a [`Incoming::SelectionRequest`]: write `bytes` as `property` of `requestor`, or
+    /// refuse with `None`.
+    AnswerSelection {
+        requestor: u32,
+        target: u32,
+        property: u32,
+        time: u32,
+        bytes: Option<Vec<u8>>,
+    },
+    /// An offer ended: the plugin took the files (`accepted`) or did not.
+    OfferDone { accepted: bool },
 }
 
 /// Reads a ClientMessage of type `message_type` with 32-bit `data` as what R was sent, or
@@ -297,6 +317,18 @@ enum Phase {
     AwaitingSelection { deadline: Duration },
 }
 
+/// Files of our own (an in-app Browser drag) being dropped on a plugin window, R as the source.
+#[derive(Clone, Debug)]
+struct Offer {
+    paths: Vec<PathBuf>,
+    /// Where the pointer was, in root coordinates.
+    point: (i32, i32),
+    /// The plugin window; it answers with a Status, then (once `dropped`) a Finished.
+    target: Option<u32>,
+    dropped: bool,
+    deadline: Duration,
+}
+
 #[derive(Clone, Debug)]
 struct Drag {
     source: u32,
@@ -315,6 +347,7 @@ pub(crate) struct Relay {
     r: u32,
     atoms: Atoms,
     drag: Option<Drag>,
+    offer: Option<Offer>,
 }
 
 impl Relay {
@@ -325,17 +358,111 @@ impl Relay {
             r,
             atoms,
             drag: None,
+            offer: None,
         }
     }
 
-    /// Whether a drag is in progress (the I/O layer keeps its timer running while it is).
+    /// Whether a drag or an offer is in progress (the I/O layer keeps its timer running).
     pub(crate) fn is_active(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.offer.is_some()
+    }
+
+    /// Starts dropping `paths` on the XDND-aware plugin window under `point` (root
+    /// coordinates): R owns the selection and plays the source, answering the window's request
+    /// with the file list. Ends in one [`Outgoing::OfferDone`]; one offer at a time, none
+    /// during a drag.
+    pub(crate) fn offer(
+        &mut self,
+        paths: Vec<PathBuf>,
+        point: (i32, i32),
+        now: Duration,
+    ) -> Vec<Outgoing> {
+        if self.is_active() || paths.is_empty() {
+            return vec![Outgoing::OfferDone { accepted: false }];
+        }
+        self.offer = Some(Offer {
+            paths,
+            point,
+            target: None,
+            dropped: false,
+            deadline: now + FINISHED_TIMEOUT,
+        });
+        vec![Outgoing::OwnSelection, Outgoing::SnapshotTree]
+    }
+
+    /// The offer's reaction to a message; `None` when it is not one the offer is waiting for.
+    fn offer_step(&mut self, incoming: &Incoming, out: &mut Vec<Outgoing>) -> Option<()> {
+        let atoms = self.atoms;
+        let r = self.r;
+        let offer = self.offer.as_mut()?;
+        let message = |to, message_type, data| Outgoing::ClientMessage {
+            to,
+            message_type,
+            data,
+        };
+        match incoming {
+            Incoming::Tree(nodes) if offer.target.is_none() => {
+                let Some((window, version)) = pick_target(nodes, offer.point) else {
+                    self.end_offer(false, out);
+                    return Some(());
+                };
+                offer.target = Some(window);
+                let (x, y) = offer.point;
+                let types = [atoms.uri_list, NONE_ATOM, NONE_ATOM];
+                let enter = enter_data(r, version.min(XDND_VERSION), false, types);
+                out.push(message(window, atoms.enter, enter));
+                let xy = (x as u32) << 16 | (y as u32 & 0xffff);
+                let data = [r, 0, xy, 0, atoms.action_copy];
+                out.push(message(window, atoms.position, data));
+            }
+            Incoming::Status(s) if offer.target == Some(s.target) && !offer.dropped => {
+                if s.flags & 1 == 0 {
+                    self.end_offer(false, out);
+                } else {
+                    offer.dropped = true;
+                    out.push(message(s.target, atoms.drop, [r, 0, 0, 0, 0]));
+                }
+            }
+            Incoming::Finished(f) if offer.target == Some(f.target) && offer.dropped => {
+                self.end_offer(f.accepted, out);
+            }
+            Incoming::SelectionRequest {
+                requestor,
+                target,
+                property,
+                time,
+            } => out.push(Outgoing::AnswerSelection {
+                requestor: *requestor,
+                target: *target,
+                property: *property,
+                time: *time,
+                bytes: (*target == atoms.uri_list).then(|| uri_list(&offer.paths)),
+            }),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// Ends the offer: a Leave to the plugin window that has not been dropped on, then the result.
+    fn end_offer(&mut self, accepted: bool, out: &mut Vec<Outgoing>) {
+        if let Some(offer) = self.offer.take() {
+            if let (Some(to), false) = (offer.target, offer.dropped) {
+                out.push(Outgoing::ClientMessage {
+                    to,
+                    message_type: self.atoms.leave,
+                    data: [self.r, 0, 0, 0, 0],
+                });
+            }
+            out.push(Outgoing::OfferDone { accepted });
+        }
     }
 
     /// The relay's reaction to one message at time `now` (monotonic).
     pub(crate) fn handle(&mut self, incoming: Incoming, now: Duration) -> Vec<Outgoing> {
         let mut out = Vec::new();
+        if self.offer_step(&incoming, &mut out).is_some() {
+            return out;
+        }
         match incoming {
             Incoming::Enter(enter) => self.enter(enter, &mut out),
             Incoming::Position(p) => self.position(p, &mut out),
@@ -355,6 +482,7 @@ impl Relay {
             }
             Incoming::Selection(selection) => self.selection(selection, &mut out),
             Incoming::Tick => self.tick(now, &mut out),
+            Incoming::SelectionRequest { .. } => {}
         }
         out
     }
@@ -518,6 +646,9 @@ impl Relay {
     }
 
     fn tick(&mut self, now: Duration, out: &mut Vec<Outgoing>) {
+        if self.offer.as_ref().is_some_and(|o| now >= o.deadline) {
+            self.end_offer(false, out);
+        }
         let expired = self.drag.as_ref().is_some_and(|d| match d.phase {
             Phase::ForwardedDrop { deadline } | Phase::AwaitingSelection { deadline } => {
                 now >= deadline
@@ -582,6 +713,24 @@ pub(crate) fn parse_uri_list(bytes: &[u8]) -> Vec<PathBuf> {
         }
     }
     paths
+}
+
+/// The `text/uri-list` naming `paths`, the inverse of [`parse_uri_list`]: every byte but a
+/// path-safe ASCII one percent-encoded, CRLF after each line.
+pub(crate) fn uri_list(paths: &[PathBuf]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for path in paths {
+        out.extend_from_slice(b"file://");
+        for &b in path.as_os_str().as_encoded_bytes() {
+            if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+                out.push(b);
+            } else {
+                out.extend_from_slice(format!("%{b:02X}").as_bytes());
+            }
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+    out
 }
 
 fn file_uri_path(uri: &[u8]) -> Option<Vec<u8>> {

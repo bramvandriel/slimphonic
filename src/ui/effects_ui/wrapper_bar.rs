@@ -631,6 +631,8 @@ impl SlimphonicApp {
                 }
             };
             self.drop_files_on_plugin_window(window, files);
+            // A file handed on to the plugin's own window leaves in the window's next frame.
+            ctx.request_repaint();
         }
         bar.space_toggled
     }
