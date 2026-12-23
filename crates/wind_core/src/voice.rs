@@ -17,8 +17,13 @@ use resampling::{cubic_interpolate_at, GrainReader, PlaybackSource};
 const DYNAMIC_SECS: f64 = 0.02;
 /// The second take comes in over this long.
 const JOIN_SECS: f64 = 0.1;
-/// A released note falls over this long; a stolen or struck-again one over `resampling`'s steal fade.
-pub(crate) const FALL_SECS: f64 = 0.08;
+/// All notes off ends a note over this long; a stolen or struck-again one over `resampling`'s
+/// steal fade.
+const FALL_SECS: f64 = 0.08;
+/// A key let go falls exponentially with this time constant (-20 dB after 138 ms) ...
+const RELEASE_SECS: f64 = 0.06;
+/// ... and is off this far down (-60 dB).
+const RELEASE_FLOOR: f32 = 0.001;
 /// A slur cross-fades the two notes over this long.
 const SLUR_SECS: f64 = 0.04;
 /// A glide is a short, hidden lip slur, never a portamento.
@@ -44,6 +49,8 @@ pub(crate) struct Law {
     join_step: f32,
     pub(crate) fall_step: f32,
     pub(crate) steal_step: f32,
+    /// A let go note's gain is multiplied by this each frame.
+    pub(crate) release_mul: f32,
     rate: f64,
     neutral: NoteExpressions,
     tilt: Tilt,
@@ -124,6 +131,7 @@ impl Law {
             join_step: (cell / (JOIN_SECS * rate)) as f32,
             fall_step: (1.0 / (FALL_SECS * rate)) as f32,
             steal_step: (1.0 / (f64::from(resampling::STEAL_FADE_SECS) * rate)) as f32,
+            release_mul: (-1.0 / (RELEASE_SECS * rate)).exp() as f32,
             rate,
             neutral: NoteExpressions::new(rate as f32),
             tilt: Tilt::new(rate as f32),
@@ -247,6 +255,9 @@ pub(crate) struct Voice {
     tilt: Tilt,
     fade: f32,
     fade_step: f32,
+    /// The release, 1 until the key is let go; it multiplies with a fade.
+    decay: f32,
+    decay_mul: f32,
     /// A slurred note rises from 0 to 1 over the cross-fade.
     rise: f32,
     rise_step: f32,
@@ -287,6 +298,8 @@ impl Voice {
             tilt: Tilt::new(48_000.0),
             fade: 1.0,
             fade_step: 0.0,
+            decay: 1.0,
+            decay_mul: 1.0,
             rise: 1.0,
             rise_step: 0.0,
             slide: Slide::default(),
@@ -340,7 +353,7 @@ impl Voice {
 
     /// Letting go, or on its way out.
     pub(crate) fn releasing(&self) -> bool {
-        self.fade_step != 0.0
+        self.fade_step != 0.0 || self.decay_mul != 1.0
     }
 
     pub(crate) fn counts_on(&self, key: u8) -> bool {
@@ -349,7 +362,12 @@ impl Voice {
 
     /// How loud it sounds now, for choosing what to steal.
     pub(crate) fn level(&self) -> f32 {
-        self.amp * self.fade
+        self.amp * self.fade * self.decay
+    }
+
+    /// The key was let go: the note decays by `mul` each frame.
+    pub(crate) fn release(&mut self, mul: f32) {
+        self.decay_mul = mul;
     }
 
     /// Falls out over the steps `step` makes (never slower than a fall already running).
@@ -468,6 +486,11 @@ impl Voice {
                     return;
                 }
             }
+            self.decay *= self.decay_mul;
+            if self.decay < RELEASE_FLOOR {
+                self.active = false;
+                return;
+            }
             if self.rise < 1.0 {
                 self.rise = (self.rise + self.rise_step).min(1.0);
             }
@@ -520,7 +543,7 @@ impl Voice {
                 self.own.expressions.next_gains()
             };
             let level = self.fade * self.rise;
-            let level = if self.power { level.sqrt() } else { level };
+            let level = if self.power { level.sqrt() } else { level } * self.decay;
             left[i] += l * gl * level;
             right[i] += r * gr * level;
             let ratio = self.from.ratio + (self.to.ratio - self.from.ratio) * f64::from(k);

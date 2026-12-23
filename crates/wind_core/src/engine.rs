@@ -162,7 +162,7 @@ impl Engine {
         }
     }
 
-    /// Lets go of `key`: its notes fall over about 80 ms.
+    /// Lets go of `key`: its notes decay, -20 dB after 138 ms.
     pub fn note_off(&mut self, key: u8, frame: usize) {
         self.push(frame, Event::Off(key));
     }
@@ -341,7 +341,7 @@ impl Engine {
         if let (Some(from), true) = (from, restart) {
             self.steal_key(from);
         } else if let (Some(from), true) = (from, released) {
-            self.fall(|v| v.counts_on(from));
+            self.let_go(|v| v.counts_on(from));
         }
         if let (Some(to), true) = (to, struck.is_some() || restart) {
             // An attack ends the slur still gliding: its new note never enters.
@@ -383,7 +383,7 @@ impl Engine {
                 } else if self.lines() && self.frame.line == Some(key) {
                     self.frame.released = true;
                 } else {
-                    self.fall(|v| v.counts_on(key));
+                    self.let_go(|v| v.counts_on(key));
                 }
             }
             Event::Choke(key) => {
@@ -415,9 +415,17 @@ impl Engine {
         }
     }
 
+    /// All notes off: the short fall.
     fn fall(&mut self, pick: impl Fn(&Voice) -> bool) {
         for v in self.voices.iter_mut().filter(|v| v.active && pick(v)) {
             v.fade_out(self.law.fall_step);
+        }
+    }
+
+    /// Keys let go: the release.
+    fn let_go(&mut self, pick: impl Fn(&Voice) -> bool) {
+        for v in self.voices.iter_mut().filter(|v| v.active && pick(v)) {
+            v.release(self.law.release_mul);
         }
     }
 
@@ -506,7 +514,7 @@ impl Engine {
                 return;
             }
             None => {
-                self.fall(|v| v.counts_on(p.from));
+                self.let_go(|v| v.counts_on(p.from));
                 return;
             }
             Some(_) => {}

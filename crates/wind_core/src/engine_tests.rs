@@ -398,7 +398,21 @@ fn the_seventeenth_note_takes_the_quietest_and_a_struck_key_fades_its_older_note
 }
 
 #[test]
-fn a_note_off_a_choke_and_all_off_end_a_note_in_a_fall_of_about_80_ms() {
+fn a_key_let_go_falls_20_db_in_138_ms_and_is_gone_60_db_down() {
+    let held = render(0.0, &[(0, Ev::On(48, 100.0))], 30_000);
+    let events = [(0, Ev::On(48, 100.0)), (6_000, Ev::Off(48))];
+    let out = render(0.0, &events, 30_000);
+    let down = |i: usize| db(&held[i..i + WINDOW]) - db(&out[i..i + WINDOW]);
+    let at = (6_000..).step_by(24).find(|&i| down(i) > 20.0).unwrap_or(0);
+    let ms = (at + WINDOW / 2 - 6_000) as f64 / 48.0;
+    assert!((ms - 138.0).abs() < 5.0, "-20 dB after {ms} ms");
+    // -60 dB is 414.5 ms, 19,894 frames.
+    let gone = out.iter().rposition(|&v| v != 0.0).unwrap_or(0);
+    assert!((gone as i64 - 25_894).abs() < 100, "silent from {gone}");
+}
+
+#[test]
+fn a_choke_and_all_off_end_a_note_in_80_ms_or_less_even_one_let_go() {
     let mut e = engine(0.5);
     let on = [
         (0, Ev::On(48, 100.0)),
@@ -413,30 +427,23 @@ fn a_note_off_a_choke_and_all_off_end_a_note_in_a_fall_of_about_80_ms() {
         (4_000, Ev::Choke(52)),
     ];
     let out = play(&mut e, &events, 9_000, &[256]);
-    let last = out[0].iter().rposition(|&v| v != 0.0).unwrap_or(0);
-    assert!(!e.is_sounding(48) && !e.is_sounding(52) && e.is_sounding(56));
-    // The fall is 3,840 frames; the note on 56 goes on, so look at the quiet notes' own gap.
-    assert!(last > 4_000 + 3_000);
+    assert!(out[0][8_000..].iter().any(|&v| v != 0.0));
+    // 48 is still falling and counts; the choked 52 is gone.
+    assert!(e.is_sounding(48) && !e.is_sounding(52) && e.is_sounding(56));
     play(&mut e, &[(0, Ev::AllOff)], 4_000, &[256]);
     assert!(e.is_silent());
-    let lone = play(
-        &mut engine(0.5),
-        &[on[0], (4_000, Ev::Off(48))],
-        9_000,
-        &[256],
-    );
-    let gone = lone[0].iter().rposition(|&v| v != 0.0).unwrap_or(0);
-    assert!((gone as i64 - 7_840).abs() < 100, "silent from {gone}");
-    let cut = play(
-        &mut engine(0.5),
-        &[on[0], (4_000, Ev::Choke(48))],
-        9_000,
-        &[256],
-    );
-    assert!(
-        cut[0].iter().rposition(|&v| v != 0.0).unwrap_or(0) < 4_200,
-        "a choke is the short fade"
-    );
+    // (what ends a lone note, the frame it is silent from)
+    let rows: [(&[(usize, Ev)], usize); 3] = [
+        (&[(4_000, Ev::AllOff)], 7_840),
+        (&[(4_000, Ev::Choke(48))], 4_090),
+        (&[(4_000, Ev::Off(48)), (6_000, Ev::Choke(48))], 6_090),
+    ];
+    for (ends, silent) in rows {
+        let events = [&on[..1], ends].concat();
+        let out = play(&mut engine(0.5), &events, 9_000, &[256]);
+        let gone = out[0].iter().rposition(|&v| v != 0.0).unwrap_or(0);
+        assert!((gone as i64 - silent as i64).abs() < 100, "{gone} {silent}");
+    }
 }
 
 #[test]

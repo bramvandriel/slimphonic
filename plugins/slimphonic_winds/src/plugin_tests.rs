@@ -164,7 +164,8 @@ fn panic_and_choke_end_a_note_with_the_fall_and_the_sustain_pedal_holds_nothing(
         );
     }
     let released = ended_by(TimedEvent::Off(4800, 60));
-    assert!(rms(&released.0[9000..]) < 1e-4);
+    // A key let go rings on after a panic would be silent.
+    assert!(rms(&released.0[9000..]) > 1e-4);
     let pedal = play_blocks(
         &new_winds(),
         &[cc(0, 64, 127), note, TimedEvent::Off(4800, 60)],
