@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slimphonic DAW</title>
+<meta name="description" content="Slimphonic DAW: a free, open-source digital audio workstation written in Rust. Fast to work in, light on the CPU, sample-accurate.">
+<meta property="og:title" content="Slimphonic DAW">
+<meta property="og:description" content="A free, open-source digital audio workstation written in Rust.">
+<meta property="og:image" content="slimphonic-screenshot.png">
+<style>
+  body {
+    margin: 0;
+    background: #181818;
+    color: #dcdcdc;
+    font: 17px/1.65 Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  }
+  a { color: #e0506e; }
+  .page { max-width: 820px; margin: 0 auto; padding: 0 22px; }
+  .wide { max-width: 1180px; margin: 0 auto; padding: 0 22px; }
+
+  header {
+    font: 15px/1 system-ui, sans-serif;
+    padding: 22px 0;
+    display: flex; justify-content: space-between; align-items: baseline;
+  }
+  header b { font-size: 17px; color: #fff; }
+  header nav a { color: #9a9a9a; text-decoration: none; margin-left: 18px; }
+  header nav a:hover { color: #fff; }
+
+  h1, h2, h3 { font-family: system-ui, sans-serif; color: #fff; font-weight: 650; }
+  h1 { font-size: 40px; line-height: 1.15; margin: 40px 0 14px; }
+  h2 { font-size: 24px; margin: 64px 0 12px; }
+  h3 { font-size: 17px; margin: 22px 0 2px; }
+  p { margin: 0 0 14px; }
+  .lead { font-size: 20px; color: #bdbdbd; }
+
+  figure { margin: 36px 0 8px; }
+  figure img { width: 100%; height: auto; display: block; border: 1px solid #333; }
+  figcaption { font: 14px system-ui, sans-serif; color: #8a8a8a; margin-top: 8px; }
+
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 40px; }
+  .cols p { color: #c4c4c4; }
+
+  .plugins { font-family: system-ui, sans-serif; font-size: 16px; }
+  .plugins dt { color: #fff; font-weight: 600; margin-top: 12px; }
+  .plugins dd { margin: 0; color: #c4c4c4; }
+
+  .note { border-left: 3px solid #d2264d; padding: 2px 0 2px 16px; color: #c4c4c4; }
+
+  footer {
+    font: 14px system-ui, sans-serif; color: #7c7c7c;
+    margin-top: 72px; padding: 22px 0 40px; border-top: 1px solid #2c2c2c;
+  }
+
+  @media (max-width: 680px) {
+    h1 { font-size: 32px; }
+    .cols { grid-template-columns: 1fr; }
+    header nav { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="page">
+  <header>
+    <b>Slimphonic DAW</b>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#plugins">Plugins</a>
+      <a href="#about">About</a>
+    </nav>
+  </header>
+
+  <h1>A DAW that gets out of your way.</h1>
+  <p class="lead">Slimphonic is a free, open-source digital audio workstation written in Rust.
+    It fits on one screen, stays light on the CPU and plays every note exactly in time.</p>
+  <p>Made on Linux and running on Windows, with macOS on the way. Use the bundled
+    instruments and effects, or your own CLAP, VST3 and LADSPA plugins.</p>
+</div>
+
+<div class="wide">
+  <figure>
+    <img src="slimphonic-screenshot.png" width="2560" height="1380"
+         alt="Slimphonic DAW with the Browser on the left, the tracks in the middle, the Mixer on the right and an effects chain at the bottom.">
+    <figcaption>Browser, Tracks, Mixer and the effects chain, all in one window.</figcaption>
+  </figure>
+</div>
+
+<div class="page">
+  <h2 id="features">Features</h2>
+  <div class="cols">
+    <div>
+      <h3>Small and quick</h3>
+      <p>A native app with nothing extra to install. It starts in a moment and runs on
+        modest hardware.</p>
+      <h3>Your song is a folder</h3>
+      <p>A readable project file, plain WAV files and standard MIDI files. Pack a song into one
+        file to send it, or work on it together through a shared folder.</p>
+      <h3>Nothing gets lost</h3>
+      <p>Every change is saved within seconds, and after a crash the song reopens as it was.
+        A plugin can run in its own process, so when it crashes, the DAW keeps going.</p>
+    </div>
+    <div>
+      <h3>Exactly in time</h3>
+      <p>Notes land on the exact sample, and plugin latency is compensated across tracks,
+        effects and sidechains.</p>
+      <h3>Uses all your cores</h3>
+      <p>Tracks render in parallel, with the same result as a single-core mix. If audio
+        drops out, Slimphonic counts it and recovers.</p>
+      <h3>Clips that play themselves</h3>
+      <p>Each MIDI clip can strum, arpeggiate, humanize or add chance, and you can print the
+        result to notes. Schrittmacher puts a step sequencer inside a clip; LFO-macher does
+        the same for automation.</p>
+      <h3>Routing you can see</h3>
+      <p>Sends and sidechains are cables between tracks in the Mixer.</p>
+      <h3>Smooth crossfades</h3>
+      <p>Where two takes overlap, Slimphonic checks how similar they are, so a crossfade within
+        one recording stays level.</p>
+    </div>
+  </div>
+
+  <h2 id="plugins">Bundled plugins</h2>
+  <p>Over twenty instruments and effects come with Slimphonic. They are ordinary CLAP plugins,
+    so they work in other hosts too.</p>
+  <dl class="plugins">
+    <dt>Instruments</dt>
+    <dd>Sampler, Drum Kit, Piano, Triadic Synth, Wind Instruments</dd>
+    <dt>MIDI</dt>
+    <dd>Arpeggiatore</dd>
+    <dt>Effects</dt>
+    <dd>Parametric EQ, Compressor, Limiter, Gate, De-esser, Saturation, Transient Shaper,
+      Delay, Reverb, Chorus, Flanger, Phaser, Stereo Imager, Zuiver (pitch correction),
+      Wummsgeber (ducking), Meter Bridge</dd>
+  </dl>
+  <p>Manage plugins lists a catalogue of free, open-source plugins that install with one click.</p>
+
+  <h2 id="about">About</h2>
+  <p class="note">This project is almost entirely written with AI, and I know how people feel
+    about that. My reason: I want to leave Windows, and the DAW was the one program in my setup
+    without a good open-source alternative. So this is my personal project to complete my free
+    software stack. It is shared as-is. Constructive feedback is welcome.</p>
+  <p>Slimphonic is licensed under the
+    <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU General Public License v3.0 or later</a>.
+    The bundled plugins and building blocks are available under the MIT License or the
+    Apache License 2.0, at your choice.</p>
+
+  <footer>Slimphonic DAW &middot; slimphonic.eu</footer>
+</div>
+
+</body>
+</html>
