@@ -2021,9 +2021,9 @@ pub(crate) fn raw_scroll_delta(i: &egui::InputState) -> egui::Vec2 {
     total
 }
 
-/// A wheel's `delta` with up meaning more again where the system flipped it (`natural`).
-pub(crate) fn up_is_more(delta: egui::Vec2, natural: bool) -> egui::Vec2 {
-    if natural {
+/// A wheel's `delta` with up meaning more again where the system flipped it.
+pub(crate) fn up_is_more(delta: egui::Vec2) -> egui::Vec2 {
+    if natural_scrolling() {
         -delta
     } else {
         delta
@@ -2032,7 +2032,7 @@ pub(crate) fn up_is_more(delta: egui::Vec2, natural: bool) -> egui::Vec2 {
 
 /// The wheel for a value or a zoom; panning and scrolling keep the system's direction.
 pub(crate) fn value_scroll(i: &egui::InputState) -> egui::Vec2 {
-    up_is_more(raw_scroll_delta(i), natural_scrolling())
+    up_is_more(raw_scroll_delta(i))
 }
 
 /// The wheel's vertical travel this frame. egui turns a wheel into a horizontal one while Shift
@@ -3014,9 +3014,6 @@ mod knob_wheel_tests {
         let (value, _) = wheel_at(|_, knob| knob.center());
         crate::platform::os::NATURAL_FOR_TEST.set(false);
         assert!(value > 0.5, "up is more: {value}");
-        let delta = egui::vec2(1.0, -5.0);
-        assert_eq!(up_is_more(delta, false), delta);
-        assert_eq!(up_is_more(delta, true), -delta);
     }
 
     #[test]

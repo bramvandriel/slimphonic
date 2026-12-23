@@ -26,22 +26,26 @@ pub(crate) enum Os {
 thread_local!(pub(crate) static NATURAL_FOR_TEST: std::cell::Cell<bool> = Default::default());
 
 /// Whether macOS "natural scrolling" flipped the wheel: winit 0.30 does not report it.
+#[cfg(any(test, not(target_os = "macos")))]
 pub(crate) fn natural_scrolling() -> bool {
     #[cfg(test)]
-    if NATURAL_FOR_TEST.get() {
-        return true;
+    {
+        NATURAL_FOR_TEST.get()
     }
-    static NATURAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *NATURAL.get_or_init(read_natural_scrolling)
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 // MAC-CHECK: it compiles; with "Natural scrolling" on and off, wheel up turns a knob up.
-#[cfg(target_os = "macos")]
-fn read_natural_scrolling() -> bool {
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn natural_scrolling() -> bool {
     use core_foundation_sys::{base, preferences, string};
-    let mut exists = 0;
+    static NATURAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // SAFETY: a static C string; the CFString made from it is released here.
-    unsafe {
+    *NATURAL.get_or_init(|| unsafe {
+        let mut exists = 0;
         let key = string::CFStringCreateWithCString(
             base::kCFAllocatorDefault,
             c"com.apple.swipescrolldirection".as_ptr(),
@@ -54,12 +58,7 @@ fn read_natural_scrolling() -> bool {
         );
         base::CFRelease(key.cast());
         exists == 0 || on != 0
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn read_natural_scrolling() -> bool {
-    false
+    })
 }
 
 /// Which boot this is: a session marker from before a reboot names a pid that may be
