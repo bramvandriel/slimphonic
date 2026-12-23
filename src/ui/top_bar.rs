@@ -2665,6 +2665,11 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn answer_new_project_question(&mut self, answer: usize) {
+        // With Record armed, a count-in or an external clock can start a take under the question.
+        if let Some(reason) = self.recording_blocks_reason() {
+            self.status.error(reason);
+            return;
+        }
         match (self.save.home.is_unsaved(), answer) {
             (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::NewProject)),
             (true, 0) => {

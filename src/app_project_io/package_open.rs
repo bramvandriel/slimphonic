@@ -256,7 +256,7 @@ impl SlimphonicApp {
     /// answer is taken first, so a refusal never leaves it set for a later open.
     pub(crate) fn open_path(&mut self, path: PathBuf) -> Result<(), String> {
         let dont_save = std::mem::take(&mut self.save.dont_save);
-        if let Some(reason) = self.recording_blocks_reason() {
+        if let Some(reason) = self.recording_blocks_open() {
             return Err(reason.to_string());
         }
         self.leave_safe_mode();
@@ -388,7 +388,7 @@ impl SlimphonicApp {
         let Some(package) = self.save.home.package().map(Path::to_path_buf) else {
             return self.open_project(dir);
         };
-        if let Some(reason) = self.recording_blocks_reason() {
+        if let Some(reason) = self.recording_blocks_open() {
             return Err(reason.to_string());
         }
         self.leave_safe_mode();

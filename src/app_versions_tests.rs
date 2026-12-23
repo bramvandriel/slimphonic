@@ -478,11 +478,11 @@ fn save_version_is_refused_while_recording_and_for_a_version_naming_a_loose_take
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("keep_refused");
         let mut app = opened_project(&rig);
-        app.recording = true;
+        (app.recording, app.playing) = (true, true);
         app.open_save_version_dialog();
         assert!(app.dialogs.save_version.is_none());
         assert_eq!(app.status.text(), Some("Stop recording first."));
-        app.recording = false;
+        (app.recording, app.playing) = (false, false);
         let version = app.write_version(VersionWhy::Manual).unwrap();
         let takes = crate::project::pieces::machine_folder_or_temp(rig.path(), app.save.project_id)
             .join("takes");

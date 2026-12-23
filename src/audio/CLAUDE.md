@@ -386,7 +386,7 @@ runs once per block in the pre-pass before the graph (`track_mix::run_group_chai
 `group_out`), and `app_midi::note_sink` has two answers: the Group while its chain runs
 (`TrackHandle::midi_effects_run`, the audio thread's own `midi_stage::runs`), else the members.
 
-The Backend choice (Audio popup: Auto · JACK · ALSA) is the `backend` key of `settings.json`
+The Backend choice (Audio popup: Auto · JACK · ALSA, or WASAPI on Windows) is the `backend` key of `settings.json`
 (`settings::BackendSetting`, `load_backend`/`save_backend`), read by `default_backend` at
 start-up; `SLIMPHONIC_BACKEND` wins over it. A change in the popup rebuilds at once
 (`AudioEngine::set_backend_policy`); a failed one keeps the old backend.

@@ -283,11 +283,12 @@ fn new_open_and_revert_refuse_while_a_take_records_so_it_is_never_placed_on_the_
         );
         let version = app.list_versions().remove(0);
         assert!(app.revert_to(&version).is_err());
+        app.playing = true;
         app.file_new();
         assert!(!app.dialogs.new_project_dialog_open);
         assert_eq!(all_ids(&app), ids, "the song being left is untouched");
 
-        app.recording = false;
+        (app.recording, app.playing) = (false, false);
         open_in(&mut app, &dir);
         assert_eq!(
             all_ids(&app),

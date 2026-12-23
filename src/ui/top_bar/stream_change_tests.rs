@@ -44,7 +44,8 @@ fn the_backend_row_offers_retry_only_on_a_fallback_under_auto() {
     assert_eq!(on_preferred.label, "Auto (running JACK)");
     assert!(!on_preferred.retry_shown && !on_preferred.read_only);
     let fallen = backend_row_state(BackendPolicy::Auto, cpal, false, jack);
-    assert_eq!(fallen.label, "Auto (running ALSA)");
+    let api = crate::audio_backend::BackendId::Cpal.label();
+    assert_eq!(fallen.label, format!("Auto (running {api})"));
     assert!(fallen.retry_shown);
     let pinned = backend_row_state(BackendPolicy::Only(jack), cpal, false, jack);
     assert_eq!(pinned.label, "JACK");

@@ -748,14 +748,26 @@ fn carry_left_alone_clips(
     Ok(())
 }
 
+const STOP_RECORDING_FIRST: &str = "Stop recording first.";
+
 impl SlimphonicApp {
-    /// Why Save As, New, Open and Revert can't run now, if they can't: a take's file lives in
-    /// the hidden folder an unsaved project's Save As deletes, a take still being written keeps
-    /// writing there, and a take is placed on its track by id once it is finished, so it must
-    /// finish in the project it was made in.
+    /// Why Save As, Save Version, New and Quit can't run now, if they can't: a take's file lives
+    /// in the hidden folder an unsaved project's Save As deletes, a take still being written
+    /// keeps writing there, and a take is placed on its track by id once it is finished, so it
+    /// must finish in the project it was made in. Record armed with the transport stopped has
+    /// no take to protect.
+    // LINUX-CHECK: arm record with the transport stopped: File > Save As must be available; start a take: it must be greyed with "Stop recording first."
     pub(crate) fn recording_blocks_reason(&self) -> Option<&'static str> {
-        (self.recording || !self.takes.active_takes.is_empty() || !self.takes.midi_takes.is_empty())
-            .then_some("Stop recording first.")
+        ((self.recording && self.playing)
+            || !self.takes.active_takes.is_empty()
+            || !self.takes.midi_takes.is_empty())
+        .then_some(STOP_RECORDING_FIRST)
+    }
+
+    /// `recording_blocks_reason` for Open and Revert, which an armed Record blocks too: it would
+    /// stay armed in the song that opens, and a read-only song refuses to arm.
+    pub(crate) fn recording_blocks_open(&self) -> Option<&'static str> {
+        (self.recording || self.recording_blocks_reason().is_some()).then_some(STOP_RECORDING_FIRST)
     }
 
     /// Saves everything currently open into `dir` and makes it this
@@ -1122,7 +1134,7 @@ impl SlimphonicApp {
     /// taking the process down (the validation and warning-collection
     /// below is still the primary defense against a malformed project).
     pub(crate) fn open_project(&mut self, dir: PathBuf) -> Result<(), String> {
-        if let Some(reason) = self.recording_blocks_reason() {
+        if let Some(reason) = self.recording_blocks_open() {
             return Err(reason.to_string());
         }
         self.leave_safe_mode();

@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use crate::audio_input::AudioInputBackend;
 use crate::clock_drift::{DriftCell, DriftFit};
+use crate::platform::os::Os;
 use crate::settings::{BackendSetting, StoredId};
 
 pub mod auto;
@@ -576,11 +577,17 @@ impl BackendId {
     /// Status bar saying so.
     pub const AUTO_ORDER: [BackendId; 2] = [BackendId::Jack, BackendId::Cpal];
 
-    /// The cpal path is ALSA (on a desktop, PipeWire's ALSA layer), named as Ardour does.
     pub fn label(self) -> &'static str {
-        match self {
-            BackendId::Cpal => "ALSA",
-            BackendId::Jack => "JACK",
+        self.label_on(Os::CURRENT)
+    }
+
+    /// The cpal path is named after the system API under it, as Ardour does: ALSA on Linux (on
+    /// a desktop, PipeWire's ALSA layer), WASAPI on Windows.
+    fn label_on(self, os: Os) -> &'static str {
+        match (self, os) {
+            (BackendId::Jack, _) => "JACK",
+            (BackendId::Cpal, Os::Windows) => "WASAPI",
+            (BackendId::Cpal, Os::Linux | Os::MacOs) => "ALSA",
         }
     }
 
@@ -1021,6 +1028,14 @@ mod choice_tests {
         assert!(BackendId::ALL
             .iter()
             .all(|id| BackendId::AUTO_ORDER.contains(id)));
+    }
+
+    #[test]
+    fn the_cpal_backend_is_labelled_after_each_systems_audio_api() {
+        for (os, cpal) in [(Os::Linux, "ALSA"), (Os::Windows, "WASAPI")] {
+            assert_eq!(BackendId::Cpal.label_on(os), cpal);
+            assert_eq!(BackendId::Jack.label_on(os), "JACK");
+        }
     }
 
     #[test]
