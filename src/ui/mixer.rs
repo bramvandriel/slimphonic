@@ -331,7 +331,7 @@ fn connector_pair_ui(
         }
     }
     if needle && held.is_none() && !pulling_cable && cur.is_some_and(on_in) {
-        let scroll = ui.input(|i| crate::ui::widgets::raw_scroll_delta(i).y);
+        let scroll = ui.input(|i| crate::ui::widgets::value_scroll(i).y);
         if scroll != 0.0 {
             *value = (*value + scroll * 0.1).clamp(0.0, crate::VOLUME_MAX);
         }

@@ -14,7 +14,7 @@
 
 use eframe::egui;
 
-use super::{claim_wheel, commit_control_edit, raw_scroll_delta};
+use super::{claim_wheel, commit_control_edit, value_scroll};
 use crate::effects::EffectControl;
 
 /// The gutter's thickness: the pill's too.
@@ -193,7 +193,7 @@ pub(crate) fn control_pill_scrollbar(
     }
     if response.hovered() {
         let scroll = ui.input(|i| {
-            let d = raw_scroll_delta(i);
+            let d = value_scroll(i);
             d.y + d.x
         });
         if scroll != 0.0 {

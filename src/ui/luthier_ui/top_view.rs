@@ -698,7 +698,9 @@ fn canvas_gestures(
     // Scrolling over a mic turns it.
     let hovered = resp.hover_pos().map(|p| canvas::hit(&l, p, *inspected));
     if let Some(Target::Mic(m) | Target::AimHandle(m)) = hovered {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y) as f64;
+        let natural = crate::platform::os::natural_scrolling();
+        let scroll =
+            ui.input(|i| crate::ui::widgets::up_is_more(i.smooth_scroll_delta, natural).y) as f64;
         if scroll != 0.0 && model.mics[m].cardioid {
             let aim = geo::wrap_degrees(model.mics[m].aim + AIM_PER_SCROLL * scroll);
             write(controls, &[(lp::mic_param(m, lp::mic::AIM), aim)]);

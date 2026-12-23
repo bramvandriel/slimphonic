@@ -3,6 +3,7 @@
 //! right-aligned knob layouts the plugin panels use.
 
 use super::*;
+use crate::platform::os::natural_scrolling;
 use crate::texts;
 
 /// Named knob diameters, so a call site declares intent rather than a
@@ -2020,10 +2021,24 @@ pub(crate) fn raw_scroll_delta(i: &egui::InputState) -> egui::Vec2 {
     total
 }
 
+/// A wheel's `delta` with up meaning more again where the system flipped it (`natural`).
+pub(crate) fn up_is_more(delta: egui::Vec2, natural: bool) -> egui::Vec2 {
+    if natural {
+        -delta
+    } else {
+        delta
+    }
+}
+
+/// The wheel for a value or a zoom; panning and scrolling keep the system's direction.
+pub(crate) fn value_scroll(i: &egui::InputState) -> egui::Vec2 {
+    up_is_more(raw_scroll_delta(i), natural_scrolling())
+}
+
 /// The wheel's vertical travel this frame. egui turns a wheel into a horizontal one while Shift
 /// is held, and Shift is the precision key in several schemes, so x counts when y is zero.
 pub(crate) fn wheel_delta(i: &egui::InputState) -> f32 {
-    let d = raw_scroll_delta(i);
+    let d = value_scroll(i);
     if d.y == 0.0 && i.modifiers.shift {
         d.x
     } else {
@@ -2992,8 +3007,16 @@ mod knob_wheel_tests {
     #[test]
     fn wheel_over_a_knob_adjusts_it_and_does_not_scroll() {
         let (value, offset) = wheel_at(|_, knob| knob.center());
-        assert_ne!(value, 0.5, "the knob took the wheel");
+        assert!(value < 0.5, "the knob took the wheel");
         assert_eq!(offset, 0.0, "the list stayed put");
+        // A system that flips the wheel: the same event turns the knob up.
+        crate::platform::os::NATURAL_FOR_TEST.set(true);
+        let (value, _) = wheel_at(|_, knob| knob.center());
+        crate::platform::os::NATURAL_FOR_TEST.set(false);
+        assert!(value > 0.5, "up is more: {value}");
+        let delta = egui::vec2(1.0, -5.0);
+        assert_eq!(up_is_more(delta, false), delta);
+        assert_eq!(up_is_more(delta, true), -delta);
     }
 
     #[test]

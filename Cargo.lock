@@ -3006,6 +3006,7 @@ dependencies = [
  "chords",
  "clap_abi",
  "clap_test_host",
+ "core-foundation-sys",
  "cpal",
  "crossover",
  "curve",

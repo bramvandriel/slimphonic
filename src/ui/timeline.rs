@@ -141,7 +141,7 @@ pub(crate) fn apply_span_zoom_gesture(
     if !zoom_area(area).contains(pos) || !ctx.input(|i| i.modifiers.command) {
         return;
     }
-    let scroll_y = ctx.input(|i| crate::ui::widgets::raw_scroll_delta(i).y);
+    let scroll_y = ctx.input(|i| crate::ui::widgets::value_scroll(i).y);
     if scroll_y == 0.0 {
         return;
     }

@@ -93,6 +93,9 @@ swing = { path = "crates/swing" }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation-sys = "0.8.7"
+
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
 # zbus (RealtimeKit over D-Bus), with libc's SCHED_FIFO, raises the
 # audio thread's priority the standard unprivileged way; libpulse-*-binding

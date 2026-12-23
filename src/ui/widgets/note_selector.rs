@@ -259,7 +259,7 @@ fn part_box(
         });
     }
     if response.hovered() {
-        let scroll = ui.input(|i| raw_scroll_delta(i).y);
+        let scroll = ui.input(|i| value_scroll(i).y);
         if scroll != 0.0 {
             event = Some(BoxEvent::Steps(
                 scroll.signum() as i32,
