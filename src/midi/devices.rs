@@ -109,7 +109,6 @@ pub(crate) struct DeviceEntry {
     pub present: bool,
     /// Per-note bend, pressure and timbre from member channels (`midi/mpe.rs`).
     pub mpe: bool,
-    pub software: bool,
     /// The current full ALSA name while present.
     pub port_name: Option<String>,
     pub last_seen_unix: u64,
@@ -130,7 +129,6 @@ impl Default for DeviceRegistry {
                 enabled: true,
                 present: true,
                 mpe: false,
-                software: false,
                 port_name: None,
                 last_seen_unix: 0,
             }],
@@ -156,7 +154,6 @@ impl DeviceRegistry {
                 enabled: device.enabled,
                 present: false,
                 mpe: device.mpe,
-                software: false,
                 port_name: None,
                 last_seen_unix: device.last_seen_unix,
             });
@@ -281,8 +278,6 @@ impl DeviceRegistry {
         }
         let mut added = Vec::new();
         for (id, name, client) in now {
-            // Only ALSA names carry a client number; on Windows every port counts as a device.
-            let software = client.is_some_and(software_client);
             let index = match self.find(direction, &id) {
                 Some(index) => index,
                 None => {
@@ -291,10 +286,11 @@ impl DeviceRegistry {
                         id,
                         direction,
                         index,
-                        enabled: !software,
+                        // Only ALSA names carry a client number; on Windows every port counts
+                        // as a device.
+                        enabled: !client.is_some_and(software_client),
                         present: false,
                         mpe: false,
-                        software,
                         port_name: None,
                         last_seen_unix: 0,
                     });
@@ -302,7 +298,6 @@ impl DeviceRegistry {
                 }
             };
             let entry = self.entry_mut(index).expect("just found or pushed");
-            entry.software = software;
             if !entry.present {
                 entry.present = true;
                 entry.port_name = Some(name);
@@ -389,12 +384,7 @@ mod tests {
             ("Arturia KeyStep 37", false),
         ] {
             let index = registry.index_of(&DeviceId::new(id)).unwrap();
-            let entry = registry.entry(index).unwrap();
-            assert_eq!(
-                (entry.enabled, entry.software),
-                (!software, software),
-                "{id}"
-            );
+            assert_eq!(registry.entry(index).unwrap().enabled, !software, "{id}");
         }
     }
 

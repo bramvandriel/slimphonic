@@ -736,6 +736,18 @@ mod scan_dirs_tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_linked_plugin_file_is_found_and_a_linked_folder_is_not_searched() {
+        let elsewhere = test_tmp::TestDir::new("slimphonic_scan_link_target");
+        std::fs::write(elsewhere.join("x.clap"), b"").unwrap();
+        let root = test_tmp::TestDir::new("slimphonic_scan_link");
+        let link = root.join("linked.clap");
+        std::os::unix::fs::symlink(elsewhere.join("x.clap"), &link).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.join("Vendor")).unwrap();
+        assert_eq!(clap_files_in(root.path()), [link]);
+    }
+
+    #[test]
     fn a_clap_directory_is_a_bundle_scanned_one_level_deep() {
         let root = temp_root("bundle");
         let bundle = root.join("Fake.clap");

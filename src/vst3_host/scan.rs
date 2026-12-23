@@ -218,6 +218,9 @@ pub(crate) fn scan_libraries(
     if let Some(message) = warnings.into_status_message("VST3 scan") {
         eprintln!("{message}");
     }
+    // Installed twice: the first root, and in it the copy nearest the root, wins.
+    let mut seen_ids = std::collections::HashSet::new();
+    scan.plugins.retain(|p| seen_ids.insert(p.class_id));
     scan.plugins.sort_by_key(|p| p.name.to_lowercase());
     scan
 }
@@ -493,13 +496,7 @@ mod scan_dirs_tests {
         ];
         let mut seen = Vec::new();
         for root in scan_roots() {
-            let Ok(entries) = std::fs::read_dir(&root) else {
-                continue;
-            };
-            for bundle in entries.flatten().map(|e| e.path()) {
-                if bundle.extension().and_then(|e| e.to_str()) != Some("vst3") {
-                    continue;
-                }
+            for bundle in crate::plugin_library::plugins_under(&root, "vst3") {
                 let so = crate::plugin_library::vst3_bundle_binaries(&bundle);
                 let [so] = &so[..] else { continue };
                 let described = module_info::plugins_in_bundle(&bundle, so).unwrap();
