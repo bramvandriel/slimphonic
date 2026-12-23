@@ -113,7 +113,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `effects/chain_power_tests.rs` | Test-only: a chain that is off passes the buffer untouched and resets slots on turning on. | `docs/plugin-hosting.md` |
 | `effects/rebased_tests.rs` | Test-only: a drag on a heard picture rebases the written value. | `docs/plugin-hosting.md` |
 | `effects/stable_id_tests.rs` | Test-only: a control found by its stable id. | `docs/plugin-hosting.md` |
-| `embedded_gui.rs` | Embeds a hosted plugin's native X11 GUI (CLAP or VST3) into a borderless companion window. | `src/clap_host/CLAUDE.md` |
+| `embedded_gui.rs` | Embeds a hosted plugin's native GUI (CLAP or VST3) into a borderless companion window, on X11 and on Windows (CLAP only so far). | `src/clap_host/CLAUDE.md` |
 | `env_switch.rs` | Every boolean `SLIMPHONIC_*` switch, one value table: `parse`/`read` (on unless an off spelling: `JACK_AUTO_RECONNECT`, `REALTIME`, `INHIBIT`) and `parse_off_by_default`/`read_off_by_default` (`SMOKE`, the debug switches), called once per run. | `docs/session-model.md` |
 | `env_switch/tests.rs` | Test-only: the two value tables. | `docs/session-model.md` |
 | `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |

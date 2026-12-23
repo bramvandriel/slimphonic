@@ -17,6 +17,7 @@
 //! default) and answers `clap.tail` with `tail`, for the sleep rules.
 
 use super::*;
+use crate::platform::os::Os;
 use std::sync::atomic::{AtomicI32, AtomicUsize};
 
 /// One note event the fake plugin's `process` was handed (`FakeState::events_seen`).
@@ -174,9 +175,11 @@ pub(crate) struct FakeState {
     /// its own, with no note handed in: a free-running arpeggiator.
     pub emit_every: AtomicUsize,
     /// Every `clap.gui` call, answered with `clap.gui` in `answers`: a GUI
-    /// that only floats on X11 (its own window, never embedded). Logged as
+    /// that only floats (its own window, never embedded). Logged as
     /// "create floating", "scale", "title <t>", "show", "hide", "destroy".
     pub gui_calls: std::sync::Mutex<Vec<String>>,
+    /// The system whose window API the GUI speaks, refusing every other; `None` is this one.
+    pub gui_os: std::sync::Mutex<Option<Os>>,
     /// Every `clap.gui` `set_scale` factor, in order.
     pub gui_scales: std::sync::Mutex<Vec<f64>>,
     /// `set_scale` answers false (a plugin that ignores the host's scale).
@@ -189,11 +192,11 @@ pub(crate) struct FakeState {
     pub gui_size_calls: std::sync::Mutex<Vec<String>>,
     /// The size a resizable GUI last accepted, which `get_size` then reports.
     gui_applied_size: std::sync::Mutex<Option<(u32, u32)>>,
-    /// The GUI embeds too (`create(x11, false)`, a 400x300 `get_size`,
+    /// The GUI embeds too (`create(.., false)`, a 400x300 `get_size`,
     /// `set_parent` logged as "set_parent"), like a plugin docked in the
     /// wrapper.
     pub gui_embeddable: AtomicBool,
-    /// The X11 window `set_parent` was last given.
+    /// The window `set_parent` was last given.
     pub gui_parent: std::sync::atomic::AtomicU64,
     /// What `process` returns; 0 (the default) is `CLAP_PROCESS_CONTINUE`.
     pub status: AtomicI32,
@@ -916,12 +919,25 @@ fn log_size(plugin: *const ClapPlugin, call: impl Into<String>) {
 fn embeddable(plugin: *const ClapPlugin) -> bool {
     state(plugin).gui_embeddable.load(Ordering::Relaxed)
 }
+/// Whether `api` is the window API the fake's GUI speaks (`gui_os`).
+unsafe fn speaks(plugin: *const ClapPlugin, api: *const c_char) -> bool {
+    let name = match state(plugin)
+        .gui_os
+        .lock_ignore_poison()
+        .unwrap_or(Os::CURRENT)
+    {
+        Os::Linux => c"x11",
+        Os::Windows => c"win32",
+        Os::MacOs => c"cocoa",
+    };
+    CStr::from_ptr(api) == name
+}
 unsafe extern "C" fn gui_is_api_supported(
     plugin: *const ClapPlugin,
     api: *const c_char,
     floating: bool,
 ) -> bool {
-    CStr::from_ptr(api).to_bytes() == b"x11" && (floating || embeddable(plugin))
+    speaks(plugin, api) && (floating || embeddable(plugin))
 }
 unsafe extern "C" fn gui_preferred_api(
     _: *const ClapPlugin,
@@ -932,9 +948,12 @@ unsafe extern "C" fn gui_preferred_api(
 }
 unsafe extern "C" fn gui_create(
     plugin: *const ClapPlugin,
-    _: *const c_char,
+    api: *const c_char,
     floating: bool,
 ) -> bool {
+    if !speaks(plugin, api) {
+        return false;
+    }
     log_gui(
         plugin,
         if floating {
@@ -995,7 +1014,7 @@ unsafe extern "C" fn gui_window(_: *const ClapPlugin, _: *const ClapWindow) -> b
     false
 }
 unsafe extern "C" fn gui_set_parent(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool {
-    if !embeddable(plugin) {
+    if !embeddable(plugin) || !speaks(plugin, (*window).api) {
         return false;
     }
     log_gui(plugin, "set_parent");

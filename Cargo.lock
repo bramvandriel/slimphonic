@@ -3005,6 +3005,7 @@ dependencies = [
  "physmod_core",
  "pitch_detect",
  "project_package",
+ "raw-window-handle",
  "resampling",
  "rt_handoff",
  "sample_asset",

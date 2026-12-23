@@ -22,8 +22,9 @@
 //! wrapper's rect, always shown while the wrapper is, and the failure is
 //! logged.
 //!
-//! Windows: not implemented (the `win32` API would need `SetParent`);
-//! gated out at compile time so the rest of the app stays buildable.
+//! Windows (`windows.rs`): the same shape on window handles, the companion
+//! a child window of the wrapper. macOS: not implemented; gated out at
+//! compile time so the rest of the app stays buildable.
 
 /// `SLIMPHONIC_GUI_DEBUG=1`: log docking and every show/hide of a plugin
 /// GUI's companion window to stderr.
@@ -33,7 +34,7 @@ pub(crate) fn debug_enabled() -> bool {
     *ON.get_or_init(|| crate::env_switch::read_off_by_default("SLIMPHONIC_GUI_DEBUG"))
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(unused_macros))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_macros))]
 macro_rules! gui_debug {
     ($($arg:tt)*) => {
         if $crate::embedded_gui::debug_enabled() {
@@ -111,13 +112,19 @@ pub fn remember_main_window(cc: &eframe::CreationContext<'_>) {
     let _ = linux::MAIN_WINDOW.set(id);
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn remember_main_window(_cc: &eframe::CreationContext<'_>) {}
+
+/// Records the window of the wrapper viewport `viewport_id`, for `try_dock` and
+/// `set_transient_for_main` to find by its `wrapper_app_id`. Call right after its
+/// `show_viewport_immediate` returned. Only Windows needs it: X11 finds the window by class.
+#[cfg(not(windows))]
+pub fn remember_wrapper_window(_viewport_id: eframe::egui::ViewportId) {}
 
 /// Marks the window with WM_CLASS `wm_class` (a wrapper's
 /// `wrapper_app_id`) as transient for the main window: the window manager
 /// keeps it above the main window and no other program's. True once set.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn set_transient_for_main(_wm_class: &str) -> bool {
     false
 }
@@ -253,6 +260,13 @@ mod xdnd_io_tests;
 mod xdnd_relay;
 #[cfg(all(test, target_os = "linux"))]
 mod xdnd_relay_tests;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{
+    remember_main_window, remember_wrapper_window, set_transient_for_main, EmbeddedPluginGui,
+};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -1235,10 +1249,10 @@ pub fn main_window_pointer(_pixels_per_point: f32) -> Option<eframe::egui::Pos2>
     None
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub struct EmbeddedPluginGui;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl EmbeddedPluginGui {
     pub fn new() -> Result<Self, String> {
         Err("native plugin GUI embedding isn't implemented on this platform yet".to_string())
@@ -1257,8 +1271,6 @@ impl EmbeddedPluginGui {
     pub fn has_input_focus(&mut self) -> bool {
         false
     }
-    pub fn set_waker(&mut self, _ctx: &eframe::egui::Context) {}
-    pub fn set_wake_viewport(&mut self, _id: eframe::egui::ViewportId) {}
     pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
     pub fn hide(&mut self) {}
     pub fn try_dock(&mut self, _wm_class: &str) -> bool {
@@ -1267,6 +1279,14 @@ impl EmbeddedPluginGui {
     pub fn docking(&self) -> bool {
         false
     }
+}
+
+/// What only X11 needs or has so far: the grabbed keys and their waker, the file drop relay, the
+/// web page's focus messages.
+#[cfg(not(target_os = "linux"))]
+impl EmbeddedPluginGui {
+    pub fn set_waker(&mut self, _ctx: &eframe::egui::Context) {}
+    pub fn set_wake_viewport(&mut self, _id: eframe::egui::ViewportId) {}
     pub fn pump(&mut self) {}
     pub fn set_key_grab(&mut self, _grab: KeyGrab) {}
     pub fn xembed_set_active(&mut self, _active: bool) {}

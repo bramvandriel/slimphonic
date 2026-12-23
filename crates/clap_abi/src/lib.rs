@@ -1108,12 +1108,14 @@ pub struct ClapHostSwing {
 
 pub const CLAP_EXT_GUI: &[u8] = b"clap.gui\0";
 pub const CLAP_WINDOW_API_X11: &[u8] = b"x11\0";
+pub const CLAP_WINDOW_API_WIN32: &[u8] = b"win32\0";
+pub const CLAP_WINDOW_API_COCOA: &[u8] = b"cocoa\0";
 
 #[repr(C)]
 pub struct ClapWindow {
     pub api: *const c_char,
-    // The union's widest member is 8 bytes on every 64-bit platform; only
-    // the x11 variant is populated, so a raw u64 is bit-compatible.
+    // The union's widest member is 8 bytes on every 64-bit platform (an X11
+    // window id, an HWND or an NSView pointer), so a raw u64 is bit-compatible.
     pub handle: u64,
 }
 

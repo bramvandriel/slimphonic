@@ -779,6 +779,7 @@ fn draw_instrument_window(
             None => {}
         }
     });
+    crate::embedded_gui::remember_wrapper_window(viewport_id);
 
     crate::app_tracks::EditorEscape::report_if_pressed(ctx);
     // The window's [X] on a pinned window only unpins; the next one closes it.

@@ -1,6 +1,17 @@
 //! `ClapGui`, the `clap.gui` embedding state.
 
 use super::*;
+use crate::platform::os::Os;
+
+/// The window API `clap.gui` is asked for on `os`.
+pub(super) fn window_api(os: Os) -> *const c_char {
+    let name = match os {
+        Os::Linux => CLAP_WINDOW_API_X11,
+        Os::Windows => CLAP_WINDOW_API_WIN32,
+        Os::MacOs => CLAP_WINDOW_API_COCOA,
+    };
+    name.as_ptr() as *const c_char
+}
 
 /// `clap.gui`/`clap.timer-support` embedding state, shared by effects
 /// and instruments (the extension has no notion of either). Holds only
@@ -74,23 +85,19 @@ impl ClapGui {
         }
     }
 
-    /// Whether the plugin can embed via `clap.gui`'s x11 API. `[main-thread]`.
+    /// Whether the plugin can embed via this system's window API. `[main-thread]`.
     pub(super) fn supported(&self, plugin_ptr: *const ClapPlugin) -> bool {
         self.api_supported(plugin_ptr, false)
     }
 
-    /// `is_api_supported(x11, is_floating)`. `[main-thread]`.
+    /// `is_api_supported(window_api, is_floating)`. `[main-thread]`.
     pub(super) fn api_supported(&self, plugin_ptr: *const ClapPlugin, is_floating: bool) -> bool {
         let Some(gui_ext) = self.gui_ext else {
             return false;
         };
         unsafe {
             let gui = &*gui_ext;
-            (gui.is_api_supported)(
-                plugin_ptr,
-                CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
-                is_floating,
-            )
+            (gui.is_api_supported)(plugin_ptr, window_api(Os::CURRENT), is_floating)
         }
     }
 
@@ -99,7 +106,7 @@ impl ClapGui {
         self.created && self.floating
     }
 
-    /// Creates the GUI as the plugin's own floating window (`create(x11,
+    /// Creates the GUI as the plugin's own floating window (`create(window_api,
     /// true)`), titled `title`, and shows it; `true` once it is created.
     /// The plugin's window is its own: no size is negotiated, and no
     /// `set_transient` (winit's X11 handle of the wrapper isn't ours to
@@ -119,11 +126,7 @@ impl ClapGui {
         unsafe {
             let gui = &*gui_ext;
             if !self.created {
-                if !(gui.create)(
-                    plugin_ptr,
-                    CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
-                    true,
-                ) {
+                if !(gui.create)(plugin_ptr, window_api(Os::CURRENT), true) {
                     return false;
                 }
                 self.created = true;
@@ -156,11 +159,7 @@ impl ClapGui {
         let gui_ext = self.gui_ext?;
         unsafe {
             let gui = &*gui_ext;
-            if !(gui.create)(
-                plugin_ptr,
-                CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
-                false,
-            ) {
+            if !(gui.create)(plugin_ptr, window_api(Os::CURRENT), false) {
                 return None;
             }
             self.created = true;
@@ -212,8 +211,8 @@ impl ClapGui {
         }
     }
 
-    /// Reparents into our x11 container window and shows. `[main-thread]`.
-    pub(super) fn embed(&mut self, plugin_ptr: *const ClapPlugin, x11_window: u64) -> bool {
+    /// Reparents into our container window and shows. `[main-thread]`.
+    pub(super) fn embed(&mut self, plugin_ptr: *const ClapPlugin, window_id: u64) -> bool {
         let Some(gui_ext) = self.gui_ext else {
             return false;
         };
@@ -221,8 +220,8 @@ impl ClapGui {
             return false;
         }
         let window = ClapWindow {
-            api: CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
-            handle: x11_window,
+            api: window_api(Os::CURRENT),
+            handle: window_id,
         };
         // Embedded once `set_parent` succeeds; `show`'s answer is ignored.
         // Odin 2 answers false and shows anyway; treating that as a failure

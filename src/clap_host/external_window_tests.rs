@@ -89,6 +89,29 @@ fn the_plugin_closing_its_window_is_followed() {
     );
 }
 
+/// Each system has one window API, and a GUI is offered, created and embedded through this
+/// system's only: a plugin that speaks another's has no GUI here.
+#[test]
+fn a_gui_is_negotiated_in_this_systems_window_api() {
+    use crate::platform::os::Os;
+    for (os, name) in [
+        (Os::Linux, c"x11"),
+        (Os::Windows, c"win32"),
+        (Os::MacOs, c"cocoa"),
+    ] {
+        assert_eq!(unsafe { CStr::from_ptr(gui::window_api(os)) }, name);
+        let state = floating_fake();
+        state.gui_embeddable.store(true, Ordering::Relaxed);
+        *state.gui_os.lock_ignore_poison() = Some(os);
+        let mut main = main_half(&state);
+        let gui: &mut dyn NativeGui = &mut *main;
+        let here = os == Os::CURRENT;
+        assert_eq!(gui.supported(), here, "{os:?}");
+        assert_eq!(gui.create(1.0).is_some(), here, "{os:?}");
+        assert_eq!(gui.embed(7), here, "{os:?}");
+    }
+}
+
 /// A plugin with no `clap.gui` has no window to offer, and asking opens
 /// nothing.
 #[test]

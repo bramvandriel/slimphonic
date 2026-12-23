@@ -488,6 +488,7 @@ pub(super) fn draw_effect_editor_window(
             bar.space_toggled = true;
         }
     });
+    crate::embedded_gui::remember_wrapper_window(viewport_id);
     drop(param_undo);
     crate::app_tracks::EditorEscape::report_if_pressed(ctx);
     if close_requested && pinned {

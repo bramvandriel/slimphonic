@@ -151,7 +151,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `audio_backend` (`mod.rs`, `cpal.rs`, `jack/`, `no_inputs.rs`, `pulse_input.rs`, `pulse_volume.rs`) | cpal (ALSA) and JACK (cfg-gated Linux, `default_backend` pushes it only there); libpulse capture and volume; `NoInputs` when no capture exists | a WASAPI-backed cpal device, capture input, device names | `audio_backend::fake` |
 | Extra audio outputs (`AudioBackend::outputs`, `set_extra_outputs`; External Hardware Output Buses) | JACK: one port per slot (`audio_backend/jack/output.rs`); cpal lists none, so `set_extra_outputs` returns `ExtraOutputsError::Unsupported { backend: BackendId::Jack }` and the Audio Output Bus says "needs JACK" | WASAPI has no per-port routing: the Windows session's call is a multichannel device (or an aggregate) that lists its channels as ports, or none (the Bus then says it needs a driver that offers them) | `extra_outputs_reach_the_process_zeroed_and_tagged_by_slot` (`engine_backend_tests.rs`), `outputs_lists_playback_ports_grouped_by_client` (`jack/tests.rs`) |
 | MIDI out (`midi/note_sender.rs`, `midi_sync/sender.rs`) | `midir` over ALSA seq, ports by stable id | nothing: `midir` works on Windows (WinMM) | `notes_cc_and_program_change_reach_a_fake_port_in_order` |
-| `embedded_gui` non-Linux arm (`embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host`) | X11 embedding | an HWND child window per plugin GUI | none yet |
+| `embedded_gui` (`embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host`) | X11 embedding | filled in for CLAP (`embedded_gui/windows.rs`), see "Docked plugin editors on Windows" below; VST3 editors and the keys while an editor has the focus are still to do | `is_wrapper`'s table (`embedded_gui/windows.rs`), `a_gui_is_negotiated_in_this_systems_window_api`; no test opens a window |
 | Drops onto a plugin GUI (`embedded_gui/xdnd_io.rs`, `route_os_drops_to_plugin`, `take_dropped_files`, `offer_path`: a Browser drag released on the GUI, handed over as if it came from the file manager) | an XDND relay and `XdndProxy` on the wrapper window | nothing to do on Windows (OLE delivers a drop to the `IDropTarget` of the plugin's own child window); keep `with_drag_and_drop(true)` on the wrappers for the egui fallback; first-day check: a JUCE plugin and a `.wav`. macOS: the deepest registered `NSView` takes it. Both from knowledge, not verified | none on Windows; the non-Linux arm is a no-op |
 | `fd_waker`'s `mod imp` | `epoll` on the fds the GUI watches (the one OS arm left outside `platform/`; moving it there is a follow-up) | an event or socket based waker; the non-Linux arm compiles and wakes nothing | the Linux arm's tests |
 | `sndfile.rs` | dlopen of `libsndfile.so.1` through `platform::dylib` | filled in: `sndfile.dll`, then `libsndfile-1.dll` (`file_names`) by the system's own search, which starts beside the `.exe`; paths go through `sf_wchar_open`; the DLL is not shipped, without it only WAV is offered | `sndfile` tests (the real write skips without a DLL) |
@@ -194,6 +194,22 @@ The Audio popup reads "RT (MMCSS)". There is no runaway guard. Proven by experim
 - A registered thread is sometimes demoted for a moment (it then reads -7, NT 1): the priority is
   not a steady signal.
 
+### Docked plugin editors on Windows
+
+The companion window is a `WS_CHILD` of the plugin wrapper, the plugin's window a child of the
+companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
+
+- Right after `show_viewport_immediate` RETURNS, `WindowFromDC(wglGetCurrentDC())` is that
+  viewport's window, also for two wrappers with one title and a minimised one. Inside the closure
+  it is another window of ours. It rests on eframe 0.34.3 leaving the viewport's surface current
+  (`glow_integration.rs`, `render_immediate_viewport`): check again at every eframe upgrade.
+- It needs WGL. Under eframe's EGL fallback it returns null: one line is logged, the editor floats.
+- A docked child paints over the wrapper's content through resize, minimise and restore.
+- While the child has the focus winit reports the wrapper unfocused; `GetFocus` names the child.
+- Not for a deferred viewport (the Online libraries window): the call has no "after it returns".
+
+Not tried yet: a move between monitors of different scaling.
+
 ## Every `// WINDOWS:` marker
 
 Each stub arm and each table cell the Windows session fills in carries a `// WINDOWS:` comment
@@ -231,8 +247,8 @@ first day:
 | `web_catalog/mod.rs` | `available_on` | `windows.json` in the catalogue repo (decision 5) |
 | `online_libraries/child/mod.rs` | `NOT_AVAILABLE` | a WebView2 child, the first feature unit after audio |
 
-The non-Linux arms of `audio_backend`, `embedded_gui` and `fd_waker` carry no marker: they are the
-features themselves (WASAPI, HWND, an event waker).
+The non-Linux arms of `audio_backend` and `fd_waker` carry no marker: they are the features
+themselves (WASAPI, an event waker).
 
 ## `// LINUX-CHECK:` markers
 
@@ -264,7 +280,7 @@ finds that. `grep -rn "LINUX-CHECK" src` lists them. Delete a marker once its ch
 4. Fill the markers (section above) in this order: fd, fs and process, dylib (rt and
    sleep are done), then the audio backend (WASAPI input and output, in the shape of
    `audio_backend/jack/`: a backend file behind `AudioBackend`, pushed in `default_backend`; a new `BackendId` variant, whose `match`es the compiler then points out), plugin
-   GUIs (an HWND child window in `embedded_gui.rs`), and last WebView2 for the online libraries.
+   GUIs (`embedded_gui/windows.rs`; VST3 editors are left), and last WebView2 for the online libraries.
    Folders already work (`dirs`).
 5. The ritual's Windows variant: `scripts/ritual.sh` and `rebuild-clap` are bash; a PowerShell
    script or a `cargo xtask` is the session's call. The smoke run plays out loud on the real

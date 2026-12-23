@@ -347,7 +347,7 @@ mod gui_scale {
         });
     }
 
-    /// Where the plugin GUI cannot be embedded (the non-Linux `EmbeddedPluginGui::new` answers
+    /// Where the plugin GUI cannot be embedded (off Linux a test's `EmbeddedPluginGui::new` answers
     /// `Err`; it is not constructible on Linux, so the Linux failure hook stands in: a plugin
     /// whose GUI will not embed), the wrapper makes no embedded GUI and keeps the Generic tab.
     #[test]
