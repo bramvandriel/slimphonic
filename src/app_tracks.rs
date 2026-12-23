@@ -1180,6 +1180,7 @@ impl SlimphonicApp {
         self.freeze.notice = None;
         for window in self.open_editor_windows() {
             if self.editor_may_close(window, keep) {
+                crate::embedded_gui::gui_debug!("{window:?}: closed by the app, opening {keep:?}");
                 self.close_window(window);
             }
         }
@@ -1278,6 +1279,7 @@ impl SlimphonicApp {
     pub(crate) fn apply_editor_close_policy(&mut self, ctx: &egui::Context, close: bool) {
         let escaped_in_editor = ctx.data_mut(|d| d.remove_temp::<bool>(EditorEscape::id()));
         if close || escaped_in_editor.unwrap_or(false) {
+            crate::embedded_gui::gui_debug!("Escape: closing the open editor");
             self.close_editor();
         }
         // A pin ends with its window, whoever closed it (a deleted slot, a window's own X).

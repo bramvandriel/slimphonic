@@ -495,6 +495,7 @@ pub(super) fn draw_effect_editor_window(
         // The window's [X] on a pinned window only unpins; the next one closes it.
         bar.pin = Some(false);
     } else if close_requested {
+        crate::embedded_gui::gui_debug!("{placement_key:?}: close requested by its window");
         // A hide, not a destroy; see `EffectSlot::hide_editor`.
         slot.hide_editor(ctx.input(|i| i.time));
     }

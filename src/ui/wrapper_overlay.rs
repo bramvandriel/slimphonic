@@ -178,6 +178,13 @@ pub(super) fn overlay_list(
     });
     let focus_taken = plugin_focused && was_focused == Some(false);
     let mut close = focus_taken || pressed_elsewhere || consume_escape(ctx);
+    if was_focused.is_none() || close {
+        let wrapper = ctx.input(|i| i.viewport().inner_rect);
+        crate::embedded_gui::gui_debug!(
+            "bar picker at {pos:?} in wrapper {wrapper:?}: close {close}, plugin took the focus \
+             {focus_taken}, pressed elsewhere {pressed_elsewhere}"
+        );
+    }
     let mut picked = None;
     if !close {
         super::widgets::keep_popup_open(ctx, popup_id);

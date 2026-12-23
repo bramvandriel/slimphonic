@@ -272,6 +272,7 @@ impl EmbeddedPluginGui {
 
 impl Drop for EmbeddedPluginGui {
     fn drop(&mut self) {
+        gui_debug!("companion {:#x}: destroyed", self.window);
         unsafe { DestroyWindow(self.window as HWND) };
     }
 }

@@ -27,14 +27,12 @@
 //! compile time so the rest of the app stays buildable.
 
 /// `SLIMPHONIC_GUI_DEBUG=1`: log docking and every show/hide of a plugin
-/// GUI's companion window to stderr.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// GUI's companion window, and why its editor closed, to stderr.
 pub(crate) fn debug_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::env_switch::read_off_by_default("SLIMPHONIC_GUI_DEBUG"))
 }
 
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_macros))]
 macro_rules! gui_debug {
     ($($arg:tt)*) => {
         if $crate::embedded_gui::debug_enabled() {
@@ -42,6 +40,7 @@ macro_rules! gui_debug {
         }
     };
 }
+pub(crate) use gui_debug;
 
 /// Keeps X errors from other Xlib connections in this process out of
 /// winit's. winit's error handler is process-wide (Xlib has only one) and

@@ -493,19 +493,29 @@ fn draw_native_gui_or_fallback_inner(
     // A plugin that closed its own GUI tears down like a wrapper close.
     let plugin_closed_its_gui = embedded_gui.is_some() && gui.gui_was_closed();
     if plugin_closed_its_gui {
+        crate::embedded_gui::gui_debug!("{slot_label}: the plugin closed its own GUI");
         gui.gui_destroy();
         *embedded_gui = None;
     }
 
     if let Some(win) = embedded_gui.as_mut() {
+        let was_docked = win.is_docked();
+        let docked = win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id()));
+        if win.docking() {
+            // Reopened in a new wrapper whose window is not found yet. Stay hidden, as a fresh
+            // embed does: shown now it would float, and on Windows docking a shown companion
+            // takes its visible flag, which no later sync puts back.
+            // LINUX-CHECK: an effect's editor closed and reopened within a minute shows docked.
+            win.pump();
+            schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
+            return;
+        }
         // Actively shown this frame: tell the plugin (a no-op unless it
         // was hidden).
         gui.gui_show();
         *gui_hidden_since = None;
 
         let ppp = ctx.pixels_per_point();
-        let was_docked = win.is_docked();
-        let docked = win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id()));
         // baseview selects its events on the new parent only after it sees
         // the ReparentNotify; mapping a frame after a re-dock lets it, so the
         // map isn't lost.
@@ -576,10 +586,6 @@ fn draw_native_gui_or_fallback_inner(
         // nothing else about an open GUI needs a frame.
         let next = gui.gui_pump();
         schedule_native_gui_service(ctx, next, std::time::Duration::ZERO);
-        if win.docking() {
-            // `try_dock` retries once per frame.
-            schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
-        }
         if win.drop_relay_active() {
             // A relayed drag's timeout needs a frame without any input.
             schedule_native_gui_service(ctx, Some(DROP_RELAY_TICK), DROP_RELAY_TICK);
