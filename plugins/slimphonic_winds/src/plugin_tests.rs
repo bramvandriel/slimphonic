@@ -378,8 +378,17 @@ fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state(
     assert_eq!(
         PARAM_SPECS[PARAM_INSTRUMENT].labels(),
         [
-            "Trumpet", "Sax", "Clarinet", "Flute", "Bassoon", "Oboe", "Horn", "Tuba", "Trombone",
-            "Straight", "Harmon"
+            "Trumpet",
+            "Sax",
+            "Clarinet",
+            "Flute",
+            "Bassoon",
+            "Oboe",
+            "Horn",
+            "Tuba",
+            "Trombone",
+            "Trumpet straight",
+            "Trumpet Harmon"
         ]
     );
     assert_eq!(

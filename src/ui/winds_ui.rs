@@ -71,7 +71,8 @@ const INSTRUMENTS: [Instrument; 11] = [
     Instrument {
         family: Family::Brass,
         name: "Trumpet",
-        credit: "Trumpet. With thanks to Versilian Studios (Sam Gossner, Simon Dalzell) and \
+        credit: "Trumpet, open and with straight and Harmon mutes. With thanks to \
+                 Versilian Studios (Sam Gossner, Simon Dalzell) and \
                  everyone behind VSCO 2 Community Edition. Sustained notes selected, held at \
                  their exact pitch, steadied, looped, re-encoded. Licence: CC0 1.0, \
                  https://creativecommons.org/publicdomain/zero/1.0/",

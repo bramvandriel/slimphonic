@@ -144,7 +144,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "CREDITS.txt",
         include_str!("../texts/trombone/CREDITS.txt"),
     ),
-    // The two muted sets share their texts, and the licence header is the trumpet's.
+    // The two muted sets share their texts.
     (
         "trumpet_straight",
         "README",
@@ -153,7 +153,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
     (
         "trumpet_straight",
         "LICENSE",
-        include_str!("../texts/trumpet/LICENSE"),
+        include_str!("../texts/trumpet_mutes/LICENSE"),
     ),
     (
         "trumpet_straight",
@@ -168,7 +168,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
     (
         "trumpet_harmon",
         "LICENSE",
-        include_str!("../texts/trumpet/LICENSE"),
+        include_str!("../texts/trumpet_mutes/LICENSE"),
     ),
     (
         "trumpet_harmon",
