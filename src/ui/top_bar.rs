@@ -2646,7 +2646,9 @@ impl SlimphonicApp {
             self.run_busy(move |app, _| {
                 let left = app.save.home.dir().to_path_buf();
                 let left_id = app.save.project_id;
-                if app.open_project_reporting(dir) && app.save.home.dir() != left {
+                // Asked here: a job that ran before this one may have saved the song.
+                let unsaved = app.save.home.is_unsaved();
+                if app.open_project_reporting(dir) && unsaved && app.save.home.dir() != left {
                     crate::project::pieces::forget_machine(&left, left_id);
                     let _ = std::fs::remove_dir_all(left);
                 }
