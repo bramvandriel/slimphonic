@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::lock::LockIgnorePoison;
+use crate::platform::fs::drives;
 use crate::polled_cache::{read_dir_entries, DirEntries, PolledCache};
+use crate::ui::library_dialog::folder_name;
 use crate::ui::widgets::icon_label;
 
 /// The default folder a standalone sample picker (`draw_sample_picker`)
@@ -17,11 +19,31 @@ pub(crate) fn default_sample_browse_dir() -> PathBuf {
         .next()
         .map(|lib| lib.path)
         .filter(|p| p.is_dir())
-        .unwrap_or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("."))
-        })
+        .or_else(crate::platform::fs::home)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Where "up" leads from `dir`: its parent or, from the root of one of several `drives`, the
+/// drive list, which every picker holds as an empty current folder (`is_drive_list`).
+pub(super) fn up_from(dir: &Path, drives: &[PathBuf]) -> Option<PathBuf> {
+    let at_drive = !dir.as_os_str().is_empty() && !drives.is_empty();
+    dir.parent()
+        .map(Path::to_path_buf)
+        .or_else(|| at_drive.then(PathBuf::new))
+}
+
+/// Whether a picker at `dir` shows the drives: no folder to confirm, write into or leave upward.
+pub(crate) fn is_drive_list(dir: &Path) -> bool {
+    dir.as_os_str().is_empty() && !drives().is_empty()
+}
+
+/// What a picker at `dir` lists: the drives, or the folder's entries.
+pub(super) fn browse_entries(dir: &Path) -> DirEntries {
+    if is_drive_list(dir) {
+        drives().into_iter().map(|drive| (drive, true)).collect()
+    } else {
+        read_dir_entries(dir)
+    }
 }
 
 /// A minimal, standalone sample picker: the same configured library
@@ -75,19 +97,18 @@ pub(crate) fn draw_sample_picker(
 /// folder's name (its full path on hover).
 pub(super) fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
     ui.horizontal(|ui| {
+        if is_drive_list(dir) {
+            return;
+        }
         if super::super::widgets::pill_button(ui, icons::UP_DIR)
             .on_hover_text(texts::text("browser.up_one_directory"))
             .clicked()
         {
-            if let Some(parent) = dir.parent() {
-                *dir = parent.to_path_buf();
+            if let Some(up) = up_from(dir, &drives()) {
+                *dir = up;
             }
         }
-        let dir_name = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| dir.display().to_string());
-        truncating_label(ui, dir_name, egui::Sense::hover())
+        truncating_label(ui, folder_name(dir), egui::Sense::hover())
             .on_hover_text(dir.display().to_string());
     });
 }
@@ -151,9 +172,10 @@ pub(crate) fn draw_file_picker(
 
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
+    let at_drives = is_drive_list(current_dir);
     // A supported entry is a file even when it is a directory on disk (a .vst3 bundle).
     for (entry_path, is_dir) in cached_listing(ui, current_dir).iter() {
-        if is_supported(entry_path) {
+        if !at_drives && is_supported(entry_path) {
             files.push(entry_path.clone());
         } else if *is_dir {
             dirs.push(entry_path.clone());
@@ -180,11 +202,7 @@ pub(crate) fn draw_file_picker(
         .show(ui, |ui| {
             let active = nav.active;
             for dir in &dirs {
-                let name = dir
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
+                let name = folder_name(dir);
                 let row = nav.row(dir.clone(), 0, None, |sel| {
                     selectable_row(ui, sel, active, |ui| {
                         icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click())
@@ -251,8 +269,12 @@ pub(crate) fn shared_cache<V: Send + Sync + 'static>(
 }
 
 /// The entries of `dir`, kept until the folder's mtime moves (a read and a stat per entry
-/// otherwise); `forget_dir_entries` after the app writes into it.
+/// otherwise); `forget_dir_entries` after the app writes into it. The drive list has no mtime
+/// to watch and is read each time, so a stick plugged in shows.
 pub(super) fn cached_listing(ui: &egui::Ui, dir: &Path) -> std::sync::Arc<DirEntries> {
+    if is_drive_list(dir) {
+        return std::sync::Arc::new(browse_entries(dir));
+    }
     let now = ui.input(|i| i.time);
     let cache = shared_cache::<std::sync::Arc<DirEntries>>(ui);
     let mut cache = cache.lock_ignore_poison();
@@ -331,6 +353,7 @@ pub(crate) fn draw_folder_browser(
     dismiss_label: &str,
 ) -> FolderPick {
     let listed = draw_folder_list(ui, dir, scroll_id, entry_label, pickable, selected);
+    let confirm_enabled = confirm_enabled && !is_drive_list(dir);
     ui.separator();
     match draw_confirm_row(ui, confirm_label, confirm_enabled, dismiss_label) {
         Some(true) => FolderPick::Confirmed(selected.unwrap_or(dir).to_path_buf()),
@@ -366,13 +389,19 @@ pub(crate) fn draw_folder_list(
 ) -> FolderPick {
     let mut result = FolderPick::None;
     let modal_id = new_folder_modal_id(&scroll_id);
+    // The caller's marks look inside a folder, which on a sleeping drive would stall.
+    let at_drives = is_drive_list(dir);
+    let pickable = |p: &Path| !at_drives && pickable(p);
     ui.horizontal(|ui| {
+        if at_drives {
+            return;
+        }
         if super::super::widgets::pill_button(ui, icons::UP_DIR)
             .on_hover_text(texts::text("browser.up_one_directory"))
             .clicked()
         {
-            if let Some(parent) = dir.parent() {
-                result = FolderPick::BrowseInto(parent.to_path_buf());
+            if let Some(up) = up_from(dir, &drives()) {
+                result = FolderPick::BrowseInto(up);
             }
         }
         let height = ui.spacing().interact_size.y;
@@ -403,19 +432,24 @@ pub(crate) fn draw_folder_list(
         .max_height(220.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let mut dirs: Vec<PathBuf> = read_dir_entries(dir)
+            let mut dirs: Vec<PathBuf> = browse_entries(dir)
                 .into_iter()
+                .filter(|(p, is_dir)| *is_dir || pickable(p))
                 .map(|(p, _)| p)
-                .filter(|p| p.is_dir() || pickable(p))
                 .collect();
             crate::natural_order::sort_paths(&mut dirs);
+            if dirs.is_empty() && dir.has_root() && dir.parent().is_none() {
+                if let Err(e) = std::fs::read_dir(dir) {
+                    ui.weak(format!("This drive cannot be read: {e}"));
+                }
+            }
             for d in dirs {
-                let name = d
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                let label = entry_label(&d, name);
+                let name = folder_name(&d);
+                let label = if at_drives {
+                    name
+                } else {
+                    entry_label(&d, name)
+                };
                 let row = nav.row(d.clone(), 0, None, |sel| {
                     selectable_row(ui, sel, active, |ui| {
                         icon_label(ui, icons::PaintedIcon::Folder, &label, egui::Sense::click())

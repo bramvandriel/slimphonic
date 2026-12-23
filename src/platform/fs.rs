@@ -256,6 +256,29 @@ pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
     }
 }
 
+/// The user's home folder.
+pub(crate) fn home() -> Option<PathBuf> {
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(variable).map(PathBuf::from)
+}
+
+/// The roots of the system's drives (`C:\`); empty where there is one tree. Asks nothing of a
+/// drive itself: a sleeping network drive or an empty card reader would stall the caller.
+#[cfg(windows)]
+pub(crate) fn drives() -> Vec<PathBuf> {
+    // SAFETY: takes no arguments; a failure is an empty mask.
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    (0..26u8)
+        .filter(|bit| mask >> bit & 1 == 1)
+        .map(|bit| PathBuf::from(format!("{}:\\", char::from(b'A' + bit))))
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn drives() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// `std::fs::canonicalize`, but on Windows without the `\\?\` prefix whenever the plain form
 /// names the same file (a drive path, or `\\?\UNC\` as `\\`): a verbatim path never equals the
 /// path a user picked or typed, and the Recent list and every message would show it. A path

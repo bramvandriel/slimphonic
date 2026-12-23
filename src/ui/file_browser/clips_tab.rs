@@ -511,8 +511,8 @@ impl SlimphonicApp {
             // The only folder here is MIDI's "Browse for more":
             // step back out and land on the folder just left.
             let previous_dir = self.midi_browser.current_dir.clone();
-            if let Some(parent) = previous_dir.parent() {
-                self.midi_browser.current_dir = parent.to_path_buf();
+            if let Some(up) = up_from(&previous_dir, &crate::platform::fs::drives()) {
+                self.midi_browser.current_dir = up;
                 self.browser_selection.midi_browse = Some(previous_dir);
                 self.browser_selection.midi_clip = None;
                 self.browser_selection.automation_clip = None;

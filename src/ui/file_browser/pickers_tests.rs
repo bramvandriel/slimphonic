@@ -1,6 +1,77 @@
-use super::pickers::cached_listing;
+use super::pickers::{cached_listing, up_from};
 use super::*;
+use crate::platform::fs::drives;
 use crate::polled_cache::DirEntries;
+
+#[test]
+fn up_leads_to_the_parent_then_from_a_root_to_the_drives() {
+    let root = std::env::temp_dir().ancestors().last().unwrap().to_owned();
+    let nested = root.join("a").join("b");
+    let (none, two) = (Vec::new(), vec![root.clone(), PathBuf::from("other")]);
+    let list = PathBuf::new();
+    for (dir, drives, up) in [
+        (&nested, &two, nested.parent()),
+        (&nested, &none, nested.parent()),
+        (&root, &none, None),
+        (&root, &two, Some(list.as_path())),
+        (&list, &two, None),
+    ] {
+        assert_eq!(up_from(dir, drives).as_deref(), up, "{dir:?} {drives:?}");
+    }
+}
+
+#[test]
+fn only_windows_has_drives_and_each_is_a_root() {
+    let drives = drives();
+    let temp = std::env::temp_dir();
+    let has_temp = drives.iter().any(|d| temp.starts_with(d));
+    assert_eq!(has_temp, cfg!(windows), "{drives:?}");
+    assert_eq!(drives.is_empty(), !cfg!(windows));
+    assert!(drives.iter().all(|d| d.has_root() && d.parent().is_none()));
+}
+
+/// The drive list by keys, in both pickers: its first row is a drive, and Enter goes there.
+#[cfg(windows)]
+#[test]
+fn the_drive_list_shows_every_drive_and_enter_opens_one() {
+    let ctx = crate::fonts::context();
+    let (mut file_dir, mut pick) = (PathBuf::new(), FolderPick::None);
+    for key in [None, Some(egui::Key::ArrowDown), Some(egui::Key::Enter)] {
+        let events = key.map(crate::ui::panel_probe::key_press);
+        let input = || egui::RawInput {
+            events: events.clone().into_iter().collect(),
+            ..Default::default()
+        };
+        let folders = crate::headless_frame::run_frame(&ctx, input(), |ui| {
+            pick = draw_folder_list(ui, Path::new(""), "f", |_, name| name, |_| true, None);
+        });
+        let files = crate::headless_frame::run_frame(&ctx, input(), |ui| {
+            let (icon, none) = (icons::SAMPLE, &mut None);
+            let any = |_: &Path| true;
+            draw_file_picker(
+                ui,
+                &mut file_dir,
+                "p",
+                &[],
+                any,
+                icon,
+                "",
+                false,
+                false,
+                none,
+            );
+        });
+        for drive in drives() {
+            let name = drive.display().to_string();
+            for out in [&folders, &files] {
+                assert!(crate::ui::panel_probe::find_text(&out.shapes, &name).is_some());
+            }
+        }
+    }
+    let first = drives().remove(0);
+    assert_eq!(file_dir, first);
+    assert!(matches!(pick, FolderPick::BrowseInto(d) if d == first));
+}
 
 /// A project folder is picked like a file (click highlights,
 /// double-click opens), while a plain folder still browses in.

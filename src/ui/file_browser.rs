@@ -35,7 +35,7 @@ pub(crate) use navigation::{BrowserSelection, NavItem, NavRow};
 pub(crate) use pickers::{
     default_sample_browse_dir, draw_confirm_row, draw_file_picker, draw_folder_browser,
     draw_folder_list, draw_sample_picker, forget_dir_entries, forget_new_folder_dialog,
-    shared_cache, FolderPick,
+    is_drive_list, shared_cache, FolderPick,
 };
 pub(super) use plugin_rows::{
     begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url,
@@ -68,7 +68,7 @@ impl FileBrowser {
     fn midi_entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut dirs = Vec::new();
         let mut midis = Vec::new();
-        for (path, is_dir) in crate::polled_cache::read_dir_entries(&self.current_dir) {
+        for (path, is_dir) in browse_entries(&self.current_dir) {
             if is_dir {
                 dirs.push(path);
             } else if FileKind::Midi.is(&path) {

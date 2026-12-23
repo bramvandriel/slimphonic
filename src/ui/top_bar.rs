@@ -14,7 +14,8 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use super::file_browser::{
-    draw_confirm_row, draw_folder_browser, draw_folder_list, forget_new_folder_dialog, FolderPick,
+    draw_confirm_row, draw_folder_browser, draw_folder_list, forget_new_folder_dialog,
+    is_drive_list, FolderPick,
 };
 
 /// The picker's folder browser id.
@@ -1909,6 +1910,8 @@ impl SlimphonicApp {
             }
             PickerMode::ExportFolder => (format!("Export Into \"{target_name}\""), true, None),
         };
+        // The drive list is no place for a song.
+        let confirm_enabled = confirm_enabled && !is_drive_list(&picker.current_dir);
         let viewport_id = egui::ViewportId::from_hash_of("folder_picker");
         // Save As has the name and two rows more around the list.
         let height = if mode == PickerMode::SaveAs {

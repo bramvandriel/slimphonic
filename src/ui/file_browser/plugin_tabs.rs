@@ -201,11 +201,7 @@ impl SlimphonicApp {
             .show(ui, |ui| {
                 for dir in &dirs {
                     order.push(ClipsNavItem::Dir(dir.clone()));
-                    let name = dir
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
+                    let name = crate::ui::library_dialog::folder_name(dir);
                     let is_selected = selected == Some(dir.as_path());
                     let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                         icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click())

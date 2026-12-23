@@ -171,7 +171,8 @@ impl LibraryDialog {
     }
 }
 
-fn folder_name(dir: &Path) -> String {
+/// A folder's own name; a root, which has none, as its path.
+pub(super) fn folder_name(dir: &Path) -> String {
     dir.file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| dir.display().to_string())
