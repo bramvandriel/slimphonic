@@ -1005,6 +1005,13 @@ pub(super) fn lane_drag_start(
                     FadeSide::In => r.fade_in_beats,
                     FadeSide::Out => r.fade_out_beats,
                 },
+                other_secs: {
+                    let (from, to) = match side {
+                        FadeSide::In => (r.end_beat - r.fade_out_beats, r.end_beat),
+                        FadeSide::Out => (r.start_beat, r.start_beat + r.fade_in_beats),
+                    };
+                    row.libs.map.secs_between(from, to) as f32
+                },
                 clip_start_beat: r.start_beat,
                 clip_end_beat: r.end_beat,
                 start_tension: match side {
@@ -1235,9 +1242,9 @@ fn fade_drag_continue(
     else {
         return;
     };
-    let fade = match drag.side {
-        FadeSide::In => &mut inst.fade_in,
-        FadeSide::Out => &mut inst.fade_out,
+    let (fade, other) = match drag.side {
+        FadeSide::In => (&mut inst.fade_in, &mut inst.fade_out),
+        FadeSide::Out => (&mut inst.fade_out, &mut inst.fade_in),
     };
     match drag.grab {
         FadeGrab::Length => {
@@ -1249,15 +1256,23 @@ fn fade_drag_continue(
             };
             let delta_beats =
                 f64::from((cur.x - press.x) / lane_rect.width() * row.view.visible_beats());
+            let map = &row.libs.map;
             let secs = dragged_fade_secs_on_map(
-                &row.libs.map,
+                map,
                 drag.side,
                 drag.clip_start_beat,
                 drag.clip_end_beat,
                 drag.start_len_beats,
                 delta_beats,
             );
+            let len = map.secs_between(drag.clip_start_beat, drag.clip_end_beat) as f32;
+            let secs = secs.min(len);
             set_manual_secs(fade, secs);
+            // A manual fade it runs into is pushed shorter. An automatic one gives way by
+            // itself (`clip_mix::clamp_pair`).
+            if other.manual_secs.is_some() {
+                set_manual_secs(other, drag.other_secs.min(len - secs));
+            }
             row.actions.fade_status = Some(drag_status(
                 drag.side,
                 drag.grab,

@@ -58,6 +58,8 @@ pub(crate) struct FadeDrag {
     pub grab: FadeGrab,
     /// The fade's resolved length at the press, in beats.
     pub start_len_beats: f64,
+    /// The other side's resolved length at the press, in seconds: how far a push may give it back.
+    pub other_secs: f32,
     /// The clip's audible span, in beats.
     pub clip_start_beat: f64,
     pub clip_end_beat: f64,
@@ -536,8 +538,18 @@ impl FadeHandles {
             FadeSide::In => InstanceHit::FadeInTension(id),
             FadeSide::Out => InstanceHit::FadeOutTension(id),
         };
-        if let Some((id, s)) = sides().find(|(_, s)| s.near_length_dot(pos)) {
-            return Some(length(id, s));
+        // Where both of a clip's length dots are under the pointer (touching fades), the side
+        // of the point between them picks: left the fade-in, right the fade-out.
+        let dot = self.clips.iter().rev().find_map(|c| {
+            let [fin, fout] = &c.sides;
+            let both = fin.near_length_dot(pos) && fout.near_length_dot(pos);
+            let right = pos.x > (fin.foot_x + fout.foot_x) / 2.0;
+            (c.sides.iter().skip(usize::from(both && right)))
+                .find(|s| s.near_length_dot(pos))
+                .map(|s| length(c.id, s))
+        });
+        if dot.is_some() {
+            return dot;
         }
         if let Some((id, s)) = sides().find(|(_, s)| {
             s.circle()
@@ -796,6 +808,22 @@ mod tests {
         assert!(handles(&resolved, true, true)
             .hit(egui::pos2(80.0, 40.0))
             .is_none());
+    }
+
+    #[test]
+    fn where_two_length_dots_are_near_the_side_of_their_point_picks_the_fade() {
+        // Two 4 s fades on the 8 s clip meet at x = 80; at 5 s and 1 s only the fade-in is near.
+        for (fin, fout, x, want) in [
+            (4.0, 4.0, 78.0, FadeSide::In),
+            (4.0, 4.0, 82.0, FadeSide::Out),
+            (5.0, 1.0, 102.0, FadeSide::In),
+        ] {
+            let mut resolved = resolved_with_fade_in(fin);
+            resolved[0].fade_out_beats = fout * 2.0;
+            let hit = handles(&resolved, true, true).hit(egui::pos2(x, 3.0));
+            let got = hit.as_ref().and_then(hit_fade).map(|(_, side, _)| side);
+            assert_eq!(got, Some(want), "{fin} s, {fout} s, x = {x}");
+        }
     }
 
     #[test]

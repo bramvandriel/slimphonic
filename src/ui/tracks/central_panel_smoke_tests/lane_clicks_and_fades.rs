@@ -441,30 +441,44 @@ fn a_right_press_on_a_fade_handle_resets_it_and_erases_nothing() {
 }
 
 #[test]
-fn a_pointer_drag_on_a_fade_triangle_changes_the_fade() {
+fn a_fade_triangle_drag_pushes_the_other_fade_shorter_as_one_undo_step() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, path) = populated_app();
         let ctx = crate::fonts::context();
-        app.tracks[2].sample_instances[0].fade_in.manual_secs = Some(0.5);
-        let (lane, _, _) = sample_clip_box(&mut app, &ctx);
-        let foot = view_of(&app).beat_to_x(lane, 1.0 + 0.5 * app.tempo_bpm / 60.0);
-        let start = egui::pos2(foot + 2.0, lane.top() + 5.0);
-        drag_with(
-            &mut app,
-            &ctx,
-            start,
-            start + egui::vec2(30.0, 0.0),
-            egui::Modifiers::NONE,
-        );
-        let secs = app.tracks[2].sample_instances[0]
-            .fade_in
-            .manual_secs
-            .expect("manual");
-        assert!(secs > 0.5, "dragged longer: {secs}");
-        assert_eq!(
-            app.tracks[2].sample_instances[0].start_beat, 1.0,
-            "not moved"
-        );
+        let (lane, x0, x1) = sample_clip_box(&mut app, &ctx);
+        let len = (app.tracks[2].sample_instances[0])
+            .length_beats(&app.sample_library, &app.played_map())
+            * 60.0
+            / app.tempo_bpm;
+        let fades = |app: &SlimphonicApp| {
+            let c = &app.tracks[2].sample_instances[0];
+            [c.fade_in, c.fade_out].map(|f| f.manual_secs.expect("manual") / len)
+        };
+        // Both fades 40 %; the fade-in dragged to 80 % leaves 20 %, to 50 % leaves 40 %.
+        for (to, want_out) in [(0.8, 0.2), (0.5, 0.4)] {
+            let clip = &mut app.tracks[2].sample_instances[0];
+            clip.fade_in.manual_secs = Some(0.4 * len);
+            clip.fade_out.manual_secs = Some(0.4 * len);
+            let start = egui::pos2(x0 + 0.4 * (x1 - x0), lane.top() + 5.0);
+            let steps = app.undo.undo_stack.len();
+            drag_with(
+                &mut app,
+                &ctx,
+                start,
+                start + egui::vec2((to - 0.4) * (x1 - x0), 0.0),
+                egui::Modifiers::NONE,
+            );
+            let [fin, fout] = fades(&app);
+            assert!((fin - to).abs() < 0.02, "fade-in {fin}, want {to}");
+            assert!((fout - want_out).abs() < 0.02, "fade-out {fout}");
+            assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
+            assert_eq!(
+                app.tracks[2].sample_instances[0].start_beat, 1.0,
+                "not moved"
+            );
+            app.undo();
+            assert!(fades(&app).iter().all(|f| (f - 0.4).abs() < 1e-4));
+        }
         let _ = std::fs::remove_file(path);
     });
 }
