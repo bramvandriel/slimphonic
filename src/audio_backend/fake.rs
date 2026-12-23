@@ -161,7 +161,7 @@ impl AudioBackend for FakeBackend {
         let device = self.device.lock_ignore_poison();
         Ok(vec![DeviceInfo {
             name: "Fake device".to_string(),
-            rates: super::known_rates_in(device.range.0, device.range.1),
+            rates: super::known_rates_in_ranges(&[device.range]),
             preferred_rate: 48_000.clamp(device.range.0, device.range.1),
         }])
     }
@@ -191,7 +191,7 @@ impl AudioBackend for FakeBackend {
         let format = StreamFormat {
             sample_rate: granted,
             out_channels: device.out_channels,
-            rates: super::known_rates_in(min, max),
+            rates: super::known_rates_in_ranges(&[(min, max)]),
             rate_fixed_by_server: false,
         };
         let running = Arc::new(AtomicBool::new(false));

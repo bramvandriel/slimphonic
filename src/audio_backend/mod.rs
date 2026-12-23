@@ -203,14 +203,9 @@ pub trait StreamEvents: Send + Sync + 'static {
 /// watchdog words its Status line for it and keeps retrying on the current default device.
 pub const OUTPUT_DEVICE_LOST: &str = "output device not available";
 
-/// The rates of [`crate::audio::KNOWN_SAMPLE_RATES`] inside `min..=max`,
-/// ascending; `[min]` when none is, so a device always offers something.
-pub fn known_rates_in(min: u32, max: u32) -> Vec<u32> {
-    known_rates_in_ranges(&[(min, max)])
-}
-
-/// `known_rates_in` over several `(min, max)` ranges (WASAPI lists one per rate): each known
-/// rate inside any of them, ascending, once; the lowest minimum when none is.
+/// The rates of [`crate::audio::KNOWN_SAMPLE_RATES`] inside any of the device's `(min, max)`
+/// ranges (WASAPI lists one per rate, PipeWire one wide range), ascending, once; the lowest
+/// minimum when none is, so a device always offers something.
 pub fn known_rates_in_ranges(ranges: &[(u32, u32)]) -> Vec<u32> {
     let mut rates: Vec<u32> = crate::audio::KNOWN_SAMPLE_RATES
         .into_iter()

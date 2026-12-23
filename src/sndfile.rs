@@ -179,7 +179,6 @@ pub fn availability(
 
 impl Sndfile {
     /// Uses the first of `names` that opens; when none does, the first one's reason is given.
-    // LINUX-CHECK: export with the file name "é漢" as FLAC, OGG and (libsndfile 1.1 or newer) MP3: each must be offered, get that name and play in another player.
     pub fn load(names: &[String]) -> Result<Self, String> {
         let mut opened = names.iter().map(|name| {
             // SAFETY: libsndfile has no load-time side effects beyond its deps'.

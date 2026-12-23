@@ -80,7 +80,7 @@ pub fn total_beats(meter: TimeSignature) -> f32 {
 }
 
 /// Every rate the Settings dialog can offer (a backend lists those its
-/// device supports, `audio_backend::known_rates_in`), high to low.
+/// device supports, `audio_backend::known_rates_in_ranges`), high to low.
 pub const KNOWN_SAMPLE_RATES: [u32; 6] = [192_000, 176_400, 96_000, 88_200, 48_000, 44_100];
 
 /// Default master-clip oversampling per output rate: a lower rate needs
