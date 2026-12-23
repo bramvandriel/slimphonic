@@ -606,17 +606,26 @@ fn draw_sample_pass(
         }
         // What a fade cuts away: see-through dark, under its waveform, and outlined so the
         // clip's box stays clear.
-        if let Some(bare) = &bare {
+        if let (Some(region), Some(bare)) = (&region, &bare) {
             fill_columns(painter, bare, clip_rect, dark(fill));
+            // Not where a clip above reaches in: the gap stays open up to the borders.
+            let open =
+                |x: f32| (region.inner_at(x)).is_some_and(|(_, floor)| floor >= clip_rect.bottom());
             for (x, run) in bare.runs() {
-                let xs = x..=x + run.len() as f32;
-                let span = egui::Rect::from_x_y_ranges(xs, clip_rect.y_range());
-                painter.with_clip_rect(span).rect_stroke(
-                    clip_rect,
-                    2.0,
-                    egui::Stroke::new(1.0_f32, fill),
-                    egui::StrokeKind::Inside,
-                );
+                let centres: Vec<f32> = (0..run.len()).map(|k| x + k as f32 + 0.5).collect();
+                for part in centres.chunk_by(|&a, &b| open(a) == open(b)) {
+                    if !open(part[0]) {
+                        continue;
+                    }
+                    let xs = part[0] - 0.5..=part[part.len() - 1] + 0.5;
+                    let span = egui::Rect::from_x_y_ranges(xs, clip_rect.y_range());
+                    painter.with_clip_rect(span).rect_stroke(
+                        clip_rect,
+                        2.0,
+                        egui::Stroke::new(1.0_f32, fill),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             }
         }
 
@@ -743,11 +752,6 @@ fn draw_sample_pass(
     }
 }
 
-/// The stroke of every fade curve on a sample lane: thin, in the colour given.
-pub(crate) fn fade_curve_stroke(colour: egui::Color32) -> egui::Stroke {
-    egui::Stroke::new(1.0_f32, colour)
-}
-
 /// The fade-in and fade-out curves of the clip `resolved[me]` as lines from its bottom edge
 /// up to full level: in the track's colour, or white when this clip or one it crosses there is
 /// selected. A clip seen only in a `region` strokes only what no clip above covers.
@@ -774,7 +778,7 @@ fn draw_fade_curves(
         let lit = hot(resolved)
             || (all[..me].iter())
                 .any(|o| o.start_beat < from_beat + beats && o.end_beat > from_beat && hot(o));
-        let stroke = fade_curve_stroke(if lit { white } else { colour });
+        let stroke = egui::Stroke::new(1.0_f32, if lit { white } else { colour });
         let points: Vec<(egui::Pos2, bool)> = crate::ui::widgets::envelope_polyline(24, |t| {
             let gain = curve::clip_fade_shape(if rising { t } else { 1.0 - t }, tension);
             let beat = from_beat + beats * f64::from(t);
