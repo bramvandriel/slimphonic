@@ -4,6 +4,7 @@
 //! showed the busy cursor. Code that is not a user's click (the command line, the crash
 //! reopen, the tests) calls the operations directly.
 
+use crate::app_routing::plural;
 use crate::app_state::{AfterSave, BusyJob, SaveFormat, SaveTier};
 use crate::app_versions::keep_name;
 use crate::plugin_source::PluginSource;
@@ -109,13 +110,11 @@ impl SlimphonicApp {
         self.sample_dir_cache.clear();
         self.preview_decoder.clear();
         match result {
-            Ok(files) => {
-                let also = match entries {
-                    0 => String::new(),
-                    n => format!(" and {n} list entry(ies)"),
-                };
-                (self.status).info(format!("Removed {files} unused sample file(s){also}."));
-            }
+            Ok(files) => (self.status).info(format!(
+                "Removed {} from the list, {} from the song's folder.",
+                plural(entries, "unused sample", "unused samples"),
+                plural(files, "file", "files")
+            )),
             Err(skipped) => self.status.warn(skipped),
         }
     }

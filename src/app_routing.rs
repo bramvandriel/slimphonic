@@ -42,7 +42,7 @@ pub(crate) struct PendingDelete {
     pub(crate) members: usize,
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         format!("1 {one}")
     } else {

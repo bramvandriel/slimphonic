@@ -409,17 +409,17 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
         let kit = r
             .app
             .add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
-        // (name, file, whether Clean Up takes the entry); "placed" is the rig's own.
+        // (name, file, whether Clean Up takes the entry, and the file); "placed" is the rig's own.
         let rows = [
-            ("silent", samples.join("silent.wav"), false),
-            ("instrument", samples.join("instrument.wav"), false),
-            ("pad", samples.join("pad.wav"), false),
-            ("versioned", samples.join("versioned.wav"), false),
-            ("take", takes.join("take.wav"), false),
-            ("unused", samples.join("unused.wav"), true),
-            ("outside", r.wav.clone(), true),
+            ("silent", samples.join("silent.wav"), false, false),
+            ("instrument", samples.join("instrument.wav"), false, false),
+            ("pad", samples.join("pad.wav"), false, false),
+            ("versioned", samples.join("versioned.wav"), true, false),
+            ("take", takes.join("take.wav"), false, false),
+            ("unused", samples.join("unused.wav"), true, true),
+            ("outside", r.wav.clone(), true, false),
         ];
-        for (name, file, _) in &rows {
+        for (name, file, _, _) in &rows {
             if !file.exists() {
                 std::fs::copy(&r.kept, file).unwrap();
             }
@@ -439,15 +439,14 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
         plant_version(&r, r#"{"clips": ["samples/versioned.wav"]}"#, None);
         r.app.undo.undo_stack.clear();
         let check = |r: &Rig, cleaned: bool| {
-            for (name, file, gone) in &rows {
-                let taken = cleaned && *gone;
+            for (name, file, entry, parks) in &rows {
                 let listed = r.app.sample_library.iter().any(|c| c.name == *name);
-                let there = (listed, file.exists()) == (!taken, !taken || *file == r.wav);
+                let there = (listed, file.exists()) == (!(cleaned && *entry), !(cleaned && *parks));
                 assert!(there, "{name}");
             }
         };
         r.app.clean_up_reporting();
-        let said = "Removed 2 unused sample file(s) and 2 list entry(ies).";
+        let said = "Removed 3 unused samples from the list, 2 files from the song's folder.";
         assert_eq!(r.app.status.text(), Some(said));
         check(&r, true);
         assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
@@ -455,6 +454,23 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
         check(&r, false);
         r.app.redo();
         check(&r, true);
+    });
+}
+
+#[test]
+fn a_saved_take_off_every_lane_is_cleaned_up_and_its_version_brings_it_back() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("saved_take");
+        r.app.tracks[0].sample_instances.clear();
+        r.app
+            .save_project(crate::app_state::SaveTier::Manual)
+            .unwrap();
+        r.app.clean_up_reporting();
+        assert!(r.app.sample_library.is_empty());
+        assert!(r.kept.exists(), "the versions still name its file");
+        let version = r.app.list_versions().remove(0);
+        r.app.revert_to(&version).unwrap();
+        assert_eq!(r.app.sample_library.len(), 1);
     });
 }
 

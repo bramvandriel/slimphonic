@@ -2642,9 +2642,9 @@ impl SlimphonicApp {
     }
 
     /// Removes the library clips nothing uses (placed on no lane, loaded by no instrument,
-    /// named by no plugin state or kept version, not a take still in the machine folder), then
-    /// moves every file under `samples/` nothing names into `samples/.cleaned/`, as one undo
-    /// step. Returns the count of files; a version that cannot be read skips the whole run
+    /// named by no plugin state, not a take still in the machine folder), then moves every file
+    /// under `samples/` nothing, no kept version either, names into `samples/.cleaned/`, as one
+    /// undo step. Returns the count of files; a version that cannot be read skips the whole run
     /// (`Err`, the Status bar says so), since what it names is unknown.
     pub(crate) fn cleanup_unused_samples(&mut self) -> Result<usize, String> {
         let dir = self.writable_song_dir()?;
@@ -2661,18 +2661,13 @@ impl SlimphonicApp {
             .chain(self.files_plugin_states_name(&dir))
             .map(|p| real(&p))
             .collect();
-        let candidates: Vec<&SampleLibraryClip> = (self.sample_library.iter())
+        let gone: Vec<u64> = (self.sample_library.iter())
             .filter(|c| {
                 !(self.tracks.iter()).any(|t| t.places(crate::ClipRef::Sample(c.id)))
                     && !self.save.locks.refuses(PieceName::Clip(c.id))
                     && !keep.contains(&real(&c.path))
                     && !real(&c.path).starts_with(&takes)
             })
-            .collect();
-        let unnamed =
-            self.without_versions(&dir, candidates.iter().map(|c| c.path.clone()).collect())?;
-        let gone: Vec<u64> = (candidates.iter())
-            .filter(|c| unnamed.contains(&c.path))
             .map(|c| c.id)
             .collect();
         keep.extend(
