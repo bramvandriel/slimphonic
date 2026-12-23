@@ -465,18 +465,23 @@ fn draw_native_gui_or_fallback_inner(
 
     // Parent the plugin into the companion only once the companion is docked
     // and mapped (see the doc comment).
+    let mut just_redocked = false;
     if let Some(win) = embedded_gui.as_mut() {
-        if !win.plugin_parented() {
-            match win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id())) {
-                Dock::Show => {}
-                Dock::Wait => {
-                    win.pump();
-                    let again = DOCK_RETRY_INTERVAL;
-                    schedule_native_gui_service(ctx, Some(again), again);
-                    return false;
-                }
-                Dock::GiveUp => return true,
+        let was_docked = win.is_docked();
+        match win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id())) {
+            Dock::Show => {}
+            Dock::Wait => {
+                win.pump();
+                schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
+                return false;
             }
+            Dock::GiveUp => return true,
+        }
+        // baseview selects its events on the new parent only after it sees
+        // the ReparentNotify; mapping a frame after a re-dock lets it, so the
+        // map isn't lost.
+        just_redocked = !was_docked && win.plugin_parented();
+        if !win.plugin_parented() {
             if let Some(native_size) = gui.gui_create(gui_scale, max_native_size(ctx)) {
                 let ppp = ctx.pixels_per_point();
                 let (w, h) = clamped_native_size(native_size, content_rect, ppp);
@@ -503,27 +508,12 @@ fn draw_native_gui_or_fallback_inner(
     }
 
     if let Some(win) = embedded_gui.as_mut() {
-        let was_docked = win.is_docked();
-        match win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id())) {
-            Dock::Show => {}
-            // Reopened in a new wrapper whose window is not found yet: stay hidden.
-            Dock::Wait => {
-                win.pump();
-                schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
-                return false;
-            }
-            Dock::GiveUp => return true,
-        }
         // Actively shown this frame: tell the plugin (a no-op unless it
         // was hidden).
         gui.gui_show();
         *gui_hidden_since = None;
 
         let ppp = ctx.pixels_per_point();
-        // baseview selects its events on the new parent only after it sees
-        // the ReparentNotify; mapping a frame after a re-dock lets it, so the
-        // map isn't lost.
-        let just_redocked = !was_docked;
         // Files dragged from the file manager reach the docked plugin GUI through the XDND
         // relay (`take_relayed_drops` collects what it took itself); a web page must not get
         // them (it would navigate to the file), so its caller says no.

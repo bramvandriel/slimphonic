@@ -855,9 +855,7 @@ mod linux {
                         self.docked_in = Some(wrapper);
                         self.rect = None;
                     }
-                    Err(e) => eprintln!(
-                        "Slimphonic: docking the plugin GUI into {wrapper:#x} failed ({e})"
-                    ),
+                    Err(e) => gui_debug!("docking into {wrapper:#x} failed ({e})"),
                 }
             }
             let decision = super::dock_decision(self.docked_in.is_some(), waited);
