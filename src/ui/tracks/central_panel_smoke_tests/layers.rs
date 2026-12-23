@@ -815,8 +815,8 @@ fn a_silent_clip_on_its_row_gets_its_fade_curve_painted_dark() {
     app.tracks[3].sample_instances[0].fade_in.manual_secs = Some(0.5);
     app.toggle_layers(app.tracks[3].id);
     settle(&mut app);
-    let (shapes, _, _, row) = unfolded_paint(&mut app, &ctx, 3);
-    let stroke = lane_draw::fade_curve_stroke();
+    let (shapes, lit, _, row) = unfolded_paint(&mut app, &ctx, 3);
+    let stroke = lane_draw::fade_curve_stroke(lit);
     let dark = egui::epaint::ColorMode::Solid(lane_draw::dark(stroke.color));
     let curve = shapes.iter().any(|s| {
         matches!(s, egui::Shape::Path(p) if p.stroke.color == dark

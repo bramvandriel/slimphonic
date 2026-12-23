@@ -300,10 +300,10 @@ pub(crate) struct SideGeometry {
     top: f32,
     bottom: f32,
     tension: f32,
-    /// The length dot exists: its point is seen and the side is not a border.
+    /// The length dot exists: no clip above covers its point.
     length_on: bool,
-    /// The tension dot exists: its point is seen, the side is not a border and its grab area
-    /// would not overlap another handle's (`resolve_overlaps`).
+    /// The tension dot exists: no clip above covers its point and its grab area would not
+    /// overlap another handle's (`resolve_overlaps`).
     tension_dot: bool,
     /// The curve can be grabbed: a free side's while its clip shows handles, a border's
     /// (`clip_shape::border_sides`, the border itself is the handle) while the pointer is near.
@@ -453,9 +453,12 @@ impl FadeHandles {
                     };
                     if border {
                         s.curve_live = tall && !covered && pointer.is_some_and(|p| s.near_curve(p));
-                    } else if shown {
-                        s.length_on = seen(s.length_dot());
-                        s.tension_dot = seen(s.point_at(0.5));
+                    }
+                    // A border's dots show as a free side's do, and near its curve.
+                    if shown || s.curve_live {
+                        let free = |p| region.as_ref().is_none_or(|g| g.uncovered(p));
+                        s.length_on = free(s.length_dot());
+                        s.tension_dot = free(s.point_at(0.5));
                     }
                     s
                 };

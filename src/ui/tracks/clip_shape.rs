@@ -301,10 +301,17 @@ impl Region {
         (mean(cut(k.checked_sub(1))), mean(cut(Some(k + 1))))
     }
 
-    /// The range at `x` without 1 px on each side that is a curve, so two clips meeting there
-    /// leave a 2 px void, across a steep curve too (the neighbour columns count) and cut square
-    /// at the ends: a curve within 3 px of the box's own top or bottom is that edge. Where the
-    /// fill and the waveform stop.
+    /// Whether `pos` is not under a clip above: for what sits on a fade's curve itself (its
+    /// line and dots), where a column's top is that same curve.
+    pub(super) fn uncovered(&self, pos: egui::Pos2) -> bool {
+        let x = pos.x.clamp(self.x0, self.x0 + self.cols.len() as f32 - 0.5);
+        self.range_at(x)
+            .is_some_and(|(_, floor)| pos.y <= floor + 0.5)
+    }
+
+    /// The range at `x` without 1.5 px on each side that is a curve, so two clips meeting there
+    /// leave a 3 px void, up to the box's top and bottom and across a steep curve too (the
+    /// neighbour columns count). Where the fill and the waveform stop.
     pub(super) fn inner_at(&self, x: f32) -> Option<(f32, f32)> {
         let (own_top, own_floor) = self.range_at(x)?;
         let near = [x - 1.0, x + 1.0].map(|x| self.range_at(x));
@@ -318,17 +325,17 @@ impl Region {
             .flatten();
         let top = if cut == Some(own_top) {
             own_top
-        } else if top <= self.box_top + 3.0 {
-            self.box_top
+        } else if top <= self.box_top {
+            top
         } else {
-            top + 1.0
+            top + 1.5
         };
         let floor = if cut == Some(own_floor) {
             own_floor
-        } else if floor >= self.box_bottom - 3.0 {
-            self.box_bottom
+        } else if floor >= self.box_bottom {
+            floor
         } else {
-            floor - 1.0
+            floor - 1.5
         };
         // Under 2 px tall nothing is drawn: fill and waveform follow this one rule.
         (floor - top >= 2.0).then_some((top, floor))

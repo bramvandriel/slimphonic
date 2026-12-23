@@ -265,11 +265,11 @@ fn a_fade_with_nothing_below_splits_the_clip_at_its_curve() {
     }
 }
 
-/// Two clips meeting along a fade leave a void of at least 2 px between their fills, across
-/// the curve too (a column's neighbours count), and it ends square: a lower clip that stops
-/// short of the box's bottom leaves a void of 2 px at least, never a sliver.
+/// Two clips meeting along a fade leave a void of at least 3 px between their fills, across
+/// the curve too (a column's neighbours count) and up to the box's top and bottom: a curve
+/// near an edge is never taken for the edge.
 #[test]
-fn two_clips_meeting_on_a_curve_leave_a_two_pixel_void_even_on_a_steep_one() {
+fn two_clips_meeting_on_a_curve_leave_a_three_pixel_void_even_on_a_steep_one() {
     for (name, fade) in [("a long crossfade", None), ("a 4 px fade", Some(0.04))] {
         let (regions, bounds) = regions(&[(0.0, 8.0, 99.0, None), (4.0, 8.0, 99.0, fade)]);
         let (lower, upper) = (regions[0].as_ref().unwrap(), regions[1].as_ref().unwrap());
@@ -278,17 +278,20 @@ fn two_clips_meeting_on_a_curve_leave_a_two_pixel_void_even_on_a_steep_one() {
         let mut voids = 0;
         for k in 200..400 {
             let x = k as f32 + 0.5;
+            if let (Some(seen), Some(inner)) = (upper.range_at(x), drawn(upper, x)) {
+                let apart = seen.0 == bounds.top() || inner.0 >= seen.0 + 1.5 - 0.01;
+                assert!(
+                    apart,
+                    "{name}: x {x}: snapped to the edge {seen:?} {inner:?}"
+                );
+            }
             let Some((_, floor)) = drawn(lower, x).filter(|r| r.1 < bounds.bottom()) else {
                 continue;
             };
             voids += 1;
-            assert!(
-                bounds.bottom() - floor >= 2.0,
-                "{name}: x {x}: a sliver void"
-            );
             for dx in [-1.0, 0.0, 1.0] {
                 if let Some((top, _)) = drawn(upper, x + dx) {
-                    assert!(top >= floor + 2.0 - 0.01, "{name}: x {x}: {floor} vs {top}");
+                    assert!(top >= floor + 3.0 - 0.01, "{name}: x {x}: {floor} vs {top}");
                 }
             }
         }

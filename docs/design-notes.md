@@ -3957,10 +3957,11 @@ rows change, and "I want to test it before iterating further".
   10 ms rule for a clip inside another is gone. A fade set by hand still wins. Other DAWs
   crossfade a join in 4 ms to 500 ms: Bram listens before changing the cap.
 - **A clip is drawn where it is seen (K2a to K2b2).** `ui/tracks/clip_shape.rs` gives a clip's
-  seen region per pixel column; two clips meet along the fade's curve with a 3 px border (each
-  clip's outline, 1 px between), a handover under 3 px is a straight edge. A press, a click and
-  the hover belong to the clip drawn at the point. The border is the handle: a drag up or down
-  bends the curve; a border side has no fade dot, curve circle or stretch grip, and a clip's
+  seen region per pixel column; two clips meet along the fade's curve with a 3 px see-through
+  gap and one anti-aliased line in it, a handover under 3 px is a straight edge. A press, a click
+  and the hover belong to the clip drawn at the point. The border is the handle: a drag up or down
+  bends the curve; a border side has the fade dot and curve circle of a free side (also near its
+  curve) but no stretch grip, and a clip's
   handles exist only where it is seen. Not built: dropping the crop edge on a border side (the
   border's curve takes that press on any lane tall enough for handles).
 - **The mark is one saved flag plus the stack (M1, M4).** `SampleClipInstance::plays`, written
