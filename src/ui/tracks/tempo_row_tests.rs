@@ -45,6 +45,10 @@ fn lane_point(app: &SlimphonicApp, probe: &TracksLayoutProbe, beat: f32) -> egui
 }
 
 pub(super) fn shapes(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
+    super::central_panel_smoke_tests::flat_shapes(&full_frame(app, ctx).shapes)
+}
+
+pub(super) fn full_frame(app: &mut SlimphonicApp, ctx: &egui::Context) -> egui::FullOutput {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -52,10 +56,9 @@ pub(super) fn shapes(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::
         )),
         ..Default::default()
     };
-    let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+    crate::headless_frame::run_frame(ctx, input, |ui| {
         app.draw_central_panel(ui);
-    });
-    super::central_panel_smoke_tests::flat_shapes(&output.shapes)
+    })
 }
 
 #[test]

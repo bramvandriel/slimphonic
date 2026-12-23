@@ -1185,9 +1185,12 @@ fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
             ("shallow, the upper selected", 2.0, 0.5, Some(1)),
             ("shallow, the lower selected", 2.0, 0.5, Some(0)),
             ("steep", 2.0, 0.04, None),
+            ("fully bent", 2.0, 0.5, None),
         ] {
             let (mut app, path) = populated_app();
             let (ctx, lane, resolved) = two_clips(&mut app, &path, second, Some(fade));
+            let flat = (case == "fully bent").then_some(-1.0);
+            app.tracks[2].sample_instances[1].fade_in.tension = flat;
             if let Some(i) = selected {
                 let clip = crate::app_clips::SelectedClipInstance::on_track(
                     app.tracks[2].id,
@@ -1199,25 +1202,28 @@ fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
             let colour = track_color(&app.tracks[2]);
             let start = view_of(&app).beat_to_x(lane, second);
             let rect = super::super::clip_box(lane, start, start + 1.0);
-            let shapes = crate::ui::tracks::tempo_row_tests::shapes(&mut app, &ctx);
-            // The fade-in's lines, border to border, this clip's (further right) first.
+            let shapes = crate::ui::tracks::tempo_row_tests::full_frame(&mut app, &ctx).shapes;
+            // The fade-in's lines and what each is cut to, this clip's (the lower on screen) first.
             let mut lines: Vec<_> = (shapes.iter())
-                .filter_map(|s| match s {
-                    egui::Shape::Path(p) => Some(p),
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Path(p) => Some((p, s.clip_rect)),
                     _ => None,
                 })
-                .filter(|p| (p.points[0].x - start).abs() < 2.0 && p.points[0].y == rect.bottom())
-                .filter(|p| p.points.last().is_some_and(|l| l.y == rect.top()))
+                .filter(|(p, _)| (p.points[0].x - start).abs() < 2.0)
+                .filter(|(p, _)| (p.points[0].y - rect.bottom()).abs() < 2.0)
+                .filter(|(p, _)| (p.points[p.points.len() - 1].y - rect.top()).abs() < 2.0)
                 .collect();
-            lines.sort_by(|a, b| b.points[12].x.total_cmp(&a.points[12].x));
+            lines.sort_by(|a, b| b.0.points[12].y.total_cmp(&a.0.points[12].y));
             assert_eq!(lines.len(), if second == 4.0 { 1 } else { 2 }, "{case}");
             let tones = [colour, crate::theme::palette().selection_stroke]
                 .map(egui::epaint::ColorMode::Solid);
-            for (line, clip) in lines.iter().zip([1, 0]) {
+            for ((line, _), clip) in lines.iter().zip([1, 0]) {
                 let want = &tones[usize::from(selected == Some(clip))];
                 assert_eq!(&line.stroke.color, want, "{case}");
             }
-            if let [own, under] = lines[..] {
+            if let [(own, cut), (under, _)] = lines[..] {
+                assert!(cut.top() >= rect.top() && cut.bottom() <= rect.bottom());
+                assert!(flat.is_none() || (rect.bottom() - under.points[12].y - 1.5).abs() < 0.1);
                 // 3 px apart across the curve at any slope: 2 px of clear lane.
                 let lower = [((), under.points.clone())];
                 let near = |grab| {
@@ -1225,7 +1231,7 @@ fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
                 };
                 assert!(near(3.1) && !near(2.9), "{case}");
             } else {
-                assert_eq!(lines[0].points[0], rect.left_bottom(), "{case}");
+                assert_eq!(lines[0].0.points[0], rect.left_bottom(), "{case}");
             }
             let _ = std::fs::remove_file(path);
         }

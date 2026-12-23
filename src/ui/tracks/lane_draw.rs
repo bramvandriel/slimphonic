@@ -737,7 +737,7 @@ fn draw_sample_pass(
             (all.as_ref(), *i),
             region.as_ref(),
             show_content,
-            (colours, selected),
+            (colours, selected, on_row),
         );
     }
     if dark_pass {
@@ -752,6 +752,9 @@ fn draw_sample_pass(
     }
 }
 
+/// The straight pieces a fade's curve is drawn with.
+const FADE_STEPS: usize = 48;
+
 /// The fade-in and fade-out curves of the clip `resolved[me]` as lines from its bottom edge
 /// up to full level: in the track's colour, or white when its clip is selected. Over a clip
 /// below it is two lines, one for each, with clear lane between. A clip seen only in a `region`
@@ -765,7 +768,7 @@ fn draw_fade_curves(
     (all, me): (&[crate::clip_mix::ResolvedClip], usize),
     region: Option<&clip_shape::Region>,
     show_content: bool,
-    ([colour, white], selected): ([egui::Color32; 2], &[(ClipKind, u64)]),
+    ([colour, white], selected, on_row): ([egui::Color32; 2], &[(ClipKind, u64)], bool),
 ) {
     if !show_content {
         return;
@@ -779,7 +782,7 @@ fn draw_fade_curves(
             let lit = selected.contains(&(ClipKind::Sample, o.id));
             egui::Stroke::new(1.0_f32, if lit { white } else { colour })
         };
-        let curve = crate::ui::widgets::envelope_polyline(24, |t| {
+        let curve = crate::ui::widgets::envelope_polyline(FADE_STEPS, |t| {
             let gain = curve::clip_fade_shape(if rising { t } else { 1.0 - t }, tension);
             let beat = from_beat + beats * f64::from(t);
             egui::pos2(
@@ -791,37 +794,35 @@ fn draw_fade_curves(
         // Per segment: `None` where covered, else the clip below it there, if any.
         let parts: Vec<_> = (curve.windows(2).enumerate())
             .map(|(k, w)| {
-                let mid = from_beat + beats * (k as f64 + 0.5) / 24.0;
+                let mid = from_beat + beats * (k as f64 + 0.5) / FADE_STEPS as f64;
                 (seen(w[0]) && seen(w[1])).then(|| clip_shape::below_at(all, me, mid))
             })
             .collect();
-        // Over a clip below, each of the two strokes its own edge of the 3 px gap: the curve
-        // moved 1.5 px across itself (`side` 1: under it), ending on the curve's borders.
-        let edge = |side: f32| {
-            let mut out: Vec<egui::Pos2> = (0..curve.len())
-                .map(|k| {
-                    let along = curve[(k + 1).min(24)] - curve[k.saturating_sub(1)];
-                    let p = curve[k] - along.rot90().normalized() * 1.5 * side;
-                    egui::pos2(p.x, p.y.clamp(clip_rect.top(), clip_rect.bottom()))
-                })
-                .collect();
-            (out[0].y, out[24].y) = (curve[0].y, curve[24].y);
-            out
-        };
+        // The edges of a gap end where they leave the box: cut, never bent along its border.
+        let boxed = egui::Rect::from_x_y_ranges(lane_rect.x_range(), clip_rect.y_range());
+        let boxed = painter.with_clip_rect(boxed);
         let mut at = 0;
         for run in parts.chunk_by(|a, b| a == b) {
             let points = at..=at + run.len();
             at += run.len();
-            let draw = |line: &[egui::Pos2], o| {
-                painter.add(egui::Shape::line(line[points.clone()].to_vec(), stroke(o)));
+            let Some(below) = run[0] else { continue };
+            // Over a clip below, each of the two strokes its own edge of the 3 px gap: the
+            // curve moved 1.5 px across itself (`side` 1: under it). With three clips that
+            // edge takes the middle clip's colour (accepted).
+            let lines = match below {
+                Some(below) => vec![(1.0, resolved), (-1.0, &all[below])],
+                None => vec![(0.0, resolved)],
             };
-            match run[0] {
-                None => {}
-                Some(None) => draw(&curve, resolved),
-                Some(Some(below)) => {
-                    draw(&edge(1.0), resolved);
-                    draw(&edge(-1.0), &all[below]);
-                }
+            // A layer row's box is this clip's alone: no edge for the other one.
+            for &(side, o) in lines.iter().take(2 - usize::from(on_row)) {
+                let line = (points.clone())
+                    .map(|k| {
+                        let along = curve[(k + 1).min(FADE_STEPS)] - curve[k.saturating_sub(1)];
+                        curve[k] - along.rot90().normalized() * 1.5 * side
+                    })
+                    .collect();
+                let painter = if side == 0.0 { painter } else { &boxed };
+                painter.add(egui::Shape::line(line, stroke(o)));
             }
         }
     };

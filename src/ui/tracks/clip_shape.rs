@@ -141,7 +141,9 @@ pub(super) fn region(
                 }
             }
             let floor = bottom - covering * h;
-            ((upper < floor).then_some((upper, floor)), cut)
+            // With nothing above, a column of no height (a flat fade's foot) is not covered.
+            let open = upper < floor || covering == 0.0;
+            (open.then_some((upper, floor)), cut)
         })
         .unzip::<_, _, Vec<_>, Vec<_>>();
     let (cols, cut) = cols;
