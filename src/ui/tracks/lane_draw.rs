@@ -753,8 +753,9 @@ fn draw_sample_pass(
 }
 
 /// The fade-in and fade-out curves of the clip `resolved[me]` as lines from its bottom edge
-/// up to full level: in the track's colour, or white when this clip or one it crosses there is
-/// selected. A clip seen only in a `region` strokes only what no clip above covers.
+/// up to full level: in the track's colour, or white when its clip is selected. Over a clip
+/// below it is two lines, one for each, with clear lane between. A clip seen only in a `region`
+/// strokes only what no clip above covers.
 #[allow(clippy::too_many_arguments)]
 fn draw_fade_curves(
     painter: &egui::Painter,
@@ -774,27 +775,54 @@ fn draw_fade_curves(
         if beats <= 0.0 {
             return;
         }
-        let hot = |o: &crate::clip_mix::ResolvedClip| selected.contains(&(ClipKind::Sample, o.id));
-        let lit = hot(resolved)
-            || (all[..me].iter())
-                .any(|o| o.start_beat < from_beat + beats && o.end_beat > from_beat && hot(o));
-        let stroke = egui::Stroke::new(1.0_f32, if lit { white } else { colour });
-        let points: Vec<(egui::Pos2, bool)> = crate::ui::widgets::envelope_polyline(24, |t| {
+        let stroke = |o: &crate::clip_mix::ResolvedClip| {
+            let lit = selected.contains(&(ClipKind::Sample, o.id));
+            egui::Stroke::new(1.0_f32, if lit { white } else { colour })
+        };
+        let curve = crate::ui::widgets::envelope_polyline(24, |t| {
             let gain = curve::clip_fade_shape(if rising { t } else { 1.0 - t }, tension);
             let beat = from_beat + beats * f64::from(t);
             egui::pos2(
                 view.beat_to_x(lane_rect, beat as f32),
                 clip_rect.bottom() - gain * clip_rect.height(),
             )
-        })
-        .into_iter()
-        .map(|p| (p, region.is_none_or(|region| region.uncovered(p))))
-        .collect();
-        for run in points
-            .chunk_by(|a, b| a.1 == b.1)
-            .filter(|run| run[0].1 && run.len() >= 2)
-        {
-            painter.add(egui::Shape::line(run.iter().map(|p| p.0).collect(), stroke));
+        });
+        let seen = |p| region.is_none_or(|region| region.uncovered(p));
+        // Per segment: `None` where covered, else the clip below it there, if any.
+        let parts: Vec<_> = (curve.windows(2).enumerate())
+            .map(|(k, w)| {
+                let mid = from_beat + beats * (k as f64 + 0.5) / 24.0;
+                (seen(w[0]) && seen(w[1])).then(|| clip_shape::below_at(all, me, mid))
+            })
+            .collect();
+        // Over a clip below, each of the two strokes its own edge of the 3 px gap: the curve
+        // moved 1.5 px across itself (`side` 1: under it), ending on the curve's borders.
+        let edge = |side: f32| {
+            let mut out: Vec<egui::Pos2> = (0..curve.len())
+                .map(|k| {
+                    let along = curve[(k + 1).min(24)] - curve[k.saturating_sub(1)];
+                    let p = curve[k] - along.rot90().normalized() * 1.5 * side;
+                    egui::pos2(p.x, p.y.clamp(clip_rect.top(), clip_rect.bottom()))
+                })
+                .collect();
+            (out[0].y, out[24].y) = (curve[0].y, curve[24].y);
+            out
+        };
+        let mut at = 0;
+        for run in parts.chunk_by(|a, b| a == b) {
+            let points = at..=at + run.len();
+            at += run.len();
+            let draw = |line: &[egui::Pos2], o| {
+                painter.add(egui::Shape::line(line[points.clone()].to_vec(), stroke(o)));
+            };
+            match run[0] {
+                None => {}
+                Some(None) => draw(&curve, resolved),
+                Some(Some(below)) => {
+                    draw(&edge(1.0), resolved);
+                    draw(&edge(-1.0), &all[below]);
+                }
+            }
         }
     };
     line(

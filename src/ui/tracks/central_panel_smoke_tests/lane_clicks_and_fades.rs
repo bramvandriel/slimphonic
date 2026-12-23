@@ -1178,16 +1178,16 @@ fn two_clips(
 #[test]
 fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
     crate::settings::with_temp_config_home(|| {
-        // (case, where the second clip sits, the selected clip)
-        for (case, second, selected) in [
-            ("lone", 4.0, None),
-            ("lone, selected", 4.0, Some(1)),
-            ("crossfade", 2.0, None),
-            ("crossfade, the upper selected", 2.0, Some(1)),
-            ("crossfade, the lower selected", 2.0, Some(0)),
+        // (case, where the second clip sits, fade seconds, the selected clip)
+        for (case, second, fade, selected) in [
+            ("lone", 4.0, 0.5, None),
+            ("lone, selected", 4.0, 0.5, Some(1)),
+            ("shallow, the upper selected", 2.0, 0.5, Some(1)),
+            ("shallow, the lower selected", 2.0, 0.5, Some(0)),
+            ("steep", 2.0, 0.04, None),
         ] {
             let (mut app, path) = populated_app();
-            let (ctx, lane, resolved) = two_clips(&mut app, &path, second, Some(0.5));
+            let (ctx, lane, resolved) = two_clips(&mut app, &path, second, Some(fade));
             if let Some(i) = selected {
                 let clip = crate::app_clips::SelectedClipInstance::on_track(
                     app.tracks[2].id,
@@ -1197,20 +1197,36 @@ fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
                 app.clip_selection.replace(vec![clip]);
             }
             let colour = track_color(&app.tracks[2]);
-            let want = match selected {
-                Some(_) => crate::theme::palette().selection_stroke,
-                None => colour,
-            };
             let start = view_of(&app).beat_to_x(lane, second);
             let rect = super::super::clip_box(lane, start, start + 1.0);
             let shapes = crate::ui::tracks::tempo_row_tests::shapes(&mut app, &ctx);
-            let line = shapes.iter().any(|s| {
-                matches!(s, egui::Shape::Path(p)
-                    if p.stroke.color == egui::epaint::ColorMode::Solid(want)
-                        && p.points.first() == Some(&rect.left_bottom())
-                        && p.points.last().is_some_and(|l| l.y == rect.top()))
-            });
-            assert!(line, "{case}: a line from the corner to the top");
+            // The fade-in's lines, border to border, this clip's (further right) first.
+            let mut lines: Vec<_> = (shapes.iter())
+                .filter_map(|s| match s {
+                    egui::Shape::Path(p) => Some(p),
+                    _ => None,
+                })
+                .filter(|p| (p.points[0].x - start).abs() < 2.0 && p.points[0].y == rect.bottom())
+                .filter(|p| p.points.last().is_some_and(|l| l.y == rect.top()))
+                .collect();
+            lines.sort_by(|a, b| b.points[12].x.total_cmp(&a.points[12].x));
+            assert_eq!(lines.len(), if second == 4.0 { 1 } else { 2 }, "{case}");
+            let tones = [colour, crate::theme::palette().selection_stroke]
+                .map(egui::epaint::ColorMode::Solid);
+            for (line, clip) in lines.iter().zip([1, 0]) {
+                let want = &tones[usize::from(selected == Some(clip))];
+                assert_eq!(&line.stroke.color, want, "{case}");
+            }
+            if let [own, under] = lines[..] {
+                // 3 px apart across the curve at any slope: 2 px of clear lane.
+                let lower = [((), under.points.clone())];
+                let near = |grab| {
+                    crate::ui::widgets::nearest_envelope(&lower, own.points[12], grab).is_some()
+                };
+                assert!(near(3.1) && !near(2.9), "{case}");
+            } else {
+                assert_eq!(lines[0].points[0], rect.left_bottom(), "{case}");
+            }
             let _ = std::fs::remove_file(path);
         }
     });

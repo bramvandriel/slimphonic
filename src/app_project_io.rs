@@ -753,7 +753,7 @@ impl SlimphonicApp {
     /// (audio, notes or linked knobs) runs. An audio take grows in the project's machine folder,
     /// which leaving an unsaved project deletes, and every take is placed by id once it is
     /// finished, so it must finish in the project it was made in.
-    // LINUX-CHECK: arm record with the transport stopped: File > Save As must be available; start a take: it must be greyed with "Stop recording first."; open another song with Record armed: it opens and Record is off; never-saved song with a recording, open a broken project, Continue without saving: the recording still plays and saves.
+    // LINUX-CHECK: open another song with Record armed: it opens and Record is off; never-saved song with a recording, open a broken project, Continue without saving: the recording still plays and saves.
     pub(crate) fn recording_blocks_reason(&self) -> Option<&'static str> {
         (!self.takes.active_takes.is_empty()
             || !self.takes.midi_takes.is_empty()

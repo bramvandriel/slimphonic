@@ -3960,7 +3960,7 @@ rows change, and "I want to test it before iterating further".
   crossfade a join in 4 ms to 500 ms: Bram listens before changing the cap.
 - **A clip is drawn where it is seen (K2a to K2b2).** `ui/tracks/clip_shape.rs` gives a clip's
   seen region per pixel column; two clips meet along the fade's curve with a 3 px see-through
-  gap and one anti-aliased line in it, a handover under 3 px is a straight edge. A press, a click
+  gap with each clip's anti-aliased line on its own edge of it, a handover under 3 px is a straight edge. A press, a click
   and the hover belong to the clip drawn at the point. The border is the handle: a drag up or down
   bends the curve; a border side has the fade dot and curve circle of a free side (also near its
   curve) but no stretch grip, and a clip's
