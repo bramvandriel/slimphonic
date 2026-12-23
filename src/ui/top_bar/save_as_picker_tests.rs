@@ -36,17 +36,12 @@ impl Rig {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> Texts {
-        self.frame_after(0.05, events)
-    }
-
-    /// A frame `secs` later; past the listing's sweep it shows folders made outside the dialog.
-    fn frame_after(&mut self, secs: f64, events: Vec<egui::Event>) -> Texts {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1200.0, 1000.0),
             )),
-            time: Some(self.ctx.input(|i| i.time) + secs),
+            time: Some(self.ctx.input(|i| i.time) + 0.05),
             events,
             ..Default::default()
         };
@@ -55,7 +50,6 @@ impl Rig {
             let ctx = &ui.ctx().clone();
             app.computer_keys.note_text_field(ctx);
             app.run_busy_jobs(ctx);
-            crate::ui::forget_unread_listings(ctx);
             app.draw_folder_picker_window(ctx);
         });
         let mut texts = Vec::new();
@@ -274,7 +268,6 @@ fn a_project_row_is_not_a_place_to_save_into() {
         let mut first = SlimphonicApp::new(rig.ctx.clone(), None, None);
         let existing = rig.place.join("First.slimphonic");
         first.save_project_as(existing.clone()).expect("save");
-        rig.frame_after(5.0, Vec::new());
         // The row shows the name without the extension, with the project mark.
         let at = rig.center_of("First  (project)");
         rig.click_at(at);
@@ -356,7 +349,7 @@ fn the_save_as_dialog_reads_name_folder_format_samples_buttons() {
         for n in 0..40 {
             std::fs::create_dir_all(rig.place.join(format!("Album {n}"))).unwrap();
         }
-        rig.frame_after(5.0, Vec::new());
+        rig.frame(Vec::new());
         let full = rig.frame(Vec::new());
         assert!(full.iter().any(|(text, _)| text.contains("Album 0")));
         assert_eq!(rows.map(|label| top_of(&full, label)), tops);
@@ -460,7 +453,7 @@ fn the_save_as_dialog_does_not_list_a_package_file() {
         let package = rig.place.join("Other.slimphonic");
         maker.save_project_as_package(package, None).unwrap();
         maker.release_working_folder();
-        let drawn = rig.frame_after(5.0, Vec::new());
+        let drawn = rig.frame(Vec::new());
         assert!(!drawn.iter().any(|(t, _)| t.contains("Other")), "{drawn:?}");
     });
 }

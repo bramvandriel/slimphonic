@@ -2419,7 +2419,6 @@ impl eframe::App for SlimphonicApp {
         self.perf.frame_trace.lap();
         self.run_busy_jobs(ctx);
         self.perf.frame_trace.mark("busy jobs");
-        ui::forget_unread_listings(ctx);
         self.drive_smoke_run(ctx);
         self.handle_quit_request(ctx);
         self.draw_tempo_restretch_dialog(ctx);

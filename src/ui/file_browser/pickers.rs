@@ -259,26 +259,24 @@ pub(crate) fn draw_file_picker(
 /// A polled cache of `V`s that lives in egui memory, one per value type, so the pickers and
 /// the preset bar share it without the app owning a field.
 pub(crate) fn shared_cache<V: Send + Sync + 'static>(
-    ctx: &egui::Context,
+    ui: &egui::Ui,
 ) -> std::sync::Arc<std::sync::Mutex<PolledCache<V>>> {
     type Shared<V> = std::sync::Arc<std::sync::Mutex<PolledCache<V>>>;
-    ctx.data_mut(|d| {
+    ui.data_mut(|d| {
         d.get_temp_mut_or_insert_with(egui::Id::new("shared_polled_cache"), Shared::<V>::default)
             .clone()
     })
 }
 
 /// The entries of `dir`, kept until the folder's mtime moves (a read and a stat per entry
-/// otherwise) or no picker is open (`forget_unread_listings`); `forget_dir_entries` after the
-/// app writes into it. The drive list has no mtime to watch and is read each time, so a stick
-/// plugged in shows.
+/// otherwise); `forget_dir_entries` after the app writes into it. The drive list has no mtime
+/// to watch and is read each time, so a stick plugged in shows.
 pub(super) fn cached_listing(ui: &egui::Ui, dir: &Path) -> std::sync::Arc<DirEntries> {
     if is_drive_list(dir) {
         return std::sync::Arc::new(browse_entries(dir));
     }
-    ui.data_mut(|d| d.insert_temp(egui::Id::new(LISTING_READ), true));
     let now = ui.input(|i| i.time);
-    let cache = shared_cache::<std::sync::Arc<DirEntries>>(ui.ctx());
+    let cache = shared_cache::<std::sync::Arc<DirEntries>>(ui);
     let mut cache = cache.lock_ignore_poison();
     cache.sweep(now);
     cache
@@ -286,22 +284,9 @@ pub(super) fn cached_listing(ui: &egui::Ui, dir: &Path) -> std::sync::Arc<DirEnt
         .clone()
 }
 
-const LISTING_READ: &str = "picker_listing_read";
-
-/// Once a frame: with no listing read since the last call every picker is closed, and the next
-/// one opened reads its folder afresh (FAT does not move a folder's mtime for a new file).
-pub(crate) fn forget_unread_listings(ctx: &egui::Context) {
-    let read = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(LISTING_READ)));
-    if read.is_none() {
-        shared_cache::<std::sync::Arc<DirEntries>>(ctx)
-            .lock_ignore_poison()
-            .clear();
-    }
-}
-
-/// The app just wrote into `dir` (a saved preset, a new folder): its listing is read again.
+/// The app just wrote into `dir` (a saved preset): its listing is read again.
 pub(crate) fn forget_dir_entries(ui: &egui::Ui, dir: &Path) {
-    shared_cache::<std::sync::Arc<DirEntries>>(ui.ctx())
+    shared_cache::<std::sync::Arc<DirEntries>>(ui)
         .lock_ignore_poison()
         .invalidate(dir);
 }
@@ -447,14 +432,14 @@ pub(crate) fn draw_folder_list(
         .max_height(220.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let entries = cached_listing(ui, dir);
+            let entries = browse_entries(dir);
             if entries.is_empty() && dir.has_root() && dir.parent().is_none() {
                 ui.weak("This drive is empty or cannot be read.");
             }
             let mut dirs: Vec<PathBuf> = entries
-                .iter()
+                .into_iter()
                 .filter(|(p, is_dir)| *is_dir || pickable(p))
-                .map(|(p, _)| p.clone())
+                .map(|(p, _)| p)
                 .collect();
             crate::natural_order::sort_paths(&mut dirs);
             for d in dirs {
@@ -498,7 +483,6 @@ pub(crate) fn draw_folder_list(
             Some(made) => {
                 forget_new_folder_dialog(ui.ctx(), &scroll_id);
                 if let Some(folder) = made {
-                    forget_dir_entries(ui, dir);
                     result = FolderPick::BrowseInto(folder);
                 }
             }

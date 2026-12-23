@@ -385,7 +385,7 @@ fn current_preset_path(ui: &egui::Ui, plugin_id: &str, last_id: egui::Id) -> Opt
 /// and sort over a big folder never run per frame.
 fn step_list(ui: &egui::Ui, plugin_id: &str, dir: &Path) -> std::sync::Arc<Vec<PathBuf>> {
     let now = ui.input(|i| i.time);
-    let cache = shared_cache::<std::sync::Arc<Vec<PathBuf>>>(ui.ctx());
+    let cache = shared_cache::<std::sync::Arc<Vec<PathBuf>>>(ui);
     let mut cache = cache.lock_ignore_poison();
     cache.sweep(now);
     // One folder can list differently per plugin, so the key names both; the folder is watched.
@@ -401,7 +401,7 @@ fn step_list(ui: &egui::Ui, plugin_id: &str, dir: &Path) -> std::sync::Arc<Vec<P
 
 /// The app wrote a preset into `dir`: the arrows' list and the Load dialog's are read again.
 fn forget_step_list(ui: &egui::Ui, dir: &Path) {
-    shared_cache::<std::sync::Arc<Vec<PathBuf>>>(ui.ctx())
+    shared_cache::<std::sync::Arc<Vec<PathBuf>>>(ui)
         .lock_ignore_poison()
         .invalidate(dir);
     forget_dir_entries(ui, dir);
