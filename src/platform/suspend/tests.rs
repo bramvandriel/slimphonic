@@ -165,6 +165,20 @@ fn the_session_manager_is_asked_before_logind() {
     );
 }
 
+/// The real call, on this test's own thread; each call answers with the state before it.
+#[cfg(windows)]
+#[test]
+fn the_windows_lock_holds_the_system_awake_until_release() {
+    use windows_sys::Win32::System::Power::*;
+    let set = |flags| unsafe { SetThreadExecutionState(flags) };
+    let mut lock = system_lock();
+    lock.take("Playing").unwrap();
+    let held = ES_CONTINUOUS | ES_SYSTEM_REQUIRED;
+    assert_eq!(set(held), held);
+    lock.release();
+    assert_eq!(set(ES_CONTINUOUS), ES_CONTINUOUS);
+}
+
 /// Takes and releases the real lock on this session (under a second). Run by hand:
 /// `cargo test live_the_system_lock_is_held_and_released -- --ignored --nocapture`.
 #[cfg(target_os = "linux")]

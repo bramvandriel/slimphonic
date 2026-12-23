@@ -49,7 +49,7 @@ pub(crate) fn this() -> Library {
 pub(crate) fn file_names(os: Os, base: &str, major: u32) -> Vec<String> {
     match os {
         Os::Linux => vec![format!("lib{base}.so.{major}")],
-        Os::Windows => vec![format!("lib{base}-{major}.dll"), format!("{base}.dll")],
+        Os::Windows => vec![format!("{base}.dll"), format!("lib{base}-{major}.dll")],
         Os::MacOs => vec![format!("lib{base}.{major}.dylib")],
     }
 }
@@ -63,7 +63,7 @@ mod tests {
         assert_eq!(file_names(Os::Linux, "sndfile", 1), ["libsndfile.so.1"]);
         assert_eq!(
             file_names(Os::Windows, "sndfile", 1),
-            ["libsndfile-1.dll", "sndfile.dll"]
+            ["sndfile.dll", "libsndfile-1.dll"]
         );
         assert_eq!(file_names(Os::MacOs, "sndfile", 1), ["libsndfile.1.dylib"]);
     }

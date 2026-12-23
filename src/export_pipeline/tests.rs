@@ -469,7 +469,7 @@ fn a_write_error_removes_the_partials_and_reports_why() {
 fn without_libsndfile_only_the_wav_formats_are_written() {
     let dir = TestDir::new("export_pipeline_nolib");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 5000));
-    let missing = Sndfile::load_named("libsndfile-not-there.so.9");
+    let missing = Sndfile::load(&["libsndfile-not-there.so.9".into()]);
     for format in ALL_FORMATS {
         let available = format.availability_with(&missing, RATE);
         assert_eq!(available.is_ok(), format.encoding().is_none(), "{format:?}");

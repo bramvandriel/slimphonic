@@ -77,9 +77,12 @@ fn system_locks() -> Vec<Box<dyn SuspendLock>> {
     ]
 }
 
-// WINDOWS: `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` while held,
-// `ES_CONTINUOUS` alone to release (on the worker thread, which must stay alive while held).
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn system_locks() -> Vec<Box<dyn SuspendLock>> {
+    vec![Box::new(windows::ExecutionState)]
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn system_locks() -> Vec<Box<dyn SuspendLock>> {
     Vec::new()
 }
@@ -357,6 +360,38 @@ mod linux {
         .body()
         .deserialize()?;
         Ok((inhibited, listed.len()))
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::SuspendLock;
+    use windows_sys::Win32::System::Power::{
+        SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
+    };
+
+    /// The calling thread's execution state. Windows keeps it per thread and drops it when the
+    /// thread ends, so take and release must share one living thread: `run_worker` makes both
+    /// calls and lives until the inhibitor is dropped.
+    pub(super) struct ExecutionState;
+
+    impl SuspendLock for ExecutionState {
+        fn name(&self) -> &'static str {
+            "SetThreadExecutionState"
+        }
+
+        fn take(&mut self, _reason: &str) -> Result<(), String> {
+            // SAFETY: no preconditions. No ES_DISPLAY_REQUIRED: the screen may blank.
+            match unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) } {
+                0 => Err("refused".to_string()),
+                _ => Ok(()),
+            }
+        }
+
+        fn release(&mut self) {
+            // SAFETY: as above.
+            unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        }
     }
 }
 

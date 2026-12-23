@@ -754,7 +754,7 @@ new work against, and the questions to ask of it.
 | Downloads and archives | system `curl`, `tar`, `unzip`, `ar`, `7z` | `web_catalog/tools.rs` (the only `Command`; `candidate_names` per OS) | `.exe` and `PATHEXT`; Windows 10+ ships `curl` and `tar` only |
 | Plugin formats and folders | CLAP, VST3, LADSPA in Linux paths; `Contents/x86_64-linux` | `plugin_format.rs`, `plugin_library.rs`, each `scan.rs`, `ladspa.rs` | each OS's CLAP / VST3 folders and bundle subdir; no LADSPA |
 | LADSPA | Linux only | `plugin_format::formats` | absent (decision 3) |
-| FLAC / MP3 / OGG export | `libsndfile.so.1` by `dlopen` | `sndfile.rs` through `platform::dylib` | `sndfile.dll`; without it only WAV |
+| FLAC / MP3 / OGG export | `libsndfile.so.1` by `dlopen` | `sndfile.rs` through `platform::dylib` | `sndfile.dll` or `libsndfile-1.dll`, beside the `.exe` or on `PATH`; without it only WAV |
 | Bundled plugin binaries | `plugins/<crate>/<target triple>/x.clap` | `plugin_library::bundled_clap` | add `x86_64-pc-windows-msvc/` |
 | Build target | `target-cpu=x86-64-v2` for `x86_64-unknown-linux-gnu` only | `.cargo/config.toml` | per-target flags; macOS is ARM (no x86 intrinsics are used today) |
 

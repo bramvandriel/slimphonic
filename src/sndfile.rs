@@ -5,7 +5,7 @@
 //! reports why instead of failing.
 
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 type SfCount = i64;
@@ -42,7 +42,13 @@ const SF_STR_TITLE: c_int = 0x01;
 const SF_STR_SOFTWARE: c_int = 0x03;
 const SF_STR_ARTIST: c_int = 0x04;
 
-type SfOpen = unsafe extern "C" fn(*const c_char, c_int, *mut SfInfo) -> *mut c_void;
+/// Windows opens through `sf_wchar_open`: `sf_open` reads its path in the ANSI code page there.
+#[cfg(not(windows))]
+type PathChar = c_char;
+#[cfg(windows)]
+type PathChar = u16;
+
+type SfOpen = unsafe extern "C" fn(*const PathChar, c_int, *mut SfInfo) -> *mut c_void;
 type SfClose = unsafe extern "C" fn(*mut c_void) -> c_int;
 type SfFormatCheck = unsafe extern "C" fn(*const SfInfo) -> c_int;
 type SfCommand = unsafe extern "C" fn(*mut c_void, c_int, *mut c_void, c_int) -> c_int;
@@ -120,15 +126,37 @@ pub fn library() -> &'static Result<Sndfile, String> {
     LIB.get_or_init(|| {
         let names =
             crate::platform::dylib::file_names(crate::platform::os::Os::CURRENT, "sndfile", 1);
-        let mut last = Err("no library name for this system".to_string());
-        for name in &names {
-            last = Sndfile::load_named(name);
-            if last.is_ok() {
-                break;
-            }
-        }
-        last
+        let exe = cfg!(windows).then(crate::platform::process::own_executable);
+        let exe = exe.and_then(Result::ok);
+        Sndfile::load(&candidates(exe.as_deref().and_then(Path::parent), &names))
     })
+}
+
+/// Where the library may be, in order: beside the executable (`None` where that is no
+/// custom), then wherever the system's own search finds the bare name.
+fn candidates(exe_dir: Option<&Path>, names: &[String]) -> Vec<PathBuf> {
+    let beside = exe_dir
+        .into_iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)));
+    beside.chain(names.iter().map(PathBuf::from)).collect()
+}
+
+/// `path` as `SfOpen` takes it, NUL-terminated.
+#[cfg(not(windows))]
+fn c_path(path: &Path) -> Result<CString, String> {
+    CString::new(path.to_string_lossy().as_bytes())
+        .map_err(|_| "the file name contains a NUL".to_string())
+}
+
+#[cfg(windows)]
+fn c_path(path: &Path) -> Result<Vec<u16>, String> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err("the file name contains a NUL".to_string());
+    }
+    wide.push(0);
+    Ok(wide)
 }
 
 /// Whether `encoding` can be written at `rate` and `channels`, and if not,
@@ -160,9 +188,24 @@ pub fn availability(
 }
 
 impl Sndfile {
-    pub fn load_named(name: &str) -> Result<Self, String> {
-        // SAFETY: libsndfile has no load-time side effects beyond its deps'.
-        let lib = unsafe { libloading::Library::new(name) }.map_err(|e| e.to_string())?;
+    /// The first of `names` that opens is the one used: when it lacks a function, that is the
+    /// reason given, not a later name's "not found".
+    pub fn load(names: &[PathBuf]) -> Result<Self, String> {
+        let mut lib = Err("no library name for this system".to_string());
+        for name in names {
+            // SAFETY: libsndfile has no load-time side effects beyond its deps'.
+            lib = unsafe { libloading::Library::new(name) }.map_err(|e| {
+                // On Windows the error itself names only the call; the system's text is its source.
+                match std::error::Error::source(&e) {
+                    Some(why) => format!("{}: {why}", name.display()),
+                    None => e.to_string(),
+                }
+            });
+            if lib.is_ok() {
+                break;
+            }
+        }
+        let lib = lib?;
         macro_rules! sym {
             ($n:literal) => {
                 // SAFETY: the declared type is the documented C signature.
@@ -171,7 +214,10 @@ impl Sndfile {
             };
         }
         Ok(Self {
+            #[cfg(not(windows))]
             open: sym!("sf_open"),
+            #[cfg(windows)]
+            open: sym!("sf_wchar_open"),
             close: sym!("sf_close"),
             format_check: sym!("sf_format_check"),
             command: sym!("sf_command"),
@@ -237,8 +283,7 @@ impl Sndfile {
             format: encoding.format(),
             ..Default::default()
         };
-        let c_path = CString::new(path.to_string_lossy().as_bytes())
-            .map_err(|_| "the file name contains a NUL".to_string())?;
+        let c_path = c_path(path)?;
         // SAFETY: valid path and SF_INFO.
         let handle = unsafe { (self.open)(c_path.as_ptr(), SFM_WRITE, &mut info) };
         if handle.is_null() {
@@ -457,7 +502,7 @@ mod tests {
 
     #[test]
     fn a_missing_library_makes_every_encoding_unavailable_with_a_reason() {
-        let lib = Sndfile::load_named("libsndfile-not-there.so.9");
+        let lib = Sndfile::load(&["libsndfile-not-there.so.9".into()]);
         assert!(lib.is_err());
         for encoding in [Encoding::Flac24, Encoding::Mp3V0, Encoding::OggQ8] {
             let reason = availability(&lib, encoding, 48_000, 2).unwrap_err();
@@ -488,6 +533,34 @@ mod tests {
                 "{ok:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_library_is_looked_for_beside_the_executable_then_by_bare_name() {
+        let found = candidates(Some(Path::new("app")), &["a".into(), "b".into()]);
+        assert_eq!(found, ["app/a", "app/b", "a", "b"].map(PathBuf::from));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_library_without_the_wide_open_is_refused_by_that_name() {
+        let lib = Sndfile::load(&["kernel32.dll".into(), "not-there.dll".into()]);
+        assert!(lib.is_err_and(|why| why.contains("sf_wchar_open")));
+    }
+
+    #[test]
+    fn a_file_name_outside_the_ansi_code_page_is_written_as_named() {
+        let Ok(sf) = library() else {
+            eprintln!("skipped: no libsndfile on this machine");
+            return;
+        };
+        let dir = test_tmp::TestDir::new("sndfile_wide_name");
+        let path = dir.join("é漢.flac");
+        let out = sf.create(&path, Encoding::Flac16, 48_000, 1, &Tags::default());
+        let mut out = out.unwrap();
+        out.write_int_left_justified(&[1 << 16; 480]).unwrap();
+        out.finish().unwrap();
+        assert!(std::fs::read(&path).unwrap().starts_with(b"fLaC"));
     }
 
     #[test]
