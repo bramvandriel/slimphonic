@@ -79,6 +79,9 @@ CLAP hosts:
 tools/install_clap_plugins.sh
 ```
 
+No Mac binaries are committed, so a Mac build (Apple Silicon) also builds the bundled plugins, which
+makes the first one take long.
+
 ## Repository layout
 
 | Path | Contents |

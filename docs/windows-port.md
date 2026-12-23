@@ -257,6 +257,15 @@ The Windows work changed code Linux runs too, and nobody has run it there yet. A
 behaviour only a run on Linux can prove; what merely has to compile gets none, the Linux build
 finds that. `grep -rn "LINUX-CHECK" src` lists them. Delete a marker once its check passed on Linux.
 
+## macOS: `// MACOS:` and `// MACOS-CHECK:` markers
+
+`// MACOS:` sits above code only a Mac runs. `// MACOS-CHECK: <what to do, and what must be true>`
+sits above what only a run on a Mac can prove; `grep -rn "MACOS-CHECK" .` lists them, and a marker
+goes once it passed on a Mac. So far that is `build.rs`, which on a Mac builds the bundled plugins
+into `plugins/<crate>/aarch64-apple-darwin/`. A Mac user may commit those `.clap` files like the
+Linux and Windows ones, though this build does not remap the home folder out of them as
+`scripts/ritual.sh rebuild-clap` does on Linux.
+
 ## First day on Windows
 
 1. Install the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`) and the Visual
