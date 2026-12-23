@@ -18,7 +18,6 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
         "Transport",
         &[
             ("Space", "Play, or stop while playing"),
-            ("Ctrl + Space", "Audition the loaded clip on its own"),
             ("`", "A/B: the song, or the last selected reference track"),
         ],
     ),
