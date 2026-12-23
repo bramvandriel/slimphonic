@@ -105,13 +105,18 @@ fn scanned_source(scanned: &[AnyPluginInfo], saved: &PluginSource) -> Option<Plu
 }
 
 impl SlimphonicApp {
-    /// Where to load a saved plugin from: `saved` as long as its file may hold it (the scan
-    /// does not list what is in it), else the installed copy.
+    /// Where to load a saved plugin from: `saved` if its file holds it, else the installed copy.
     pub(crate) fn installed_source(&self, saved: PluginSource) -> PluginSource {
-        let file_listed =
-            || (self.available_plugins.iter()).any(|p| p.source().path() == saved.path());
+        let id = saved.identity();
+        // The scan keeps one copy of an id, so the saved file is asked itself; safe mode loads
+        // no library and takes a file that exists at its word.
+        let holds = || match self.save.safe_mode {
+            true => saved.path().exists(),
+            false => (saved.format().spec().plugins_in_file)(saved.path())
+                .is_ok_and(|held| held.iter().any(|p| p.source().identity() == id)),
+        };
         match scanned_source(&self.available_plugins, &saved) {
-            Some(found) if !saved.path().exists() || file_listed() => found,
+            Some(found) if found != saved && !holds() => found,
             _ => saved,
         }
     }

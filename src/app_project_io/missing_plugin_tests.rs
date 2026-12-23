@@ -11,6 +11,7 @@ use test_tmp::TestDir;
 
 use crate::app_ab_tests::app_with_engine;
 use crate::clap_host::test_probe_tests::probe_info;
+use crate::ladspa::LadspaPluginInfo;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::plugin_format::PluginFormat;
 use crate::plugin_source::PluginSource;
@@ -467,18 +468,57 @@ fn a_song_from_another_home_opens_with_the_installed_plugins() {
         assert!(named.values().all(|(source, _)| source.path().exists()));
         app.save_project_as(scratch.join("again")).expect("save");
         assert_eq!(state_files(&scratch.join("again")), states);
-
-        // Nobody's id, another format and a path that is there stay as saved.
-        let here = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
-        for saved in [
-            PluginSource::clap(Path::new("/gone/a.clap"), "no.one"),
-            PluginSource::Vst3 {
-                so_path: "/gone/a.so".into(),
-                class_id: [0; 16],
-            },
-            PluginSource::clap(here, probe().source().plugin_id().unwrap()),
-        ] {
-            assert_eq!(app.installed_source(saved.clone()), saved, "{saved:?}");
-        }
     });
+}
+
+#[test]
+fn an_installed_plugin_is_used_only_where_the_saved_one_is_not() {
+    let ladspa = |path: &str, index| PluginSource::Ladspa {
+        path: path.into(),
+        index,
+    };
+    let mut app = SlimphonicApp::for_test();
+    // The scan knows the probe at one other path only, another plugin in its real file (so the
+    // copy there is shadowed), and three LADSPA files.
+    let (mut copy, mut other) = (probe_info(), probe_info());
+    copy.path = "/a/test_probe.clap".into();
+    other.plugin_id = "another".into();
+    app.available_plugins = [copy, other]
+        .map(|info| AnyPluginInfo::from_arc(Arc::new(info)))
+        .into();
+    for path in ["/a/one.so", "/a/two.so", "/b/two.so"] {
+        app.available_plugins
+            .push(AnyPluginInfo::from_arc(Arc::new(LadspaPluginInfo {
+                path: path.into(),
+                index: 0,
+                unique_id: 0,
+                label: String::new(),
+                name: String::new(),
+                maker: String::new(),
+                audio_in_count: 2,
+                audio_out_count: 2,
+                control_count: 0,
+            })));
+    }
+    let copy = app.available_plugins[0].source();
+    let (real, id) = (probe().source(), copy.plugin_id().unwrap());
+    let clap = |path: &str, id| PluginSource::clap(Path::new(path), id);
+    let not_it = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let vst3 = PluginSource::Vst3 {
+        so_path: "/gone/a.so".into(),
+        class_id: [0; 16],
+    };
+    let same = |s: PluginSource| (s.clone(), s);
+    for (saved, used) in [
+        same(real),
+        (clap("/gone/a.clap", id), copy.clone()),
+        (clap(not_it, id), copy.clone()),
+        same(clap("/gone/a.clap", "no.one")),
+        same(vst3),
+        (ladspa("/gone/one.so", 0), ladspa("/a/one.so", 0)),
+        same(ladspa("/gone/two.so", 0)),
+        same(ladspa("/gone/one.so", 1)),
+    ] {
+        assert_eq!(app.installed_source(saved.clone()), used, "{saved:?}");
+    }
 }
