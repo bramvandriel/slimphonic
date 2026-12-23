@@ -36,7 +36,7 @@
 #                                          steps run. It judges the uncommitted changes, new
 #                                          files included (run it BEFORE committing; a clean tree
 #                                          or an empty change list is refused):
-#                                            docs    only *.md, docs/, .claude/, top-level LICENSE*:
+#                                            docs    only *.md, docs/, .claude/, website/, LICENSE*:
 #                                                    the audits that read source and doc text
 #                                            plugin  only files of crates/<x> or plugins/<x> that the
 #                                                    app does not compile (the root package's own
@@ -366,7 +366,7 @@ windows_check() {
 tier_of_path() {
     case "$1" in
         assets/presets/*) echo full ;; # plugins load presets
-        *.md | docs/* | .claude/* | LICENSE*) echo docs ;;
+        *.md | docs/* | .claude/* | website/* | LICENSE*) echo docs ;;
         # An app test file: no production code changed, so only the app's tests, clippy and fmt.
         # Before the src/ui arm: a test file under src/ui/ is still only a test change.
         src/*tests.rs | src/*tests/*.rs) echo tests ;;
@@ -554,6 +554,7 @@ self_test() {
         plugins/slimphonic_chorus/x86_64-unknown-linux-gnu/slimphonic_chorus.clap
     expect plugin plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs docs/x.md
     expect docs "" docs/x.md CLAUDE.md
+    expect docs "" website/index.html website/x.png
     expect normal plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs src/ui/delay_ui.rs
     expect full plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs src/main.rs
     expect tests "" src/app_clips/join_tests.rs

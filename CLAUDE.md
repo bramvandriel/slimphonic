@@ -77,6 +77,7 @@ one area file your files belong to; do not read the rest of `docs/`.
 | Bundled CLAP plugins, the Arpeggiatore MIDI effect among them | `plugins/CLAUDE.md` (`plugins/slimphonic_triadic_synth/CLAUDE.md`) |
 | Any file directly in `src/`: its concept and its area document, one row per file | `docs/code-map.md` |
 | The before-commit ritual, `.clap` rebuilds | `scripts/ritual.sh --help` |
+| The website, slimphonic.eu: only `website/` is published | `.github/workflows/website.yml` |
 | A new feature, from the ask to the plan and the close | `.claude/skills/feature-development/SKILL.md` |
 | Delegating to agents, worktrees, merging | `.claude/skills/subagents-manager/SKILL.md` |
 
@@ -255,7 +256,7 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   options). Every unit, implementers' included, runs `scripts/ritual.sh --auto --no-smoke` on its
   own uncommitted changes (new files too) BEFORE its commit; a clean tree needs
   `--base <ref>` to check committed work. It picks a tier from the changed files and prints it, the deciding file and the
-  steps: **docs** (`*.md`, `docs/`, `.claude/`) runs the source-reading audits; **plugin** (only
+  steps: **docs** (`*.md`, `docs/`, `.claude/`, `website/`) runs the source-reading audits; **plugin** (only
   files of a `crates/<x>` the app does not compile, or of a `plugins/<x>`) runs each project's own
   ritual, the app tests that load the `.clap` files, no whole-app suite; **tests** (only app test
   files, `*tests.rs` or under a `*_tests/` folder: test, clippy, fmt, no build); **normal**
