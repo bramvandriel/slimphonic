@@ -256,12 +256,6 @@ pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The user's home folder.
-pub(crate) fn home() -> Option<PathBuf> {
-    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(variable).map(PathBuf::from)
-}
-
 /// The roots of the system's drives (`C:\`); empty where there is one tree. Asks nothing of a
 /// drive itself: a sleeping network drive or an empty card reader would stall the caller.
 #[cfg(windows)]

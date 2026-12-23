@@ -299,9 +299,7 @@ fn default_drumkit_browse_dir() -> PathBuf {
 
 /// The user's home folder, else the working directory.
 fn home_or_here() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// The kit files directly inside `dir`, sorted.

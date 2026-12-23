@@ -19,7 +19,7 @@ pub(crate) fn default_sample_browse_dir() -> PathBuf {
         .next()
         .map(|lib| lib.path)
         .filter(|p| p.is_dir())
-        .or_else(crate::platform::fs::home)
+        .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -284,7 +284,7 @@ pub(super) fn cached_listing(ui: &egui::Ui, dir: &Path) -> std::sync::Arc<DirEnt
         .clone()
 }
 
-/// The app just wrote into `dir` (a saved preset): its listing is read again.
+/// The app just wrote into `dir` (a saved preset, a new folder): its listing is read again.
 pub(crate) fn forget_dir_entries(ui: &egui::Ui, dir: &Path) {
     shared_cache::<std::sync::Arc<DirEntries>>(ui)
         .lock_ignore_poison()
@@ -432,17 +432,16 @@ pub(crate) fn draw_folder_list(
         .max_height(220.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let mut dirs: Vec<PathBuf> = browse_entries(dir)
-                .into_iter()
+            let entries = cached_listing(ui, dir);
+            if entries.is_empty() && dir.has_root() && dir.parent().is_none() {
+                ui.weak("This drive is empty or cannot be read.");
+            }
+            let mut dirs: Vec<PathBuf> = entries
+                .iter()
                 .filter(|(p, is_dir)| *is_dir || pickable(p))
-                .map(|(p, _)| p)
+                .map(|(p, _)| p.clone())
                 .collect();
             crate::natural_order::sort_paths(&mut dirs);
-            if dirs.is_empty() && dir.has_root() && dir.parent().is_none() {
-                if let Err(e) = std::fs::read_dir(dir) {
-                    ui.weak(format!("This drive cannot be read: {e}"));
-                }
-            }
             for d in dirs {
                 let name = folder_name(&d);
                 let label = if at_drives {
@@ -484,6 +483,7 @@ pub(crate) fn draw_folder_list(
             Some(made) => {
                 forget_new_folder_dialog(ui.ctx(), &scroll_id);
                 if let Some(folder) = made {
+                    forget_dir_entries(ui, dir);
                     result = FolderPick::BrowseInto(folder);
                 }
             }

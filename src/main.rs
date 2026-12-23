@@ -3333,6 +3333,7 @@ mod last_touched_parameter_tests {
 }
 
 fn main() -> eframe::Result<()> {
+    platform::process::no_system_error_boxes();
     // The plugin probe child: no window, no audio, no settings (`web_catalog/probe.rs`).
     if let Some(code) = web_catalog::probe::child_mode_entry() {
         std::process::exit(code);

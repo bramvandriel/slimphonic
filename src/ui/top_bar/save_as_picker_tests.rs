@@ -36,12 +36,17 @@ impl Rig {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> Texts {
+        self.frame_after(0.05, events)
+    }
+
+    /// A frame `secs` later; past the listing's sweep it shows folders made outside the dialog.
+    fn frame_after(&mut self, secs: f64, events: Vec<egui::Event>) -> Texts {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1200.0, 1000.0),
             )),
-            time: Some(self.ctx.input(|i| i.time) + 0.05),
+            time: Some(self.ctx.input(|i| i.time) + secs),
             events,
             ..Default::default()
         };
@@ -49,8 +54,8 @@ impl Rig {
         let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             app.computer_keys.note_text_field(ctx);
-            app.draw_folder_picker_window(ctx);
             app.run_busy_jobs(ctx);
+            app.draw_folder_picker_window(ctx);
         });
         let mut texts = Vec::new();
         fn walk(shape: &egui::Shape, out: &mut Texts) {
@@ -257,6 +262,7 @@ fn a_project_row_is_not_a_place_to_save_into() {
         let mut first = SlimphonicApp::new(rig.ctx.clone(), None, None);
         let existing = rig.place.join("First.slimphonic");
         first.save_project_as(existing.clone()).expect("save");
+        rig.frame_after(5.0, Vec::new());
         // The row shows the name without the extension, with the project mark.
         let at = rig.center_of("First  (project)");
         rig.click_at(at);
@@ -286,6 +292,34 @@ fn enter_in_the_name_field_saves() {
     });
 }
 
+/// The drive list (an empty current folder) is no place: a save there would land in the
+/// working directory.
+#[cfg(windows)]
+#[test]
+fn the_drive_list_confirms_nothing() {
+    use crate::ui::panel_probe::{accent_frame, find_text, hover_and_click};
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Typed");
+        rig.picker().current_dir = PathBuf::new();
+        let label = rig.center_of("Song name:");
+        rig.click_at(egui::pos2(label.x + 100.0, label.y));
+        assert!(rig.app.computer_keys.text_field_at_frame_start.is_some());
+        rig.frame(key(egui::Key::Enter));
+        // Asked before the next frame, which would run a queued save.
+        assert!(rig.app.folder_picker.is_some(), "Enter saves nothing");
+    });
+    let (ctx, mut confirmed) = (crate::fonts::context(), false);
+    let mut draw = |ui: &mut egui::Ui| {
+        let (dir, name) = (std::path::Path::new(""), |_: &_, name| name);
+        let pick = draw_folder_browser(ui, dir, "d", name, |_| false, None, "Use", true, "No");
+        confirmed |= matches!(pick, FolderPick::Confirmed(_));
+    };
+    let drawn = accent_frame(&ctx, Vec::new(), &mut draw);
+    let at = find_text(&drawn.shapes, "Use").unwrap().center();
+    hover_and_click(&ctx, at, &mut draw);
+    assert!(!confirmed);
+}
+
 /// Bram's order, 2026-12-22 (the name, the folder browser, the options, the buttons), and the
 /// list keeping one height however full the place is.
 #[test]
@@ -310,7 +344,7 @@ fn the_save_as_dialog_reads_name_folder_format_samples_buttons() {
         for n in 0..40 {
             std::fs::create_dir_all(rig.place.join(format!("Album {n}"))).unwrap();
         }
-        rig.frame(Vec::new());
+        rig.frame_after(5.0, Vec::new());
         let full = rig.frame(Vec::new());
         assert!(full.iter().any(|(text, _)| text.contains("Album 0")));
         assert_eq!(rows.map(|label| top_of(&full, label)), tops);

@@ -26,6 +26,17 @@ pub(crate) fn is_dumpable() -> bool {
     unsafe { libc::prctl(libc::PR_GET_DUMPABLE) == 1 }
 }
 
+/// An empty card reader or a dead drive answers with an error, never with the system's own
+/// "There is no disk in the drive" box, which blocks the thread that asked.
+pub(crate) fn no_system_error_boxes() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Diagnostics::Debug as debug;
+        // SAFETY: both take and return plain flags of this process.
+        unsafe { debug::SetErrorMode(debug::GetErrorMode() | debug::SEM_FAILCRITICALERRORS) };
+    }
+}
+
 /// Whether a process with this id exists (a lock owner, an install's leftovers).
 #[cfg(target_os = "linux")]
 pub(crate) fn is_alive(pid: u32) -> bool {

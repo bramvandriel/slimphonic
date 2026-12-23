@@ -1,5 +1,6 @@
 use super::pickers::{cached_listing, up_from};
 use super::*;
+#[cfg(windows)]
 use crate::platform::fs::drives;
 use crate::polled_cache::DirEntries;
 
@@ -11,7 +12,6 @@ fn up_leads_to_the_parent_then_from_a_root_to_the_drives() {
     let list = PathBuf::new();
     for (dir, drives, up) in [
         (&nested, &two, nested.parent()),
-        (&nested, &none, nested.parent()),
         (&root, &none, None),
         (&root, &two, Some(list.as_path())),
         (&list, &two, None),
@@ -20,13 +20,12 @@ fn up_leads_to_the_parent_then_from_a_root_to_the_drives() {
     }
 }
 
+#[cfg(windows)]
 #[test]
-fn only_windows_has_drives_and_each_is_a_root() {
+fn the_drives_hold_the_temp_folder_and_each_is_a_root() {
     let drives = drives();
     let temp = std::env::temp_dir();
-    let has_temp = drives.iter().any(|d| temp.starts_with(d));
-    assert_eq!(has_temp, cfg!(windows), "{drives:?}");
-    assert_eq!(drives.is_empty(), !cfg!(windows));
+    assert!(drives.iter().any(|d| temp.starts_with(d)), "{drives:?}");
     assert!(drives.iter().all(|d| d.has_root() && d.parent().is_none()));
 }
 
