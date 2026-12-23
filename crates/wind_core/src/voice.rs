@@ -561,19 +561,20 @@ impl Voice {
         }
     }
 
-    /// File frames per output frame this note plays at now, on the line it follows.
-    pub(crate) fn rate(&self) -> f64 {
-        self.step * (self.slide.semitones / 12.0).exp2()
-    }
-
     /// Where in `root`'s loop a note that plays `rate` file frames per output frame sounds in
     /// phase with this one as it plays on: the stretch this note is about to play against the
     /// stretch each position of one period would play (both at the same pitch), the best
     /// normalised correlation, coarse then fine.
-    pub(crate) fn phase_match(&self, set: &SoundSet, root: usize, rate: f64, period: f64) -> f64 {
+    pub(crate) fn phase_match(&self, set: &SoundSet, to: (usize, f64, f64), now: u64) -> f64 {
+        let (root, rate, period) = to;
         let old = set.roots[self.root].samples[self.take].source(0);
+        let at = |semitones: f64| self.step * (semitones / 12.0).exp2();
+        // This note reaches its new pitch over the next whole grid cell: match as if at once.
+        let end = at(self.slide.semitones + self.slide.rate * f64::from(self.slide.cells));
+        let lead = (GRID - now % GRID) % GRID + GRID / 2;
+        let from = self.pos + (at(self.slide.semitones) - end) * lead as f64;
         let reference: [f32; PTS] =
-            std::array::from_fn(|j| read_at(&old, self.pos + j as f64 * PTS_STRIDE * self.rate()));
+            std::array::from_fn(|j| read_at(&old, from + j as f64 * PTS_STRIDE * end));
         Self::align(&reference, set, root, rate, period).0
     }
 

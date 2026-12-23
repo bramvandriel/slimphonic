@@ -942,6 +942,7 @@ fn transitions_render_the_same_bits_however_the_block_is_cut() {
         (Family::Saxophone, 48, 55),
         (Family::Trumpet, 55, 67),
         (Family::Trumpet, 58, 59),
+        (Family::Trombone, 48, 55),
     ] {
         let whole = family_line(family, from, to, &[40_000]);
         for cuts in [&[1][..], &[32], &[31], &[7, 64, 33, 250, 31]] {
@@ -1146,6 +1147,33 @@ fn a_trombones_change_of_position_never_glides() {
         play(&mut e, &events, 24_000, &[256])[0].clone()
     };
     assert!(run(0.06) == run(0.0));
+}
+
+#[test]
+fn a_slur_that_jumps_ends_the_glide_still_running_and_strikes_once() {
+    // (family, the keys): a lip slur that glides, then before its end a third key the line
+    // jumps to (a trombone's other position, a trumpet's passing partials).
+    for (family, keys) in [
+        (Family::Trombone, [58, 62, 64]),
+        (Family::Trumpet, [58, 65, 74]),
+    ] {
+        let mut e = colour_engine(family);
+        let events = [
+            (0, Ev::On(keys[0], 100.0)),
+            (12_000, Ev::On(keys[1], 100.0)),
+            (13_000, Ev::On(keys[2], 100.0)),
+        ];
+        let x = play(&mut e, &events, 26_000, &[256])[0].clone();
+        let steady = db(&x[22_000..24_000]);
+        let lowest = (13_000..20_000)
+            .step_by(96)
+            .map(|i| db(&x[i..i + WINDOW]))
+            .fold(f64::MAX, f64::min);
+        assert!(
+            lowest > steady - 10.0,
+            "{family:?}: {lowest} of {steady} dB"
+        );
+    }
 }
 
 #[test]

@@ -482,13 +482,17 @@ impl Engine {
             });
             return true;
         }
+        // Over one grid cell: a jump in one frame ticks.
         old.set_slide(Slide {
-            semitones: old.slide() - gap,
-            ..Slide::default()
+            semitones: old.slide(),
+            rate: -gap,
+            cells: 1,
         });
+        // A jump ends the glide still running: its end would strike the new key again.
+        self.pending = None;
         old.steal(self.law.slur_step);
         let period = self.law.period_frames(f64::from(to));
-        let pos = old.phase_match(&self.set, plan.root, step, period);
+        let pos = old.phase_match(&self.set, (plan.root, step, period), now);
         let slur = Slur {
             pos,
             slide: Slide::default(),

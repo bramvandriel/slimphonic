@@ -61,8 +61,8 @@ const BLIP: f64 = 0.25;
 const KEY_DIP_DB: (f64, f64, f64) = (0.8, 0.4, 4.0);
 const KEY_LIFT: (f64, f64) = (0.04, 0.25);
 
-/// One brass instrument's data: its open series in sounding MIDI notes (a flat seventh partial
-/// left out, so its neighbours count as neighbours and make a flip), and the primary valve
+/// One brass instrument's data: its open series in sounding MIDI notes (a valved one leaves a
+/// flat seventh partial out, making its neighbours a flip; the trombone keeps it), and the valve
 /// combination of each sounding note from `first` up (bit 0 the first valve, bit 1 the second,
 /// bit 2 the third), the nearest open partial above it reached with the fewest valves.
 struct Brass {
