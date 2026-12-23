@@ -76,8 +76,8 @@ mod wummsgeber_ui;
 mod zuiver_ui;
 
 pub(crate) use file_browser::{
-    remap_path, BrowserFilters, BrowserSelection, FileBrowser, LeftTab, SampleDirCache,
-    SampleLibrary,
+    forget_unread_listings, remap_path, BrowserFilters, BrowserSelection, FileBrowser, LeftTab,
+    SampleDirCache, SampleLibrary,
 };
 pub(crate) use library_dialog::LibraryDialog;
 #[cfg(test)]

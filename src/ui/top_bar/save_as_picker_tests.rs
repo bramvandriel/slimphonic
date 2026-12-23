@@ -55,6 +55,7 @@ impl Rig {
             let ctx = &ui.ctx().clone();
             app.computer_keys.note_text_field(ctx);
             app.run_busy_jobs(ctx);
+            crate::ui::forget_unread_listings(ctx);
             app.draw_folder_picker_window(ctx);
         });
         let mut texts = Vec::new();
@@ -150,6 +151,17 @@ fn save_as_makes_a_slimphonic_folder_from_a_name_and_a_place() {
         assert!(is_project_dir(&rig.place.join("Night Drive.slimphonic")));
         assert_eq!(rig.app.project_name, "Night Drive");
         assert!(rig.app.folder_picker.is_none(), "the dialog closed");
+    });
+}
+
+#[test]
+fn open_lists_a_song_saved_a_moment_ago() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Night Drive");
+        rig.save();
+        rig.app.file_open();
+        rig.picker().current_dir = rig.place.to_path_buf();
+        rig.center_of("Night Drive  (project)");
     });
 }
 
@@ -448,7 +460,7 @@ fn the_save_as_dialog_does_not_list_a_package_file() {
         let package = rig.place.join("Other.slimphonic");
         maker.save_project_as_package(package, None).unwrap();
         maker.release_working_folder();
-        let drawn = rig.frame(Vec::new());
+        let drawn = rig.frame_after(5.0, Vec::new());
         assert!(!drawn.iter().any(|(t, _)| t.contains("Other")), "{drawn:?}");
     });
 }
