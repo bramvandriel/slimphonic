@@ -505,7 +505,6 @@ fn draw_native_gui_or_fallback_inner(
             // Reopened in a new wrapper whose window is not found yet. Stay hidden, as a fresh
             // embed does: shown now it would float, and on Windows docking a shown companion
             // takes its visible flag, which no later sync puts back.
-            // LINUX-CHECK: an effect's editor closed and reopened within a minute shows docked.
             win.pump();
             schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
             return;
