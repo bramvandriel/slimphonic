@@ -117,7 +117,9 @@ pub(crate) fn apply_span_zoom_gesture(
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    if !area.contains(pos) || !ctx.input(|i| i.modifiers.ctrl) {
+    // Beat 1's line sits on the left edge: one pixel beside it must zoom too.
+    let hit = area.with_min_x(area.left() - 8.0);
+    if !hit.contains(pos) || !ctx.input(|i| i.modifiers.ctrl) {
         return;
     }
     let scroll_y = ctx.input(|i| crate::ui::widgets::raw_scroll_delta(i).y);
@@ -185,7 +187,9 @@ pub(crate) fn apply_span_pan_gesture(
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    if !area.contains(pos) || !ctx.input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
+    // Where the drag started decides, so it goes on past the edge.
+    let from = ctx.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+    if !area.contains(from) || !ctx.input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
         return;
     }
     ctx.set_cursor_icon(egui::CursorIcon::Grab);

@@ -373,7 +373,9 @@ fn a_body_drag_back_to_where_it_started_leaves_no_undo_step() {
 fn a_middle_drag_pans_and_edits_nothing() {
     let (mut app, _driver, ctx) = app();
     app.tracks_view.tracks_visible_bars = 2.0;
-    let (from, to) = (at(&mut app, &ctx, 6.0), at(&mut app, &ctx, 2.0));
+    let from = at(&mut app, &ctx, 6.0);
+    // Ends over the headers: the pan goes on past the lanes' left edge.
+    let to = egui::pos2(layout(&mut app, &ctx).ruler.left() - 100.0, from.y);
     let start_before = app.transport_start.start_beat;
     drag_with(
         &mut app,
@@ -383,7 +385,7 @@ fn a_middle_drag_pans_and_edits_nothing() {
         to,
         egui::Modifiers::NONE,
     );
-    assert!(app.tracks_view.tracks_scroll_beats > 1.0, "panned");
+    assert!(app.tracks_view.tracks_scroll_beats > 6.3, "panned on");
     assert_eq!(bounds(&app), None);
     assert_eq!(app.transport_start.start_beat, start_before);
     assert!(app.undo.undo_stack.is_empty());
@@ -393,7 +395,8 @@ fn a_middle_drag_pans_and_edits_nothing() {
 fn a_ctrl_wheel_zoom_keeps_the_pointed_beat_or_near_it_the_left_edge() {
     let (mut app, _driver, ctx) = app();
     // Pixels right of the lanes' left edge, and whether that edge holds instead.
-    for (from_left, held) in [(40.0, false), (25.0, false), (23.0, true), (0.0, true)] {
+    let rows = [(40.0, false), (25.0, false), (23.0, true), (0.0, true)];
+    for (from_left, held) in rows.into_iter().chain([(-5.0, true)]) {
         app.tracks_view.tracks_visible_bars = 4.0;
         app.tracks_view.tracks_scroll_beats = 8.0;
         let ruler = layout(&mut app, &ctx).ruler;
@@ -410,11 +413,11 @@ fn a_ctrl_wheel_zoom_keeps_the_pointed_beat_or_near_it_the_left_edge() {
         let events = vec![egui::Event::PointerMoved(pos), wheel];
         frame_at(&mut app, &ctx, t, modifiers, events);
         assert!(app.tracks_view.tracks_visible_bars < 4.0, "zoomed");
-        let after = view_of(&app).beat_to_x(ruler, beat);
         if held {
             let scroll = app.tracks_view.tracks_scroll_beats;
             assert_eq!(scroll, 8.0, "left edge held at {from_left}");
         } else {
+            let after = view_of(&app).beat_to_x(ruler, beat);
             assert!((after - pos.x).abs() < 0.5, "{from_left} moved to {after}");
         }
     }
