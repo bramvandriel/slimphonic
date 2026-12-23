@@ -80,7 +80,8 @@ tools/install_clap_plugins.sh
 ```
 
 No Mac binaries are committed, so a Mac build (Apple Silicon) also builds the bundled plugins, which
-makes the first one take long.
+makes the first one take long, with no progress shown for that while (cargo prints the build
+script's lines only when it ends).
 
 ## Repository layout
 

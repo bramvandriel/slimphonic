@@ -89,12 +89,12 @@ arp_patterns = { path = "crates/arp_patterns" }
 # The song's swing warp (swing.rs), shared with the bundled note effects.
 swing = { path = "crates/swing" }
 
-# Local calendar time via localtime_r.
+# libc: local calendar time via localtime_r, and direct SCHED_FIFO on Linux.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "0.2"
 
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
-# libc (direct SCHED_FIFO) and zbus (RealtimeKit over D-Bus) raise the
+# zbus (RealtimeKit over D-Bus), with libc's SCHED_FIFO, raises the
 # audio thread's priority the standard unprivileged way; libpulse-*-binding
 # are the audio-input capture backend (src/audio_backend/pulse_input.rs) -- plain FFI
 # bindings, no bindgen, against libpulse.so.0/libpulse-simple.so.0 (present

@@ -45,8 +45,11 @@ fn build_bundled_plugins() {
         return;
     }
     let watch = |dir: &Path| {
-        for part in ["src", "Cargo.toml"] {
-            println!("cargo:rerun-if-changed={}", dir.join(part).display());
+        // A watched path that is missing is stale forever: every build would rerun this.
+        if dir.join("Cargo.toml").is_file() {
+            for part in ["src", "Cargo.toml"] {
+                println!("cargo:rerun-if-changed={}", dir.join(part).display());
+            }
         }
     };
     entries("crates").iter().for_each(|dir| watch(dir));
@@ -77,21 +80,15 @@ fn entries(dir: impl AsRef<Path>) -> Vec<PathBuf> {
 fn build_plugin(dir: &Path, name: &str, clap: &Path) -> Result<bool, String> {
     let io = |error: std::io::Error| error.to_string();
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let target = std::env::var("TARGET").unwrap_or_default();
     let mut build = std::process::Command::new(cargo);
     build
         .current_dir(dir)
         .args(["build", "--release", "--target-dir", "target"]);
-    // What cargo set for this build script must not reach the nested build.
-    let outer = "CARGO_TARGET_DIR CARGO_ENCODED_RUSTFLAGS RUSTFLAGS CARGO_MAKEFLAGS \
-        CARGO_PRIMARY_PACKAGE TARGET HOST PROFILE OPT_LEVEL DEBUG NUM_JOBS OUT_DIR";
-    for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if name.starts_with("CARGO_CFG_")
-            || name.starts_with("CARGO_FEATURE_")
-            || outer.split_whitespace().any(|outer| outer == name)
-        {
-            build.env_remove(&key);
-        }
+    build.args(["--target", &target]);
+    // The outer build's flags, and clippy's driver, must not reach the plugins.
+    for key in "CARGO_ENCODED_RUSTFLAGS RUSTFLAGS RUSTC_WORKSPACE_WRAPPER CLIPPY_ARGS".split(' ') {
+        build.env_remove(key);
     }
     let output = build.output().map_err(io)?;
     if !output.status.success() {
@@ -99,7 +96,7 @@ fn build_plugin(dir: &Path, name: &str, clap: &Path) -> Result<bool, String> {
         let first = stderr.lines().find(|line| line.starts_with("error"));
         return Err(first.map_or_else(|| output.status.to_string(), str::to_owned));
     }
-    let dylib = dir.join(format!("target/release/lib{name}.dylib"));
+    let dylib = dir.join(format!("target/{target}/release/lib{name}.dylib"));
     let folder = dir.join("aarch64-apple-darwin");
     let copy = folder.join(clap.file_name().unwrap_or_default());
     let modified = |path: &Path| std::fs::metadata(path).and_then(|meta| meta.modified());
