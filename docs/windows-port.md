@@ -154,7 +154,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `embedded_gui` non-Linux arm (`embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host`) | X11 embedding | an HWND child window per plugin GUI | none yet |
 | Drops onto a plugin GUI (`embedded_gui/xdnd_io.rs`, `route_os_drops_to_plugin`, `take_dropped_files`, `offer_path`: a Browser drag released on the GUI, handed over as if it came from the file manager) | an XDND relay and `XdndProxy` on the wrapper window | nothing to do on Windows (OLE delivers a drop to the `IDropTarget` of the plugin's own child window); keep `with_drag_and_drop(true)` on the wrappers for the egui fallback; first-day check: a JUCE plugin and a `.wav`. macOS: the deepest registered `NSView` takes it. Both from knowledge, not verified | none on Windows; the non-Linux arm is a no-op |
 | `fd_waker`'s `mod imp` | `epoll` on the fds the GUI watches (the one OS arm left outside `platform/`; moving it there is a follow-up) | an event or socket based waker; the non-Linux arm compiles and wakes nothing | the Linux arm's tests |
-| `sndfile.rs` | dlopen of `libsndfile.so.1` through `platform::dylib` | filled in: `sndfile.dll`, then `libsndfile-1.dll` (`file_names`), beside the `.exe` first, then by the system's own search; paths go through `sf_wchar_open`; the DLL is not shipped, without it only WAV is offered | `sndfile` tests (the real write skips without a DLL) |
+| `sndfile.rs` | dlopen of `libsndfile.so.1` through `platform::dylib` | filled in: `sndfile.dll`, then `libsndfile-1.dll` (`file_names`) by the system's own search, which starts beside the `.exe`; paths go through `sf_wchar_open`; the DLL is not shipped, without it only WAV is offered | `sndfile` tests (the real write skips without a DLL) |
 | `platform::dylib` | `dlopen` with `RTLD_NOW\|RTLD_LOCAL`; the VST3 `ModuleEntry` raw handle | `LoadLibraryExW`; `InitDll` | `platform::dylib` `file_names`, every plugin-loading test |
 | `platform::fd` | `poll(…, 0)` on the GUI thread, `POLL*` mapping | nothing: fd support is not offered on Windows; a plugin asking for `posix_fd_support` gets no extension | the run loop's tests |
 | `platform::fs` | `chmod 755`, `is_file` + mode bit, `statvfs`, `renameat2(RENAME_EXCHANGE)`, `getpwuid_r`, `gnu_get_libc_version` | no mode bits (no-op); `PATHEXT` via `candidate_names`; `GetDiskFreeSpaceExW`; `ReplaceFileW` or a `MoveFileExW` pair (`place` falls back to remove + rename on `Unsupported`); none (`dirs::home_dir` serves); none (an unknown glibc never blocks) | `platform::fs` tests, `web_catalog` install tests |
@@ -273,6 +273,7 @@ features themselves (WASAPI, HWND, an event waker).
 - VST3 vendor subfolders (`VST3\iZotope\*.vst3`): the scan does not descend into folders that
   are not bundles, on any system.
 
+- On a Modern Standby laptop on battery, Windows ends a system-required request about five minutes after the sleep timeout, so a long take can still be cut: untested.
 - WASAPI shared versus exclusive mode, and the buffer sizes each allows.
 - `tools/install_clap_plugins.sh` is bash and `.so`-shaped (it symlinks into `~/.clap`); what replaces it on Windows. `scripts/rebuild-clap.ps1` stands in for `rebuild-clap`.
 - The smoke run there: it plays out loud on the real device.

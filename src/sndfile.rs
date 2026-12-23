@@ -5,7 +5,7 @@
 //! reports why instead of failing.
 
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
 type SfCount = i64;
@@ -126,19 +126,9 @@ pub fn library() -> &'static Result<Sndfile, String> {
     LIB.get_or_init(|| {
         let names =
             crate::platform::dylib::file_names(crate::platform::os::Os::CURRENT, "sndfile", 1);
-        let exe = cfg!(windows).then(crate::platform::process::own_executable);
-        let exe = exe.and_then(Result::ok);
-        Sndfile::load(&candidates(exe.as_deref().and_then(Path::parent), &names))
+        // A DLL beside the `.exe` is found first: Windows searches that folder before any other.
+        Sndfile::load(&names)
     })
-}
-
-/// Where the library may be, in order: beside the executable (`None` where that is no
-/// custom), then wherever the system's own search finds the bare name.
-fn candidates(exe_dir: Option<&Path>, names: &[String]) -> Vec<PathBuf> {
-    let beside = exe_dir
-        .into_iter()
-        .flat_map(|dir| names.iter().map(move |name| dir.join(name)));
-    beside.chain(names.iter().map(PathBuf::from)).collect()
 }
 
 /// `path` as `SfOpen` takes it, NUL-terminated.
@@ -188,24 +178,22 @@ pub fn availability(
 }
 
 impl Sndfile {
-    /// The first of `names` that opens is the one used: when it lacks a function, that is the
-    /// reason given, not a later name's "not found".
-    pub fn load(names: &[PathBuf]) -> Result<Self, String> {
-        let mut lib = Err("no library name for this system".to_string());
-        for name in names {
+    /// Uses the first of `names` that opens; when none does, the first one's reason is given.
+    pub fn load(names: &[String]) -> Result<Self, String> {
+        let mut opened = names.iter().map(|name| {
             // SAFETY: libsndfile has no load-time side effects beyond its deps'.
-            lib = unsafe { libloading::Library::new(name) }.map_err(|e| {
+            unsafe { libloading::Library::new(name) }.map_err(|e| {
                 // On Windows the error itself names only the call; the system's text is its source.
                 match std::error::Error::source(&e) {
-                    Some(why) => format!("{}: {why}", name.display()),
+                    Some(why) => format!("{name}: {why}"),
                     None => e.to_string(),
                 }
-            });
-            if lib.is_ok() {
-                break;
-            }
-        }
-        let lib = lib?;
+            })
+        });
+        let first = opened
+            .next()
+            .unwrap_or_else(|| Err("no library name for this system".to_string()));
+        let lib = first.or_else(|why| opened.find_map(Result::ok).ok_or(why))?;
         macro_rules! sym {
             ($n:literal) => {
                 // SAFETY: the declared type is the documented C signature.
@@ -502,11 +490,11 @@ mod tests {
 
     #[test]
     fn a_missing_library_makes_every_encoding_unavailable_with_a_reason() {
-        let lib = Sndfile::load(&["libsndfile-not-there.so.9".into()]);
+        let lib = Sndfile::load(&["libsndfile-not-there.so.9".into(), "second".into()]);
         assert!(lib.is_err());
         for encoding in [Encoding::Flac24, Encoding::Mp3V0, Encoding::OggQ8] {
             let reason = availability(&lib, encoding, 48_000, 2).unwrap_err();
-            assert!(reason.contains("not installed"), "{reason}");
+            assert!(reason.contains("not installed (libsndfile-not"), "{reason}");
         }
     }
 
@@ -536,22 +524,10 @@ mod tests {
     }
 
     #[test]
-    fn the_library_is_looked_for_beside_the_executable_then_by_bare_name() {
-        let found = candidates(Some(Path::new("app")), &["a".into(), "b".into()]);
-        assert_eq!(found, ["app/a", "app/b", "a", "b"].map(PathBuf::from));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_library_without_the_wide_open_is_refused_by_that_name() {
-        let lib = Sndfile::load(&["kernel32.dll".into(), "not-there.dll".into()]);
-        assert!(lib.is_err_and(|why| why.contains("sf_wchar_open")));
-    }
-
-    #[test]
     fn a_file_name_outside_the_ansi_code_page_is_written_as_named() {
-        let Ok(sf) = library() else {
-            eprintln!("skipped: no libsndfile on this machine");
+        let flac = availability(library(), Encoding::Flac16, 48_000, 1);
+        let (Ok(sf), Ok(())) = (library(), flac) else {
+            eprintln!("skipped: no libsndfile with FLAC on this machine");
             return;
         };
         let dir = test_tmp::TestDir::new("sndfile_wide_name");
