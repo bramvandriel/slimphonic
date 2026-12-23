@@ -32,6 +32,8 @@ pub(crate) const SET_DIRS: [&str; INSTRUMENT_COUNT] = [
     "horn",
     "tuba",
     "trombone",
+    "trumpet_straight",
+    "trumpet_harmon",
 ];
 
 pub(crate) type SetResult = Result<Arc<SoundSet>, LoadFailure>;

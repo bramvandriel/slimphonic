@@ -75,6 +75,7 @@ fn a_family_with_no_instrument_draws_no_row_and_the_others_one_pill_width() {
                 "Brass",
                 vec![(0, "Trumpet"), (6, "Horn"), (7, "Tuba"), (8, "Trombone")]
             ),
+            ("Trumpet mute", vec![(9, "Straight"), (10, "Harmon")]),
             (
                 "Woodwinds",
                 vec![
@@ -101,6 +102,35 @@ fn an_instrument_pill_sets_the_instrument_parameter() {
     let (_, shapes) = frame(&ctx, &h, u128::MAX, vec![]);
     let actions = click(&ctx, &h, find_text(&shapes, "Sax").unwrap().center());
     assert_eq!(actions, [WindsAction::SetInstrument(1)]);
+}
+
+#[test]
+fn a_mute_keeps_the_trumpet_lit_and_the_trumpet_or_the_lit_mute_opens_it() {
+    let ctx = crate::fonts::context();
+    // (the chosen Instrument, the pill clicked, the value it sets, the pills lit)
+    for (chosen, pill, sets, lit) in [
+        (0, "Straight", 9, vec![0]),
+        (0, "Harmon", 10, vec![0]),
+        (9, "Harmon", 10, vec![0, 9]),
+        (9, "Straight", 0, vec![0, 9]),
+        (10, "Trumpet", 0, vec![0, 10]),
+    ] {
+        let h = probe_instrument_handle(
+            crate::BUNDLED_WINDS_ID,
+            "Slim Wind Instruments",
+            probe_controls(chosen),
+        );
+        let view = winds_view(&h.controls, None, u128::MAX);
+        let shown: Vec<usize> = (0..INSTRUMENTS.len()).filter(|&v| view.lit(v)).collect();
+        assert_eq!(shown, lit, "{chosen}");
+        let (_, shapes) = frame(&ctx, &h, u128::MAX, vec![]);
+        let actions = click(&ctx, &h, find_text(&shapes, pill).unwrap().center());
+        assert_eq!(
+            actions,
+            [WindsAction::SetInstrument(sets)],
+            "{chosen} {pill}"
+        );
+    }
 }
 
 #[test]

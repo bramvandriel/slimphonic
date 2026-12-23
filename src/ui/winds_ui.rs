@@ -1,5 +1,7 @@
 //! The Slim Wind Instruments' editor panel, the Slim Piano's shape: one row of pills per
 //! instrument family (Brass, Woodwinds, Harmonica; a family without an instrument draws no row),
+//! and under Brass a row "Trumpet mute" (Straight, Harmon: sounds of their own; the Trumpet pill
+//! stays lit, and it or the lit mute again is the open trumpet),
 //! a rule under them, the credits behind an (i) mark, a row of four knobs and the Play pill
 //! (Chords | Mono | Glide, one tri-state one-line pill twice a knob's face wide) and the key strip with only
 //! the instrument's keys lit. Every instrument pill has one width, measured over the names
@@ -31,16 +33,24 @@ const PLAY_PARAM: &str = "Play";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
     Brass,
+    /// The trumpet's mutes: sounds of their own, under the Trumpet pill.
+    TrumpetMute,
     Woodwinds,
     Harmonica,
 }
 
 impl Family {
-    const ALL: [Family; 3] = [Family::Brass, Family::Woodwinds, Family::Harmonica];
+    const ALL: [Family; 4] = [
+        Family::Brass,
+        Family::TrumpetMute,
+        Family::Woodwinds,
+        Family::Harmonica,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Family::Brass => "Brass",
+            Family::TrumpetMute => "Trumpet mute",
             Family::Woodwinds => "Woodwinds",
             Family::Harmonica => "Harmonica",
         }
@@ -57,7 +67,7 @@ struct Instrument {
 }
 
 /// The instruments, in the plugin's order: a new one is one line here.
-const INSTRUMENTS: [Instrument; 9] = [
+const INSTRUMENTS: [Instrument; 11] = [
     Instrument {
         family: Family::Brass,
         name: "Trumpet",
@@ -130,11 +140,27 @@ const INSTRUMENTS: [Instrument; 9] = [
                  their exact pitch, steadied, looped, re-encoded. Licence: CC0 1.0, \
                  https://creativecommons.org/publicdomain/zero/1.0/",
     },
+    // The trumpet's credit stands for its mutes.
+    Instrument {
+        family: Family::TrumpetMute,
+        name: "Straight",
+        credit: "",
+    },
+    Instrument {
+        family: Family::TrumpetMute,
+        name: "Harmon",
+        credit: "",
+    },
 ];
+
+/// The Trumpet's Instrument value.
+const TRUMPET: usize = 0;
 
 /// Every instrument pill's name, planned ones too: the pills share the widest, so the rows
 /// line up as columns and stay as they are when an instrument arrives.
-const PILL_NAMES: [&str; 10] = [
+const PILL_NAMES: [&str; 12] = [
+    "Straight",
+    "Harmon",
     "Trumpet",
     "Horn",
     "Trombone",
@@ -227,6 +253,28 @@ pub(crate) struct WindsView {
     pub(crate) playable: u128,
     /// The keys the instrument sounds now, for the strip to light.
     pub(crate) sounding: u128,
+}
+
+fn is_mute(value: usize) -> bool {
+    INSTRUMENTS
+        .get(value)
+        .is_some_and(|i| i.family == Family::TrumpetMute)
+}
+
+impl WindsView {
+    /// Whether the pill of `value` is lit: the chosen one, and the Trumpet under its mutes.
+    fn lit(&self, value: usize) -> bool {
+        value == self.instrument || (value == TRUMPET && is_mute(self.instrument))
+    }
+
+    /// What a click on the pill of `value` chooses: the lit mute goes back to the open trumpet.
+    fn choice(&self, value: usize) -> usize {
+        if value == self.instrument && is_mute(value) {
+            TRUMPET
+        } else {
+            value
+        }
+    }
 }
 
 /// What the pills ask for.
@@ -329,17 +377,21 @@ pub(crate) fn draw_view(
         ui.horizontal(|ui| {
             label_cell(ui, row.label);
             for &(value, name) in &row.pills {
-                if button_pill(ui, name, view.instrument == value, pill_w).clicked()
-                    && view.instrument != value
+                if button_pill(ui, name, view.lit(value), pill_w).clicked()
+                    && view.choice(value) != view.instrument
                 {
-                    actions.push(WindsAction::SetInstrument(value));
+                    actions.push(WindsAction::SetInstrument(view.choice(value)));
                 }
             }
             if n == 0 {
                 // The credits are permanent: reading them does not remove the mark.
                 let mark = callout_size(ui, CalloutKind::Info).x;
                 ui.add_space((width - ui.min_rect().width() - PANEL_ROW_GAP - mark).max(0.0));
-                let credits: Vec<&str> = INSTRUMENTS.iter().map(|i| i.credit).collect();
+                let credits: Vec<&str> = INSTRUMENTS
+                    .iter()
+                    .map(|i| i.credit)
+                    .filter(|c| !c.is_empty())
+                    .collect();
                 callout(
                     ui,
                     (salt, "credits"),

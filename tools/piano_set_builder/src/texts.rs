@@ -144,6 +144,37 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "CREDITS.txt",
         include_str!("../texts/trombone/CREDITS.txt"),
     ),
+    // The two muted sets share their texts, and the licence header is the trumpet's.
+    (
+        "trumpet_straight",
+        "README",
+        include_str!("../texts/trumpet_mutes/README"),
+    ),
+    (
+        "trumpet_straight",
+        "LICENSE",
+        include_str!("../texts/trumpet/LICENSE"),
+    ),
+    (
+        "trumpet_straight",
+        "CREDITS.txt",
+        include_str!("../texts/trumpet_mutes/CREDITS.txt"),
+    ),
+    (
+        "trumpet_harmon",
+        "README",
+        include_str!("../texts/trumpet_mutes/README"),
+    ),
+    (
+        "trumpet_harmon",
+        "LICENSE",
+        include_str!("../texts/trumpet/LICENSE"),
+    ),
+    (
+        "trumpet_harmon",
+        "CREDITS.txt",
+        include_str!("../texts/trumpet_mutes/CREDITS.txt"),
+    ),
 ];
 
 /// Writes the texts of the set `name` into `out`; a set with none (a trial) gets none.

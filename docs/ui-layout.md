@@ -1264,7 +1264,8 @@ Sound never resizes it. At the foot sits the key strip, at one place for every S
 
 `ui/winds_ui.rs` (`BundledInstrumentKind::Winds`), in the Piano's shape (`WindsView` in, `WindsAction`s out, params by
 name): one labelled row of pills per instrument family (Brass, Woodwinds, Harmonica; `INSTRUMENTS` holds each instrument's
-family, so a new one is one line; a family without an instrument draws no row), every instrument pill one width (measured over all planned names, so the rows
+family, so a new one is one line; a family without an instrument draws no row), under Brass a row "Trumpet mute" (Straight, Harmon:
+sounds of their own; a click picks one and the Trumpet pill stays lit, Trumpet or the lit mute again is the open trumpet), every instrument pill one width (measured over all planned names, so the rows
 stay columns when instruments arrive), the credits behind the (i) mark at the end of the first row, a rule under the rows
 (`widgets::selector_rule`, the Piano's too), four knobs (Breath, Vibrato, Vibrato rate, Level) and, as a fifth column
 under the caption "Play", one tri-state one-line pill twice a knob's face wide, centred on the knob faces (`control_cycle_pill`:

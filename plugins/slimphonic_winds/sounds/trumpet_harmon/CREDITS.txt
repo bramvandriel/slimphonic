@@ -1,0 +1,13 @@
+Slim Winds muted trumpet. With thanks to Versilian Studios (Sam Gossner, Simon Dalzell) and
+everyone behind VSCO 2 Community Edition, who recorded this trumpet and gave it to the world.
+
+Source: Trumpet with a straight or a Harmon mute, sustained (folders Brass/Trumpet/straightM-sus
+and Brass/Trumpet/harmonM-sus), VSCO 2 Community Edition, https://github.com/sgossner/VSCO-2-CE
+
+What was changed: of the notes, eight per mute, each in its soft and a loud take, the start is
+kept as recorded; from where the note has settled on, the pitch is held at the key's exact
+equal-tempered pitch, every overtone's level and phase is steadied (the loud take given the soft
+take's phases), and the note ends in a loop of 2.5 s of whole periods; the levels follow one
+smooth curve over the keys, at the muted recordings' own lower level; re-encoded to Ogg Vorbis.
+
+Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/

@@ -336,5 +336,45 @@
       "roots": [41, 45, 48, 51, 55, 58, 62, 65, 67],
       "loop_secs": 2.0
     }
+  },
+  {
+    "id": "trumpet_straight",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "Trumpet/straightM-sus",
+    "name": "Trumpet with a straight mute, sustained",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "Sum_SHTrumpet_straightM-sus_{note}_v{layer}_rr1.wav",
+      "octave_offset": 1,
+      "layers": [[0, 40], [2, 127]],
+      "onset": 0.1,
+      "roots": [58, 60, 62, 67, 70, 74, 77, 81]
+    }
+  },
+  {
+    "id": "trumpet_harmon",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "Trumpet/harmonM-sus",
+    "name": "Trumpet with a Harmon mute, sustained",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "Sum_SHTrumpet_harmonM-sus_{note}_v{layer}_rr1.wav",
+      "octave_offset": 1,
+      "layers": [[0, 40], [2, 127]],
+      "onset": 0.1,
+      "roots": [58, 60, 63, 68, 70, 74, 77, 81]
+    }
   }
 ]

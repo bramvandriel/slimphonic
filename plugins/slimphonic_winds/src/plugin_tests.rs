@@ -366,7 +366,7 @@ fn a_set_that_fails_to_load_silences_its_instrument_and_is_reported() {
 #[test]
 fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state() {
     let table: [(&str, f64, f64, f64); PARAM_COUNT] = [
-        ("Instrument", 0.0, 8.0, 0.0),
+        ("Instrument", 0.0, 10.0, 0.0),
         ("Breath", 0.0, 1.0, 0.0),
         ("Level", -24.0, 6.0, 0.0),
         ("Tune", -50.0, 50.0, 0.0),
@@ -377,7 +377,10 @@ fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state(
     ];
     assert_eq!(
         PARAM_SPECS[PARAM_INSTRUMENT].labels(),
-        ["Trumpet", "Sax", "Clarinet", "Flute", "Bassoon", "Oboe", "Horn", "Tuba", "Trombone"]
+        [
+            "Trumpet", "Sax", "Clarinet", "Flute", "Bassoon", "Oboe", "Horn", "Tuba", "Trombone",
+            "Straight", "Harmon"
+        ]
     );
     assert_eq!(
         PARAM_SPECS[PARAM_PLAY].labels(),
