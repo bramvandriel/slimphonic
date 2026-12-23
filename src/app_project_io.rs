@@ -3,6 +3,7 @@
 
 use crate::app_state::{new_id, AutosaveState, SaveTier, Severity, StateOwner};
 use crate::app_undo::InstallProblem;
+use crate::app_versions::names_file;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
@@ -12,6 +13,7 @@ use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{Machine, Master, PieceName, Song, TrackPieces};
 use crate::time_signature::TimeSignature;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -2577,17 +2579,25 @@ impl SlimphonicApp {
         Ok(())
     }
 
-    /// Every file a plugin's state names (a Drum Kit pad's sample), by
-    /// saving each state once with `plugin_files` only listing.
-    fn files_plugin_states_name(&self, dir: &Path) -> std::collections::BTreeSet<PathBuf> {
+    /// Every file a plugin's state names (a Drum Kit pad's sample), by listing each state once,
+    /// and the saved state files of the plugins that cannot list, to search for names.
+    fn files_plugin_states_name(&self, dir: &Path) -> (BTreeSet<PathBuf>, String) {
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let files = ProjectFiles::listing(dir, self.plugin_file_copies.clone());
+        let mut unlisted = String::new();
         files.run(|| {
             for (_, _, held) in self.plugins_by_owner() {
-                held.state(heartbeat);
+                if held.state(heartbeat).is_none() || matches!(held, piece_build::Held::Missing(..))
+                {
+                    let paths = &self.save.autosave.state_paths;
+                    let path = piece_build::state_path(paths, held.owner(), held.source())
+                        .or_else(|| held.saved_state_path());
+                    let bytes = path.and_then(|p| std::fs::read(dir.join(p)).ok());
+                    unlisted += &String::from_utf8_lossy(&bytes.unwrap_or_default());
+                }
             }
         });
-        files.named_files()
+        (files.named_files(), unlisted)
     }
 
     /// The files the session holds in memory, canonicalized: each instrument's sample and the
@@ -2603,8 +2613,7 @@ impl SlimphonicApp {
     pub(crate) fn files_in_use(&self, dir: &Path) -> std::collections::HashSet<PathBuf> {
         let mut keep = self.in_memory_sample_files();
         keep.extend(
-            self.files_plugin_states_name(dir)
-                .into_iter()
+            (self.files_plugin_states_name(dir).0.into_iter())
                 .filter_map(|file| crate::platform::fs::canonicalize(&file).ok()),
         );
         keep
@@ -2631,9 +2640,7 @@ impl SlimphonicApp {
         if !in_samples || self.in_memory_sample_files().contains(&canonical) {
             return false;
         }
-        let named_by_a_state = self
-            .files_plugin_states_name(dir)
-            .into_iter()
+        let named_by_a_state = (self.files_plugin_states_name(dir).0.into_iter())
             .any(|file| crate::platform::fs::canonicalize(&file).ok().as_ref() == Some(&canonical));
         !named_by_a_state
             && self
@@ -2657,14 +2664,18 @@ impl SlimphonicApp {
             &project::pieces::machine_folder_or_temp(self.save.home.dir(), self.save.project_id)
                 .join("takes"),
         );
+        let (named, unlisted) = self.files_plugin_states_name(&dir);
         let mut keep: std::collections::HashSet<PathBuf> = (self.instrument_sample_paths())
-            .chain(self.files_plugin_states_name(&dir))
+            .chain(named)
             .map(|p| real(&p))
             .collect();
         let gone: Vec<u64> = (self.sample_library.iter())
             .filter(|c| {
                 !(self.tracks.iter()).any(|t| t.places(crate::ClipRef::Sample(c.id)))
+                    // What Ctrl+C or Ctrl+X holds may be pasted again.
+                    && !(self.clip_clipboard.iter()).any(|k| k.copy.clip_ref() == crate::ClipRef::Sample(c.id))
                     && !self.save.locks.refuses(PieceName::Clip(c.id))
+                    && !names_file(&unlisted, &c.path)
                     && !keep.contains(&real(&c.path))
                     && !real(&c.path).starts_with(&takes)
             })
@@ -2675,7 +2686,8 @@ impl SlimphonicApp {
                 .filter(|c| !gone.contains(&c.id))
                 .map(|c| real(&c.path)),
         );
-        let unused = self.without_versions(&dir, project::unused_samples(&dir, &keep))?;
+        let mut unused = self.without_versions(&dir, project::unused_samples(&dir, &keep))?;
+        unused.retain(|p| !names_file(&unlisted, p));
         if gone.is_empty() && unused.is_empty() {
             return Ok(0);
         }
@@ -2709,8 +2721,11 @@ impl SlimphonicApp {
                 result.push(item.clone());
             }
         }
+        // A version saved since the undo may name a file now, which then stays put.
+        let originals = target.iter().map(|item| item.original.clone()).collect();
+        let unnamed = (self.without_versions(self.save.home.dir(), originals)).unwrap_or_default();
         for item in target {
-            if current.contains(&item) {
+            if current.contains(&item) || !unnamed.contains(&item.original) {
                 continue;
             }
             if project::move_without_overwriting(&item.original, &item.parked).is_ok() {

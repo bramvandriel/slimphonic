@@ -273,15 +273,18 @@ pub(crate) fn without_files_named_in(
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
-        remaining.retain(|path| {
-            let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
-                return true;
-            };
-            let escaped = serde_json::to_string(&*name).unwrap_or_default();
-            !(text.contains(&*name) || text.contains(escaped.trim_matches('"')))
-        });
+        remaining.retain(|path| !names_file(&text, path));
     }
     Ok(remaining)
+}
+
+/// Whether `text`, of a piece or state file, holds `path`'s file name, plain or JSON-escaped.
+pub(crate) fn names_file(text: &str, path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
+        return false;
+    };
+    let escaped = serde_json::to_string(&*name).unwrap_or_default();
+    text.contains(&*name) || text.contains(escaped.trim_matches('"'))
 }
 
 /// The files a version copies from the song in `dir`: the pieces and the note files their

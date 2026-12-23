@@ -456,7 +456,7 @@ pub(crate) struct ClipboardClip {
 
 impl ClipInstanceCopy {
     /// The library clip the copy places.
-    fn clip_ref(&self) -> ClipRef {
+    pub(crate) fn clip_ref(&self) -> ClipRef {
         match self {
             Self::Midi(c) => ClipRef::Midi(c.midi_id),
             Self::Sample(c) => ClipRef::Sample(c.sample_id),

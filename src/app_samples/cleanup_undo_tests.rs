@@ -418,6 +418,9 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
             ("take", takes.join("take.wav"), false, false),
             ("unused", samples.join("unused.wav"), true, true),
             ("outside", r.wav.clone(), true, false),
+            ("cut", samples.join("cut.wav"), false, false),
+            ("loaded", samples.join("loaded.wav"), false, false), // by a missing instrument
+            ("named", samples.join("named.wav"), false, false),   // by its kept state
         ];
         for (name, file, _, _) in &rows {
             if !file.exists() {
@@ -437,6 +440,31 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
         let loaded = handle.with_clap_main_thread(|main| main.load_drum_pad(0, &pad));
         assert_eq!(loaded, Some(true));
         plant_version(&r, r#"{"clips": ["samples/versioned.wav"]}"#, None);
+        let mut cut = r.app.tracks[0].sample_instances[0].clone();
+        cut.sample_id = r.app.sample_library[8].id;
+        r.app.clip_clipboard = vec![crate::app_clips::ClipboardClip {
+            kind: crate::ClipKind::Sample,
+            copy: crate::app_clips::ClipInstanceCopy::Sample(cut),
+            offset_beats: 0.0,
+            row_offset: 0,
+            top_track_id: None,
+        }];
+        std::fs::write(r.dir.join("kit"), "samples/named.wav samples/stray.wav").unwrap();
+        let kept_state = crate::app_undo::RemovedEffect {
+            state_path: Some("kit".into()),
+            ..Default::default()
+        };
+        let plugin = std::sync::Arc::new(crate::missing_plugin::MissingPlugin::failed(
+            &crate::plugin_source::PluginSource::clap(Path::new("/no/kit.clap"), "kit"),
+            "Kit",
+            kept_state,
+            String::new(),
+        ));
+        let missing = r.app.add_track(InstrumentKind::Sampler);
+        r.app.tracks[missing].slot = InstrumentSlot::Missing {
+            plugin,
+            sample_path: Some(rows[8].1.clone()), // "loaded"
+        };
         r.app.undo.undo_stack.clear();
         let check = |r: &Rig, cleaned: bool| {
             for (name, file, entry, parks) in &rows {
@@ -446,7 +474,7 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
             }
         };
         r.app.clean_up_reporting();
-        let said = "Removed 3 unused samples from the list, 2 files from the song's folder.";
+        let said = "Removed 3 unused samples from the list, 1 file from the song's folder.";
         assert_eq!(r.app.status.text(), Some(said));
         check(&r, true);
         assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
