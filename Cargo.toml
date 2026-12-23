@@ -89,6 +89,10 @@ arp_patterns = { path = "crates/arp_patterns" }
 # The song's swing warp (swing.rs), shared with the bundled note effects.
 swing = { path = "crates/swing" }
 
+# Local calendar time via localtime_r.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
 # libc (direct SCHED_FIFO) and zbus (RealtimeKit over D-Bus) raise the
 # audio thread's priority the standard unprivileged way; libpulse-*-binding
@@ -98,7 +102,6 @@ swing = { path = "crates/swing" }
 # dlopened by hand like libsndfile, not a dependency.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
-libc = "0.2"
 zbus = { version = "6.2.1", default-features = false, features = ["default-rt"] }
 libpulse-binding = "2.30"
 libpulse-simple-binding = "2.29"
