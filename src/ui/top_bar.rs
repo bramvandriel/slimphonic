@@ -2602,11 +2602,15 @@ impl SlimphonicApp {
         }
     }
 
-    pub(crate) fn open_project_reporting(&mut self, dir: PathBuf) {
+    /// `open_path` with a failure on the Status bar; whether it opened.
+    pub(crate) fn open_project_reporting(&mut self, dir: PathBuf) -> bool {
         let name = crate::project::pieces::shown_folder_name(&dir);
-        if let Err(e) = self.open_path(dir) {
+        let opened = self.open_path(dir);
+        let ok = opened.is_ok();
+        if let Err(e) = opened {
             self.report_open_failure(&name, e);
         }
+        ok
     }
 
     /// The dialog `request_open_project` raises; once per frame from `update()`.
@@ -2638,12 +2642,14 @@ impl SlimphonicApp {
             return;
         }
         if self.save.home.is_unsaved() {
-            // Asked and discarded in the job: a take can start before it, and the open refuses then.
+            // Discarded only once the other song is open: a failed open leaves this one on screen.
             self.run_busy(move |app, _| {
-                if app.recording_blocks_reason().is_none() {
-                    app.discard_unsaved_home();
+                let left = app.save.home.dir().to_path_buf();
+                let left_id = app.save.project_id;
+                if app.open_project_reporting(dir) && app.save.home.dir() != left {
+                    crate::project::pieces::forget_machine(&left, left_id);
+                    let _ = std::fs::remove_dir_all(left);
                 }
-                app.open_project_reporting(dir);
             });
         } else {
             self.queue_busy_job(BusyJob::Save(AfterSave::Open(dir)));

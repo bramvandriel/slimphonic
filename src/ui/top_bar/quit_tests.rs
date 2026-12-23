@@ -425,6 +425,24 @@ fn open_with_unsaved_work_saves_a_saved_song_and_asks_for_the_rest() {
 }
 
 #[test]
+fn a_failed_open_after_continue_without_saving_keeps_the_never_saved_songs_takes() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::for_test();
+        let home = app.save.home.dir().to_path_buf();
+        let machine = crate::project::pieces::machine_folder_or_temp(&home, app.save.project_id);
+        let files = [home.join("take.wav"), machine.join("take.wav")];
+        for file in &files {
+            std::fs::create_dir_all(file.parent().unwrap()).expect("folder");
+            std::fs::write(file, b"take").expect("take");
+        }
+        app.answer_open_question(0, "no such project".into());
+        app.run_busy_jobs(&egui::Context::default());
+        assert!(files.iter().all(|f| f.is_file()));
+        app.discard_unsaved_home();
+    });
+}
+
+#[test]
 fn a_reset_leaves_no_open_editor_and_no_clip_selection() {
     let mut app = SlimphonicApp::for_test();
     app.add_empty_instrument_track();

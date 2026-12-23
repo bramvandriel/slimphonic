@@ -269,7 +269,7 @@ fn a_new_track_midi_clip_and_automation_clip_get_small_human_numbers_not_their_i
 }
 
 #[test]
-fn new_open_and_revert_refuse_while_a_take_records_so_it_is_never_placed_on_the_next_song() {
+fn new_open_and_revert_refuse_while_a_take_records_and_an_armed_open_switches_record_off() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("recording_blocks");
         let mut app = project_with_one_of_each();

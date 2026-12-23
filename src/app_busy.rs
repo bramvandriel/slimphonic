@@ -34,7 +34,9 @@ impl SlimphonicApp {
 
     fn run_busy_job(&mut self, ctx: &egui::Context, job: BusyJob) {
         match job {
-            BusyJob::OpenProject(dir) => self.open_project_reporting(dir),
+            BusyJob::OpenProject(dir) => {
+                self.open_project_reporting(dir);
+            }
             BusyJob::Save(then) => {
                 self.save.keep_next_version = keep_name(Some(&then));
                 let saved = self.save_project(SaveTier::Manual);
@@ -84,7 +86,9 @@ impl SlimphonicApp {
             AfterSave::Nothing | AfterSave::KeepVersion(_) => {}
             AfterSave::Quit => self.quit_now(ctx),
             AfterSave::NewProject => self.start_blank_project(),
-            AfterSave::Open(dir) => self.open_project_reporting(dir),
+            AfterSave::Open(dir) => {
+                self.open_project_reporting(dir);
+            }
         }
     }
 
