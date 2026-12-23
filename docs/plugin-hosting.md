@@ -326,6 +326,10 @@ sees an ordinary sidechain pick.
 
 ## Missing plugins
 
+An installed plugin is never missing: before an open, undo or redo loads a saved plugin whose
+path does not hold it, `installed_source` (`app_missing.rs`) swaps in the scanned copy with the
+same format and id (LADSPA: file name and index, when only one fits).
+
 A plugin that is not found or fails to start is kept, not dropped
 (`missing_plugin.rs`). Created on a project load and an undo or redo restore by the one
 `install_snapshot` (an open builds its snapshot from the pieces, `app_project_io/snap_build.rs`;

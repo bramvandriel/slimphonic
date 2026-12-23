@@ -14,6 +14,7 @@ use crate::effects::SlotInput;
 use crate::lock::LockIgnorePoison;
 use crate::missing_plugin::{MissingPlugin, MissingReason};
 use crate::parameters::ParameterOwner;
+use crate::plugin_format::PluginFormat;
 use crate::plugin_source::PluginSource;
 use crate::project::pieces::PieceName;
 use crate::{AnyPluginInfo, EffectChainId, InstrumentSlot, SlimphonicApp, TrackKind};
@@ -87,7 +88,34 @@ pub(crate) struct MissingDialogs {
     pub replace: Option<ReplaceDialog>,
 }
 
+/// The plugin the scan has for `saved`: at its own path if listed there, else another copy with
+/// the same format and id. LADSPA has no id: file name and index, when only one file fits.
+fn scanned_source(scanned: &[AnyPluginInfo], saved: &PluginSource) -> Option<PluginSource> {
+    let id = saved.identity();
+    let mut fits: Vec<PluginSource> = (scanned.iter().map(|p| p.source()))
+        .filter(|s| s.identity() == id)
+        .collect();
+    if fits.contains(saved) {
+        return Some(saved.clone());
+    }
+    if fits.len() > 1 && saved.format() == PluginFormat::Ladspa {
+        return None;
+    }
+    (!fits.is_empty()).then(|| fits.remove(0))
+}
+
 impl SlimphonicApp {
+    /// Where to load a saved plugin from: `saved` as long as its file may hold it (the scan
+    /// does not list what is in it), else the installed copy.
+    pub(crate) fn installed_source(&self, saved: PluginSource) -> PluginSource {
+        let file_listed =
+            || (self.available_plugins.iter()).any(|p| p.source().path() == saved.path());
+        match scanned_source(&self.available_plugins, &saved) {
+            Some(found) if !saved.path().exists() || file_listed() => found,
+            _ => saved,
+        }
+    }
+
     /// The placeholder `target` names, if it is still one.
     pub(crate) fn missing_at(&self, target: MissingTarget) -> Option<Arc<MissingPlugin>> {
         match target {
@@ -377,7 +405,7 @@ impl SlimphonicApp {
         self.stage_routes();
     }
 
-    /// Once a rescan: retries every placeholder whose plugin id the scan now
+    /// Once a rescan: retries every placeholder whose plugin the scan now
     /// finds (rebinding to the scanned file when it is not where the project
     /// says), as one undo step if any came back.
     pub(crate) fn retry_missing_found_by_scan(&mut self) {
@@ -386,12 +414,7 @@ impl SlimphonicApp {
             .into_iter()
             .filter_map(|target| {
                 let missing = self.missing_at(target)?;
-                let key = missing.source.key()?;
-                let scanned = self
-                    .available_plugins
-                    .iter()
-                    .find(|p| p.format() == key.format && p.key_id() == key.id)?;
-                let source = scanned.source();
+                let source = scanned_source(&self.available_plugins, &missing.source)?;
                 // A file found elsewhere rebinds the slot's path, a write to the song: not on
                 // a piece another installation holds (a retry from the same path writes none).
                 let rebinds = missing.source != source;

@@ -985,7 +985,8 @@ impl SlimphonicApp {
                     slots.push(slot.clone());
                 }
                 None => {
-                    let restored = entry.into_restored();
+                    let mut restored = entry.into_restored();
+                    restored.source = self.installed_source(restored.source);
                     let (slot, load) = self.load_restored_effect(chain, &restored, how);
                     problems.extend(crate::app_tracks::effect_problem(
                         &restored.display_name,
@@ -1456,6 +1457,7 @@ impl SlimphonicApp {
                 } => (source, display_name, params, sample_path, state_path),
             };
             let track = self.tracks[idx].id;
+            let source = self.installed_source(source);
             let mut sample_warnings = crate::load_safety::LoadWarnings::default();
             let loaded = self.try_load_instrument_onto_track(
                 idx,

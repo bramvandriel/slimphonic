@@ -9,8 +9,11 @@ use std::sync::Arc;
 
 use test_tmp::TestDir;
 
+use crate::app_ab_tests::app_with_engine;
 use crate::clap_host::test_probe_tests::probe_info;
 use crate::parameters::{ParameterId, ParameterOwner};
+use crate::plugin_format::PluginFormat;
+use crate::plugin_source::PluginSource;
 use crate::project::pieces;
 use crate::{AnyPluginInfo, InstrumentKind, InstrumentSlot, SlimphonicApp};
 
@@ -420,4 +423,62 @@ fn a_missing_effect_passes_audio_through_bit_exact() {
         buffer.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
         input.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn a_song_from_another_home_opens_with_the_installed_plugins() {
+    crate::settings::with_temp_config_home(|| {
+        let scratch = TestDir::new("slimphonic_moved_home");
+        let (mut app, _driver) = app_with_engine();
+        let synth = app.add_track(InstrumentKind::Sampler);
+        let bus = app.add_track(InstrumentKind::Bus);
+        let track = app.tracks[bus].track.clone();
+        let master = app.audio.as_ref().unwrap().master_effects.clone();
+        app.add_effect_to_chain(&track.effects, &probe());
+        app.add_effect_to_chain(&master, &probe());
+        track.effects.snapshot()[0].controls[0].value.set(0.3);
+        let sampler = app.tracks[synth].slot.handle().unwrap().source.clone();
+        app.save_project_as(scratch.join("song")).expect("save");
+        let states = state_files(&scratch.join("song"));
+        crate::project::edit_every_piece(&scratch.join("song"), |json| {
+            let moved = json
+                .to_string()
+                .replace(env!("CARGO_MANIFEST_DIR"), "/home/x");
+            *json = serde_json::from_str(&moved).unwrap();
+        });
+
+        let (mut app, _driver) = app_with_engine();
+        let libraries = (PluginFormat::Clap.spec().plugins_in_file)(sampler.path()).unwrap();
+        app.available_plugins = [libraries, vec![probe()]].concat();
+        app.open_project(scratch.join("song")).expect("open");
+        assert_eq!(app.tracks[synth].slot.handle().unwrap().source, sampler);
+        let master = app.audio.as_ref().unwrap().master_effects.clone();
+        for chain in [&app.tracks[bus].track.effects, &master] {
+            assert_eq!(chain.snapshot()[0].source, probe().source());
+            assert!(chain.snapshot()[0].missing.is_none());
+        }
+        let value = app.tracks[bus].track.effects.snapshot()[0].controls[0]
+            .value
+            .get();
+        assert_eq!(value, 0.3);
+        assert!(app.undo.undo_stack.is_empty() && !app.has_unsaved_work());
+        // A save before the plugin is asked for its state still names the state file.
+        let named = &app.save.autosave.state_paths;
+        assert!(named.values().all(|(source, _)| source.path().exists()));
+        app.save_project_as(scratch.join("again")).expect("save");
+        assert_eq!(state_files(&scratch.join("again")), states);
+
+        // Nobody's id, another format and a path that is there stay as saved.
+        let here = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        for saved in [
+            PluginSource::clap(Path::new("/gone/a.clap"), "no.one"),
+            PluginSource::Vst3 {
+                so_path: "/gone/a.so".into(),
+                class_id: [0; 16],
+            },
+            PluginSource::clap(here, probe().source().plugin_id().unwrap()),
+        ] {
+            assert_eq!(app.installed_source(saved.clone()), saved, "{saved:?}");
+        }
+    });
 }

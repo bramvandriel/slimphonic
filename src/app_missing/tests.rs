@@ -98,6 +98,8 @@ impl Rig {
         }
         crate::project::edit_every_piece(&saved, |json| walk(json, &gone, &mut libs));
         let mut app = SlimphonicApp::for_test();
+        // This computer has none of them, or the open would find them by id.
+        app.available_plugins.clear();
         app.open_project(saved).expect("open");
         let synth = app
             .tracks

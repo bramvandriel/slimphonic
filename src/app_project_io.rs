@@ -1789,6 +1789,7 @@ impl SlimphonicApp {
             if let StateOwner::Instrument(track) = owner {
                 self.warn_unloaded_drum_pads(track, warnings);
             }
+            let source = self.installed_source(source);
             self.save.autosave.state_paths.insert(owner, (source, path));
         }
         for (idx, saved_id, data) in frozen {
