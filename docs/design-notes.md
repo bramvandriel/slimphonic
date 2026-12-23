@@ -2125,6 +2125,8 @@ Added the same evening: a `manual-link` entry
     `sin(pi/2 * shape)` (`clip_fade_gain`), and the clip below keeps `sqrt(1 - g^2)` for every
     curve, so the drawn line is the border and two unrelated sounds keep a steady level; the
     automatic curve is 0 everywhere (at 0 it is the old +100 % crossfade). Same architecture.
+    2026-12-23 (Bram, two fades that touch): the side of their common point picks the triangle,
+    and a fade dragged into a manual one pushes it shorter instead of both scaling.
   - **Part B shipped separately** as MP2: a missing plugin keeps its slot and state
     as a placeholder (`missing_plugin.rs`, `app_missing.rs`).
 - **20261028. Sampler: simpler, then stretch** (`plans/20261028.Sampler.md`, reviewed

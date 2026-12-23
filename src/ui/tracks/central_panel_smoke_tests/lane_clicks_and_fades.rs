@@ -454,18 +454,23 @@ fn a_fade_triangle_drag_pushes_the_other_fade_shorter_as_one_undo_step() {
             let c = &app.tracks[2].sample_instances[0];
             [c.fade_in, c.fade_out].map(|f| f.manual_secs.expect("manual") / len)
         };
-        // Both fades 40 %; the fade-in dragged to 80 % leaves 20 %, to 50 % leaves 40 %.
-        for (to, want_out) in [(0.8, 0.2), (0.5, 0.4)] {
+        // Stored fade-in 40 %; the fade-out's stored value moves only when the drag reaches
+        // it. At 80 % the two are shown scaled to fit, the fade-in at a third.
+        for (out, shown_in, to, want_out) in [
+            (0.4, 0.4, 0.8, 0.2),
+            (0.4, 0.4, 0.5, 0.4),
+            (0.8, 1.0 / 3.0, 0.1, 0.8),
+        ] {
             let clip = &mut app.tracks[2].sample_instances[0];
             clip.fade_in.manual_secs = Some(0.4 * len);
-            clip.fade_out.manual_secs = Some(0.4 * len);
-            let start = egui::pos2(x0 + 0.4 * (x1 - x0), lane.top() + 5.0);
+            clip.fade_out.manual_secs = Some(out * len);
+            let start = egui::pos2(x0 + shown_in * (x1 - x0), lane.top() + 5.0);
             let steps = app.undo.undo_stack.len();
             drag_with(
                 &mut app,
                 &ctx,
                 start,
-                start + egui::vec2((to - 0.4) * (x1 - x0), 0.0),
+                start + egui::vec2((to - shown_in) * (x1 - x0), 0.0),
                 egui::Modifiers::NONE,
             );
             let [fin, fout] = fades(&app);
@@ -477,7 +482,8 @@ fn a_fade_triangle_drag_pushes_the_other_fade_shorter_as_one_undo_step() {
                 "not moved"
             );
             app.undo();
-            assert!(fades(&app).iter().all(|f| (f - 0.4).abs() < 1e-4));
+            let [fin, fout] = fades(&app);
+            assert!((fin - 0.4).abs() < 1e-4 && (fout - out).abs() < 1e-4);
         }
         let _ = std::fs::remove_file(path);
     });

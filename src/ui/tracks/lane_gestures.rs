@@ -997,6 +997,7 @@ pub(super) fn lane_drag_start(
         let fade_grab = handle_hit.as_ref().and_then(|(hit, resolved)| {
             let (id, side, grab) = hit_fade(hit)?;
             let r = resolved.iter().find(|r| r.id == id)?;
+            let inst = track.sample_instances.iter().find(|c| c.id == id)?;
             Some(FadeDrag {
                 instance_id: id,
                 side,
@@ -1011,6 +1012,10 @@ pub(super) fn lane_drag_start(
                         FadeSide::Out => (r.start_beat, r.start_beat + r.fade_in_beats),
                     };
                     row.libs.map.secs_between(from, to) as f32
+                },
+                other_stored: match side {
+                    FadeSide::In => inst.fade_out.manual_secs,
+                    FadeSide::Out => inst.fade_in.manual_secs,
                 },
                 clip_start_beat: r.start_beat,
                 clip_end_beat: r.end_beat,
@@ -1266,12 +1271,12 @@ fn fade_drag_continue(
                 delta_beats,
             );
             let len = map.secs_between(drag.clip_start_beat, drag.clip_end_beat) as f32;
-            let secs = secs.min(len);
             set_manual_secs(fade, secs);
-            // A manual fade it runs into is pushed shorter. An automatic one gives way by
-            // itself (`clip_mix::clamp_pair`).
-            if other.manual_secs.is_some() {
-                set_manual_secs(other, drag.other_secs.min(len - secs));
+            // A manual fade it runs into is pushed shorter, otherwise it keeps its stored
+            // value. An automatic one gives way by itself (`clip_mix::clamp_pair`).
+            other.manual_secs = drag.other_stored;
+            if drag.other_stored.is_some() && secs + drag.other_secs > len {
+                set_manual_secs(other, len - secs);
             }
             row.actions.fade_status = Some(drag_status(
                 drag.side,

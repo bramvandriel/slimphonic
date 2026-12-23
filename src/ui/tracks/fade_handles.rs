@@ -58,8 +58,10 @@ pub(crate) struct FadeDrag {
     pub grab: FadeGrab,
     /// The fade's resolved length at the press, in beats.
     pub start_len_beats: f64,
-    /// The other side's resolved length at the press, in seconds: how far a push may give it back.
+    /// The other side at the press: its resolved length in seconds, from where a drag pushes
+    /// it, and its stored length, which a drag that does not reach it leaves.
     pub other_secs: f32,
+    pub other_stored: Option<f32>,
     /// The clip's audible span, in beats.
     pub clip_start_beat: f64,
     pub clip_end_beat: f64,
