@@ -100,8 +100,12 @@ pub(crate) fn span_to_x(rect: egui::Rect, value: f32, scroll: f32, visible: f32)
     rect.left() + (value - scroll) / visible.max(0.0001) * rect.width()
 }
 
+/// A pointer this close to the left edge holds that edge, so aiming at the first beat never
+/// pushes it out of view.
+const LEFT_HOLD: f32 = 24.0;
+
 /// Ctrl+scroll zoom in any unit, around the point under the pointer so
-/// it stays fixed on screen.
+/// it stays fixed on screen (the left edge instead within `LEFT_HOLD` of it).
 pub(crate) fn apply_span_zoom_gesture(
     ctx: &egui::Context,
     area: egui::Rect,
@@ -126,7 +130,13 @@ pub(crate) fn apply_span_zoom_gesture(
             .retain(|e| !matches!(e, egui::Event::MouseWheel { .. }));
     });
 
-    let frac = ((pos.x - area.left()) / area.width().max(1.0)).clamp(0.0, 1.0);
+    let from_left = pos.x - area.left();
+    let pointed = if from_left < LEFT_HOLD {
+        0.0
+    } else {
+        from_left
+    };
+    let frac = (pointed / area.width().max(1.0)).clamp(0.0, 1.0);
     let anchor = *scroll + frac * *visible;
     let zoom_factor = (scroll_y * 0.003).exp();
     let new_visible = (*visible / zoom_factor).clamp(min_visible, total.max(min_visible));

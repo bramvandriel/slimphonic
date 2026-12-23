@@ -390,6 +390,37 @@ fn a_middle_drag_pans_and_edits_nothing() {
 }
 
 #[test]
+fn a_ctrl_wheel_zoom_keeps_the_pointed_beat_or_near_it_the_left_edge() {
+    let (mut app, _driver, ctx) = app();
+    // Pixels right of the lanes' left edge, and whether that edge holds instead.
+    for (from_left, held) in [(40.0, false), (25.0, false), (23.0, true), (0.0, true)] {
+        app.tracks_view.tracks_visible_bars = 4.0;
+        app.tracks_view.tracks_scroll_beats = 8.0;
+        let ruler = layout(&mut app, &ctx).ruler;
+        let pos = egui::pos2(ruler.left() + from_left, ruler.center().y);
+        let beat = view_of(&app).x_to_beat(ruler, pos.x);
+        let modifiers = egui::Modifiers::CTRL;
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers,
+        };
+        let t = now(&ctx) + 0.01;
+        let events = vec![egui::Event::PointerMoved(pos), wheel];
+        frame_at(&mut app, &ctx, t, modifiers, events);
+        assert!(app.tracks_view.tracks_visible_bars < 4.0, "zoomed");
+        let after = view_of(&app).beat_to_x(ruler, beat);
+        if held {
+            let scroll = app.tracks_view.tracks_scroll_beats;
+            assert_eq!(scroll, 8.0, "left edge held at {from_left}");
+        } else {
+            assert!((after - pos.x).abs() < 0.5, "{from_left} moved to {after}");
+        }
+    }
+}
+
+#[test]
 fn a_right_click_on_the_range_removes_it() {
     let (mut app, _driver, ctx) = app();
     with_range(&mut app, 4.0, 8.0);

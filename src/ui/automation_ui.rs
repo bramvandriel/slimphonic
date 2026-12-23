@@ -359,7 +359,10 @@ fn draw_automation_clip_editor(
     let profile = EditorProfile::of(clip.domain, clip.mode);
     let total_bars = (clip.length_beats / 4.0).max(1.0) + OVERSCROLL_BARS;
     let beats_per_bar = 4.0; // an automation clip has no time signature of its own to snap to
-    let area = ui.available_rect_before_wrap();
+    const VALUE_AXIS_WIDTH: f32 = 36.0;
+    // The grid alone: the zoom and pan measure against its width.
+    let pane = ui.available_rect_before_wrap();
+    let area = pane.with_min_x(pane.left() + VALUE_AXIS_WIDTH);
     apply_timeline_zoom(
         ui.ctx(),
         area,
@@ -403,7 +406,6 @@ fn draw_automation_clip_editor(
             );
         });
 
-    const VALUE_AXIS_WIDTH: f32 = 36.0;
     egui::Panel::left("automation_value_axis")
         .exact_size(VALUE_AXIS_WIDTH)
         .resizable(false)

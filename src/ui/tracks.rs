@@ -317,8 +317,9 @@ impl SlimphonicApp {
             let snap_grid = self.snap_grid();
 
             // Ctrl+scroll zooms around the cursor, middle-drag pans; both
-            // only while hovering this panel.
-            let timeline_area = ui.available_rect_before_wrap();
+            // only while hovering the lanes (last frame's left edge), whose width they use.
+            let pane = ui.available_rect_before_wrap();
+            let timeline_area = pane.with_min_x(self.tracks_view.lanes_left.unwrap_or(pane.left()));
             let beats_per_bar = self.bar_beats();
             let total_bars =
                 tracks_timeline_bars(self.timeline_reach_bars(), self.song_length_bars());
