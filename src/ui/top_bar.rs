@@ -651,6 +651,11 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn start_blank_project(&mut self) {
+        // A take can start between File > New and here, while the song is saved.
+        if let Some(reason) = self.recording_blocks_reason() {
+            self.status.error(reason);
+            return;
+        }
         let leaving = self.working_to_leave();
         self.reset_to_blank_project();
         self.remove_working_folder(leaving);
@@ -2625,7 +2630,7 @@ impl SlimphonicApp {
         self.answer_open_question(answer, dir);
     }
 
-    fn answer_open_question(&mut self, answer: usize, dir: PathBuf) {
+    pub(crate) fn answer_open_question(&mut self, answer: usize, dir: PathBuf) {
         if answer == 1 && self.save.home.package().is_some() {
             return self.answer_open_dont_save(dir);
         }
@@ -2633,8 +2638,13 @@ impl SlimphonicApp {
             return;
         }
         if self.save.home.is_unsaved() {
-            self.discard_unsaved_home();
-            self.queue_busy_job(BusyJob::OpenProject(dir));
+            // Asked and discarded in the job: a take can start before it, and the open refuses then.
+            self.run_busy(move |app, _| {
+                if app.recording_blocks_reason().is_none() {
+                    app.discard_unsaved_home();
+                }
+                app.open_project_reporting(dir);
+            });
         } else {
             self.queue_busy_job(BusyJob::Save(AfterSave::Open(dir)));
         }

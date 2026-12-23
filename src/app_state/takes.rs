@@ -96,6 +96,12 @@ impl Takes {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_midi_take(&mut self) {
+        let take = midi_take::MidiTake::start(1, 0.0, 0.0, std::iter::empty());
+        self.midi_takes.insert(1, take);
+    }
+
     /// Whether a MIDI take runs on any track: the transport doesn't loop
     /// past its range then unless it started inside it (`schedule::no_wrap`).
     pub(crate) fn midi_take_running(&self) -> bool {

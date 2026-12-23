@@ -311,14 +311,14 @@ fn a_project_is_not_opened_while_recording_or_a_dialog_is_open() {
         let (_dir, project) = saved_project();
         let name = file_name(&project);
         let mut app = app();
-        app.recording = true;
+        app.takes.start_midi_take();
         drop_files(&mut app, &[&project]);
         assert!(app.tracks.is_empty());
         assert_eq!(
             app.status.text(),
             Some(format!("Not opening {name}: a recording is running.").as_str())
         );
-        app.recording = false;
+        app.takes.midi_takes.clear();
         app.dialogs.quit_dialog_open = true;
         drop_files(&mut app, &[&project]);
         assert!(app.tracks.is_empty());

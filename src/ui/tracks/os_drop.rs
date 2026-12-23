@@ -253,7 +253,7 @@ impl SlimphonicApp {
     /// Why a project cannot be opened now: a recording or export is running, or a dialog is
     /// open (its answer would be lost, or would open something else under it).
     fn open_blocked_reason(&self) -> Option<&'static str> {
-        if self.recording || self.takes.take_running() {
+        if self.recording_blocks_reason().is_some() {
             return Some("a recording is running");
         }
         if self.audio.as_ref().is_some_and(|a| a.is_rendering()) {

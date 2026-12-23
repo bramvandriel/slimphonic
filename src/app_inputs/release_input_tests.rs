@@ -77,7 +77,7 @@ fn autosave_resumes_after_an_undo_during_a_take() {
 }
 
 #[test]
-fn save_as_is_refused_while_a_take_runs_and_the_take_file_survives() {
+fn save_as_new_and_open_are_refused_while_a_take_runs_and_the_take_file_survives() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, idx) = app_with_armed_track("save-as");
         app.tracks[idx]
@@ -96,19 +96,35 @@ fn save_as_is_refused_while_a_take_runs_and_the_take_file_survives() {
         );
         assert!(path.is_file(), "the take's file survives");
         assert!(!target.exists());
+        // "Continue without saving", at New and at Open, and the New that follows a save.
+        type Leave = fn(&mut SlimphonicApp);
+        let leaves: [(&str, Leave); 3] = [
+            ("New", |a| a.answer_new_project_question(1)),
+            ("Open", |a| a.answer_open_question(0, "elsewhere".into())),
+            ("New after a save", |a| a.start_blank_project()),
+        ];
+        for (name, leave) in leaves {
+            app.status.clear();
+            leave(&mut app);
+            app.run_busy_jobs(&Default::default());
+            let said = app.status.text().unwrap_or_default();
+            assert!(said.contains("Stop recording first."), "{name}: {said}");
+            assert!(path.is_file() && app.tracks.len() == 1, "{name}");
+        }
         app.takes.finish_takes_for_exit();
         app.discard_unsaved_home();
     });
 }
 
 #[test]
-fn save_as_waits_for_a_take_and_open_for_an_armed_record_too() {
-    for (name, save_as_waits, open_waits) in [
-        ("idle", false, false),
-        ("armed idle", false, true),
-        ("armed playing", true, true),
-        ("audio take", true, true),
-        ("MIDI take", true, true),
+fn save_as_waits_only_while_a_take_runs() {
+    for (name, waits) in [
+        ("idle", false),
+        ("armed idle", false),
+        ("armed playing", false),
+        ("audio take", true),
+        ("MIDI take", true),
+        ("knob take", true),
     ] {
         crate::settings::with_temp_config_home(|| {
             let (mut app, idx) = app_with_armed_track("blocks");
@@ -119,16 +135,22 @@ fn save_as_waits_for_a_take_and_open_for_an_armed_record_too() {
                 app.tracks[idx].track.set_input(Some(capture));
                 app.start_take(idx, StartAnchor::Now);
             } else if name == "MIDI take" {
-                let take = crate::midi_take::MidiTake::start(1, 0.0, 0.0, std::iter::empty());
-                app.takes.midi_takes.insert(1, take);
+                app.takes.start_midi_take();
+            } else if name == "knob take" {
+                let target = crate::parameters::list_parameters(&app.tracks, None)[0].id;
+                let take = crate::app_midi_links::AutomationTake {
+                    pre_take_percent: 0.0,
+                    samples: Vec::new(),
+                    control: crate::parameters::control_of(&app.tracks, None, target).unwrap(),
+                    last_beat: 0.0,
+                };
+                app.takes.automation_takes.insert(target, take);
             }
             let mut enabled = false;
             crate::headless_frame::run_frame(&Default::default(), Default::default(), |ui| {
                 enabled = app.save_as_menu_item(ui).enabled();
             });
-            assert_eq!(!enabled, save_as_waits, "Save As, {name}");
-            let open_blocked = app.recording_blocks_open().is_some();
-            assert_eq!(open_blocked, open_waits, "Open, {name}");
+            assert_eq!(!enabled, waits, "{name}");
             app.takes.finish_takes_for_exit();
             app.discard_unsaved_home();
         });

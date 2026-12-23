@@ -1435,9 +1435,9 @@ fn a_dont_save_whose_open_is_refused_does_not_remove_a_folder_later() {
         edit(&mut app);
         let working = working_of(&app);
         app.save.dont_save = true;
-        app.recording = true;
+        app.takes.start_midi_take();
         assert!(app.open_path(package.clone()).is_err());
-        app.recording = false;
+        app.takes.midi_takes.clear();
         assert!(!app.save.dont_save, "the refused open spent the answer");
         app.release_working_folder();
         assert!(

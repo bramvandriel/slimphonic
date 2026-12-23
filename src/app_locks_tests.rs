@@ -287,10 +287,10 @@ fn nothing_rests_while_recording_or_when_the_save_failed() {
         app.ui_time = 1.0;
         edit_sound(&mut app, &ids);
         app.save_project(SaveTier::Full).unwrap();
-        (app.recording, app.playing) = (true, true);
+        app.takes.start_midi_take();
         rest_after(&mut app, 1000.0);
         assert_eq!(entries(&rig), [(sound.clone(), 1, true)]);
-        app.recording = false;
+        app.takes.midi_takes.clear();
         rest_after(&mut app, 1.0);
         assert_eq!(entries(&rig), [(sound.clone(), 1, false)]);
 

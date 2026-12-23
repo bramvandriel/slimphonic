@@ -748,26 +748,17 @@ fn carry_left_alone_clips(
     Ok(())
 }
 
-const STOP_RECORDING_FIRST: &str = "Stop recording first.";
-
 impl SlimphonicApp {
-    /// Why Save As, Save Version, New and Quit can't run now, if they can't: a take's file lives
-    /// in the hidden folder an unsaved project's Save As deletes, a take still being written
-    /// keeps writing there, and a take is placed on its track by id once it is finished, so it
-    /// must finish in the project it was made in. Record armed with the transport stopped has
-    /// no take to protect.
-    // LINUX-CHECK: arm record with the transport stopped: File > Save As must be available; start a take: it must be greyed with "Stop recording first."
+    /// Why Save As, Save Version, New, Open, Revert and Quit can't run now, if they can't: a take
+    /// (audio, notes or linked knobs) runs. An audio take grows in the project's machine folder,
+    /// which leaving an unsaved project deletes, and every take is placed by id once it is
+    /// finished, so it must finish in the project it was made in.
+    // LINUX-CHECK: arm record with the transport stopped: File > Save As must be available; start a take: it must be greyed with "Stop recording first."; open another song with Record armed: it opens and Record is off.
     pub(crate) fn recording_blocks_reason(&self) -> Option<&'static str> {
-        ((self.recording && self.playing)
-            || !self.takes.active_takes.is_empty()
-            || !self.takes.midi_takes.is_empty())
-        .then_some(STOP_RECORDING_FIRST)
-    }
-
-    /// `recording_blocks_reason` for Open and Revert, which an armed Record blocks too: it would
-    /// stay armed in the song that opens, and a read-only song refuses to arm.
-    pub(crate) fn recording_blocks_open(&self) -> Option<&'static str> {
-        (self.recording || self.recording_blocks_reason().is_some()).then_some(STOP_RECORDING_FIRST)
+        (!self.takes.active_takes.is_empty()
+            || !self.takes.midi_takes.is_empty()
+            || !self.takes.automation_takes.is_empty())
+        .then_some("Stop recording first.")
     }
 
     /// Saves everything currently open into `dir` and makes it this
@@ -1029,6 +1020,10 @@ impl SlimphonicApp {
         // Before a Groovebox Play is forgotten: it is local, so no Link stop goes out.
         self.stop_transport_at(self.playhead_beats);
         self.stop_clip_play();
+        // A song that opens read-only refuses to arm Record. Both flags, or the next frame takes
+        // this for a Stop and says "Nothing recorded".
+        self.recording = false;
+        self.takes.midi_saw_recording = false;
         for track in self.tracks.drain(..) {
             if let Some(audio) = &self.audio {
                 audio.remove_track(&track.track);
@@ -1134,7 +1129,7 @@ impl SlimphonicApp {
     /// taking the process down (the validation and warning-collection
     /// below is still the primary defense against a malformed project).
     pub(crate) fn open_project(&mut self, dir: PathBuf) -> Result<(), String> {
-        if let Some(reason) = self.recording_blocks_open() {
+        if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
         }
         self.leave_safe_mode();

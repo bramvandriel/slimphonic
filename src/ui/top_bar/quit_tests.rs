@@ -32,7 +32,7 @@ fn quit_is_refused_while_recording_on_every_quit_path() {
         if work {
             app.add_empty_instrument_track();
         }
-        (app.recording, app.playing) = (true, true);
+        app.takes.start_midi_take();
         // The window's close button, with and without unsaved work to ask about.
         let output = frame(&mut app, &ctx, true);
         assert!(cancels_close(&output), "work {work}");
@@ -51,11 +51,8 @@ fn quit_is_refused_while_recording_on_every_quit_path() {
             !app.save.quit_allowed && app.status.text().is_some(),
             "quit_now"
         );
-        // File > New's question, when the take began under it.
-        app.answer_new_project_question(1);
-        assert_eq!(app.tracks.is_empty(), !work, "the song stays");
         // Stopped: the same request goes through.
-        (app.recording, app.playing) = (false, false);
+        app.takes.midi_takes.clear();
         app.status.clear();
         app.quit_now(&ctx);
         assert!(app.save.quit_allowed);

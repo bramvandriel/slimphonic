@@ -275,7 +275,7 @@ fn new_open_and_revert_refuse_while_a_take_records_so_it_is_never_placed_on_the_
         let mut app = project_with_one_of_each();
         save(&mut app, &dir);
         let ids = all_ids(&app);
-        app.recording = true;
+        app.takes.start_midi_take();
 
         assert_eq!(
             app.open_project(dir.to_path_buf()),
@@ -283,17 +283,19 @@ fn new_open_and_revert_refuse_while_a_take_records_so_it_is_never_placed_on_the_
         );
         let version = app.list_versions().remove(0);
         assert!(app.revert_to(&version).is_err());
-        app.playing = true;
         app.file_new();
         assert!(!app.dialogs.new_project_dialog_open);
         assert_eq!(all_ids(&app), ids, "the song being left is untouched");
 
-        (app.recording, app.playing) = (false, false);
+        // Record armed, playing, no take: it opens with Record off, not said to be a Stop.
+        app.takes.midi_takes.clear();
+        (app.recording, app.playing) = (true, true);
+        app.update_midi_recording();
         open_in(&mut app, &dir);
-        assert_eq!(
-            all_ids(&app),
-            ids,
-            "open works again once recording stopped"
-        );
+        assert_eq!(all_ids(&app), ids);
+        assert!(!app.recording);
+        app.status.clear();
+        app.update_midi_recording();
+        assert_eq!(app.status.text(), None);
     });
 }

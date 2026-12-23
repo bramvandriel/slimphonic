@@ -401,9 +401,7 @@ impl SlimphonicApp {
                 t.used = now;
             }
         }
-        let busy = (self.recording && self.playing)
-            || !self.takes.active_takes.is_empty()
-            || self.takes.midi_take_running();
+        let busy = self.recording_blocks_reason().is_some();
         // An export or a freeze keeps the look from running: what it would list is unknown.
         if busy || self.save.pieces.pair != Some(pair) {
             return;

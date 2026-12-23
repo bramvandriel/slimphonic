@@ -663,7 +663,7 @@ impl SlimphonicApp {
     /// state as a `-beforerevert` version, puts `version`'s pieces and note files over the folder (the state files
     /// they name are already there) and reopens it.
     pub(crate) fn revert_to(&mut self, version: &Version) -> Result<(), String> {
-        if let Some(reason) = self.recording_blocks_open() {
+        if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
         }
         // The copy would overwrite what another holds, or what this session could not save.
