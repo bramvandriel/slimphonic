@@ -121,7 +121,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtStatus`), the audio-thread and PipeWire raises that record into it, and the FTZ/DAZ denormal mode for threads that render audio; the OS scheduling calls are in `src/platform/rt`. |
 | `platform/mod.rs` | The one place OS calls live, and the per-platform graph constants; Linux implementations, stubs elsewhere. |
 | `platform/clock.rs` | `now_ns`: the monotonic clock every live event and block is stamped with; `clock_gettime` on Linux, `Instant` elsewhere. |
-| `platform/sleep.rs` | `until_monotonic_ns`, `set_timer_slack_ns`: the MIDI clock sender's absolute-deadline sleep and timer-slack request; `clock_nanosleep`/`prctl` on Linux, a stub elsewhere. |
+| `platform/sleep.rs` | `until_monotonic_ns`, `set_timer_slack_ns`: the MIDI clock sender's absolute-deadline sleep and timer-slack request; `clock_nanosleep`/`prctl` on Linux, `thread::sleep` to the deadline elsewhere (high-resolution on Windows). |
 | `platform/dylib.rs` | `Library` (the OS's own type), `open` (every symbol bound now, `RTLD_NOW\|RTLD_LOCAL` on Linux), `this` (the running executable, tests), `file_names` (the per-OS shared-library file-name table). |
 | `platform/fd.rs` | `poll_ready`, `Ready`, `RawFd`, the `FD_*` bits: the plugin run loop's zero-timeout poll; `poll` on Linux, a silent stub elsewhere. |
 | `platform/fs.rs` | `set_executable`, `is_executable`, `free_bytes`, `exchange` (atomic swap of two paths), `passwd_home`, `libc_version`: the web catalogue's file-system calls; `chmod`/`statvfs`/`renameat2`/`getpwuid_r` on Linux, stubs elsewhere. |
@@ -130,7 +130,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/shm.rs` | `SharedMemory`: a memfd mapped populated, touched and `mlock`ed (`create`, `from_fd`), shared with a child. |
 | `platform/channel.rs` | `Channel`: a socketpair whose far end becomes a child's fd 0, bytes and file descriptors (`SCM_RIGHTS`) over it. |
 | `platform/os.rs` | `Os` (Linux, Windows, MacOs) with `Os::CURRENT` by cfg, its `Display` and `target_folder`: the value the per-OS tables key on, and the two seam shapes. |
-| `platform/cpu.rs` | The count of performance cores (not SMT siblings) worth running audio workers on; sysfs on Linux. |
+| `platform/cpu.rs` | The count of performance cores (not SMT siblings) worth running audio workers on; sysfs on Linux, the highest efficiency class on Windows. |
 | `platform/memory.rs` | The app's resident memory for the Top menu's readout; `/proc/self/statm` on Linux. |
 | `platform/stdout.rs` | Moving fd 1 or 2 onto a pipe the app reads (`stream_into_pipe`, keeping the old target for a terminal copy) and the local calendar time (`local_time`), for `app_log.rs`. |
 | `platform/signals.rs` | `install_crash_recorder` (SIGSEGV/BUS/ILL/FPE/ABRT write `~/.cache/slimphonic/crashes/<pid>.crash`, then chain to std's handler or the default; async-signal-safe, no allocation; read by `crash_record.rs`), `install_exit_recorder` (an `on_exit` hook recording an `exit` made while the run state is `Running`/`Closing`, then `_exit`). | `docs/session-model.md` |

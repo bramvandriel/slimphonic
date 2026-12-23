@@ -1,7 +1,7 @@
 //! How many cores are worth running real-time audio workers on: performance
 //! cores only (an efficiency core would make a slow worker the critical
-//! path), and physical cores, not SMT siblings. Linux reads sysfs; elsewhere
-//! half the logical CPUs stands in.
+//! path), and physical cores, not SMT siblings. Linux reads sysfs, Windows
+//! the processor records; elsewhere half the logical CPUs stands in.
 
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
@@ -64,9 +64,60 @@ pub(crate) fn performance_cores_in(sysfs_root: &Path) -> usize {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub(crate) fn performance_cores_in(_sysfs_root: &Path) -> usize {
+    cores_in_the_highest_class(&efficiency_classes())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn performance_cores_in(_sysfs_root: &Path) -> usize {
     guess_from_parallelism()
+}
+
+/// `classes` holds one efficiency class per physical core; a higher class is
+/// a faster core, and equal cores share one class.
+#[cfg(any(windows, test))]
+fn cores_in_the_highest_class(classes: &[u8]) -> usize {
+    match classes.iter().max() {
+        Some(top) => classes.iter().filter(|class| *class == top).count(),
+        None => guess_from_parallelism(),
+    }
+}
+
+/// The efficiency class of every physical core; empty when Windows does not
+/// answer.
+#[cfg(windows)]
+fn efficiency_classes() -> Vec<u8> {
+    use windows_sys::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationProcessorCore,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+    let mut len = 0;
+    // SAFETY: a null buffer of length 0 only asks for the needed length.
+    unsafe {
+        GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut len)
+    };
+    // `u64`s, for the records' alignment.
+    let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
+    let records = buffer.as_mut_ptr().cast::<u8>();
+    // SAFETY: the buffer holds at least `len` bytes.
+    let filled = unsafe {
+        GetLogicalProcessorInformationEx(RelationProcessorCore, records.cast(), &mut len)
+    } != 0;
+    let mut classes = Vec::new();
+    let mut offset = 0;
+    while filled && offset < len as usize {
+        // SAFETY: Windows wrote whole records up to `len`, each `Size` bytes
+        // long. Read by field: a record may be shorter than the Rust struct.
+        unsafe {
+            let record = records
+                .add(offset)
+                .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
+            classes.push((*record).Anonymous.Processor.EfficiencyClass);
+            offset += (*record).Size as usize;
+        }
+    }
+    classes
 }
 
 /// A sysfs cpulist: comma-separated numbers and `a-b` ranges (`0-3,8,10-11`).
@@ -86,6 +137,33 @@ fn parse_cpu_list(list: &str) -> Vec<usize> {
         }
     }
     cpus
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_cores_of_the_highest_class_count() {
+        let hybrid = [[1; 6].as_slice(), &[0; 8]].concat();
+        for (classes, cores) in [
+            (vec![0; 8], 8),
+            (hybrid, 6),
+            (vec![0], 1),
+            (vec![], guess_from_parallelism()),
+        ] {
+            assert_eq!(cores_in_the_highest_class(&classes), cores, "{classes:?}");
+        }
+    }
+
+    /// The walk over the real records finds cores and stops at their end.
+    #[cfg(windows)]
+    #[test]
+    fn windows_lists_between_one_core_and_one_per_logical_cpu() {
+        let cores = efficiency_classes().len();
+        println!("{cores} cores, {} performance cores", performance_cores());
+        assert!((1..=std::thread::available_parallelism().unwrap().get()).contains(&cores));
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
