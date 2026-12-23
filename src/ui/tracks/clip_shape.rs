@@ -13,6 +13,8 @@ pub(super) struct Region {
     /// Per column, the y of a fade's curve that cuts into the clip (nothing below it): the
     /// part above is drawn bare, only its waveform in the accent.
     cut: Vec<Option<f32>>,
+    /// Per column, whether it has no height with nothing above: a flat fade's foot.
+    foot: Vec<bool>,
     box_top: f32,
     box_bottom: f32,
 }
@@ -114,6 +116,7 @@ pub(super) fn region(
     let (top, bottom, h) = (clip_rect.top(), clip_rect.bottom(), clip_rect.height());
     let x0 = clip_rect.left().max(lane.left());
     let width = (clip_rect.right().min(lane.right()) - x0).ceil().max(0.0) as usize;
+    let mut foot = vec![false; width];
     let cols = (0..width)
         .map(|k| {
             let beat = f64::from(view.x_to_beat(lane, x0 + k as f32 + 0.5));
@@ -141,9 +144,8 @@ pub(super) fn region(
                 }
             }
             let floor = bottom - covering * h;
-            // With nothing above, a column of no height (a flat fade's foot) is not covered.
-            let open = upper < floor || covering == 0.0;
-            (open.then_some((upper, floor)), cut)
+            foot[k] = covering == 0.0 && upper >= floor;
+            ((upper < floor).then_some((upper, floor)), cut)
         })
         .unzip::<_, _, Vec<_>, Vec<_>>();
     let (cols, cut) = cols;
@@ -155,6 +157,7 @@ pub(super) fn region(
         x0,
         cols,
         cut,
+        foot,
         box_top: top,
         box_bottom: bottom,
     })
@@ -250,6 +253,7 @@ impl Region {
             cols,
             // Kept so `inner_at` knows which edge is the cut, not a clip-to-clip boundary.
             cut: self.cut.clone(),
+            foot: self.foot.clone(),
             box_top: self.box_top,
             box_bottom: self.box_bottom,
         }
@@ -307,8 +311,8 @@ impl Region {
     /// line and dots), where a column's top is that same curve.
     pub(super) fn uncovered(&self, pos: egui::Pos2) -> bool {
         let x = pos.x.clamp(self.x0, self.x0 + self.cols.len() as f32 - 0.5);
-        self.range_at(x)
-            .is_some_and(|(_, floor)| pos.y <= floor + 0.5)
+        let foot = || self.foot[(x - self.x0) as usize].then_some(self.box_bottom);
+        (self.range_at(x).map(|r| r.1).or_else(foot)).is_some_and(|floor| pos.y <= floor + 0.5)
     }
 
     /// The range at `x` without 1.5 px on each side that is a curve, so two clips meeting there

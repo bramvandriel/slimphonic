@@ -1221,8 +1221,8 @@ fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
                 let want = &tones[usize::from(selected == Some(clip))];
                 assert_eq!(&line.stroke.color, want, "{case}");
             }
-            if let [(own, cut), (under, _)] = lines[..] {
-                assert!(cut.top() >= rect.top() && cut.bottom() <= rect.bottom());
+            if let [(own, cut), (under, under_cut)] = lines[..] {
+                assert!([cut, under_cut].map(|c| c.y_range()) == [rect.y_range(); 2]);
                 assert!(flat.is_none() || (rect.bottom() - under.points[12].y - 1.5).abs() < 0.1);
                 // 3 px apart across the curve at any slope: 2 px of clear lane.
                 let lower = [((), under.points.clone())];

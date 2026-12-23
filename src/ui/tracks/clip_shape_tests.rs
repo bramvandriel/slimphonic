@@ -35,7 +35,8 @@ fn resolve(clips: &[Clip]) -> Vec<crate::clip_mix::ResolvedClip> {
             source_secs: source / 2.0,
             fade_in: ClipFade {
                 manual_secs: fade_in,
-                ..ClipFade::default()
+                // A 4 s fade-in is fully bent.
+                tension: (fade_in == Some(4.0)).then_some(-1.0),
             },
             fade_out: ClipFade::default(),
             gain_db: 0.0,
@@ -99,6 +100,15 @@ fn a_clips_region_per_case() {
             "identical stacked takes with a manual fade-in show the lower one above the curve",
             vec![(0.0, 8.0, 99.0, None), (0.0, 8.0, 99.0, Some(1.0))],
             vec![(0, 0.5, Want::Meets(1)), (0, 4.0, Want::Nothing)],
+        ),
+        (
+            "a clip whose flat foot is all a third one leaves it has nothing seen",
+            vec![
+                (0.0, 16.0, 99.0, None),
+                (4.0, 8.0, 99.0, Some(4.0)),
+                (4.4, 10.0, 99.0, None),
+            ],
+            vec![(1, 4.1, Want::Nothing), (1, 6.0, Want::Nothing)],
         ),
     ];
     for (name, clips, probes) in cases {
