@@ -180,7 +180,7 @@ pub(crate) fn stream_into_pipe(_stream: Stream) -> std::io::Result<Redirected> {
 
 /// `time` on the local clock (a time before 1970 reads as 1970). The OS call failing cannot
 /// happen for a real clock; the all-zero time stands in.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn local_time(time: SystemTime) -> LocalTime {
     let secs = time
         .duration_since(SystemTime::UNIX_EPOCH)
