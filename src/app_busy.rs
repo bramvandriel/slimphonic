@@ -103,13 +103,19 @@ impl SlimphonicApp {
 
     /// Clean Up's work and its status line.
     pub(crate) fn clean_up_reporting(&mut self) {
+        let listed = self.sample_library.len();
         let result = self.cleanup_unused_samples();
+        let entries = listed - self.sample_library.len();
         self.sample_dir_cache.clear();
         self.preview_decoder.clear();
         match result {
-            Ok(removed) => self
-                .status
-                .info(format!("Removed {removed} unused sample file(s).")),
+            Ok(files) => {
+                let also = match entries {
+                    0 => String::new(),
+                    n => format!(" and {n} list entry(ies)"),
+                };
+                (self.status).info(format!("Removed {files} unused sample file(s){also}."));
+            }
             Err(skipped) => self.status.warn(skipped),
         }
     }

@@ -315,8 +315,9 @@ impl SlimphonicApp {
         }
     }
 
-    /// The icon-only broom on the "Project" heading's line: moves the unused WAVs out of
-    /// `samples/` (one undo step). Its rect is left in egui's temp data for the tests.
+    /// The icon-only broom on the "Project" heading's line: drops the unused samples and moves
+    /// the unused WAVs out of `samples/` (one undo step). Its rect is left in egui's temp data
+    /// for the tests.
     fn draw_clean_up_pill(&mut self, ui: &mut egui::Ui) {
         let h = ui.spacing().interact_size.y;
         let em = ui.text_style_height(&egui::TextStyle::Button);

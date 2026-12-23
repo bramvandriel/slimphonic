@@ -2365,12 +2365,17 @@ impl SlimphonicApp {
 
     /// Every sample file the model itself names: each instrument's, then the library's clips.
     pub(crate) fn own_sample_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        let instruments = self.tracks.iter().filter_map(|track| match &track.slot {
+        let library = self.sample_library.iter().map(|clip| clip.path.clone());
+        self.instrument_sample_paths().chain(library)
+    }
+
+    /// The file each instrument, a missing one too, has loaded.
+    fn instrument_sample_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.tracks.iter().filter_map(|track| match &track.slot {
             InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
             InstrumentSlot::Missing { sample_path, .. } => sample_path.clone(),
             InstrumentSlot::Empty => None,
-        });
-        instruments.chain(self.sample_library.iter().map(|clip| clip.path.clone()))
+        })
     }
 
     /// File > Collect samples: copies every outside sample into the project and saves, so the
@@ -2605,14 +2610,8 @@ impl SlimphonicApp {
         keep
     }
 
-    /// The files of `dir/samples/` nothing names: no track, library clip or plugin state, and no
-    /// kept version. `Err` (with the Status line) when a version cannot be read, since what it
-    /// names is unknown. Clean Up's filter.
-    fn unused_sample_files(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
-        let unused = project::unused_samples(dir, &self.files_in_use(dir));
-        self.without_versions(dir, unused)
-    }
-
+    /// The files of `unused` no kept version names. `Err` (with the Status line) when a version
+    /// cannot be read.
     fn without_versions(&self, dir: &Path, unused: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
         crate::app_versions::without_files_versions_name(dir, unused, |_| true)
             .map_err(|version| format!("Clean Up skipped: version {version} could not be read"))
@@ -2642,21 +2641,54 @@ impl SlimphonicApp {
                 .is_ok_and(|left| !left.is_empty())
     }
 
-    /// Moves every file under `samples/` no track, library clip or plugin state
-    /// references, and no kept version names, into `samples/.cleaned/`, as one undo step.
-    /// Returns the count; a version that cannot be read skips the whole run (`Err`, the
-    /// Status bar says so), since what it names is unknown.
+    /// Removes the library clips nothing uses (placed on no lane, loaded by no instrument,
+    /// named by no plugin state or kept version, not a take still in the machine folder), then
+    /// moves every file under `samples/` nothing names into `samples/.cleaned/`, as one undo
+    /// step. Returns the count of files; a version that cannot be read skips the whole run
+    /// (`Err`, the Status bar says so), since what it names is unknown.
     pub(crate) fn cleanup_unused_samples(&mut self) -> Result<usize, String> {
         let dir = self.writable_song_dir()?;
         if self.save.home.saved().is_none() {
             return Ok(0);
         }
-        let unused = self.unused_sample_files(&dir)?;
-        if unused.is_empty() {
+        let real =
+            |p: &Path| crate::platform::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let takes = real(
+            &project::pieces::machine_folder_or_temp(self.save.home.dir(), self.save.project_id)
+                .join("takes"),
+        );
+        let mut keep: std::collections::HashSet<PathBuf> = (self.instrument_sample_paths())
+            .chain(self.files_plugin_states_name(&dir))
+            .map(|p| real(&p))
+            .collect();
+        let candidates: Vec<&SampleLibraryClip> = (self.sample_library.iter())
+            .filter(|c| {
+                !(self.tracks.iter()).any(|t| t.places(crate::ClipRef::Sample(c.id)))
+                    && !self.save.locks.refuses(PieceName::Clip(c.id))
+                    && !keep.contains(&real(&c.path))
+                    && !real(&c.path).starts_with(&takes)
+            })
+            .collect();
+        let unnamed =
+            self.without_versions(&dir, candidates.iter().map(|c| c.path.clone()).collect())?;
+        let gone: Vec<u64> = (candidates.iter())
+            .filter(|c| unnamed.contains(&c.path))
+            .map(|c| c.id)
+            .collect();
+        keep.extend(
+            (self.sample_library.iter())
+                .filter(|c| !gone.contains(&c.id))
+                .map(|c| real(&c.path)),
+        );
+        let unused = self.without_versions(&dir, project::unused_samples(&dir, &keep))?;
+        if gone.is_empty() && unused.is_empty() {
             return Ok(0);
         }
 
         self.push_app_undo();
+        for id in gone {
+            self.remove_sample_clip_everywhere(id);
+        }
         let parked = project::park_samples(&dir, &unused);
         let count = parked.len();
         self.save.parked_samples.extend(parked);

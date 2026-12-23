@@ -200,21 +200,24 @@ fn delete_removes_the_clip_its_placements_and_parks_its_file() {
     });
 }
 
-/// A second library entry on the first one's file (the same bytes are one file by content).
-fn second_clip_on_the_same_file(r: &mut Rig) -> u64 {
-    let mut twin = SampleLibraryClip {
-        id: new_id(),
-        name: "twin".to_string(),
-        path: r.kept.clone(),
+/// A library entry named `name` on `path`, placed nowhere.
+fn push_entry(r: &mut Rig, name: &str, path: PathBuf) -> u64 {
+    let id = new_id();
+    r.app.sample_library.push(SampleLibraryClip {
+        id,
+        name: name.to_string(),
+        path,
         natural_length_secs: r.app.sample_library[0].natural_length_secs,
         tempo_bpm: None,
         overview: None,
         original_frames: None,
-    };
-    twin.id = new_id();
-    let id = twin.id;
-    r.app.sample_library.push(twin);
+    });
     id
+}
+
+/// A second library entry on the first one's file (the same bytes are one file by content).
+fn second_clip_on_the_same_file(r: &mut Rig) -> u64 {
+    push_entry(r, "twin", r.kept.clone())
 }
 
 #[test]
@@ -390,6 +393,68 @@ fn a_file_no_version_names_is_cleaned_up_as_before() {
 
         assert_eq!(r.app.cleanup_unused_samples(), Ok(1));
         assert!(parked(&r).exists());
+    });
+}
+
+#[test]
+fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("entries");
+        forget_versions(&r);
+        let samples = r.dir.join("samples");
+        let takes = crate::project::pieces::machine_folder_or_temp(&r.dir, r.app.save.project_id)
+            .join("takes");
+        std::fs::create_dir_all(&takes).unwrap();
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        let kit = r
+            .app
+            .add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+        // (name, file, whether Clean Up takes the entry); "placed" is the rig's own.
+        let rows = [
+            ("silent", samples.join("silent.wav"), false),
+            ("instrument", samples.join("instrument.wav"), false),
+            ("pad", samples.join("pad.wav"), false),
+            ("versioned", samples.join("versioned.wav"), false),
+            ("take", takes.join("take.wav"), false),
+            ("unused", samples.join("unused.wav"), true),
+            ("outside", r.wav.clone(), true),
+        ];
+        for (name, file, _) in &rows {
+            if !file.exists() {
+                std::fs::copy(&r.kept, file).unwrap();
+            }
+            push_entry(&mut r, name, file.clone());
+        }
+        let mut silent = r.app.tracks[0].sample_instances[0].clone();
+        (silent.sample_id, silent.plays) = (r.app.sample_library[1].id, false);
+        silent.id = new_id();
+        r.app.tracks[0].sample_instances.push(silent);
+        let handle = r.app.tracks[kit].track.clone();
+        if let InstrumentSlot::Plugin(plugin) = &r.app.tracks[kit].slot {
+            *plugin.sample_path.lock_ignore_poison() = Some(rows[1].1.clone());
+        }
+        let pad = rows[2].1.display().to_string();
+        let loaded = handle.with_clap_main_thread(|main| main.load_drum_pad(0, &pad));
+        assert_eq!(loaded, Some(true));
+        plant_version(&r, r#"{"clips": ["samples/versioned.wav"]}"#, None);
+        r.app.undo.undo_stack.clear();
+        let check = |r: &Rig, cleaned: bool| {
+            for (name, file, gone) in &rows {
+                let taken = cleaned && *gone;
+                let listed = r.app.sample_library.iter().any(|c| c.name == *name);
+                let there = (listed, file.exists()) == (!taken, !taken || *file == r.wav);
+                assert!(there, "{name}");
+            }
+        };
+        r.app.clean_up_reporting();
+        let said = "Removed 2 unused sample file(s) and 2 list entry(ies).";
+        assert_eq!(r.app.status.text(), Some(said));
+        check(&r, true);
+        assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
+        r.app.undo();
+        check(&r, false);
+        r.app.redo();
+        check(&r, true);
     });
 }
 
