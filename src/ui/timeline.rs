@@ -119,7 +119,8 @@ pub(crate) fn apply_span_zoom_gesture(
     };
     // Beat 1's line sits on the left edge: one pixel beside it must zoom too.
     let hit = area.with_min_x(area.left() - 8.0);
-    if !hit.contains(pos) || !ctx.input(|i| i.modifiers.ctrl) {
+    // MAC-CHECK: Cmd + wheel zooms the timeline around the pointer.
+    if !hit.contains(pos) || !ctx.input(|i| i.modifiers.command) {
         return;
     }
     let scroll_y = ctx.input(|i| crate::ui::widgets::raw_scroll_delta(i).y);
@@ -835,7 +836,10 @@ pub(crate) fn grid_snap_controls(
     }
     snap.on_hover_text(crate::texts::fill(
         "piano_roll.snap",
-        &[("shortcut", &SNAP_SHORTCUT_LABEL)],
+        &[(
+            "shortcut",
+            &crate::platform::os::Os::CURRENT.key_names(SNAP_SHORTCUT_LABEL),
+        )],
     ));
 }
 

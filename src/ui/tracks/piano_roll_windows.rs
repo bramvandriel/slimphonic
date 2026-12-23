@@ -396,7 +396,9 @@ impl SlimphonicApp {
                 if !ctx.egui_wants_keyboard_input() {
                     ctx.input(|i| {
                         if i.key_pressed(egui::Key::Space) {
-                            if i.modifiers.command {
+                            // MAC-CHECK: in the piano roll, Ctrl+Space (not Cmd) plays the
+                            // clip alone.
+                            if i.modifiers.ctrl {
                                 ctrl_space_pressed_for = Some(midi_id);
                             } else {
                                 space_pressed_for = Some(midi_id);

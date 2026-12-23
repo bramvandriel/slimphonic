@@ -1081,14 +1081,14 @@ fn ctrl_scroll_zooms_the_view_and_a_middle_drag_pans_it() {
             egui::vec2(1400.0, 900.0),
         )),
         time: Some(w.time),
-        modifiers: egui::Modifiers::CTRL,
+        modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
         events: vec![
             egui::Event::PointerMoved(pos),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 phase: egui::TouchPhase::Move,
                 delta: egui::vec2(0.0, 120.0),
-                modifiers: egui::Modifiers::CTRL,
+                modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
             },
         ],
         ..Default::default()

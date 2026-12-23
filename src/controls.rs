@@ -14,6 +14,7 @@
 //! user says it works here. A setter that would break a rule repairs the
 //! other side instead of refusing, so a dialog never shows an invalid state.
 
+use crate::platform::os::Os;
 use crate::settings::{stored_choice, StoredId};
 use crate::track_selection::ClickMods;
 use eframe::egui;
@@ -55,8 +56,8 @@ impl Modifier {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Modifier::Shift => "Shift",
-            Modifier::Ctrl => "Ctrl",
-            Modifier::Alt => "Alt",
+            Modifier::Ctrl => Os::CURRENT.command_key(),
+            Modifier::Alt => Os::CURRENT.alt_key(),
         }
     }
 }
@@ -591,9 +592,9 @@ impl Controls {
     /// The velocity wheel's key for help texts and the dialog.
     pub(crate) fn velocity_wheel_key(&self) -> &'static str {
         if self.alt_press_usable() {
-            "Alt"
+            Modifier::Alt.label()
         } else {
-            "Shift"
+            Modifier::Shift.label()
         }
     }
 
@@ -697,7 +698,7 @@ impl Controls {
             RmbAction::Delete => ("right-click", "Shift+right-click"),
             RmbAction::Menu => ("Shift+right-click", "right-click"),
         };
-        match intention {
+        let phrase = match intention {
             Intention::SnapBypass => format!("hold {} while dragging", self.precision.label()),
             Intention::CopyDrag => format!("{}-drag", self.copy.label()),
             Intention::ValueDrag => format!("{}-drag", self.value_keys()),
@@ -725,7 +726,8 @@ impl Controls {
                 RmbAction::Delete => "right-drag".to_string(),
                 RmbAction::Menu => "Shift+right-drag".to_string(),
             },
-        }
+        };
+        Os::CURRENT.key_names(&phrase)
     }
 }
 
@@ -752,7 +754,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
         "{cut_repeat}" => capitalized(&scheme.describe(Intention::CutRepeat)),
         "{precision}" => scheme.precision().label().to_string(),
         "{fine_nudge}" => format!("{} + Left / Right", scheme.precision().label()),
-        other => other.to_string(),
+        other => Os::CURRENT.key_names(other),
     }
 }
 

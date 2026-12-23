@@ -3,6 +3,7 @@
 //! the current scheme's binding. Closes on Esc, its own close button, or a
 //! click outside once it has been open for a frame.
 
+use crate::platform::os::Os;
 use eframe::egui;
 
 /// One help table: groups of `(keys, what it does)` rows; `keys` may be a
@@ -80,7 +81,7 @@ pub(crate) fn shortcuts_window<R, K, D>(
                                         ))
                                         .monospace(),
                                     );
-                                    ui.label(desc.as_ref());
+                                    ui.label(Os::CURRENT.key_names(desc.as_ref()));
                                     ui.end_row();
                                 }
                             }

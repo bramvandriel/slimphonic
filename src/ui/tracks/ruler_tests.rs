@@ -402,7 +402,7 @@ fn a_ctrl_wheel_zoom_keeps_the_pointed_beat_or_near_it_the_left_edge() {
         let ruler = layout(&mut app, &ctx).ruler;
         let pos = egui::pos2(ruler.left() + from_left, ruler.center().y);
         let beat = view_of(&app).x_to_beat(ruler, pos.x);
-        let modifiers = egui::Modifiers::CTRL;
+        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
         let wheel = egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line,
             phase: egui::TouchPhase::Move,

@@ -8,6 +8,7 @@
 //! events), which `app_keys::FIXED_KEYS` lists by hand.
 
 use crate::computer_keyboard::{note_for_physical_key, KeyboardLayout};
+use crate::platform::os::Os;
 use eframe::egui::{self, Key};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -178,7 +179,12 @@ impl Chord {
             .map(|m| m.1)
             .chain([key])
             .collect();
-        parts.join(if shown { " + " } else { "+" })
+        let chord = parts.join(if shown { " + " } else { "+" });
+        if shown {
+            Os::CURRENT.key_names(&chord)
+        } else {
+            chord
+        }
     }
 }
 
@@ -328,7 +334,7 @@ pub(crate) fn chord_texts(ctx: &egui::Context, action: Action) -> Vec<String> {
     keymap(ctx)
         .chords(action)
         .iter()
-        .map(|c| c.render(false))
+        .map(|c| Os::CURRENT.key_names(&c.render(false)))
         .collect()
 }
 

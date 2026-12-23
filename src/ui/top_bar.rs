@@ -26,6 +26,7 @@ use super::widgets::{
 };
 use crate::midi::{DeviceId, Direction};
 use crate::midi_sync::{self, SyncChoice, SyncMode};
+use crate::platform::os::Os;
 use crate::project::pieces::PieceName;
 use crate::settings::StoredId;
 use crate::texts;
@@ -253,6 +254,12 @@ fn workers_text(real_time: usize, wanted: usize) -> (String, bool) {
         format!("{real_time} of {wanted} workers real-time"),
         real_time < wanted,
     )
+}
+
+/// A menu entry with its key hint, in this system's key names.
+pub(crate) fn menu_item<'a>(label: &'a str, keys: &str) -> egui::Button<'a> {
+    // not a pill: menu entry
+    egui::Button::new(label).shortcut_text(Os::CURRENT.key_names(keys))
 }
 
 /// One width for the Top menu's dialog buttons (MIDI, Links): the widest of
@@ -749,8 +756,7 @@ impl SlimphonicApp {
     /// File > Save As…, greyed with the reason on hover while a take records.
     pub(crate) fn save_as_menu_item(&self, ui: &mut egui::Ui) -> egui::Response {
         let blocked = self.recording_blocks_reason();
-        // not a pill: menu entry
-        let item = egui::Button::new("Save As…").shortcut_text("Ctrl+Shift+S");
+        let item = menu_item("Save As…", "Ctrl+Shift+S");
         let response = ui.add_enabled(blocked.is_none(), item);
         match blocked {
             Some(reason) => response.on_disabled_hover_text(reason),
@@ -761,17 +767,15 @@ impl SlimphonicApp {
     /// The File menu's entries.
     fn file_menu_entries(&mut self, ui: &mut egui::Ui) {
         {
-            // not a pill: menu entry
-            let shortcut = |text: &str| egui::Button::new(text);
-            if ui.add(shortcut("New").shortcut_text("Ctrl+N")).clicked() {
+            if ui.add(menu_item("New", "Ctrl+N")).clicked() {
                 self.file_new();
                 ui.close();
             }
-            if ui.add(shortcut("Open…").shortcut_text("Ctrl+O")).clicked() {
+            if ui.add(menu_item("Open…", "Ctrl+O")).clicked() {
                 self.file_open();
                 ui.close();
             }
-            if ui.add(shortcut("Save").shortcut_text("Ctrl+S")).clicked() {
+            if ui.add(menu_item("Save", "Ctrl+S")).clicked() {
                 self.file_save();
                 ui.close();
             }
@@ -779,10 +783,7 @@ impl SlimphonicApp {
                 self.file_save_as();
                 ui.close();
             }
-            if ui
-                .add(shortcut("Save Version…").shortcut_text("Ctrl+Alt+S"))
-                .clicked()
-            {
+            if ui.add(menu_item("Save Version…", "Ctrl+Alt+S")).clicked() {
                 self.open_save_version_dialog();
                 ui.close();
             }

@@ -2,6 +2,7 @@
 //! A key is the dotted path of the text in the file; a panel's tables hold keys and the call
 //! site asks `text`. A text with a live value holds a `{name}` placeholder that `fill` replaces.
 
+use crate::platform::os::Os;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::OnceLock;
@@ -22,7 +23,7 @@ fn flatten(prefix: &str, value: &serde_json::Value, out: &mut HashMap<String, St
             }
         }
         serde_json::Value::String(text) => {
-            out.insert(prefix.to_string(), text.clone());
+            out.insert(prefix.to_string(), Os::CURRENT.key_names(text));
         }
         other => panic!("texts/en.json: {prefix} is {other}, not text or a group"),
     }

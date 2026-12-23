@@ -92,6 +92,38 @@ impl Os {
             Os::MacOs => "aarch64-apple-darwin",
         }
     }
+
+    /// What this system calls egui's `command` key.
+    pub(crate) const fn command_key(self) -> &'static str {
+        match self {
+            Os::MacOs => "Cmd",
+            Os::Linux | Os::Windows => "Ctrl",
+        }
+    }
+
+    pub(crate) const fn alt_key(self) -> &'static str {
+        match self {
+            Os::MacOs => "Option",
+            Os::Linux | Os::Windows => "Alt",
+        }
+    }
+
+    /// `text`, written with Linux's key names, in this system's. Ctrl+Space stays: the code
+    /// reads the real Ctrl there (Cmd+Space is the Mac's search).
+    pub(crate) fn key_names(self, text: &str) -> String {
+        let mut pieces = text.split("Alt");
+        let mut named = pieces.next().unwrap_or_default().to_string();
+        for piece in pieces {
+            // "Alternate" is a word, not the key.
+            let word = piece.starts_with(char::is_alphabetic);
+            named.push_str(if word { "Alt" } else { self.alt_key() });
+            named.push_str(piece);
+        }
+        named
+            .replace("Ctrl", self.command_key())
+            .replace(&format!("{}+Space", self.command_key()), "Ctrl+Space")
+            .replace(&format!("{} + Space", self.command_key()), "Ctrl + Space")
+    }
 }
 
 impl fmt::Display for Os {
@@ -120,6 +152,26 @@ mod tests {
     fn current_os_is_windows_here() {
         assert_eq!(Os::CURRENT, Os::Windows);
         assert_eq!(Os::CURRENT.to_string(), "windows");
+    }
+
+    #[test]
+    fn key_names_follow_the_system_and_ctrl_space_stays() {
+        use crate::controls::{Controls, Intention};
+        let chord = crate::actions::Chord::parse("Ctrl+Alt+S").unwrap();
+        let text = crate::texts::text("top_menu.export");
+        let phrase = Controls::default().describe(Intention::CopyDrag);
+        let chord = chord.render(true);
+        let space = "Ctrl+Space, Ctrl + Space, Alternate";
+        for (written, mac) in [
+            (text, "Render the song to audio files (Cmd+Shift+E)"),
+            (&chord, "Cmd + Option + S"),
+            (&phrase, "Cmd-drag"),
+            (space, space),
+        ] {
+            assert_eq!(Os::MacOs.key_names(written), mac);
+            assert_eq!(Os::Linux.key_names(written), written);
+            assert_eq!(Os::Windows.key_names(written), written);
+        }
     }
 
     #[test]

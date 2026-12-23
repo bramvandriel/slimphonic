@@ -307,19 +307,11 @@ fn group_menu_entries(
     if !(menu.can_group || menu.has_members || menu.has_groups) {
         return None;
     }
-    let shortcut = |keys: &str| {
-        if cfg!(target_os = "macos") {
-            keys.replace("Ctrl", "Cmd")
-        } else {
-            keys.to_string()
-        }
-    };
     ui.separator();
     let mut picked = None;
     if menu.can_group
         && ui
-            // not a pill: menu entry
-            .add(egui::Button::new("Group").shortcut_text(shortcut("Ctrl+G")))
+            .add(crate::ui::top_bar::menu_item("Group", "Ctrl+G"))
             .on_hover_text(texts::text("track_menu.group"))
             .clicked()
     {
@@ -332,8 +324,7 @@ fn group_menu_entries(
             "Ungroup (dissolve group)"
         };
         if ui
-            // not a pill: menu entry
-            .add(egui::Button::new(label).shortcut_text(shortcut("Ctrl+Shift+G")))
+            .add(crate::ui::top_bar::menu_item(label, "Ctrl+Shift+G"))
             .on_hover_text(texts::text("track_menu.ungroup_reroute"))
             .clicked()
         {

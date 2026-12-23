@@ -2846,9 +2846,10 @@ impl SlimphonicApp {
         }
         self.leave_deleted_sample(path, next);
         self.status.info(format!(
-            "Moved {} to the {} (Ctrl+Z brings it back)",
+            "Moved {} to the {} ({}+Z brings it back)",
             path.file_name().unwrap_or_default().to_string_lossy(),
-            bin_name()
+            bin_name(),
+            crate::platform::os::Os::CURRENT.command_key()
         ));
         Ok(())
     }
