@@ -63,9 +63,15 @@ const DECAY_MAX_S: f64 = 30.0;
 const MOD_RATE_MIN_HZ: f64 = 0.02;
 const MOD_RATE_MAX_HZ: f64 = 2.0;
 
-/// What a full Shimmer knob feeds back. The old 0..100 % travel was too sensitive, so the
-/// knob's whole range now reaches what 15 % reached before (Bram 2026-11-28).
-const SHIMMER_RANGE: f32 = 0.15;
+/// What a full Shimmer knob feeds back, at most. Past 12 s of Decay the loop holds less, so
+/// the top falls with it (`SHIMMER_LOOP / decay - SHIMMER_LOSS`, 0.105 at 30 s): measured,
+/// so that the tail still dies by 3 dB in 10 s at every Size and damping.
+const SHIMMER_RANGE: f32 = 0.30;
+const SHIMMER_LOOP: f32 = 3.9;
+const SHIMMER_LOSS: f32 = 0.025;
+/// The least Mod Depth while Shimmer sounds: with the lines dead still the loop holds far
+/// less at some Sizes (100 % among them).
+const SHIMMER_MIN_MOD_DEPTH: f32 = 0.02;
 
 /// Every parameter, in `clap.params` order; never reorder once shipped
 /// (`clap.state` is positional).
@@ -204,9 +210,12 @@ impl Shared {
             + duck_release
     }
 
-    /// The feedback amount the Shimmer knob stands for, 0 to `SHIMMER_RANGE`.
+    /// The feedback amount the Shimmer knob stands for, 0 to what the Decay allows.
     fn shimmer_amount(&self) -> f32 {
-        (self.shimmer_pct.get() / 100.0).clamp(0.0, 1.0) * SHIMMER_RANGE
+        let decay = self.decay_s.get();
+        let decay = decay.clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32);
+        let top = (SHIMMER_LOOP / decay - SHIMMER_LOSS).min(SHIMMER_RANGE);
+        (self.shimmer_pct.get() / 100.0).clamp(0.0, 1.0) * top
     }
 
     fn update_tail(&self, sample_rate: f64) {
@@ -454,6 +463,11 @@ impl AudioState {
         let distance = (shared.distance_pct.get() / 100.0).clamp(0.0, 1.0);
         let width = (shared.width_pct.get() / 100.0).clamp(0.0, 1.0);
         let shimmer_amount = shared.shimmer_amount();
+        let mod_depth = if shimmer_amount > 0.0 {
+            mod_depth.max(SHIMMER_MIN_MOD_DEPTH)
+        } else {
+            mod_depth
+        };
         let duck = DuckSettings {
             amount_db: shared
                 .duck_amount_db
@@ -1029,37 +1043,38 @@ mod tests {
 
     #[test]
     fn shimmer_at_full_amount_stays_bounded_over_a_long_run() {
-        let mut inst = instance_with_params(
-            48_000.0,
-            &[
-                (PARAM_MIX, 100.0),
-                (PARAM_SHIMMER, 100.0),
-                (PARAM_DECAY_S, 4.0),
-                (PARAM_PREDELAY_MS, 0.0),
-            ],
-        );
-        let mut in_block = vec![0.0f32; 8192];
-        in_block[0] = 1.0;
-        let mut out_l = vec![0.0f32; 8192];
-        let mut out_r = vec![0.0f32; 8192];
-        let mut peak = 0.0f32;
-        for block in 0..12 {
-            inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
-            if block == 0 {
-                in_block.iter_mut().for_each(|s| *s = 0.0);
+        // The worst corners of the measured grid, no damping: (decay, size, mod depth).
+        for (decay, size, depth) in [(30.0, 1.2, 15.0), (15.0, 1.0, 0.0)] {
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_MIX, 100.0),
+                    (PARAM_SHIMMER, 100.0),
+                    (PARAM_DECAY_S, decay),
+                    (PARAM_SIZE, size),
+                    (PARAM_HF_DAMPING, 0.0),
+                    (PARAM_LF_DAMPING, 0.0),
+                    (PARAM_MOD_DEPTH, depth),
+                    (PARAM_PREDELAY_MS, 0.0),
+                ],
+            );
+            let mut in_block = vec![0.0f32; 8192];
+            in_block[0] = 1.0;
+            let (mut out_l, mut out_r) = (in_block.clone(), in_block.clone());
+            // The energy of each quarter of about 14 s.
+            let mut energy = [0.0f32; 4];
+            for block in 0..80 {
+                inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
+                in_block[0] = 0.0;
+                for &s in out_l.iter().chain(out_r.iter()) {
+                    energy[block / 20] += s * s;
+                }
             }
-            for &s in out_l.iter().chain(out_r.iter()) {
-                assert!(
-                    s.is_finite(),
-                    "shimmer feedback loop produced a non-finite sample"
-                );
-                peak = peak.max(s.abs());
-            }
+            assert!(
+                energy[3] < energy[2],
+                "decay {decay}, size {size}: the loop grows, {energy:?}"
+            );
         }
-        assert!(
-            peak < 4.0,
-            "shimmer feedback loop (100% amount) should stay bounded over ~1s, peak was {peak}"
-        );
     }
 
     #[test]

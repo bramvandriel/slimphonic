@@ -309,7 +309,8 @@ fn the_predelay_and_shimmer_reads_render_bit_identical() {
         (PARAM_DECAY_S, 2.0),
         (PARAM_MOD_RATE_HZ, 0.35),
         (PARAM_MOD_DEPTH, 30.0),
-        (PARAM_SHIMMER, 100.0),
+        // Feeds back the pinned 0.15.
+        (PARAM_SHIMMER, 50.0),
     ];
     let out = render(&params, &input);
     let sum = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
@@ -318,13 +319,11 @@ fn the_predelay_and_shimmer_reads_render_bit_identical() {
     assert_eq!(sum, EXPECTED_READ_SUM, "checksum {sum:#x}");
 }
 
-/// Re-recorded when Shimmer's range was cut: 100 % now feeds back 0.15 where this pin once fed 0.6.
 const EXPECTED_READ_SUM: u64 = 0x21d6_dede_9f26_b149;
 
-/// Recorded from the build before Shimmer's range was cut (a temporary test hashing `render`
-/// as below, at Shimmer 15 %): a full knob now gives exactly what 15 % gave.
+/// Pinned at a feedback of 0.15, which Shimmer 50 % gives at a short Decay.
 #[test]
-fn full_shimmer_renders_what_fifteen_percent_rendered_before_the_range_was_cut() {
+fn shimmer_feeding_back_0_15_renders_bit_identical() {
     let mut input = noise(ms(400.0), 0.6, 11);
     input.resize(ms(1500.0), 0.0);
     let params = [
@@ -333,7 +332,7 @@ fn full_shimmer_renders_what_fifteen_percent_rendered_before_the_range_was_cut()
         (PARAM_DECAY_S, 2.0),
         (PARAM_MOD_RATE_HZ, 0.35),
         (PARAM_MOD_DEPTH, 30.0),
-        (PARAM_SHIMMER, 100.0),
+        (PARAM_SHIMMER, 50.0),
     ];
     let out = render(&params, &input);
     let sum = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
