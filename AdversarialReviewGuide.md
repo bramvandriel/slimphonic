@@ -737,7 +737,7 @@ new work against, and the questions to ask of it.
 
 | Concern | Today | Seam | Windows answer |
 |---|---|---|---|
-| Real-time priority | `SCHED_FIFO`, RealtimeKit over D-Bus (`zbus`), `RLIMIT_RTTIME`, `pkexec` | `platform::rt` (`linux.rs`, `stub.rs`), `rt_priority.rs`, `app_rt_raise.rs` | a stub; MMCSS (`AvSetMmThreadCharacteristics`) |
+| Real-time priority | `SCHED_FIFO`, RealtimeKit over D-Bus (`zbus`), `RLIMIT_RTTIME`, `pkexec` | `platform::rt` (`linux.rs`, `windows.rs`, `stub.rs`), `rt_priority.rs`, `app_rt_raise.rs` | MMCSS (`AvSetMmThreadCharacteristicsW`), each thread for itself |
 | Monotonic clock | `clock_gettime(CLOCK_MONOTONIC)` | `platform::clock` | none: the `Instant` arm serves |
 | Sleeping to a deadline (MIDI clock sender) | `clock_nanosleep`, `prctl` timer slack | `platform::sleep` | high-resolution waitable timer, `timeBeginPeriod` |
 | Shared libraries | `dlopen` (`RTLD_NOW\|RTLD_LOCAL`), eager open, VST3 raw handle, per-OS file names | `platform::dylib` | `LoadLibraryExW`; `InitDll` |

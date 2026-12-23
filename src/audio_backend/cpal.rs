@@ -120,8 +120,8 @@ impl AudioBackend for CpalBackend {
         let mut process = make_process(&format);
         let error_events = events.clone();
         let mut priority_tid_sent = false;
-        // Priority escalation happens on the helper thread; here it's one
-        // syscall and a channel send.
+        // Priority escalation happens on the helper thread, but on Windows a thread only
+        // raises itself: the first block does that, then sends its id.
         let (tid_tx, tid_rx) = tid_channel();
         raise_audio_thread_priority_async(tid_rx, None);
         // Asked here: the answer reads the environment, which the callback must not.

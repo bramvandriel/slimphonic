@@ -58,16 +58,6 @@ impl RtOutcome {
         }
     }
 
-    /// 0 is the level a registration starts at within its MMCSS class
-    /// (`AVRT_PRIORITY_NORMAL`); the thread priority itself moves.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn mmcss() -> Self {
-        RtOutcome::Realtime {
-            via: RtVia::Mmcss,
-            priority: 0,
-        }
-    }
-
     pub(crate) fn is_realtime(&self) -> bool {
         matches!(self, RtOutcome::Realtime { .. })
     }
@@ -123,11 +113,11 @@ impl RtOutcome {
 
 /// The calling thread raises itself before handing its id over, where the
 /// OS lets no other thread do it (Windows); a no-op elsewhere. Called once,
-/// in the audio callback's first block: `register_current_thread` says what
-/// it costs there. A refusal shows when the id's receiver looks.
+/// in the audio callback's first block: `register_callback_thread` says what
+/// it costs there. The id's receiver finds the result, a refusal included.
 pub(crate) fn raise_self_before_handover() {
     #[cfg(windows)]
-    let _ = windows::register_current_thread();
+    windows::register_callback_thread();
 }
 
 /// Whether the calling thread is real-time right now. Test builds never

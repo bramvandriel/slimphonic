@@ -249,8 +249,6 @@ features themselves (WASAPI, HWND, an event waker).
 - VST3 vendor subfolders (`VST3\iZotope\*.vst3`): the scan does not descend into folders that
   are not bundles, on any system.
 
-- MMCSS priority for the audio thread: which task name and class, and whether it needs the
-  `AvSetMmThreadCharacteristics` handle kept alive.
 - WASAPI shared versus exclusive mode, and the buffer sizes each allows.
 - `tools/install_clap_plugins.sh` is bash and `.so`-shaped (it symlinks into `~/.clap`); what replaces it on Windows. `scripts/rebuild-clap.ps1` stands in for `rebuild-clap`.
 - The smoke run there: it plays out loud on the real device.

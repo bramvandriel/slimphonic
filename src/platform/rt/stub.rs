@@ -25,7 +25,7 @@ pub(crate) fn request_and_verify_unguarded(
     _rtkit_priority: u32,
 ) -> RtOutcome {
     RtOutcome::Normal {
-        reason: "real-time scheduling is only implemented on Linux".to_string(),
+        reason: "real-time scheduling is not implemented on this system".to_string(),
     }
 }
 

@@ -1,9 +1,9 @@
 //! Windows real-time scheduling: MMCSS, the system's multimedia class
 //! scheduler, under its "Pro Audio" task. A thread can only register itself.
 
-use super::RtOutcome;
+use super::{RtOutcome, RtVia};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_THREAD_ALREADY_IN_TASK, ERROR_TOO_MANY_THREADS, HANDLE,
 };
@@ -34,43 +34,22 @@ pub(crate) fn pipewire_data_loop_tids_of_process() -> Vec<i32> {
     Vec::new()
 }
 
-/// MMCSS registers at most this many threads per process.
-const MAX_THREADS: usize = 32;
+/// The newest callback thread and what its registration gave (`pack`), for
+/// the helper thread that asks about it. Never cleared: only the next
+/// callback thread overwrites it.
+static CALLBACK: AtomicU64 = AtomicU64::new(0);
 
-/// The ids of the registered threads, so that another thread can ask about
-/// one. Lock-free: the audio callback writes its own entry. 0 is a free
-/// slot, never a thread id.
-struct ThreadTable([AtomicI32; MAX_THREADS]);
-
-impl ThreadTable {
-    const fn new() -> Self {
-        Self([const { AtomicI32::new(0) }; MAX_THREADS])
-    }
-
-    /// False when every slot is taken.
-    fn insert(&self, tid: i32) -> bool {
-        self.replace(0, tid)
-    }
-
-    fn remove(&self, tid: i32) {
-        self.replace(tid, 0);
-    }
-
-    fn contains(&self, tid: i32) -> bool {
-        self.0
-            .iter()
-            .any(|slot| slot.load(Ordering::Acquire) == tid)
-    }
-
-    fn replace(&self, old: i32, new: i32) -> bool {
-        self.0.iter().any(|slot| {
-            slot.compare_exchange(old, new, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-        })
-    }
+/// The thread id above the error code. "Already registered" stands for
+/// registered: `registered` never gives it as a refusal.
+fn pack(tid: i32, result: Result<(), u32>) -> u64 {
+    let code = result.err().unwrap_or(ERROR_THREAD_ALREADY_IN_TASK);
+    u64::from(tid as u32) << 32 | u64::from(code)
 }
 
-static REGISTERED: ThreadTable = ThreadTable::new();
+/// `pack`'s result, if the word is about `tid`.
+fn unpack(word: u64, tid: i32) -> Option<Result<(), u32>> {
+    ((word >> 32) as i32 == tid).then(|| registered(true, word as u32))
+}
 
 /// The calling thread's MMCSS registration, undone on drop.
 struct Registration {
@@ -81,7 +60,6 @@ struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        REGISTERED.remove(current_thread_id());
         if !self.handle.is_null() {
             unsafe { AvRevertMmThreadCharacteristics(self.handle) };
         }
@@ -104,9 +82,16 @@ fn registered(handle_is_null: bool, last_error: u32) -> Result<(), u32> {
 
 fn outcome(result: Result<(), u32>) -> RtOutcome {
     let reason = match result {
-        Ok(()) => return RtOutcome::mmcss(),
+        // 0 is the level a registration starts at within its MMCSS class
+        // (`AVRT_PRIORITY_NORMAL`); the thread priority itself moves.
+        Ok(()) => {
+            return RtOutcome::Realtime {
+                via: RtVia::Mmcss,
+                priority: 0,
+            }
+        }
         Err(ERROR_TOO_MANY_THREADS) => {
-            format!("all {MAX_THREADS} MMCSS threads of this process are in use")
+            "all 32 MMCSS threads of this process are in use".to_string()
         }
         Err(code) => format!("MMCSS refused, error {code}"),
     };
@@ -114,11 +99,8 @@ fn outcome(result: Result<(), u32>) -> RtOutcome {
 }
 
 /// Registers the calling thread, or finds it registered; the error code if
-/// refused. Runs once in the audio callback's first block, the one place a
-/// system call of 8 to 38 microseconds (measured) is accepted there. No
-/// logging and no lock; our own code allocates nothing, though std may grow
-/// the thread's list of destructors by the one for `REGISTRATION`.
-pub(super) fn register_current_thread() -> Result<(), u32> {
+/// refused.
+fn register_current_thread() -> Result<(), u32> {
     if current_thread_is_realtime() {
         return Ok(());
     }
@@ -126,12 +108,17 @@ pub(super) fn register_current_thread() -> Result<(), u32> {
     let handle =
         unsafe { AvSetMmThreadCharacteristicsW(windows_sys::w!("Pro Audio"), &mut task_index) };
     registered(handle.is_null(), unsafe { GetLastError() })?;
-    let registration = Registration { handle };
-    if !REGISTERED.insert(current_thread_id()) {
-        return Err(ERROR_TOO_MANY_THREADS);
-    }
-    REGISTRATION.set(Some(registration));
+    REGISTRATION.set(Some(Registration { handle }));
     Ok(())
+}
+
+/// Runs once in the audio callback's first block, the one place a system
+/// call of 8 to 38 microseconds (measured) is accepted there. No logging and
+/// no lock; our own code allocates nothing, though std may grow the thread's
+/// list of destructors by the one for `REGISTRATION`.
+pub(super) fn register_callback_thread() {
+    let result = register_current_thread();
+    CALLBACK.store(pack(current_thread_id(), result), Ordering::Release);
 }
 
 pub(crate) fn request_and_verify_unguarded(
@@ -140,17 +127,25 @@ pub(crate) fn request_and_verify_unguarded(
     _fifo_priority: i32,
     _rtkit_priority: u32,
 ) -> RtOutcome {
-    if tid != current_thread_id() {
-        return RtOutcome::Normal {
-            reason: "a Windows thread can only raise itself".to_string(),
-        };
+    if tid == current_thread_id() {
+        return outcome(register_current_thread());
     }
-    outcome(register_current_thread())
+    match unpack(CALLBACK.load(Ordering::Acquire), tid) {
+        Some(result) => outcome(result),
+        None => RtOutcome::Normal {
+            reason: "a Windows thread can only raise itself".to_string(),
+        },
+    }
 }
 
-/// `tid`'s outcome if that thread registered itself.
+/// The outcome of the calling thread or the callback's, if registered.
 pub(crate) fn already_realtime(tid: i32) -> Option<RtOutcome> {
-    REGISTERED.contains(tid).then(RtOutcome::mmcss)
+    let realtime = if tid == current_thread_id() {
+        current_thread_is_realtime()
+    } else {
+        unpack(CALLBACK.load(Ordering::Acquire), tid) == Some(Ok(()))
+    };
+    realtime.then(|| outcome(Ok(())))
 }
 
 /// Answers from the registration, never from the thread's priority: MMCSS
