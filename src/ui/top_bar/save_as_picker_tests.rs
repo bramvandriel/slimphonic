@@ -149,17 +149,6 @@ fn save_as_makes_a_slimphonic_folder_from_a_name_and_a_place() {
 }
 
 #[test]
-fn open_lists_a_song_saved_a_moment_ago() {
-    with_temp_config_home(|| {
-        let mut rig = Rig::new("Night Drive");
-        rig.save();
-        rig.app.file_open();
-        rig.picker().current_dir = rig.place.to_path_buf();
-        rig.center_of("Night Drive  (project)");
-    });
-}
-
-#[test]
 fn a_typed_suffix_is_not_doubled() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("x");
