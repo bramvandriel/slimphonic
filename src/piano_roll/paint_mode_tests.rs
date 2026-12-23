@@ -124,8 +124,7 @@ fn three_switches_to_cut_and_four_to_listen() {
 fn the_number_keys_leave_the_mode_alone_while_the_name_field_has_the_keyboard() {
     let mut h = Harness::new();
     let mut clip = MidiClip::new(1, "Keys".to_string());
-    clip.name_needs_focus = true;
-    h.frame(&mut clip, Vec::new());
+    h.focus_name(&mut clip);
     h.frame(&mut clip, vec![key(egui::Key::Num2)]);
     assert_eq!(h.mode, EditTool::Edit);
 }
@@ -283,11 +282,10 @@ fn the_first_row_fits_the_window_with_a_long_track_name() {
 }
 
 #[test]
-fn a_name_typed_over_the_selected_one_with_a_space_is_handed_back_on_enter() {
+fn a_name_typed_with_a_space_is_handed_back_on_enter() {
     let mut h = Harness::new();
     let mut clip = MidiClip::new(1, "Keys".to_string());
-    clip.name_needs_focus = true;
-    h.frame(&mut clip, Vec::new());
+    h.focus_name(&mut clip);
     for typed in ["Bass", " ", "line"] {
         h.frame(&mut clip, vec![egui::Event::Text(typed.into())]);
         assert_eq!(h.name, None, "nothing is committed while typing");
@@ -295,8 +293,8 @@ fn a_name_typed_over_the_selected_one_with_a_space_is_handed_back_on_enter() {
     h.frame(&mut clip, vec![key(egui::Key::Enter)]);
     assert_eq!(
         h.name.as_deref(),
-        Some("Bass line"),
-        "the whole name was selected, and the space stayed"
+        Some("KeysBass line"),
+        "typed after the name, and the space stayed"
     );
 }
 

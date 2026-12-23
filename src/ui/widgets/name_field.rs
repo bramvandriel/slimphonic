@@ -57,15 +57,6 @@ pub(crate) fn name_field(
     None
 }
 
-/// Gives `owner`'s field the keyboard with `name` selected, so typing replaces it (a new
-/// clip's editor opening). Called after the field is drawn, so its text state exists to
-/// select in; the focus takes effect the next frame.
-pub(crate) fn focus_name_field(ctx: &egui::Context, owner: EditorWindow, name: &str) {
-    let id = name_field_id(owner);
-    ctx.memory_mut(|m| m.request_focus(id));
-    super::select_all_text(ctx, id, name.chars().count());
-}
-
 /// The app's way into the fields' buffers, for an editor that closes while its Name field
 /// still holds typed text.
 pub(crate) struct TypedNames(egui::Context);

@@ -461,7 +461,7 @@ conversation, not ad hoc descriptions like "the left panel":
   dropped and the name stays (the editor still closes on that Escape, as it did); an editor
   closed any other way (its close button, Escape in the main window, another editor opening)
   commits what is still typed first (`commit_typed_name`), and deleting the clip drops it. A new clip's piano roll opens
-  with the name selected in it. Ctrl+Z in the field is the field's own, never the window's.
+  ready to play: the field takes the keyboard only on a click. Ctrl+Z in the field is the field's own, never the window's.
   **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, first on the second row,
   each a glyph, not a word: a pen, a brush, a knife (`icons::PaintedIcon::Pen`/`Brush`/`Knife`
   through `widgets::pill_painted`, as wide as the Top menu's keyboard toggle; the hover names the

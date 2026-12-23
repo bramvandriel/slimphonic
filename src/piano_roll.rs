@@ -536,9 +536,6 @@ pub fn draw_name_row(
         ui.label(crate::ui::automation_ui::CLIP_NAME_LABEL);
         let owner = crate::editor_window::EditorWindow::PianoRoll(clip.id);
         renamed = crate::ui::widgets::name_field(ui, owner, &clip.name, NAME_FIELD_WIDTH);
-        if std::mem::take(&mut clip.name_needs_focus) {
-            crate::ui::widgets::focus_name_field(ui.ctx(), owner, &clip.name);
-        }
         #[cfg(test)]
         if let Some(field) = ui
             .ctx()

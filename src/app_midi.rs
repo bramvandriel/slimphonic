@@ -541,7 +541,6 @@ impl SlimphonicApp {
         let id = new_id();
         let mut clip = midi_clip::MidiClip::new(id, name);
         clip.discard_if_closed_empty = true;
-        clip.name_needs_focus = true;
         self.midi_library.push(clip);
         self.open_editor(EditorWindow::PianoRoll(id));
         id
@@ -587,9 +586,6 @@ impl SlimphonicApp {
         self.close_editor();
         self.push_app_undo();
         let id = self.add_imported_midi_clip(path, contents);
-        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == id) {
-            clip.name_needs_focus = true;
-        }
         self.open_editor(EditorWindow::PianoRoll(id));
         if let Some(msg) = warnings.into_status_message(&format!("Imported {}", path.display())) {
             self.status.warn(msg);

@@ -80,6 +80,14 @@ impl Harness {
         self.screen
     }
 
+    /// Gives the Name field the keyboard, as a click in it does.
+    pub(super) fn focus_name(&mut self, clip: &mut MidiClip) {
+        let owner = crate::editor_window::EditorWindow::PianoRoll(clip.id);
+        let id = crate::ui::widgets::name_field_id(owner);
+        self.ctx.memory_mut(|m| m.request_focus(id));
+        self.frame(clip, Vec::new());
+    }
+
     pub(super) fn frame(&mut self, clip: &mut MidiClip, events: Vec<egui::Event>) -> PanelResult {
         self.time += 0.05;
         let input = egui::RawInput {
@@ -1098,8 +1106,7 @@ fn alt_s_toggles_snap_but_not_ctrl_shift_s_nor_while_typing() {
     assert!(!h.snap_enabled, "Alt+S turns snap off");
     h.frame(&mut clip, chord(egui::Modifiers::ALT));
     assert!(h.snap_enabled, "and back on");
-    clip.name_needs_focus = true;
-    h.frame(&mut clip, Vec::new());
+    h.focus_name(&mut clip);
     h.frame(&mut clip, chord(egui::Modifiers::ALT));
     assert!(h.snap_enabled, "not while the name field has the keyboard");
 }
@@ -1110,8 +1117,7 @@ fn backspace_while_typing_the_name_leaves_the_notes_alone() {
     let mut clip = MidiClip::new(1, "Typing".to_string());
     *clip.notes = vec![note(1, 60, 0.0, 1.0)];
     clip.selected_notes = [1u64].into_iter().collect();
-    clip.name_needs_focus = true;
-    h.frame(&mut clip, Vec::new());
+    h.focus_name(&mut clip);
     h.frame(&mut clip, vec![key(egui::Key::Backspace)]);
     h.frame(&mut clip, vec![key(egui::Key::Delete)]);
     assert_eq!(clip.notes.len(), 1, "the keys edit the name, not the notes");

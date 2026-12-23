@@ -401,9 +401,6 @@ pub struct MidiClip {
     pub editor_playhead: f32,
     /// F1 toggles this; Esc or F1 again closes it. See `SHORTCUTS`.
     pub show_shortcuts_help: bool,
-    /// Focus (and select-all) the name field on its first frame for a new
-    /// or imported clip.
-    pub name_needs_focus: bool,
     /// Clip-bound automation lanes: CC/pitch-bend/mod-wheel curves that
     /// travel with the clip and re-route with whatever instrument plays
     /// it. Each lane places instances from the shared
@@ -607,7 +604,6 @@ impl MidiClip {
             play_range: self.play_range,
             editor_playhead: self.editor_playhead,
             show_shortcuts_help: self.show_shortcuts_help,
-            name_needs_focus: self.name_needs_focus,
             automation_lanes: self.automation_lanes.clone(),
             lower_lane: self.lower_lane,
             generator: self.generator.clone(),
@@ -651,7 +647,6 @@ impl MidiClip {
             play_range: None,
             editor_playhead: 0.0,
             show_shortcuts_help: false,
-            name_needs_focus: false,
             automation_lanes: Vec::new(),
             lower_lane: LowerLane::Velocity,
             generator: None,

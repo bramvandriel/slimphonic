@@ -104,7 +104,6 @@ impl Rig {
         let mut rig = Self::new();
         let clip_id = rig.app.create_kept_midi_clip(Some(rig.idx));
         rig.app.create_midi_instance(rig.idx, clip_id, 0.0);
-        rig.piano_clip(clip_id).name_needs_focus = false;
         assert!(rig.piano_clip(clip_id).show_piano_roll);
         (rig, egui::Context::default(), clip_id)
     }
@@ -485,28 +484,28 @@ fn ctrl_z_in_the_piano_roll_is_still_undo_and_plays_no_note() {
 }
 
 #[test]
-fn a_letter_typed_in_the_piano_rolls_name_field_plays_no_note() {
+fn a_new_clips_piano_roll_plays_at_once_and_its_focused_name_field_plays_no_note() {
     crate::settings::with_temp_config_home(|| {
         let (mut rig, piano, clip_id) = Rig::with_piano_roll();
         let none = egui::Modifiers::NONE;
-        rig.piano_clip(clip_id).name_needs_focus = true;
-        // The first frame gives the field focus; the key comes on the next.
+        let typed_a = |rig: &mut Rig| {
+            let events = vec![key(Key::A, true, false), egui::Event::Text("a".into())];
+            rig.with_piano(&piano, 0.016, (false, vec![]), (true, events, none));
+            ons(&rig.drain())
+        };
         rig.with_piano(&piano, 0.016, (false, vec![]), (true, vec![], none));
-        rig.with_piano(
-            &piano,
-            0.016,
-            (false, vec![]),
-            (
-                true,
-                vec![key(Key::A, true, false), egui::Event::Text("a".into())],
-                none,
-            ),
-        );
-        assert!(ons(&rig.drain()).is_empty());
+        assert_eq!(typed_a(&mut rig), notes(&rig, &[Key::A]));
         // The rig draws the roll on a context of its own; the app's shares the main one.
         let window = crate::editor_window::EditorWindow::PianoRoll(clip_id);
+        let field = crate::ui::widgets::name_field_id(window);
+        piano.memory_mut(|m| m.request_focus(field));
+        let release = vec![key(Key::A, false, false)];
+        rig.with_piano(&piano, 0.016, (false, vec![]), (true, release, none));
+        rig.drain();
+        assert!(typed_a(&mut rig).is_empty());
+        let name = rig.piano_clip(clip_id).name.clone();
         let typed = crate::ui::widgets::TypedNames::new(&piano).take(window);
-        assert!(typed.is_some_and(|t| t.ends_with('a')), "the field took it");
+        assert_eq!(typed, Some(name + "a"), "the field took only the second");
     });
 }
 
