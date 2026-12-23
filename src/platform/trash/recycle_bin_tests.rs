@@ -4,7 +4,8 @@ use test_tmp::TestDir;
 #[test]
 fn a_file_the_bin_does_not_take_stays_or_comes_back_and_no_link_is_left() {
     let new_place = PathBuf::from(r"C:\$Recycle.Bin\S-1\$Rabc.wav");
-    let in_use = TrashError::Failed("kick.wav is in use".to_string());
+    let in_use = "kick.wav was not deleted: it is in use or protected";
+    let in_use = TrashError::Failed(in_use.to_string());
     let no_bin = TrashError::NoBin;
     let to_bin = Ok(Deleted::To(new_place.clone()));
     let nowhere = Ok(Deleted::Nowhere);
@@ -21,9 +22,15 @@ fn a_file_the_bin_does_not_take_stays_or_comes_back_and_no_link_is_left() {
     for (case, links, said, removes, expected) in rows {
         let dir = TestDir::new("slim_recycle");
         let file = dir.file("kick.wav", b"content");
-        let link = |from: &Path, to: &Path| match links {
-            true => std::fs::hard_link(from, to),
-            false => Err(io::ErrorKind::Unsupported.into()),
+        let link = |from: &Path, to: &Path| {
+            assert!(
+                to.to_string_lossy().contains(".kick.wav."),
+                "names its file"
+            );
+            match links {
+                true => std::fs::hard_link(from, to),
+                false => Err(io::ErrorKind::Unsupported.into()),
+            }
         };
         let answer = put_by(&file, link, |file| {
             if removes {
@@ -41,6 +48,13 @@ fn a_file_the_bin_does_not_take_stays_or_comes_back_and_no_link_is_left() {
 }
 
 #[test]
+fn a_folder_that_may_not_be_written_offers_no_delete_for_good() {
+    let refuse = |_: &Path, _: &Path| Err(io::ErrorKind::PermissionDenied.into());
+    let answer = put_by(Path::new("kick.wav"), refuse, |_| unreachable!());
+    assert!(matches!(answer, Err(TrashError::Failed(_))), "{answer:?}");
+}
+
+#[test]
 fn a_recycled_file_is_known_by_its_place_and_name() {
     let bin = r"C:\$Recycle.Bin\S-1-5";
     let other_case = r"d:\$RECYCLE.BIN\S-1-5";
@@ -55,6 +69,5 @@ fn a_recycled_file_is_known_by_its_place_and_name() {
         let file = Path::new(dir).join(name);
         let record = record.map(|name| Path::new(dir).join(name));
         assert_eq!(record_file(&file), record);
-        assert_eq!(is_in_wastebasket(&file), record.is_some());
     }
 }

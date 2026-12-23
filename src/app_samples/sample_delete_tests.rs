@@ -49,6 +49,36 @@ fn a_file_without_a_wastebasket_is_deleted_for_good_only_after_a_yes() {
     }
 }
 
+/// A stand-in bin: a test build never calls the shell, so the redo's own delete is refused.
+#[cfg(windows)]
+#[test]
+fn undo_takes_a_recycled_file_back_with_its_record_and_a_failed_redo_names_the_file() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_recycled");
+        let unused = r.file.with_file_name("a_unused.wav");
+        std::fs::copy(&r.wav, &unused).unwrap();
+        let drive = test_tmp::TestDir::new("slim_recycle_undo");
+        let bin = drive.join(r"$Recycle.Bin\S-1");
+        std::fs::create_dir_all(&bin).unwrap();
+        let (recycled, record) = (bin.join("$Rx.wav"), bin.join("$Ix.wav"));
+        std::fs::write(&record, b"record").unwrap();
+        let put = |file: &std::path::Path| {
+            std::fs::rename(file, &recycled).unwrap();
+            Ok(recycled.clone())
+        };
+        r.app.delete_sample_file_by(&unused, put).unwrap();
+        assert!(!unused.exists() && recycled.exists());
+
+        r.app.undo();
+        assert!(unused.exists() && !recycled.exists() && !record.exists());
+        r.app.redo();
+        assert!(unused.exists());
+        let said = "Can't delete a_unused.wav again: no Recycle Bin in a test build. \
+                    Undo history cleared.";
+        assert_eq!(r.app.status.text(), Some(said));
+    });
+}
+
 #[test]
 fn a_file_the_song_uses_is_not_deleted() {
     crate::settings::with_temp_config_home(|| {

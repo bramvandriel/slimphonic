@@ -8,10 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use windows::core::{implement, Ref, Result as ComResult, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::E_ABORT;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::UI::Shell::{
     FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
     IShellItem, SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO,
@@ -72,11 +69,14 @@ fn put_by(
     delete: impl FnOnce(&Path) -> Result<Deleted, String>,
 ) -> Result<PathBuf, TrashError> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let (pid, nanos) = (std::process::id(), now.unwrap_or_default().as_nanos());
-    let link = path.with_file_name(format!(".slimphonic-{pid}-{nanos}"));
+    let nanos = now.unwrap_or_default().as_nanos();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // Names its file: if the app dies after the shell destroyed the original, this is the only copy.
+    let link = path.with_file_name(format!(".{name}.{nanos}.slimphonic"));
     // FAT, exFAT and network drives have no hard links, and no bin to rely on either.
     hard_link(path, &link).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => failed(path, e),
+        // A folder that may not be written is no reason to offer a delete for good.
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => failed(path, e),
         _ => TrashError::NoBin,
     })?;
     let deleted = delete(path);
@@ -90,10 +90,9 @@ fn put_by(
     match deleted {
         Ok(Deleted::To(place)) => Ok(place),
         Ok(Deleted::Refused) => Err(TrashError::NoBin),
-        Ok(Deleted::Nowhere) => {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            Err(TrashError::Failed(format!("{name} is in use")))
-        }
+        Ok(Deleted::Nowhere) => Err(TrashError::Failed(format!(
+            "{name} was not deleted: it is in use or protected"
+        ))),
         Err(e) => Err(failed(path, e)),
     }
 }
@@ -106,38 +105,13 @@ fn failed(path: &Path, why: impl std::fmt::Display) -> TrashError {
     ))
 }
 
-/// COM on this thread while it lives.
-struct Com {
-    balance: bool,
-}
-
-impl Com {
-    fn start() -> Self {
-        // SAFETY: no arguments to get wrong; balanced in `drop`. Already started counts as a
-        // success to balance; started in the other mode fails, and COM works all the same.
-        let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        Self {
-            balance: started.is_ok(),
-        }
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.balance {
-            // SAFETY: balances the successful `CoInitializeEx` of `start`, on the same thread.
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-/// The shell's delete of `path`, stopped when it would not recycle.
+/// The shell's delete of `path`, stopped when it would not recycle. On the GUI thread only: winit
+/// started COM there for good (`OleInitialize`, for file drops); without it this is an error.
 fn recycle(path: &Path) -> Result<Deleted, String> {
-    let _com = Com::start();
     let seen = Arc::new(Mutex::new(Deleted::Nowhere));
     let run = || -> ComResult<()> {
         let sink: IFileOperationProgressSink = Sink(seen.clone()).into();
-        // SAFETY: COM is started on this thread and every interface is dropped before `_com`.
+        // SAFETY: plain COM calls on interfaces this block owns.
         unsafe {
             let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             operation.SetOperationFlags(

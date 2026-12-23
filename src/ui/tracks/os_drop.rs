@@ -267,6 +267,7 @@ impl SlimphonicApp {
             || dialogs.open_question.is_some()
             || dialogs.open_failure.is_some()
             || dialogs.pending_delete.is_some()
+            || dialogs.delete_for_good.is_some()
             || dialogs.pending_feedback_confirm.is_some()
             || dialogs.versions.is_some()
             || dialogs.save_version.is_some()

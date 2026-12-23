@@ -1691,11 +1691,14 @@ impl SlimphonicApp {
         let to = match moved {
             Ok(to) => to,
             Err(why) => {
-                self.status.error(format!(
-                    "Can't rename {} to {}: {why}. Undo history cleared.",
-                    from.display(),
-                    to.display()
-                ));
+                let failed = if trash::is_in_wastebasket(to) {
+                    let name = from.file_name().unwrap_or_default().to_string_lossy();
+                    format!("Can't delete {name} again")
+                } else {
+                    format!("Can't rename {} to {}", from.display(), to.display())
+                };
+                self.status
+                    .error(format!("{failed}: {why}. Undo history cleared."));
                 return Err(true);
             }
         };

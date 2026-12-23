@@ -84,6 +84,7 @@ Proven on Bram's machine:
 
 Open: a removable, FAT, exFAT or network drive and a bin that is switched off (the refusal there
 is inferred), and whether recycling a file evicts older ones, earlier undo targets included.
+OneDrive folders may refuse the hard link, so a delete there would only offer permanent deletion: untested.
 
 ## Third-party plugins in tests (Bram, 2026-11-07)
 
