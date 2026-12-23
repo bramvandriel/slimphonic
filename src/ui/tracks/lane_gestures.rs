@@ -1272,11 +1272,11 @@ fn fade_drag_continue(
             );
             let len = map.secs_between(drag.clip_start_beat, drag.clip_end_beat) as f32;
             set_manual_secs(fade, secs);
-            // A manual fade it runs into is pushed shorter, otherwise it keeps its stored
-            // value. An automatic one gives way by itself (`clip_mix::clamp_pair`).
+            // A manual fade whose stored length no longer fits beside it is pushed shorter,
+            // never past its length at the press. An automatic one gives way by itself.
             other.manual_secs = drag.other_stored;
-            if drag.other_stored.is_some() && secs + drag.other_secs > len {
-                set_manual_secs(other, len - secs);
+            if drag.other_stored.is_some_and(|stored| secs + stored > len) {
+                set_manual_secs(other, drag.other_secs.min(len - secs));
             }
             row.actions.fade_status = Some(drag_status(
                 drag.side,

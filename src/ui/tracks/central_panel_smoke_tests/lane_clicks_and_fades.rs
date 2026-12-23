@@ -454,12 +454,13 @@ fn a_fade_triangle_drag_pushes_the_other_fade_shorter_as_one_undo_step() {
             let c = &app.tracks[2].sample_instances[0];
             [c.fade_in, c.fade_out].map(|f| f.manual_secs.expect("manual") / len)
         };
-        // Stored fade-in 40 %; the fade-out's stored value moves only when the drag reaches
-        // it. At 80 % the two are shown scaled to fit, the fade-in at a third.
+        // Stored fade-in 40 %; the fade-out's stored value moves only when it no longer fits.
+        // At 80 % the two are shown scaled to fit, the fade-in at a third.
         for (out, shown_in, to, want_out) in [
             (0.4, 0.4, 0.8, 0.2),
             (0.4, 0.4, 0.5, 0.4),
             (0.8, 1.0 / 3.0, 0.1, 0.8),
+            (0.8, 1.0 / 3.0, 0.25, 2.0 / 3.0),
         ] {
             let clip = &mut app.tracks[2].sample_instances[0];
             clip.fade_in.manual_secs = Some(0.4 * len);
