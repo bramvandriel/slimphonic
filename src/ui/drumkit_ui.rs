@@ -298,6 +298,7 @@ fn default_drumkit_browse_dir() -> PathBuf {
 }
 
 /// The user's home folder, else the working directory.
+// LINUX-CHECK: start the app with HOME unset (`env -u HOME`) and no kit exported before: the Drum Kit's "Export kit…" must open in the user's home folder, not the working directory.
 fn home_or_here() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }

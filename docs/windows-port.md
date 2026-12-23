@@ -234,6 +234,13 @@ first day:
 The non-Linux arms of `audio_backend`, `embedded_gui` and `fd_waker` carry no marker: they are the
 features themselves (WASAPI, HWND, an event waker).
 
+## `// LINUX-CHECK:` markers
+
+The Windows work changed code Linux runs too, and nobody has run it there yet. A
+`// LINUX-CHECK: <what to do, and what must be true>` line sits above each such change whose
+behaviour only a run on Linux can prove; what merely has to compile gets none, the Linux build
+finds that. `grep -rn "LINUX-CHECK" src` lists them. Delete a marker once its check passed on Linux.
+
 ## First day on Windows
 
 1. Install the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`) and the Visual

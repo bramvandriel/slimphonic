@@ -42,6 +42,7 @@ pub(crate) fn bin_name() -> &'static str {
 /// when `path` is on another volume, into that volume's `.Trash-<uid>`; the file's new place.
 /// Never copies and never deletes: on any failure the file stays where it is.
 #[cfg(target_os = "linux")]
+// LINUX-CHECK: delete an unused sample in the Browser: it must be in the desktop's wastebasket, undo must bring it back, redo must delete it again.
 pub(crate) fn put(path: &Path, home: &Path) -> Result<PathBuf, TrashError> {
     let not_a_file = || TrashError::Failed("not a file".to_string());
     let name = path.file_name().ok_or_else(not_a_file)?;

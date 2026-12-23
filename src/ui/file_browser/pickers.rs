@@ -25,6 +25,7 @@ pub(crate) fn default_sample_browse_dir() -> PathBuf {
 
 /// Where "up" leads from `dir`: its parent or, from the root of one of several `drives`, the
 /// drive list, which every picker holds as an empty current folder (`is_drive_list`).
+// LINUX-CHECK: in File > Open and the Drum Kit's "Browse for more kits", go up to `/` and press up again: it must stay on the folders of `/`, with no "This drive is empty" line.
 pub(super) fn up_from(dir: &Path, drives: &[PathBuf]) -> Option<PathBuf> {
     let at_drive = !dir.as_os_str().is_empty() && !drives.is_empty();
     dir.parent()
