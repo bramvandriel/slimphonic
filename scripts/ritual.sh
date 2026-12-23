@@ -568,7 +568,7 @@ self_test() {
     expect full crates/biquad crates/biquad/src/lib.rs
     expect full crates/clap_abi crates/clap_abi/src/lib.rs
     # crates/chorus is compiled by no app tree: its own run plus every plugin that compiles it.
-    expect plugin "crates/chorus plugins/slimphonic_chorus plugins/slimphonic_piano" \
+    expect plugin "crates/chorus plugins/slimphonic_chorus plugins/slimphonic_piano plugins/slimphonic_winds" \
         crates/chorus/src/sweep.rs
     # Nearly every plugin compiles clap_plugin_support: all of them run, and nothing else does.
     compiling="$(plugins_compiling crates/clap_plugin_support | tr '\n' ' ')"
