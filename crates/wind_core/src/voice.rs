@@ -173,6 +173,12 @@ impl Law {
     }
 }
 
+/// The gain of an equal-power fade at `x`: the square root, its last sixteenth a straight line,
+/// since the root's step where a fade starts or ends ticks.
+pub(crate) fn equal_power(x: f32) -> f32 {
+    x.sqrt().min(4.0 * x)
+}
+
 fn read_at<S: PlaybackSource>(src: &S, pos: f64) -> f32 {
     let floor = pos.floor();
     cubic_interpolate_at(src, floor as i64, (pos - floor) as f32, None)
@@ -543,7 +549,12 @@ impl Voice {
                 self.own.expressions.next_gains()
             };
             let level = self.fade * self.rise;
-            let level = if self.power { level.sqrt() } else { level } * self.decay;
+            let level = if self.power {
+                equal_power(level)
+            } else {
+                level
+            };
+            let level = level * self.decay;
             left[i] += l * gl * level;
             right[i] += r * gr * level;
             let ratio = self.from.ratio + (self.to.ratio - self.from.ratio) * f64::from(k);

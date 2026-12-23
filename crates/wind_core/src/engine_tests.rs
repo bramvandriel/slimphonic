@@ -5,7 +5,7 @@
 
 use crate::life::{Drift, Vibrato};
 use crate::transition::Transition;
-use crate::voice::Law;
+use crate::voice::{equal_power, Law};
 use crate::{Engine, Family, Play, DRIFT_CENTS, DRIFT_DB};
 use alloc_counter::{thread_alloc_count, thread_free_count};
 use note_expression::Kind;
@@ -1173,6 +1173,17 @@ fn a_slur_that_jumps_ends_the_glide_still_running_and_strikes_once() {
             lowest > steady - 10.0,
             "{family:?}: {lowest} of {steady} dB"
         );
+    }
+}
+
+#[test]
+fn the_equal_power_fade_ends_without_a_step_and_keeps_the_power() {
+    // The first frame of a 40 ms fade at 44.1 kHz; the square root would be at 42 frames' worth.
+    let step = 1.0 / 1_764.0;
+    assert!(equal_power(step) < 5.0 * step, "{}", equal_power(step));
+    for x in [0.0, 0.1, 0.25, 0.5] {
+        let power = equal_power(x).powi(2) + equal_power(1.0 - x).powi(2);
+        assert!((power - 1.0).abs() < 1e-6, "{x}: {power}");
     }
 }
 
