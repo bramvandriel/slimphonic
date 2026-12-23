@@ -97,6 +97,61 @@ fn a_clean_up_with_nothing_unused_is_no_undo_step() {
 }
 
 #[test]
+fn redo_leaves_a_file_a_version_saved_since_the_undo_names() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("redo_version");
+        r.app.cleanup_unused_samples().unwrap();
+        r.app.undo();
+        plant_version(&r, r#"{"clips": ["samples/stray.wav"]}"#, None);
+        r.app.redo();
+        assert!(stray(&r).exists() && !parked(&r).exists());
+    });
+}
+
+/// A track whose plugin is missing, with the state file or the bytes it kept.
+fn add_missing(r: &mut Rig, file: Option<&str>, bytes: Option<&[u8]>, sample: Option<PathBuf>) {
+    let kept_state = crate::app_undo::RemovedEffect {
+        state: bytes.map(|b| crate::plugin_source::SavedPluginState::Clap(b.to_vec())),
+        state_path: file.map(str::to_string),
+        ..Default::default()
+    };
+    let plugin = std::sync::Arc::new(crate::missing_plugin::MissingPlugin::failed(
+        &crate::plugin_source::PluginSource::clap(Path::new("/no/kit.clap"), "kit"),
+        "Kit",
+        kept_state,
+        String::new(),
+    ));
+    let track = r.app.add_track(InstrumentKind::Sampler);
+    r.app.tracks[track].slot = InstrumentSlot::Missing {
+        plugin,
+        sample_path: sample,
+    };
+}
+
+#[test]
+fn a_missing_plugins_state_file_that_cannot_be_read_skips_the_clean_up() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("unread_state");
+        add_missing(&mut r, Some("gone"), None, None);
+        r.app.undo.undo_stack.clear();
+        assert!(r.app.cleanup_unused_samples().is_err());
+        assert!(stray(&r).exists() && r.app.undo.undo_stack.is_empty());
+    });
+}
+
+#[test]
+fn delete_keeps_a_file_a_missing_plugin_names() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_missing");
+        forget_versions(&r);
+        let name = r.kept.file_name().unwrap().to_owned();
+        add_missing(&mut r, None, Some(name.as_encoded_bytes()), None);
+        r.app.delete_sample_clip(r.app.sample_library[0].id);
+        assert!(r.app.sample_library.is_empty() && r.kept.exists());
+    });
+}
+
+#[test]
 fn closing_the_project_deletes_the_cleaned_folder() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("close");
@@ -420,7 +475,8 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
             ("outside", r.wav.clone(), true, false),
             ("cut", samples.join("cut.wav"), false, false),
             ("loaded", samples.join("loaded.wav"), false, false), // by a missing instrument
-            ("named", samples.join("named.wav"), false, false),   // by its kept state
+            ("named", samples.join("named.wav"), false, false),   // by its kept state file
+            ("memory", samples.join("memory.wav"), false, false), // by its state in memory
         ];
         for (name, file, _, _) in &rows {
             if !file.exists() {
@@ -450,21 +506,8 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
             top_track_id: None,
         }];
         std::fs::write(r.dir.join("kit"), "samples/named.wav samples/stray.wav").unwrap();
-        let kept_state = crate::app_undo::RemovedEffect {
-            state_path: Some("kit".into()),
-            ..Default::default()
-        };
-        let plugin = std::sync::Arc::new(crate::missing_plugin::MissingPlugin::failed(
-            &crate::plugin_source::PluginSource::clap(Path::new("/no/kit.clap"), "kit"),
-            "Kit",
-            kept_state,
-            String::new(),
-        ));
-        let missing = r.app.add_track(InstrumentKind::Sampler);
-        r.app.tracks[missing].slot = InstrumentSlot::Missing {
-            plugin,
-            sample_path: Some(rows[8].1.clone()), // "loaded"
-        };
+        add_missing(&mut r, Some("kit"), None, Some(rows[8].1.clone())); // "loaded"
+        add_missing(&mut r, None, Some(b"samples/memory.wav"), None);
         r.app.undo.undo_stack.clear();
         let check = |r: &Rig, cleaned: bool| {
             for (name, file, entry, parks) in &rows {

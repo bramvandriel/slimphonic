@@ -5,6 +5,7 @@ use crate::app_state::{new_id, AutosaveState, SaveTier, Severity, StateOwner};
 use crate::app_undo::InstallProblem;
 use crate::app_versions::names_file;
 use crate::lane_owner::LaneOwner;
+use crate::load_safety::project_file_path;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
 use crate::platform::fs::Durability;
@@ -13,7 +14,7 @@ use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{Machine, Master, PieceName, Song, TrackPieces};
 use crate::time_signature::TimeSignature;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -2579,25 +2580,42 @@ impl SlimphonicApp {
         Ok(())
     }
 
-    /// Every file a plugin's state names (a Drum Kit pad's sample), by listing each state once,
-    /// and the saved state files of the plugins that cannot list, to search for names.
-    fn files_plugin_states_name(&self, dir: &Path) -> (BTreeSet<PathBuf>, String) {
+    /// Every file a plugin's state names (a Drum Kit pad's sample), and the text of the states
+    /// that cannot list (a missing plugin's, or the saved file of one that answers none), to
+    /// search for names. `Err` (the Status line) when such a file cannot be read.
+    fn files_plugin_states_name(&self, dir: &Path) -> Result<(BTreeSet<PathBuf>, String), String> {
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let files = ProjectFiles::listing(dir, self.plugin_file_copies.clone());
-        let mut unlisted = String::new();
+        let mut unlisted = Vec::new();
         files.run(|| {
             for (_, _, held) in self.plugins_by_owner() {
-                if held.state(heartbeat).is_none() || matches!(held, piece_build::Held::Missing(..))
-                {
-                    let paths = &self.save.autosave.state_paths;
-                    let path = piece_build::state_path(paths, held.owner(), held.source())
-                        .or_else(|| held.saved_state_path());
-                    let bytes = path.and_then(|p| std::fs::read(dir.join(p)).ok());
-                    unlisted += &String::from_utf8_lossy(&bytes.unwrap_or_default());
+                match held.state(heartbeat) {
+                    Some(state) if matches!(held, piece_build::Held::Missing(..)) => match state {
+                        SavedPluginState::Clap(bytes) => unlisted.extend(bytes),
+                        SavedPluginState::Vst3(state) => {
+                            unlisted.extend(state.component);
+                            unlisted.extend(state.controller.into_iter().flatten());
+                        }
+                    },
+                    Some(_) => {}
+                    None => {
+                        let paths = &self.save.autosave.state_paths;
+                        let path = piece_build::state_path(paths, held.owner(), held.source())
+                            .or_else(|| held.saved_state_path());
+                        let Some(path) = path else { continue };
+                        let warn = &mut LoadWarnings::default();
+                        let file = project_file_path(dir, &path, false, "a plugin", warn);
+                        let bytes = file.and_then(|file| std::fs::read(file).ok());
+                        unlisted.extend(bytes.ok_or_else(|| {
+                            format!("Clean Up skipped: {path} could not be read")
+                        })?);
+                    }
                 }
             }
-        });
-        (files.named_files(), unlisted)
+            Ok::<_, String>(())
+        })?;
+        let unlisted = String::from_utf8_lossy(&unlisted).into_owned();
+        Ok((files.named_files(), unlisted))
     }
 
     /// The files the session holds in memory, canonicalized: each instrument's sample and the
@@ -2608,15 +2626,22 @@ impl SlimphonicApp {
             .collect()
     }
 
-    /// Every file the project in `dir` uses, canonicalized: what its plugin states name, each
-    /// instrument's sample and the sample library's clips.
-    pub(crate) fn files_in_use(&self, dir: &Path) -> std::collections::HashSet<PathBuf> {
-        let mut keep = self.in_memory_sample_files();
-        keep.extend(
-            (self.files_plugin_states_name(dir).0.into_iter())
-                .filter_map(|file| crate::platform::fs::canonicalize(&file).ok()),
+    /// Which of `files` (canonical) the project in `dir` uses: what its plugin states name, each
+    /// instrument's sample and the sample library's clips. All of them when that cannot be told.
+    pub(crate) fn files_in_use(&self, dir: &Path, files: &[PathBuf]) -> HashSet<PathBuf> {
+        let Ok((named, unlisted)) = self.files_plugin_states_name(dir) else {
+            return files.iter().cloned().collect();
+        };
+        let mut used = self.in_memory_sample_files();
+        used.extend(
+            named
+                .iter()
+                .filter_map(|f| crate::platform::fs::canonicalize(f).ok()),
         );
-        keep
+        (files.iter())
+            .filter(|f| used.contains(*f) || names_file(&unlisted, f))
+            .cloned()
+            .collect()
     }
 
     /// The files of `unused` no kept version names. `Err` (with the Status line) when a version
@@ -2637,12 +2662,11 @@ impl SlimphonicApp {
             .parent()
             .and_then(|p| crate::platform::fs::canonicalize(p).ok())
             == crate::platform::fs::canonicalize(project::samples_dir(dir)).ok();
+        // The session's own users first: it asks no plugin.
         if !in_samples || self.in_memory_sample_files().contains(&canonical) {
             return false;
         }
-        let named_by_a_state = (self.files_plugin_states_name(dir).0.into_iter())
-            .any(|file| crate::platform::fs::canonicalize(&file).ok().as_ref() == Some(&canonical));
-        !named_by_a_state
+        self.files_in_use(dir, &[canonical]).is_empty()
             && self
                 .without_versions(dir, vec![path.to_path_buf()])
                 .is_ok_and(|left| !left.is_empty())
@@ -2664,7 +2688,7 @@ impl SlimphonicApp {
             &project::pieces::machine_folder_or_temp(self.save.home.dir(), self.save.project_id)
                 .join("takes"),
         );
-        let (named, unlisted) = self.files_plugin_states_name(&dir);
+        let (named, unlisted) = self.files_plugin_states_name(&dir)?;
         let mut keep: std::collections::HashSet<PathBuf> = (self.instrument_sample_paths())
             .chain(named)
             .map(|p| real(&p))
@@ -2722,10 +2746,18 @@ impl SlimphonicApp {
             }
         }
         // A version saved since the undo may name a file now, which then stays put.
-        let originals = target.iter().map(|item| item.original.clone()).collect();
-        let unnamed = (self.without_versions(self.save.home.dir(), originals)).unwrap_or_default();
-        for item in target {
-            if current.contains(&item) || !unnamed.contains(&item.original) {
+        let fresh: Vec<_> = (target.into_iter())
+            .filter(|item| !current.contains(item))
+            .collect();
+        // The folder they were parked from: a Save As leaves it behind.
+        let parked_from = fresh
+            .first()
+            .and_then(|item| item.original.parent()?.parent());
+        let originals = fresh.iter().map(|item| item.original.clone()).collect();
+        let unnamed = parked_from.and_then(|dir| self.without_versions(dir, originals).ok());
+        let unnamed = unnamed.unwrap_or_default();
+        for item in fresh {
+            if !unnamed.contains(&item.original) {
                 continue;
             }
             if project::move_without_overwriting(&item.original, &item.parked).is_ok() {
@@ -2937,7 +2969,7 @@ impl SlimphonicApp {
                 return Err(used);
             }
         } else if crate::platform::fs::canonicalize(path)
-            .is_ok_and(|file| self.files_in_use(&dir).contains(&file))
+            .is_ok_and(|file| !self.files_in_use(&dir, &[file]).is_empty())
         {
             return Err(used);
         }

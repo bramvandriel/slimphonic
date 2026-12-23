@@ -287,7 +287,7 @@
     "sample_library": "{path}: {rename} or right-click to rename this library.",
     "sample_library_rescan": "Read this library's folders again",
     "preview_gain": "Preview gain",
-    "clean_up": "Remove unused samples from this list, and their files from the song's folder (undo with Ctrl+Z)",
+    "clean_up": "Remove unused samples from this list and their files from the song's folder (Ctrl+Z undoes). Files saved versions use stay.",
     "sample_row": "Click to preview, drag onto a track to place. Right-click for colour, rename, delete."
   },
   "plugin_manager": {

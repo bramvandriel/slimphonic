@@ -172,7 +172,7 @@ impl SlimphonicApp {
             return;
         }
         let dir = self.save.home.dir();
-        let open = self.files_in_use(dir);
+        let open = self.files_in_use(dir, &old);
         let unused: Vec<PathBuf> = old.iter().filter(|f| !open.contains(*f)).cloned().collect();
         let unused = match crate::app_versions::without_files_versions_name(dir, unused, |_| true) {
             Ok(unused) => unused,
