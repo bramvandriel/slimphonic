@@ -178,8 +178,6 @@ pub(crate) struct FakeState {
     /// that only floats (its own window, never embedded). Logged as
     /// "create floating", "scale", "title <t>", "show", "hide", "destroy".
     pub gui_calls: std::sync::Mutex<Vec<String>>,
-    /// The system whose window API the GUI speaks, refusing every other; `None` is this one.
-    pub gui_os: std::sync::Mutex<Option<Os>>,
     /// Every `clap.gui` `set_scale` factor, in order.
     pub gui_scales: std::sync::Mutex<Vec<f64>>,
     /// `set_scale` answers false (a plugin that ignores the host's scale).
@@ -919,25 +917,16 @@ fn log_size(plugin: *const ClapPlugin, call: impl Into<String>) {
 fn embeddable(plugin: *const ClapPlugin) -> bool {
     state(plugin).gui_embeddable.load(Ordering::Relaxed)
 }
-/// Whether `api` is the window API the fake's GUI speaks (`gui_os`).
-unsafe fn speaks(plugin: *const ClapPlugin, api: *const c_char) -> bool {
-    let name = match state(plugin)
-        .gui_os
-        .lock_ignore_poison()
-        .unwrap_or(Os::CURRENT)
-    {
-        Os::Linux => c"x11",
-        Os::Windows => c"win32",
-        Os::MacOs => c"cocoa",
-    };
-    CStr::from_ptr(api) == name
+/// Whether `api` is this system's window API, the only one the fake's GUI speaks.
+unsafe fn speaks(api: *const c_char) -> bool {
+    CStr::from_ptr(api) == CStr::from_ptr(gui::window_api(Os::CURRENT))
 }
 unsafe extern "C" fn gui_is_api_supported(
     plugin: *const ClapPlugin,
     api: *const c_char,
     floating: bool,
 ) -> bool {
-    speaks(plugin, api) && (floating || embeddable(plugin))
+    speaks(api) && (floating || embeddable(plugin))
 }
 unsafe extern "C" fn gui_preferred_api(
     _: *const ClapPlugin,
@@ -951,7 +940,7 @@ unsafe extern "C" fn gui_create(
     api: *const c_char,
     floating: bool,
 ) -> bool {
-    if !speaks(plugin, api) {
+    if !speaks(api) {
         return false;
     }
     log_gui(
@@ -1014,7 +1003,7 @@ unsafe extern "C" fn gui_window(_: *const ClapPlugin, _: *const ClapWindow) -> b
     false
 }
 unsafe extern "C" fn gui_set_parent(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool {
-    if !embeddable(plugin) || !speaks(plugin, (*window).api) {
+    if !embeddable(plugin) || !speaks((*window).api) {
         return false;
     }
     log_gui(plugin, "set_parent");

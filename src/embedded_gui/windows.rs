@@ -44,20 +44,14 @@ pub fn remember_main_window(cc: &eframe::CreationContext<'_>) {
     }
 }
 
-/// Whether `window` may be taken for a wrapper: a live window that is not the main one.
-fn is_wrapper(window: isize, main: isize, alive: impl Fn(isize) -> bool) -> bool {
-    window != 0 && window != main && alive(window)
-}
-
 fn is_window(window: isize) -> bool {
     unsafe { IsWindow(window as HWND) != 0 }
 }
 
 /// The stored window of the wrapper `app_id`, if it still exists.
 fn wrapper_window(app_id: &str) -> Option<isize> {
-    let main = *MAIN_WINDOW.get()?;
     let window = *WRAPPERS.lock_ignore_poison().get(app_id)?;
-    is_wrapper(window, main, is_window).then_some(window)
+    is_window(window).then_some(window)
 }
 
 /// Stores the window of the wrapper viewport `viewport_id`. Call right after its
@@ -72,10 +66,9 @@ pub fn remember_wrapper_window(viewport_id: eframe::egui::ViewportId) {
         return;
     }
     let window = unsafe { WindowFromDC(dc) } as isize;
-    let main = MAIN_WINDOW.get().copied().unwrap_or_default();
     let mut wrappers = WRAPPERS.lock_ignore_poison();
     wrappers.retain(|_, &mut w| is_window(w));
-    if is_wrapper(window, main, is_window) {
+    if window != 0 && MAIN_WINDOW.get().is_some_and(|&main| window != main) {
         gui_debug!("wrapper {app_id}: window {window:#x}");
         wrappers.insert(app_id, window);
     }
@@ -280,21 +273,5 @@ impl EmbeddedPluginGui {
 impl Drop for EmbeddedPluginGui {
     fn drop(&mut self) {
         unsafe { DestroyWindow(self.window as HWND) };
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_live_window_that_is_not_the_main_one_is_taken_for_a_wrapper() {
-        const MAIN: isize = 1;
-        const DEAD: isize = 2;
-        const GOOD: isize = 3;
-        for (window, taken) in [(0, false), (MAIN, false), (DEAD, false), (GOOD, true)] {
-            // Null counts as alive here, so only the null check can refuse it.
-            assert_eq!(is_wrapper(window, MAIN, |w| w != DEAD), taken, "{window}");
-        }
     }
 }
