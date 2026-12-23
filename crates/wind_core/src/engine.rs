@@ -458,9 +458,10 @@ impl Engine {
         let old = &mut self.voices[i];
         old.set_transition(transition);
         // Where `to` must start so both sound the same pitch, and how the line then moves. Passing
-        // partials step the pitch themselves, so no glide runs under them.
+        // partials step the pitch themselves, so no glide runs under them; the trombone never
+        // glides between positions.
         let gap = f64::from(from) + old.slide() - f64::from(to);
-        let cells = if transition.steps() {
+        let cells = if transition.steps() || transition.no_glide {
             0
         } else {
             self.law.glide_cells

@@ -14,7 +14,7 @@ use std::time::Instant;
 
 const BLOCK: usize = 256;
 const RATE: f64 = 48_000.0;
-/// Blocks between two restrikes: shorter than the 80 ms fall, so faded notes are still sounding.
+/// Blocks between two restrikes: shorter than the release, so let go notes are still falling.
 const CYCLE: usize = 12;
 
 fn sets_dir() -> PathBuf {
@@ -55,6 +55,9 @@ fn row(name: &str, set: &Arc<SoundSet>, family: Family, play: Play) {
         match play {
             Play::Restruck if block % CYCLE == 0 => {
                 (0..16).for_each(|k| e.note_on(lowest + 2 * k, 100.0, 0))
+            }
+            Play::Restruck if block % CYCLE == CYCLE / 2 => {
+                (0..16).for_each(|k| e.note_off(lowest + 2 * k, 0))
             }
             Play::Held if block == 0 => (0..16).for_each(|k| e.note_on(lowest + 2 * k, 100.0, 0)),
             Play::Slurs if block % CYCLE == 0 => {

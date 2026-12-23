@@ -60,6 +60,37 @@ fn the_partials_that_pass_are_those_between_the_nearest_the_target_kept() {
 }
 
 #[test]
+fn the_trombones_positions_follow_the_harmonic_series_of_b_flat() {
+    // The keys nearest the 2nd to 7th partials of B-flat 1; a position lowers by a semitone
+    // each, and a note is played on the nearest partial above it, the shortest slide.
+    let partials: Vec<u8> = (2..=7)
+        .map(|n| (34.0 + 12.0 * f64::from(n).log2()).round() as u8)
+        .collect();
+    let brass = Family::Trombone.brass().unwrap();
+    assert_eq!(brass.open, &partials[..]);
+    assert_eq!((brass.first, brass.fingering.len()), (41, 27));
+    for (note, &valves) in (brass.first..).zip(brass.fingering) {
+        let slide = (0..7).find(|p| partials.contains(&(note + p)));
+        assert_eq!(Some(lowering(valves)), slide, "note {note}");
+    }
+}
+
+#[test]
+fn the_trombone_flips_in_one_position_and_dips_without_a_glide_in_another() {
+    let t = make(Family::Trombone, 46, 53, 0, 60.0);
+    assert!(t.scoop < 0.0 && !t.no_glide && t.count == 0);
+    for glide in [0.0, 60.0] {
+        let t = make(Family::Trombone, 46, 48, 0, glide);
+        let ms = t.len as f64 / RATE * 1000.0;
+        assert!((ms - 30.0).abs() < 0.05, "{ms} ms");
+        assert!((2.5..=3.5).contains(&t.dip_db), "{}", t.dip_db);
+        assert!(t.no_glide && t.scoop == 0.0 && t.count == 0 && t.lift == 0.0);
+    }
+    // A key outside the table: the plain slur.
+    assert_eq!(make(Family::Trombone, 40, 48, 0, 60.0).len, 0);
+}
+
+#[test]
 fn every_fingering_puts_its_note_on_an_open_partial() {
     for family in [Family::Trumpet, Family::Horn, Family::Tuba] {
         let brass = family.brass().unwrap();

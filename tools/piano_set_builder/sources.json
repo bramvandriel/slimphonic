@@ -315,5 +315,26 @@
       "loud_override": [[62, 0]],
       "loop_secs": 0.8
     }
+  },
+  {
+    "id": "trombone",
+    "kind": "sustained",
+    "set_kind": "wind",
+    "dir": "OldTrombone/Sustain",
+    "name": "Trombone, sustained",
+    "version": "VSCO-2-CE",
+    "author": "Versilian Studios (Sam Gossner, Simon Dalzell)",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VSCO-2-CE",
+    "original_url": "https://vis.versilstudios.com/vsco-community.html",
+    "sustained": {
+      "pattern": "Trombone_Sustain_{note}_v{layer}_1.wav",
+      "octave_offset": 1,
+      "layers": [[1, 40], [4, 127]],
+      "onset": 0.1,
+      "roots": [41, 45, 48, 51, 55, 58, 62, 65, 67],
+      "loop_secs": 2.0
+    }
   }
 ]

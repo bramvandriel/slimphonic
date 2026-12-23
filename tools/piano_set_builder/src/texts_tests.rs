@@ -22,6 +22,7 @@ fn every_shipped_set_gets_a_readme_and_a_licence() {
         "oboe",
         "horn",
         "tuba",
+        "trombone",
     ] {
         let (dir, n) = written(set);
         assert!(n >= 2, "{set}");

@@ -1386,6 +1386,7 @@ mod piano_hosting_tests {
             (5.0, "Oboe", 60),
             (6.0, "Horn", 60),
             (7.0, "Tuba", 58),
+            (8.0, "Trombone", 60),
         ] {
             let peak = winds_peak(value, key);
             assert!(
@@ -1443,6 +1444,7 @@ mod piano_hosting_tests {
             (5.0, 58..=89, "the oboe"),
             (6.0, 33..=77, "the horn"),
             (7.0, 34..=62, "the tuba"),
+            (8.0, 41..=67, "the trombone"),
         ] {
             instrument.value.set(value);
             // The plugin applies the new value in its next block.

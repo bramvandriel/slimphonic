@@ -841,7 +841,7 @@ fn mono_attacks_every_move_as_a_fresh_note_after_the_steal_fade() {
     // (name, events, the same line without the old note): a key over a held one, two keys on one
     // frame in either order, and the return to a held key, which is struck again (its second
     // strike), so the line it matches struck it once before. After the fade nothing of the old
-    // note is left, which the 80 ms fall would not give.
+    // note is left, which the release would not give.
     let cases = [
         ("over a held key", with_held(&fresh_55), fresh_55.to_vec()),
         (
@@ -1135,6 +1135,17 @@ fn a_family_transition_still_shows_over_the_default_glide() {
         let extra = trough(&line(Family::Plain)) - trough(&line(family));
         assert!(extra > 0.0, "{family:?}: {extra} dB");
     }
+}
+
+#[test]
+fn a_trombones_change_of_position_never_glides() {
+    let run = |glide| {
+        let mut e = colour_engine(Family::Trombone);
+        e.set_glide_secs(glide);
+        let events = [(0, Ev::On(62, 100.0)), (12_000, Ev::On(64, 100.0))];
+        play(&mut e, &events, 24_000, &[256])[0].clone()
+    };
+    assert!(run(0.06) == run(0.0));
 }
 
 #[test]

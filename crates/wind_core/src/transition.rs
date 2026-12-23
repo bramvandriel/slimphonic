@@ -2,7 +2,9 @@
 //! per instrument family, laid over the plain slur as a level dip, a brightness lift and a pitch
 //! offset that follow the frames since the slur. Saxophone: a key change. Trumpet, horn, tuba: a
 //! lip flip between neighbouring partials of one valve combination, the partials in between
-//! passing when there are some (a pitch staircase), a valve break between two combinations. Every
+//! passing when there are some (a pitch staircase), a valve break between two combinations. The
+//! trombone's slide positions stand in for combinations: the same position slurs as the brass
+//! do, another dips softly, with no scoop and no glide. Every
 //! amount is a pure function of the two keys, the target's strike count and the frames since
 //! the slur, read on the engine's grid: the same bits however the block is cut. Breath is never
 //! touched; only the sound dips.
@@ -21,6 +23,8 @@ pub enum Family {
     Trumpet,
     Horn,
     Tuba,
+    /// Slide positions, not valves.
+    Trombone,
 }
 
 /// Per family: false plays the plain slur, so a family whose transition does not convince is
@@ -46,6 +50,9 @@ const SHORT_MS: f64 = 10.0;
 const PASS_DB: f64 = 6.0;
 const FLIP_DB: f64 = 3.0;
 const BREAK_DB: f64 = 4.0;
+/// The trombone's soft dip between two positions: its length and depth.
+const SLIDE_MS: f64 = 30.0;
+const SLIDE_DB: f64 = 3.0;
 /// The flip's scoop and the break's blip, semitones at their start.
 const SCOOP: f64 = 0.4;
 const BLIP: f64 = 0.25;
@@ -54,7 +61,7 @@ const BLIP: f64 = 0.25;
 const KEY_DIP_DB: (f64, f64, f64) = (0.8, 0.4, 4.0);
 const KEY_LIFT: (f64, f64) = (0.04, 0.25);
 
-/// One valved instrument's data: its open series in sounding MIDI notes (a flat seventh partial
+/// One brass instrument's data: its open series in sounding MIDI notes (a flat seventh partial
 /// left out, so its neighbours count as neighbours and make a flip), and the primary valve
 /// combination of each sounding note from `first` up (bit 0 the first valve, bit 1 the second,
 /// bit 2 the third), the nearest open partial above it reached with the fewest valves.
@@ -97,12 +104,23 @@ const TUBA: Brass = Brass {
     ],
 };
 
+/// The tenor trombone: the open series of B-flat (2nd to 7th partial) and, as valve
+/// combinations, the slide positions 1 to 7 (each a semitone lower), from E2 + 1 = F2 to G4.
+const TROMBONE: Brass = Brass {
+    open: &[46, 53, 58, 62, 65, 68],
+    first: 41,
+    fingering: &[
+        5, 6, 3, 1, 2, 0, 7, 5, 6, 3, 1, 2, 0, 6, 3, 1, 2, 0, 3, 1, 2, 0, 1, 2, 0, 1, 2,
+    ],
+};
+
 impl Family {
     fn brass(self) -> Option<&'static Brass> {
         match self {
             Family::Trumpet => Some(&TRUMPET),
             Family::Horn => Some(&HORN),
             Family::Tuba => Some(&TUBA),
+            Family::Trombone => Some(&TROMBONE),
             Family::Plain | Family::Saxophone => None,
         }
     }
@@ -136,6 +154,8 @@ pub(crate) struct Transition {
     passing: [f64; MAX_PASS],
     count: usize,
     hop: u64,
+    /// The pitch moves at once, whatever the Glide.
+    pub(crate) no_glide: bool,
 }
 
 impl Transition {
@@ -147,7 +167,7 @@ impl Transition {
         let on = match family {
             Family::Plain => false,
             Family::Saxophone => SAXOPHONE_ON,
-            Family::Trumpet | Family::Horn | Family::Tuba => BRASS_ON,
+            Family::Trumpet | Family::Horn | Family::Tuba | Family::Trombone => BRASS_ON,
         };
         let mut rng = XorShift64Star::new(seed(&[TAG, from.into(), to.into(), strikes.into()]));
         let (spread, depth) = (
@@ -186,19 +206,29 @@ impl Transition {
         let (Some(a), Some(b)) = (brass.fingering(from), brass.fingering(to)) else {
             return Self::default();
         };
-        let break_ = Self {
-            len: fit(SHORT_MS, BREAK_MIN_MS),
-            dip_db: BREAK_DB * depth,
-            scoop: BLIP * toward,
-            ..this
+        // What a change of combination sounds like: a valve break, or the slide's soft dip.
+        let change = if family == Family::Trombone {
+            Self {
+                len: law.frames(SLIDE_MS),
+                dip_db: SLIDE_DB * depth,
+                no_glide: true,
+                ..this
+            }
+        } else {
+            Self {
+                len: fit(SHORT_MS, BREAK_MIN_MS),
+                dip_db: BREAK_DB * depth,
+                scoop: BLIP * toward,
+                ..this
+            }
         };
         let open = brass.open;
         let place = |note: u8, valves| open.iter().position(|&p| p == note + lowering(valves));
         let (Some(i), Some(j)) = (place(from, a), place(to, b)) else {
-            return break_;
+            return change;
         };
         if a != b {
-            return break_;
+            return change;
         }
         let flip = Self {
             len: fit(SHORT_MS, FLIP_MIN_MS),

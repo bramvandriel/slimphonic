@@ -27,12 +27,12 @@ pub(crate) const PLAYS: [wind_core::Play; 3] = [
 
 /// The instruments, in the order of the engines and of the sets' folders.
 pub(crate) const INSTRUMENT_NAMES: [&str; INSTRUMENT_COUNT] = [
-    "Trumpet", "Sax", "Clarinet", "Flute", "Bassoon", "Oboe", "Horn", "Tuba",
+    "Trumpet", "Sax", "Clarinet", "Flute", "Bassoon", "Oboe", "Horn", "Tuba", "Trombone",
 ];
-pub(crate) const INSTRUMENT_COUNT: usize = 8;
+pub(crate) const INSTRUMENT_COUNT: usize = 9;
 /// Whose slur transition each instrument plays (`wind_core::Family`): the clarinet's is the
 /// sax's key change (the bassoon's and the oboe's too), the flute's a clean, fast change, the
-/// valved brass each their own fingering table.
+/// brass each their own fingering or slide-position table.
 pub(crate) const FAMILIES: [wind_core::Family; INSTRUMENT_COUNT] = [
     wind_core::Family::Trumpet,
     wind_core::Family::Saxophone,
@@ -42,6 +42,7 @@ pub(crate) const FAMILIES: [wind_core::Family; INSTRUMENT_COUNT] = [
     wind_core::Family::Saxophone,
     wind_core::Family::Horn,
     wind_core::Family::Tuba,
+    wind_core::Family::Trombone,
 ];
 /// Per instrument its set's lowest and highest root (a test holds these to the committed sets):
 /// the keys `com.slimphonic.key-range` answers, known before the set has loaded.
@@ -54,6 +55,7 @@ pub(crate) const KEY_RANGES: [(u8, u8); INSTRUMENT_COUNT] = [
     (58, 89),
     (33, 77),
     (34, 62),
+    (41, 67),
 ];
 
 pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
