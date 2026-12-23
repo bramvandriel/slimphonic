@@ -38,8 +38,8 @@ use crate::ui::widgets::undo_redo_request;
 use crate::ui::widgets::{pick_drag_axis, DragAxis, PIXELS_PER_PAN_STEP};
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
-    draw_playhead, grid_snap_controls, key_zoom_factor, preserve_zoom_across_resize,
-    zoom_span_around_centre, TimelineView, OVERSCROLL_BARS,
+    draw_playhead, grid_snap_controls, key_zoom_factor, middle_drag, preserve_zoom_across_resize,
+    zoom_area, zoom_span_around_centre, TimelineView, OVERSCROLL_BARS,
 };
 
 /// The notes one placement of another clip plays (song beats, as
@@ -3676,8 +3676,10 @@ pub fn draw_panel(
         egui::pos2(ruler_grid_rect.left(), editor_ruler_rect.top()),
         egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()),
     );
-    // Over the performance pane (a layer above) the wheel and the middle button are the pane's.
-    let hovering_note_area = ui.rect_contains_pointer(note_area_rect);
+    // Over the performance pane (a layer above) the wheel and the middle button are the pane's:
+    // a middle-drag counts by where it was pressed.
+    let press = ui.input(|i| i.pointer.press_origin());
+    let pressed_on_roll = press.is_some_and(|p| ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
     if let Some(factor) =
         key_zoom_factor(ui.ctx()).filter(|_| !ui.ctx().egui_wants_keyboard_input())
     {
@@ -3685,7 +3687,7 @@ pub fn draw_panel(
         zoom_span_around_centre(total_beats_val, min, factor, &mut visible, scroll_beats);
         *visible_bars = visible / beats_per_bar_f;
     }
-    if hovering_note_area {
+    if ui.rect_contains_pointer(zoom_area(note_area_rect)) {
         apply_timeline_zoom(
             ui.ctx(),
             note_area_rect,
@@ -3695,6 +3697,8 @@ pub fn draw_panel(
             visible_bars,
             scroll_beats,
         );
+    }
+    if pressed_on_roll {
         apply_timeline_pan(
             ui.ctx(),
             note_area_rect,
@@ -3706,12 +3710,10 @@ pub fn draw_panel(
     }
     // `apply_timeline_pan` moves only the time axis; nudge the scroll
     // area's offset too so a middle-drag pans both axes.
-    if hovering_note_area
-        && ui
-            .ctx()
-            .input(|i| i.pointer.button_down(egui::PointerButton::Middle))
+    if let Some(delta_y) = middle_drag(ui.ctx(), note_area_rect)
+        .map(|d| d.y)
+        .filter(|_| pressed_on_roll)
     {
-        let delta_y = ui.ctx().input(|i| i.pointer.delta().y);
         if delta_y != 0.0 {
             // `ScrollArea::id_salt(salt)` stores `Id::new(salt)`, then
             // internally computes its persisted state's own id as

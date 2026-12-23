@@ -1037,6 +1037,31 @@ fn clicking_and_gliding_on_the_key_column_holds_the_key_under_the_pointer() {
             "nor move them"
         );
     }
+    // Beside the grid its Ctrl+wheel still zooms, and a middle-drag from the grid still pans.
+    let grid = |h: &Harness| super::performance_pane::GEOMETRY.get(&h.ctx, "note_grid");
+    let at = egui::pos2(grid(&h).left() - 5.0, 300.0);
+    let (bars, top) = (clip.visible_bars, grid(&h).top());
+    h.modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(at), alt_notch(true)],
+    );
+    assert!(clip.visible_bars < bars, "zoomed");
+    h.modifiers = egui::Modifiers::NONE;
+    clip.scroll_beats = 8.0;
+    let from = at + egui::vec2(100.0, 0.0);
+    let press = egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Middle,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(from), press]);
+    let to = at + egui::vec2(-20.0, 60.0);
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(to)]);
+    h.frame(&mut clip, Vec::new());
+    assert!(clip.scroll_beats > 8.0, "panned in time");
+    assert!(grid(&h).top() > top, "and in pitch");
 }
 
 #[test]

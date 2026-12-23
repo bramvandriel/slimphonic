@@ -104,6 +104,26 @@ pub(crate) fn span_to_x(rect: egui::Rect, value: f32, scroll: f32, visible: f32)
 /// pushes it out of view.
 const LEFT_HOLD: f32 = 24.0;
 
+/// Where the wheel zooms `area`. Beat 1's line sits on the left edge: one pixel beside it
+/// must zoom too.
+pub(crate) fn zoom_area(area: egui::Rect) -> egui::Rect {
+    area.with_min_x(area.left() - 8.0)
+}
+
+/// The pointer's move this frame while a middle-drag that started in `area` runs, so it goes
+/// on past the edge. egui keeps one `press_origin` for all buttons (accepted).
+pub(crate) fn middle_drag(ctx: &egui::Context, area: egui::Rect) -> Option<egui::Vec2> {
+    let delta = ctx.input(|i| {
+        let from = i.pointer.press_origin()?;
+        (area.contains(from) && i.pointer.button_down(egui::PointerButton::Middle))
+            .then(|| i.pointer.delta())
+    });
+    if delta.is_some() {
+        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    delta
+}
+
 /// Ctrl+scroll zoom in any unit, around the point under the pointer so
 /// it stays fixed on screen (the left edge instead within `LEFT_HOLD` of it).
 pub(crate) fn apply_span_zoom_gesture(
@@ -117,10 +137,8 @@ pub(crate) fn apply_span_zoom_gesture(
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    // Beat 1's line sits on the left edge: one pixel beside it must zoom too.
-    let hit = area.with_min_x(area.left() - 8.0);
     // MAC-CHECK: Cmd + wheel zooms the timeline around the pointer.
-    if !hit.contains(pos) || !ctx.input(|i| i.modifiers.command) {
+    if !zoom_area(area).contains(pos) || !ctx.input(|i| i.modifiers.command) {
         return;
     }
     let scroll_y = ctx.input(|i| crate::ui::widgets::raw_scroll_delta(i).y);
@@ -185,19 +203,9 @@ pub(crate) fn apply_span_pan_gesture(
     visible: f32,
     scroll: &mut f32,
 ) {
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+    let Some(delta_x) = middle_drag(ctx, area).map(|d| d.x).filter(|x| *x != 0.0) else {
         return;
     };
-    // Where the drag started decides, so it goes on past the edge.
-    let from = ctx.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-    if !area.contains(from) || !ctx.input(|i| i.pointer.button_down(egui::PointerButton::Middle)) {
-        return;
-    }
-    ctx.set_cursor_icon(egui::CursorIcon::Grab);
-    let delta_x = ctx.input(|i| i.pointer.delta().x);
-    if delta_x == 0.0 {
-        return;
-    }
     let delta = -delta_x / area.width().max(1.0) * visible;
     *scroll = (*scroll + delta).clamp(0.0, (total - visible).max(0.0));
 }

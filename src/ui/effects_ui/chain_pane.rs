@@ -460,17 +460,7 @@ pub(super) fn draw_effect_row(
         "effect_chain_scroll",
         chain as *const effects::EffectChain as usize,
     );
-    let mut pan_delta_x = 0.0_f32;
-    if let Some(pos) = ui.ctx().input(|i| i.pointer.hover_pos()) {
-        if row_rect.contains(pos)
-            && ui
-                .ctx()
-                .input(|i| i.pointer.button_down(egui::PointerButton::Middle))
-        {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-            pan_delta_x = ui.ctx().input(|i| i.pointer.delta().x);
-        }
-    }
+    let pan_delta_x = crate::ui::middle_drag(ui.ctx(), row_rect).map_or(0.0, |d| d.x);
 
     let mut scroll_area = egui::ScrollArea::horizontal()
         .id_salt(scroll_id_salt)
