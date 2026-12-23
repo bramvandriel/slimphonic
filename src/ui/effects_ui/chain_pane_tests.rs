@@ -361,7 +361,8 @@ fn a_middle_drag_pans_the_effect_row_and_it_stays() {
     frame(vec![button(at, true)]);
     let mut last = 0.0;
     for step in 1..=6 {
-        let pos = egui::pos2(at.x - 40.0 * step as f32, at.y);
+        // Below the row's edge: it started in the row, so it goes on.
+        let pos = egui::pos2(at.x - 40.0 * step as f32, 500.0);
         last = frame(vec![egui::Event::PointerMoved(pos)]);
         eprintln!("drag {step}: offset {last}");
     }

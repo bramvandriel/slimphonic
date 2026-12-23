@@ -111,6 +111,9 @@ impl Os {
     /// `text`, written with Linux's key names, in this system's. Ctrl+Space stays: the code
     /// reads the real Ctrl there (Cmd+Space is the Mac's search).
     pub(crate) fn key_names(self, text: &str) -> String {
+        if self != Os::MacOs {
+            return text.to_string();
+        }
         let mut pieces = text.split("Alt");
         let mut named = pieces.next().unwrap_or_default().to_string();
         for piece in pieces {

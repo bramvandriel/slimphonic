@@ -481,7 +481,7 @@ impl SlimphonicApp {
                     }
                     snap.on_hover_text(texts::fill(
                         "top_menu.snap",
-                        &[("shortcut", &super::timeline::SNAP_SHORTCUT_LABEL)],
+                        &[("shortcut", &super::timeline::snap_shortcut_label())],
                     ));
 
                     ui.separator();

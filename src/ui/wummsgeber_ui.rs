@@ -631,7 +631,8 @@ fn draw_shape_editor(
     let id = egui::Id::new((salt, "shape_editor", view));
     let (response, points) = edit_param_curve(ui, id, rect, shape, &mapping, &rules);
     paint_wrapped_curve(ui.painter(), plot, &points, offset, audio, &value_to_y);
-    response.on_hover_text(texts::text("wummsgeber.shape"));
+    let key = crate::controls::current().precision().label();
+    response.on_hover_text(texts::fill("wummsgeber.shape", &[("key", &key)]));
 }
 
 /// `line` (x never decreasing) cut to `lo..=hi`, with points exactly on
@@ -983,8 +984,9 @@ fn draw_timing_pane(
             .response
             .rect;
         let on = snap_enabled(ui.ctx(), salt);
+        let key = crate::controls::current().precision().label();
         if button_pill(ui, "Snap", on, row.width())
-            .on_hover_text(texts::text("wummsgeber.snap"))
+            .on_hover_text(texts::fill("wummsgeber.snap", &[("key", &key)]))
             .clicked()
         {
             set_snap_enabled(ui.ctx(), salt, !on);

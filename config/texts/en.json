@@ -228,7 +228,7 @@
     "ungroup_break": "Out of the group; its connection to the group is removed"
   },
   "piano_roll": {
-    "snap": "Snap edits to the grid ({shortcut}); hold Alt to bypass it for one drag.",
+    "snap": "Snap edits to the grid ({shortcut}); hold {key} to bypass it for one drag.",
     "tool": {
       "edit": "Edit (1): a drag on empty space selects the notes it boxes",
       "paint": "Paint (2): drag on empty space to lay notes back to back, like the last note you touched.",
@@ -737,8 +737,8 @@
     "ceiling": "Ceiling: a soft ceiling at 0 dBFS starting at -6 dB. A safety net, not a limiter"
   },
   "wummsgeber": {
-    "shape": "Drag points, double-click to add, right-click to remove, drag the line to bend. Alt: off the grid.",
-    "snap": "Snap points to the grid: the song's grid in Sync, sixteenths of the cycle in Audio. Alt: free.",
+    "shape": "Drag points, double-click to add, right-click to remove, drag the line to bend. {key}: off the grid.",
+    "snap": "Snap points to the grid: the song's grid in Sync, sixteenths of the cycle in Audio. {key}: free.",
     "offset": "Offset: plays the curve, and moves the grid under it, later by this part of the cycle",
     "offset_value": "{offset_hint} Now {value}.",
     "trigger": {

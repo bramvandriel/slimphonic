@@ -106,7 +106,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("{velocity_wheel} over a note", "Its velocity, 5 per notch (1 with the precision modifier, with Alt as the key); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
             ("Right-drag in the lower lane", "Draw a straight line; on release it sets the selected notes it spans (every note when none is selected) to the line's value at their start; Esc cancels"),
             ("{snap}", "Ignore the grid while dragging"),
-            ("Alt + S", "Toggle snap to grid (Option + S on a Mac); the same Snap as the Tracks pane"),
+            ("Alt + S", "Toggle snap to grid; the same Snap as the Tracks pane"),
             ("{delete}", "Delete whatever note(s) it touches, and clears the selection"),
             ("{menu}", "A note's menu (Delete note)"),
             ("{note_double_click}", "Delete the note (a Controls setting, on in the Ableton preset)"),

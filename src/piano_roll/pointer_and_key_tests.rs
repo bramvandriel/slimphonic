@@ -1050,18 +1050,34 @@ fn clicking_and_gliding_on_the_key_column_holds_the_key_under_the_pointer() {
     h.modifiers = egui::Modifiers::NONE;
     clip.scroll_beats = 8.0;
     let from = at + egui::vec2(100.0, 0.0);
-    let press = egui::Event::PointerButton {
-        pos: from,
+    let middle = |pos, pressed| egui::Event::PointerButton {
+        pos,
         button: egui::PointerButton::Middle,
-        pressed: true,
+        pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    h.frame(&mut clip, vec![egui::Event::PointerMoved(from), press]);
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(from), middle(from, true)],
+    );
     let to = at + egui::vec2(-20.0, 60.0);
     h.frame(&mut clip, vec![egui::Event::PointerMoved(to)]);
     h.frame(&mut clip, Vec::new());
     assert!(clip.scroll_beats > 8.0, "panned in time");
     assert!(grid(&h).top() > top, "and in pitch");
+    // A drag pressed on the performance pane is the pane's, even out over the grid.
+    clip.show_performance_pane = true;
+    h.frame(&mut clip, vec![middle(to, false)]);
+    h.frame(&mut clip, Vec::new());
+    let on_pane = super::performance_pane::GEOMETRY
+        .get(&h.ctx, "pane")
+        .center();
+    let (beats, top) = (clip.scroll_beats, grid(&h).top());
+    let press = vec![egui::Event::PointerMoved(on_pane), middle(on_pane, true)];
+    h.frame(&mut clip, press);
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(from)]);
+    h.frame(&mut clip, Vec::new());
+    assert_eq!((clip.scroll_beats, grid(&h).top()), (beats, top));
 }
 
 #[test]

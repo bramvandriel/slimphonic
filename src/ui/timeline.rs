@@ -844,15 +844,17 @@ pub(crate) fn grid_snap_controls(
     }
     snap.on_hover_text(crate::texts::fill(
         "piano_roll.snap",
-        &[(
-            "shortcut",
-            &crate::platform::os::Os::CURRENT.key_names(SNAP_SHORTCUT_LABEL),
-        )],
+        &[
+            ("shortcut", &snap_shortcut_label()),
+            ("key", &crate::controls::current().precision().label()),
+        ],
     ));
 }
 
-/// How the snap toggle's shortcut reads in hover text and help lists.
-pub(crate) const SNAP_SHORTCUT_LABEL: &str = "Alt + S";
+/// How the snap toggle's shortcut reads in hover text.
+pub(crate) fn snap_shortcut_label() -> String {
+    crate::platform::os::Os::CURRENT.key_names("Alt + S")
+}
 
 /// Whether `events` hold a press of the snap-toggle shortcut, Alt+S
 /// (Option+S on a Mac; Ctrl+Shift+S is Save As, as everywhere). The
