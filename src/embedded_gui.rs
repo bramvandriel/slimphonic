@@ -17,10 +17,9 @@
 //! The wrapper's title can't identify it: winit's X11 `Window::title()`
 //! returns an empty string, so `ViewportInfo::title` is always `""` there.
 //!
-//! If docking fails (no X11 wrapper), the
-//! companion stays a floating override-redirect window tracking the
-//! wrapper's rect, always shown while the wrapper is, and the failure is
-//! logged.
+//! The companion is mapped only while docked. If the wrapper's window is not found within
+//! `DOCK_TIMEOUT`, the plugin's window is not shown: the failure is logged and the caller
+//! turns to the wrapper's own controls.
 //!
 //! Windows (`windows.rs`): the same shape on window handles, the companion
 //! a child window of the wrapper. macOS: not implemented; gated out at
@@ -147,6 +146,31 @@ pub fn wrapper_app_id(viewport_id: eframe::egui::ViewportId) -> String {
         std::process::id(),
         viewport_id.0.value()
     )
+}
+
+/// How long a companion looks for its wrapper's window before giving up.
+const DOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What a `try_dock` came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dock {
+    /// Not docked yet: ask again next frame.
+    Wait,
+    /// Docked: the plugin's window may be shown.
+    Show,
+    /// Out of time: the plugin's window is not shown.
+    GiveUp,
+}
+
+/// `waited`: since the first lookup after the last `hide`.
+fn dock_decision(docked: bool, waited: std::time::Duration) -> Dock {
+    if docked {
+        Dock::Show
+    } else if waited < DOCK_TIMEOUT {
+        Dock::Wait
+    } else {
+        Dock::GiveUp
+    }
 }
 
 /// Whether a raw WM_CLASS property value ("instance\0class\0") has the
@@ -282,12 +306,13 @@ mod linux {
     /// The window with WM_CLASS class `class` among the root's
     /// descendants down to `MAX_CLIENT_DEPTH`, one pipelined round trip
     /// per level. Only windows without a WM_CLASS (window-manager
-    /// frames) are descended into.
+    /// frames) are descended into. `Err`: the classes it did find.
     pub(super) fn find_window_by_class(
         conn: &impl x11rb::connection::Connection,
         root: u32,
         class: &str,
-    ) -> Option<u32> {
+    ) -> Result<u32, Vec<String>> {
+        let mut seen = Vec::new();
         let mut level = vec![root];
         for _ in 0..MAX_CLIENT_DEPTH {
             let tree_cookies: Vec<_> = level.iter().map(|&w| conn.query_tree(w)).collect();
@@ -305,15 +330,16 @@ mod linux {
                 match cookie.ok().and_then(|c| c.reply().ok()) {
                     Some(reply) if !reply.value.is_empty() => {
                         if super::wm_class_is(&reply.value, class) {
-                            return Some(window);
+                            return Ok(window);
                         }
+                        seen.push(String::from_utf8_lossy(&reply.value).into_owned());
                     }
                     _ => frames.push(window),
                 }
             }
             level = frames;
         }
-        None
+        Err(seen)
     }
 
     /// The main window's X11 id, recorded once at startup.
@@ -340,7 +366,7 @@ mod linux {
         };
         let guard = crate::lock::LockIgnorePoison::lock_ignore_poison(conn);
         let (conn, root) = &*guard;
-        let Some(wrapper) = find_window_by_class(conn, *root, wm_class) else {
+        let Ok(wrapper) = find_window_by_class(conn, *root, wm_class) else {
             return false;
         };
         let set = conn.change_property32(
@@ -393,11 +419,6 @@ mod linux {
         );
         set.is_ok() && conn.flush().is_ok()
     }
-
-    /// winit sets the wrapper's WM_CLASS before the viewport's first frame
-    /// runs, so the first lookup normally succeeds; a few more cover a
-    /// slow window creation. After that the GUI floats (logged).
-    const MAX_DOCK_ATTEMPTS: u32 = 30;
 
     /// How deep below the root `find_window_by_class` looks: a client
     /// window sits at depth 1 (no window manager), 2 (a reparenting one,
@@ -457,9 +478,8 @@ mod linux {
         conn: RustConnection,
         win_id: u32,
         root: u32,
-        /// Last applied rect (physical pixels; screen-absolute while
-        /// floating, wrapper-relative once docked); `sync_rect` skips the
-        /// round trip when unchanged.
+        /// Last applied rect (physical pixels, wrapper-relative);
+        /// `sync_rect` skips the round trip when unchanged.
         rect: Option<(i32, i32, u32, u32)>,
         /// Mapped: a `sync_rect` since the last hide.
         shown: bool,
@@ -469,8 +489,10 @@ mod linux {
         plugin_parented: bool,
         /// The wrapper's X11 window, once `try_dock` found it.
         docked_in: Option<u32>,
-        /// `try_dock` lookups so far; it gives up at `MAX_DOCK_ATTEMPTS`.
-        dock_attempts: u32,
+        /// The first `try_dock` since the last `hide`.
+        dock_since: Option<std::time::Instant>,
+        /// `try_dock` ran out of time: no more lookups until a `hide`.
+        gave_up: bool,
         /// This connection's keycode for Space, if found (else the grab is
         /// skipped).
         space_keycode: Option<u8>,
@@ -608,7 +630,8 @@ mod linux {
                 shown: false,
                 plugin_parented: false,
                 docked_in: None,
-                dock_attempts: 0,
+                dock_since: None,
+                gave_up: false,
                 space_keycode,
                 alphanumeric_keycodes,
                 grab: super::KeyGrab {
@@ -762,12 +785,14 @@ mod linux {
             false
         }
 
-        /// Moves/resizes the window and makes sure it's mapped. Cheap every
-        /// frame: a no-op once the rect stops changing, so a wrapper drag
-        /// (which moves only the wrapper while docked) sends nothing.
-        /// Screen-absolute coordinates while floating, wrapper-relative
-        /// once docked.
+        /// Moves/resizes the window (wrapper-relative) and makes sure it's
+        /// mapped. Does nothing until docked, so the X server hides it with
+        /// its wrapper in every state. Cheap every frame: a no-op once the
+        /// rect stops changing, so a wrapper drag sends nothing.
         pub fn sync_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
+            if self.docked_in.is_none() {
+                return;
+            }
             let width = width.max(1);
             let height = height.max(1);
             let target = (x, y, width, height);
@@ -789,23 +814,12 @@ mod linux {
             let _ = self.conn.configure_window(self.win_id, &aux);
             if just_shown {
                 let _ = self.conn.map_window(self.win_id);
-                // Keyboard focus to the plugin on show: a floating
-                // override-redirect window gets no click-to-focus from the
-                // window manager (JUCE plugins went unresponsive without
-                // it), and a docked one opens when the user opens its
-                // wrapper, to use it.
+                // Keyboard focus to the plugin on show: the user opened its
+                // wrapper to use it (JUCE plugins were unresponsive without).
                 let _ =
                     self.conn
                         .set_input_focus(InputFocus::PARENT, self.win_id, x11rb::CURRENT_TIME);
-                gui_debug!(
-                    "companion {:#x}: map at {target:?} ({})",
-                    self.win_id,
-                    if self.docked_in.is_some() {
-                        "docked"
-                    } else {
-                        "floating"
-                    }
-                );
+                gui_debug!("companion {:#x}: map at {target:?}", self.win_id);
             }
             let _ = self.conn.flush();
             self.rect = Some(target);
@@ -814,53 +828,49 @@ mod linux {
 
         /// Finds the wrapper's X11 window by its WM_CLASS `wm_class`
         /// (`super::wrapper_app_id`) and reparents the companion into it.
-        /// Retried each frame for a few frames; after that the GUI stays
-        /// floating and the failure is logged. Returns whether docked.
-        pub fn try_dock(&mut self, wm_class: &str) -> bool {
+        /// Asked each frame while it answers `Wait`.
+        pub fn try_dock(&mut self, wm_class: &str) -> super::Dock {
             if self.docked_in.is_some() {
-                return true;
+                return super::Dock::Show;
             }
-            if self.dock_attempts >= MAX_DOCK_ATTEMPTS {
-                return false;
+            if self.gave_up {
+                return super::Dock::GiveUp;
             }
-            self.dock_attempts += 1;
-            let Some(wrapper) = find_window_by_class(&self.conn, self.root, wm_class) else {
-                gui_debug!(
-                    "companion {:#x}: no window with WM_CLASS {wm_class:?} (attempt {})",
-                    self.win_id,
-                    self.dock_attempts
-                );
-                if self.dock_attempts == MAX_DOCK_ATTEMPTS {
-                    eprintln!(
-                        "Slimphonic: plugin wrapper window {wm_class:?} not found; \
-                         showing the plugin GUI as a floating window"
-                    );
+            let since = self.dock_since.get_or_insert_with(std::time::Instant::now);
+            let waited = since.elapsed();
+            let found = find_window_by_class(&self.conn, self.root, wm_class);
+            if let Ok(wrapper) = found {
+                // The window is not mapped yet: the first `sync_rect` does that.
+                let reparented = self
+                    .conn
+                    .reparent_window(self.win_id, wrapper, 0, 0)
+                    .map_err(|e| e.to_string())
+                    .and_then(|cookie| cookie.check().map_err(|e| e.to_string()));
+                match reparented {
+                    Ok(()) => {
+                        gui_debug!(
+                            "companion {:#x}: docked into {wrapper:#x} ({wm_class})",
+                            self.win_id
+                        );
+                        self.docked_in = Some(wrapper);
+                        self.rect = None;
+                    }
+                    Err(e) => eprintln!(
+                        "Slimphonic: docking the plugin GUI into {wrapper:#x} failed ({e})"
+                    ),
                 }
-                return false;
-            };
-            // A mapped window stays mapped across a reparent (the server
-            // unmaps and remaps it); the next `sync_rect` places it in
-            // wrapper-relative coordinates.
-            let reparented = self
-                .conn
-                .reparent_window(self.win_id, wrapper, 0, 0)
-                .map_err(|e| e.to_string())
-                .and_then(|cookie| cookie.check().map_err(|e| e.to_string()));
-            if let Err(e) = reparented {
-                eprintln!(
-                    "Slimphonic: docking the plugin GUI into {wrapper:#x} failed ({e}); \
-                     retrying"
-                );
-                return false;
             }
-            gui_debug!(
-                "companion {:#x}: docked into {wrapper:#x} ({wm_class}) on attempt {}",
-                self.win_id,
-                self.dock_attempts
-            );
-            self.docked_in = Some(wrapper);
-            self.rect = None;
-            true
+            let decision = super::dock_decision(self.docked_in.is_some(), waited);
+            if decision == super::Dock::GiveUp {
+                self.gave_up = true;
+                eprintln!("Slimphonic: the plugin GUI could not be docked into {wm_class:?}");
+                gui_debug!(
+                    "companion {:#x}: the last lookup found {:?}",
+                    self.win_id,
+                    found.err().unwrap_or_default()
+                );
+            }
+            decision
         }
 
         /// Sends the files dragged from the file manager onto this window's docked plugin GUI to
@@ -915,17 +925,12 @@ mod linux {
             self.xdnd.as_ref().is_some_and(|io| io.is_active())
         }
 
-        /// Not docked yet, with `try_dock` attempts left.
-        pub fn docking(&self) -> bool {
-            self.docked_in.is_none() && self.dock_attempts < MAX_DOCK_ATTEMPTS
-        }
-
         /// Unmaps without destroying, so a re-show is cheap. Only for the
         /// wrapper itself going away (closed, Generic tab, teardown).
         pub fn hide(&mut self) {
             // Already hidden and undocked: the Generic tab calls this
             // every frame.
-            if !self.shown && self.docked_in.is_none() && self.dock_attempts == 0 {
+            if !self.shown && self.docked_in.is_none() && self.dock_since.is_none() {
                 return;
             }
             gui_debug!("companion {:#x}: unmap (wrapper hidden)", self.win_id);
@@ -938,7 +943,8 @@ mod linux {
             if self.docked_in.take().is_some() {
                 let _ = self.conn.reparent_window(self.win_id, self.root, 0, 0);
             }
-            self.dock_attempts = 0;
+            self.dock_since = None;
+            self.gave_up = false;
             let _ = self.conn.flush();
             self.rect = None;
             self.shown = false;
@@ -1272,11 +1278,8 @@ impl EmbeddedPluginGui {
     }
     pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
     pub fn hide(&mut self) {}
-    pub fn try_dock(&mut self, _wm_class: &str) -> bool {
-        false
-    }
-    pub fn docking(&self) -> bool {
-        false
+    pub fn try_dock(&mut self, _wm_class: &str) -> Dock {
+        Dock::GiveUp
     }
 }
 
@@ -1312,6 +1315,24 @@ impl EmbeddedPluginGui {
 mod tests {
     use super::*;
     use eframe::egui::ViewportId;
+
+    #[test]
+    fn docking_waits_two_seconds_for_the_wrapper_and_then_gives_up() {
+        let ms = std::time::Duration::from_millis;
+        for (docked, waited, expected) in [
+            (false, ms(0), Dock::Wait),
+            (false, ms(1999), Dock::Wait),
+            (false, ms(2000), Dock::GiveUp),
+            (true, ms(0), Dock::Show),
+            (true, ms(5000), Dock::Show),
+        ] {
+            assert_eq!(
+                dock_decision(docked, waited),
+                expected,
+                "{docked} {waited:?}"
+            );
+        }
+    }
 
     #[test]
     fn each_wrapper_gets_its_own_app_id_tagged_with_our_pid() {

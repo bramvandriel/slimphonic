@@ -901,6 +901,7 @@ fn draw_window_frame(
                 online: online_cell,
                 ctx: ctx.clone(),
             };
+            // A dock that gave up is only logged here: no Generic tab to turn to.
             draw_native_gui_or_fallback(
                 ctx,
                 ui,

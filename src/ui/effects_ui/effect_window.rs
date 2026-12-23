@@ -308,7 +308,7 @@ pub(super) fn draw_effect_editor_window(
                 draw_plugin_error(ui, &slot.readouts);
                 let mut embedded_gui = slot.embedded_gui.lock_ignore_poison();
                 let mut gui_hidden_since = slot.gui_hidden_since.lock_ignore_poison();
-                draw_native_gui_or_fallback(
+                let gave_up = draw_native_gui_or_fallback(
                     ctx,
                     ui,
                     native_shown,
@@ -454,6 +454,11 @@ pub(super) fn draw_effect_editor_window(
                 );
                 bar.dropped_files
                     .extend(take_relayed_drops(&mut embedded_gui));
+                if gave_up {
+                    *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
+                    bar.could_not_show = Some(slot.display_name.clone());
+                    ctx.request_repaint();
+                }
                 // Keys grabbed by the embedded GUI arrive on its own X11 event
                 // queue (drained by `pump()`), never via `ctx.input`. With its
                 // keys to the DAW the letters play notes, which the caller sends

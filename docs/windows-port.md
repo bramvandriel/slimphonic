@@ -203,7 +203,7 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
   viewport's window, also for two wrappers with one title and a minimised one. Inside the closure
   it is another window of ours. It rests on eframe 0.34.3 leaving the viewport's surface current
   (`glow_integration.rs`, `render_immediate_viewport`): check again at every eframe upgrade.
-- It needs WGL. Under eframe's EGL fallback it returns null: one line is logged, the editor floats.
+- It needs WGL. Under eframe's EGL fallback it returns null: docking gives up, the wrapper shows the Generic tab and a line is logged.
 - A docked child paints over the wrapper's content through resize, minimise and restore.
 - While the child has the focus winit reports the wrapper unfocused; `GetFocus` names the child.
 - Not for a deferred viewport (the Online libraries window): the call has no "after it returns".

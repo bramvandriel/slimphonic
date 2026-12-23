@@ -605,7 +605,7 @@ fn draw_instrument_window(
                 match slot {
                     InstrumentSlot::Plugin(handle) => {
                         let access = NativeGuiAccess(&**track_handle, Some(&facts.path));
-                        draw_native_gui_or_fallback(
+                        let gave_up = draw_native_gui_or_fallback(
                             ctx,
                             ui,
                             native_shown,
@@ -661,6 +661,11 @@ fn draw_instrument_window(
                             },
                         );
                         bar.dropped_files.extend(take_relayed_drops(embedded_gui));
+                        if gave_up {
+                            *wrapper_tab = Some(crate::WrapperTab::Generic);
+                            bar.could_not_show = Some(slot_label.clone());
+                            ctx.request_repaint();
+                        }
                     }
                     InstrumentSlot::Empty => {
                         ui.weak("No instrument loaded.");
@@ -691,6 +696,7 @@ fn draw_instrument_window(
             .handle()
             .and_then(|h| super::super::drumkit_ui::kit_window(h).take_status(ctx));
         if ctx.input(|i| i.viewport().close_requested()) {
+            crate::embedded_gui::gui_debug!("{placement_key:?}: close requested by its window");
             close_requested = true;
         }
         // Its own OS window. Ctrl+Space always reaches the main

@@ -534,6 +534,8 @@ pub(super) struct WrapperBarOutcome {
     /// The Pin's new state: a click on it, or the close button on a pinned window (which
     /// only unpins).
     pub(super) pin: Option<bool>,
+    /// The plugin's name, when its own window could not be docked.
+    pub(super) could_not_show: Option<String>,
 }
 
 /// Which plugin window a `WrapperBarOutcome` came from.
@@ -570,6 +572,14 @@ impl SlimphonicApp {
         self.computer_keys.keyboard_feed.absorb(bar.keys);
         if let Some(on) = bar.pin {
             self.editor_pins.set(target.editor_window(), on);
+        }
+        if let Some(plugin) = bar.could_not_show {
+            self.status.post(
+                crate::app_state::Severity::Warn,
+                format!(
+                    "Could not show {plugin}'s own window. Its controls are in the Generic tab."
+                ),
+            );
         }
         let mut heads = bar.head_actions;
         let picked = bar.gui_scale_picked.is_some()

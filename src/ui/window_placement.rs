@@ -374,6 +374,7 @@ pub(crate) fn sync_wrapper_visible(
 ) {
     let id = wrapper_visible_sent_id(viewport_id);
     if ctx.memory(|m| m.data.get_temp::<bool>(id)) != Some(wanted) {
+        crate::embedded_gui::gui_debug!("wrapper {viewport_id:?}: visible {wanted}");
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(wanted));
         ctx.memory_mut(|m| m.data.insert_temp(id, wanted));
     }

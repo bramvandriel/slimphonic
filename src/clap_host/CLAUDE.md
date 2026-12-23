@@ -92,8 +92,10 @@ parameter sync, the shared modules, diagnosing a segfault) is in
   unique WM_CLASS every wrapper gets (`embedded_gui::wrapper_app_id`
   via `with_app_id`; a title can't work, winit's X11 `title()` is
   always empty). Docked, the wrapper's visibility alone shows and
-  hides the GUI, whatever has focus; a failed dock is logged and
-  floats. Files dragged from the file manager onto the docked GUI: winit marks W `XdndAware`
+  hides the GUI, whatever has focus. The companion is mapped, and the
+  plugin embedded, only once docked: after 2 s without the wrapper's
+  window it gives up (`Dock::GiveUp`, logged) and the wrapper shows the
+  Generic tab with a Status line. Files dragged from the file manager onto the docked GUI: winit marks W `XdndAware`
   and never reads the position, so while the wrapper shows a Native tab docked, the draw sets
   `EmbeddedPluginGui::route_os_drops_to_plugin(true)` (`route_drops`: true from the instrument
   and effect wrappers, false from the Online libraries, whose page would navigate to the file):

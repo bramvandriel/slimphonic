@@ -1,6 +1,7 @@
 //! Embedding a plugin's native GUI in a wrapper: the `PluginGuiAccess` trait over a track or an effect slot, the hidden-GUI service schedule, companion placement.
 
 use super::*;
+use crate::embedded_gui::Dock;
 use crate::ui::pace::repaint_delay_for;
 
 // Shared native-GUI embedding, driving both the instrument-editor and
@@ -339,9 +340,10 @@ pub(in crate::ui) struct PanelWindow {
 /// is easily missed and the plugin then never draws. Until then (a frame or
 /// two) the plugin is not called at all, as CLAP requires.
 ///
-/// Once docked (`EmbeddedPluginGui::try_dock`), the GUI is shown exactly
-/// while its wrapper is: the X server maps and unmaps it with the
-/// wrapper, so nothing here reacts to focus or window moves.
+/// The GUI is shown only once docked (`EmbeddedPluginGui::try_dock`), and then
+/// exactly while its wrapper is: the X server maps and unmaps it with the
+/// wrapper, so nothing here reacts to focus or window moves. True when
+/// docking gave up: the caller turns to the wrapper's own controls.
 ///
 /// `any_gui_destroyed_at`: no GUI is created within
 /// `GUI_RECREATE_COOLDOWN_SECS` of any plugin's destroy. `gui_scale` is
@@ -364,11 +366,11 @@ pub(in crate::ui) fn draw_native_gui_or_fallback(
     overflow_hint_salt: impl std::hash::Hash,
     slot_label: &str,
     draw_fallback: impl FnOnce(&mut egui::Ui),
-) {
+) -> bool {
     // The frame trace's "native gui" time: the plugin's service, without the fallback panel.
     let started = std::time::Instant::now();
     let mut fallback_took = std::time::Duration::ZERO;
-    draw_native_gui_or_fallback_inner(
+    let gave_up = draw_native_gui_or_fallback_inner(
         ctx,
         ui,
         active_tab_is_native,
@@ -387,6 +389,7 @@ pub(in crate::ui) fn draw_native_gui_or_fallback(
         },
     );
     crate::app_state::add_native_gui_time(started.elapsed().saturating_sub(fallback_took));
+    gave_up
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,7 +406,7 @@ fn draw_native_gui_or_fallback_inner(
     overflow_hint_salt: impl std::hash::Hash,
     slot_label: &str,
     draw_fallback: impl FnOnce(&mut egui::Ui),
-) {
+) -> bool {
     if !active_tab_is_native {
         // Switched away from the Native tab while embedded: hide, don't
         // destroy; the hidden clock starts (once: this runs every frame
@@ -412,7 +415,7 @@ fn draw_native_gui_or_fallback_inner(
             win.hide();
             if !win.plugin_parented() {
                 draw_fallback(ui);
-                return;
+                return false;
             }
             gui.gui_hide();
             gui_hidden_since.get_or_insert(ctx.input(|i| i.time));
@@ -426,7 +429,7 @@ fn draw_native_gui_or_fallback_inner(
             schedule_native_gui_service(ctx, next, HIDDEN_GUI_SERVICE_INTERVAL);
         }
         draw_fallback(ui);
-        return;
+        return false;
     }
 
     // Reserve the space now (before we know whether embedding actually
@@ -464,20 +467,21 @@ fn draw_native_gui_or_fallback_inner(
     // and mapped (see the doc comment).
     if let Some(win) = embedded_gui.as_mut() {
         if !win.plugin_parented() {
-            let docked = win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id()));
-            if !docked && win.docking() {
-                // `try_dock` retries once per frame.
-                win.pump();
-                schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
-                return;
+            match win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id())) {
+                Dock::Show => {}
+                Dock::Wait => {
+                    win.pump();
+                    let again = DOCK_RETRY_INTERVAL;
+                    schedule_native_gui_service(ctx, Some(again), again);
+                    return false;
+                }
+                Dock::GiveUp => return true,
             }
-            // Docked, or out of attempts and floating.
             if let Some(native_size) = gui.gui_create(gui_scale, max_native_size(ctx)) {
                 let ppp = ctx.pixels_per_point();
                 let (w, h) = clamped_native_size(native_size, content_rect, ppp);
-                if let Some((x, y)) = companion_origin(ctx, docked, content_rect, ppp) {
-                    win.sync_rect(x, y, w, h);
-                }
+                let (x, y) = companion_origin(content_rect, ppp);
+                win.sync_rect(x, y, w, h);
             }
             win.flush_sync();
             if gui.gui_embed(win.window_id()) {
@@ -500,14 +504,15 @@ fn draw_native_gui_or_fallback_inner(
 
     if let Some(win) = embedded_gui.as_mut() {
         let was_docked = win.is_docked();
-        let docked = win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id()));
-        if win.docking() {
-            // Reopened in a new wrapper whose window is not found yet. Stay hidden, as a fresh
-            // embed does: shown now it would float, and on Windows docking a shown companion
-            // takes its visible flag, which no later sync puts back.
-            win.pump();
-            schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
-            return;
+        match win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id())) {
+            Dock::Show => {}
+            // Reopened in a new wrapper whose window is not found yet: stay hidden.
+            Dock::Wait => {
+                win.pump();
+                schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
+                return false;
+            }
+            Dock::GiveUp => return true,
         }
         // Actively shown this frame: tell the plugin (a no-op unless it
         // was hidden).
@@ -518,11 +523,11 @@ fn draw_native_gui_or_fallback_inner(
         // baseview selects its events on the new parent only after it sees
         // the ReparentNotify; mapping a frame after a re-dock lets it, so the
         // map isn't lost.
-        let just_redocked = docked && !was_docked;
+        let just_redocked = !was_docked;
         // Files dragged from the file manager reach the docked plugin GUI through the XDND
         // relay (`take_relayed_drops` collects what it took itself); a web page must not get
         // them (it would navigate to the file), so its caller says no.
-        win.route_os_drops_to_plugin(route_drops && docked && win.plugin_parented());
+        win.route_os_drops_to_plugin(route_drops && win.plugin_parented());
         // The wrapper, or the plugin's own window inside it, has the keys.
         let focused = ctx.input(|i| i.focused) || win.has_input_focus();
         gui.gui_set_focus(focused);
@@ -556,7 +561,8 @@ fn draw_native_gui_or_fallback_inner(
         target_h = target_h.min(content_h.max(1));
         if just_redocked {
             ctx.request_repaint();
-        } else if let Some((x, y)) = companion_origin(ctx, docked, content_rect, ppp) {
+        } else {
+            let (x, y) = companion_origin(content_rect, ppp);
             win.sync_rect(x, y, target_w, target_h);
         }
         // The plugin didn't honor the resize and overflows: a visible
@@ -592,6 +598,7 @@ fn draw_native_gui_or_fallback_inner(
     } else {
         draw_fallback(ui);
     }
+    false
 }
 
 /// The content rect in physical pixels.
@@ -611,24 +618,10 @@ fn clamped_native_size(native: (u32, u32), content_rect: egui::Rect, ppp: f32) -
     )
 }
 
-/// Where the companion goes, in physical pixels: docked, it sits inside the
-/// wrapper; floating, it tracks the wrapper's screen position (`None` until
-/// that is known).
-fn companion_origin(
-    ctx: &egui::Context,
-    docked: bool,
-    content_rect: egui::Rect,
-    ppp: f32,
-) -> Option<(i32, i32)> {
-    let origin = if docked {
-        Some(egui::Pos2::ZERO)
-    } else {
-        ctx.input(|i| i.viewport().inner_rect).map(|r| r.min)
-    };
-    origin.map(|o| {
-        (
-            ((o.x + content_rect.min.x) * ppp).round() as i32,
-            ((o.y + content_rect.min.y) * ppp).round() as i32,
-        )
-    })
+/// Where the companion goes inside its wrapper, in physical pixels.
+fn companion_origin(content_rect: egui::Rect, ppp: f32) -> (i32, i32) {
+    (
+        (content_rect.min.x * ppp).round() as i32,
+        (content_rect.min.y * ppp).round() as i32,
+    )
 }

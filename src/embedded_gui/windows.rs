@@ -6,13 +6,13 @@
 //! `show_viewport_immediate` has returned (`glow_integration.rs`, `render_immediate_viewport`,
 //! leaves its surface current: check again at every eframe upgrade); inside the viewport's
 //! closure it is some other window of ours. So a wrapper is known, and docked into, from its
-//! second frame. Without WGL there is no such handle, and the companion floats.
+//! second frame. Without WGL there is no such handle, and docking gives up.
 //!
 //! Handles are kept as `isize`: an `HWND` is not `Send`, and an effect slot holding a companion
 //! is shared with the audio thread. Every call here is made on the GUI thread, which owns the
 //! windows.
 
-use super::wrapper_app_id;
+use super::{dock_decision, wrapper_app_id, Dock};
 use crate::lock::LockIgnorePoison as _;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
@@ -33,9 +33,6 @@ static MAIN_WINDOW: OnceLock<isize> = OnceLock::new();
 
 /// Each open wrapper's window by its `wrapper_app_id`.
 static WRAPPERS: Mutex<BTreeMap<String, isize>> = Mutex::new(BTreeMap::new());
-
-/// The handle is there from the wrapper's second frame; a few more frames cost nothing.
-const MAX_DOCK_ATTEMPTS: u32 = 5;
 
 pub fn remember_main_window(cc: &eframe::CreationContext<'_>) {
     use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
@@ -86,15 +83,16 @@ pub fn set_transient_for_main(app_id: &str) -> bool {
 
 pub struct EmbeddedPluginGui {
     window: isize,
-    /// Last applied rect (physical pixels; screen-absolute while floating, wrapper-relative
-    /// once docked).
+    /// Last applied rect (physical pixels, wrapper-relative).
     rect: Option<(i32, i32, u32, u32)>,
     shown: bool,
     /// The plugin's `set_parent` has been called on this window; stays set across a `hide`.
     plugin_parented: bool,
     docked: bool,
-    /// `try_dock` lookups so far; it gives up at `MAX_DOCK_ATTEMPTS`.
-    dock_attempts: u32,
+    /// The first `try_dock` since the last `hide`.
+    dock_since: Option<std::time::Instant>,
+    /// `try_dock` ran out of time: no more lookups until a `hide`.
+    gave_up: bool,
 }
 
 impl EmbeddedPluginGui {
@@ -141,7 +139,8 @@ impl EmbeddedPluginGui {
             shown: false,
             plugin_parented: false,
             docked: false,
-            dock_attempts: 0,
+            dock_since: None,
+            gave_up: false,
         })
     }
 
@@ -164,10 +163,6 @@ impl EmbeddedPluginGui {
         self.docked
     }
 
-    pub fn docking(&self) -> bool {
-        !self.docked && self.dock_attempts < MAX_DOCK_ATTEMPTS
-    }
-
     /// Whether the keyboard focus is on the companion or a window inside it, which winit reports
     /// as the wrapper having lost it.
     pub fn has_input_focus(&mut self) -> bool {
@@ -176,12 +171,12 @@ impl EmbeddedPluginGui {
         !focus.is_null() && (focus == window || unsafe { IsChild(window, focus) } != 0)
     }
 
-    /// Moves, resizes and shows the companion; nothing while the rect is unchanged. It takes no
-    /// keyboard focus: the wrapper keeps it (Space still plays) until the user clicks into the
-    /// plugin, whose window then takes it itself.
+    /// Moves, resizes and shows the companion, once docked; nothing while the rect is
+    /// unchanged. It takes no keyboard focus: the wrapper keeps it (Space still plays) until the
+    /// user clicks into the plugin, whose window then takes it itself.
     pub fn sync_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
         let target = (x, y, width.max(1), height.max(1));
-        if self.shown && self.rect == Some(target) {
+        if !self.docked || (self.shown && self.rect == Some(target)) {
             return;
         }
         // Raise and show only on a genuine show.
@@ -205,26 +200,29 @@ impl EmbeddedPluginGui {
         self.shown = true;
     }
 
-    /// Makes the companion a child of the wrapper `app_id`'s window. Tried once a frame for a
-    /// few frames; after that the GUI floats, which is logged.
-    pub fn try_dock(&mut self, app_id: &str) -> bool {
-        if !self.docking() {
-            return self.docked;
+    /// Makes the companion a child of the wrapper `app_id`'s window. Asked each frame while it
+    /// answers `Wait`.
+    pub fn try_dock(&mut self, app_id: &str) -> Dock {
+        if self.docked {
+            return Dock::Show;
         }
-        self.dock_attempts += 1;
+        if self.gave_up {
+            return Dock::GiveUp;
+        }
+        let since = self.dock_since.get_or_insert_with(std::time::Instant::now);
+        let waited = since.elapsed();
         if let Some(wrapper) = wrapper_window(app_id) {
             self.docked = self.set_parent(wrapper);
         }
+        let decision = dock_decision(self.docked, waited);
         if self.docked {
             gui_debug!("companion {:#x}: docked into {app_id}", self.window);
             self.rect = None;
-        } else if self.dock_attempts == MAX_DOCK_ATTEMPTS {
-            eprintln!(
-                "Slimphonic: plugin wrapper window {app_id:?} not found; \
-                 showing the plugin GUI as a floating window"
-            );
+        } else if decision == Dock::GiveUp {
+            self.gave_up = true;
+            eprintln!("Slimphonic: the plugin GUI could not be docked into {app_id:?}");
         }
-        self.docked
+        decision
     }
 
     /// Makes the (hidden) companion a child of `parent`, or for 0 a window of its own again,
@@ -264,7 +262,8 @@ impl EmbeddedPluginGui {
         if std::mem::take(&mut self.docked) {
             self.set_parent(0);
         }
-        self.dock_attempts = 0;
+        self.dock_since = None;
+        self.gave_up = false;
         self.rect = None;
         self.shown = false;
     }
