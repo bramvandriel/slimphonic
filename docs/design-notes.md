@@ -4449,10 +4449,11 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   the Project lists and lands on no track, a drop on a clip replaces its sample (`9ddcd0bb`); D5 a dropped ZIP
   unpacked through the sound-pack path into the project's staging (files dated today, read-only
   members too), one undo step and one Status line with the files beside it; D6 the docs; D0
-  (2026-12-22, Bram: "For now we decide that Slimphonic must always run through XWayland"): eframe's
-  `wayland` and winit's `wayland-dlopen` / `wayland-csd-adwaita` features off, so a Wayland desktop
-  connects through `DISPLAY` (XWayland); `WAYLAND_DISPLAY` still passed to pkexec and the long-lived
-  child env.
+  (2026-12-22, Bram: "For now we decide that Slimphonic must always run through XWayland"): the
+  event loop is forced to X11 (`with_x11`), so a Wayland desktop connects through `DISPLAY`
+  (XWayland); `WAYLAND_DISPLAY` still passed to pkexec and the long-lived child env. egui-winit's
+  `wayland` feature stays on (with winit's `wayland-dlopen`): without it egui-winit drops
+  `with_app_id`, on X11 too, and no plugin window could dock.
 - **Left:** Bram checks on a Wayland session whether QueryPointer follows a drag from a
   Wayland-native file manager (else an XdndProxy on the main window, about +150 lines); the
   Windows pointer (`GetCursorPos` + `ScreenToClient`) waits for the Windows day; the same ZIP

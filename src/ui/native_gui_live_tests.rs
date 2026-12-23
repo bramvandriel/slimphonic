@@ -480,7 +480,7 @@ fn native_gui_live_docks_and_stays_visible() {
             .with_position([100.0, 100.0]),
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::x11::EventLoopBuilderExtX11 as _;
-            builder.with_any_thread(true);
+            builder.with_any_thread(true).with_x11();
         })),
         ..Default::default()
     };
@@ -693,7 +693,7 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
             .with_position([100.0, 100.0]),
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::x11::EventLoopBuilderExtX11 as _;
-            builder.with_any_thread(true);
+            builder.with_any_thread(true).with_x11();
         })),
         ..Default::default()
     };
@@ -981,7 +981,7 @@ fn hidden_editor_live_reopens_the_same_gui() {
             .with_position([100.0, 100.0]),
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::x11::EventLoopBuilderExtX11 as _;
-            builder.with_any_thread(true);
+            builder.with_any_thread(true).with_x11();
         })),
         ..Default::default()
     };
@@ -1247,7 +1247,7 @@ fn wrapper_sizes_live() {
             .with_position([20.0, 20.0]),
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::x11::EventLoopBuilderExtX11 as _;
-            builder.with_any_thread(true);
+            builder.with_any_thread(true).with_x11();
         })),
         ..Default::default()
     };
@@ -1582,7 +1582,7 @@ fn native_gui_idle_cost_live() {
             .with_position([100.0, 100.0]),
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::x11::EventLoopBuilderExtX11 as _;
-            builder.with_any_thread(true);
+            builder.with_any_thread(true).with_x11();
         })),
         ..Default::default()
     };
@@ -2236,7 +2236,7 @@ fn destroyed_editor_live_recreates() {
             .with_position([50.0, 50.0]),
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::x11::EventLoopBuilderExtX11 as _;
-            builder.with_any_thread(true);
+            builder.with_any_thread(true).with_x11();
         })),
         ..Default::default()
     };

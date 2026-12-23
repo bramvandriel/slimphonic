@@ -159,3 +159,16 @@ fn growing_sends_the_maximum_first_and_shrinking_the_minimum_first() {
     assert!(matches!(shrunk[0], egui::ViewportCommand::MinInnerSize(_)));
     assert!(matches!(shrunk[1], egui::ViewportCommand::MaxInnerSize(_)));
 }
+
+/// Docking finds a wrapper by its WM_CLASS; egui-winit drops `with_app_id`, on X11 too,
+/// unless its `wayland` feature is on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wrapper_window_is_created_with_the_class_docking_looks_for() {
+    let id = egui::ViewportId::from_hash_of("wrapper");
+    let attributes = egui_winit::create_winit_window_attributes(
+        &egui::Context::default(),
+        plugin_wrapper_builder(id, "Plugin"),
+    );
+    assert!(format!("{attributes:?}").contains(&crate::embedded_gui::wrapper_app_id(id)));
+}

@@ -3366,6 +3366,12 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 750.0])
             .with_active(!smoke),
+        // XWayland only: a forced backend wins over `WAYLAND_DISPLAY`.
+        #[cfg(target_os = "linux")]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11 as _;
+            builder.with_x11();
+        })),
         ..Default::default()
     };
     let result = eframe::run_native(

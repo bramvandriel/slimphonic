@@ -108,7 +108,10 @@ libpulse-simple-binding = "2.29"
 # The same winit eframe already builds, not a new one: its X error hook
 # (`embedded_gui::keep_foreign_x_errors_from_winit`), and the live
 # native-GUI tests' X11 `with_any_thread`.
-winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06", "wayland-dlopen"] }
+# Its `wayland` feature, for X11's sake: without it `ViewportBuilder::with_app_id` is dropped
+# and a plugin wrapper gets no WM_CLASS to dock by. `main` forces the X11 backend.
+egui-winit = { version = "0.34", default-features = false, features = ["wayland"] }
 
 # Windows only: the OS calls behind src/platform/ (plain FFI declarations, the same crate
 # and version cpal and winit already build).
