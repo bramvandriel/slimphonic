@@ -739,7 +739,7 @@ new work against, and the questions to ask of it.
 |---|---|---|---|
 | Real-time priority | `SCHED_FIFO`, RealtimeKit over D-Bus (`zbus`), `RLIMIT_RTTIME`, `pkexec` | `platform::rt` (`linux.rs`, `windows.rs`, `stub.rs`), `rt_priority.rs`, `app_rt_raise.rs` | MMCSS (`AvSetMmThreadCharacteristicsW`), each thread for itself |
 | Monotonic clock | `clock_gettime(CLOCK_MONOTONIC)` | `platform::clock` | none: the `Instant` arm serves |
-| Sleeping to a deadline (MIDI clock sender) | `clock_nanosleep`, `prctl` timer slack | `platform::sleep` | high-resolution waitable timer, `timeBeginPeriod` |
+| Sleeping to a deadline (MIDI clock sender) | `clock_nanosleep`, `prctl` timer slack | `platform::sleep` | `thread::sleep` to the deadline |
 | Shared libraries | `dlopen` (`RTLD_NOW\|RTLD_LOCAL`), eager open, VST3 raw handle, per-OS file names | `platform::dylib` | `LoadLibraryExW`; `InitDll` |
 | Files and system facts | mode bits, `statvfs`, `renameat2` exchange, `getpwuid_r`, glibc version | `platform::fs` | no-ops, `GetDiskFreeSpaceExW`, `ReplaceFileW`, `None` |
 | Processes | `/proc/<pid>`, `ExitStatusExt::signal`, `/proc/self/exe` | `platform::process` | `OpenProcess`, none, `current_exe` |

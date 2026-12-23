@@ -112,7 +112,6 @@ winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
-    "Win32_Media",
     "Win32_Security",
     "Win32_System_Console",
     "Win32_System_Pipes",

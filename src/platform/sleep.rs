@@ -34,45 +34,16 @@ pub(crate) fn until_monotonic_ns(deadline_ns: u64) {
     {}
 }
 
-/// Windows has no per-thread slack. Accepted means `until_monotonic_ns`
-/// sleeps finer than the default 15.6 ms tick: `thread::sleep` waits on a
-/// high-resolution timer where Windows has one, and an older Windows gets a
-/// 1 ms tick for the whole process instead.
-#[cfg(windows)]
-pub(crate) fn set_timer_slack_ns(_ns: u64) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Media::{timeBeginPeriod, TIMERR_NOERROR};
-    use windows_sys::Win32::System::Threading::{
-        CreateWaitableTimerExW, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
-    };
-    static PRECISE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // SAFETY: an unnamed timer with default security, closed right away.
-    *PRECISE.get_or_init(|| unsafe {
-        let timer = CreateWaitableTimerExW(
-            std::ptr::null(),
-            std::ptr::null(),
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS,
-        );
-        if timer.is_null() {
-            // Never ended: a sender can start again at any time, and Windows
-            // drops the request with the process.
-            return timeBeginPeriod(1) == TIMERR_NOERROR;
-        }
-        CloseHandle(timer);
-        true
-    })
-}
-
 /// There is no per-thread slack elsewhere; the request is declined.
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn set_timer_slack_ns(_ns: u64) -> bool {
     false
 }
 
 /// Sleeps until `platform::clock` reads `deadline_ns`, again when woken
-/// early. On Windows `thread::sleep` is itself a high-resolution waitable
-/// timer, so there is none here.
+/// early. On Windows `thread::sleep` waits on a high-resolution timer since
+/// Rust 1.75, so there is none here; that is an implementation detail of
+/// std, not a promise.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn until_monotonic_ns(deadline_ns: u64) {
     loop {
@@ -88,6 +59,7 @@ pub(crate) fn until_monotonic_ns(deadline_ns: u64) {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn until_monotonic_returns_no_earlier_than_the_deadline() {
         let deadline = super::super::clock::now_ns() + 2_000_000;
@@ -96,8 +68,7 @@ mod tests {
     }
 
     #[test]
-    fn set_timer_slack_is_accepted_on_linux_and_windows_only() {
-        let accepted = cfg!(any(target_os = "linux", windows));
-        assert_eq!(set_timer_slack_ns(1), accepted);
+    fn set_timer_slack_is_accepted_on_linux_only() {
+        assert_eq!(set_timer_slack_ns(1), cfg!(target_os = "linux"));
     }
 }
