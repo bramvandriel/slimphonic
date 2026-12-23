@@ -1666,8 +1666,9 @@ impl SlimphonicApp {
         };
         if trash::is_in_wastebasket(from) && from.symlink_metadata().is_err() {
             let name = to.file_name().unwrap_or_default().to_string_lossy();
+            let bin = trash::bin_name();
             self.status
-                .warn(format!("{name} is no longer in the wastebasket"));
+                .warn(format!("{name} is no longer in the {bin}"));
             return Err(false);
         }
         // A file going into the wastebasket (redo of a delete) leaves the selection on its
@@ -1677,8 +1678,8 @@ impl SlimphonicApp {
         .then(|| self.sample_neighbour(from));
         let moved = if trash::is_in_wastebasket(to) {
             crate::settings::trash_home()
-                .ok_or_else(|| "no wastebasket folder".to_string())
-                .and_then(|home| trash::put(from, &home))
+                .ok_or_else(|| format!("no {} folder", trash::bin_name()))
+                .and_then(|home| trash::put(from, &home).map_err(|e| e.to_string()))
         } else if to.exists() {
             // `rename` would silently replace a file on Linux.
             Err(format!("{} already exists", to.display()))
@@ -1724,11 +1725,11 @@ impl SlimphonicApp {
     }
 
     /// `old` is moved by `mv`, which returns where the file went, as an undo step of its own.
-    pub(crate) fn move_on_disk_with_undo(
+    pub(crate) fn move_on_disk_with_undo<E>(
         &mut self,
         old: &Path,
-        mv: impl FnOnce() -> Result<PathBuf, String>,
-    ) -> Result<(), String> {
+        mv: impl FnOnce() -> Result<PathBuf, E>,
+    ) -> Result<(), E> {
         let mut snapshot = self.snapshot_tracks();
         snapshot.disk_move = Some((mv()?, old.to_path_buf()));
         self.push_app_undo_snapshot(snapshot);

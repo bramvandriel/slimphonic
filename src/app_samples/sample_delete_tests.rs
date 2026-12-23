@@ -1,7 +1,53 @@
 //! Deleting a sample file moves it to the wastebasket: refused while the song uses the file,
-//! and left alone when the wastebasket cannot take it.
+//! left alone when the wastebasket cannot take it, and deleted for good only after a yes.
 
 use super::rename_undo_tests::rig;
+use crate::platform::trash::TrashError;
+use crate::ui::widgets::modal_tests::{key, Screen};
+
+#[test]
+fn a_file_without_a_wastebasket_is_deleted_for_good_only_after_a_yes() {
+    for answer in ["Cancel", "Escape", "Delete for good", "used meanwhile"] {
+        crate::settings::with_temp_config_home(|| {
+            let mut r = rig("delete_for_good");
+            let app = &mut r.app;
+            app.rename_sample_file(&r.file, "renamed.wav").unwrap();
+            let unused = r.file.with_file_name("a_unused.wav");
+            std::fs::copy(&r.wav, &unused).unwrap();
+            app.browser_selection.sample = Some(unused.clone());
+            app.delete_sample_file_by(&unused, |_| Err(TrashError::NoBin))
+                .unwrap();
+            assert!(unused.exists() && app.undo.undo_stack.len() == 1);
+            assert_eq!(app.dialogs.delete_for_good.as_ref(), Some(&unused));
+
+            if answer == "used meanwhile" {
+                app.sample_library[0].path = unused.clone();
+            }
+            let screen = Screen::new();
+            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_delete_for_good_question(ui.ctx());
+            screen.settle(&mut draw);
+            match answer {
+                "Escape" => drop(screen.frame(vec![key(eframe::egui::Key::Escape)], &mut draw)),
+                "Cancel" => screen.click_text(answer, &mut draw),
+                _ => screen.click_text("Delete for good", &mut draw),
+            }
+            assert!(app.dialogs.delete_for_good.is_none(), "{answer}");
+            let gone = answer == "Delete for good";
+            assert_eq!(unused.exists(), !gone, "{answer}");
+            assert_eq!(app.undo.undo_stack.is_empty(), gone, "{answer}");
+            let selected = if gone {
+                r.file.with_file_name("renamed.wav")
+            } else {
+                unused
+            };
+            assert_eq!(app.browser_selection.sample, Some(selected), "{answer}");
+            if gone {
+                let said = "Deleted a_unused.wav for good; undo history cleared";
+                assert_eq!(app.status.text(), Some(said));
+            }
+        });
+    }
+}
 
 #[test]
 fn a_file_the_song_uses_is_not_deleted() {
@@ -21,7 +67,7 @@ fn a_file_the_song_uses_is_not_deleted() {
     });
 }
 
-// The wastebasket is the Linux desktop's (`platform::trash`).
+// A test build has a wastebasket on Linux only (`platform::trash`).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_wastebasket_that_cannot_be_written_leaves_the_file_and_the_history() {
@@ -71,7 +117,7 @@ fn a_file_only_a_drum_kit_pad_or_a_kept_version_names_is_not_deleted() {
     }
 }
 
-// The wastebasket is the Linux desktop's (`platform::trash`).
+// A test build has a wastebasket on Linux only (`platform::trash`).
 #[cfg(target_os = "linux")]
 #[test]
 fn undo_after_the_wastebasket_was_emptied_drops_only_that_step() {

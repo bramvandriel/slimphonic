@@ -1,16 +1,52 @@
-//! The system wastebasket (freedesktop.org Trash specification, by hand): a file moved into
-//! `files/` with its `info/<name>.trashinfo` beside it, so the file manager can restore it.
+//! The system wastebasket. Linux: the freedesktop.org Trash specification by hand, a file moved
+//! into `files/` with its `info/<name>.trashinfo` beside it, so the file manager can restore it.
+//! Windows: the Recycle Bin (`trash/recycle_bin.rs`).
 
+#[cfg(not(windows))]
 use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+mod recycle_bin;
+#[cfg(windows)]
+pub(crate) use recycle_bin::{is_in_wastebasket, put, release};
+
+/// Why `put` left a file where it was.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TrashError {
+    /// Nothing can recycle the file where it lies: the caller may offer to delete it for good.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    NoBin,
+    /// Anything else, to show as it is.
+    Failed(String),
+}
+
+impl std::fmt::Display for TrashError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::NoBin => write!(f, "it cannot go to the {}", bin_name()),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// What this system's users call the wastebasket.
+pub(crate) fn bin_name() -> &'static str {
+    if cfg!(windows) {
+        "Recycle Bin"
+    } else {
+        "wastebasket"
+    }
+}
 
 /// Moves the file `path` into the wastebasket of `home` (the user's, `$XDG_DATA_HOME/Trash`) or,
 /// when `path` is on another volume, into that volume's `.Trash-<uid>`; the file's new place.
 /// Never copies and never deletes: on any failure the file stays where it is.
 #[cfg(target_os = "linux")]
-pub(crate) fn put(path: &Path, home: &Path) -> Result<PathBuf, String> {
-    let name = path.file_name().ok_or("not a file")?;
-    let path = crate::platform::fs::canonicalize(path.parent().ok_or("not a file")?)
-        .map_err(|e| e.to_string())?
+pub(crate) fn put(path: &Path, home: &Path) -> Result<PathBuf, TrashError> {
+    let not_a_file = || TrashError::Failed("not a file".to_string());
+    let name = path.file_name().ok_or_else(not_a_file)?;
+    let path = crate::platform::fs::canonicalize(path.parent().ok_or_else(not_a_file)?)
+        .map_err(|e| TrashError::Failed(e.to_string()))?
         .join(name);
     match put_in(home, &path) {
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
@@ -19,11 +55,11 @@ pub(crate) fn put(path: &Path, home: &Path) -> Result<PathBuf, String> {
         moved => moved,
     }
     .map_err(|e| {
-        format!(
+        TrashError::Failed(format!(
             "{} could not go to the wastebasket {}: {e}",
             path.display(),
             home.display()
-        )
+        ))
     })
 }
 
@@ -161,18 +197,17 @@ fn write_info(info: &Path, original: &Path) -> std::io::Result<()> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-/// The wastebasket is the Linux desktop's.
-// WINDOWS: `SHFileOperationW` / `IFileOperation` with `FOF_ALLOWUNDO`; the info files are then
-// the shell's, and `release` does nothing.
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn put(_path: &Path, _home: &Path) -> Result<PathBuf, String> {
-    Err("The wastebasket is not supported on this system".to_string())
+/// No wastebasket on other systems.
+#[cfg(not(any(target_os = "linux", windows)))]
+pub(crate) fn put(_path: &Path, _home: &Path) -> Result<PathBuf, TrashError> {
+    let why = "The wastebasket is not supported on this system";
+    Err(TrashError::Failed(why.to_string()))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn release(_file: &Path) {}
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn is_in_wastebasket(_file: &Path) -> bool {
     false
 }

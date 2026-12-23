@@ -60,6 +60,31 @@ Link shim's compile and `tools/piano_set_builder` on MSVC.
 - Three pinned renders (`time_gate` clips, the metering click, the master-clip oversampler)
   have a Windows value: their input goes through the C runtime's `sin`/`cos`.
 
+## The Recycle Bin (2026-12-23)
+
+`platform/trash/recycle_bin.rs` recycles a deleted sample and Ctrl+Z renames it back. A file that
+cannot be recycled where it is (`TrashError::NoBin`) is only deleted after "Delete for good?".
+The safety link is made first because of the oversized case below. A test build never calls the shell.
+
+Proven on Bram's machine:
+- `IFileOperation` with flags 0x80454 (`FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOFX_RECYCLEONDELETE`) and a progress sink.
+- `PostDeleteItem` gives the new path, `C:\$Recycle.Bin\<SID>\$R<random>.<ext>`, with success code
+  0x00270008 (not `S_OK`). The extension's case may change.
+- `PreDeleteItem`'s flags are 0x282 when the item will be recycled and 0x202 when it will be deleted
+  for good (bit 0x80, `TSF_DELETE_RECYCLE_IF_POSSIBLE`). Returning `E_ABORT` there keeps the file.
+- `std::fs::rename` from the `$R` path back restores the file; removing the matching `$I` record
+  afterwards leaves no dangling entry. The same name twice gives two `$R` paths. A 315-character
+  path recycles and restores.
+- `PerformOperations` returns `S_OK` even when the operation was aborted: read the sink.
+- A locked file: `S_OK`, aborted, item result 0x80270027, no path, the original still there.
+- A file larger than the bin: flags 0x282 (it claims it will recycle), `S_OK`, no path, and the
+  file is gone. `FOFX_EARLYFAILURE` does not prevent it. A hard link made before survives, and
+  renaming it back restores the file; after a normal recycle, removing the link leaves `$R` intact.
+- A plain rename onto an existing path overwrites it on Windows.
+
+Open: a removable, FAT, exFAT or network drive and a bin that is switched off (the refusal there
+is inferred), and whether recycling a file evicts older ones, earlier undo targets included.
+
 ## Third-party plugins in tests (Bram, 2026-11-07)
 
 A test that hosts a real installed plugin picks it from a pinned list of simple, deterministic
@@ -179,7 +204,6 @@ first day:
 |---|---|---|
 | `build.rs` | the Ableton Link shim's compile (`cfg` on `CARGO_CFG_TARGET_OS`; the Windows arm is the early return) | `x86_64-pc-windows-msvc`: drop the early return for it, add the three defines and the system libraries beside the Linux ones; `x86_64-pc-windows-gnu` (the check) keeps the return |
 | `platform/suspend.rs` | `system_locks` (non-Linux arm) | a lock calling `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` to take, `ES_CONTINUOUS` to release |
-| `platform/trash.rs` | `put`, `release`, `is_in_wastebasket` (the freedesktop wastebasket by hand: home and `.Trash-<uid>`) | `SHFileOperationW` / `IFileOperation` with `FOF_ALLOWUNDO`; the stub's `put` refuses and `release` does nothing |
 | `app_self_test.rs` | `isolate_from_the_user` | the `dirs` crate uses Known Folders on Windows and ignores `HOME`: isolate the config, state, data and cache folders another way (or point the self-test's home through a parameter) |
 | `platform/fd.rs` | `poll_ready` | nothing: no fd support; CLAP `posix_fd_support` and VST3 `IRunLoop` are not offered |
 | `platform/fs.rs` | `set_executable` | nothing: a file runs by its extension |

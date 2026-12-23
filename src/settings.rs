@@ -743,7 +743,7 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 }
 
 /// The user's wastebasket (`$XDG_DATA_HOME/Trash`); under a test a folder of its own, never the
-/// real one.
+/// real one. Windows keeps a bin per drive: `platform::trash::put` ignores this folder there.
 pub(crate) fn trash_home() -> Option<PathBuf> {
     #[cfg(test)]
     {

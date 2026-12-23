@@ -7,6 +7,7 @@ use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
 use crate::platform::fs::Durability;
+use crate::platform::trash::{bin_name, TrashError};
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{Machine, Master, PieceName, Song, TrackPieces};
@@ -2810,8 +2811,67 @@ impl SlimphonicApp {
     /// Moves a sample file to the wastebasket as one undo step (undo brings it back). `Err`
     /// (nothing touched) while the open song uses it, in a read-only song's folder, or when
     /// the wastebasket cannot take it. The Browser's selection goes to the file below it in
-    /// its folder (above, for the last one).
+    /// its folder (above, for the last one). A file no wastebasket can take opens the question
+    /// whether to delete it for good (`draw_delete_for_good_question`).
     pub(crate) fn delete_sample_file(&mut self, path: &Path) -> Result<(), String> {
+        self.delete_sample_file_by(path, |path| {
+            let home = crate::settings::trash_home()
+                .ok_or_else(|| TrashError::Failed(format!("No {} folder found", bin_name())))?;
+            crate::platform::trash::put(path, &home)
+        })
+    }
+
+    /// `delete_sample_file` over what puts the file into the wastebasket.
+    pub(crate) fn delete_sample_file_by(
+        &mut self,
+        path: &Path,
+        put: impl FnOnce(&Path) -> Result<PathBuf, TrashError>,
+    ) -> Result<(), String> {
+        self.refuse_sample_delete(path)?;
+        let next = self.sample_neighbour(path);
+        match self.move_on_disk_with_undo(path, || put(path)) {
+            Ok(()) => {}
+            Err(TrashError::NoBin) => {
+                self.dialogs.delete_for_good = Some(path.to_path_buf());
+                return Ok(());
+            }
+            Err(TrashError::Failed(why)) => return Err(why),
+        }
+        self.leave_deleted_sample(path, next);
+        self.status.info(format!(
+            "Moved {} to the {} (Ctrl+Z brings it back)",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            bin_name()
+        ));
+        Ok(())
+    }
+
+    /// Deletes a sample file no wastebasket can take, after the user's yes; refused as
+    /// `delete_sample_file` is (the song may use the file by now).
+    pub(crate) fn delete_sample_file_for_good(&mut self, path: &Path) -> Result<(), String> {
+        self.refuse_sample_delete(path)?;
+        let next = self.sample_neighbour(path);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        std::fs::remove_file(path).map_err(|e| format!("{name}: {e}"))?;
+        self.undo.clear_history();
+        self.sample_dir_cache.clear();
+        self.preview_decoder.clear();
+        self.leave_deleted_sample(path, next);
+        self.status
+            .info(format!("Deleted {name} for good; undo history cleared"));
+        Ok(())
+    }
+
+    /// The Browser's selection goes from the deleted `path` to `next`.
+    fn leave_deleted_sample(&mut self, path: &Path, next: Option<PathBuf>) {
+        if self.browser_selection.sample.as_deref() == Some(path) {
+            self.stop_sample_preview();
+            self.browser_selection.sample = next;
+        }
+    }
+
+    /// Why the sample file `path` may not be deleted now, as `Err`.
+    fn refuse_sample_delete(&mut self, path: &Path) -> Result<(), String> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         self.refuse_inside_a_read_only_song(path)?;
         let dir = self.save.home.dir().to_path_buf();
@@ -2831,16 +2891,6 @@ impl SlimphonicApp {
         {
             return Err(used);
         }
-        let next = self.sample_neighbour(path);
-        let home = crate::settings::trash_home().ok_or("No wastebasket folder found")?;
-        self.move_on_disk_with_undo(path, || crate::platform::trash::put(path, &home))?;
-        if self.browser_selection.sample.as_deref() == Some(path) {
-            self.stop_sample_preview();
-            self.browser_selection.sample = next;
-        }
-        self.status.info(format!(
-            "Moved {name} to the wastebasket (Ctrl+Z brings it back)"
-        ));
         Ok(())
     }
 

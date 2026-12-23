@@ -2430,6 +2430,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_open_failure(ctx);
         self.draw_take_over_question(ctx);
         self.draw_diverged_leave_question(ctx);
+        self.draw_delete_for_good_question(ctx);
         if let Some(notice) = settings::take_write_notice() {
             self.status.error(notice);
         }

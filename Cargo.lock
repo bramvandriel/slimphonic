@@ -3024,6 +3024,8 @@ dependencies = [
  "wav_writer",
  "waveform_scale",
  "waveshaping",
+ "windows",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winit",
  "wummsgeber_core",

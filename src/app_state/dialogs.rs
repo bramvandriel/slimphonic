@@ -23,6 +23,9 @@ pub(crate) struct Dialogs {
     /// A Delete waiting on the Bus or Group dialog
     /// (`app_routing::draw_delete_confirm`).
     pub(crate) pending_delete: Option<app_routing::PendingDelete>,
+    /// The sample file no wastebasket can take, waiting on "Delete for good?"
+    /// (`draw_delete_for_good_question`).
+    pub(crate) delete_for_good: Option<std::path::PathBuf>,
     /// The placed clip's right-click menu while open (`ui/tracks/actions.rs`).
     pub(crate) clip_menu: Option<ui::tracks::ClipMenu>,
     /// The menu of a right-click on an Automation lane's empty space.
@@ -93,6 +96,7 @@ impl Dialogs {
             take_over_question: None,
             pending_feedback_confirm: None,
             pending_delete: None,
+            delete_for_good: None,
             clip_menu: None,
             lane_menu: None,
         }
