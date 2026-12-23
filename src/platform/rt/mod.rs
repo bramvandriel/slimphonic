@@ -3,13 +3,17 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 mod stub;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::*;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) use stub::*;
+#[cfg(windows)]
+pub(crate) use windows::*;
 
 /// What a thread actually ended up with, verified against the kernel
 /// after the request, never just the reply.
@@ -34,6 +38,9 @@ pub(crate) enum RtVia {
     Fifo,
     /// Granted by RealtimeKit.
     Rtkit,
+    /// Registered with Windows' MMCSS as "Pro Audio".
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Mmcss,
 }
 
 impl RtOutcome {
@@ -48,6 +55,16 @@ impl RtOutcome {
         RtOutcome::Realtime {
             via: RtVia::Rtkit,
             priority,
+        }
+    }
+
+    /// 0 is the level a registration starts at within its MMCSS class
+    /// (`AVRT_PRIORITY_NORMAL`); the thread priority itself moves.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn mmcss() -> Self {
+        RtOutcome::Realtime {
+            via: RtVia::Mmcss,
+            priority: 0,
         }
     }
 
@@ -74,6 +91,9 @@ impl RtOutcome {
                 via: RtVia::Rtkit,
                 priority,
             } => format!("RT {priority} (RealtimeKit)"),
+            RtOutcome::Realtime {
+                via: RtVia::Mmcss, ..
+            } => "RT (MMCSS)".to_string(),
             RtOutcome::RtkitNice(n) => format!("nice {n}"),
             RtOutcome::Normal { .. } => "normal".to_string(),
         }
@@ -90,12 +110,24 @@ impl RtOutcome {
                 via: RtVia::Rtkit,
                 priority,
             } => format!("running at real-time priority {priority} (via RealtimeKit)"),
+            RtOutcome::Realtime {
+                via: RtVia::Mmcss, ..
+            } => "running at real-time priority (MMCSS Pro Audio)".to_string(),
             RtOutcome::RtkitNice(n) => {
                 format!("raised to niceness {n} (via RealtimeKit), not real-time")
             }
             RtOutcome::Normal { reason } => format!("staying at normal priority ({reason})"),
         }
     }
+}
+
+/// The calling thread raises itself before handing its id over, where the
+/// OS lets no other thread do it (Windows); a no-op elsewhere. Called once,
+/// in the audio callback's first block: `register_current_thread` says what
+/// it costs there. A refusal shows when the id's receiver looks.
+pub(crate) fn raise_self_before_handover() {
+    #[cfg(windows)]
+    let _ = windows::register_current_thread();
 }
 
 /// Whether the calling thread is real-time right now. Test builds never

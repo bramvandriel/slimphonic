@@ -113,14 +113,14 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
   all three values.
 - **A per-OS call** (poll, sleep, statvfs, exchange, is-alive, passwd home) has a Linux arm gated
   `#[cfg(target_os = "linux")]` holding today's code and tests byte for byte, and a stub arm
-  gated `#[cfg(not(target_os = "linux"))]`, as `platform/rt/` and `fd_waker.rs` do. The stub is
+  gated `#[cfg(not(target_os = "linux"))]`, as `fd_waker.rs` does. The stub is
   proven by the cross-check only; it is never compiled on Linux, so no Linux test claims it.
 
 ## Seams
 
 | Seam | Linux arm | Windows fills in | Test |
 |---|---|---|---|
-| `platform/rt` | `SCHED_FIFO`, RealtimeKit, `RLIMIT_RTTIME`, PipeWire raise (`platform/rt/linux.rs`) | a stub today; MMCSS thread priority | none on Windows; the cross-check compiles the stub |
+| `platform/rt` | `SCHED_FIFO`, RealtimeKit, `RLIMIT_RTTIME`, PipeWire raise (`platform/rt/linux.rs`) | filled in (`platform/rt/windows.rs`): MMCSS "Pro Audio", see "Real-time priority on Windows" below | `platform/rt/windows/tests.rs` (no test calls MMCSS) |
 | `platform/clock` | `clock_gettime(CLOCK_MONOTONIC)` | nothing: the `Instant` arm already serves | `src/platform/mod.rs` audits |
 | `audio_backend` (`mod.rs`, `cpal.rs`, `jack/`, `no_inputs.rs`, `pulse_input.rs`, `pulse_volume.rs`) | cpal (ALSA) and JACK (cfg-gated Linux, `default_backend` pushes it only there); libpulse capture and volume; `NoInputs` when no capture exists | a WASAPI-backed cpal device, capture input, device names | `audio_backend::fake` |
 | Extra audio outputs (`AudioBackend::outputs`, `set_extra_outputs`; External Hardware Output Buses) | JACK: one port per slot (`audio_backend/jack/output.rs`); cpal lists none, so `set_extra_outputs` returns `ExtraOutputsError::Unsupported { backend: BackendId::Jack }` and the Audio Output Bus says "needs JACK" | WASAPI has no per-port routing: the Windows session's call is a multichannel device (or an aggregate) that lists its channels as ports, or none (the Bus then says it needs a driver that offers them) | `extra_outputs_reach_the_process_zeroed_and_tagged_by_slot` (`engine_backend_tests.rs`), `outputs_lists_playback_ports_grouped_by_client` (`jack/tests.rs`) |
@@ -150,6 +150,23 @@ The bundled resources (plugins, factory presets, default drum kits) are found un
 `plugin_library::resources_root`: `$SLIMPHONIC_DATA_DIR`, else `<exe folder>/../lib/slimphonic`
 when it exists (the Linux installed layout), else the checkout. Another system's installed
 layout (a folder beside the `.exe`, an app bundle's `Resources`) changes that one second rule.
+
+### Real-time priority on Windows
+
+The cpal callback (in its first block) and each pool worker (as it joins) register themselves with
+MMCSS as "Pro Audio"; a worker the mixer no longer wants, or a thread that ends, gives its slot back.
+The Audio popup reads "RT (MMCSS)". There is no runaway guard. Proven by experiment (2026-12-23):
+
+- `AvSetMmThreadCharacteristicsW("Pro Audio", &mut index)` acts on the calling thread only and
+  returns a handle; `AvRevertMmThreadCharacteristics(handle)` undoes it.
+- A second call on a registered thread returns NULL with error 1552; the first registration stays.
+- At most 32 registered threads per process: the 33rd fails with error 565, whatever the task
+  index. A child process has its own 32.
+- `AvSetMmThreadPriority(handle, n)`: 0 normal, 1 high, 2 critical.
+- `GetThreadPriority` cannot tell a registered thread from a plain `TIME_CRITICAL` one (both read
+  15); the NT priority can (16 or higher, `NtQueryInformationThread`), and so can keeping the handle.
+- A registered thread is sometimes demoted for a moment (it then reads -7, NT 1): the priority is
+  not a steady signal.
 
 ## Every `// WINDOWS:` marker
 
@@ -192,8 +209,8 @@ first day:
 | `web_catalog/mod.rs` | `available_on` | `windows.json` in the catalogue repo (decision 5) |
 | `online_libraries/child/mod.rs` | `NOT_AVAILABLE` | a WebView2 child, the first feature unit after audio |
 
-`platform/rt/stub.rs` and the non-Linux arms of `audio_backend`, `embedded_gui` and `fd_waker`
-carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event waker).
+The non-Linux arms of `audio_backend`, `embedded_gui` and `fd_waker` carry no marker: they are the
+features themselves (WASAPI, HWND, an event waker).
 
 ## First day on Windows
 
@@ -215,8 +232,8 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
    note ports come from `clap_plugin_support`'s tables now) until they are rebuilt there.
 3. `cargo build`, then `cargo test`: the Linux-only tests are gated `cfg(all(test, target_os =
    "linux"))` or `cfg(unix)`, listed by `grep -rnE 'all\(test, target_os|cfg\(unix\)' src`.
-4. Fill the markers (section above) in this order: sleep, fd, fs and process, dylib, rt (MMCSS,
-   in `platform/rt/stub.rs`), then the audio backend (WASAPI input and output, in the shape of
+4. Fill the markers (section above) in this order: sleep, fd, fs and process, dylib (rt is
+   done, `platform/rt/windows.rs`), then the audio backend (WASAPI input and output, in the shape of
    `audio_backend/jack/`: a backend file behind `AudioBackend`, pushed in `default_backend`; a new `BackendId` variant, whose `match`es the compiler then points out), plugin
    GUIs (an HWND child window in `embedded_gui.rs`), and last WebView2 for the online libraries.
    Folders already work (`dirs`).

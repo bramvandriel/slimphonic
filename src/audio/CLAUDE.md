@@ -143,6 +143,8 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/pressure.rs` | Linux pressure stall information: the share of the last ten seconds in which a runnable task waited for a CPU. |
 | `platform/rt/mod.rs` | Real-time scheduling primitives: what the OS offers, nothing about who asks (that is `rt_priority`). |
 | `platform/rt/linux.rs` | `SCHED_FIFO`, RealtimeKit over D-Bus, the `RLIMIT_RTTIME` guard and the PipeWire data-loop raise. |
+| `platform/rt/windows.rs` | MMCSS "Pro Audio": a thread registers itself (the cpal callback in its first block, the workers as they join), the table other threads ask, the slot given back on demotion or thread end. |
+| `platform/rt/windows/tests.rs` | Test-only: what the register call's answer means, and the thread table. |
 | `platform/rt/stub.rs` | Real-time scheduling where nothing is implemented: threads stay at normal priority and say why. |
 | `transport_fields.rs` | `MusicalFields`: bar/beat/meter fields a plugin wants from the transport, shared by CLAP and VST3. |
 

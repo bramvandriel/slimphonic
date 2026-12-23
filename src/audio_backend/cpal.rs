@@ -13,8 +13,10 @@ use super::{
     StreamCallbacks, StreamFormat, StreamRequest,
 };
 use crate::audio_input::AudioInputBackend;
-use crate::platform::rt::current_thread_id;
-use crate::rt_priority::{enable_flush_denormals, raise_audio_thread_priority_async, tid_channel};
+use crate::platform::rt::{current_thread_id, raise_self_before_handover};
+use crate::rt_priority::{
+    enable_flush_denormals, raise_audio_thread_priority_async, realtime_disabled, tid_channel,
+};
 
 /// See the module doc.
 pub struct CpalBackend {
@@ -122,6 +124,8 @@ impl AudioBackend for CpalBackend {
         // syscall and a channel send.
         let (tid_tx, tid_rx) = tid_channel();
         raise_audio_thread_priority_async(tid_rx, None);
+        // Asked here: the answer reads the environment, which the callback must not.
+        let may_raise = realtime_disabled().is_none();
         // The previous callback's output timestamp and frame count, for xrun
         // detection. Fresh per stream, so the first callback after a rebuild
         // is never compared against the old stream's.
@@ -135,6 +139,9 @@ impl AudioBackend for CpalBackend {
                     // the same instant.
                     let callback_ns = crate::live_events::now_ns();
                     if !priority_tid_sent {
+                        if may_raise {
+                            raise_self_before_handover();
+                        }
                         let _ = tid_tx.try_send(current_thread_id());
                         priority_tid_sent = true;
                         enable_flush_denormals();

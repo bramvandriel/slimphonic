@@ -404,7 +404,7 @@ pub(crate) fn allow_realtime_in_this_test_run() {
 ///   priority for a while;
 /// - with `SLIMPHONIC_REALTIME=0` (read once), so the "not real-time"
 ///   warning path can be tried on a machine where real-time works.
-fn realtime_disabled() -> Option<&'static str> {
+pub(crate) fn realtime_disabled() -> Option<&'static str> {
     if cfg!(test) && !REALTIME_ALLOWED_IN_TEST.load(Ordering::Relaxed) {
         return Some("test build");
     }

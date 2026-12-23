@@ -1,5 +1,5 @@
 //! The one place operating-system calls live. Real-time scheduling is
-//! behind `rt`: Linux today, a stub elsewhere, so the audio and pool code
+//! behind `rt`: Linux, Windows, a stub elsewhere, so the audio and pool code
 //! name no OS API. Keeping the system from suspending is `suspend`.
 
 pub(crate) mod channel;
