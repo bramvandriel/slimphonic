@@ -281,11 +281,12 @@ impl DeviceRegistry {
         }
         let mut added = Vec::new();
         for (id, name, client) in now {
+            // Only ALSA names carry a client number; on Windows every port counts as a device.
+            let software = client.is_some_and(software_client);
             let index = match self.find(direction, &id) {
                 Some(index) => index,
                 None => {
                     let index = self.next_index();
-                    let software = software_client(client);
                     self.entries.push(DeviceEntry {
                         id,
                         direction,
@@ -301,7 +302,7 @@ impl DeviceRegistry {
                 }
             };
             let entry = self.entry_mut(index).expect("just found or pushed");
-            entry.software = software_client(client);
+            entry.software = software;
             if !entry.present {
                 entry.present = true;
                 entry.port_name = Some(name);
@@ -312,13 +313,13 @@ impl DeviceRegistry {
     }
 }
 
-/// Each port as `(id, full name, client number)`; identical devices get
+/// Each port as `(id, full name, client number if the name has one)`; identical devices get
 /// ` #2`, ` #3` in client-number order.
-pub(crate) fn ids_for_ports(ports: &[String]) -> Vec<(DeviceId, String, u32)> {
-    let mut sorted: Vec<(DeviceId, String, u32)> = ports
+pub(crate) fn ids_for_ports(ports: &[String]) -> Vec<(DeviceId, String, Option<u32>)> {
+    let mut sorted: Vec<(DeviceId, String, Option<u32>)> = ports
         .iter()
         .map(|name| {
-            let client = split_numbers(name).map_or(0, |(_, c)| c);
+            let client = split_numbers(name).map(|(_, c)| c);
             (device_id_from_port_name(name), name.clone(), client)
         })
         .collect();
@@ -376,13 +377,25 @@ mod tests {
         registry.observe_ports(&s(&[
             "Midi Through:Midi Through Port-0 14:0",
             "KeyStep:KeyStep MIDI 1 20:0",
+            "Synth:Synth out 128:0",
+            "Arturia KeyStep 37",
         ]));
-        let enabled: Vec<_> = registry.entries().iter().map(|e| e.enabled).collect();
-        assert_eq!(
-            enabled,
-            vec![true, false, true],
-            "keyboard, through, hardware"
-        );
+        for (id, software) in [
+            (KEYBOARD_ID, false),
+            ("Midi Through:Midi Through Port-0", true),
+            ("KeyStep:KeyStep MIDI 1", false),
+            ("Synth:Synth out", true),
+            // A Windows name has no client number.
+            ("Arturia KeyStep 37", false),
+        ] {
+            let index = registry.index_of(&DeviceId::new(id)).unwrap();
+            let entry = registry.entry(index).unwrap();
+            assert_eq!(
+                (entry.enabled, entry.software),
+                (!software, software),
+                "{id}"
+            );
+        }
     }
 
     fn resolve_in(names: &[&str], id: &DeviceId) -> Result<String, String> {

@@ -1387,7 +1387,8 @@ tracks through one route table, never through a per-device target list.
   for another device, the keyboard being 1), remembers absent devices and
   is saved as `midi_devices` in `settings.json` with each enabled flag.
   ALSA software ports (clients under 16 or from 128 up) are off until the
-  user enables them. The Top menu's device list shows presence, errors and
+  user enables them; every other new device starts on, and so does every one on Windows,
+  where names carry no client number. The Top menu's device list shows presence, errors and
   the enable switch, and Reassign moves a vanished device's claims and
   links to another (`rewrite_device`). The Play helpers group (Settings > Play helpers…)
   (`app_state::PlayHelpers`, `ui/play_helpers_ui.rs`): Grid assist and the record Strength
