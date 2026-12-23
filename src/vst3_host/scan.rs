@@ -172,12 +172,12 @@ pub fn invalidate_scan_cache() {
     SCAN_CACHE.invalidate();
 }
 
-/// Walks exactly `roots` (no cache, no environment). A bundle with a usable moduleinfo is
-/// listed from it without loading anything; any other is loaded (`plugins_in_file`). An
-/// unloadable bundle (or binary, in a bundle holding several) is listed as failed with its
-/// reason, as is a bundle without a Linux binary; an unusable moduleinfo is logged once per
-/// scan with the rest (`LoadWarnings`). A quarantined (`safety.skip`) binary is not loaded
-/// either way.
+/// Walks exactly `roots` and their subfolders (no cache, no environment). A bundle with a usable
+/// moduleinfo is listed from it without loading anything; any other is loaded
+/// (`plugins_in_file`). An unloadable bundle (or binary, in a bundle holding several) is listed
+/// as failed with its reason, as is a bundle without a Linux binary; an unusable moduleinfo is
+/// logged once per scan with the rest (`LoadWarnings`). A quarantined (`safety.skip`) binary is
+/// not loaded either way.
 pub(crate) fn scan_libraries(
     roots: &[PathBuf],
     safety: &ScanSafety,
@@ -185,14 +185,7 @@ pub(crate) fn scan_libraries(
     let mut scan = LibraryScan::default();
     let mut warnings = crate::load_safety::LoadWarnings::default();
     for root in roots {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let bundle = entry.path();
-            if bundle.extension().and_then(|e| e.to_str()) != Some("vst3") {
-                continue;
-            }
+        for bundle in crate::plugin_library::plugins_under(root, "vst3") {
             let binaries = crate::plugin_library::vst3_bundle_binaries(&bundle);
             if binaries.is_empty() {
                 scan.record(
@@ -367,6 +360,17 @@ mod scan_dirs_tests {
         assert!(!is_loaded(&bad));
         assert!(scan_dirs(std::slice::from_ref(&dir), &ScanSafety::NONE).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bundle_in_a_vendor_subfolder_reaches_the_scan() {
+        let root = test_tmp::TestDir::new("slimphonic_vst3_vendor");
+        // No binary inside, so the scan reports it instead of loading anything.
+        let bundle = root.join("Vendor/Empty.vst3");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let scan = scan_libraries(&[root.path().to_path_buf()], &ScanSafety::NONE);
+        let failed: Vec<_> = scan.failed.iter().map(|f| &f.path).collect();
+        assert_eq!(failed, [&bundle]);
     }
 
     /// Answer 6: the sub-categories decide; the event-bus probe only when there are none.

@@ -565,6 +565,37 @@ pub(crate) fn bundle_binary(os: Os) -> BundleBinary {
     }
 }
 
+/// How many folders below a scan root plugins are looked for (vendor/product/version).
+const SCAN_DEPTH: usize = 3;
+
+/// Every file and bundle directory named `*.ext` in the scan root `root` and its plain
+/// subfolders, the nearest to the root first. A bundle is not walked, and neither is a link to
+/// a folder (it can lead back up the tree, or into a plugin's data): with `SCAN_DEPTH` that
+/// keeps the start-up walk finite and cheap.
+// LINUX-CHECK: put a .clap in a subfolder of ~/.clap: it must be listed after a rescan, and start-up must not get slower with a large folder beside it.
+pub(crate) fn plugins_under(root: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    for _ in 0..=SCAN_DEPTH {
+        let mut deeper = Vec::new();
+        for entry in folders
+            .iter()
+            .flat_map(std::fs::read_dir)
+            .flatten()
+            .flatten()
+        {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some(ext) {
+                found.push(path);
+            } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                deeper.push(path);
+            }
+        }
+        folders = deeper;
+    }
+    found
+}
+
 /// The binaries with extension `ext` ("clap", "so") inside the bundle
 /// directory `bundle`: the files directly in it (Cardinal's `Cardinal.clap/`
 /// holds one `.clap` per plugin there), else those in this system's

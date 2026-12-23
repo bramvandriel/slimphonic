@@ -326,24 +326,13 @@ pub fn invalidate_scan_cache() {
     SCAN_CACHE.invalidate();
 }
 
-fn is_clap_name(path: &std::path::Path) -> bool {
-    path.extension().and_then(|e| e.to_str()) == Some("clap")
-}
-
-/// The `.clap` files directly in `dir`, plus the binaries inside each
-/// `*.clap` bundle directory (`plugin_library::bundle_binaries`: Cardinal's
+/// The `.clap` files under `dir` (`plugin_library::plugins_under`), plus the binaries inside
+/// each `*.clap` bundle directory (`plugin_library::bundle_binaries`: Cardinal's
 /// one `.clap` per plugin at the bundle root, or Firefly Synth 2's in
 /// `Contents/x86_64-linux/`).
 fn clap_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return files;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !is_clap_name(&path) {
-            continue;
-        }
+    for path in crate::plugin_library::plugins_under(dir, "clap") {
         if path.is_dir() {
             files.extend(crate::plugin_library::bundle_binaries(&path, "clap"));
         } else {
@@ -353,7 +342,7 @@ fn clap_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
     files
 }
 
-/// Walks exactly `roots` (no cache, no environment), one directory level.
+/// Walks exactly `roots` and their subfolders (no cache, no environment).
 /// An unloadable file is listed as failed with its reason. Deduped on the
 /// spec-unique plugin id, first root wins (a bundled directory and
 /// `~/.clap`, symlinked by `tools/install_clap_plugins.sh`, can list the
@@ -725,6 +714,25 @@ mod scan_dirs_tests {
         assert!(!reason.is_empty());
         assert!(plugins_in_file(&root.join("missing.txt")).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plain_subfolders_are_searched_to_the_depth_bound_and_bundles_are_not_walked() {
+        for (file, found) in [
+            ("Vendor/x.clap", true),
+            ("Vendor/Product/x.clap", true),
+            ("Vendor/Product/1.0/x.clap", true),
+            ("Vendor/Product/1.0/old/x.clap", false),
+            ("Vendor/Fake.clap/x.clap", true),
+            ("Fake.clap/plain/x.clap", false),
+        ] {
+            let root = test_tmp::TestDir::new("slimphonic_scan_depth");
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            let expected = if found { vec![path] } else { vec![] };
+            assert_eq!(clap_files_in(root.path()), expected, "{file}");
+        }
     }
 
     #[test]

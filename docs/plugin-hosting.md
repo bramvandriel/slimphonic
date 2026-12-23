@@ -625,7 +625,9 @@ summing in travel), never the raw value.
   `OnceSet`; used by the CLAP and VST3 run-loop callbacks and every VST3 host
   object)
 - `plugin_library.rs` (every plugin library is opened through it, bound
-  eagerly; CLAP and VST3 never unload one; `bundle_binaries` is the one answer
+  eagerly; CLAP and VST3 never unload one; `plugins_under` is the folder walk of both
+  scans: a root and its plain subfolders three deep, following no link to a folder and
+  walking no bundle; `bundle_binaries` is the one answer
   to "the binary inside a `*.clap`/`*.vst3` bundle directory", the bundle root
   then the per-OS folder of `bundle_binary` (Linux `Contents/x86_64-linux/`, the one table of that fact), for both scans, the install probe and "is it
   loaded"; `lock_module_entry`, the one process-wide, reentrant module entry
