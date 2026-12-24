@@ -271,7 +271,10 @@ impl SlimphonicApp {
             || dialogs.pending_feedback_confirm.is_some()
             || dialogs.versions.is_some()
             || dialogs.save_version.is_some()
-            || dialogs.person_name.is_some();
+            || dialogs.person_name.is_some()
+            || dialogs.diverged_leave.is_some()
+            || dialogs.take_over_question.is_some()
+            || dialogs.missing_plugins.is_some();
         asking.then_some("a dialog is open")
     }
 

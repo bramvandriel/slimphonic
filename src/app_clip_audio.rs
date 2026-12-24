@@ -149,7 +149,8 @@ impl ClipAudio {
             .reduce(f32::min)
             .unwrap_or(0.0);
         let r = (r * 64.0).round() / 64.0;
-        if cache.len() > 256 {
+        // Room for a comped track: past the cap every edit would measure every crossfade again.
+        if cache.len() > 4096 {
             cache.clear();
         }
         cache.insert(key, r);
