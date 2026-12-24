@@ -11,7 +11,7 @@ use eframe::egui;
 
 use super::library_dialog::LibraryDialog;
 use super::list_click::{list_click, rename_click, ListClick};
-use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
+use super::widgets::{tab_strip_styled, RenameEvent, TabStyle, BRIGHT_LABEL, TAB_STRIP_HEIGHT};
 use crate::app_web_catalog::WebCatalog;
 use crate::midi_generator::GeneratorTemplate;
 use crate::plugin_category::{EffectGroup, PluginCategory};
@@ -124,13 +124,14 @@ fn browser_heading_and_tabs(
         ui.add_space(line_offset);
         let strip = ui
             .horizontal(|ui| {
-                tab_strip(
-                    ui,
-                    &BROWSER_TAB_LABELS,
-                    selected,
-                    TAB_STRIP_HEIGHT,
-                    Some(crate::theme::palette().daw_accent),
-                )
+                let row = ui.available_rect_before_wrap().x_range();
+                let accent = Some(crate::theme::palette().daw_accent);
+                // What a new user looks for first: every name as bright as the open tab's.
+                let style = TabStyle {
+                    other: BRIGHT_LABEL,
+                    ..TabStyle::plain(ui, accent, row)
+                };
+                tab_strip_styled(ui, &BROWSER_TAB_LABELS, selected, TAB_STRIP_HEIGHT, style)
             })
             .inner;
         (heading, strip)

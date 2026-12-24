@@ -16,6 +16,8 @@ const TAB_CORNER_RADIUS: f32 = 6.0;
 /// ... just a bit extra"), so the room is extra, not a replacement.
 const TAB_BASE_PAD: f32 = 14.0;
 const STROKE_WIDTH: f32 = crate::theme::BORDER_WIDTH;
+/// The open tab's label (its underline carries the accent).
+pub(crate) const BRIGHT_LABEL: egui::Color32 = egui::Color32::from_gray(225);
 /// Room kept for rounding the borders to whole pixels (half a pixel at most, at 1x).
 const SNAP_SLACK: f32 = 1.0;
 /// Points on each rounded corner's quarter arc.
@@ -194,7 +196,7 @@ pub(crate) fn tab_strip_styled(
                 )
             } else if i == selected {
                 let label = if super::look::Look::current(ui.ctx()) == super::look::Look::Rich {
-                    egui::Color32::from_gray(225)
+                    BRIGHT_LABEL
                 } else {
                     style.selected_label
                 };
