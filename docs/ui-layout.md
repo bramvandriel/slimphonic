@@ -17,7 +17,7 @@ conversation, not ad hoc descriptions like "the left panel":
   — full width. Beside File the Settings menu (`draw_settings_menu`): Audio… (first) opens the audio settings dialog (`draw_audio_settings_dialog`: device, sample rate, buffer, backend, status lines; closes on Escape or a click outside); Control scheme… opens its dialog (`ui/controls_ui.rs`); Collaboration… opens a modal with one field, "Your name" (the name others see in a shared song, `app_presence.rs`), Save (Enter) and Cancel (Escape). Leaving the project (Quit, File > New, Open) asks `leave_question`, always "There are still unsaved changes.", but only for a project that is not a saved folder: a song saved to a folder asks nothing, it is written (the same save as Ctrl+S; a read-only window writes nothing) and left, a
   never-saved one Quit without saving / Save and Quit (Save As) / Cancel (Open has no Save As), a package with changes Save and Quit (which saves and packs first) / Quit without saving / Cancel (New and Open: Save and continue / Continue without saving); an empty untitled
   session and a clean saved project leave unasked; the title's " *" means a change is not yet
-  on disk. **The welcome screen** (`ui/welcome_dialog.rs`, Settings > Welcome…) is a modal
+  on disk. **The welcome screen** (`ui/welcome_dialog.rs`, Settings > Welcome screen…) is a modal
   without a title bar: Get sounds (the starter pack once published, Find plugins…) beside Start
   (the first song in `assets/songs/demo`, a Choose dropdown of `templates`, Start empty; the
   first two are inactive while their folder is empty), under them the window map with four steps (the hovered step lights

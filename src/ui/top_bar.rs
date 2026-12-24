@@ -748,7 +748,7 @@ impl SlimphonicApp {
                 ui.close();
             }
             // not a pill: menu entry
-            if ui.button("Welcome…").clicked() {
+            if ui.button("Welcome screen…").clicked() {
                 self.open_welcome();
                 ui.close();
             }

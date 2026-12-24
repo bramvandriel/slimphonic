@@ -1,5 +1,5 @@
 //! The welcome screen: where to get sounds, how to start, and the window in four steps.
-//! Shown at start (`new_with`) until switched off, and by Settings > Welcome…. A read-only
+//! Shown at start (`new_with`) until switched off, and by Settings > Welcome screen…. A read-only
 //! view in, an action out.
 
 use std::path::{Path, PathBuf};
