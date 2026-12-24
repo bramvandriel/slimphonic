@@ -3,7 +3,7 @@
 //! end.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -135,9 +135,11 @@ fn a_package_or_a_song_folder_given_as_the_argument_opens() {
         app.remove_session_marker();
         drop(app);
         // The package is named from the working folder, as a shell would.
+        // Only the names count: a Windows path also starts with a drive.
         let cwd = std::env::current_dir().unwrap();
-        let up: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
-        let relative = up.join(package.strip_prefix("/").unwrap());
+        let is_name = |c: &Component| matches!(c, Component::Normal(_));
+        let up: PathBuf = cwd.components().filter(is_name).map(|_| "..").collect();
+        let relative = up.join(package.components().filter(is_name).collect::<PathBuf>());
 
         for (argument, name, expected) in [
             (&relative, "Night Drive", &package),

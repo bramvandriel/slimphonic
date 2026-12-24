@@ -800,9 +800,11 @@ mod scan_dirs_tests {
         assert_eq!(defaults.first(), Some(&PathBuf::from("/usr/lib/clap")));
         assert_eq!(defaults.last(), Some(&home.join(".clap")));
         assert_eq!(roots_for(Os::Linux, Some("".as_ref()), &dirs), defaults);
-        let set = std::env::join_paths(["/a", "/usr/lib/clap", "relative", "/a"]).unwrap();
+        // Absolute on the system the test runs on: Windows needs the drive.
+        let added = if cfg!(windows) { "C:\\a" } else { "/a" };
+        let set = std::env::join_paths([added, "/usr/lib/clap", "relative", added]).unwrap();
         let mut expected = defaults;
-        expected.insert(expected.len() - 1, PathBuf::from("/a"));
+        expected.insert(expected.len() - 1, PathBuf::from(added));
         assert_eq!(roots_for(Os::Linux, Some(&set), &dirs), expected);
         let none = UserDirs {
             home: None,
