@@ -150,6 +150,30 @@ fn a_file_only_a_drum_kit_pad_or_a_kept_version_names_is_not_deleted() {
 // A test build has a wastebasket on Linux only (`platform::trash`).
 #[cfg(target_os = "linux")]
 #[test]
+fn redo_leaves_a_deleted_file_a_pad_loaded_since_the_undo_plays() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_redo_pad");
+        let unused = r.file.with_file_name("unused.wav");
+        std::fs::copy(&r.wav, &unused).unwrap();
+        let kit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        let idx = (r.app).add_track_with_clap_plugin(&kit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+        r.app.delete_sample_file(&unused).unwrap();
+        r.app.undo();
+        let path = unused.display().to_string();
+        let loaded = r.app.tracks[idx]
+            .track
+            .with_clap_main_thread(|main| main.load_drum_pad(0, &path));
+        assert_eq!(loaded, Some(true));
+        r.app.redo();
+        assert!(unused.exists());
+        let said = "unused.wav is used in this song: not deleted";
+        assert_eq!(r.app.status.text(), Some(said));
+    });
+}
+
+// A test build has a wastebasket on Linux only (`platform::trash`).
+#[cfg(target_os = "linux")]
+#[test]
 fn undo_after_the_wastebasket_was_emptied_drops_only_that_step() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("delete_emptied");

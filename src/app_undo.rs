@@ -1673,6 +1673,13 @@ impl SlimphonicApp {
                 .warn(format!("{name} is no longer in the {bin}"));
             return Err(false);
         }
+        // The song may use the file by now (a pad load is no undo step), as a delete asks.
+        if trash::is_in_wastebasket(to) {
+            if let Err(why) = self.refuse_sample_delete(from) {
+                self.status.warn(why);
+                return Err(false);
+            }
+        }
         // A file going into the wastebasket (redo of a delete) leaves the selection on its
         // neighbour, as the delete did; read before the file leaves its folder.
         let neighbour = (trash::is_in_wastebasket(to)

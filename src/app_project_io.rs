@@ -14,7 +14,7 @@ use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{Machine, Master, PieceName, Song, TrackPieces};
 use crate::time_signature::TimeSignature;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -2595,7 +2595,7 @@ impl SlimphonicApp {
     /// Every file a plugin's state lists (a Drum Kit pad's sample), and the text of every state
     /// (the saved file for a plugin that answers none) to search for names, a false hit only
     /// keeping a file. `Err` (the Status line) when a saved file is there but cannot be read.
-    fn files_plugin_states_name(&self, dir: &Path) -> Result<(BTreeSet<PathBuf>, String), String> {
+    fn files_plugin_states_name(&self, dir: &Path) -> Result<(HashSet<PathBuf>, String), String> {
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let files = ProjectFiles::listing(dir, self.plugin_file_copies.clone());
         let mut unlisted = Vec::new();
@@ -2625,7 +2625,9 @@ impl SlimphonicApp {
             Ok::<_, String>(())
         })?;
         let unlisted = String::from_utf8_lossy(&unlisted).into_owned();
-        Ok((files.named_files(), unlisted))
+        let named = (files.named_files().into_iter())
+            .map(|p| crate::platform::fs::canonicalize(&p).unwrap_or(p));
+        Ok((named.collect(), unlisted))
     }
 
     /// The files the session holds in memory, canonicalized: each instrument's sample and the
@@ -2643,11 +2645,7 @@ impl SlimphonicApp {
             return files.iter().cloned().collect();
         };
         let mut used = self.in_memory_sample_files();
-        used.extend(
-            named
-                .iter()
-                .filter_map(|f| crate::platform::fs::canonicalize(f).ok()),
-        );
+        used.extend(named);
         (files.iter())
             .filter(|f| used.contains(*f) || names_file(&unlisted, f))
             .cloned()
@@ -2698,11 +2696,8 @@ impl SlimphonicApp {
             &project::pieces::machine_folder_or_temp(self.save.home.dir(), self.save.project_id)
                 .join("takes"),
         );
-        let (named, unlisted) = self.files_plugin_states_name(&dir)?;
-        let mut keep: std::collections::HashSet<PathBuf> = (self.instrument_sample_paths())
-            .chain(named)
-            .map(|p| real(&p))
-            .collect();
+        let (mut keep, unlisted) = self.files_plugin_states_name(&dir)?;
+        keep.extend(self.instrument_sample_paths().map(|p| real(&p)));
         let gone: Vec<u64> = (self.sample_library.iter())
             .filter(|c| {
                 !(self.tracks.iter()).any(|t| t.places(crate::ClipRef::Sample(c.id)))
@@ -2768,11 +2763,10 @@ impl SlimphonicApp {
                 self.without_versions(dir, originals),
                 self.files_plugin_states_name(dir),
             ) {
-                let real = |p: &PathBuf| crate::platform::fs::canonicalize(p).ok();
-                let named: HashSet<_> = named.iter().filter_map(real).collect();
                 unnamed = left;
                 unnamed.retain(|file| {
-                    !names_file(&unlisted, file) && !real(file).is_some_and(|f| named.contains(&f))
+                    let real = crate::platform::fs::canonicalize(file);
+                    !names_file(&unlisted, file) && !real.is_ok_and(|f| named.contains(&f))
                 });
             }
         }
@@ -2973,7 +2967,7 @@ impl SlimphonicApp {
     }
 
     /// Why the sample file `path` may not be deleted now, as `Err`.
-    fn refuse_sample_delete(&mut self, path: &Path) -> Result<(), String> {
+    pub(crate) fn refuse_sample_delete(&mut self, path: &Path) -> Result<(), String> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         self.refuse_inside_a_read_only_song(path)?;
         let dir = self.save.home.dir().to_path_buf();
