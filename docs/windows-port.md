@@ -57,6 +57,18 @@ Link shim's compile and `tools/piano_set_builder` on MSVC.
   cross-check's rule: the Linux-only features leave unused helpers until their seams fill.
 - `cargo test` runs clean on Windows.
 
+## Checks on Windows
+
+- `scripts\check.ps1` is the check for a unit or a merge (`ritual.sh` does not run here): clippy,
+  the tests, fmt. `-Quick` leaves the tests out, `-Filter "undo mixer"` runs only those tests.
+- One app build at a time: any other command that compiles the app goes through
+  `scripts\buildq.ps1 <command>`; `BUILDQ_FIRST=1` puts a merge at the head of the line.
+- `check.ps1` puts `C:\Windows\System32` first on `PATH` (a tar test fails on Git's `tar`) and
+  passes clippy `-A dead_code`; a cargo command typed by hand needs both too.
+- Where Windows refuses scripts ("running scripts is disabled"), and from Git Bash, start one with
+  `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/check.ps1`. Builds still
+  start from PowerShell: Git Bash's `link` comes along on `PATH`.
+
 ## Day 3 on Windows (2026-12-22)
 
 - All 24 `.clap` files rebuilt; `cargo test` clean again.

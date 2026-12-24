@@ -47,6 +47,7 @@ dependency). **Every command that compiles the app goes through `scripts/buildq.
 one app build at a time, in line. Agents write the whole unit before they queue, and put clippy
 and their tests in one turn. While Bram makes music or tests, nothing builds: agents write their
 code and wait for your word, or build under `nice -n 15` with `CARGO_BUILD_JOBS=3`.
+On Windows the queue is `scripts\buildq.ps1` and the bundle check `scripts\check.ps1`.
 
 ```
 git worktree add -b <unit> .claude/worktrees/agent2 master
