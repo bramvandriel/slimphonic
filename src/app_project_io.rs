@@ -1007,6 +1007,7 @@ impl SlimphonicApp {
     /// parameters), shared by File > New and Open so neither leaves the
     /// other's leftovers.
     fn clear_previous_project(&mut self) {
+        self.dialogs.missing_plugins = None;
         self.save.autosave.forget_files();
         self.save.states_in_staging = false;
         self.forget_diverged();
@@ -1176,6 +1177,11 @@ impl SlimphonicApp {
                 }
             }
             self.sync_session_marker();
+            // Safe mode leaves plugins out on purpose. Here and not in `install_snapshot`,
+            // which undo shares.
+            if !self.save.safe_mode {
+                self.ask_about_missing_plugins();
+            }
         }
         opened
     }
@@ -1880,7 +1886,12 @@ impl SlimphonicApp {
                         None => format!("effect {name}"),
                     };
                     let said = reason.describe();
-                    warnings.push(format!("{what} is missing ({said}); kept in its slot"));
+                    let line = format!("{what} is missing ({said}); kept in its slot");
+                    // The missing plugins are the dialog's; safe mode shows none.
+                    match reason {
+                        crate::missing_plugin::MissingReason::SafeMode => warnings.push(line),
+                        _ => eprintln!("{line}"),
+                    }
                 }
                 InstallProblem::Said(lines) => lines.into_iter().for_each(|l| warnings.push(l)),
             }

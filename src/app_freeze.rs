@@ -2283,14 +2283,13 @@ mod tests {
     }
 
     /// The rig's effect is a stand-in no plugin file backs, so a reload keeps it as a
-    /// placeholder; that is the load's only issue.
+    /// placeholder; the dialog lists it and the load has no other issue.
     fn assert_loaded_but_for_the_test_effect(app: &SlimphonicApp) {
+        let asked = app.dialogs.missing_plugins.as_ref().expect("asked");
+        assert_eq!(asked.plugins.len(), 1);
+        assert_eq!(asked.plugins[0].name, "Halve");
         let message = app.status.text().unwrap_or_default();
-        assert!(
-            message.starts_with("Project loaded with issues: effect Halve is missing"),
-            "{message}"
-        );
-        assert_eq!(message.matches("; ").count(), 1, "{message}");
+        assert!(message.starts_with("Project ready."), "{message}");
     }
 
     #[test]

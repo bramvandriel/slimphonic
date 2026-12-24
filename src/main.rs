@@ -2705,6 +2705,7 @@ impl eframe::App for SlimphonicApp {
         self.perf.frame_trace.mark("bus window");
         self.draw_web_inspector(ctx);
         self.draw_plugin_manager(ctx);
+        self.draw_missing_plugins(ctx);
         self.draw_download_confirm(ctx);
         self.draw_online_libraries_window(ctx);
         self.send_editor_focus(ctx);

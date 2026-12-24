@@ -337,7 +337,8 @@ the pending loads and `restore_chain` are there); an effect is loaded by the one
 `load_restored_effect` in both (safe mode, one-core plugins; the `LoadHow` the caller gives:
 an open writes the saved values over the state, an undo only without a usable state). What
 failed comes back as `InstallProblem`s: an open writes them as load warnings
-(`warn_install_problems`), an undo, redo or Retry as a Status line (`say_install_problem`); a user's own pick
+(`warn_install_problems`; a missing plugin only to stderr, save in safe mode: the open lists
+those in `ui/missing_plugins_dialog.rs`), an undo, redo or Retry as a Status line (`say_install_problem`); a user's own pick
 or a "Reload plugin" that fails still just says so. An instrument is
 `InstrumentSlot::Missing { plugin, sample_path }` (silent; `handle()` is `None`,
 so a site that means "a plugin is here" matches it explicitly); an effect is an

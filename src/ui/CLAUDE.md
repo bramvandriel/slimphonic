@@ -63,6 +63,8 @@ Paths are relative to `src/`.
 | `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`) and the scheme's rename click (`rename_click`, `rename_shift_click`). |
 | `ui/luthier_ui.rs` | Slim Luthier's dedicated panel: walnut and brass variant of the Triadic Synth vocabulary. |
 | `ui/missing_plugin_ui.rs` | A missing plugin's look and dialogs: the ⚠ Missing slot body, the action pills in the wrapper window, the slot menu items, the Locate file picker and the Replace dialog (actions in `app_missing.rs`); the same warning with Restart for a sandboxed plugin whose child died (`failed_notice`, in the slot and the wrapper bar). |
+| `ui/missing_plugins_dialog.rs` | The dialog after an open with missing plugins: a row per plugin (`status_and_button`), Install, Go to website, Continue; drawn before the install question; which plugins it lists is `app_missing.rs`'s. |
+| `ui/missing_plugins_dialog/tests.rs` | Test-only: the rows, when it asks, Escape and Continue. |
 | `ui/mixer.rs` | The Mixer: one strip per track plus Master, pan/volume knobs, routing endpoints and rope cables. |
 | `ui/mixer/reference_strip.rs` | The Mixer's rows of one `track_layout::Segment` (`draw_mixer_segment`, the song's and the pinned Reference strip above Master) and the always-drawn rope from a reference's OUT to Master. |
 | `ui/mixer/reference_strip_tests.rs` | Test-only: the strip's rope without focus, its Gain and Pan knobs, no cable pulled from it, its place on Master. |

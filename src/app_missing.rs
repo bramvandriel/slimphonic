@@ -17,6 +17,7 @@ use crate::parameters::ParameterOwner;
 use crate::plugin_format::PluginFormat;
 use crate::plugin_source::PluginSource;
 use crate::project::pieces::PieceName;
+use crate::ui::missing_plugins_dialog::{ListedPlugin, MissingPluginsDialog};
 use crate::{AnyPluginInfo, EffectChainId, InstrumentSlot, SlimphonicApp, TrackKind};
 
 /// Which placeholder an action is about: an instrument slot (by track id) or an
@@ -141,8 +142,39 @@ impl SlimphonicApp {
         }
     }
 
+    /// Lists the song's missing plugins in the dialog, one entry each; none, no dialog.
+    pub(crate) fn ask_about_missing_plugins(&mut self) {
+        let mut plugins: Vec<ListedPlugin> = Vec::new();
+        for target in self.missing_targets() {
+            let Some(missing) = self.missing_at(target) else {
+                continue;
+            };
+            let id = missing.source.identity();
+            match plugins.iter_mut().find(|p| p.source.identity() == id) {
+                Some(listed) => listed.places += 1,
+                None => plugins.push(ListedPlugin {
+                    source: missing.source.clone(),
+                    name: missing.display_name.clone(),
+                    places: 1,
+                }),
+            }
+        }
+        plugins.sort_by_key(|p| p.name.to_lowercase());
+        if !plugins.is_empty() {
+            // The install question would be asked in its window, under the dialog.
+            self.web_tab.manager = None;
+        }
+        self.dialogs.missing_plugins =
+            (!plugins.is_empty()).then_some(MissingPluginsDialog { plugins });
+    }
+
+    /// The scan has the plugin, here or elsewhere.
+    pub(crate) fn scan_has(&self, source: &PluginSource) -> bool {
+        scanned_source(&self.available_plugins, source).is_some()
+    }
+
     /// Every placeholder in the session: instruments, track chains and Master's.
-    fn missing_targets(&self) -> Vec<MissingTarget> {
+    pub(crate) fn missing_targets(&self) -> Vec<MissingTarget> {
         let mut out = Vec::new();
         for track in &self.tracks {
             if track.slot.missing().is_some() {
@@ -173,9 +205,14 @@ impl SlimphonicApp {
     }
 
     /// The Web catalogue entry that lists `missing`'s plugin id: Install is
-    /// offered only then.
+    /// offered only then, and not where the catalogue installs another format.
     pub(crate) fn install_entry_for(&self, missing: &MissingPlugin) -> Option<String> {
-        crate::ui::plugin_facts::catalogue_id_of(&self.web_catalog.catalog, &missing.source)
+        let catalog = &self.web_catalog.catalog;
+        let id = crate::ui::plugin_facts::catalogue_id_of(catalog, &missing.source)?;
+        let installs = catalog.entry(&id).and_then(PluginFormat::chosen_for);
+        installs
+            .is_none_or(|f| f == missing.source.format())
+            .then_some(id)
     }
 
     /// Does `action` on `target`; Locate and Replace open their dialogs.

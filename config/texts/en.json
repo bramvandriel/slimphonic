@@ -338,6 +338,26 @@
     "missing_install": "Show it in Manage plugins",
     "missing_replace": "Use another plugin here; the saved settings are lost"
   },
+  "missing_plugins": {
+    "title": "Missing plugins",
+    "intro": "This song uses plugins that are not installed here. The song is open: each missing plugin keeps its place and its settings.",
+    "col_plugin": "Plugin",
+    "col_status": "Status",
+    "places": "{name} ({count} places)",
+    "available": "Available in Slimphonic",
+    "only_format": "Slimphonic installs only the {format} version",
+    "needs": "Needs {tool}",
+    "maker": "Available from its maker",
+    "unknown": "Not known to Slimphonic",
+    "installed_reopen": "Installed; loads when the song is opened again",
+    "without_plugin": "Installed, without this plugin",
+    "did_not_start": "Did not start: {reason}",
+    "back": "Back in place",
+    "install": "Install",
+    "install_again": "Install again",
+    "website": "Go to website",
+    "continue": "Continue"
+  },
   "source": {
     "unresolved": "{warning} This pick is stored but not in effect: {why}.",
     "midi_in": "Where this effect's notes come from: this track's own, or a track routed in. A new pick gets a silent route.",

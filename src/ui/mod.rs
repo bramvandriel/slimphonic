@@ -40,6 +40,7 @@ pub(crate) mod list_click;
 mod luthier_ui;
 mod meter_bridge_ui;
 mod missing_plugin_ui;
+pub(crate) mod missing_plugins_dialog;
 mod mixer;
 pub(crate) mod pace;
 pub(crate) mod people_ui;

@@ -26,7 +26,7 @@ fn probe() -> AnyPluginInfo {
 /// effects, an Automation track aimed at the Sampler's first parameter and
 /// at the first probe's, and a controller link on the probe's. Returns the
 /// app and the ids (Sampler track, Bus track).
-fn project_with_plugins() -> (SlimphonicApp, u64, u64) {
+pub(crate) fn project_with_plugins() -> (SlimphonicApp, u64, u64) {
     let mut app = SlimphonicApp::for_test();
     let synth = app.add_track(InstrumentKind::Sampler);
     let bus = app.add_track(InstrumentKind::Bus);
@@ -340,24 +340,7 @@ fn automation_and_links_on_a_missing_plugin_survive_load_and_write_nothing() {
 }
 
 #[test]
-fn one_load_warning_per_missing_plugin() {
-    crate::settings::with_temp_config_home(|| {
-        let (first, second) = (TestDir::new("warn_a"), TestDir::new("warn_b"));
-        let reopened = save_unknown_and_resave(first.path(), second.path(), None);
-        // The status line of the load was replaced by the save's; load again.
-        let mut again = SlimphonicApp::for_test();
-        again
-            .open_project(first.path().to_path_buf())
-            .expect("open");
-        let message = again.status.text().unwrap_or_default().to_string();
-        // The instrument and the two effects.
-        assert_eq!(message.matches("is missing").count(), 3, "{message}");
-        drop(reopened);
-    });
-}
-
-#[test]
-fn a_project_with_the_removed_recorder_opens_with_a_missing_plugin_warning() {
+fn a_project_with_the_removed_recorder_opens_with_it_listed_as_missing() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("recorder");
         let (mut app, _, _) = project_with_plugins();
@@ -371,8 +354,8 @@ fn a_project_with_the_removed_recorder_opens_with_a_missing_plugin_warning() {
         reopened
             .open_project(dir.path().to_path_buf())
             .expect("open");
-        let message = reopened.status.text().unwrap_or_default().to_string();
-        assert_eq!(message.matches("is missing").count(), 3, "{message}");
+        let asked = reopened.dialogs.missing_plugins.as_ref().expect("asked");
+        assert_eq!(asked.plugins[0].places, 3);
         let bus = reopened
             .tracks
             .iter()
