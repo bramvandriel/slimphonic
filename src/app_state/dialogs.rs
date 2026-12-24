@@ -66,6 +66,10 @@ pub(crate) struct Dialogs {
     pub(crate) missing_plugins: Option<ui::missing_plugins_dialog::MissingPluginsDialog>,
     /// The welcome screen while it is open (`ui/welcome_dialog.rs`).
     pub(crate) welcome: Option<ui::welcome_dialog::WelcomeDialog>,
+    /// The details line of the About dialog while it is open (`ui/about_dialog.rs`).
+    pub(crate) about: Option<String>,
+    /// The crash this start found, as About and a report name it.
+    pub(crate) last_crash: Option<String>,
     /// The Versions dialog while it is open (`run_versions_dialog`).
     pub(crate) versions: Option<crate::ui::versions_ui::VersionsDialog>,
     /// The Save Version dialog's name while it is open (`draw_save_version_dialog`).
@@ -91,6 +95,8 @@ impl Dialogs {
             links_popup_open: false,
             missing_plugins: None,
             welcome: None,
+            about: None,
+            last_crash: None,
             versions: None,
             save_version: None,
             person_name: None,

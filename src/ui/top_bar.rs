@@ -753,9 +753,15 @@ impl SlimphonicApp {
                 self.set_ui_scale(ui.ctx(), step);
                 ui.close();
             }
+            ui.separator();
             // not a pill: menu entry
             if ui.button("Welcome screen…").clicked() {
                 self.open_welcome();
+                ui.close();
+            }
+            // not a pill: menu entry
+            if ui.button("About Slimphonic…").clicked() {
+                self.open_about();
                 ui.close();
             }
         });

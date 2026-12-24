@@ -30,6 +30,8 @@ pub(crate) enum StatusAction {
     OpenAnyway,
     /// Ask whether to take over a piece another holds or a save left unwritten.
     TakeOver(crate::project::pieces::PieceName),
+    /// Open About, whose report has the crash the start found in it.
+    Report,
 }
 
 impl StatusAction {
@@ -38,6 +40,7 @@ impl StatusAction {
             Self::AdoptTempo(bpm) => format!("Use {} BPM", crate::app_tempo_menu::trimmed_bpm(bpm)),
             Self::OpenAnyway => "Open anyway".to_string(),
             Self::TakeOver(_) => "Take over…".to_string(),
+            Self::Report => "Report…".to_string(),
         }
     }
 }

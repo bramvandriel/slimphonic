@@ -106,6 +106,7 @@ impl SlimphonicApp {
             crate::app_state::StatusAction::AdoptTempo(bpm) => self.adopt_session_tempo(bpm),
             crate::app_state::StatusAction::OpenAnyway => self.open_anyway(),
             crate::app_state::StatusAction::TakeOver(piece) => self.ask_take_over(piece),
+            crate::app_state::StatusAction::Report => self.open_about(),
         }
     }
 

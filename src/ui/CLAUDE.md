@@ -13,6 +13,8 @@ Paths are relative to `src/`.
 
 | File | Owns |
 |---|---|
+| `ui/about_dialog.rs` | Settings > About Slimphonic…: version, links, the details line (`about_details`: never a path, user, song or device name) with Report a problem… and Copy these details; the report's GitHub address, and the start's pinned crash notice, whose "Report…" opens the dialog. |
+| `ui/about_dialog/tests.rs` | Test-only: what each button gives, the address, the crash notice's offer. |
 | `ui/arpeggiatore_ui.rs` | Slim Arpeggiatore's panel (a MIDI effect, `BundledEffectKind::Arpeggiatore`): one Arp pane, one line of Pattern and Rate dropdowns (the clip Arp's words: the nine `arp_patterns` names, the grid's "1/1".."1/12"), Range and Gate knobs with their values in the centre, each a column with its label above, every control centred on one line; the hint line under it; the pane spans the window and is tall enough for the Pattern list to open in full (`open_list_height`). |
 | `ui/audio_input_ui.rs` | The Recording track's input dialog: two columns built from `input_source_ui.rs` (the source tree with Disconnect under it; Level, Gain and arm on the right); `InputDialogView` in, `InputDialogAction` out; the feedback-risk modal. |
 | `ui/input_source_ui.rs` | The source-and-level widget the Recording dialog and the Bus window share: the source tree (`draw_source_tree`: inputs with Connected tracks / Audio interfaces / Hidden each optional, or output ports by device; folds reset at each opening through `open_epoch` + `TreeScope`), the right pane (`draw_arm_pane`: Level row titled by `binding_title` with chart and a light that reads like the Mixer's VU discs, Gain row, the arm pills and Go wild); one folder per sound card (`device_groups`, `device_picks`). |

@@ -220,7 +220,7 @@ fn a_real_crash_in_a_third_party_plugin_turns_its_crash_protection_on_at_the_nex
     let key = known[0].key.clone().expect("a CLAP key");
     crate::settings::with_temp_config_home(|| {
         let mut prefs = super::tests::prefs();
-        let lines = report_directory(records.path(), &known, &own(), &mut prefs);
+        let lines = report_directory(records.path(), &known, &own(), &mut prefs, &mut None);
         println!("{lines:?}");
         assert!(prefs.sandboxed(&key));
         assert!(

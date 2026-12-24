@@ -269,6 +269,27 @@
     "done": "The starter pack is in the Browser, under Samples.",
     "failed": "The starter pack could not be downloaded: {reason}"
   },
+  "about": {
+    "name": "Slimphonic DAW",
+    "version": "{version} (alpha)",
+    "credits": "Created and maintained by Bram van Driel, with help from contributors",
+    "site": "slimphonic.eu",
+    "source": "GitHub",
+    "licences": "Licences",
+    "not_working": "Something not working?",
+    "report": "Report a problem…",
+    "copy": "Copy these details",
+    "close": "Close",
+    "details": "Slimphonic {version}, {system}, {display}, {audio}, UI scale {scale} %, {plugins} plugins, last crash: {crash}",
+    "audio": "{backend} {rate} Hz, {buffer} frames",
+    "no_audio": "no audio",
+    "other_backend": "other",
+    "no_crash": "none",
+    "report_title": "Problem report: Slimphonic {version} alpha",
+    "happened": "What happened:",
+    "expected": "What did you expect:",
+    "steps": "Steps:"
+  },
   "welcome": {
     "title": "Welcome to Slimphonic DAW",
     "intro": "Get some sounds, open a song and press Space to play.",

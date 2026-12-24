@@ -2035,9 +2035,12 @@ impl SlimphonicApp {
         };
         // Before the session's plugins load, so a plugin that crashed the last run comes back
         // with Crash protection (sandbox) on.
-        let crashed =
-            crash_record::report_previous(&app.available_plugins, &mut app.web_catalog.prefs)
-                .join("  ");
+        let crashed = crash_record::report_previous(
+            &app.available_plugins,
+            &mut app.web_catalog.prefs,
+            &mut app.dialogs.last_crash,
+        )
+        .join("  ");
         // Asked for a song (or safe mode, a rescue): a crashed session's marker stays for the
         // next plain start.
         let plain = command_line.open.is_none();
@@ -2047,14 +2050,7 @@ impl SlimphonicApp {
             Some(path) => app.open_from_command_line(path),
             None => recovering = app.recover_crashed_session(),
         }
-        // After the recovery notice, which would otherwise replace it.
-        if !crashed.is_empty() {
-            if app.status.text().is_some() {
-                app.status.amend(|shown| format!("{crashed}  {shown}"));
-            } else {
-                app.status.warn(crashed);
-            }
-        }
+        app.show_crash_notice(crashed);
         // After a recovered project's load, so a session that is already running keeps its tempo.
         if !cfg!(test) {
             app.start_up_link(&ctx);
@@ -2722,6 +2718,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_plugin_manager(ctx);
         // Below the missing-plugins dialog, should an open have left both.
         self.draw_welcome(ctx);
+        self.draw_about(ctx);
         self.draw_missing_plugins(ctx);
         self.draw_download_confirm(ctx);
         self.draw_online_libraries_window(ctx);

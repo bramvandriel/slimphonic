@@ -195,7 +195,7 @@ fn bad_files_give_a_warning_and_are_deleted_and_good_ones_are_reported_once() {
     std::fs::write(dir.join("4.crash"), vec![0xff; 4096]).unwrap();
     std::fs::write(dir.join("notes.txt"), "keep").unwrap();
     let mut prefs = prefs();
-    let lines = report_directory(dir.path(), &known(), Path::new(OWN), &mut prefs);
+    let lines = report_directory(dir.path(), &known(), Path::new(OWN), &mut prefs, &mut None);
     assert_eq!(lines.len(), 4);
     assert!(lines[0].contains("in Slimphonic's own code"), "{lines:?}");
     assert!(
@@ -210,7 +210,75 @@ fn bad_files_give_a_warning_and_are_deleted_and_good_ones_are_reported_once() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(left, ["notes.txt"]);
-    assert!(report_directory(dir.path(), &known(), Path::new(OWN), &mut prefs).is_empty());
+    let again = report_directory(dir.path(), &known(), Path::new(OWN), &mut prefs, &mut None);
+    assert!(again.is_empty());
+}
+
+#[test]
+fn the_report_details_name_the_library_that_crashed_and_no_path_user_or_song() {
+    let maps = "\
+7f0000100000-7f0000200000 r-xp 00000000 08:01 2   /home/secretuser/.clap/Foo.clap
+7f0000300000-7f0000400000 rw-p 00000000 08:01 3   /home/secretuser/Songs/MySong/take.wav
+";
+    for (instruction, says) in [
+        (0x7f0000100040, "SIGSEGV in Foo.clap, "),
+        (0x7f0000300040, "SIGSEGV in unplaced code, "),
+    ] {
+        crate::settings::with_temp_config_home(|| {
+            let dir = TestDir::new("details");
+            std::fs::write(dir.join("1.crash"), record_bytes(instruction, &[], maps)).unwrap();
+            let mut app = crate::SlimphonicApp::for_test();
+            // A backend we have no name for, named after a device.
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((44_100, 96_000));
+            let backend = backend.named("secretuser Scarlett (hw:2)");
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend));
+            app.audio = Some(engine.expect("the fake device opens"));
+            let (own, mut prefs) = (Path::new(OWN), prefs());
+            let last = &mut app.dialogs.last_crash;
+            report_directory(dir.path(), &[], own, &mut prefs, last);
+            let details = app.about_details();
+            assert!(
+                details.contains(&format!("last crash: {says}")),
+                "{details}"
+            );
+            assert!(details.contains(", other "), "{details}");
+            for secret in [
+                "secretuser",
+                "Scarlett",
+                "/home",
+                "MySong",
+                "take.wav",
+                "sandbox-audio",
+            ] {
+                assert!(!details.contains(secret), "{secret}: {details}");
+            }
+        });
+    }
+}
+
+#[test]
+fn the_newest_crash_record_is_the_one_summed_up() {
+    let dir = TestDir::new("newest");
+    // The first by name is the newer one.
+    for (file, instruction, age) in [("1.crash", 0x7f0000100040, 0), ("2.crash", 0x10, 3600)] {
+        let path = dir.join(file);
+        std::fs::write(&path, record_bytes(instruction, &[], MAPS)).unwrap();
+        let written = SystemTime::now() - std::time::Duration::from_secs(age);
+        let handle = std::fs::File::options().write(true).open(&path).unwrap();
+        handle.set_modified(written).unwrap();
+    }
+    let mut last = None;
+    crate::settings::with_temp_config_home(|| {
+        report_directory(
+            dir.path(),
+            &known(),
+            Path::new(OWN),
+            &mut prefs(),
+            &mut last,
+        );
+    });
+    let last = last.expect("a summary");
+    assert!(last.starts_with("SIGSEGV in Vital.clap, "), "{last}");
 }
 
 pub(super) fn prefs() -> PluginPrefs {
@@ -244,7 +312,8 @@ fn report_bytes(tag: &str, bytes: Vec<u8>) -> (String, Vec<String>) {
         std::fs::write(dir.join("1.crash"), bytes).unwrap();
         let mut prefs = prefs();
         let known = known();
-        let mut lines = report_directory(dir.path(), &known, Path::new(OWN), &mut prefs);
+        let own = Path::new(OWN);
+        let mut lines = report_directory(dir.path(), &known, own, &mut prefs, &mut None);
         assert_eq!(lines.len(), 1);
         let on: Vec<String> = known
             .iter()
@@ -464,6 +533,7 @@ fn after_a_reported_crash_the_next_load_of_that_plugin_is_sandboxed() {
             &known,
             Path::new(OWN),
             &mut rig.app.web_catalog.prefs,
+            &mut None,
         );
         assert_eq!(
             lines,

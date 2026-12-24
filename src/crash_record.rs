@@ -15,8 +15,10 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::platform::signals::{RecordHeader, EXIT_RECORD_SIGNAL, HEADER_BYTES, MAX_STACK_WORDS};
+use crate::platform::stdout::local_time;
 use crate::plugin_format::AnyPluginInfo;
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::PluginPrefs;
@@ -76,8 +78,13 @@ pub(crate) fn known_plugins(scanned: &[AnyPluginInfo]) -> Vec<KnownPlugin> {
 
 /// At start-up, before the session's plugins load: reads and deletes every record left by an
 /// earlier run, sandboxes the third-party plugin each names in `prefs`, prints each one's block
-/// on stderr and returns the Status lines. Does nothing in tests and in the smoke run.
-pub(crate) fn report_previous(scanned: &[AnyPluginInfo], prefs: &mut PluginPrefs) -> Vec<String> {
+/// on stderr and returns the Status lines; `last` gets the newest one's summary for About and
+/// the problem report. Does nothing in tests and in the smoke run.
+pub(crate) fn report_previous(
+    scanned: &[AnyPluginInfo],
+    prefs: &mut PluginPrefs,
+    last: &mut Option<String>,
+) -> Vec<String> {
     if cfg!(test) || crate::app_smoke::requested() {
         return Vec::new();
     }
@@ -85,7 +92,7 @@ pub(crate) fn report_previous(scanned: &[AnyPluginInfo], prefs: &mut PluginPrefs
         return Vec::new();
     };
     let own = crate::platform::process::own_executable().unwrap_or_default();
-    report_directory(&dir, &known_plugins(scanned), &own, prefs)
+    report_directory(&dir, &known_plugins(scanned), &own, prefs, last)
 }
 
 fn report_directory(
@@ -93,6 +100,7 @@ fn report_directory(
     known: &[KnownPlugin],
     own_executable: &Path,
     prefs: &mut PluginPrefs,
+    last: &mut Option<String>,
 ) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -104,7 +112,10 @@ fn report_directory(
         .collect();
     files.sort();
     let mut lines = Vec::new();
+    let mut newest = std::time::UNIX_EPOCH;
     for file in files {
+        let written = std::fs::metadata(&file).and_then(|m| m.modified());
+        let written = written.unwrap_or(std::time::UNIX_EPOCH);
         let record = read_capped(&file).and_then(|bytes| Record::parse(&bytes));
         let _ = std::fs::remove_file(&file);
         match record {
@@ -113,6 +124,10 @@ fn report_directory(
                 let protection = verdict.protect(known, prefs);
                 eprintln!("{}{}", verdict.block(), protection.log_line());
                 lines.push(protection.status_line(verdict.status_line()));
+                if written >= newest {
+                    newest = written;
+                    *last = Some(record.summary(&verdict, written));
+                }
             }
             None => {
                 eprintln!(
@@ -266,6 +281,29 @@ impl Record {
             .iter()
             .position(|w| self.in_system_code(*w, known, own_executable))
             .map_or(&[], |libc| &self.stack[libc + 1..])
+    }
+
+    /// "SIGSEGV in Vital.clap, 2026-12-24 18:03", for a report the user publishes: a file's
+    /// name, never a path, and only a file of code (an instruction pointer gone astray can
+    /// sit in a mapped sample or song).
+    fn summary(&self, verdict: &Verdict, written: SystemTime) -> String {
+        let what = if verdict.is_exit() {
+            "exit call".to_string()
+        } else {
+            signal_name(verdict.signal)
+        };
+        let code = verdict.probably
+            || verdict.is_exit()
+            || self.mapping_at(self.header.instruction, true).is_some();
+        let culprit = verdict.culprit.as_ref().filter(|_| code);
+        let file = culprit.map_or("unplaced code", |c| &c.file);
+        let t = local_time(written);
+        format!(
+            "{what} in {file}, {} {:02}:{:02}",
+            t.date_string(),
+            t.hour,
+            t.minute
+        )
     }
 
     fn attribute(&self, known: &[KnownPlugin], own_executable: &Path) -> Verdict {

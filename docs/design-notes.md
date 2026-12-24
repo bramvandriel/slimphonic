@@ -4464,3 +4464,11 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   Windows pointer (`GetCursorPos` + `ScreenToClient`) waits for the Windows day; the same ZIP
   dropped twice lists twice (accepted); a project or a kit ignores where it is dropped (no
   row lights for one; accepted).
+
+## About and the problem report (2026-12-24)
+
+- Settings > About Slimphonic… (`ui/about_dialog.rs`), and "Report…" on the pinned Status line
+  of a start that names a crash, which opens the dialog. The report is a GitHub new-issue address
+  made from the dialog only, so the details are seen before they leave; they never hold a path,
+  a user, song or device name.
+- TODO: by email once info@slimphonic.eu works.

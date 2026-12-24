@@ -217,7 +217,8 @@ use them in code comments, commit messages and conversation, never ad hoc
 descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
 
 - **Top menu** (`ui/top_bar.rs`) — full width: transport, tempo, time
-  signature, project name, the **Settings** menu (Audio…, Control scheme…, Collaboration…).
+  signature, project name, the **Settings** menu (Audio…, Control
+  scheme…, Play helpers…, Collaboration…, UI scale; Welcome screen…, About Slimphonic…).
 - **Status bar** (id `"feedback_row"`) — full width, below the Top menu:
   transient feedback only. Not a right-click menu.
 - **Browser** (`ui/file_browser.rs`) — left: the Samples, Instruments,

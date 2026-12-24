@@ -13,6 +13,28 @@
 
 use std::fmt;
 
+/// The system's own name (`PRETTY_NAME` of `/etc/os-release`), else the kind of OS.
+pub(crate) fn system_name() -> String {
+    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let pretty = release
+        .lines()
+        .find_map(|line| line.strip_prefix("PRETTY_NAME="));
+    let name = pretty.map_or(std::env::consts::OS, |name| name.trim_matches('"'));
+    name.to_string()
+}
+
+/// What the window is shown on. The app runs on X11 only, so on a Wayland desktop it is
+/// XWayland.
+pub(crate) fn display_name() -> &'static str {
+    if !cfg!(target_os = "linux") {
+        std::env::consts::OS
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        "XWayland"
+    } else {
+        "X11"
+    }
+}
+
 // A variant is constructed only by `CURRENT` on its own OS; the tables match on all three.
 #[allow(dead_code, clippy::enum_variant_names)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
