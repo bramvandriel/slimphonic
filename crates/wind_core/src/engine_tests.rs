@@ -5,12 +5,13 @@
 
 use crate::life::{Drift, Vibrato};
 use crate::transition::Transition;
-use crate::voice::{equal_power, Law};
+use crate::voice::{equal_power, Law, Voice};
 use crate::{Engine, Family, Play, DRIFT_CENTS, DRIFT_DB};
 use alloc_counter::{thread_alloc_count, thread_free_count};
 use note_expression::Kind;
 use piano_core::manifest::{Layer, LoopPoints};
 use piano_core::{Audio, SetKind, SetRoot, SetSample, SoundSet};
+use resampling::cubic_interpolate_at;
 use std::sync::Arc;
 
 #[global_allocator]
@@ -1184,6 +1185,38 @@ fn the_equal_power_fade_ends_without_a_step_and_keeps_the_power() {
     for x in [0.0, 0.1, 0.25, 0.5] {
         let power = equal_power(x).powi(2) + equal_power(1.0 - x).powi(2);
         assert!((power - 1.0).abs() < 1e-6, "{x}: {power}");
+    }
+}
+
+#[test]
+fn the_phase_search_picks_the_place_that_reading_every_point_picks_on_every_set() {
+    for dir in std::fs::read_dir("../../plugins/slimphonic_winds/sounds").expect("sets") {
+        let set = SoundSet::load(&dir.expect("a set").path()).expect("the set loads");
+        for (root, r) in set.roots.iter().enumerate() {
+            let rate = f64::from(set.sample_rate) / 48_000.0;
+            let period = 1.1 * 48_000.0 / (440.0 * ((f64::from(r.midi) - 69.0) / 12.0).exp2());
+            let start = r.samples[0].loop_points.map_or(0.0, |l| l.start as f64);
+            let read = |take: usize, x: f64| {
+                let src = r.samples[take].source(0);
+                cubic_interpolate_at(&src, x.floor() as i64, (x - x.floor()) as f32, None)
+            };
+            let reference = std::array::from_fn(|j| read(1, start + 17.3 + j as f64 * 3.0 * rate));
+            let score = |k: f64| {
+                let (mut dot, mut energy) = (0.0f32, 1e-9f32);
+                for (j, x) in reference.iter().enumerate() {
+                    let v = read(0, start + (k + j as f64 * 3.0) * rate);
+                    (dot, energy) = (dot + x * v, energy + v * v);
+                }
+                dot / energy.sqrt()
+            };
+            let best = |a: f64, b: f64| if score(b) >= score(a) { b } else { a };
+            let steps = (period / 4.0).ceil() as usize;
+            let coarse = (0..steps).map(|i| i as f64 * 4.0).fold(0.0, best);
+            let near = (-3..=3).map(|d| (coarse + f64::from(d)).max(0.0));
+            let fine = near.reduce(best).expect("seven places");
+            let picked = Voice::align(&reference, &set, root, rate, period).0;
+            assert_eq!(picked, start + fine * rate, "{} {}", set.name, r.midi);
+        }
     }
 }
 

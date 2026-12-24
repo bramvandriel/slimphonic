@@ -616,7 +616,7 @@ impl Voice {
     }
 
     /// [`Self::phase_match`] against any stretch of output, `PTS` points `PTS_STRIDE` frames apart.
-    fn align(
+    pub(crate) fn align(
         reference: &[f32; PTS],
         set: &SoundSet,
         root: usize,
@@ -626,23 +626,41 @@ impl Voice {
         let take = &set.roots[root].samples[0];
         let new = take.source(0);
         let start = take.loop_points.map_or(0.0, |l| l.start as f64);
-        let score = |k: f64| {
+        let read = |frame: f64| read_at(&new, start + frame * rate);
+        let score = |point: &dyn Fn(usize) -> f32| {
             let (mut dot, mut energy) = (0.0f32, 1e-9f32);
             for (j, r) in reference.iter().enumerate() {
-                let v = read_at(&new, start + (k + j as f64 * PTS_STRIDE) * rate);
+                let v = point(j);
                 dot += r * v;
                 energy += v * v;
             }
             dot / energy.sqrt()
         };
-        let best = |ks: &mut dyn Iterator<Item = f64>| {
-            ks.map(|k| (k, score(k)))
+        let direct = |k: f64| score(&|j| read(k + j as f64 * PTS_STRIDE));
+        let best = |scored: &mut dyn Iterator<Item = (f64, f32)>| {
+            scored
                 .max_by(|a, b| a.1.total_cmp(&b.1))
                 .map_or(0.0, |(k, _)| k)
         };
+        // The coarse positions and their points are whole frames, shared from one position to
+        // the next: each is read once, into a ring, so a low note's long period stays cheap.
+        const STRIDE: usize = PTS_STRIDE as usize;
+        const WINDOW: usize = (PTS - 1) * STRIDE + 1;
+        const RING: usize = WINDOW.next_power_of_two();
+        let (mut ring, mut filled) = ([0.0f32; RING], 0);
         let steps = (period / COARSE_STEP).ceil() as usize;
-        let coarse = best(&mut (0..steps).map(|i| i as f64 * COARSE_STEP));
-        let fine = best(&mut (-3..=3).map(|d| (coarse + f64::from(d)).max(0.0)));
+        let coarse = best(&mut (0..steps).map(|i| {
+            let k = i * COARSE_STEP as usize;
+            while filled < k + WINDOW {
+                ring[filled % RING] = read(filled as f64);
+                filled += 1;
+            }
+            (k as f64, score(&|j| ring[(k + j * STRIDE) % RING]))
+        }));
+        let fine = best(&mut (-3..=3).map(|d| {
+            let k = (coarse + f64::from(d)).max(0.0);
+            (k, direct(k))
+        }));
         // The normalised correlation at the best place: how alike the two notes' waves are there.
         let norm = reference
             .iter()
@@ -650,6 +668,6 @@ impl Voice {
             .sum::<f32>()
             .sqrt()
             .max(1e-9);
-        (start + fine * rate, score(fine) / norm)
+        (start + fine * rate, direct(fine) / norm)
     }
 }
