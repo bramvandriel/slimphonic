@@ -485,6 +485,18 @@ fn a_quarantined_file_that_probes_clean_is_released_and_rescanned() {
 }
 
 #[test]
+fn uninstalling_a_quarantined_plugin_clears_its_marker() {
+    settings::with_temp_config_home(|| {
+        // No such file, so the uninstall removes nothing from the real plugin folder.
+        let dir = crate::web_catalog::format::clap_target_dir().unwrap();
+        let mut app = app_with_a_quarantined(&dir.join("slim-test-no-such.clap"));
+        app.web_uninstall("dexed");
+        poll_until(&mut app, "the uninstall", |wc| !wc.is_recorded("dexed"));
+        assert!(Quarantine::in_settings().unwrap().pending().is_empty());
+    });
+}
+
+#[test]
 fn a_file_that_still_crashes_stays_quarantined_with_its_reason() {
     settings::with_temp_config_home(|| {
         let dir = TestDir::new("slim-tools");
@@ -1389,8 +1401,11 @@ fn a_users_own_library_is_skipped_named_for_rescan_and_loaded_again_by_rescan() 
             "a user library was re-checked"
         );
 
-        // What the Manage plugins Rescan pill does.
+        // What the Manage plugins Rescan pill does; a failed check's reason goes with it.
+        let why = &mut app.web_catalog.quarantine_why;
+        why.insert(delay.clone(), "crashed".into());
         app.web_catalog.release_user_quarantine();
+        assert!(app.web_catalog.quarantine_why.is_empty());
         app.rescan_plugins();
         assert!(lists_plugin_from(&app, &delay), "Rescan did not load it");
         assert!(Quarantine::in_settings().unwrap().pending().is_empty());

@@ -240,9 +240,10 @@ impl SlimphonicApp {
             // and the check's end rescans (`poll_web_catalog`).
             MissingAction::Retry if self.hosting_of(&missing.source).is_err() => {
                 let name = &missing.display_name;
-                let line = crate::texts::fill("plugin.checking", &[("name", name)]);
-                self.status.info(line);
-                self.web_catalog.recheck_file(missing.source.path(), name);
+                if self.web_catalog.recheck_file(missing.source.path(), name) {
+                    let line = crate::texts::fill("plugin.checking", &[("name", name)]);
+                    self.status.info(line);
+                }
             }
             MissingAction::Retry => self.run_busy(move |app, _| {
                 app.rescan_plugins();
@@ -461,8 +462,11 @@ impl SlimphonicApp {
 
     /// Once a rescan: retries every placeholder whose plugin the scan now
     /// finds (rebinding to the scanned file when it is not where the project
-    /// says), as one undo step if any came back.
+    /// says), as one undo step if any came back. Nothing in safe mode.
     pub(crate) fn retry_missing_found_by_scan(&mut self) {
+        if self.save.safe_mode {
+            return;
+        }
         let found: Vec<(MissingTarget, PluginSource)> = self
             .missing_targets()
             .into_iter()

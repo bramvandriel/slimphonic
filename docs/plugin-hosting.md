@@ -68,7 +68,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `thread_pool.rs` | `ThreadPool`: fixed worker pool behind CLAP `thread-pool`. |
 | `thread_pool/hand_out.rs` | The task-graph hand-out state machine of `run_dag` (claim word, ready arrays), free of OS thread calls so `loom` can run it. |
 | `thread_pool/loom_model.rs` | Test-only: a `loom` model of the hand-out over every interleaving; ignored, run under `--cfg loom`. |
-| `app_missing.rs` | What the user does with a missing plugin: Retry, Locate, Install, Replace, Remove, each one undo step; and Restart for a sandboxed plugin whose child died (`reload_effect`). |
+| `app_missing.rs` | What the user does with a missing plugin: Rescan and reload, Locate, Install, Replace, Remove, each one undo step; and Restart for a sandboxed plugin whose child died (`reload_effect`). |
 | `app_missing/tests.rs` | Test-only: those actions on a project whose plugins sit at paths that hold nothing. |
 
 ## The formats and the layers above and below them
@@ -137,7 +137,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   (`UnloadablePlugin`: format, path, reason; each host's
   `scan_libraries` gathers them as `plugin_library::LibraryScan`'s
   `FailedLibrary`: the loader's error, no entry symbol, a refused init, a
-  `.vst3` bundle without a Linux binary, or a quarantined library (web install: Try again; the user's own: Rescan),
+  `.vst3` bundle without a Linux binary, or a quarantined library (web install: Try again; the user's own: Rescan; a missing slot's Rescan and reload checks either),
   `ScanSafety::load`'s `QUARANTINED_REASON`). No load takes a quarantined library into the app
   either (`hosting_of` refuses, the slot keeps a placeholder); sandboxed it loads.
   A new format adds a

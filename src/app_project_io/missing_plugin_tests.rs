@@ -519,16 +519,18 @@ fn rescan_and_reload_checks_a_quarantined_library_before_it_is_let_in() {
         // A bundled plugin: the rescan lists it on every computer.
         let real = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
         let delay = (PluginFormat::Clap.spec().plugins_in_file)(&real).unwrap()[0].clone();
-        // (the path the song saved, quarantined, comes back)
-        for (saved, quarantined, back) in [
-            (&junk, true, false),
-            (&real, true, true),
-            (&gone, false, true),
+        // (the path the song saved, quarantined, comes back, safe mode)
+        for (saved, quarantined, back, safe) in [
+            (&real, true, true, true),
+            (&junk, true, false, false),
+            (&real, true, true, false),
+            (&gone, false, true, false),
         ] {
             let song = scratch.join("song");
             let mut app = SlimphonicApp::for_test();
             let bus = app.add_track(InstrumentKind::Bus);
             let chain = app.tracks[bus].track.clone();
+            app.add_effect_to_chain(&chain.effects, &delay);
             app.add_effect_to_chain(&chain.effects, &delay);
             app.save_project_as(song.clone()).expect("save");
             let id = delay.source().plugin_id().unwrap().to_string();
@@ -541,10 +543,16 @@ fn rescan_and_reload_checks_a_quarantined_library_before_it_is_let_in() {
             if quarantined {
                 app.web_catalog.quarantined.push(saved.clone());
             }
-            app.open_project(song.clone()).expect("open");
+            if safe {
+                app.open_in_safe_mode(song.clone());
+            } else {
+                app.open_project(song.clone()).expect("open");
+            }
             let track = &app.tracks[0];
-            let slot = track.track.effects.snapshot()[0].id;
-            let slot = MissingTarget::Effect(crate::EffectChainId::Track(track.id), slot);
+            let [slot, neighbour] = [0, 1].map(|i| {
+                let id = track.track.effects.snapshot()[i].id;
+                MissingTarget::Effect(crate::EffectChainId::Track(track.id), id)
+            });
             app.apply_missing_action(slot, MissingAction::Retry);
             app.apply_missing_action(slot, MissingAction::Retry);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -558,8 +566,16 @@ fn rescan_and_reload_checks_a_quarantined_library_before_it_is_let_in() {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             let said = app.status.text().unwrap_or_default().to_string();
+            // Safe mode loads nothing on a check's rescan: the next click loads the one slot.
+            if safe {
+                app.apply_missing_action(slot, MissingAction::Retry);
+                app.run_busy_jobs(&egui::Context::default());
+            }
             assert_eq!(app.missing_at(slot).is_none(), back, "{saved:?}: {said}");
+            let left = safe || !back;
+            assert_eq!(app.missing_at(neighbour).is_some(), left, "{saved:?}");
             assert_eq!(said.contains("checked again, it"), !back, "{said}");
+            assert!(!said.contains("Right-click"), "{said}");
             assert!(app.web_catalog.quarantined.contains(&other), "{saved:?}");
             std::fs::remove_dir_all(&song).unwrap();
         }

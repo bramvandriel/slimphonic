@@ -167,7 +167,8 @@ pub(crate) struct WebCatalog {
     pub(crate) quarantined: Vec<PathBuf>,
     /// The quarantined files the user has not been told about yet (`quarantine_notice`).
     unreported: Vec<PathBuf>,
-    /// Why the start-up re-check kept a file quarantined, for its row's hover.
+    /// Why the last re-check (at start-up, or a slot's) kept a file quarantined, for its
+    /// row's hover.
     quarantine_why: HashMap<PathBuf, String>,
     /// The re-check of the quarantined files, probing each in a child process.
     pub(crate) recheck: Option<OneShot<Vec<(PathBuf, ProbeResult)>>>,
@@ -456,15 +457,16 @@ impl WebCatalog {
     }
 
     /// A slot's "Rescan and reload": the same check for the quarantined files that hold `path`,
-    /// whoever's they are. Nothing while a check runs.
-    pub(crate) fn recheck_file(&mut self, path: &Path, name: &str) {
+    /// whoever's they are. `false`: nothing was started (a check runs already).
+    pub(crate) fn recheck_file(&mut self, path: &Path, name: &str) -> bool {
         if self.recheck.is_some() {
-            return;
+            return false;
         }
         let holds = |q: &&PathBuf| is_skipped(path, std::slice::from_ref(*q));
         let files = self.quarantined.iter().filter(holds).cloned().collect();
-        self.recheck_asked = Some(name.to_string());
         self.spawn_recheck(files, crate::app_smoke::requested());
+        self.recheck_asked = self.recheck.is_some().then(|| name.to_string());
+        self.recheck.is_some()
     }
 
     fn spawn_recheck(&mut self, files: Vec<PathBuf>, smoke: bool) {
@@ -514,8 +516,8 @@ impl WebCatalog {
                 released += 1;
             } else {
                 found = asked.as_ref().map(|name| {
-                    let line =
-                        texts::fill("plugin_manager.quarantined_checked", &[("why", &result)]);
+                    let key = "plugin_manager.quarantined_slot_checked";
+                    let line = texts::fill(key, &[("why", &result)]);
                     format!("{name}: {line}")
                 });
                 self.quarantine_why.insert(file, result.to_string());
@@ -572,6 +574,7 @@ impl WebCatalog {
             .into_iter()
             .partition(|f| self.record_for_path(f).is_some());
         self.quarantined = web;
+        self.quarantine_why.retain(|file, _| !own.contains(file));
         if own.is_empty() {
             return;
         }
@@ -988,7 +991,8 @@ impl WebCatalog {
                     catalog_id,
                     outcome,
                 } => {
-                    self.revision += 1;
+                    // While the record still names the files.
+                    self.forget_quarantine(&catalog_id);
                     self.records.retain(|r| r.catalog_id != catalog_id);
                     self.jobs.retain(|j| j.catalog_id != catalog_id);
                     events.push(WebEvent::Uninstalled {
