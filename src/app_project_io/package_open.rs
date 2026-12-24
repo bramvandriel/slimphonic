@@ -3,11 +3,15 @@
 //! and then opened as that folder with the Package home. The working folder is deleted when the
 //! song is left with the package up to date (or after "Continue without saving") and kept after a crash, a
 //! kill or a failed pack, so the next open continues in it.
+//!
+//! A package that ships with the app (`shipped_songs_root`) opens as a new song instead: unpacked
+//! into a hidden unsaved folder, never written back.
 
 use std::path::{Path, PathBuf};
 
+use crate::app_state::ProjectHome;
 use crate::load_safety::LoadWarnings;
-use crate::platform::fs::free_bytes;
+use crate::platform::fs::{canonicalize, free_bytes};
 use crate::project::pieces::{self, SONG_FILE, WORKING_SUFFIX};
 use crate::SlimphonicApp;
 
@@ -35,8 +39,46 @@ pub(crate) enum OpenPlan {
     /// A `.slimphonic` package file that `project_package` reads and that names a `song.json`
     /// (a working folder of an existing package lands here too).
     Package(PathBuf),
+    /// Such a package among the songs that ship with the app: it opens as a new song.
+    Shipped(PathBuf),
     /// Not something to open, with the reason; nothing has been touched.
     Refused(String),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own songs root, so it need not write into the checkout.
+    pub(super) static TEST_SONGS_ROOT: std::cell::RefCell<Option<PathBuf>> = Default::default();
+}
+
+/// Where the songs that come with the app are: the `demo` and `templates` folders.
+fn shipped_songs_root() -> PathBuf {
+    #[cfg(test)]
+    if let Some(root) = TEST_SONGS_ROOT.with_borrow(Clone::clone) {
+        return root;
+    }
+    crate::plugin_library::resources_root().join("assets/songs")
+}
+
+/// The shipped songs of one kind (`demo`, `templates`), by name; none when the folder is missing.
+#[cfg_attr(not(test), allow(dead_code))] // the welcome screen's lists
+pub(super) fn shipped_songs(kind: &str) -> Vec<PathBuf> {
+    let mut songs: Vec<PathBuf> = std::fs::read_dir(shipped_songs_root().join(kind))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| pieces::is_package_file(path))
+        .collect();
+    songs.sort();
+    songs
+}
+
+fn is_shipped(package: &Path) -> bool {
+    match (canonicalize(package), canonicalize(shipped_songs_root())) {
+        (Ok(package), Ok(root)) => package.starts_with(root),
+        _ => false,
+    }
 }
 
 /// The one decision of how a path opens, for the picker, Open Recent, a drop, the command line
@@ -51,7 +93,11 @@ pub(crate) fn open_target(path: &Path) -> OpenPlan {
         }
         return match project_package::list(path) {
             Ok(entries) if entries.iter().any(|e| e.name == SONG_FILE) => {
-                OpenPlan::Package(path.to_path_buf())
+                if is_shipped(path) {
+                    OpenPlan::Shipped(path.to_path_buf())
+                } else {
+                    OpenPlan::Package(path.to_path_buf())
+                }
             }
             Ok(_) => OpenPlan::Refused(format!("\"{shown}\" is a package without a song in it.")),
             Err(e) => OpenPlan::Refused(format!("\"{shown}\" is not a readable package: {e}.")),
@@ -59,7 +105,11 @@ pub(crate) fn open_target(path: &Path) -> OpenPlan {
     }
     // The user opens a package, never its working folder as a folder project.
     if let Some(package) = pieces::package_of_working(path).filter(|p| p.is_file()) {
-        return open_target(&package);
+        // It holds a session's unsaved work: continued, never opened afresh as a shipped song.
+        return match open_target(&package) {
+            OpenPlan::Shipped(package) => OpenPlan::Package(package),
+            plan => plan,
+        };
     }
     if crate::app_state::ProjectHome::is_hidden_dir(path) {
         OpenPlan::Unsaved(path.to_path_buf())
@@ -194,6 +244,24 @@ fn skip_warnings(report: &project_package::Report, warnings: &mut LoadWarnings) 
     }
 }
 
+/// Whether the disk at `at` holds what `package` unpacks to.
+fn check_free_space(package: &Path, at: &Path) -> Result<(), String> {
+    let shown = pieces::shown_folder_name(package);
+    let entries = project_package::list(package).map_err(|e| e.to_string())?;
+    let needed = entries
+        .iter()
+        .fold(0u64, |sum, e| sum.saturating_add(e.size));
+    let free = free_bytes(at);
+    if free < needed {
+        return Err(format!(
+            "There is not enough free space beside \"{shown}\" to open it: it needs {} MB and {} MB are free.",
+            needed.div_ceil(1_000_000),
+            free / 1_000_000
+        ));
+    }
+    Ok(())
+}
+
 /// Unpacks `package` into a new working folder beside it: the free space is checked against
 /// the entries' sizes, the files go into `<working>.partial`, and only a complete unpack is
 /// renamed to the working folder. A failure leaves nothing. `replacing` is the open song's own
@@ -205,18 +273,7 @@ fn unpack_beside(
     warnings: &mut LoadWarnings,
 ) -> Result<PathBuf, String> {
     let shown = pieces::shown_folder_name(package);
-    let entries = project_package::list(package).map_err(|e| e.to_string())?;
-    let needed = entries
-        .iter()
-        .fold(0u64, |sum, e| sum.saturating_add(e.size));
-    let free = free_bytes(beside(package));
-    if free < needed {
-        return Err(format!(
-            "There is not enough free space beside \"{shown}\" to open it: it needs {} MB and {} MB are free.",
-            needed.div_ceil(1_000_000),
-            free / 1_000_000
-        ));
-    }
+    check_free_space(package, beside(package))?;
     let working = replacing
         .clone()
         .unwrap_or_else(|| pieces::working_folder_of(package, pieces::today()));
@@ -277,12 +334,56 @@ impl SlimphonicApp {
                 self.open_project_keeping_safe_mode(dir)
             }
             OpenPlan::Package(package) => self.open_package(package, leaving.as_deref()),
+            OpenPlan::Shipped(package) => self.open_shipped(&package),
             OpenPlan::Refused(reason) => Err(reason),
         };
         if opened.is_ok() {
             self.remove_working_folder(leaving);
         }
         opened
+    }
+
+    /// A shipped song opens as a new one: unpacked into a hidden unsaved folder, so Save asks
+    /// for a name and the package is never written. A skipped entry or any failure removes it.
+    fn open_shipped(&mut self, package: &Path) -> Result<(), String> {
+        let shown = pieces::shown_folder_name(package);
+        let failed = format!("\"{shown}\" could not be unpacked");
+        let dir = ProjectHome::new_unsaved().dir().to_path_buf();
+        let root = dir.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(root).map_err(|e| format!("{failed}: {e}"))?;
+        check_free_space(package, root)?;
+        // Only a folder made here is ever removed below: `create_dir` fails on one that exists.
+        std::fs::create_dir(&dir).map_err(|e| format!("{failed}: {e}"))?;
+        let opened = project_package::unpack(package, &dir)
+            .map_err(|e| format!("{failed}: {e}"))
+            .and_then(|report| {
+                let mut skipped = LoadWarnings::default();
+                skip_warnings(&report, &mut skipped);
+                match skipped.into_status_message(&failed) {
+                    Some(reason) => Err(reason),
+                    None => self.open_project_in(dir.clone(), None),
+                }
+            });
+        match opened {
+            Ok(()) => {
+                self.project_name = shown;
+                self.save.untouched = Some((dir, self.change_pair()));
+                Ok(())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        }
+    }
+
+    /// Whether the open song is a shipped one nobody changed: its hidden folder holds nothing of
+    /// the user's, so leaving it asks nothing and deletes it.
+    pub(crate) fn is_untouched(&self) -> bool {
+        self.save.home.is_unsaved()
+            && self.save.untouched.as_ref().is_some_and(|(dir, pair)| {
+                dir == self.save.home.dir() && *pair == self.change_pair()
+            })
     }
 
     /// The package's open: leftovers decided first, then unpacked if there is none, then the
@@ -366,7 +467,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// The working folder of the open package if leaving it now may delete it: the package holds
+    /// The hidden folder of an untouched shipped song (`is_untouched`), else the working folder
+    /// of the open package if leaving it now may delete it: the package holds
     /// what is in memory (the last pack succeeded and nothing changed since), or the user
     /// answered "Continue without saving". A crash, a kill or a failed pack never reaches this, so the folder
     /// stays for the next open to continue in. Takes that answer.
@@ -376,7 +478,10 @@ impl SlimphonicApp {
     }
 
     fn working_to_leave_with(&self, dont_save: bool) -> Option<PathBuf> {
-        let crate::app_state::ProjectHome::Package { working, .. } = &self.save.home else {
+        if self.is_untouched() {
+            return Some(self.save.home.dir().to_path_buf());
+        }
+        let ProjectHome::Package { working, .. } = &self.save.home else {
             return None;
         };
         (dont_save || !self.differs_from_saved()).then(|| working.clone())

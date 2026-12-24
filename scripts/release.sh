@@ -93,6 +93,7 @@ while read -r dir file; do
 done <<<"$plugins"
 
 put_tracked "$share" assets/presets
+put_tracked "$share" assets/songs
 ln -s ../../share/slimphonic/assets "$lib/assets"
 
 put_tracked "$doc" assets/fonts/DejaVu-LICENSE

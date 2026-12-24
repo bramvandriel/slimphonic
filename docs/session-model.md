@@ -2655,9 +2655,17 @@ duplicate-by-case entries are left out of an unpack and reported once per kind).
 | Save (Ctrl+S) | the ordinary Manual save of the working folder, then the pack step (`pack_working_folder`, inside `save_project_from`): `package.json` gets serial + 1, the files are zipped into `<package>.<unique>.tmp` and renamed over the package (`write_atomic_with`), then `mark_packed` makes the package the baseline |
 | A failed pack | the old package stays, the old `package.json` is put back (the folder's serial never runs ahead of the package's), the working folder is saved and the song stays changed; Status: `The package "<path>" could not be written (<what>: <error>); the changes are saved in <working>` |
 | Save As, Folder or Package | `Save Project As`: see `docs/ui-layout.md`. To a package: the folder Save As of a new working folder (`save_project_as_into` with its rollback), then one pack. A failed one restores the previous home, id, name and baseline and removes the new working folder. Save As to the open package's own name is the plain Save |
-| Open (picker, Recent, drop, command line, crash recovery) | `open_path` asks `open_target` first, before any state changes: `Folder`, `Unsaved`, `Package` (a regular `*.slimphonic` file that `project_package::list` reads and that names `song.json`; a working folder whose package file exists lands here too, so the user never edits one as a folder) or `Refused(reason)` |
+| Open (picker, Recent, drop, command line, crash recovery) | `open_path` asks `open_target` first, before any state changes: `Folder`, `Unsaved`, `Package` (a regular `*.slimphonic` file that `project_package::list` reads and that names `song.json`; a working folder whose package file exists lands here too, so the user never edits one as a folder), `Shipped` (such a package under `resources_root()/assets/songs`, below) or `Refused(reason)` |
 | Revert | `reopen_keeping_home`: the working folder reopens at the version, the home stays the package and the package is marked behind (`mark_package_behind`) |
 | New, Open, Quit | leave question, then the close rule below |
+
+### Shipped songs
+
+The demo song and the templates are packages in `assets/songs/{demo,templates}` (tracked, in the
+.deb). Opening one makes a new song: `open_shipped` unpacks it into a new hidden unsaved folder,
+so Save asks for a name, the package is never written and there is no working folder. A skipped
+entry or a failed open removes that folder. Until something changes (`SaveState::untouched`,
+`is_untouched`), leaving it asks nothing and deletes the folder.
 
 ### Opening: the leftover table
 

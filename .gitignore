@@ -11,6 +11,8 @@ config/git_token_*
 # Factory presets are our own work and ship with the app: tracked, so an
 # edit or removal shows up in git.
 !/assets/presets/
+# The demo song and the templates ship with the app too.
+!/assets/songs/
 /tools/*/target
 /crates/*/target
 /plugins/*/target

@@ -139,6 +139,9 @@ pub(crate) struct SaveState {
     pub(crate) saved_at: f64,
     pub(crate) saved_pair: Option<super::ChangePair>,
     pub(crate) dirty: bool,
+    /// The hidden folder a shipped song was opened into and its change pair then
+    /// (`is_untouched`). Naming the folder, it never speaks for a song opened or started later.
+    pub(crate) untouched: Option<(PathBuf, super::ChangePair)>,
     /// The main window title last sent (`update`): a viewport command
     /// also requests a repaint, so sending it every frame kept the whole
     /// app repainting at the display's full rate forever.
@@ -201,6 +204,7 @@ impl SaveState {
             saved_at: f64::NEG_INFINITY,
             saved_pair: None,
             dirty: false,
+            untouched: None,
             sent_window_title: String::new(),
             parked_samples: Vec::new(),
             autosave: super::AutosaveState::default(),

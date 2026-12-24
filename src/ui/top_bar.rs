@@ -2387,12 +2387,15 @@ mod audio_settings_popup_tests;
 
 impl SlimphonicApp {
     /// Whether closing now would lose work: a saved project with changes
-    /// since its last save, or a never-saved session holding anything.
+    /// since its last save, or a never-saved session holding anything (but not a shipped
+    /// song nobody changed).
     pub(crate) fn has_unsaved_work(&self) -> bool {
         match self.save.home.saved() {
             // A piece a save left unwritten is a change that is not on disk.
             Some(_) => self.differs_from_saved() || !self.save.locks.diverged.is_empty(),
-            None => !self.tracks.is_empty() || !self.midi_library.is_empty(),
+            None => {
+                !self.is_untouched() && (!self.tracks.is_empty() || !self.midi_library.is_empty())
+            }
         }
     }
 

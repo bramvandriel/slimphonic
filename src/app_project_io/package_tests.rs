@@ -474,7 +474,8 @@ fn the_machine_folder_is_keyed_by_the_package() {
 
 // ---- Opening a package, and closing one -------------------------------------------------
 
-use super::package_open::{open_target, OpenPlan};
+use super::package_open::{open_target, shipped_songs, OpenPlan, TEST_SONGS_ROOT};
+use crate::app_state::Severity;
 
 /// A package of `unsaved_song`, saved by an app that then closes cleanly (its working folder
 /// goes): what a user's package file looks like at rest.
@@ -1222,6 +1223,133 @@ fn a_package_with_unsaved_work_in_the_open_song_asks_before_it_opens() {
             app.save.home.is_unsaved(),
             "nothing is opened until answered"
         );
+    });
+}
+
+/// `unsaved_song` as a demo under a songs root of this test's own.
+fn shipped_song(place: &Place) -> PathBuf {
+    std::fs::create_dir_all(place.0.join("demo")).unwrap();
+    let mut app = unsaved_song();
+    let package = place.0.join("demo/First Steps.slimphonic");
+    app.save_project_as_package(package.clone(), None)
+        .expect("save");
+    app.release_working_folder();
+    TEST_SONGS_ROOT.set(Some(place.0.to_path_buf()));
+    package
+}
+
+#[test]
+fn a_shipped_song_opens_as_a_new_song_and_untouched_it_leaves_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("shipped");
+        let package = shipped_song(&place);
+        let bytes = std::fs::read(&package).unwrap();
+        let other = place.package("Mine");
+        package_at_rest(&place, "Mine");
+        for how in ["quit", "new", "open"] {
+            let recent = |current: Option<&Path>| {
+                let list = crate::settings::load_recent_projects(current);
+                list.into_iter().map(|p| p.path).collect::<Vec<_>>()
+            };
+            let before = recent(None);
+            let mut app = SlimphonicApp::for_test();
+            app.open_path(package.clone()).expect("open");
+            let hidden = working_of(&app);
+            assert!(app.save.home.is_unsaved() && hidden.is_dir(), "{how}");
+            assert_eq!(app.project_name, "First Steps");
+            assert_eq!(app.tracks.len(), 2);
+            assert!(!app.has_unsaved_work(), "{how}");
+            assert_eq!(recent(Some(&hidden)), before, "not in Open Recent");
+            match how {
+                "quit" => app.release_working_folder(),
+                "new" => app.file_new(),
+                _ => app.open_path(other.clone()).unwrap(),
+            }
+            assert!(!app.dialogs.new_project_dialog_open, "{how}");
+            assert!(!hidden.exists(), "{how}");
+        }
+        assert_eq!(std::fs::read(&package).unwrap(), bytes);
+        assert_eq!(names_beside(&place), ["Mine.slimphonic", "demo"]);
+    });
+}
+
+#[test]
+fn a_changed_shipped_song_asks_and_keeps_its_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("shipped_changed");
+        let package = shipped_song(&place);
+        let working = pieces::working_folder_of(&package, pieces::today());
+        assert_eq!(open_target(&working), OpenPlan::Package(package.clone()));
+        let mut app = SlimphonicApp::for_test();
+        app.open_path(package).expect("open");
+        let hidden = working_of(&app);
+        edit(&mut app);
+        app.save_project(SaveTier::Full).expect("an autosave");
+        app.undo();
+        assert!(app.has_unsaved_work(), "undone is still changed");
+        app.file_new();
+        assert!(app.dialogs.new_project_dialog_open);
+        app.release_working_folder();
+        assert!(hidden.join(pieces::SONG_FILE).is_file());
+    });
+}
+
+#[test]
+fn a_shipped_song_that_cannot_open_leaves_the_open_song_and_no_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("shipped_damaged");
+        let package = shipped_song(&place);
+        let mut damaged = std::fs::read(&package).unwrap();
+        // Inside the take's stored samples: its checksum fails.
+        let take = damaged.windows(4).position(|w| w == b"RIFF").unwrap();
+        damaged[take + 100] ^= 0xff;
+        let unreadable = TestDir::new("slim_package_unreadable_song");
+        std::fs::write(unreadable.join(pieces::SONG_FILE), b"{}").unwrap();
+        let mut app = SlimphonicApp::for_test();
+        app.add_track(InstrumentKind::Bus);
+        let home = working_of(&app);
+        let unsaved = crate::settings::unsaved_root().unwrap();
+        let folders = || std::fs::read_dir(&unsaved).map_or(0, |d| d.count());
+        let before = folders();
+        for reason in ["damaged", "song"] {
+            if reason == "damaged" {
+                std::fs::write(&package, &damaged).unwrap();
+            } else {
+                let song = [PathBuf::from(pieces::SONG_FILE)];
+                project_package::write(&package, unreadable.path(), &song).unwrap();
+            }
+            let error = app.open_path(package.clone()).expect_err(reason);
+            assert!(error.contains(reason), "{error}");
+            assert_eq!((working_of(&app), app.tracks.len()), (home.clone(), 1));
+            assert_eq!(folders(), before, "{reason}");
+        }
+    });
+}
+
+#[test]
+fn every_shipped_song_opens_clean_with_bundled_plugins_only() {
+    crate::settings::with_temp_config_home(|| {
+        let mut songs = [shipped_songs("demo"), shipped_songs("templates")].concat();
+        // One of our own as well, so the checks run while no song ships yet.
+        let place = Place::new("shipped_check");
+        songs.push(shipped_song(&place));
+        TEST_SONGS_ROOT.set(None);
+        for song in songs {
+            let mut app = SlimphonicApp::for_test();
+            app.open_path(song.clone()).expect("open");
+            let notice = app.status.notice().expect("a line");
+            assert_ne!(notice.severity, Severity::Warn, "{song:?}: {}", notice.text);
+            assert!(app.dialogs.missing_plugins.is_none(), "{song:?}");
+            assert!(!app.tracks.iter().any(|t| t.is_frozen()), "{song:?}");
+            for (_, _, held) in app.plugins_by_owner() {
+                let id = held.source().plugin_id().unwrap_or_default();
+                assert!(
+                    id == crate::BUNDLED_GROOVEBOX_ID
+                        || crate::plugin_library::BUNDLED.iter().any(|b| b.id == id),
+                    "{song:?}: {id:?} does not come with the app"
+                );
+            }
+        }
     });
 }
 
