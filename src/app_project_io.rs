@@ -44,6 +44,7 @@ mod path_tests;
 mod piece_build;
 mod pieces_io;
 mod snap_build;
+pub(crate) use package_open::shipped_songs;
 #[cfg(test)]
 pub(crate) use pieces_io::write_song_for_tests;
 #[cfg(test)]
@@ -1008,6 +1009,8 @@ impl SlimphonicApp {
     /// other's leftovers.
     fn clear_previous_project(&mut self) {
         self.dialogs.missing_plugins = None;
+        // A project dropped from the file manager would else open under it.
+        self.dialogs.welcome = None;
         self.save.autosave.forget_files();
         self.save.states_in_staging = false;
         self.forget_diverged();

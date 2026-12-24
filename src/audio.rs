@@ -681,6 +681,19 @@ impl AudioEngine {
             .or_else(|| self.output_device_name())
     }
 
+    /// The destination by name alone (the welcome screen): of JACK's "<device>: <ports>"
+    /// lines the first device, else the device the backend opens, as given.
+    pub(crate) fn output_sound_name(&self) -> Option<String> {
+        match self.stream.as_ref().and_then(|s| s.output_hardware()) {
+            Some(linked) => linked
+                .lines()
+                .next()
+                .map(|line| line.rsplit_once(": ").map_or(line, |(device, _)| device))
+                .map(str::to_string),
+            None => self.output_device_name(),
+        }
+    }
+
     pub fn backend_policy(&self) -> crate::audio_backend::auto::BackendPolicy {
         self.backend.policy()
     }

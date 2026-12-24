@@ -268,6 +268,46 @@
     "done": "The starter pack is in the Browser, under Samples.",
     "failed": "The starter pack could not be downloaded: {reason}"
   },
+  "welcome": {
+    "title": "Welcome to Slimphonic DAW",
+    "intro": "Get some sounds, open a song and press Space to play.",
+    "downloading": "Downloading {done} of {size} MB. You can start already.",
+    "stopped": "Stopped at {done} of {size} MB.",
+    "go_on": "Go on downloading",
+    "sounds": "Get sounds",
+    "show_pack": "Show it in the Browser",
+    "plugins": "Free instruments and effects from other makers.",
+    "find_plugins": "Find plugins…",
+    "start": "Start",
+    "demo": "Demo song",
+    "demo_about": "A finished song to play, look into and change. The original stays as it is.",
+    "open_demo": "Open the demo song",
+    "template": "Template",
+    "template_about": "Tracks and instruments ready to play",
+    "choose": "Choose",
+    "empty": "Empty song",
+    "empty_about": "Start from nothing",
+    "start_empty": "Start empty",
+    "steps": {
+      "find": "Find samples, instruments and effects in the Browser on the left.",
+      "drag": "Drag sounds onto Tracks, and effects onto the Effects row.",
+      "mix": "Mix in the Mixer: volume, left and right, and cables.",
+      "finish": "Finish on Master, then File > Export… saves your song as audio."
+    },
+    "map": {
+      "browser": "Browser",
+      "tracks": "Tracks",
+      "effects": "Effects",
+      "mixer": "Mixer",
+      "master": "Master"
+    },
+    "show_at_start": "Show this when Slimphonic starts",
+    "close": "Close",
+    "sound_goes_to": "Sound goes to {device}",
+    "test": "Test",
+    "no_sound": "No sound output",
+    "audio": "Audio…"
+  },
   "browser": {
     "hidden_by_you": "Hidden by you.",
     "hidden_by_editor": "Hidden by the Editor.",

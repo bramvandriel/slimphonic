@@ -70,6 +70,7 @@ mod transient_shaper_ui;
 mod triadic_synth_ui;
 mod web_inspector;
 mod web_tab;
+pub(crate) mod welcome_dialog;
 pub(crate) mod widgets;
 pub(crate) mod window_placement;
 mod wrapper_overlay;

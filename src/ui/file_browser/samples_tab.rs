@@ -271,8 +271,7 @@ impl SlimphonicApp {
 
     /// The starter pack's button while no library is listed, or its progress while it loads.
     fn draw_starter_pack_row(&mut self, ui: &mut egui::Ui) {
-        use crate::starter_pack::StarterPackView;
-        let mb = |bytes: u64| (bytes + 500_000) / 1_000_000;
+        use crate::starter_pack::{megabytes as mb, StarterPackView};
         let pill = |ui: &mut egui::Ui, key| {
             crate::ui::widgets::pill_button(ui, crate::texts::text(key)).clicked()
         };

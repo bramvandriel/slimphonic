@@ -6,6 +6,7 @@ use super::*;
 /// A headless screen: runs frames of a drawing closure and clicks on what it painted.
 pub(crate) struct Screen {
     pub(crate) ctx: egui::Context,
+    pub(crate) size: egui::Vec2,
 }
 
 /// Beside every centred dialog, on the backdrop.
@@ -32,8 +33,13 @@ pub(crate) fn key(key: egui::Key) -> egui::Event {
 
 impl Screen {
     pub(crate) fn new() -> Self {
+        Self::sized(egui::vec2(900.0, 700.0))
+    }
+
+    pub(crate) fn sized(size: egui::Vec2) -> Self {
         Self {
             ctx: crate::fonts::context(),
+            size,
         }
     }
 
@@ -43,10 +49,7 @@ impl Screen {
         draw: &mut dyn FnMut(&mut egui::Ui),
     ) -> egui::FullOutput {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(900.0, 700.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
             events,
             ..Default::default()
         };

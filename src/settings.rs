@@ -178,6 +178,9 @@ struct SettingsFile {
     /// The Manage plugins dialog's star toggle (editor's picks only); missing means on.
     #[serde(default)]
     plugin_picks_only: Option<bool>,
+    /// The welcome screen at start; missing means on.
+    #[serde(default)]
+    show_welcome: Option<bool>,
 }
 
 /// Whether the mixer may render independent tracks on several cores.
@@ -327,6 +330,16 @@ pub(crate) fn load_plugin_picks_only() -> bool {
 /// Saves the Manage plugins star toggle, leaving other settings untouched.
 pub(crate) fn save_plugin_picks_only(on: bool) -> Result<(), String> {
     save(WriteKind::User, |file| file.plugin_picks_only = Some(on))
+}
+
+/// Whether the welcome screen shows at start; on until the user switches it off.
+pub(crate) fn load_show_welcome() -> bool {
+    read_settings_or_default().show_welcome.unwrap_or(true)
+}
+
+/// Saves the welcome screen's checkbox, leaving other settings untouched.
+pub(crate) fn save_show_welcome(on: bool) -> Result<(), String> {
+    save(WriteKind::User, |file| file.show_welcome = Some(on))
 }
 
 /// What the Export dialog remembers between sessions (`plans/20261017.Export.md`

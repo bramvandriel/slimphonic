@@ -294,9 +294,10 @@ impl SlimphonicApp {
     /// At start: a marker whose process is gone is a crashed session. The newest one that is not
     /// waiting reopens its project, unless the crash came while it was reopening; the others'
     /// projects stay reachable through Open Recent. A live marker is another window's.
-    pub(crate) fn recover_crashed_session(&mut self) {
+    /// Whether there was a session to reopen, however that went.
+    pub(crate) fn recover_crashed_session(&mut self) -> bool {
         let Some(sessions) = crate::settings::sessions_dir() else {
-            return;
+            return false;
         };
         let mut stale: Vec<_> = session_marker::read_all(&sessions)
             .into_iter()
@@ -316,7 +317,7 @@ impl SlimphonicApp {
             }
         }
         let Some((path, mut marker)) = reopen else {
-            return;
+            return false;
         };
         let dir = marker.project_dir.clone();
         let label = project_label(marker.package.as_deref().unwrap_or(&dir));
@@ -325,12 +326,12 @@ impl SlimphonicApp {
             self.status.warn(format!(
                 "Slimphonic stopped while reopening {label}; File > Open Recent to try again"
             ));
-            return;
+            return true;
         }
         marker.stage = Stage::Reopening;
         if marker.write(&sessions).is_err() || !crate::project::pieces::is_project_dir(&dir) {
             park(&sessions, marker);
-            return;
+            return true;
         }
         let at = crate::project::pieces::last_saved(&dir).map(clock_label);
         self.save.marker.stale.push(path);
@@ -340,7 +341,7 @@ impl SlimphonicApp {
             self.save.marker.stale.clear();
             park(&sessions, marker);
             self.status.error(format!("Couldn't reopen {label}: {e}"));
-            return;
+            return true;
         }
         if self.save.read_only.is_some() {
             // Read-only recovers nothing: the crashed session's takes wait, parked, for an open
@@ -354,7 +355,7 @@ impl SlimphonicApp {
                     "{label} stopped unexpectedly; its unsaved recordings wait until the song is opened writable"
                 ));
             }
-            return;
+            return true;
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
         let takes = self
@@ -369,6 +370,7 @@ impl SlimphonicApp {
                 self.ui_time + RECOVERED_SUFFIX_SECS,
             )
         });
+        true
     }
 
     /// Once per frame, after everything drew: the opened song survived its first frame, so the

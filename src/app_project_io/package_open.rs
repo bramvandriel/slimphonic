@@ -61,8 +61,7 @@ fn shipped_songs_root() -> PathBuf {
 }
 
 /// The shipped songs of one kind (`demo`, `templates`), by name; none when the folder is missing.
-#[cfg_attr(not(test), allow(dead_code))] // the welcome screen's lists
-pub(super) fn shipped_songs(kind: &str) -> Vec<PathBuf> {
+pub(crate) fn shipped_songs(kind: &str) -> Vec<PathBuf> {
     let mut songs: Vec<PathBuf> = std::fs::read_dir(shipped_songs_root().join(kind))
         .into_iter()
         .flatten()

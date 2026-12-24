@@ -64,6 +64,8 @@ pub(crate) struct Dialogs {
     pub(crate) links_popup_open: bool,
     /// The missing-plugins dialog an open shows (`ui/missing_plugins_dialog.rs`).
     pub(crate) missing_plugins: Option<ui::missing_plugins_dialog::MissingPluginsDialog>,
+    /// The welcome screen while it is open (`ui/welcome_dialog.rs`).
+    pub(crate) welcome: Option<ui::welcome_dialog::WelcomeDialog>,
     /// The Versions dialog while it is open (`run_versions_dialog`).
     pub(crate) versions: Option<crate::ui::versions_ui::VersionsDialog>,
     /// The Save Version dialog's name while it is open (`draw_save_version_dialog`).
@@ -88,6 +90,7 @@ impl Dialogs {
             midi_devices_popup_open: false,
             links_popup_open: false,
             missing_plugins: None,
+            welcome: None,
             versions: None,
             save_version: None,
             person_name: None,

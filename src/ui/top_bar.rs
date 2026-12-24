@@ -747,6 +747,11 @@ impl SlimphonicApp {
                 self.dialogs.person_name = Some(crate::settings::person_name());
                 ui.close();
             }
+            // not a pill: menu entry
+            if ui.button("Welcome…").clicked() {
+                self.open_welcome();
+                ui.close();
+            }
         });
         self.draw_control_scheme_dialog(ui, &button);
         self.draw_play_helpers_dialog(ui, &button);

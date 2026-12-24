@@ -34,6 +34,11 @@ pub(crate) const PACK: Option<Pack> = Some(Pack {
 /// The pack's folder under `~/Samples`, and its library's name.
 pub(crate) const NAME: &str = "Slimphonic Starter Pack";
 
+/// Bytes as the whole megabytes the pack's texts show.
+pub(crate) fn megabytes(bytes: u64) -> u64 {
+    (bytes + 500_000) / 1_000_000
+}
+
 /// How long quitting waits for a cancelled download to end `curl`.
 const QUIT_WAIT: Duration = Duration::from_secs(2);
 
@@ -59,6 +64,15 @@ pub(crate) struct StarterPack {
     /// A `$PATH` for a test's stand-in `curl`.
     pub(crate) tool_path: Option<OsString>,
     running: Option<Running>,
+    pub(crate) ended: Option<Ended>,
+}
+
+/// How the last download ended short of the pack; the next one forgets it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// Cancelled after this many bytes.
+    Stopped(u64),
+    Failed(String),
 }
 
 struct Running {
@@ -76,6 +90,7 @@ impl Default for StarterPack {
             samples: samples_home(),
             tool_path: None,
             running: None,
+            ended: None,
         }
     }
 }
@@ -192,6 +207,7 @@ impl SlimphonicApp {
         let Some(pack) = self.starter_pack.pack else {
             return;
         };
+        self.starter_pack.ended = None;
         let done = Arc::new(AtomicU64::new(0));
         let unpacking = Arc::new(AtomicBool::new(false));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -227,10 +243,11 @@ impl SlimphonicApp {
             JobPoll::Done(result) => result,
             JobPoll::Lost => Err("the download thread panicked".to_string().into()),
         };
+        let done = run.done.load(Ordering::Relaxed);
         self.starter_pack.running = None;
         match result {
             Ok(()) => self.list_starter_pack(),
-            Err(InstallError::Cancelled) => {}
+            Err(InstallError::Cancelled) => self.starter_pack.ended = Some(Ended::Stopped(done)),
             Err(InstallError::Failed(why)) => self.starter_pack_failed(&why),
         }
     }
@@ -238,6 +255,7 @@ impl SlimphonicApp {
     fn starter_pack_failed(&mut self, why: &str) {
         self.status
             .error(texts::fill("starter_pack.failed", &[("reason", &why)]));
+        self.starter_pack.ended = Some(Ended::Failed(why.to_string()));
     }
 
     /// Adds the pack's folder to the sample libraries, unless there, and selects it.

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::{Pack, StarterPackView, NAME};
+use super::{Ended, Pack, StarterPackView, NAME};
 use crate::web_catalog::download::sha256_file;
 use crate::web_catalog::tools::Tool;
 use crate::web_catalog::tools_tests::FakeTools;
@@ -61,7 +61,7 @@ impl Rig {
         }
     }
 
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         self.wait(|rig| {
             !matches!(
                 rig.app.starter_pack_view(),
@@ -105,9 +105,9 @@ fn patched(mut bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
     bytes
 }
 
-const SERVE: &str = "cp \"$zip\" \"$out\"";
+pub(crate) const SERVE: &str = "cp \"$zip\" \"$out\"";
 
-fn good() -> Vec<u8> {
+pub(crate) fn good() -> Vec<u8> {
     zip_of(&["Pack/Kicks/Kick.wav", "Pack/Read me.txt"])
 }
 
@@ -167,6 +167,8 @@ fn a_bad_download_leaves_no_pack_and_says_why() {
             assert!(!rig.folder().exists(), "{why}");
             assert!(rig.listed().is_empty(), "{why}");
             assert!(rig.status().contains(why), "{why}: {}", rig.status());
+            let ended = &rig.app.starter_pack.ended;
+            assert!(matches!(ended, Some(Ended::Failed(reason)) if reason.contains(why)));
             let incoming = rig.tmp.join("Samples/.incoming");
             assert_eq!(std::fs::read_dir(incoming).unwrap().count(), 0, "{why}");
             assert!(!rig.tmp.join("Samples/x.wav").exists());
@@ -182,13 +184,18 @@ fn a_cancelled_download_keeps_its_part_and_the_next_one_resumes_it() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new(&good(), curl);
         rig.app.press_starter_pack();
-        rig.wait(|rig| std::fs::metadata(rig.part()).is_ok_and(|m| m.len() == 100));
+        rig.wait(|rig| {
+            let view = rig.app.starter_pack_view();
+            matches!(view, Some(StarterPackView::Downloading { done: 100, .. }))
+        });
         rig.app.press_starter_pack();
         rig.finish();
         assert!(rig.part().is_file() && !rig.folder().exists());
         assert!(rig.listed().is_empty());
+        assert_eq!(rig.app.starter_pack.ended, Some(Ended::Stopped(100)));
 
         rig.app.press_starter_pack();
+        assert_eq!(rig.app.starter_pack.ended, None);
         rig.finish();
         assert!(
             rig.folder().join("Kicks/Kick.wav").is_file(),

@@ -2039,9 +2039,11 @@ impl SlimphonicApp {
             crash_record::report_previous(&app.available_plugins, &mut app.web_catalog.prefs)
                 .join("  ");
         // Safe mode is a rescue: the crashed session's marker stays for the next normal start.
+        let rescue = command_line.safe_mode.is_some();
+        let mut recovering = false;
         match command_line.safe_mode {
             Some(dir) => app.open_in_safe_mode(dir),
-            None => app.recover_crashed_session(),
+            None => recovering = app.recover_crashed_session(),
         }
         // After the recovery notice, which would otherwise replace it.
         if !crashed.is_empty() {
@@ -2054,6 +2056,11 @@ impl SlimphonicApp {
         // After a recovered project's load, so a session that is already running keeps its tempo.
         if !cfg!(test) {
             app.start_up_link(&ctx);
+        }
+        // Not over a recovery or a rescue, and not in a run nobody watches.
+        let unattended = cfg!(test) || command_line.self_test || app_smoke::requested();
+        if !(recovering || rescue || unattended) && settings::load_show_welcome() {
+            app.open_welcome();
         }
         app
     }
@@ -2712,6 +2719,8 @@ impl eframe::App for SlimphonicApp {
         self.perf.frame_trace.mark("bus window");
         self.draw_web_inspector(ctx);
         self.draw_plugin_manager(ctx);
+        // Below the missing-plugins dialog, should an open have left both.
+        self.draw_welcome(ctx);
         self.draw_missing_plugins(ctx);
         self.draw_download_confirm(ctx);
         self.draw_online_libraries_window(ctx);
