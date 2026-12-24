@@ -162,9 +162,9 @@ Description: A free, open-source digital audio workstation
  recording, arranging and mixing music.
  .
  Slimphonic DAW is light on the CPU, has a fast one-screen workflow, and plays
- every note exactly in time. It comes with a bundle of instruments, effects,
- and mastering tools, and helps you discover more samples and new CLAP, VST3
- and LADSPA plugins.
+ every note exactly in time. It comes with a bundle of samples, instruments,
+ effects, and mastering tools. It works with your own CLAP and VST3 plugins,
+ and helps you discover great new ones.
 EOF
 
 dpkg-deb --root-owner-group --build "$root" "$tmp/$name" >/dev/null

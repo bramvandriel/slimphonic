@@ -10,7 +10,7 @@
   </developer>
   <description>
     <p>Slimphonic is a free and open-source Digital Audio Workstation (DAW) for recording, arranging and mixing music.</p>
-    <p>Slimphonic DAW is light on the CPU, has a fast one-screen workflow, and plays every note exactly in time. It comes with a bundle of instruments, effects, and mastering tools, and helps you discover more samples and new CLAP, VST3 and LADSPA plugins.</p>
+    <p>Slimphonic DAW is light on the CPU, has a fast one-screen workflow, and plays every note exactly in time. It comes with a bundle of samples, instruments, effects, and mastering tools. It works with your own CLAP and VST3 plugins, and helps you discover great new ones.</p>
   </description>
   <url type="homepage">https://slimphonic.eu</url>
   <launchable type="desktop-id">eu.slimphonic.Slimphonic.desktop</launchable>
