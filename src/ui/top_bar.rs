@@ -335,6 +335,7 @@ impl SlimphonicApp {
                     // be an exception, which read as "the spacebar sometimes
                     // doesn't control playback".
                     let space_toggled = !ctx.egui_wants_keyboard_input()
+                        && !crate::ui::window_placement::modal_dialog_showing(ctx)
                         && self.export_dialog.is_none()
                         && !self.freeze.is_running()
                         && ctx.input(|i| i.key_pressed(egui::Key::Space));

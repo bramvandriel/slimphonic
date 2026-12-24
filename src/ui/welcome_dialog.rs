@@ -14,6 +14,7 @@ use super::widgets::{
 use crate::app_project_io::shipped_songs;
 use crate::audio::AudioBuffer;
 use crate::starter_pack::{megabytes, Ended, StarterPackView};
+use crate::theme::palette;
 use crate::{settings, texts, SlimphonicApp};
 
 /// The content's width, and the left column's (Get sounds, the window map).
@@ -137,7 +138,7 @@ fn panes(ui: &mut egui::Ui, dialog: &WelcomeDialog, now: &Now, action: &mut Opti
         let shape = egui::epaint::RectShape::new(
             rect,
             4.0,
-            crate::theme::palette().pane_fill,
+            palette().pane_fill,
             stroke,
             egui::StrokeKind::Inside,
         );
@@ -257,9 +258,12 @@ fn start(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeA
     ui.add_space(2.0);
     let (name, about) = ("welcome.template", "welcome.template_about");
     row(ui, texts::text(name), texts::text(about), |ui| {
-        let state = WidgetState::active_if(!dialog.templates.is_empty());
+        let empty = dialog.templates.is_empty();
+        let state = WidgetState::active_if(!empty);
         widget_state_scope(ui, state, |ui| {
-            let choose = DropdownOpts::new(texts::text("welcome.choose"));
+            // The dropdown's label does not take the scope's colour by itself.
+            let grey = empty.then(|| ui.visuals().weak_text_color());
+            let choose = DropdownOpts::new(texts::text("welcome.choose")).color(grey);
             dropdown(ui, "welcome_template", choose, |ui| {
                 for song in &dialog.templates {
                     if ui.selectable_label(false, song_name(song)).clicked() {
@@ -314,7 +318,7 @@ fn demo_picture(painter: &egui::Painter, at: egui::Pos2) {
         let clip = egui::Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(width, 14.0));
         painter.rect_filled(clip, 2.0, color);
     }
-    let playhead = crate::theme::palette().playhead;
+    let playhead = palette().playhead;
     painter.vline(
         rect.left() + 62.0,
         (rect.top() + 4.0)..=(rect.top() + 84.0),
@@ -360,7 +364,7 @@ fn how(ui: &mut egui::Ui) {
 }
 
 fn number(painter: &egui::Painter, centre: egui::Pos2, radius: f32, step: usize) {
-    painter.circle_filled(centre, radius, crate::theme::palette().daw_accent);
+    painter.circle_filled(centre, radius, palette().daw_accent);
     painter.text(
         centre,
         egui::Align2::CENTER_CENTER,
@@ -391,11 +395,11 @@ fn window_map(ui: &egui::Ui, origin: egui::Pos2, lit: usize) {
     ] {
         let area = egui::Rect::from_min_size(at(x, y), egui::vec2(width, height));
         let stroke = if step == lit {
-            egui::Stroke::new(1.0_f32, crate::theme::palette().daw_accent)
+            egui::Stroke::new(1.0_f32, palette().daw_accent)
         } else {
             edge
         };
-        painter.rect(area, 0.0, tile.bg_fill, stroke, inside);
+        painter.rect(area, 0.0, palette().pane_fill, stroke, inside);
         let centre = area.center().x - origin.x;
         number(painter, at(centre, number_y), 9.0, step);
         painter.text(
@@ -420,7 +424,7 @@ fn foot(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAc
                 &mut widgets.hovered,
                 &mut widgets.active,
             ] {
-                v.fg_stroke.color = crate::theme::palette().daw_accent;
+                v.fg_stroke.color = palette().daw_accent;
             }
             if checkbox_ui(ui, &mut show, texts::text("welcome.show_at_start")).changed() {
                 *action = Some(WelcomeAction::ShowAtStart(show));

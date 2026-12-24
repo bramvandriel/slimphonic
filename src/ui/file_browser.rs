@@ -393,7 +393,7 @@ impl SlimphonicApp {
                 let in_filter_box =
                     self.computer_keys.text_field_at_frame_start == Some(filter_response.id);
                 let keys = BrowserKeys::for_frame(
-                    self.browser_active,
+                    self.browser_active && !super::window_placement::modal_dialog_showing(ui.ctx()),
                     self.computer_keys.text_field_at_frame_start,
                     filter_response.id,
                     self.browser_filters.chosen_from_box,
