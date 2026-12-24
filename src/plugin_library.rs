@@ -488,6 +488,13 @@ const fn bytes_equal(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
+/// The source checkout this binary was built in; `None` in a packaged build
+/// (`scripts/release.sh` sets `SLIMPHONIC_INSTALLED`), which carries no build path.
+pub(crate) const CHECKOUT: Option<&str> = match option_env!("SLIMPHONIC_INSTALLED") {
+    Some(_) => None,
+    None => Some(env!("CARGO_MANIFEST_DIR")),
+};
+
 /// Where the bundled resources live. The root
 /// mirrors the checkout (`plugins/`, `assets/presets/`, `assets/drumkits/`). In order:
 /// `$SLIMPHONIC_DATA_DIR` when not empty, `<exe folder>/../lib/slimphonic` when it exists
@@ -514,7 +521,7 @@ pub(crate) fn resources_root() -> &'static std::path::Path {
         resolve_resources_root(
             std::env::var("SLIMPHONIC_DATA_DIR").ok().as_deref(),
             std::env::current_exe().ok().as_deref(),
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            std::path::Path::new(CHECKOUT.unwrap_or("/usr/lib/slimphonic")),
         )
     })
 }

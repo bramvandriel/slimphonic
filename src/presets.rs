@@ -451,7 +451,8 @@ pub(crate) fn save_target_dir(plugin_id: &str, loaded_from: Option<&Path>) -> Pa
     save_target_in(
         plugin_id,
         loaded_from,
-        crate::plugin_library::resources_root() == Path::new(env!("CARGO_MANIFEST_DIR")),
+        crate::plugin_library::CHECKOUT
+            .is_some_and(|dir| crate::plugin_library::resources_root() == Path::new(dir)),
     )
 }
 

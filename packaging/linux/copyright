@@ -3,8 +3,9 @@ Upstream-Name: Slimphonic DAW
 Source: https://slimphonic.eu
 Comment: The third-party crates and vendored code are listed with their licence texts in
  THIRD-PARTY-LICENSES.txt beside this file (the application) and in plugins/*/
- (each bundled plugin). The sound sets carry their own LICENSE and CREDITS.txt files in
- plugins/*/sounds/*/. The bundled font's licence is assets/fonts/DejaVu-LICENSE.
+ (each bundled plugin). Each sound set carries its LICENSE and, where it has one, its
+ CREDITS.txt in /usr/share/slimphonic/plugins/*/sounds/*/. The bundled font's licence is
+ assets/fonts/DejaVu-LICENSE.
 
 Files: *
 Copyright: 2026 bramvandriel
@@ -15,6 +16,20 @@ Copyright: 2026 bramvandriel
 License: Expat or Apache-2.0
 Comment: The bundled plugins. Their licence texts are LICENSE-MIT and LICENSE-APACHE
  beside this file.
+
+Files: usr/share/slimphonic/plugins/*/sounds/*
+Copyright: none claimed, dedicated to the public domain by their recorders (see CREDITS.txt)
+License: CC0-1.0
+
+Files: usr/share/slimphonic/plugins/slimphonic_piano/sounds/grand/*
+Copyright: Alexander Holm (Salamander Grand Piano V3)
+ Chisato Yamauchi (Accurate-Salamander 6.2e)
+License: CC-BY-3.0
+
+Files: usr/share/slimphonic/plugins/slimphonic_piano/sounds/electric/*
+Copyright: 2008 Paul Kellett
+ 2021-2025 M.I. Hollemans
+License: Expat
 
 License: GPL-3.0-or-later
  This program is free software: you can redistribute it and/or modify it under the terms
@@ -33,3 +48,12 @@ License: Expat
 License: Apache-2.0
  The full text is in LICENSE-APACHE beside this file; on Debian systems also in
  /usr/share/common-licenses/Apache-2.0.
+
+License: CC0-1.0
+ The legal code is in each set's LICENSE file; on Debian systems also in
+ /usr/share/common-licenses/CC0-1.0.
+
+License: CC-BY-3.0
+ Creative Commons Attribution 3.0 Unported,
+ https://creativecommons.org/licenses/by/3.0/legalcode. What was adapted, and by whom,
+ is in the set's LICENSE and CREDITS.txt files.

@@ -29,9 +29,21 @@ done
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml" | head -n 1)"
 [[ -n "$version" ]] || die "no version in Cargo.toml"
+name="slimphonic_${version}_amd64.deb"
+rm -f "$REPO/dist/$name"
+target=""
 if [[ -z "$binary" ]]; then
-    (cd "$REPO" && cargo build --release)
-    binary="${CARGO_TARGET_DIR:-$REPO/target}/release/slimphonic"
+    [[ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ]] \
+        || die "tracked files are modified: commit them first"
+    target="$(realpath -m "${CARGO_TARGET_DIR:-$REPO/target}")"
+    # No home folder in what ships: panic locations are remapped here, and
+    # SLIMPHONIC_INSTALLED leaves the checkout path out.
+    flags="--remap-path-prefix=$HOME=/build"
+    [[ "$REPO/" == "$HOME/"* ]] || flags="--remap-path-prefix=$REPO=/build/checkout $flags"
+    var=CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
+    (cd "$REPO" && env -u CARGO_BUILD_TARGET "$var=${!var:+${!var} }$flags" SLIMPHONIC_INSTALLED=1 \
+        cargo build --release --locked --target-dir "$target")
+    binary="$target/release/slimphonic"
 fi
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/slimphonic-release.XXXXXX")"
@@ -53,6 +65,10 @@ put_tracked() {
 
 strip -o "$root/usr/bin/slimphonic" "$binary"
 chmod 755 "$root/usr/bin/slimphonic"
+if grep -aqF "$HOME" "$root/usr/bin/slimphonic"; then
+    [[ -z "$target" ]] || die "the built binary contains $HOME"
+    echo "release: warning: the binary contains $HOME: for development only" >&2
+fi
 
 # The bundled plugins are the ones the app's own table names.
 plugins="$(awk -F'"' '
@@ -73,8 +89,7 @@ while read -r dir file; do
     if [[ -d "$share/plugins/$dir/sounds" ]]; then
         ln -s "../../../../share/slimphonic/plugins/$dir/sounds" "$lib/plugins/$dir/sounds"
     fi
-    put_tracked "$doc" "plugins/$dir/THIRD-PARTY-LICENSES.txt" \
-        "plugins/$dir/sounds/*/LICENSE" "plugins/$dir/sounds/*/CREDITS.txt"
+    put_tracked "$doc" "plugins/$dir/THIRD-PARTY-LICENSES.txt"
 done <<<"$plugins"
 
 put_tracked "$share" assets/presets
@@ -149,8 +164,6 @@ Description: A free, open-source digital audio workstation written in Rust
  LADSPA plugins.
 EOF
 
-name="slimphonic_${version}_amd64.deb"
-rm -f "$REPO/dist/$name"
 dpkg-deb --root-owner-group --build "$root" "$tmp/$name" >/dev/null
 
 # The package as a user gets it: no checkout data folder, no settings, no display.
@@ -158,6 +171,11 @@ mkdir "$tmp/unpacked" "$tmp/home"
 dpkg-deb -x "$tmp/$name" "$tmp/unpacked"
 broken="$(find "$tmp/unpacked" -xtype l)"
 [[ -z "$broken" ]] || die "broken links in the package: $broken"
+# The sounds are found through the links under lib.
+for set in slimphonic_piano/sounds/grand slimphonic_winds/sounds/trumpet; do
+    [[ -f "$tmp/unpacked/usr/lib/slimphonic/plugins/$set/manifest.json" ]] \
+        || die "no sound set at $set"
+done
 unpacked() { env -i HOME="$tmp/home" TMPDIR="$tmp/home" "$tmp/unpacked/usr/bin/slimphonic" "$@"; }
 said="$(unpacked --version)" || die "--version failed"
 [[ "$said" == "Slimphonic $version" ]] || die "the binary says '$said', Cargo.toml says $version"

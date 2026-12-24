@@ -4140,6 +4140,7 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   slimphonic.eu), `packaging/linux/` and `scripts/release.sh`. The plugins sit in
   `/usr/lib/slimphonic`; sounds and presets in `/usr/share/slimphonic`, linked from there. No
   `.slimphonic` file type: the app opens a song from its command line only with `--safe-mode`.
+  The script's build sets `SLIMPHONIC_INSTALLED`: no checkout path in the binary.
 - **Waiting on Bram:** an icon, a signing key, the repository host.
 
 ## Collaboration C3: which pieces changed (`plans/20261207.C3.ChangedPieces.md`, 2026-12-14)
