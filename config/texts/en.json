@@ -295,7 +295,7 @@
     "picks_only": "Editor's picks only",
     "uninstall": "Removes the plugin and its downloaded files from {dir}; your presets there stay.",
     "quarantined": "Crashed while loading last time and was not loaded; right-click it to try again",
-    "quarantined_slot": "Crashed while loading last time and was not loaded. To try it again: Manage plugins, Rescan.",
+    "quarantined_slot": "Crashed while loading last time and was not loaded; Manage plugins can try it again",
     "quarantined_checked": "Crashed while loading last time and was not loaded; checked again, it {why}. Right-click it to try again",
     "installed_by_you": "installed by you: {path}",
     "unloadable": "This {format} plugin could not be loaded: {reason}.",
