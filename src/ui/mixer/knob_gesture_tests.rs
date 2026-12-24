@@ -527,7 +527,7 @@ fn the_mixer_draws_the_resolved_cables() {
         app.select_track(focus);
         let id = app.tracks[focus].id;
         let drawn: Vec<_> = {
-            app.rope_sources(&app.routing_view(), Some(id), 0.0, true)
+            app.rope_sources(&app.routing_view(), Some(id), 0.0)
                 .into_iter()
                 .map(|r| (r.source_id, r.only))
                 .collect()
@@ -609,6 +609,10 @@ fn a_cable_cut_as_a_loop_is_drawn_as_a_stub_with_its_reason() {
         vec![(target, "would close a loop".to_string())]
     );
     assert_eq!(stubs_drawn(&mut app, &ctx), 1);
+    let warn = ctx.global_style().visuals.warn_fg_color;
+    let out = endpoint_of(&ctx, id).output.expect("OUT");
+    let shapes = shapes_of(&mut app, &ctx);
+    assert_eq!(mark(&shapes, out), Mark::Filled(warn), "the stub leaves it");
     // The cut cable is no rope: nothing plugs into its target's IN.
     let target_in = endpoint_of(&ctx, target).input;
     assert_eq!(
@@ -632,6 +636,13 @@ fn a_cut_cable_shows_on_its_target_too() {
     app.select_track(app.tracks.iter().position(|t| t.id == target).unwrap());
     run(&mut app, &ctx, 4.0, Vec::new());
     assert_eq!(stubs_drawn(&mut app, &ctx), 1);
+    let input = endpoint_of(&ctx, target).input;
+    let shapes = shapes_of(&mut app, &ctx);
+    assert_eq!(
+        mark(&shapes, input),
+        Mark::Empty,
+        "the stub's plug is on it"
+    );
 }
 
 /// Where the first stub of the cut track is drawn, and a point on it.
@@ -781,35 +792,107 @@ fn lines_in_circle(shapes: &[egui::Shape], centre: egui::Pos2) -> usize {
         .count()
 }
 
-#[test]
-fn the_in_look_follows_what_is_connected() {
-    use EndpointVisual::{Knob, Plain};
-    assert_eq!(in_look(false, Plain), InLook::Chevron);
-    assert_eq!(in_look(true, Plain), InLook::Plain);
-    assert_eq!(in_look(true, Knob), InLook::Needle);
+/// What one connector shows: its chevron, the gain needle, nothing (a cable's plug sits on
+/// it) or a fill in the colour of the cable leaving it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Chevron,
+    Needle,
+    Empty,
+    Filled(egui::Color32),
+}
+
+fn mark(shapes: &[egui::Shape], centre: egui::Pos2) -> Mark {
+    match (fill_at(shapes, centre), lines_in_circle(shapes, centre)) {
+        (Some(colour), 0) => Mark::Filled(colour),
+        (None, 0) => Mark::Empty,
+        (None, 1) => Mark::Needle,
+        (None, 2) => Mark::Chevron,
+        other => panic!("a fill and lines at {centre:?}: {other:?}"),
+    }
+}
+
+/// Every strip's (IN, OUT) marks, then Master's IN.
+fn marks(app: &mut SlimphonicApp, ctx: &egui::Context) -> (Vec<(Mark, Mark)>, Mark) {
+    let shapes = shapes_of(app, ctx);
+    let strips = app
+        .tracks
+        .iter()
+        .map(|t| {
+            let at = endpoint_of(ctx, t.id);
+            let out = at.output.expect("OUT");
+            (mark(&shapes, at.input), mark(&shapes, out))
+        })
+        .collect();
+    let master = ctx
+        .data(|d| d.get_temp::<Option<ConnectorPos>>(egui::Id::new(MASTER_ENDPOINT_PROBE_ID)))
+        .flatten()
+        .expect("Master's connector");
+    (strips, mark(&shapes, master.input))
 }
 
 #[test]
-fn an_unconnected_in_shows_its_chevron_and_a_connected_one_does_not() {
-    let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
-    let free = endpoint_of(&ctx, app.tracks[2].id).input;
-    let connected_plain = endpoint_of(&ctx, app.tracks[0].id).input;
-    let shapes = shapes_of(&mut app, &ctx);
-    assert_eq!(lines_in_circle(&shapes, free), 2, "unconnected: a chevron");
-    // Track 0 is the focus and nothing routes into it: still a chevron.
-    assert_eq!(lines_in_circle(&shapes, connected_plain), 2);
-    // Now route 2 into 0: its IN is connected, and the focus row never has a needle.
-    let target = RouteTarget::Track(app.tracks[0].id);
-    app.tracks[2].route_targets.push(RouteEdge {
-        target,
+fn a_connector_shows_its_mark_unless_a_cable_is_drawn_at_it() {
+    use Mark::{Chevron, Empty, Needle};
+    // 0 into 1, 2 into 0, 1 into 3, 3 into Master.
+    let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 0, 100.0)]);
+    app.add_track(InstrumentKind::Bus);
+    let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+    app.tracks[3].route_targets = vec![RouteEdge {
+        target: RouteTarget::Master,
+        gain: 100.0,
+    }];
+    app.tracks[1].route_targets.push(RouteEdge {
+        target: RouteTarget::Track(ids[3]),
         gain: 100.0,
     });
+    let fills: Vec<Mark> = (app.tracks.iter())
+        .map(|t| Mark::Filled(track_color(t)))
+        .collect();
+
+    app.select_track(0);
+    run(&mut app, &ctx, 0.9, Vec::new());
+    let focus_0 = vec![
+        (Empty, fills[0]),
+        (Needle, Chevron),
+        (Chevron, fills[2]),
+        (Chevron, Chevron),
+    ];
+    assert_eq!(marks(&mut app, &ctx), (focus_0.clone(), Chevron));
+
+    // A cable being pulled leaves a free OUT.
+    app.dragging = Some(DragPayload::RouteConnection {
+        source_track_id: ids[3],
+    });
+    assert_eq!(marks(&mut app, &ctx).0[3].1, fills[3]);
+    app.dragging = None;
+    // Pulling moved the focus to its source.
+    app.select_track(0);
+
+    // A just-pulled cable is drawn whatever the focus: its plug takes Master's mark.
+    app.show_new_rope(ids[3], RouteTarget::Master);
+    let (strips, master) = marks(&mut app, &ctx);
+    assert_eq!((strips[3].1, master), (fills[3], Empty));
+    app.new_rope = None;
+
+    app.select_track(3);
+    run(&mut app, &ctx, 1.0, Vec::new());
+    let focus_3 = vec![
+        (Chevron, Chevron),
+        (Chevron, fills[1]),
+        (Chevron, Chevron),
+        (Empty, fills[3]),
+    ];
+    assert_eq!(marks(&mut app, &ctx), (focus_3, Needle));
+
+    // A Collapsed target has no connector, so no cable is drawn to it.
+    app.select_track(0);
+    app.tracks[1].height.state = HeightState::Collapsed;
+    app.refresh_track_layout();
+    run(&mut app, &ctx, 1.1, Vec::new());
     let shapes = shapes_of(&mut app, &ctx);
-    assert_eq!(
-        lines_in_circle(&shapes, connected_plain),
-        0,
-        "connected: plain"
-    );
+    let out = endpoint_of(&ctx, ids[0]).output.expect("OUT");
+    assert_eq!(mark(&shapes, out), Chevron);
 }
 
 #[test]
@@ -934,65 +1017,6 @@ fn fill_at(shapes: &[egui::Shape], centre: egui::Pos2) -> Option<egui::Color32> 
         }
         _ => None,
     })
-}
-
-#[test]
-fn an_out_is_filled_only_while_its_cable_is_drawn() {
-    // Track 0 is the focus and ropes into 1; 2 ropes into the focus (an incoming cable,
-    // drawn); 1 ropes into 3, a connection the focus takes no part in (not drawn).
-    let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 0, 100.0)]);
-    app.add_track(InstrumentKind::Bus);
-    app.tracks[3].route_targets.clear();
-    app.connect_route(
-        app.tracks[1].id,
-        RouteTarget::Track(app.tracks[3].id),
-        100.0,
-    );
-    app.select_track(0);
-    run(&mut app, &ctx, 0.9, Vec::new());
-    let shapes = shapes_of(&mut app, &ctx);
-    for i in [0, 2] {
-        let out = endpoint_of(&ctx, app.tracks[i].id).output.expect("OUT");
-        assert_eq!(
-            fill_at(&shapes, out),
-            Some(track_color(&app.tracks[i])),
-            "track {i}"
-        );
-        assert_eq!(lines_in_circle(&shapes, out), 0, "no chevron on track {i}");
-    }
-    let unshown = endpoint_of(&ctx, app.tracks[1].id).output.expect("OUT");
-    assert_eq!(fill_at(&shapes, unshown), None, "its cable is not drawn");
-    assert_eq!(
-        lines_in_circle(&shapes, unshown),
-        0,
-        "connected: plain, no chevron"
-    );
-}
-
-#[test]
-fn a_free_out_shows_its_chevron_and_no_fill() {
-    let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
-    let shapes = shapes_of(&mut app, &ctx);
-    let free = endpoint_of(&ctx, app.tracks[1].id).output.expect("OUT");
-    assert_eq!(fill_at(&shapes, free), None);
-    assert_eq!(
-        lines_in_circle(&shapes, free),
-        2,
-        "a free OUT keeps its chevron"
-    );
-}
-
-#[test]
-fn a_connected_in_is_never_filled_and_shows_no_chevron() {
-    let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 0, 100.0)]);
-    let shapes = shapes_of(&mut app, &ctx);
-    // Track 0's IN receives a cable (plain); track 1's IN is the needle.
-    for i in [0, 1] {
-        let input = endpoint_of(&ctx, app.tracks[i].id).input;
-        assert_eq!(fill_at(&shapes, input), None, "track {i}");
-    }
-    let plain = endpoint_of(&ctx, app.tracks[0].id).input;
-    assert_eq!(lines_in_circle(&shapes, plain), 0);
 }
 
 #[test]
@@ -1124,6 +1148,14 @@ fn the_hardware_rope_is_a_plain_grey_ribbon() {
     let (ribbons, nubs) = hardware_rope_paint(&mut app, &ctx);
     assert_eq!(ribbons, 1, "Output Bus selected: one grey ribbon, no dots");
     assert_eq!(nubs, 1, "one plug nub");
+    let ends = |app: &mut SlimphonicApp| {
+        let shapes = shapes_of(app, &ctx);
+        let from = endpoint_of(&ctx, out).output.expect("OUT");
+        let to = endpoint_of(&ctx, input).input;
+        (mark(&shapes, from), mark(&shapes, to))
+    };
+    let drawn = (Mark::Filled(HARDWARE_ROPE_GREY), Mark::Empty);
+    assert_eq!(ends(&mut app), drawn);
     app.select_track(1);
     assert!(
         hardware_rope_paint(&mut app, &ctx).0 == 1,
@@ -1131,6 +1163,7 @@ fn the_hardware_rope_is_a_plain_grey_ribbon() {
     );
     app.select_track(2);
     assert_eq!(hardware_rope_paint(&mut app, &ctx).0, 0, "neither end");
+    assert_eq!(ends(&mut app), (Mark::Chevron, Mark::Chevron));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! The Mixer's rows of one `track_layout::Segment`, and the Reference tracks' part of it: the
 //! strip pinned directly above the Master pane, row for row level with the Tracks pane's strip
-//! (the Mixer pads its strip's floor, `strip_floor`), and the always-drawn rope from a reference's OUT to Master.
+//! (the Mixer pads its strip's floor, `strip_floor`).
 
 use super::{draw_mixer_row, MixerFrame};
 use crate::track_layout::{Segment, TrackLayout};
@@ -59,38 +59,5 @@ pub(super) fn draw_mixer_segment(
             .inner;
         #[cfg(test)]
         out.probe.push((track.id, _row_rect));
-    }
-}
-
-/// The cable from each reference's OUT jack to Master's IN, always drawn: it is computed (a
-/// reference has no other), so it has no pluck handle, no eraser and no gain disc.
-pub(super) fn draw_reference_ropes(
-    painter: &egui::Painter,
-    tracks: &[Track],
-    frame: &MixerFrame,
-    right_limit: f32,
-) {
-    let Some(to) = frame.master_endpoint_pos.map(|p| p.input) else {
-        return;
-    };
-    for track in tracks.iter().filter(|t| t.kind.is_outside_mix()) {
-        let Some(from) = frame
-            .track_endpoint_positions
-            .get(&track.id)
-            .and_then(|p| p.output)
-        else {
-            continue;
-        };
-        // Dimmed like every cable that carries signal nobody hears (gain 0).
-        super::draw_rope(
-            painter,
-            from,
-            to,
-            super::track_color(track).gamma_multiply(0.3),
-            0.0,
-            1.0,
-            super::RopeTaper::STANDARD,
-            right_limit,
-        );
     }
 }

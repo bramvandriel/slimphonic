@@ -55,68 +55,24 @@ fn nubs(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Pos2> {
 }
 
 #[test]
-fn the_rope_from_a_pinned_row_reaches_master_and_is_drawn_without_focus() {
+fn a_pinned_row_has_gain_and_pan_knobs_in_line_and_no_connector_or_cable() {
     let (ctx, mut app) = rig();
-    assert_eq!(app.focus_track_id(), None, "nothing is selected");
-    let master_in = ctx
-        .data(|d| d.get_temp::<Option<ConnectorPos>>(egui::Id::new(MASTER_ENDPOINT_PROBE_ID)))
-        .flatten()
-        .expect("Master's connector")
-        .input;
-    assert!(
-        nubs(&mut app, &ctx).contains(&master_in),
-        "a rope ends on Master's IN"
-    );
-    // The song's own Bus, routed nowhere here, draws none: the one rope is the reference's.
-    assert_eq!(nubs(&mut app, &ctx).len(), 1);
-    let reference = app
-        .tracks
-        .iter()
-        .find(|t| t.kind.is_outside_mix())
-        .unwrap()
-        .id;
-    assert!(
-        positions(&ctx)[&reference].output.is_some(),
-        "its OUT jack is drawn"
-    );
-}
-
-#[test]
-fn a_pinned_row_has_gain_and_pan_knobs_and_nothing_pulls_a_cable_from_it() {
-    let (ctx, mut app) = rig();
-    let reference = app
-        .tracks
-        .iter()
-        .position(|t| t.kind.is_outside_mix())
-        .unwrap();
+    let [reference, bus] = [true, false].map(|outside| {
+        (app.tracks.iter())
+            .position(|t| t.kind.is_outside_mix() == outside)
+            .unwrap()
+    });
     for salt in ["mixer_pan", "mixer_vol"] {
-        let id = egui::Id::new((salt, reference));
-        assert!(
-            ctx.data(|d| d.get_temp::<egui::Rect>(id.with("test_rect")))
-                .is_some(),
-            "{salt} drawn on the reference row"
-        );
+        let [at, above] = [reference, bus].map(|i| {
+            let id = egui::Id::new((salt, i)).with("test_rect");
+            ctx.data(|d| d.get_temp::<egui::Rect>(id))
+                .expect("the knob was drawn")
+        });
+        assert_eq!(at.x_range(), above.x_range(), "{salt}");
     }
-    let out = positions(&ctx)[&app.tracks[reference].id].output.unwrap();
-    let press = |pressed| egui::Event::PointerButton {
-        pos: out,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(
-        &mut app,
-        &ctx,
-        vec![egui::Event::PointerMoved(out), press(true)],
-    );
-    for step in 1..=10 {
-        let pos = out + egui::vec2(0.0, 12.0 * step as f32);
-        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
-        assert!(
-            app.dragging.is_none(),
-            "no cable is pulled from a reference"
-        );
-    }
+    assert!(!positions(&ctx).contains_key(&app.tracks[reference].id));
+    // Nothing is selected, so the one cable there could be is the reference's.
+    assert_eq!(nubs(&mut app, &ctx), Vec::new());
 }
 
 #[test]

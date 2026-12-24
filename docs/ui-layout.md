@@ -534,20 +534,17 @@ conversation, not ad hoc descriptions like "the left panel":
   a drag from either circle pulls a cable from OUT past 16 px, except a drag
   that starts on an IN showing the focus track's gain needle, which edits that
   gain and never pulls) for cable-based routing to Master or
-  a bus. A connector shows its ">" or "<" only while nothing is connected to it; IN is never
-  filled; OUT is filled in its cable's colour exactly while that cable is drawn (`OutLook`:
-  the focus track's own, the ones into it, a just-pulled one, the focus Bus's hardware rope,
-  all from `rope_sources` / `shown_out_cables`, which the rope pass also draws from; grey for
-  a hardware rope), and a connected OUT whose cable is not shown is a plain circle; the IN gain needle is painted last, after the
-  ropes (`MixerFrame::needles`); no connector has an arc. A selected track also draws its
+  a bus. A connector always shows its mark (IN "<", OUT ">") unless a cable is drawn at it or
+  it shows the gain needle (`plugged`, read from the lists the rope pass draws): under a cable
+  OUT is filled in its colour and IN stays empty. The needle is painted last, after the ropes
+  (`MixerFrame::needles`); no connector has an arc. A selected track also draws its
   incoming ropes thinner (`INCOMING_ROPE_WIDTH_SCALE`, tip a quarter thinner again) landing on
   its IN, and its outgoing ropes with a 30 % thicker base (`RopeTaper`).
   **The reference strip** (`ui/mixer/reference_strip.rs`): Reference tracks' rows are drawn by the same
   `draw_mixer_row` in a `Panel::bottom("mixer_reference_strip")` directly above the Master pane
   (added after it), row for row level with the Tracks pane's strip. A reference row has Pan and Gain
-  knobs (the input stage, hover "Pan" / "Gain"), an OUT jack and no IN (`ConnectorLook::fixed_out_only`:
-  nothing is cabled into it and no drag pulls from OUT); its computed cable to Master is always drawn
-  (`draw_reference_ropes`; no pluck handle, no eraser, no gain disc, dimmed like any gain-0 cable).
+  knobs (the input stage, hover "Pan" / "Gain") and no connectors: its computed cable to Master
+  is never drawn.
   A knob currently targeted by an Automation track has a ring around it
   (`plans/D.Automation.md` section 5).
 - **MIDI and audio effects** (`TopBottomPanel::bottom`, id `"bottom_panel"`,

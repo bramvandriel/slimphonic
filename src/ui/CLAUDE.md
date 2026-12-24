@@ -68,8 +68,8 @@ Paths are relative to `src/`.
 | `ui/welcome_dialog.rs` | The welcome screen (at start, and Settings > Welcome screen…): Get sounds, Start, the window map with four steps, the sound line; view in, `WelcomeAction` out. |
 | `ui/welcome_dialog/tests.rs` | Test-only: it fits, what each button gives, what is left out, what closes it. |
 | `ui/mixer.rs` | The Mixer: one strip per track plus Master, pan/volume knobs, routing endpoints and rope cables. |
-| `ui/mixer/reference_strip.rs` | The Mixer's rows of one `track_layout::Segment` (`draw_mixer_segment`, the song's and the pinned Reference strip above Master) and the always-drawn rope from a reference's OUT to Master. |
-| `ui/mixer/reference_strip_tests.rs` | Test-only: the strip's rope without focus, its Gain and Pan knobs, no cable pulled from it, its place on Master. |
+| `ui/mixer/reference_strip.rs` | The Mixer's rows of one `track_layout::Segment` (`draw_mixer_segment`, the song's and the pinned Reference strip above Master). |
+| `ui/mixer/reference_strip_tests.rs` | Test-only: the strip's Gain and Pan knobs, no connector and no cable, its place on Master. |
 | `ui/mixer/endpoint_click_tests.rs` | Test-only: the Mixer's connector clicks, the Master connector's menu, the eraser on ropes, the rope plugs and the MIDI track's empty row. |
 | `ui/mixer/knob_gesture_tests.rs` | Test-only: the Mixer's knob and connector gestures through real frames (one undo step each), the rope drawing, the cut-loop stubs and the Bus hardware ropes. |
 | `ui/mixer/vu_rule_tests.rs` | Test-only: the Mixer's VU clips only at exactly full scale. |

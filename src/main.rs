@@ -1022,8 +1022,8 @@ impl TrackKind {
 
     /// Whether a cable, a send or a membership can point at a track of this kind: a Group takes
     /// it as a child, a track as a route target, an effect as a sidechain source's destination.
-    /// False for a Reference, whose one computed cable to Master is at gain 0 (drawn,
-    /// dimmed): its audio is heard only through the A/B and as a sidechain source.
+    /// False for a Reference, whose one computed cable to Master is at gain 0 (never drawn):
+    /// its audio is heard only through the A/B and as a sidechain source.
     pub(crate) fn is_target(self) -> bool {
         !self.is_outside_mix()
     }
