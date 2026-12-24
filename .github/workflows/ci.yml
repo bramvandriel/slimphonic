@@ -46,8 +46,7 @@ jobs:
           out="$(scripts/ritual.sh licenses-check 2>&1)" \
             || { echo "$out"; echo "::error::$(tail -n 20 <<<"$out" | tr '\n' ' ')"; exit 1; }
 
-  # The pinned-toolchain clippy (the version lives here only; the crates_and_plugins job
-  # below runs the same one).
+  # The pinned-toolchain clippy; the crates_and_plugins job below runs the same version.
   app-pinned-clippy:
     name: App (clippy on the pinned toolchain)
     runs-on: ubuntu-latest
@@ -79,7 +78,9 @@ jobs:
 
   crates_and_plugins:
     name: DSP crates and bundled plugins (fmt, test, clippy)
-    runs-on: ubuntu-latest
+    # The oldest system the app supports, not the newest: the DSP crates pin bit-exact hashes,
+    # and a newer glibc may round exp2, log2 and the like differently.
+    runs-on: ubuntu-24.04
     env:
       # Every crate and plugin is its own Cargo project, but they share
       # most dependencies: one target dir builds each of those once, and
