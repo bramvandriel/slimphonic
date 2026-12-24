@@ -16,7 +16,7 @@ use crate::missing_plugin::{MissingPlugin, MissingReason};
 use crate::parameters::ParameterOwner;
 use crate::plugin_format::PluginFormat;
 use crate::plugin_library::is_skipped;
-use crate::plugin_sandbox::{hosting_for, Hosting, Policy};
+use crate::plugin_sandbox::Hosting;
 use crate::plugin_source::PluginSource;
 use crate::project::pieces::PieceName;
 use crate::ui::missing_plugins_dialog::{ListedPlugin, MissingPluginsDialog};
@@ -120,8 +120,7 @@ impl SlimphonicApp {
             }
             // Safe mode and Crash protection keep the library out of the app: a file that
             // exists is taken at its word.
-            let hosting = hosting_for(&saved, &self.web_catalog.prefs, Policy::Normal);
-            if self.save.safe_mode || hosting == Hosting::Sandboxed {
+            if self.save.safe_mode || self.hosting_of(&saved).0 == Hosting::Sandboxed {
                 return path.exists();
             }
             (saved.format().spec().plugins_in_file)(path)
@@ -215,15 +214,9 @@ impl SlimphonicApp {
         out
     }
 
-    /// The Web catalogue entry that lists `missing`'s plugin id: Install is
-    /// offered only then, and not where the catalogue installs another format.
+    /// The Web catalogue entry Install is offered for on `missing`.
     pub(crate) fn install_entry_for(&self, missing: &MissingPlugin) -> Option<String> {
-        let catalog = &self.web_catalog.catalog;
-        let id = crate::ui::plugin_facts::catalogue_id_of(catalog, &missing.source)?;
-        let installs = catalog.entry(&id).and_then(PluginFormat::chosen_for);
-        installs
-            .is_none_or(|f| f == missing.source.format())
-            .then_some(id)
+        crate::ui::plugin_facts::installable_id_of(&self.web_catalog.catalog, &missing.source)
     }
 
     /// Does `action` on `target`; Locate and Replace open their dialogs.

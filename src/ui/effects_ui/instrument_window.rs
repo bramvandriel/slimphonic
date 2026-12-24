@@ -672,7 +672,7 @@ fn draw_instrument_window(
                     }
                     InstrumentSlot::Missing { plugin, .. } => {
                         let install =
-                            super::super::plugin_facts::catalogue_id_of(catalog, &plugin.source)
+                            super::super::plugin_facts::installable_id_of(catalog, &plugin.source)
                                 .is_some();
                         bar.missing_action = missing_panel(ui, plugin, install);
                     }

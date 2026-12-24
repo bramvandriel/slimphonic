@@ -334,7 +334,7 @@ fn bench_smoke_song_sandboxed() {
     bench::smoke_song();
 }
 
-pub(super) fn prefs_with_sandbox_on(
+pub(crate) fn prefs_with_sandbox_on(
     source: &crate::plugin_source::PluginSource,
 ) -> crate::plugin_prefs::PluginPrefs {
     let mut warnings = crate::load_safety::LoadWarnings::default();

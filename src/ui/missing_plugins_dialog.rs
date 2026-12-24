@@ -4,7 +4,6 @@
 
 use eframe::egui;
 
-use super::file_browser::open_url;
 use super::web_tab::{apply, row_status, state_label, RowAction};
 use super::widgets::{modal_window, pill_button};
 use crate::app_web_catalog::{EntryStatus, JobState};
@@ -89,6 +88,11 @@ pub(crate) fn status_and_button(facts: &RowFacts) -> (String, Option<RowButton>)
     };
     let ours = *installs == Some(facts.format);
     let other = installs.filter(|_| !ours);
+    let only = |f: PluginFormat| {
+        let label = f.spec().label;
+        let line = texts::fill("missing_plugins.only_format", &[("format", &label)]);
+        (line, Some(Website))
+    };
     match status {
         EntryStatus::Busy(job) if job.is_active() => (words(status), None),
         EntryStatus::Busy(JobState::Failed(_) | JobState::Cancelled) => (
@@ -96,9 +100,7 @@ pub(crate) fn status_and_button(facts: &RowFacts) -> (String, Option<RowButton>)
             Some(if ours { InstallAgain } else { Website }),
         ),
         EntryStatus::NotInstalled | EntryStatus::NeedsTool(_) if other.is_some() => {
-            let label = other.map_or("", |f| f.spec().label);
-            let line = texts::fill("missing_plugins.only_format", &[("format", &label)]);
-            (line, Some(Website))
+            other.map_or_else(Default::default, only)
         }
         EntryStatus::NotInstalled if ours => (say("missing_plugins.available"), Some(Install)),
         EntryStatus::NeedsTool(tool) => {
@@ -110,9 +112,10 @@ pub(crate) fn status_and_button(facts: &RowFacts) -> (String, Option<RowButton>)
         EntryStatus::Installed(_)
         | EntryStatus::InstalledBySystem(_)
         | EntryStatus::InstalledByUser { .. }
-        | EntryStatus::UpdateAvailable { .. } => {
-            (say("missing_plugins.without_plugin"), Some(Website))
-        }
+        | EntryStatus::UpdateAvailable { .. } => other.map_or_else(
+            || (say("missing_plugins.without_plugin"), Some(Website)),
+            only,
+        ),
         _ => (words(status), None),
     }
 }
@@ -246,13 +249,9 @@ impl SlimphonicApp {
             Some(MissingPluginsAction::Install(id)) => apply(ctx, self, &id, RowAction::Install),
             Some(MissingPluginsAction::Website(id)) => {
                 let entry = self.web_catalog.catalog.entry(&id);
-                let url = entry.map(|e| {
-                    let link = e.linux_install().and_then(|i| i.link_url.clone());
-                    link.unwrap_or_else(|| e.homepage.clone())
-                });
-                if let Some(Err(message)) = url.map(|url| open_url(ctx, &url)) {
-                    self.status.error(message);
-                }
+                let link = entry.and_then(|e| e.linux_install()?.link_url.as_ref());
+                let action = link.map_or(RowAction::OpenHomepage, |_| RowAction::OpenLink);
+                apply(ctx, self, &id, action);
             }
         }
     }

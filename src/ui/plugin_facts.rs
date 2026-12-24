@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
+use crate::plugin_format::PluginFormat;
 use crate::plugin_key::PluginKey;
 use crate::plugin_source::PluginSource;
 use crate::texts;
@@ -64,6 +65,14 @@ pub(crate) fn catalogue_id_of(catalog: &Catalog, source: &PluginSource) -> Optio
     catalogue_entry(catalog, &key).map(|e| e.catalog_id.clone())
 }
 
+/// The entry Install is offered for: the one that lists `source`, unless the catalogue installs
+/// it in another format.
+pub(crate) fn installable_id_of(catalog: &Catalog, source: &PluginSource) -> Option<String> {
+    let id = catalogue_id_of(catalog, source)?;
+    let installs = catalog.entry(&id).and_then(PluginFormat::chosen_for);
+    installs.is_none_or(|f| f == source.format()).then_some(id)
+}
+
 /// The facts of the loaded plugin `source`: what the scan knows of it (a VST3 scan keeps no
 /// vendor or version), else what its catalogue entry says.
 pub(crate) fn plugin_facts(
@@ -108,7 +117,7 @@ pub(crate) fn plugin_facts(
         one_core: None,
         sandboxed: None,
         loads_files: false,
-        catalogue_id: entry.map(|e| e.catalog_id.clone()),
+        catalogue_id: installable_id_of(catalog, source),
     }
 }
 

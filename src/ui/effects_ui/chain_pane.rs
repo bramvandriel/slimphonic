@@ -907,7 +907,7 @@ fn draw_chain_group(
                 if let Some(missing) = &slot.missing {
                     let install = catalog
                         .and_then(|c| {
-                            super::super::plugin_facts::catalogue_id_of(c, &missing.source)
+                            super::super::plugin_facts::installable_id_of(c, &missing.source)
                         })
                         .is_some();
                     if let Some(action) = missing_menu_items(ui, missing, install, held) {

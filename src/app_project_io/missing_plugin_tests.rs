@@ -510,6 +510,12 @@ fn an_installed_plugin_is_used_only_where_the_saved_one_is_not() {
     app.save.safe_mode = true;
     let unasked = clap(not_it, id);
     assert_eq!(app.installed_source(unasked.clone()), unasked, "safe mode");
+    app.save.safe_mode = false;
+    #[cfg(target_os = "linux")] // Only Linux has the sandbox.
+    {
+        app.web_catalog.prefs = crate::plugin_sandbox::tests::prefs_with_sandbox_on(&unasked);
+        assert_eq!(app.installed_source(unasked.clone()), unasked, "sandboxed");
+    }
     app.web_catalog.quarantined = vec![real_file];
     assert_eq!(app.installed_source(real), copy, "quarantined");
 }

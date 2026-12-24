@@ -43,7 +43,7 @@ mod proxy_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod sync_tests;
 #[cfg(all(test, target_os = "linux"))]
-mod tests;
+pub(crate) mod tests;
 
 use crate::audio::AudioBuffer;
 use crate::clap_host::ClapNoteNameEntry;

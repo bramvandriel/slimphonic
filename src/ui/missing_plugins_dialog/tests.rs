@@ -4,10 +4,15 @@ use test_tmp::TestDir;
 
 use super::*;
 use crate::app_project_io::missing_plugin_tests::{point_plugins_at, project_with_plugins};
+#[cfg(target_os = "linux")]
 use crate::app_web_catalog::InstallJob;
 use crate::settings::with_temp_config_home;
 use crate::ui::icons;
-use crate::ui::widgets::modal_tests::{key, Screen};
+#[cfg(target_os = "linux")]
+use crate::ui::plugin_facts::installable_id_of;
+#[cfg(target_os = "linux")]
+use crate::ui::widgets::modal_tests::key;
+use crate::ui::widgets::modal_tests::Screen;
 use crate::web_catalog::tools::Tool;
 
 #[test]
@@ -26,6 +31,7 @@ fn a_row_says_the_first_line_that_fits() {
     let by_hand = || Some((InstalledBySystem("/x".into()), clap));
     let failed_line = format!("{} failed: no space", icons::WARNING);
     let crashed = format!("{} crashed last time", icons::WARNING);
+    let only_vst3 = "Slimphonic installs only the VST3 version";
     for (entry, scanned, status, button) in [
         (None, true, "Not known to Slimphonic", None),
         (Some((Busy(&queued), clap)), false, "queued", None),
@@ -47,10 +53,11 @@ fn a_row_says_the_first_line_that_fits() {
             "Available in Slimphonic",
             Some(Install),
         ),
+        (Some((NotInstalled, vst3)), true, only_vst3, Some(Website)),
         (
-            Some((NotInstalled, vst3)),
-            true,
-            "Slimphonic installs only the VST3 version",
+            Some((InstalledBySystem("/x".into()), vst3)),
+            false,
+            only_vst3,
             Some(Website),
         ),
         (
@@ -125,6 +132,7 @@ fn an_opening_with_a_missing_plugin_asks_once_and_an_undo_or_safe_mode_never() {
 }
 
 #[test]
+#[cfg(target_os = "linux")] // The catalogue is empty elsewhere.
 fn escape_answers_the_install_question_alone_and_continue_closes_while_a_job_runs() {
     with_temp_config_home(|| {
         let dir = TestDir::new("slimphonic_missing_install");
@@ -174,6 +182,7 @@ fn escape_answers_the_install_question_alone_and_continue_closes_while_a_job_run
 }
 
 #[test]
+#[cfg(target_os = "linux")] // The catalogue is empty elsewhere.
 fn the_slots_own_install_is_left_out_only_for_another_format() {
     let app = SlimphonicApp::for_test();
     let catalog = &app.web_catalog.catalog;
@@ -193,16 +202,7 @@ fn the_slots_own_install_is_left_out_only_for_another_format() {
             false,
         ),
     ] {
-        let missing = crate::missing_plugin::MissingPlugin::failed(
-            &source,
-            "x",
-            Default::default(),
-            String::new(),
-        );
-        assert_eq!(
-            app.install_entry_for(&missing).is_some(),
-            offered,
-            "{source:?}"
-        );
+        let id = installable_id_of(catalog, &source);
+        assert_eq!(id.is_some(), offered, "{source:?}");
     }
 }

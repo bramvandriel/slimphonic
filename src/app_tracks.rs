@@ -1451,7 +1451,10 @@ impl SlimphonicApp {
 
     /// Where `source` runs (`plugin_sandbox::hosting_for`, by the user's pref), and the
     /// stream's block size, which a sandboxed plugin's pipeline delay starts at.
-    fn hosting_of(&self, source: &PluginSource) -> (crate::plugin_sandbox::Hosting, Option<u32>) {
+    pub(crate) fn hosting_of(
+        &self,
+        source: &PluginSource,
+    ) -> (crate::plugin_sandbox::Hosting, Option<u32>) {
         let hosting = crate::plugin_sandbox::hosting_for(
             source,
             &self.web_catalog.prefs,
