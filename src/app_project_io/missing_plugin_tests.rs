@@ -509,6 +509,64 @@ fn a_quarantined_library_is_loaded_only_in_the_sandbox_and_comes_back_when_let_i
 }
 
 #[test]
+#[cfg(target_os = "linux")] // The probe child is Linux only.
+fn rescan_and_reload_checks_a_quarantined_library_before_it_is_let_in() {
+    use crate::app_missing::{MissingAction, MissingTarget};
+    crate::settings::with_temp_config_home(|| {
+        let scratch = TestDir::new("slimphonic_reload");
+        let (junk, gone) = (scratch.join("junk.clap"), scratch.join("gone.clap"));
+        std::fs::write(&junk, b"junk").unwrap();
+        // A bundled plugin: the rescan lists it on every computer.
+        let real = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        let delay = (PluginFormat::Clap.spec().plugins_in_file)(&real).unwrap()[0].clone();
+        // (the path the song saved, quarantined, comes back)
+        for (saved, quarantined, back) in [
+            (&junk, true, false),
+            (&real, true, true),
+            (&gone, false, true),
+        ] {
+            let song = scratch.join("song");
+            let mut app = SlimphonicApp::for_test();
+            let bus = app.add_track(InstrumentKind::Bus);
+            let chain = app.tracks[bus].track.clone();
+            app.add_effect_to_chain(&chain.effects, &delay);
+            app.save_project_as(song.clone()).expect("save");
+            let id = delay.source().plugin_id().unwrap().to_string();
+            point_plugins_at(&song, &id, saved.to_str());
+            let mut app = SlimphonicApp::for_test();
+            app.available_plugins.clear();
+            // Another of the user's quarantined files, which no slot's button may let in.
+            let other = scratch.join("other.clap");
+            app.web_catalog.quarantined.push(other.clone());
+            if quarantined {
+                app.web_catalog.quarantined.push(saved.clone());
+            }
+            app.open_project(song.clone()).expect("open");
+            let track = &app.tracks[0];
+            let slot = track.track.effects.snapshot()[0].id;
+            let slot = MissingTarget::Effect(crate::EffectChainId::Track(track.id), slot);
+            app.apply_missing_action(slot, MissingAction::Retry);
+            app.apply_missing_action(slot, MissingAction::Retry);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                app.poll_web_catalog();
+                app.run_busy_jobs(&egui::Context::default());
+                if app.web_catalog.recheck.is_none() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "no verdict");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let said = app.status.text().unwrap_or_default().to_string();
+            assert_eq!(app.missing_at(slot).is_none(), back, "{saved:?}: {said}");
+            assert_eq!(said.contains("checked again, it"), !back, "{said}");
+            assert!(app.web_catalog.quarantined.contains(&other), "{saved:?}");
+            std::fs::remove_dir_all(&song).unwrap();
+        }
+    });
+}
+
+#[test]
 fn an_installed_plugin_is_used_only_where_the_saved_one_is_not() {
     let ladspa = |path: &str, index| PluginSource::Ladspa {
         path: path.into(),

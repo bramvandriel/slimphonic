@@ -17,7 +17,7 @@ use crate::load_safety::LoadWarnings;
 use crate::one_shot::{JobPoll, OneShot};
 use crate::plugin_format::{PluginFormat, PluginScan};
 use crate::plugin_key::PluginKey;
-use crate::plugin_library::{QUARANTINED_REASON, QUARANTINED_USER_REASON};
+use crate::plugin_library::{is_skipped, QUARANTINED_REASON, QUARANTINED_USER_REASON};
 use crate::plugin_prefs::PluginPrefs;
 use crate::settings::WriteKind;
 use crate::texts;
@@ -170,8 +170,10 @@ pub(crate) struct WebCatalog {
     /// Why the start-up re-check kept a file quarantined, for its row's hover.
     quarantine_why: HashMap<PathBuf, String>,
     /// The re-check of the quarantined files, probing each in a child process.
-    recheck: Option<OneShot<Vec<(PathBuf, ProbeResult)>>>,
+    pub(crate) recheck: Option<OneShot<Vec<(PathBuf, ProbeResult)>>>,
     recheck_started: bool,
+    /// The plugin whose slot asked for the running check: its failure goes to the Status line.
+    recheck_asked: Option<String>,
     /// Events from refusals, handed out by the next `poll`.
     pending_events: Vec<WebEvent>,
     worker: WebCatalogWorker,
@@ -346,6 +348,7 @@ impl WebCatalog {
             quarantine_why: HashMap::new(),
             recheck: None,
             recheck_started: false,
+            recheck_asked: None,
             pending_events: Vec::new(),
             worker: WebCatalogWorker::new(),
             images: HashMap::new(),
@@ -449,6 +452,22 @@ impl WebCatalog {
             .filter(|f| self.record_for_path(f).is_some())
             .cloned()
             .collect();
+        self.spawn_recheck(files, smoke);
+    }
+
+    /// A slot's "Rescan and reload": the same check for the quarantined files that hold `path`,
+    /// whoever's they are. Nothing while a check runs.
+    pub(crate) fn recheck_file(&mut self, path: &Path, name: &str) {
+        if self.recheck.is_some() {
+            return;
+        }
+        let holds = |q: &&PathBuf| is_skipped(path, std::slice::from_ref(*q));
+        let files = self.quarantined.iter().filter(holds).cloned().collect();
+        self.recheck_asked = Some(name.to_string());
+        self.spawn_recheck(files, crate::app_smoke::requested());
+    }
+
+    fn spawn_recheck(&mut self, files: Vec<PathBuf>, smoke: bool) {
         if files.is_empty() || scan_quarantine(smoke).is_none() {
             return;
         }
@@ -469,8 +488,9 @@ impl WebCatalog {
 
     /// Takes in the finished re-check: a file that probed clean loses its marker and leaves
     /// `quarantined`; the others keep the probe's words for their rows. `Some((released,
-    /// still quarantined))` once, when the job ends.
-    pub(crate) fn poll_recheck(&mut self) -> Option<(usize, usize)> {
+    /// still quarantined, the Status line of a failed check the user asked for))` once, when
+    /// the job ends.
+    pub(crate) fn poll_recheck(&mut self) -> Option<(usize, usize, Option<String>)> {
         let results = match self.recheck.as_ref()?.poll() {
             JobPoll::Pending => return None,
             JobPoll::Lost => Vec::new(),
@@ -480,6 +500,7 @@ impl WebCatalog {
         self.revision += 1;
         let quarantine = Quarantine::in_settings();
         let mut released = 0;
+        let (asked, mut found) = (std::mem::take(&mut self.recheck_asked), None);
         for (file, result) in results {
             if !self.quarantined.contains(&file) {
                 continue; // The user pressed Try again meanwhile.
@@ -489,12 +510,18 @@ impl WebCatalog {
                     q.clear(&file);
                 }
                 self.quarantined.retain(|q| *q != file);
+                self.quarantine_why.remove(&file);
                 released += 1;
             } else {
+                found = asked.as_ref().map(|name| {
+                    let line =
+                        texts::fill("plugin_manager.quarantined_checked", &[("why", &result)]);
+                    format!("{name}: {line}")
+                });
                 self.quarantine_why.insert(file, result.to_string());
             }
         }
-        Some((released, self.quarantined.len()))
+        Some((released, self.quarantined.len(), found))
     }
 
     /// Every plugin of every format and the files that could not be loaded, the one scan
@@ -1399,7 +1426,10 @@ impl SlimphonicApp {
     /// Once per frame: takes in the worker's replies, rescans after files changed and
     /// reports to the status bar.
     pub(crate) fn poll_web_catalog(&mut self) {
-        if let Some((released, still)) = self.web_catalog.poll_recheck() {
+        if let Some((released, still, found)) = self.web_catalog.poll_recheck() {
+            if let Some(line) = found {
+                self.status.warn(line);
+            }
             if released > 0 {
                 self.run_busy(|app, _| app.rescan_plugins());
             }

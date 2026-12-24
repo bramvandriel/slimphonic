@@ -538,7 +538,7 @@ fn a_held_missing_slot_menu_offers_retry_and_install_only() {
         r.frame(vec![button(at, right, false)], none);
         let shown = r.frame(Vec::new(), none);
         let entries = [
-            "Retry",
+            "Rescan and reload",
             "Install",
             "Locate\u{2026}",
             "Replace\u{2026}",

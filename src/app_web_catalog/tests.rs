@@ -1389,6 +1389,8 @@ fn a_users_own_library_is_skipped_named_for_rescan_and_loaded_again_by_rescan() 
             "a user library was re-checked"
         );
 
+        // What the Manage plugins Rescan pill does.
+        app.web_catalog.release_user_quarantine();
         app.rescan_plugins();
         assert!(lists_plugin_from(&app, &delay), "Rescan did not load it");
         assert!(Quarantine::in_settings().unwrap().pending().is_empty());

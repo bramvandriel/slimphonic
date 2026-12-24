@@ -73,7 +73,11 @@ pub(super) fn missing_menu_items(
     machine_only: bool,
 ) -> Option<MissingAction> {
     let entries = [
-        (MissingAction::Retry, "Retry", true),
+        (
+            MissingAction::Retry,
+            texts::text("plugin.rescan_and_reload"),
+            true,
+        ),
         (MissingAction::Locate, "Locate…", can_locate(missing)),
         (MissingAction::Install, "Install", install),
         (MissingAction::Replace, "Replace…", true),
@@ -121,7 +125,7 @@ pub(super) fn missing_panel(
     ui.add_space(6.0);
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
-        if pill_button(ui, "Retry")
+        if pill_button(ui, texts::text("plugin.rescan_and_reload"))
             .on_hover_text(texts::text("plugin.missing_retry"))
             .clicked()
         {

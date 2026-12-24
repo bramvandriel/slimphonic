@@ -77,11 +77,12 @@ checks it; no egui anywhere in it, each file one concern:
   only on the thread that redirected the settings folder. Two kinds of
   quarantined file, told apart by `record_for_path` (an install record names it):
   a web install waits for "Try again"; a library the user brought is skipped by
-  every automated scan until `rescan_plugins` (the Manage plugins footer's Rescan pill), which clears those markers first
+  every scan until the Manage plugins footer's Rescan pill, which clears those markers first
   (`release_user_quarantine`) and arms them again, with the hover
   `QUARANTINED_USER_REASON` and a start-up notice that points at Rescan.
   A web-installed marker is not final: on the first frame a `OneShot` probes each
-  quarantined web file in a child (`WebCatalog::start_recheck`, never in a smoke
+  quarantined web file in a child (`WebCatalog::start_recheck`; a missing slot's "Rescan and
+  reload" runs the same check on its one file, `recheck_file`, never in a smoke
   run or without a settings folder), and a clean one loses its marker, leaves
   `quarantined` and is rescanned (`poll_recheck`); a bad one keeps the probe's
   words for its row's hover. The start-up notice names only files not yet

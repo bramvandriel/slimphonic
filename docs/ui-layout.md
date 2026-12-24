@@ -634,7 +634,7 @@ conversation, not ad hoc descriptions like "the left panel":
   bypassed slot's underline is plain and its curve, knob arcs and text
   grey (`slot_look`). A slot whose plugin is not running is in the warning
   colour all through, its name behind ⚠ and the reason in the name's hover:
-  a missing one says "⚠ Missing" (its menu adds Retry, Locate…, Install and
+  a missing one says "⚠ Missing" (its menu adds Rescan and reload, Locate…, Install and
   Replace…); a sandboxed one whose child died says "⚠ <plugin> crashed —" (or
   "stopped responding") with a Restart pill, the same line its wrapper bar shows
   (`missing_plugin_ui::failed_notice`).

@@ -236,7 +236,16 @@ impl SlimphonicApp {
         match action {
             // Done above: a crashed plugin is no placeholder.
             MissingAction::Restart => {}
+            // "Rescan and reload". A quarantined library is checked in the probe child first,
+            // and the check's end rescans (`poll_web_catalog`).
+            MissingAction::Retry if self.hosting_of(&missing.source).is_err() => {
+                let name = &missing.display_name;
+                let line = crate::texts::fill("plugin.checking", &[("name", name)]);
+                self.status.info(line);
+                self.web_catalog.recheck_file(missing.source.path(), name);
+            }
             MissingAction::Retry => self.run_busy(move |app, _| {
+                app.rescan_plugins();
                 app.retry_missing(target);
             }),
             MissingAction::Locate => {

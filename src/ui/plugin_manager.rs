@@ -587,7 +587,11 @@ impl SlimphonicApp {
             answer_download(self, &question, button);
         }
         if rescan {
-            self.run_busy(|app, _| app.rescan_plugins());
+            // Only this Rescan lets the user's own quarantined libraries load again.
+            self.run_busy(|app, _| {
+                app.web_catalog.release_user_quarantine();
+                app.rescan_plugins();
+            });
         }
         if close {
             self.web_tab.manager = None;
