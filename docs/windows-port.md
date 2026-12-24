@@ -8,19 +8,19 @@ errors and zero (non-dead-code) warnings and fails on either.
 
 ## Next session
 
-- Rebuild Winds first: `scripts\rebuild-clap.ps1 winds`, then commit the `.clap`.
-  `plugins/slimphonic_winds` and `crates/wind_core` changed after the committed Windows build (the
-  trombone, two trumpet mutes, release and slur fades). Until then expect the app's Winds hosting
-  and contract tests to fail (inferred: `testdata/clap_contract/winds.txt` now has Instrument up
-  to 10, the old build stops at 7).
-- Once the new Reverb Shimmer is on master (it is not yet): `scripts\rebuild-clap.ps1 reverb`.
-  No other plugin needs a rebuild (`crates/clap_abi` only gained two constants).
-- Run `cargo test` in the app, `crates/wind_core` and `plugins/slimphonic_winds`: the new Winds
-  code has not run on Windows.
+- Rebuild Winds and Reverb first: `scripts\rebuild-clap.ps1 winds`, then `scripts\rebuild-clap.ps1
+  reverb`, and commit both `.clap` files. Their sources changed after the committed Windows builds
+  (the trombone, two trumpet mutes, release and slur fades; Shimmer); no other plugin is stale.
+  Until then expect the app's Winds hosting, contract and panel-probe tests to fail (Instrument now
+  goes up to 10, the old build stops at 7). Do not update the golden.
+- Run `cargo test` in the app, `crates/wind_core`, `plugins/slimphonic_winds` and
+  `plugins/slimphonic_reverb`: that code has not run on Windows.
 - Check docked plugin editors with `$env:SLIMPHONIC_GUI_DEBUG=1`: the new rule in
   `embedded_gui/windows.rs` never ran. A companion is shown only once docked; after 2 s without
   docking the wrapper turns to the Generic tab and the Status bar warns "Could not show ...".
-  Open a CLAP instrument editor and an effect editor: each must appear docked. Switch to Generic
+  Use third-party CLAP plugins with their own window, one instrument and one effect (e.g. Surge XT
+  and Surge XT Effects): the Slim plugins have none, and VST3 editors are not done on Windows.
+  Each must appear docked, with a `[gui] companion ...: docked into ...` line. Switch to Generic
   and back, then close and reopen: it must show every time.
 
 ## The cross-check of 2026-12-20
