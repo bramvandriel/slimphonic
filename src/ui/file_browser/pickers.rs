@@ -422,7 +422,7 @@ pub(crate) fn draw_folder_list(
     nav.begin();
     // The caller's pick is where the arrows start, unless they sit on a folder that only browses.
     if let Some(picked) = selected {
-        if nav.selected.as_deref().is_none_or(&pickable) {
+        if nav.selected.as_deref().is_none_or(pickable) {
             nav.selected = Some(picked.to_path_buf());
         }
     }
