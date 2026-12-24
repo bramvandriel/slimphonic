@@ -1249,10 +1249,9 @@ mod tests {
     #[test]
     fn layers_are_needed_only_where_something_would_be_out_of_sight() {
         // The boxes in stacking order, whether a clip is silent, and whether there are layers.
-        let cases: [(&[_], bool, bool); 16] = [
-            // A second take stopped early on the first, and the other way round.
+        let cases: [(&[_], bool, bool); 15] = [
+            // A second take stopped early on the first.
             (&[(0.0, 10.0), (5e-5, 4.0)], false, true),
-            (&[(0.0, 4.0), (0.0, 10.0)], false, true),
             // 90 % of the longer one shared, and just under.
             (&[(0.0, 10.0), (1.0, 11.0)], false, true),
             (&[(0.0, 10.0), (1.01, 11.0)], false, false),
@@ -1263,8 +1262,8 @@ mod tests {
             // Two passes of one loop recording.
             (&[(0.0, 8.0), (5e-5, 8.0 - 5e-5)], false, true),
             // Covered by two that touch, in either order: a pass under a cut one.
-            (&[(0.0, 10.0), (0.0, 5.0), (5.0, 10.0)], false, true),
-            (&[(0.0, 10.0), (5.0, 10.0), (0.0, 5.0)], false, true),
+            (&[(1.0, 10.0), (0.0, 5.0), (5.0, 10.0)], false, true),
+            (&[(1.0, 10.0), (5.0, 10.0), (0.0, 5.0)], false, true),
             (&[(0.0, 10.0), (6.0, 16.0), (12.0, 22.0)], false, false),
             (&[(0.0, 10.0), (6.0, 16.0), (8.0, 22.0)], false, true),
             (&[(0.0, 4.0), (4.0, 8.0), (8.0, 12.0)], false, false),

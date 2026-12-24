@@ -63,7 +63,7 @@ pub(crate) struct TrackView {
     /// (`FileLoad::Unsupported`), for the window's next frame to hand to its docked GUI over
     /// XDND (`EmbeddedPluginGui::offer_path`).
     pub(crate) pending_native_offer: Option<std::path::PathBuf>,
-    /// The layer row of each clip (id, row): empty unless two clips overlap or one is silent.
+    /// The layer row of each clip (id, row): empty unless `clip_mix::needs_layers`.
     /// Written only by `SlimphonicApp::refresh_track_layout`.
     pub(crate) layer_rows: Vec<(u64, usize)>,
     /// Whether the layer rows under the lane are unfolded (the triangle, no undo step).
