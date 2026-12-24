@@ -70,8 +70,8 @@ const MOD_RATE_MAX_HZ: f64 = 2.0;
 const SHIMMER_RANGE: f32 = 0.30;
 const SHIMMER_LOOP: f32 = 3.9;
 const SHIMMER_LOSS: f32 = 0.025;
-/// The slowest fall measured with the loop at what it holds (a full-scale burst was quiet
-/// after 178 s): what the reported tail counts with.
+/// The average fall over the 150 dB to silence at the longest Decay and full Shimmer (a
+/// full-scale burst was quiet after 178 s): what the reported tail counts with.
 const SHIMMER_SLOW_FALL_DB_PER_S: f64 = 0.75;
 /// The least Mod Depth while Shimmer sounds: with the lines dead still the loop holds far
 /// less at some Sizes (100 % among them).
