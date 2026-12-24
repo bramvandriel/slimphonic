@@ -44,6 +44,8 @@ pub(crate) struct PluginManager {
     /// The star toggle: the tree keeps only the catalogue's editor's picks.
     pub(crate) picks_only: bool,
     tree: TreeMemo,
+    /// Its window takes the focus when next drawn: it may be behind the main one.
+    raise: bool,
 }
 
 impl Default for PluginManager {
@@ -54,6 +56,7 @@ impl Default for PluginManager {
             filter: String::new(),
             picks_only: crate::settings::load_plugin_picks_only(),
             tree: TreeMemo::default(),
+            raise: false,
         }
     }
 }
@@ -378,9 +381,12 @@ enum Detail<'a> {
 }
 
 impl SlimphonicApp {
-    /// Opens the Manage plugins dialog (or keeps the open one).
+    /// Opens the Manage plugins dialog, or keeps the open one, and brings its window forward.
     pub(crate) fn open_plugin_manager(&mut self) {
-        self.web_tab.manager.get_or_insert_with(Default::default);
+        self.web_tab
+            .manager
+            .get_or_insert_with(Default::default)
+            .raise = true;
     }
 
     /// Opens the Manage plugins dialog on the catalogue entry `catalog_id`.
@@ -464,6 +470,9 @@ impl SlimphonicApp {
             .with_min_inner_size(egui::vec2(520.0, 340.0))
             .with_resizable(true);
         let viewport = egui::ViewportId::from_hash_of("plugin_manager");
+        if std::mem::take(&mut manager.raise) {
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+        }
         let builder =
             super::window_placement::place_dialog_in_main_window(ctx, builder, viewport, SIZE, 0.5);
         let mut enter = false;

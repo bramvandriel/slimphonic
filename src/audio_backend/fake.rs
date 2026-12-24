@@ -74,6 +74,8 @@ struct FakeDevice {
     output_devices: Vec<OutputDevice>,
     /// What streams report as `output_links` (`Unchecked`, as cpal, unless scripted).
     output_links: OutputLinks,
+    /// What streams report as `default_sink_description`.
+    sink_description: Option<String>,
     /// What `relink_outputs` answers; `Unsupported` unless scripted. A `Linked` answer also
     /// sets `output_links` to `Linked`, as a real relink does.
     relink_result: Relink,
@@ -119,6 +121,7 @@ impl FakeBackend {
             extra_blocks: Vec::new(),
             output_devices: Vec::new(),
             output_links: OutputLinks::Unchecked,
+            sink_description: None,
             relink_result: Relink::Unsupported,
             relinks: Vec::new(),
             on_open: None,
@@ -301,6 +304,10 @@ impl AudioStream for FakeStream {
 
     fn output_links(&self) -> OutputLinks {
         self.device.lock_ignore_poison().output_links
+    }
+
+    fn default_sink_description(&self) -> Option<String> {
+        self.device.lock_ignore_poison().sink_description.clone()
     }
 
     fn relink_outputs(&self, wait: std::time::Duration) -> Relink {
@@ -490,6 +497,11 @@ impl FakeDriver {
     /// What every fake stream reports as its main outputs' links.
     pub fn set_output_links(&self, links: OutputLinks) {
         self.device.lock_ignore_poison().output_links = links;
+    }
+
+    /// The sound server's name for its default sink, on every fake stream.
+    pub fn set_sink_description(&self, name: &str) {
+        self.device.lock_ignore_poison().sink_description = Some(name.to_string());
     }
 
     /// What every fake stream answers to `relink_outputs`.

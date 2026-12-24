@@ -18,14 +18,16 @@ conversation, not ad hoc descriptions like "the left panel":
   never-saved one Quit without saving / Save and Quit (Save As) / Cancel (Open has no Save As), a package with changes Save and Quit (which saves and packs first) / Quit without saving / Cancel (New and Open: Save and continue / Continue without saving); an empty untitled
   session and a clean saved project leave unasked; the title's " *" means a change is not yet
   on disk. **The welcome screen** (`ui/welcome_dialog.rs`, Settings > Welcome screen…) is a modal
-  without a title bar: Get sounds (the starter pack once published, Find plugins…) beside Start
-  (the first song in `assets/songs/demo`, a Choose dropdown of `templates`, Start empty; the
-  first two are inactive while their folder is empty), under them the window map with four steps (the hovered step lights
-  its area), and a foot with "Show this when Slimphonic starts" (`show_welcome` in
-  `settings.json`), where the sound goes with Test, or Audio… when nothing plays, and Close
-  (Escape). The middle scrolls when the window is too low. It opens at start unless that box is
-  off, a crashed session is reopening, or the run is `--safe-mode`, `--self-test` or a smoke run.
-  Every button but Test, the box and the pack's closes it first. File > Save Version… (Ctrl+Alt+S) names and keeps a version; File > Versions… opens the Versions modal (`ui/versions_ui.rs`, state in `app_versions.rs`; disabled with "No versions yet"): kept versions, a separator, the automatic ones; pick a row, then Revert or Cancel; F2 / the row menu renames, Delete removes. Global transport (Play/Pause, Stop, Record), tempo, time
+  without a title bar: two boxes of equal width and rows of one form and height. Get ready: Sound
+  (where it goes with Test, or Audio… when nothing plays), Samples (the starter pack once
+  published: its state in the row's line, one button), Plugins (Find…, where the catalogue is
+  available). Start: the first song in `assets/songs/demo`, a Choose dropdown of `templates`,
+  Start empty; the first two are inactive while their folder is empty. Under them a line, the
+  window map with four steps (the hovered step lights its area), and a foot with "Show this when
+  Slimphonic starts" (`show_welcome` in `settings.json`) and Close (Escape). The middle scrolls
+  when the window is too low. It opens at start unless that box is off, a crashed session is
+  reopening, or the run is `--safe-mode`, `--self-test` or a smoke run. Every button but Test,
+  the box, the pack's and Find… closes it first; Manage plugins, its own window, opens over it. File > Save Version… (Ctrl+Alt+S) names and keeps a version; File > Versions… opens the Versions modal (`ui/versions_ui.rs`, state in `app_versions.rs`; disabled with "No versions yet"): kept versions, a separator, the automatic ones; pick a row, then Revert or Cancel; F2 / the row menu renames, Delete removes. Global transport (Play/Pause, Stop, Record), tempo, time
   signature with the unlabelled swing knob beside it (`swing.rs`), project name, the CPU popup (its
   Threads rows read "using k of N cores" and "n of M workers real-time", M being
   the workers the mixer can use, in the warning colour while RealtimeKit refused

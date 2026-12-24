@@ -345,6 +345,25 @@ fn a_click_on_a_row_shows_its_details_and_close_closes() {
 }
 
 #[test]
+fn opening_it_again_brings_its_window_forward() {
+    with_temp_config_home(|| {
+        let mut app = SlimphonicApp::for_test();
+        let ctx = crate::fonts::context();
+        crate::headless_frame::draw_viewports_in_the_frame(&ctx);
+        let mut focuses = || {
+            app.open_plugin_manager();
+            let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                app.draw_plugin_manager(&ui.ctx().clone())
+            });
+            let mut commands = output.viewport_output.values().flat_map(|v| &v.commands);
+            commands.any(|c| *c == egui::ViewportCommand::Focus)
+        };
+        focuses();
+        assert!(focuses());
+    });
+}
+
+#[test]
 fn the_filter_lists_every_match_without_collapsing() {
     with_temp_config_home(|| {
         let mut f = fixture();

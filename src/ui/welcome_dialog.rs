@@ -1,4 +1,4 @@
-//! The welcome screen: where to get sounds, how to start, and the window in four steps.
+//! The welcome screen: getting ready, how to start, and the window in four steps.
 //! Shown at start (`new_with`) until switched off, and by Settings > Welcome screen…. A read-only
 //! view in, an action out.
 
@@ -17,10 +17,12 @@ use crate::starter_pack::{megabytes, Ended, StarterPackView};
 use crate::theme::palette;
 use crate::{settings, texts, SlimphonicApp};
 
-/// The content's width, and the left column's (Get sounds, the window map).
+/// The content's width, and the window map's.
 const WIDTH: f32 = 788.0;
-const LEFT: f32 = 276.0;
+const MAP_WIDTH: f32 = 276.0;
 const GAP: f32 = 16.0;
+/// Every row of the boxes: a name and two lines under it, so a row that changes stays put.
+const ROW_HEIGHT: f32 = 48.0;
 /// What the title, the foot and the margins take from the screen's height.
 const CHROME: f32 = 160.0;
 const PILL_HEIGHT: f32 = 28.0;
@@ -98,7 +100,9 @@ fn draw(ctx: &egui::Context, dialog: &WelcomeDialog, now: &Now) -> Option<Welcom
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     panes(ui, dialog, now, &mut action);
-                    ui.add_space(GAP);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
                     how(ui);
                 });
             ui.add_space(10.0);
@@ -115,17 +119,17 @@ fn heading(ui: &egui::Ui, text: &str, size: f32) -> egui::RichText {
         .color(ui.visuals().strong_text_color())
 }
 
-/// The two boxes, Get sounds and Start, as tall as each other.
+/// The two boxes, Get ready and Start, equal in width and height.
 fn panes(ui: &mut egui::Ui, dialog: &WelcomeDialog, now: &Now, action: &mut Option<WelcomeAction>) {
     let slots = [(); 2].map(|()| ui.painter().add(egui::Shape::Noop));
     let rects = ui
         .horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
-            let left = pane(ui, LEFT, texts::text("welcome.sounds"), |ui| {
-                sounds(ui, now, action);
+            let width = (WIDTH - GAP) / 2.0;
+            let left = pane(ui, width, texts::text("welcome.get_ready"), |ui| {
+                get_ready(ui, dialog, now, action);
             });
-            let right = WIDTH - LEFT - GAP;
-            let right = pane(ui, right, texts::text("welcome.start"), |ui| {
+            let right = pane(ui, width, texts::text("welcome.start"), |ui| {
                 start(ui, dialog, action);
             });
             [left, right]
@@ -153,7 +157,7 @@ fn pane(ui: &mut egui::Ui, width: f32, title: &str, add: impl FnOnce(&mut egui::
         let frame = egui::Frame::new().inner_margin(margin);
         let shown = frame.show(ui, |ui| {
             ui.set_width(width - 32.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(heading(ui, title, crate::UI_FONT_SIZE));
             ui.add_space(2.0);
             add(ui);
@@ -168,94 +172,116 @@ fn go(ui: &mut egui::Ui, text: &str) -> bool {
     pill_toggle(ui, text, true).clicked()
 }
 
-/// Get sounds: the starter pack, once published, then the plugin catalogue.
-fn sounds(ui: &mut egui::Ui, now: &Now, action: &mut Option<WelcomeAction>) {
-    let bar = |ui: &mut egui::Ui, part: f32| {
-        ui.add(egui::ProgressBar::new(part).desired_height(6.0));
+/// Get ready: the sound, the starter pack once published, the plugin catalogue.
+fn get_ready(
+    ui: &mut egui::Ui,
+    dialog: &WelcomeDialog,
+    now: &Now,
+    action: &mut Option<WelcomeAction>,
+) {
+    let (line, key, asked) = match &dialog.sound {
+        Some(device) => (
+            texts::fill("welcome.sound_goes_to", &[("device", device)]),
+            "welcome.test",
+            WelcomeAction::Test,
+        ),
+        None => (
+            texts::text("welcome.no_sound").to_string(),
+            "welcome.audio",
+            WelcomeAction::AudioSettings,
+        ),
     };
-    match now.pack {
-        None => {}
-        Some(StarterPackView::Idle { size }) => {
-            let size = megabytes(size);
-            let mut button = "starter_pack.download";
-            ui.label(match &now.ended {
-                None => texts::fill("starter_pack.about", &[("size", &size)]),
-                Some(Ended::Failed(why)) => texts::fill("starter_pack.failed", &[("reason", why)]),
-                Some(Ended::Stopped(done)) => {
-                    button = "welcome.go_on";
-                    let done = megabytes(*done);
-                    texts::fill("welcome.stopped", &[("done", &done), ("size", &size)])
-                }
-            });
-            if go(ui, texts::text(button)) {
-                *action = Some(WelcomeAction::Pack);
-            }
+    row(ui, texts::text("welcome.sound"), &line, |ui| {
+        if pill_button(ui, texts::text(key)).clicked() {
+            *action = Some(asked);
         }
-        Some(StarterPackView::Downloading { done, size }) => {
-            let part = done as f32 / size.max(1) as f32;
-            let (done, size) = (megabytes(done), megabytes(size));
-            ui.label(texts::fill(
-                "welcome.downloading",
-                &[("done", &done), ("size", &size)],
-            ));
-            bar(ui, part);
-            if pill_button(ui, texts::text("starter_pack.cancel")).clicked() {
-                *action = Some(WelcomeAction::Pack);
-            }
-        }
-        Some(StarterPackView::Unpacking) => {
-            ui.label(texts::text("starter_pack.unpacking"));
-            bar(ui, 1.0);
-        }
-        Some(StarterPackView::Listed) => {
-            ui.label(texts::text("starter_pack.done"));
-            if pill_button(ui, texts::text("welcome.show_pack")).clicked() {
-                *action = Some(WelcomeAction::ShowPack);
-            }
-        }
-    }
-    if !now.catalogue {
-        return;
-    }
-    if now.pack.is_some() {
-        ui.add_space(3.0);
+    });
+    if let Some(pack) = now.pack {
         ui.separator();
-        ui.add_space(3.0);
+        samples(ui, pack, now.ended.as_ref(), action);
     }
-    ui.label(texts::text("welcome.plugins"));
-    if pill_button(ui, texts::text("welcome.find_plugins")).clicked() {
-        *action = Some(WelcomeAction::FindPlugins);
+    if now.catalogue {
+        ui.separator();
+        let (name, about) = ("welcome.plugins", "welcome.plugins_about");
+        row(ui, texts::text(name), texts::text(about), |ui| {
+            if pill_button(ui, texts::text("welcome.find")).clicked() {
+                *action = Some(WelcomeAction::FindPlugins);
+            }
+        });
     }
+}
+
+/// The starter pack's row: its line and one button follow the download.
+fn samples(
+    ui: &mut egui::Ui,
+    pack: StarterPackView,
+    ended: Option<&Ended>,
+    action: &mut Option<WelcomeAction>,
+) {
+    let download = Some("welcome.download");
+    let (about, button) = match pack {
+        StarterPackView::Idle { size } => {
+            let size = megabytes(size);
+            match ended {
+                None => (
+                    texts::fill("welcome.samples_about", &[("size", &size)]),
+                    download,
+                ),
+                Some(Ended::Failed(why)) => (why.clone(), download),
+                Some(Ended::Stopped(done)) => (
+                    texts::fill(
+                        "welcome.stopped",
+                        &[("done", &megabytes(*done)), ("size", &size)],
+                    ),
+                    Some("welcome.go_on"),
+                ),
+            }
+        }
+        StarterPackView::Downloading { done, size } => (
+            texts::fill(
+                "welcome.downloading",
+                &[("done", &megabytes(done)), ("size", &megabytes(size))],
+            ),
+            Some("starter_pack.cancel"),
+        ),
+        StarterPackView::Unpacking => (texts::text("starter_pack.unpacking").into(), None),
+        StarterPackView::Listed => (texts::text("welcome.listed").into(), Some("welcome.show")),
+    };
+    row(ui, texts::text("welcome.samples"), &about, |ui| {
+        let Some(key) = button else {
+            return;
+        };
+        // Getting the pack is the blue one; Cancel and Show are not.
+        let pressed = if matches!(key, "welcome.download" | "welcome.go_on") {
+            go(ui, texts::text(key))
+        } else {
+            pill_button(ui, texts::text(key)).clicked()
+        };
+        if pressed {
+            *action = Some(match pack {
+                StarterPackView::Listed => WelcomeAction::ShowPack,
+                _ => WelcomeAction::Pack,
+            });
+        }
+    });
 }
 
 /// Start: the demo song, the templates, an empty song. A button with no file is inactive.
 fn start(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAction>) {
-    ui.horizontal_top(|ui| {
-        // The picture is centred on the text, so it is painted after it.
-        let left = ui.cursor().left();
-        ui.add_space(150.0 + GAP);
-        let text = ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(heading(ui, texts::text("welcome.demo"), 15.0));
-            ui.label(texts::text("welcome.demo_about"));
-            ui.add_space(4.0);
-            let open = texts::text("welcome.open_demo");
-            match &dialog.demo {
-                Some(demo) if go(ui, open) => {
-                    *action = Some(WelcomeAction::OpenSong(demo.clone()));
-                }
-                Some(_) => {}
-                None => {
-                    pill_button_enabled(ui, open, false);
-                }
+    let (name, about) = ("welcome.demo", "welcome.demo_about");
+    row(ui, texts::text(name), texts::text(about), |ui| {
+        let open = texts::text("welcome.open_demo");
+        match &dialog.demo {
+            Some(demo) if go(ui, open) => {
+                *action = Some(WelcomeAction::OpenSong(demo.clone()));
             }
-        });
-        let at = egui::pos2(left, (text.response.rect.center().y - 44.0).round());
-        demo_picture(ui.painter(), at);
+            Some(_) => {}
+            None => {
+                pill_button_enabled(ui, open, false);
+            }
+        }
     });
-    ui.add_space(2.0);
     ui.separator();
-    ui.add_space(2.0);
     let (name, about) = ("welcome.template", "welcome.template_about");
     row(ui, texts::text(name), texts::text(about), |ui| {
         let empty = dialog.templates.is_empty();
@@ -273,7 +299,7 @@ fn start(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeA
             });
         });
     });
-    ui.add_space(2.0);
+    ui.separator();
     let (name, about) = ("welcome.empty", "welcome.empty_about");
     row(ui, texts::text(name), texts::text(about), |ui| {
         if pill_button(ui, texts::text("welcome.start_empty")).clicked() {
@@ -288,50 +314,43 @@ fn song_name(song: &Path) -> String {
     stem.to_string_lossy().into_owned()
 }
 
-fn row(ui: &mut egui::Ui, name: &str, about: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(heading(ui, name, crate::UI_FONT_SIZE));
-            ui.label(egui::RichText::new(about).size(12.0).weak());
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
-    });
-}
-
-/// A small song: clips on four tracks and the playhead.
-fn demo_picture(painter: &egui::Painter, at: egui::Pos2) {
-    let rect = egui::Rect::from_min_size(at, egui::vec2(150.0, 88.0));
-    painter.rect_filled(rect, 3.0, egui::Color32::from_gray(13));
-    let red = egui::Color32::from_rgb(168, 28, 60);
-    let pink = egui::Color32::from_rgb(220, 85, 112);
-    let green = egui::Color32::from_rgb(53, 167, 64);
-    let teal = egui::Color32::from_rgb(6, 168, 120);
-    for (x, y, width, color) in [
-        (8.0, 10.0, 46.0, red),
-        (60.0, 10.0, 82.0, red),
-        (40.0, 29.0, 60.0, pink),
-        (8.0, 48.0, 74.0, green),
-        (88.0, 48.0, 54.0, green),
-        (24.0, 67.0, 118.0, teal),
-    ] {
-        let clip = egui::Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(width, 14.0));
-        painter.rect_filled(clip, 2.0, color);
+/// One row of a box: a name, a weak line under it (two lines at most, the rest on hover)
+/// and a button at the right.
+fn row(ui: &mut egui::Ui, name: &str, about: &str, button: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(ui.available_width(), ROW_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+    button(&mut ui);
+    ui.add_space(4.0);
+    let width = ui.available_width();
+    let visuals = ui.visuals();
+    let (strong, weak) = (visuals.strong_text_color(), visuals.weak_text_color());
+    let galley = |text: &str, size: f32, color: egui::Color32, rows: usize| {
+        let font = egui::FontId::proportional(size);
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, width);
+        job.wrap.max_rows = rows;
+        ui.painter().layout_job(job)
+    };
+    let name = galley(name, crate::UI_FONT_SIZE, strong, 1);
+    let line = galley(about, 12.0, weak, 2);
+    let (name_height, elided) = (name.size().y, line.elided);
+    // The whole height, so the name sits at the top however many lines follow.
+    let size = egui::vec2(width, ROW_HEIGHT);
+    let (text, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().galley(text.min, name, strong);
+    ui.painter()
+        .galley(text.min + egui::vec2(0.0, name_height), line, weak);
+    if elided {
+        response.on_hover_text(about);
     }
-    let playhead = palette().playhead;
-    painter.vline(
-        rect.left() + 62.0,
-        (rect.top() + 4.0)..=(rect.top() + 84.0),
-        // line, not a border: the picture's playhead
-        egui::Stroke::new(1.5_f32, playhead),
-    );
 }
 
 /// The map of the window beside the four steps; the step under the pointer lights its area.
 fn how(ui: &mut egui::Ui) {
     let size = egui::vec2(WIDTH, MAP_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let column = (WIDTH - LEFT - GAP - STEP_GAP) / 2.0;
+    let column = (WIDTH - MAP_WIDTH - GAP - STEP_GAP) / 2.0;
     let visuals = ui.visuals();
     let (strong, normal) = (visuals.strong_text_color(), visuals.text_color());
     let steps = STEPS.map(|key| {
@@ -350,7 +369,7 @@ fn how(ui: &mut egui::Ui) {
     let top = rect.center().y - (rows[0] + 12.0 + rows[1]) / 2.0;
     let mut lit = 0;
     for (i, galley) in steps.into_iter().enumerate() {
-        let x = rect.left() + LEFT + GAP + (i % 2) as f32 * (column + STEP_GAP);
+        let x = rect.left() + MAP_WIDTH + GAP + (i % 2) as f32 * (column + STEP_GAP);
         let y = top + (i / 2) as f32 * (rows[0] + 12.0);
         let step = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(column, galley.size().y));
         if ui.rect_contains_pointer(step) {
@@ -380,7 +399,7 @@ fn window_map(ui: &egui::Ui, origin: egui::Pos2, lit: usize) {
     let visuals = ui.visuals();
     let tile = visuals.widgets.noninteractive;
     let at = |x: f32, y: f32| origin + egui::vec2(x, y);
-    let frame = egui::Rect::from_min_size(origin, egui::vec2(LEFT, MAP_HEIGHT));
+    let frame = egui::Rect::from_min_size(origin, egui::vec2(MAP_WIDTH, MAP_HEIGHT));
     let edge = egui::Stroke::new(1.0_f32, egui::Color32::from_gray(74));
     let inside = egui::StrokeKind::Inside;
     painter.rect(frame, 3.0, visuals.extreme_bg_color, edge, inside);
@@ -412,7 +431,7 @@ fn window_map(ui: &egui::Ui, origin: egui::Pos2, lit: usize) {
     }
 }
 
-/// "Show this when Slimphonic starts" left; where the sound goes and Close right.
+/// "Show this when Slimphonic starts" left, Close right.
 fn foot(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAction>) {
     ui.horizontal(|ui| {
         let mut show = dialog.show_at_start;
@@ -434,22 +453,6 @@ fn foot(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAc
             if pill_button(ui, texts::text("welcome.close")).clicked() {
                 *action = Some(WelcomeAction::Close);
             }
-            let (line, key, asked) = match &dialog.sound {
-                Some(device) => (
-                    texts::fill("welcome.sound_goes_to", &[("device", device)]),
-                    "welcome.test",
-                    WelcomeAction::Test,
-                ),
-                None => (
-                    texts::text("welcome.no_sound").to_string(),
-                    "welcome.audio",
-                    WelcomeAction::AudioSettings,
-                ),
-            };
-            if pill_button(ui, texts::text(key)).clicked() {
-                *action = Some(asked);
-            }
-            ui.add(egui::Label::new(line).truncate());
         });
     });
 }
@@ -500,8 +503,8 @@ impl SlimphonicApp {
     }
 
     fn apply_welcome(&mut self, action: WelcomeAction) {
-        // These three leave the dialog open; anything else closes it first, so it never
-        // stacks with a dialog it causes.
+        // These four leave the dialog open (Manage plugins is a window of its own, over it);
+        // anything else closes it first, so it never stacks with a dialog it causes.
         match action {
             WelcomeAction::ShowAtStart(on) => {
                 if let Err(e) = settings::save_show_welcome(on) {
@@ -513,6 +516,7 @@ impl SlimphonicApp {
                 return;
             }
             WelcomeAction::Pack => return self.press_starter_pack(),
+            WelcomeAction::FindPlugins => return self.open_plugin_manager(),
             WelcomeAction::Test => {
                 self.stop_sample_preview();
                 if let Some(audio) = &self.audio {
@@ -528,7 +532,6 @@ impl SlimphonicApp {
         }
         match action {
             WelcomeAction::ShowPack => self.press_starter_pack(),
-            WelcomeAction::FindPlugins => self.open_plugin_manager(),
             WelcomeAction::OpenSong(song) => self.request_open_project(song),
             WelcomeAction::StartEmpty => self.file_new(),
             WelcomeAction::AudioSettings => {

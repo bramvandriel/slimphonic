@@ -499,6 +499,11 @@ pub trait AudioStream {
     fn output_hardware(&self) -> Option<String> {
         None
     }
+    /// The sound server's name for its default output, for a stream that only knows it plays
+    /// "the default device". Asks the server: GUI thread, not every frame.
+    fn default_sink_description(&self) -> Option<String> {
+        None
+    }
     /// Links the main outputs again: the remembered routing, else the default playback ports.
     /// A refused link is retried until `wait` has passed (zero: one attempt, so the per-frame
     /// check never waits). Main thread.

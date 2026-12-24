@@ -244,6 +244,11 @@ impl AudioStream for CpalStream {
         self.stream.buffer_size().ok().filter(|&n| n > 0)
     }
 
+    #[cfg(target_os = "linux")]
+    fn default_sink_description(&self) -> Option<String> {
+        super::pulse_input::default_sink_description()
+    }
+
     fn start(&mut self) -> Result<(), String> {
         self.stream.play().map_err(|e| e.to_string())
     }

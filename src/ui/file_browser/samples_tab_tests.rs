@@ -360,6 +360,6 @@ fn the_starter_pack_button_stands_while_no_library_is_listed_and_shows_cancel_on
 
         let at = find(&drawn_texts(&mut rig.app, &ctx), BUTTON).center();
         crate::ui::panel_probe::hover_and_click(&ctx, at, &mut |ui| rig.app.draw_file_browser(ui));
-        assert!(drawn(&mut rig, "Cancel") && drawn(&mut rig, "Downloading 0 of 0 MB"));
+        assert!(drawn(&mut rig, "Cancel") && drawn(&mut rig, "Downloading 0 of 0\u{a0}MB"));
     });
 }

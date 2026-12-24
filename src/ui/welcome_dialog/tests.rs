@@ -68,15 +68,15 @@ fn each_button_gives_its_action() {
     };
     let demo = full().demo.unwrap();
     for (dialog, pack, label, expected) in [
-        (full(), PACK, "starter_pack.download", Pack),
+        (full(), PACK, "welcome.download", Pack),
         (full(), downloading, "starter_pack.cancel", Pack),
         (
             full(),
             Some(StarterPackView::Listed),
-            "welcome.show_pack",
+            "welcome.show",
             ShowPack,
         ),
-        (full(), None, "welcome.find_plugins", FindPlugins),
+        (full(), None, "welcome.find", FindPlugins),
         (full(), None, "welcome.open_demo", OpenSong(demo)),
         (full(), None, "welcome.start_empty", StartEmpty),
         (full(), None, "welcome.test", Test),
@@ -123,17 +123,16 @@ fn escape_closes_it_unless_an_install_question_is_open() {
 }
 
 #[test]
-fn a_download_that_ended_short_says_so_above_its_button() {
-    let failed = texts::fill("starter_pack.failed", &[("reason", &"no network")]);
+fn a_download_that_ended_short_says_so_beside_its_button() {
     for (ended, line, button) in [
         (
             Ended::Failed("no network".into()),
-            failed.as_str(),
-            "starter_pack.download",
+            "no network",
+            "welcome.download",
         ),
         (
             Ended::Stopped(40_000_000),
-            "Stopped at 40 of 94 MB.",
+            "Stopped at 40 of 94\u{a0}MB.",
             "welcome.go_on",
         ),
     ] {
@@ -154,6 +153,67 @@ fn a_download_that_ended_short_says_so_above_its_button() {
 }
 
 #[test]
+fn the_packs_name_and_the_row_under_it_stay_put_in_every_state() {
+    let long = "curl: (6) Could not resolve host: ".repeat(8);
+    let idle = |ended| (PACK, ended);
+    let at = [
+        idle(None),
+        idle(Some(Ended::Stopped(40_000_000))),
+        idle(Some(Ended::Failed(long.clone()))),
+        (
+            Some(StarterPackView::Downloading { done: 1, size: 2 }),
+            None,
+        ),
+        (Some(StarterPackView::Unpacking), None),
+        (Some(StarterPackView::Listed), None),
+    ]
+    .map(|(pack, ended)| {
+        let (dialog, screen) = (full(), Screen::new());
+        let now = Now { ended, ..now(pack) };
+        let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now));
+        screen.settle(&mut draw);
+        ["welcome.samples", "welcome.find"].map(|key| screen.centre_of(texts::text(key), &mut draw))
+    });
+    assert!(at.iter().all(|p| *p == at[0]), "{at:?}");
+}
+
+#[test]
+fn a_long_failure_reason_takes_two_lines_left_of_its_button() {
+    let long = "curl: (6) Could not resolve host: ".repeat(8);
+    let (dialog, screen) = (full(), Screen::new());
+    let now = Now {
+        ended: Some(Ended::Failed(long.clone())),
+        ..now(PACK)
+    };
+    let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now));
+    screen.settle(&mut draw);
+    let button = screen.centre_of(texts::text("welcome.download"), &mut draw);
+    let mut line = None;
+    for clipped in &screen.frame(Vec::new(), &mut draw).shapes {
+        crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                if t.galley.text() == long {
+                    line = Some((t.galley.rows.len(), t.pos.x + t.galley.rect.right()));
+                }
+            }
+        });
+    }
+    let (rows, right) = line.expect("the reason is painted");
+    assert!(rows <= 2 && right < button.x, "{rows} rows to {right}");
+}
+
+#[test]
+fn the_sound_line_names_the_servers_default_sink_where_it_is_known() {
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+    driver.set_sink_description("Built-in Audio");
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+    assert_eq!(
+        engine.output_sound_name().as_deref(),
+        Some("Built-in Audio")
+    );
+}
+
+#[test]
 fn without_a_pack_or_catalogue_their_buttons_are_not_drawn() {
     let (dialog, screen) = (full(), Screen::new());
     let now = Now {
@@ -162,7 +222,7 @@ fn without_a_pack_or_catalogue_their_buttons_are_not_drawn() {
     };
     let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now));
     let texts = shown(&screen, &mut draw);
-    assert!(!has(&texts, "starter_pack.download") && !has(&texts, "welcome.find_plugins"));
+    assert!(!has(&texts, "welcome.download") && !has(&texts, "welcome.find"));
 }
 
 /// The dropdown's own test is its action above; here neither button answers without files.
@@ -183,14 +243,14 @@ fn the_demo_and_template_buttons_are_inactive_without_files() {
 }
 
 #[test]
-fn a_button_closes_the_screen_first_except_test_the_box_and_the_pack() {
+fn a_button_closes_the_screen_first_except_test_the_box_the_pack_and_find() {
     crate::settings::with_temp_config_home(|| {
         for (action, stays) in [
             (Test, true),
             (ShowAtStart(false), true),
             (Pack, true),
             (ShowPack, false),
-            (FindPlugins, false),
+            (FindPlugins, true),
             (OpenSong("nowhere.slimphonic".into()), false),
             (StartEmpty, false),
             (AudioSettings, false),
@@ -224,12 +284,12 @@ fn the_pack_downloads_with_the_screen_open_and_then_shows_in_the_browser() {
         let screen = Screen::new();
         let mut draw = |ui: &mut egui::Ui| rig.app.draw_welcome(ui.ctx());
         screen.settle(&mut draw);
-        screen.click_text(texts::text("starter_pack.download"), &mut draw);
+        screen.click_text(texts::text("welcome.download"), &mut draw);
         rig.finish();
         rig.app.left_tab = crate::ui::LeftTab::Effects;
         let mut draw = |ui: &mut egui::Ui| rig.app.draw_welcome(ui.ctx());
         screen.settle(&mut draw);
-        screen.click_text(texts::text("welcome.show_pack"), &mut draw);
+        screen.click_text(texts::text("welcome.show"), &mut draw);
         assert!(rig.app.dialogs.welcome.is_none());
         assert!(rig.app.left_tab == crate::ui::LeftTab::Samples);
     });

@@ -341,6 +341,31 @@ fn list_sources_impl() -> Vec<InputSource> {
     .unwrap_or_default()
 }
 
+/// What the server calls the sink it plays by default ("Built-in Audio Analog Stereo").
+/// On the GUI thread, and a hung sound server can hold it: asked when the welcome screen
+/// opens and on its Test only.
+pub(super) fn default_sink_description() -> Option<String> {
+    with_pulse_context("SlimphonicOutputName", |mainloop, context| {
+        let description: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let done = Rc::new(Cell::new(false));
+        let cb_description = description.clone();
+        let cb_done = done.clone();
+        let _op = context
+            .introspect()
+            .get_sink_info_by_name("@DEFAULT_SINK@", move |result| match result {
+                ListResult::Item(info) => {
+                    let found = info.description.as_ref().map(|d| d.to_string());
+                    *cb_description.borrow_mut() = found.filter(|d| !d.is_empty());
+                }
+                ListResult::End | ListResult::Error => cb_done.set(true),
+            });
+        iterate_until(mainloop, &done);
+        let description = description.borrow().clone();
+        description
+    })
+    .flatten()
+}
+
 /// Runs `mainloop` until `done` is set, or for at most [`CONNECT_TIMEOUT`].
 pub(super) fn iterate_until(mainloop: &mut Mainloop, done: &Cell<bool>) {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
