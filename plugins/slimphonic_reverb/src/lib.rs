@@ -63,12 +63,16 @@ const DECAY_MAX_S: f64 = 30.0;
 const MOD_RATE_MIN_HZ: f64 = 0.02;
 const MOD_RATE_MAX_HZ: f64 = 2.0;
 
-/// What a full Shimmer knob feeds back, at most. Past 12 s of Decay the loop holds less, so
-/// the top falls with it (`SHIMMER_LOOP / decay - SHIMMER_LOSS`, 0.105 at 30 s): measured,
-/// so that the tail still dies by 3 dB in 10 s at every Size and damping.
+/// What a full Shimmer knob feeds back, at most: twice the older 0.15 up to 12 s of Decay.
+/// Past that the loop holds less, so the top falls with it (`SHIMMER_LOOP / decay -
+/// SHIMMER_LOSS`: under 0.15 past 22 s, 0.105 at 30 s), measured so that the tail still dies
+/// by 3 dB in 10 s at every Size and damping.
 const SHIMMER_RANGE: f32 = 0.30;
 const SHIMMER_LOOP: f32 = 3.9;
 const SHIMMER_LOSS: f32 = 0.025;
+/// The slowest fall measured with the loop at what it holds (a full-scale burst was quiet
+/// after 178 s): what the reported tail counts with.
+const SHIMMER_SLOW_FALL_DB_PER_S: f64 = 0.75;
 /// The least Mod Depth while Shimmer sounds: with the lines dead still the loop holds far
 /// less at some Sizes (100 % among them).
 const SHIMMER_MIN_MOD_DEPTH: f32 = 0.02;
@@ -204,10 +208,23 @@ impl Shared {
             0.0
         };
         let fall_db_per_s = 60.0 / rt60;
+        // How near the Shimmer is to what the loop holds: the nearer, the slower the fall.
+        let near = shimmer / (SHIMMER_LOOP as f64 / rt60 - SHIMMER_LOSS as f64);
+        let shimmer_tail = TAIL_FALL_DB / SHIMMER_SLOW_FALL_DB_PER_S * near * near;
         predelay
             + dsp::diffuser_max_seconds()
-            + TAIL_FALL_DB / fall_db_per_s * (1.0 + 3.0 * shimmer)
+            + (TAIL_FALL_DB / fall_db_per_s).max(shimmer_tail)
             + duck_release
+    }
+
+    /// Mod Depth, 0 to 1, held off 0 while Shimmer sounds.
+    fn mod_depth(&self) -> f32 {
+        let depth = (self.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0);
+        if self.shimmer_amount() > 0.0 {
+            depth.max(SHIMMER_MIN_MOD_DEPTH)
+        } else {
+            depth
+        }
     }
 
     /// The feedback amount the Shimmer knob stands for, 0 to what the Decay allows.
@@ -334,6 +351,7 @@ struct AudioState {
     size_smoother: smoothing::OnePoleSmoother,
     diffusion_smoother: smoothing::OnePoleSmoother,
     mix_smoother: smoothing::OnePoleSmoother,
+    mod_depth_smoother: smoothing::OnePoleSmoother,
 }
 
 impl AudioState {
@@ -383,6 +401,8 @@ impl AudioState {
             MIX_SMOOTH_MS,
             sr,
         );
+        self.mod_depth_smoother =
+            smoothing::OnePoleSmoother::new(shared.mod_depth(), SIZE_SMOOTH_MS, sr);
     }
 
     fn deactivate(&mut self) {
@@ -438,12 +458,14 @@ impl AudioState {
             .set_target((shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0));
         self.mix_smoother
             .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+        self.mod_depth_smoother.set_target(shared.mod_depth());
         if std::mem::take(&mut self.snap_glides) {
             for s in [
                 &mut self.predelay_smoother,
                 &mut self.size_smoother,
                 &mut self.diffusion_smoother,
                 &mut self.mix_smoother,
+                &mut self.mod_depth_smoother,
             ] {
                 s.snap(s.target());
             }
@@ -459,15 +481,9 @@ impl AudioState {
             .mod_rate_hz
             .get()
             .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
-        let mod_depth = (shared.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0);
         let distance = (shared.distance_pct.get() / 100.0).clamp(0.0, 1.0);
         let width = (shared.width_pct.get() / 100.0).clamp(0.0, 1.0);
         let shimmer_amount = shared.shimmer_amount();
-        let mod_depth = if shimmer_amount > 0.0 {
-            mod_depth.max(SHIMMER_MIN_MOD_DEPTH)
-        } else {
-            mod_depth
-        };
         let duck = DuckSettings {
             amount_db: shared
                 .duck_amount_db
@@ -538,7 +554,7 @@ impl AudioState {
                 dsp::tank_scale(size),
                 &gains,
                 mod_rate,
-                mod_depth,
+                self.mod_depth_smoother.tick(),
             );
 
             // Width blends the 8-channel mono sum (0) with a decorrelated
@@ -659,6 +675,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
                 sample_rate,
             ),
             mix_smoother: smoothing::OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
+            mod_depth_smoother: smoothing::OnePoleSmoother::new(0.0, SIZE_SMOOTH_MS, sample_rate),
         },
     )
 }
@@ -1058,21 +1075,23 @@ mod tests {
                     (PARAM_PREDELAY_MS, 0.0),
                 ],
             );
-            let mut in_block = vec![0.0f32; 8192];
+            let mut in_block = vec![0.0f32; 4800];
             in_block[0] = 1.0;
             let (mut out_l, mut out_r) = (in_block.clone(), in_block.clone());
-            // The energy of each quarter of about 14 s.
-            let mut energy = [0.0f32; 4];
-            for block in 0..80 {
+            // The energy of each 10 s; by the last two the Shimmer's own fall has taken over.
+            let mut energy = [0.0f32; 6];
+            for block in 0..600 {
                 inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
                 in_block[0] = 0.0;
                 for &s in out_l.iter().chain(out_r.iter()) {
-                    energy[block / 20] += s * s;
+                    energy[block / 100] += s * s;
                 }
             }
+            // The claim: at least 3 dB down per 10 s.
+            let fall = 10.0 * (energy[4] / energy[5]).log10();
             assert!(
-                energy[3] < energy[2],
-                "decay {decay}, size {size}: the loop grows, {energy:?}"
+                fall >= 3.0,
+                "decay {decay}, size {size}: down {fall} dB, {energy:?}"
             );
         }
     }
@@ -1111,11 +1130,12 @@ mod tests {
     #[test]
     fn the_reported_tail_covers_the_ring_out() {
         const RATE: f64 = 48_000.0;
-        for (decay, size) in [
-            (0.5, SIZE_MIN),
-            (0.5, SIZE_MAX),
-            (2.5, 1.0),
-            (8.0, SIZE_MAX),
+        for (decay, size, shimmer) in [
+            (0.5, SIZE_MIN, 0.0),
+            (0.5, SIZE_MAX, 0.0),
+            (2.5, 1.0, 0.0),
+            (8.0, SIZE_MAX, 0.0),
+            (12.0, 1.2, 100.0),
         ] {
             let mut inst = instance_with_params(
                 RATE,
@@ -1126,6 +1146,7 @@ mod tests {
                     (PARAM_HF_DAMPING, 0.0),
                     (PARAM_LF_DAMPING, 0.0),
                     (PARAM_SIZE, size),
+                    (PARAM_SHIMMER, shimmer),
                 ],
             );
             inst.0.shared().update_tail(RATE);

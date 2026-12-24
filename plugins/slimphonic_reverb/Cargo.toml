@@ -23,6 +23,11 @@ mix_law = { path = "../../crates/mix_law" }
 alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
 
+# The reverb tails take minutes of audio in its tests; unoptimised
+# that takes far longer.
+[profile.test]
+opt-level = 3
+
 [profile.release]
 opt-level = 2
 lto = true
