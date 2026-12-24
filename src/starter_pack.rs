@@ -23,8 +23,13 @@ pub(crate) struct Pack {
     pub sha256: &'static str,
 }
 
-/// `None` until the pack is published: there is no button then.
-pub(crate) const PACK: Option<Pack> = None;
+/// The published pack. Its file is never replaced: a change is a new release and a new line
+/// here. `None` takes the button away.
+pub(crate) const PACK: Option<Pack> = Some(Pack {
+    url: "https://github.com/bramvandriel/slimphonic/releases/download/starter-pack-01/slimphonic-starter-pack-v01.zip",
+    size: 93_493_428,
+    sha256: "b2819d9a6e6d553c84a86edf0b0a582f3109bc9d50b9583cd10cd66da8785b26",
+});
 
 /// The pack's folder under `~/Samples`, and its library's name.
 pub(crate) const NAME: &str = "Slimphonic Starter Pack";
