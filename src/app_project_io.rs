@@ -2592,9 +2592,9 @@ impl SlimphonicApp {
         Ok(())
     }
 
-    /// Every file a plugin's state names (a Drum Kit pad's sample), and the text of the states
-    /// that cannot list (a missing plugin's, or the saved file of one that answers none), to
-    /// search for names. `Err` (the Status line) when such a file cannot be read.
+    /// Every file a plugin's state lists (a Drum Kit pad's sample), and the text of every state
+    /// (the saved file for a plugin that answers none) to search for names, a false hit only
+    /// keeping a file. `Err` (the Status line) when a saved file is there but cannot be read.
     fn files_plugin_states_name(&self, dir: &Path) -> Result<(BTreeSet<PathBuf>, String), String> {
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let files = ProjectFiles::listing(dir, self.plugin_file_copies.clone());
@@ -2602,14 +2602,11 @@ impl SlimphonicApp {
         files.run(|| {
             for (_, _, held) in self.plugins_by_owner() {
                 match held.state(heartbeat) {
-                    Some(state) if matches!(held, piece_build::Held::Missing(..)) => match state {
-                        SavedPluginState::Clap(bytes) => unlisted.extend(bytes),
-                        SavedPluginState::Vst3(state) => {
-                            unlisted.extend(state.component);
-                            unlisted.extend(state.controller.into_iter().flatten());
-                        }
-                    },
-                    Some(_) => {}
+                    Some(SavedPluginState::Clap(bytes)) => unlisted.extend(bytes),
+                    Some(SavedPluginState::Vst3(state)) => {
+                        unlisted.extend(state.component);
+                        unlisted.extend(state.controller.into_iter().flatten());
+                    }
                     None => {
                         let paths = &self.save.autosave.state_paths;
                         let path = piece_build::state_path(paths, held.owner(), held.source())
@@ -2617,10 +2614,11 @@ impl SlimphonicApp {
                         let Some(path) = path else { continue };
                         let warn = &mut LoadWarnings::default();
                         let file = project_file_path(dir, &path, false, "a plugin", warn);
-                        let bytes = file.and_then(|file| std::fs::read(file).ok());
-                        unlisted.extend(bytes.ok_or_else(|| {
-                            format!("Clean Up skipped: {path} could not be read")
-                        })?);
+                        match file.map(std::fs::read) {
+                            Some(Ok(bytes)) => unlisted.extend(bytes),
+                            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            _ => return Err(format!("Clean Up skipped: {path} could not be read")),
+                        }
                     }
                 }
             }
@@ -2757,17 +2755,27 @@ impl SlimphonicApp {
                 result.push(item.clone());
             }
         }
-        // A version saved since the undo may name a file now, which then stays put.
+        // A version saved since the undo may name a file now, and so may a plugin (loading a
+        // pad is no undo step): such a file, or one that cannot be told, stays put.
         let fresh: Vec<_> = (target.into_iter())
             .filter(|item| !current.contains(item))
             .collect();
-        // The folder they were parked from: a Save As leaves it behind.
-        let parked_from = fresh
-            .first()
-            .and_then(|item| item.original.parent()?.parent());
-        let originals = fresh.iter().map(|item| item.original.clone()).collect();
-        let unnamed = parked_from.and_then(|dir| self.without_versions(dir, originals).ok());
-        let unnamed = unnamed.unwrap_or_default();
+        let mut unnamed = Vec::new();
+        if !fresh.is_empty() {
+            let dir = self.save.home.dir();
+            let originals = fresh.iter().map(|item| item.original.clone()).collect();
+            if let (Ok(left), Ok((named, unlisted))) = (
+                self.without_versions(dir, originals),
+                self.files_plugin_states_name(dir),
+            ) {
+                let real = |p: &PathBuf| crate::platform::fs::canonicalize(p).ok();
+                let named: HashSet<_> = named.iter().filter_map(real).collect();
+                unnamed = left;
+                unnamed.retain(|file| {
+                    !names_file(&unlisted, file) && !real(file).is_some_and(|f| named.contains(&f))
+                });
+            }
+        }
         for item in fresh {
             if !unnamed.contains(&item.original) {
                 continue;

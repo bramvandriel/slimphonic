@@ -713,8 +713,9 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   nor project open ever opens an editor: only a user's pick does
   (`open_editor_after_pick`).
   Clean Up Unused WAVs is an undo step too: it removes the library clips nothing uses (no
-  lane, instrument or plugin state; a take still in the machine `takes/` stays)
-  and the files no kept version names either move to `samples/.cleaned/`
+  lane, clipboard, instrument or plugin state; a take still in the machine `takes/` stays).
+  Every plugin's state is searched for the file's name (a saved state file that is there but
+  unreadable skips the run), and the files no kept version names either move to `samples/.cleaned/`
   (`SaveState::parked_samples`, in the snapshot; restore reconciles the disk) and are
   deleted when the project closes or opens another (`purge_parked_samples`). A file any kept
   version names is not unused (`app_versions::without_files_versions_name` searches each

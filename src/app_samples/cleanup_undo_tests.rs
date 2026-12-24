@@ -129,13 +129,41 @@ fn add_missing(r: &mut Rig, file: Option<&str>, bytes: Option<&[u8]>, sample: Op
 }
 
 #[test]
-fn a_missing_plugins_state_file_that_cannot_be_read_skips_the_clean_up() {
+fn a_missing_plugins_state_file_skips_the_clean_up_only_when_it_is_there_and_unreadable() {
     crate::settings::with_temp_config_home(|| {
-        let mut r = rig("unread_state");
-        add_missing(&mut r, Some("gone"), None, None);
-        r.app.undo.undo_stack.clear();
-        assert!(r.app.cleanup_unused_samples().is_err());
-        assert!(stray(&r).exists() && r.app.undo.undo_stack.is_empty());
+        // (state file, whether it is there: a folder, which cannot be read)
+        for (file, there) in [("gone", false), ("folder", true)] {
+            let mut r = rig("unread_state");
+            if there {
+                std::fs::create_dir(r.dir.join(file)).unwrap();
+            }
+            add_missing(&mut r, Some(file), None, None);
+            r.app.undo.undo_stack.clear();
+            assert_eq!(r.app.cleanup_unused_samples().is_err(), there, "{file}");
+            assert_eq!(stray(&r).exists(), there, "{file}");
+            assert_eq!(r.app.undo.undo_stack.is_empty(), there, "{file}");
+        }
+    });
+}
+
+#[test]
+fn redo_leaves_a_file_a_pad_loaded_since_the_undo_plays() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("redo_pad");
+        std::fs::copy(&r.kept, stray(&r)).unwrap();
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        let kit = r
+            .app
+            .add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+        r.app.cleanup_unused_samples().unwrap();
+        r.app.undo();
+        let pad = stray(&r).display().to_string();
+        let loaded = r.app.tracks[kit]
+            .track
+            .with_clap_main_thread(|main| main.load_drum_pad(0, &pad));
+        assert_eq!(loaded, Some(true));
+        r.app.redo();
+        assert!(stray(&r).exists() && !parked(&r).exists());
     });
 }
 
@@ -477,6 +505,7 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
             ("loaded", samples.join("loaded.wav"), false, false), // by a missing instrument
             ("named", samples.join("named.wav"), false, false),   // by its kept state file
             ("memory", samples.join("memory.wav"), false, false), // by its state in memory
+            ("padname", samples.join("padname.wav"), false, false), // in a state that lists it not
         ];
         for (name, file, _, _) in &rows {
             if !file.exists() {
@@ -495,6 +524,7 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
         let pad = rows[2].1.display().to_string();
         let loaded = handle.with_clap_main_thread(|main| main.load_drum_pad(0, &pad));
         assert_eq!(loaded, Some(true));
+        handle.with_clap_main_thread(|main| main.set_drum_pad_name(1, "padname.wav"));
         plant_version(&r, r#"{"clips": ["samples/versioned.wav"]}"#, None);
         let mut cut = r.app.tracks[0].sample_instances[0].clone();
         cut.sample_id = r.app.sample_library[8].id;
