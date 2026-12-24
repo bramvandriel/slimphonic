@@ -41,7 +41,7 @@ if [[ -z "$binary" ]]; then
     flags="--remap-path-prefix=$HOME=/build"
     [[ "$REPO/" == "$HOME/"* ]] || flags="--remap-path-prefix=$REPO=/build/checkout $flags"
     var=CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
-    (cd "$REPO" && env -u CARGO_BUILD_TARGET "$var=${!var:+${!var} }$flags" SLIMPHONIC_INSTALLED=1 \
+    (cd "$REPO" && env -u CARGO_BUILD_TARGET -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "$var=${!var:+${!var} }$flags" SLIMPHONIC_INSTALLED=1 \
         cargo build --release --locked --target-dir "$target")
     binary="$target/release/slimphonic"
 fi
