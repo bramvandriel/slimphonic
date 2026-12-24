@@ -46,6 +46,33 @@
   .plugins dt { color: #fff; font-weight: 600; margin-top: 12px; }
   .plugins dd { margin: 0; color: #c4c4c4; }
 
+  .tabs { display: flex; gap: 6px; margin: 18px 0 0; }
+  .tabs button {
+    font: 600 15px/1 system-ui, sans-serif; color: #9a9a9a; background: #242424;
+    border: 0; border-radius: 6px 6px 0 0; padding: 13px 20px; cursor: pointer;
+  }
+  .tabs button:hover { color: #fff; }
+  .tabs button[aria-selected="true"] { color: #fff; background: #2f2f2f; box-shadow: inset 0 2px #d2264d; }
+  .tabs button:focus-visible { outline: 2px solid #e0506e; outline-offset: 2px; }
+  .os { background: #2f2f2f; border-radius: 0 6px 6px 6px; padding: 8px 22px 20px; }
+  .os h3 { margin-top: 16px; }
+  .os p { margin: 0 0 8px; color: #c4c4c4; }
+  .os ol { margin: 8px 0 0; padding-left: 26px; color: #c4c4c4; }
+  .os li { margin: 0 0 10px; padding-left: 4px; }
+  .os li::marker { color: #fff; font: 600 15px system-ui, sans-serif; }
+  .os li pre { margin-top: 6px; }
+  .os code { font: 15px ui-monospace, "DejaVu Sans Mono", monospace; color: #fff; }
+  .os .after { margin-top: 4px; }
+  pre {
+    margin: 0 0 12px; padding: 12px 14px; overflow-x: auto; border-radius: 4px;
+    background: #161616; color: #dcdcdc; font: 14px/1.6 ui-monospace, "DejaVu Sans Mono", monospace;
+  }
+  a.button {
+    display: inline-block; margin: 4px 0 6px; padding: 12px 20px; border-radius: 6px;
+    background: #d2264d; color: #fff; text-decoration: none; font: 600 16px/1.2 system-ui, sans-serif;
+  }
+  a.button:hover { background: #e0355c; }
+
   .note { border-left: 3px solid #d2264d; padding: 2px 0 2px 16px; color: #c4c4c4; }
 
   footer {
@@ -68,7 +95,10 @@
     <nav>
       <a href="#features">Features</a>
       <a href="#plugins">Plugins</a>
-      <a href="#about">About</a>
+      <a href="#install">Install</a>
+      <a href="#samples">Samples</a>
+      <a href="#behind">Behind Slimphonic</a>
+      <a href="https://github.com/bramvandriel/slimphonic">GitHub</a>
     </nav>
   </header>
 
@@ -150,13 +180,111 @@
     most of them open source and many installed with one click. The author of Slimphonic has even
     picked the most useful and striking ones, so you know where to start your exploration.</p>
 
-  <h2 id="about">About</h2>
+  <h2 id="install">Install</h2>
+  <p>Slimphonic is free, and its source code is on
+    <a href="https://github.com/bramvandriel/slimphonic">GitHub</a>.</p>
+  <div class="tabs" role="tablist" aria-label="Your system">
+    <button role="tab" id="t-linux" aria-controls="linux" aria-selected="true">Linux</button>
+    <button role="tab" id="t-windows" aria-controls="windows" aria-selected="false" tabindex="-1">Windows</button>
+    <button role="tab" id="t-mac" aria-controls="mac" aria-selected="false" tabindex="-1">Mac</button>
+  </div>
+  <div class="os" role="tabpanel" id="linux" aria-labelledby="t-linux">
+    <h3>Ubuntu 24.04, Linux Mint 22, Debian 13 and newer</h3>
+    <ol>
+      <li>Download the file ending in <code>.deb</code> from the
+        <a href="https://github.com/bramvandriel/slimphonic/releases">releases page</a>.</li>
+      <li>Double-click it and choose Install.</li>
+      <li>Slimphonic DAW is now in your applications menu.</li>
+    </ol>
+    <h3>Any other Linux</h3>
+    <p>Here you build Slimphonic from its source code. That sounds harder than it is: your
+      computer does the work.</p>
+    <ol>
+      <li>Open a terminal and install <a href="https://rustup.rs">Rust</a>. Press Enter when it
+        asks something, and open a new terminal when it is done.
+        <pre>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</pre></li>
+      <li>Install what the build needs. On systems with <code>apt</code>:
+        <pre>sudo apt install git g++ pkg-config libasound2-dev libxkbcommon-dev \
+  libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
+  libxcb-xfixes0-dev libgl1-mesa-dev libpulse-dev</pre></li>
+      <li>Download, build and start Slimphonic:
+        <pre>git clone --depth 1 https://github.com/bramvandriel/slimphonic
+cd slimphonic
+cargo run --release</pre></li>
+    </ol>
+    <p class="after">The first time takes a while, easily a quarter of an hour, and then Slimphonic
+      opens by itself. To start it again later, only the last two lines are needed.</p>
+  </div>
+  <div class="os" role="tabpanel" id="windows" aria-labelledby="t-windows" hidden>
+    <h3>Windows 10 and 11</h3>
+    <p>On Windows you build Slimphonic from its source code. That sounds harder than it is: you
+      install two free tools and copy three lines.</p>
+    <ol>
+      <li>Install <a href="https://git-scm.com/downloads/win">Git</a>. Every question in the
+        installer can stay as it is: keep clicking Next.</li>
+      <li>Install <a href="https://rustup.rs">Rust</a>: download and open
+        <code>rustup-init.exe</code>. If it says that Visual Studio C++ tools are missing, type
+        <code>1</code> and press Enter to let it install them. Press Enter at the other
+        questions.</li>
+      <li>Open the Command Prompt: click the Start button, type <code>cmd</code> and press
+        Enter. A black window opens in which you can type.</li>
+      <li>Copy these lines one at a time. In the black window, a right-click pastes; then press
+        Enter and wait until the line is done.
+        <pre>git clone --depth 1 https://github.com/bramvandriel/slimphonic
+cd slimphonic
+cargo run --release</pre></li>
+    </ol>
+    <p class="after">The first time takes a while, easily a quarter of an hour, and then Slimphonic
+      opens by itself. To start it again later, only the last two lines are needed. Do that from a new Command Prompt.</p>
+  </div>
+  <div class="os" role="tabpanel" id="mac" aria-labelledby="t-mac" hidden>
+    <h3>Mac with an Apple chip (M1 or newer)</h3>
+    <p>On a Mac you build Slimphonic from its source code. That sounds harder than it is: you
+      copy a few lines and your Mac does the work.</p>
+    <ol>
+      <li>Open the Terminal: press Command and the space bar together, type
+        <code>terminal</code> and press Return. A window opens in which you can type.</li>
+      <li>Copy this line, paste it in the Terminal with Command + V and press Return. Click
+        Install in the window that appears, and wait until it is done.
+        <pre>xcode-select --install</pre></li>
+      <li>Install <a href="https://rustup.rs">Rust</a> the same way. Press Return when it asks
+        something. Then close the Terminal and open it again.
+        <pre>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</pre></li>
+      <li>Copy these lines one at a time, and wait until each is done:
+        <pre>git clone --depth 1 https://github.com/bramvandriel/slimphonic
+cd slimphonic
+cargo run --release</pre></li>
+    </ol>
+    <p class="after">The first time takes a while, easily a quarter of an hour, and then Slimphonic
+      opens by itself. To start it again later, only the last two lines are needed.</p>
+  </div>
+
+  <h2 id="samples">Slimphonic Starter Pack</h2>
+  <p>Drums, bass, synths, loops and effects to start making music with: 348 sounds. Slimphonic
+    downloads the pack for you from its welcome screen, and because they are plain WAV, AIFF
+    and FLAC files, you can use them in any other program too. Free for any project, also
+    commercially; ABOUT.txt lists every source.</p>
+  <p><a class="button" href="https://github.com/bramvandriel/slimphonic/releases/download/starter-pack-01/slimphonic-starter-pack-v01.zip">Download the Starter Pack (93 MB)</a></p>
+
+  <h2 id="behind">Behind Slimphonic</h2>
+  <h3>Bram van Driel, creator and maintainer</h3>
+  <p>Physicist by training, maker by nature, and now ready to leave Windows.</p>
+  <p>I am on Mastodon: <a rel="me" href="https://mastodon.social/@BramVanDriel">@BramVanDriel@mastodon.social</a>.</p>
+  <h3>Contributors</h3>
+  <p>Slimphonic gets better through the people who try it, tell what does not work and send
+    fixes. Everyone who contributed code and good ideas is listed on
+    <a href="https://github.com/bramvandriel/slimphonic/graphs/contributors">GitHub</a>. Want to
+    join in? <a href="https://github.com/bramvandriel/slimphonic/issues">Constructive feedback
+    is welcome</a>.</p>
+
+  <h2 id="ai">AI Disclosure</h2>
   <p class="note">This project, Slimphonic DAW, is almost entirely written with AI, and I know how
     some people feel about that. Trust me, I sometimes feel the same. Still: I really want to leave
     Windows and the Big Tech ecosystem, and my DAW was the last program in my personal setup
     without a good open-source alternative. So instead of not switching to Linux, I decided to
-    start this project to complete my free software stack. I hope you enjoy it; this software is of
-    course shared as-is. Constructive feedback is welcome.</p>
+    start this project to complete my free software stack. I hope you want to test (and enjoy) it. This software is of course shared as-is, with a promise from my side that it is ad-free, free of spyware, and free for eternity. Constructive feedback is welcome.</p>
+
+  <h2 id="licence">Licence</h2>
   <p>Slimphonic is licensed under the
     <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU General Public License v3.0 or later</a>.
     The bundled plugins and building blocks are available under the MIT License or the
@@ -165,5 +293,26 @@
   <footer>Slimphonic DAW &middot; slimphonic.eu</footer>
 </div>
 
+<script>
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  function show(tab) {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute('aria-selected', on);
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    }
+  }
+  tabs.forEach((tab, i) => {
+    tab.onclick = () => show(tab);
+    tab.onkeydown = (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      const next = tabs[(i + step + tabs.length) % tabs.length];
+      show(next);
+      next.focus();
+    };
+  });
+</script>
 </body>
 </html>
