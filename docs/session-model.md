@@ -2346,7 +2346,7 @@ skipped frames), added by `start_take` the moment the writer exists and refreshe
 start is resolved. `complete_take` places the clip on the file where it was written (the machine
 `takes/`, nothing moves at finish); the first write of any tier after that drops every entry whose
 take no longer runs, so the model and the marker never both describe the clip. An entry is a running take and its file path.
-Recovery (`recover_waiting_takes`, run by every open, `open_project_in`) reads the entries of every crashed session's marker that names the opened song (`SessionMarker::names`: its `project_dir` is the song's folder or its `package` is the song's package, so a package reopened on a later day still matches) and places each whose file exists and which no sample clip of the loaded project
+Recovery (`recover_waiting_takes`, run by every open, `open_project_in`) reads the entries of every crashed session's marker that names the opened song (`SessionMarker::names`: its `project_dir` is the song's folder or its `package` is the song's package, so a package reopened on a later day still matches; a marker with no takes goes too, except in safe mode, since that open was its recovery) and places each whose file exists and which no sample clip of the loaded project
 references, through `place_take_clip` (the one placement path `complete_take` uses), on its
 track if it still takes sample clips, else on a new Recording track named after the file; one Status line
 names the takes (`recovered_recordings`). The entries are copied into this session's marker, and the old markers go at the first frame (`session_marker_frame`). A normal open adopts nothing from `takes/` itself: a discarded take stays discarded and a file no marker lists is the 30-day cleanup's. The clip names the file where it lies in `takes/`, nothing is moved on open (a move into a package's working folder would be deleted by Continue without saving). Only the user's Save brings it into `samples/` (`gather_media`: a content-named copy, every user of the path repointed, this song's and the leaving song's machine `takes/` are in `Gather.owned` so a failed copy fails the save; a save deletes no take file: the originals stay in `takes/` (an Undo step or an older version may name one) until the 30-day cleanup, which spares a take any version younger than 30 days names (`prune_old_takes`); a Save As always empties Undo and Redo; an autosave gathers nothing). It marks the
@@ -2423,6 +2423,15 @@ subfolders; a symlink is never followed or removed, a file with an unreadable or
 kept, and a folder that cannot be read means nothing is pruned that run
 (`app_versions::without_files_named_in` does the searching: names, not a parse, as for Clean
 Up). One `[housekeeping]` stderr line says what went.
+
+### A song on the command line
+
+`slimphonic <path>` (`open_from_command_line`; the package's desktop file runs it on a
+double-click) opens a package or song folder as File > Open does, with no welcome screen and no
+crash recovery: a stale marker stays for the next plain start, and the Status line says so
+(opening the crashed song itself is its recovery). The first path wins, and `--safe-mode`
+anywhere opens it in safe mode. When this session crashes too, only the newer one is offered
+(the rule of any two crashed sessions).
 
 ### Safe mode
 

@@ -2038,11 +2038,13 @@ impl SlimphonicApp {
         let crashed =
             crash_record::report_previous(&app.available_plugins, &mut app.web_catalog.prefs)
                 .join("  ");
-        // Safe mode is a rescue: the crashed session's marker stays for the next normal start.
-        let rescue = command_line.safe_mode.is_some();
+        // Asked for a song (or safe mode, a rescue): a crashed session's marker stays for the
+        // next plain start.
+        let plain = command_line.open.is_none();
         let mut recovering = false;
-        match command_line.safe_mode {
-            Some(dir) => app.open_in_safe_mode(dir),
+        match command_line.open {
+            Some(dir) if command_line.safe_mode => app.open_in_safe_mode(dir),
+            Some(path) => app.open_from_command_line(path),
             None => recovering = app.recover_crashed_session(),
         }
         // After the recovery notice, which would otherwise replace it.
@@ -2057,9 +2059,9 @@ impl SlimphonicApp {
         if !cfg!(test) {
             app.start_up_link(&ctx);
         }
-        // Not over a recovery or a rescue, and not in a run nobody watches.
+        // Not over a recovery or an asked-for song, and not in a run nobody watches.
         let unattended = cfg!(test) || command_line.self_test || app_smoke::requested();
-        if !(recovering || rescue || unattended) && settings::load_show_welcome() {
+        if plain && !(recovering || unattended) && settings::load_show_welcome() {
             app.open_welcome();
         }
         app

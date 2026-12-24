@@ -3,12 +3,15 @@
 //! the next start blank) and refuses a folder another live Slimphonic has open.
 //! The file and its liveness test are `app_state/session_marker.rs`.
 
-use crate::app_state::{session_marker, SessionMarker, Stage, TakeEntry};
+use crate::app_state::{session_marker, SessionMarker, Severity, Stage, TakeEntry};
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
 
 /// How long the "recovered" title suffix stays when nothing is saved.
 const RECOVERED_SUFFIX_SECS: f64 = 300.0;
+
+const CRASH_WAITS: &str =
+    "Slimphonic stopped unexpectedly last time; start it without a file to recover that song";
 
 /// Deletes this process's marker: the exit was clean. A free function so `main` can call it
 /// once the window has closed.
@@ -153,7 +156,9 @@ impl SlimphonicApp {
         );
         let mut entries = Vec::new();
         for (path, _, marker) in session_marker::read_all(&sessions) {
-            if !marker.takes.is_empty()
+            // The crashed song opened by hand is recovered, takes or none: else the next plain
+            // start would reopen it again. Safe mode only looks.
+            if (!marker.takes.is_empty() || !self.save.safe_mode)
                 && !marker.is_live()
                 && marker.names(&dir, package.as_deref())
             {
@@ -431,6 +436,41 @@ impl SlimphonicApp {
                     .error(format!("Couldn't open {label} in safe mode: {e}"));
             }
         }
+    }
+
+    /// `slimphonic <path>`: opens as File > Open does. A crashed session is not reopened over
+    /// it; the Status line says that one is waiting.
+    pub(crate) fn open_from_command_line(&mut self, path: PathBuf) {
+        // Open Recent, the session marker and "already open" compare paths: no relative one,
+        // `..` or link. A path that does not exist stays as typed, made absolute.
+        let path = crate::platform::fs::canonicalize(&path)
+            .or_else(|_| std::path::absolute(&path))
+            .unwrap_or(path);
+        let opened = self.open_project_reporting(path);
+        if self.crashed_session_waiting() {
+            let said = self
+                .status
+                .text()
+                .map_or(String::new(), |t| format!("{t}  "));
+            // Never below what is showing, which would drop it.
+            let severity = if opened {
+                Severity::Warn
+            } else {
+                Severity::Error
+            };
+            self.status.post(severity, format!("{said}{CRASH_WAITS}"));
+        }
+    }
+
+    /// Whether a plain start would reopen a crashed session other than the open song's.
+    fn crashed_session_waiting(&self) -> bool {
+        let Some(sessions) = crate::settings::sessions_dir() else {
+            return false;
+        };
+        let (dir, package) = (self.save.home.dir(), self.save.home.package());
+        session_marker::read_all(&sessions)
+            .iter()
+            .any(|(_, _, m)| !m.is_live() && m.stage != Stage::Waiting && !m.names(dir, package))
     }
 
     /// Open, New and Save As: the next load is a normal one.

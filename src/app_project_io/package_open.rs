@@ -7,6 +7,7 @@
 //! A package that ships with the app (`shipped_songs_root`) opens as a new song instead: unpacked
 //! into a hidden unsaved folder, never written back.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::app_state::ProjectHome;
@@ -272,13 +273,22 @@ fn unpack_beside(
     warnings: &mut LoadWarnings,
 ) -> Result<PathBuf, String> {
     let shown = pieces::shown_folder_name(package);
-    check_free_space(package, beside(package))?;
     let working = replacing
         .clone()
         .unwrap_or_else(|| pieces::working_folder_of(package, pieces::today()));
     let mut partial_name = working.file_name().unwrap_or_default().to_os_string();
     partial_name.push(PARTIAL_SUFFIX);
     let partial = working.with_file_name(partial_name);
+    // Probed before the free space: a read-only disk reports none.
+    std::fs::create_dir_all(&partial)
+        .and_then(|()| std::fs::remove_dir(&partial))
+        .map_err(|e| match e.kind() {
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => format!(
+                "\"{shown}\" cannot be opened where it is: copy it to a folder of your own first."
+            ),
+            _ => format!("\"{shown}\" could not be unpacked: {e}"),
+        })?;
+    check_free_space(package, beside(package))?;
     let unpacked = project_package::unpack(package, &partial)
         .map_err(|e| e.to_string())
         .and_then(|report| {

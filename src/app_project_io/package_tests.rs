@@ -597,6 +597,26 @@ fn a_failed_fresh_unpack_keeps_the_open_songs_working_folder() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn a_package_in_a_folder_that_cannot_be_written_says_to_copy_it() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("read_only_folder");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = SlimphonicApp::for_test();
+        std::fs::set_permissions(place.0.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let refused = app.open_path(package);
+        std::fs::set_permissions(place.0.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let Err(message) = refused else {
+            return; // running as root: the mode bits do not bind
+        };
+        assert_eq!(
+            message,
+            "\"Song\" cannot be opened where it is: copy it to a folder of your own first."
+        );
+    });
+}
+
 #[test]
 fn closing_after_a_save_removes_the_working_folder_and_keeps_the_package() {
     crate::settings::with_temp_config_home(|| {

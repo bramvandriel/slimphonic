@@ -105,6 +105,8 @@ done
 desktop="$root/usr/share/applications/$ID.desktop"
 metainfo="$root/usr/share/metainfo/$ID.metainfo.xml"
 install -Dm644 "$REPO/packaging/linux/$ID.desktop" "$desktop"
+# `.slimphonic` as a file type; dpkg's triggers of shared-mime-info register it.
+install -Dm644 "$REPO/packaging/linux/$ID.xml" "$root/usr/share/mime/packages/$ID.xml"
 install -Dm644 "$REPO/packaging/linux/$ID.metainfo.xml" "$metainfo"
 date="$(git -C "$REPO" log -1 --format=%cs)"
 sed -i "s|^</component>|  <releases>\n    <release version=\"$version\" date=\"$date\"/>\n  </releases>\n</component>|" "$metainfo"

@@ -1,5 +1,6 @@
-//! `--safe-mode <folder>`: the parsing, the open with every plugin kept unloaded, the save
-//! that writes the kept states back and the end of safe mode.
+//! The command line: the parsing, the open of a song given as the argument, and `--safe-mode`:
+//! the open with every plugin kept unloaded, the save that writes the kept states back and its
+//! end.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -64,36 +65,106 @@ fn kept_reasons(app: &SlimphonicApp) -> Vec<MissingReason> {
     reasons
 }
 
+fn started(command_line: CommandLine) -> SlimphonicApp {
+    SlimphonicApp::new_with(egui::Context::default(), None, None, command_line)
+}
+
+fn safe_mode(dir: &Path) -> CommandLine {
+    CommandLine {
+        safe_mode: true,
+        ..opening(dir)
+    }
+}
+
+fn opening(path: &Path) -> CommandLine {
+    CommandLine {
+        open: Some(path.to_path_buf()),
+        ..Default::default()
+    }
+}
+
 fn safe_app(dir: &Path) -> SlimphonicApp {
-    SlimphonicApp::new_with(
-        egui::Context::default(),
-        None,
-        None,
-        CommandLine {
-            safe_mode: Some(dir.to_path_buf()),
-            ..Default::default()
-        },
-    )
+    started(safe_mode(dir))
 }
 
 #[test]
-fn version_and_self_test_parse_alone_together_and_beside_safe_mode() {
-    // (arguments, version, self_test, safe_mode)
-    let cases: [(&[&str], bool, bool, Option<&str>); 5] = [
-        (&[], false, false, None),
-        (&["--version"], true, false, None),
-        (&["--self-test"], false, true, None),
-        (&["--self-test", "--version"], true, true, None),
-        (&["--safe-mode", "x", "--self-test"], false, true, Some("x")),
+fn the_command_line_takes_a_song_and_its_options_and_ignores_unknown_ones() {
+    // (arguments, open, safe_mode, version, self_test)
+    type Case<'a> = (&'a [&'a str], Option<&'a str>, bool, bool, bool);
+    let cases: [Case; 11] = [
+        (&[], None, false, false, false),
+        (&["a.slimphonic"], Some("a.slimphonic"), false, false, false),
+        (&["--version"], None, false, true, false),
+        (&["--self-test", "--version"], None, false, true, true),
+        (&["--safe-mode", "/p/x"], Some("/p/x"), true, false, false),
+        (&["--safe-mode=/p/y"], Some("/p/y"), true, false, false),
+        (&["/p/x", "--safe-mode"], Some("/p/x"), true, false, false),
+        (
+            &["--safe-mode", "x", "--self-test"],
+            Some("x"),
+            true,
+            false,
+            true,
+        ),
+        (&["/p/x", "--version"], Some("/p/x"), false, true, false),
+        (&["--unknown", "/p/x"], Some("/p/x"), false, false, false),
+        (&["/p/x", "/p/second"], Some("/p/x"), false, false, false),
     ];
-    for (list, version, self_test, safe) in cases {
+    for (list, open, safe_mode, version, self_test) in cases {
         let expected = CommandLine {
-            safe_mode: safe.map(PathBuf::from),
+            open: open.map(PathBuf::from),
+            safe_mode,
             version,
             self_test,
         };
         assert_eq!(parse(args(list)), expected, "{list:?}");
     }
+}
+
+#[test]
+fn a_package_or_a_song_folder_given_as_the_argument_opens() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("argument");
+        let package = rig.join("Night Drive.slimphonic");
+        let folder = rig.join("Folder Song");
+        let mut app = SlimphonicApp::for_test();
+        app.save_project_as_package(package.clone(), None)
+            .expect("package");
+        app.release_working_folder();
+        app.save_project_as(folder.clone()).expect("folder");
+        app.remove_session_marker();
+        drop(app);
+        // The package is named from the working folder, as a shell would.
+        let cwd = std::env::current_dir().unwrap();
+        let up: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+        let relative = up.join(package.strip_prefix("/").unwrap());
+
+        for (argument, name, expected) in [
+            (&relative, "Night Drive", &package),
+            (&folder, "Folder Song", &folder),
+        ] {
+            let app = started(opening(argument));
+            let home = app.save.home.known_path();
+            assert!(home.is_absolute(), "{home:?}");
+            assert_eq!(
+                std::fs::canonicalize(home).unwrap(),
+                std::fs::canonicalize(expected).unwrap()
+            );
+            assert_eq!(app.project_name, name);
+        }
+    });
+}
+
+#[test]
+fn an_argument_that_cannot_be_opened_leaves_an_empty_song_and_says_why() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("gone");
+        let app = started(opening(&rig.join("gone.slimphonic")));
+        assert!(app.save.home.is_unsaved() && app.tracks.is_empty());
+        let status = app.status.text().unwrap();
+        assert!(status.starts_with("Couldn't open \"gone\": "), "{status}");
+        assert_eq!(app.dialogs.open_failure.as_deref(), Some(status));
+    });
 }
 
 #[test]
@@ -116,24 +187,6 @@ fn the_self_test_names_a_plugin_file_that_is_missing() {
         err.contains("/nonexistent/slimphonic/missing.clap"),
         "{err}"
     );
-}
-
-#[test]
-fn safe_mode_parses_the_folder_and_nothing_else() {
-    assert_eq!(parse(args(&[])), CommandLine::default());
-    assert_eq!(
-        parse(args(&["--safe-mode", "/p/x"])).safe_mode,
-        Some(PathBuf::from("/p/x"))
-    );
-    assert_eq!(
-        parse(args(&["--safe-mode=/p/y"])).safe_mode,
-        Some(PathBuf::from("/p/y"))
-    );
-    assert_eq!(
-        parse(args(&["--display", ":0", "/p/x"])),
-        CommandLine::default()
-    );
-    assert_eq!(parse(args(&["--safe-mode"])), CommandLine::default());
 }
 
 #[test]
@@ -188,11 +241,14 @@ fn open_clears_safe_mode_and_loads_plugins() {
 }
 
 #[test]
-fn safe_mode_skips_crash_recovery() {
+fn safe_mode_and_an_asked_for_song_leave_a_crashed_session_waiting() {
     use crate::app_state::{SessionMarker, Stage};
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("skip");
         saved_project(&rig);
+        let other = TestDir::new("other");
+        saved_project(&other);
+        let gone = other.join("gone");
         let stale = SessionMarker {
             project_dir: rig.to_path_buf(),
             package: None,
@@ -206,15 +262,26 @@ fn safe_mode_skips_crash_recovery() {
         let sessions = crate::settings::sessions_dir().unwrap();
         stale.write(&sessions).unwrap();
         let before = std::fs::read(stale.path_in(&sessions)).unwrap();
-        let mut app = safe_app(rig.path());
-        assert!(app
-            .status
-            .text()
-            .unwrap()
-            .to_string()
-            .starts_with("Safe mode"));
-        assert!(app.save.marker.stale.is_empty());
-        assert_eq!(std::fs::read(stale.path_in(&sessions)).unwrap(), before);
-        app.remove_session_marker();
+        // (start, whether the Status line says that a crashed session waits, whether the
+        // marker goes with the first frame)
+        for (command_line, says, goes) in [
+            (safe_mode(rig.path()), false, false),
+            (opening(other.path()), true, false),
+            (opening(&gone), true, false),
+            // The crashed song itself is what is now open: that was its recovery.
+            (opening(rig.path()), false, true),
+        ] {
+            let case = format!("{command_line:?}");
+            let mut app = started(command_line);
+            let status = app.status.text().unwrap();
+            let waits = status.ends_with("start it without a file to recover that song");
+            assert_eq!(waits, says, "{case}: {status}");
+            assert_eq!(app.save.marker.stale.is_empty(), !goes, "{case}");
+            let after = std::fs::read(stale.path_in(&sessions)).unwrap();
+            assert_eq!(after, before, "{case}");
+            app.session_marker_frame();
+            assert_eq!(!stale.path_in(&sessions).exists(), goes, "{case}");
+            app.remove_session_marker();
+        }
     });
 }

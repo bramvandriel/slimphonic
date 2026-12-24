@@ -18,8 +18,16 @@ for image in "$@"; do
         slimphonic --version
         slimphonic --self-test
         test -f /usr/share/applications/eu.slimphonic.Slimphonic.desktop
+        # Every desktop has these, a bare image does not: they register the file type and
+        # which application claims it.
+        apt-get install -y -qq shared-mime-info desktop-file-utils >/tmp/apt.log 2>&1 \
+            || { tail -n 20 /tmp/apt.log; exit 1; }
+        grep -qF "application/x-slimphonic:*.slimphonic" /usr/share/mime/globs2
+        grep -q "^application/x-slimphonic=eu.slimphonic.Slimphonic.desktop;" \
+            /usr/share/applications/mimeinfo.cache
         apt-get purge -y -qq slimphonic >/dev/null 2>&1
-        if test -e /usr/lib/slimphonic || test -e /usr/share/slimphonic; then exit 1; fi' \
+        if test -e /usr/lib/slimphonic || test -e /usr/share/slimphonic \
+            || test -e /usr/share/mime/packages/eu.slimphonic.Slimphonic.xml; then exit 1; fi' \
         && echo "OK $image" || { echo "FAILED $image"; failed=1; }
 done
 exit "$failed"

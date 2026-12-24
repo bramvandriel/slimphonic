@@ -2,7 +2,8 @@
 Type=Application
 Name=Slimphonic DAW
 Comment=A free, open-source digital audio workstation.
-Exec=slimphonic
+Exec=slimphonic %f
+MimeType=application/x-slimphonic;
 Terminal=false
 Categories=AudioVideo;Audio;Midi;Sequencer;
 StartupWMClass=eu.slimphonic.Slimphonic

@@ -55,6 +55,8 @@ and the UI are strictly separated.
 - Continuous save with crash recovery: the project is written a few seconds after every
   change and reopened after a crash; `slimphonic --safe-mode <folder>` opens a project without
   loading its plugins.
+- A double-click on a `.slimphonic` file opens it (the Linux package registers the file type);
+  `slimphonic <file or song folder>` does the same.
 
 ## Building and running
 

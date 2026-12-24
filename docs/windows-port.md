@@ -22,6 +22,8 @@ errors and zero (non-dead-code) warnings and fails on either.
   and Surge XT Effects): the Slim plugins have none, and VST3 editors are not done on Windows.
   Each must appear docked, with a `[gui] companion ...: docked into ...` line. Switch to Generic
   and back, then close and reopen: it must show every time.
+- WINDOWS: / MACOS: `slimphonic <path>` already opens a song; registering `.slimphonic` so a
+  double-click runs it is the installer's job (Linux: `packaging/linux`).
 
 ## The cross-check of 2026-12-20
 
