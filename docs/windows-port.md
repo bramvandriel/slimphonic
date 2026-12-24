@@ -6,6 +6,23 @@ Where a Claude Code session on Windows starts. The Linux side prepared the seams
 The prework is complete (W0..W7, 2026-11-07): `scripts/ritual.sh --windows-check` reports zero
 errors and zero (non-dead-code) warnings and fails on either.
 
+## Next session
+
+- Rebuild Winds first: `scripts\rebuild-clap.ps1 winds`, then commit the `.clap`.
+  `plugins/slimphonic_winds` and `crates/wind_core` changed after the committed Windows build (the
+  trombone, two trumpet mutes, release and slur fades). Until then expect the app's Winds hosting
+  and contract tests to fail (inferred: `testdata/clap_contract/winds.txt` now has Instrument up
+  to 10, the old build stops at 7).
+- Once the new Reverb Shimmer is on master (it is not yet): `scripts\rebuild-clap.ps1 reverb`.
+  No other plugin needs a rebuild (`crates/clap_abi` only gained two constants).
+- Run `cargo test` in the app, `crates/wind_core` and `plugins/slimphonic_winds`: the new Winds
+  code has not run on Windows.
+- Check docked plugin editors with `$env:SLIMPHONIC_GUI_DEBUG=1`: the new rule in
+  `embedded_gui/windows.rs` never ran. A companion is shown only once docked; after 2 s without
+  docking the wrapper turns to the Generic tab and the Status bar warns "Could not show ...".
+  Open a CLAP instrument editor and an effect editor: each must appear docked. Switch to Generic
+  and back, then close and reopen: it must show every time.
+
 ## The cross-check of 2026-12-20
 
 `scripts/ritual.sh --windows-check` is clean again (the app, tests included: the four tests
@@ -261,8 +278,8 @@ finds that. `grep -rn "LINUX-CHECK" src` lists them. Delete a marker once its ch
 
 `// MACOS:` sits above code only a Mac runs. `// MACOS-CHECK: <what to do, and what must be true>`
 sits above what only a run on a Mac can prove; `grep -rn "MACOS-CHECK" .` lists them, and a marker
-goes once it passed on a Mac. So far that is `build.rs`, which on a Mac builds the bundled plugins
-into `plugins/<crate>/aarch64-apple-darwin/`. A Mac user may commit those `.clap` files like the
+goes once it passed on a Mac (some are spelled `MAC-CHECK:`; grep that too). `build.rs` on a Mac
+builds the bundled plugins into `plugins/<crate>/aarch64-apple-darwin/`. A Mac user may commit those `.clap` files like the
 Linux and Windows ones, though this build does not remap the home folder out of them as
 `scripts/ritual.sh rebuild-clap` does on Linux.
 
@@ -270,20 +287,10 @@ Linux and Windows ones, though this build does not remap the home folder out of 
 
 1. Install the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`) and the Visual
    Studio build tools.
-2. Build all 24 plugins for the target (decision 6; ten have no Windows `.clap` yet, the list in
-   "The cross-check of 2026-12-20") into
-   `plugins/<crate>/x86_64-pc-windows-msvc/<name>.clap` (a renamed `.dll`; the code needs no
-   path change, `plugin_library::bundled_clap` picks the folder). Four of them must be rebuilt
-   there whatever else is: the committed Windows `triadic_synth.clap` is stale (it still reads
-   the LFO -> Osc rows from the wave's middle and names the module "LFO→Voice", not "Filter
-   LFO"), so is the Windows `sampler.clap` (its Envelope Curve still defaults to Exp, not Lin, and it
-   has no Slicer mode: no Mode param, no slice table, an older state version),
-   so is the Windows `drumkit.clap` (a keyless pad that takes a sample gets no key of its own,
-   so a pad past 16 stays silent), and the ten plugins of that list have no Windows `.clap` at
-   all (the Arpeggiatore's since Bram, 2026-11-14): the Windows session builds them as it builds
-   the rest.
-   The other committed Windows `.clap` files fall behind the rebuilt Linux ones (their audio and
-   note ports come from `clap_plugin_support`'s tables now) until they are rebuilt there.
+2. Rebuild the plugins whose source is newer than their committed Windows `.clap` ("Next
+   session"): `scripts\rebuild-clap.ps1 <plugin>`, into
+   `plugins/<crate>/x86_64-pc-windows-msvc/<name>.clap` (a renamed `.dll`;
+   `plugin_library::bundled_clap` picks the folder).
 3. `cargo build`, then `cargo test`: the Linux-only tests are gated `cfg(all(test, target_os =
    "linux"))` or `cfg(unix)`, listed by `grep -rnE 'all\(test, target_os|cfg\(unix\)' src`.
 4. Fill the markers (section above) in this order: fd, fs and process, dylib (rt and
@@ -302,9 +309,6 @@ Linux and Windows ones, though this build does not remap the home folder out of 
 - The Export dialog grows by one line when a lit format cannot be written (no libsndfile, so
   FLAC/MP3/OGG on Windows today): the footer's reason line. On any system; the window-height
   test now skips those combinations. Reserve the line, or ship libsndfile with the app?
-- VST3 vendor subfolders (`VST3\iZotope\*.vst3`): the scan does not descend into folders that
-  are not bundles, on any system.
-
 - On a Modern Standby laptop on battery, Windows ends a system-required request about five minutes after the sleep timeout, so a long take can still be cut: untested.
 - WASAPI shared versus exclusive mode, and the buffer sizes each allows.
 - `tools/install_clap_plugins.sh` is bash and `.so`-shaped (it symlinks into `~/.clap`); what replaces it on Windows. `scripts/rebuild-clap.ps1` stands in for `rebuild-clap`.
