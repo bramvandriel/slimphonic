@@ -1,4 +1,5 @@
 /target
+/dist
 
 # Never commit credentials
 config/git_token_*

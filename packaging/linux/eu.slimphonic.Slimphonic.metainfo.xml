@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>eu.slimphonic.Slimphonic</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Slimphonic DAW</name>
+  <summary>A free, open-source digital audio workstation written in Rust</summary>
+  <description>
+    <p>Slimphonic is a free, open-source digital audio workstation written in Rust. It fits on one screen, stays light on the CPU and plays every note exactly in time.</p>
+    <p>Use the bundled instruments and effects, or your own CLAP, VST3 and LADSPA plugins.</p>
+  </description>
+  <url type="homepage">https://slimphonic.eu</url>
+  <launchable type="desktop-id">eu.slimphonic.Slimphonic.desktop</launchable>
+  <provides>
+    <binary>slimphonic</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <!-- scripts/release.sh adds the releases, from Cargo.toml's version -->
+</component>

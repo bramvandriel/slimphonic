@@ -83,6 +83,13 @@ No Mac binaries are committed, so a Mac build (Apple Silicon) also builds the bu
 makes the first one take long, with no progress shown for that while (cargo prints the build
 script's lines only when it ends).
 
+### Packaging
+
+`scripts/release.sh` builds `dist/slimphonic_<version>_amd64.deb` for Ubuntu 24.04, Mint 22,
+Debian 13 and newer (`--binary <path>` packages an existing binary), then unpacks it and runs its
+`--version` and `--self-test`. It needs `dpkg-dev` and `binutils`, no root, and packages only
+files git tracks. The desktop entry and metadata are in `packaging/linux/`.
+
 ## Repository layout
 
 | Path | Contents |

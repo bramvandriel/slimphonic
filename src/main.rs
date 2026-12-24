@@ -3365,6 +3365,8 @@ fn main() -> eframe::Result<()> {
     let smoke = app_smoke::requested();
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            // The window's class: a desktop ties it to packaging/linux's menu entry by it.
+            .with_app_id("eu.slimphonic.Slimphonic")
             .with_inner_size([1100.0, 750.0])
             .with_active(!smoke),
         // XWayland only: a forced backend wins over `WAYLAND_DISPLAY`.

@@ -4136,7 +4136,11 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   the Debian and Ubuntu archives later.
 - **Proposed for the archives, not decided:** the package puts data under share and links it, the
   app keeping one root.
-- **Waiting on Bram:** a domain for the app id, a signing key, the repository host.
+- **U3 and U4, the `.deb` (2026-12-24):** app id `eu.slimphonic.Slimphonic` (the domain is
+  slimphonic.eu), `packaging/linux/` and `scripts/release.sh`. The plugins sit in
+  `/usr/lib/slimphonic`; sounds and presets in `/usr/share/slimphonic`, linked from there. No
+  `.slimphonic` file type: the app opens a song from its command line only with `--safe-mode`.
+- **Waiting on Bram:** an icon, a signing key, the repository host.
 
 ## Collaboration C3: which pieces changed (`plans/20261207.C3.ChangedPieces.md`, 2026-12-14)
 
