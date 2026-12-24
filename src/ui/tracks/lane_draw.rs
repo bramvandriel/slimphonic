@@ -413,12 +413,18 @@ pub(super) fn draw_lane(
                 view.beat_to_x(rect, start),
                 view.beat_to_x(rect, start + len),
             );
-            painter.rect_stroke(
-                sel_rect,
-                2.0,
-                egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
-                egui::StrokeKind::Inside,
-            );
+            let stroke = egui::Stroke::new(1.0_f32, theme::palette().selection_stroke);
+            // A sample clip that meets another is outlined where it is seen.
+            let seen = (clips.instances.iter())
+                .find(|c| kind == ClipKind::Sample && !clips.on_row && c.id == id)
+                .and_then(|c| lane_region(clips, c, view, rect))
+                .filter(|region| !region.is_whole());
+            match seen {
+                Some(region) => outline_seen(&painter, &region, sel_rect, stroke),
+                None => {
+                    painter.rect_stroke(sel_rect, 2.0, stroke, egui::StrokeKind::Inside);
+                }
+            }
         }
     }
 
@@ -502,13 +508,11 @@ fn fill_columns(
     for (x, run) in region.runs() {
         for k in 0..run.len() {
             let left = x + k as f32;
-            let Some((top, floor)) = region.inner_at(left + 0.5) else {
+            let right = (left + 1.0).min(clip_rect.right());
+            let at = |x: f32| region.fill_at(left + 0.5, x);
+            let (Some((tl, bl)), Some((tr, br))) = (at(left), at(right)) else {
                 continue;
             };
-            let right = (left + 1.0).min(clip_rect.right());
-            // A cut edge slopes from its neighbours' mean to the next's.
-            let (tl, tr) = region.cut_slope_at(left + 0.5, top);
-            let (bl, br) = region.cut_slope_at(left + 0.5, floor);
             let (tl, tr) = (tl.min(bl), tr.min(br));
             let base = mesh.vertices.len() as u32;
             for (x, y) in [(left, tl), (right, tr), (right, br), (left, bl)] {
@@ -519,6 +523,45 @@ fn fill_columns(
         }
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The selection of a clip seen in `region`: the box's borders where they are seen, its sides,
+/// and a straight edge of a clip above. Along a curve the white fade line is the outline.
+pub(super) fn outline_seen(
+    painter: &egui::Painter,
+    region: &clip_shape::Region,
+    clip_rect: egui::Rect,
+    stroke: egui::Stroke,
+) {
+    let (top, bottom) = (clip_rect.top(), clip_rect.bottom());
+    let lane = painter.clip_rect();
+    for (x, run) in region.runs() {
+        let shows = |&(t, f): &(f32, f32)| (t == top, f == bottom);
+        let mut left = x;
+        for part in run.chunk_by(|a, b| shows(a) == shows(b)) {
+            let right = (left + part.len() as f32).min(clip_rect.right());
+            let (on_top, on_bottom) = shows(&part[0]);
+            for (y, _) in [(top + 0.5, on_top), (bottom - 0.5, on_bottom)]
+                .iter()
+                .filter(|b| b.1)
+            {
+                painter.hline(left..=right, *y, stroke);
+            }
+            left = right;
+        }
+        let ends = [
+            (x, clip_rect.left(), 0.5, run[0]),
+            (left, clip_rect.right(), -0.5, run[run.len() - 1]),
+        ];
+        for (end, own, inward, (t, f)) in ends {
+            // The box's own side, or inside it and the lane a straight edge of a clip above,
+            // where a run ends at full depth.
+            let straight = f == bottom && end > lane.left() + 0.5 && end < lane.right() - 0.5;
+            if (end - own).abs() < 1.0 || straight {
+                painter.vline(end + inward, t..=f, stroke);
+            }
+        }
+    }
 }
 
 /// One pass of `draw_sample_clips`: the clips as the lane draws them, or (`dark_pass`, a layer
@@ -549,7 +592,7 @@ fn draw_sample_pass(
     } = *clips;
     let tone = |colour: egui::Color32| if dark_pass { dark(colour) } else { colour };
     // Placed sample clips: a solid box in the track's colour (outlined only where a fade cuts
-    // it away; the gap between two clips is the fill's `inner_at` alone), the waveform in white.
+    // it away; the gap between two clips is `clip_shape`'s edges alone), the waveform in white.
     // The fade curves are drawn after all the clips: a clip drawn later would otherwise
     // paint its fill over the curves of one below.
     let mut curve_clips = Vec::new();
@@ -774,7 +817,8 @@ fn draw_fade_curves(
         return;
     }
     let resolved = &all[me];
-    let line = |from_beat: f64, beats: f64, tension: f32, rising: bool| {
+    let line = |fade: (f64, f64, f32, bool)| {
+        let (from_beat, beats, tension, rising) = fade;
         if beats <= 0.0 {
             return;
         }
@@ -806,38 +850,34 @@ fn draw_fade_curves(
             let points = at..=at + run.len();
             at += run.len();
             let Some(below) = run[0] else { continue };
-            // Over a clip below, each of the two strokes its own edge of the 3 px gap: the
-            // curve moved 1.5 px across itself (`side` 1: under it). With three clips that
-            // edge takes the middle clip's colour (accepted).
+            // Over a clip below, each of the two strokes its own edge of the gap (`side` 1:
+            // under the curve). With three clips that edge takes the middle clip's colour
+            // (accepted).
             let lines = match below {
                 Some(below) => vec![(1.0, resolved), (-1.0, &all[below])],
                 None => vec![(0.0, resolved)],
             };
             // A layer row's box is this clip's alone: no edge for the other one.
             for &(side, o) in lines.iter().take(2 - usize::from(on_row)) {
-                let line = (points.clone())
-                    .map(|k| {
-                        let along = curve[(k + 1).min(FADE_STEPS)] - curve[k.saturating_sub(1)];
-                        curve[k] - along.rot90().normalized() * 1.5 * side
-                    })
-                    .collect();
+                let line = if side == 0.0 {
+                    curve[points.clone()].to_vec()
+                } else {
+                    let y = clip_rect.y_range();
+                    let gap = clip_shape::Gap {
+                        view,
+                        lane: lane_rect,
+                        y,
+                        fade,
+                        side,
+                    };
+                    gap.line(curve[*points.start()].x, curve[*points.end()].x)
+                };
                 let painter = if side == 0.0 { painter } else { &boxed };
                 painter.add(egui::Shape::line(line, stroke(o)));
             }
         }
     };
-    line(
-        resolved.start_beat,
-        resolved.fade_in_beats,
-        resolved.fade_in_tension,
-        true,
-    );
-    line(
-        resolved.end_beat - resolved.fade_out_beats,
-        resolved.fade_out_beats,
-        resolved.fade_out_tension,
-        false,
-    );
+    clip_shape::fades(resolved).into_iter().for_each(line);
 }
 
 /// The audio a sample clip plays, for drawing it closer than its overview resolves: the

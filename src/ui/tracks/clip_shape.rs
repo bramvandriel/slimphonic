@@ -15,8 +15,80 @@ pub(super) struct Region {
     cut: Vec<Option<f32>>,
     /// Per column, whether it has no height with nothing above: a flat fade's foot.
     foot: Vec<bool>,
+    /// The gap's edges along the curves the clip meets another on.
+    gaps: Vec<Gap>,
     box_top: f32,
     box_bottom: f32,
+}
+
+/// How far past a fade's ends an edge can still be inside the box.
+const REACH: f32 = 1.5 * std::f32::consts::SQRT_2;
+
+/// A clip's side of the gap along one fade's curve on screen: `side` 1 it lies under the
+/// curve, -1 above it. The edge is 1.5 px across the curve, less where that runs flat along a
+/// border of the box, so the gap closes gradually.
+#[derive(Clone, Copy)]
+pub(super) struct Gap {
+    pub view: TimelineView,
+    pub lane: egui::Rect,
+    /// The box's height.
+    pub y: egui::Rangef,
+    /// One of `fades`.
+    pub fade: (f64, f64, f32, bool),
+    pub side: f32,
+}
+
+impl Gap {
+    fn x_range(&self) -> egui::Rangef {
+        let x = |beat: f64| self.view.beat_to_x(self.lane, beat as f32);
+        egui::Rangef::new(x(self.fade.0), x(self.fade.0 + self.fade.1))
+    }
+
+    /// The edge's y at `x`, past the box where it has left it; `None` away from the fade.
+    fn y_at(&self, x: f32) -> Option<f32> {
+        let ends = self.x_range();
+        if x < ends.min - REACH || x > ends.max + REACH {
+            return None;
+        }
+        let (.., tension, rising) = self.fade;
+        let len = ends.span();
+        let curve = |t: f32| {
+            let t = if rising { t } else { 1.0 - t };
+            self.y.max - curve::clip_fade_shape(t, tension) * self.y.span()
+        };
+        // Past the ends the curve goes on straight, at the slope it ends with.
+        let t = (x - ends.min) / len;
+        let u = t.clamp(0.0, 1.0);
+        let h = (0.5 / len).min(0.5);
+        let (a, b) = ((u - h).max(0.0), (u + h).min(1.0));
+        let slope = (curve(b) - curve(a)) / ((b - a) * len);
+        let border = (curve(u) - self.y.min).min(self.y.max - curve(u)).max(0.0);
+        let width = 1.5 * slope.abs().max(border / 1.5).min(1.0);
+        Some(curve(u) + slope * (t - u) * len + self.side * width * slope.hypot(1.0))
+    }
+
+    /// The edge from `from` to `to`, a point per pixel, running on where they are its ends.
+    pub(super) fn line(&self, from: f32, to: f32) -> Vec<egui::Pos2> {
+        let reach = |end: bool| if end { REACH } else { 0.0 };
+        let ends = self.x_range();
+        let from = from - reach(from <= ends.min + 0.01);
+        let to = to + reach(to >= ends.max - 0.01);
+        (0..=(to - from).ceil() as usize)
+            .filter_map(|i| {
+                let x = (from + i as f32).min(to);
+                Some(egui::pos2(x, self.y_at(x)?))
+            })
+            .collect()
+    }
+}
+
+/// The two fades of `r`, in then out: (first beat, beats, tension, rising).
+pub(super) fn fades(r: &ResolvedClip) -> [(f64, f64, f32, bool); 2] {
+    let out = r.end_beat - r.fade_out_beats;
+    [
+        (r.start_beat, r.fade_in_beats, r.fade_in_tension, true),
+        (out, r.fade_out_beats, r.fade_out_tension, false),
+    ]
 }
 
 /// A clip's own level from its two fades (no declick, no gain), `beat` inside its audible span.
@@ -107,10 +179,10 @@ pub(super) fn region(
     );
     let others = |j: usize, o: &ResolvedClip| j != me && o.start_beat < b1 && o.end_beat > b0;
     let min_beats = min_fade_beats(view, lane);
-    let fades = [r.fade_in_beats, r.fade_out_beats]
+    let fading = [r.fade_in_beats, r.fade_out_beats]
         .iter()
         .any(|&len| len > 0.0 && len >= min_beats);
-    if !fades && !resolved.iter().enumerate().any(|(j, o)| others(j, o)) {
+    if !fading && !resolved.iter().enumerate().any(|(j, o)| others(j, o)) {
         return None;
     }
     let (top, bottom, h) = (clip_rect.top(), clip_rect.bottom(), clip_rect.height());
@@ -153,11 +225,30 @@ pub(super) fn region(
     if cut.iter().all(Option::is_none) && cols.iter().all(|c| *c == Some((top, bottom))) {
         return None;
     }
+    // The clip's own borders from under them, those of the clips above from over.
+    let mut gaps = Vec::new();
+    let sides = std::iter::once((me, 1.0)).chain(r.above.iter().map(|&j| (j, -1.0)));
+    for (j, side) in sides {
+        let borders = border_sides(resolved, j, view, lane);
+        for (fade, border) in fades(&resolved[j]).into_iter().zip(borders) {
+            if border {
+                let y = clip_rect.y_range();
+                gaps.push(Gap {
+                    view,
+                    lane,
+                    y,
+                    fade,
+                    side,
+                });
+            }
+        }
+    }
     Some(Region {
         x0,
         cols,
         cut,
         foot,
+        gaps,
         box_top: top,
         box_bottom: bottom,
     })
@@ -251,12 +342,19 @@ impl Region {
         Region {
             x0: self.x0,
             cols,
-            // Kept so `inner_at` knows which edge is the cut, not a clip-to-clip boundary.
+            // Kept so `fill_at` knows which edge is the cut, not a clip-to-clip boundary.
             cut: self.cut.clone(),
             foot: self.foot.clone(),
+            gaps: self.gaps.clone(),
             box_top: self.box_top,
             box_bottom: self.box_bottom,
         }
+    }
+
+    /// Whether all of the box is seen.
+    pub(super) fn is_whole(&self) -> bool {
+        let whole = Some((self.box_top, self.box_bottom));
+        self.cols.iter().all(|c| *c == whole)
     }
 
     /// Whether nothing of the box is seen.
@@ -297,7 +395,7 @@ impl Region {
 
     /// The y of a cut column's top at its left and right edge: the mean of its curve and the
     /// neighbour's, so a steep fade is a slope, not steps. `top` itself where `x` is no cut.
-    pub(super) fn cut_slope_at(&self, x: f32, top: f32) -> (f32, f32) {
+    fn cut_slope_at(&self, x: f32, top: f32) -> (f32, f32) {
         let k = (x - self.x0).floor() as usize;
         let cut = |k: Option<usize>| k.and_then(|k| self.cut.get(k).copied().flatten());
         if cut(Some(k)) != Some(top) {
@@ -315,35 +413,48 @@ impl Region {
         (self.range_at(x).map(|r| r.1).or_else(foot)).is_some_and(|floor| pos.y <= floor + 0.5)
     }
 
-    /// The range at `x` without 1.5 px on each side that is a curve, so two clips meeting there
-    /// leave a 3 px void, up to the box's top and bottom and across a steep curve too (the
-    /// neighbour columns count). Where the fill and the waveform stop.
+    /// The y of the gap's edge on `side` at `x`, the box's own where no curve reaches.
+    fn gap(&self, side: f32, x: f32) -> f32 {
+        let under = side > 0.0;
+        let clear = if under { self.box_top } else { self.box_bottom };
+        (self.gaps.iter().filter(|g| g.side == side))
+            .filter_map(|g| g.y_at(x))
+            .fold(clear, |a, y| if under { a.max(y) } else { a.min(y) })
+            .clamp(self.box_top, self.box_bottom)
+    }
+
+    /// The top and floor at `x` of the column around `mid`: the gap's edges, or the slope of
+    /// a cut, which borders the lane and keeps its own y. Crossed where nothing is left.
+    pub(super) fn fill_at(&self, mid: f32, x: f32) -> Option<(f32, f32)> {
+        let (top, floor) = self.range_at(mid)?;
+        let k = (mid - self.x0).floor();
+        let cut = self.cut.get(k as usize).copied().flatten();
+        let edge = |y: f32, side: f32| {
+            if cut != Some(y) {
+                return self.gap(side, x);
+            }
+            let (left, right) = self.cut_slope_at(mid, y);
+            left + (right - left) * (x - self.x0 - k)
+        };
+        Some((edge(top, 1.0), edge(floor, -1.0)))
+    }
+
+    /// What the whole column at `x` has clear of the gap: where the waveform is drawn.
     pub(super) fn inner_at(&self, x: f32) -> Option<(f32, f32)> {
         let (own_top, own_floor) = self.range_at(x)?;
-        let near = [x - 1.0, x + 1.0].map(|x| self.range_at(x));
-        let top = near.iter().flatten().fold(own_top, |t, r| t.max(r.0));
-        let floor = near.iter().flatten().fold(own_floor, |f, r| f.min(r.1));
-        // A cut edge borders the lane, not another clip: it keeps its own y.
-        let cut = self
-            .cut
-            .get((x - self.x0).floor() as usize)
-            .copied()
-            .flatten();
-        let top = if cut == Some(own_top) {
-            own_top
-        } else if top <= self.box_top {
-            top
-        } else {
-            top + 1.5
+        let k = (x - self.x0).floor();
+        let cut = self.cut.get(k as usize).copied().flatten();
+        let left = self.x0 + k;
+        let xs = [left, left + 0.5, left + 1.0];
+        let top = match cut == Some(own_top) {
+            true => own_top,
+            false => xs.map(|x| self.gap(1.0, x)).into_iter().fold(0.0, f32::max),
         };
-        let floor = if cut == Some(own_floor) {
-            own_floor
-        } else if floor >= self.box_bottom {
-            floor
-        } else {
-            floor - 1.5
+        let floor = match cut == Some(own_floor) {
+            true => own_floor,
+            false => (xs.map(|x| self.gap(-1.0, x)).into_iter()).fold(self.box_bottom, f32::min),
         };
-        // Under 2 px tall nothing is drawn: fill and waveform follow this one rule.
+        // Under 2 px tall no waveform is drawn.
         (floor - top >= 2.0).then_some((top, floor))
     }
 }

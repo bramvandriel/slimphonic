@@ -1203,17 +1203,31 @@ fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
             let start = view_of(&app).beat_to_x(lane, second);
             let rect = super::super::clip_box(lane, start, start + 1.0);
             let shapes = crate::ui::tracks::tempo_row_tests::full_frame(&mut app, &ctx).shapes;
+            // A selected clip's box is stroked whole, or where it meets another in border lines.
+            let white = crate::theme::palette().selection_stroke;
+            let boxed = (shapes.iter())
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == white));
+            assert_eq!(boxed, selected.is_some() && second == 4.0, "{case}");
             // The fade-in's lines and what each is cut to, this clip's (the lower on screen) first.
             let mut lines: Vec<_> = (shapes.iter())
                 .filter_map(|s| match &s.shape {
                     egui::Shape::Path(p) => Some((p, s.clip_rect)),
                     _ => None,
                 })
-                .filter(|(p, _)| (p.points[0].x - start).abs() < 2.0)
-                .filter(|(p, _)| (p.points[0].y - rect.bottom()).abs() < 2.0)
-                .filter(|(p, _)| (p.points[p.points.len() - 1].y - rect.top()).abs() < 2.0)
+                // A gap's line starts and ends on the border or past it, where it is cut.
+                .filter(|(p, _)| (p.points[0].x - start).abs() < 2.5)
+                .filter(|(p, _)| p.points[0].y > rect.bottom() - 2.0)
+                .filter(|(p, _)| p.points[p.points.len() - 1].y < rect.top() + 2.0)
                 .collect();
-            lines.sort_by(|a, b| b.0.points[12].y.total_cmp(&a.0.points[12].y));
+            // The point a quarter up the fade, or three quarters where its foot is flat.
+            let x = start + fade * if flat.is_some() { 187.5 } else { 62.5 };
+            let at = |p: &egui::epaint::PathShape| {
+                let off = |q: &&egui::Pos2| (q.x - x).abs();
+                *(p.points.iter())
+                    .min_by(|a, b| off(a).total_cmp(&off(b)))
+                    .unwrap()
+            };
+            lines.sort_by(|a, b| at(b.0).y.total_cmp(&at(a.0).y));
             assert_eq!(lines.len(), if second == 4.0 { 1 } else { 2 }, "{case}");
             let tones = [colour, crate::theme::palette().selection_stroke]
                 .map(egui::epaint::ColorMode::Solid);
@@ -1223,12 +1237,12 @@ fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
             }
             if let [(own, cut), (under, under_cut)] = lines[..] {
                 assert!([cut, under_cut].map(|c| c.y_range()) == [rect.y_range(); 2]);
-                assert!(flat.is_none() || (rect.bottom() - under.points[12].y - 1.5).abs() < 0.1);
+                // A bent curve's flat foot closes the gap; its steep part is measured instead.
+                assert!(flat.is_none() || rect.bottom() - under.points[12].y < 0.1);
                 // 3 px apart across the curve at any slope: 2 px of clear lane.
                 let lower = [((), under.points.clone())];
-                let near = |grab| {
-                    crate::ui::widgets::nearest_envelope(&lower, own.points[12], grab).is_some()
-                };
+                let near =
+                    |grab| crate::ui::widgets::nearest_envelope(&lower, at(own), grab).is_some();
                 assert!(near(3.1) && !near(2.9), "{case}");
             } else {
                 assert_eq!(lines[0].0.points[0], rect.left_bottom(), "{case}");

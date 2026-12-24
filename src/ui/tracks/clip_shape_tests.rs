@@ -2,7 +2,7 @@
 //! 16 beats (50 px a beat), 60 px high.
 
 use super::automation_lane::clip_box;
-use super::clip_shape::{region, Region};
+use super::clip_shape::{fades, region, Gap, Region};
 use super::TimelineView;
 use crate::clip_mix::{resolve_clips, ClipFade, ClipInput, MixSettings};
 
@@ -275,36 +275,102 @@ fn a_fade_with_nothing_below_splits_the_clip_at_its_curve() {
     }
 }
 
-/// Two clips meeting along a fade leave a void of at least 3 px between their fills, across
-/// the curve too (a column's neighbours count) and up to the box's top and bottom: a curve
-/// near an edge is never taken for the edge.
+/// The two fills end on the gap lines `draw_fade_curves` strokes, slivers at both borders
+/// included, and close without a step where the curve runs flat along one.
 #[test]
-fn two_clips_meeting_on_a_curve_leave_a_three_pixel_void_even_on_a_steep_one() {
-    for (name, fade) in [("a long crossfade", None), ("a 4 px fade", Some(0.04))] {
-        let (regions, bounds) = regions(&[(0.0, 8.0, 99.0, None), (4.0, 8.0, 99.0, fade)]);
-        let (lower, upper) = (regions[0].as_ref().unwrap(), regions[1].as_ref().unwrap());
-        // What the lane draws: a column of 2 px or more.
-        let drawn = |r: &Region, x: f32| r.inner_at(x).filter(|r| r.1 - r.0 >= 2.0);
-        let mut voids = 0;
-        for k in 200..400 {
-            let x = k as f32 + 0.5;
-            if let (Some(seen), Some(inner)) = (upper.range_at(x), drawn(upper, x)) {
-                let apart = seen.0 == bounds.top() || inner.0 >= seen.0 + 1.5 - 0.01;
-                assert!(
-                    apart,
-                    "{name}: x {x}: snapped to the edge {seen:?} {inner:?}"
-                );
-            }
-            let Some((_, floor)) = drawn(lower, x).filter(|r| r.1 < bounds.bottom()) else {
-                continue;
+fn the_fills_end_on_the_gap_lines_and_close_gradually_along_a_border() {
+    let view = TimelineView::new(4.0, 0.0, 4.0);
+    let lane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 60.0));
+    let y = clip_box(lane, 0.0, 400.0).y_range();
+    for (name, beats, tension) in [
+        ("shallow", 1.5, 0.0),
+        ("steep", 0.1, 0.0),
+        ("strongly bent", 1.5, -1.0),
+    ] {
+        for (side_of_clip, rising) in [(0, true), (1, false)] {
+            let mut resolved = resolve(&[(0.0, 12.0, 99.0, None), (4.0, 4.0, 99.0, None)]);
+            let r = &mut resolved[1];
+            (r.fade_in_beats, r.fade_out_beats) = (beats, beats);
+            (r.fade_in_tension, r.fade_out_tension) = (tension, tension);
+            let fade = fades(r)[side_of_clip];
+            let x0 = view.beat_to_x(lane, fade.0 as f32);
+            let x1 = view.beat_to_x(lane, (fade.0 + fade.1) as f32);
+            // The curve itself, between the fade's ends.
+            let level = |x: f32| {
+                let t = (x - x0) / (x1 - x0);
+                let t = if rising { t } else { 1.0 - t };
+                (x0..=x1)
+                    .contains(&x)
+                    .then(|| y.max - curve::clip_fade_shape(t, tension) * y.span())
             };
-            voids += 1;
-            for dx in [-1.0, 0.0, 1.0] {
-                if let Some((top, _)) = drawn(upper, x + dx) {
-                    assert!(top >= floor + 3.0 - 0.01, "{name}: x {x}: {floor} vs {top}");
+            let (lower, upper) = (clip_box(lane, 0.0, 600.0), clip_box(lane, 200.0, 400.0));
+            for (i, bounds, side) in [(1, upper, 1.0), (0, lower, -1.0)] {
+                let what = format!("{name}, rising {rising}, side {side}");
+                let clip = region(&resolved, i, view, lane, bounds).expect(&what);
+                let edge = |x: f32| {
+                    let (top, floor) = clip.fill_at(x.floor() + 0.5, x)?;
+                    Some(if side > 0.0 { top } else { floor })
+                };
+                #[rustfmt::skip]
+                let gap = Gap { view, lane, y, fade, side };
+                for w in gap.line(x0, x1).windows(2) {
+                    let p = w[0] + (w[1] - w[0]) * 0.5;
+                    if p.y > y.min + 0.25 && p.y < y.max - 0.25 {
+                        let at = edge(p.x);
+                        assert!(
+                            at.is_some_and(|f| (f - p.y).abs() < 0.75),
+                            "{what}: {p:?} {at:?}"
+                        );
+                    }
+                }
+                for x in (200..399).map(|k| k as f32 + 0.5) {
+                    let (Some(a), Some(b)) = (level(x), level(x + 1.0)) else {
+                        continue;
+                    };
+                    if let (true, Some(here), Some(next)) =
+                        ((a - b).abs() < 0.3, edge(x), edge(x + 1.0))
+                    {
+                        assert!((here - next).abs() <= 1.0, "{what}: x {x}: {here} {next}");
+                        // Near the border the gap is no wider than the curve is far from it.
+                        let near = (a - y.min).min(y.max - a).max(1.5 * (a - b).abs());
+                        assert!((here - a).abs() <= near + 0.35, "{what}: x {x}: {a} {here}");
+                    }
                 }
             }
         }
-        assert!(voids > 0, "{name}: no void found");
     }
+}
+
+/// A selected clip's lines stay off the fill of the clip it meets, go round each piece of it,
+/// and a lone fade counts as the whole box.
+#[test]
+fn a_clip_that_meets_another_is_outlined_where_it_is_seen() {
+    let (met, bounds) = regions(&[(0.0, 12.0, 99.0, None), (4.0, 4.0, 99.0, Some(1.0))]);
+    let [lower, upper] = [0, 1].map(|i| met[i].as_ref().expect("a region"));
+    let inner = egui::Rect::from_x_y_ranges(200.0..=400.0, bounds.y_range());
+    for (own, other, rect, pieces) in [(lower, upper, bounds, 2), (upper, lower, inner, 1)] {
+        let ctx = crate::fonts::context();
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
+            let stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+            super::lane_draw::outline_seen(&painter, own, rect, stroke);
+        });
+        let mut seen: Vec<egui::Pos2> = (output.shapes.iter())
+            .filter_map(|s| match s.shape {
+                egui::Shape::LineSegment { points: [a, b], .. } => Some((a, b)),
+                _ => None,
+            })
+            .flat_map(|(a, b)| (0..=2000).map(move |k| a + (b - a) * (k as f32 / 2000.0)))
+            .collect();
+        for p in &seen {
+            let over = (other.fill_at(p.x.floor() + 0.5, p.x))
+                .is_some_and(|(top, floor)| top + 1.0 < p.y && p.y < floor - 1.0);
+            assert!(!over, "{pieces}: {p:?} over the other clip");
+        }
+        seen.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let breaks = seen.windows(2).filter(|w| w[1].x - w[0].x > 2.0).count();
+        assert_eq!(breaks + 1, pieces);
+    }
+    let (lone, _) = regions(&[(0.0, 8.0, 99.0, Some(1.0))]);
+    assert!(lone[0].as_ref().expect("a fade cuts in").is_whole());
 }
