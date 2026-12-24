@@ -149,7 +149,7 @@ cat >"$root/DEBIAN/control" <<EOF
 Package: slimphonic
 Version: $version
 Architecture: amd64
-Maintainer: Slimphonic <packages@slimphonic.eu>
+Maintainer: Bram van Driel <info@slimphonic.eu>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: $linked, $opened
 Recommends: libsndfile1, pipewire-jack, rtkit, curl, unzip, xdg-utils
@@ -157,11 +157,13 @@ Suggests: libwebkit2gtk-4.1-0, binutils, 7zip | p7zip-full, pkexec
 Section: sound
 Priority: optional
 Homepage: https://slimphonic.eu
-Description: A free, open-source digital audio workstation written in Rust
- Slimphonic is a free, open-source digital audio workstation written in Rust.
- It fits on one screen, stays light on the CPU and plays every note exactly in
- time. Use the bundled instruments and effects, or your own CLAP, VST3 and
- LADSPA plugins.
+Description: A free, open-source digital audio workstation
+ Slimphonic is a free and open-source Digital Audio Workstation (DAW) for
+ recording, arranging and mixing music.
+ .
+ It is light on the CPU, has a fast one-screen workflow and plays every note
+ exactly in time. It comes with a bundle of instruments, effects and mastering
+ tools, and works with your own CLAP, VST3 and LADSPA plugins.
 EOF
 
 dpkg-deb --root-owner-group --build "$root" "$tmp/$name" >/dev/null

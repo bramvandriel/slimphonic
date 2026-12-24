@@ -4,10 +4,13 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Slimphonic DAW</name>
-  <summary>A free, open-source digital audio workstation written in Rust</summary>
+  <summary>A free, open-source digital audio workstation</summary>
+  <developer id="eu.slimphonic">
+    <name>Bram van Driel</name>
+  </developer>
   <description>
-    <p>Slimphonic is a free, open-source digital audio workstation written in Rust. It fits on one screen, stays light on the CPU and plays every note exactly in time.</p>
-    <p>Use the bundled instruments and effects, or your own CLAP, VST3 and LADSPA plugins.</p>
+    <p>Slimphonic is a free and open-source Digital Audio Workstation (DAW) for recording, arranging and mixing music.</p>
+    <p>It is light on the CPU, has a fast one-screen workflow and plays every note exactly in time. It comes with a bundle of instruments, effects and mastering tools, and works with your own CLAP, VST3 and LADSPA plugins.</p>
   </description>
   <url type="homepage">https://slimphonic.eu</url>
   <launchable type="desktop-id">eu.slimphonic.Slimphonic.desktop</launchable>

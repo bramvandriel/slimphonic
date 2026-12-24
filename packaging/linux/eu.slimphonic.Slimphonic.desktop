@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Slimphonic DAW
-Comment=A free, open-source digital audio workstation written in Rust.
+Comment=A free, open-source digital audio workstation.
 Exec=slimphonic
 Terminal=false
 Categories=AudioVideo;Audio;Midi;Sequencer;

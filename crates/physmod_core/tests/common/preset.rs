@@ -207,12 +207,13 @@ pub fn hf_share_db(x: &[f32], from: usize, hz: f64) -> f64 {
     10.0 * (hi.max(1e-30) / all).log10()
 }
 
-/// Writes a float stereo WAV under the main checkout's
-/// `target/live/bughunt/` (Bram listens there), if that exists or can be
+/// Writes a float stereo WAV under the checkout's
+/// `target/live/bughunt/`, if that exists or can be
 /// made.
 pub fn write_wav(name: &str, l: &[f32], r: &[f32]) {
-    let dir = std::env::var("SLIMPHONIC_BUGHUNT_WAV")
-        .unwrap_or_else(|_| "/home/bramvandriel/Projects/Slimphonic/target/live/bughunt".into());
+    let dir = std::env::var("SLIMPHONIC_BUGHUNT_WAV").unwrap_or_else(|_| {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/live/bughunt").into()
+    });
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }

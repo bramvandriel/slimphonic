@@ -249,7 +249,7 @@ fn env_set() -> Vec<(&'static str, f64)> {
         .unwrap_or_default()
 }
 
-const WAV_ROOT: &str = "/home/bramvandriel/Projects/Slimphonic/target/live/build";
+const WAV_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/live/build");
 
 /// `keys` one after another 0.9 s apart at `vel` into
 /// `<WAV_ROOT>/<step>/<name>.wav`.

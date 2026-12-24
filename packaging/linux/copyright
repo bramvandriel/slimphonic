@@ -8,11 +8,11 @@ Comment: The third-party crates and vendored code are listed with their licence 
  assets/fonts/DejaVu-LICENSE.
 
 Files: *
-Copyright: 2026 bramvandriel
+Copyright: 2026 Bram van Driel
 License: GPL-3.0-or-later
 
 Files: usr/lib/slimphonic/plugins/*
-Copyright: 2026 bramvandriel
+Copyright: 2026 Bram van Driel
 License: Expat or Apache-2.0
 Comment: The bundled plugins. Their licence texts are LICENSE-MIT and LICENSE-APACHE
  beside this file.
