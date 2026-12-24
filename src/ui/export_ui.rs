@@ -677,6 +677,8 @@ pub(crate) struct ExportDialog {
     pub probe: Probe,
     /// The window's rect as last drawn.
     pub window_rect: Option<egui::Rect>,
+    /// The window's height besides the panes (title and footer), as last drawn.
+    around_panes: f32,
     /// A running check's temporary folder, removed when the check ends.
     pub check_scratch: Option<PathBuf>,
 }
@@ -689,6 +691,7 @@ impl ExportDialog {
             notice: None,
             probe: Probe::default(),
             window_rect: None,
+            around_panes: 0.0,
             check_scratch: None,
         }
     }
@@ -1201,21 +1204,38 @@ impl SlimphonicApp {
             notice,
             probe,
             window_rect,
+            around_panes,
             ..
         } = dlg;
         *probe = Probe::default();
+        // The panes scroll in what the screen leaves, so the buttons stay in reach.
+        let room = ctx.content_rect().height() - *around_panes;
+        let mut panes_h = 0.0;
         let shown = crate::ui::widgets::modal_window(ctx, egui::Id::new("export_dialog"), "Export")
             .show(ctx, |ui| {
                 let m = Metrics::new(ui, choices, info);
                 ui.set_width(m.pane_w);
-                widget_state_scope(ui, WidgetState::active_if(editable), |ui| {
-                    choose_folder = draw_panes(ui, &m, choices, info, probe);
+                // The minimum too: else it takes only what last frame's window left it.
+                let scroll = egui::ScrollArea::vertical()
+                    .max_height(room)
+                    .min_scrolled_height(room)
+                    .auto_shrink([false, true]);
+                let panes = scroll.show(ui, |ui| {
+                    widget_state_scope(ui, WidgetState::active_if(editable), |ui| {
+                        choose_folder = draw_panes(ui, &m, choices, info, probe);
+                    });
                 });
+                panes_h = panes.inner_rect.height();
                 ui.add_space(4.0);
                 action = draw_footer(ui, &m, choices, info, stage, notice);
             });
         if let Some(shown) = shown {
             *window_rect = Some(shown.response.rect);
+            let around = shown.response.rect.height() - panes_h;
+            if (around - *around_panes).abs() > 0.5 {
+                *around_panes = around;
+                ctx.request_repaint();
+            }
         }
         if choose_folder {
             action = Some(Action::ChooseFolder);
@@ -2057,15 +2077,21 @@ mod tests {
             let ctx = crate::fonts::context();
             let mut app = short_song_app();
             app.song_loop.range = crate::loop_range::LoopRange::new(0.0, 2.0);
+            // A full stem checklist makes the dialog taller than the screen.
+            for _ in 0..12 {
+                app.add_track(crate::InstrumentKind::Bus);
+            }
             app.open_export_dialog();
             // Everything lit, the longest notes showing.
             {
                 let dlg = app.export_dialog.as_mut().unwrap();
+                dlg.choices.what = What::MasterAndStems;
                 dlg.choices.lit = [true; 4];
                 dlg.choices.sample_rate = Some(44_100);
                 dlg.choices.normalise = NormaliseChoice::Loudness;
             }
-            let screen = egui::vec2(1024.0, 700.0);
+            // The smallest window the app is laid out for: the panes scroll, the buttons stay.
+            let screen = egui::vec2(1024.0, 600.0);
             for _ in 0..4 {
                 run_frame(&ctx, &mut app, screen, vec![]);
             }
