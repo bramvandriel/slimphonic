@@ -1177,7 +1177,7 @@ impl SlimphonicApp {
         self.web_tab.manager = None;
         self.web_tab.inspector = None;
         self.sample_library_manager = None;
-        self.folder_picker = None;
+        self.cancel_folder_picker(ctx);
         for track in &mut self.tracks {
             track.close_editor();
         }

@@ -192,7 +192,11 @@ fn a_ui_scale_pick_closes_every_window_destroys_every_gui_and_forgets_the_places
     gui_calls(&instrument);
     gui_calls(&effect);
 
-    app.set_ui_scale(&egui::Context::default(), 150);
+    let ctx = egui::Context::default();
+    app.set_ui_scale(&ctx, 150);
+    // egui applies a zoom at the next pass.
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
+    assert_eq!(ctx.zoom_factor(), 1.5);
 
     assert!(app.open_editor_windows().is_empty());
     assert!(app.web_tab.manager.is_none());

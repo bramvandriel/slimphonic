@@ -74,29 +74,27 @@ const UNJUDGED: &str = "ui_scale_unjudged";
 
 /// Applies the saved step at start.
 pub(crate) fn install(ctx: &egui::Context, saved: u16) {
-    ctx.set_zoom_factor(factor(saved));
+    // Not `set_zoom_factor`: before the first pass it lays that frame out 10,000 points wide.
+    ctx.options_mut(|o| o.zoom_factor = factor(saved));
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(UNJUDGED), saved));
 }
 
 /// Call each main-window frame: once the monitor is known, falls back to the largest step it
-/// holds, and sends the first size again if that changes it (the screen caps it).
+/// holds, and then sends the first size again (the screen caps it).
 pub(crate) fn judge_saved(ctx: &egui::Context) {
     let id = egui::Id::new(UNJUDGED);
     let Some(saved) = ctx.data(|d| d.get_temp::<u16>(id)) else {
         return;
     };
-    // The first pass's monitor is still in the points from before the saved zoom.
-    let monitor = ctx.input(|i| i.viewport().monitor_size);
-    let Some(monitor) = monitor.filter(|_| ctx.cumulative_pass_nr() > 0) else {
+    let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) else {
         return;
     };
     ctx.data_mut(|d| d.remove::<u16>(id));
     let zoom = ctx.zoom_factor();
     let fits = |&s: &u16| s <= saved && offered(s, Some(monitor), zoom);
     let step = STEPS.into_iter().rev().find(fits).unwrap_or(100);
-    let asked = MAIN_SIZE * (factor(step) / zoom);
-    let size = asked.min(monitor);
-    if step != saved || size != asked {
+    if step != saved {
+        let size = (MAIN_SIZE * (factor(step) / zoom)).min(monitor);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         ctx.set_zoom_factor(factor(step));
     }

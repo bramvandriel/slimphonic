@@ -212,6 +212,7 @@ impl WindowPlacements {
     /// Forgets where the user put any window: each opens at its own place again.
     pub(crate) fn forget(&mut self) {
         self.remembered.clear();
+        self.open.clear();
     }
 
     #[cfg(test)]

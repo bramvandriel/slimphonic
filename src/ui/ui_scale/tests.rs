@@ -59,14 +59,29 @@ fn a_pick_grows_only_a_main_window_it_leaves_under_1024_by_600() {
 }
 
 #[test]
-fn a_saved_step_the_screen_does_not_hold_falls_back_and_the_first_size_is_capped() {
-    let ctx = egui::Context::default();
-    install(&ctx, 200);
-    let mut sent = Vec::new();
-    for _ in 0..3 {
-        sent.extend(frame(&ctx, pos2(0.0, 0.0), MAIN_SIZE * 2.0, judge_saved));
+fn a_saved_step_falls_back_and_resizes_only_where_the_screen_does_not_hold_it() {
+    // (saved, the step it ends on, what is sent: the whole screen, in the points of 200 %).
+    for (saved, step, expected) in [
+        (150, 150, vec![]),
+        (200, 175, vec![Cmd::InnerSize(vec2(960.0, 540.0))]),
+    ] {
+        let ctx = egui::Context::default();
+        install(&ctx, saved);
+        // In force before the first pass.
+        assert_eq!(ctx.zoom_factor(), factor(saved));
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            let size = MAIN_SIZE * factor(saved);
+            sent.extend(frame(&ctx, pos2(0.0, 0.0), size, judge_saved));
+        }
+        assert_eq!((ctx.zoom_factor(), sent), (factor(step), expected));
     }
-    assert_eq!(ctx.zoom_factor(), 1.75);
-    // The whole screen, in the points of 200 % still in force when it is read.
-    assert_eq!(sent, [Cmd::InnerSize(vec2(960.0, 540.0))]);
+}
+
+#[test]
+fn the_saved_step_is_read_back() {
+    crate::settings::with_temp_config_home(|| {
+        let saved = crate::settings::save_ui_scale(150);
+        assert_eq!(saved.map(|()| crate::settings::load_ui_scale()), Ok(150));
+    });
 }

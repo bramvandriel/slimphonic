@@ -2084,11 +2084,16 @@ impl SlimphonicApp {
                     }
                 }
             }
-            Some(PickerAction::Cancel) => {
-                self.folder_picker = None;
-                self.save.after_save_as = None;
-            }
+            Some(PickerAction::Cancel) => self.cancel_folder_picker(ctx),
             None => {}
+        }
+    }
+
+    /// The picker's Cancel, also how the app closes it.
+    pub(crate) fn cancel_folder_picker(&mut self, ctx: &egui::Context) {
+        if self.folder_picker.take().is_some() {
+            forget_new_folder_dialog(ctx, &PICKER_BROWSER_ID);
+            self.save.after_save_as = None;
         }
     }
 }
