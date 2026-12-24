@@ -1655,8 +1655,8 @@ impl SlimphonicApp {
     /// Crosses `snapshot`'s disk move, if it has one, and gives `current` the way back. On a
     /// failure (the name taken, the file moved or deleted outside the app) the status bar says
     /// so and `Err(true)` is returned with nothing touched, the history to be cleared; a file
-    /// emptied from the wastebasket drops only its own step (`Err(false)`). A move into the
-    /// wastebasket goes through `trash::put` again: its name may differ the second time.
+    /// emptied from the wastebasket, or one the song uses by now, gives `Err(false)`. A move into
+    /// the wastebasket goes through `trash::put` again: its name may differ the second time.
     fn move_on_disk(
         &mut self,
         snapshot: &AppSnapshot,
