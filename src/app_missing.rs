@@ -115,10 +115,11 @@ impl SlimphonicApp {
         // mode keep it out of the app and take a file that exists at its word.
         let holds = || {
             let path = saved.path();
-            if self.is_quarantined(path) {
+            if self.refuse_quarantined(path).is_err() {
                 return false;
             }
-            if self.save.safe_mode || self.hosting_of(&saved).0 == Hosting::Sandboxed {
+            let sandboxed = (self.hosting_of(&saved)).is_ok_and(|(h, _)| h == Hosting::Sandboxed);
+            if self.save.safe_mode || sandboxed {
                 return path.exists();
             }
             (saved.format().spec().plugins_in_file)(path)
@@ -501,9 +502,7 @@ impl SlimphonicApp {
             .source
             .key()
             .ok_or("This plugin has no id to look for in another file.")?;
-        if self.is_quarantined(file) {
-            return Err(crate::texts::text("plugin_manager.quarantined").to_string());
-        }
+        self.refuse_quarantined(file)?;
         let in_file = (missing.source.format().spec().plugins_in_file)(file)
             .map_err(|e| format!("{} could not be read: {e}", file.display()))?;
         let found = in_file

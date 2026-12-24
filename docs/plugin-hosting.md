@@ -139,7 +139,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   `FailedLibrary`: the loader's error, no entry symbol, a refused init, a
   `.vst3` bundle without a Linux binary, or a quarantined library (web install: Try again; the user's own: Rescan),
   `ScanSafety::load`'s `QUARANTINED_REASON`). No load takes a quarantined library into the app
-  either (`hosting_of` gives `Hosting::Quarantined`, the slot a placeholder); sandboxed it loads.
+  either (`hosting_of` refuses, the slot keeps a placeholder); sandboxed it loads.
   A new format adds a
   `PluginFormat` variant, its `FormatSpec`, a `ScannedPlugin` impl, its
   `plugin_source.rs` arms (above) and, for the catalogue, a manifest

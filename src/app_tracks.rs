@@ -849,7 +849,7 @@ impl SlimphonicApp {
         let buffer = sample.and_then(|(path, warnings)| {
             audio::load_audio_file_resampled_reporting(path, sample_rate, warnings).ok()
         });
-        let (hosting, stream_block) = self.hosting_of(source);
+        let (hosting, stream_block) = self.hosting_of(source)?;
         let loaded = crate::plugin_sandbox::instantiate_instrument(
             source,
             display_name,
@@ -1449,28 +1449,31 @@ impl SlimphonicApp {
         })
     }
 
-    /// The library at `path` crashed during a scan and was not let back in.
-    pub(crate) fn is_quarantined(&self, path: &Path) -> bool {
-        crate::plugin_library::is_skipped(path, &self.web_catalog.quarantined)
+    /// The refusal of a library that crashed during a scan and was not let back in.
+    pub(crate) fn refuse_quarantined(&self, path: &Path) -> Result<(), String> {
+        if crate::plugin_library::is_skipped(path, &self.web_catalog.quarantined) {
+            return Err(crate::texts::text("plugin_manager.quarantined_slot").to_string());
+        }
+        Ok(())
     }
 
-    /// Where `source` runs (`plugin_sandbox::hosting_for`, by the user's pref; nowhere if its
-    /// library is quarantined and would load into the app), and the stream's block size, which
-    /// a sandboxed plugin's pipeline delay starts at. Every load asks this.
+    /// Where `source` runs (`plugin_sandbox::hosting_for`, by the user's pref), and the
+    /// stream's block size, which a sandboxed plugin's pipeline delay starts at. Every load
+    /// asks this; a quarantined library is refused unless it runs out of process.
     pub(crate) fn hosting_of(
         &self,
         source: &PluginSource,
-    ) -> (crate::plugin_sandbox::Hosting, Option<u32>) {
+    ) -> Result<(crate::plugin_sandbox::Hosting, Option<u32>), String> {
         use crate::plugin_sandbox::{hosting_for, Hosting, Policy};
-        let mut hosting = hosting_for(source, &self.web_catalog.prefs, Policy::Normal);
-        if hosting == Hosting::InProcess && self.is_quarantined(source.path()) {
-            hosting = Hosting::Quarantined;
+        let hosting = hosting_for(source, &self.web_catalog.prefs, Policy::Normal);
+        if hosting == Hosting::InProcess {
+            self.refuse_quarantined(source.path())?;
         }
         let stream_block = self
             .audio
             .as_ref()
             .and_then(|a| a.buffer_size_frames.or(a.observed_buffer_frames()));
-        (hosting, stream_block)
+        Ok((hosting, stream_block))
     }
 
     /// A new slot for `source`, in no chain yet, loaded as `role` (that of
@@ -1484,7 +1487,7 @@ impl SlimphonicApp {
         role: effects::EffectRole,
     ) -> Result<(Arc<effects::EffectSlot>, bool), String> {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let (hosting, stream_block) = self.hosting_of(source);
+        let (hosting, stream_block) = self.hosting_of(source)?;
         let loaded = crate::plugin_sandbox::instantiate_effect(
             source,
             display_name,

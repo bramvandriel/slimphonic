@@ -489,7 +489,7 @@ fn a_quarantined_library_is_loaded_only_in_the_sandbox_and_comes_back_when_let_i
                 assert!(missing(&app).iter().all(Option::is_none), "sandboxed");
                 continue;
             }
-            let why = crate::texts::text("plugin_manager.quarantined");
+            let why = crate::texts::text("plugin_manager.quarantined_slot");
             for slot in missing(&app) {
                 let said = slot.expect("not loaded").reason.describe();
                 assert!(said.ends_with(why), "{said}");
