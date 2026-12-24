@@ -23,6 +23,7 @@ fn drop_files(app: &mut SlimphonicApp, files: &[&PathBuf]) {
         ..Default::default()
     };
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        app.draw_welcome(ui.ctx());
         app.draw_central_panel(ui);
     });
     // The open a drop asks for runs at the start of the next frame (the busy cursor shows first).
@@ -319,13 +320,21 @@ fn a_project_is_not_opened_while_recording_or_a_dialog_is_open() {
             Some(format!("Not opening {name}: a recording is running.").as_str())
         );
         app.takes.midi_takes.clear();
-        app.dialogs.quit_dialog_open = true;
-        drop_files(&mut app, &[&project]);
-        assert!(app.tracks.is_empty());
-        assert_eq!(
-            app.status.text(),
-            Some(format!("Not opening {name}: a dialog is open.").as_str())
-        );
+        // A modal dialog, the welcome screen among them; the folder picker is a window.
+        let dialogs: [fn(&mut SlimphonicApp); 2] = [SlimphonicApp::open_welcome, |app| {
+            app.dialogs.welcome = None;
+            app.file_open();
+        }];
+        for open in dialogs {
+            app.status.clear();
+            open(&mut app);
+            drop_files(&mut app, &[&project]);
+            assert!(app.tracks.is_empty());
+            assert_eq!(
+                app.status.text(),
+                Some(format!("Not opening {name}: a dialog is open.").as_str())
+            );
+        }
     });
 }
 
@@ -458,7 +467,11 @@ fn files_land_where_their_target_says() {
             other => other,
         };
         let undo_depth = app.undo.undo_stack.len();
-        app.land_files(files.into_iter().cloned().collect(), target);
+        app.land_files(
+            &egui::Context::default(),
+            files.into_iter().cloned().collect(),
+            target,
+        );
         assert_eq!(landed(&app), expected, "{target:?}");
         let steps = usize::from(!expected.is_empty());
         assert_eq!(app.undo.undo_stack.len(), undo_depth + steps);
@@ -480,7 +493,11 @@ fn files_dropped_on_the_browser_join_the_project_lists_in_one_undo_step() {
         let mut app = app();
         app.add_track(InstrumentKind::Sample);
         let undo_depth = app.undo.undo_stack.len();
-        app.land_files(files.into_iter().cloned().collect(), T::Browser);
+        app.land_files(
+            &egui::Context::default(),
+            files.into_iter().cloned().collect(),
+            T::Browser,
+        );
         assert_eq!(app.sample_library.len(), sounds);
         assert_eq!(app.midi_library.len(), clips);
         assert!(landed(&app).is_empty(), "nothing is placed on a track");
@@ -501,7 +518,7 @@ fn a_browser_drop_says_what_it_did_not_add_and_never_hides_an_error() {
     let broken = std::env::temp_dir().join("slimphonic_os_drop_broken.wav");
     std::fs::write(&broken, b"not a wav").unwrap();
     let mut app = app();
-    app.land_files(vec![wav.clone()], Browser);
+    app.land_files(&egui::Context::default(), vec![wav.clone()], Browser);
     // (files, the Status line they leave)
     let rows: [(Vec<&PathBuf>, &str); 3] = [
         (
@@ -513,7 +530,11 @@ fn a_browser_drop_says_what_it_did_not_add_and_never_hides_an_error() {
     ];
     for (files, line) in rows {
         app.status.clear();
-        app.land_files(files.into_iter().cloned().collect(), Browser);
+        app.land_files(
+            &egui::Context::default(),
+            files.into_iter().cloned().collect(),
+            Browser,
+        );
         let said = app.status.text().unwrap_or_default();
         assert!(said.starts_with(line), "{said}");
     }
@@ -566,7 +587,7 @@ fn a_dropped_zip_fills_the_lists_wherever_it_lands_and_places_nothing() {
         let (mut app, zip) = app_with_zip(&dir, &members);
         app.add_track(InstrumentKind::Sample);
         let undo_depth = app.undo.undo_stack.len();
-        app.land_files(vec![zip], target);
+        app.land_files(&egui::Context::default(), vec![zip], target);
         assert!(landed(&app).is_empty(), "nothing is placed on a track");
         assert_eq!((app.sample_library.len(), app.midi_library.len()), (1, 1));
         assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
@@ -595,7 +616,7 @@ fn a_dropped_zip_fills_the_lists_wherever_it_lands_and_places_nothing() {
         beat: 4.0,
         over: None,
     };
-    app.land_files(vec![zip, wav.clone()], lane);
+    app.land_files(&egui::Context::default(), vec![zip, wav.clone()], lane);
     assert_eq!(
         landed(&app).len(),
         1,
@@ -617,7 +638,7 @@ fn a_zip_with_an_unsafe_member_is_refused_and_adds_nothing() {
     use crate::ui::tracks::os_drop::DropTarget::Browser;
     let dir = test_tmp::TestDir::new("os_drop_zip_unsafe");
     let (mut app, zip) = app_with_zip(&dir, &[("ok.wav", b"x"), ("../escape.wav", b"x")]);
-    app.land_files(vec![zip], Browser);
+    app.land_files(&egui::Context::default(), vec![zip], Browser);
     assert!(app
         .status
         .text()

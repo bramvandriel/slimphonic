@@ -160,6 +160,7 @@ pub(crate) const BROWSER_TAB_LABELS: [&str; 4] = ["Samples", "Instruments", "Eff
 /// The Browser's narrowest width: the tab strip squeezed to one space of padding each side
 /// (234 pt measured by `widgets/tabs.rs`, plus 4 pt of margin).
 pub(crate) const BROWSER_MIN_WIDTH: f32 = 238.0;
+pub(crate) const BROWSER_DEFAULT_WIDTH: f32 = 310.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LeftTab {
@@ -322,7 +323,7 @@ impl SlimphonicApp {
 
         let browser_panel_response = egui::Panel::left("file_browser")
             .resizable(true)
-            .default_size(200.0)
+            .default_size(BROWSER_DEFAULT_WIDTH)
             .size_range(BROWSER_MIN_WIDTH..=400.0)
             .frame(side_panel_frame)
             .show_inside(ui, |ui| {

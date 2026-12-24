@@ -1,6 +1,6 @@
 //! A track's header: name button, row colours, armed pulse, mute/solo, fold triangle, height buttons, separator and instrument picker.
 
-use super::row::{selection_click, start_track_drag, RowCtx};
+use super::row::{fold_on_double_click, selection_click, start_track_drag, RowCtx};
 use super::*;
 use crate::project::pieces::PieceName;
 use crate::track_selection::{ClickMods, RowVisual};
@@ -1115,6 +1115,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             if name_response.clicked() {
                 row.actions.click_track_idx = Some((i, ClickMods::Plain));
             }
+            fold_on_double_click(click, track, row);
         } else {
             // The select-then-open shape of the Instrument's editor, and of
             // a Bus's window.

@@ -198,28 +198,24 @@ fn a_missing_signature_is_the_quiet_unsigned_outcome() {
 }
 
 #[test]
-fn an_older_catalogue_is_refused() {
+fn a_published_catalogue_no_newer_than_the_one_in_use_is_quietly_up_to_date() {
     let dir = TestDir::new("slim-tools");
-    let why = refused(run(
+    let older = run(
         dir.path(),
         served("older.json"),
         served("older.json.minisig"),
-    ));
-    assert!(why.contains("older (2000-01-01)"), "{why}");
+    );
+    assert_eq!(older, Outcome::UpToDate);
     assert!(nothing_cached(dir.path()));
-}
-
-#[test]
-fn the_catalogue_in_use_published_again_is_up_to_date() {
     let key = public_key(&test_key_base64()).unwrap();
-    let result = check(
+    let same = check(
         &bytes("newer.json"),
         &bytes("newer.json.minisig"),
         &key,
         "2099-01-01",
         APP,
     );
-    assert_eq!(result.map(|_| ()), Err(Rejection::UpToDate));
+    assert_eq!(same.map(|_| ()), Err(Rejection::UpToDate));
 }
 
 #[test]

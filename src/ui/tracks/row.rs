@@ -198,6 +198,21 @@ pub(super) struct RowCtx<'a> {
     pub actions: &'a mut TracksPaneActions,
 }
 
+/// A double-click on a Group's or Bus's row (its name, header or placeholder lane) does what
+/// its fold triangle does; a row without one, and the Cut and Listen tools: nothing. `click`
+/// is counted per row (`list_click`).
+pub(super) fn fold_on_double_click(click: ListClick, track: &Track, row: &mut RowCtx<'_>) {
+    use crate::ui::widgets::EditTool;
+    let members = row.fold_members.get(&track.id).copied().unwrap_or(0);
+    if click.is_double()
+        && track.kind.is_bus_like()
+        && matches!(row.tool, EditTool::Edit | EditTool::Paint)
+        && super::header::fold_control_shown(members)
+    {
+        row.actions.toggle_fold = Some(track.id);
+    }
+}
+
 /// The row's selection click target (registered before its content so
 /// real widgets still win hit-testing) and its tint: selected, or pulsing
 /// with the tempo while armed. `bg_rect` is the row's rect from the layout
@@ -221,6 +236,8 @@ pub(super) fn draw_row_background(
     if bg_response.clicked() {
         selection_click(ui, i, row);
     }
+    let click = list_click(ui, egui::Id::new(("track_name", track.id)), &bg_response);
+    fold_on_double_click(click, track, row);
     // Dragging the background moves the track (there is no handle). It
     // also catches a drag that starts on a click-only widget above it,
     // which egui hands to the drag-sensing widget below.
@@ -549,6 +566,8 @@ pub(super) fn draw_track_lane(
         if lane_response.clicked() {
             selection_click(ui, i, row);
         }
+        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &lane_response);
+        fold_on_double_click(click, track, row);
         // A Bus's placeholder lane is header-side: a drag moves the track.
         if lane_response.drag_started_by(egui::PointerButton::Primary) {
             start_track_drag(i, track.id, track.kind, row);

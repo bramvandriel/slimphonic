@@ -161,7 +161,7 @@ pub enum NoteSpelling {
 impl KeyboardLayout {
     pub const MIN_OCTAVE: u8 = 1;
     pub const MAX_OCTAVE: u8 = 5;
-    pub const DEFAULT_OCTAVE: u8 = 4;
+    pub const DEFAULT_OCTAVE: u8 = 2;
 
     /// Keeps the octave inside the range the picker offers.
     /// The key every note name is spelt in: `None` (sharps) under `Plain`. The one place
@@ -415,6 +415,7 @@ mod tests {
             KeyboardLayout {
                 root,
                 scale,
+                low_octave: 4,
                 ..Default::default()
             },
         )
@@ -449,11 +450,15 @@ mod tests {
     }
 
     #[test]
-    fn the_default_octave_is_4_and_keeps_c4_on_the_z_key() {
-        assert_eq!(
-            note_for_physical_key(Key::Z, KeyboardLayout::default()),
-            Some(60)
-        );
+    fn the_default_octave_is_2_so_d_minor_runs_from_d2_to_f5() {
+        let layout = KeyboardLayout {
+            root: 2,
+            scale: KeyboardScale::NaturalMinor,
+            ..Default::default()
+        };
+        // D2 on the Z row's first key, F5 on the Q row's last.
+        assert_eq!(note_for_physical_key(Key::Z, layout), Some(38));
+        assert_eq!(note_for_physical_key(Key::P, layout), Some(77));
     }
 
     #[test]

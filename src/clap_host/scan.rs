@@ -3,7 +3,9 @@
 use super::*;
 use crate::platform::os::Os;
 use crate::plugin_category::EffectGroup;
-use crate::plugin_format::{HostedKind, InFileId, PluginFormat, ScannedPlugin};
+use crate::plugin_format::{
+    each_once, listed_folders, HostedKind, InFileId, PluginFormat, ScannedPlugin,
+};
 use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
@@ -28,15 +30,15 @@ pub fn is_bundled_plugin_path(path: &std::path::Path) -> bool {
         .any(|dir| path.starts_with(dir))
 }
 
-/// Where installed CLAP plugins usually live, in scan order: `$CLAP_PATH`
-/// if set (colon-separated, same convention as LADSPA_PATH; it also
-/// disables the user folder), else the system dirs, the bundled dirs, then
-/// the user folder. Order matters: `scan_dirs` keeps the first copy of an id.
+/// Where installed CLAP plugins usually live, in scan order: the system dirs, the bundled
+/// dirs, `$CLAP_PATH` (CLAP's `entry.h`: in addition to the default folders), then the user
+/// folder; each folder once. Order matters: `scan_dirs` keeps the first copy of an id, and
+/// our own plugins load from the bundled folders.
 pub fn scan_roots() -> Vec<PathBuf> {
     let path_of = |name| std::env::var_os(name).map(PathBuf::from);
     roots_for(
         Os::CURRENT,
-        std::env::var("CLAP_PATH").ok().as_deref(),
+        std::env::var_os("CLAP_PATH").as_deref(),
         &UserDirs {
             home: path_of("HOME").as_deref(),
             common_program_files: path_of("COMMONPROGRAMFILES").as_deref(),
@@ -80,15 +82,13 @@ fn system_roots(os: Os, dirs: &UserDirs) -> (Vec<PathBuf>, Vec<PathBuf>) {
 
 /// `scan_roots` with its environment passed in, so the rule is testable
 /// without touching the process environment.
-fn roots_for(os: Os, clap_path: Option<&str>, dirs: &UserDirs) -> Vec<PathBuf> {
-    if let Some(p) = clap_path.filter(|p| !p.is_empty()) {
-        return std::env::split_paths(p).collect();
-    }
+fn roots_for(os: Os, clap_path: Option<&std::ffi::OsStr>, dirs: &UserDirs) -> Vec<PathBuf> {
     let (system, user) = system_roots(os, dirs);
     let mut paths = system;
     paths.extend(bundled_plugin_dirs());
+    paths.extend(listed_folders(clap_path));
     paths.extend(user);
-    paths
+    each_once(paths)
 }
 
 /// Enough about one plugin (one `.clap` file can bundle several) to list
@@ -789,31 +789,21 @@ mod scan_dirs_tests {
     }
 
     #[test]
-    fn clap_path_wins_and_disables_the_home_directory() {
+    fn clap_path_adds_folders_after_the_bundled_ones_and_names_none_twice() {
         let home = Path::new("/home/someone");
         let dirs = UserDirs {
             home: Some(home),
             common_program_files: None,
             local_app_data: None,
         };
-        assert_eq!(
-            roots_for(
-                Os::Linux,
-                Some(
-                    std::env::join_paths(["/a", "/b"])
-                        .unwrap()
-                        .to_str()
-                        .unwrap()
-                ),
-                &dirs
-            ),
-            vec![PathBuf::from("/a"), PathBuf::from("/b")]
-        );
-        for unset in [None, Some("")] {
-            let roots = roots_for(Os::Linux, unset, &dirs);
-            assert_eq!(roots.first(), Some(&PathBuf::from("/usr/lib/clap")));
-            assert_eq!(roots.last(), Some(&home.join(".clap")));
-        }
+        let defaults = roots_for(Os::Linux, None, &dirs);
+        assert_eq!(defaults.first(), Some(&PathBuf::from("/usr/lib/clap")));
+        assert_eq!(defaults.last(), Some(&home.join(".clap")));
+        assert_eq!(roots_for(Os::Linux, Some("".as_ref()), &dirs), defaults);
+        let set = std::env::join_paths(["/a", "/usr/lib/clap", "relative", "/a"]).unwrap();
+        let mut expected = defaults;
+        expected.insert(expected.len() - 1, PathBuf::from("/a"));
+        assert_eq!(roots_for(Os::Linux, Some(&set), &dirs), expected);
         let none = UserDirs {
             home: None,
             common_program_files: None,

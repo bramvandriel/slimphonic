@@ -123,7 +123,7 @@ impl SlimphonicApp {
                     ui.weak("No instrument plugins found.");
                 } else {
                     ui.weak("No effect plugins found.");
-                    ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
+                    ui.weak("Scanned $LADSPA_PATH or /usr/lib/ladspa, /usr/lib/clap and friends, and $CLAP_PATH.");
                 }
             },
             &mut cx,

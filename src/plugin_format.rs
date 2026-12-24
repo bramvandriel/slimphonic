@@ -38,6 +38,25 @@ pub(crate) fn current_formats() -> &'static [&'static FormatSpec] {
     formats(Os::CURRENT)
 }
 
+/// The folders a `$..._PATH` variable lists; a relative entry is skipped (it would depend on
+/// the working directory).
+pub(crate) fn listed_folders(value: Option<&OsStr>) -> Vec<PathBuf> {
+    value
+        .map(|v| {
+            std::env::split_paths(v)
+                .filter(|p| p.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `folders` in their order, each once.
+pub(crate) fn each_once(mut folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    folders.retain(|f| seen.insert(f.clone()));
+    folders
+}
+
 /// The registry for one system. A table over `Os`, so both arms are tested on Linux.
 pub(crate) fn formats(os: Os) -> &'static [&'static FormatSpec] {
     static WITH_LADSPA: [&FormatSpec; 3] = [&LADSPA, &CLAP, &VST3];

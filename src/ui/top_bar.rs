@@ -336,8 +336,6 @@ impl SlimphonicApp {
                     // doesn't control playback".
                     let space_toggled = !ctx.egui_wants_keyboard_input()
                         && !crate::ui::window_placement::modal_dialog_showing(ctx)
-                        && self.export_dialog.is_none()
-                        && !self.freeze.is_running()
                         && ctx.input(|i| i.key_pressed(egui::Key::Space));
                     let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
                     let (icon, hover) = play_button_face(self.playing || counting_in);
@@ -461,6 +459,9 @@ impl SlimphonicApp {
                         );
                     });
                     self.draw_swing_knob(ui);
+                    let mut layout = self.keyboard_layout();
+                    scale_keyboard_picker_button(ui, &mut layout);
+                    self.set_keyboard_layout(layout);
 
                     ui.separator();
 
@@ -500,8 +501,7 @@ impl SlimphonicApp {
                     // (`plans/20260923.ComputerKeyboardAsMidi.md`); the
                     // actual key handling lives in
                     // `SlimphonicApp::update()`, next to the app-level
-                    // undo/redo block -- this is only the toggle and
-                    // the root/scale picker.
+                    // undo/redo block -- this is only the toggle.
                     let keys_size = egui::vec2(
                         crate::ui::widgets::pill_width(ui, icons::KEYBOARD_SLOT),
                         ui.spacing().interact_size.y,
@@ -525,9 +525,6 @@ impl SlimphonicApp {
                             !self.computer_keys.keyboard_as_midi_enabled;
                     }
                     keys.on_hover_text(texts::text("top_menu.computer_keys"));
-                    let mut layout = self.keyboard_layout();
-                    scale_keyboard_picker_button(ui, &mut layout);
-                    self.set_keyboard_layout(layout);
 
                     // Last in the row, so they move nothing when they come and go.
                     people_action = self.draw_people_button(ui);

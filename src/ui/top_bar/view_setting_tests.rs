@@ -69,6 +69,27 @@ impl Rig {
 }
 
 #[test]
+fn the_key_selector_sits_with_the_meter_before_grid() {
+    let mut rig = Rig::new();
+    let top_bar = |app: &mut SlimphonicApp, ui: &mut egui::Ui| app.draw_top_bar(ui);
+    rig.frame(Vec::new(), egui::Modifiers::NONE, top_bar);
+    let out = rig.frame(Vec::new(), egui::Modifiers::NONE, top_bar);
+    let at = |text: &str| find_text(&out.shapes, text).expect("drawn").center().x;
+    // The selector's painted keys: small circles, the root's one white.
+    let root = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Circle(c) if c.fill == egui::Color32::WHITE && c.radius < 4.0 => {
+            Some(c.center.x)
+        }
+        _ => None,
+    });
+    let root = root.expect("the key selector");
+    assert!(
+        at("4/4") < root && root < at("Grid"),
+        "key selector at {root}"
+    );
+}
+
+#[test]
 fn changing_snap_grid_count_in_or_follow_marks_the_song_changed() {
     let top_bar = |app: &mut SlimphonicApp, ui: &mut egui::Ui| app.draw_top_bar(ui);
     let play_menu = |app: &mut SlimphonicApp, ui: &mut egui::Ui| app.draw_play_menu(ui);

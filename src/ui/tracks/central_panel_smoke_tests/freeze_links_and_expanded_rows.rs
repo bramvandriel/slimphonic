@@ -528,6 +528,42 @@ fn the_fold_triangle_folds_and_unfolds_a_group() {
     assert!(texts_in(&mut app, &ctx, area).is_empty());
 }
 
+/// A double-click on a Group's placeholder lane, name or header folds it as its triangle
+/// does.
+#[test]
+fn a_double_click_on_a_groups_row_folds_it() {
+    let (mut app, ctx, _) = empty_instruments(0);
+    for _ in 0..2 {
+        app.add_track(InstrumentKind::Sample);
+    }
+    let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+    app.group_tracks(&ids).unwrap();
+    app.refresh_track_layout();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let (row, lane) = probe.rows[0];
+    let header = egui::pos2(row.left() + 1.0, row.top() + 1.0);
+    for (at, folded) in [
+        (lane.center(), true),
+        (name_pos(&probe, 0), false),
+        (header, true),
+    ] {
+        for _ in 0..2 {
+            click_with(
+                &mut app,
+                &ctx,
+                at,
+                egui::PointerButton::Primary,
+                egui::Modifiers::NONE,
+            );
+        }
+        assert_eq!(app.tracks[0].folded, folded, "at {at}");
+        // Past the double-click time before the next pair.
+        for _ in 0..30 {
+            layout_at(&mut app, &ctx, 1200.0);
+        }
+    }
+}
+
 /// A track with Linked Automation Tracks has the Group's fold triangle,
 /// left of its input knobs: a click folds them to lines (the track's own
 /// row unchanged) and another unfolds them, one undo step each. A track

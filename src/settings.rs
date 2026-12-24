@@ -2254,11 +2254,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_computer_keyboard_settings_load_octave_4_and_plain_names() {
+    fn missing_computer_keyboard_settings_load_the_default_octave_and_plain_names() {
         with_temp_config_home(|| {
             assert_eq!(
                 load_keyboard_layout(),
-                (4, crate::computer_keyboard::NoteSpelling::Plain)
+                (2, crate::computer_keyboard::NoteSpelling::Plain)
             );
         });
     }
@@ -2369,12 +2369,12 @@ mod tests {
     }
 
     #[test]
-    fn a_keyboard_settings_file_without_an_octave_loads_octave_4() {
+    fn a_keyboard_settings_file_without_an_octave_loads_the_default_one() {
         with_temp_config_home(|| {
             write_settings_text(r#"{"keyboard_note_spelling": "by_key"}"#);
             assert_eq!(
                 load_keyboard_layout(),
-                (4, crate::computer_keyboard::NoteSpelling::ByKey)
+                (2, crate::computer_keyboard::NoteSpelling::ByKey)
             );
         });
     }

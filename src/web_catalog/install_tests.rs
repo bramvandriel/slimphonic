@@ -804,17 +804,14 @@ fn clap_is_chosen_when_both_formats_exist_and_vst3_only_for_vst3_only_entries() 
 }
 
 #[test]
-fn an_unusable_clap_path_refuses_with_the_reason() {
+fn a_format_with_no_install_folder_refuses_with_the_reason() {
     let rig = Rig::with_plugin();
     let mut env = rig.env();
-    env.set_target_dir(
-        PluginFormat::Clap,
-        Err("$CLAP_PATH leaves no folder".into()),
-    );
+    env.set_target_dir(PluginFormat::Clap, Err("no home directory found".into()));
     let err = plan_install_in(&env, &rig.catalog(|_| {}), "fake", &[], &HashMap::new());
     assert_eq!(
         err.unwrap_err(),
-        Refusal::NoTargetDir("$CLAP_PATH leaves no folder".into())
+        Refusal::NoTargetDir("no home directory found".into())
     );
 }
 

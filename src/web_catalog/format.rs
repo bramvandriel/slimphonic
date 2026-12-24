@@ -69,16 +69,16 @@ impl PluginFormat {
     }
 }
 
-/// CLAP's install folder: the first scan root under the home directory, because a set
-/// `$CLAP_PATH` makes the scan ignore `~/.clap`; a folder inside this checkout's bundled
+/// CLAP's install folder: the first scan root under the home directory (a `$CLAP_PATH` one
+/// wins over `~/.clap`, which the scan always reads); a folder inside this checkout's bundled
 /// plugins is skipped (the scan lists those before `~/.clap` in a source tree).
 pub(crate) fn clap_target_dir() -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or("no home directory found")?;
-    clap_target_in(
+    Ok(clap_target_in(
         &(PluginFormat::Clap.spec().scan_roots)(),
         &home,
         &crate::plugin_library::bundled_plugins_root(),
-    )
+    ))
 }
 
 /// VST3's install folder: `~/.vst3`, which the scan always reads.
@@ -88,16 +88,12 @@ pub(crate) fn vst3_target_dir() -> Result<PathBuf, String> {
         .join(".vst3"))
 }
 
-fn clap_target_in(roots: &[PathBuf], home: &Path, bundled: &Path) -> Result<PathBuf, String> {
+fn clap_target_in(roots: &[PathBuf], home: &Path, bundled: &Path) -> PathBuf {
     roots
         .iter()
         .find(|r| r.starts_with(home) && !r.starts_with(bundled))
         .cloned()
-        .ok_or_else(|| {
-            "$CLAP_PATH is set and lists no folder under your home directory, where plugins can \
-             be installed without a password; add ~/.clap to it or unset it"
-                .to_string()
-        })
+        .unwrap_or_else(|| home.join(".clap"))
 }
 
 #[cfg(test)]
@@ -112,7 +108,7 @@ mod tests {
     fn clap_installs_into_the_first_root_under_home() {
         let roots = paths(&["/usr/lib/clap", "/home/u/plug", "/home/u/.clap"]);
         let target = clap_target_in(&roots, Path::new("/home/u"), Path::new("/src/plugins"));
-        assert_eq!(target.unwrap(), Path::new("/home/u/plug"));
+        assert_eq!(target, Path::new("/home/u/plug"));
     }
 
     #[test]
@@ -120,14 +116,7 @@ mod tests {
         let roots = paths(&["/usr/lib/clap", "/home/u/src/plugins/a", "/home/u/.clap"]);
         let bundled = Path::new("/home/u/src/plugins");
         let target = clap_target_in(&roots, Path::new("/home/u"), bundled);
-        assert_eq!(target.unwrap(), Path::new("/home/u/.clap"));
-    }
-
-    #[test]
-    fn clap_refuses_when_clap_path_leaves_no_home_folder() {
-        let roots = paths(&["/opt/clap"]);
-        let why = clap_target_in(&roots, Path::new("/home/u"), Path::new("/x")).unwrap_err();
-        assert!(why.contains("$CLAP_PATH"), "{why}");
+        assert_eq!(target, Path::new("/home/u/.clap"));
     }
 
     #[test]

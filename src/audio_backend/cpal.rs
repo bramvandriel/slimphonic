@@ -78,16 +78,10 @@ impl AudioBackend for CpalBackend {
     ) -> Result<Box<dyn AudioStream>, String> {
         let device = default_output_device()?;
         let configs = output_configs(&device)?;
-        // WASAPI lists one config per rate (8 kHz first), PipeWire one wide range.
-        let range = configs
-            .iter()
-            .find(|c| (c.min_sample_rate()..=c.max_sample_rate()).contains(&request.sample_rate))
-            .copied()
-            .unwrap_or(configs[0]);
-        let supported = range.with_sample_rate(request.sample_rate);
+        let supported = output_config(&configs, request.sample_rate);
         let mut config: cpal::StreamConfig = supported.config();
         config.buffer_size = match request.buffer_frames {
-            Some(n) => match range.buffer_size() {
+            Some(n) => match supported.buffer_size() {
                 cpal::SupportedBufferSize::Range { min, max } => {
                     cpal::BufferSize::Fixed(n.clamp(*min, *max))
                 }
@@ -326,6 +320,22 @@ fn output_configs(device: &cpal::Device) -> Result<Vec<cpal::SupportedStreamConf
     })
 }
 
+/// The config to open at `rate`, or when none holds it, at the first one's end of range on that side
+/// (cpal panics on a rate outside the range; plain ALSA can offer a single one). `configs`
+/// is never empty.
+fn output_config(
+    configs: &[cpal::SupportedStreamConfigRange],
+    rate: u32,
+) -> cpal::SupportedStreamConfig {
+    // WASAPI lists one config per rate (8 kHz first), PipeWire one wide range.
+    let range = configs
+        .iter()
+        .find(|c| (c.min_sample_rate()..=c.max_sample_rate()).contains(&rate))
+        .copied()
+        .unwrap_or(configs[0]);
+    range.with_sample_rate(rate.clamp(range.min_sample_rate(), range.max_sample_rate()))
+}
+
 /// Whether the time between two callbacks' output timestamps shows a gap
 /// in the output timeline: longer than the previous callback's frames
 /// last, plus a tolerance of `max(1 ms, a quarter block)` for scheduling
@@ -347,6 +357,18 @@ mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
+
+    #[test]
+    fn a_rate_no_config_holds_opens_at_one_the_first_config_has() {
+        let only = |rate| {
+            let buffer = cpal::SupportedBufferSize::Unknown;
+            cpal::SupportedStreamConfigRange::new(2, rate, rate, buffer, cpal::SampleFormat::F32)
+        };
+        let configs = [only(48_000), only(96_000)];
+        for (asked, opened) in [(44_100, 48_000), (96_000, 96_000), (192_000, 48_000)] {
+            assert_eq!(output_config(&configs, asked).sample_rate(), opened);
+        }
+    }
 
     #[test]
     fn a_timeline_gap_needs_more_than_the_block_plus_its_tolerance() {

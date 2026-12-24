@@ -73,33 +73,23 @@ impl RefreshSource {
 pub(crate) enum Outcome {
     /// Verified, checked and cached: the manifest's text, for the GUI to install.
     Updated(String),
-    /// The published catalogue is the one in use.
+    /// Nothing newer than the catalogue in use is published.
     UpToDate,
     /// No signature is published: a normal state until Bram signs one.
     Unsigned,
     /// The network or the server failed; tried again on a later day.
     Unreachable(String),
-    /// Tampered, signed by another key, malformed, too old or for a newer app.
+    /// Tampered, signed by another key, malformed or for a newer app.
     Refused(String),
 }
 
 /// Why a signed manifest is not taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Rejection {
-    /// Same `generated_at` as the catalogue in use.
+    /// Its `generated_at` is not newer than that of the catalogue in use: an app newer than
+    /// the last signed list is a normal state, and an old list replayed is not taken either.
     UpToDate,
-    /// An older `generated_at`: a replay of an old catalogue, or the app's own is newer.
-    Older(String),
     Refused(String),
-}
-
-impl Rejection {
-    fn sentence(self) -> Option<String> {
-        match self {
-            Rejection::UpToDate => None,
-            Rejection::Older(why) | Rejection::Refused(why) => Some(why),
-        }
-    }
 }
 
 /// Parses a base64 minisign public key (the second line of a `.pub` file).
@@ -146,13 +136,10 @@ pub(crate) fn check(
         )));
     }
     // `validate` checked both are YYYY-MM-DD, which order as strings.
-    match catalog.generated_at.as_str().cmp(current_generated_at) {
-        std::cmp::Ordering::Greater => Ok(catalog),
-        std::cmp::Ordering::Equal => Err(Rejection::UpToDate),
-        std::cmp::Ordering::Less => Err(Rejection::Older(format!(
-            "it is older ({}) than the catalogue in use ({current_generated_at})",
-            catalog.generated_at
-        ))),
+    if catalog.generated_at.as_str() > current_generated_at {
+        Ok(catalog)
+    } else {
+        Err(Rejection::UpToDate)
     }
 }
 
@@ -179,7 +166,7 @@ pub(crate) fn load_cached(
     ) {
         Ok(catalog) => Ok(Some(catalog)),
         // A copy no newer than the embedded one (the app was updated since) is just stale.
-        Err(Rejection::UpToDate | Rejection::Older(_)) => Ok(None),
+        Err(Rejection::UpToDate) => Ok(None),
         Err(Rejection::Refused(why)) => Err(format!("the cached catalogue is refused: {why}")),
     }
 }
@@ -239,10 +226,8 @@ pub(crate) fn fetch_and_check(
                     Ok(()) => Outcome::Updated(String::from_utf8_lossy(&manifest.body).into()),
                     Err(why) => Outcome::Unreachable(why),
                 },
-                Err(rejection) => match rejection.sentence() {
-                    None => Outcome::UpToDate,
-                    Some(why) => Outcome::Refused(why),
-                },
+                Err(Rejection::UpToDate) => Outcome::UpToDate,
+                Err(Rejection::Refused(why)) => Outcome::Refused(why),
             },
         )
     })()

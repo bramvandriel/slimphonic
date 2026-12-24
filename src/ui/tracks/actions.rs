@@ -358,6 +358,7 @@ impl SlimphonicApp {
             if from_os || target.is_some() {
                 self.dragging = None;
                 self.land_files(
+                    ctx,
                     files,
                     target.unwrap_or(super::os_drop::DropTarget::Elsewhere),
                 );

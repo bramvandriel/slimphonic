@@ -2,14 +2,15 @@
 
 use super::*;
 use crate::platform::os::Os;
-use crate::plugin_format::{HostedKind, InFileId, PluginFormat, ScannedPlugin};
+use crate::plugin_format::{
+    each_once, listed_folders, HostedKind, InFileId, PluginFormat, ScannedPlugin,
+};
 use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
 
 /// `$VST3_PATH` (colon-separated) first, then the user folder and the system folders; each
-/// folder once. Unlike `$CLAP_PATH`, it adds folders and replaces none: installs go to the
-/// user folder.
+/// folder once. Installs go to the user folder.
 pub fn scan_roots() -> Vec<PathBuf> {
     let path_of = |name| std::env::var_os(name).map(PathBuf::from);
     roots_for(
@@ -60,20 +61,11 @@ fn default_roots(os: Os, dirs: &UserDirs) -> Vec<PathBuf> {
     user.into_iter().chain(system).collect()
 }
 
-/// `scan_roots` with its environment passed in. A relative `$VST3_PATH` entry is skipped
-/// (it would depend on the working directory).
+/// `scan_roots` with its environment passed in.
 fn roots_for(os: Os, vst3_path: Option<&std::ffi::OsStr>, dirs: &UserDirs) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = vst3_path
-        .map(|p| {
-            std::env::split_paths(p)
-                .filter(|p| p.is_absolute())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut roots = listed_folders(vst3_path);
     roots.extend(default_roots(os, dirs));
-    let mut seen = std::collections::HashSet::new();
-    roots.retain(|r| seen.insert(r.clone()));
-    roots
+    each_once(roots)
 }
 
 /// One discovered VST3 class, enough to list and instantiate it.

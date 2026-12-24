@@ -449,7 +449,7 @@ fn the_header_keeps_one_row_at_the_panes_narrowest() {
 }
 
 #[test]
-fn a_masters_header_reads_its_chain_latency_without_a_hover() {
+fn a_masters_header_reads_its_latency_without_a_hover_and_its_name_as_bright_as_the_title() {
     let ctx = crate::fonts::context();
     let mut texts = Vec::new();
     let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
@@ -474,6 +474,10 @@ fn a_masters_header_reads_its_chain_latency_without_a_hover() {
         });
     }
     assert!(texts.contains(&"Latency: 12.3 ms".to_string()), "{texts:?}");
+    let colours = texts_with_colors(&out);
+    let of = |wanted: &str| &colours.iter().find(|(t, _)| t == wanted).unwrap().1;
+    assert_eq!(of("Master"), of("MIDI and Audio Effects"));
+    assert_ne!(of("Master"), of("Latency: 12.3 ms"));
 }
 
 /// The colour the header's power glyph is painted in.

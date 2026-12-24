@@ -187,6 +187,7 @@ fn a_lane_another_holds_refuses_its_edits_with_the_holders_name() {
                     std::env::temp_dir().join(format!("edit_gate_{}.wav", std::process::id()));
                 write_test_wav(&wav, 44100, 22050);
                 app.land_files(
+                    &egui::Context::default(),
                     vec![wav.clone()],
                     crate::ui::tracks::os_drop::DropTarget::Elsewhere,
                 );

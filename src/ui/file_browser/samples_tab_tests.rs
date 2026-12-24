@@ -16,7 +16,8 @@ fn drawn_texts(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(String, egu
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1200.0, 700.0),
+            // The Browser at its narrowest: the screen leaves it no more.
+            egui::vec2(BROWSER_MIN_WIDTH, 700.0),
         )),
         ..Default::default()
     };

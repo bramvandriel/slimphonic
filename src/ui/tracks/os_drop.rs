@@ -30,7 +30,12 @@ pub(crate) enum DropTarget {
 impl SlimphonicApp {
     /// Lands dropped files on `target`, the files of one drop following each other end to end
     /// and making one undo step.
-    pub(crate) fn land_files(&mut self, files: Vec<PathBuf>, target: DropTarget) {
+    pub(crate) fn land_files(
+        &mut self,
+        ctx: &egui::Context,
+        files: Vec<PathBuf>,
+        target: DropTarget,
+    ) {
         if files.is_empty() {
             return;
         }
@@ -39,7 +44,7 @@ impl SlimphonicApp {
             .iter()
             .position(|p| FileKind::of_dropped(p) == FileKind::Project)
         {
-            self.open_dropped_project(&files, at);
+            self.open_dropped_project(ctx, &files, at);
             return;
         }
         // A ZIP's sounds and MIDI files go to the lists wherever it is dropped.
@@ -227,13 +232,13 @@ impl SlimphonicApp {
     /// path (`request_open_project`, which asks about unsaved work first, or saves a saved song), unless a dialog,
     /// an export or a recording has the app: then nothing is opened. The other dropped files
     /// are named as ignored.
-    fn open_dropped_project(&mut self, files: &[PathBuf], at: usize) {
+    fn open_dropped_project(&mut self, ctx: &egui::Context, files: &[PathBuf], at: usize) {
         let Some(dir) = FileKind::project_folder(&files[at]) else {
             self.status.warn("That project has no folder to open.");
             return;
         };
         let name = crate::project::pieces::shown_folder_name(dir);
-        if let Some(reason) = self.open_blocked_reason() {
+        if let Some(reason) = self.open_blocked_reason(ctx) {
             self.status.warn(format!("Not opening {name}: {reason}."));
             return;
         }
@@ -252,29 +257,16 @@ impl SlimphonicApp {
 
     /// Why a project cannot be opened now: a recording or export is running, or a dialog is
     /// open (its answer would be lost, or would open something else under it).
-    fn open_blocked_reason(&self) -> Option<&'static str> {
+    fn open_blocked_reason(&self, ctx: &egui::Context) -> Option<&'static str> {
         if self.recording_blocks_reason().is_some() {
             return Some("a recording is running");
         }
         if self.audio.as_ref().is_some_and(|a| a.is_rendering()) {
             return Some("an export is running");
         }
-        let dialogs = &self.dialogs;
-        let asking = self.folder_picker.is_some()
-            || self.export_dialog.is_some()
-            || dialogs.quit_dialog_open
-            || dialogs.new_project_dialog_open
-            || dialogs.open_question.is_some()
-            || dialogs.open_failure.is_some()
-            || dialogs.pending_delete.is_some()
-            || dialogs.delete_for_good.is_some()
-            || dialogs.pending_feedback_confirm.is_some()
-            || dialogs.versions.is_some()
-            || dialogs.save_version.is_some()
-            || dialogs.person_name.is_some()
-            || dialogs.diverged_leave.is_some()
-            || dialogs.take_over_question.is_some()
-            || dialogs.missing_plugins.is_some();
+        // The folder picker is a window of its own, not a modal dialog.
+        let asking =
+            self.folder_picker.is_some() || crate::ui::window_placement::modal_dialog_showing(ctx);
         asking.then_some("a dialog is open")
     }
 

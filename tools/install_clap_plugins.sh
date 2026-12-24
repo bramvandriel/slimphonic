@@ -3,9 +3,9 @@ set -euo pipefail
 
 # Builds every bundled Slimphonic CLAP plugin in release mode and
 # symlinks the resulting .clap file into ~/.clap — the standard
-# per-user CLAP plugin directory (see src/clap_host.rs's own
-# default_search_paths doc comment: $CLAP_PATH if set, else ~/.clap
-# and /usr/lib/clap, the standard Linux locations from the CLAP spec).
+# per-user CLAP plugin directory (see `scan_roots` in
+# src/clap_host/scan.rs: ~/.clap and /usr/lib/clap, the standard Linux
+# locations from the CLAP spec, and $CLAP_PATH besides).
 # Any CLAP-compatible host (Bitwig, REAPER, ...) that follows the same
 # spec'd search path will discover them there the same way our own
 # host already does from plugins/slimphonic_*/ directly.

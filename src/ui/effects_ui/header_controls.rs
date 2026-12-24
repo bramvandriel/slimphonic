@@ -17,7 +17,8 @@ pub(super) fn chain_header(
     ui.horizontal(|ui| {
         ui.strong("MIDI and Audio Effects");
         ui.separator();
-        ui.label(name);
+        // As bright as the heading: it ties the pane to the selected track.
+        ui.strong(name);
         ui.separator();
         ui.label(format!(
             "Latency: {}",

@@ -88,6 +88,17 @@ fn the_strip_top_is_level_with_the_tracks_separator_line() {
 }
 
 #[test]
+fn the_browser_opens_at_its_default_width() {
+    let ctx = crate::fonts::context();
+    let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        app.draw_file_browser(ui);
+    });
+    let panel = egui::PanelState::load(&ctx, egui::Id::new("file_browser")).unwrap();
+    assert_eq!(panel.rect.width(), BROWSER_DEFAULT_WIDTH);
+}
+
+#[test]
 fn the_filter_box_has_equal_padding_above_and_below() {
     let ctx = crate::fonts::context();
     let (mut above, mut below) = (0.0, 0.0);

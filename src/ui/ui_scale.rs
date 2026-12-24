@@ -8,6 +8,9 @@ pub(crate) const STEPS: [u16; 7] = [90, 100, 110, 125, 150, 175, 200];
 pub(crate) const MAIN_SIZE: egui::Vec2 = egui::vec2(1100.0, 750.0);
 /// The smallest window, in points, the app is laid out for.
 const MIN_SIZE: egui::Vec2 = egui::vec2(1024.0, 600.0);
+/// The smallest the main window can be made, in points: half of a 1920 screen stays possible,
+/// and the welcome screen needs about 840.
+const MIN_WINDOW: egui::Vec2 = egui::vec2(860.0, 560.0);
 
 pub(crate) fn factor(step: u16) -> f32 {
     f32::from(step) / 100.0
@@ -44,6 +47,15 @@ pub(crate) fn menu(ui: &mut egui::Ui) -> Option<u16> {
     picked
 }
 
+/// Keeps the main window from being made smaller than `MIN_WINDOW` points at `step`, or than a
+/// smaller screen. `zoom` and `monitor` are today's. Not on the window's builder: the screen
+/// is unknown there.
+fn hold_min_size(ctx: &egui::Context, step: u16, zoom: f32, monitor: Option<egui::Vec2>) {
+    let min = MIN_WINDOW * (factor(step) / zoom);
+    let min = monitor.map_or(min, |m| min.min(m));
+    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
+}
+
 /// Zooms to `step`. The main window keeps its pixels; if that leaves less than `MIN_SIZE`
 /// points it grows to it, title bar included, on its monitor, unless maximised.
 pub(crate) fn pick(ctx: &egui::Context, step: u16) {
@@ -62,6 +74,8 @@ pub(crate) fn pick(ctx: &egui::Context, step: u16) {
         let pos = monitor.map_or(outer.min, |m| clamp_on_screen(outer.min, size, m));
         Some((size - (outer.size() - inner.size()), pos))
     });
+    let monitor = ctx.input(|i| i.viewport().monitor_size);
+    hold_min_size(ctx, step, ctx.zoom_factor(), monitor);
     if let Some((size, pos)) = grown {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
@@ -79,8 +93,9 @@ pub(crate) fn install(ctx: &egui::Context, saved: u16) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(UNJUDGED), saved));
 }
 
-/// Call each main-window frame: once the monitor is known, falls back to the largest step it
-/// holds, and then sends the first size again (the screen caps it).
+/// Call each main-window frame: once the monitor is known, sets the window's smallest size,
+/// and falls back to the largest step it holds, sending the first size again (the screen caps
+/// it).
 pub(crate) fn judge_saved(ctx: &egui::Context) {
     let id = egui::Id::new(UNJUDGED);
     let Some(saved) = ctx.data(|d| d.get_temp::<u16>(id)) else {
@@ -93,6 +108,7 @@ pub(crate) fn judge_saved(ctx: &egui::Context) {
     let zoom = ctx.zoom_factor();
     let fits = |&s: &u16| s <= saved && offered(s, Some(monitor), zoom);
     let step = STEPS.into_iter().rev().find(fits).unwrap_or(100);
+    hold_min_size(ctx, step, zoom, Some(monitor));
     if step != saved {
         let size = (MAIN_SIZE * (factor(step) / zoom)).min(monitor);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
