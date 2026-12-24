@@ -378,6 +378,16 @@ fn a_clip_that_meets_another_is_outlined_where_it_is_seen() {
                     "tension {tension}, clip {i}: {p:?} where the clip is not"
                 );
             }
+            // A curve's flat tail within half a pixel of the top has the top border.
+            for x in (rect.left() as i32..rect.right() as i32).map(|x| x as f32 + 0.5) {
+                let at_top =
+                    (own.fill_at(x, x)).is_some_and(|(t, f)| f - t >= 1.0 && t < rect.top() + 0.5);
+                let has = |p: &egui::Pos2| (p.x - x).abs() < 0.5 && p.y == rect.top() + 0.5;
+                assert!(
+                    !at_top || seen.iter().any(has),
+                    "tension {tension}, clip {i}: no top border at {x}"
+                );
+            }
             seen.sort_by(|a, b| a.x.total_cmp(&b.x));
             let breaks = seen.windows(2).filter(|w| w[1].x - w[0].x > 2.0).count();
             assert_eq!(breaks + 1, pieces, "tension {tension}, clip {i}");

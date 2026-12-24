@@ -389,7 +389,7 @@ pub(super) fn draw_lane(
         let selected_span = match kind {
             ClipKind::Midi => midi_instances.iter().find(|c| c.id == id).map(|c| {
                 let len = c.effective_length(midi_library, bar_beats);
-                (c.start_beat, len)
+                (c.start_beat, len, None)
             }),
             // A silent clip is not on the lane, selected or not; it is on its row.
             // On the folded lane, a clip another covers wholly has nothing to outline: its strip
@@ -398,16 +398,21 @@ pub(super) fn draw_lane(
                 .instances
                 .iter()
                 .find(|c| c.id == id && (c.plays || clips.on_row))
-                .filter(|c| {
-                    clips.on_row || !lane_region(clips, c, view, rect).is_some_and(|r| r.is_empty())
+                .map(|c| {
+                    let region = lane_region(clips, c, view, rect);
+                    (c, region.filter(|_| !clips.on_row))
                 })
-                .map(|c| (c.start_beat, c.length_beats(clips.library, clips.map))),
+                .filter(|(_, region)| !region.as_ref().is_some_and(|r| r.is_empty()))
+                .map(|(c, region)| {
+                    let len = c.length_beats(clips.library, clips.map);
+                    (c.start_beat, len, region)
+                }),
             ClipKind::Automation => automation_instances
                 .iter()
                 .find(|c| c.id == id)
-                .map(|c| (c.start_beat, c.effective_length(automation_library))),
+                .map(|c| (c.start_beat, c.effective_length(automation_library), None)),
         };
-        if let Some((start, len)) = selected_span {
+        if let Some((start, len, region)) = selected_span {
             let sel_rect = clip_box(
                 rect,
                 view.beat_to_x(rect, start),
@@ -415,11 +420,7 @@ pub(super) fn draw_lane(
             );
             let stroke = egui::Stroke::new(1.0_f32, theme::palette().selection_stroke);
             // A sample clip that meets another is outlined where it is seen.
-            let seen = (clips.instances.iter())
-                .find(|c| kind == ClipKind::Sample && !clips.on_row && c.id == id)
-                .and_then(|c| lane_region(clips, c, view, rect))
-                .filter(|region| !region.is_whole());
-            match seen {
+            match region.filter(|region| !region.is_whole()) {
                 Some(region) => outline_seen(&painter, &region, sel_rect, stroke),
                 None => {
                     painter.rect_stroke(sel_rect, 2.0, stroke, egui::StrokeKind::Inside);
@@ -545,7 +546,8 @@ pub(super) fn outline_seen(
                     .unwrap_or((f32::NAN, f32::NAN))
             })
             .collect();
-        let shows = |&(t, f): &(f32, f32)| (t == top, f == bottom);
+        // Within half a pixel: the flat tail of a strongly bent fade is at the border.
+        let shows = |&(t, f): &(f32, f32)| (t - top < 0.5, bottom - f < 0.5);
         let mut left = x;
         for part in seen.chunk_by(|a, b| shows(a) == shows(b)) {
             let right = (left + part.len() as f32).min(clip_rect.right());
@@ -565,8 +567,9 @@ pub(super) fn outline_seen(
         for (end, own, inward, (t, f)) in ends {
             // The box's own side seen from its top (not one starting on a border fade), or
             // inside it and the lane a straight edge of a clip above: a run ending at full depth.
-            let straight = f == bottom && end > lane.left() + 0.5 && end < lane.right() - 0.5;
-            if ((end - own).abs() < 1.0 && t == top) || straight {
+            let (from_top, to_bottom) = shows(&(t, f));
+            let straight = to_bottom && end > lane.left() + 0.5 && end < lane.right() - 0.5;
+            if ((end - own).abs() < 1.0 && from_top) || straight {
                 painter.vline(end + inward, t..=f, stroke);
             }
         }
@@ -780,7 +783,7 @@ fn draw_sample_pass(
         }
     }
     let colours = [track_bg_color, theme::palette().selection_stroke].map(tone);
-    for (clip_rect, all, i, region) in &curve_clips {
+    for (clip_rect, all, i, region) in curve_clips.iter().filter(|_| show_content) {
         draw_fade_curves(
             painter,
             view,
@@ -788,7 +791,6 @@ fn draw_sample_pass(
             *clip_rect,
             (all.as_ref(), *i),
             region.as_ref(),
-            show_content,
             (colours, selected, on_row),
         );
     }
@@ -811,7 +813,6 @@ const FADE_STEPS: usize = 48;
 /// up to full level: in the track's colour, or white when its clip is selected. Over a clip
 /// below it is two lines, one for each, with clear lane between. A clip seen only in a `region`
 /// strokes only what no clip above covers.
-#[allow(clippy::too_many_arguments)]
 fn draw_fade_curves(
     painter: &egui::Painter,
     view: TimelineView,
@@ -819,12 +820,8 @@ fn draw_fade_curves(
     clip_rect: egui::Rect,
     (all, me): (&[crate::clip_mix::ResolvedClip], usize),
     region: Option<&clip_shape::Region>,
-    show_content: bool,
     ([colour, white], selected, on_row): ([egui::Color32; 2], &[(ClipKind, u64)], bool),
 ) {
-    if !show_content {
-        return;
-    }
     let resolved = &all[me];
     let line = |fade: (f64, f64, f32, bool)| {
         let (from_beat, beats, tension, rising) = fade;

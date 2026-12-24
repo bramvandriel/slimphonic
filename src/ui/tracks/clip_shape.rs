@@ -120,7 +120,7 @@ pub(super) fn fades(r: &ResolvedClip) -> [(f64, f64, f32, bool); 2] {
 /// A fade shorter than `min_beats` (under 3 px on screen) is a straight edge: level 1.
 fn level(r: &ResolvedClip, beat: f64, min_beats: f64) -> f32 {
     let ramp = |into: f64, len: f64, tension: f32| {
-        if len > 0.0 && len >= min_beats && into < len {
+        if shown(len, min_beats) && into < len {
             curve::clip_fade_shape((into / len) as f32, tension)
         } else {
             1.0
@@ -162,6 +162,11 @@ fn min_fade_beats(view: TimelineView, lane: egui::Rect) -> f64 {
     f64::from(view.x_to_beat(lane, lane.left() + 3.0) - view.x_to_beat(lane, lane.left()))
 }
 
+/// Whether a fade of `len` beats is drawn as a fade, given `min_fade_beats`.
+fn shown(len: f64, min_beats: f64) -> bool {
+    len > 0.0 && len >= min_beats
+}
+
 /// Which sides of `resolved[me]` (fade-in, fade-out) are a border: the fade is at least 3 px
 /// long and a clip below plays somewhere in its span, so the two meet along its curve.
 pub(super) fn border_sides(
@@ -172,8 +177,7 @@ pub(super) fn border_sides(
 ) -> [bool; 2] {
     let (r, min) = (&resolved[me], min_fade_beats(view, lane));
     let side = |from: f64, len: f64| {
-        len > 0.0
-            && len >= min
+        shown(len, min)
             && resolved[..me]
                 .iter()
                 .any(|o| o.start_beat < from + len && o.end_beat > from)
@@ -206,7 +210,7 @@ pub(super) fn region(
     let min_beats = min_fade_beats(view, lane);
     let fading = [r.fade_in_beats, r.fade_out_beats]
         .iter()
-        .any(|&len| len > 0.0 && len >= min_beats);
+        .any(|&len| shown(len, min_beats));
     if !fading && !resolved.iter().enumerate().any(|(j, o)| others(j, o)) {
         return None;
     }
@@ -246,7 +250,9 @@ pub(super) fn region(
         })
         .unzip::<_, _, Vec<_>, Vec<_>>();
     let (cols, cut) = cols;
-    // Every column whole (only handovers too narrow to show): the plain box path.
+    // Every column whole (only handovers too narrow to show): the plain box path. Also the answer
+    // for zero columns (a box wholly off the lane): `sees` and `uncovered` clamp to `len - 0.5`
+    // and rely on at least one column.
     if cut.iter().all(Option::is_none) && cols.iter().all(|c| *c == Some((top, bottom))) {
         return None;
     }
