@@ -807,6 +807,25 @@ fn a_drag_inside_the_pane_still_reorders() {
 }
 
 #[test]
+fn a_drag_let_go_while_the_pane_shows_another_track_is_forgotten() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let (from, to) = (r.first_slot(), grab(slot_rects(&r.ctx)[1]));
+        let held = from + egui::vec2(12.0, 0.0);
+        let none = egui::Modifiers::NONE;
+        r.frame(vec![egui::Event::PointerMoved(from), press(from)], none);
+        r.frame(vec![egui::Event::PointerMoved(held)], none);
+        r.app.select_track(1);
+        r.frame(Vec::new(), none);
+        r.let_go(held, none);
+        r.app.select_track(0);
+        r.frame(Vec::new(), none);
+        r.frame(vec![egui::Event::PointerMoved(to)], none);
+        assert_eq!(r.names(0), ["Gate", "Reverb"]);
+    });
+}
+
+#[test]
 fn a_carried_effect_that_comes_back_over_the_pane_resumes_the_reorder() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();

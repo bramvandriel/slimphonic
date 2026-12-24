@@ -687,9 +687,8 @@ fn edit_curve_points_with(
     if non_primary_button_held(ui) {
         return None;
     }
-    if response.drag_started_by(egui::PointerButton::Primary) {
-        before_edit(points);
-    }
+    // Snapshot only once the drag has something to move or bend.
+    let started = response.drag_started_by(egui::PointerButton::Primary);
     let index_of =
         |points: &[AutomationPoint], point_id: u64| points.iter().position(|p| p.id == point_id);
 
@@ -715,7 +714,7 @@ fn edit_curve_points_with(
         // No button down: nothing is grabbed (this covers the release frame
         // too; `press_origin()` is already `None` there). Only the segment
         // memory is this function's own to clear.
-        ui.memory_mut(|m| m.data.remove::<u64>(id.with("grabbed_segment")));
+        ui.memory_mut(|m| m.data.remove::<Option<u64>>(id.with("grabbed_segment")));
         // Double-click *on the line itself* adds a point there, one past a free
         // last point adds the new last point; one on an existing point opens
         // its value entry (no point is ever added on top of one); anywhere
@@ -787,6 +786,9 @@ fn edit_curve_points_with(
     };
 
     if let Some(point_id) = grabbed_point {
+        if started {
+            before_edit(points);
+        }
         if response.dragged_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
                 let mut time = snap_time((mapping.x_to_time)(pos.x), rules.snap);
@@ -818,9 +820,8 @@ fn edit_curve_points_with(
     // Not a point: bending a segment's tension. Needs its own
     // "resolve once, remember" memory so a diagonal drag can't wander
     // into a neighboring segment.
-    let first_id = points.first()?.id;
     let segment_key = id.with("grabbed_segment");
-    let left_id: u64 = ui
+    let left_id: Option<u64> = ui
         .memory(|m| m.data.get_temp(segment_key))
         .unwrap_or_else(|| {
             // By time, not x: a wrapped cycle's segment can run across
@@ -829,11 +830,16 @@ fn edit_curve_points_with(
             let seg = points
                 .windows(2)
                 .find(|w| press_time >= w[0].time_beats && press_time <= w[1].time_beats);
-            let resolved = seg.map(|w| w[0].id).unwrap_or(first_id);
+            let resolved = seg.map(|w| w[0].id);
             ui.memory_mut(|m| m.data.insert_temp(segment_key, resolved));
             resolved
         });
 
+    // A press outside every segment bends nothing.
+    let left_id = left_id?;
+    if started {
+        before_edit(points);
+    }
     if response.dragged_by(egui::PointerButton::Primary) {
         // Dragging up always bows the curve up on screen, down always
         // bows it down, whichever way the segment itself rises or falls
@@ -1922,12 +1928,17 @@ mod tests {
     /// through the real editor interaction, one input event per frame,
     /// and returns the clip afterwards.
     fn drag_middle_point_with(button: egui::PointerButton) -> AutomationLibraryClip {
+        let mut clip = AutomationLibraryClip::new(1, "test", 16.0);
+        insert_point(&mut clip, 8.0, 50.0);
+        drag_from(&mut clip, button, 8.0);
+        clip
+    }
+
+    fn drag_from(clip: &mut AutomationLibraryClip, button: egui::PointerButton, beat: f32) {
         let (view, rect) = grid();
         let value_to_y = |v: f32| rect.bottom() - (v / 100.0) * rect.height();
         let y_to_value = |y: f32| (rect.bottom() - y) / rect.height() * 100.0;
-        let mut clip = AutomationLibraryClip::new(1, "test", 16.0);
-        insert_point(&mut clip, 8.0, 50.0);
-        let start = egui::pos2(view.beat_to_x(rect, 8.0), value_to_y(50.0));
+        let start = egui::pos2(view.beat_to_x(rect, beat), value_to_y(50.0));
         let pressed = |pressed, pos| egui::Event::PointerButton {
             pos,
             button,
@@ -1950,12 +1961,21 @@ mod tests {
             let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     handle_point_and_curve_interaction(
-                        ui, rect, &view, &mut clip, None, value_to_y, y_to_value,
+                        ui, rect, &view, clip, None, value_to_y, y_to_value,
                     );
                 });
             });
         }
-        clip
+    }
+
+    #[test]
+    fn a_drag_past_the_clips_end_bends_nothing() {
+        let mut clip = AutomationLibraryClip::new(1, "test", 4.0);
+        let drawn = clip.points.clone();
+        drag_from(&mut clip, egui::PointerButton::Primary, 6.0);
+        assert_eq!(clip.points, drawn);
+        drag_from(&mut clip, egui::PointerButton::Primary, 2.0);
+        assert_ne!(clip.points, drawn, "on a segment it bends");
     }
 
     /// A middle-drag over the editor grid is the timeline pan; it must

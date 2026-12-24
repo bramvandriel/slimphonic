@@ -313,8 +313,19 @@ pub struct ControlRange {
 
 const TAPER_UNSET: u8 = u8::MAX;
 
+/// A plugin's declared bounds as a control keeps them: finite, `min <= max` and the default
+/// between them, so no `clamp` on them can panic.
+fn sound_bounds(min: f32, max: f32, default: f32) -> (f32, f32, f32) {
+    let min = if min.is_finite() { min } else { 0.0 };
+    let max = if max.is_finite() { max } else { 1.0 };
+    let (min, max) = (min.min(max), min.max(max));
+    let default = if default.is_finite() { default } else { min };
+    (min, max, default.clamp(min, max))
+}
+
 impl ControlRange {
     fn new(min: f32, max: f32, default: f32) -> Self {
+        let (min, max, default) = sound_bounds(min, max, default);
         Self {
             min: AtomicF32::new(min),
             max: AtomicF32::new(max),
@@ -364,6 +375,7 @@ impl ControlRange {
     /// Main thread. A reader racing it can see old and new bounds mixed
     /// for one read, which at worst maps one value into a stale range.
     pub fn set(&self, min: f32, max: f32, default: f32) {
+        let (min, max, default) = sound_bounds(min, max, default);
         self.min.set(min);
         self.max.set(max);
         self.default.set(default);

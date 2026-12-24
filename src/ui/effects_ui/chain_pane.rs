@@ -615,6 +615,12 @@ fn draw_chain_group(
     let mut dragging_slot: Option<usize> = ui
         .memory(|m| m.data.get_temp::<Option<usize>>(reorder_drag_id))
         .flatten();
+    // A release this chain was not drawn for, or a chain since made shorter, ends the drag.
+    let held = pointer_released || ui.input(|i| i.pointer.any_down());
+    if dragging_slot.is_some_and(|from| !held || from >= chain.snapshot().len()) {
+        ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, None::<usize>));
+        dragging_slot = None;
+    }
     // The chain's order when the reorder drag started, for its undo step.
     let reorder_start_id = reorder_drag_id.with("start_order");
     let mut resumed = false;

@@ -3219,6 +3219,15 @@ mod last_touched_parameter_tests {
             parameters::take_pending_touch().is_none(),
             "the mailbox should be empty once drained"
         );
+        let fixed = control("Mode").with_meta(effects::ControlMeta {
+            flags: effects::ControlFlags::from_clap(0),
+            ..Default::default()
+        });
+        parameters::record_control_touch(&fixed);
+        assert!(
+            parameters::take_pending_touch().is_none(),
+            "no lane takes it"
+        );
     }
 
     #[test]

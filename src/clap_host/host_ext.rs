@@ -152,7 +152,7 @@ pub(super) struct ClapHostData {
     pub(super) flush_forced: AtomicBool,
     /// `clap_host.request_process` (`[thread-safe]`): the plugin wants
     /// processing (external input, say); wakes it if it sleeps
-    /// (`plugin_sleep.rs`). Taken by the audio half every block.
+    /// (`plugin_sleep.rs`). A state load sets it too. Taken by the audio half every block.
     pub(super) process_requested: AtomicBool,
     /// Host extension ids the plugin asked for and got null, so each is
     /// logged once (`note_unoffered`).

@@ -2,6 +2,7 @@
 //! values read, and the text a value shows. Ids are dense, in this order, and a saved project
 //! stores them by id; new ones append (the panel, `src/ui/winds_ui.rs`, looks them up by name).
 
+use clap_abi::CLAP_PARAM_IS_STEPPED;
 use clap_plugin_support::ParamSpec;
 
 /// Which instrument new notes play: an index into `INSTRUMENT_NAMES` (stepped).
@@ -73,7 +74,8 @@ pub(crate) const KEY_RANGES: [(u8, u8); INSTRUMENT_COUNT] = [
 ];
 
 pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
-    ParamSpec::choice("Instrument", &INSTRUMENT_NAMES, 0),
+    // Not automatable: a set is decoded on a worker, so a change never lands on its beat.
+    ParamSpec::choice("Instrument", &INSTRUMENT_NAMES, 0).with_flags(CLAP_PARAM_IS_STEPPED),
     ParamSpec::new("Breath", 0.0, 1.0, 0.0),
     ParamSpec::new("Level", -24.0, 6.0, 0.0),
     ParamSpec::new("Tune", -50.0, 50.0, 0.0),

@@ -1403,6 +1403,7 @@ mod piano_hosting_tests {
             .iter()
             .position(|c| c.has_name("Instrument"))
             .unwrap();
+        assert!(!controls[index].flags().automatable());
         let main = winds
             .as_any_mut()
             .downcast_mut::<ClapInstrument>()

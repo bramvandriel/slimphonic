@@ -688,6 +688,9 @@ impl ClapMainThread {
             }
         }
         self.note_names = None;
+        // A sleeping plugin runs a block, to act on what it loaded before a note arrives.
+        let wake = &self.core.host_data.process_requested;
+        wake.store(true, std::sync::atomic::Ordering::Release);
         true
     }
 

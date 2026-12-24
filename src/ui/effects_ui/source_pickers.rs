@@ -143,21 +143,20 @@ pub(super) fn draw_slot_source_picker(
             bridge.set_follows(false);
         }
     };
-    match picked.and_then(|i| rows.get(i)) {
-        Some(SidechainRow::None) => {
-            step(steps);
-            slot.set_source(kind, None)
+    let pick = match picked.and_then(|i| rows.get(i)) {
+        Some(SidechainRow::None) => Some(None),
+        Some(SidechainRow::Routed(t)) => Some(Some(t.id)),
+        Some(SidechainRow::OwnTrack) => Some(own),
+        Some(SidechainRow::New(t)) => {
+            new_source = Some(t.id);
+            None
         }
-        Some(SidechainRow::Routed(t)) => {
-            step(steps);
-            slot.set_source(kind, Some(t.id))
-        }
-        Some(SidechainRow::OwnTrack) => {
-            step(steps);
-            slot.set_source(kind, own)
-        }
-        Some(SidechainRow::New(t)) => new_source = Some(t.id),
-        _ => {}
+        _ => None,
+    };
+    // Picking what is already chosen changes nothing, so it is no undo step.
+    if let Some(source) = pick.filter(|source| following || *source != current) {
+        step(steps);
+        slot.set_source(kind, source);
     }
     if let Some(bridge) = bridge.filter(|_| !following && combo.secondary_clicked()) {
         steps.push(EffectStep::BridgePick(slot.id, current, false));

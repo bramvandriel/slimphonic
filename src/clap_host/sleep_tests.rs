@@ -312,6 +312,22 @@ fn request_process_wakes_a_sleeping_plugin() {
     no_bad_calls(&state);
 }
 
+/// A state load wakes it, so it acts on what it loaded before a note arrives.
+#[test]
+fn a_state_load_wakes_a_sleeping_plugin() {
+    let state = Arc::new(FakeState::default());
+    state.set_status(CLAP_PROCESS_SLEEP);
+    state.answers.lock_ignore_poison().push(c"clap.state");
+    let (mut instrument, _) = fake_instrument(state.clone(), "Fake Synth", BLOCK);
+    sleep_again(&mut instrument, &transport());
+    let processed = count(&state.processes);
+    let main = clap_instrument(&mut instrument).main_thread_mut();
+    assert!(main.expect("the main-thread half").load_state(&[1, 0]));
+    render(&mut instrument, &transport());
+    assert_eq!(count(&state.processes), processed + 1, "woken");
+    no_bad_calls(&state);
+}
+
 /// A param change wakes it, and goes out with the block that woke it.
 #[test]
 fn a_param_change_wakes_a_sleeping_plugin() {

@@ -34,3 +34,23 @@ fn vst3_flags_map_what_exists_and_a_new_control_is_automatable() {
     );
     assert!(control.flags().automatable());
 }
+
+/// Whatever a plugin declares, at load or in a rescan, a knob's `clamp` on it cannot panic.
+#[test]
+fn a_controls_bounds_are_finite_ordered_and_hold_the_default() {
+    let nan = f32::NAN;
+    // (min, max, default) as declared, then as kept.
+    let cases = [
+        ((2.0, -2.0, 1.0), (-2.0, 2.0, 1.0)),
+        ((nan, f32::INFINITY, nan), (0.0, 1.0, 0.0)),
+        ((nan, -3.0, -5.0), (-3.0, 0.0, -3.0)),
+    ];
+    let value = Arc::new(crate::atomic_value::AtomicF32::new(0.0));
+    let kept = |c: &EffectControl| (c.range.min(), c.range.max(), c.range.default());
+    for ((min, max, default), sound) in cases {
+        let control = EffectControl::new("x".into(), value.clone(), min, max, default);
+        assert_eq!(kept(&control), sound);
+        control.set_info("x", ControlMeta::default(), min, max, default);
+        assert_eq!(kept(&control), sound);
+    }
+}

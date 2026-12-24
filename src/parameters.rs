@@ -529,6 +529,10 @@ pub(crate) fn for_each_control(
 /// Doesn't latch the override; a value write goes through
 /// `apply_user_edit`.
 pub(crate) fn record_control_touch(control: &effects::EffectControl) {
+    // No lane or link can take such a parameter, so neither is offered it.
+    if !control.flags().automatable() {
+        return;
+    }
     PENDING_TOUCH.with(|cell| {
         *cell.borrow_mut() = Some(PendingTouch::Control(
             Arc::downgrade(&control.value),

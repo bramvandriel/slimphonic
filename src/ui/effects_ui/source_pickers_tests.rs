@@ -617,6 +617,14 @@ fn a_picked_reference_stays_and_a_right_click_returns_to_follow() {
     assert_eq!(slot.chosen(SlotInput::Sidechain), Some(reference));
     assert_eq!(steps, vec![EffectStep::BridgePick(slot.id, None, true)]);
 
+    // The chosen row again changes nothing: no second step.
+    for pos in [combo.center(), row.center()] {
+        let button = egui::PointerButton::Primary;
+        click_at(&ctx, &slot, &picks, pos, button, &mut steps);
+        bridge_frame(&ctx, &slot, &picks, vec![], &mut steps);
+    }
+    assert_eq!(steps.len(), 1);
+
     // The followed track moves on; a fixed Bridge does not.
     bridge.set_followed(Some(9));
     assert_eq!(slot.sidechain_pick(), Some(reference));
