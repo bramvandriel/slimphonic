@@ -295,6 +295,10 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   smoke while his app runs (`pgrep -x slimphonic`). Subagents never merge or
   push. The full procedure, the brief template and the cleanup:
   `.claude/skills/subagents-manager/SKILL.md`.
+- **Two or three implementers in parallel** (Bram, 2026-12-24), each with its own area, worktree
+  and target folder; every app build through `scripts/buildq.sh`, one at a time; units prove
+  themselves with clippy and their own tests, the full ritual runs once over the bundle; reviews
+  start while the tests run; nothing builds while Bram plays. Skill sections 1, 3 and 8.
 - **The DAW look:** every button, toggle, dropdown and field is ours, never a stock egui
   one. Buttons and toggles are built on `widgets::pill_core` in one of two styles,
   `PillStyle::DAW` (chrome: `pill_button`, `pill_toggle`) or `PillStyle::PANEL` (plugin

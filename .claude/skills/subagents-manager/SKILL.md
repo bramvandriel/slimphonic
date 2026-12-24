@@ -17,9 +17,10 @@ and reports. Agents never merge or push.
   value is a fresh pair of eyes (a review).
 - **Models** (Bram, 2026-12-12): explorers and mechanical units (moves, renames, registrations)
   on Haiku, feature and DSP units on Sonnet, reviewers on Opus. Pass `model` when you spawn.
-- **One implementer at a time.** A second implementation agent may run only on files
-  that cannot overlap (a data-only catalogue unit beside an app unit). Read-only
-  explorers and reviewers may run in parallel with anything.
+- **Two or three implementers at once** (Bram, 2026-12-24: "you seem faster with two to three
+  agents in parallel and I have not experienced problems using the computer"), each on its own
+  area, worktree, branch and target folder. Never more: they share one build queue
+  (section 3), and a fourth only waits. Read-only explorers and reviewers run beside them.
 
 ## 2. Diagnose before you brief
 
@@ -40,10 +41,12 @@ before the brief, with an explorer when needed.
 
 ## 3. Set up the worktree yourself
 
-Implementers run one at a time, so they share **one worktree path and one warm build
-folder** (Bram, 2026-11-05: compiling was most of every unit's time; a cold target per unit
-rebuilt every dependency for both toolchains). The path stays the same from unit to unit,
-so cargo's fingerprints keep matching and only the changed crate rebuilds.
+Each implementer has **its own worktree and its own warm build folder**, kept from unit to
+unit (Bram, 2026-11-05: compiling was most of every unit's time; a cold target rebuilds every
+dependency). **Every command that compiles the app goes through `scripts/buildq.sh <command>`**:
+one app build at a time, in line. Agents write the whole unit before they queue, and put clippy
+and their tests in one turn. While Bram makes music or tests, nothing builds: agents write their
+code and wait for your word, or build under `nice -n 15` with `CARGO_BUILD_JOBS=3`.
 
 ```
 git worktree add -b <unit> .claude/worktrees/agent2 master
@@ -66,9 +69,8 @@ has about 80 GB free since 2026-11-25, so: before each unit check `df -h /` and
 about 25 GB free, delete `~/.cache/slimphonic/agent2-target/debug/incremental` (ours; the compiled
 dependencies stay). No other pruning is needed. Memory, not disk, is the limit on this machine
 (14 GB): never let two builds of the app run at once, the merge check included (two were killed
-on 2026-11-24), and never let
-two worktrees build in one target: cargo can call the other one's build fresh and run its code. A
-second implementer running in parallel (a catalogue-only unit) gets its own path and target.
+on 2026-11-24; `scripts/buildq.sh` sees to it), and never let two worktrees build in one target:
+cargo can call the other one's build fresh and run its code.
 
 ## 4. The brief
 
@@ -104,8 +106,8 @@ in this order, and keep the whole brief under about a page:
 - **Tests**: name the few cases that prove the behaviour rules, as a table where the rule repeats
   over items; the implementer's six test rules apply (`.claude/agents/implementer.md`). Eight to
   twelve named tests per small unit was most of 2026-12-05's test volume: name fewer.
-- **Proof**: the filtered test commands, then `scripts/ritual.sh --auto --no-smoke` before the
-  commit (section 8; never the smoke run). Name every test case to write.
+- **Proof**: clippy and the filtered test commands (section 8 says when a unit runs its own
+  ritual; never the smoke run). Name every test case to write.
 - **Done when**: a short checklist the report must answer, with "saw each new test fail without
   its code: yes/no" per test (a test that passes with its code removed goes).
 - **Worktree, target dir, attribution lines** for the commit (the implementer's model
@@ -191,11 +193,22 @@ whole queue waits behind it (eight hours on 2026-11-24, found only when Bram ask
 - The implementer's side of this is "Never stall" and "Fail fast" in
   `.claude/agents/implementer.md`: do not repeat those rules in a brief.
 
-## 8. The ritual: one rule
+## 8. The ritual: once per bundle
 
-Every unit runs `scripts/ritual.sh --auto --no-smoke` on its own uncommitted changes (new files
-included) before its commit, and reports the tier, summary and time lines. There is no separate
-end-of-branch ritual. The smoke run plays out loud: only you run it, on `master`.
+A unit proves itself with clippy (`--all-targets -D warnings`) and the tests it touches, then
+commits. You run `scripts/ritual.sh --auto --base master --no-smoke` ONCE, over the bundle: a
+branch on `master` with the reviewed units cherry-picked (2026-12-24: three to seven units a
+bundle, six bundles in a day). A unit that merges alone runs its own ritual before its commit,
+as before. The smoke run plays out loud: only you run it, on `master`.
+
+The order that saved the time:
+- **Review while it tests.** The reviewer reads the unit's working tree as soon as its code is
+  written, a delta review follows the commit. A test mutation seen there is named, not counted.
+- **One script waits and merges:** ritual OK, last review OK, app closed, `origin/master` an
+  ancestor; then fast-forward, `--merge-check`, `--windows-check`, push, release build. Start it
+  before the ritual ends (`BUILDQ_FIRST=1` puts both ahead of the agents).
+- **What is not ready stays out.** A bundle never waits for its slowest unit, and a unit whose
+  review found a way to lose work goes to the next one.
 
 - **After a cherry-pick onto `master`:** `scripts/ritual.sh --merge-check` before the push.
   When the merged tree differs from the tested tip (a conflict, another commit under it), run

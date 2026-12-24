@@ -115,7 +115,8 @@ turn it into one clean commit, cheaply.
    reads what you changed (`rg` the changed type, field or function names under `src/` and run
    the test modules of the files that hit: a changed default or a removed field breaks tests
    far from your diff). The aim is that the ritual runs once.
-3. Then `scripts/ritual.sh --auto --no-smoke` from the worktree root with the brief's
+3. Then, unless the brief says the managing session runs it over the whole bundle,
+   `scripts/ritual.sh --auto --no-smoke` from the worktree root with the brief's
    `CARGO_TARGET_DIR` exported, BEFORE the commit (always `--no-smoke`: the smoke run plays out
    loud and belongs to the managing session). It judges your uncommitted changes, new files
    included, picks the tier and adds the own run of each changed crate or plugin. Report the
