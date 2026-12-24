@@ -2097,9 +2097,8 @@ impl SlimphonicApp {
                     })
                     .collect();
                 let mut rows = clip_mix::layer_rows(&clips);
-                // Layers: comping or a stack of clips (`needs_layers`), or one is silent.
-                if track.sample_instances.iter().all(|c| c.plays) && !clip_mix::needs_layers(&clips)
-                {
+                let silent = track.sample_instances.iter().any(|c| !c.plays);
+                if !clip_mix::needs_layers(&clips, silent) {
                     rows.clear();
                 }
                 track.view.layer_rows = rows;

@@ -405,25 +405,28 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
 /// Two placement boxes overlap only by more than this (`SlimphonicApp::split_at`'s tolerance).
 pub(crate) const ROW_EPS: f64 = 1e-4;
 
-/// Two clips overlapping by more than this share of the shorter one are comping, not a crossfade
-/// the fade lines manage (set to 1.0 to drop that rule).
-const COMPING_OVERLAP: f64 = 0.5;
-
-/// Whether a track's placement boxes `(start, end, ..)` need the layer view: two overlap by more
-/// than `COMPING_OVERLAP` of the shorter, or three sound at one point (touching does not count).
-pub(crate) fn needs_layers(clips: &[(f64, f64, u64, usize)]) -> bool {
-    let comping = |a: &(f64, f64, u64, usize), b: &(f64, f64, u64, usize)| {
-        let shorter = (a.1 - a.0).min(b.1 - b.0);
-        a.1.min(b.1) - a.0.max(b.0) > COMPING_OVERLAP * shorter + ROW_EPS
-    };
+/// Whether a track with placement boxes `(start, end, ..)`, in stacking order, needs the layer
+/// view, which is only where something would otherwise be out of sight: a clip is `silent`, one
+/// lies wholly under later ones (one, or several end to end), or three are at one point
+/// (touching does not count).
+pub(crate) fn needs_layers(clips: &[(f64, f64, u64, usize)], silent: bool) -> bool {
     let stacked = |at: f64| {
         let here = |c: &&(f64, f64, u64, usize)| c.0 - ROW_EPS < at && at < c.1 - ROW_EPS;
         clips.iter().filter(here).count()
     };
-    clips
-        .iter()
-        .enumerate()
-        .any(|(i, a)| stacked(a.0) >= 3 || clips[..i].iter().any(|b| comping(a, b)))
+    // Walks from the start of clip `i` over the later clips that carry on from there.
+    let hidden = |i: usize| {
+        let (start, end, ..) = clips[i];
+        let mut at = start;
+        while let Some(over) = clips[i + 1..]
+            .iter()
+            .find(|o| o.0 <= at + ROW_EPS && o.1 > at + ROW_EPS)
+        {
+            at = over.1;
+        }
+        at > start && end <= at + ROW_EPS
+    };
+    silent || (0..clips.len()).any(|i| stacked(clips[i].0) >= 3 || hidden(i))
 }
 
 /// The layer row of each placement box `(start, end, id, sample)` as `(id, row)`, in the order
@@ -1233,22 +1236,29 @@ mod tests {
     }
 
     #[test]
-    fn layers_are_needed_only_for_comping_or_a_stack() {
-        let cases: [(&[(f64, f64)], bool); 8] = [
-            (&[(0.0, 10.0), (9.0, 19.0)], false),
-            (&[(0.0, 10.0), (4.0, 14.0)], true),
-            (&[(0.0, 10.0), (2.0, 4.0)], true),
-            (&[(0.0, 10.0), (6.0, 16.0), (12.0, 22.0)], false),
-            (&[(0.0, 10.0), (6.0, 16.0), (8.0, 22.0)], true),
-            (&[(0.0, 4.0), (4.0, 8.0), (8.0, 12.0)], false),
-            (&[(0.0, 10.0), (10.0, 20.0), (8.0, 12.0)], false),
-            (&[(0.0, 10.0)], false),
+    fn layers_are_needed_only_where_something_would_be_out_of_sight() {
+        // The boxes in stacking order, whether a clip is silent, and whether there are layers.
+        let cases: [(&[_], bool, bool); 12] = [
+            (&[(0.0, 10.0), (4.0, 14.0)], false, false),
+            (&[(0.0, 10.0), (8.5, 10.5)], false, false),
+            (&[(0.0, 10.0), (2.0, 4.0)], false, false),
+            (&[(2.0, 4.0), (0.0, 10.0)], false, true),
+            // Two passes of one loop recording.
+            (&[(0.0, 8.0), (5e-5, 8.0 - 5e-5)], false, true),
+            // Covered by two that touch, in either order: a pass under a cut one.
+            (&[(0.0, 10.0), (0.0, 5.0), (5.0, 10.0)], false, true),
+            (&[(0.0, 10.0), (5.0, 10.0), (0.0, 5.0)], false, true),
+            (&[(0.0, 10.0), (6.0, 16.0), (12.0, 22.0)], false, false),
+            (&[(0.0, 10.0), (6.0, 16.0), (8.0, 22.0)], false, true),
+            (&[(0.0, 4.0), (4.0, 8.0), (8.0, 12.0)], false, false),
+            (&[(0.0, 10.0)], false, false),
+            (&[(0.0, 10.0)], true, true),
         ];
-        for (spans, want) in cases {
+        for (spans, silent, want) in cases {
             let clips: Vec<_> = (spans.iter().zip(1..))
                 .map(|(s, id)| (s.0, s.1, id, 0))
                 .collect();
-            assert_eq!(needs_layers(&clips), want, "{spans:?}");
+            assert_eq!(needs_layers(&clips, silent), want, "{spans:?} {silent}");
         }
     }
 

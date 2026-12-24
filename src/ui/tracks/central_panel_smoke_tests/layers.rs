@@ -1,4 +1,4 @@
-//! A Samples or Recording track with layers (two clips overlapping, or a silent one): its
+//! A Samples or Recording track with layers (something out of sight, e.g. a silent clip): its
 //! row grows by one thin line per layer row, and one triangle folds them
 //! (plan `20261215.LayersAndMarks`, M2a).
 
@@ -13,11 +13,13 @@ fn settle(app: &mut SlimphonicApp) {
     app.refresh_track_layout();
 }
 
-/// `populated_app`'s Samples track (index 2) with a second clip over its first, its Recording
-/// track (index 3) with its one clip silent; laid out.
+/// `populated_app`'s Samples track (index 2) with a second clip over its first and a silent one
+/// far off at beat 20, its Recording track (index 3) with its one clip silent; laid out.
 fn layered() -> (SlimphonicApp, egui::Context, std::path::PathBuf) {
     let (mut app, path) = populated_app();
     app.create_sample_instance(2, &path, 0.5);
+    app.create_sample_instance(2, &path, 20.0);
+    app.tracks[2].sample_instances[2].plays = false;
     app.tracks[3].sample_instances[0].plays = false;
     app.refresh_track_layout();
     (app, crate::fonts::context(), path)
@@ -300,10 +302,12 @@ fn the_triangle_folds_layers_without_an_undo_step() {
 }
 
 /// `layered()` with its Samples track (index 2) unfolded and a third clip at beat 6: the clips
-/// are `sample_instances[0]` (1..3, row 1), `[1]` (0.5..2.5, row 0) and `[2]` (6.., row 0).
+/// are `sample_instances[0]` (1..3, row 1), `[1]` (0.5..2.5, row 0), `[2]` (6.., row 0) and
+/// `[3]`, the silent one.
 fn unfolded() -> (SlimphonicApp, egui::Context, std::path::PathBuf) {
     let (mut app, ctx, path) = layered();
     app.create_sample_instance(2, &path, 6.0);
+    app.tracks[2].sample_instances.swap(2, 3);
     app.toggle_layers(app.tracks[2].id);
     settle(&mut app);
     (app, ctx, path)
@@ -380,9 +384,6 @@ fn a_clip_on_a_layer_row_moves_crops_and_fades_like_a_lone_clip() {
 #[test]
 fn a_move_on_a_layer_row_keeps_what_is_heard() {
     let (mut app, ctx, path) = unfolded();
-    // A silent third clip keeps the layers through moves that end the first two's overlap.
-    app.tracks[2].sample_instances[2].plays = false;
-    settle(&mut app);
     let order = |app: &SlimphonicApp| -> Vec<u64> {
         app.tracks[2]
             .sample_instances
@@ -534,7 +535,7 @@ fn a_click_lights_a_piece_as_one_undo_step() {
     let cases = [
         (0, true, 1, 1.8, true, true),
         (0, false, 1, 1.8, true, true),
-        (2, false, 0, 7.0, false, true),
+        (2, false, 0, 7.0, false, false),
         // Not last, yet nothing later overlaps it: already heard, so no step and no reorder.
         (1, false, 0, 0.7, false, false),
     ];
@@ -655,7 +656,7 @@ fn a_right_press_darkens_a_heard_piece_and_is_todays_on_a_dark_one() {
         frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
     }
     frame(&mut app, &ctx, vec![press(end, false)]);
-    assert_eq!(ids(&app).len(), 3, "nothing erased");
+    assert_eq!(ids(&app).len(), 4, "nothing erased");
     assert!(!app.tracks[2].sample_instances[2].plays);
     let _ = std::fs::remove_file(path);
 }
