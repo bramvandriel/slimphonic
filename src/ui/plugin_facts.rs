@@ -43,8 +43,8 @@ pub(crate) struct PluginFacts {
     /// The Generic tab's "Load preset file...": the plugin takes a file handed to it, and is
     /// not one of ours (which have a preset bar); the wrapper fills it.
     pub loads_files: bool,
-    /// The Web catalogue entry that lists this plugin, for a missing plugin's Install.
-    pub catalogue_id: Option<String>,
+    /// The Web catalogue entry a missing plugin's Install is offered for.
+    pub installable_id: Option<String>,
 }
 
 fn non_empty(text: &str) -> Option<String> {
@@ -117,7 +117,7 @@ pub(crate) fn plugin_facts(
         one_core: None,
         sandboxed: None,
         loads_files: false,
-        catalogue_id: installable_id_of(catalog, source),
+        installable_id: installable_id_of(catalog, source),
     }
 }
 

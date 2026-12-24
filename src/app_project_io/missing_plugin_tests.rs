@@ -455,6 +455,60 @@ fn a_song_from_another_home_opens_with_the_installed_plugins() {
 }
 
 #[test]
+#[cfg(target_os = "linux")] // The sandbox is Linux only.
+fn a_quarantined_library_is_loaded_only_in_the_sandbox_and_comes_back_when_let_in() {
+    use crate::app_missing::MissingTarget;
+    use crate::plugin_sandbox::failure_tests::ThirdPartyCopy;
+    crate::settings::with_temp_config_home(|| {
+        let fx = ThirdPartyCopy::new("q-fx", "slimphonic_test_probe", "test_probe.clap");
+        let synth = ThirdPartyCopy::new("q-it", "slimphonic_triadic_synth", "triadic_synth.clap");
+        let libraries = [fx.plugin.clone(), synth.plugin.clone()];
+        let song = TestDir::new("quarantined");
+        let dir = song.path().to_path_buf();
+        let mut app = SlimphonicApp::for_test();
+        let idx = app.add_empty_instrument_track();
+        app.load_instrument_onto_track(idx, &libraries[1].source(), "", &[], None, None);
+        let bus = app.add_track(InstrumentKind::Bus);
+        app.add_effect_to_chain(&app.tracks[bus].track.clone().effects, &fx.plugin);
+        app.save_project_as(dir.clone()).expect("save");
+        let states = state_files(&dir);
+        let missing = |app: &SlimphonicApp| {
+            let effect = app.tracks[bus].track.effects.snapshot()[0].missing.clone();
+            [app.tracks[idx].slot.missing().cloned(), effect]
+        };
+        for sandboxed in [true, false] {
+            let mut app = SlimphonicApp::for_test();
+            app.available_plugins.clear();
+            for library in &libraries {
+                app.web_catalog.quarantined.push(library.path().into());
+                let prefs = &mut app.web_catalog.prefs;
+                prefs.set_sandboxed(&library.key(), sandboxed).unwrap();
+            }
+            app.open_project(dir.clone()).expect("open");
+            if sandboxed {
+                assert!(missing(&app).iter().all(Option::is_none), "sandboxed");
+                continue;
+            }
+            let why = crate::texts::text("plugin_manager.quarantined");
+            for slot in missing(&app) {
+                let said = slot.expect("not loaded").reason.describe();
+                assert!(said.ends_with(why), "{said}");
+            }
+            let slot = MissingTarget::Instrument(app.tracks[idx].id);
+            let located = app.locate_missing(slot, libraries[1].path());
+            assert_eq!(located, Err(why.to_string()), "Locate loads none either");
+            app.save_project_as(dir.clone()).expect("save");
+            assert_eq!(state_files(&dir), states);
+            // "Try again" and Rescan lift the quarantine; their rescan retries.
+            app.web_catalog.quarantined.clear();
+            app.available_plugins = libraries.to_vec();
+            app.retry_missing_found_by_scan();
+            assert!(missing(&app).iter().all(Option::is_none), "let in");
+        }
+    });
+}
+
+#[test]
 fn an_installed_plugin_is_used_only_where_the_saved_one_is_not() {
     let ladspa = |path: &str, index| PluginSource::Ladspa {
         path: path.into(),

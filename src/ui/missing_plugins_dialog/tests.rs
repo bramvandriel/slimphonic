@@ -6,10 +6,12 @@ use super::*;
 use crate::app_project_io::missing_plugin_tests::{point_plugins_at, project_with_plugins};
 #[cfg(target_os = "linux")]
 use crate::app_web_catalog::InstallJob;
+#[cfg(target_os = "linux")]
+use crate::missing_plugin::MissingPlugin;
 use crate::settings::with_temp_config_home;
 use crate::ui::icons;
 #[cfg(target_os = "linux")]
-use crate::ui::plugin_facts::installable_id_of;
+use crate::ui::plugin_facts::{installable_id_of, plugin_facts};
 #[cfg(target_os = "linux")]
 use crate::ui::widgets::modal_tests::key;
 use crate::ui::widgets::modal_tests::Screen;
@@ -202,7 +204,12 @@ fn the_slots_own_install_is_left_out_only_for_another_format() {
             false,
         ),
     ] {
+        // The slot's menu and wrapper bar, and the effect wrapper's facts.
         let id = installable_id_of(catalog, &source);
-        assert_eq!(id.is_some(), offered, "{source:?}");
+        let missing = MissingPlugin::failed(&source, "x", Default::default(), String::new());
+        let facts = plugin_facts(&source, &[], catalog);
+        for said in [id, app.install_entry_for(&missing), facts.installable_id] {
+            assert_eq!(said.is_some(), offered, "{source:?}");
+        }
     }
 }

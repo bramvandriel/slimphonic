@@ -15,7 +15,6 @@ use crate::lock::LockIgnorePoison;
 use crate::missing_plugin::{MissingPlugin, MissingReason};
 use crate::parameters::ParameterOwner;
 use crate::plugin_format::PluginFormat;
-use crate::plugin_library::is_skipped;
 use crate::plugin_sandbox::Hosting;
 use crate::plugin_source::PluginSource;
 use crate::project::pieces::PieceName;
@@ -111,15 +110,14 @@ impl SlimphonicApp {
     /// Where to load a saved plugin from: `saved` if its file holds it, else the installed copy.
     pub(crate) fn installed_source(&self, saved: PluginSource) -> PluginSource {
         let id = saved.identity();
-        // The scan keeps one copy of an id, so the saved file is asked itself.
+        // The scan keeps one copy of an id, so the saved file is asked itself. A quarantined
+        // one is never loaded for that (the scan's copy is used); Crash protection and safe
+        // mode keep it out of the app and take a file that exists at its word.
         let holds = || {
             let path = saved.path();
-            // A quarantined file is never loaded to be asked: the scan's copy is used.
-            if is_skipped(path, &self.web_catalog.quarantined) {
+            if self.is_quarantined(path) {
                 return false;
             }
-            // Safe mode and Crash protection keep the library out of the app: a file that
-            // exists is taken at its word.
             if self.save.safe_mode || self.hosting_of(&saved).0 == Hosting::Sandboxed {
                 return path.exists();
             }
@@ -503,6 +501,9 @@ impl SlimphonicApp {
             .source
             .key()
             .ok_or("This plugin has no id to look for in another file.")?;
+        if self.is_quarantined(file) {
+            return Err(crate::texts::text("plugin_manager.quarantined").to_string());
+        }
         let in_file = (missing.source.format().spec().plugins_in_file)(file)
             .map_err(|e| format!("{} could not be read: {e}", file.display()))?;
         let found = in_file

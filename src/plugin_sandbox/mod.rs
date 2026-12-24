@@ -27,7 +27,7 @@ mod crash_protection_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod engine_tests;
 #[cfg(all(test, target_os = "linux"))]
-mod failure_tests;
+pub(crate) mod failure_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod frame_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -97,6 +97,13 @@ pub(crate) enum Hosting {
     /// In a child process of its own, behind `proxy::SandboxedEffect` or
     /// `proxy::SandboxedInstrument`.
     Sandboxed,
+    /// Its library crashed during a scan and is quarantined: not loaded into the app.
+    Quarantined,
+}
+
+/// What a load refused for quarantine says.
+fn quarantined<T>() -> Result<T, String> {
+    Err(crate::texts::text("plugin_manager.quarantined").to_string())
 }
 
 /// Whether this system has the host child. Only Linux does: elsewhere the shared memory, the
@@ -149,6 +156,7 @@ pub(crate) fn instantiate_effect(
         Hosting::Sandboxed => {
             proxy::instantiate_effect(source, display_name, sample_rate, state, role, stream_block)
         }
+        Hosting::Quarantined => quarantined(),
     }
 }
 
@@ -170,6 +178,7 @@ pub(crate) fn instantiate_instrument(
         Hosting::Sandboxed => {
             proxy::instantiate_instrument(source, display_name, sample_rate, state, stream_block)
         }
+        Hosting::Quarantined => quarantined(),
     }
 }
 

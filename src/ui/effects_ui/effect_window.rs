@@ -427,7 +427,7 @@ pub(super) fn draw_effect_editor_window(
                             }
                         } else if let Some(missing) = &slot.missing {
                             bar.missing_action =
-                                missing_panel(ui, missing, facts.catalogue_id.is_some());
+                                missing_panel(ui, missing, facts.installable_id.is_some());
                         } else if slot.controls.is_empty() {
                             ui.weak("No adjustable parameters.");
                         } else {

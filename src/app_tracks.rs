@@ -1449,17 +1449,23 @@ impl SlimphonicApp {
         })
     }
 
-    /// Where `source` runs (`plugin_sandbox::hosting_for`, by the user's pref), and the
-    /// stream's block size, which a sandboxed plugin's pipeline delay starts at.
+    /// The library at `path` crashed during a scan and was not let back in.
+    pub(crate) fn is_quarantined(&self, path: &Path) -> bool {
+        crate::plugin_library::is_skipped(path, &self.web_catalog.quarantined)
+    }
+
+    /// Where `source` runs (`plugin_sandbox::hosting_for`, by the user's pref; nowhere if its
+    /// library is quarantined and would load into the app), and the stream's block size, which
+    /// a sandboxed plugin's pipeline delay starts at. Every load asks this.
     pub(crate) fn hosting_of(
         &self,
         source: &PluginSource,
     ) -> (crate::plugin_sandbox::Hosting, Option<u32>) {
-        let hosting = crate::plugin_sandbox::hosting_for(
-            source,
-            &self.web_catalog.prefs,
-            crate::plugin_sandbox::Policy::Normal,
-        );
+        use crate::plugin_sandbox::{hosting_for, Hosting, Policy};
+        let mut hosting = hosting_for(source, &self.web_catalog.prefs, Policy::Normal);
+        if hosting == Hosting::InProcess && self.is_quarantined(source.path()) {
+            hosting = Hosting::Quarantined;
+        }
         let stream_block = self
             .audio
             .as_ref()

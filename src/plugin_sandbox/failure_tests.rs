@@ -233,13 +233,13 @@ fn a_stall_longer_than_the_delay_counts_its_late_frames_then_plays_exactly_again
 
 /// A copy of a bundled plugin (`crate_dir`'s `file`) outside the bundled folders, where the
 /// user's pref can send it out of process as any third-party plugin; the folder goes with it.
-struct ThirdPartyCopy {
+pub(crate) struct ThirdPartyCopy {
     dir: TestDir,
-    plugin: AnyPluginInfo,
+    pub(crate) plugin: AnyPluginInfo,
 }
 
 impl ThirdPartyCopy {
-    fn new(name: &str, crate_dir: &str, file: &str) -> Self {
+    pub(crate) fn new(name: &str, crate_dir: &str, file: &str) -> Self {
         let dir = TestDir::new(&format!("slimphonic-sandbox-failure-{name}"));
         let copy = dir.join(file);
         let bundled = crate::plugin_library::bundled_clap(crate_dir, file);
