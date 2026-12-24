@@ -27,7 +27,11 @@ struct ClapVersion {
     minor: u32,
     revision: u32,
 }
-const CLAP_VERSION: ClapVersion = ClapVersion { major: 1, minor: 2, revision: 10 };
+const CLAP_VERSION: ClapVersion = ClapVersion {
+    major: 1,
+    minor: 2,
+    revision: 10,
+};
 
 #[repr(C)]
 struct ClapPluginEntry {
@@ -40,8 +44,13 @@ struct ClapPluginEntry {
 #[repr(C)]
 struct ClapPluginFactory {
     get_plugin_count: unsafe extern "C" fn(*const ClapPluginFactory) -> u32,
-    get_plugin_descriptor: unsafe extern "C" fn(*const ClapPluginFactory, u32) -> *const ClapPluginDescriptor,
-    create_plugin: unsafe extern "C" fn(*const ClapPluginFactory, *const ClapHost, *const c_char) -> *const ClapPlugin,
+    get_plugin_descriptor:
+        unsafe extern "C" fn(*const ClapPluginFactory, u32) -> *const ClapPluginDescriptor,
+    create_plugin: unsafe extern "C" fn(
+        *const ClapPluginFactory,
+        *const ClapHost,
+        *const c_char,
+    ) -> *const ClapPlugin,
 }
 
 #[repr(C)]
@@ -112,7 +121,8 @@ struct ClapGuiResizeHints {
 #[repr(C)]
 struct ClapPluginGui {
     is_api_supported: unsafe extern "C" fn(*const ClapPlugin, *const c_char, bool) -> bool,
-    get_preferred_api: unsafe extern "C" fn(*const ClapPlugin, *mut *const c_char, *mut bool) -> bool,
+    get_preferred_api:
+        unsafe extern "C" fn(*const ClapPlugin, *mut *const c_char, *mut bool) -> bool,
     create: unsafe extern "C" fn(*const ClapPlugin, *const c_char, bool) -> bool,
     destroy: unsafe extern "C" fn(*const ClapPlugin),
     set_scale: unsafe extern "C" fn(*const ClapPlugin, f64) -> bool,
@@ -205,7 +215,11 @@ unsafe extern "C" fn host_is_audio_thread(_host: *const ClapHost) -> bool {
 
 unsafe extern "C" fn host_gui_noop(_host: *const ClapHost) {}
 
-unsafe extern "C" fn host_gui_request_resize(host: *const ClapHost, width: u32, height: u32) -> bool {
+unsafe extern "C" fn host_gui_request_resize(
+    host: *const ClapHost,
+    width: u32,
+    height: u32,
+) -> bool {
     let state = &mut *((*host).host_data as *mut HostState);
     println!("[host] plugin requested resize to {width}x{height}");
     state.pending_resize = Some((width, height));
@@ -226,14 +240,22 @@ unsafe extern "C" fn host_gui_closed(host: *const ClapHost, was_destroyed: bool)
     state.should_exit = true;
 }
 
-unsafe extern "C" fn host_register_timer(host: *const ClapHost, period_ms: u32, timer_id_out: *mut u32) -> bool {
+unsafe extern "C" fn host_register_timer(
+    host: *const ClapHost,
+    period_ms: u32,
+    timer_id_out: *mut u32,
+) -> bool {
     let state = &mut *((*host).host_data as *mut HostState);
     let id = state.next_timer_id;
     state.next_timer_id += 1;
     // "30 Hz should be allowed" per the spec — clamp anything shorter than
     // that up to our own event-loop tick (16ms) rather than rejecting it.
     let period = Duration::from_millis(period_ms.max(16) as u64);
-    state.timers.push(TimerEntry { id, period, next_due: Instant::now() + period });
+    state.timers.push(TimerEntry {
+        id,
+        period,
+        next_due: Instant::now() + period,
+    });
     *timer_id_out = id;
     println!("[host] plugin registered timer id={id} period={period_ms}ms");
     true
@@ -267,7 +289,10 @@ fn main() {
         .map(std::path::PathBuf::from)
         .map(|home| home.join(".clap").join("Vital.clap"))
         .expect("HOME not set");
-    let path = args.get(1).map(std::path::PathBuf::from).unwrap_or(default_path);
+    let path = args
+        .get(1)
+        .map(std::path::PathBuf::from)
+        .unwrap_or(default_path);
     let requested_id = args.get(2).cloned();
 
     println!("Loading {}", path.display());
@@ -280,17 +305,22 @@ fn main() {
 unsafe fn run(path: &std::path::Path, requested_id: Option<&str>) {
     let lib = libloading::Library::new(path).expect("dlopen failed");
     let entry_ptr: *const ClapPluginEntry = {
-        let sym: libloading::Symbol<*const ClapPluginEntry> = lib.get(b"clap_entry\0").expect("no clap_entry symbol");
+        let sym: libloading::Symbol<*const ClapPluginEntry> =
+            lib.get(b"clap_entry\0").expect("no clap_entry symbol");
         *sym
     };
     assert!(!entry_ptr.is_null(), "clap_entry is null");
     let entry = &*entry_ptr;
-    println!("CLAP ABI {}.{}.{}", entry.clap_version.major, entry.clap_version.minor, entry.clap_version.revision);
+    println!(
+        "CLAP ABI {}.{}.{}",
+        entry.clap_version.major, entry.clap_version.minor, entry.clap_version.revision
+    );
 
     let path_c = CString::new(path.to_string_lossy().as_bytes()).unwrap();
     assert!((entry.init)(path_c.as_ptr()), "entry.init failed");
 
-    let factory_ptr = (entry.get_factory)(b"clap.plugin-factory\0".as_ptr() as *const c_char) as *const ClapPluginFactory;
+    let factory_ptr =
+        (entry.get_factory)(c"clap.plugin-factory".as_ptr()) as *const ClapPluginFactory;
     assert!(!factory_ptr.is_null(), "no plugin factory");
     let factory = &*factory_ptr;
 
@@ -320,7 +350,12 @@ unsafe fn run(path: &std::path::Path, requested_id: Option<&str>) {
     println!("Using plugin id: {plugin_id}");
     let plugin_id_c = CString::new(plugin_id).unwrap();
 
-    let mut host_state = HostState { timers: Vec::new(), next_timer_id: 1, pending_resize: None, should_exit: false };
+    let mut host_state = HostState {
+        timers: Vec::new(),
+        next_timer_id: 1,
+        pending_resize: None,
+        should_exit: false,
+    };
     let host_name = CString::new("minimal DAW (clap_gui_probe)").unwrap();
     let host_vendor = CString::new("minimal DAW").unwrap();
     let host_url = CString::new("").unwrap();
@@ -344,7 +379,7 @@ unsafe fn run(path: &std::path::Path, requested_id: Option<&str>) {
     let plugin = &*plugin_ptr;
     assert!((plugin.init)(plugin_ptr), "plugin.init failed");
 
-    let gui_ptr = (plugin.get_extension)(plugin_ptr, b"clap.gui\0".as_ptr() as *const c_char) as *const ClapPluginGui;
+    let gui_ptr = (plugin.get_extension)(plugin_ptr, c"clap.gui".as_ptr()) as *const ClapPluginGui;
     assert!(!gui_ptr.is_null(), "plugin has no clap.gui extension");
     let gui = &*gui_ptr;
 
@@ -353,12 +388,18 @@ unsafe fn run(path: &std::path::Path, requested_id: Option<&str>) {
     println!("x11 (embedded) api supported: {supported}");
     assert!(supported, "plugin doesn't support embedded x11 GUI");
 
-    assert!((gui.create)(plugin_ptr, api_x11.as_ptr(), false), "gui.create failed");
+    assert!(
+        (gui.create)(plugin_ptr, api_x11.as_ptr(), false),
+        "gui.create failed"
+    );
     println!("gui created");
 
     let mut width: u32 = 0;
     let mut height: u32 = 0;
-    assert!((gui.get_size)(plugin_ptr, &mut width, &mut height), "gui.get_size failed");
+    assert!(
+        (gui.get_size)(plugin_ptr, &mut width, &mut height),
+        "gui.get_size failed"
+    );
     println!("initial size: {width}x{height}");
 
     // --- our side: a plain X11 container window ---
@@ -393,8 +434,14 @@ unsafe fn run(path: &std::path::Path, requested_id: Option<&str>) {
     conn.flush().unwrap();
     println!("host container window mapped: {win_id:#x}");
 
-    let window = ClapWindow { api: api_x11.as_ptr(), handle: win_id as u64 };
-    assert!((gui.set_parent)(plugin_ptr, &window), "gui.set_parent failed");
+    let window = ClapWindow {
+        api: api_x11.as_ptr(),
+        handle: win_id as u64,
+    };
+    assert!(
+        (gui.set_parent)(plugin_ptr, &window),
+        "gui.set_parent failed"
+    );
     assert!((gui.show)(plugin_ptr), "gui.show failed");
     println!("gui shown — embedded in window {win_id:#x}. Close the window or Ctrl+C to quit.");
 
@@ -420,11 +467,20 @@ unsafe fn run(path: &std::path::Path, requested_id: Option<&str>) {
             }
         }
         if let Some((w, h)) = host_state.pending_resize.take() {
-            conn.configure_window(win_id, &x11rb::protocol::xproto::ConfigureWindowAux::new().width(w as u32).height(h as u32)).unwrap();
+            conn.configure_window(
+                win_id,
+                &x11rb::protocol::xproto::ConfigureWindowAux::new()
+                    .width(w)
+                    .height(h),
+            )
+            .unwrap();
             conn.flush().unwrap();
         }
         let now = Instant::now();
-        if let Some(gui_timer) = (plugin.get_extension)(plugin_ptr, b"clap.timer-support\0".as_ptr() as *const c_char).cast::<ClapPluginTimerSupport>().as_ref() {
+        if let Some(gui_timer) = (plugin.get_extension)(plugin_ptr, c"clap.timer-support".as_ptr())
+            .cast::<ClapPluginTimerSupport>()
+            .as_ref()
+        {
             for t in &mut host_state.timers {
                 if now >= t.next_due {
                     (gui_timer.on_timer)(plugin_ptr, t.id);

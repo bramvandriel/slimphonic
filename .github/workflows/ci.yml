@@ -42,8 +42,9 @@ jobs:
       - run: cargo clippy --quiet --all-targets
       - name: The committed THIRD-PARTY-LICENSES.txt match a fresh generation
         run: |
-          cargo install cargo-about --locked
-          scripts/ritual.sh licenses-check
+          cargo install cargo-about --locked --features cli
+          out="$(scripts/ritual.sh licenses-check 2>&1)" \
+            || { echo "$out"; echo "::error::$(tail -n 20 <<<"$out" | tr '\n' ' ')"; exit 1; }
 
   # The pinned-toolchain clippy (the version lives here only; the crates_and_plugins job
   # below runs the same one).
@@ -84,13 +85,15 @@ jobs:
       # most dependencies: one target dir builds each of those once, and
       # one cache holds it.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target-shared
+      CARGO_TERM_COLOR: never
+      PINNED_TOOLCHAIN: 1.99.1 # equal to the app-pinned-clippy job's
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - name: The pinned clippy toolchain (equal to the app-pinned-clippy job's)
-        run: rustup toolchain install 1.99.1 --profile minimal --component clippy
+      - name: The pinned clippy toolchain
+        run: rustup toolchain install "$PINNED_TOOLCHAIN" --profile minimal --component clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target-shared"
@@ -113,21 +116,7 @@ jobs:
       - name: The ritual's tier decisions
         run: scripts/ritual.sh --self-test
       - name: Test every crate on its own
-        run: |
-          set -euo pipefail
-          for dir in crates/*/; do
-            echo "::group::$dir"
-            (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets \
-              && cargo +1.99.1 clippy --quiet --all-targets)
-            echo "::endgroup::"
-          done
+        run: scripts/ci-projects.sh crates/*/
       - name: Build and test every plugin and tool on its own
-        run: |
-          set -euo pipefail
-          for dir in plugins/slimphonic_*/ tools/*/; do
-            [ -f "$dir/Cargo.toml" ] || continue
-            echo "::group::$dir"
-            (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets \
-              && cargo +1.99.1 clippy --quiet --all-targets)
-            echo "::endgroup::"
-          done
+        if: ${{ !cancelled() }}
+        run: scripts/ci-projects.sh plugins/slimphonic_*/ tools/*/
