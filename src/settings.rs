@@ -116,6 +116,9 @@ struct SettingsFile {
     /// missing, so they can be edited by hand (no UI).
     #[serde(default)]
     track_layout: Option<TrackLayoutConfig>,
+    /// Settings > UI scale, percent (`ui_scale::STEPS`); absent means 100.
+    #[serde(default)]
+    ui_scale: Option<u16>,
     /// What the web catalogue installed, so an uninstall removes exactly those files.
     #[serde(default)]
     web_installed: Vec<Record>,
@@ -320,6 +323,20 @@ pub(crate) fn save_backend(setting: BackendSetting) -> Result<(), String> {
     save(WriteKind::User, |file| {
         file.backend = Some(setting.id().to_string());
     })
+}
+
+/// A value that is no step is reported and read as 100.
+pub(crate) fn load_ui_scale() -> u16 {
+    let step = read_settings_or_default().ui_scale.unwrap_or(100);
+    if crate::ui::ui_scale::STEPS.contains(&step) {
+        return step;
+    }
+    report_invalid_value("ui_scale", &step.to_string());
+    100
+}
+
+pub(crate) fn save_ui_scale(step: u16) -> Result<(), String> {
+    save(WriteKind::User, |file| file.ui_scale = Some(step))
 }
 
 /// Whether the Manage plugins tree shows only editor's picks; on until the user switches it off.

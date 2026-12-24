@@ -174,6 +174,34 @@ fn a_destroyed_clap_instrument_gui_is_created_anew_on_reopen() {
     );
 }
 
+#[test]
+fn a_ui_scale_pick_closes_every_window_destroys_every_gui_and_forgets_the_places() {
+    let (instrument, effect) = (gui_fake(true), gui_fake(true));
+    let mut app = SlimphonicApp::for_test();
+    let idx = track_with_fake(&mut app, &instrument);
+    let (processor, controls) = fake_effect(effect.clone(), "Fake");
+    let slot = slot_on_bus(&mut app, fake_source(), processor, controls);
+    let window = EditorWindow::Instrument(app.tracks[idx].id);
+    app.open_editor(window);
+    app.editor_pins.set(window, true);
+    app.open_plugin_manager();
+    app.tracks[idx].track.with_native_gui_mut(open_gui);
+    slot.with_native_gui_mut(open_gui);
+    let places = app.window_placements.remembered_mut();
+    places.insert(window, egui::Pos2::ZERO);
+    gui_calls(&instrument);
+    gui_calls(&effect);
+
+    app.set_ui_scale(&egui::Context::default(), 150);
+
+    assert!(app.open_editor_windows().is_empty());
+    assert!(app.web_tab.manager.is_none());
+    assert!(app.window_placements.remembered_mut().is_empty());
+    for state in [instrument, effect] {
+        assert_eq!(gui_calls(&state).pop().as_deref(), Some("destroy"));
+    }
+}
+
 /// The same for a CLAP effect slot.
 #[test]
 fn a_destroyed_clap_effect_gui_is_created_anew_on_reopen() {

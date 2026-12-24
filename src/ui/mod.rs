@@ -68,6 +68,7 @@ mod top_bar;
 pub(crate) mod tracks;
 mod transient_shaper_ui;
 mod triadic_synth_ui;
+pub(crate) mod ui_scale;
 mod web_inspector;
 mod web_tab;
 pub(crate) mod welcome_dialog;

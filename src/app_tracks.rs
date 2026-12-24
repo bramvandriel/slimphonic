@@ -1168,6 +1168,27 @@ impl SlimphonicApp {
         self.close_editor();
     }
 
+    /// Settings > UI scale: windows close and plugin GUIs go, to come back at the new scale.
+    pub(crate) fn set_ui_scale(&mut self, ctx: &egui::Context, step: u16) {
+        if crate::ui::ui_scale::factor(step) == ctx.zoom_factor() {
+            return;
+        }
+        self.close_all_editors();
+        self.web_tab.manager = None;
+        self.web_tab.inspector = None;
+        self.sample_library_manager = None;
+        self.folder_picker = None;
+        for track in &mut self.tracks {
+            track.close_editor();
+        }
+        for slot in self.all_effect_slots() {
+            slot.close_editor();
+        }
+        self.any_gui_destroyed_at = Some(self.ui_time);
+        self.window_placements.forget();
+        crate::ui::ui_scale::pick(ctx, step);
+    }
+
     /// Export, Freeze and Bake: every editor closes, pinned ones too (pin it again yourself).
     pub(crate) fn close_editors_for_render(&mut self) {
         self.close_all_editors();

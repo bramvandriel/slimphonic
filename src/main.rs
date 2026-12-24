@@ -2761,6 +2761,7 @@ impl eframe::App for SlimphonicApp {
             ctx.request_repaint();
         }
         self.session_marker_frame();
+        ui::ui_scale::judge_saved(ctx);
         if let Some(line) = self.perf.frame_trace.finish() {
             app_state::frame_trace_log(&line);
         }
@@ -3379,11 +3380,12 @@ fn main() -> eframe::Result<()> {
     let _panic_is_no_exit_call = platform::signals::RunEndsOnUnwind;
     // A smoke run plays on the user's desktop: its window must not take the keyboard.
     let smoke = app_smoke::requested();
+    let ui_scale = settings::load_ui_scale();
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             // The window's class: a desktop ties it to packaging/linux's menu entry by it.
             .with_app_id("eu.slimphonic.Slimphonic")
-            .with_inner_size([1100.0, 750.0])
+            .with_inner_size(ui::ui_scale::MAIN_SIZE * ui::ui_scale::factor(ui_scale))
             .with_active(!smoke),
         // XWayland only: a forced backend wins over `WAYLAND_DISPLAY`.
         #[cfg(target_os = "linux")]
@@ -3410,6 +3412,7 @@ fn main() -> eframe::Result<()> {
             fonts::apply_text_style_sizes(&cc.egui_ctx);
             // Ctrl+Plus/Minus/0 are the Tracks zoom (`actions`); egui's whole-UI zoom stays off.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+            ui::ui_scale::install(&cc.egui_ctx, ui_scale);
             cc.egui_ctx.set_visuals(theme::daw_visuals());
             // egui (0.31+) turns these on in debug builds: orange "Unaligned" lines on any
             // rect off the pixel grid and a warning when a rect changes id, both flashing while

@@ -206,7 +206,8 @@ pub(super) fn native_size_hint(
     any_gui_destroyed_at: Option<f64>,
     create: impl FnOnce() -> Option<(u32, u32)>,
 ) -> Option<(u32, u32)> {
-    let id = egui::Id::new("native_size_hint").with(viewport_id);
+    let ppp = ctx.pixels_per_point().to_bits();
+    let id = egui::Id::new(("native_size_hint", viewport_id, ppp));
     let now = ctx.input(|i| i.time);
     if !gui_cooldown_elapsed(any_gui_destroyed_at, now) {
         return ctx.memory(|m| m.data.get_temp::<(u32, u32)>(id));

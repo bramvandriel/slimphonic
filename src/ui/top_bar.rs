@@ -748,6 +748,14 @@ impl SlimphonicApp {
                 self.dialogs.person_name = Some(crate::settings::person_name());
                 ui.close();
             }
+            if let Some(step) = crate::ui::ui_scale::menu(ui) {
+                if let Err(e) = crate::settings::save_ui_scale(step) {
+                    self.status
+                        .error(format!("Could not save the UI scale: {e}"));
+                }
+                self.set_ui_scale(ui.ctx(), step);
+                ui.close();
+            }
             // not a pill: menu entry
             if ui.button("Welcome screen…").clicked() {
                 self.open_welcome();

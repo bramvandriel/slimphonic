@@ -41,6 +41,7 @@
     "computer_keys": "Play the selected track from the computer keyboard, one octave per row.",
     "swing": "Swing {percent} %: 50 straight, 66 triplet, 75 dotted. MIDI only; notes stay as written.",
     "collect_unsaved": "Save the project first",
+    "ui_scale_too_large": "Too large for this screen.",
     "export": "Render the song to audio files (Ctrl+Shift+E)",
     "revert_none": "No versions yet",
     "offset_percent": "The same amount as a share of a sixteenth note at the current tempo.",

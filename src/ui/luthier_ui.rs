@@ -2378,7 +2378,8 @@ fn layout_sizes(ui: &egui::Ui, cx: Ctx<'_>) -> Sizes {
             .fold(0, |m, i| m | 1 << i),
         ui.text_style_height(&egui::TextStyle::Body).to_bits(),
     );
-    let id = egui::Id::new(("luthier_pane_sizes", cx.salt));
+    let ppp = ui.ctx().pixels_per_point().to_bits();
+    let id = egui::Id::new(("luthier_pane_sizes", cx.salt, ppp));
     if let Some((cached, sizes)) = ui
         .ctx()
         .memory(|m| m.data.get_temp::<(SizesKey, Sizes)>(id))

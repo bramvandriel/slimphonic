@@ -209,6 +209,16 @@ impl WindowPlacements {
         self.frame = frame;
     }
 
+    /// Forgets where the user put any window: each opens at its own place again.
+    pub(crate) fn forget(&mut self) {
+        self.remembered.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remembered_mut(&mut self) -> &mut HashMap<EditorWindow, egui::Pos2> {
+        &mut self.remembered
+    }
+
     /// The Tracks pane's visible lane area (right of the header/lane
     /// separator), main-window local, as drawn this frame.
     pub(crate) fn set_lane_area(&mut self, rect: egui::Rect) {
