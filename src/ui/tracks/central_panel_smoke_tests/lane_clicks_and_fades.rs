@@ -1215,7 +1215,8 @@ fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
                     _ => None,
                 })
                 // A gap's line starts and ends on the border or past it, where it is cut.
-                .filter(|(p, _)| (p.points[0].x - start).abs() < 2.5)
+                // (The upper clip's starts where its edge leaves the bottom border.)
+                .filter(|(p, _)| (-2.5..90.0).contains(&(p.points[0].x - start)))
                 .filter(|(p, _)| p.points[0].y > rect.bottom() - 2.0)
                 .filter(|(p, _)| p.points[p.points.len() - 1].y < rect.top() + 2.0)
                 .collect();

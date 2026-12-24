@@ -29,55 +29,80 @@ const REACH: f32 = 1.5 * std::f32::consts::SQRT_2;
 /// border of the box, so the gap closes gradually.
 #[derive(Clone, Copy)]
 pub(super) struct Gap {
-    pub view: TimelineView,
-    pub lane: egui::Rect,
-    /// The box's height.
-    pub y: egui::Rangef,
-    /// One of `fades`.
-    pub fade: (f64, f64, f32, bool),
-    pub side: f32,
+    /// The fade's own x range and the box's height.
+    x: egui::Rangef,
+    y: egui::Rangef,
+    tension: f32,
+    rising: bool,
+    side: f32,
 }
 
 impl Gap {
-    fn x_range(&self) -> egui::Rangef {
-        let x = |beat: f64| self.view.beat_to_x(self.lane, beat as f32);
-        egui::Rangef::new(x(self.fade.0), x(self.fade.0 + self.fade.1))
+    pub(super) fn new(
+        view: TimelineView,
+        lane: egui::Rect,
+        y: egui::Rangef,
+        (from, beats, tension, rising): (f64, f64, f32, bool),
+        side: f32,
+    ) -> Gap {
+        let x = |beat: f64| view.beat_to_x(lane, beat as f32);
+        let x = egui::Rangef::new(x(from), x(from + beats));
+        Gap {
+            x,
+            y,
+            tension,
+            rising,
+            side,
+        }
     }
 
     /// The edge's y at `x`, past the box where it has left it; `None` away from the fade.
     fn y_at(&self, x: f32) -> Option<f32> {
-        let ends = self.x_range();
-        if x < ends.min - REACH || x > ends.max + REACH {
+        if x < self.x.min - REACH || x > self.x.max + REACH {
             return None;
         }
-        let (.., tension, rising) = self.fade;
-        let len = ends.span();
+        let len = self.x.span();
         let curve = |t: f32| {
-            let t = if rising { t } else { 1.0 - t };
-            self.y.max - curve::clip_fade_shape(t, tension) * self.y.span()
+            let t = if self.rising { t } else { 1.0 - t };
+            self.y.max - curve::clip_fade_shape(t, self.tension) * self.y.span()
         };
         // Past the ends the curve goes on straight, at the slope it ends with.
-        let t = (x - ends.min) / len;
+        let t = (x - self.x.min) / len;
         let u = t.clamp(0.0, 1.0);
         let h = (0.5 / len).min(0.5);
         let (a, b) = ((u - h).max(0.0), (u + h).min(1.0));
         let slope = (curve(b) - curve(a)) / ((b - a) * len);
-        let border = (curve(u) - self.y.min).min(self.y.max - curve(u)).max(0.0);
+        let here = curve(u);
+        let border = (here - self.y.min).min(self.y.max - here).max(0.0);
         let width = 1.5 * slope.abs().max(border / 1.5).min(1.0);
-        Some(curve(u) + slope * (t - u) * len + self.side * width * slope.hypot(1.0))
+        Some(here + slope * (t - u) * len + self.side * width * slope.hypot(1.0))
     }
 
-    /// The edge from `from` to `to`, a point per pixel, running on where they are its ends.
-    pub(super) fn line(&self, from: f32, to: f32) -> Vec<egui::Pos2> {
+    /// The edge from `from` to `to` within `lane`, a point per pixel, running on where they are
+    /// its ends. Along the clip's far border, where nothing of it is left, only the crossing.
+    pub(super) fn line(&self, from: f32, to: f32, lane: egui::Rangef) -> Vec<egui::Pos2> {
         let reach = |end: bool| if end { REACH } else { 0.0 };
-        let ends = self.x_range();
-        let from = from - reach(from <= ends.min + 0.01);
-        let to = to + reach(to >= ends.max - 0.01);
-        (0..=(to - from).ceil() as usize)
+        let from = (from - reach(from <= self.x.min + 0.01)).max(lane.min - REACH);
+        let to = (to + reach(to >= self.x.max - 0.01)).min(lane.max + REACH);
+        let line: Vec<_> = (0..=(to - from).ceil() as usize)
             .filter_map(|i| {
                 let x = (from + i as f32).min(to);
                 Some(egui::pos2(x, self.y_at(x)?))
             })
+            .collect();
+        let far = if self.side > 0.0 {
+            self.y.max
+        } else {
+            self.y.min
+        };
+        let inside = |p: &egui::Pos2| self.side * (p.y - far) < -0.05;
+        (line.iter().enumerate())
+            .filter(|&(i, _)| {
+                line[i.saturating_sub(1)..line.len().min(i + 2)]
+                    .iter()
+                    .any(inside)
+            })
+            .map(|(_, p)| *p)
             .collect()
     }
 }
@@ -226,23 +251,14 @@ pub(super) fn region(
         return None;
     }
     // The clip's own borders from under them, those of the clips above from over.
-    let mut gaps = Vec::new();
     let sides = std::iter::once((me, 1.0)).chain(r.above.iter().map(|&j| (j, -1.0)));
-    for (j, side) in sides {
+    let gaps = sides.flat_map(|(j, side)| {
         let borders = border_sides(resolved, j, view, lane);
-        for (fade, border) in fades(&resolved[j]).into_iter().zip(borders) {
-            if border {
-                let y = clip_rect.y_range();
-                gaps.push(Gap {
-                    view,
-                    lane,
-                    y,
-                    fade,
-                    side,
-                });
-            }
-        }
-    }
+        (fades(&resolved[j]).into_iter().zip(borders))
+            .filter(|&(_, border)| border)
+            .map(move |(fade, _)| Gap::new(view, lane, clip_rect.y_range(), fade, side))
+    });
+    let gaps = gaps.collect();
     Some(Region {
         x0,
         cols,
@@ -393,11 +409,16 @@ impl Region {
         Some(egui::pos2(self.x0 + k as f32, top))
     }
 
+    /// The cut of column `k`.
+    fn cut_at(&self, k: usize) -> Option<f32> {
+        self.cut.get(k).copied().flatten()
+    }
+
     /// The y of a cut column's top at its left and right edge: the mean of its curve and the
     /// neighbour's, so a steep fade is a slope, not steps. `top` itself where `x` is no cut.
     fn cut_slope_at(&self, x: f32, top: f32) -> (f32, f32) {
         let k = (x - self.x0).floor() as usize;
-        let cut = |k: Option<usize>| k.and_then(|k| self.cut.get(k).copied().flatten());
+        let cut = |k: Option<usize>| k.and_then(|k| self.cut_at(k));
         if cut(Some(k)) != Some(top) {
             return (top, top);
         }
@@ -428,7 +449,7 @@ impl Region {
     pub(super) fn fill_at(&self, mid: f32, x: f32) -> Option<(f32, f32)> {
         let (top, floor) = self.range_at(mid)?;
         let k = (mid - self.x0).floor();
-        let cut = self.cut.get(k as usize).copied().flatten();
+        let cut = self.cut_at(k as usize);
         let edge = |y: f32, side: f32| {
             if cut != Some(y) {
                 return self.gap(side, x);
@@ -443,9 +464,8 @@ impl Region {
     pub(super) fn inner_at(&self, x: f32) -> Option<(f32, f32)> {
         let (own_top, own_floor) = self.range_at(x)?;
         let k = (x - self.x0).floor();
-        let cut = self.cut.get(k as usize).copied().flatten();
-        let left = self.x0 + k;
-        let xs = [left, left + 0.5, left + 1.0];
+        let cut = self.cut_at(k as usize);
+        let xs = [self.x0 + k, self.x0 + k + 1.0];
         let top = match cut == Some(own_top) {
             true => own_top,
             false => xs.map(|x| self.gap(1.0, x)).into_iter().fold(0.0, f32::max),

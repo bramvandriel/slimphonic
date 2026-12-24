@@ -311,9 +311,8 @@ fn the_fills_end_on_the_gap_lines_and_close_gradually_along_a_border() {
                     let (top, floor) = clip.fill_at(x.floor() + 0.5, x)?;
                     Some(if side > 0.0 { top } else { floor })
                 };
-                #[rustfmt::skip]
-                let gap = Gap { view, lane, y, fade, side };
-                for w in gap.line(x0, x1).windows(2) {
+                let gap = Gap::new(view, lane, y, fade, side);
+                for w in gap.line(x0, x1, lane.x_range()).windows(2) {
                     let p = w[0] + (w[1] - w[0]) * 0.5;
                     if p.y > y.min + 0.25 && p.y < y.max - 0.25 {
                         let at = edge(p.x);
@@ -339,37 +338,50 @@ fn the_fills_end_on_the_gap_lines_and_close_gradually_along_a_border() {
             }
         }
     }
+    // Only what is on the lane gets points, however long the fade.
+    let long = Gap::new(view, lane, y, (0.0, 2000.0, 0.0, true), 1.0);
+    assert!(long.line(0.0, 100_000.0, lane.x_range()).len() <= 810);
 }
 
-/// A selected clip's lines stay off the fill of the clip it meets, go round each piece of it,
+/// A selected clip's lines are drawn only where its own fill is, go round each piece of it,
 /// and a lone fade counts as the whole box.
 #[test]
 fn a_clip_that_meets_another_is_outlined_where_it_is_seen() {
-    let (met, bounds) = regions(&[(0.0, 12.0, 99.0, None), (4.0, 4.0, 99.0, Some(1.0))]);
-    let [lower, upper] = [0, 1].map(|i| met[i].as_ref().expect("a region"));
-    let inner = egui::Rect::from_x_y_ranges(200.0..=400.0, bounds.y_range());
-    for (own, other, rect, pieces) in [(lower, upper, bounds, 2), (upper, lower, inner, 1)] {
-        let ctx = crate::fonts::context();
-        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
-            let painter = ui.ctx().layer_painter(egui::LayerId::background());
-            let stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
-            super::lane_draw::outline_seen(&painter, own, rect, stroke);
-        });
-        let mut seen: Vec<egui::Pos2> = (output.shapes.iter())
-            .filter_map(|s| match s.shape {
-                egui::Shape::LineSegment { points: [a, b], .. } => Some((a, b)),
-                _ => None,
-            })
-            .flat_map(|(a, b)| (0..=2000).map(move |k| a + (b - a) * (k as f32 / 2000.0)))
-            .collect();
-        for p in &seen {
-            let over = (other.fill_at(p.x.floor() + 0.5, p.x))
-                .is_some_and(|(top, floor)| top + 1.0 < p.y && p.y < floor - 1.0);
-            assert!(!over, "{pieces}: {p:?} over the other clip");
+    let view = TimelineView::new(4.0, 0.0, 4.0);
+    let lane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 60.0));
+    for tension in [0.0, 1.0, -1.0] {
+        let mut resolved = resolve(&[(0.0, 12.0, 99.0, None), (4.0, 4.0, 99.0, Some(1.0))]);
+        resolved[1].fade_in_tension = tension;
+        for (i, rect, pieces) in [
+            (0, clip_box(lane, 0.0, 600.0), 2),
+            (1, clip_box(lane, 200.0, 400.0), 1),
+        ] {
+            let own = region(&resolved, i, view, lane, rect).expect("a region");
+            let ctx = crate::fonts::context();
+            let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                let painter = ui.ctx().layer_painter(egui::LayerId::background());
+                let stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+                super::lane_draw::outline_seen(&painter, &own, rect, stroke);
+            });
+            let mut seen: Vec<egui::Pos2> = (output.shapes.iter())
+                .filter_map(|s| match s.shape {
+                    egui::Shape::LineSegment { points: [a, b], .. } => Some((a, b)),
+                    _ => None,
+                })
+                .flat_map(|(a, b)| (1..2000).map(move |k| a + (b - a) * (k as f32 / 2000.0)))
+                .collect();
+            for p in &seen {
+                let has = (own.fill_at(p.x.floor() + 0.5, p.x.floor() + 0.5))
+                    .is_some_and(|(t, f)| f - t >= 1.0 && t - 1.0 <= p.y && p.y <= f + 1.0);
+                assert!(
+                    has,
+                    "tension {tension}, clip {i}: {p:?} where the clip is not"
+                );
+            }
+            seen.sort_by(|a, b| a.x.total_cmp(&b.x));
+            let breaks = seen.windows(2).filter(|w| w[1].x - w[0].x > 2.0).count();
+            assert_eq!(breaks + 1, pieces, "tension {tension}, clip {i}");
         }
-        seen.sort_by(|a, b| a.x.total_cmp(&b.x));
-        let breaks = seen.windows(2).filter(|w| w[1].x - w[0].x > 2.0).count();
-        assert_eq!(breaks + 1, pieces);
     }
     let (lone, _) = regions(&[(0.0, 8.0, 99.0, Some(1.0))]);
     assert!(lone[0].as_ref().expect("a fade cuts in").is_whole());

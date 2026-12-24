@@ -536,9 +536,18 @@ pub(super) fn outline_seen(
     let (top, bottom) = (clip_rect.top(), clip_rect.bottom());
     let lane = painter.clip_rect();
     for (x, run) in region.runs() {
+        // What the fill has of each column, at its middle: none under 1 px.
+        let seen: Vec<(f32, f32)> = (0..run.len())
+            .map(|k| x + k as f32 + 0.5)
+            .map(|mid| {
+                let fill = region.fill_at(mid, mid);
+                fill.filter(|(t, f)| f - t >= 1.0)
+                    .unwrap_or((f32::NAN, f32::NAN))
+            })
+            .collect();
         let shows = |&(t, f): &(f32, f32)| (t == top, f == bottom);
         let mut left = x;
-        for part in run.chunk_by(|a, b| shows(a) == shows(b)) {
+        for part in seen.chunk_by(|a, b| shows(a) == shows(b)) {
             let right = (left + part.len() as f32).min(clip_rect.right());
             let (on_top, on_bottom) = shows(&part[0]);
             for (y, _) in [(top + 0.5, on_top), (bottom - 0.5, on_bottom)]
@@ -550,14 +559,14 @@ pub(super) fn outline_seen(
             left = right;
         }
         let ends = [
-            (x, clip_rect.left(), 0.5, run[0]),
-            (left, clip_rect.right(), -0.5, run[run.len() - 1]),
+            (x, clip_rect.left(), 0.5, seen[0]),
+            (left, clip_rect.right(), -0.5, seen[seen.len() - 1]),
         ];
         for (end, own, inward, (t, f)) in ends {
-            // The box's own side, or inside it and the lane a straight edge of a clip above,
-            // where a run ends at full depth.
+            // The box's own side seen from its top (not one starting on a border fade), or
+            // inside it and the lane a straight edge of a clip above: a run ending at full depth.
             let straight = f == bottom && end > lane.left() + 0.5 && end < lane.right() - 0.5;
-            if (end - own).abs() < 1.0 || straight {
+            if ((end - own).abs() < 1.0 && t == top) || straight {
                 painter.vline(end + inward, t..=f, stroke);
             }
         }
@@ -862,15 +871,10 @@ fn draw_fade_curves(
                 let line = if side == 0.0 {
                     curve[points.clone()].to_vec()
                 } else {
-                    let y = clip_rect.y_range();
-                    let gap = clip_shape::Gap {
-                        view,
-                        lane: lane_rect,
-                        y,
-                        fade,
-                        side,
-                    };
-                    gap.line(curve[*points.start()].x, curve[*points.end()].x)
+                    let gap =
+                        clip_shape::Gap::new(view, lane_rect, clip_rect.y_range(), fade, side);
+                    let (from, to) = (curve[*points.start()].x, curve[*points.end()].x);
+                    gap.line(from, to, lane_rect.x_range())
                 };
                 let painter = if side == 0.0 { painter } else { &boxed };
                 painter.add(egui::Shape::line(line, stroke(o)));
