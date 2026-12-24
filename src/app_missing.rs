@@ -15,6 +15,8 @@ use crate::lock::LockIgnorePoison;
 use crate::missing_plugin::{MissingPlugin, MissingReason};
 use crate::parameters::ParameterOwner;
 use crate::plugin_format::PluginFormat;
+use crate::plugin_library::is_skipped;
+use crate::plugin_sandbox::{hosting_for, Hosting, Policy};
 use crate::plugin_source::PluginSource;
 use crate::project::pieces::PieceName;
 use crate::ui::missing_plugins_dialog::{ListedPlugin, MissingPluginsDialog};
@@ -109,12 +111,21 @@ impl SlimphonicApp {
     /// Where to load a saved plugin from: `saved` if its file holds it, else the installed copy.
     pub(crate) fn installed_source(&self, saved: PluginSource) -> PluginSource {
         let id = saved.identity();
-        // The scan keeps one copy of an id, so the saved file is asked itself; safe mode loads
-        // no library and takes a file that exists at its word.
-        let holds = || match self.save.safe_mode {
-            true => saved.path().exists(),
-            false => (saved.format().spec().plugins_in_file)(saved.path())
-                .is_ok_and(|held| held.iter().any(|p| p.source().identity() == id)),
+        // The scan keeps one copy of an id, so the saved file is asked itself.
+        let holds = || {
+            let path = saved.path();
+            // A quarantined file is never loaded to be asked: the scan's copy is used.
+            if is_skipped(path, &self.web_catalog.quarantined) {
+                return false;
+            }
+            // Safe mode and Crash protection keep the library out of the app: a file that
+            // exists is taken at its word.
+            let hosting = hosting_for(&saved, &self.web_catalog.prefs, Policy::Normal);
+            if self.save.safe_mode || hosting == Hosting::Sandboxed {
+                return path.exists();
+            }
+            (saved.format().spec().plugins_in_file)(path)
+                .is_ok_and(|held| held.iter().any(|p| p.source().identity() == id))
         };
         match scanned_source(&self.available_plugins, &saved) {
             Some(found) if found != saved && !holds() => found,

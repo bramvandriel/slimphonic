@@ -164,7 +164,7 @@ pub(crate) struct WebCatalog {
     /// The scanned plugins' own versions by id (CLAP descriptors carry one).
     scanned_versions: HashMap<String, String>,
     missing_tools: Vec<Tool>,
-    quarantined: Vec<PathBuf>,
+    pub(crate) quarantined: Vec<PathBuf>,
     /// The quarantined files the user has not been told about yet (`quarantine_notice`).
     unreported: Vec<PathBuf>,
     /// Why the start-up re-check kept a file quarantined, for its row's hover.

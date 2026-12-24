@@ -461,11 +461,11 @@ fn an_installed_plugin_is_used_only_where_the_saved_one_is_not() {
         index,
     };
     let mut app = SlimphonicApp::for_test();
-    // The scan knows the probe at one other path only, another plugin in its real file (so the
-    // copy there is shadowed), and three LADSPA files.
+    // The scan knows the probe at one other path only (so its real file's copy is shadowed),
+    // another plugin elsewhere, and three LADSPA files.
     let (mut copy, mut other) = (probe_info(), probe_info());
     copy.path = "/a/test_probe.clap".into();
-    other.plugin_id = "another".into();
+    (other.path, other.plugin_id) = ("/a/other.clap".into(), "another".into());
     app.available_plugins = [copy, other]
         .map(|info| AnyPluginInfo::from_arc(Arc::new(info)))
         .into();
@@ -492,8 +492,11 @@ fn an_installed_plugin_is_used_only_where_the_saved_one_is_not() {
         class_id: [0; 16],
     };
     let same = |s: PluginSource| (s.clone(), s);
+    let real_file = real.path().to_path_buf();
+    let holds_no_such = PluginSource::clap(&real_file, "another");
     for (saved, used) in [
-        same(real),
+        same(real.clone()),
+        (holds_no_such, app.available_plugins[1].source()),
         (clap("/gone/a.clap", id), copy.clone()),
         (clap(not_it, id), copy.clone()),
         same(clap("/gone/a.clap", "no.one")),
@@ -504,4 +507,9 @@ fn an_installed_plugin_is_used_only_where_the_saved_one_is_not() {
     ] {
         assert_eq!(app.installed_source(saved.clone()), used, "{saved:?}");
     }
+    app.save.safe_mode = true;
+    let unasked = clap(not_it, id);
+    assert_eq!(app.installed_source(unasked.clone()), unasked, "safe mode");
+    app.web_catalog.quarantined = vec![real_file];
+    assert_eq!(app.installed_source(real), copy, "quarantined");
 }
