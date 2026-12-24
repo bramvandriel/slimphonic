@@ -1295,6 +1295,22 @@ fn a_changed_shipped_song_asks_and_keeps_its_folder() {
 }
 
 #[test]
+fn a_change_in_a_shipped_song_stays_one_after_reload_plugin() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("shipped_reload");
+        let package = shipped_song(&place);
+        let mut app = SlimphonicApp::for_test();
+        app.open_path(package).expect("open");
+        let hidden = working_of(&app);
+        app.tracks[0].track.instrument_readouts().mark_state_dirty();
+        app.reload_instrument(app.tracks[0].id);
+        assert!(app.has_unsaved_work());
+        app.release_working_folder();
+        assert!(hidden.is_dir());
+    });
+}
+
+#[test]
 fn a_shipped_song_that_cannot_open_leaves_the_open_song_and_no_folder() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("shipped_damaged");

@@ -1527,6 +1527,8 @@ impl SlimphonicApp {
     /// the editor window find it as before) and swapped in; the old instance goes after the
     /// swap. Not an undo step.
     pub(crate) fn reload_effect(&mut self, chain_id: crate::EffectChainId, slot_id: u64) {
+        // A new instance starts with no change of its own (`is_untouched`).
+        self.save.untouched = None;
         let Some(chain) = self.effect_chain(chain_id) else {
             return;
         };
@@ -1571,6 +1573,7 @@ impl SlimphonicApp {
     /// The wrapper's "Reload plugin" for the instrument of track `track_id`: its state is
     /// saved and loaded into a new instance on the same track; the editor stays open.
     pub(crate) fn reload_instrument(&mut self, track_id: u64) {
+        self.save.untouched = None;
         let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
             return;
         };

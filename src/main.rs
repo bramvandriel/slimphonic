@@ -2574,6 +2574,8 @@ impl eframe::App for SlimphonicApp {
             self.save.last_dirty_check = self.ui_time;
             let pair = self.change_pair();
             self.save.dirty = self.differs_from(pair);
+            // A change seen once stays one: a reloaded plugin can bring the old pair back.
+            self.save.untouched.take_if(|(_, then)| *then != pair);
             self.check_frozen_stale(self.change_key_with(pair.1));
             self.autosave_tick(pair);
             self.watch_pieces(false);

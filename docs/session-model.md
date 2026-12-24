@@ -2665,7 +2665,8 @@ The demo song and the templates are packages in `assets/songs/{demo,templates}` 
 .deb). Opening one makes a new song: `open_shipped` unpacks it into a new hidden unsaved folder,
 so Save asks for a name, the package is never written and there is no working folder. A skipped
 entry or a failed open removes that folder. Until something changes (`SaveState::untouched`,
-`is_untouched`), leaving it asks nothing and deletes the folder.
+`is_untouched`), leaving it asks nothing and deletes the folder. A change seen once (the dirty
+check, a plugin reload, any open) clears it for good.
 
 ### Opening: the leftover table
 
@@ -2685,8 +2686,8 @@ zip (0 when it has none), `working serial` the one in the working folder.
 
 No refusal says "delete". Before an unpack, stale `<package>.<unique>.tmp` files and `.partial`
 folders of that package are removed; a free-space check (`platform::fs::free_bytes` against the
-sum of the entries' sizes) refuses with `There is not enough free space beside "<name>" to open it:
-it needs <n> MB and <m> MB are free.`; a failed unpack leaves nothing
+sum of the entries' sizes) refuses with `There is not enough free space to open "<name>": it needs
+<n> MB and <m> MB are free.`; a failed unpack leaves nothing
 (`"<name>" could not be unpacked: <error>`). Other refusals: `"<name>" is neither a project folder
 nor a .slimphonic package.`, `"<name>" is a package without a song in it.`, `"<name>" is not a
 readable package: <error>.` A working folder that is the open song's own and that the leave

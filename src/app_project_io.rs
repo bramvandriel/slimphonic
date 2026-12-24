@@ -1152,6 +1152,8 @@ impl SlimphonicApp {
         dir: PathBuf,
         package: Option<package_open::PackageOpen>,
     ) -> Result<(), String> {
+        // Revert loads new instances into the same folder; `open_shipped` marks its own after.
+        self.save.untouched = None;
         // A plugin's state names the files a save copied in relative to the folder.
         let files = ProjectFiles::opening(&dir);
         // Reading changes nothing, so its failure leaves the open project as it was; a failed

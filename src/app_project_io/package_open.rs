@@ -254,7 +254,7 @@ fn check_free_space(package: &Path, at: &Path) -> Result<(), String> {
     let free = free_bytes(at);
     if free < needed {
         return Err(format!(
-            "There is not enough free space beside \"{shown}\" to open it: it needs {} MB and {} MB are free.",
+            "There is not enough free space to open \"{shown}\": it needs {} MB and {} MB are free.",
             needed.div_ceil(1_000_000),
             free / 1_000_000
         ));
