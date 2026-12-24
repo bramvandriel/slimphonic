@@ -3975,9 +3975,11 @@ rows change, and "I want to test it before iterating further".
   silent take: every "used" decision works from the whole sample library.
 - **Layers are derived, never stored (M2a).** A track has layers (`clip_mix::needs_layers`)
   only where something would otherwise be out of sight (2026-12-24, Bram): one is silent, one
-  lies wholly under later ones (one, or several end to end), or three or more are at one point
-  (touching does not count; a staggered 1-2-3 is crossfades, not a stack). Any other overlap
-  of two is a crossfade the fade lines handle. `clip_mix::layer_rows` packs per sample
+  lies wholly under later ones (one, or several end to end), three or more are at one point
+  (touching does not count; a staggered 1-2-3 is crossfades, not a stack), two start at the same
+  time, or two overlap by at least 90 % of the longer one (the longer, so a short clip on a long
+  one stays a crossfade). Any other overlap of two is a crossfade the fade lines handle.
+  `clip_mix::layer_rows` packs per sample
   (2026-12-19, Bram: "Rows per sample in name order, second row only while chops overlap"):
   samples in name order each take the first row holding no sample they overlap, so a clip's
   row never follows its start time; only a sample's own overlapping chops are packed by start

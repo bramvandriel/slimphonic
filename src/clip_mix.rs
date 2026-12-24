@@ -404,11 +404,14 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
 
 /// Two placement boxes overlap only by more than this (`SlimphonicApp::split_at`'s tolerance).
 pub(crate) const ROW_EPS: f64 = 1e-4;
+/// Two clips sharing this much of the longer one are takes of one spot.
+const STACKED_SHARE: f64 = 0.9;
 
 /// Whether a track with placement boxes `(start, end, ..)`, in stacking order, needs the layer
 /// view, which is only where something would otherwise be out of sight: a clip is `silent`, one
-/// lies wholly under later ones (one, or several end to end), or three are at one point
-/// (touching does not count).
+/// lies wholly under later ones (one, or several end to end), three are at one point (touching
+/// does not count), two start together, or two share `STACKED_SHARE` of the longer one (the
+/// longer, so that a short clip on a long one stays an ordinary crossfade).
 pub(crate) fn needs_layers(clips: &[(f64, f64, u64, usize)], silent: bool) -> bool {
     let stacked = |at: f64| {
         let here = |c: &&(f64, f64, u64, usize)| c.0 - ROW_EPS < at && at < c.1 - ROW_EPS;
@@ -426,7 +429,15 @@ pub(crate) fn needs_layers(clips: &[(f64, f64, u64, usize)], silent: bool) -> bo
         }
         at > start && end <= at + ROW_EPS
     };
-    silent || (0..clips.len()).any(|i| stacked(clips[i].0) >= 3 || hidden(i))
+    let alike = |i: usize| {
+        let (start, end, ..) = clips[i];
+        clips[i + 1..].iter().any(|o| {
+            let shared = end.min(o.1) - start.max(o.0);
+            let longer = (end - start).max(o.1 - o.0);
+            (o.0 - start).abs() <= ROW_EPS || shared >= STACKED_SHARE * longer - ROW_EPS
+        })
+    };
+    silent || (0..clips.len()).any(|i| stacked(clips[i].0) >= 3 || hidden(i) || alike(i))
 }
 
 /// The layer row of each placement box `(start, end, id, sample)` as `(id, row)`, in the order
@@ -1238,7 +1249,13 @@ mod tests {
     #[test]
     fn layers_are_needed_only_where_something_would_be_out_of_sight() {
         // The boxes in stacking order, whether a clip is silent, and whether there are layers.
-        let cases: [(&[_], bool, bool); 12] = [
+        let cases: [(&[_], bool, bool); 16] = [
+            // A second take stopped early on the first, and the other way round.
+            (&[(0.0, 10.0), (5e-5, 4.0)], false, true),
+            (&[(0.0, 4.0), (0.0, 10.0)], false, true),
+            // 90 % of the longer one shared, and just under.
+            (&[(0.0, 10.0), (1.0, 11.0)], false, true),
+            (&[(0.0, 10.0), (1.01, 11.0)], false, false),
             (&[(0.0, 10.0), (4.0, 14.0)], false, false),
             (&[(0.0, 10.0), (8.5, 10.5)], false, false),
             (&[(0.0, 10.0), (2.0, 4.0)], false, false),
