@@ -59,15 +59,16 @@ Link shim's compile and `tools/piano_set_builder` on MSVC.
 
 ## Checks on Windows
 
-- `scripts\check.ps1` is the check for a unit or a merge (`ritual.sh` does not run here): clippy,
-  the tests, fmt. `-Quick` leaves the tests out, `-Filter "undo mixer"` runs only those tests.
+- `scripts\check.ps1` is the check for a unit or a merge (`ritual.sh` does not run here): fmt,
+  then clippy and the tests in one turn of the queue. `-Quick` leaves the tests out, `-Filter "undo mixer"` runs only those tests.
 - One app build at a time: any other command that compiles the app goes through
   `scripts\buildq.ps1 <command>`; `BUILDQ_FIRST=1` puts a merge at the head of the line.
+  `check.ps1` queues itself; wrapping it in `buildq.ps1` is harmless, since a call inside a turn
+  (marked by `BUILDQ_HELD`, never set by hand) runs at once.
 - `check.ps1` puts `C:\Windows\System32` first on `PATH` (a tar test fails on Git's `tar`) and
   passes clippy `-A dead_code`; a cargo command typed by hand needs both too.
-- Where Windows refuses scripts ("running scripts is disabled"), and from Git Bash, start one with
-  `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/check.ps1`. Builds still
-  start from PowerShell: Git Bash's `link` comes along on `PATH`.
+- Where Windows refuses scripts ("running scripts is disabled"), start one with
+  `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/check.ps1`.
 
 ## Day 3 on Windows (2026-12-22)
 

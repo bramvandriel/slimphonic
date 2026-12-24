@@ -1,46 +1,55 @@
-# The Windows check for a unit or a merge (`scripts/ritual.sh` does not run here): clippy, the
-# tests and fmt on the checkout this script sits in, each through scripts\buildq.ps1, stopping
-# at the first failure. The last line is `check: OK` or `check: FAILED (<step>)`.
+# The Windows check for a unit or a merge (`scripts/ritual.sh` does not run here), on the
+# checkout this script sits in: fmt at once, then clippy and the tests in one turn of
+# scripts\buildq.ps1, stopping at the first failure. The last line is `check: OK` or
+# `check: FAILED (<step>)`.
 #
-#   scripts\check.ps1                      clippy, the whole test suite, fmt
+#   scripts\check.ps1                      fmt, clippy, the whole test suite
 #   scripts\check.ps1 -Filter "undo mixer" the tests whose names hold one of these words
-#   scripts\check.ps1 -Quick               clippy and fmt only
+#   scripts\check.ps1 -Quick               fmt and clippy only
 #
-# A CARGO_TARGET_DIR, CARGO_INCREMENTAL or CARGO_BUILD_JOBS the caller set is honoured.
+# A -Filter that matches no test still ends in OK: read the test counts.
+# It queues itself, so it needs no buildq.ps1 around it; one around it does no harm.
+# A CARGO_TARGET_DIR or CARGO_BUILD_JOBS the caller set is honoured.
+# -InTurn is how the script calls itself inside the turn; never pass it by hand.
 [CmdletBinding()]
 param(
     [string]$Filter,
-    [switch]$Quick
+    [switch]$Quick,
+    [switch]$InTurn
 )
 $ErrorActionPreference = 'Stop'
-# Git's tar in front of Windows' own fails a test.
-$env:PATH = "C:\Windows\System32;$env:PATH"
-if (-not $env:CARGO_INCREMENTAL) { $env:CARGO_INCREMENTAL = '1' }
-if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '4' }
-if (Get-Process slimphonic -ErrorAction SilentlyContinue) { Write-Host 'check: note: Slimphonic is running' }
 
-# dead_code: the parts only Linux uses are unused here.
-$steps = @(, @('clippy', '--quiet', '--all-targets', '--', '-D', 'warnings', '-A', 'dead_code'))
-if (-not $Quick) {
-    $test = @('test', '--quiet')
-    if ($Filter) { $test += @('--') + @(-split $Filter) }
-    $steps += , $test
+function Step([string[]]$cargo) {
+    Write-Host "== check: cargo $cargo"
+    # Under Stop, a caller's 2>&1 would turn cargo's first stderr line into a failure.
+    $ErrorActionPreference = 'Continue'
+    & cargo @cargo
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "check: FAILED ($($cargo[0]))"
+        exit 1
+    }
 }
-$steps += , @('fmt', '--check')
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
-    foreach ($step in $steps) {
-        Write-Host "== check: cargo $step"
-        $code = 1
-        try {
-            & "$PSScriptRoot\buildq.ps1" cargo @step
-            $code = $LASTEXITCODE
-        } catch { Write-Host $_ }
-        if ($code -ne 0) {
-            Write-Host "check: FAILED ($($step[0]))"
-            exit 1
-        }
+    if (-not $InTurn) {
+        if (Get-Process slimphonic -ErrorAction SilentlyContinue) { Write-Host 'check: note: Slimphonic is running' }
+        Step @('fmt', '--check')
+        $self = @('-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', $PSCommandPath, '-InTurn')
+        if ($Quick) { $self += '-Quick' }
+        if ($Filter) { $self += @('-Filter', $Filter) }
+        & "$PSScriptRoot\buildq.ps1" powershell @self
+        exit $LASTEXITCODE
+    }
+    # Git's tar in front of Windows' own fails a test.
+    $env:PATH = "C:\Windows\System32;$env:PATH"
+    if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '4' }
+    # dead_code: the parts only Linux uses are unused here.
+    Step @('clippy', '--quiet', '--all-targets', '--', '-D', 'warnings', '-A', 'dead_code')
+    if (-not $Quick) {
+        $test = @('test', '--quiet')
+        if ($Filter) { $test += @('--') + @(-split $Filter) }
+        Step $test
     }
 } finally { Pop-Location }
 Write-Host 'check: OK'
