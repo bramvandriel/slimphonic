@@ -196,6 +196,7 @@ mod song_swing;
 mod source_audit;
 mod span_edit;
 mod spectrum;
+mod starter_pack;
 mod swing;
 mod take_drift;
 mod take_timing;
@@ -1777,6 +1778,8 @@ struct SlimphonicApp {
     tempo_row: app_state::TempoRowState,
     /// The song's named sections, the selected one (`app_sections.rs`).
     sections: app_state::Sections,
+    /// The starter pack of samples and its download (`starter_pack.rs`).
+    starter_pack: starter_pack::StarterPack,
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
@@ -2028,6 +2031,7 @@ impl SlimphonicApp {
                 settings::load_midi_sync()
             }),
             link: app_state::LinkState::new(),
+            starter_pack: Default::default(),
         };
         // Before the session's plugins load, so a plugin that crashed the last run comes back
         // with Crash protection (sandbox) on.
@@ -2495,6 +2499,7 @@ impl eframe::App for SlimphonicApp {
         self.grow_groovebox_rows_to_filled_pads();
         self.destroy_long_hidden_editors(self.ui_time);
         self.poll_online_libraries();
+        self.poll_starter_pack();
         self.drain_plugin_log();
         self.refresh_inherited_colors();
         self.sync_plugin_track_info();

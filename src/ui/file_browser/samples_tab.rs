@@ -51,8 +51,9 @@ impl SlimphonicApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
             .show_inside(ui, |ui| {
+                self.draw_starter_pack_row(ui);
                 if self.sample_libraries.is_empty() && self.online().recipes.is_empty() {
-                    // An empty Samples tab shows only the button.
+                    // An empty Samples tab shows only the buttons.
                     return;
                 }
 
@@ -266,6 +267,40 @@ impl SlimphonicApp {
             self.preview_decoder.clear();
         }
         ui.add_space(4.0);
+    }
+
+    /// The starter pack's button while no library is listed, or its progress while it loads.
+    fn draw_starter_pack_row(&mut self, ui: &mut egui::Ui) {
+        use crate::starter_pack::StarterPackView;
+        let mb = |bytes: u64| (bytes + 500_000) / 1_000_000;
+        let pill = |ui: &mut egui::Ui, key| {
+            crate::ui::widgets::pill_button(ui, crate::texts::text(key)).clicked()
+        };
+        let pressed = match self.starter_pack_view() {
+            Some(StarterPackView::Idle { size }) if self.sample_libraries.is_empty() => {
+                let pressed = pill(ui, "starter_pack.download");
+                let size = mb(size);
+                ui.label(crate::texts::fill("starter_pack.about", &[("size", &size)]));
+                pressed
+            }
+            Some(StarterPackView::Downloading { done, size }) => {
+                let (done, size) = (mb(done), mb(size));
+                ui.label(crate::texts::fill(
+                    "starter_pack.downloading",
+                    &[("done", &done), ("size", &size)],
+                ));
+                pill(ui, "starter_pack.cancel")
+            }
+            Some(StarterPackView::Unpacking) => {
+                ui.label(crate::texts::text("starter_pack.unpacking"));
+                false
+            }
+            _ => return,
+        };
+        ui.add_space(6.0);
+        if pressed {
+            self.press_starter_pack();
+        }
     }
 
     /// The Preview gain knob at the right end of the Samples tab's bottom row, beside the

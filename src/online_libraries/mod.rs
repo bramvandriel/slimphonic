@@ -47,15 +47,19 @@ pub(crate) fn default_data_dir() -> PathBuf {
         .join("online")
 }
 
-/// Where downloads go by default: `~/Samples/Online`, a folder per service in it.
-pub(crate) fn default_download_root() -> PathBuf {
+/// `~/Samples`: the online downloads and the starter pack live in it.
+pub(crate) fn samples_home() -> PathBuf {
     if cfg!(test) {
-        return test_root().join("Online");
+        return test_root();
     }
     dirs::home_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("Samples")
-        .join("Online")
+}
+
+/// Where downloads go by default: `~/Samples/Online`, a folder per service in it.
+pub(crate) fn default_download_root() -> PathBuf {
+    samples_home().join("Online")
 }
 
 /// Where a test app keeps its online folders: never the user's own downloads or logins.

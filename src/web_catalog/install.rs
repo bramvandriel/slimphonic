@@ -280,10 +280,10 @@ pub(crate) fn plan_install_in(
 
 /// One install of one entry at a time: a `create_new` file in its work dir. A lock left by a
 /// process that no longer exists is taken over.
-struct LockFile(PathBuf);
+pub(crate) struct LockFile(PathBuf);
 
 impl LockFile {
-    fn acquire(work_dir: &Path, name: &str) -> Result<Self, String> {
+    pub(crate) fn acquire(work_dir: &Path, name: &str) -> Result<Self, String> {
         let path = work_dir.join("install.lock");
         for _ in 0..2 {
             match std::fs::OpenOptions::new()

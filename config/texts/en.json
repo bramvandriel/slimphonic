@@ -259,6 +259,15 @@
     "played_pan": "pan {pan}",
     "played_tuning": "tuning {cents} ct"
   },
+  "starter_pack": {
+    "download": "Download the starter pack",
+    "about": "Drums, bass, synths, loops and effects to start with ({size} MB).",
+    "downloading": "Downloading {done} of {size} MB",
+    "unpacking": "Unpacking…",
+    "cancel": "Cancel",
+    "done": "The starter pack is in the Browser, under Samples.",
+    "failed": "The starter pack could not be downloaded: {reason}"
+  },
   "browser": {
     "hidden_by_you": "Hidden by you.",
     "hidden_by_editor": "Hidden by the Editor.",

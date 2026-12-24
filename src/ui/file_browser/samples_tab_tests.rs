@@ -336,3 +336,30 @@ fn the_preview_gain_knob_sits_right_of_manage_libraries_in_the_bottom_row_with_i
         }
     });
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_starter_pack_button_stands_while_no_library_is_listed_and_shows_cancel_once_pressed() {
+    use crate::starter_pack::tests::Rig;
+    const BUTTON: &str = "Download the starter pack";
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut rig = Rig::new(&[0; 8], "exec sleep 30");
+        rig.app.left_tab = LeftTab::Samples;
+        let drawn = |rig: &mut Rig, label: &str| {
+            drawn_texts(&mut rig.app, &ctx).iter().any(|t| t.0 == label)
+        };
+
+        let pack = rig.app.starter_pack.pack.take();
+        assert!(!drawn(&mut rig, BUTTON), "no published pack, no button");
+        rig.app.starter_pack.pack = pack;
+        let library = crate::ui::SampleLibrary::new("Mine".into(), "/nowhere".into());
+        rig.app.sample_libraries.push(library);
+        assert!(!drawn(&mut rig, BUTTON), "a library is listed");
+        rig.app.sample_libraries.clear();
+
+        let at = find(&drawn_texts(&mut rig.app, &ctx), BUTTON).center();
+        crate::ui::panel_probe::hover_and_click(&ctx, at, &mut |ui| rig.app.draw_file_browser(ui));
+        assert!(drawn(&mut rig, "Cancel") && drawn(&mut rig, "Downloading 0 of 0 MB"));
+    });
+}
