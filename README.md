@@ -88,7 +88,8 @@ script's lines only when it ends).
 `scripts/release.sh` builds `dist/slimphonic_<version>_amd64.deb` for Ubuntu 24.04, Mint 22,
 Debian 13 and newer (`--binary <path>` packages an existing binary), then unpacks it and runs its
 `--version` and `--self-test`. It needs `dpkg-dev` and `binutils`, no root, and packages only
-files git tracks. The desktop entry and metadata are in `packaging/linux/`.
+files git tracks. `scripts/deb-install-test.sh <package>` installs it on a clean Ubuntu 24.04 and
+Debian 13 (Podman) and runs the self-test there. The desktop entry and metadata are in `packaging/linux/`.
 
 ## Repository layout
 

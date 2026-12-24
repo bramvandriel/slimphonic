@@ -153,8 +153,8 @@ Architecture: amd64
 Maintainer: Bram van Driel <info@slimphonic.eu>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: $linked, $opened
-Recommends: libsndfile1, pipewire-jack, rtkit, curl, unzip, xdg-utils
-Suggests: libwebkit2gtk-4.1-0, binutils, 7zip | p7zip-full, pkexec
+Recommends: libsndfile1, pipewire-jack, rtkit, curl, unzip, xdg-utils, libwebkit2gtk-4.1-0
+Suggests: binutils, 7zip | p7zip-full, pkexec
 Section: sound
 Priority: optional
 Homepage: https://slimphonic.eu
