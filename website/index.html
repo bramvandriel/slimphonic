@@ -73,9 +73,9 @@
   </header>
 
   <h1>A DAW that gets out of your way.</h1>
-  <p class="lead">Slimphonic is a free, open-source digital audio workstation written in Rust.
-    It fits on one screen, stays light on the CPU and plays every note exactly in time.</p>
-  <p>Made on Linux and running on Windows, with macOS on the way. Use the bundled
+  <p class="lead">Slimphonic DAW is a free, open-source Digital Audio Workstation.
+    It fits on one screen, stays light on the CPU, has a fast workflow, and plays every note exactly in time.</p>
+  <p>Made for Linux and running on Windows too, with macOS on the way. Use the bundled
     instruments and effects, or your own CLAP, VST3 and LADSPA plugins.</p>
 </div>
 
@@ -83,7 +83,7 @@
   <figure>
     <img src="slimphonic-screenshot.png" width="2560" height="1380"
          alt="Slimphonic DAW with the Browser on the left, the tracks in the middle, the Mixer on the right and an effects chain at the bottom.">
-    <figcaption>Browser, Tracks, Mixer and the effects chain, all in one window.</figcaption>
+    <figcaption>Browser, Tracks, Mixer and the effects chain, all in view.</figcaption>
   </figure>
 </div>
 
@@ -94,35 +94,48 @@
       <h3>Small and quick</h3>
       <p>A native app with nothing extra to install. It starts in a moment and runs on
         modest hardware.</p>
-      <h3>Your song is a folder</h3>
-      <p>A readable project file, plain WAV files and standard MIDI files. Pack a song into one
-        file to send it, or work on it together through a shared folder.</p>
+      <h3>Made for collaboration</h3>
+      <p>Your song can be stored as a folder, with readable project files, plain WAV files, and
+        standard MIDI files. Pack a song into a .slimphonic file (shhh: it's a ZIP) and send it.
+        Or, even better, work on one project together through a shared folder.</p>
       <h3>Nothing gets lost</h3>
-      <p>Every change is saved within seconds, and after a crash the song reopens as it was.
-        A plugin can run in its own process, so when it crashes, the DAW keeps going.</p>
+      <p>Key changes are saved within seconds. Recordings are saved continuously, before
+        Slimphonic does any manipulation or chopping. After a crash the song reopens as it was.
+        Third-party plugins can run in a sandbox, and one that has crashed does so from then on:
+        it can ruin its own process, but the DAW keeps going.</p>
     </div>
     <div>
       <h3>Exactly in time</h3>
-      <p>Notes land on the exact sample, and plugin latency is compensated across tracks,
-        effects and sidechains.</p>
+      <p>As you may expect from a serious DAW: notes land on the exact sample, and plugin latency
+        is compensated across tracks, effects and sidechains. The audio thread is largely isolated
+        from the UI thread, so you hear what you've produced as you expect it to sound.</p>
       <h3>Uses all your cores</h3>
-      <p>Tracks render in parallel, with the same result as a single-core mix. If audio
-        drops out, Slimphonic counts it and recovers.</p>
+      <p>Tracks render in parallel during playback, with a result that is bit-identical to a
+        single-core mix. If audio drops out, Slimphonic counts it and recovers. The continuous CPU
+        measurement shows you when plugins ask too much, despite all the precautions we've built
+        in.</p>
       <h3>Clips that play themselves</h3>
-      <p>Each MIDI clip can strum, arpeggiate, humanize or add chance, and you can print the
-        result to notes. Schrittmacher puts a step sequencer inside a clip; LFO-macher does
-        the same for automation.</p>
+      <p>MIDI is quick to type and manipulate. On top of that, each MIDI clip can strum,
+        arpeggiate, humanize or add chance by itself. Like the result? Then print what you hear to
+        notes. In for a surprise? Then Schrittmacher puts a step sequencer on your track. Same for
+        LFOs: no more hiding which LFO drives what, because LFO-macher does its work in plain
+        sight, on an automation track.</p>
       <h3>Routing you can see</h3>
-      <p>Sends and sidechains are cables between tracks in the Mixer.</p>
+      <p>Sends and sidechains are cables between tracks in the Mixer. They route audio and MIDI,
+        just in case you want either of them (or both!) sent to an external device. And in case
+        you want to record what comes back from your external synth: Slimphonic can measure the
+        round-trip latency for you.</p>
       <h3>Smooth crossfades</h3>
-      <p>Where two takes overlap, Slimphonic checks how similar they are, so a crossfade within
-        one recording stays level.</p>
+      <p>Where two takes overlap, Slimphonic checks their correlation (how similar they are), so a
+        crossfade within one recording stays level. This sounds technical, we know. That's why
+        Slimphonic solves it for you without you noticing.</p>
     </div>
   </div>
 
   <h2 id="plugins">Bundled plugins</h2>
-  <p>Over twenty instruments and effects come with Slimphonic. They are ordinary CLAP plugins,
-    so they work in other hosts too.</p>
+  <p>Over twenty instruments and effects come with Slimphonic, so you can get started even if this
+    is your first foray into music production. And if you like our plugins but not our DAW: all are
+    ordinary CLAP plugins, so they work in other hosts too.</p>
   <dl class="plugins">
     <dt>Instruments</dt>
     <dd>Sampler, Drum Kit, Piano, Triadic Synth, Wind Instruments</dd>
@@ -133,13 +146,17 @@
       Delay, Reverb, Chorus, Flanger, Phaser, Stereo Imager, Zuiver (pitch correction),
       Wummsgeber (ducking), Meter Bridge</dd>
   </dl>
-  <p>Manage plugins lists a catalogue of free, open-source plugins that install with one click.</p>
+  <p>And if you want more plugins: the built-in plugin manager lists a catalogue of free plugins,
+    most of them open source and many installed with one click. The author of Slimphonic has even
+    picked the most useful and striking ones, so you know where to start your exploration.</p>
 
   <h2 id="about">About</h2>
-  <p class="note">This project is almost entirely written with AI, and I know how people feel
-    about that. My reason: I want to leave Windows, and the DAW was the one program in my setup
-    without a good open-source alternative. So this is my personal project to complete my free
-    software stack. It is shared as-is. Constructive feedback is welcome.</p>
+  <p class="note">This project, Slimphonic DAW, is almost entirely written with AI, and I know how
+    some people feel about that. Trust me, I sometimes feel the same. Still: I really want to leave
+    Windows and the Big Tech ecosystem, and my DAW was the last program in my personal setup
+    without a good open-source alternative. So instead of not switching to Linux, I decided to
+    start this project to complete my free software stack. I hope you enjoy it; this software is of
+    course shared as-is. Constructive feedback is welcome.</p>
   <p>Slimphonic is licensed under the
     <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU General Public License v3.0 or later</a>.
     The bundled plugins and building blocks are available under the MIT License or the
