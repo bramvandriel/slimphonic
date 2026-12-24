@@ -1208,13 +1208,17 @@ impl SlimphonicApp {
             ..
         } = dlg;
         *probe = Probe::default();
-        // The panes scroll in what the screen leaves, so the buttons stay in reach.
-        let room = ctx.content_rect().height() - *around_panes;
+        // The panes scroll in what the screen leaves, so the buttons stay in reach. A few rows
+        // stay under a long error report, whose height would else grow frame by frame.
+        let room = (ctx.content_rect().height() - *around_panes).max(80.0);
         let mut panes_h = 0.0;
         let shown = crate::ui::widgets::modal_window(ctx, egui::Id::new("export_dialog"), "Export")
             .show(ctx, |ui| {
                 let m = Metrics::new(ui, choices, info);
                 ui.set_width(m.pane_w);
+                // The bar takes its own width while it shows, not the pills' right edge.
+                let scroll_style = &mut ui.spacing_mut().scroll;
+                scroll_style.floating_allocated_width = scroll_style.bar_width;
                 // The minimum too: else it takes only what last frame's window left it.
                 let scroll = egui::ScrollArea::vertical()
                     .max_height(room)
