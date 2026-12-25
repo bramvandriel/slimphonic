@@ -443,7 +443,7 @@ fn ensemble_at_its_widest_stays_inside_the_line() {
             for k in 0..starts {
                 s.rate_hz = rate;
                 let mut c = chorus_with(SR, &s);
-                c.set_clock((starts > 1).then(|| Clock {
+                c.set_clock((starts > 1).then_some(Clock {
                     cycles: k as f64 / starts as f64,
                     cycles_per_frame: 0.01 / SR as f64,
                 }));

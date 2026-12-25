@@ -598,7 +598,7 @@ impl CaptureLatency {
     /// `None` before the first read on a line.
     pub fn mean_ns(&self) -> Option<f64> {
         let frames = self.total.1 + self.current.1;
-        (frames > 0.0).then(|| (self.total.0 + self.current.0) / frames)
+        (frames > 0.0).then_some((self.total.0 + self.current.0) / frames)
     }
 }
 

@@ -85,7 +85,7 @@ impl Side {
                     .sum()
             };
             let (mid, side) = (sum(0), sum(1));
-            *w = (mid + side > SILENT_ENERGY).then(|| (side / (mid + side)) as f32);
+            *w = (mid + side > SILENT_ENERGY).then_some((side / (mid + side)) as f32);
         }
         StereoReadings {
             width,

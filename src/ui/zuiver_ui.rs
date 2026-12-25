@@ -145,7 +145,7 @@ pub(crate) fn zuiver_view(
         song_notes,
         readout: slot.readouts.zuiver(),
         midi_on: value("MIDI").is_some_and(|v| v >= 0.5),
-        latency_ms: (sample_rate > 0).then(|| 1000.0 * frames as f32 / sample_rate as f32),
+        latency_ms: (sample_rate > 0).then_some(1000.0 * frames as f32 / sample_rate as f32),
     }
 }
 

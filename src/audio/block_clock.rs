@@ -556,5 +556,5 @@ pub(super) fn begin_block<'a>(
 /// tempo) was applied this block.
 pub(super) fn rescale_ratio(last: f64, tempo: f64, seeked: bool) -> Option<f64> {
     // not song time: a ratio of two tempos, not a conversion
-    (!seeked && last.is_finite() && last != tempo).then(|| last / tempo)
+    (!seeked && last.is_finite() && last != tempo).then_some(last / tempo)
 }

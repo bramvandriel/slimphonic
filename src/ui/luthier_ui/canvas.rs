@@ -416,7 +416,7 @@ pub(super) fn layout(view: &View, model: &Model) -> Layout {
             .filter_map(|i| {
                 let (a, b) = (board[i], board[(i + 1) % board.len()]);
                 ((a.y > bridge_at.y) != (b.y > bridge_at.y))
-                    .then(|| a.x + (bridge_at.y - a.y) * (b.x - a.x) / (b.y - a.y))
+                    .then_some(a.x + (bridge_at.y - a.y) * (b.x - a.x) / (b.y - a.y))
             })
             .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
         x.clamp(lo + 2.0, hi - 2.0)
@@ -657,7 +657,7 @@ fn grain_runs(outline: &[egui::Pos2], x: f32) -> Vec<(f32, f32)> {
     let mut ys: Vec<f32> = (0..outline.len())
         .filter_map(|i| {
             let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
-            ((a.x > x) != (b.x > x)).then(|| a.y + (x - a.x) * (b.y - a.y) / (b.x - a.x))
+            ((a.x > x) != (b.x > x)).then_some(a.y + (x - a.x) * (b.y - a.y) / (b.x - a.x))
         })
         .collect();
     ys.sort_by(f32::total_cmp);

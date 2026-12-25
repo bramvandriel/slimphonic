@@ -455,7 +455,7 @@ impl WindowedAverage {
             sum += self.sums[i] * weight;
             span += self.spans[i] * weight;
         }
-        (span > 0.0).then(|| sum / span)
+        (span > 0.0).then_some(sum / span)
     }
 
     /// Forgets everything: the window grows from nothing again.

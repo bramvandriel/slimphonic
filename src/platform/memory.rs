@@ -13,7 +13,7 @@ pub(crate) fn process_memory_mb() -> Option<f64> {
     let pages = parse_statm_resident_pages(&std::fs::read_to_string("/proc/self/statm").ok()?)?;
     // SAFETY: sysconf has no preconditions.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    (page > 0).then(|| pages as f64 * page as f64 / (1024.0 * 1024.0))
+    (page > 0).then_some(pages as f64 * page as f64 / (1024.0 * 1024.0))
 }
 
 /// This process's working set (Windows' resident set) in MiB.
@@ -28,7 +28,7 @@ pub(crate) fn process_memory_mb() -> Option<f64> {
     let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
     let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
     let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, cb) };
-    (ok != 0).then(|| counters.WorkingSetSize as f64 / (1024.0 * 1024.0))
+    (ok != 0).then_some(counters.WorkingSetSize as f64 / (1024.0 * 1024.0))
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

@@ -464,6 +464,75 @@ fn adopt_value(
     Some(live)
 }
 
+/// How long a save waits for the audio thread to deliver pending param
+/// changes (`ParamDeliveryGate::await_delivery`): a few blocks even at the
+/// largest buffer size.
+const PARAM_DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The handshake a project save uses to make pending host-side param
+/// changes reach the plugin before its state is read, shared by both
+/// formats. The main thread bumps `request`; the audio half reads it
+/// before it builds a block's param events and stores it into `ack` once
+/// that block (or, for a plugin it may not call, a visit without one) is
+/// done, so a value written before the request is in the plugin when the
+/// ack lands. Wait-free on the audio side, no allocation.
+#[derive(Default)]
+pub(crate) struct ParamDeliveryGate {
+    request: AtomicU64,
+    ack: AtomicU64,
+}
+
+impl ParamDeliveryGate {
+    /// Main thread: asks for a delivery; returns the request's number.
+    pub(crate) fn request_delivery(&self) -> u64 {
+        self.request.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Audio half: the latest request, read before the block's events are
+    /// built and passed back to `acknowledge`.
+    pub(crate) fn requested(&self) -> u64 {
+        self.request.load(Ordering::Acquire)
+    }
+
+    /// Audio half: whether a request is waiting for its ack.
+    pub(crate) fn is_pending(&self) -> bool {
+        self.requested() != self.ack.load(Ordering::Relaxed)
+    }
+
+    /// Audio half: latest-wins ack of `request`. A plugin the host may not
+    /// call (inactive, bypassed) acknowledges without a delivery, so a save
+    /// doesn't wait out its timeout; the values stay pending.
+    pub(crate) fn acknowledge(&self, request: u64) {
+        if self.ack.load(Ordering::Relaxed) != request {
+            self.ack.store(request, Ordering::Release);
+        }
+    }
+
+    /// The last acknowledged request.
+    pub(crate) fn acknowledged(&self) -> u64 {
+        self.ack.load(Ordering::Acquire)
+    }
+
+    /// Main thread: when `anything_pending` (the format's own check, or
+    /// `true` when the main half can't tell), requests a delivery and
+    /// waits for its ack: at most `PARAM_DELIVERY_TIMEOUT`, and only while
+    /// `heartbeat` (the callback's) advances. `false` if it gave up; a save
+    /// then misses only changes made in that window, which the host's
+    /// atomics still hold.
+    pub(crate) fn await_delivery(&self, anything_pending: bool, heartbeat: &AtomicU64) -> bool {
+        if !anything_pending {
+            return true;
+        }
+        let request = self.request_delivery();
+        crate::audio::wait_while_callback_runs(
+            heartbeat,
+            PARAM_DELIVERY_TIMEOUT,
+            std::time::Duration::from_millis(1),
+            || self.acknowledged() >= request,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -954,74 +1023,5 @@ mod tests {
         seq.store(2, Ordering::Release);
         m.mark_dirty();
         assert_eq!(events(&m, &mut f), vec![End(0)]);
-    }
-}
-
-/// How long a save waits for the audio thread to deliver pending param
-/// changes (`ParamDeliveryGate::await_delivery`): a few blocks even at the
-/// largest buffer size.
-const PARAM_DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// The handshake a project save uses to make pending host-side param
-/// changes reach the plugin before its state is read, shared by both
-/// formats. The main thread bumps `request`; the audio half reads it
-/// before it builds a block's param events and stores it into `ack` once
-/// that block (or, for a plugin it may not call, a visit without one) is
-/// done, so a value written before the request is in the plugin when the
-/// ack lands. Wait-free on the audio side, no allocation.
-#[derive(Default)]
-pub(crate) struct ParamDeliveryGate {
-    request: AtomicU64,
-    ack: AtomicU64,
-}
-
-impl ParamDeliveryGate {
-    /// Main thread: asks for a delivery; returns the request's number.
-    pub(crate) fn request_delivery(&self) -> u64 {
-        self.request.fetch_add(1, Ordering::AcqRel) + 1
-    }
-
-    /// Audio half: the latest request, read before the block's events are
-    /// built and passed back to `acknowledge`.
-    pub(crate) fn requested(&self) -> u64 {
-        self.request.load(Ordering::Acquire)
-    }
-
-    /// Audio half: whether a request is waiting for its ack.
-    pub(crate) fn is_pending(&self) -> bool {
-        self.requested() != self.ack.load(Ordering::Relaxed)
-    }
-
-    /// Audio half: latest-wins ack of `request`. A plugin the host may not
-    /// call (inactive, bypassed) acknowledges without a delivery, so a save
-    /// doesn't wait out its timeout; the values stay pending.
-    pub(crate) fn acknowledge(&self, request: u64) {
-        if self.ack.load(Ordering::Relaxed) != request {
-            self.ack.store(request, Ordering::Release);
-        }
-    }
-
-    /// The last acknowledged request.
-    pub(crate) fn acknowledged(&self) -> u64 {
-        self.ack.load(Ordering::Acquire)
-    }
-
-    /// Main thread: when `anything_pending` (the format's own check, or
-    /// `true` when the main half can't tell), requests a delivery and
-    /// waits for its ack: at most `PARAM_DELIVERY_TIMEOUT`, and only while
-    /// `heartbeat` (the callback's) advances. `false` if it gave up; a save
-    /// then misses only changes made in that window, which the host's
-    /// atomics still hold.
-    pub(crate) fn await_delivery(&self, anything_pending: bool, heartbeat: &AtomicU64) -> bool {
-        if !anything_pending {
-            return true;
-        }
-        let request = self.request_delivery();
-        crate::audio::wait_while_callback_runs(
-            heartbeat,
-            PARAM_DELIVERY_TIMEOUT,
-            std::time::Duration::from_millis(1),
-            || self.acknowledged() >= request,
-        )
     }
 }
