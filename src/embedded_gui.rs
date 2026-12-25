@@ -184,7 +184,7 @@ pub(crate) fn wm_class_is(value: &[u8], class: &str) -> bool {
 /// grabbed key reaches the DAW, not the plugin's own toolkit (which reads
 /// keys over raw X11, never through egui); an ungrabbed one reaches the
 /// plugin while it has the focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyGrab {
     /// Bare Space (any lock-key state): the transport.
     pub space: bool,
@@ -206,6 +206,15 @@ impl KeyGrab {
             space: !typing_here,
             ctrl_space: true,
             alphanumerics: !typing_here && playing_keys,
+        }
+    }
+
+    /// Whether `event` (Space, a letter or a digit) is in this set.
+    fn takes(&self, event: &GrabbedKey) -> bool {
+        match event.key {
+            eframe::egui::Key::Space if event.modifiers.ctrl => self.ctrl_space,
+            eframe::egui::Key::Space => self.space,
+            _ => self.alphanumerics,
         }
     }
 }
@@ -286,6 +295,8 @@ mod xdnd_relay_tests;
 
 #[cfg(windows)]
 mod windows;
+#[cfg(all(test, windows))]
+mod windows_tests;
 #[cfg(windows)]
 pub use windows::{
     remember_main_window, remember_wrapper_window, set_transient_for_main, EmbeddedPluginGui,
@@ -700,11 +711,7 @@ mod linux {
             }
             let _ = self.conn.flush();
             // What arrived under a grab now gone is no longer the DAW's.
-            self.key_events.retain(|event| match event.key {
-                egui::Key::Space if event.modifiers.ctrl => grab.ctrl_space,
-                egui::Key::Space => grab.space,
-                _ => grab.alphanumerics,
-            });
+            self.key_events.retain(|event| grab.takes(event));
             self.grab = grab;
         }
 
@@ -1279,16 +1286,19 @@ impl EmbeddedPluginGui {
     pub fn try_dock(&mut self, _wm_class: &str) -> Dock {
         Dock::GiveUp
     }
+    pub fn set_key_grab(&mut self, _grab: KeyGrab) {}
+    pub fn route_keys(&mut self, _offer: impl FnMut(GrabbedKey) -> bool) -> RoutedKeys {
+        RoutedKeys::default()
+    }
 }
 
-/// What only X11 needs or has so far: the grabbed keys and their waker, the file drop relay, the
-/// web page's focus messages.
+/// What only X11 needs or has so far: the event connection and its waker, the file drop relay,
+/// the web page's focus messages.
 #[cfg(not(target_os = "linux"))]
 impl EmbeddedPluginGui {
     pub fn set_waker(&mut self, _ctx: &eframe::egui::Context) {}
     pub fn set_wake_viewport(&mut self, _id: eframe::egui::ViewportId) {}
     pub fn pump(&mut self) {}
-    pub fn set_key_grab(&mut self, _grab: KeyGrab) {}
     pub fn xembed_set_active(&mut self, _active: bool) {}
     pub fn route_os_drops_to_plugin(&mut self, _on: bool) {}
     pub fn take_dropped_files(&mut self) -> Vec<std::path::PathBuf> {
@@ -1303,9 +1313,6 @@ impl EmbeddedPluginGui {
     }
     pub fn drop_relay_active(&self) -> bool {
         false
-    }
-    pub fn route_keys(&mut self, _offer: impl FnMut(GrabbedKey) -> bool) -> RoutedKeys {
-        RoutedKeys::default()
     }
 }
 

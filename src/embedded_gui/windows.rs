@@ -12,20 +12,29 @@
 //! is shared with the audio thread. Every call here is made on the GUI thread, which owns the
 //! windows.
 
-use super::{dock_decision, wrapper_app_id, Dock};
+use super::{dock_decision, wrapper_app_id, Dock, GrabbedKey, KeyGrab};
 use crate::lock::LockIgnorePoison as _;
+use eframe::egui::{Key, Modifiers};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::Graphics::Gdi::{GetStockObject, WindowFromDC, BLACK_BRUSH};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetStockObject, InvalidateRect, WindowFromDC, BLACK_BRUSH,
+};
 use windows_sys::Win32::Graphics::OpenGL::wglGetCurrentDC;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, IsChild, IsWindow, LoadCursorW,
-    RegisterClassW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GA_PARENT,
-    GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, IsChild, IsWindow,
+    LoadCursorW, RegisterClassW, SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
+    ShowWindow, UnhookWindowsHookEx, GA_PARENT, GA_ROOT, GWLP_HWNDPARENT, GWL_STYLE, HHOOK,
+    HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// The main window, recorded once at startup.
@@ -81,8 +90,105 @@ pub fn set_transient_for_main(app_id: &str) -> bool {
     true
 }
 
+/// The keys one companion takes from the plugin inside it.
+#[derive(Default)]
+pub(super) struct CompanionKeys {
+    window: isize,
+    pub(super) grab: KeyGrab,
+    /// Taken keys that are still down.
+    held: Vec<Key>,
+    /// Taken presses and releases since the last `route_keys`.
+    events: Vec<GrabbedKey>,
+}
+
+thread_local! {
+    /// The GUI thread's message hook (an `HHOOK`), 0 while there is no companion.
+    static HOOK: Cell<isize> = const { Cell::new(0) };
+    /// Never borrowed across a call that can run a message loop: `key_hook` borrows it too.
+    static COMPANIONS: RefCell<Vec<CompanionKeys>> = const { RefCell::new(Vec::new()) };
+}
+
+impl CompanionKeys {
+    /// The key of `msg` if it is the DAW's. `removed`: the message leaves the queue now (a peek
+    /// shows it again later). `inside`: it is for the companion or a window in it. As under an
+    /// X11 grab, only a first press is judged: its repeats and its release follow it, also after
+    /// a change of focus, or a note would hang.
+    pub(super) fn take(
+        &mut self,
+        msg: &MSG,
+        removed: bool,
+        inside: bool,
+        modifiers: Modifiers,
+    ) -> Option<GrabbedKey> {
+        let pressed = match msg.message {
+            WM_KEYDOWN | WM_SYSKEYDOWN => true,
+            WM_KEYUP | WM_SYSKEYUP => false,
+            _ => return None,
+        };
+        // A letter's or digit's virtual key is its ASCII code, and Space's too.
+        let key = match char::from(msg.wParam as u8) {
+            c @ (' ' | '0'..='9' | 'A'..='Z') if removed => Key::from_name(&c.to_string())?,
+            _ => return None,
+        };
+        let event = GrabbedKey {
+            key,
+            pressed,
+            modifiers,
+        };
+        let repeat = msg.lParam & (1 << 30) != 0;
+        if pressed && !repeat {
+            self.held.retain(|&k| k != key);
+            let bare = !modifiers.alt && !modifiers.shift;
+            if inside && bare && (!modifiers.ctrl || key == Key::Space) && self.grab.takes(&event) {
+                self.held.push(key);
+            }
+        }
+        let ours = self.held.contains(&key);
+        if !pressed {
+            self.held.retain(|&k| k != key);
+        }
+        ours.then_some(event)
+    }
+}
+
+/// Takes the DAW's keys out of the GUI thread's messages. It runs inside `PeekMessage`, so before
+/// winit's `TranslateMessage` (a taken press makes no `WM_CHAR`) and possibly inside a plugin
+/// call: it only queues, and wakes the wrapper by marking its window for a repaint.
+unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let msg = lparam as *mut MSG;
+    if code >= 0 && matches!(unsafe { (*msg).message }, WM_KEYDOWN..=WM_SYSKEYUP) {
+        let msg = unsafe { &mut *msg };
+        let down = |key| unsafe { GetKeyState(i32::from(key)) } < 0;
+        let ctrl = down(VK_CONTROL);
+        let modifiers = Modifiers {
+            alt: down(VK_MENU),
+            ctrl,
+            shift: down(VK_SHIFT),
+            mac_cmd: false,
+            command: ctrl,
+        };
+        let removed = wparam as u32 & PM_REMOVE != 0;
+        let _ = COMPANIONS.try_with(|companions| {
+            let Ok(mut companions) = companions.try_borrow_mut() else {
+                return;
+            };
+            for c in companions.iter_mut() {
+                let window = c.window as HWND;
+                let inside = msg.hwnd == window || unsafe { IsChild(window, msg.hwnd) } != 0;
+                if let Some(event) = c.take(msg, removed, inside, modifiers) {
+                    c.events.push(event);
+                    unsafe { InvalidateRect(GetAncestor(window, GA_ROOT), std::ptr::null(), 0) };
+                    msg.message = WM_NULL;
+                }
+            }
+        });
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
 pub struct EmbeddedPluginGui {
     window: isize,
+    router: super::KeyRouter,
     /// Last applied rect (physical pixels, wrapper-relative).
     rect: Option<(i32, i32, u32, u32)>,
     shown: bool,
@@ -133,8 +239,24 @@ impl EmbeddedPluginGui {
             return Err(std::io::Error::last_os_error().to_string());
         }
         gui_debug!("companion {window:#x}: created");
+        if HOOK.get() == 0 {
+            let (none, thread) = (std::ptr::null_mut(), unsafe { GetCurrentThreadId() });
+            let hook = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(key_hook), none, thread) };
+            if hook.is_null() {
+                let e = std::io::Error::last_os_error();
+                eprintln!("Slimphonic: no keys from docked plugin GUIs: {e}");
+            }
+            HOOK.set(hook as isize);
+        }
+        COMPANIONS.with_borrow_mut(|companions| {
+            companions.push(CompanionKeys {
+                window,
+                ..Default::default()
+            })
+        });
         Ok(Self {
             window,
+            router: super::KeyRouter::default(),
             rect: None,
             shown: false,
             plugin_parented: false,
@@ -169,6 +291,32 @@ impl EmbeddedPluginGui {
         let window = self.window as HWND;
         let focus = unsafe { GetFocus() };
         !focus.is_null() && (focus == window || unsafe { IsChild(window, focus) } != 0)
+    }
+
+    /// Runs `f` on this companion's keys.
+    fn with_keys<R>(&self, f: impl FnOnce(&mut CompanionKeys) -> R) -> Option<R> {
+        COMPANIONS.with_borrow_mut(|companions| {
+            let mut companions = companions.iter_mut();
+            companions.find(|c| c.window == self.window).map(f)
+        })
+    }
+
+    /// Which keys the hook takes from the plugin from now on.
+    pub fn set_key_grab(&mut self, grab: KeyGrab) {
+        self.with_keys(|keys| {
+            if grab != keys.grab {
+                // What was taken under a grab now gone is no longer the DAW's.
+                keys.events.retain(|event| grab.takes(event));
+                keys.grab = grab;
+            }
+        });
+    }
+
+    /// The taken keys since the last call, each offered to the plugin first, with what the DAW
+    /// does with the rest (`KeyRouter`). Windows repeats a held key as presses alone.
+    pub fn route_keys(&mut self, offer: impl FnMut(GrabbedKey) -> bool) -> super::RoutedKeys {
+        let events = self.with_keys(|keys| std::mem::take(&mut keys.events));
+        self.router.route(events.unwrap_or_default(), offer)
     }
 
     /// Moves, resizes and shows the companion, once docked; nothing while the rect is
@@ -272,6 +420,13 @@ impl EmbeddedPluginGui {
 impl Drop for EmbeddedPluginGui {
     fn drop(&mut self) {
         gui_debug!("companion {:#x}: destroyed", self.window);
+        let last = COMPANIONS.with_borrow_mut(|companions| {
+            companions.retain(|c| c.window != self.window);
+            companions.is_empty()
+        });
+        if last {
+            unsafe { UnhookWindowsHookEx(HOOK.take() as HHOOK) };
+        }
         unsafe { DestroyWindow(self.window as HWND) };
     }
 }

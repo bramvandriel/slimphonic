@@ -560,7 +560,7 @@ companion mapped afterwards can be missed, so the plugin never draws. A re-show 
 
 ## Keys in a native GUI
 
-A docked GUI's companion window grabs keys from it over X11 (`embedded_gui::KeyGrab`):
+A docked GUI's companion window grabs keys from it, over X11 or with a message hook on Windows (`embedded_gui::KeyGrab`):
 Ctrl+Space always (the transport); bare Space and, while the computer keyboard plays notes,
 the letters and digits unless the wrapper's keyboard pill is selected ("typing here", in
 instrument and effect wrappers alike), remembered per plugin (`PluginPrefs::keys_to_plugin`,

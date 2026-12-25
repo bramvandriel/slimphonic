@@ -77,7 +77,8 @@ fn happened(revents: i16) -> u32 {
     flags
 }
 
-// WINDOWS: no fd support; CLAP posix_fd_support and VST3 IRunLoop are not offered
+// WINDOWS: no fd support; CLAP posix_fd_support is not offered. VST3 IRunLoop is: its timers
+// work, registerEventHandler returns OK and the handler never fires.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn poll_ready(_fds: &[(RawFd, u32)], out: &mut [Ready]) -> bool {
     out.fill(Ready::default());

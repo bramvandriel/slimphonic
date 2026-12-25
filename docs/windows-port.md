@@ -20,7 +20,7 @@ errors and zero (non-dead-code) warnings and fails on either.
   docking the wrapper turns to the Generic tab and the Status bar warns "Could not show ...".
   Use third-party plugins with their own window, one instrument and one effect, in CLAP and in VST3
   (e.g. Surge XT and Surge XT Effects): the Slim plugins have none. VST3 editors have not been
-  opened on Windows yet; the keys while an editor has the focus are still to do for both formats.
+  opened on Windows yet; nor have the DAW's keys been tried with the focus in a real editor.
   Each must appear docked, with a `[gui] companion ...: docked into ...` line. Switch to Generic
   and back, then close and reopen: it must show every time.
 - WINDOWS: / MACOS: `slimphonic <path>` already opens a song; registering `.slimphonic` so a
@@ -184,7 +184,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `audio_backend` (`mod.rs`, `cpal.rs`, `jack/`, `no_inputs.rs`, `pulse_input.rs`, `pulse_volume.rs`) | cpal (ALSA) and JACK (cfg-gated Linux, `default_backend` pushes it only there); libpulse capture and volume; `NoInputs` when no capture exists | a WASAPI-backed cpal device, capture input, device names | `audio_backend::fake` |
 | Extra audio outputs (`AudioBackend::outputs`, `set_extra_outputs`; External Hardware Output Buses) | JACK: one port per slot (`audio_backend/jack/output.rs`); cpal lists none, so `set_extra_outputs` returns `ExtraOutputsError::Unsupported { backend: BackendId::Jack }` and the Audio Output Bus says "needs JACK" | WASAPI has no per-port routing: the Windows session's call is a multichannel device (or an aggregate) that lists its channels as ports, or none (the Bus then says it needs a driver that offers them) | `extra_outputs_reach_the_process_zeroed_and_tagged_by_slot` (`engine_backend_tests.rs`), `outputs_lists_playback_ports_grouped_by_client` (`jack/tests.rs`) |
 | MIDI out (`midi/note_sender.rs`, `midi_sync/sender.rs`) | `midir` over ALSA seq, ports by stable id | nothing: `midir` works on Windows (WinMM) | `notes_cc_and_program_change_reach_a_fake_port_in_order` |
-| `embedded_gui` (`embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host`) | X11 embedding | filled in for CLAP and VST3 (`embedded_gui/windows.rs`), see "Docked plugin editors on Windows" below; the keys while an editor has the focus are still to do | `a_gui_is_negotiated_in_this_systems_window_api`, `a_view_is_asked_for_this_systems_platform_type`; no test opens a window |
+| `embedded_gui` (`embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host`) | X11 embedding | filled in for CLAP and VST3 (`embedded_gui/windows.rs`), see "Docked plugin editors on Windows" below | `a_gui_is_negotiated_in_this_systems_window_api`, `a_view_is_asked_for_this_systems_platform_type`, `the_hook_takes_the_grabbed_keys_of_the_docked_window_and_nothing_else`; no test opens a window |
 | Drops onto a plugin GUI (`embedded_gui/xdnd_io.rs`, `route_os_drops_to_plugin`, `take_dropped_files`, `offer_path`: a Browser drag released on the GUI, handed over as if it came from the file manager) | an XDND relay and `XdndProxy` on the wrapper window | nothing to do on Windows (OLE delivers a drop to the `IDropTarget` of the plugin's own child window); keep `with_drag_and_drop(true)` on the wrappers for the egui fallback; first-day check: a JUCE plugin and a `.wav`. macOS: the deepest registered `NSView` takes it. Both from knowledge, not verified | none on Windows; the non-Linux arm is a no-op |
 | `fd_waker`'s `mod imp` | `epoll` on the fds the GUI watches (the one OS arm left outside `platform/`; moving it there is a follow-up) | an event or socket based waker; the non-Linux arm compiles and wakes nothing | the Linux arm's tests |
 | `sndfile.rs` | dlopen of `libsndfile.so.1` through `platform::dylib` | filled in: `sndfile.dll`, then `libsndfile-1.dll` (`file_names`) by the system's own search, which starts beside the `.exe`; paths go through `sf_wchar_open`; the DLL is not shipped, without it only WAV is offered | `sndfile` tests (the real write skips without a DLL) |
@@ -240,8 +240,14 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
 - A docked child paints over the wrapper's content through resize, minimise and restore.
 - While the child has the focus winit reports the wrapper unfocused; `GetFocus` names the child.
 - Not for a deferred viewport (the Online libraries window): the call has no "after it returns".
+- Keys: one `WH_GETMESSAGE` hook on the GUI thread, while any companion exists, takes the
+  `KeyGrab` keys pressed inside a companion before `TranslateMessage` and turns the message into
+  `WM_NULL`, so no `WM_CHAR` follows. A taken key's repeats and release are taken wherever they
+  arrive. The hook only queues and invalidates the wrapper's window; `route_keys` runs in the
+  frame that follows.
 
-Not tried yet: a move between monitors of different scaling.
+Not tried yet: a move between monitors of different scaling; keys in a plugin that runs its own
+thread for its window (the hook does not see that thread), or through an IME.
 
 ## Every `// WINDOWS:` marker
 
@@ -254,7 +260,7 @@ first day:
 |---|---|---|
 | `build.rs` | the Ableton Link shim's compile (`cfg` on `CARGO_CFG_TARGET_OS`; the Windows arm is the early return) | `x86_64-pc-windows-msvc`: drop the early return for it, add the three defines and the system libraries beside the Linux ones; `x86_64-pc-windows-gnu` (the check) keeps the return |
 | `app_self_test.rs` | `isolate_from_the_user` | the `dirs` crate uses Known Folders on Windows and ignores `HOME`: isolate the config, state, data and cache folders another way (or point the self-test's home through a parameter) |
-| `platform/fd.rs` | `poll_ready` | nothing: no fd support; CLAP `posix_fd_support` and VST3 `IRunLoop` are not offered |
+| `platform/fd.rs` | `poll_ready` | nothing: no fd support; CLAP `posix_fd_support` is not offered. VST3 `IRunLoop` is, on every system: its timers work, `registerEventHandler` returns OK and the handler never fires on Windows |
 | `platform/fs.rs` | `set_executable` | nothing: a file runs by its extension |
 | `platform/fs.rs` | `is_hidden` | a name starting with `.` already hides; the `cfg(windows)` arm adds `FILE_ATTRIBUTE_HIDDEN` |
 | `platform/fs.rs` | `is_executable` | `PATHEXT` decides, see `candidate_names` in `web_catalog/tools.rs` |
@@ -312,7 +318,7 @@ Linux and Windows ones, though this build does not remap the home folder out of 
 4. Fill the markers (section above) in this order: fd, fs and process, dylib (rt and
    sleep are done), then the audio backend (WASAPI input and output, in the shape of
    `audio_backend/jack/`: a backend file behind `AudioBackend`, pushed in `default_backend`; a new `BackendId` variant, whose `match`es the compiler then points out), plugin
-   GUIs (`embedded_gui/windows.rs`; the keys are left), and last WebView2 for the online libraries.
+   GUIs (`embedded_gui/windows.rs`; done), and last WebView2 for the online libraries.
    Folders already work (`dirs`).
 5. The ritual's Windows variant: `scripts/ritual.sh` and `rebuild-clap` are bash; a PowerShell
    script or a `cargo xtask` is the session's call. The smoke run plays out loud on the real
