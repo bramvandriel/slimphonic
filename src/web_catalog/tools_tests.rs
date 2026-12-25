@@ -642,13 +642,18 @@ fn a_flood_of_output_is_capped_to_its_tail() {
 }
 
 #[test]
-// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
-#[cfg(target_os = "linux")]
 fn the_child_gets_a_clean_environment_and_no_stdin() {
     let fake = FakeTools::new().script(
         Tool::Tar,
         "env | cut -d= -f1 | sort; echo ---; echo \"$LC_ALL\"; echo ---; cat | wc -c",
     );
+    if cfg!(windows) {
+        // The fakes are shell scripts, so `cmd` itself lists what reached it.
+        let out = run(Invocation::for_program("cmd.exe".into(), ["/c", "set"])).unwrap();
+        let got = |name: &str| out.stdout.lines().any(|l| l.starts_with(name));
+        assert!(got("SystemRoot=") && !got("USERPROFILE="), "{}", out.stdout);
+        return;
+    }
     let out = run(fake.inv(Invocation::new(Tool::Tar, ["x"]))).unwrap();
     let (names, rest) = out.stdout.split_once("---\n").unwrap();
     let allowed = [

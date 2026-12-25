@@ -463,6 +463,7 @@ fn the_long_lived_childs_environment_is_a_desktops_not_ours() {
     let ours: Vec<(OsString, OsString)> = [
         ("DISPLAY", ":0"),
         ("LANG", "nl_NL.UTF-8"),
+        ("SystemRoot", "C:\\Windows"),
         ("GDK_BACKEND", "wayland"),
         ("AWS_SECRET_ACCESS_KEY", "x"),
         ("GTK_IM_MODULE", "ibus"),
@@ -482,6 +483,7 @@ fn the_long_lived_childs_environment_is_a_desktops_not_ours() {
     let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     assert_eq!(get("DISPLAY"), Some(":0".into()));
     assert_eq!(get("LANG"), Some("nl_NL.UTF-8".into()));
+    assert_eq!(get("SystemRoot"), Some("C:\\Windows".into()));
     assert_eq!(get("GDK_BACKEND"), Some("x11".into()));
     assert_eq!(get("SLIMPHONIC_WEB"), Some("{}".into()));
     assert_eq!(get("AWS_SECRET_ACCESS_KEY"), None);

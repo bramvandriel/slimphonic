@@ -54,8 +54,10 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_secs(600);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 /// The backstop for a JSON GET (curl's own `--max-time` is 30 s).
 const API_TIMEOUT: Duration = Duration::from_secs(45);
-/// Environment a child may inherit besides `PATH`/`HOME`: curl's proxy and trust-store knobs.
-const PASSED_ENV: [&str; 11] = [
+/// Environment a child may inherit besides `PATH`/`HOME`: curl's proxy and trust-store knobs,
+/// and the variable Windows needs to resolve a host name (unset elsewhere).
+const PASSED_ENV: [&str; 12] = [
+    "SystemRoot",
     "http_proxy",
     "https_proxy",
     "all_proxy",
@@ -1077,7 +1079,8 @@ impl ToolCtx {
 /// bus and runtime folder, the user's data and cache folders and language (it drives a web
 /// page's Accept-Language and input), the input method (dead keys, compose), the desktop's
 /// scale, and the sound server.
-const LONG_LIVED_ENV: [&str; 18] = [
+const LONG_LIVED_ENV: [&str; 19] = [
+    "SystemRoot",
     "PATH",
     "HOME",
     "DISPLAY",
