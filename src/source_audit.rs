@@ -23,18 +23,28 @@ pub(crate) fn is_test_module_file(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(&parent) else {
         return false;
     };
-    // `#[cfg(test)]` or `#[cfg(all(test, ..))]`, then `mod x;` with any visibility.
+    // A test-only attribute, then `mod x;` with any visibility.
     let declarations =
         ["", "pub ", "pub(crate) ", "pub(super) "].map(|v| format!("{v}mod {name};"));
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let declared_for_tests = lines.windows(2).any(|w| {
-        (w[0] == "#[cfg(test)]" || w[0].starts_with("#[cfg(all(test,"))
-            && declarations.contains(&w[1].to_string())
-    });
+    let declared_for_tests = lines
+        .windows(2)
+        .any(|w| requires_test(w[0]) && declarations.contains(&w[1].to_string()));
     declared_for_tests || is_test_module_file(&parent)
 }
 
-/// The production lines of `source` as (1-based line number, line): every `#[cfg(test)]`
+/// Whether the line is `#[cfg(test)]` or a `#[cfg(all(..))]` with a plain `test` in its list;
+/// `any(test, ..)` also ships, so it is not.
+fn requires_test(line: &str) -> bool {
+    let attribute: String = line.split_whitespace().collect();
+    attribute == "#[cfg(test)]"
+        || attribute
+            .strip_prefix("#[cfg(all(")
+            .and_then(|rest| rest.strip_suffix("))]"))
+            .is_some_and(|list| list.split(',').any(|condition| condition == "test"))
+}
+
+/// The production lines of `source` as (1-based line number, line): every `requires_test`
 /// item is dropped (a `mod x;` declaration, a `mod x { .. }` block, or any single fn, use,
 /// const, impl or field) and everything after it is kept. A scan of lines, not a parse.
 pub(crate) fn production_lines(source: &str) -> Vec<(usize, &str)> {
@@ -42,7 +52,7 @@ pub(crate) fn production_lines(source: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        if lines[i].trim() != "#[cfg(test)]" {
+        if !requires_test(lines[i]) {
             out.push((i + 1, lines[i]));
             i += 1;
             continue;
@@ -140,6 +150,23 @@ fn production_lines_drop_test_items_and_keep_the_code_around_them() {
     assert_eq!(numbers("#[cfg(test)]\nconst C: u8 = 1;\nb"), [3]);
     // Production code survives and keeps its text.
     assert_eq!(production_lines("x\ny"), [(1, "x"), (2, "y")]);
+}
+
+#[test]
+fn a_module_is_test_only_when_its_cfg_requires_test() {
+    for (attribute, test_only) in [
+        ("#[cfg(test)]", true),
+        ("#[cfg(all(test, windows))]", true),
+        ("#[cfg(all(test, target_os = \"linux\"))]", true),
+        ("#[cfg(all(windows, test))]", true),
+        ("#[cfg(any(test, windows))]", false),
+        ("#[cfg(windows)]", false),
+        ("#[cfg(not(test))]", false),
+    ] {
+        let source = format!("{attribute}\nmod t {{\n    x\n}}\nb");
+        let kept = if test_only { 1 } else { 5 };
+        assert_eq!(production_lines(&source).len(), kept, "{attribute}");
+    }
 }
 
 /// The number of fields of `struct name` in `source`: one per line indented four spaces that

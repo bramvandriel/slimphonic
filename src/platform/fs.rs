@@ -493,7 +493,6 @@ mod windows_tests {
             let held = open.read(true).share_mode(0).open(file).unwrap();
             let refused = std::fs::rename(&from, &to).unwrap_err();
             assert_eq!(refused.raw_os_error(), Some(code), "{refused}");
-            // no settings on this thread: only closes the file
             let scanner = std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 drop(held);

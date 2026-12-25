@@ -56,7 +56,7 @@ A test that uses an OS call (`libc`, `/proc`, `std::os::unix`, a pipe) is gated 
 `windows_check_known_names_only_existing_files` (`src/source_audit.rs`) fails when the list names a file that is gone; rename the line with the file.
 
 Each audit skips test modules (`source_audit::production_lines`, `is_test_module_file`):
-a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs` to be skipped.
+a test file must be a `#[cfg(test)] mod x;` file (`cfg(all(test, ..))` counts too) or named `*tests*` / `tests.rs` to be skipped.
 
 ## Behaviour guards worth knowing
 
