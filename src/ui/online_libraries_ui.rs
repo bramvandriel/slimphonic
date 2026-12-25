@@ -951,10 +951,14 @@ fn draw_window_frame(
                 },
             );
         }
-        // A press egui sees is beside the page, never on it.
         #[cfg(windows)]
-        if ctx.input(|i| i.pointer.any_pressed()) {
-            crate::online_libraries::win::take_keyboard();
+        {
+            // A press egui sees is beside the page, never on it.
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                crate::online_libraries::win::take_keyboard();
+            }
+            // This window then has the keyboard, and `route_keys` only the page's keys.
+            out.transport |= ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space));
         }
         // Space belongs to the page (a search box, a preview's play key); Ctrl+Space
         // stays the transport, as in a plugin wrapper.

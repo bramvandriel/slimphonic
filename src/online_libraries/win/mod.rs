@@ -206,48 +206,29 @@ fn apply(serial: u64, command: Command) {
             with(serial, |e| e.logic.download_into(folder));
         }
         Command::Back | Command::Forward | Command::Reload | Command::Home => {
-            if let Some((tab, call)) = with(serial, |e| bar_call(&e.logic, &command)).flatten() {
-                call_page(serial, tab, call);
-            }
+            press_bar(serial, &command)
         }
         Command::Quit => stop(),
     }
 }
 
-/// What a bar button does to a page.
-#[derive(Debug, PartialEq)]
-enum PageCall {
-    Back,
-    Forward,
-    Reload,
-    Load(String),
-}
-
-/// What a bar's `command` does, and to which tab: only ever the one on show.
-fn bar_call(logic: &Tabs, command: &Command) -> Option<(usize, PageCall)> {
-    let tab = logic.visible()?;
-    let call = match command {
-        Command::Back => PageCall::Back,
-        Command::Forward => PageCall::Forward,
-        Command::Reload => PageCall::Reload,
-        Command::Home => PageCall::Load(logic.recipe(tab).home.clone()),
-        _ => return None,
-    };
-    Some((tab, call))
-}
-
-fn call_page(serial: u64, tab: usize, call: PageCall) {
-    let page = with(serial, |e| Some(e.tabs[tab].view.as_ref()?.page.clone()));
-    let Some(page) = page.flatten() else {
+/// Carries out a bar button's `command` on the page on show.
+fn press_bar(serial: u64, command: &Command) {
+    let shown = with(serial, |e| {
+        let tab = e.logic.visible()?;
+        let page = e.tabs[tab].view.as_ref()?.page.clone();
+        Some((page, e.logic.recipe(tab).home.clone()))
+    });
+    let Some((page, home)) = shown.flatten() else {
         return;
     };
     // SAFETY: a live page, on its own thread.
     let called = unsafe {
-        match call {
-            PageCall::Back => page.GoBack(),
-            PageCall::Forward => page.GoForward(),
-            PageCall::Reload => page.Reload(),
-            PageCall::Load(url) => return load(serial, tab, url),
+        match command {
+            Command::Back => page.GoBack(),
+            Command::Forward => page.GoForward(),
+            Command::Reload => page.Reload(),
+            _ => page.Navigate(&HSTRING::from(home)),
         }
     };
     note(serial, "a button of the bar", called);
@@ -330,15 +311,17 @@ fn on_new_window(
     tab: usize,
     args: &ICoreWebView2NewWindowRequestedEventArgs,
 ) -> ComResult<()> {
-    let mut url = PWSTR::null();
+    let (mut url, mut clicked) = (PWSTR::null(), BOOL(0));
     // SAFETY: the event's arguments, live for its callback; `take_pwstr` frees the string.
     let url = unsafe {
         args.SetHandled(true)?;
+        args.IsUserInitiated(&mut clicked)?;
         args.Uri(&mut url)?;
         take_pwstr(url)
     };
-    // A script's empty window (`about:blank`) would only blank the page.
-    if recipe::host_of(&url).is_some() {
+    // A script's own pop-up opens nothing; an empty window (`about:blank`) would only blank
+    // the page.
+    if clicked.as_bool() && recipe::host_of(&url).is_some() {
         load(serial, tab, url);
     }
     Ok(())

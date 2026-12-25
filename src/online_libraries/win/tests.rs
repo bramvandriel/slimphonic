@@ -1,6 +1,5 @@
 //! Test-only: the web view's life without a web view: a late controller, a panic in a callback,
-//! which folders hold a runtime, the bar's commands, the DAW's key in a page, a download's size
-//! and end.
+//! which folders hold a runtime, the DAW's key in a page, a download's size and end.
 
 use std::cell::RefCell;
 
@@ -73,31 +72,11 @@ fn a_folder_holds_a_runtime_only_with_a_new_enough_version_and_its_dll() {
 }
 
 #[test]
-fn a_bar_command_reaches_only_the_tab_on_show() {
-    let dir = TestDir::new("online_win_bar");
-    let (serial, _link) = started(&dir);
-    let recipes = recipe::active(&Default::default());
-    let call = |command| with(serial, |e| bar_call(&e.logic, &command)).flatten();
-    assert_eq!(call(Command::Reload), None, "no tab on show yet");
-    for tab in [0, 1] {
-        let recipe = &recipes[tab];
-        apply(serial, Command::Show(recipe.id.clone()));
-        for (command, does) in [
-            (Command::Back, PageCall::Back),
-            (Command::Forward, PageCall::Forward),
-            (Command::Reload, PageCall::Reload),
-            (Command::Home, PageCall::Load(recipe.home.clone())),
-        ] {
-            assert_eq!(call(command), Some((tab, does)));
-        }
-    }
-}
-
-#[test]
 fn ctrl_space_in_a_page_queues_one_key_and_its_repeats_none() {
     const DOWN: COREWEBVIEW2_KEY_EVENT_KIND = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
     const UP: COREWEBVIEW2_KEY_EVENT_KIND = COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP;
     const CTRL: Modifiers = Modifiers::CTRL;
+    const ALT_GR: Modifiers = CTRL.plus(Modifiers::ALT);
     let space = u32::from(VK_SPACE);
     // (case, kind, key, repeat, modifiers, kept from the page, queued)
     for (case, kind, key, repeat, modifiers, ours, queued) in [
@@ -106,6 +85,7 @@ fn ctrl_space_in_a_page_queues_one_key_and_its_repeats_none() {
         ("its release", UP, space, true, CTRL, false, false),
         ("Space", DOWN, space, false, Modifiers::NONE, false, false),
         ("Ctrl+A", DOWN, 0x41, false, CTRL, false, false),
+        ("AltGr+Space", DOWN, space, false, ALT_GR, false, false),
         (
             "Ctrl+Shift+Space",
             DOWN,
