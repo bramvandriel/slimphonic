@@ -994,7 +994,7 @@ pub(crate) fn unpack_pack(
         if target.is_dir() {
             std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
         }
-        std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+        crate::platform::fs::rename_when_free(&tmp, &target).map_err(|e| e.to_string())?;
         crate::online_libraries::downloads::remove_earlier_copies(folder, &stem);
         Ok::<_, String>(())
     })();

@@ -1,5 +1,6 @@
 //! Test-only: the web view's life without a web view: a late controller, a panic in a callback,
-//! which folders hold a runtime, the bar's commands, the DAW's key in a page.
+//! which folders hold a runtime, the bar's commands, the DAW's key in a page, a download's size
+//! and end.
 
 use std::cell::RefCell;
 
@@ -122,6 +123,41 @@ fn ctrl_space_in_a_page_queues_one_key_and_its_repeats_none() {
         });
         let taken = page_key(kind, key, repeat, modifiers);
         assert_eq!(taken, (ours, press), "{case}");
+    }
+}
+
+#[test]
+fn a_download_of_no_size_or_less_has_an_unknown_one() {
+    for (total, known) in [
+        (-1, None),
+        (0, None),
+        (1, Some(1)),
+        (5 << 32, Some(5 << 32)),
+    ] {
+        assert_eq!(known_size(total), known, "{total}");
+    }
+}
+
+#[test]
+fn a_download_arrives_when_completed_fails_when_interrupted_and_goes_on_otherwise() {
+    let dir = TestDir::new("online_win_download");
+    let (serial, _link) = started(&dir);
+    for (state, ends) in [
+        (COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS, None),
+        (COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, Some("arrived")),
+        (COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, Some("failed")),
+    ] {
+        let actions = with(serial, |e| {
+            let (id, incoming, _) = e.logic.download_starting(Some(0), "kick.wav").unwrap();
+            std::fs::write(incoming, b"RIFF").unwrap();
+            download_state(&mut e.logic, id, state)
+        });
+        let end = actions.unwrap().first().map(|action| match action {
+            Action::Emit(Event::Downloaded { .. }) => "arrived",
+            Action::Emit(Event::DownloadFailed { .. }) => "failed",
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(end, ends, "{state:?}");
     }
 }
 

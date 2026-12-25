@@ -11,22 +11,26 @@ mod loader;
 mod tests;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use eframe::egui::{Key, Modifiers};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2AcceleratorKeyPressedEventArgs, ICoreWebView2Controller,
-    ICoreWebView2Controller4, ICoreWebView2Environment, ICoreWebView2NewWindowRequestedEventArgs,
-    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    ICoreWebView2Controller4, ICoreWebView2DownloadOperation,
+    ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS, COREWEBVIEW2_KEY_EVENT_KIND,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
 };
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    FocusChangedEventHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FocusChangedEventHandler,
+    HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
 };
 use windows::core::{Interface as _, Result as ComResult, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -90,6 +94,8 @@ struct Endpoint {
     keyboard_is_ours: bool,
     /// The running timers, by the id Windows gave them.
     timers: Vec<(usize, TimerKind, usize)>,
+    /// The running downloads by the logic's id, kept alive for their events.
+    downloads: Vec<(u64, ICoreWebView2DownloadOperation)>,
     started: Instant,
     /// The link is closed; the next drain closes the views.
     failed: bool,
@@ -128,6 +134,7 @@ pub(crate) fn start(session: &Session, wake: impl Fn() + Send + Sync + 'static) 
         visible: false,
         keyboard_is_ours: false,
         timers: Vec::new(),
+        downloads: Vec::new(),
         started: Instant::now(),
         failed: false,
     };
@@ -140,6 +147,13 @@ pub(crate) fn stop() {
     let Some(endpoint) = ENDPOINT.take() else {
         return;
     };
+    // The next web view empties `.incoming` and counts from 0 again: none may still write there.
+    for (_, download) in &endpoint.downloads {
+        // SAFETY: a live download, on its own thread.
+        if let Err(e) = unsafe { download.Cancel() } {
+            eprintln!("[web] cancelling a download: {e}");
+        }
+    }
     for view in endpoint.tabs.iter().filter_map(|tab| tab.view.as_ref()) {
         close(&view.controller);
     }
@@ -550,6 +564,128 @@ fn keep_view(serial: u64, tab: usize, controller: ICoreWebView2Controller) -> Co
     Ok(())
 }
 
+/// A page starts a download: it goes where `Tabs` plans it, without WebView2's own dialog. One
+/// that cannot be placed is cancelled, never left to WebView2's own folder.
+fn on_download(serial: u64, tab: usize, args: &ICoreWebView2DownloadStartingEventArgs) {
+    let mut path = PWSTR::null();
+    // SAFETY: the event's arguments, live for its callback; `take_pwstr` frees the string, and
+    // takes a null one.
+    let suggested = unsafe {
+        let read = args
+            .SetHandled(true)
+            .and_then(|()| args.ResultFilePath(&mut path));
+        note(serial, "reading a download", read);
+        PathBuf::from(take_pwstr(path))
+    };
+    let suggested = suggested.file_name().unwrap_or_default().to_string_lossy();
+    let cancel = |actions: Vec<Action>| {
+        act(serial, |_, _| actions);
+        // SAFETY: as above.
+        note(serial, "cancelling a download", unsafe {
+            args.SetCancel(true)
+        });
+    };
+    let planned = with(serial, |e| e.logic.download_starting(Some(tab), &suggested));
+    let (id, incoming, started) = match planned.unwrap_or(Err(Vec::new())) {
+        Ok(planned) => planned,
+        Err(actions) => return cancel(actions),
+    };
+    match follow_download(serial, id, args, &incoming) {
+        Ok(download) => {
+            with(serial, |e| e.downloads.push((id, download)));
+            act(serial, |_, _| started);
+        }
+        Err(e) => {
+            note(serial, "placing a download", Err(e));
+            let failed = with(serial, |e| {
+                e.logic.failed(id, "cannot name the download's file")
+            });
+            cancel(failed.unwrap_or_default());
+        }
+    }
+}
+
+/// Has the download written to `incoming` and its news handed to the logic as download `id`.
+fn follow_download(
+    serial: u64,
+    id: u64,
+    args: &ICoreWebView2DownloadStartingEventArgs,
+    incoming: &Path,
+) -> ComResult<ICoreWebView2DownloadOperation> {
+    let received = BytesReceivedChangedEventHandler::create(Box::new(move |download, _| {
+        guarded(serial, "download data", || {
+            let told = download.map_or(Ok(()), |d| on_download_data(serial, id, &d));
+            note(serial, "following a download", told);
+        })
+    }));
+    let state = StateChangedEventHandler::create(Box::new(move |download, _| {
+        guarded(serial, "download state", || {
+            let told = download.map_or(Ok(()), |d| on_download_state(serial, id, &d));
+            note(serial, "ending a download", told);
+        })
+    }));
+    // Never removed: the handlers go with the download.
+    let mut token = 0;
+    // SAFETY: the event's live arguments and download, and handlers of the types asked for.
+    unsafe {
+        let download = args.DownloadOperation()?;
+        download.add_BytesReceivedChanged(&received, &mut token)?;
+        download.add_StateChanged(&state, &mut token)?;
+        args.SetResultFilePath(&HSTRING::from(incoming))?;
+        Ok(download)
+    }
+}
+
+fn on_download_data(
+    serial: u64,
+    id: u64,
+    download: &ICoreWebView2DownloadOperation,
+) -> ComResult<()> {
+    let (mut received, mut total) = (0, 0);
+    // SAFETY: a live download, during its own event.
+    unsafe {
+        download.BytesReceived(&mut received)?;
+        download.TotalBytesToReceive(&mut total)?;
+    }
+    act(serial, |logic, _| {
+        logic.progress(id, received.max(0) as u64, known_size(total))
+    });
+    Ok(())
+}
+
+/// WebView2's total size of a download, which is 0 or less while it is unknown.
+fn known_size(total: i64) -> Option<u64> {
+    u64::try_from(total).ok().filter(|total| *total > 0)
+}
+
+fn on_download_state(
+    serial: u64,
+    id: u64,
+    download: &ICoreWebView2DownloadOperation,
+) -> ComResult<()> {
+    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+    // SAFETY: a live download, during its own event.
+    unsafe { download.State(&mut state)? };
+    act(serial, |logic, _| download_state(logic, id, state));
+    if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+        // Handed out of the borrow, so it is let go after it.
+        with(serial, |e| {
+            let at = e.downloads.iter().position(|d| d.0 == id)?;
+            Some(e.downloads.swap_remove(at))
+        });
+    }
+    Ok(())
+}
+
+/// What a download's new state means to the logic.
+fn download_state(logic: &mut Tabs, id: u64, state: COREWEBVIEW2_DOWNLOAD_STATE) -> Vec<Action> {
+    match state {
+        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => logic.finished(id),
+        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => logic.failed(id, "interrupted"),
+        _ => Vec::new(),
+    }
+}
+
 /// The page's events, handed to the logic, and its keys and focus.
 fn listen(
     serial: u64,
@@ -596,6 +732,13 @@ fn listen(
     let focus = FocusChangedEventHandler::create(Box::new(move |_, _| {
         guarded(serial, "focus", || page_got_keyboard(serial))
     }));
+    let download = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        guarded(serial, "download start", || {
+            if let Some(args) = args {
+                on_download(serial, tab, &args);
+            }
+        })
+    }));
     // Never removed: the handlers go with the page.
     let mut token = 0;
     // SAFETY: a live page and handlers of the types asked for.
@@ -606,6 +749,8 @@ fn listen(
         page.add_SourceChanged(&source, &mut token)?;
         page.add_HistoryChanged(&history, &mut token)?;
         page.add_NewWindowRequested(&new_window, &mut token)?;
+        page.cast::<ICoreWebView2_4>()?
+            .add_DownloadStarting(&download, &mut token)?;
         controller.add_AcceleratorKeyPressed(&key, &mut token)?;
         controller.add_GotFocus(&focus, &mut token)
     }
