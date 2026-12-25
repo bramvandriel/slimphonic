@@ -82,7 +82,7 @@ conversation, not ad hoc descriptions like "the left panel":
   notice (`SlimphonicApp::status`, `app_state::StatusLine`) with a severity.
   An Info (a confirmation or progress line) is drawn in the text colour and
   fades out after 4 s; a Warn (degraded but working, or an action refused;
-  palette `status_warn`) and an Error (a failure to act on; `status_error`)
+  palette `status_warn`, drawn after the warning sign) and an Error (a failure to act on; `status_error`)
   stay until replaced or until the bar is clicked; a notice posted with
   `status.pin(key, ..)` (`StatusLine::pin`) keeps a notice of a STATE beside it, drawn first through the same
   `draw_status_notice`: it stays until its cause ends (`unpin`) or a click on its text dismisses it (it

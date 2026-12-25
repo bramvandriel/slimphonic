@@ -40,6 +40,11 @@ fn text_color(output: &egui::FullOutput, wanted: &str) -> egui::Color32 {
         .unwrap_or_else(|| panic!("{wanted:?} was not painted"))
 }
 
+/// A warning's text as the bar paints it.
+fn signed(text: &str) -> String {
+    format!("{} {text}", crate::ui::icons::WARNING)
+}
+
 #[test]
 fn the_bar_draws_each_severity_in_its_colour() {
     let ctx = crate::fonts::context();
@@ -53,7 +58,11 @@ fn the_bar_draws_each_severity_in_its_colour() {
     );
     app.status.warn("a warning");
     let output = frame(&ctx, &mut app, Vec::new());
-    assert_eq!(text_color(&output, "a warning"), palette.status_warn);
+    // Each is looked up by its whole painted text: only the warning wears the sign.
+    assert_eq!(
+        text_color(&output, &signed("a warning")),
+        palette.status_warn
+    );
     app.status.error("an error");
     let output = frame(&ctx, &mut app, Vec::new());
     assert_eq!(text_color(&output, "an error"), palette.status_error);
@@ -68,7 +77,9 @@ fn a_click_on_the_status_bar_clears_a_warning() {
         .map(|_| frame(&ctx, &mut app, Vec::new()))
         .last()
         .unwrap();
-    let at = text_rect(&output, "a warning").expect("painted").center();
+    let at = text_rect(&output, &signed("a warning"))
+        .expect("painted")
+        .center();
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
@@ -101,7 +112,7 @@ fn a_pinned_notice_draws_beside_the_passing_one_and_its_clicks_remove_only_it() 
     let text_at = text_rect(&output, "open elsewhere")
         .expect("pinned text")
         .center();
-    assert!(text_rect(&output, "a warning").is_some());
+    assert!(text_rect(&output, &signed("a warning")).is_some());
     let click = |app: &mut SlimphonicApp, at: egui::Pos2| {
         let button = |pressed| egui::Event::PointerButton {
             pos: at,

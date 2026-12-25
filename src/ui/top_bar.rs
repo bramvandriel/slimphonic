@@ -2183,7 +2183,7 @@ enum StatusEvent {
 }
 
 /// The Status bar's notice: Info in the text colour, fading out; Warn and Error in their
-/// palette colours; an action as a pill before the text.
+/// palette colours, a Warn after the warning sign; an action as a pill before the text.
 /// `fades`: a passing notice, whose Info needs the repaints of its fade.
 fn draw_status_notice(
     ui: &mut egui::Ui,
@@ -2207,7 +2207,11 @@ fn draw_status_notice(
     let acted = notice
         .action
         .filter(|action| crate::ui::widgets::pill_button(ui, &action.label()).clicked());
-    let text = egui::RichText::new(&notice.text).color(color.gamma_multiply(opacity));
+    let text = match notice.severity {
+        Severity::Warn => format!("{} {}", icons::WARNING, notice.text),
+        Severity::Info | Severity::Error => notice.text.clone(),
+    };
+    let text = egui::RichText::new(text).color(color.gamma_multiply(opacity));
     // not a pill: status text
     let dismissed = ui
         .add(
