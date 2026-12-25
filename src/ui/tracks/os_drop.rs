@@ -192,8 +192,8 @@ impl SlimphonicApp {
         let dest = staging.join(crate::names::unique_name(&stem, |n| {
             staging.join(n).exists()
         }));
-        if let Err(e) =
-            std::fs::create_dir_all(&staging).and_then(|()| std::fs::rename(&tmp, &dest))
+        if let Err(e) = std::fs::create_dir_all(&staging)
+            .and_then(|()| crate::platform::fs::rename_when_free(&tmp, &dest))
         {
             let _ = std::fs::remove_dir_all(&tmp);
             self.status.error(format!("could not unpack {name}: {e}"));

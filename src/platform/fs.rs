@@ -240,7 +240,8 @@ pub(crate) fn copy_atomic(from: &Path, to: &Path, durability: Durability) -> io:
 
 /// `std::fs::rename`, tried again for about 3 s while Windows refuses it because a virus scanner
 /// or the search indexer has the path (error 32), or a file inside it (error 5), open. Elsewhere
-/// a refusal is permanent and returns at once. Sleeps: never call it on the GUI or audio thread.
+/// a refusal is permanent and returns at once. May sleep those 3 s on Windows: never on the audio
+/// thread, and on the GUI thread only where the caller already blocks (`unpack_zip`).
 pub(crate) fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
     for _ in 0..15 {
         match std::fs::rename(from, to) {
