@@ -22,6 +22,19 @@ fn frame(
     crate::headless_frame::run_frame(ctx, input, |ui| app.draw_top_bar(ui))
 }
 
+/// Clicks at `at`; the output of the frame with the release.
+fn click(ctx: &egui::Context, app: &mut SlimphonicApp, at: egui::Pos2) -> egui::FullOutput {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(ctx, app, vec![egui::Event::PointerMoved(at)]);
+    frame(ctx, app, vec![button(true)]);
+    frame(ctx, app, vec![button(false)])
+}
+
 /// The colour the frame painted `wanted` in.
 fn text_color(output: &egui::FullOutput, wanted: &str) -> egui::Color32 {
     fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Color32> {
@@ -94,6 +107,31 @@ fn a_click_on_the_status_bar_clears_a_warning() {
 }
 
 #[test]
+fn a_click_on_a_warnings_or_errors_text_copies_it_whole() {
+    use crate::app_state::{Severity, StatusAction};
+    // Too long for the row, so the painted line is cut short.
+    let long = "a problem ".repeat(60);
+    for (severity, on_pill, copied) in [
+        (Severity::Info, false, None),
+        (Severity::Warn, false, Some(long.as_str())),
+        (Severity::Error, false, Some(long.as_str())),
+        (Severity::Warn, true, None),
+    ] {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let action = Some(StatusAction::OpenAnyway);
+        app.status.pin("test", severity, long.clone(), action);
+        let output = (0..4).map(|_| frame(&ctx, &mut app, Vec::new())).last();
+        let pill = text_rect(&output.unwrap(), "Open anyway").expect("pill");
+        let beside = egui::vec2(if on_pill { 0.0 } else { pill.width() + 40.0 }, 0.0);
+        let output = click(&ctx, &mut app, pill.center() + beside);
+        assert_eq!(app.status.pinned().count(), 0, "{severity:?}: clicked");
+        let texts = crate::headless_frame::copied_texts(&output);
+        assert_eq!(texts, Vec::from_iter(copied), "{severity:?} {on_pill}");
+    }
+}
+
+#[test]
 fn a_pinned_notice_draws_beside_the_passing_one_and_its_clicks_remove_only_it() {
     use crate::app_state::{Severity, StatusAction};
     let ctx = crate::fonts::context();
@@ -113,18 +151,7 @@ fn a_pinned_notice_draws_beside_the_passing_one_and_its_clicks_remove_only_it() 
         .expect("pinned text")
         .center();
     assert!(text_rect(&output, &signed("a warning")).is_some());
-    let click = |app: &mut SlimphonicApp, at: egui::Pos2| {
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(&ctx, app, vec![egui::Event::PointerMoved(at)]);
-        frame(&ctx, app, vec![button(true)]);
-        frame(&ctx, app, vec![button(false)]);
-    };
-    click(&mut app, text_at);
+    click(&ctx, &mut app, text_at);
     assert_eq!(app.status.pinned().count(), 0);
     assert_eq!(app.status.text(), Some("a warning"));
 
@@ -139,6 +166,6 @@ fn a_pinned_notice_draws_beside_the_passing_one_and_its_clicks_remove_only_it() 
     }
     let output = frame(&ctx, &mut app, Vec::new());
     let pill_at = text_rect(&output, "Open anyway").expect("pill").center();
-    click(&mut app, pill_at);
+    click(&ctx, &mut app, pill_at);
     assert_eq!(app.status.pinned().count(), 0, "the pill's click unpins it");
 }

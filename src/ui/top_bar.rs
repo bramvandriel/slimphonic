@@ -2218,6 +2218,10 @@ fn draw_status_notice(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
+    // The click removes the text, so a problem's goes where it can still be looked up or sent.
+    if dismissed && notice.severity != Severity::Info {
+        ui.ctx().copy_text(notice.text.clone());
+    }
     match acted {
         Some(action) => StatusEvent::Acted(action),
         None if dismissed => StatusEvent::Dismissed,
