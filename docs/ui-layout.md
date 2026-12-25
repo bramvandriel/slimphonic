@@ -34,7 +34,7 @@ conversation, not ad hoc descriptions like "the left panel":
   address with title and body filled in; nothing is sent by the app) and Copy these details;
   Close or Escape. A start that reports a crash pins its Status line, with "Report…" opening this dialog. File > Save Version… (Ctrl+Alt+S) names and keeps a version; File > Versions… opens the Versions modal (`ui/versions_ui.rs`, state in `app_versions.rs`; disabled with "No versions yet"): kept versions, a separator, the automatic ones; pick a row, then Revert or Cancel; F2 / the row menu renames, Delete removes. Global transport (Play/Pause, Stop, Record), tempo, time
   signature with the unlabelled swing knob beside it (`swing.rs`) and the computer keyboard's key
-  selector (root, scale, octave) after it, before Grid, project name, the CPU popup (its
+  selector (root, scale, octave) and on/off toggle after it, before Grid, project name, the CPU popup (its
   Threads rows read "using k of N cores" and "n of M workers real-time", M being
   the workers the mixer can use, in the warning colour while RealtimeKit refused
   some (`workers_text`), and end in an "Increase DAW priority" pill while fewer workers are

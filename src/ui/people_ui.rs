@@ -88,6 +88,7 @@ impl SlimphonicApp {
         if count < 2 || self.save.read_only.is_some() {
             return None;
         }
+        ui.separator();
         let button = pill_button(ui, &format!("People {count}"));
         let id = ui.make_persistent_id("people_popup");
         if button.clicked() {

@@ -465,6 +465,34 @@ impl SlimphonicApp {
                     let mut layout = self.keyboard_layout();
                     scale_keyboard_picker_button(ui, &mut layout);
                     self.set_keyboard_layout(layout);
+                    // Computer keyboard as a scale-locked MIDI keyboard
+                    // (`plans/20260923.ComputerKeyboardAsMidi.md`); the
+                    // actual key handling lives in
+                    // `SlimphonicApp::update()`, next to the app-level
+                    // undo/redo block -- this is only the toggle.
+                    let keys_size = egui::vec2(
+                        crate::ui::widgets::pill_width(ui, icons::KEYBOARD_SLOT),
+                        ui.spacing().interact_size.y,
+                    );
+                    let keys = crate::ui::widgets::pill_painted(
+                        ui,
+                        keys_size,
+                        self.computer_keys.keyboard_as_midi_enabled,
+                        theme::palette().daw_accent,
+                        true,
+                        |painter, rect, color| {
+                            icons::paint_keyboard(
+                                painter,
+                                rect.shrink2(egui::vec2(4.0, 2.0)),
+                                color,
+                            );
+                        },
+                    );
+                    if keys.clicked() {
+                        self.computer_keys.keyboard_as_midi_enabled =
+                            !self.computer_keys.keyboard_as_midi_enabled;
+                    }
+                    keys.on_hover_text(texts::text("top_menu.computer_keys"));
 
                     ui.separator();
 
@@ -497,37 +525,6 @@ impl SlimphonicApp {
 
                     self.draw_midi_devices_button(ui);
                     self.draw_links_button(ui, &links_view, &mut link_action);
-
-                    ui.separator();
-
-                    // Computer keyboard as a scale-locked MIDI keyboard
-                    // (`plans/20260923.ComputerKeyboardAsMidi.md`); the
-                    // actual key handling lives in
-                    // `SlimphonicApp::update()`, next to the app-level
-                    // undo/redo block -- this is only the toggle.
-                    let keys_size = egui::vec2(
-                        crate::ui::widgets::pill_width(ui, icons::KEYBOARD_SLOT),
-                        ui.spacing().interact_size.y,
-                    );
-                    let keys = crate::ui::widgets::pill_painted(
-                        ui,
-                        keys_size,
-                        self.computer_keys.keyboard_as_midi_enabled,
-                        theme::palette().daw_accent,
-                        true,
-                        |painter, rect, color| {
-                            icons::paint_keyboard(
-                                painter,
-                                rect.shrink2(egui::vec2(4.0, 2.0)),
-                                color,
-                            );
-                        },
-                    );
-                    if keys.clicked() {
-                        self.computer_keys.keyboard_as_midi_enabled =
-                            !self.computer_keys.keyboard_as_midi_enabled;
-                    }
-                    keys.on_hover_text(texts::text("top_menu.computer_keys"));
 
                     // Last in the row, so they move nothing when they come and go.
                     people_action = self.draw_people_button(ui);
