@@ -319,7 +319,10 @@ fn a_skipped_name_writes_nothing_outside_the_folder() {
 
 #[test]
 fn a_symlink_entry_is_skipped() {
-    let link = plain().external_attributes(0o120777 << 16);
+    // Only an entry made by Unix has a Unix mode; the writer's default is the host's system.
+    let link = plain()
+        .system(zip::System::Unix)
+        .external_attributes(0o120777 << 16);
     let skipped = skipped_with(&[("link", b"/etc/passwd", link)]);
     assert_eq!(skipped, vec![("link".to_string(), Skip::Symlink)]);
 }
