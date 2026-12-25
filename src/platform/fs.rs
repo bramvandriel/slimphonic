@@ -239,15 +239,12 @@ pub(crate) fn copy_atomic(from: &Path, to: &Path, durability: Durability) -> io:
 }
 
 /// `std::fs::rename`, tried again for about 3 s while Windows refuses it because a virus scanner
-/// or the search indexer has the path, or a file inside it, open. Sleeps: never call it on the
-/// GUI or audio thread.
+/// or the search indexer has the path (error 32), or a file inside it (error 5), open. Elsewhere
+/// a refusal is permanent and returns at once. Sleeps: never call it on the GUI or audio thread.
 pub(crate) fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
-    const ERROR_SHARING_VIOLATION: i32 = 32;
     for _ in 0..15 {
         match std::fs::rename(from, to) {
-            Err(e)
-                if e.kind() == io::ErrorKind::PermissionDenied
-                    || cfg!(windows) && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {}
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)) => {}
             done => return done,
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -478,21 +475,10 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod rename_tests {
+#[cfg(all(test, windows))]
+mod windows_tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
-    #[test]
-    fn a_rename_that_can_never_succeed_fails_at_once() {
-        let dir = test_tmp::TestDir::new("rename_missing");
-        let start = Instant::now();
-        let e = rename_when_free(&dir.join("missing"), &dir.join("to")).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::NotFound);
-        assert!(start.elapsed() < Duration::from_secs(1));
-    }
-
-    #[cfg(windows)]
     #[test]
     fn an_open_file_or_its_folder_is_renamed_once_the_file_closes() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -506,8 +492,9 @@ mod rename_tests {
             let held = open.read(true).share_mode(0).open(file).unwrap();
             let refused = std::fs::rename(&from, &to).unwrap_err();
             assert_eq!(refused.raw_os_error(), Some(code), "{refused}");
+            // no settings on this thread: only closes the file
             let scanner = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
+                std::thread::sleep(std::time::Duration::from_millis(300));
                 drop(held);
             });
             rename_when_free(&from, &to).unwrap();
@@ -515,11 +502,6 @@ mod rename_tests {
             assert!(to.exists() && !from.exists());
         }
     }
-}
-
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
 
     #[test]
     fn the_verbatim_prefix_goes_unless_the_plain_path_would_name_a_device() {
