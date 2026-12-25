@@ -357,6 +357,8 @@ fn apply(command: Command) {
                 }
             }
         }
+        // The plug is hidden and shown with the companion it is docked in.
+        Command::Visible(_) => {}
         Command::Back | Command::Forward | Command::Reload | Command::Home => {
             if let Some((view, home)) = visible_view() {
                 // SAFETY: a live web view.

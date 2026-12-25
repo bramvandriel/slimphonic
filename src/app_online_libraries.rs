@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,8 +48,7 @@ pub(crate) enum Notice {
     ForProject { path: PathBuf },
 }
 
-/// The pipes to one child, with their threads. Generic over the streams so tests can talk
-/// to it through in-process pipes.
+/// The app's end of the link to one web view.
 pub(crate) struct Link {
     events: Receiver<Event>,
     commands: SyncSender<Command>,
@@ -62,90 +61,158 @@ pub(crate) struct Link {
     size: Arc<Mutex<Option<[u32; 2]>>>,
 }
 
+/// The web view's command end. Dropping it closes nothing: only `LinkEvents` does.
+pub(crate) struct LinkCommands {
+    commands: Receiver<Command>,
+    size: Arc<Mutex<Option<[u32; 2]>>>,
+}
+
+impl LinkCommands {
+    /// The next command, waiting for it; `None` once the link is gone.
+    pub(crate) fn wait(&self) -> Option<Command> {
+        loop {
+            let command = self.commands.recv().ok()?;
+            if let Some(command) = self.with_newest_size(command) {
+                return Some(command);
+            }
+        }
+    }
+
+    /// The next command if one is queued.
+    #[cfg_attr(not(test), allow(dead_code))] // for an in-process web view, which cannot wait
+    pub(crate) fn try_next(&self) -> Option<Command> {
+        loop {
+            let command = self.commands.try_recv().ok()?;
+            if let Some(command) = self.with_newest_size(command) {
+                return Some(command);
+            }
+        }
+    }
+
+    /// A queued size stands for whatever size is newest by now, `None` when that was taken.
+    fn with_newest_size(&self, command: Command) -> Option<Command> {
+        match command {
+            Command::Size(_) => self.size.lock_ignore_poison().take().map(Command::Size),
+            other => Some(other),
+        }
+    }
+}
+
+/// The web view's event end, and the only part that closes the link.
+#[derive(Clone)]
+pub(crate) struct LinkEvents {
+    events: Sender<Event>,
+    closed: Arc<AtomicBool>,
+    log: Arc<Mutex<VecDeque<String>>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl LinkEvents {
+    /// Sends `event` and wakes the app; false once the link is gone.
+    pub(crate) fn emit(&self, event: Event) -> bool {
+        let sent = self.events.send(event).is_ok();
+        if sent {
+            (self.wake)();
+        }
+        sent
+    }
+
+    /// Keeps `line` for the Settings tab, the oldest line making room.
+    pub(crate) fn log(&self, line: &str) {
+        let mut log = self.log.lock_ignore_poison();
+        if log.len() == STDERR_LINES {
+            log.pop_front();
+        }
+        log.push_back(crate::online_libraries::protocol::cut(line, 400));
+    }
+
+    /// The web view is gone.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        (self.wake)();
+    }
+}
+
 impl Link {
+    /// A link over a child process's pipes, with a thread for each. Generic over the streams
+    /// so tests can talk to it through in-process pipes.
     pub(crate) fn new(
         stdin: impl Write + Send + 'static,
         stdout: impl Read + Send + 'static,
         stderr: impl Read + Send + 'static,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Link {
-        let (event_tx, events) = mpsc::channel();
-        let (commands, command_rx) = mpsc::sync_channel::<Command>(COMMAND_QUEUE);
-        let closed = Arc::new(AtomicBool::new(false));
-        let stderr_lines = Arc::new(Mutex::new(VecDeque::new()));
-        let size = Arc::new(Mutex::new(None));
-        let wake = Arc::new(wake);
+        let (link, commands, events) = Link::pair(wake);
 
-        let (closed_r, wake_r) = (closed.clone(), wake.clone());
+        let log = events.clone();
         spawn_thread("online-read", move || {
             let mut reader = BufReader::new(stdout);
             loop {
                 match read_line_bounded(&mut reader) {
                     Ok(Line::Text(line)) => {
-                        if let Some(event) = parse_event(&line) {
-                            if event_tx.send(event).is_err() {
-                                return;
-                            }
-                            wake_r();
+                        if parse_event(&line).is_some_and(|event| !events.emit(event)) {
+                            return;
                         }
                     }
                     Ok(Line::TooLong | Line::NotText) => {}
                     Ok(Line::Eof) | Err(_) => break,
                 }
             }
-            closed_r.store(true, Ordering::Release);
-            wake_r();
+            events.close();
         });
 
-        let ring = stderr_lines.clone();
         spawn_thread("online-stderr", move || {
             let mut reader = BufReader::new(stderr);
             while let Ok(line) = read_line_bounded(&mut reader) {
                 match line {
-                    Line::Text(text) => {
-                        let mut ring = ring.lock_ignore_poison();
-                        if ring.len() == STDERR_LINES {
-                            ring.pop_front();
-                        }
-                        ring.push_back(crate::online_libraries::protocol::cut(&text, 400));
-                    }
+                    Line::Text(text) => log.log(&text),
                     Line::TooLong | Line::NotText => {}
                     Line::Eof => break,
                 }
             }
         });
 
-        let pending_size = size.clone();
         spawn_thread("online-write", move || {
             let mut stdin = stdin;
-            for command in command_rx {
-                let command = match command {
-                    // A size wake-up writes whatever size is newest by now.
-                    Command::Size(_) => match pending_size.lock_ignore_poison().take() {
-                        Some(size) => Command::Size(size),
-                        None => continue,
-                    },
-                    other => other,
-                };
-                let quit = command == Command::Quit;
-                if stdin.write_all(to_line(&command).as_bytes()).is_err() || stdin.flush().is_err()
-                {
-                    return;
-                }
-                if quit {
+            while let Some(command) = commands.wait() {
+                let written = stdin
+                    .write_all(to_line(&command).as_bytes())
+                    .and_then(|()| stdin.flush());
+                // After `Quit` the link stays open until the child's stdout ends.
+                if written.is_err() || command == Command::Quit {
                     return;
                 }
             }
         });
 
-        Link {
+        link
+    }
+
+    /// A link and the two parts its web view works with, over channels alone.
+    pub(crate) fn pair(
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> (Link, LinkCommands, LinkEvents) {
+        let (event_tx, events) = mpsc::channel();
+        let (commands, command_rx) = mpsc::sync_channel(COMMAND_QUEUE);
+        let link = Link {
             events,
             commands,
-            closed,
-            unresponsive: Arc::new(AtomicBool::new(false)),
-            stderr: stderr_lines,
-            size,
-        }
+            closed: Arc::default(),
+            unresponsive: Arc::default(),
+            stderr: Arc::default(),
+            size: Arc::default(),
+        };
+        let far_commands = LinkCommands {
+            commands: command_rx,
+            size: link.size.clone(),
+        };
+        let far_events = LinkEvents {
+            events: event_tx,
+            closed: link.closed.clone(),
+            log: link.stderr.clone(),
+            wake: Arc::new(wake),
+        };
+        (link, far_commands, far_events)
     }
 
     /// Queues `command` without waiting; a full queue marks the child unresponsive.
@@ -255,6 +322,8 @@ struct WebChild {
     link: Link,
     process: Option<tools::LongLivedChild>,
     quit_at: Option<Instant>,
+    /// The last `Command::Visible` sent.
+    visible: bool,
 }
 
 /// The Online libraries' whole session state.
@@ -481,6 +550,7 @@ impl OnlineLibraries {
             link,
             process,
             quit_at: None,
+            visible: false,
         });
         self.send(Command::DownloadInto(self.download_target()));
     }
@@ -542,6 +612,22 @@ impl OnlineLibraries {
     pub(crate) fn hide(&mut self, now: f64) {
         self.show = false;
         self.hidden_since.get_or_insert(now);
+        // LINUX-CHECK: close the Online libraries window and reopen it within a minute: the page is there at once, signed in, as before.
+        if let Some(companion) = &mut self.embedded {
+            companion.hide();
+        }
+        self.set_visible(false);
+    }
+
+    /// Tells the web view whether its page is on show, once per change. A child asked to quit
+    /// reads no more: a send it cannot take would mark it closed and cut its `QUIT_GRACE` short.
+    pub(crate) fn set_visible(&mut self, visible: bool) {
+        if let Some(child) = &mut self.child {
+            if child.visible != visible && child.quit_at.is_none() {
+                child.visible = visible;
+                child.link.send(Command::Visible(visible));
+            }
+        }
     }
 
     pub(crate) fn shown(&mut self) {

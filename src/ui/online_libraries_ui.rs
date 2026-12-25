@@ -296,9 +296,13 @@ impl PluginGuiAccess for WebGui<'_> {
         true
     }
 
-    fn gui_show(&self) {}
+    fn gui_show(&self) {
+        self.online.lock_ignore_poison().set_visible(true);
+    }
 
-    fn gui_hide(&self) {}
+    fn gui_hide(&self) {
+        self.online.lock_ignore_poison().set_visible(false);
+    }
 
     fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
         let mut online = self.online.lock_ignore_poison();
@@ -1006,6 +1010,31 @@ mod tests {
         };
         assert_eq!(gui.gui_set_size(1200, 900), Some((1200, 900)));
         assert_eq!(online.lock_ignore_poison().content_size, Some((1200, 900)));
+    }
+
+    #[test]
+    fn the_web_view_hears_once_per_change_whether_its_page_is_on_show() {
+        let (link, commands, _events) = crate::app_online_libraries::Link::pair(|| {});
+        let mut online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
+        online.attach(link, None);
+        let online = Mutex::new(online);
+        let gui = WebGui {
+            online: &online,
+            ctx: egui::Context::default(),
+        };
+        while commands.try_next().is_some() {}
+        let steps: [(&dyn Fn(), bool); 4] = [
+            (&|| gui.gui_show(), true),
+            (&|| gui.gui_hide(), false),
+            (&|| gui.gui_show(), true),
+            (&|| online.lock_ignore_poison().hide(0.0), false),
+        ];
+        for (step, visible) in steps {
+            step();
+            step();
+            assert_eq!(commands.try_next(), Some(Command::Visible(visible)));
+            assert_eq!(commands.try_next(), None);
+        }
     }
 
     #[test]

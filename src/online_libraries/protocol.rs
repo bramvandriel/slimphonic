@@ -26,6 +26,8 @@ pub(crate) enum Command {
     Show(String),
     /// The content area's size in physical pixels.
     Size([u32; 2]),
+    /// The page is on show, or hidden with its window or behind the Settings tab.
+    Visible(bool),
     Back,
     Forward,
     Reload,

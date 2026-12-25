@@ -154,6 +154,35 @@ fn a_child_asked_to_quit_is_not_reported_as_stopped() {
 }
 
 #[test]
+fn a_quitting_childs_link_stays_open_until_its_stdout_ends() {
+    let mut f = fake("quit_open");
+    f.online.set_visible(true);
+    f.online.quit_child();
+    // Read to its end: the writer thread is gone.
+    std::io::Read::read_to_string(&mut f.commands, &mut String::new()).unwrap();
+    f.online.hide(0.0);
+    assert!(!f.online.child.as_ref().unwrap().link.is_closed());
+    drop(std::mem::replace(&mut f.events, std::io::pipe().unwrap().1));
+    f.poll_until(|o| !o.has_child());
+}
+
+#[test]
+fn a_bare_links_far_side_takes_the_newest_size_and_alone_closes_it() {
+    let (link, commands, events) = Link::pair(|| {});
+    for size in [[1, 1], [2, 2]] {
+        link.send(Command::Size(size));
+    }
+    assert_eq!(commands.try_next(), Some(Command::Size([2, 2])));
+    assert_eq!(commands.try_next(), None);
+    link.send(Command::Size([3, 3]));
+    assert_eq!(commands.try_next(), Some(Command::Size([3, 3])));
+    drop(commands);
+    assert!(!link.is_closed());
+    events.close();
+    assert!(link.is_closed());
+}
+
+#[test]
 fn a_child_that_never_reads_does_not_block_the_gui() {
     let f = fake("stuck");
     let started = Instant::now();
