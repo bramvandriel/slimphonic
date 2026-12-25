@@ -147,7 +147,7 @@ shared run loop and fd waker are described with CLAP in
   (`live_surge_xt_vst3_load_racing_the_last_drop_never_hangs`); editor
   views stay outside it (an attached JUCE view makes its thread JUCE's
   message thread). Native GUI embedding (`IPlugView`, X11
-  XEmbed; its `Linux::IRunLoop` is the shared `plugin_run_loop.rs`,
+  XEmbed or an `HWND` by `gui::platform_type`; its `Linux::IRunLoop` is the shared `plugin_run_loop.rs`,
   woken by `fd_waker.rs`, with no fd poll interval, refusing a call
   from any thread but the loading one as CLAP's `[main-thread]`
   callbacks do, and released with the `Vst3Gui`, handlers and fd

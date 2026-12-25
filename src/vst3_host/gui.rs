@@ -2,6 +2,16 @@
 //! param adoption rule (`reconcile_with_controller`).
 
 use super::*;
+use crate::platform::os::Os;
+
+/// The platform type a view is asked for and attached with on `os`, NUL-terminated.
+pub(super) fn platform_type(os: Os) -> &'static [u8] {
+    match os {
+        Os::Linux => K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID,
+        Os::Windows => K_PLATFORM_TYPE_HWND,
+        Os::MacOs => K_PLATFORM_TYPE_NSVIEW,
+    }
+}
 
 // ============================================================
 // Vst3Gui — the GUI-thread-only VST3 side of `plugin_gui::NativeGui`.
@@ -82,7 +92,7 @@ pub(super) struct EditorView {
     view: Option<*mut c_void>,
     /// `createView` was asked (whatever it answered).
     created: bool,
-    /// The view exists and embeds as X11.
+    /// The view exists and embeds in this system's windows.
     platform_type_confirmed: bool,
     /// `canResize` answered true when the view was created.
     resizable: bool,
@@ -202,7 +212,7 @@ impl Vst3Gui {
     }
 
     /// Creates the view if it doesn't exist yet and reports whether it
-    /// supports X11 XEmbed -- the one operation that genuinely needs a
+    /// supports this system's `platform_type` -- the one operation that genuinely needs a
     /// live view to answer at all (unlike CLAP's `is_api_supported`,
     /// answerable on the plugin itself; see `NativeGui::supported`'s own
     /// doc comment). Its size is read by `create`, after the display scale.
@@ -220,10 +230,9 @@ impl Vst3Gui {
             return false;
         }
         let view_vtbl = &*(*(view_ptr as *const *const IPlugViewVtbl));
-        let supported = (view_vtbl.is_platform_type_supported)(
-            view_ptr,
-            K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID.as_ptr(),
-        ) == K_RESULT_TRUE;
+        let supported =
+            (view_vtbl.is_platform_type_supported)(view_ptr, platform_type(Os::CURRENT).as_ptr())
+                == K_RESULT_TRUE;
         if !supported {
             release(view_ptr);
             return false;
@@ -744,7 +753,8 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
 
     /// `attached`, then one `onSize` for the size the host chose or the
     /// plugin asked for before it, if any (always for a resizable view).
-    fn embed(&mut self, x11_window: u64) -> bool {
+    /// `window` is the companion's X11 window id or `HWND`; VST3 takes either as the pointer itself.
+    fn embed(&mut self, window: u64) -> bool {
         let Some(view) = self.editor.view else {
             return false;
         };
@@ -755,8 +765,8 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
             let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
             (view_vtbl.attached)(
                 view,
-                x11_window as *mut c_void,
-                K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID.as_ptr(),
+                window as *mut c_void,
+                platform_type(Os::CURRENT).as_ptr(),
             ) == K_RESULT_OK
         };
         if attached {

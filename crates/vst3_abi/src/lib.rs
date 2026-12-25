@@ -670,6 +670,9 @@ pub const IID_IPLUG_FRAME: TUid = tuid(0x367FAF01, 0xAFA94693, 0x8D4DA2A0, 0xED0
 /// for X11 XEmbed -- a null-terminated `FIDString`, the same `const
 /// char*` shape `clap_host.rs`'s own `CLAP_WINDOW_API_X11` already uses.
 pub const K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID: &[u8] = b"X11EmbedWindowID\0";
+/// The same on Windows (the parent is an `HWND`) and on macOS (an `NSView*`).
+pub const K_PLATFORM_TYPE_HWND: &[u8] = b"HWND\0";
+pub const K_PLATFORM_TYPE_NSVIEW: &[u8] = b"NSView\0";
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

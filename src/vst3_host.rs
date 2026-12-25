@@ -29,12 +29,12 @@
 //! - Scan and module (`scan.rs`, `module.rs`, `module_info.rs`): a bundle's
 //!   `moduleinfo.json` lists it without a load; `ModuleEntry` once per module,
 //!   `IPluginFactory3::setHostContext`, never `ModuleExit`.
-//! - GUI embedding (`IPlugView`, X11 XEmbed only) through `Vst3Gui` (see
+//! - GUI embedding (`IPlugView`, `gui::platform_type`) through `Vst3Gui` (see
 //!   its own doc comment) — the controller, view and every GUI-hosting
 //!   object live there, not on `Vst3Effect`/`Vst3Instrument` itself,
 //!   reusing the same companion-window/wrapper machinery a CLAP plugin's
 //!   `clap.gui` already goes through (`plugin_gui::NativeGui`). A
-//!   plugin whose view doesn't support X11 XEmbed (or has none) falls
+//!   plugin whose view doesn't support that type (or has none) falls
 //!   back to the generic slider panel exactly as before. Parameters
 //!   mirror both ways (`Vst3Gui::pump`); a manual edit inside the native
 //!   editor is never echoed back at itself mid-drag. The editor (V9):

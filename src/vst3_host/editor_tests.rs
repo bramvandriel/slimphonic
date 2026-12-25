@@ -45,6 +45,20 @@ fn drop_all(state: &FakeState, core: Arc<Vst3Core>, gui: Box<Vst3Gui>) {
     assert!(state.all_released(), "{:?}", state.calls());
 }
 
+/// Each system has one platform type, NUL included. The fake view refuses any but this
+/// system's, so every test here that attaches it proves the two calls send it.
+#[test]
+fn a_view_is_asked_for_this_systems_platform_type() {
+    use crate::platform::os::Os;
+    for (os, name) in [
+        (Os::Linux, c"X11EmbedWindowID"),
+        (Os::Windows, c"HWND"),
+        (Os::MacOs, c"NSView"),
+    ] {
+        assert_eq!(gui::platform_type(os), name.to_bytes_with_nul(), "{os:?}");
+    }
+}
+
 /// Creating and fitting the view before `attached` sends it no `onSize`;
 /// the size the host chose goes out once, right after `attached`.
 #[test]

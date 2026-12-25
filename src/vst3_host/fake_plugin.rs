@@ -1394,10 +1394,19 @@ unsafe extern "C" fn view_add_ref(this: *mut c_void) -> u32 {
 unsafe extern "C" fn view_release(this: *mut c_void) -> u32 {
     view_release_at(this, 0)
 }
-unsafe extern "C" fn view_platform(_: *mut c_void, _: *const u8) -> TResult {
-    K_RESULT_TRUE
+/// Only this system's platform type is accepted, as a real plugin does.
+unsafe extern "C" fn view_platform(_: *mut c_void, kind: *const u8) -> TResult {
+    let ours = gui::platform_type(crate::platform::os::Os::CURRENT);
+    if std::ffi::CStr::from_ptr(kind.cast()).to_bytes_with_nul() == ours {
+        K_RESULT_TRUE
+    } else {
+        K_RESULT_FALSE
+    }
 }
-unsafe extern "C" fn view_attached(this: *mut c_void, _: *mut c_void, _: *const u8) -> TResult {
+unsafe extern "C" fn view_attached(this: *mut c_void, _: *mut c_void, kind: *const u8) -> TResult {
+    if view_platform(this, kind) != K_RESULT_TRUE {
+        return K_RESULT_FALSE;
+    }
     let v = view_at(this, 0);
     let result = v.state.call("view.attached");
     if v.config.juce_resize {
