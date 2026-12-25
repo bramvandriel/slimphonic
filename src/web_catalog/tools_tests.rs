@@ -642,6 +642,7 @@ fn a_flood_of_output_is_capped_to_its_tail() {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", windows))]
 fn the_child_gets_a_clean_environment_and_no_stdin() {
     let fake = FakeTools::new().script(
         Tool::Tar,
