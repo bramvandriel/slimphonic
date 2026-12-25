@@ -238,6 +238,23 @@ pub(crate) fn copy_atomic(from: &Path, to: &Path, durability: Durability) -> io:
     write_atomic_with(to, durability, |tmp| std::fs::copy(from, tmp))
 }
 
+/// `std::fs::rename`, tried again for about 3 s while Windows refuses it because a virus scanner
+/// or the search indexer has the path, or a file inside it, open. Sleeps: never call it on the
+/// GUI or audio thread.
+pub(crate) fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    for _ in 0..15 {
+        match std::fs::rename(from, to) {
+            Err(e)
+                if e.kind() == io::ErrorKind::PermissionDenied
+                    || cfg!(windows) && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {}
+            done => return done,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    std::fs::rename(from, to)
+}
+
 /// Flushes a finished file to disk. Linux syncs through a read-only open, so a copy that kept
 /// a read-only source's mode still syncs.
 #[cfg(not(windows))]
@@ -458,6 +475,45 @@ mod tests {
         assert_eq!(copy_atomic(&from, &to, Durability::Synced).unwrap(), 3);
         assert_eq!(std::fs::read(&to).unwrap(), b"abc");
         assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_rename_that_can_never_succeed_fails_at_once() {
+        let dir = test_tmp::TestDir::new("rename_missing");
+        let start = Instant::now();
+        let e = rename_when_free(&dir.join("missing"), &dir.join("to")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_open_file_or_its_folder_is_renamed_once_the_file_closes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Windows names the two refusals differently.
+        for (moved, code) in [("pack/kick.wav", 32), ("pack", 5)] {
+            let dir = test_tmp::TestDir::new("rename_open");
+            std::fs::create_dir(dir.join("pack")).unwrap();
+            let file = dir.file("pack/kick.wav", b"x");
+            let (from, to) = (dir.join(moved), dir.join("to"));
+            let mut open = std::fs::File::options();
+            let held = open.read(true).share_mode(0).open(file).unwrap();
+            let refused = std::fs::rename(&from, &to).unwrap_err();
+            assert_eq!(refused.raw_os_error(), Some(code), "{refused}");
+            let scanner = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(held);
+            });
+            rename_when_free(&from, &to).unwrap();
+            scanner.join().unwrap();
+            assert!(to.exists() && !from.exists());
+        }
     }
 }
 

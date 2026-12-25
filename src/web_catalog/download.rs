@@ -122,7 +122,7 @@ pub(crate) fn download(
     }
     let len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     progress(len);
-    std::fs::rename(&part, req.dest)
+    crate::platform::fs::rename_when_free(&part, req.dest)
         .map_err(|e| InstallError::Failed(format!("{}: {e}", req.dest.display())))
 }
 

@@ -164,7 +164,8 @@ fn place(zip: &Path, staging: &Path, folder: &Path) -> Result<(), String> {
         [one] if one.is_dir() => one.as_path(),
         _ => staging,
     };
-    std::fs::rename(from, folder).map_err(|e| format!("{}: {e}", folder.display()))
+    crate::platform::fs::rename_when_free(from, folder)
+        .map_err(|e| format!("{}: {e}", folder.display()))
 }
 
 impl SlimphonicApp {
