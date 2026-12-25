@@ -299,7 +299,8 @@ mod windows;
 mod windows_tests;
 #[cfg(windows)]
 pub use windows::{
-    remember_main_window, remember_wrapper_window, set_transient_for_main, EmbeddedPluginGui,
+    remember_main_window, remember_titled_window, remember_wrapper_window, set_transient_for_main,
+    EmbeddedPluginGui,
 };
 
 #[cfg(target_os = "linux")]

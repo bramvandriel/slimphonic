@@ -151,6 +151,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
 ] }
 windows-core = "0.62"
+# The WebView2 interfaces for the online libraries (online_libraries/win/). The loader it
+# carries is not used: `win/loader.rs` is ours.
+webview2-com = "0.39.1"
 
 # The shared plugin concurrency test (src/clap_host/concurrency_tests.rs
 # runs it against every committed .clap).

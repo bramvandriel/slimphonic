@@ -29,12 +29,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, IsChild, IsWindow,
-    LoadCursorW, RegisterClassW, SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-    ShowWindow, GA_PARENT, GA_ROOT, GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG,
-    PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WH_GETMESSAGE, WM_KEYDOWN,
-    WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumThreadWindows, GetAncestor,
+    GetWindowTextW, IsChild, IsWindow, LoadCursorW, RegisterClassW, SetParent, SetWindowLongPtrW,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, GA_PARENT, GA_ROOT, GWLP_HWNDPARENT, GWL_STYLE,
+    HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// The main window, recorded once at startup.
@@ -78,6 +78,39 @@ pub fn remember_wrapper_window(viewport_id: eframe::egui::ViewportId) {
         gui_debug!("wrapper {app_id}: window {window:#x}");
         wrappers.insert(app_id, window);
     }
+}
+
+/// `remember_wrapper_window` for a deferred viewport, whose surface is never left current: finds
+/// its window by its title. Call inside the viewport's closure while its companion is not docked.
+pub fn remember_titled_window(viewport_id: eframe::egui::ViewportId, title: &str) {
+    unsafe extern "system" fn add(window: HWND, found: LPARAM) -> i32 {
+        unsafe { (*(found as *mut Vec<isize>)).push(window as isize) };
+        1
+    }
+    thread_local! {
+        static SEEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    }
+    let mut found: Vec<isize> = Vec::new();
+    let list = &raw mut found as LPARAM;
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(add), list) };
+    found.retain(|&window| {
+        let mut text = [0u16; 256];
+        let len = unsafe { GetWindowTextW(window as HWND, text.as_mut_ptr(), 256) };
+        String::from_utf16_lossy(&text[..len.max(0) as usize]) == title
+    });
+    if let Some(window) = SEEN.with_borrow_mut(|seen| newest_window(seen, &found)) {
+        let app_id = wrapper_app_id(viewport_id);
+        WRAPPERS.lock_ignore_poison().insert(app_id, window);
+    }
+}
+
+/// The window of `found` seen last. The one a viewport had before may live a little longer than
+/// its viewport; docked into that, the page would die with it.
+pub(super) fn newest_window(seen: &mut Vec<isize>, found: &[isize]) -> Option<isize> {
+    seen.retain(|window| found.contains(window));
+    let new: Vec<_> = found.iter().filter(|w| !seen.contains(w)).collect();
+    seen.extend(new);
+    seen.last().copied()
 }
 
 /// Makes the main window the owner of the wrapper `app_id`: Windows keeps an owned window above

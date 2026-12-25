@@ -2785,6 +2785,8 @@ impl eframe::App for SlimphonicApp {
         self.purge_parked_samples();
         self.housekeep_data_dir_on_exit();
         self.graceful_shutdown_plugins();
+        #[cfg(windows)]
+        online_libraries::win::stop();
         self.shut_down_link();
         if let Some(run) = &self.smoke {
             run.report_shutdown();

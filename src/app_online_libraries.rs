@@ -59,6 +59,9 @@ pub(crate) struct Link {
     stderr: Arc<Mutex<VecDeque<String>>>,
     /// The newest size not yet written; sizes coalesce, only the last one matters.
     size: Arc<Mutex<Option<[u32; 2]>>>,
+    /// Brings the root pass, which drains the commands where the web view lives in our process.
+    #[cfg(windows)]
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// The web view's command end, kept for as long as the link should stay open: once it is
@@ -188,7 +191,10 @@ impl Link {
     ) -> (Link, LinkCommands, LinkEvents) {
         let (event_tx, events) = mpsc::channel();
         let (commands, command_rx) = mpsc::sync_channel(COMMAND_QUEUE);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let link = Link {
+            #[cfg(windows)]
+            wake: wake.clone(),
             events,
             commands,
             closed: Arc::default(),
@@ -204,7 +210,7 @@ impl Link {
             events: event_tx,
             closed: link.closed.clone(),
             log: link.stderr.clone(),
-            wake: Arc::new(wake),
+            wake,
         };
         (link, far_commands, far_events)
     }
@@ -222,6 +228,8 @@ impl Link {
             Err(TrySendError::Full(_)) => self.unresponsive.store(true, Ordering::Release),
             Err(TrySendError::Disconnected(_)) => self.closed.store(true, Ordering::Release),
         }
+        #[cfg(windows)]
+        (self.wake)();
     }
 
     pub(crate) fn try_event(&self) -> Option<Event> {
@@ -498,12 +506,25 @@ impl OnlineLibraries {
         self.libs.get_or_insert_with(check_libs)
     }
 
+    /// `libs` for a click on a library's row. On Windows a missing runtime is looked for again:
+    /// the user may have installed it since.
+    pub(crate) fn libs_for_click(
+        &mut self,
+        check: impl FnOnce() -> Result<String, String>,
+    ) -> &Result<String, String> {
+        if cfg!(windows) {
+            self.libs.take_if(|libs| libs.is_err());
+        }
+        self.libs.get_or_insert_with(check)
+    }
+
     pub(crate) fn has_child(&self) -> bool {
         self.child.is_some()
     }
 
-    /// Starts the child if none runs: takes the data folder's lock first (a second
-    /// Slimphonic would share WebKit's databases), then spawns our own binary in embed mode.
+    /// Starts the web view if none runs: takes the data folder's lock first (a second
+    /// Slimphonic would share its databases), then spawns our own binary in embed mode, or on
+    /// Windows links the view in our own process.
     pub(crate) fn ensure_child(
         &mut self,
         wake: impl Fn() + Send + Sync + 'static,
@@ -515,25 +536,17 @@ impl OnlineLibraries {
             return Err(child::refusal(&e));
         }
         self.take_lock()?;
-        let args = ChildArgs::Embed(Session {
+        let session = Session {
             data_dir: Some(self.data_dir.clone()),
             downloads: Some(self.download_root.clone()),
             sandbox: self.sandbox,
             libraries: self.settings.clone(),
-        });
-        let json = serde_json::to_string(&args).expect("serializes");
-        let exe = crate::platform::process::own_executable()
-            .map_err(|e| format!("cannot find Slimphonic's own executable: {e}"))?;
-        let mut process = tools::spawn_long_lived(&exe, &[], &[(CHILD_ENV, OsStr::new(&json))])
-            .map_err(|e| format!("cannot start the web view: {e}"))?;
-        let (Some(stdin), Some(stdout), Some(stderr)) = (
-            process.stdin.take(),
-            process.stdout.take(),
-            process.stderr.take(),
-        ) else {
-            return Err("the web view's pipes did not open".into());
         };
-        self.attach(Link::new(stdin, stdout, stderr, wake), Some(process));
+        #[cfg(windows)]
+        let (link, process) = (crate::online_libraries::win::start(&session, wake), None);
+        #[cfg(not(windows))]
+        let (link, process) = spawn_child(session, wake)?;
+        self.attach(link, process);
         Ok(())
     }
 
@@ -899,6 +912,9 @@ impl crate::SlimphonicApp {
 
     /// Once a frame: the child's news, its hidden-window clock, and the Status bar lines.
     pub(crate) fn poll_online_libraries(&mut self) {
+        // Before `online()`: a call into the web view may run its callbacks.
+        #[cfg(windows)]
+        crate::online_libraries::win::drain();
         let notices = {
             let mut online = self.online();
             online.destroy_if_hidden_long(self.ui_time);
@@ -1061,14 +1077,43 @@ pub(crate) fn extract_pack_to_temp(
     }
 }
 
-/// Runs the child's `check-libs` once: the WebKit version, or what is missing.
-fn check_libs() -> Result<String, String> {
+/// Starts our own binary as the web child: the link over its pipes, and the process.
+fn spawn_child(
+    session: Session,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> Result<(Link, Option<tools::LongLivedChild>), String> {
+    let json = serde_json::to_string(&ChildArgs::Embed(session)).expect("serializes");
+    let exe = crate::platform::process::own_executable()
+        .map_err(|e| format!("cannot find Slimphonic's own executable: {e}"))?;
+    let mut process = tools::spawn_long_lived(&exe, &[], &[(CHILD_ENV, OsStr::new(&json))])
+        .map_err(|e| format!("cannot start the web view: {e}"))?;
+    let (Some(stdin), Some(stdout), Some(stderr)) = (
+        process.stdin.take(),
+        process.stdout.take(),
+        process.stderr.take(),
+    ) else {
+        return Err("the web view's pipes did not open".into());
+    };
+    Ok((Link::new(stdin, stdout, stderr, wake), Some(process)))
+}
+
+/// The web engine's version, or what is missing.
+pub(crate) fn check_libs() -> Result<String, String> {
     // Under `cargo test` our own executable is the test harness: re-run with the child's
     // variable it ignores it and runs the whole suite again (10 s of every core, until the
     // timeout), and no web child could start from it anyway.
     if cfg!(test) {
         return Err("no web view under cargo test".into());
     }
+    #[cfg(windows)]
+    let found = crate::online_libraries::win::check_runtime();
+    #[cfg(not(windows))]
+    let found = check_child_libs();
+    found
+}
+
+/// Runs the child's `check-libs`.
+fn check_child_libs() -> Result<String, String> {
     let exe = crate::platform::process::own_executable().map_err(|e| e.to_string())?;
     let json = serde_json::to_string(&ChildArgs::CheckLibs).expect("serializes");
     let invocation = tools::Invocation::for_program(exe, Vec::<&str>::new())

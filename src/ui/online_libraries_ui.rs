@@ -17,7 +17,7 @@ use super::widgets::{
     widget_state_scope_why, MenuUntilClosedExt, WidgetState,
 };
 use super::wrapper_overlay::{hover_text, BarLayer};
-use crate::app_online_libraries::{tilde, OnlineLibraries};
+use crate::app_online_libraries::{check_libs, tilde, OnlineLibraries};
 use crate::editor_window::EditorWindow;
 use crate::lock::LockIgnorePoison;
 use crate::online_libraries::child;
@@ -29,6 +29,9 @@ use crate::texts;
 /// seeing Splice's browser at 1800 x 1000: "more square, less wide"), freely resizable.
 pub(crate) const ONLINE_WINDOW_DEFAULT_WIDTH: f32 = 1600.0;
 pub(crate) const ONLINE_WINDOW_DEFAULT_HEIGHT: f32 = 1250.0;
+
+/// The window's title, by which Windows finds it for docking.
+const WINDOW_TITLE: &str = "Online libraries";
 
 /// The tab label of the Settings view.
 const SETTINGS_TAB: &str = "Settings";
@@ -647,9 +650,9 @@ pub(crate) fn apply_settings_edit(online: &mut OnlineLibraries, edit: &SettingsE
 
 impl crate::SlimphonicApp {
     /// Opens the window on `site`'s tab (the one-editor rule: `open_editor`). The first
-    /// time, this checks that WebKitGTK is installed; without it the rows grey out.
+    /// time, this checks that the web engine is installed; without it the rows grey out.
     pub(crate) fn open_online_library(&mut self, site: &str) {
-        let libs = self.online().libs().clone();
+        let libs = self.online().libs_for_click(check_libs).clone();
         if let Err(why) = libs {
             self.status.warn(child::refusal(&why));
             return;
@@ -763,9 +766,21 @@ impl crate::SlimphonicApp {
                         state.toggle(ui);
                         state.store(ui.ctx());
                     }
-                    if open.on_hover_text(hover).clicked() && unavailable.is_none() {
+                    // On Windows a click on a greyed row looks for the runtime again.
+                    let can_ask = unavailable.is_none() || cfg!(windows);
+                    if open.on_hover_text(hover).clicked() && can_ask {
                         open_site = Some(self.online().recipes[i].id.clone());
                     }
+                }
+                #[cfg(windows)]
+                if let Some(why) = &unavailable {
+                    use crate::online_libraries::win::{GET_RUNTIME, RUNTIME_URL};
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(why);
+                        if ui.link(GET_RUNTIME).on_hover_text(RUNTIME_URL).clicked() {
+                            super::file_browser::open_url(ui.ctx(), RUNTIME_URL).ok();
+                        }
+                    });
                 }
             });
         if let Some(site) = open_site {
@@ -808,7 +823,7 @@ impl crate::SlimphonicApp {
         let monitor = ctx.input(|i| i.viewport().monitor_size);
         let (w, h) = default_content_size(monitor, 1.0);
         let size = egui::vec2(w as f32, h as f32);
-        let builder = plugin_wrapper_builder(viewport, "Online libraries")
+        let builder = plugin_wrapper_builder(viewport, WINDOW_TITLE)
             .with_inner_size(size)
             .with_resizable(true);
         let builder = self.window_placements.place(builder, key, viewport, size);
@@ -914,6 +929,10 @@ fn draw_window_frame(
                 online: online_cell,
                 ctx: ctx.clone(),
             };
+            #[cfg(windows)]
+            if embedded.as_ref().is_some_and(|gui| !gui.is_docked()) {
+                crate::embedded_gui::remember_titled_window(window_viewport(), WINDOW_TITLE);
+            }
             // A dock that gave up is only logged here: no Generic tab to turn to.
             draw_native_gui_or_fallback(
                 ctx,

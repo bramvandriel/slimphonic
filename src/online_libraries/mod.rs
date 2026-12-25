@@ -16,6 +16,8 @@ pub(crate) mod protocol;
 pub(crate) mod recipe;
 pub(crate) mod sign_in;
 pub(crate) mod tabs;
+#[cfg(windows)]
+pub(crate) mod win;
 
 #[cfg(test)]
 mod bench_tests;

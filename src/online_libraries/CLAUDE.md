@@ -27,6 +27,9 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/child/view.rs` | The GTK shell of `tabs.rs`: plug or standalone window, one view per recipe in a stack, the shared context, stdin commands, the signals handed to `Tabs`, its actions performed. |
 | `src/online_libraries/child/check.rs` | The `online-check` mode: every recipe's page off-screen, one verdict line per site, an exit code. |
 | `src/online_libraries/child/bench.rs` | The `online-bench` mode: one site at a time, `runs` fresh contexts and views each (off-screen or visible), the web processes' RSS from `/proc`, one JSON line per run, the table on stderr. |
+| `src/online_libraries/win/mod.rs` | The web view on Windows, WebView2 in our own process: its end of the link in a GUI-thread `thread_local`, drained by the root pass; the shell of `tabs.rs` (one controller per tab, made when first shown); the guard around every callback. |
+| `src/online_libraries/win/loader.rs` | Finds the installed WebView2 runtime and asks its DLL for an environment; the only file that names them. |
+| `src/online_libraries/win/tests.rs` | Test-only: a controller arriving after Quit is closed, a panic in a callback closes the link. |
 | `src/online_libraries/bench_tests.rs` | Test-only: the benchmark's statistics, table text, JSON round trip and script. |
 | `src/online_libraries/recipe_tests.rs` | Test-only: the shipped recipes are valid, `validate` names each broken rule, hosts and sign-in rules. |
 | `src/online_libraries/sign_in_tests.rs` | Test-only: `TabSignIn` (login once, home once, mismatch at the deadline, the bar's toggle) and the watcher script. |
@@ -61,7 +64,8 @@ the record: `docs/design-notes.md`, "Online libraries".
   one rule on every OS (`names::safe_file_name`, through `clean_file_name`, which keeps a
   suggestion's last path component, and `folder_name`). The data folder's lock is `File::try_lock`. Folders come
   from `dirs`.
-- **Linux only for now.** `child/{ffi,view,bench,check}` are cfg-gated to Linux; elsewhere `child::run` answers every command with `child::NOT_AVAILABLE`, through the same `check-libs` path as a missing WebKitGTK (marker `// WINDOWS: a WebView2 child`).
+- **One shell per system.** `child/{ffi,view,bench,check}` are cfg-gated to Linux; elsewhere `child::run` answers every command with `child::NOT_AVAILABLE`, through the same `check-libs` path as a missing WebKitGTK. Windows starts no child: `win/` holds WebView2 in the app's process.
+- **On Windows no borrow or lock is held across a WebView2 call**, which may run a callback at once: `win::drain` runs before `online()` is taken, a callback never takes it, and each runs under `win::guarded` (a panic closes the link, never the app).
 - **Writing never blocks the GUI.** Commands go through a bounded queue on a writer thread;
   a child that stops reading is marked unresponsive and dropped.
 - **The child inherits a desktop's environment, not ours** (`tools::long_lived_env`): the

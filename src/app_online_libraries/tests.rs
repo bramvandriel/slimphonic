@@ -769,6 +769,19 @@ fn downloads_go_to_the_library_by_default() {
     assert_eq!(text.lines().next(), Some("{\"download_into\":null}"));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_runtime_installed_after_a_refused_click_is_found_by_the_next_click() {
+    let dir = TestDir::new("online_app_runtime");
+    let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
+    assert!(online.libs_for_click(|| Err("missing".into())).is_err());
+    assert_eq!(online.unavailable(), Some("missing"));
+    assert!(online.libs_for_click(|| Ok("1".into())).is_ok());
+    assert_eq!(online.unavailable(), None);
+    let asked_again = || panic!("a runtime once found is not looked for again");
+    assert!(online.libs_for_click(asked_again).is_ok());
+}
+
 #[test]
 fn the_non_linux_child_answers_check_libs_with_not_available() {
     // The stub `run` is compiled off Linux only; its answer travels as the check-libs

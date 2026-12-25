@@ -31,13 +31,13 @@ pub(crate) const REQUIREMENT: &str = "WebKitGTK 4.1";
 pub(crate) const REQUIREMENT_HINT: &str = "Ubuntu: libwebkit2gtk-4.1-0";
 
 /// What every child command answers where no web view exists yet; it travels as the
-/// `check-libs` report's detail, so the tab greys its rows with it.
-// WINDOWS: a WebView2 child, the first feature unit after audio.
+/// `check-libs` report's detail, so the tab greys its rows with it. Windows starts no child: its
+/// web view is `win/`.
 #[cfg(any(test, not(target_os = "linux")))]
 pub(crate) const NOT_AVAILABLE: &str = "Online libraries are not available on this system yet";
 
 /// The refusal line for a failed library check: on Linux what is missing and what it needs,
-/// elsewhere `NOT_AVAILABLE` alone (it already says everything).
+/// elsewhere `why` alone (it already says everything).
 pub(crate) fn refusal(why: &str) -> String {
     if cfg!(target_os = "linux") {
         format!("Online libraries need {REQUIREMENT}: {why}")

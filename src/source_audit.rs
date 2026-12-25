@@ -813,6 +813,47 @@ fn the_canonicalize_audit_flags_a_planted_call() {
     );
 }
 
+/// Every production line outside the WebView2 loader that names the runtime's registry key,
+/// client DLL or entry point, or calls the loader `webview2-com` carries, as `path:line`.
+fn webview2_runtime_names(files: &[(String, String)]) -> Vec<String> {
+    const NAMES: [&str; 4] = [
+        "EdgeUpdate",
+        "EmbeddedBrowserWebView",
+        "CreateWebViewEnvironment",
+        "CreateCoreWebView2EnvironmentWithOptions",
+    ];
+    let mut hits = Vec::new();
+    let others = files
+        .iter()
+        .filter(|(path, _)| path != "online_libraries/win/loader.rs");
+    for (path, source) in others {
+        for (n, line) in production_lines(source) {
+            if NAMES.iter().any(|name| line.contains(name)) {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn only_the_webview2_loader_names_the_runtimes_dll_and_registry_key() {
+    let hits = webview2_runtime_names(&production_files());
+    assert!(
+        hits.is_empty(),
+        "go through online_libraries/win/loader.rs: {hits:?}"
+    );
+    let planted = "fn f() {\n    load(\"EmbeddedBrowserWebView.dll\");\n}\n";
+    let files = [
+        ("ui/new_page.rs".to_string(), planted.to_string()),
+        (
+            "online_libraries/win/loader.rs".to_string(),
+            planted.to_string(),
+        ),
+    ];
+    assert_eq!(webview2_runtime_names(&files), ["ui/new_page.rs:2"]);
+}
+
 /// The marker for a line that scales to a share of a plot's half height without being a
 /// waveform's amplitude (a dB axis, a meter).
 const NOT_A_WAVEFORM_HEIGHT: &str = "// not a waveform height:";

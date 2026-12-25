@@ -151,8 +151,8 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
    returns an error, `None` or "not on this system" (never `todo!()`), marked `// WINDOWS: <what
    to fill in>`.
 3. LADSPA is absent on Windows; the format registry lists it on Linux only.
-4. Online libraries: the non-Linux answer is "not available on this system yet" until a WebView2
-   child lands, the first feature unit after audio.
+4. Online libraries: WebView2 in our own process on Windows (`online_libraries/win/`); any other
+   non-Linux system answers "not available on this system yet".
 5. The web plugin catalogue is absent until a `windows.json` exists in the catalogue repo.
 6. Bundled `.clap` plugins live in `plugins/<crate>/<target>/x.clap`, the folder chosen by
    `platform::Os::target_folder`; the Windows session adds `x86_64-pc-windows-msvc/`.
@@ -197,7 +197,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `platform/os` | `Os::CURRENT`, `target_folder`, `Display` | nothing; the per-OS tables key on it | `platform::os` tests |
 | Plugin search roots (`clap_host/scan.rs` `system_roots`, `vst3_host/scan.rs` `default_roots`, `ladspa.rs` `search_paths_for`) | the Linux folders; macOS `Library/Audio/Plug-Ins` filled in; LADSPA Linux only | confirm `%COMMONPROGRAMFILES%\CLAP`/`VST3` and `%LOCALAPPDATA%\Programs\Common\CLAP`/`VST3` (written from memory) | `roots_for_the_three_systems` in each file |
 | VST3 bundle binary (`plugin_library::bundle_binary`) | `Contents/x86_64-linux`, `.so` | confirm `Contents/x86_64-win`, `.vst3` (from memory) | `bundle_binary_per_os`, `the_vst3_bundle_subdir_is_one_literal` |
-| Online libraries (`online_libraries/child/mod.rs`) | the WebKitGTK child (`ffi`, `view`, `bench`, `check` gated to Linux) | a WebView2 child; until then `child::run` answers every command with `NOT_AVAILABLE` ("Online libraries are not available on this system yet"), which `check_libs` reports and the tab greys its rows with | `the_non_linux_child_answers_check_libs_with_not_available`; the cross-check compiles the stub |
+| Online libraries (`online_libraries/child/mod.rs`) | the WebKitGTK child (`ffi`, `view`, `bench`, `check` gated to Linux) | WebView2 in our own process (`online_libraries/win/`): pages dock, resize, hide and quit; the bar's commands, preloading, downloads and the compact view are still to come (`// W1b:`, `// W2:`). `child::run` answers `NOT_AVAILABLE` where neither exists | `online_libraries/win/tests.rs`, `the_non_linux_child_answers_check_libs_with_not_available`; no test opens a page |
 | LADSPA (`plugin_format::formats`) | `[LADSPA, CLAP, VST3]` | `[CLAP, VST3]`: LADSPA stays absent (decision 3); a LADSPA key in a loaded project is an unlisted prefix | `the_registry_lists_ladspa_on_linux_only`, `a_ladspa_key_off_linux_is_an_error_naming_the_format` |
 | Web plugin catalogue (`web_catalog::available_on`) | `catalog/linux.json`, the "From web" rows, the Manage plugins button | absent until a `windows.json` exists (decision 5) | `the_catalogue_is_available_on_linux_only`, `no_from_web_section_and_no_manage_button_off_linux` |
 | `web_catalog/tools.rs` | `curl`, `tar`, `unzip`, `ar`, `7z` by argv, found on `PATH` through the per-OS `candidate_names` | `.exe` and `PATHEXT`; Windows 10+ ships `curl` and `tar` only | `tools::candidate_names` test |
@@ -240,6 +240,7 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
 - A docked child paints over the wrapper's content through resize, minimise and restore.
 - While the child has the focus winit reports the wrapper unfocused; `GetFocus` names the child.
 - Not for a deferred viewport (the Online libraries window): the call has no "after it returns".
+  That one is found by its title inside its own closure (`remember_titled_window`).
 - Keys: one `WH_GETMESSAGE` hook on the GUI thread, from the first companion on, takes the
   `KeyGrab` keys pressed inside a companion before `TranslateMessage` and turns the message into
   `WM_NULL`, so no `WM_CHAR` follows. A taken key's repeats and release are taken wherever they
@@ -303,7 +304,6 @@ first day:
 | `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` when exported, `ExitDll` never (no unload) |
 | `plugin_format.rs` | `formats` | LADSPA stays absent (decision 3); nothing to fill in |
 | `web_catalog/mod.rs` | `available_on` | `windows.json` in the catalogue repo (decision 5) |
-| `online_libraries/child/mod.rs` | `NOT_AVAILABLE` | a WebView2 child, the first feature unit after audio |
 
 The non-Linux arms of `audio_backend` and `fd_waker` carry no marker: they are the features
 themselves (WASAPI, an event waker).

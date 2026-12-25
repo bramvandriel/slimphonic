@@ -1,9 +1,24 @@
-//! Which key messages the hook takes from a docked plugin GUI; no window is opened.
+//! Which key messages the hook takes from a docked plugin GUI, and which of two windows with one
+//! title is docked into; no window is opened.
 
-use super::windows::CompanionKeys;
+use super::windows::{newest_window, CompanionKeys};
 use super::{GrabbedKey, KeyGrab};
 use eframe::egui::{Key, Modifiers};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+#[test]
+fn a_reopened_window_is_told_from_the_dying_one_with_its_title() {
+    let mut seen = Vec::new();
+    // (the windows with the title now, the one to dock into)
+    for (found, newest) in [
+        (&[7][..], Some(7)),
+        (&[9, 7], Some(9)),
+        (&[7, 9], Some(9)),
+        (&[], None),
+    ] {
+        assert_eq!(newest_window(&mut seen, found), newest, "{found:?}");
+    }
+}
 
 #[test]
 fn the_hook_takes_the_grabbed_keys_of_the_docked_window_and_nothing_else() {

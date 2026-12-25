@@ -1,0 +1,472 @@
+//! The web view on Windows: Microsoft's WebView2 inside our own process, the shell of `tabs.rs`
+//! there as `child/view.rs` is on Linux. Its end of the link lives here, on the GUI thread; the
+//! root pass drains the commands (`drain`), and WebView2 calls back between frames.
+//!
+//! Two rules hold for everything below. No borrow of `ENDPOINT` is held across a WebView2 call,
+//! which may run a callback at once. Nothing here takes the app's `online()` lock: a callback
+//! may come while it is held.
+
+mod loader;
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment,
+};
+use webview2_com::{
+    take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    SourceChangedEventHandler,
+};
+use windows::core::{Interface as _, Result as ComResult, BOOL, HSTRING, PWSTR};
+use windows::Win32::Foundation::{HWND, RECT};
+
+use super::child::Session;
+use super::downloads::Downloads;
+use super::protocol::{Command, Event};
+use super::recipe;
+use super::tabs::{Action, PageFacts, Tabs};
+use crate::app_online_libraries::{Link, LinkCommands, LinkEvents};
+
+/// What a missing runtime reads as, and the link after it.
+const RUNTIME_MISSING: &str = "Online libraries need Microsoft's WebView2 runtime.";
+pub(crate) const GET_RUNTIME: &str = "Get it";
+/// Microsoft's installer of the runtime.
+pub(crate) const RUNTIME_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
+/// The installed runtime's version, or what is missing.
+pub(crate) fn check_runtime() -> Result<String, String> {
+    loader::find_runtime()
+        .map(|runtime| runtime.version)
+        .ok_or_else(|| RUNTIME_MISSING.into())
+}
+
+#[derive(Clone)]
+struct View {
+    controller: ICoreWebView2Controller,
+    page: ICoreWebView2,
+}
+
+#[derive(Default)]
+struct Tab {
+    /// Whether its view was asked for; it arrives later.
+    asked: bool,
+    view: Option<View>,
+    /// The address to load once the view is there.
+    url: Option<String>,
+}
+
+struct Endpoint {
+    /// Tells this web view's callbacks from those of an earlier one.
+    serial: u64,
+    commands: LinkCommands,
+    events: LinkEvents,
+    /// What each tab is doing, and what happens next.
+    logic: Tabs,
+    /// One per recipe.
+    tabs: Vec<Tab>,
+    /// Logins, site data and cache.
+    profile: PathBuf,
+    /// The companion window the pages are docked in, 0 until `Embed`.
+    parent: isize,
+    environment: Option<ICoreWebView2Environment>,
+    /// The page area in physical pixels.
+    size: [i32; 2],
+    visible: bool,
+    started: Instant,
+    /// The link is closed; the next drain closes the views.
+    failed: bool,
+}
+
+thread_local! {
+    static ENDPOINT: RefCell<Option<Endpoint>> = const { RefCell::new(None) };
+}
+
+/// Reads the endpoint `serial`; `None` once it quit or failed.
+fn with<R>(serial: u64, f: impl FnOnce(&mut Endpoint) -> R) -> Option<R> {
+    ENDPOINT.with_borrow_mut(|e| {
+        e.as_mut()
+            .filter(|e| e.serial == serial && !e.failed)
+            .map(f)
+    })
+}
+
+/// A new web view's link. The view itself is made when `Embed` is drained.
+pub(crate) fn start(session: &Session, wake: impl Fn() + Send + Sync + 'static) -> Link {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    // One the app gave up on without a `Quit` it could read.
+    stop();
+    let (link, commands, events) = Link::pair(wake);
+    let recipes = recipe::active(&session.libraries);
+    let endpoint = Endpoint {
+        serial: SERIAL.fetch_add(1, Ordering::Relaxed),
+        commands,
+        events,
+        tabs: recipes.iter().map(|_| Tab::default()).collect(),
+        logic: Tabs::new(recipes, Downloads::new(session.downloads())),
+        profile: session.data_dir().join("webview2"),
+        parent: 0,
+        environment: None,
+        size: [1, 1],
+        visible: false,
+        started: Instant::now(),
+        failed: false,
+    };
+    ENDPOINT.set(Some(endpoint));
+    link
+}
+
+/// Closes every view, then the link: on `Quit`, after a failure and at the app's exit.
+pub(crate) fn stop() {
+    let Some(endpoint) = ENDPOINT.take() else {
+        return;
+    };
+    for view in endpoint.tabs.iter().filter_map(|tab| tab.view.as_ref()) {
+        close(&view.controller);
+    }
+    endpoint.events.close();
+}
+
+fn close(controller: &ICoreWebView2Controller) {
+    // SAFETY: a live controller, on its own thread.
+    if let Err(e) = unsafe { controller.Close() } {
+        eprintln!("[web] closing a page: {e}");
+    }
+}
+
+/// Carries out the queued commands. Once per root pass, before the app looks at the link: a
+/// closed one drops the companion window, and the views must be closed by then.
+pub(crate) fn drain() {
+    let next = || {
+        ENDPOINT.with_borrow(|e| {
+            let e = e.as_ref().filter(|e| !e.failed)?;
+            Some((e.serial, e.commands.try_next()?))
+        })
+    };
+    while let Some((serial, command)) = next() {
+        apply(serial, command);
+    }
+    if ENDPOINT.with_borrow(|e| e.as_ref().is_some_and(|e| e.failed)) {
+        stop();
+    }
+}
+
+fn apply(serial: u64, command: Command) {
+    match command {
+        Command::Embed { parent } => embed(serial, parent as isize),
+        Command::Show(site) => act(serial, |logic, now| logic.show(&site, now)),
+        Command::Size([w, h]) => {
+            with(serial, |e| e.size = [w.max(1) as i32, h.max(1) as i32]);
+            place(serial);
+        }
+        Command::Visible(visible) => {
+            with(serial, |e| {
+                e.visible = visible;
+                // The companion may have moved into a new window since.
+                if visible {
+                    e.size = client_size(e.parent);
+                }
+            });
+            place(serial);
+        }
+        Command::DownloadInto(folder) => {
+            with(serial, |e| e.logic.download_into(folder));
+        }
+        // W1b: the bar's commands, on the tab on show.
+        Command::Back | Command::Forward | Command::Reload | Command::Home => {}
+        Command::Quit => stop(),
+    }
+}
+
+/// The inside of the window `parent` in physical pixels.
+fn client_size(parent: isize) -> [i32; 2] {
+    let mut rect = windows_sys::Win32::Foundation::RECT::default();
+    // SAFETY: writes the rect; a window that is gone is an error that leaves it empty.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(parent as _, &mut rect);
+    }
+    [rect.right.max(1), rect.bottom.max(1)]
+}
+
+/// Takes `parent` as the window to dock into and asks for the environment, which every tab
+/// shares: a login holds in all of them.
+fn embed(serial: u64, parent: isize) {
+    let profile = with(serial, |e| {
+        (e.parent == 0).then(|| {
+            e.parent = parent;
+            e.size = client_size(parent);
+            e.profile.clone()
+        })
+    });
+    let Some(profile) = profile.flatten() else {
+        return;
+    };
+    let Some(runtime) = loader::find_runtime() else {
+        return fail(serial, RUNTIME_MISSING);
+    };
+    let engine = format!("WebView2 {}", runtime.version);
+    let arrived = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+        move |result, environment| {
+            guarded(serial, "environment", || match environment {
+                Some(environment) => {
+                    let shown = with(serial, |e| {
+                        e.environment = Some(environment);
+                        e.logic.visible()
+                    });
+                    emit(serial, Event::Ready { engine });
+                    if let Some(tab) = shown.flatten() {
+                        make_view(serial, tab);
+                    }
+                }
+                None => fail(serial, &format!("no web environment: {result:?}")),
+            });
+            Ok(())
+        },
+    ));
+    // SAFETY: the handler is live and of the type asked for; winit runs this thread's messages.
+    if let Err(e) = unsafe { loader::create_environment(&runtime, &profile, arrived.as_raw()) } {
+        fail(serial, &format!("the WebView2 runtime did not start: {e}"));
+    }
+}
+
+/// Tells the logic what happened, then performs what follows from it. `input` also gets the
+/// clock in seconds.
+fn act(serial: u64, input: impl FnOnce(&mut Tabs, f64) -> Vec<Action>) {
+    let actions = with(serial, |e| {
+        let now = e.started.elapsed().as_secs_f64();
+        input(&mut e.logic, now)
+    });
+    for action in actions.unwrap_or_default() {
+        match action {
+            // `Make` only notes the address and `Raise` makes the view, so a tab `Tabs` wants
+            // preloaded costs nothing until it is shown. W1b: made here, with the timers.
+            Action::Make { tab, url } | Action::Load { tab, url } => load(serial, tab, url),
+            Action::Raise(tab) => {
+                make_view(serial, tab);
+                place(serial);
+            }
+            Action::Report(tab) => {
+                if let Some(facts) = page_facts(serial, tab) {
+                    if let Some(event) = with(serial, |e| e.logic.page(tab, facts)) {
+                        emit(serial, event);
+                    }
+                }
+            }
+            Action::Emit(event) => emit(serial, event),
+            // W1b: preloading.
+            Action::Timer { .. } => {}
+            // W2: the watcher and the compact view.
+            Action::Compact { .. } => {}
+        }
+    }
+}
+
+fn emit(serial: u64, event: Event) {
+    if let Some(events) = with(serial, |e| e.events.clone()) {
+        events.emit(event);
+    }
+}
+
+/// Loads `url` in the tab, or keeps it for the view that is still to come.
+fn load(serial: u64, tab: usize, url: String) {
+    let page = with(serial, |e| {
+        let tab = &mut e.tabs[tab];
+        let page = tab.view.as_ref().map(|view| view.page.clone());
+        if page.is_none() {
+            tab.url = Some(url.clone());
+        }
+        page
+    });
+    if let Some(page) = page.flatten() {
+        // SAFETY: a live page.
+        let started = unsafe { page.Navigate(&HSTRING::from(url)) };
+        note(serial, "loading a page", started);
+    }
+}
+
+/// Asks for the tab's view, once, as soon as there is an environment to make it in.
+fn make_view(serial: u64, tab: usize) {
+    let ready = with(serial, |e| {
+        let environment = e.environment.clone()?;
+        let asked = std::mem::replace(&mut e.tabs[tab].asked, true);
+        (!asked).then_some((environment, e.parent))
+    });
+    let Some((environment, parent)) = ready.flatten() else {
+        return;
+    };
+    let arrived = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |result, controller| {
+            guarded(serial, "controller", || match controller {
+                Some(controller) => on_arrival(
+                    serial,
+                    controller,
+                    |controller| {
+                        if let Err(e) = keep_view(serial, tab, controller) {
+                            fail(serial, &format!("setting up a page: {e}"));
+                        }
+                    },
+                    |controller| close(&controller),
+                ),
+                None => fail(serial, &format!("no web page: {result:?}")),
+            });
+            Ok(())
+        },
+    ));
+    // SAFETY: the parent is the companion window, which outlives the link.
+    let asked = unsafe { environment.CreateCoreWebView2Controller(HWND(parent as _), &arrived) };
+    if let Err(e) = asked {
+        fail(serial, &format!("no web page: {e}"));
+    }
+}
+
+/// Hands a controller that arrived to `keep`, or to `close` when its web view quit meanwhile.
+fn on_arrival<C>(serial: u64, controller: C, keep: impl FnOnce(C), close: impl FnOnce(C)) {
+    match with(serial, |_| ()) {
+        Some(()) => keep(controller),
+        None => close(controller),
+    }
+}
+
+/// Puts a new view in its tab, where the page area is now, and loads the tab's address.
+fn keep_view(serial: u64, tab: usize, controller: ICoreWebView2Controller) -> ComResult<()> {
+    // SAFETY: a live controller, on its own thread.
+    let page = unsafe { controller.CoreWebView2()? };
+    let view = View {
+        controller,
+        page: page.clone(),
+    };
+    let url = with(serial, |e| {
+        e.tabs[tab].view = Some(view);
+        e.tabs[tab].url.take()
+    });
+    listen(serial, tab, &page)?;
+    place(serial);
+    if let Some(url) = url.flatten() {
+        load(serial, tab, url);
+    }
+    Ok(())
+}
+
+/// The page's events, handed to the logic.
+fn listen(serial: u64, tab: usize, page: &ICoreWebView2) -> ComResult<()> {
+    let changed = move || {
+        guarded(serial, "page change", || {
+            act(serial, |_, _| vec![Action::Report(tab)]);
+        });
+        Ok(())
+    };
+    let started = NavigationStartingEventHandler::create(Box::new(move |_, _| {
+        guarded(serial, "load start", || {
+            with(serial, |e| e.logic.load_started(tab));
+        });
+        Ok(())
+    }));
+    let finished = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+        guarded(serial, "load end", || {
+            if let Some(facts) = page_facts(serial, tab) {
+                act(serial, |logic, now| logic.load_finished(tab, facts, now));
+            }
+        });
+        Ok(())
+    }));
+    let title = DocumentTitleChangedEventHandler::create(Box::new(move |_, _| changed()));
+    let source = SourceChangedEventHandler::create(Box::new(move |_, _| changed()));
+    let history = HistoryChangedEventHandler::create(Box::new(move |_, _| changed()));
+    // Never removed: the handlers go with the page.
+    let mut token = 0;
+    // SAFETY: a live page and handlers of the types asked for.
+    unsafe {
+        page.add_NavigationStarting(&started, &mut token)?;
+        page.add_NavigationCompleted(&finished, &mut token)?;
+        page.add_DocumentTitleChanged(&title, &mut token)?;
+        page.add_SourceChanged(&source, &mut token)?;
+        page.add_HistoryChanged(&history, &mut token)
+    }
+}
+
+/// What the tab's page says of itself; `None` while it has no view.
+fn page_facts(serial: u64, tab: usize) -> Option<PageFacts> {
+    let page = with(serial, |e| Some(e.tabs[tab].view.as_ref()?.page.clone())).flatten()?;
+    let (mut url, mut title) = (PWSTR::null(), PWSTR::null());
+    let (mut back, mut forward) = (BOOL(0), BOOL(0));
+    // SAFETY: a live page; `take_pwstr` frees the strings it filled in, and takes a null one.
+    unsafe {
+        let read = page
+            .Source(&mut url)
+            .and_then(|()| page.DocumentTitle(&mut title))
+            .and_then(|()| page.CanGoBack(&mut back))
+            .and_then(|()| page.CanGoForward(&mut forward));
+        note(serial, "reading a page", read);
+    }
+    Some(PageFacts {
+        url: take_pwstr(url),
+        title: take_pwstr(title),
+        can_back: back.as_bool(),
+        can_forward: forward.as_bool(),
+    })
+}
+
+/// Fits every view to the page area and shows the one on show, if the page area is.
+fn place(serial: u64) {
+    let placed = with(serial, |e| {
+        let shown = e.logic.visible().filter(|_| e.visible);
+        let views = e.tabs.iter().enumerate();
+        let views = views.filter_map(|(i, t)| Some((t.view.clone()?.controller, shown == Some(i))));
+        (views.collect::<Vec<_>>(), e.size)
+    });
+    let Some((views, [right, bottom])) = placed else {
+        return;
+    };
+    let bounds = RECT {
+        left: 0,
+        top: 0,
+        right,
+        bottom,
+    };
+    for (controller, shown) in views {
+        // SAFETY: a live controller, on its own thread.
+        let placed = unsafe {
+            controller
+                .SetBounds(bounds)
+                .and_then(|()| controller.NotifyParentWindowPositionChanged())
+                .and_then(|()| controller.SetIsVisible(shown))
+        };
+        note(serial, "placing a page", placed);
+    }
+}
+
+/// A failed call the web view can live with: a line for the Settings tab.
+fn note(serial: u64, what: &str, result: ComResult<()>) {
+    if let Err(e) = result {
+        if let Some(events) = with(serial, |e| e.events.clone()) {
+            events.log(&format!("[web] {what}: {e}"));
+        }
+    }
+}
+
+/// The web view cannot go on: `why` goes to the Settings tab, the link closes now and the next
+/// drain closes the views (a view must not be closed from inside its own callback).
+fn fail(serial: u64, why: &str) {
+    let events = with(serial, |e| {
+        e.failed = true;
+        e.events.clone()
+    });
+    if let Some(events) = events {
+        events.log(&format!("[web] {why}"));
+        events.close();
+    }
+}
+
+/// Runs a callback's `f`: a panic must neither unwind into WebView2 nor end the app, so it ends
+/// this web view.
+fn guarded(serial: u64, what: &str, f: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+        fail(serial, &format!("panic in {what}"));
+    }
+}
