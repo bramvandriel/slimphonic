@@ -17,13 +17,14 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/check.rs` | The online check's verdicts (missing, unexpected, unparsable, blocked) and its page script. Pure. |
 | `src/online_libraries/bench.rs` | The page benchmark's pure side: the page script (load timing, 2 s settle, 3 s scripted scroll with every frame interval), `RunResult`, median/percentile/late counts, the summary table. |
 | `src/online_libraries/preload.rs` | Which tabs the child loads in the background (`preload_targets`: the most recently used, then the nearest by tab order, at most two), `UsedTabs`, and `Seen`, the 5 s "used" rule. Pure. |
+| `src/online_libraries/tabs.rs` | `Tabs`, what the web view does and when, without a toolkit: the tab on show, preloading, sign-in steps, the compact view, the download events. Each input returns the `Action`s the engine's shell (`child/view.rs`) performs in order. |
 | `src/online_libraries/downloads.rs` | A download's way from `.incoming/<n>` into `<Service>/<yyyy-mm-dd>/`, the day it started, under a name reserved then; the same name in earlier day folders goes (`remove_earlier_copies`). No GTK. |
 | `src/online_libraries/names.rs` | Download names made safe (`clean_file_name`, `folder_name`, over `src/names.rs`), the download kinds, archive stems, macOS litter, `path_is_inside`. Pure. |
 | `src/online_libraries/protocol.rs` | The JSON-lines protocol between the app and its web child (`Command`, `Event`), the bounded line reader. `Command::Visible` tells the view its page is shown or hidden, once per change; the Linux child ignores it. |
 | `src/online_libraries/sites/` | The recipes: `<id>.json`, Splice's compact stylesheet, BandLab's `keep_scroll.js`, and `outline.js` (the page outline the checks write). |
 | `src/online_libraries/child/mod.rs` | The web child: our binary under `SLIMPHONIC_WEB=<json>` (modes `embed`, `standalone`, `check-libs`, `online-check`), dies with its parent. |
 | `src/online_libraries/child/ffi.rs` | GLib, GObject, GTK 3, WebKitGTK 4.1 and JavaScriptCore loaded by dlopen in the child only. |
-| `src/online_libraries/child/view.rs` | The window: plug or standalone window, one view per recipe in a stack, the shared context, stdin commands, page, sign-in and download signals. |
+| `src/online_libraries/child/view.rs` | The GTK shell of `tabs.rs`: plug or standalone window, one view per recipe in a stack, the shared context, stdin commands, the signals handed to `Tabs`, its actions performed. |
 | `src/online_libraries/child/check.rs` | The `online-check` mode: every recipe's page off-screen, one verdict line per site, an exit code. |
 | `src/online_libraries/child/bench.rs` | The `online-bench` mode: one site at a time, `runs` fresh contexts and views each (off-screen or visible), the web processes' RSS from `/proc`, one JSON line per run, the table on stderr. |
 | `src/online_libraries/bench_tests.rs` | Test-only: the benchmark's statistics, table text, JSON round trip and script. |
@@ -33,6 +34,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/downloads_tests.rs` | Test-only: `.incoming` to the service's day folder, same-name downloads across days, failures, stale files. |
 | `src/online_libraries/names_tests.rs` | Test-only: name cleaning, uniqueness, download kinds, macOS litter, `path_is_inside`. |
 | `src/online_libraries/preload_tests.rs` | Test-only: the preload targets (no history, history first, edges), `mark_used`, the 5 s rule. |
+| `src/online_libraries/tabs_tests.rs` | Test-only: `Tabs`' action lists (showing, preloading, sign-in, downloads, a crash) and its stale timers. |
 | `src/online_libraries/protocol_tests.rs` | Test-only: the protocol's round trips, wire format, skipped lines and the bounded reader. |
 | `src/online_libraries/child/tests.rs` | Test-only: the child's arguments and its library loading. |
 | `src/app_online_libraries/tests.rs` | Test-only: the app side against an in-process child (pipes), the lock, the 15-minute clock, the editor rule, packs. |
@@ -71,7 +73,7 @@ the record: `docs/design-notes.md`, "Online libraries".
   after 20 s): first the most recently *used* tabs (shown and loaded for 5 s, kept in the
   child's memory only), then the nearest by tab order, left first. A tab that already has a
   view is skipped. Each loaded page costs 600-1000 MB, hence two, and never more than two
-  preloaded pages the user has not shown yet at once (`Tab::preloaded_unshown`); hidden
+  preloaded pages the user has not shown yet at once (`tabs.rs`, `Tab::preloaded_unshown`); hidden
   libraries are not tabs, so never loaded. Logged as `[web] preloading <site>`.
 - **The docked page knows it is active and focused** (XEmbed, `EmbeddedPluginGui::
   xembed_set_active`): the companion tells the plug it is embedded, then activates and
@@ -128,6 +130,6 @@ frames while scrolling are rendering (ours or the page's scripts).
 
 ## Testing
 
-- One `*_tests.rs` per concern (`recipe_tests`, `downloads_tests`, `sign_in_tests`, `names_tests`, `protocol_tests`, `preload_tests`, `check_tests`); the app side is `app_online_libraries/tests.rs`.
+- One `*_tests.rs` per concern (`recipe_tests`, `downloads_tests`, `sign_in_tests`, `names_tests`, `protocol_tests`, `preload_tests`, `tabs_tests`, `check_tests`); the app side is `app_online_libraries/tests.rs`.
 - Tests never open a page window or the network; page measuring is the ignored `bench_tests.rs`/`child/bench.rs` path.
 - `docs/guards.md` (processes only through `web_catalog::tools`).

@@ -15,6 +15,7 @@ pub(crate) mod preload;
 pub(crate) mod protocol;
 pub(crate) mod recipe;
 pub(crate) mod sign_in;
+pub(crate) mod tabs;
 
 #[cfg(test)]
 mod bench_tests;
@@ -32,6 +33,8 @@ mod protocol_tests;
 mod recipe_tests;
 #[cfg(test)]
 mod sign_in_tests;
+#[cfg(test)]
+mod tabs_tests;
 
 use std::path::PathBuf;
 

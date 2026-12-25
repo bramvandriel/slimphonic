@@ -1,11 +1,10 @@
 //! The child's GTK side: the window (a plug in the wrapper, or a plain window), a stack with
-//! one tab per recipe made when it is first shown, the stdin commands, and the signals that
-//! become events: page loads, the sign-in watcher's messages, crashed web processes and
-//! downloads. Everything here runs on GTK's main thread; the stdin reader thread only hands
-//! commands over through `g_idle_add`.
+//! one tab per recipe made when it is first shown, the stdin commands, and the signals (page
+//! loads, the sign-in watcher's messages, crashed web processes, downloads). What follows from
+//! each is `online_libraries/tabs.rs`'s to decide; `perform` does it. Everything here runs on
+//! GTK's main thread; the stdin reader thread only hands commands over through `g_idle_add`.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_ulong, CString};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -21,73 +20,33 @@ use super::ffi::{
 };
 use super::{emit, guarded, ChildArgs, Session};
 use crate::online_libraries::downloads::Downloads;
-use crate::online_libraries::preload::{
-    preload_targets, Seen, UsedTabs, MAX_PRELOADS, USED_AFTER_SECS,
-};
 use crate::online_libraries::protocol::{
-    cut, parse_command, read_line_bounded, Command, Event, Line, Page, MAX_PAGE_TEXT_BYTES,
+    cut, parse_command, read_line_bounded, Command, Event, Line,
 };
-use crate::online_libraries::recipe::{self, Recipe};
-use crate::online_libraries::sign_in::{self, Report, Step, TabSignIn};
+use crate::online_libraries::recipe;
+use crate::online_libraries::sign_in::{self, Report};
+use crate::online_libraries::tabs::{Action, PageFacts, Tabs, TimerKind};
 
 /// The standalone window's first size, the online window's default (plan section 9).
 const DEFAULT_SIZE: (c_int, c_int) = (1600, 1250);
-/// Where a download with no tab (none expected) goes.
-const OTHER_FOLDER: &str = "Other";
 
 /// One recipe's tab: its view (null until first shown) and its content manager.
 struct Tab {
     view: GPointer,
     content: GPointer,
-    sign_in: TabSignIn,
-    /// Whether the compact stylesheet is installed now.
-    compact_on: bool,
-    /// Whether the page has finished loading and not started again since.
-    loaded: bool,
-    /// Loaded in the background and not shown since: these count against `MAX_PRELOADS`.
-    preloaded_unshown: bool,
 }
 
 struct State {
     web: &'static Web,
-    recipes: Vec<Recipe>,
+    /// What each tab is doing, and what happens next.
+    logic: Tabs,
     context: GPointer,
     /// The plug or the window; null until `Embed` arrives in embed mode.
     container: GPointer,
     stack: GPointer,
     tabs: Vec<Tab>,
-    /// The index of the tab on show.
-    visible: Option<usize>,
-    downloads: Downloads,
-    /// The running downloads, by WebKit's download object.
-    running: Vec<Running>,
-    /// The tabs used this session, most recent first; memory only.
-    used: UsedTabs,
-    /// The tab on show once it is loaded, and when that began.
-    seen: Option<Seen>,
-    /// Bumped whenever `seen` changes, so an older 5 s timer finds itself stale.
-    seen_gen: usize,
-    /// The tabs still to load in the background, in order.
-    preload_queue: VecDeque<usize>,
-    /// The background tab loading now.
-    preload_current: Option<usize>,
-    /// Bumped whenever `preload_current` changes, so an older 20 s cap finds itself stale.
-    preload_gen: usize,
-}
-
-/// The longest a background load holds up the next one, in milliseconds.
-const PRELOAD_CAP_MS: u32 = 20_000;
-
-/// A running download: WebKit's object, our id, and what its progress lines name.
-struct Running {
-    download: GPointer,
-    id: u64,
-    site: String,
-    name: String,
-    /// The last percent reported.
-    percent: u8,
-    /// The received byte count of the last report.
-    sent: u64,
+    /// The running downloads: WebKit's object and our id.
+    running: Vec<(GPointer, u64)>,
 }
 
 thread_local! {
@@ -98,6 +57,64 @@ thread_local! {
 /// handler reads `STATE` again), so `f` only copies out what it needs.
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|s| s.borrow_mut().as_mut().map(f))
+}
+
+/// Tells the logic what happened, then performs what follows from it.
+fn act(input: impl FnOnce(&mut Tabs) -> Vec<Action>) {
+    perform(with_state(|s| input(&mut s.logic)).unwrap_or_default());
+}
+
+/// Performs `actions` in order, every GTK call outside the borrow of `STATE`.
+fn perform(actions: Vec<Action>) {
+    let Some((web, stack)) = with_state(|s| (s.web, s.stack)) else {
+        return;
+    };
+    for action in actions {
+        match action {
+            Action::Make { tab, url } => {
+                let view = make_tab(tab);
+                let name = tab_name(tab);
+                // SAFETY: the stack owns the view from here on.
+                unsafe {
+                    (web.gtk_stack_add_named)(stack, view, name.as_ptr());
+                    (web.gtk_widget_show)(view);
+                    (web.webkit_web_view_load_uri)(view, c(&url).as_ptr());
+                }
+            }
+            Action::Raise(tab) => {
+                let name = tab_name(tab);
+                // SAFETY: the child was added under this name by its `Make`.
+                unsafe { (web.gtk_stack_set_visible_child_name)(stack, name.as_ptr()) };
+            }
+            Action::Load { tab, url } => {
+                let view = with_state(|s| s.tabs[tab].view).expect("state is set");
+                // SAFETY: a live web view.
+                unsafe { (web.webkit_web_view_load_uri)(view, c(&url).as_ptr()) }
+            }
+            Action::Compact { tab, on } => apply_compact(tab, on),
+            Action::Timer { kind, gen, ms } => {
+                let handler = match kind {
+                    TimerKind::Used => on_used_timer,
+                    TimerKind::PreloadCap => on_preload_cap,
+                };
+                // SAFETY: a plain timer on the main loop; the logic ignores a stale `gen`.
+                unsafe { (web.g_timeout_add)(ms, handler, gen as GPointer) };
+            }
+            Action::Report(tab) => {
+                let event =
+                    page_facts(tab).and_then(|facts| with_state(|s| s.logic.page(tab, facts)));
+                if let Some(event) = event {
+                    emit(&event);
+                }
+            }
+            Action::Emit(event) => emit(&event),
+        }
+    }
+}
+
+/// The name a tab's view has in the stack.
+fn tab_name(tab: usize) -> CString {
+    with_state(|s| c(&s.logic.recipe(tab).id)).expect("state is set")
 }
 
 pub(super) fn c(text: &str) -> CString {
@@ -157,29 +174,17 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
             view: null_mut(),
             // SAFETY: a fresh content manager, kept for the child's life.
             content: unsafe { (web.webkit_user_content_manager_new)() },
-            sign_in: TabSignIn::default(),
-            compact_on: false,
-            loaded: false,
-            preloaded_unshown: false,
         })
         .collect();
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             web,
-            recipes,
+            logic: Tabs::new(recipes, Downloads::new(session.downloads())),
             context,
             container: null_mut(),
             stack,
             tabs,
-            visible: None,
-            downloads: Downloads::new(session.downloads()),
             running: Vec::new(),
-            used: UsedTabs::default(),
-            seen: None,
-            seen_gen: 0,
-            preload_queue: VecDeque::new(),
-            preload_current: None,
-            preload_gen: 0,
         })
     });
     // SAFETY: `on_download_started` has the "download-started" signature.
@@ -204,9 +209,9 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
             (web.gtk_window_set_default_size)(window, DEFAULT_SIZE.0, DEFAULT_SIZE.1);
             attach(web, window, stack);
         }
-        let first =
-            site.unwrap_or_else(|| with_state(|s| s.recipes[0].id.clone()).expect("state is set"));
-        show(&first);
+        let first = site
+            .unwrap_or_else(|| with_state(|s| s.logic.recipe(0).id.clone()).expect("state is set"));
+        act(|logic| logic.show(&first, now_secs()));
     }
     start_stdin_reader(web);
     emit(&Event::Ready {
@@ -342,7 +347,7 @@ fn apply(command: Command) {
                 }
             }
         }
-        Command::Show(site) => show(&site),
+        Command::Show(site) => act(|logic| logic.show(&site, now_secs())),
         Command::Size([w, h]) => {
             if let Some(container) = with_state(|s| s.container).filter(|c| !c.is_null()) {
                 let (w, h) = (w.max(1) as c_int, h.max(1) as c_int);
@@ -373,63 +378,21 @@ fn apply(command: Command) {
             }
         }
         Command::DownloadInto(folder) => {
-            with_state(|s| s.downloads.set_target(folder));
+            with_state(|s| s.logic.download_into(folder));
         }
         // SAFETY: inside the running main loop.
         Command::Quit => unsafe { (web.gtk_main_quit)() },
     }
 }
 
-fn tab_index(site: &str) -> Option<usize> {
-    with_state(|s| s.recipes.iter().position(|r| r.id == site)).flatten()
-}
-
 /// The view on show, and its site's home.
 fn visible_view() -> Option<(GPointer, String)> {
     with_state(|s| {
-        let index = s.visible?;
+        let index = s.logic.visible()?;
         let view = s.tabs[index].view;
-        (!view.is_null()).then(|| (view, s.recipes[index].home.clone()))
+        (!view.is_null()).then(|| (view, s.logic.recipe(index).home.clone()))
     })
     .flatten()
-}
-
-/// Shows `site`'s tab, making it and loading its home page the first time.
-fn show(site: &str) {
-    let Some(index) = tab_index(site) else {
-        eprintln!("[web] no such site: {}", cut(site, 100));
-        return;
-    };
-    let (web, stack, view, home) = with_state(|s| {
-        (
-            s.web,
-            s.stack,
-            s.tabs[index].view,
-            s.recipes[index].home.clone(),
-        )
-    })
-    .expect("state is set");
-    let name = c(site);
-    if view.is_null() {
-        let view = make_tab(index);
-        // SAFETY: the stack owns the view from here on.
-        unsafe {
-            (web.gtk_stack_add_named)(stack, view, name.as_ptr());
-            (web.gtk_widget_show)(view);
-            (web.webkit_web_view_load_uri)(view, c(&home).as_ptr());
-        }
-    }
-    with_state(|s| {
-        s.visible = Some(index);
-        s.tabs[index].preloaded_unshown = false;
-    });
-    // SAFETY: the child was added under this name above or before.
-    unsafe { (web.gtk_stack_set_visible_child_name)(stack, name.as_ptr()) };
-    clear_seen();
-    // A tab loaded in the background is on show and loaded at once.
-    if with_state(|s| s.tabs[index].loaded) == Some(true) {
-        start_seen(index);
-    }
 }
 
 fn now_secs() -> f64 {
@@ -437,121 +400,16 @@ fn now_secs() -> f64 {
     START.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
-fn clear_seen() {
-    with_state(|s| {
-        s.seen = None;
-        s.seen_gen += 1;
-    });
-}
-
-/// The tab on show has loaded: start the clock for "used" and look for tabs to preload.
-fn start_seen(index: usize) {
-    let Some((web, gen)) = with_state(|s| {
-        s.seen = Some(Seen {
-            index,
-            since: now_secs(),
-        });
-        s.seen_gen += 1;
-        (s.web, s.seen_gen)
-    }) else {
-        return;
-    };
-    // SAFETY: a plain timer on the main loop; the callback ignores a stale `gen`.
-    unsafe {
-        (web.g_timeout_add)(
-            (USED_AFTER_SECS * 1000.0) as u32,
-            on_used_timer,
-            gen as GPointer,
-        )
-    };
-    queue_preloads();
-}
-
 unsafe extern "C" fn on_used_timer(data: GPointer) -> c_int {
     guarded("used timer", || {
-        with_state(|s| {
-            if let Some(seen) = s.seen.filter(|_| s.seen_gen == data as usize) {
-                if seen.is_used(seen.index, now_secs()) && s.visible == Some(seen.index) {
-                    s.used.mark_used(seen.index);
-                }
-            }
-        });
+        act(|logic| logic.timer(TimerKind::Used, data as usize, now_secs()));
     });
     G_SOURCE_REMOVE
 }
 
-/// Fills the preload queue from the tab on show, unless a preload is still running.
-fn queue_preloads() {
-    let queued = with_state(|s| {
-        if s.preload_current.is_some() || !s.preload_queue.is_empty() {
-            return false;
-        }
-        let Some(visible) = s.visible else {
-            return false;
-        };
-        // At most `MAX_PRELOADS` background pages the user has not looked at yet, whatever
-        // how many triggers there were: each costs a web process of 0.6 to 1 GB.
-        let waiting = s.tabs.iter().filter(|t| t.preloaded_unshown).count();
-        let room = MAX_PRELOADS.saturating_sub(waiting);
-        let targets = preload_targets(visible, s.tabs.len(), &s.used);
-        s.preload_queue = targets
-            .into_iter()
-            .filter(|&i| s.tabs[i].view.is_null())
-            .take(room)
-            .collect();
-        true
-    });
-    if queued == Some(true) {
-        next_preload();
-    }
-}
-
-/// Starts the next queued background tab: its view is made and loads, but is not shown.
-fn next_preload() {
-    let Some(next) = with_state(|s| {
-        s.preload_current = None;
-        s.preload_gen += 1;
-        while let Some(i) = s.preload_queue.pop_front() {
-            // A tab the user showed meanwhile already has its view.
-            if s.tabs[i].view.is_null() && s.visible != Some(i) {
-                return Some(i);
-            }
-        }
-        None
-    })
-    .flatten() else {
-        return;
-    };
-    let view = make_tab(next);
-    let (web, stack, name, home, gen) = with_state(|s| {
-        s.preload_current = Some(next);
-        s.tabs[next].preloaded_unshown = true;
-        (
-            s.web,
-            s.stack,
-            c(&s.recipes[next].id),
-            s.recipes[next].home.clone(),
-            s.preload_gen,
-        )
-    })
-    .expect("state is set");
-    eprintln!("[web] preloading {}", name.to_string_lossy());
-    // SAFETY: the stack owns the view from here on; it is not made the visible child.
-    unsafe {
-        (web.gtk_stack_add_named)(stack, view, name.as_ptr());
-        (web.gtk_widget_show)(view);
-        (web.webkit_web_view_load_uri)(view, c(&home).as_ptr());
-        (web.g_timeout_add)(PRELOAD_CAP_MS, on_preload_cap, gen as GPointer);
-    }
-}
-
 unsafe extern "C" fn on_preload_cap(data: GPointer) -> c_int {
     guarded("preload cap", || {
-        if with_state(|s| s.preload_gen == data as usize && s.preload_current.is_some())
-            == Some(true)
-        {
-            next_preload();
-        }
+        act(|logic| logic.timer(TimerKind::PreloadCap, data as usize, now_secs()));
     });
     G_SOURCE_REMOVE
 }
@@ -564,7 +422,7 @@ fn make_tab(index: usize) -> GPointer {
             s.web,
             s.context,
             s.tabs[index].content,
-            s.recipes[index].clone(),
+            s.logic.recipe(index).clone(),
         )
     })
     .expect("state is set");
@@ -651,27 +509,18 @@ fn make_tab(index: usize) -> GPointer {
     }
 }
 
-/// Installs or removes the recipe's compact stylesheet so it matches the tab's state.
-fn apply_compact(index: usize) {
-    let Some((web, content, want, have, css)) = with_state(|s| {
-        let tab = &s.tabs[index];
-        (
-            s.web,
-            tab.content,
-            tab.sign_in.compact(),
-            tab.compact_on,
-            s.recipes[index].compact_css,
-        )
+/// Installs the recipe's compact stylesheet, or removes it.
+fn apply_compact(index: usize, on: bool) {
+    let Some((web, content, css)) = with_state(|s| {
+        let css = s.logic.recipe(index).compact_css;
+        (s.web, s.tabs[index].content, css)
     }) else {
         return;
     };
-    if want == have {
-        return;
-    }
     // SAFETY: the tab's content manager; the stylesheet is copied by WebKit.
     unsafe {
         (web.webkit_user_content_manager_remove_all_style_sheets)(content);
-        if want {
+        if on {
             let source = c(&format!("{}{}", CALM_CSS, css.unwrap_or("")));
             let sheet = (web.webkit_user_style_sheet_new)(
                 source.as_ptr(),
@@ -684,7 +533,6 @@ fn apply_compact(index: usize) {
             (web.webkit_user_style_sheet_unref)(sheet);
         }
     }
-    with_state(|s| s.tabs[index].compact_on = want);
 }
 
 /// Part of every compact view: animations and transitions finish at once (0.01 ms rather
@@ -695,67 +543,33 @@ animation-delay: 0s !important; animation-iteration-count: 1 !important; \
 transition-duration: 0.01ms !important; transition-delay: 0s !important; \
 scroll-behavior: auto !important; }\n";
 
-/// Sends tab `index`'s page as an event.
-fn report_page(index: usize) {
-    let Some((web, view, site, signed_in, compact)) = with_state(|s| {
-        let tab = &s.tabs[index];
-        (
-            s.web,
-            tab.view,
-            s.recipes[index].id.clone(),
-            tab.sign_in.state,
-            tab.compact_on,
-        )
-    }) else {
-        return;
-    };
+/// What tab `index`'s view says about its page; `None` before it has a view.
+fn page_facts(index: usize) -> Option<PageFacts> {
+    let (web, view) = with_state(|s| (s.web, s.tabs[index].view))?;
     if view.is_null() {
-        return;
+        return None;
     }
     // SAFETY: a live web view; its strings are copied before the next GTK call.
-    let page = unsafe {
-        Page {
-            site,
-            url: cut(
-                &borrowed_str((web.webkit_web_view_get_uri)(view)).unwrap_or_default(),
-                MAX_PAGE_TEXT_BYTES,
-            ),
-            title: cut(
-                &borrowed_str((web.webkit_web_view_get_title)(view)).unwrap_or_default(),
-                MAX_PAGE_TEXT_BYTES,
-            ),
-            signed_in,
-            compact,
+    Some(unsafe {
+        PageFacts {
+            url: borrowed_str((web.webkit_web_view_get_uri)(view)).unwrap_or_default(),
+            title: borrowed_str((web.webkit_web_view_get_title)(view)).unwrap_or_default(),
             can_back: (web.webkit_web_view_can_go_back)(view) != 0,
             can_forward: (web.webkit_web_view_can_go_forward)(view) != 0,
         }
-    };
-    emit(&Event::Page(page));
+    })
 }
 
 unsafe extern "C" fn on_load_changed(_view: GPointer, event: c_int, data: GPointer) {
     let index = data as usize;
     if event == WEBKIT_LOAD_STARTED {
         guarded("load-changed", || {
-            with_state(|s| s.tabs[index].loaded = false);
-            if with_state(|s| s.visible == Some(index)) == Some(true) {
-                clear_seen();
-            }
+            with_state(|s| s.logic.load_started(index));
         });
     } else if event == WEBKIT_LOAD_FINISHED {
         guarded("load-changed", || {
-            report_page(index);
-            let Some((visible, was_current)) = with_state(|s| {
-                s.tabs[index].loaded = true;
-                (s.visible == Some(index), s.preload_current == Some(index))
-            }) else {
-                return;
-            };
-            if was_current {
-                next_preload();
-            }
-            if visible {
-                start_seen(index);
+            if let Some(facts) = page_facts(index) {
+                act(|logic| logic.load_finished(index, facts, now_secs()));
             }
         });
     }
@@ -763,19 +577,12 @@ unsafe extern "C" fn on_load_changed(_view: GPointer, event: c_int, data: GPoint
 
 unsafe extern "C" fn on_web_process_terminated(_view: GPointer, reason: c_int, data: GPointer) {
     guarded("web-process-terminated", || {
-        let index = data as usize;
-        let Some(site) = with_state(|s| s.recipes[index].id.clone()) else {
-            return;
-        };
         let reason = match reason {
             0 => "it crashed",
             1 => "it ran out of memory",
             _ => "it was ended",
         };
-        emit(&Event::PageCrashed {
-            site,
-            reason: reason.into(),
-        });
+        act(|logic| logic.crashed(data as usize, reason));
     });
 }
 
@@ -794,32 +601,10 @@ unsafe extern "C" fn on_watcher_message(_content: GPointer, result: GPointer, da
         text
     };
     guarded("watcher message", || {
-        let index = data as usize;
         let Some(report) = text.and_then(|t| serde_json::from_str::<Report>(&t).ok()) else {
             return;
         };
-        let Some((web, view, recipe)) =
-            with_state(|s| (s.web, s.tabs[index].view, s.recipes[index].clone()))
-        else {
-            return;
-        };
-        let steps =
-            with_state(|s| s.tabs[index].sign_in.on_report(&recipe, &report)).unwrap_or_default();
-        apply_compact(index);
-        for step in steps {
-            match step {
-                // SAFETY: a live web view.
-                Step::Load(url) => unsafe {
-                    (web.webkit_web_view_load_uri)(view, c(&url).as_ptr())
-                },
-                Step::Mismatch(missing) => emit(&Event::RecipeMismatch {
-                    site: recipe.id.clone(),
-                    url: cut(&report.url, MAX_PAGE_TEXT_BYTES),
-                    missing,
-                }),
-            }
-        }
-        report_page(index);
+        act(|logic| logic.report(data as usize, &report));
     });
 }
 
@@ -920,17 +705,15 @@ unsafe extern "C" fn on_download_started(_context: GPointer, download: GPointer,
 
 /// The download's tab, by the view that started it (never by the file's host: BandLab's
 /// files come from a CDN).
-fn download_site(web: &Web, download: GPointer) -> (String, String) {
+fn download_tab(web: &Web, download: GPointer) -> Option<usize> {
     // SAFETY: a live download; the view may be null.
     let view = unsafe { (web.webkit_download_get_web_view)(download) };
     with_state(|s| {
         s.tabs
             .iter()
             .position(|t| !view.is_null() && t.view == view)
-            .map(|i| (s.recipes[i].id.clone(), s.recipes[i].name.clone()))
     })
     .flatten()
-    .unwrap_or_else(|| ("other".into(), OTHER_FOLDER.into()))
 }
 
 unsafe extern "C" fn on_decide_destination(
@@ -944,50 +727,32 @@ unsafe extern "C" fn on_decide_destination(
         };
         // SAFETY: the signal's string, valid for this call.
         let suggested = unsafe { borrowed_str(suggested) }.unwrap_or_default();
-        let (site, folder) = download_site(web, download);
-        let planned = with_state(|s| s.downloads.start(&site, &folder, &suggested));
+        let tab = download_tab(web, download);
+        let planned = with_state(|s| s.logic.download_starting(tab, &suggested));
         // Never left to WebKit's own default folder: a download we cannot place is cancelled.
-        let cancel = |error: &str| {
-            emit(&Event::DownloadFailed {
-                site: site.clone(),
-                name: cut(&suggested, 200),
-                error: error.into(),
-            });
+        let cancel = |actions: Vec<Action>| {
+            perform(actions);
             // SAFETY: a live download; cancelling it emits `failed`, which finds no id.
             unsafe { (web.webkit_download_cancel)(download) };
             1
         };
-        let Some(Ok((id, planned))) = planned else {
-            return cancel("cannot create the download folder");
+        let (id, incoming, started) = match planned.unwrap_or(Err(Vec::new())) {
+            Ok(planned) => planned,
+            Err(actions) => return cancel(actions),
         };
-        let path = path_c(&planned.incoming);
+        let path = path_c(&incoming);
         // SAFETY: g_filename_to_uri on a plain path; the URI is freed after WebKit copied it.
         unsafe {
             let uri = (web.g_filename_to_uri)(path.as_ptr(), null(), null_mut());
             if uri.is_null() {
-                with_state(|s| s.downloads.fail(id));
-                return cancel("cannot name the download's file");
+                let failed = with_state(|s| s.logic.failed(id, "cannot name the download's file"));
+                return cancel(failed.unwrap_or_default());
             }
             (web.webkit_download_set_destination)(download, uri);
             (web.g_free)(uri as GPointer);
         }
-        let active = with_state(|s| {
-            s.running.push(Running {
-                download,
-                id,
-                site: planned.site.clone(),
-                name: planned.name.clone(),
-                percent: 0,
-                sent: 0,
-            });
-            s.downloads.active()
-        })
-        .unwrap_or(0);
-        emit(&Event::DownloadStarted {
-            site: planned.site,
-            name: planned.name,
-        });
-        emit(&Event::DownloadsActive(active as u32));
+        with_state(|s| s.running.push((download, id)));
+        perform(started);
         1
     })
 }
@@ -995,8 +760,8 @@ unsafe extern "C" fn on_decide_destination(
 /// The id of `download`, removed from the running list.
 fn take_download_id(download: GPointer) -> Option<u64> {
     with_state(|s| {
-        let at = s.running.iter().position(|r| r.download == download)?;
-        Some(s.running.remove(at).id)
+        let at = s.running.iter().position(|r| r.0 == download)?;
+        Some(s.running.remove(at).1)
     })
     .flatten()
 }
@@ -1018,78 +783,29 @@ unsafe extern "C" fn on_received_data(download: GPointer, _length: u64, _data: G
             };
             (received, (length > 0).then_some(length))
         };
-        let percent = total.map_or(0, |t| (received.min(t) * 100 / t) as u8);
-        // A line per whole percent, or per 64 KiB while the size is unknown, at most: a
-        // download's data arrives in many small reads.
-        let grown = with_state(|s| {
-            let running = s.running.iter_mut().find(|r| r.download == download)?;
-            let step = if total.is_some() {
-                percent > running.percent
-            } else {
-                received >= running.sent + PROGRESS_STEP_BYTES
-            };
-            step.then(|| {
-                running.percent = percent;
-                running.sent = received;
-                (running.site.clone(), running.name.clone())
-            })
-        })
-        .flatten();
-        if let Some((site, name)) = grown {
-            emit(&Event::DownloadProgress {
-                site,
-                name,
-                received,
-                total,
-            });
+        let id = with_state(|s| s.running.iter().find(|r| r.0 == download).map(|r| r.1)).flatten();
+        if let Some(id) = id {
+            act(|logic| logic.progress(id, received, total));
         }
     });
 }
-
-/// How much more data an unknown-size download receives between two progress lines.
-const PROGRESS_STEP_BYTES: u64 = 64 * 1024;
 
 unsafe extern "C" fn on_download_failed(download: GPointer, error: *const GError, _data: GPointer) {
     // SAFETY: the signal's GError, valid for this call.
     let message = unsafe { error.as_ref().and_then(|e| borrowed_str(e.message)) }
         .unwrap_or_else(|| "unknown error".into());
     guarded("download failed", || {
-        let Some(id) = take_download_id(download) else {
-            return;
-        };
-        let (planned, active) =
-            with_state(|s| (s.downloads.fail(id), s.downloads.active())).unwrap_or((None, 0));
-        if let Some(planned) = planned {
-            emit(&Event::DownloadFailed {
-                site: planned.site,
-                name: planned.name,
-                error: cut(&message, 500),
-            });
+        if let Some(id) = take_download_id(download) {
+            act(|logic| logic.failed(id, &message));
         }
-        emit(&Event::DownloadsActive(active as u32));
     });
 }
 
 unsafe extern "C" fn on_download_finished(download: GPointer, _data: GPointer) {
     guarded("download finished", || {
         // A failed download is finished too, after `failed` took its id.
-        let Some(id) = take_download_id(download) else {
-            return;
-        };
-        let (done, active) = with_state(|s| (s.downloads.finish(id), s.downloads.active()))
-            .unwrap_or((Err("the child is closing".into()), 0));
-        match done {
-            Ok((site, name, path)) => emit(&Event::Downloaded {
-                site,
-                name,
-                path: path.to_string_lossy().into_owned(),
-            }),
-            Err(error) => emit(&Event::DownloadFailed {
-                site: "other".into(),
-                name: String::new(),
-                error,
-            }),
+        if let Some(id) = take_download_id(download) {
+            act(|logic| logic.finished(id));
         }
-        emit(&Event::DownloadsActive(active as u32));
     });
 }

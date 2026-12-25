@@ -292,6 +292,10 @@ impl PluginGuiAccess for WebGui<'_> {
     fn gui_embed(&self, x11_window: u64) -> bool {
         let online = self.online.lock_ignore_poison();
         online.send(Command::Embed { parent: x11_window });
+        // A new child in a window that keeps its size: `gui_set_size` would never tell it.
+        if let Some((width, height)) = online.content_size {
+            online.send(Command::Size([width, height]));
+        }
         online.send(Command::Show(online.recipes[online.tab].id.clone()));
         true
     }
@@ -1014,6 +1018,29 @@ mod tests {
         };
         assert_eq!(gui.gui_set_size(1200, 900), Some((1200, 900)));
         assert_eq!(online.lock_ignore_poison().content_size, Some((1200, 900)));
+    }
+
+    #[test]
+    fn a_new_web_view_in_a_window_of_the_same_size_hears_that_size() {
+        let mut online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
+        online.content_size = Some((1200, 900));
+        let (link, commands, _events) = crate::app_online_libraries::Link::pair(|| {});
+        online.attach(link, None);
+        let first = online.recipes[0].id.clone();
+        let online = Mutex::new(online);
+        let gui = WebGui {
+            online: &online,
+            ctx: egui::Context::default(),
+        };
+        while commands.try_next().is_some() {}
+        gui.gui_embed(7);
+        gui.gui_set_size(1200, 900);
+        let heard: Vec<Command> = std::iter::from_fn(|| commands.try_next()).collect();
+        let size = Command::Size([1200, 900]);
+        assert_eq!(
+            heard,
+            [Command::Embed { parent: 7 }, size, Command::Show(first)]
+        );
     }
 
     #[test]
