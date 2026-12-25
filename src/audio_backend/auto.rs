@@ -53,6 +53,8 @@ pub struct AutoBackend {
     selected: AtomicUsize,
     /// How many times a failure moved the selection on.
     fallbacks: AtomicU32,
+    /// `stay_on_driver`, for one `open`.
+    stay: bool,
     report: Mutex<BackendReport>,
 }
 
@@ -68,6 +70,7 @@ impl AutoBackend {
             unavailable: Vec::new(),
             selected: AtomicUsize::new(UNSELECTED),
             fallbacks: AtomicU32::new(0),
+            stay: false,
             report: Mutex::new(BackendReport {
                 forced_by_env,
                 ..Default::default()
@@ -192,6 +195,7 @@ impl AudioBackend for AutoBackend {
         request: StreamRequest,
         callbacks: StreamCallbacks,
     ) -> Result<Box<dyn AudioStream>, String> {
+        let stay = std::mem::take(&mut self.stay);
         if self.selected.load(Ordering::Relaxed) == UNSELECTED {
             // Choose by listing; a failure here surfaces from `open` below.
             let _ = self.devices();
@@ -210,6 +214,7 @@ impl AudioBackend for AutoBackend {
                 .lock_ignore_poison()
                 .attempts
                 .retain(|(failed, _)| failed != name),
+            Err(_) if stay => {}
             Err(e) => self.move_on(index, e),
         }
         opened
@@ -303,6 +308,10 @@ impl AudioBackend for AutoBackend {
 
     fn follow_driver(&mut self) {
         self.candidates.iter_mut().for_each(|c| c.follow_driver());
+    }
+
+    fn stay_on_driver(&mut self) {
+        self.stay = true;
     }
 
     fn give_up_driver(&mut self, why: &str) {

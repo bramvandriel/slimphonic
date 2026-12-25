@@ -2,7 +2,8 @@
 //! check, song/loop-length helpers. (`app_clip_preview` is the separate
 //! clip-audition transport.)
 
-use crate::audio_backend::{OutputLinks, Relink, OUTPUT_DEVICE_LOST};
+use crate::app_state::Severity;
+use crate::audio_backend::{driver_stopped_responding, OutputLinks, Relink, OUTPUT_DEVICE_LOST};
 use crate::time_signature::TimeSignature;
 use crate::{audio, timestamp_str, SlimphonicApp, TrackKind};
 
@@ -573,9 +574,23 @@ impl SlimphonicApp {
                 self.perf.watchdog_failures = 0;
                 // Another path (Reconnect audio, a buffer change) brought a stream back.
                 self.perf.output_device_lost = false;
+                if self.perf.driver_lost_at.take().is_some() {
+                    let name = audio.running_driver().unwrap_or_default();
+                    let shown = self.status.text().unwrap_or_default();
+                    if let Some(note) = shown.strip_suffix(&trying_again(&name)) {
+                        // What stood before it (a take that stopped) still holds.
+                        let note = Some(note.trim_end().to_string()).filter(|n| !n.is_empty());
+                        self.status.set(Severity::Warn, note);
+                    }
+                }
                 return;
             }
-            let wait = watchdog_wait_secs(WATCHDOG_TIMEOUT_SECS, self.perf.watchdog_failures);
+            let lost_at = self.perf.driver_lost_at;
+            let wait = match lost_at.filter(|_| audio.running_driver().is_some()) {
+                Some(lost_at) => DRIVER_RETRY_EVERY_SECS
+                    .min(lost_at + DRIVER_RETRY_SECS - self.perf.audio_last_heartbeat_seen_at),
+                None => watchdog_wait_secs(WATCHDOG_TIMEOUT_SECS, self.perf.watchdog_failures),
+            };
             if self.ui_time - self.perf.audio_last_heartbeat_seen_at < wait {
                 return;
             }
@@ -605,7 +620,8 @@ impl SlimphonicApp {
         let Some(audio) = &mut self.audio else { return };
         let fallbacks_before = audio.fallback_count();
         let driver = audio.running_driver();
-        let rebuilt = match (&driver, &backend_reason) {
+        let retrying = self.perf.driver_lost_at.is_some();
+        let mut rebuilt = match (&driver, &backend_reason) {
             (Some(name), Some(_)) => {
                 let resets = &mut self.perf.driver_resets;
                 resets.retain(|at| self.ui_time - at <= DRIVER_RESET_WINDOW_SECS);
@@ -614,19 +630,48 @@ impl SlimphonicApp {
                     resets.clear();
                     audio.give_up_driver(&format!("{name} asked to be restarted too often."))
                 } else {
-                    let followed = audio.follow_driver();
-                    let now = audio.buffer_size_frames;
-                    if now != frames && audio.running_driver().is_some() {
-                        let _ = crate::settings::save_driver_buffer(name.clone(), now);
-                    }
-                    followed
+                    audio.follow_driver()
                 }
             }
             (Some(name), None) if !internal_error => {
-                audio.give_up_driver(&format!("{name} stopped responding."))
+                let lost_at = *self.perf.driver_lost_at.get_or_insert(self.ui_time);
+                if self.ui_time - lost_at >= DRIVER_RETRY_SECS {
+                    audio.give_up_driver(&driver_stopped_responding(name))
+                } else {
+                    audio.retry_driver()
+                }
             }
             _ => audio.set_buffer_size(frames),
         };
+        if let (Some(name), Err(why)) = (audio.running_driver(), &rebuilt) {
+            eprintln!("[{}] AUDIO WATCHDOG: {why}", timestamp_str());
+            if *why == driver_stopped_responding(&name) {
+                // Barred for this run: another try cannot succeed.
+                rebuilt = audio.give_up_driver(&driver_stopped_responding(&name));
+            } else {
+                self.perf.driver_lost_at.get_or_insert(self.ui_time);
+            }
+        }
+        if let Some(name) = audio.running_driver() {
+            let now = audio.buffer_size_frames;
+            if now != frames {
+                let _ = crate::settings::save_driver_buffer(name.clone(), now);
+            }
+            if self.perf.driver_lost_at.is_some() {
+                if !retrying {
+                    let line = trying_again(&name);
+                    self.status.warn(match recording_note {
+                        Some(note) => format!("{note} {line}"),
+                        None => line,
+                    });
+                }
+                // The next try counts from here; only a block says the driver is back.
+                self.perf.audio_last_heartbeat = audio.heartbeat();
+                self.perf.audio_last_heartbeat_seen_at = self.ui_time;
+                return;
+            }
+        }
+        self.perf.driver_lost_at = None;
         let mut fell_back = (audio.fallback_count() > fallbacks_before).then(|| {
             let report = audio.backend_report();
             let reason = report.attempts.last().map_or("", |(_, e)| e.as_str());
@@ -884,6 +929,7 @@ impl SlimphonicApp {
         };
         let Some(audio) = &mut self.audio else { return };
         self.dialogs.audio_output_text = None;
+        self.perf.driver_lost_at = None;
         if let Err(why) = audio.pick_driver(driver.clone(), frames) {
             self.status.warn(why);
             return;
@@ -909,6 +955,14 @@ impl SlimphonicApp {
 /// counts as lost.
 const DRIVER_RESETS_ALLOWED: usize = 3;
 const DRIVER_RESET_WINDOW_SECS: f64 = 10.0;
+/// A lost driver is opened again this often, for `DRIVER_RETRY_SECS`, before the fallback.
+const DRIVER_RETRY_EVERY_SECS: f64 = 1.0;
+const DRIVER_RETRY_SECS: f64 = 4.0;
+
+/// The Status line while the lost driver called `name` is tried again.
+fn trying_again(name: &str) -> String {
+    format!("{} Trying again…", driver_stopped_responding(name))
+}
 
 /// The reason the desktop is given for holding off suspend; recording wins over exporting
 /// (an export's real-time pass records) and both over playing.

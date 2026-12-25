@@ -25,6 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::api::{Driver, DriverError, Instance};
+use crate::audio_backend::driver_stopped_responding;
 use crate::lock::LockIgnorePoison;
 
 /// How long a caller waits for the driver.
@@ -87,7 +88,7 @@ impl DriverThread {
         barred: Barred,
     ) -> Result<Self, String> {
         if barred.contains(name) {
-            return Err(no_answer(name));
+            return Err(driver_stopped_responding(name));
         }
         let os_error =
             |e: std::io::Error| DriverError::Code(e.raw_os_error().unwrap_or(0)).text(name);
@@ -144,7 +145,7 @@ impl DriverThread {
         let commands = self
             .commands
             .as_ref()
-            .ok_or_else(|| no_answer(&self.name))?;
+            .ok_or_else(|| driver_stopped_responding(&self.name))?;
         let (tx, rx) = sync_channel(1);
         let _ = commands.send(Box::new(move |driver| {
             let _ = tx.send(f(driver));
@@ -163,7 +164,7 @@ impl DriverThread {
         if !self.barred.contains(&self.name) {
             self.barred.0.lock_ignore_poison().push(self.name.clone());
         }
-        no_answer(&self.name)
+        driver_stopped_responding(&self.name)
     }
 
     /// Stops and releases the driver. `false`: it hangs, and may still touch what it was given.
@@ -185,10 +186,6 @@ impl Drop for DriverThread {
     fn drop(&mut self) {
         self.close();
     }
-}
-
-fn no_answer(name: &str) -> String {
-    format!("{name} stopped responding.")
 }
 
 /// Runs commands and window messages until the other side drops its sender.

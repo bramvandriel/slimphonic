@@ -111,10 +111,9 @@ fn a_start_says_why_the_picked_driver_does_not_play_or_that_one_could_be_picked(
 }
 
 #[test]
-fn a_drivers_own_reset_reopens_it_until_it_asks_too_often_or_stalls() {
+fn a_drivers_own_reset_reopens_it_until_it_asks_too_often() {
     crate::settings::with_temp_config_home(|| {
         let asked = "Alpha asked to be restarted.";
-        let fell_back = |why| format!("Fell back to {}: {why}", BackendId::Cpal.name());
         // Resets at 0.1 s, 0.2 s ...; the last one is far enough from the first or not.
         for (last_at, lost) in [(0.4, true), (10.15, false)] {
             let (mut app, driver, system) = app_on_drivers(Some("Alpha"));
@@ -132,26 +131,87 @@ fn a_drivers_own_reset_reopens_it_until_it_asks_too_often_or_stalls() {
             }
             assert_eq!(system.has_stream(), lost, "the last reset at {last_at}");
             if lost {
-                let said = fell_back("Alpha asked to be restarted too often.");
+                let said = format!(
+                    "Fell back to {}: Alpha asked to be restarted too often.",
+                    BackendId::Cpal.name()
+                );
                 assert_eq!(app.status.text(), Some(said.as_str()));
             }
         }
         // It comes back at a size of its own, and opening it takes a while, which is no stall.
         crate::settings::save_driver_buffer("Alpha".to_string(), Some(256)).unwrap();
-        let (mut app, driver, system) = app_on_drivers(Some("Alpha"));
+        let (mut app, driver, _system) = app_on_drivers(Some("Alpha"));
         driver.set_only_size(512);
         driver.on_open(|| std::thread::sleep(std::time::Duration::from_millis(200)));
         driver.reset_requested(asked);
         frame_at(&mut app, 0.0);
         assert_eq!(crate::settings::load_driver_buffer("Alpha"), Some(512));
+        let opens = driver.requests().len();
         frame_at(&mut app, 2.1);
-        assert!(driver.has_stream(), "a slow open");
-        frame_at(&mut app, 4.0);
-        assert!(system.has_stream() && !driver.has_stream(), "a stall");
-        let said = fell_back("Alpha stopped responding.");
-        assert_eq!(app.status.text(), Some(said.as_str()));
-        let audio = app.audio.as_ref().unwrap();
-        assert_eq!(audio.picked_driver().as_deref(), Some("Alpha"), "kept");
+        assert_eq!(driver.requests().len(), opens, "a slow open");
+    });
+}
+
+#[test]
+fn a_lost_driver_is_tried_once_a_second_for_four_seconds_before_the_fallback() {
+    crate::settings::with_temp_config_home(|| {
+        let trying = Some("Alpha stopped responding. Trying again…");
+        let fallback = format!(
+            "Fell back to {}: Alpha stopped responding.",
+            BackendId::Cpal.name()
+        );
+        // The last try opens the driver or not, and it plays then or not; it was lost by a
+        // stall (seen after 2 s and the time the opens took), or by a reset it did not come back
+        // from.
+        for (opens, plays) in [(true, true), (true, false), (false, false)] {
+            for (reset, lost_at) in [(false, 2.5), (true, 0.25)] {
+                let case = format!("opens {opens}, plays {plays}, reset {reset}");
+                let (mut app, driver, system) = app_on_drivers(Some("Alpha"));
+                let before = driver.requests().len();
+                if reset {
+                    driver.reset_requested("Alpha asked to be restarted.");
+                }
+                for (after, tries) in [(0.0, 1), (0.9, 1), (1.2, 2), (2.4, 3), (3.6, 4), (3.9, 4)] {
+                    if after < 3.0 || !opens {
+                        driver.fail_next_open("Alpha could not be opened.");
+                    }
+                    frame_at(&mut app, lost_at + after);
+                    let tried = driver.requests().len() - before;
+                    assert_eq!(tried, tries, "{case}, after {after}");
+                    assert_eq!(app.status.text(), trying, "{case}, after {after}");
+                    assert!(!system.has_stream(), "{case}, after {after}");
+                }
+                if plays {
+                    driver.pump_blocks(1, 64);
+                }
+                frame_at(&mut app, lost_at + 4.0);
+                assert_eq!(system.has_stream(), !plays, "{case}");
+                assert_eq!(driver.has_stream(), plays, "{case}");
+                let said = (!plays).then_some(fallback.as_str());
+                assert_eq!(app.status.text(), said, "{case}");
+                let picked = app.audio.as_ref().unwrap().picked_driver();
+                assert_eq!(picked.as_deref(), Some("Alpha"), "{case}: kept");
+            }
+        }
+        // The wait for the next try starts when a slow one ended.
+        let (mut app, driver, _system) = app_on_drivers(Some("Alpha"));
+        let before = driver.requests().len();
+        driver.on_open(|| std::thread::sleep(std::time::Duration::from_millis(200)));
+        for (at, tries) in [(2.5, 1), (3.6, 1), (4.4, 2)] {
+            driver.fail_next_open("Alpha could not be opened.");
+            frame_at(&mut app, at);
+            assert_eq!(
+                driver.requests().len() - before,
+                tries,
+                "a slow try, at {at}"
+            );
+        }
+        // One that missed a time limit is barred: no second try.
+        let (mut app, driver, system) = app_on_drivers(Some("Alpha"));
+        driver.fail_next_open("Alpha stopped responding.");
+        frame_at(&mut app, 2.5);
+        assert!(system.has_stream(), "barred");
+        assert_eq!(app.status.text(), Some(fallback.as_str()), "barred");
     });
 }
 

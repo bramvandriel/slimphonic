@@ -205,6 +205,12 @@ pub trait StreamEvents: Send + Sync + 'static {
 /// watchdog words its Status line for it and keeps retrying on the current default device.
 pub const OUTPUT_DEVICE_LOST: &str = "output device not available";
 
+/// Why a low-latency driver was given up. As the error of an open: it missed a time limit and is
+/// not opened again in this run.
+pub fn driver_stopped_responding(name: &str) -> String {
+    format!("{name} stopped responding.")
+}
+
 /// The rates of [`crate::audio::KNOWN_SAMPLE_RATES`] inside any of the device's `(min, max)`
 /// ranges (WASAPI lists one per rate, PipeWire one wide range), ascending, once; the lowest
 /// minimum when none is, so a device always offers something.
@@ -578,6 +584,8 @@ pub trait AudioBackend {
     /// The next `open` takes the driver's own rate, and its preferred size when that is not
     /// the one of the last `open`: the user changed it in the driver's panel.
     fn follow_driver(&mut self) {}
+    /// The next `open` fails without moving the selection on.
+    fn stay_on_driver(&mut self) {}
     /// The driver running now is lost: the next `open` is of the backend after it, and the
     /// driver is measured again before it plays another time.
     fn give_up_driver(&mut self, _why: &str) {}

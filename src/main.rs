@@ -2535,6 +2535,10 @@ impl eframe::App for SlimphonicApp {
         }
         self.sync_automation_indications();
         self.check_audio_watchdog();
+        if self.perf.driver_lost_at.is_some() {
+            // The tries ride on frames, also while nothing else moves.
+            ui::pace::keep_moving(ctx, ui::pace::Pace::Live);
+        }
         // After it: the watchdog would date a new stream's first block at this frame's start.
         self.open_asked_driver();
         self.perf.frame_trace.lap();

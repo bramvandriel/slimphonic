@@ -812,7 +812,21 @@ impl AudioEngine {
     pub fn follow_driver(&mut self) -> Result<(), String> {
         self.refuse_while_rendering()?;
         self.backend.follow_driver();
-        self.rebuild_stream(self.sample_rate, self.buffer_size_frames)
+        self.retry_driver()
+    }
+
+    /// Opens the selected driver again. After an error there is no stream, and the driver is
+    /// still the one selected.
+    pub fn retry_driver(&mut self) -> Result<(), String> {
+        self.refuse_while_rendering()?;
+        self.backend.stay_on_driver();
+        let began = std::time::Instant::now();
+        let opened = self.rebuild_stream(self.sample_rate, self.buffer_size_frames);
+        if opened.is_err() {
+            // The wait for the next try starts after this one, however long it took.
+            self.open_secs += began.elapsed().as_secs_f64();
+        }
+        opened
     }
 
     /// Leaves the running driver for the next backend.
