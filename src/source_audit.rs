@@ -814,13 +814,17 @@ fn the_canonicalize_audit_flags_a_planted_call() {
 }
 
 /// Every production line outside the WebView2 loader that names the runtime's registry key,
-/// client DLL or entry point, or calls the loader `webview2-com` carries, as `path:line`.
+/// client DLL or entry point, or calls the loader `webview2-com` carries (any call would link
+/// Microsoft's static library into the app), as `path:line`.
 fn webview2_runtime_names(files: &[(String, String)]) -> Vec<String> {
-    const NAMES: [&str; 4] = [
+    const NAMES: [&str; 7] = [
         "EdgeUpdate",
         "EmbeddedBrowserWebView",
         "CreateWebViewEnvironment",
         "CreateCoreWebView2EnvironmentWithOptions",
+        "CreateCoreWebView2Environment(",
+        "GetAvailableCoreWebView2BrowserVersionString",
+        "CompareBrowserVersions",
     ];
     let mut hits = Vec::new();
     let others = files
@@ -852,6 +856,36 @@ fn only_the_webview2_loader_names_the_runtimes_dll_and_registry_key() {
         ),
     ];
     assert_eq!(webview2_runtime_names(&files), ["ui/new_page.rs:2"]);
+}
+
+/// Of the WebView2 callbacks `source` makes: how many, and the text of each without a guard.
+fn webview2_callbacks(source: &str) -> (usize, Vec<&str>) {
+    let bodies = source.split("Handler::create(").skip(1).map(|rest| {
+        let mut depth = 1;
+        let end = rest.find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0
+        });
+        &rest[..end.unwrap_or(rest.len())]
+    });
+    let bodies: Vec<_> = bodies.collect();
+    let bare = bodies.iter().filter(|body| !body.contains("guarded("));
+    (bodies.len(), bare.copied().collect())
+}
+
+#[test]
+fn every_webview2_callback_runs_under_the_guard() {
+    let mut found = 0;
+    for (path, source) in production_files() {
+        if path.starts_with("online_libraries/win/") {
+            let (count, bare) = webview2_callbacks(&source);
+            assert!(bare.is_empty(), "{path}: wrap it in `guarded`: {bare:?}");
+            found += count;
+        }
+    }
+    assert!(found >= 7, "the callbacks were found ({found})");
+    let planted = "AHandler::create(Box::new(|_| f())); guarded(1); BHandler::create(guarded(2));";
+    assert_eq!(webview2_callbacks(planted), (2, vec!["Box::new(|_| f())"]));
 }
 
 /// The marker for a line that scales to a share of a plot's half height without being a

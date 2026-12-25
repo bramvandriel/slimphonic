@@ -41,12 +41,13 @@ mod tabs_tests;
 use std::path::PathBuf;
 
 /// Where the web child keeps its logins, site data and cache: the platform's data folder
-/// (`$XDG_DATA_HOME` or `~/.local/share` on Linux), then `slimphonic/online`.
+/// (`$XDG_DATA_HOME` or `~/.local/share` on Linux; on Windows the local one, `%LOCALAPPDATA%`,
+/// for a browser cache must not roam), then `slimphonic/online`.
 pub(crate) fn default_data_dir() -> PathBuf {
     if cfg!(test) {
         return test_root().join("data");
     }
-    dirs::data_dir()
+    dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("slimphonic")
         .join("online")

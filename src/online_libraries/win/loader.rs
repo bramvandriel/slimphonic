@@ -23,10 +23,7 @@ const STABLE_KEY: &str =
 /// Older runtimes have no entry point of this shape.
 const MINIMUM_VERSION: [u32; 4] = [86, 0, 616, 0];
 /// The client DLL below the runtime's version folder.
-#[cfg(target_arch = "x86_64")]
-const CLIENT_DLL: &str = r"EBWebView\x64\EmbeddedBrowserWebView.dll";
-#[cfg(target_arch = "aarch64")]
-const CLIENT_DLL: &str = r"EBWebView\arm64\EmbeddedBrowserWebView.dll";
+pub(super) const CLIENT_DLL: &str = r"EBWebView\x64\EmbeddedBrowserWebView.dll";
 /// The runtime type "installed" of the entry point.
 const RUNTIME_INSTALLED: i32 = 0;
 
@@ -72,7 +69,7 @@ fn parse_version(text: &str) -> Option<[u32; 4]> {
 }
 
 /// The runtime in `folder`, which is named after its version.
-fn runtime_in(folder: &Path) -> Option<Runtime> {
+pub(super) fn runtime_in(folder: &Path) -> Option<Runtime> {
     let version = folder.file_name()?.to_str()?.to_string();
     let dll = folder.join(CLIENT_DLL);
     (parse_version(&version)? >= MINIMUM_VERSION && dll.is_file())

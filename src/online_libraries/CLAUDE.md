@@ -11,7 +11,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 
 | File | Owns |
 |---|---|
-| `src/online_libraries/mod.rs` | The module root; the default data folder (`~/.local/share/slimphonic/online`), download root (`~/Samples/Online`) and `.incoming`. |
+| `src/online_libraries/mod.rs` | The module root; the default data folder (`~/.local/share/slimphonic/online`, on Windows `%LOCALAPPDATA%\slimphonic\online`), download root (`~/Samples/Online`) and `.incoming`. |
 | `src/online_libraries/recipe.rs` | A site's recipe as data (`sites/<id>.json` + its CSS and JS), `sign_in_state`, `checks_sign_in_on`, `redirects_to_login_from`; `UserLibrary` (one the user added: name, search page, login page) and `OnlineLibrarySettings` (hidden ids, added libraries, in the settings file); `active`, the one rule of which libraries show (never none); `validate` runs in a test. |
 | `src/online_libraries/sign_in.rs` | `TabSignIn`, one tab's sign-in state machine (login once, home once after signing in, mismatch at the deadline), and the watcher script. Pure. |
 | `src/online_libraries/check.rs` | The online check's verdicts (missing, unexpected, unparsable, blocked) and its page script. Pure. |
@@ -29,7 +29,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/child/bench.rs` | The `online-bench` mode: one site at a time, `runs` fresh contexts and views each (off-screen or visible), the web processes' RSS from `/proc`, one JSON line per run, the table on stderr. |
 | `src/online_libraries/win/mod.rs` | The web view on Windows, WebView2 in our own process: its end of the link in a GUI-thread `thread_local`, drained by the root pass; the shell of `tabs.rs` (one controller per tab, made when first shown); the guard around every callback. |
 | `src/online_libraries/win/loader.rs` | Finds the installed WebView2 runtime and asks its DLL for an environment; the only file that names them. |
-| `src/online_libraries/win/tests.rs` | Test-only: a controller arriving after Quit is closed, a panic in a callback closes the link. |
+| `src/online_libraries/win/tests.rs` | Test-only: a controller arriving after Quit is closed, a panic in a callback closes the link, which folders hold a runtime. |
 | `src/online_libraries/bench_tests.rs` | Test-only: the benchmark's statistics, table text, JSON round trip and script. |
 | `src/online_libraries/recipe_tests.rs` | Test-only: the shipped recipes are valid, `validate` names each broken rule, hosts and sign-in rules. |
 | `src/online_libraries/sign_in_tests.rs` | Test-only: `TabSignIn` (login once, home once, mismatch at the deadline, the bar's toggle) and the watcher script. |

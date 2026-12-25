@@ -1106,10 +1106,13 @@ pub(crate) fn check_libs() -> Result<String, String> {
         return Err("no web view under cargo test".into());
     }
     #[cfg(windows)]
-    let found = crate::online_libraries::win::check_runtime();
+    {
+        crate::online_libraries::win::check_runtime()
+    }
     #[cfg(not(windows))]
-    let found = check_child_libs();
-    found
+    {
+        check_child_libs()
+    }
 }
 
 /// Runs the child's `check-libs`.

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller4, ICoreWebView2Environment,
 };
 use webview2_com::{
     take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
@@ -225,8 +225,7 @@ fn embed(serial: u64, parent: isize) {
                     }
                 }
                 None => fail(serial, &format!("no web environment: {result:?}")),
-            });
-            Ok(())
+            })
         },
     ));
     // SAFETY: the handler is live and of the type asked for; winit runs this thread's messages.
@@ -314,8 +313,7 @@ fn make_view(serial: u64, tab: usize) {
                     |controller| close(&controller),
                 ),
                 None => fail(serial, &format!("no web page: {result:?}")),
-            });
-            Ok(())
+            })
         },
     ));
     // SAFETY: the parent is the companion window, which outlives the link.
@@ -337,6 +335,12 @@ fn on_arrival<C>(serial: u64, controller: C, keep: impl FnOnce(C), close: impl F
 fn keep_view(serial: u64, tab: usize, controller: ICoreWebView2Controller) -> ComResult<()> {
     // SAFETY: a live controller, on its own thread.
     let page = unsafe { controller.CoreWebView2()? };
+    // A file dropped on the page would replace it. An old runtime has no such switch.
+    let drops = controller
+        .cast::<ICoreWebView2Controller4>()
+        // SAFETY: as above.
+        .and_then(|controller| unsafe { controller.SetAllowExternalDrop(false) });
+    note(serial, "refusing dropped files", drops);
     let view = View {
         controller,
         page: page.clone(),
@@ -356,28 +360,29 @@ fn keep_view(serial: u64, tab: usize, controller: ICoreWebView2Controller) -> Co
 /// The page's events, handed to the logic.
 fn listen(serial: u64, tab: usize, page: &ICoreWebView2) -> ComResult<()> {
     let changed = move || {
-        guarded(serial, "page change", || {
-            act(serial, |_, _| vec![Action::Report(tab)]);
-        });
-        Ok(())
+        act(serial, |_, _| vec![Action::Report(tab)]);
     };
     let started = NavigationStartingEventHandler::create(Box::new(move |_, _| {
         guarded(serial, "load start", || {
             with(serial, |e| e.logic.load_started(tab));
-        });
-        Ok(())
+        })
     }));
     let finished = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
         guarded(serial, "load end", || {
             if let Some(facts) = page_facts(serial, tab) {
                 act(serial, |logic, now| logic.load_finished(tab, facts, now));
             }
-        });
-        Ok(())
+        })
     }));
-    let title = DocumentTitleChangedEventHandler::create(Box::new(move |_, _| changed()));
-    let source = SourceChangedEventHandler::create(Box::new(move |_, _| changed()));
-    let history = HistoryChangedEventHandler::create(Box::new(move |_, _| changed()));
+    let title = DocumentTitleChangedEventHandler::create(Box::new(move |_, _| {
+        guarded(serial, "title change", changed)
+    }));
+    let source = SourceChangedEventHandler::create(Box::new(move |_, _| {
+        guarded(serial, "address change", changed)
+    }));
+    let history = HistoryChangedEventHandler::create(Box::new(move |_, _| {
+        guarded(serial, "history change", changed)
+    }));
     // Never removed: the handlers go with the page.
     let mut token = 0;
     // SAFETY: a live page and handlers of the types asked for.
@@ -464,9 +469,10 @@ fn fail(serial: u64, why: &str) {
 }
 
 /// Runs a callback's `f`: a panic must neither unwind into WebView2 nor end the app, so it ends
-/// this web view.
-fn guarded(serial: u64, what: &str, f: impl FnOnce()) {
+/// this web view. Always `Ok`, the callback's own answer: WebView2 does nothing with an error.
+fn guarded(serial: u64, what: &str, f: impl FnOnce()) -> ComResult<()> {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
         fail(serial, &format!("panic in {what}"));
     }
+    Ok(())
 }
