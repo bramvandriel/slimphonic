@@ -20,7 +20,8 @@ fn the_follower_rises_in_5_ms_and_falls_at_the_release() {
     let sr = 48_000.0;
     let cells = |ms: f32| (ms * 0.001 * sr / CELL as f32) as u32;
     let mut f = Follower::new(sr, 100.0);
-    assert_eq!(run(&mut f, 1, 0.0), 0.0, "silence reads the floor");
+    // `FLOOR` is a rounded -48 dB: an exact 0 hangs on the last bit of the math library's `log10`.
+    assert!(run(&mut f, 1, 0.0).abs() < 1e-6, "silence reads the floor");
     let rise = level(run(&mut f, cells(5.0), 1.0));
     assert!((rise - 0.632).abs() < 0.01, "63 % after 5 ms: {rise}");
     let fall = level(run(&mut f, cells(100.0), 0.0));
@@ -30,7 +31,7 @@ fn the_follower_rises_in_5_ms_and_falls_at_the_release() {
     );
     f.push(1.0, 1.0);
     f.reset();
-    assert_eq!(run(&mut f, 1, 0.0), 0.0, "reset: back at the floor");
+    assert!(run(&mut f, 1, 0.0).abs() < 1e-6, "reset: back at the floor");
 }
 
 /// The loop clip's ceiling is 1, however far the loop term runs.

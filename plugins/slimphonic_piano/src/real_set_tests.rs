@@ -73,18 +73,20 @@ fn real_set_end_to_end() {
         .flat_map(|(l, r)| [l, r])
         .map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i32)
         .collect();
-    let out = std::path::PathBuf::from(std::env::var("HOME").expect("HOME"))
-        .join(".cache/slimphonic/live/piano-listen/P2");
-    std::fs::create_dir_all(&out).expect("output folder");
-    wav_writer::write_wav_pcm(
-        &out.join("plugin-arpeggio.wav"),
-        2,
-        RATE,
-        16,
-        &pcm,
-        &Default::default(),
-    )
-    .expect("write the listening file");
+    // A listening file for the owner; Windows has no `HOME`, and the asserts below do not need it.
+    if let Ok(home) = std::env::var("HOME") {
+        let out = std::path::Path::new(&home).join(".cache/slimphonic/live/piano-listen/P2");
+        std::fs::create_dir_all(&out).expect("output folder");
+        wav_writer::write_wav_pcm(
+            &out.join("plugin-arpeggio.wav"),
+            2,
+            RATE,
+            16,
+            &pcm,
+            &Default::default(),
+        )
+        .expect("write the listening file");
+    }
     let mean = micros.iter().sum::<f64>() / micros.len() as f64;
     let worst = micros.iter().fold(0.0f64, |m, &x| m.max(x));
     eprintln!(
