@@ -306,11 +306,8 @@ pub(super) fn draw_instrument_panel(
                 // panel's measured size for the new state.
                 let content =
                     super::super::luthier_ui::measure_panel_size(&handle.controls, workshop);
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(wrapper_window_size(
-                        content,
-                        MIN_WRAPPER_WIDTH,
-                    )));
+                let size = wrapper_window_size(content, MIN_WRAPPER_WIDTH);
+                send_wrapper_size(ui.ctx(), size, "the workshop opened or closed");
             }
             // Keep the readouts live while notes sound, even with the
             // transport stopped (live MIDI), as the Sampler's playhead does.

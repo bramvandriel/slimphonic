@@ -246,10 +246,23 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
   arrive. The hook only queues and invalidates the wrapper's window; `route_keys` runs in the
   frame that follows.
 
-Not tried yet: a move between monitors of different scaling; keys in a plugin that runs its own
-thread for its window (the hook does not see that thread), or through an IME; keys in a JUCE
-plugin, which installs its own `WH_GETMESSAGE` hook that runs before ours and may eat a key first
-(try with Surge XT).
+winit shows a new window before it sizes and places it, so a wrapper and its bar's overlay start
+hidden and are shown once placed (`window_placement::STARTS_HIDDEN`, `sync_wrapper_visible`): a
+wrapper on its second frame, with a docked editor once it is docked, after 2 s in any case. winit
+also makes a window on a monitor of the system's choice, in that monitor's scale, so the overlay is
+sent its position again once its own scale is known (`wrapper_overlay::overlay_position`; not tried
+yet on two monitors).
+
+Not tried yet: keys in a plugin that runs its own thread for its window (the hook does not see that
+thread), or through an IME; keys in a JUCE plugin, which installs its own `WH_GETMESSAGE` hook that
+runs before ours and may eat a key first (try with Surge XT).
+
+Known flaws with two monitors of different scaling:
+- A wrapper left on the other monitor can reopen off-screen or in the wrong place: its position is
+  remembered in its own points, replayed in the main window's, and kept on a guessed monitor.
+- A wrapper cannot be dragged more than about 40 % onto the other monitor, cause not known.
+  `SLIMPHONIC_GUI_DEBUG=1` logs each change of a wrapper's scale and each size it is sent; a scale
+  that flips back and forth during the drag is the loop we suspect.
 
 ## Every `// WINDOWS:` marker
 

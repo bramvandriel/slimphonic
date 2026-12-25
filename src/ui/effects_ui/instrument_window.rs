@@ -139,7 +139,6 @@ fn draw_instrument_window(
     // The wrapper closes only once `embedded_gui` is `None` too.
     let editor_visible_now = track.view.show_editor;
     let viewport_id = track.editor_viewport_id();
-    let visible_sent_id = super::super::window_placement::wrapper_visible_sent_id(viewport_id);
     if !editor_visible_now {
         // LINUX-CHECK: hold A in a docked instrument editor, click its [X], release A: the note ends.
         for note in track.view.wrapper_keyboard_held_notes.release_all() {
@@ -147,8 +146,6 @@ fn draw_instrument_window(
         }
     }
     if !editor_visible_now && track.view.embedded_gui.is_none() {
-        // The viewport closes; a new one starts from its builder.
-        ctx.memory_mut(|m| m.data.remove::<bool>(visible_sent_id));
         if let InstrumentSlot::Plugin(handle) = &track.slot {
             forget_fitted_size(ctx, GROOVEBOX_FIT_KEY, Arc::as_ptr(handle) as usize);
         }
@@ -308,6 +305,7 @@ fn draw_instrument_window(
     if editor_visible_now {
         builder = window_placements.place(builder, placement_key, viewport_id, default_size.into());
     }
+    let builder = super::super::window_placement::start_hidden(builder);
 
     // The editor window's own parameter undo, over the panel it
     // draws (never a plugin's own native GUI: that has its own).
@@ -415,6 +413,7 @@ fn draw_instrument_window(
             ctx,
             viewport_id,
             super::super::window_placement::wrapper_wanted_visible(ctx, editor_visible_now),
+            !native_shown || embedded_gui.as_ref().is_some_and(|gui| gui.is_docked()),
         );
         // Above the main window, and above nothing else.
         super::super::window_placement::ensure_transient_for_main(

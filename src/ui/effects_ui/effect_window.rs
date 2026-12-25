@@ -165,6 +165,7 @@ pub(super) fn draw_effect_editor_window(
     }
     let placement_key = EditorWindow::Effect(slot.id);
     let builder = window_placements.place(builder, placement_key, viewport_id, size.into());
+    let builder = super::super::window_placement::start_hidden(builder);
     let mut close_requested = false;
     let mut bar = WrapperBarOutcome::default();
     // The editor window's own parameter undo, over the panel it draws.
@@ -184,11 +185,13 @@ pub(super) fn draw_effect_editor_window(
             placement_key,
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
-        let (gui_embedded, gui_focused) = slot
+        let (gui_embedded, gui_docked, gui_focused) = slot
             .embedded_gui
             .lock_ignore_poison()
             .as_mut()
-            .map_or((false, false), |gui| (true, gui.has_input_focus()));
+            .map_or((false, false, false), |gui| {
+                (true, gui.is_docked(), gui.has_input_focus())
+            });
         let layer = BarLayer::for_wrapper(native_shown && gui_embedded, gui_focused);
         let this_focused = ctx.input(|i| i.focused);
         feed_effect_wrapper_keys(
@@ -204,6 +207,7 @@ pub(super) fn draw_effect_editor_window(
             ctx,
             viewport_id,
             super::super::window_placement::wrapper_wanted_visible(ctx, true),
+            !native_shown || gui_docked,
         );
         super::super::window_placement::ensure_transient_for_main(
             ctx,

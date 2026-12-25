@@ -5,6 +5,7 @@
 //! docked the bar draws them in a small borderless, always-on-top OS window
 //! of its own (`overlay_window`); otherwise they stay egui's popup and tooltip.
 
+use super::window_placement::STARTS_HIDDEN;
 use eframe::egui;
 
 /// Where a wrapper bar draws its picker and hover texts.
@@ -307,10 +308,22 @@ enum OverlayKind {
     Dropdown,
 }
 
+/// Where the overlay goes, in points of its own scale: `anchor` of the wrapper whose content
+/// starts at `origin`, both in the wrapper's points. A new window takes the scale of the monitor
+/// the system made it on, unknown (`None`) until it exists; the wrapper's is then the guess.
+fn overlay_position(
+    origin: egui::Pos2,
+    anchor: egui::Pos2,
+    wrapper_scale: f32,
+    overlay_scale: Option<f32>,
+) -> egui::Pos2 {
+    (origin + anchor.to_vec2()) * (wrapper_scale / overlay_scale.unwrap_or(wrapper_scale))
+}
+
 /// Draws `add_contents`, `content_size` big, in a borderless always-on-top OS
 /// window whose content's top-left is `anchor` in the calling viewport's
 /// points. The builder is the same every frame while nothing moves, so egui
-/// sends the window no command after the first. Headless (an embedded
+/// sends the window no command after its second frame. Headless (an embedded
 /// viewport) it is an area at `anchor` instead. `None` only if egui ran no
 /// pass of it.
 fn overlay_window<R>(
@@ -325,10 +338,22 @@ fn overlay_window<R>(
     let frame = egui::Frame::popup(&ctx.global_style()).shadow(egui::epaint::Shadow::NONE);
     let size =
         content_size + frame.inner_margin.sum() + egui::Vec2::splat(2.0 * frame.stroke.width);
-    // The calling viewport's content origin on screen; unknown headless.
-    let origin = ctx
-        .input(|i| i.viewport().inner_rect)
-        .map_or(egui::Pos2::ZERO, |r| r.min);
+    // The calling viewport's content origin on screen (unknown headless), and both scales.
+    let (origin, wrapper_scale, overlay_scale) = ctx.input(|i| {
+        let overlay = i.raw.viewports.get(&egui::ViewportId(id));
+        (
+            i.viewport().inner_rect.map_or(egui::Pos2::ZERO, |r| r.min),
+            i.viewport().native_pixels_per_point.unwrap_or(1.0),
+            overlay.and_then(|info| info.native_pixels_per_point),
+        )
+    });
+    // LINUX-CHECK: with two monitors, open a docked plugin's Size picker with its window on the
+    // second one: the list must stand under its pill.
+    let position = overlay_position(origin, anchor, wrapper_scale, overlay_scale);
+    if overlay_scale.is_none() && !ctx.embed_viewports() {
+        // The next frame knows the overlay's scale.
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
     let builder = egui::ViewportBuilder::default()
         .with_title("")
         .with_decorations(false)
@@ -341,7 +366,8 @@ fn overlay_window<R>(
             OverlayKind::Dropdown => egui::X11WindowType::DropdownMenu,
         })
         .with_mouse_passthrough(kind == OverlayKind::Tooltip)
-        .with_position(origin + anchor.to_vec2())
+        .with_visible(!STARTS_HIDDEN || overlay_scale.is_some())
+        .with_position(position)
         .with_inner_size(size);
     let mut add_contents = Some(add_contents);
     ctx.show_viewport_immediate(egui::ViewportId(id), builder, |ui, class| {
@@ -379,6 +405,22 @@ mod tests {
                 plugin_focused: true
             }
         );
+    }
+
+    /// Pixels are the overlay's points times its own scale: they must be the anchor's.
+    #[test]
+    fn the_overlay_lands_on_its_anchor_whatever_the_two_monitors_scales() {
+        let (origin, anchor) = (egui::pos2(-200.0, -600.0), egui::pos2(100.0, 30.0));
+        for (wrapper, overlay, pixels) in [
+            (1.0, None, egui::pos2(-100.0, -570.0)),
+            (1.0, Some(1.5), egui::pos2(-100.0, -570.0)),
+            (1.5, Some(1.5), egui::pos2(-150.0, -855.0)),
+            (1.5, Some(1.0), egui::pos2(-150.0, -855.0)),
+        ] {
+            let points = overlay_position(origin, anchor, wrapper, overlay);
+            let landed = points * overlay.unwrap_or(wrapper);
+            assert!(landed.distance(pixels) < 0.01, "{wrapper} on {overlay:?}");
+        }
     }
 
     /// One frame with a "Bar" button carrying a hover text on `layer`, the

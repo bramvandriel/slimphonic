@@ -309,9 +309,19 @@ pub(in crate::ui) fn fit_window_on_change(
         ui.ctx().send_viewport_cmd(first);
         ui.ctx().send_viewport_cmd(second);
     }
-    ui.ctx()
-        .send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    send_wrapper_size(ui.ctx(), size, "its panel changed");
     true
+}
+
+/// Sizes the calling wrapper's window; the one place that does, so that the log shows every
+/// size a window was sent, and `why`.
+pub(super) fn send_wrapper_size(ctx: &egui::Context, size: egui::Vec2, why: &str) {
+    crate::embedded_gui::gui_debug!(
+        "wrapper {:?}: sent size {size:?} (points, scale {}): {why}",
+        ctx.viewport_id(),
+        ctx.pixels_per_point()
+    );
+    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
 }
 
 /// Forgets the size [`fit_window_on_change`] last sent for a window that closed: its next open
@@ -458,7 +468,7 @@ fn draw_native_gui_or_fallback_inner(
                 // (egui only reacts to a changed value).
                 let ppp = ctx.pixels_per_point();
                 let target = wrapper_size_for_native(native_size, ppp);
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+                send_wrapper_size(ctx, target, "the plugin GUI was created");
             }
         }
     }
@@ -528,11 +538,8 @@ fn draw_native_gui_or_fallback_inner(
         if let Some((w, h)) = gui.gui_take_pending_resize() {
             // The same rule as the first open: the GUI plus bar and margins,
             // within the screen.
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(capped_wrapper_size(
-                (w, h),
-                max_native_size(ctx),
-                ppp,
-            )));
+            let size = capped_wrapper_size((w, h), max_native_size(ctx), ppp);
+            send_wrapper_size(ctx, size, &format!("the plugin asked for {w}x{h} px"));
         }
 
         // Follow the wrapper's content rect when the plugin is resizable

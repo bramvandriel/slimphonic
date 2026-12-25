@@ -1008,6 +1008,8 @@ mod wrapper_modal_hide {
         let shown = egui::ViewportCommand::Visible(true);
         let hidden = egui::ViewportCommand::Visible(false);
         frame(&mut app, &ctx, false, effect);
+        // On Windows the wrapper is shown on its second frame.
+        frame(&mut app, &ctx, false, effect);
         assert!(frame(&mut app, &ctx, false, effect).is_empty());
         assert_eq!(frame(&mut app, &ctx, true, effect), vec![hidden]);
         assert!(frame(&mut app, &ctx, true, effect).is_empty());
