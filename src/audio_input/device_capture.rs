@@ -145,11 +145,6 @@ impl CaptureDevice {
         self.silent.store(silent, Ordering::Relaxed);
     }
 
-    /// The device's measured line on the wall clock.
-    pub(crate) fn drift_fit(&self) -> Option<DriftFit> {
-        self.timing.fit()
-    }
-
     /// A new tap for `pick`, fed from the next block on.
     fn tap(self: &Arc<Self>, pick: &InputPick, keep: Arc<DeviceOwner>) -> Arc<DeviceTap> {
         let core = CaptureCore::new(pick.channels, self.sample_rate, self.alive.clone())
@@ -357,7 +352,7 @@ impl InputCapture for DeviceTap {
         self.owner.device.clock()
     }
     fn drift_fit(&self) -> Option<DriftFit> {
-        self.owner.device.drift_fit()
+        self.owner.device.timing.fit()
     }
     fn take_silence_notice(&self) -> bool {
         let device = &self.owner.device;

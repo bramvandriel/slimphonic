@@ -118,7 +118,7 @@ impl DriftFit {
     }
 
     /// The rate's offset from nominal against the wall clock, in ppm.
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub fn ppm(&self) -> f64 {
         (self.rate_ratio() - 1.0) * 1e6
     }

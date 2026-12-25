@@ -358,8 +358,10 @@ pub(crate) mod capture_core;
 mod device_capture;
 mod monitor_rate;
 pub(crate) mod track_feed;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) use device_capture::CaptureDevice;
 #[cfg(any(target_os = "linux", windows, test))]
-pub(crate) use device_capture::{CaptureDevice, DeviceProducer, DeviceRegistry};
+pub(crate) use device_capture::{DeviceProducer, DeviceRegistry};
 
 #[cfg(test)]
 mod tests {

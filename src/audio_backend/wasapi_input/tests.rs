@@ -1,7 +1,7 @@
 //! The WASAPI capture without a device: blocks are handed to the callback's own code.
 
 use super::*;
-use crate::audio_input::InputChannels;
+use crate::audio_input::{CaptureDevice, InputChannels};
 
 const RATE: u32 = 48_000;
 
@@ -17,8 +17,8 @@ fn a_device_at_another_rate_is_refused_naming_both_rates() {
     assert_eq!(
         rate_refusal("Mic", 44_100, 48_000).as_deref(),
         Some(
-            "Mic runs at 44100 Hz and the sound output at 48000 Hz. \
-             Set both to the same rate in Windows."
+            "Mic runs at 44100 Hz and Slimphonic at 48000 Hz. Set the device to 48000 Hz in \
+             Windows, or pick 44100 Hz under Settings > Audio… > Sample Rate."
         )
     );
 }
@@ -62,14 +62,18 @@ fn blocks_reach_the_taps_on_a_rising_clock_less_the_latency() {
     }
     let mut take = [0.0; 1 << 13];
     assert_eq!(tap.pop_take(&mut take), 3 * 2 * FRAMES as usize);
-
-    // A stamp shorter than the block itself is no negative latency.
-    feed.block(&data(&mut [0.5f32; 960]), start_ns, Duration::ZERO);
-    assert_eq!(feed.latency_ns.load(Ordering::Relaxed), 0);
 }
 
 #[test]
-fn only_two_seconds_of_exact_zeros_in_a_row_are_reported_and_only_once() {
+fn the_latency_is_what_follows_the_block_and_an_invalid_stamp_gives_none() {
+    for (since_capture_ms, latency_ms) in [(0, 0), (13, 3), (1_010, 1_000), (1_011, 0)] {
+        let latency = latency_ns(Duration::from_millis(since_capture_ms), 480, RATE);
+        assert_eq!(latency, latency_ms * 1_000_000, "{since_capture_ms} ms");
+    }
+}
+
+#[test]
+fn only_two_seconds_of_exact_zeros_in_a_row_are_reported() {
     let (device, producer) = CaptureDevice::new(RATE, 1, BLOCK_FRAMES);
     let tap = device.test_tap(InputChannels::Mono(0), 1 << 10);
     let mut feed = CaptureFeed::new(producer, RATE, 1);
@@ -83,5 +87,4 @@ fn only_two_seconds_of_exact_zeros_in_a_row_are_reported_and_only_once() {
     assert!(!told_after(1, 1e-9), "the faintest sound starts it over");
     assert!(!told_after(199, 0.0));
     assert!(told_after(1, 0.0));
-    assert!(!told_after(400, 0.0), "said once");
 }

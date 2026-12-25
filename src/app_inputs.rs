@@ -1324,8 +1324,8 @@ impl SlimphonicApp {
         });
         if let Some((id, _, name)) = silent.and_then(|t| self.bound_device(t)) {
             self.status.warn(format!(
-                "{} gives only silence. Check Settings > Privacy & security > Microphone in \
-                 Windows.",
+                "{} gives only silence. If it is not muted, check Settings > Privacy & security > \
+                 Microphone in Windows.",
                 name.unwrap_or(id)
             ));
         }
@@ -3358,8 +3358,8 @@ pub(crate) mod take_tests {
         assert_eq!(
             told(ArmState::WithDaw).as_deref(),
             Some(
-                "fake gives only silence. Check Settings > Privacy & security > Microphone in \
-                 Windows."
+                "fake gives only silence. If it is not muted, check Settings > Privacy & \
+                 security > Microphone in Windows."
             )
         );
         assert_eq!(told(ArmState::WithDaw), None, "said once");
