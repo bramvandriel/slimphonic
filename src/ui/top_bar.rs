@@ -459,6 +459,9 @@ impl SlimphonicApp {
                         );
                     });
                     self.draw_swing_knob(ui);
+
+                    ui.separator();
+
                     let mut layout = self.keyboard_layout();
                     scale_keyboard_picker_button(ui, &mut layout);
                     self.set_keyboard_layout(layout);
