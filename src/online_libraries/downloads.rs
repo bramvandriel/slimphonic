@@ -146,7 +146,7 @@ impl Downloads {
             })
         };
         let target = planned.folder.join(&name);
-        std::fs::rename(&planned.incoming, &target).map_err(|e| {
+        crate::platform::fs::rename_when_free(&planned.incoming, &target).map_err(|e| {
             let _ = std::fs::remove_file(&planned.incoming);
             if !in_day_folder {
                 // The empty file this call reserved; a day folder's target may be a real one.

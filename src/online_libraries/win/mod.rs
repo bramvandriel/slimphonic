@@ -652,10 +652,16 @@ fn on_download_state(
     act(serial, |logic, _| download_state(logic, id, state));
     if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
         // Handed out of the borrow, so it is let go after it.
-        with(serial, |e| {
+        let ended = with(serial, |e| {
             let at = e.downloads.iter().position(|d| d.0 == id)?;
             Some(e.downloads.swap_remove(at))
         });
+        // A failure is final: WebView2 may not resume it with nobody following. The news of
+        // this cancel finds no download `id` any more.
+        if ended.flatten().is_some() && state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+            // SAFETY: as above.
+            unsafe { download.Cancel()? };
+        }
     }
     Ok(())
 }
