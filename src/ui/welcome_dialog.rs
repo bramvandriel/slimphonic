@@ -179,21 +179,17 @@ fn get_ready(
     now: &Now,
     action: &mut Option<WelcomeAction>,
 ) {
-    let (line, key, asked) = match &dialog.sound {
-        Some(device) => (
-            texts::fill("welcome.sound_goes_to", &[("device", device)]),
-            "welcome.test",
-            WelcomeAction::Test,
-        ),
-        None => (
-            texts::text("welcome.no_sound").to_string(),
-            "welcome.audio",
-            WelcomeAction::AudioSettings,
-        ),
+    let line = match &dialog.sound {
+        Some(device) => texts::fill("welcome.sound_goes_to", &[("device", device)]),
+        None => texts::text("welcome.no_sound").to_string(),
     };
     row(ui, texts::text("welcome.sound"), &line, |ui| {
-        if pill_button(ui, texts::text(key)).clicked() {
-            *action = Some(asked);
+        // Laid out from the right, so Test stands first.
+        if pill_button(ui, texts::text("welcome.audio")).clicked() {
+            *action = Some(WelcomeAction::AudioSettings);
+        }
+        if dialog.sound.is_some() && pill_button(ui, texts::text("welcome.test")).clicked() {
+            *action = Some(WelcomeAction::Test);
         }
     });
     if let Some(pack) = now.pack {

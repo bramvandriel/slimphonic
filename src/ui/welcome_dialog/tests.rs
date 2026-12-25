@@ -66,6 +66,9 @@ fn each_button_gives_its_action() {
         sound: None,
         ..full()
     };
+    let mut draw_silent = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &silent, &now(None)));
+    let texts = shown(&Screen::new(), &mut draw_silent);
+    assert!(!has(&texts, "welcome.test"), "nothing to test: {texts:?}");
     let demo = full().demo.unwrap();
     for (dialog, pack, label, expected) in [
         (full(), PACK, "welcome.download", Pack),
@@ -80,6 +83,7 @@ fn each_button_gives_its_action() {
         (full(), None, "welcome.open_demo", OpenSong(demo)),
         (full(), None, "welcome.start_empty", StartEmpty),
         (full(), None, "welcome.test", Test),
+        (full(), None, "welcome.audio", AudioSettings),
         (silent, None, "welcome.audio", AudioSettings),
         (full(), None, "welcome.show_at_start", ShowAtStart(false)),
         (full(), None, "welcome.close", Close),

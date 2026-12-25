@@ -19,7 +19,7 @@ conversation, not ad hoc descriptions like "the left panel":
   session and a clean saved project leave unasked; the title's " *" means a change is not yet
   on disk. **The welcome screen** (`ui/welcome_dialog.rs`, Settings > Welcome screen…) is a modal
   without a title bar: two boxes of equal width and rows of one form and height. Get ready: Sound
-  (where it goes with Test, or Audio… when nothing plays), Samples (the starter pack once
+  (where it goes, with Test unless nothing plays, and Audio…), Samples (the starter pack once
   published: its state in the row's line, one button), Plugins (Find…, where the catalogue is
   available). Start: the first song in `assets/songs/demo`, a Choose dropdown of `templates`,
   Start empty; the first two are inactive while their folder is empty. Under them a line, the
