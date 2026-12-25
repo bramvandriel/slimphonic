@@ -71,6 +71,7 @@ fn perform(actions: Vec<Action>) {
     };
     for action in actions {
         match action {
+            // LINUX-CHECK: switch between two loaded service tabs twice: each shows its own page at once, where you left it, without a reload.
             Action::Make { tab, url } => {
                 let view = make_tab(tab);
                 let name = tab_name(tab);
@@ -407,6 +408,7 @@ unsafe extern "C" fn on_used_timer(data: GPointer) -> c_int {
     G_SOURCE_REMOVE
 }
 
+// LINUX-CHECK: open the window and stay on the first tab for a minute: `[web] preloading <site>` is logged for two other tabs, the second when the first has loaded or after 20 s, and a click on either shows its page at once.
 unsafe extern "C" fn on_preload_cap(data: GPointer) -> c_int {
     guarded("preload cap", || {
         act(|logic| logic.timer(TimerKind::PreloadCap, data as usize, now_secs()));
@@ -586,6 +588,7 @@ unsafe extern "C" fn on_web_process_terminated(_view: GPointer, reason: c_int, d
     });
 }
 
+// LINUX-CHECK: open Splice signed out: its login page comes up by itself, once; sign in: the sound search comes up in the compact view.
 unsafe extern "C" fn on_watcher_message(_content: GPointer, result: GPointer, data: GPointer) {
     // SAFETY: `result` is the WebKitJavascriptResult the signal hands over, valid for this
     // call; the JSON text is copied and freed at once.
@@ -716,6 +719,7 @@ fn download_tab(web: &Web, download: GPointer) -> Option<usize> {
     .flatten()
 }
 
+// LINUX-CHECK: download a sample and a large pack: each gets its own row under the page that fills or sweeps and then goes, and the file is in the service's folder for today under its own name.
 unsafe extern "C" fn on_decide_destination(
     download: GPointer,
     suggested: *const c_char,

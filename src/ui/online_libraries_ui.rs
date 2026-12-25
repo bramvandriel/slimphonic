@@ -293,6 +293,7 @@ impl PluginGuiAccess for WebGui<'_> {
         let online = self.online.lock_ignore_poison();
         online.send(Command::Embed { parent: x11_window });
         // A new child in a window that keeps its size: `gui_set_size` would never tell it.
+        // LINUX-CHECK: resize the window, switch a library off in its Settings tab (the web view restarts), go back to a service tab: the page fills the window without another resize.
         if let Some((width, height)) = online.content_size {
             online.send(Command::Size([width, height]));
         }

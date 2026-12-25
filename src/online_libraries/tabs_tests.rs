@@ -96,6 +96,29 @@ fn the_nearest_tabs_load_one_after_the_other_and_at_most_two_wait_unseen() {
 }
 
 #[test]
+fn a_preloading_tab_put_on_show_starts_the_next_preload_and_its_own_clock_when_it_finishes() {
+    let dir = TestDir::new("tabs_shown_preload");
+    let mut tabs = tabs(3, &dir);
+    tabs.show("s0", 0.0);
+    finish(&mut tabs, 0, 0.0);
+    assert_eq!(short(&tabs.show("s1", 0.0)), ["raise 1"]);
+    assert_eq!(
+        short(&finish(&mut tabs, 1, 0.0)),
+        ["page s1", "make 2", "PreloadCap 20000", "Used 5000"]
+    );
+}
+
+#[test]
+fn a_queued_tab_the_user_opened_meanwhile_is_not_made_again() {
+    let dir = TestDir::new("tabs_shown_queued");
+    let mut tabs = tabs(3, &dir);
+    tabs.show("s0", 0.0);
+    finish(&mut tabs, 0, 0.0);
+    assert_eq!(short(&tabs.show("s2", 0.0)), ["make 2", "raise 2"]);
+    assert_eq!(short(&finish(&mut tabs, 1, 0.0)), ["page s1"]);
+}
+
+#[test]
 fn a_preload_that_takes_too_long_lets_the_next_one_start_once() {
     let dir = TestDir::new("tabs_cap");
     let mut tabs = tabs(5, &dir);
