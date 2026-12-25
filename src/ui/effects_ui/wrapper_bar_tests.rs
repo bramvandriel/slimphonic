@@ -2,6 +2,20 @@
 
 use super::*;
 
+#[test]
+fn a_wrapper_waits_only_for_a_plugin_gui_that_can_still_dock() {
+    for (native_shown, docked, cooldown_over, ready) in [
+        (false, None, false, true),
+        (true, None, false, false),
+        (true, None, true, true),
+        (true, Some(false), true, false),
+        (true, Some(true), false, true),
+    ] {
+        let got = wrapper_ready(native_shown, docked, cooldown_over);
+        assert_eq!(got, ready, "{native_shown} {docked:?} {cooldown_over}");
+    }
+}
+
 /// Every line segment one frame of the bar emits, as (from, to), with `extra` run
 /// after the strip and the undo/redo buttons (a control for the assertions).
 fn bar_segments(

@@ -149,7 +149,7 @@ pub fn wrapper_app_id(viewport_id: eframe::egui::ViewportId) -> String {
 }
 
 /// How long a companion looks for its wrapper's window before giving up.
-pub(crate) const DOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const DOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What a `try_dock` came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

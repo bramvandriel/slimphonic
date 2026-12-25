@@ -405,6 +405,8 @@ fn draw_instrument_window(
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
         let ctx = &ui.ctx().clone();
         let edits = EditScope::enter();
+        let gui_docked = embedded_gui.as_ref().map(|gui| gui.is_docked());
+        let cooldown_over = gui_cooldown_elapsed(any_gui_destroyed_at, ctx.input(|i| i.time));
         // `with_visible` only sets the initial state; keep it in
         // sync, sending only a change: every viewport command also
         // requests a repaint, so a per-frame send kept the app
@@ -413,7 +415,7 @@ fn draw_instrument_window(
             ctx,
             viewport_id,
             super::super::window_placement::wrapper_wanted_visible(ctx, editor_visible_now),
-            !native_shown || embedded_gui.as_ref().is_some_and(|gui| gui.is_docked()),
+            wrapper_ready(native_shown, gui_docked, cooldown_over),
         );
         // Above the main window, and above nothing else.
         super::super::window_placement::ensure_transient_for_main(

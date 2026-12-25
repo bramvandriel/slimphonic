@@ -390,8 +390,8 @@ pub(crate) fn start_hidden(builder: egui::ViewportBuilder) -> egui::ViewportBuil
 #[derive(Clone, Copy, Debug, Default)]
 struct VisibleState {
     sent: Option<bool>,
-    /// When it was first wanted visible, while it is held back.
-    held_since: Option<f64>,
+    /// Wanted visible, but held back.
+    held: bool,
     scale: f32,
     /// As `TransientState::last_pass`.
     last_pass: u64,
@@ -400,16 +400,16 @@ struct VisibleState {
 /// Keeps the viewport's mapped state at `wanted`, sending a command only on
 /// a change (each one also requests a repaint). Where a window `STARTS_HIDDEN`,
 /// showing it waits one frame, whose position and size commands then come
-/// first, and for `docked`, at most as long as docking itself may take.
+/// first, and for `ready`: no plugin GUI still to dock.
 pub(crate) fn sync_wrapper_visible(
     ctx: &egui::Context,
     viewport_id: egui::ViewportId,
     wanted: bool,
-    docked: bool,
+    ready: bool,
 ) {
     let id = egui::Id::new("wrapper_visible_state").with(viewport_id);
     let (pass, scale) = (root_pass(ctx), ctx.pixels_per_point());
-    let (now, outer) = ctx.input(|i| (i.time, i.viewport().outer_rect));
+    let outer = ctx.input(|i| i.viewport().outer_rect);
     let mut state = ctx
         .data(|d| d.get_temp::<VisibleState>(id))
         .filter(|s| pass.saturating_sub(s.last_pass) <= 1)
@@ -422,20 +422,15 @@ pub(crate) fn sync_wrapper_visible(
         );
         state.scale = scale;
     }
-    let held_for = state.held_since.map(|since| now - since);
-    let timeout = crate::embedded_gui::DOCK_TIMEOUT.as_secs_f64();
-    let placed = held_for.is_some_and(|held| docked || held >= timeout);
-    if STARTS_HIDDEN && wanted && state.sent != Some(true) && !placed {
-        state.held_since.get_or_insert(now);
+    let placed = state.held && ready;
+    state.held = STARTS_HIDDEN && wanted && state.sent != Some(true) && !placed;
+    if state.held {
         // Of the main window: a hidden window's own repaints are slowed down.
         ctx.request_repaint_of(egui::ViewportId::ROOT);
-    } else {
-        state.held_since = None;
-        if state.sent != Some(wanted) {
-            crate::embedded_gui::gui_debug!("wrapper {viewport_id:?}: visible {wanted}");
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(wanted));
-            state.sent = Some(wanted);
-        }
+    } else if state.sent != Some(wanted) {
+        crate::embedded_gui::gui_debug!("wrapper {viewport_id:?}: visible {wanted}");
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(wanted));
+        state.sent = Some(wanted);
     }
     ctx.data_mut(|d| d.insert_temp(id, state));
 }
@@ -796,23 +791,6 @@ mod tests {
             sent.extend(root_commands(&frame(&ctx, false)));
         }
         assert_eq!(sent, vec![visible]);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_wrapper_whose_plugin_never_docks_is_shown_after_the_dock_timeout() {
-        let ctx = egui::Context::default();
-        let vp = egui::ViewportId::from_hash_of("w");
-        for (time, shown) in [(0.0, false), (1.9, false), (2.1, true)] {
-            let input = egui::RawInput {
-                time: Some(time),
-                ..Default::default()
-            };
-            let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
-                sync_wrapper_visible(ui.ctx(), vp, true, false);
-            });
-            assert_eq!(!root_commands(&out).is_empty(), shown, "at {time} s");
-        }
     }
 
     #[test]

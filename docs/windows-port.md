@@ -248,14 +248,18 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
 
 winit shows a new window before it sizes and places it, so a wrapper and its bar's overlay start
 hidden and are shown once placed (`window_placement::STARTS_HIDDEN`, `sync_wrapper_visible`): a
-wrapper on its second frame, with a docked editor once it is docked, after 2 s in any case. winit
-also makes a window on a monitor of the system's choice, in that monitor's scale, so the overlay is
-sent its position again once its own scale is known (`wrapper_overlay::overlay_position`; not tried
-yet on two monitors).
+wrapper on its second frame, or, while a plugin GUI is still to dock, once it has docked or given
+up (`wrapper_ready`). winit also makes a window on a monitor of the system's choice, in that
+monitor's scale, so the overlay is sent its position again once its own scale is known
+(`wrapper_overlay::overlay_position`).
 
-Not tried yet: keys in a plugin that runs its own thread for its window (the hook does not see that
-thread), or through an IME; keys in a JUCE plugin, which installs its own `WH_GETMESSAGE` hook that
-runs before ours and may eat a key first (try with Surge XT).
+Not tried yet:
+- The overlay on two monitors of different scaling.
+- A plugin's GUI is now created inside a hidden wrapper on first open, and some toolkits read their
+  ancestors' visible state once, at creation: check with Surge XT and ValhallaSupermassive.
+- Keys in a plugin that runs its own thread for its window (the hook does not see that thread), or
+  through an IME; keys in a JUCE plugin, which installs its own `WH_GETMESSAGE` hook that runs
+  before ours and may eat a key first (try with Surge XT).
 
 Known flaws with two monitors of different scaling:
 - A wrapper left on the other monitor can reopen off-screen or in the wrong place: its position is

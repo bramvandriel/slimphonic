@@ -185,13 +185,14 @@ pub(super) fn draw_effect_editor_window(
             placement_key,
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
-        let (gui_embedded, gui_docked, gui_focused) = slot
+        let (gui_docked, gui_focused) = slot
             .embedded_gui
             .lock_ignore_poison()
             .as_mut()
-            .map_or((false, false, false), |gui| {
-                (true, gui.is_docked(), gui.has_input_focus())
+            .map_or((None, false), |gui| {
+                (Some(gui.is_docked()), gui.has_input_focus())
             });
+        let gui_embedded = gui_docked.is_some();
         let layer = BarLayer::for_wrapper(native_shown && gui_embedded, gui_focused);
         let this_focused = ctx.input(|i| i.focused);
         feed_effect_wrapper_keys(
@@ -201,13 +202,14 @@ pub(super) fn draw_effect_editor_window(
             this_focused,
             native_shown && gui_embedded,
         );
+        let cooldown_over = gui_cooldown_elapsed(any_gui_destroyed_at, ctx.input(|i| i.time));
         // Hidden while a modal dialog shows in the main window; above the
         // main window and nothing else otherwise.
         super::super::window_placement::sync_wrapper_visible(
             ctx,
             viewport_id,
             super::super::window_placement::wrapper_wanted_visible(ctx, true),
-            !native_shown || gui_docked,
+            wrapper_ready(native_shown, gui_docked, cooldown_over),
         );
         super::super::window_placement::ensure_transient_for_main(
             ctx,

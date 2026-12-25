@@ -187,6 +187,12 @@ pub(super) fn gui_cooldown_elapsed(any_gui_destroyed_at: Option<f64>, now: f64) 
     any_gui_destroyed_at.is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS)
 }
 
+/// Whether a wrapper has no plugin GUI still to dock, `docked` being its companion's state:
+/// without a companion past the cooldown there is none to wait for (its creation failed).
+pub(super) fn wrapper_ready(native_shown: bool, docked: Option<bool>, cooldown_over: bool) -> bool {
+    !native_shown || docked.unwrap_or(cooldown_over)
+}
+
 /// The scale a plugin's native GUI is created at: the user's choice for this
 /// plugin in percent (the wrapper bar's scale pill, `PluginPrefs::gui_scale`),
 /// else the display scale. Sizes stay physical pixels either way, so the
