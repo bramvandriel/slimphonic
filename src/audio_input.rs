@@ -8,7 +8,7 @@
 //! `DeviceRegistry`/`CaptureDevice` (one capture per device, fanned out
 //! to a tap per bound track) and `CaptureCore`, each tap's rings,
 //! counters and take window. The backends live with their output,
-//! today `audio_backend::pulse_input::PulseInputBackend` (libpulse).
+//! such as `audio_backend::pulse_input::PulseInputBackend` (libpulse).
 //!
 //! A capture thread runs independently of `audio::mix_callback` (it
 //! blocks on its API's read), so it must never be the audio callback
@@ -302,6 +302,11 @@ pub trait InputCapture: Send + Sync {
     /// Whether the capture thread is still alive (a vanished device, a
     /// Pulse server restart).
     fn is_alive(&self) -> bool;
+    /// GUI: whether to tell the user that the device gives only silence. True once per opened
+    /// device, however many tracks share it; never on a system that reports a blocked input.
+    fn take_silence_notice(&self) -> bool {
+        false
+    }
     /// The track whose rope this capture records: `Some` only for an in-engine
     /// [`track_feed::TrackFeed`], whose clock is the engine's output frames.
     fn routed_source(&self) -> Option<u64> {
@@ -353,7 +358,7 @@ pub(crate) mod capture_core;
 mod device_capture;
 mod monitor_rate;
 pub(crate) mod track_feed;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) use device_capture::{CaptureDevice, DeviceProducer, DeviceRegistry};
 
 #[cfg(test)]

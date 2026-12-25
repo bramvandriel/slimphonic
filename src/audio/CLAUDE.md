@@ -91,9 +91,11 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/track_handle.rs` | `TrackHandle`: the per-track state both threads share; the live-event ring's entry points. |
 | `audio_backend/auto.rs` | `AutoBackend`: every built candidate plus an `auto_order` and a `BackendPolicy` (`Auto` walks the order, one advance on a failed open, counted by `fallback_count`; `Only(name)` pins one and never falls back, but the driver backend pinned is `Auto`; a backend with drivers is walked only once one is picked; `set_policy`, `retry_preferred`; the Audio popup's Backend row and the saved `backend` setting drive it), and `BackendReport` (which runs and why: popup, `[smoke]`, cost log). |
 | `audio_backend/auto/tests.rs` | Test-only: `AutoBackend` selection, advance and retry on two fakes, the engine falling back, and which driver is opened or refused. |
-| `audio_backend/cpal.rs` | `CpalBackend`: output through cpal (ALSA); inputs through libpulse on Linux, `NoInputs` elsewhere; the fallback when no JACK server answers. |
+| `audio_backend/cpal.rs` | `CpalBackend`: output through cpal (ALSA); inputs through libpulse on Linux, WASAPI on Windows, `NoInputs` elsewhere; the fallback when no JACK server answers. |
 | `audio_backend/pulse_volume.rs` | Linux only. A Pulse source's system volume as dB over its base volume (`source_gain`, `set_source_gain`), and the Pulse source behind a JACK client's description. Blocking, one short Pulse session per call (`pulse_input::with_pulse_context`). |
 | `audio_backend/pulse_input.rs` | Linux only. The libpulse inputs of the cpal backend (JACK has its own, `jack/input.rs`). `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
+| `audio_backend/wasapi_input.rs` | Windows only. `WasapiInputBackend`: the cpal backend's inputs there, one cpal input stream per device, shared by bound tracks; a device at another rate than the output is refused. `CaptureFeed` is what the callback does with a block: to `f32`, latency, `produce`, `SilenceWatch` (two seconds of exact zeros, which is what Windows' microphone privacy switch gives). |
+| `audio_backend/wasapi_input/tests.rs` | Test-only: the rate refusal, the sample formats, the feed's timestamps and the silence watch; no device is opened. |
 | `audio_backend/jack.rs` | Linux only. `JackBackend`: output through a dlopened libjack (pipewire-jack): a client with two output ports (`out_1`, `out_2`) whose process callback runs the engine; `start` links the ports to the default sink or restores the last stream's routing (`last_links`, memory only); `output_links`/`relink_outputs` let the GUI notice lost links and relink. |
 | `audio_backend/jack/api.rs` | The JACK ABI by hand: `JackFns` (the bound function pointers, `resolve` over a lookup), the library candidates, the process-wide load, `guard` for every trampoline. |
 | `audio_backend/jack/client.rs` | `Client`: one open JACK client (name rule per `ClientKind`, exact-name retry, rate, quantum, version); closes on drop. |
@@ -111,7 +113,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/asio/callbacks.rs` | The functions a driver calls. No user pointer, so each set finds its stream through a static `Slot`; `detach` clears it and waits until no callback is inside. A hung driver keeps its slot. |
 | `audio_backend/asio/stream.rs` | `DriverStream` and `StreamState` (what the callbacks play), `Trial` (the driver's real rate, measured in silence before the engine plays), `convert` to the driver's sample types; after a hang the state is leaked, never freed. |
 | `audio_backend/asio/tests.rs` | Test-only: all of the above on a fake driver behind a real vtable; no driver is loaded. |
-| `audio_backend/no_inputs.rs` | `NoInputs`: the input backend where there is no capture yet (lists nothing, `open` errs); selected off Linux. |
+| `audio_backend/no_inputs.rs` | `NoInputs`: the input backend where there is no capture yet (lists nothing, `open` errs); selected off Linux and Windows. |
 | `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
 | `audio_backend/offline.rs` | A stream with no device: its own thread pumps blocks through the engine into an `OfflineSink` (what `audio::render` renders on); `HeadlessBackend`, the no-device backend of `--self-test`, built by nothing else. |
 | `audio_backend/worker_context.rs` | `WorkerContext`: what a backend hands the engine so the thread pool's workers can join and leave the stream's real-time class. |
@@ -636,8 +638,8 @@ and the offline render, above).
 - `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention in
   "Real-time rules" above)
 - `audio_backend/` (the `AudioBackend`/`AudioStream`/`Process` seam,
-  `DuplexBlock`, `FrameClock`; `cpal.rs` with its libpulse input capture
-  in `pulse_input.rs` (Linux; `no_inputs.rs` elsewhere), the test-only `fake.rs` and `offline.rs`,
+  `DuplexBlock`, `FrameClock`; `cpal.rs` with its input capture
+  in `pulse_input.rs` (Linux) or `wasapi_input.rs` (Windows; `no_inputs.rs` elsewhere), the test-only `fake.rs` and `offline.rs`,
   the render's device-less stream (Export plays through it, not test-only); a backend
   hands out per-device captures, `AudioBackend::inputs`; `FrameTiming` places a stream's frames on the wall clock)
 - `lock.rs` (`LockIgnorePoison`, and `AudioMutex`, the audio half's lock; see

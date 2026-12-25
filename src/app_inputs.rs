@@ -1226,6 +1226,7 @@ impl SlimphonicApp {
         self.collect_input_losses();
         self.collect_midi_queue_drops();
         self.report_take_losses();
+        self.report_silent_inputs();
         self.complete_ready_takes();
         self.reap_synced_takes();
 
@@ -1310,6 +1311,22 @@ impl SlimphonicApp {
                  silence, so the take stays in time)",
                 lost_ms(lost, rate),
                 self.track_name_of(track_id)
+            ));
+        }
+    }
+
+    /// Says once per opened device that an armed track records only silence. The text names
+    /// Windows because only its backend reports this (its privacy switch gives no error).
+    fn report_silent_inputs(&mut self) {
+        let silent = self.tracks.iter().find(|t| {
+            (t.audio_input.as_ref()).is_some_and(|binding| binding.arm != ArmState::Off)
+                && (t.track.input_capture()).is_some_and(|capture| capture.take_silence_notice())
+        });
+        if let Some((id, _, name)) = silent.and_then(|t| self.bound_device(t)) {
+            self.status.warn(format!(
+                "{} gives only silence. Check Settings > Privacy & security > Microphone in \
+                 Windows.",
+                name.unwrap_or(id)
             ));
         }
     }
@@ -3321,6 +3338,31 @@ pub(crate) mod take_tests {
             samples.iter().all(|&s| s == 0.5),
             "no leftover audio in the take"
         );
+    }
+
+    #[test]
+    fn a_silent_input_is_told_once_and_only_while_its_track_is_armed() {
+        let (mut app, idx) = app_with_armed_track("silent");
+        // At the rate an app without an engine opens inputs at.
+        let (device, _producer) = crate::audio_input::CaptureDevice::new(44_100, 1, 480);
+        let capture = device.test_tap(InputChannels::Mono(0), 480);
+        app.tracks[idx].track.set_input(Some(capture));
+        device.set_silent(true);
+        let mut told = |arm| {
+            app.tracks[idx].audio_input.as_mut().unwrap().arm = arm;
+            app.status.clear();
+            app.update_recording();
+            app.status.text().map(str::to_string)
+        };
+        assert_eq!(told(ArmState::Off), None);
+        assert_eq!(
+            told(ArmState::WithDaw).as_deref(),
+            Some(
+                "fake gives only silence. Check Settings > Privacy & security > Microphone in \
+                 Windows."
+            )
+        );
+        assert_eq!(told(ArmState::WithDaw), None, "said once");
     }
 
     #[test]

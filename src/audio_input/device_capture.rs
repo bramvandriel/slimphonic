@@ -50,6 +50,9 @@ pub(crate) struct CaptureDevice {
     /// Shared with every tap's `CaptureCore`.
     alive: Arc<AtomicBool>,
     stop: AtomicBool,
+    /// Gives only exact zeros right now, as its backend judges it, and whether the user was told.
+    silent: AtomicBool,
+    silence_told: AtomicBool,
 }
 
 impl CaptureDevice {
@@ -98,6 +101,8 @@ impl CaptureDevice {
             output_clock_latency: output_clock_latency.map(AtomicU32::new),
             alive: Arc::new(AtomicBool::new(true)),
             stop: AtomicBool::new(false),
+            silent: AtomicBool::new(false),
+            silence_told: AtomicBool::new(false),
         });
         let producer = DeviceProducer {
             device: device.clone(),
@@ -131,6 +136,18 @@ impl CaptureDevice {
     /// The source is gone: every tap reads as disconnected from now on.
     pub(crate) fn mark_dead(&self) {
         self.alive.store(false, Ordering::Relaxed);
+    }
+
+    /// Capture thread, from a backend whose system answers a blocked microphone with silence:
+    /// whether the device has given only zeros for a while.
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_silent(&self, silent: bool) {
+        self.silent.store(silent, Ordering::Relaxed);
+    }
+
+    /// The device's measured line on the wall clock.
+    pub(crate) fn drift_fit(&self) -> Option<DriftFit> {
+        self.timing.fit()
     }
 
     /// A new tap for `pick`, fed from the next block on.
@@ -340,7 +357,11 @@ impl InputCapture for DeviceTap {
         self.owner.device.clock()
     }
     fn drift_fit(&self) -> Option<DriftFit> {
-        self.owner.device.timing.fit()
+        self.owner.device.drift_fit()
+    }
+    fn take_silence_notice(&self) -> bool {
+        let device = &self.owner.device;
+        device.silent.load(Ordering::Relaxed) && !device.silence_told.swap(true, Ordering::Relaxed)
     }
     fn peak(&self) -> f32 {
         self.core.peak()

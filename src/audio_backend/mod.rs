@@ -10,10 +10,11 @@
 //!
 //! Inputs do not travel in the block: a backend hands out per-device
 //! captures with their own threads and rings (`audio_input::InputCapture`,
-//! today's libpulse capture) through [`AudioBackend::inputs`].
+//! such as the libpulse capture) through [`AudioBackend::inputs`].
 //!
-//! Backends: [`cpal::CpalBackend`] (cpal output, libpulse input capture
-//! on Linux, [`no_inputs::NoInputs`] elsewhere; the default) and, in
+//! Backends: [`cpal::CpalBackend`] (cpal output, input capture through
+//! libpulse on Linux and WASAPI on Windows, [`no_inputs::NoInputs`]
+//! elsewhere; the default) and, in
 //! tests, [`fake::FakeBackend`] (blocks pumped by the test itself, no
 //! sound server). [`offline::OfflineStream`] is no backend but a stream of
 //! its own: an export renders on it, as fast as it can, with no device.
@@ -42,6 +43,8 @@ pub mod offline;
 pub mod pulse_input;
 #[cfg(target_os = "linux")]
 pub(crate) mod pulse_volume;
+#[cfg(windows)]
+mod wasapi_input;
 pub(crate) mod worker_context;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use pulse_input::{record_read_stamps, ReadStamp};

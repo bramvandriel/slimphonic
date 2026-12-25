@@ -1,7 +1,8 @@
 //! The cpal backend: output through cpal's default device (ALSA on
 //! Linux, which PipeWire's ALSA layer usually serves). Inputs, on Linux,
-//! are one libpulse capture per bound track (`pulse_input.rs`); elsewhere
-//! there are none yet (`no_inputs.rs`). The default backend.
+//! are one libpulse capture per device (`pulse_input.rs`), on Windows one
+//! cpal input stream per device (`wasapi_input.rs`); elsewhere there are
+//! none yet (`no_inputs.rs`). The default backend.
 
 use std::sync::Arc;
 
@@ -36,7 +37,11 @@ impl CpalBackend {
         {
             Arc::new(super::pulse_input::PulseInputBackend::new())
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            Arc::new(super::wasapi_input::WasapiInputBackend::new())
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             Arc::new(super::no_inputs::NoInputs)
         }

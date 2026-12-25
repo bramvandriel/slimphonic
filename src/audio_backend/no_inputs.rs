@@ -1,13 +1,13 @@
 //! The input backend of a system with no capture implementation yet:
-//! it lists nothing and refuses to open. Selected off Linux, where the
-//! libpulse capture does not exist; compiled everywhere so its test runs.
+//! it lists nothing and refuses to open. Selected off Linux (libpulse) and
+//! Windows (WASAPI); compiled everywhere so its test runs.
 
 use std::sync::Arc;
 
 use crate::audio_input::{AudioInputBackend, InputCapture, InputPick, InputSource};
 
-// Unused on Linux, which has the libpulse capture; only its test builds it there.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+// Unused where there is a capture; only its test builds it there.
+#[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
 pub struct NoInputs;
 
 impl AudioInputBackend for NoInputs {
