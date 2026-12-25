@@ -1237,15 +1237,19 @@ fn a_quantum_change_with_no_rebuild_keeps_the_take() {
 /// Two fake backends under an `AutoBackend`; the first fails its next open (`d1`), so the
 /// rebuild falls back to the second. Each carries its own inputs.
 fn fallback_rig(tag: &str) -> (Rig, FakeDriver, Arc<FakeInputBackend>) {
+    fallback_rig_from(tag, |first| first.named("first"))
+}
+
+fn fallback_rig_from(
+    tag: &str,
+    first_as: fn(FakeBackend) -> FakeBackend,
+) -> (Rig, FakeDriver, Arc<FakeInputBackend>) {
     let first_inputs = FakeInputBackend::new(&[("m4", 4), ("first_only", 1)]);
     let second_inputs = FakeInputBackend::new(&[("m4", 4), ("second_only", 1)]);
     let (first, d1) = FakeBackend::with_capture_inputs((RATE, RATE), first_inputs.clone());
     let (second, d2) = FakeBackend::with_capture_inputs((RATE, RATE), second_inputs.clone());
     let auto = crate::audio_backend::auto::AutoBackend::new(
-        vec![
-            Box::new(first.named("first")),
-            Box::new(second.named("second")),
-        ],
+        vec![Box::new(first_as(first)), Box::new(second.named("second"))],
         None,
     );
     let rig = Rig::on_backend(
@@ -1372,6 +1376,29 @@ fn a_backend_change_keeps_the_recording_stopped_note_in_the_status_line() {
     let status = rig.app.status.text().unwrap().to_string();
     assert!(status.contains("Recording stopped"), "{status}");
     assert!(status.contains("Audio backend is now"), "{status}");
+}
+
+#[test]
+fn a_take_ended_by_a_lost_driver_is_still_named_after_the_fallback() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut rig, ..) = fallback_rig_from("drivernote", |first| {
+            first.with_drivers(&["Alpha"], Some("Alpha"))
+        });
+        rig.add_track("m4", 0);
+        rig.advance(4);
+        rig.record_from_stopped();
+        rig.advance(60);
+        rig.driver.reset_requested("Alpha asked to be restarted.");
+        for (at, ends) in [(1.0, "Trying again…"), (5.0, "Alpha stopped responding.")] {
+            rig.driver.fail_next_open("gone");
+            rig.app.ui_time = at;
+            rig.app.status.tick(at);
+            rig.app.check_audio_watchdog();
+            let status = rig.app.status.text().unwrap();
+            assert!(status.starts_with("Recording stopped"), "{status}");
+            assert!(status.ends_with(ends), "{status}");
+        }
+    });
 }
 
 #[test]

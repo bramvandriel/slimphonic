@@ -2,7 +2,7 @@
 //! check, song/loop-length helpers. (`app_clip_preview` is the separate
 //! clip-audition transport.)
 
-use crate::app_state::Severity;
+use crate::app_state::{Severity, StatusLine};
 use crate::audio_backend::{driver_stopped_responding, OutputLinks, Relink, OUTPUT_DEVICE_LOST};
 use crate::time_signature::TimeSignature;
 use crate::{audio, timestamp_str, SlimphonicApp, TrackKind};
@@ -575,13 +575,8 @@ impl SlimphonicApp {
                 // Another path (Reconnect audio, a buffer change) brought a stream back.
                 self.perf.output_device_lost = false;
                 if self.perf.driver_lost_at.take().is_some() {
-                    let name = audio.running_driver().unwrap_or_default();
-                    let shown = self.status.text().unwrap_or_default();
-                    if let Some(note) = shown.strip_suffix(&trying_again(&name)) {
-                        // What stood before it (a take that stopped) still holds.
-                        let note = Some(note.trim_end().to_string()).filter(|n| !n.is_empty());
-                        self.status.set(Severity::Warn, note);
-                    }
+                    let name = audio.picked_driver().unwrap_or_default();
+                    end_trying_again(&mut self.status, &name);
                 }
                 return;
             }
@@ -621,21 +616,25 @@ impl SlimphonicApp {
         let fallbacks_before = audio.fallback_count();
         let driver = audio.running_driver();
         let retrying = self.perf.driver_lost_at.is_some();
+        // A new stall counts with the resets: a driver that plays a block between two stalls
+        // would else be tried for ever.
+        let resets = &mut self.perf.driver_resets;
+        if driver.is_some() && (backend_reason.is_some() || !(internal_error || retrying)) {
+            resets.retain(|at| self.ui_time - at <= DRIVER_RESET_WINDOW_SECS);
+            resets.push(self.ui_time);
+        }
+        let too_often = resets.len() > DRIVER_RESETS_ALLOWED;
+        if too_often {
+            resets.clear();
+        }
         let mut rebuilt = match (&driver, &backend_reason) {
-            (Some(name), Some(_)) => {
-                let resets = &mut self.perf.driver_resets;
-                resets.retain(|at| self.ui_time - at <= DRIVER_RESET_WINDOW_SECS);
-                resets.push(self.ui_time);
-                if resets.len() > DRIVER_RESETS_ALLOWED {
-                    resets.clear();
-                    audio.give_up_driver(&format!("{name} asked to be restarted too often."))
-                } else {
-                    audio.follow_driver()
-                }
+            (Some(name), Some(_)) if too_often => {
+                audio.give_up_driver(&format!("{name} asked to be restarted too often."))
             }
+            (Some(_), Some(_)) => audio.follow_driver(),
             (Some(name), None) if !internal_error => {
                 let lost_at = *self.perf.driver_lost_at.get_or_insert(self.ui_time);
-                if self.ui_time - lost_at >= DRIVER_RETRY_SECS {
+                if too_often || self.ui_time - lost_at >= DRIVER_RETRY_SECS {
                     audio.give_up_driver(&driver_stopped_responding(name))
                 } else {
                     audio.retry_driver()
@@ -672,6 +671,8 @@ impl SlimphonicApp {
             }
         }
         self.perf.driver_lost_at = None;
+        let recording_note =
+            recording_note.or_else(|| end_trying_again(&mut self.status, driver.as_deref()?));
         let mut fell_back = (audio.fallback_count() > fallbacks_before).then(|| {
             let report = audio.backend_report();
             let reason = report.attempts.last().map_or("", |(_, e)| e.as_str());
@@ -951,8 +952,8 @@ impl SlimphonicApp {
     }
 }
 
-/// A driver may ask for a restart this often within `DRIVER_RESET_WINDOW_SECS`; one more and it
-/// counts as lost.
+/// A driver may ask for a restart or stall this often within `DRIVER_RESET_WINDOW_SECS`; one more
+/// and it is given up.
 const DRIVER_RESETS_ALLOWED: usize = 3;
 const DRIVER_RESET_WINDOW_SECS: f64 = 10.0;
 /// A lost driver is opened again this often, for `DRIVER_RETRY_SECS`, before the fallback.
@@ -962,6 +963,14 @@ const DRIVER_RETRY_SECS: f64 = 4.0;
 /// The Status line while the lost driver called `name` is tried again.
 fn trying_again(name: &str) -> String {
     format!("{} Trying again…", driver_stopped_responding(name))
+}
+
+/// Takes that line off the Status bar; a stopped take's note before it stays, and is returned.
+fn end_trying_again(status: &mut StatusLine, name: &str) -> Option<String> {
+    let note = status.text()?.strip_suffix(&trying_again(name))?.trim_end();
+    let note = (!note.is_empty()).then(|| note.to_string());
+    status.set(Severity::Warn, note.clone());
+    note
 }
 
 /// The reason the desktop is given for holding off suspend; recording wins over exporting

@@ -12,7 +12,7 @@ pub(crate) struct PerfReadouts {
     /// Watchdog rebuilds in a row after which the stream still processed no block: each
     /// doubles the wait before the next (`app_transport::watchdog_wait_secs`).
     pub(crate) watchdog_failures: u32,
-    /// `ui_time` of the low-latency driver's latest own requests for a restart.
+    /// `ui_time` of the low-latency driver's latest own requests for a restart and stalls.
     pub(crate) driver_resets: Vec<f64>,
     /// `ui_time` the low-latency driver was lost at, while the watchdog tries it again.
     pub(crate) driver_lost_at: Option<f64>,

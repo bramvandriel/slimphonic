@@ -212,6 +212,17 @@ fn a_lost_driver_is_tried_once_a_second_for_four_seconds_before_the_fallback() {
         frame_at(&mut app, 2.5);
         assert!(system.has_stream(), "barred");
         assert_eq!(app.status.text(), Some(fallback.as_str()), "barred");
+        // One that plays a block after every reopen and stalls again: the fourth stall is one
+        // too many.
+        let (mut app, driver, system) = app_on_drivers(Some("Alpha"));
+        let last = Some(fallback.as_str());
+        for (at, said) in [(2.5, trying), (4.8, trying), (7.1, trying), (9.4, last)] {
+            frame_at(&mut app, at);
+            assert_eq!(app.status.text(), said, "the stall at {at}");
+            driver.pump(64);
+            frame_at(&mut app, at + 0.1);
+        }
+        assert!(system.has_stream(), "too many stalls");
     });
 }
 

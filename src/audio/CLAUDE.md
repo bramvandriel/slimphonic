@@ -458,7 +458,8 @@ and recording robustness"); none of JACK's own claims about real time is trusted
 - **Lost low-latency driver (Windows).** After a stall or a failed reopen the watchdog keeps the
   driver selected (`AudioBackend::stay_on_driver`) and opens it again once a second, in silence,
   for 4 s (`PerfReadouts::driver_lost_at`); only a block says it is back, else it falls back. A
-  driver barred by a time limit, or one that asks for restarts too often, falls back at once.
+  driver barred by a time limit, or one that stalls or asks for restarts more than 3 times in
+  10 s, falls back at once.
 - **Inputs.** A Recording track's source is a group of capture ports of one client
   (`jack/input.rs`; `src/audio_input/CLAUDE.md`). Each open
   device is a `DeviceFeed` that `feed_cycle` fills before `process`, so the monitor adds no
