@@ -346,7 +346,11 @@ fn output_config(
 /// of short callbacks catching up afterwards, counts too. Accepted: the
 /// gaps actually seen on the dev machine were longer than the whole
 /// buffer with no catch-up burst after them, i.e. real underruns.
-fn is_timeline_gap(elapsed: std::time::Duration, prev_frames: usize, sample_rate: u32) -> bool {
+pub(super) fn is_timeline_gap(
+    elapsed: std::time::Duration,
+    prev_frames: usize,
+    sample_rate: u32,
+) -> bool {
     let block = std::time::Duration::from_secs_f64(prev_frames as f64 / sample_rate.max(1) as f64);
     let tolerance = (block / 4).max(std::time::Duration::from_millis(1));
     elapsed > block + tolerance

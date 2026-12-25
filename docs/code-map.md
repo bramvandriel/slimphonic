@@ -265,7 +265,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `app_web_catalog/` | Tests for the plugin catalogue's session model (`app_web_catalog.rs`). | `src/web_catalog/CLAUDE.md` |
 | `audio/` | Audio engine internals: track handles, scheduling, track graph, metronome, preview, dropout counters, test signals, tests. | `src/audio/CLAUDE.md` |
 | `automation/` | The LFO-macher's pure model and renderer (`lfo.rs`) and the overlap crossfade (`blend.rs`), submodules of `automation.rs`. | `src/midi_generator/CLAUDE.md` |
-| `audio_backend/` | The `AudioBackend` trait, its two Linux backends (cpal with libpulse inputs, and JACK in `jack/`), `AutoBackend` that picks between them (`auto.rs`), the worker context, the offline stream and the fake backend for tests. | `src/audio/CLAUDE.md` |
+| `audio_backend/` | The `AudioBackend` trait, its two Linux backends (cpal with libpulse inputs, and JACK in `jack/`), the Windows low-latency driver backend (`asio/`), `AutoBackend` that picks between them (`auto.rs`), the worker context, the offline stream and the fake backend for tests. | `src/audio/CLAUDE.md` |
 | `audio_input/` | Capture internals: capture core, device capture, monitor-rate handling. | `src/audio_input/CLAUDE.md` |
 | `clap_host/` | CLAP host internals: effect, instrument, params, GUI, restart, sleep, scan, host extensions, tests. | `src/clap_host/CLAUDE.md` |
 | `export_pipeline/` | Tests for the export post stage (`export_pipeline.rs`). | `docs/session-model.md` |

@@ -105,6 +105,12 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/jack/bench.rs` | Test-only, ignored: `bench_jack_capture_feed`, the worst call of the feed with 16 taps and a take 2 s late, old (`produce`) vs new (`feed_cycle`), at quanta 128 and 1024. |
 | `audio_backend/jack/live_tests.rs` | Test-only, ignored (`SLIMPHONIC_JACK_LIVE=1`): a referee client in the test process records the stream bit for bit; an unlinked client gets cycles; auto-connect and the user-route snapshot (silent: zeros). |
 | `audio_backend/jack/tests.rs` | Test-only: symbol resolution on a fake table, candidates, name rule, the retry decision; the process body's unit tests on fake ports (silence on panic or refusal, no allocation); two ignored live tests (`SLIMPHONIC_JACK_LIVE=1`). |
+| `audio_backend/asio.rs` | Windows only. The low-latency driver backend, playback only: `installed_drivers` (the registry, loads nothing) and `DriverBackend::open` of one of them. Called by nothing yet. |
+| `audio_backend/asio/api.rs` | The driver interface by hand (layouts, vtable) and `Driver`, one created driver: rate, sizes, buffers, start, stop; stopped and released on drop. |
+| `audio_backend/asio/driver_thread.rs` | `DriverThread`: the one apartment thread a driver lives on, waiting on window messages and commands; every command has a time limit, and a driver that misses it is barred for the run (`Barred`) and its thread abandoned. |
+| `audio_backend/asio/callbacks.rs` | The functions a driver calls. No user pointer, so each set finds its stream through a static `Slot`; `detach` clears it and waits until no callback is inside. A hung driver keeps its slot. |
+| `audio_backend/asio/stream.rs` | `DriverStream` and `StreamState` (what the callbacks play), `convert` to the driver's sample types; after a hang the state is leaked, never freed. |
+| `audio_backend/asio/tests.rs` | Test-only: all of the above on a fake driver behind a real vtable; no driver is loaded. |
 | `audio_backend/no_inputs.rs` | `NoInputs`: the input backend where there is no capture yet (lists nothing, `open` errs); selected off Linux. |
 | `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
 | `audio_backend/offline.rs` | A stream with no device: its own thread pumps blocks through the engine into an `OfflineSink` (what `audio::render` renders on); `HeadlessBackend`, the no-device backend of `--self-test`, built by nothing else. |

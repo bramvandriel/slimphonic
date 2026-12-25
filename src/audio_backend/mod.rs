@@ -28,6 +28,9 @@ use crate::clock_drift::{DriftCell, DriftFit};
 use crate::platform::os::Os;
 use crate::settings::{BackendSetting, StoredId};
 
+#[cfg(windows)]
+#[allow(dead_code)] // wired by the next commit
+mod asio;
 pub mod auto;
 pub mod cpal;
 #[cfg(test)]

@@ -795,6 +795,8 @@ impl Process for RecordingProcess {
 pub struct CountingEvents {
     pub xruns: AtomicU64,
     pub errors: AtomicU64,
+    /// Shutdowns and resets: what makes the engine open the stream again.
+    pub rebuilds: AtomicU64,
 }
 
 impl StreamEvents for CountingEvents {
@@ -804,8 +806,12 @@ impl StreamEvents for CountingEvents {
     fn stream_error(&self, _message: &str) {
         self.errors.fetch_add(1, Ordering::Relaxed);
     }
-    fn shutdown(&self, _reason: &str) {}
-    fn reset_requested(&self, _reason: &str) {}
+    fn shutdown(&self, _reason: &str) {
+        self.rebuilds.fetch_add(1, Ordering::Relaxed);
+    }
+    fn reset_requested(&self, _reason: &str) {
+        self.rebuilds.fetch_add(1, Ordering::Relaxed);
+    }
     fn latency_changed(&self) {}
 }
 
