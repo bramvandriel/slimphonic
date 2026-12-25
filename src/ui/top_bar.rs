@@ -219,18 +219,15 @@ fn driver_row(
     use crate::ui::widgets::{dropdown, widget_state_scope_why, DropdownOpts, WidgetState};
     ui.label("Driver:");
     let names = installed.iter().map(|name| Some(name.as_str()));
-    let options: Vec<_> = std::iter::once(None).chain(names).collect();
     let label = |name: Option<&str>| name.unwrap_or("None").to_string();
     let state = WidgetState::active_if(!installed.is_empty() || picked.is_some());
     let mut choice = None;
     widget_state_scope_why(ui, state, texts::text("audio.no_driver"), |ui| {
         let opts = DropdownOpts::new(label(picked)).width(150.0);
         dropdown(ui, "settings_driver_combo", opts, |ui| {
-            for option in options {
-                let clicked = ui
-                    .selectable_label(picked == option, label(option))
-                    .clicked();
-                if clicked && picked != option {
+            for option in std::iter::once(None).chain(names) {
+                let entry = ui.selectable_label(picked == option, label(option));
+                if entry.clicked() && picked != option {
                     choice = Some(option.map(str::to_string));
                 }
             }
@@ -1376,7 +1373,7 @@ impl SlimphonicApp {
                                 self.status.warn(reason.to_string());
                             } else if let Some(audio) = &mut self.audio {
                                 match audio.set_sample_rate(rate) {
-                                    Ok(()) => self.status.set(Severity::Warn, self.driver_fallback()),
+                                    Ok(()) => self.status.clear(),
                                     Err(e) => self.status.error(format!("Failed to change sample rate: {e}")),
                                 }
                             }
@@ -1518,8 +1515,8 @@ impl SlimphonicApp {
                         }
                     }
                 }
-                let switched = backend_choice.is_some() || backend_retry;
-                if let (true, Some(fallback)) = (switched, self.driver_fallback()) {
+                let switched = self.audio.as_ref().filter(|_| backend_choice.is_some() || backend_retry);
+                if let Some(fallback) = switched.and_then(|audio| audio.driver_fallback()) {
                     self.status.warn(fallback);
                 }
 
@@ -1527,10 +1524,7 @@ impl SlimphonicApp {
                 if self.audio.is_some() && (Os::CURRENT == Os::Windows || !installed.is_empty()) {
                     let picked = self.audio.as_ref().and_then(|a| a.picked_driver());
                     if let Some(name) = driver_row(ui, &installed, picked.as_deref()) {
-                        let frames = match &name {
-                            Some(name) => crate::settings::load_driver_buffer(name),
-                            None => requested,
-                        };
+                        let frames = name.as_deref().map_or(requested, crate::settings::load_driver_buffer);
                         match stream_change_blocked {
                             Some(reason) => self.status.warn(reason),
                             None => self.ask_for_driver(ui.ctx(), name, frames),

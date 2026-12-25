@@ -487,9 +487,7 @@ pub trait AudioStream {
     /// Sets the hardware outputs beside the main pair (replacing the previous set). Only JACK
     /// carries them; they outlive a rebuild. `Err` when some could not be made.
     fn set_extra_outputs(&mut self, _outputs: &[ExtraOutput]) -> Result<(), ExtraOutputsError> {
-        Err(ExtraOutputsError::Unsupported {
-            backend: BackendId::with_extra_outputs(Os::CURRENT),
-        })
+        Err(ExtraOutputsError::Unsupported)
     }
     /// The buffer size in force when `asked` was requested: a driver takes only some sizes.
     fn taken_buffer_frames(&self, asked: Option<u32>) -> Option<u32> {
@@ -608,22 +606,6 @@ impl BackendId {
         }
     }
 
-    /// The backend an Audio Output Bus needs on `os`.
-    fn with_extra_outputs(os: Os) -> Self {
-        match os {
-            Os::Windows => BackendId::Driver,
-            Os::Linux | Os::MacOs => BackendId::Jack,
-        }
-    }
-
-    /// The label inside a sentence.
-    pub fn in_a_sentence(self) -> &'static str {
-        match self {
-            BackendId::Driver => "a low-latency driver",
-            _ => self.label(),
-        }
-    }
-
     pub fn label(self) -> &'static str {
         self.label_on(Os::CURRENT)
     }
@@ -664,17 +646,23 @@ impl StoredId for BackendId {
 /// Why a stream could not carry the hardware outputs beside the main pair.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ExtraOutputsError {
-    /// Only this backend carries them.
-    Unsupported {
-        backend: BackendId,
-    },
+    /// Only `extra_outputs_need` carries them.
+    Unsupported,
     Failed(String),
+}
+
+/// What an Audio Output Bus needs on `os`, inside a sentence.
+pub fn extra_outputs_need(os: Os) -> &'static str {
+    match os {
+        Os::Windows => "a low-latency driver",
+        Os::Linux | Os::MacOs => BackendId::Jack.label(),
+    }
 }
 
 impl std::fmt::Display for ExtraOutputsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsupported { backend } => write!(f, "needs {}", backend.in_a_sentence()),
+            Self::Unsupported => write!(f, "needs {}", extra_outputs_need(Os::CURRENT)),
             Self::Failed(why) => f.write_str(why),
         }
     }
@@ -1004,9 +992,7 @@ mod tests {
         };
         assert_eq!(
             stub.set_extra_outputs(&[output]),
-            Err(ExtraOutputsError::Unsupported {
-                backend: BackendId::with_extra_outputs(Os::CURRENT)
-            })
+            Err(ExtraOutputsError::Unsupported)
         );
         assert!(cpal::CpalBackend::new().outputs().is_empty());
     }
@@ -1104,12 +1090,11 @@ mod choice_tests {
     }
 
     #[test]
-    fn an_unsupported_extra_output_names_its_backend() {
-        let err = ExtraOutputsError::Unsupported {
-            backend: BackendId::Jack,
-        };
-        assert_eq!(err.to_string(), "needs JACK");
-        assert_ne!(err, ExtraOutputsError::Failed("needs JACK".to_string()));
+    fn an_unsupported_extra_output_names_what_the_system_needs() {
+        assert_eq!(extra_outputs_need(Os::Linux), "JACK");
+        assert_eq!(extra_outputs_need(Os::Windows), "a low-latency driver");
+        let said = ExtraOutputsError::Unsupported.to_string();
+        assert_eq!(said, format!("needs {}", extra_outputs_need(Os::CURRENT)));
     }
 
     #[test]

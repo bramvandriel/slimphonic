@@ -132,15 +132,24 @@ fn a_drivers_own_reset_reopens_it_until_it_asks_too_often_or_stalls() {
             }
             assert_eq!(system.has_stream(), lost, "the last reset at {last_at}");
             if lost {
-                let said = format!("{asked} {}", fell_back(asked));
+                let said = fell_back("Alpha asked to be restarted too often.");
                 assert_eq!(app.status.text(), Some(said.as_str()));
             }
         }
+        // It comes back at a size of its own, and opening it takes a while, which is no stall.
+        crate::settings::save_driver_buffer("Alpha".to_string(), Some(256)).unwrap();
         let (mut app, driver, system) = app_on_drivers(Some("Alpha"));
-        frame_at(&mut app, 2.5);
+        driver.set_only_size(512);
+        driver.on_open(|| std::thread::sleep(std::time::Duration::from_millis(200)));
+        driver.reset_requested(asked);
+        frame_at(&mut app, 0.0);
+        assert_eq!(crate::settings::load_driver_buffer("Alpha"), Some(512));
+        frame_at(&mut app, 2.1);
+        assert!(driver.has_stream(), "a slow open");
+        frame_at(&mut app, 4.0);
         assert!(system.has_stream() && !driver.has_stream(), "a stall");
-        let said = app.status.text().unwrap().to_string();
-        assert!(said.ends_with(&fell_back("Alpha stopped responding.")));
+        let said = fell_back("Alpha stopped responding.");
+        assert_eq!(app.status.text(), Some(said.as_str()));
         let audio = app.audio.as_ref().unwrap();
         assert_eq!(audio.picked_driver().as_deref(), Some("Alpha"), "kept");
     });

@@ -2534,8 +2534,9 @@ impl eframe::App for SlimphonicApp {
             self.playhead_beats = audio.playhead_beats();
         }
         self.sync_automation_indications();
-        self.open_asked_driver();
         self.check_audio_watchdog();
+        // After it: the watchdog would date a new stream's first block at this frame's start.
+        self.open_asked_driver();
         self.perf.frame_trace.lap();
         self.check_output_links();
         self.perf.frame_trace.mark("audio link");

@@ -175,17 +175,19 @@ pub struct BufferSizes {
 }
 
 impl BufferSizes {
-    /// The allowed size nearest to `frames`, the larger of two as near; of the first 65,536, as
-    /// a driver may claim any range.
+    /// The allowed size nearest to `frames`, the larger of two as near.
     pub fn snap(&self, frames: u32) -> u32 {
-        let range = self.min.max(1)..=self.max;
-        let mut sizes = vec![self.preferred];
-        match self.step {
-            0 => sizes.extend([*range.start(), self.max]),
-            ..0 => sizes.extend((0..31).map(|n| 1 << n).filter(|n| range.contains(n))),
-            1.. => sizes.extend(range.step_by(self.step as usize).take(1 << 16)),
-        }
-        let nearest = |&n: &Long| (n.abs_diff(frames as Long), std::cmp::Reverse(n));
+        let (min, max) = (self.min.max(1), self.max.max(self.min).max(1));
+        let asked = (frames.min(Long::MAX as u32) as Long).clamp(min, max);
+        let below = |step| asked - (asked - min) % step;
+        let mut sizes: Vec<Long> = match self.step {
+            0 => vec![min, max],
+            ..0 => (0..31).map(|n| 1 << n).collect(),
+            step => vec![below(step), below(step).saturating_add(step)],
+        };
+        sizes.retain(|n| (min..=max).contains(n));
+        sizes.push(self.preferred);
+        let nearest = |&n: &Long| (n.abs_diff(asked), std::cmp::Reverse(n));
         sizes.into_iter().min_by_key(nearest).unwrap_or_default() as u32
     }
 }

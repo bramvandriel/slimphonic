@@ -411,7 +411,8 @@ fn a_trial_measures_the_rate_once_enough_callbacks_came() {
         let (n, at, rate) = measured.find(|(.., rate)| rate.is_some()).unwrap();
         let off = u64::from(rate.unwrap()).abs_diff(expected);
         assert!(off < expected / 40, "{what}: {rate:?}");
-        assert!(n >= 12 && at < 1_300_000_000, "{what}: {n} callbacks");
+        let enough = 500_000_000..1_300_000_000;
+        assert!(n >= 12 && enough.contains(&at), "{what}: {n}, {at} ns");
     }
 }
 
@@ -472,6 +473,8 @@ fn a_buffer_size_becomes_the_nearest_the_driver_allows() {
     ] {
         assert_eq!(asked.map(|n| sizes(step).snap(n)), given, "step {step}");
     }
+    let (max, any) = (Long::MAX, 5_000_000);
+    assert_eq!(BufferSizes { max, ..sizes(1) }.snap(any), any);
 }
 
 #[test]

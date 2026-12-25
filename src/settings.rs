@@ -340,6 +340,7 @@ pub(crate) fn save_backend(setting: BackendSetting) -> Result<(), String> {
 }
 
 /// The picked low-latency driver's name, installed or not.
+#[cfg(any(windows, test))]
 pub(crate) fn load_audio_driver() -> Option<String> {
     read_settings_or_default().audio_driver
 }

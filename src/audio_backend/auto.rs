@@ -93,12 +93,10 @@ impl AutoBackend {
         self
     }
 
-    /// What `Auto` walks now: a backend with drivers only once one is picked.
+    /// What `Auto` walks now: the driver backend only once a driver is picked.
     fn auto_candidates(&self) -> Vec<usize> {
-        let ready = |&i: &usize| {
-            let c = &self.candidates[i];
-            c.picked_driver().is_some() || c.drivers().is_empty()
-        };
+        let picked = self.picked_driver().is_some();
+        let ready = |&i: &usize| picked || self.candidates[i].name() != BackendId::Driver.name();
         self.auto_order.iter().copied().filter(ready).collect()
     }
 

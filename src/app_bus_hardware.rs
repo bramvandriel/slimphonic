@@ -2060,14 +2060,9 @@ impl SlimphonicApp {
         };
         self.hardware_buses.outputs = outputs;
         if let Err(e) = result {
-            self.status.error(match e {
-                ExtraOutputsError::Unsupported { backend } => {
-                    format!(
-                        "An Audio Output Bus needs {} on this system",
-                        backend.in_a_sentence()
-                    )
-                }
+            self.status.error(match &e {
                 ExtraOutputsError::Failed(why) => format!("Audio Output Bus: {why}"),
+                needs => format!("An Audio Output Bus {needs} on this system"),
             });
         }
     }

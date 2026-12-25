@@ -544,6 +544,7 @@ impl SlimphonicApp {
     pub(crate) fn check_audio_watchdog(&mut self) {
         const WATCHDOG_TIMEOUT_SECS: f64 = 2.0;
         let Some(audio) = &mut self.audio else { return };
+        self.perf.audio_last_heartbeat_seen_at += std::mem::take(&mut audio.open_secs);
         let total = audio
             .dropouts()
             .stream_errors
@@ -605,13 +606,13 @@ impl SlimphonicApp {
         let fallbacks_before = audio.fallback_count();
         let driver = audio.running_driver();
         let rebuilt = match (&driver, &backend_reason) {
-            (Some(name), Some(reason)) => {
+            (Some(name), Some(_)) => {
                 let resets = &mut self.perf.driver_resets;
                 resets.retain(|at| self.ui_time - at <= DRIVER_RESET_WINDOW_SECS);
                 resets.push(self.ui_time);
                 if resets.len() > DRIVER_RESETS_ALLOWED {
                     resets.clear();
-                    audio.give_up_driver(reason)
+                    audio.give_up_driver(&format!("{name} asked to be restarted too often."))
                 } else {
                     let followed = audio.follow_driver();
                     let now = audio.buffer_size_frames;
@@ -626,7 +627,7 @@ impl SlimphonicApp {
             }
             _ => audio.set_buffer_size(frames),
         };
-        let fell_back = (audio.fallback_count() > fallbacks_before).then(|| {
+        let mut fell_back = (audio.fallback_count() > fallbacks_before).then(|| {
             let report = audio.backend_report();
             let reason = report.attempts.last().map_or("", |(_, e)| e.as_str());
             format!("Fell back to {}: {reason}", report.backend)
@@ -640,7 +641,11 @@ impl SlimphonicApp {
                     "[{}] AUDIO WATCHDOG: stream rebuilt successfully",
                     timestamp_str()
                 );
-                self.status.warn(if device_lost {
+                // For a lost driver the fallback's line says it all.
+                let driver_lost = fell_back.take_if(|_| driver.is_some());
+                self.status.warn(if let Some(line) = driver_lost {
+                    line
+                } else if device_lost {
                     self.perf.output_device_lost = false;
                     let device = audio
                         .output_device_name()
@@ -842,17 +847,10 @@ impl SlimphonicApp {
         }
     }
 
-    /// The Status line for a picked driver that was refused, while another backend plays.
-    pub(crate) fn driver_fallback(&self) -> Option<String> {
-        let audio = self.audio.as_ref()?;
-        let why = audio.driver_refusal()?;
-        Some(format!("Fell back to {}: {why}", audio.backend_name()))
-    }
-
     /// Once per start: a picked driver that does not play, or an installed one nobody picked.
     pub(crate) fn report_driver_at_start(&mut self) {
         let Some(audio) = &self.audio else { return };
-        if let Some(fallback) = self.driver_fallback() {
+        if let Some(fallback) = audio.driver_fallback() {
             self.status.warn(fallback);
         } else if let (None, Some(name)) = (audio.picked_driver(), audio.drivers().first()) {
             self.status.info(format!(
@@ -886,11 +884,8 @@ impl SlimphonicApp {
         };
         let Some(audio) = &mut self.audio else { return };
         self.dialogs.audio_output_text = None;
-        let backend = audio.backend_name();
-        let current = audio.running_driver().unwrap_or(backend);
         if let Err(why) = audio.pick_driver(driver.clone(), frames) {
-            self.status
-                .warn(format!("{why} Still playing through {current}."));
+            self.status.warn(why);
             return;
         }
         let policy = crate::settings::BackendSetting::from_policy(audio.backend_policy());
@@ -900,10 +895,9 @@ impl SlimphonicApp {
                 Some(name) => crate::settings::save_driver_buffer(name, audio.buffer_size_frames),
                 None => Ok(()),
             });
+        let running = audio.backend_name();
         match saved {
-            Ok(()) => self
-                .status
-                .info(format!("Audio backend: {}", audio.backend_name())),
+            Ok(()) => self.status.info(format!("Audio backend: {running}")),
             Err(e) => self.status.warn(format!(
                 "Audio backend switched, but saving the choice failed: {e}"
             )),

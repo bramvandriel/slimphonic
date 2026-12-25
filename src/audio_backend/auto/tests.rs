@@ -246,8 +246,13 @@ fn a_driver_is_opened_only_when_picked_at_its_saved_size() {
         crate::settings::save_driver_buffer("Alpha".to_string(), Some(256)).unwrap();
         let pinned = BackendPolicy::Only(BackendId::Driver.name());
         for policy in [BackendPolicy::Auto, pinned] {
-            for (picked, plays) in [(None, false), (Some("Alpha"), true), (Some("Gone"), false)] {
-                let (auto, driver, system) = FakeBackend::windows(&["Alpha"], picked);
+            for (installed, picked, plays) in [
+                (&["Alpha"][..], None, false),
+                (&["Alpha"], Some("Alpha"), true),
+                (&["Alpha"], Some("Gone"), false),
+                (&[], None, false),
+            ] {
+                let (auto, driver, system) = FakeBackend::windows(installed, picked);
                 let auto = Box::new(auto.with_policy(policy));
                 let engine = crate::audio::AudioEngine::with_backend(auto).unwrap();
                 assert_eq!(system.has_stream(), !plays, "{policy:?}, {picked:?}");
@@ -271,12 +276,26 @@ fn a_refused_pick_keeps_what_played() {
             engine.set_buffer_size(Some(frames)).unwrap();
             driver.fail_next_open("too slow");
             let refused = engine.pick_driver(Some("Beta".to_string()), None);
-            assert_eq!(refused, Err("too slow".to_string()));
+            let (cpal, again) = (BackendId::Cpal.name(), driver.clone());
+            let still = old.unwrap_or(cpal);
+            let said = format!("too slow Still playing through {still}.");
+            assert_eq!(refused, Err(said));
             assert_eq!(engine.picked_driver().as_deref(), old);
             assert_eq!(engine.running_driver().as_deref(), old);
             assert_eq!(system.has_stream(), old.is_none());
             assert_eq!(engine.buffer_size_frames, Some(frames));
-            assert_eq!(engine.driver_refusal(), None);
+            assert_eq!(engine.driver_fallback(), None);
+            if old.is_some() {
+                driver.fail_next_open("not at this rate");
+                assert!(engine.set_sample_rate(44_100).is_err());
+                assert_eq!(engine.sample_rate, 48_000);
+                assert_eq!(engine.running_driver().as_deref(), old, "at its old rate");
+                system.on_open(move || again.fail_next_open("gone"));
+                driver.fail_next_open("too slow");
+                let refused = engine.pick_driver(Some("Beta".to_string()), None);
+                let said = format!("too slow Fell back to {cpal}: gone");
+                assert_eq!(refused, Err(said), "nor does the old one open again");
+            }
         }
     });
 }

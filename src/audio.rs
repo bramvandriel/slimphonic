@@ -171,6 +171,8 @@ pub struct AudioEngine {
     backend: Box<dyn AudioBackend>,
     /// The name of the one `buffer_size_frames` was asked of.
     stream_backend: &'static str,
+    /// Seconds spent opening streams since the watchdog last took them: a slow open is no stall.
+    pub open_secs: f64,
     /// The hardware outputs last asked for, asked of every stream the engine opens after
     /// (a stream of another backend starts with none).
     extra_outputs: Vec<crate::audio_backend::ExtraOutput>,
@@ -645,6 +647,7 @@ impl AudioEngine {
         let shared = Arc::new(shared);
         let mut engine = Self {
             stream_backend: backend.name(),
+            open_secs: 0.0,
             backend,
             extra_outputs: Vec::new(),
             stream: None,
@@ -724,8 +727,7 @@ impl AudioEngine {
         if let Err(e) = self.rebuild_stream(self.sample_rate, self.buffer_size_frames) {
             let _ = self.backend.set_policy(old);
             // Under Auto the old policy alone would pick the order's first candidate.
-            self.backend.reselect(running);
-            let _ = self.rebuild_stream(self.sample_rate, self.buffer_size_frames);
+            let _ = self.reopen(running, self.sample_rate, self.buffer_size_frames);
             return Err(e);
         }
         Ok(())
@@ -754,22 +756,39 @@ impl AudioEngine {
     }
 
     /// Why the picked driver was refused, while another backend plays in its place.
-    pub fn driver_refusal(&self) -> Option<String> {
+    fn driver_refusal(&self) -> Option<String> {
         self.backend.picked_driver()?;
         let attempts = self.backend.report().attempts;
-        let mut refused = attempts.into_iter().rev();
-        refused
-            .find(|(backend, _)| backend == BackendId::Driver.name())
-            .map(|(_, why)| why)
+        let of_driver = |(on, _): &(String, String)| on == BackendId::Driver.name();
+        attempts.into_iter().rfind(of_driver).map(|(_, why)| why)
+    }
+
+    /// The Status line for a picked driver that was refused, while another backend plays.
+    pub fn driver_fallback(&self) -> Option<String> {
+        let why = self.driver_refusal()?;
+        Some(format!("Fell back to {}: {why}", self.backend.name()))
+    }
+
+    /// Puts back the stream that played on the backend `on` before a refusal; else the Status
+    /// line for what happened instead.
+    fn reopen(&mut self, on: &'static str, rate: u32, frames: Option<u32>) -> Result<(), String> {
+        self.backend.reselect(on);
+        // The fallback's stream between them is no change of backend: `frames` holds.
+        self.stream_backend = on;
+        self.rebuild_stream(rate, frames)?;
+        let fell_back = self.driver_fallback();
+        let elsewhere = fell_back.filter(|_| self.backend.name() != on);
+        elsewhere.map_or(Ok(()), Err)
     }
 
     /// Plays through the driver called `name` with buffers of `frames`, or through the system's
-    /// own audio for no name. A driver that is refused leaves everything as it was, with the
-    /// reason as the error.
+    /// own audio for no name. A driver that is refused leaves everything as it was; the error
+    /// says why, and what plays.
     pub fn pick_driver(&mut self, name: Option<String>, frames: Option<u32>) -> Result<(), String> {
         self.refuse_while_rendering()?;
         let old_pick = self.backend.picked_driver();
         let (old_policy, running) = (self.backend.policy(), self.backend.name());
+        let current = self.running_driver().unwrap_or_else(|| running.to_string());
         let (old_rate, old_frames) = (self.sample_rate, self.buffer_size_frames);
         self.backend.pick_driver(name);
         // The system's own audio pinned would leave the driver unheard.
@@ -784,11 +803,9 @@ impl AudioEngine {
         };
         self.backend.pick_driver(old_pick);
         let _ = self.backend.set_policy(old_policy);
-        self.backend.reselect(running);
-        // The fallback's stream between them is no change of backend: `old_frames` holds.
-        self.stream_backend = running;
-        let _ = self.rebuild_stream(old_rate, old_frames);
-        Err(why)
+        let still = format!("Still playing through {current}.");
+        let lost = self.reopen(running, old_rate, old_frames).err();
+        Err(format!("{why} {}", lost.unwrap_or(still)))
     }
 
     /// Reopens a driver that asked for it, at the rate and size it was changed to.
@@ -1135,9 +1152,17 @@ impl AudioEngine {
         self.refuse_while_rendering()?;
         let frames = self.buffer_size_frames;
         let old_rate = self.sample_rate;
+        let driver = self.running_driver();
         self.stream = None;
         self.reactivate_plugins(rate);
-        if let Err(e) = self.rebuild_stream(rate, frames) {
+        let opened = self.rebuild_stream(rate, frames);
+        // A driver refused at the new rate goes on at the old one, though the fallback opened.
+        if let Some(why) = driver.and_then(|_| self.driver_refusal()) {
+            self.reopen(BackendId::Driver.name(), old_rate, frames)
+                .map_err(|e| format!("{why} {e}"))?;
+            return Err(why);
+        }
+        if let Err(e) = opened {
             self.reactivate_plugins(old_rate);
             let _ = self.rebuild_stream(old_rate, frames);
             return Err(e);
@@ -1168,6 +1193,7 @@ impl AudioEngine {
     /// single-writer rule on `playhead_samples`, the frame clock and the
     /// dropout counts.
     fn rebuild_stream(&mut self, rate: u32, frames: Option<u32>) -> Result<(), String> {
+        let began = std::time::Instant::now();
         self.stream = None;
         let callbacks = self.stream_callbacks();
         let mut request = StreamRequest {
@@ -1208,6 +1234,7 @@ impl AudioEngine {
             log.set_stream(frames, format.sample_rate, self.stream_backend);
         }
         self.stream = Some(stream);
+        self.open_secs += began.elapsed().as_secs_f64();
         Ok(())
     }
 

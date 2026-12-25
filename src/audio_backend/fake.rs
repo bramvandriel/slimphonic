@@ -87,6 +87,8 @@ struct FakeDevice {
     relinks: Vec<std::time::Duration>,
     /// Runs at the start of every `open` (the device lock held: it must not call the driver).
     on_open: Option<Box<dyn FnMut() + Send>>,
+    /// The size streams take for any that is asked.
+    only_size: Option<u32>,
 }
 
 struct OpenStream {
@@ -129,6 +131,7 @@ impl FakeBackend {
             relink_result: Relink::Unsupported,
             relinks: Vec::new(),
             on_open: None,
+            only_size: None,
         }));
         (
             Self {
@@ -319,6 +322,11 @@ impl AudioStream for FakeStream {
 
     fn backend_threads(&self) -> usize {
         self.device.lock_ignore_poison().backend_threads
+    }
+
+    fn taken_buffer_frames(&self, asked: Option<u32>) -> Option<u32> {
+        let only = self.device.lock_ignore_poison().only_size;
+        asked.map(|frames| only.unwrap_or(frames))
     }
 
     fn callback_priority(&self) -> Option<Arc<CallbackPriority>> {
@@ -514,6 +522,10 @@ impl FakeDriver {
     /// Calls `hook` at the start of every stream `open`, to see what the app has done by then.
     pub fn on_open(&self, hook: impl FnMut() + Send + 'static) {
         self.device.lock_ignore_poison().on_open = Some(Box::new(hook));
+    }
+
+    pub fn set_only_size(&self, frames: u32) {
+        self.device.lock_ignore_poison().only_size = Some(frames);
     }
 
     /// Whether a stream is open on the device.
