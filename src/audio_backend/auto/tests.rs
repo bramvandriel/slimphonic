@@ -241,6 +241,47 @@ fn a_failed_switch_returns_to_the_backend_that_was_running() {
 }
 
 #[test]
+fn a_driver_is_opened_only_when_picked_at_its_saved_size() {
+    crate::settings::with_temp_config_home(|| {
+        crate::settings::save_driver_buffer("Alpha".to_string(), Some(256)).unwrap();
+        let pinned = BackendPolicy::Only(BackendId::Driver.name());
+        for policy in [BackendPolicy::Auto, pinned] {
+            for (picked, plays) in [(None, false), (Some("Alpha"), true), (Some("Gone"), false)] {
+                let (auto, driver, system) = FakeBackend::windows(&["Alpha"], picked);
+                let auto = Box::new(auto.with_policy(policy));
+                let engine = crate::audio::AudioEngine::with_backend(auto).unwrap();
+                assert_eq!(system.has_stream(), !plays, "{policy:?}, {picked:?}");
+                let opened: Vec<_> = (driver.requests().iter())
+                    .map(|r| (r.sample_rate, r.buffer_frames))
+                    .collect();
+                let own = if plays { vec![(0, Some(256))] } else { vec![] };
+                assert_eq!(opened, own, "{policy:?}, {picked:?}");
+                assert_eq!(engine.picked_driver().as_deref(), picked, "kept");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_refused_pick_keeps_what_played() {
+    crate::settings::with_temp_config_home(|| {
+        for (old, frames) in [(None, 512), (Some("Alpha"), 1_024)] {
+            let (auto, driver, system) = FakeBackend::windows(&["Alpha", "Beta"], old);
+            let mut engine = crate::audio::AudioEngine::with_backend(Box::new(auto)).unwrap();
+            engine.set_buffer_size(Some(frames)).unwrap();
+            driver.fail_next_open("too slow");
+            let refused = engine.pick_driver(Some("Beta".to_string()), None);
+            assert_eq!(refused, Err("too slow".to_string()));
+            assert_eq!(engine.picked_driver().as_deref(), old);
+            assert_eq!(engine.running_driver().as_deref(), old);
+            assert_eq!(system.has_stream(), old.is_none());
+            assert_eq!(engine.buffer_size_frames, Some(frames));
+            assert_eq!(engine.driver_refusal(), None);
+        }
+    });
+}
+
+#[test]
 fn a_successful_open_clears_that_candidates_stale_attempts() {
     let (mut auto, d1, _d2) = two();
     d1.fail_next_open("busy");

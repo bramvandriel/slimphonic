@@ -90,6 +90,7 @@
     "backend_fallbacks": "Fallbacks this session: {count}",
     "backend_env": "Set by SLIMPHONIC_BACKEND",
     "backend_retry": "Try the preferred audio backend again",
+    "no_driver": "No low-latency driver found. ASIO4ALL and FlexASIO are free; they are wrappers and may not lower the latency.",
     "reconnect": "Sound gone after a suspend or device change? This reconnects the output.",
     "realtime": "Did the audio threads get real-time priority? If not: join the audio group with rtprio, or start rtkit-daemon.",
     "realtime_reason": "Audio thread: {reason}",

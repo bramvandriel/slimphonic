@@ -46,6 +46,9 @@ impl CpalBackend {
 impl CpalBackend {
     pub const NAME: &'static str = if cfg!(target_os = "linux") {
         "cpal/libpulse"
+    } else if cfg!(windows) {
+        // The "Fell back to" line shows it.
+        "WASAPI"
     } else {
         "cpal"
     };

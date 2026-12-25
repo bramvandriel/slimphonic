@@ -15,6 +15,7 @@ use crate::polled_cache::PolledCache;
 use serde::{Deserialize, Serialize};
 
 use crate::audio_backend::BackendId;
+use crate::platform::os::Os;
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct SettingsFile {
@@ -168,6 +169,12 @@ struct SettingsFile {
     /// The Audio popup's Backend choice (`BackendSetting::id`); missing means Auto.
     #[serde(default)]
     backend: Option<String>,
+    /// The low-latency driver the user picked, by its installed name; missing means none.
+    #[serde(default)]
+    audio_driver: Option<String>,
+    /// Each driver's buffer size in frames; a driver without one runs at its preferred size.
+    #[serde(default)]
+    audio_driver_buffers: std::collections::BTreeMap<String, u32>,
     /// The Samples tab's Preview gain in dB; missing means the default.
     #[serde(default)]
     preview_gain_db: Option<f32>,
@@ -265,6 +272,7 @@ impl StoredId for BackendSetting {
         BackendSetting::Auto,
         BackendSetting::Only(BackendId::Jack),
         BackendSetting::Only(BackendId::Cpal),
+        BackendSetting::Only(BackendId::Driver),
     ];
 
     fn id(self) -> &'static str {
@@ -276,6 +284,12 @@ impl StoredId for BackendSetting {
 }
 
 impl BackendSetting {
+    /// What the Backend row offers on `os`.
+    pub(crate) fn offered(os: Os) -> Vec<Self> {
+        let pinned = BackendId::auto_order(os).iter().map(|&b| Self::Only(b));
+        std::iter::once(Self::Auto).chain(pinned).collect()
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             BackendSetting::Auto => "Auto",
@@ -322,6 +336,29 @@ pub(crate) fn load_backend() -> BackendSetting {
 pub(crate) fn save_backend(setting: BackendSetting) -> Result<(), String> {
     save(WriteKind::User, |file| {
         file.backend = Some(setting.id().to_string());
+    })
+}
+
+/// The picked low-latency driver's name, installed or not.
+pub(crate) fn load_audio_driver() -> Option<String> {
+    read_settings_or_default().audio_driver
+}
+
+pub(crate) fn save_audio_driver(name: Option<String>) -> Result<(), String> {
+    save(WriteKind::User, |file| file.audio_driver = name)
+}
+
+/// The buffer size remembered for the driver called `name`.
+pub(crate) fn load_driver_buffer(name: &str) -> Option<u32> {
+    let buffers = read_settings_or_default().audio_driver_buffers;
+    buffers.get(name).copied()
+}
+
+/// Remembers `frames` for the driver called `name`; `None` is its own preferred size.
+pub(crate) fn save_driver_buffer(name: String, frames: Option<u32>) -> Result<(), String> {
+    save(WriteKind::User, |file| match frames {
+        Some(frames) => drop(file.audio_driver_buffers.insert(name, frames)),
+        None => drop(file.audio_driver_buffers.remove(&name)),
     })
 }
 
@@ -2149,6 +2186,7 @@ mod tests {
             for setting in [
                 BackendSetting::Only(BackendId::Jack),
                 BackendSetting::Only(BackendId::Cpal),
+                BackendSetting::Only(BackendId::Driver),
                 BackendSetting::Auto,
             ] {
                 save_backend(setting).unwrap();

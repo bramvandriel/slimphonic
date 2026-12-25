@@ -1792,8 +1792,6 @@ struct SlimphonicApp {
 
     /// `None` when no output device could be opened; the GUI still runs.
     audio: Option<audio::AudioEngine>,
-    /// Mirror of `audio.buffer_size_frames` for the top bar.
-    buffer_size_frames: Option<u32>,
     /// The Audio popup's Threads choice (`settings::save_threads` on change).
     threads: settings::Threads,
     /// The running "Increase DAW priority" pkexec call.
@@ -2009,7 +2007,6 @@ impl SlimphonicApp {
             sections: Default::default(),
             window_placements: Default::default(),
             count_in: app_follow::CountIn::default(),
-            buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             threads: settings::load_threads(),
             rt_raise: None,
             audio,
@@ -2050,6 +2047,7 @@ impl SlimphonicApp {
             Some(path) => app.open_from_command_line(path),
             None => recovering = app.recover_crashed_session(),
         }
+        app.report_driver_at_start();
         app.show_crash_notice(crashed);
         // After a recovered project's load, so a session that is already running keeps its tempo.
         if !cfg!(test) {
@@ -2536,6 +2534,7 @@ impl eframe::App for SlimphonicApp {
             self.playhead_beats = audio.playhead_beats();
         }
         self.sync_automation_indications();
+        self.open_asked_driver();
         self.check_audio_watchdog();
         self.perf.frame_trace.lap();
         self.check_output_links();

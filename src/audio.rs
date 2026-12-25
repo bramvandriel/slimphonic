@@ -1,7 +1,8 @@
 use crate::atomic_value::AtomicF32;
+use crate::audio_backend::auto::BackendPolicy;
 use crate::audio_backend::{
-    AudioBackend, AudioStream, DuplexBlock, ExtraOutputs, FrameClock, FrameTiming, Process,
-    StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
+    AudioBackend, AudioStream, BackendId, DuplexBlock, ExtraOutputs, FrameClock, FrameTiming,
+    Process, StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
 };
 use crate::lock::{AudioMutex, LockIgnorePoison, RwLockIgnorePoison};
 use crate::published::Published;
@@ -168,6 +169,8 @@ pub(crate) struct HeardBeats {
 pub struct AudioEngine {
     /// The platform audio API (`audio_backend`) every stream opens on.
     backend: Box<dyn AudioBackend>,
+    /// The name of the one `buffer_size_frames` was asked of.
+    stream_backend: &'static str,
     /// The hardware outputs last asked for, asked of every stream the engine opens after
     /// (a stream of another backend starts with none).
     extra_outputs: Vec<crate::audio_backend::ExtraOutput>,
@@ -641,6 +644,7 @@ impl AudioEngine {
         shared.cost_log = cost_log;
         let shared = Arc::new(shared);
         let mut engine = Self {
+            stream_backend: backend.name(),
             backend,
             extra_outputs: Vec::new(),
             stream: None,
@@ -716,6 +720,7 @@ impl AudioEngine {
         let old = self.backend.policy();
         let running = self.backend.name();
         self.backend.set_policy(policy)?;
+        self.backend.follow_driver();
         if let Err(e) = self.rebuild_stream(self.sample_rate, self.buffer_size_frames) {
             let _ = self.backend.set_policy(old);
             // Under Auto the old policy alone would pick the order's first candidate.
@@ -730,6 +735,73 @@ impl AudioEngine {
     pub fn retry_backend(&mut self) -> Result<(), String> {
         self.refuse_while_rendering()?;
         self.backend.retry_preferred();
+        self.rebuild_stream(self.sample_rate, self.buffer_size_frames)
+    }
+
+    /// The installed low-latency drivers, by name.
+    pub fn drivers(&self) -> Vec<String> {
+        self.backend.drivers()
+    }
+
+    pub fn picked_driver(&self) -> Option<String> {
+        self.backend.picked_driver()
+    }
+
+    /// The driver the sound goes through now.
+    pub fn running_driver(&self) -> Option<String> {
+        let running = self.backend.name() == BackendId::Driver.name();
+        running.then(|| self.backend.picked_driver()).flatten()
+    }
+
+    /// Why the picked driver was refused, while another backend plays in its place.
+    pub fn driver_refusal(&self) -> Option<String> {
+        self.backend.picked_driver()?;
+        let attempts = self.backend.report().attempts;
+        let mut refused = attempts.into_iter().rev();
+        refused
+            .find(|(backend, _)| backend == BackendId::Driver.name())
+            .map(|(_, why)| why)
+    }
+
+    /// Plays through the driver called `name` with buffers of `frames`, or through the system's
+    /// own audio for no name. A driver that is refused leaves everything as it was, with the
+    /// reason as the error.
+    pub fn pick_driver(&mut self, name: Option<String>, frames: Option<u32>) -> Result<(), String> {
+        self.refuse_while_rendering()?;
+        let old_pick = self.backend.picked_driver();
+        let (old_policy, running) = (self.backend.policy(), self.backend.name());
+        let (old_rate, old_frames) = (self.sample_rate, self.buffer_size_frames);
+        self.backend.pick_driver(name);
+        // The system's own audio pinned would leave the driver unheard.
+        let mut policy = BackendPolicy::Only(BackendId::Driver.name());
+        if old_policy != policy {
+            policy = BackendPolicy::Auto;
+        }
+        self.backend.set_policy(policy)?;
+        let opened = self.rebuild_stream(old_rate, frames);
+        let Some(why) = self.driver_refusal().or(opened.err()) else {
+            return Ok(());
+        };
+        self.backend.pick_driver(old_pick);
+        let _ = self.backend.set_policy(old_policy);
+        self.backend.reselect(running);
+        // The fallback's stream between them is no change of backend: `old_frames` holds.
+        self.stream_backend = running;
+        let _ = self.rebuild_stream(old_rate, old_frames);
+        Err(why)
+    }
+
+    /// Reopens a driver that asked for it, at the rate and size it was changed to.
+    pub fn follow_driver(&mut self) -> Result<(), String> {
+        self.refuse_while_rendering()?;
+        self.backend.follow_driver();
+        self.rebuild_stream(self.sample_rate, self.buffer_size_frames)
+    }
+
+    /// Leaves the running driver for the next backend.
+    pub fn give_up_driver(&mut self, why: &str) -> Result<(), String> {
+        self.refuse_while_rendering()?;
+        self.backend.give_up_driver(why);
         self.rebuild_stream(self.sample_rate, self.buffer_size_frames)
     }
 
@@ -1049,7 +1121,6 @@ impl AudioEngine {
             }
             return Err(e);
         }
-        self.buffer_size_frames = frames;
         Ok(())
     }
 
@@ -1099,9 +1170,9 @@ impl AudioEngine {
     fn rebuild_stream(&mut self, rate: u32, frames: Option<u32>) -> Result<(), String> {
         self.stream = None;
         let callbacks = self.stream_callbacks();
-        let request = StreamRequest {
+        let mut request = StreamRequest {
             sample_rate: rate,
-            buffer_frames: frames,
+            buffer_frames: self.frames_on_backend(frames),
         };
         let backend_before = self.backend.name();
         let mut stream = match self.backend.open(request, callbacks) {
@@ -1109,6 +1180,7 @@ impl AudioEngine {
             // The backend gave up on its selection and moved to the next
             // candidate: one more try there (the callbacks were spent).
             Err(_) if self.backend.name() != backend_before => {
+                request.buffer_frames = self.frames_on_backend(frames);
                 self.backend.open(request, self.stream_callbacks())?
             }
             Err(e) => return Err(e),
@@ -1129,11 +1201,25 @@ impl AudioEngine {
         self.sample_rates = format.rates.clone();
         self.rate_fixed = format.rate_fixed_by_server;
         self.sample_rate = format.sample_rate;
+        self.stream_backend = self.backend.name();
+        self.buffer_size_frames = stream.taken_buffer_frames(request.buffer_frames);
         if let Some(log) = &self.shared.cost_log {
-            log.set_stream(frames, format.sample_rate, self.backend.name());
+            let frames = self.buffer_size_frames;
+            log.set_stream(frames, format.sample_rate, self.stream_backend);
         }
         self.stream = Some(stream);
         Ok(())
+    }
+
+    /// The size to ask the selected backend for: `frames`, but a driver's size is its own, so a
+    /// change to or from a driver starts at what the new backend starts with.
+    fn frames_on_backend(&self, frames: Option<u32>) -> Option<u32> {
+        let (now, before) = (self.backend.name(), self.stream_backend);
+        if now != before && [now, before].contains(&BackendId::Driver.name()) {
+            self.backend.startup_buffer()
+        } else {
+            frames
+        }
     }
 
     /// What every stream (the device's, a render's) calls: a fresh

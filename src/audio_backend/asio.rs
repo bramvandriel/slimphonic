@@ -6,6 +6,7 @@
 //! "ASIO" stays in the code: what the user reads is "Low-latency driver".
 
 use std::ptr::null_mut;
+use std::sync::Arc;
 
 use windows_sys::core::w;
 use windows_sys::Win32::System::Registry::{
@@ -13,7 +14,8 @@ use windows_sys::Win32::System::Registry::{
     RRF_RT_REG_SZ,
 };
 
-use super::{StreamCallbacks, StreamRequest};
+use super::{AudioBackend, AudioStream, BackendId, DeviceInfo, StreamCallbacks, StreamRequest};
+use crate::audio_input::AudioInputBackend;
 
 mod api;
 mod callbacks;
@@ -22,6 +24,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
+use api::{DriverError, Instance};
 use driver_thread::{Barred, Limits};
 use stream::DriverStream;
 
@@ -77,29 +80,133 @@ pub fn installed_drivers() -> Vec<InstalledDriver> {
     drivers
 }
 
-/// Opens drivers, and remembers for this run which ones stopped answering.
-#[derive(Default)]
+/// Makes the driver registered as a class id, on its thread.
+type Create = Arc<dyn Fn(&str) -> Result<Instance, DriverError> + Send + Sync>;
+
+/// The installed drivers as one backend, which opens the picked one.
 pub struct DriverBackend {
+    installed: Vec<InstalledDriver>,
+    picked: Option<String>,
+    /// The next open takes the driver's own rate, not the engine's last.
+    own_rate: bool,
+    /// The size the picked driver preferred when it was last opened.
+    preferred: Option<u32>,
+    /// The driver, rate and buffer size of every trial passed in this run.
+    passed: Vec<(String, u32, Option<u32>)>,
+    create: Create,
+    limits: Limits,
     barred: Barred,
 }
 
 impl DriverBackend {
-    /// Opens `driver`, not started. Rate 0 and size `None` ask for the driver's own, and so
-    /// does any value it does not take; the stream's format says what was granted.
-    pub fn open(
-        &self,
-        driver: &InstalledDriver,
-        request: StreamRequest,
-        callbacks: StreamCallbacks,
-    ) -> Result<DriverStream, String> {
-        let class_id = driver.class_id.clone();
-        DriverStream::open(
-            &driver.name,
-            move || driver_thread::create(&class_id),
+    pub fn installed(picked: Option<String>) -> Self {
+        Self::new(
+            installed_drivers(),
+            Arc::new(driver_thread::create),
             Limits::default(),
+            picked,
+        )
+    }
+
+    fn new(
+        installed: Vec<InstalledDriver>,
+        create: Create,
+        limits: Limits,
+        picked: Option<String>,
+    ) -> Self {
+        Self {
+            installed,
+            picked,
+            own_rate: true,
+            preferred: None,
+            passed: Vec::new(),
+            create,
+            limits,
+            barred: Barred::default(),
+        }
+    }
+
+    fn picked_entry(&self) -> Result<&InstalledDriver, String> {
+        let name = self.picked.as_deref().unwrap_or_default();
+        let found = self.installed.iter().find(|d| d.name == name);
+        found.ok_or_else(|| DriverError::Own("not installed").text(name))
+    }
+}
+
+impl AudioBackend for DriverBackend {
+    fn name(&self) -> &'static str {
+        BackendId::Driver.name()
+    }
+
+    /// Loads nothing: the rates are a guess until the driver is open, when the stream's format
+    /// has them.
+    fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
+        Ok(vec![DeviceInfo {
+            name: self.picked_entry()?.name.clone(),
+            rates: vec![48_000],
+            preferred_rate: 48_000,
+        }])
+    }
+
+    fn open(
+        &mut self,
+        mut request: StreamRequest,
+        callbacks: StreamCallbacks,
+    ) -> Result<Box<dyn AudioStream>, String> {
+        let InstalledDriver { name, class_id } = self.picked_entry()?.clone();
+        let preferred_before = self.preferred.filter(|_| self.own_rate);
+        if self.own_rate {
+            request.sample_rate = 0;
+        }
+        let create = self.create.clone();
+        let mut stream = DriverStream::open(
+            &name,
+            move || create(&class_id),
+            self.limits,
             self.barred.clone(),
             request,
+            preferred_before,
             callbacks,
-        )
+        )?;
+        self.preferred = Some(stream.preferred);
+        let size = stream.taken_buffer_frames(Some(0));
+        let run = (name, stream.format().sample_rate, size);
+        if !self.passed.contains(&run) {
+            stream.trial(&run.0)?;
+            self.passed.push(run);
+        }
+        self.own_rate = false;
+        Ok(Box::new(stream))
+    }
+
+    fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>> {
+        None
+    }
+
+    fn startup_buffer(&self) -> Option<u32> {
+        crate::settings::load_driver_buffer(self.picked.as_deref()?)
+    }
+
+    fn drivers(&self) -> Vec<String> {
+        self.installed.iter().map(|d| d.name.clone()).collect()
+    }
+
+    fn picked_driver(&self) -> Option<String> {
+        self.picked.clone()
+    }
+
+    fn pick_driver(&mut self, name: Option<String>) {
+        self.picked = name;
+        self.preferred = None;
+        self.own_rate = true;
+    }
+
+    fn follow_driver(&mut self) {
+        self.own_rate = true;
+    }
+
+    fn give_up_driver(&mut self, _why: &str) {
+        self.passed.clear();
+        self.own_rate = true;
     }
 }

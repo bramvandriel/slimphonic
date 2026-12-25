@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::{AudioBackend, AudioStream, DeviceInfo, StreamCallbacks, StreamRequest};
+use super::{AudioBackend, AudioStream, BackendId, DeviceInfo, StreamCallbacks, StreamRequest};
 use crate::audio_input::AudioInputBackend;
 use crate::lock::LockIgnorePoison;
 
@@ -93,10 +93,21 @@ impl AutoBackend {
         self
     }
 
-    /// The candidates the policy may use, most preferred first.
+    /// What `Auto` walks now: a backend with drivers only once one is picked.
+    fn auto_candidates(&self) -> Vec<usize> {
+        let ready = |&i: &usize| {
+            let c = &self.candidates[i];
+            c.picked_driver().is_some() || c.drivers().is_empty()
+        };
+        self.auto_order.iter().copied().filter(ready).collect()
+    }
+
+    /// The candidates the policy may use, most preferred first. The driver backend pinned is
+    /// `Auto`: a lost driver never means silence.
     fn order(&self) -> Vec<usize> {
         match self.policy {
-            BackendPolicy::Auto => self.auto_order.clone(),
+            BackendPolicy::Auto => self.auto_candidates(),
+            BackendPolicy::Only(name) if name == BackendId::Driver.name() => self.auto_candidates(),
             BackendPolicy::Only(name) => self
                 .candidates
                 .iter()
@@ -124,6 +135,18 @@ impl AutoBackend {
 
     fn count_fallbacks(&self, advanced: usize) {
         self.fallbacks.fetch_add(advanced as u32, Ordering::Relaxed);
+    }
+
+    /// The candidate at `index` failed with `why`: the selection moves to the next one of the
+    /// order, for good. A pinned candidate has no next.
+    fn move_on(&self, index: usize, why: &str) {
+        let failed = (self.candidates[index].name().to_string(), why.to_string());
+        self.report.lock_ignore_poison().attempts.push(failed);
+        let order = self.order();
+        let position = order.iter().position(|&i| i == index).unwrap_or(0);
+        let next = (position + 1).min(order.len() - 1);
+        self.count_fallbacks(next - position);
+        self.select(order[next]);
     }
 }
 
@@ -175,35 +198,23 @@ impl AudioBackend for AutoBackend {
             // Choose by listing; a failure here surfaces from `open` below.
             let _ = self.devices();
         }
-        let order = self.order();
-        if order.is_empty() {
+        if self.order().is_empty() {
             return Err("the chosen backend is not available".to_string());
         }
         let index = self.current_index();
         let candidate = &mut self.candidates[index];
         let name = candidate.name();
-        candidate
-            .open(request, callbacks)
-            .inspect(|_| {
-                // The candidate works now: its earlier failures are history.
-                self.report
-                    .lock_ignore_poison()
-                    .attempts
-                    .retain(|(failed, _)| failed != name);
-            })
-            .inspect_err(|e| {
-                self.report
-                    .lock_ignore_poison()
-                    .attempts
-                    .push((name.to_string(), e.clone()));
-                if self.policy == BackendPolicy::Auto {
-                    let position = order.iter().position(|&i| i == index).unwrap_or(0);
-                    let next = (position + 1).min(order.len() - 1);
-                    self.fallbacks
-                        .fetch_add((next > position) as u32, Ordering::Relaxed);
-                    self.selected.store(order[next], Ordering::Relaxed);
-                }
-            })
+        let opened = candidate.open(request, callbacks);
+        match &opened {
+            // The candidate works now: its earlier failures are history.
+            Ok(_) => self
+                .report
+                .lock_ignore_poison()
+                .attempts
+                .retain(|(failed, _)| failed != name),
+            Err(e) => self.move_on(index, e),
+        }
+        opened
     }
 
     fn startup_buffer(&self) -> Option<u32> {
@@ -228,7 +239,7 @@ impl AudioBackend for AutoBackend {
         attempts.append(&mut report.attempts);
         report.attempts = attempts;
         report.preferred = self
-            .auto_order
+            .auto_candidates()
             .first()
             .map(|&i| self.candidates[i].name().to_string())
             .unwrap_or_default();
@@ -276,6 +287,30 @@ impl AudioBackend for AutoBackend {
 
     fn fallback_count(&self) -> u32 {
         self.fallbacks.load(Ordering::Relaxed)
+    }
+
+    fn drivers(&self) -> Vec<String> {
+        self.candidates.iter().flat_map(|c| c.drivers()).collect()
+    }
+
+    fn picked_driver(&self) -> Option<String> {
+        self.candidates.iter().find_map(|c| c.picked_driver())
+    }
+
+    fn pick_driver(&mut self, name: Option<String>) {
+        for candidate in &mut self.candidates {
+            candidate.pick_driver(name.clone());
+        }
+    }
+
+    fn follow_driver(&mut self) {
+        self.candidates.iter_mut().for_each(|c| c.follow_driver());
+    }
+
+    fn give_up_driver(&mut self, why: &str) {
+        let index = self.current_index();
+        self.candidates[index].give_up_driver(why);
+        self.move_on(index, why);
     }
 }
 

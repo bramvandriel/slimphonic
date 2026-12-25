@@ -29,7 +29,6 @@ use crate::platform::os::Os;
 use crate::settings::{BackendSetting, StoredId};
 
 #[cfg(windows)]
-#[allow(dead_code)] // wired by the next commit
 mod asio;
 pub mod auto;
 pub mod cpal;
@@ -489,8 +488,12 @@ pub trait AudioStream {
     /// carries them; they outlive a rebuild. `Err` when some could not be made.
     fn set_extra_outputs(&mut self, _outputs: &[ExtraOutput]) -> Result<(), ExtraOutputsError> {
         Err(ExtraOutputsError::Unsupported {
-            backend: BackendId::Jack,
+            backend: BackendId::with_extra_outputs(Os::CURRENT),
         })
+    }
+    /// The buffer size in force when `asked` was requested: a driver takes only some sizes.
+    fn taken_buffer_frames(&self, asked: Option<u32>) -> Option<u32> {
+        asked
     }
     /// Whether the main outputs still reach anything. The GUI asks about once a second, never
     /// the callback; a backend whose output is a device rather than links has nothing to check.
@@ -564,6 +567,22 @@ pub trait AudioBackend {
     fn fallback_count(&self) -> u32 {
         0
     }
+    /// The installed low-latency drivers, by name.
+    fn drivers(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The driver the user picked, installed or not.
+    fn picked_driver(&self) -> Option<String> {
+        None
+    }
+    /// The next `open` is of this driver, at its own rate.
+    fn pick_driver(&mut self, _name: Option<String>) {}
+    /// The next `open` takes the driver's own rate, and its preferred size when that is not
+    /// the one of the last `open`: the user changed it in the driver's panel.
+    fn follow_driver(&mut self) {}
+    /// The driver running now is lost: the next `open` is of the backend after it, and the
+    /// driver is measured again before it plays another time.
+    fn give_up_driver(&mut self, _why: &str) {}
 }
 
 /// The audio APIs this app can run on: the one spelling of a backend's identity.
@@ -571,14 +590,39 @@ pub trait AudioBackend {
 pub enum BackendId {
     Cpal,
     Jack,
+    /// A low-latency driver on Windows (`asio.rs`).
+    Driver,
 }
 
 impl BackendId {
-    /// What `Auto` tries, most preferred first: JACK before cpal since its A/B passed (Bram,
-    /// 2026-11-07: switching smooth, no more dropouts than cpal, strong CPU performance), so
-    /// a machine with a JACK server runs on it and one without falls back to cpal with the
-    /// Status bar saying so.
-    pub const AUTO_ORDER: [BackendId; 2] = [BackendId::Jack, BackendId::Cpal];
+    /// What `Auto` tries on `os`, most preferred first, which is also all it has. JACK before
+    /// cpal since its A/B passed (Bram, 2026-11-07: switching smooth, no more dropouts than
+    /// cpal, strong CPU performance), so a machine with a JACK server runs on it and one
+    /// without falls back to cpal with the Status bar saying so. A driver is tried only when
+    /// the user picked one.
+    pub fn auto_order(os: Os) -> &'static [BackendId] {
+        match os {
+            Os::Linux => &[BackendId::Jack, BackendId::Cpal],
+            Os::Windows => &[BackendId::Driver, BackendId::Cpal],
+            Os::MacOs => &[BackendId::Cpal],
+        }
+    }
+
+    /// The backend an Audio Output Bus needs on `os`.
+    fn with_extra_outputs(os: Os) -> Self {
+        match os {
+            Os::Windows => BackendId::Driver,
+            Os::Linux | Os::MacOs => BackendId::Jack,
+        }
+    }
+
+    /// The label inside a sentence.
+    pub fn in_a_sentence(self) -> &'static str {
+        match self {
+            BackendId::Driver => "a low-latency driver",
+            _ => self.label(),
+        }
+    }
 
     pub fn label(self) -> &'static str {
         self.label_on(Os::CURRENT)
@@ -588,6 +632,7 @@ impl BackendId {
     /// a desktop, PipeWire's ALSA layer), WASAPI on Windows.
     fn label_on(self, os: Os) -> &'static str {
         match (self, os) {
+            (BackendId::Driver, _) => "Low-latency driver",
             (BackendId::Jack, _) => "JACK",
             (BackendId::Cpal, Os::Windows) => "WASAPI",
             (BackendId::Cpal, Os::Linux | Os::MacOs) => "ALSA",
@@ -599,17 +644,19 @@ impl BackendId {
         match self {
             BackendId::Cpal => cpal::CpalBackend::NAME,
             BackendId::Jack => self.id(),
+            BackendId::Driver => self.label(),
         }
     }
 }
 
 impl StoredId for BackendId {
-    const ALL: &'static [Self] = &[BackendId::Cpal, BackendId::Jack];
+    const ALL: &'static [Self] = &[BackendId::Cpal, BackendId::Jack, BackendId::Driver];
 
     fn id(self) -> &'static str {
         match self {
             BackendId::Cpal => "cpal",
             BackendId::Jack => "jack",
+            BackendId::Driver => "driver",
         }
     }
 }
@@ -627,7 +674,7 @@ pub enum ExtraOutputsError {
 impl std::fmt::Display for ExtraOutputsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsupported { backend } => write!(f, "needs {}", backend.label()),
+            Self::Unsupported { backend } => write!(f, "needs {}", backend.in_a_sentence()),
             Self::Failed(why) => f.write_str(why),
         }
     }
@@ -657,37 +704,43 @@ pub enum Relink {
 
 /// Parses `SLIMPHONIC_BACKEND` (`None`: unset). A forced `jack` that cannot start is an
 /// error, never a fallback: someone who forced it wants to know it is not there.
-fn backend_choice(env: Option<&str>) -> Result<BackendSetting, String> {
+fn backend_choice(env: Option<&str>, os: Os) -> Result<BackendSetting, String> {
     let Some(value) = env else {
         return Ok(BackendSetting::Auto);
     };
-    BackendSetting::from_id(value).ok_or_else(|| {
-        let ids: Vec<_> = BackendSetting::ALL.iter().map(|s| s.id()).collect();
-        format!(
-            "SLIMPHONIC_BACKEND={value}: expected one of {}",
-            ids.join(", ")
-        )
-    })
+    let offered = BackendSetting::offered(os);
+    BackendSetting::from_id(value)
+        .filter(|choice| offered.contains(choice))
+        .ok_or_else(|| {
+            let ids: Vec<_> = offered.iter().map(|s| s.id()).collect();
+            format!(
+                "SLIMPHONIC_BACKEND={value}: expected one of {}",
+                ids.join(", ")
+            )
+        })
 }
 
 /// The policy the process starts with: `SLIMPHONIC_BACKEND` wins, else the saved setting.
-/// `forced` says the variable decided.
+/// `forced` says the variable decided. A saved backend `os` lacks runs as Auto.
 fn initial_policy(
     env: Option<&str>,
     saved: crate::settings::BackendSetting,
+    os: Os,
 ) -> Result<(auto::BackendPolicy, bool), String> {
     let setting = if env.is_some() {
-        backend_choice(env)?
-    } else {
+        backend_choice(env, os)?
+    } else if BackendSetting::offered(os).contains(&saved) {
         saved
+    } else {
+        BackendSetting::Auto
     };
     Ok((setting.policy(), env.is_some()))
 }
 
-/// `Auto`'s order as indices into `candidates`: [`BackendId::AUTO_ORDER`] over those that
+/// `Auto`'s order as indices into `candidates`: [`BackendId::auto_order`] over those that
 /// loaded.
-fn auto_order(candidates: &[Box<dyn AudioBackend>]) -> Vec<usize> {
-    BackendId::AUTO_ORDER
+fn auto_order(candidates: &[Box<dyn AudioBackend>], os: Os) -> Vec<usize> {
+    BackendId::auto_order(os)
         .iter()
         .filter_map(|id| candidates.iter().position(|c| c.name() == id.name()))
         .collect()
@@ -698,8 +751,10 @@ fn auto_order(candidates: &[Box<dyn AudioBackend>]) -> Vec<usize> {
 /// order is [`auto_order`]'s.
 pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
     let env = std::env::var("SLIMPHONIC_BACKEND").ok();
-    let (mut policy, forced) = initial_policy(env.as_deref(), crate::settings::load_backend())?;
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let saved = crate::settings::load_backend();
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut, unused_variables))]
+    let (mut policy, forced) = initial_policy(env.as_deref(), saved, Os::CURRENT)?;
+    #[allow(unused_mut)]
     let mut candidates: Vec<Box<dyn AudioBackend>> = vec![Box::new(cpal::CpalBackend::new())];
     #[allow(unused_mut)]
     let mut unavailable: Vec<(&str, String)> = Vec::new();
@@ -731,18 +786,18 @@ pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
-    if policy == auto::BackendPolicy::Only(BackendId::Jack.name()) {
-        if forced {
-            return Err(format!(
-                "SLIMPHONIC_BACKEND={}: {} is Linux only",
-                BackendId::Jack.id(),
-                BackendId::Jack.label()
-            ));
+    #[cfg(windows)]
+    {
+        let drivers = asio::DriverBackend::installed(crate::settings::load_audio_driver());
+        // A picked driver that is gone still answers `open`, with why.
+        if drivers.drivers().is_empty() && drivers.picked_driver().is_none() {
+            let why = crate::texts::text("audio.no_driver").to_string();
+            unavailable.push((BackendId::Driver.name(), why));
+        } else {
+            candidates.push(Box::new(drivers));
         }
-        policy = auto::BackendPolicy::Auto;
     }
-    let order = auto_order(&candidates);
+    let order = auto_order(&candidates, Os::CURRENT);
     let mut backend = auto::AutoBackend::new(candidates, env)
         .with_auto_order(order)
         .with_policy(policy);
@@ -950,7 +1005,7 @@ mod tests {
         assert_eq!(
             stub.set_extra_outputs(&[output]),
             Err(ExtraOutputsError::Unsupported {
-                backend: BackendId::Jack
+                backend: BackendId::with_extra_outputs(Os::CURRENT)
             })
         );
         assert!(cpal::CpalBackend::new().outputs().is_empty());
@@ -1014,12 +1069,12 @@ mod choice_tests {
                     .named(BackendId::Jack.name()),
             ),
         ];
-        assert_eq!(auto_order(&candidates), vec![1, 0]);
-        assert_eq!(auto_order(&candidates[..1]), vec![0]);
+        assert_eq!(auto_order(&candidates, Os::Linux), vec![1, 0]);
+        assert_eq!(auto_order(&candidates[..1], Os::Linux), vec![0]);
     }
 
     #[test]
-    fn every_backend_id_round_trips_and_auto_order_puts_jack_first() {
+    fn every_backend_id_round_trips_and_each_system_offers_its_own() {
         for &id in BackendId::ALL {
             assert_eq!(BackendId::from_id(id.id()), Some(id));
             assert_eq!(
@@ -1027,10 +1082,17 @@ mod choice_tests {
                 Some(BackendSetting::Only(id))
             );
         }
-        assert_eq!(BackendId::AUTO_ORDER[0], BackendId::Jack);
-        assert!(BackendId::ALL
-            .iter()
-            .all(|id| BackendId::AUTO_ORDER.contains(id)));
+        for (os, order) in [
+            (Os::Linux, vec![BackendId::Jack, BackendId::Cpal]),
+            (Os::Windows, vec![BackendId::Driver, BackendId::Cpal]),
+            (Os::MacOs, vec![BackendId::Cpal]),
+        ] {
+            assert_eq!(BackendId::auto_order(os), order, "{os:?}");
+            let offered = BackendSetting::offered(os);
+            assert_eq!(offered[0], BackendSetting::Auto);
+            let pinned: Vec<_> = order.into_iter().map(BackendSetting::Only).collect();
+            assert_eq!(offered[1..], pinned, "{os:?}");
+        }
     }
 
     #[test]
@@ -1053,25 +1115,28 @@ mod choice_tests {
     #[test]
     fn env_jack_selects_the_jack_backend() {
         assert_eq!(
-            backend_choice(Some("jack")),
+            backend_choice(Some("jack"), Os::Linux),
             Ok(BackendSetting::Only(BackendId::Jack))
         );
+        let err = backend_choice(Some("jack"), Os::Windows).unwrap_err();
+        assert!(err.ends_with("expected one of auto, driver, cpal"), "{err}");
     }
 
     #[test]
     fn an_unknown_env_value_errors_naming_it() {
-        let err = backend_choice(Some("alsa2")).unwrap_err();
+        let err = backend_choice(Some("alsa2"), Os::Linux).unwrap_err();
         assert!(err.contains("alsa2"), "{err}");
     }
 
     #[test]
     fn env_cpal_and_unset_both_run_cpal() {
-        assert_eq!(backend_choice(None), Ok(BackendSetting::Auto));
-        assert_eq!(backend_choice(Some("auto")), Ok(BackendSetting::Auto));
-        assert_eq!(
-            backend_choice(Some("cpal")),
-            Ok(BackendSetting::Only(BackendId::Cpal))
-        );
+        for (env, choice) in [
+            (None, BackendSetting::Auto),
+            (Some("auto"), BackendSetting::Auto),
+            (Some("cpal"), BackendSetting::Only(BackendId::Cpal)),
+        ] {
+            assert_eq!(backend_choice(env, Os::Linux), Ok(choice));
+        }
     }
 }
 
@@ -1082,26 +1147,23 @@ mod initial_policy_tests {
 
     #[test]
     fn the_saved_setting_decides_when_the_variable_is_unset() {
-        assert_eq!(
-            initial_policy(None, BackendSetting::Only(BackendId::Jack)),
-            Ok((BackendPolicy::Only(BackendId::Jack.name()), false))
-        );
-        assert_eq!(
-            initial_policy(None, BackendSetting::Auto),
-            Ok((BackendPolicy::Auto, false))
-        );
+        let jack = BackendSetting::Only(BackendId::Jack);
+        for (saved, os, policy) in [
+            (jack, Os::Linux, jack.policy()),
+            (BackendSetting::Auto, Os::Linux, BackendPolicy::Auto),
+            // Saved on another system.
+            (jack, Os::Windows, BackendPolicy::Auto),
+        ] {
+            assert_eq!(initial_policy(None, saved, os), Ok((policy, false)));
+        }
     }
 
     #[test]
     fn slimphonic_backend_wins_over_the_saved_setting() {
-        assert_eq!(
-            initial_policy(Some("jack"), BackendSetting::Only(BackendId::Cpal)),
-            Ok((BackendPolicy::Only(BackendId::Jack.name()), true))
-        );
-        assert_eq!(
-            initial_policy(Some("auto"), BackendSetting::Only(BackendId::Jack)),
-            Ok((BackendPolicy::Auto, true))
-        );
-        assert!(initial_policy(Some("alsa2"), BackendSetting::Only(BackendId::Jack)).is_err());
+        let [jack, cpal] = [BackendId::Jack, BackendId::Cpal].map(BackendSetting::Only);
+        let policy = |env, saved| initial_policy(Some(env), saved, Os::Linux);
+        assert_eq!(policy("jack", cpal), Ok((jack.policy(), true)));
+        assert_eq!(policy("auto", jack), Ok((BackendPolicy::Auto, true)));
+        assert!(policy("alsa2", jack).is_err());
     }
 }

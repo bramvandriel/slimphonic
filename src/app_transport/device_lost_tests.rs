@@ -4,7 +4,7 @@ use eframe::egui;
 use test_tmp::TestDir;
 
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
-use crate::audio_backend::OUTPUT_DEVICE_LOST;
+use crate::audio_backend::{BackendId, OUTPUT_DEVICE_LOST};
 use crate::SlimphonicApp;
 
 fn app() -> (SlimphonicApp, FakeDriver) {
@@ -81,6 +81,69 @@ fn a_rebuild_that_keeps_failing_is_said_once_and_retried_with_the_back_off() {
             );
         }
     }
+}
+
+fn app_on_drivers(picked: Option<&str>) -> (SlimphonicApp, FakeDriver, FakeDriver) {
+    let (backend, driver, system) = FakeBackend::windows(&["Alpha", "Beta"], picked);
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+    let app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+    (app, driver, system)
+}
+
+#[test]
+fn a_start_says_why_the_picked_driver_does_not_play_or_that_one_could_be_picked() {
+    crate::settings::with_temp_config_home(|| {
+        let hint = "A low-latency driver is installed (Alpha). Pick it in Settings > Audio… for \
+                    lower latency and recording.";
+        let gone = format!(
+            "Fell back to {}: Gone could not be opened (not installed).",
+            BackendId::Cpal.name()
+        );
+        for (picked, said) in [
+            (None, Some(hint)),
+            (Some("Alpha"), None),
+            (Some("Gone"), Some(gone.as_str())),
+        ] {
+            let (app, ..) = app_on_drivers(picked);
+            assert_eq!(app.status.text(), said, "{picked:?}");
+        }
+    });
+}
+
+#[test]
+fn a_drivers_own_reset_reopens_it_until_it_asks_too_often_or_stalls() {
+    crate::settings::with_temp_config_home(|| {
+        let asked = "Alpha asked to be restarted.";
+        let fell_back = |why| format!("Fell back to {}: {why}", BackendId::Cpal.name());
+        // Resets at 0.1 s, 0.2 s ...; the last one is far enough from the first or not.
+        for (last_at, lost) in [(0.4, true), (10.15, false)] {
+            let (mut app, driver, system) = app_on_drivers(Some("Alpha"));
+            for at in [0.1, 0.2, 0.3, last_at] {
+                app.status.clear();
+                let opens = driver.requests().len();
+                driver.reset_requested(asked);
+                frame_at(&mut app, at);
+                if at < last_at || !lost {
+                    let requests = driver.requests();
+                    assert_eq!(requests.len(), opens + 1, "one rebuild at {at}");
+                    assert_eq!(requests[opens].sample_rate, 0, "at the driver's rate");
+                    assert_eq!(app.status.text(), Some(asked));
+                }
+            }
+            assert_eq!(system.has_stream(), lost, "the last reset at {last_at}");
+            if lost {
+                let said = format!("{asked} {}", fell_back(asked));
+                assert_eq!(app.status.text(), Some(said.as_str()));
+            }
+        }
+        let (mut app, driver, system) = app_on_drivers(Some("Alpha"));
+        frame_at(&mut app, 2.5);
+        assert!(system.has_stream() && !driver.has_stream(), "a stall");
+        let said = app.status.text().unwrap().to_string();
+        assert!(said.ends_with(&fell_back("Alpha stopped responding.")));
+        let audio = app.audio.as_ref().unwrap();
+        assert_eq!(audio.picked_driver().as_deref(), Some("Alpha"), "kept");
+    });
 }
 
 #[test]

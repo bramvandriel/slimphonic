@@ -12,6 +12,8 @@ pub(crate) struct PerfReadouts {
     /// Watchdog rebuilds in a row after which the stream still processed no block: each
     /// doubles the wait before the next (`app_transport::watchdog_wait_secs`).
     pub(crate) watchdog_failures: u32,
+    /// `ui_time` of the low-latency driver's latest own requests for a restart.
+    pub(crate) driver_resets: Vec<f64>,
     /// The stream errors already written to the log (`check_audio_watchdog`).
     pub(crate) stream_error_log: super::StreamErrorLog,
     /// `ui_time` of the last check of the main outputs' links (`check_output_links`, once a
@@ -116,6 +118,7 @@ impl PerfReadouts {
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
             watchdog_failures: 0,
+            driver_resets: Vec::new(),
             stream_error_log: Default::default(),
             output_links_checked_at: f64::NEG_INFINITY,
             output_loss_reported: false,

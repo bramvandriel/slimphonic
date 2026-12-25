@@ -2148,8 +2148,9 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   `midi::resolve_port`, as a MIDI Output Bus's is; the phase lock (`phase_lock.rs`) is shared with
   Ableton Link, see `app_link_sync.rs` above)
 - `settings.rs` (the on-disk app-settings file — the MIDI device registry, etc. —
-  separate from `project.rs`'s per-project one). Its `backend` key (`auto`, `jack` or `cpal`,
-  `BackendSetting`; missing or unknown reads as Auto, the unknown one reported once) is the
+  separate from `project.rs`'s per-project one). `audio_driver` is the low-latency
+  driver picked on Windows, `audio_driver_buffers` the buffer size per driver. Its `backend` key
+  (`auto`, `jack`, `cpal` or `driver`, `BackendSetting`; one this system lacks runs as Auto; missing or unknown reads as Auto, the unknown one reported once) is the
   Audio popup's Backend row, read at start-up by `audio_backend::default_backend`;
   `SLIMPHONIC_BACKEND` wins over it, and a forced `jack` that cannot start is an error, never a
   fallback. Its `input_gains` key maps a source's description to the input gain (dB over

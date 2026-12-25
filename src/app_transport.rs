@@ -603,7 +603,29 @@ impl SlimphonicApp {
         let recording_note = self.finish_all_takes(&cause);
         let Some(audio) = &mut self.audio else { return };
         let fallbacks_before = audio.fallback_count();
-        let rebuilt = audio.set_buffer_size(frames);
+        let driver = audio.running_driver();
+        let rebuilt = match (&driver, &backend_reason) {
+            (Some(name), Some(reason)) => {
+                let resets = &mut self.perf.driver_resets;
+                resets.retain(|at| self.ui_time - at <= DRIVER_RESET_WINDOW_SECS);
+                resets.push(self.ui_time);
+                if resets.len() > DRIVER_RESETS_ALLOWED {
+                    resets.clear();
+                    audio.give_up_driver(reason)
+                } else {
+                    let followed = audio.follow_driver();
+                    let now = audio.buffer_size_frames;
+                    if now != frames && audio.running_driver().is_some() {
+                        let _ = crate::settings::save_driver_buffer(name.clone(), now);
+                    }
+                    followed
+                }
+            }
+            (Some(name), None) if !internal_error => {
+                audio.give_up_driver(&format!("{name} stopped responding."))
+            }
+            _ => audio.set_buffer_size(frames),
+        };
         let fell_back = (audio.fallback_count() > fallbacks_before).then(|| {
             let report = audio.backend_report();
             let reason = report.attempts.last().map_or("", |(_, e)| e.as_str());
@@ -624,6 +646,8 @@ impl SlimphonicApp {
                         .output_device_name()
                         .unwrap_or_else(|| "the default output".to_string());
                     format!("Audio output device was lost; reconnected to {device}.")
+                } else if let (Some(_), Some(reason)) = (&driver, &backend_reason) {
+                    reason.clone()
                 } else if let Some(reason) = &backend_reason {
                     format!("Audio stream was reset: {reason} (see terminal)")
                 } else if internal_error {
@@ -817,7 +841,80 @@ impl SlimphonicApp {
             }
         }
     }
+
+    /// The Status line for a picked driver that was refused, while another backend plays.
+    pub(crate) fn driver_fallback(&self) -> Option<String> {
+        let audio = self.audio.as_ref()?;
+        let why = audio.driver_refusal()?;
+        Some(format!("Fell back to {}: {why}", audio.backend_name()))
+    }
+
+    /// Once per start: a picked driver that does not play, or an installed one nobody picked.
+    pub(crate) fn report_driver_at_start(&mut self) {
+        let Some(audio) = &self.audio else { return };
+        if let Some(fallback) = self.driver_fallback() {
+            self.status.warn(fallback);
+        } else if let (None, Some(name)) = (audio.picked_driver(), audio.drivers().first()) {
+            self.status.info(format!(
+                "A low-latency driver is installed ({name}). Pick it in Settings > Audio… for \
+                 lower latency and recording."
+            ));
+        }
+    }
+
+    /// Plays through `driver` with buffers of `frames` from the next frame on: opening one can
+    /// hold the window for seconds, so the line saying so is drawn first.
+    pub(crate) fn ask_for_driver(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        driver: Option<String>,
+        frames: Option<u32>,
+    ) {
+        // A refusal just before would hold its place over the lines of this pick.
+        self.status.clear();
+        if let Some(name) = &driver {
+            self.status.info(format!("Opening {name}…"));
+        }
+        self.dialogs.driver_to_open = Some((driver, frames));
+        crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
+    }
+
+    /// Once a frame: opens what `ask_for_driver` was asked for.
+    pub(crate) fn open_asked_driver(&mut self) {
+        let Some((driver, frames)) = self.dialogs.driver_to_open.take() else {
+            return;
+        };
+        let Some(audio) = &mut self.audio else { return };
+        self.dialogs.audio_output_text = None;
+        let backend = audio.backend_name();
+        let current = audio.running_driver().unwrap_or(backend);
+        if let Err(why) = audio.pick_driver(driver.clone(), frames) {
+            self.status
+                .warn(format!("{why} Still playing through {current}."));
+            return;
+        }
+        let policy = crate::settings::BackendSetting::from_policy(audio.backend_policy());
+        let saved = crate::settings::save_audio_driver(driver.clone())
+            .and_then(|()| crate::settings::save_backend(policy))
+            .and_then(|()| match driver {
+                Some(name) => crate::settings::save_driver_buffer(name, audio.buffer_size_frames),
+                None => Ok(()),
+            });
+        match saved {
+            Ok(()) => self
+                .status
+                .info(format!("Audio backend: {}", audio.backend_name())),
+            Err(e) => self.status.warn(format!(
+                "Audio backend switched, but saving the choice failed: {e}"
+            )),
+        }
+    }
 }
+
+/// A driver may ask for a restart this often within `DRIVER_RESET_WINDOW_SECS`; one more and it
+/// counts as lost.
+const DRIVER_RESETS_ALLOWED: usize = 3;
+const DRIVER_RESET_WINDOW_SECS: f64 = 10.0;
 
 /// The reason the desktop is given for holding off suspend; recording wins over exporting
 /// (an export's real-time pass records) and both over playing.

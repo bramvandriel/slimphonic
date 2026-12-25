@@ -30,6 +30,10 @@ use crate::lock::LockIgnorePoison;
 pub struct FakeBackend {
     device: Arc<Mutex<FakeDevice>>,
     name: &'static str,
+    drivers: Vec<String>,
+    picked: Option<String>,
+    /// The next stream is asked for at rate 0: the driver's own.
+    own_rate: bool,
 }
 
 /// The test's handle on the fake device: pumps blocks into whatever
@@ -130,6 +134,9 @@ impl FakeBackend {
             Self {
                 device: device.clone(),
                 name: "fake",
+                drivers: Vec::new(),
+                picked: None,
+                own_rate: false,
             },
             FakeDriver { device },
         )
@@ -140,6 +147,31 @@ impl FakeBackend {
     /// Answers to `name` instead of "fake" (two candidates told apart).
     pub fn named(mut self, name: &'static str) -> Self {
         self.name = name;
+        self
+    }
+
+    /// What Windows runs on: `drivers` with `picked` before the system's own audio. The device
+    /// under the drivers, then the system's.
+    pub fn windows(
+        drivers: &[&str],
+        picked: Option<&str>,
+    ) -> (super::auto::AutoBackend, FakeDriver, FakeDriver) {
+        let (first, driver) = Self::new((44_100, 48_000));
+        let (second, system) = Self::new((44_100, 48_000));
+        let second = second.named(super::BackendId::Cpal.name());
+        let candidates: Vec<Box<dyn AudioBackend>> = vec![
+            Box::new(first.with_drivers(drivers, picked)),
+            Box::new(second),
+        ];
+        let auto = super::auto::AutoBackend::new(candidates, None);
+        (auto, driver, system)
+    }
+
+    /// The low-latency driver backend, with `drivers` installed and `picked` the saved pick.
+    pub fn with_drivers(mut self, drivers: &[&str], picked: Option<&str>) -> Self {
+        self.name = super::BackendId::Driver.name();
+        self.drivers = drivers.iter().map(|name| name.to_string()).collect();
+        self.pick_driver(picked.map(str::to_string));
         self
     }
 
@@ -161,6 +193,9 @@ impl AudioBackend for FakeBackend {
     }
 
     fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
+        if let Some(name) = self.picked.as_ref().filter(|p| !self.drivers.contains(p)) {
+            return Err(format!("{name} could not be opened (not installed)."));
+        }
         let device = self.device.lock_ignore_poison();
         Ok(vec![DeviceInfo {
             name: "Fake device".to_string(),
@@ -171,11 +206,18 @@ impl AudioBackend for FakeBackend {
 
     fn open(
         &mut self,
-        request: StreamRequest,
+        mut request: StreamRequest,
         callbacks: StreamCallbacks,
     ) -> Result<Box<dyn AudioStream>, String> {
         let mut device = self.device.lock_ignore_poison();
+        let own_rate = std::mem::take(&mut self.own_rate);
+        if own_rate {
+            request.sample_rate = 0;
+        }
         device.requests.push(request);
+        if own_rate {
+            request.sample_rate = 48_000;
+        }
         if let Some(hook) = device.on_open.as_mut() {
             hook();
         }
@@ -225,7 +267,29 @@ impl AudioBackend for FakeBackend {
     }
 
     fn startup_buffer(&self) -> Option<u32> {
-        Some(512)
+        match &self.picked {
+            Some(name) => crate::settings::load_driver_buffer(name),
+            None => Some(512),
+        }
+    }
+
+    fn drivers(&self) -> Vec<String> {
+        self.drivers.clone()
+    }
+
+    fn picked_driver(&self) -> Option<String> {
+        self.picked.clone()
+    }
+
+    fn pick_driver(&mut self, name: Option<String>) {
+        if !self.drivers.is_empty() {
+            self.picked = name;
+            self.own_rate = true;
+        }
+    }
+
+    fn follow_driver(&mut self) {
+        self.own_rate = !self.drivers.is_empty();
     }
 
     fn outputs(&self) -> Vec<OutputDevice> {

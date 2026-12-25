@@ -4,15 +4,18 @@ use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void};
 use std::mem::{offset_of, size_of};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Barrier, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::api::*;
 use super::driver_thread::{Barred, HiddenWindow, Limits};
-use super::stream::{convert, DriverStream};
+use super::stream::{convert, DriverStream, Trial};
+use super::{DriverBackend, InstalledDriver};
 use crate::audio_backend::fake::{CountingEvents, Recorder, RecordingProcess};
-use crate::audio_backend::{AudioStream, DuplexBlock, Process, StreamCallbacks, StreamRequest};
+use crate::audio_backend::{
+    AudioBackend, AudioStream, DuplexBlock, Process, StreamCallbacks, StreamRequest,
+};
 use crate::lock::LockIgnorePoison;
 
 const FRAMES: usize = 64;
@@ -33,6 +36,11 @@ struct Fake {
     ready_calls: AtomicU32,
     /// `stop` waits for it: a test that holds it has a hung driver.
     stopping: Mutex<()>,
+    preferred: AtomicI32,
+    /// The rate it calls back at by itself; 0: only when a test makes it.
+    pace: AtomicU32,
+    /// Counts the stops: `play` ends when it moves.
+    run: AtomicU32,
 }
 
 // SAFETY: `memory` is written by the callback a test runs on its own thread; `vtable` is a static.
@@ -47,7 +55,7 @@ static VTABLE: Vtable = Vtable {
     get_driver_name: 0,
     get_driver_version: 0,
     get_error_message,
-    start: ok,
+    start,
     stop,
     get_channels,
     get_latencies,
@@ -81,7 +89,16 @@ unsafe extern "system" fn get_error_message(_: This, _: *mut c_char) {}
 unsafe extern "system" fn ok(_: This) -> AsioError {
     OK
 }
+unsafe extern "system" fn start(this: This) -> AsioError {
+    if unsafe { fake(this) }.pace.load(SeqCst) > 0 {
+        unsafe { Arc::increment_strong_count(this.cast::<Fake>()) };
+        let fake = unsafe { Arc::from_raw(this.cast::<Fake>()) };
+        std::thread::spawn(move || fake.play());
+    }
+    OK
+}
 unsafe extern "system" fn stop(this: This) -> AsioError {
+    unsafe { fake(this) }.run.fetch_add(1, SeqCst);
     drop(unsafe { fake(this) }.stopping.lock_ignore_poison());
     OK
 }
@@ -94,13 +111,14 @@ unsafe extern "system" fn get_latencies(_: This, ins: *mut Long, outs: *mut Long
     OK
 }
 unsafe extern "system" fn get_buffer_size(
-    _: This,
+    this: This,
     min: *mut Long,
     max: *mut Long,
     preferred: *mut Long,
     step: *mut Long,
 ) -> AsioError {
-    unsafe { (*min, *max, *preferred, *step) = (16, FRAMES as Long, FRAMES as Long, -1) };
+    let own = unsafe { fake(this) }.preferred.load(SeqCst);
+    unsafe { (*min, *max, *preferred, *step) = (16, FRAMES as Long, own, -1) };
     OK
 }
 unsafe extern "system" fn can_sample_rate(_: This, rate: f64) -> AsioError {
@@ -155,7 +173,31 @@ impl Fake {
             callbacks: AtomicPtr::new(null_mut()),
             ready_calls: AtomicU32::new(0),
             stopping: Mutex::new(()),
+            preferred: AtomicI32::new(FRAMES as Long),
+            pace: AtomicU32::new(0),
+            run: AtomicU32::new(0),
         })
+    }
+
+    fn instance(self: &Arc<Self>) -> Instance {
+        Instance {
+            ptr: Arc::into_raw(self.clone()).cast_mut().cast(),
+            window: HiddenWindow(null_mut()),
+        }
+    }
+
+    /// Calls back at `pace` until the next stop.
+    fn play(&self) {
+        let (begun, run) = (Instant::now(), self.run.load(SeqCst));
+        let blocks_a_second = f64::from(self.pace.load(SeqCst)) / FRAMES as f64;
+        let mut blocks = 0;
+        while self.run.load(SeqCst) == run {
+            while f64::from(blocks) < begun.elapsed().as_secs_f64() * blocks_a_second {
+                self.switch(blocks as usize & 1);
+                blocks += 1;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn healthy() -> Arc<Self> {
@@ -223,8 +265,14 @@ struct Rig {
 /// The rate and the buffer size asked for.
 type Asked = (u32, Option<u32>);
 
+static ALONE: Mutex<()> = Mutex::new(());
+
+const LIMITS: Limits = Limits {
+    init: Duration::from_secs(5),
+    command: Duration::from_millis(200),
+};
+
 fn open(fake: &Arc<Fake>, asked: Asked, process: Box<dyn Process>) -> Result<Rig, String> {
-    static ALONE: Mutex<()> = Mutex::new(());
     let alone = ALONE.lock_ignore_poison();
     let events = Arc::new(CountingEvents::default());
     let barred = Barred::default();
@@ -247,21 +295,14 @@ fn open_stream(
     let object = fake.clone();
     DriverStream::open(
         "Fake",
-        move || {
-            Ok(Instance {
-                ptr: Arc::into_raw(object).cast_mut().cast(),
-                window: HiddenWindow(null_mut()),
-            })
-        },
-        Limits {
-            init: Duration::from_secs(5),
-            command: Duration::from_millis(200),
-        },
+        move || Ok(object.instance()),
+        LIMITS,
         barred,
         StreamRequest {
             sample_rate,
             buffer_frames,
         },
+        None,
         StreamCallbacks {
             make_process: Box::new(move |_| process),
             events,
@@ -328,24 +369,108 @@ fn samples_are_converted_little_endian_and_clipped_at_full_scale() {
     }
 }
 
+/// What `backend` grants for 48 kHz and `frames`: the rate and the size.
+fn grant(backend: &mut DriverBackend, frames: u32) -> Result<(u32, Option<u32>), String> {
+    let request = StreamRequest {
+        sample_rate: 48_000,
+        buffer_frames: Some(frames),
+    };
+    let callbacks = StreamCallbacks {
+        make_process: Box::new(|_| recording().0),
+        events: Arc::new(CountingEvents::default()),
+        clock: Default::default(),
+    };
+    let stream = backend.open(request, callbacks)?;
+    let size = stream.taken_buffer_frames(Some(frames));
+    Ok((stream.format().sample_rate, size))
+}
+
+/// The backend with `fake` picked.
+fn backend(fake: &Arc<Fake>) -> DriverBackend {
+    let (name, class_id, object) = ("Fake".to_string(), String::new(), fake.clone());
+    let create = Arc::new(move |_: &str| Ok(object.instance()));
+    let installed = vec![InstalledDriver { name, class_id }];
+    DriverBackend::new(installed, create, LIMITS, Some("Fake".to_string()))
+}
+
 #[test]
-fn a_buffer_size_is_taken_only_when_the_driver_allows_it() {
+fn a_trial_measures_the_rate_once_enough_callbacks_came() {
+    let (pair, single) = (|n: u64| n / 2 * 2, |n: u64| n);
+    // Callbacks of `frames` at `real` Hz, in pairs or one by one.
+    for (what, frames, real, burst, expected) in [
+        ("healthy", 512, 48_000, single as fn(u64) -> u64, 48_000),
+        ("a quarter slow", 512, 36_000, single, 36_000),
+        ("in bursts", 512, 48_000, pair, 48_000),
+        ("large buffers", 4_096, 48_000, single, 48_000),
+    ] {
+        let mut trial = Trial::default();
+        let mut measured = (0..).map(|n| {
+            let at = burst(n) * u64::from(frames) * 1_000_000_000 / real;
+            (n, at, trial.callback(at, frames))
+        });
+        let (n, at, rate) = measured.find(|(.., rate)| rate.is_some()).unwrap();
+        let off = u64::from(rate.unwrap()).abs_diff(expected);
+        assert!(off < expected / 40, "{what}: {rate:?}");
+        assert!(n >= 12 && at < 1_300_000_000, "{what}: {n} callbacks");
+    }
+}
+
+#[test]
+fn a_driver_is_tried_before_it_plays_and_not_again_until_it_was_lost() {
+    let _alone = ALONE.lock_ignore_poison();
+    let fake = Fake::healthy();
+    let mut backend = backend(&fake);
+    let silent = "Fake never started playing and cannot be used.";
+    assert_eq!(grant(&mut backend, 64).unwrap_err(), silent);
+    fake.pace.store(36_000, SeqCst);
+    let slow = grant(&mut backend, 64).unwrap_err();
+    let ending = "Hz, not the 48000 Hz it reports, and cannot be used.";
+    assert!(slow.starts_with("Fake runs at 3") && slow.ends_with(ending));
+    fake.pace.store(48_000, SeqCst);
+    assert_eq!(grant(&mut backend, 64), Ok((48_000, Some(64))));
+    fake.pace.store(0, SeqCst);
+    assert!(grant(&mut backend, 64).is_ok(), "known good");
+    backend.give_up_driver("lost");
+    assert_eq!(grant(&mut backend, 64).unwrap_err(), silent);
+    backend.pick_driver(Some("Gone".to_string()));
+    let gone = "Gone could not be opened (not installed).";
+    assert_eq!(grant(&mut backend, 64).unwrap_err(), gone);
+}
+
+#[test]
+fn after_its_own_reset_a_driver_keeps_the_size_unless_its_own_changed() {
+    let _alone = ALONE.lock_ignore_poison();
+    for (preferred, size) in [(64, 32), (16, 16)] {
+        let fake = Fake::healthy();
+        let mut backend = backend(&fake);
+        for run in [(48_000, 32), (44_100, size)] {
+            backend
+                .passed
+                .push(("Fake".to_string(), run.0, Some(run.1)));
+        }
+        assert_eq!(grant(&mut backend, 32), Ok((48_000, Some(32))));
+        fake.preferred.store(preferred, SeqCst);
+        *fake.rate.lock_ignore_poison() = 44_100.0;
+        backend.follow_driver();
+        let after = grant(&mut backend, 32);
+        assert_eq!(after, Ok((44_100, Some(size))), "preferred {preferred}");
+    }
+}
+
+#[test]
+fn a_buffer_size_becomes_the_nearest_the_driver_allows() {
     let sizes = |step| BufferSizes {
         min: 64,
         max: 1_000,
         preferred: 200,
         step,
     };
-    for (step, allowed, refused) in [
-        (8, vec![64, 72, 200], vec![63, 68, 1_008]),
-        (-1, vec![64, 512], vec![32, 200, 1_024]),
-        (0, vec![64, 200, 1_000], vec![128, 0]),
+    for (step, asked, given) in [
+        (8, [63, 68, 200, 2_048], [64, 72, 200, 1_000]),
+        (-1, [32, 96, 210, 1_024], [64, 128, 200, 512]),
+        (0, [0, 128, 132, 1_000], [64, 64, 200, 1_000]),
     ] {
-        for (frames, expected) in [(allowed, true), (refused, false)] {
-            for n in frames {
-                assert_eq!(sizes(step).allows(n), expected, "step {step}, {n} frames");
-            }
-        }
+        assert_eq!(asked.map(|n| sizes(step).snap(n)), given, "step {step}");
     }
 }
 

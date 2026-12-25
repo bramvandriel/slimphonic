@@ -3,12 +3,12 @@
 
 use std::cell::UnsafeCell;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::api::{BufferSizes, Buffers, DriverError, Instance, SampleType};
+use super::api::{Buffers, DriverError, Instance, SampleType};
 use super::callbacks::Slot;
 use super::driver_thread::{Barred, DriverThread, Limits};
 use crate::audio_backend::cpal::is_timeline_gap;
@@ -32,6 +32,32 @@ struct AudioSide {
     tid_tx: SyncSender<i32>,
     tid_sent: bool,
     previous_position: Option<u64>,
+    trial: Trial,
+}
+
+/// How long a driver may go without a callback in its trial.
+const SILENCE_LIMIT: Duration = Duration::from_secs(1);
+
+/// Measures a driver's real rate from when it calls back.
+#[derive(Default)]
+pub struct Trial {
+    callbacks: u64,
+    from_ns: u64,
+}
+
+impl Trial {
+    /// One callback at `now_ns`: the rate in Hz, once enough have come to tell. The first four
+    /// only settle it; half a second evens out drivers that call back in bursts.
+    pub fn callback(&mut self, now_ns: u64, frames: u32) -> Option<u32> {
+        if self.callbacks == 4 {
+            self.from_ns = now_ns;
+        }
+        let blocks = self.callbacks.saturating_sub(4);
+        self.callbacks += 1;
+        let elapsed = now_ns.saturating_sub(self.from_ns);
+        (blocks >= 8 && elapsed >= 500_000_000)
+            .then(|| (blocks * u64::from(frames) * 1_000_000_000 / elapsed) as u32)
+    }
 }
 
 pub struct StreamState {
@@ -45,6 +71,10 @@ pub struct StreamState {
     frames: u32,
     channels: usize,
     output_latency_ns: AtomicU64,
+    /// During a trial and until the `start` after it: the engine is not asked for blocks.
+    silent: AtomicBool,
+    /// The rate a trial found, in Hz; 0 until it has.
+    measured: AtomicU32,
     /// Read at open: the answer reads the environment, which the callback must not.
     may_raise: bool,
     /// The `reset_requested` reason, made at open because a callback must not allocate.
@@ -80,11 +110,34 @@ impl StreamState {
             audio.tid_sent = true;
             enable_flush_denormals();
         }
-        let frames = self.frames as usize;
+        if self.silent.load(Ordering::Relaxed) {
+            if let Some(rate) = audio.trial.callback(callback_ns, self.frames) {
+                self.measured.store(rate, Ordering::Relaxed);
+            }
+            audio.block.fill(0.0);
+        } else {
+            self.engine_block(audio, callback_ns, position);
+        }
+        for (channel, output) in audio.buffers.outputs.iter().enumerate() {
+            let samples = audio.block.iter().skip(channel).step_by(self.channels);
+            let bytes = self.frames as usize * output.sample_type.bytes();
+            // SAFETY: the driver's buffer of `frames` samples, ours until this callback returns.
+            let out = unsafe { std::slice::from_raw_parts_mut(output.halves[half], bytes) };
+            convert(samples, output.sample_type, out);
+        }
+        if let Some((driver, output_ready)) = audio.buffers.ready {
+            // SAFETY: this is that driver's buffer callback, where the interface places the call.
+            unsafe { output_ready(driver) };
+        }
+        self.blocks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn engine_block(&self, audio: &mut AudioSide, callback_ns: u64, position: Option<u64>) {
         if let (Some(now), Some(before)) = (position, audio.previous_position) {
             // The driver's own count, not the clock: healthy drivers call back in bursts.
-            let step = frames_to_ns(now.saturating_sub(before), self.sample_rate);
-            if is_timeline_gap(Duration::from_nanos(step as u64), frames, self.sample_rate) {
+            let ns = frames_to_ns(now.saturating_sub(before), self.sample_rate) as u64;
+            let step = Duration::from_nanos(ns);
+            if is_timeline_gap(step, self.frames as usize, self.sample_rate) {
                 self.events.xrun();
             }
         }
@@ -109,18 +162,6 @@ impl StreamState {
             // No reason: the watchdog then words it as the engine's own error, which it is.
             self.events.shutdown("");
         }
-        for (channel, output) in audio.buffers.outputs.iter().enumerate() {
-            let samples = audio.block.iter().skip(channel).step_by(self.channels);
-            let bytes = frames * output.sample_type.bytes();
-            // SAFETY: the driver's buffer of `frames` samples, ours until this callback returns.
-            let out = unsafe { std::slice::from_raw_parts_mut(output.halves[half], bytes) };
-            convert(samples, output.sample_type, out);
-        }
-        if let Some((driver, output_ready)) = audio.buffers.ready {
-            // SAFETY: this is that driver's buffer callback, where the interface places the call.
-            unsafe { output_ready(driver) };
-        }
-        self.blocks.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn reset_requested(&self) {
@@ -166,32 +207,35 @@ pub fn convert<'a>(samples: impl Iterator<Item = &'a f32>, to: SampleType, out: 
 
 pub struct DriverStream {
     format: StreamFormat,
+    /// The driver's own buffer size when it was opened.
+    pub preferred: u32,
     worker_context: WorkerContext,
     thread: DriverThread,
-    buffer_sizes: BufferSizes,
     slot: &'static Slot,
     /// Freed in `Drop`, or never when the driver hangs.
     state: NonNull<StreamState>,
 }
 
 impl DriverStream {
-    /// Opens the driver `create` makes, not started. A request the driver does not take (a
-    /// rate, a buffer size; rate 0 and size `None` always) becomes the driver's own value.
+    /// Opens the driver `create` makes, not started. A rate the driver does not take, rate 0
+    /// and size `None` become the driver's own; another size becomes the nearest it allows, or
+    /// the driver's own when that is no longer `preferred_before`.
     pub fn open(
         name: &str,
         create: impl FnOnce() -> Result<Instance, DriverError> + Send + 'static,
         limits: Limits,
         barred: Barred,
         request: StreamRequest,
+        preferred_before: Option<u32>,
         callbacks: StreamCallbacks,
     ) -> Result<Self, String> {
         let mut thread = DriverThread::open(name, create, limits, barred)?;
         let rate = request.sample_rate;
         let prepared = thread.call(move |driver| driver.prepare(rate))?;
-        let frames = request
-            .buffer_frames
-            .filter(|&n| prepared.sizes.allows(n))
-            .unwrap_or(prepared.sizes.preferred as u32);
+        let preferred = prepared.sizes.preferred as u32;
+        let changed = preferred_before.is_some_and(|before| before != preferred);
+        let asked = request.buffer_frames.filter(|_| !changed);
+        let frames = asked.map_or(preferred, |n| prepared.sizes.snap(n));
         let channels = prepared.outputs.len();
         let none_free = DriverError::Own("too many drivers were tried; restart Slimphonic");
         let slot = Slot::take().ok_or_else(|| none_free.text(name))?;
@@ -225,6 +269,7 @@ impl DriverStream {
                 tid_tx: tid_channel().0,
                 tid_sent: false,
                 previous_position: None,
+                trial: Trial::default(),
             }),
             busy: AtomicBool::new(false),
             blocks: AtomicU64::new(0),
@@ -235,22 +280,19 @@ impl DriverStream {
             channels,
             // Until the driver has said better, one buffer.
             output_latency_ns: AtomicU64::new(frames_to_ns(frames.into(), sample_rate) as u64),
+            silent: AtomicBool::new(false),
+            measured: AtomicU32::new(0),
             may_raise: realtime_disabled().is_none(),
             reset_text: format!("{name} asked to be restarted."),
         });
         Ok(Self {
             format,
+            preferred,
             worker_context: WorkerContext::new(next_generation(), WorkerContextKind::realtime()),
             thread,
-            buffer_sizes: prepared.sizes,
             slot,
             state: NonNull::from(Box::leak(state)),
         })
-    }
-
-    /// The sizes the driver allows at the stream's rate.
-    pub fn buffer_sizes(&self) -> BufferSizes {
-        self.buffer_sizes
     }
 
     pub fn state(&self) -> &StreamState {
@@ -269,8 +311,73 @@ impl AudioStream for DriverStream {
         (state.blocks.load(Ordering::Relaxed) > 0).then_some(state.frames)
     }
 
+    fn taken_buffer_frames(&self, asked: Option<u32>) -> Option<u32> {
+        asked.map(|_| self.state().frames)
+    }
+
     fn start(&mut self) -> Result<(), String> {
+        // After a trial the driver runs already.
+        if self.state().silent.swap(false, Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.start_driver(false)
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        let stopped = self.thread.call(|driver| {
+            driver.stop();
+            Ok(())
+        });
+        // Whatever the driver answered, no block runs after this returns; a callback that does
+        // not come back bars the driver.
+        if !self.slot.detach(self.thread.limit) {
+            return Err(self.thread.bar());
+        }
+        stopped
+    }
+
+    fn worker_context(&self) -> WorkerContext {
+        self.worker_context.clone()
+    }
+
+    fn backend_threads(&self) -> usize {
+        0
+    }
+}
+
+impl DriverStream {
+    /// Starts the driver, silent, and measures the rate it really runs at: some call back a
+    /// quarter too slowly, which distorts everything. It keeps running, silent, until `start`.
+    pub fn trial(&mut self, name: &str) -> Result<(), String> {
+        self.start_driver(true)?;
+        let state = self.state();
+        let mut progress = (0, Instant::now());
+        let measured = loop {
+            std::thread::sleep(Duration::from_millis(2));
+            let measured = state.measured.load(Ordering::Relaxed);
+            if measured > 0 {
+                break measured;
+            }
+            let blocks = state.blocks.load(Ordering::Relaxed);
+            if blocks != progress.0 {
+                progress = (blocks, Instant::now());
+            } else if progress.1.elapsed() > SILENCE_LIMIT {
+                return Err(format!("{name} never started playing and cannot be used."));
+            }
+        };
+        let stated = state.sample_rate;
+        if measured.abs_diff(stated) > stated / 10 {
+            let measured = (measured + 50) / 100 * 100;
+            return Err(format!(
+                "{name} runs at {measured} Hz, not the {stated} Hz it reports, and cannot be used."
+            ));
+        }
+        Ok(())
+    }
+
+    fn start_driver(&mut self, silent: bool) -> Result<(), String> {
         self.stop()?;
+        self.state().silent.store(silent, Ordering::Relaxed);
         let (tid_tx, tid_rx) = tid_channel();
         // SAFETY: `stop` detached the state and no callback is inside.
         let audio = unsafe { &mut *self.state().audio.get() };
@@ -305,27 +412,6 @@ impl AudioStream for DriverStream {
                 Err(e)
             }
         }
-    }
-
-    fn stop(&mut self) -> Result<(), String> {
-        let stopped = self.thread.call(|driver| {
-            driver.stop();
-            Ok(())
-        });
-        // Whatever the driver answered, no block runs after this returns; a callback that does
-        // not come back bars the driver.
-        if !self.slot.detach(self.thread.limit) {
-            return Err(self.thread.bar());
-        }
-        stopped
-    }
-
-    fn worker_context(&self) -> WorkerContext {
-        self.worker_context.clone()
-    }
-
-    fn backend_threads(&self) -> usize {
-        0
     }
 }
 

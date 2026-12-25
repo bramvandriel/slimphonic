@@ -188,13 +188,14 @@ fn backend_dropdown(
     label: &str,
     current: crate::settings::BackendSetting,
 ) -> Option<crate::settings::BackendSetting> {
+    let offered = crate::settings::BackendSetting::offered(Os::CURRENT);
     let mut choice = None;
     crate::ui::widgets::dropdown(
         ui,
         "settings_backend_combo",
         crate::ui::widgets::DropdownOpts::new(label.to_string()).width(150.0),
         |ui| {
-            for &option in <crate::settings::BackendSetting as StoredId>::ALL {
+            for option in offered {
                 if ui
                     .selectable_label(current == option, option.label())
                     .clicked()
@@ -205,6 +206,37 @@ fn backend_dropdown(
             }
         },
     );
+    choice
+}
+
+/// The Driver row: the `installed` low-latency drivers and "None"; the entry clicked, if it is
+/// not `picked`.
+fn driver_row(
+    ui: &mut egui::Ui,
+    installed: &[String],
+    picked: Option<&str>,
+) -> Option<Option<String>> {
+    use crate::ui::widgets::{dropdown, widget_state_scope_why, DropdownOpts, WidgetState};
+    ui.label("Driver:");
+    let names = installed.iter().map(|name| Some(name.as_str()));
+    let options: Vec<_> = std::iter::once(None).chain(names).collect();
+    let label = |name: Option<&str>| name.unwrap_or("None").to_string();
+    let state = WidgetState::active_if(!installed.is_empty() || picked.is_some());
+    let mut choice = None;
+    widget_state_scope_why(ui, state, texts::text("audio.no_driver"), |ui| {
+        let opts = DropdownOpts::new(label(picked)).width(150.0);
+        dropdown(ui, "settings_driver_combo", opts, |ui| {
+            for option in options {
+                let clicked = ui
+                    .selectable_label(picked == option, label(option))
+                    .clicked();
+                if clicked && picked != option {
+                    choice = Some(option.map(str::to_string));
+                }
+            }
+        });
+    });
+    ui.end_row();
     choice
 }
 
@@ -223,7 +255,10 @@ fn backend_row_state(
 ) -> RowState {
     use crate::audio_backend::auto::BackendPolicy;
     let setting = crate::settings::BackendSetting::from_policy(policy).label();
-    let auto = policy == BackendPolicy::Auto;
+    // A pinned driver falls back as Auto does, so it says what runs too.
+    let driver = crate::audio_backend::BackendId::Driver.name();
+    let auto = policy == BackendPolicy::Auto
+        || (policy == BackendPolicy::Only(driver) && running != driver);
     let label = if auto {
         format!("{setting} (running {})", running_backend_label(running))
     } else {
@@ -1341,7 +1376,7 @@ impl SlimphonicApp {
                                 self.status.warn(reason.to_string());
                             } else if let Some(audio) = &mut self.audio {
                                 match audio.set_sample_rate(rate) {
-                                    Ok(()) => self.status.clear(),
+                                    Ok(()) => self.status.set(Severity::Warn, self.driver_fallback()),
                                     Err(e) => self.status.error(format!("Failed to change sample rate: {e}")),
                                 }
                             }
@@ -1356,29 +1391,30 @@ impl SlimphonicApp {
                 ui.label("Buffer").on_hover_text(texts::text("audio.buffer"));
                 // "Default" shows the size it resolved to.
                 let running = self.audio.as_ref().and_then(|a| a.observed_buffer_frames());
-                let buffer_label = buffer_label(self.buffer_size_frames, running);
+                let requested = self.audio.as_ref().and_then(|a| a.buffer_size_frames);
+                let buffer_label = buffer_label(requested, running);
                 crate::ui::widgets::dropdown(ui, "settings_buffer_size_combo", crate::ui::widgets::DropdownOpts::new(buffer_label).width(90.0), |ui| {
                     for option in BUFFER_SIZE_OPTIONS {
                         let label = match option {
                             Some(n) => format!("{n}"),
                             None => "Default".to_string(),
                         };
-                        if ui.selectable_label(self.buffer_size_frames == option, label).clicked() && self.buffer_size_frames != option {
+                        if ui.selectable_label(requested == option, label).clicked() && requested != option {
                             let rebuilds = self.audio.as_ref().is_none_or(|a| a.buffer_change_needs_rebuild());
+                            let driver = self.audio.as_ref().and_then(|a| a.running_driver());
                             if let Some(reason) = stream_change_blocked_reason(take_running, rebuilds) {
                                 self.status.warn(reason.to_string());
+                            } else if driver.is_some() {
+                                self.ask_for_driver(ui.ctx(), driver, option);
                             } else if let Some(audio) = &mut self.audio {
                                 let force_was_active = audio.buffer_force_active();
                                 match audio.set_buffer_size(option) {
-                                    Ok(()) => {
-                                        self.buffer_size_frames = audio.buffer_size_frames;
-                                        self.status.set(
-                                            Severity::Info,
-                                            (!rebuilds)
-                                                .then(|| applied_buffer_status(option, force_was_active))
-                                                .flatten(),
-                                        );
-                                    }
+                                    Ok(()) => self.status.set(
+                                        Severity::Info,
+                                        (!rebuilds)
+                                            .then(|| applied_buffer_status(option, force_was_active))
+                                            .flatten(),
+                                    ),
                                     Err(e) => self.status.error(format!("Failed to change buffer size: {e}")),
                                 }
                             }
@@ -1479,6 +1515,25 @@ impl SlimphonicApp {
                         match audio.retry_backend() {
                             Ok(()) => self.status.info(format!("Audio backend: {}", running_backend_label(&audio.backend_name()))),
                             Err(e) => self.status.error(format!("Could not retry the preferred audio backend: {e}")),
+                        }
+                    }
+                }
+                let switched = backend_choice.is_some() || backend_retry;
+                if let (true, Some(fallback)) = (switched, self.driver_fallback()) {
+                    self.status.warn(fallback);
+                }
+
+                let installed = self.audio.as_ref().map_or_else(Vec::new, |a| a.drivers());
+                if self.audio.is_some() && (Os::CURRENT == Os::Windows || !installed.is_empty()) {
+                    let picked = self.audio.as_ref().and_then(|a| a.picked_driver());
+                    if let Some(name) = driver_row(ui, &installed, picked.as_deref()) {
+                        let frames = match &name {
+                            Some(name) => crate::settings::load_driver_buffer(name),
+                            None => requested,
+                        };
+                        match stream_change_blocked {
+                            Some(reason) => self.status.warn(reason),
+                            None => self.ask_for_driver(ui.ctx(), name, frames),
                         }
                     }
                 }

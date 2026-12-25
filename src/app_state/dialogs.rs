@@ -52,6 +52,9 @@ pub(crate) struct Dialogs {
     /// The output hardware line of that popup, read when it opens and after a reconnect or a
     /// backend change (`None`: read it next frame).
     pub(crate) audio_output_text: Option<String>,
+    /// The low-latency driver (`None`: the system's own audio) and buffer size to open next
+    /// frame (`ask_for_driver`).
+    pub(crate) driver_to_open: Option<(Option<String>, Option<u32>)>,
     /// The Control scheme dialog (`ui/controls_ui.rs`).
     pub(crate) controls_popup_open: bool,
     /// The Play helpers dialog (`ui/play_helpers_ui.rs`).
@@ -88,6 +91,7 @@ impl Dialogs {
             busy,
             audio_settings_popup_open: false,
             audio_output_text: None,
+            driver_to_open: None,
             controls_popup_open: false,
             play_helpers_popup_open: false,
             show_shortcuts_help: false,

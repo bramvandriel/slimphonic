@@ -2064,7 +2064,7 @@ impl SlimphonicApp {
                 ExtraOutputsError::Unsupported { backend } => {
                     format!(
                         "An Audio Output Bus needs {} on this system",
-                        backend.label()
+                        backend.in_a_sentence()
                     )
                 }
                 ExtraOutputsError::Failed(why) => format!("Audio Output Bus: {why}"),
