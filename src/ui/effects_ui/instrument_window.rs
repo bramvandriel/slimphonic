@@ -140,6 +140,12 @@ fn draw_instrument_window(
     let editor_visible_now = track.view.show_editor;
     let viewport_id = track.editor_viewport_id();
     let visible_sent_id = super::super::window_placement::wrapper_visible_sent_id(viewport_id);
+    if !editor_visible_now {
+        // LINUX-CHECK: hold A in a docked instrument editor, click its [X], release A: the note ends.
+        for note in track.view.wrapper_keyboard_held_notes.release_all() {
+            keyboard.note_off(note);
+        }
+    }
     if !editor_visible_now && track.view.embedded_gui.is_none() {
         // The viewport closes; a new one starts from its builder.
         ctx.memory_mut(|m| m.data.remove::<bool>(visible_sent_id));

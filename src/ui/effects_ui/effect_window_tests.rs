@@ -158,6 +158,31 @@ pub(super) mod wrapper_one_bar {
     }
 
     #[test]
+    fn a_key_still_down_when_the_instrument_editor_closes_ends_its_note() {
+        let mut app = instrument_app(false, crate::WrapperTab::Generic);
+        app.selection = crate::Selection::single(app.tracks[0].id);
+        app.midi.set_routes(app.live_routes());
+        let view = &mut app.tracks[0].view;
+        let held = &mut view.wrapper_keyboard_held_notes;
+        app.midi.keyboard().press(held, egui::Key::A, Some(60));
+        view.show_editor = false;
+        run_frames(
+            &crate::fonts::context(),
+            &mut app,
+            &[vec![]],
+            draw_instruments,
+        );
+        let events: Vec<_> = std::iter::from_fn(|| app.tracks[0].track.pop_live_event()).collect();
+        assert!(
+            matches!(
+                events[..],
+                [NoteOn { note: 60, .. }, NoteOff { note: 60, .. }]
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[test]
     fn an_effect_wrapper_s_bar_reads_the_same_on_the_native_and_generic_tabs() {
         // The size pill reads the remembered GUI scale; another test may set one.
         crate::settings::with_temp_config_home(|| {

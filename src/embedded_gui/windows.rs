@@ -31,10 +31,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, IsChild, IsWindow,
     LoadCursorW, RegisterClassW, SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-    ShowWindow, UnhookWindowsHookEx, GA_PARENT, GA_ROOT, GWLP_HWNDPARENT, GWL_STYLE, HHOOK,
-    HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
+    ShowWindow, GA_PARENT, GA_ROOT, GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG,
+    PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WH_GETMESSAGE, WM_KEYDOWN,
+    WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// The main window, recorded once at startup.
@@ -102,7 +102,8 @@ pub(super) struct CompanionKeys {
 }
 
 thread_local! {
-    /// The GUI thread's message hook (an `HHOOK`), 0 while there is no companion.
+    /// The GUI thread's message hook (an `HHOOK`), 0 until the first companion; Windows drops
+    /// it when the thread ends.
     static HOOK: Cell<isize> = const { Cell::new(0) };
     /// Never borrowed across a call that can run a message loop: `key_hook` borrows it too.
     static COMPANIONS: RefCell<Vec<CompanionKeys>> = const { RefCell::new(Vec::new()) };
@@ -420,13 +421,7 @@ impl EmbeddedPluginGui {
 impl Drop for EmbeddedPluginGui {
     fn drop(&mut self) {
         gui_debug!("companion {:#x}: destroyed", self.window);
-        let last = COMPANIONS.with_borrow_mut(|companions| {
-            companions.retain(|c| c.window != self.window);
-            companions.is_empty()
-        });
-        if last {
-            unsafe { UnhookWindowsHookEx(HOOK.take() as HHOOK) };
-        }
+        COMPANIONS.with_borrow_mut(|companions| companions.retain(|c| c.window != self.window));
         unsafe { DestroyWindow(self.window as HWND) };
     }
 }

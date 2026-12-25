@@ -240,14 +240,16 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
 - A docked child paints over the wrapper's content through resize, minimise and restore.
 - While the child has the focus winit reports the wrapper unfocused; `GetFocus` names the child.
 - Not for a deferred viewport (the Online libraries window): the call has no "after it returns".
-- Keys: one `WH_GETMESSAGE` hook on the GUI thread, while any companion exists, takes the
+- Keys: one `WH_GETMESSAGE` hook on the GUI thread, from the first companion on, takes the
   `KeyGrab` keys pressed inside a companion before `TranslateMessage` and turns the message into
   `WM_NULL`, so no `WM_CHAR` follows. A taken key's repeats and release are taken wherever they
   arrive. The hook only queues and invalidates the wrapper's window; `route_keys` runs in the
   frame that follows.
 
 Not tried yet: a move between monitors of different scaling; keys in a plugin that runs its own
-thread for its window (the hook does not see that thread), or through an IME.
+thread for its window (the hook does not see that thread), or through an IME; keys in a JUCE
+plugin, which installs its own `WH_GETMESSAGE` hook that runs before ours and may eat a key first
+(try with Surge XT).
 
 ## Every `// WINDOWS:` marker
 
