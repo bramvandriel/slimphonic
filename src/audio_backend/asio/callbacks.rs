@@ -109,7 +109,7 @@ unsafe extern "system" fn asio_message<const N: usize>(
 ) -> Long {
     match selector {
         // Is the selector in `value` supported?
-        1 => return Long::from(matches!(value, 2 | 3 | 5 | 6 | 7)),
+        1 => return Long::from(matches!(value, 2..=7 | 15)),
         // The interface version.
         2 => return 2,
         // A reset, a buffer size change.

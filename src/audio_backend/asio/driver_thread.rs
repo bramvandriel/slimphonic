@@ -74,7 +74,7 @@ pub struct DriverThread {
     wake: Arc<OwnedHandle>,
     /// Disconnects when the thread has released the driver.
     ended: Receiver<()>,
-    limit: Duration,
+    pub limit: Duration,
     barred: Barred,
 }
 

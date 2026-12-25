@@ -5,7 +5,7 @@ use std::ffi::{c_char, c_void};
 use std::mem::{offset_of, size_of};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Barrier, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::api::*;
@@ -25,9 +25,9 @@ type Memory = [[[u8; 4 * FRAMES]; 2]; 2];
 struct Fake {
     vtable: *const Vtable,
     sample_type: Long,
-    /// Both half-buffers at one address, as FL Studio's driver has them.
-    one_address: bool,
     rate: Mutex<f64>,
+    /// The buffer size it was given.
+    frames: AtomicU32,
     memory: UnsafeCell<Memory>,
     callbacks: AtomicPtr<Callbacks>,
     ready_calls: AtomicU32,
@@ -126,16 +126,16 @@ unsafe extern "system" fn create_buffers(
     this: This,
     infos: *mut BufferInfo,
     count: Long,
-    _frames: Long,
+    frames: Long,
     callbacks: *const Callbacks,
 ) -> AsioError {
     let fake = unsafe { fake(this) };
     let memory = fake.memory.get().cast::<[[u8; 4 * FRAMES]; 2]>();
     for channel in 0..count as usize {
         let first = unsafe { memory.add(channel) }.cast::<[u8; 4 * FRAMES]>();
-        let second = unsafe { first.add(usize::from(!fake.one_address)) };
-        unsafe { (*infos.add(channel)).halves = [first.cast(), second.cast()] };
+        unsafe { (*infos.add(channel)).halves = [first.cast(), first.add(1).cast()] };
     }
+    fake.frames.store(frames as u32, SeqCst);
     fake.callbacks.store(callbacks.cast_mut(), SeqCst);
     OK
 }
@@ -145,12 +145,12 @@ unsafe extern "system" fn output_ready(this: This) -> AsioError {
 }
 
 impl Fake {
-    fn new(sample_type: Long, rate: f64, one_address: bool) -> Arc<Self> {
+    fn new(sample_type: Long, rate: f64) -> Arc<Self> {
         Arc::new(Self {
             vtable: &VTABLE,
             sample_type,
-            one_address,
             rate: Mutex::new(rate),
+            frames: AtomicU32::new(0),
             memory: UnsafeCell::new([[[0; 4 * FRAMES]; 2]; 2]),
             callbacks: AtomicPtr::new(null_mut()),
             ready_calls: AtomicU32::new(0),
@@ -159,7 +159,7 @@ impl Fake {
     }
 
     fn healthy() -> Arc<Self> {
-        Self::new(19, 48_000.0, false)
+        Self::new(19, 48_000.0)
     }
 
     fn callbacks(&self) -> &Callbacks {
@@ -184,9 +184,9 @@ impl Fake {
         unsafe { call(&mut time, half as Long, 0) };
     }
 
-    fn message(&self, selector: Long) -> Long {
+    fn message(&self, selector: Long, value: Long) -> Long {
         let call = self.callbacks().asio_message;
-        unsafe { call(selector, 0, null_mut(), null_mut()) }
+        unsafe { call(selector, value, null_mut(), null_mut()) }
     }
 
     fn fill(&self, byte: u8) {
@@ -220,12 +220,15 @@ struct Rig {
     _alone: MutexGuard<'static, ()>,
 }
 
-fn open(fake: &Arc<Fake>, rate: u32, process: Box<dyn Process>) -> Result<Rig, String> {
+/// The rate and the buffer size asked for.
+type Asked = (u32, Option<u32>);
+
+fn open(fake: &Arc<Fake>, asked: Asked, process: Box<dyn Process>) -> Result<Rig, String> {
     static ALONE: Mutex<()> = Mutex::new(());
     let alone = ALONE.lock_ignore_poison();
     let events = Arc::new(CountingEvents::default());
     let barred = Barred::default();
-    let stream = open_stream(fake, rate, process, events.clone(), barred.clone())?;
+    let stream = open_stream(fake, asked, process, events.clone(), barred.clone())?;
     Ok(Rig {
         stream,
         events,
@@ -236,7 +239,7 @@ fn open(fake: &Arc<Fake>, rate: u32, process: Box<dyn Process>) -> Result<Rig, S
 
 fn open_stream(
     fake: &Arc<Fake>,
-    rate: u32,
+    (sample_rate, buffer_frames): Asked,
     process: Box<dyn Process>,
     events: Arc<CountingEvents>,
     barred: Barred,
@@ -256,8 +259,8 @@ fn open_stream(
         },
         barred,
         StreamRequest {
-            sample_rate: rate,
-            buffer_frames: None,
+            sample_rate,
+            buffer_frames,
         },
         StreamCallbacks {
             make_process: Box::new(move |_| process),
@@ -348,29 +351,25 @@ fn a_buffer_size_is_taken_only_when_the_driver_allows_it() {
 
 #[test]
 fn every_block_reaches_the_half_the_driver_names_without_allocating() {
-    for one_address in [false, true] {
-        let fake = Fake::new(19, 48_000.0, one_address);
-        let (process, recorder) = recording();
-        let mut rig = open(&fake, 48_000, process).unwrap();
-        fake.fill(9);
-        rig.stream.start().unwrap();
-        let second = usize::from(!one_address);
-        assert!(fake.holds(0, 0.0) && fake.holds(second, 0.0), "silent");
-        assert_eq!(rig.stream.observed_block_frames(), None);
-        // The first callback raises its thread, the one place that may allocate.
-        fake.switch(0);
-        assert!(fake.holds(0, 0.25));
-        assert!(one_address || fake.holds(1, 0.0), "the other half waits");
-        let before = alloc_counter::thread_alloc_count();
-        fake.switch(1);
-        fake.switch_at(0, 0);
-        assert_eq!(alloc_counter::thread_alloc_count(), before);
-        assert!(fake.holds(second, 0.25));
-        assert_eq!(recorder.blocks.load(SeqCst), 3);
-        // One call asked whether the driver wants it, then one a block.
-        assert_eq!(fake.ready_calls.load(SeqCst), 4);
-        assert_eq!(rig.stream.observed_block_frames(), Some(FRAMES as u32));
-    }
+    let fake = Fake::healthy();
+    let (process, recorder) = recording();
+    let mut rig = open(&fake, (48_000, None), process).unwrap();
+    fake.fill(9);
+    rig.stream.start().unwrap();
+    assert!(fake.holds(0, 0.0) && fake.holds(1, 0.0), "silent");
+    assert_eq!(rig.stream.observed_block_frames(), None);
+    // The first callback raises its thread, the one place that may allocate.
+    fake.switch(0);
+    assert!(fake.holds(0, 0.25) && fake.holds(1, 0.0));
+    let before = alloc_counter::thread_alloc_count();
+    fake.switch(1);
+    fake.switch_at(0, 0);
+    assert_eq!(alloc_counter::thread_alloc_count(), before);
+    assert!(fake.holds(1, 0.25));
+    assert_eq!(recorder.blocks.load(SeqCst), 3);
+    // One call asked whether the driver wants it, then one a block.
+    assert_eq!(fake.ready_calls.load(SeqCst), 4);
+    assert_eq!(rig.stream.observed_block_frames(), Some(FRAMES as u32));
 }
 
 #[test]
@@ -380,7 +379,7 @@ fn a_panic_in_the_engines_block_gives_silence_and_asks_for_a_rebuild() {
         block.output.fill(0.5);
         panic!("a test panic");
     });
-    let mut rig = open(&fake, 48_000, Box::new(process)).unwrap();
+    let mut rig = open(&fake, (48_000, None), Box::new(process)).unwrap();
     rig.stream.start().unwrap();
     fake.fill(9);
     fake.switch(0);
@@ -398,16 +397,16 @@ fn a_late_an_overlapping_and_a_stateless_call_are_harmless() {
         // The driver calls again before its last call has returned.
         inner.upgrade().unwrap().switch(1);
     });
-    let mut rig = open(&fake, 48_000, Box::new(process)).unwrap();
-    assert_eq!(fake.message(2), 2, "asked before any start");
+    let mut rig = open(&fake, (48_000, None), Box::new(process)).unwrap();
+    assert_eq!(fake.message(2, 0), 2, "asked before any start");
     rig.stream.start().unwrap();
     fake.switch(0);
     assert_eq!(blocks.load(SeqCst), 1);
-    assert_eq!(rig.stream.state().overlaps.load(SeqCst), 1);
+    assert_eq!(rig.events.xruns.load(SeqCst), 1, "a skipped block");
     rig.stream.stop().unwrap();
     fake.switch(0);
     assert_eq!(blocks.load(SeqCst), 1, "stopped");
-    assert_eq!(fake.message(3), 1);
+    assert_eq!(fake.message(3, 0), 1);
     assert_eq!(rig.events.rebuilds.load(SeqCst), 0);
     rig.stream.start().unwrap();
     fake.switch(0);
@@ -421,7 +420,7 @@ fn a_late_an_overlapping_and_a_stateless_call_are_harmless() {
 fn a_driver_that_hangs_in_stop_is_given_up_within_the_limit() {
     let fake = Fake::healthy();
     let (process, recorder) = recording();
-    let mut rig = open(&fake, 48_000, process).unwrap();
+    let mut rig = open(&fake, (48_000, None), process).unwrap();
     rig.stream.start().unwrap();
     let hang = fake.stopping.lock_ignore_poison();
     let begun = Instant::now();
@@ -434,23 +433,49 @@ fn a_driver_that_hangs_in_stop_is_given_up_within_the_limit() {
     assert!(begun.elapsed() < Duration::from_secs(2), "one limit only");
     // The state is leaked, not freed: the hung driver may still use it.
     assert_eq!(Arc::strong_count(&recorder), 2);
-    let again = open_stream(&fake, 48_000, recording().0, events, barred);
+    let again = open_stream(&fake, (48_000, None), recording().0, events, barred);
     assert!(again.is_err(), "not tried again in this run");
     drop(hang);
 }
 
 #[test]
-fn the_rate_is_the_request_the_drivers_own_or_48000() {
-    for (reported, asked, granted) in [
-        (0.0, 0, 48_000),
-        (0.0, 44_100, 44_100),
-        (0.0, 96_000, 48_000),
-        (44_100.0, 0, 44_100),
-        (44_100.0, 48_000, 48_000),
-        (44_100.0, 96_000, 44_100),
+fn a_driver_is_not_released_while_a_callback_is_inside() {
+    let (fake, gate) = (Fake::healthy(), Arc::new(Barrier::new(2)));
+    let inner = gate.clone();
+    let process = Each(move |_: &mut DuplexBlock<'_>| {
+        inner.wait();
+        inner.wait();
+    });
+    let mut rig = open(&fake, (48_000, None), Box::new(process)).unwrap();
+    rig.stream.start().unwrap();
+    // Time for the abandoned thread to do it wrong, then to notice that the callback is out.
+    let settle = || std::thread::sleep(Duration::from_millis(100));
+    let while_inside = std::thread::scope(|scope| {
+        scope.spawn(|| fake.switch(0));
+        gate.wait();
+        drop(rig);
+        settle();
+        let count = Arc::strong_count(&fake);
+        gate.wait();
+        count
+    });
+    settle();
+    assert_eq!((while_inside, Arc::strong_count(&fake)), (2, 1));
+}
+
+#[test]
+fn the_rate_and_size_are_the_request_or_the_drivers_own() {
+    for (reported, asked, granted, size, frames) in [
+        (0.0, 0, 48_000, None, 64),
+        (0.0, 44_100, 44_100, Some(32), 32),
+        (0.0, 96_000, 48_000, Some(48), 64),
+        (44_100.0, 0, 44_100, None, 64),
+        (44_100.0, 48_000, 48_000, None, 64),
+        (44_100.0, 96_000, 44_100, None, 64),
     ] {
-        let fake = Fake::new(18, reported, false);
-        let rig = open(&fake, asked, recording().0).unwrap();
+        let fake = Fake::new(18, reported);
+        let rig = open(&fake, (asked, size), recording().0).unwrap();
+        assert_eq!(fake.frames.load(SeqCst), frames, "asked {size:?}");
         let format = rig.stream.format();
         assert_eq!(format.sample_rate, granted, "{reported}, asked {asked}");
         assert_eq!(*fake.rate.lock_ignore_poison(), f64::from(granted));
@@ -460,8 +485,8 @@ fn the_rate_is_the_request_the_drivers_own_or_48000() {
 
 #[test]
 fn an_unsupported_sample_type_fails_the_open_naming_its_number() {
-    let fake = Fake::new(25, 48_000.0, false);
-    let error = open(&fake, 48_000, recording().0).err().unwrap();
+    let fake = Fake::new(25, 48_000.0);
+    let error = open(&fake, (48_000, None), recording().0).err().unwrap();
     let expected = "Fake uses a sample format Slimphonic cannot play (type 25).";
     assert_eq!(error, expected);
     assert_eq!(Arc::strong_count(&fake), 1, "released");
@@ -470,21 +495,23 @@ fn an_unsupported_sample_type_fails_the_open_naming_its_number() {
 #[test]
 fn a_drivers_messages_ask_for_a_rebuild_or_count_a_gap() {
     let fake = Fake::healthy();
-    let mut rig = open(&fake, 48_000, recording().0).unwrap();
+    let mut rig = open(&fake, (48_000, None), recording().0).unwrap();
     rig.stream.start().unwrap();
     let rate_changed = |rate| {
         let call = fake.callbacks().sample_rate_did_change;
         unsafe { call(rate) };
     };
     let frames = FRAMES as u32;
+    let supported: Vec<_> = (0..20).filter(|&s| fake.message(1, s) == 1).collect();
+    assert_eq!(supported, [2, 3, 4, 5, 6, 7, 15]);
     let steps: [(&str, &dyn Fn(), u64, u64); 9] = [
-        ("reset", &|| assert_eq!(fake.message(3), 1), 1, 0),
-        ("buffer size", &|| assert_eq!(fake.message(4), 1), 1, 0),
+        ("reset", &|| assert_eq!(fake.message(3, 0), 1), 1, 0),
+        ("buffer size", &|| assert_eq!(fake.message(4, 0), 1), 1, 0),
         ("another rate", &|| rate_changed(44_100.0), 1, 0),
         ("the running rate", &|| rate_changed(48_000.0), 0, 0),
         ("a lost clock", &|| rate_changed(0.0), 0, 0),
-        ("resync", &|| assert_eq!(fake.message(5), 1), 0, 1),
-        ("overload", &|| assert_eq!(fake.message(15), 1), 0, 1),
+        ("resync", &|| assert_eq!(fake.message(5, 0), 1), 0, 1),
+        ("overload", &|| assert_eq!(fake.message(15, 0), 1), 0, 1),
         ("the next block", &|| fake.switch_at(0, 0), 0, 0),
         ("a jump", &|| fake.switch_at(1, 9 * frames), 0, 1),
     ];

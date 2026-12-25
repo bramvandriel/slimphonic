@@ -381,7 +381,7 @@ fn raise_thread_priority_unrecorded(tid: i32, role: RtRole, exact: Option<u32>) 
             request_and_verify_unguarded(tid, role.label(), fifo_priority, rtkit_priority)
         }
     };
-    eprintln!("{}: {}", role.label(), outcome.describe());
+    eprintln!("{} (thread {tid}): {}", role.label(), outcome.describe());
     outcome
 }
 

@@ -3,7 +3,7 @@
 
 use std::cell::UnsafeCell;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,7 +38,6 @@ pub struct StreamState {
     audio: UnsafeCell<AudioSide>,
     /// Guards `audio`: a driver that calls again before the last call returned is turned away.
     busy: AtomicBool,
-    pub overlaps: AtomicU32,
     blocks: AtomicU64,
     clock: Arc<FrameClock>,
     pub events: Arc<dyn StreamEvents>,
@@ -62,7 +61,8 @@ impl StreamState {
     pub fn buffer_switch(&self, half: i32, position: Option<u64>) {
         let callback_ns = crate::live_events::now_ns();
         if self.busy.swap(true, Ordering::Acquire) {
-            self.overlaps.fetch_add(1, Ordering::Relaxed);
+            // The skipped block is an audible gap.
+            self.events.xrun();
             return;
         }
         // SAFETY: `busy` was free, so this is the only reference.
@@ -168,7 +168,6 @@ pub struct DriverStream {
     format: StreamFormat,
     worker_context: WorkerContext,
     thread: DriverThread,
-    limit: Duration,
     buffer_sizes: BufferSizes,
     slot: &'static Slot,
     /// Freed in `Drop`, or never when the driver hangs.
@@ -194,9 +193,10 @@ impl DriverStream {
             .filter(|&n| prepared.sizes.allows(n))
             .unwrap_or(prepared.sizes.preferred as u32);
         let channels = prepared.outputs.len();
-        let slot = Slot::take().ok_or_else(|| DriverError::NO_MEMORY.text(name))?;
+        let none_free = DriverError::Own("too many drivers were tried; restart Slimphonic");
+        let slot = Slot::take().ok_or_else(|| none_free.text(name))?;
         let buffers = match thread
-            .call(move |driver| driver.create_buffers(&prepared.outputs, frames, &slot.callbacks))
+            .call(move |driver| driver.create_buffers(&prepared.outputs, frames, slot))
         {
             Ok(buffers) => buffers,
             Err(e) => {
@@ -227,7 +227,6 @@ impl DriverStream {
                 previous_position: None,
             }),
             busy: AtomicBool::new(false),
-            overlaps: AtomicU32::new(0),
             blocks: AtomicU64::new(0),
             clock: callbacks.clock,
             events: callbacks.events,
@@ -243,7 +242,6 @@ impl DriverStream {
             format,
             worker_context: WorkerContext::new(next_generation(), WorkerContextKind::realtime()),
             thread,
-            limit: limits.command,
             buffer_sizes: prepared.sizes,
             slot,
             state: NonNull::from(Box::leak(state)),
@@ -283,23 +281,12 @@ impl AudioStream for DriverStream {
         // The driver plays them before its first callback.
         for output in &audio.buffers.outputs {
             for half in output.halves {
-                let bytes =
-                    audio.block.len() / self.format.out_channels * output.sample_type.bytes();
+                let bytes = self.state().frames as usize * output.sample_type.bytes();
                 // SAFETY: the stopped driver's own buffer of that many bytes.
                 unsafe { half.write_bytes(0, bytes) };
             }
         }
-        let (named_tx, named_rx) = tid_channel();
-        raise_audio_thread_priority_async(named_rx, None);
-        let first_start = self.observed_block_frames().is_none();
-        // no settings on this thread: names the callback's thread, off the callback
-        std::thread::spawn(move || {
-            let Ok(tid) = tid_rx.recv() else { return };
-            if first_start {
-                eprintln!("Audio output: the driver calls back on thread {tid}");
-            }
-            let _ = named_tx.send(tid);
-        });
+        raise_audio_thread_priority_async(tid_rx, None);
         self.slot.attach(self.state.as_ptr());
         let started = self.thread.call(|driver| {
             driver.start()?;
@@ -327,7 +314,7 @@ impl AudioStream for DriverStream {
         });
         // Whatever the driver answered, no block runs after this returns; a callback that does
         // not come back bars the driver.
-        if !self.slot.detach(self.limit) {
+        if !self.slot.detach(self.thread.limit) {
             return Err(self.thread.bar());
         }
         stopped

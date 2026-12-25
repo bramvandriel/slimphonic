@@ -4,7 +4,9 @@
 
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr::null_mut;
+use std::time::Duration;
 
+use super::callbacks::Slot;
 use super::driver_thread::HiddenWindow;
 
 pub type Long = i32;
@@ -107,17 +109,15 @@ pub enum DriverError {
     /// The driver's or the system's error number.
     Code(i32),
     SampleType(Long),
+    /// Our own reason; the driver gave no number.
+    Own(&'static str),
 }
 
 impl DriverError {
-    pub const NOT_PRESENT: Self = Self::Code(-1000);
-    pub const INVALID_MODE: Self = Self::Code(-997);
-    pub const NO_CLOCK: Self = Self::Code(-995);
-    pub const NO_MEMORY: Self = Self::Code(-994);
-
     pub fn text(self, name: &str) -> String {
         match self {
             Self::Code(n) => format!("{name} could not be opened (error {n})."),
+            Self::Own(reason) => format!("{name} could not be opened ({reason})."),
             Self::SampleType(n) => {
                 format!("{name} uses a sample format Slimphonic cannot play (type {n}).")
             }
@@ -226,7 +226,8 @@ pub struct Instance {
 pub struct Driver {
     instance: Instance,
     running: bool,
-    has_buffers: bool,
+    /// The callbacks its buffers were made with; `None` without buffers.
+    slot: Option<&'static Slot>,
 }
 
 impl Driver {
@@ -235,7 +236,7 @@ impl Driver {
         let driver = Self {
             instance,
             running: false,
-            has_buffers: false,
+            slot: None,
         };
         let this = driver.instance.ptr;
         // SAFETY: here and in every call below: a live driver, on its own thread, with
@@ -277,7 +278,7 @@ impl Driver {
             (v.get_channels)(this, &mut inputs, &mut count)
         })?;
         if count < 1 {
-            return Err(DriverError::NOT_PRESENT);
+            return Err(DriverError::Own("no outputs"));
         }
         let current = self.sample_rate();
         let wanted = if rate > 0 && self.takes_rate(rate) {
@@ -293,7 +294,8 @@ impl Driver {
             });
             // A driver that refuses but has a rate (an external clock) runs at its own.
             if self.sample_rate() <= 0.0 {
-                return Err(set.err().unwrap_or(DriverError::NO_CLOCK));
+                set?;
+                return Err(DriverError::Own("no usable sample rate"));
             }
         }
         let sample_rate = self.sample_rate().round() as u32;
@@ -324,7 +326,7 @@ impl Driver {
             )
         })?;
         if sizes.preferred < 1 {
-            return Err(DriverError::INVALID_MODE);
+            return Err(DriverError::Own("no usable buffer size"));
         }
         let mut ranges: Vec<_> = crate::audio::KNOWN_SAMPLE_RATES
             .into_iter()
@@ -345,7 +347,7 @@ impl Driver {
         &mut self,
         types: &[SampleType],
         frames: u32,
-        callbacks: &'static Callbacks,
+        slot: &'static Slot,
     ) -> Result<Buffers, DriverError> {
         let this = self.instance.ptr;
         let mut infos: Vec<BufferInfo> = (0..types.len())
@@ -361,15 +363,15 @@ impl Driver {
                 infos.as_mut_ptr(),
                 infos.len() as Long,
                 frames as Long,
-                callbacks,
+                &slot.callbacks,
             )
         })?;
-        self.has_buffers = true;
+        self.slot = Some(slot);
         let mut outputs = Vec::new();
         for (info, &sample_type) in infos.iter().zip(types) {
             let halves = { info.halves }.map(|half| half.cast::<u8>());
             if halves.iter().any(|half| half.is_null()) {
-                return Err(DriverError::NO_MEMORY);
+                return Err(DriverError::Own("no usable buffer size"));
             }
             outputs.push(OutputChannel {
                 halves,
@@ -408,7 +410,10 @@ impl Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         self.stop();
-        if self.has_buffers {
+        if let Some(slot) = self.slot {
+            // A callback that is still inside writes into the buffers and calls the driver: with
+            // one that never leaves, this abandoned thread keeps both for good.
+            while !slot.detach(Duration::from_secs(1)) {}
             unsafe { (self.vtable().dispose_buffers)(self.instance.ptr) };
         }
         unsafe { (self.vtable().release)(self.instance.ptr) };

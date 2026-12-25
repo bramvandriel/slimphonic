@@ -5,11 +5,11 @@
 //!
 //! "ASIO" stays in the code: what the user reads is "Low-latency driver".
 
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 use windows_sys::core::w;
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY_LOCAL_MACHINE, KEY_READ,
+    RegCloseKey, RegEnumKeyW, RegGetValueW, RegOpenKeyExW, HKEY_LOCAL_MACHINE, KEY_READ,
     RRF_RT_REG_SZ,
 };
 
@@ -47,21 +47,7 @@ pub fn installed_drivers() -> Vec<InstalledDriver> {
     for index in 0.. {
         // A key's name has at most 255 characters.
         let mut name = [0u16; 256];
-        let mut length = name.len() as u32;
-        let (to, none) = (name.as_mut_ptr(), null_mut());
-        let found = unsafe {
-            RegEnumKeyExW(
-                key,
-                index,
-                to,
-                &mut length,
-                null(),
-                none,
-                none.cast(),
-                none.cast(),
-            )
-        };
-        if found != 0 {
+        if unsafe { RegEnumKeyW(key, index, name.as_mut_ptr(), name.len() as u32) } != 0 {
             break;
         }
         let mut class_id = [0u16; 64];
@@ -79,12 +65,12 @@ pub fn installed_drivers() -> Vec<InstalledDriver> {
             )
         };
         if read == 0 {
-            // The size counts the closing NUL.
-            let characters = (bytes as usize / 2).saturating_sub(1);
-            drivers.push(InstalledDriver {
-                name: String::from_utf16_lossy(&name[..length as usize]),
-                class_id: String::from_utf16_lossy(&class_id[..characters]),
+            let [name, class_id] = [&name[..], &class_id[..]].map(|t| {
+                String::from_utf16_lossy(t)
+                    .trim_end_matches('\0')
+                    .to_string()
             });
+            drivers.push(InstalledDriver { name, class_id });
         }
     }
     unsafe { RegCloseKey(key) };
@@ -115,10 +101,5 @@ impl DriverBackend {
             request,
             callbacks,
         )
-    }
-
-    /// Whether `name` stopped answering in this run; it is refused until the next one.
-    pub fn is_barred(&self, name: &str) -> bool {
-        self.barred.contains(name)
     }
 }
