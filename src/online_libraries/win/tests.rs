@@ -1,10 +1,11 @@
 //! Test-only: the web view's life without a web view: a late controller, a panic in a callback,
-//! which folders hold a runtime.
+//! which folders hold a runtime, the bar's commands, the DAW's key in a page.
 
 use std::cell::RefCell;
 
 use super::*;
 use test_tmp::TestDir;
+use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP;
 
 /// A started endpoint, its serial and its link. Each test runs on a thread of its own, and so
 /// on an `ENDPOINT` of its own. Waking the app borrows it, so a wake sent while it is borrowed
@@ -67,6 +68,60 @@ fn a_folder_holds_a_runtime_only_with_a_new_enough_version_and_its_dll() {
         }
         let runtime = loader::runtime_in(&folder);
         assert_eq!(runtime.is_some(), found, "{}", folder.display());
+    }
+}
+
+#[test]
+fn a_bar_command_reaches_only_the_tab_on_show() {
+    let dir = TestDir::new("online_win_bar");
+    let (serial, _link) = started(&dir);
+    let recipes = recipe::active(&Default::default());
+    let call = |command| with(serial, |e| bar_call(&e.logic, &command)).flatten();
+    assert_eq!(call(Command::Reload), None, "no tab on show yet");
+    for tab in [0, 1] {
+        let recipe = &recipes[tab];
+        apply(serial, Command::Show(recipe.id.clone()));
+        for (command, does) in [
+            (Command::Back, PageCall::Back),
+            (Command::Forward, PageCall::Forward),
+            (Command::Reload, PageCall::Reload),
+            (Command::Home, PageCall::Load(recipe.home.clone())),
+        ] {
+            assert_eq!(call(command), Some((tab, does)));
+        }
+    }
+}
+
+#[test]
+fn ctrl_space_in_a_page_queues_one_key_and_its_repeats_none() {
+    const DOWN: COREWEBVIEW2_KEY_EVENT_KIND = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+    const UP: COREWEBVIEW2_KEY_EVENT_KIND = COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP;
+    const CTRL: Modifiers = Modifiers::CTRL;
+    let space = u32::from(VK_SPACE);
+    // (case, kind, key, repeat, modifiers, kept from the page, queued)
+    for (case, kind, key, repeat, modifiers, ours, queued) in [
+        ("Ctrl+Space", DOWN, space, false, CTRL, true, true),
+        ("its repeat", DOWN, space, true, CTRL, true, false),
+        ("its release", UP, space, true, CTRL, false, false),
+        ("Space", DOWN, space, false, Modifiers::NONE, false, false),
+        ("Ctrl+A", DOWN, 0x41, false, CTRL, false, false),
+        (
+            "Ctrl+Shift+Space",
+            DOWN,
+            space,
+            false,
+            CTRL | Modifiers::SHIFT,
+            false,
+            false,
+        ),
+    ] {
+        let press = queued.then_some(GrabbedKey {
+            key: Key::Space,
+            pressed: true,
+            modifiers,
+        });
+        let taken = page_key(kind, key, repeat, modifiers);
+        assert_eq!(taken, (ours, press), "{case}");
     }
 }
 

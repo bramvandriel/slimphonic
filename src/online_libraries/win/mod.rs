@@ -15,24 +15,31 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use eframe::egui::{Key, Modifiers};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller4, ICoreWebView2Environment,
+    ICoreWebView2, ICoreWebView2AcceleratorKeyPressedEventArgs, ICoreWebView2Controller,
+    ICoreWebView2Controller4, ICoreWebView2Environment, ICoreWebView2NewWindowRequestedEventArgs,
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_PHYSICAL_KEY_STATUS,
 };
 use webview2_com::{
-    take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    SourceChangedEventHandler,
+    FocusChangedEventHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
 };
 use windows::core::{Interface as _, Result as ComResult, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
+use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use super::child::Session;
 use super::downloads::Downloads;
 use super::protocol::{Command, Event};
 use super::recipe;
-use super::tabs::{Action, PageFacts, Tabs};
+use super::tabs::{Action, PageFacts, Tabs, TimerKind};
 use crate::app_online_libraries::{Link, LinkCommands, LinkEvents};
+use crate::embedded_gui::{self, GrabbedKey};
 
 /// What a missing runtime reads as, and the link after it.
 const RUNTIME_MISSING: &str = "Online libraries need Microsoft's WebView2 runtime.";
@@ -79,6 +86,10 @@ struct Endpoint {
     /// The page area in physical pixels.
     size: [i32; 2],
     visible: bool,
+    /// The user clicked beside the page, and not on it since: it may not take the keyboard.
+    keyboard_is_ours: bool,
+    /// The running timers, by the id Windows gave them.
+    timers: Vec<(usize, TimerKind, usize)>,
     started: Instant,
     /// The link is closed; the next drain closes the views.
     failed: bool,
@@ -115,6 +126,8 @@ pub(crate) fn start(session: &Session, wake: impl Fn() + Send + Sync + 'static) 
         environment: None,
         size: [1, 1],
         visible: false,
+        keyboard_is_ours: false,
+        timers: Vec::new(),
         started: Instant::now(),
         failed: false,
     };
@@ -178,9 +191,187 @@ fn apply(serial: u64, command: Command) {
         Command::DownloadInto(folder) => {
             with(serial, |e| e.logic.download_into(folder));
         }
-        // W1b: the bar's commands, on the tab on show.
-        Command::Back | Command::Forward | Command::Reload | Command::Home => {}
+        Command::Back | Command::Forward | Command::Reload | Command::Home => {
+            if let Some((tab, call)) = with(serial, |e| bar_call(&e.logic, &command)).flatten() {
+                call_page(serial, tab, call);
+            }
+        }
         Command::Quit => stop(),
+    }
+}
+
+/// What a bar button does to a page.
+#[derive(Debug, PartialEq)]
+enum PageCall {
+    Back,
+    Forward,
+    Reload,
+    Load(String),
+}
+
+/// What a bar's `command` does, and to which tab: only ever the one on show.
+fn bar_call(logic: &Tabs, command: &Command) -> Option<(usize, PageCall)> {
+    let tab = logic.visible()?;
+    let call = match command {
+        Command::Back => PageCall::Back,
+        Command::Forward => PageCall::Forward,
+        Command::Reload => PageCall::Reload,
+        Command::Home => PageCall::Load(logic.recipe(tab).home.clone()),
+        _ => return None,
+    };
+    Some((tab, call))
+}
+
+fn call_page(serial: u64, tab: usize, call: PageCall) {
+    let page = with(serial, |e| Some(e.tabs[tab].view.as_ref()?.page.clone()));
+    let Some(page) = page.flatten() else {
+        return;
+    };
+    // SAFETY: a live page, on its own thread.
+    let called = unsafe {
+        match call {
+            PageCall::Back => page.GoBack(),
+            PageCall::Forward => page.GoForward(),
+            PageCall::Reload => page.Reload(),
+            PageCall::Load(url) => return load(serial, tab, url),
+        }
+    };
+    note(serial, "a button of the bar", called);
+}
+
+/// The user clicked beside the page: the keyboard is our window's until a click on the page.
+pub(crate) fn take_keyboard() {
+    let parent = ENDPOINT.with_borrow_mut(|e| {
+        let e = e.as_mut()?;
+        e.keyboard_is_ours = true;
+        Some(e.parent)
+    });
+    if let Some(parent) = parent {
+        embedded_gui::focus_wrapper_of(parent);
+    }
+}
+
+/// A page got the keyboard. A click on it gives it that; a page also takes it by itself, up to
+/// a second after a click on the bar, and then hands it back.
+fn page_got_keyboard(serial: u64) {
+    let Some(parent) = with(serial, |e| e.parent) else {
+        return;
+    };
+    // The mouse's place, not its button: a tap is over before this is called.
+    let clicked = embedded_gui::mouse_is_over(parent);
+    let ours = with(serial, |e| {
+        e.keyboard_is_ours &= !clicked;
+        e.keyboard_is_ours
+    });
+    if ours == Some(true) {
+        embedded_gui::focus_wrapper_of(parent);
+    }
+}
+
+/// Whether a key pressed in a page is the DAW's (Ctrl+Space, the transport), and what it queues:
+/// its first press, never a repeat.
+fn page_key(
+    kind: COREWEBVIEW2_KEY_EVENT_KIND,
+    key: u32,
+    repeat: bool,
+    modifiers: Modifiers,
+) -> (bool, Option<GrabbedKey>) {
+    let ours = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+        && key == u32::from(VK_SPACE)
+        && modifiers.ctrl
+        && !modifiers.alt
+        && !modifiers.shift;
+    let press = GrabbedKey {
+        key: Key::Space,
+        pressed: true,
+        modifiers,
+    };
+    (ours, (ours && !repeat).then_some(press))
+}
+
+fn on_page_key(serial: u64, args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> ComResult<()> {
+    let (mut kind, mut key) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0);
+    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+    // SAFETY: the event's arguments, live for its callback.
+    unsafe {
+        args.KeyEventKind(&mut kind)?;
+        args.VirtualKey(&mut key)?;
+        args.PhysicalKeyStatus(&mut status)?;
+    }
+    let modifiers = embedded_gui::modifiers_down();
+    let (ours, press) = page_key(kind, key, status.WasKeyDown.as_bool(), modifiers);
+    if let (Some(press), Some(parent)) = (press, with(serial, |e| e.parent)) {
+        embedded_gui::queue_key(parent, press);
+    }
+    if ours {
+        // SAFETY: as above.
+        unsafe { args.SetHandled(true)? };
+    }
+    Ok(())
+}
+
+/// A link that wants a window of its own opens in the page it is on.
+fn on_new_window(
+    serial: u64,
+    tab: usize,
+    args: &ICoreWebView2NewWindowRequestedEventArgs,
+) -> ComResult<()> {
+    let mut url = PWSTR::null();
+    // SAFETY: the event's arguments, live for its callback; `take_pwstr` frees the string.
+    let url = unsafe {
+        args.SetHandled(true)?;
+        args.Uri(&mut url)?;
+        take_pwstr(url)
+    };
+    // A script's empty window (`about:blank`) would only blank the page.
+    if recipe::host_of(&url).is_some() {
+        load(serial, tab, url);
+    }
+    Ok(())
+}
+
+/// Windows may call a timer up to a tick early, and `Tabs` counts by its own clock.
+const TIMER_MARGIN_MS: u32 = 20;
+
+/// Has `Tabs::timer` called once, in `ms`.
+fn start_timer(serial: u64, kind: TimerKind, gen: usize, ms: u32) {
+    // SAFETY: a timer of this thread, without a window; `on_timer` is of the type asked for.
+    let id = unsafe {
+        SetTimer(
+            std::ptr::null_mut(),
+            0,
+            ms + TIMER_MARGIN_MS,
+            Some(on_timer),
+        )
+    };
+    if id == 0 {
+        return note(
+            serial,
+            "starting a timer",
+            Err(windows::core::Error::from_thread()),
+        );
+    }
+    with(serial, |e| e.timers.push((id, kind, gen)));
+}
+
+unsafe extern "system" fn on_timer(
+    _: windows_sys::Win32::Foundation::HWND,
+    _message: u32,
+    id: usize,
+    _time: u32,
+) {
+    // SAFETY: stops this very timer, which would go on repeating.
+    unsafe { KillTimer(std::ptr::null_mut(), id) };
+    // One of an earlier web view finds no entry.
+    let due = ENDPOINT.with_borrow_mut(|e| {
+        let e = e.as_mut()?;
+        let at = e.timers.iter().position(|timer| timer.0 == id)?;
+        Some((e.serial, e.timers.swap_remove(at)))
+    });
+    if let Some((serial, (_, kind, gen))) = due {
+        let _ = guarded(serial, "timer", || {
+            act(serial, |logic, now| logic.timer(kind, gen, now));
+        });
     }
 }
 
@@ -243,9 +434,12 @@ fn act(serial: u64, input: impl FnOnce(&mut Tabs, f64) -> Vec<Action>) {
     });
     for action in actions.unwrap_or_default() {
         match action {
-            // `Make` only notes the address and `Raise` makes the view, so a tab `Tabs` wants
-            // preloaded costs nothing until it is shown. W1b: made here, with the timers.
-            Action::Make { tab, url } | Action::Load { tab, url } => load(serial, tab, url),
+            Action::Make { tab, url } => {
+                load(serial, tab, url);
+                make_view(serial, tab);
+            }
+            Action::Load { tab, url } => load(serial, tab, url),
+            // Also makes the view: a tab made before the environment was there has none.
             Action::Raise(tab) => {
                 make_view(serial, tab);
                 place(serial);
@@ -258,8 +452,7 @@ fn act(serial: u64, input: impl FnOnce(&mut Tabs, f64) -> Vec<Action>) {
                 }
             }
             Action::Emit(event) => emit(serial, event),
-            // W1b: preloading.
-            Action::Timer { .. } => {}
+            Action::Timer { kind, gen, ms } => start_timer(serial, kind, gen, ms),
             // W2: the watcher and the compact view.
             Action::Compact { .. } => {}
         }
@@ -342,14 +535,14 @@ fn keep_view(serial: u64, tab: usize, controller: ICoreWebView2Controller) -> Co
         .and_then(|controller| unsafe { controller.SetAllowExternalDrop(false) });
     note(serial, "refusing dropped files", drops);
     let view = View {
-        controller,
+        controller: controller.clone(),
         page: page.clone(),
     };
     let url = with(serial, |e| {
         e.tabs[tab].view = Some(view);
         e.tabs[tab].url.take()
     });
-    listen(serial, tab, &page)?;
+    listen(serial, tab, &controller, &page)?;
     place(serial);
     if let Some(url) = url.flatten() {
         load(serial, tab, url);
@@ -357,8 +550,13 @@ fn keep_view(serial: u64, tab: usize, controller: ICoreWebView2Controller) -> Co
     Ok(())
 }
 
-/// The page's events, handed to the logic.
-fn listen(serial: u64, tab: usize, page: &ICoreWebView2) -> ComResult<()> {
+/// The page's events, handed to the logic, and its keys and focus.
+fn listen(
+    serial: u64,
+    tab: usize,
+    controller: &ICoreWebView2Controller,
+    page: &ICoreWebView2,
+) -> ComResult<()> {
     let changed = move || {
         act(serial, |_, _| vec![Action::Report(tab)]);
     };
@@ -383,6 +581,21 @@ fn listen(serial: u64, tab: usize, page: &ICoreWebView2) -> ComResult<()> {
     let history = HistoryChangedEventHandler::create(Box::new(move |_, _| {
         guarded(serial, "history change", changed)
     }));
+    let new_window = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        guarded(serial, "new window", || {
+            let opened = args.map_or(Ok(()), |args| on_new_window(serial, tab, &args));
+            note(serial, "opening a link", opened);
+        })
+    }));
+    let key = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        guarded(serial, "key", || {
+            let taken = args.map_or(Ok(()), |args| on_page_key(serial, &args));
+            note(serial, "reading a key", taken);
+        })
+    }));
+    let focus = FocusChangedEventHandler::create(Box::new(move |_, _| {
+        guarded(serial, "focus", || page_got_keyboard(serial))
+    }));
     // Never removed: the handlers go with the page.
     let mut token = 0;
     // SAFETY: a live page and handlers of the types asked for.
@@ -391,7 +604,10 @@ fn listen(serial: u64, tab: usize, page: &ICoreWebView2) -> ComResult<()> {
         page.add_NavigationCompleted(&finished, &mut token)?;
         page.add_DocumentTitleChanged(&title, &mut token)?;
         page.add_SourceChanged(&source, &mut token)?;
-        page.add_HistoryChanged(&history, &mut token)
+        page.add_HistoryChanged(&history, &mut token)?;
+        page.add_NewWindowRequested(&new_window, &mut token)?;
+        controller.add_AcceleratorKeyPressed(&key, &mut token)?;
+        controller.add_GotFocus(&focus, &mut token)
     }
 }
 
@@ -435,12 +651,14 @@ fn place(serial: u64) {
         bottom,
     };
     for (controller, shown) in views {
+        // A new view starts visible and without a size: a preloaded one must be hidden before it
+        // gets one, or it flashes over the page on show.
         // SAFETY: a live controller, on its own thread.
         let placed = unsafe {
             controller
-                .SetBounds(bounds)
+                .SetIsVisible(shown)
+                .and_then(|()| controller.SetBounds(bounds))
                 .and_then(|()| controller.NotifyParentWindowPositionChanged())
-                .and_then(|()| controller.SetIsVisible(shown))
         };
         note(serial, "placing a page", placed);
     }

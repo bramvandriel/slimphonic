@@ -18,23 +18,23 @@ use eframe::egui::{Key, Modifiers};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetStockObject, InvalidateRect, WindowFromDC, BLACK_BRUSH,
+    GetStockObject, InvalidateRect, PtInRect, WindowFromDC, BLACK_BRUSH,
 };
 use windows_sys::Win32::Graphics::OpenGL::wglGetCurrentDC;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumThreadWindows, GetAncestor,
-    GetWindowTextW, IsChild, IsWindow, LoadCursorW, RegisterClassW, SetParent, SetWindowLongPtrW,
-    SetWindowPos, SetWindowsHookExW, ShowWindow, GA_PARENT, GA_ROOT, GWLP_HWNDPARENT, GWL_STYLE,
-    HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
+    GetCursorPos, GetWindowRect, GetWindowTextW, IsChild, IsWindow, LoadCursorW, RegisterClassW,
+    SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, GA_PARENT, GA_ROOT,
+    GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// The main window, recorded once at startup.
@@ -183,24 +183,64 @@ impl CompanionKeys {
         }
         ours.then_some(event)
     }
+
+    /// Keeps `event` for `route_keys` and wakes the wrapper by marking its window for a repaint.
+    fn queue(&mut self, event: GrabbedKey) {
+        self.events.push(event);
+        let wrapper = unsafe { GetAncestor(self.window as HWND, GA_ROOT) };
+        unsafe { InvalidateRect(wrapper, std::ptr::null(), 0) };
+    }
+}
+
+/// Queues a key that never passed this thread's messages, so `key_hook` could not take it: one
+/// pressed in a page of the web view docked in `companion`.
+pub fn queue_key(companion: isize, event: GrabbedKey) {
+    COMPANIONS.with_borrow_mut(|companions| {
+        let mut companions = companions.iter_mut();
+        if let Some(keys) = companions.find(|c| c.window == companion && c.grab.takes(&event)) {
+            keys.queue(event);
+        }
+    });
+}
+
+/// Gives the keyboard to the wrapper `companion` is docked in.
+pub fn focus_wrapper_of(companion: isize) {
+    let wrapper = unsafe { GetAncestor(companion as HWND, GA_ROOT) };
+    if !wrapper.is_null() && wrapper as isize != companion {
+        unsafe { SetFocus(wrapper) };
+    }
+}
+
+pub fn mouse_is_over(companion: isize) -> bool {
+    let (mut rect, mut mouse) = (RECT::default(), POINT::default());
+    unsafe {
+        GetWindowRect(companion as HWND, &mut rect) != 0
+            && GetCursorPos(&mut mouse) != 0
+            && PtInRect(&rect, mouse) != 0
+    }
+}
+
+/// The modifiers held down, as of the message this thread handles now.
+pub fn modifiers_down() -> Modifiers {
+    let down = |key| unsafe { GetKeyState(i32::from(key)) } < 0;
+    let ctrl = down(VK_CONTROL);
+    Modifiers {
+        alt: down(VK_MENU),
+        ctrl,
+        shift: down(VK_SHIFT),
+        mac_cmd: false,
+        command: ctrl,
+    }
 }
 
 /// Takes the DAW's keys out of the GUI thread's messages. It runs inside `PeekMessage`, so before
 /// winit's `TranslateMessage` (a taken press makes no `WM_CHAR`) and possibly inside a plugin
-/// call: it only queues, and wakes the wrapper by marking its window for a repaint.
+/// call: it only queues.
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let msg = lparam as *mut MSG;
     if code >= 0 && matches!(unsafe { (*msg).message }, WM_KEYDOWN..=WM_SYSKEYUP) {
         let msg = unsafe { &mut *msg };
-        let down = |key| unsafe { GetKeyState(i32::from(key)) } < 0;
-        let ctrl = down(VK_CONTROL);
-        let modifiers = Modifiers {
-            alt: down(VK_MENU),
-            ctrl,
-            shift: down(VK_SHIFT),
-            mac_cmd: false,
-            command: ctrl,
-        };
+        let modifiers = modifiers_down();
         let removed = wparam as u32 & PM_REMOVE != 0;
         let _ = COMPANIONS.try_with(|companions| {
             let Ok(mut companions) = companions.try_borrow_mut() else {
@@ -210,8 +250,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
                 let window = c.window as HWND;
                 let inside = msg.hwnd == window || unsafe { IsChild(window, msg.hwnd) } != 0;
                 if let Some(event) = c.take(msg, removed, inside, modifiers) {
-                    c.events.push(event);
-                    unsafe { InvalidateRect(GetAncestor(window, GA_ROOT), std::ptr::null(), 0) };
+                    c.queue(event);
                     msg.message = WM_NULL;
                 }
             }
