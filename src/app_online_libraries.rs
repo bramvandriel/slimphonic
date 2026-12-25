@@ -61,7 +61,8 @@ pub(crate) struct Link {
     size: Arc<Mutex<Option<[u32; 2]>>>,
 }
 
-/// The web view's command end. Dropping it closes nothing: only `LinkEvents` does.
+/// The web view's command end, kept for as long as the link should stay open: once it is
+/// dropped, the next `Link::send` marks the link closed.
 pub(crate) struct LinkCommands {
     commands: Receiver<Command>,
     size: Arc<Mutex<Option<[u32; 2]>>>,
@@ -70,35 +71,28 @@ pub(crate) struct LinkCommands {
 impl LinkCommands {
     /// The next command, waiting for it; `None` once the link is gone.
     pub(crate) fn wait(&self) -> Option<Command> {
-        loop {
-            let command = self.commands.recv().ok()?;
-            if let Some(command) = self.with_newest_size(command) {
-                return Some(command);
-            }
-        }
+        self.commands.recv().ok().map(|c| self.with_newest_size(c))
     }
 
     /// The next command if one is queued.
     #[cfg_attr(not(test), allow(dead_code))] // for an in-process web view, which cannot wait
     pub(crate) fn try_next(&self) -> Option<Command> {
-        loop {
-            let command = self.commands.try_recv().ok()?;
-            if let Some(command) = self.with_newest_size(command) {
-                return Some(command);
-            }
-        }
+        let command = self.commands.try_recv().ok()?;
+        Some(self.with_newest_size(command))
     }
 
-    /// A queued size stands for whatever size is newest by now, `None` when that was taken.
-    fn with_newest_size(&self, command: Command) -> Option<Command> {
+    /// A queued size stands for whatever size is newest by now.
+    fn with_newest_size(&self, command: Command) -> Command {
         match command {
-            Command::Size(_) => self.size.lock_ignore_poison().take().map(Command::Size),
-            other => Some(other),
+            Command::Size(old) => {
+                Command::Size(self.size.lock_ignore_poison().take().unwrap_or(old))
+            }
+            other => other,
         }
     }
 }
 
-/// The web view's event end, and the only part that closes the link.
+/// The web view's event end; `close` says the view is gone.
 #[derive(Clone)]
 pub(crate) struct LinkEvents {
     events: Sender<Event>,
@@ -593,8 +587,10 @@ impl OnlineLibraries {
         Ok(())
     }
 
+    /// Queues `command` for the child. One asked to quit reads no more: a send it cannot take
+    /// would mark its link closed and cut its `QUIT_GRACE` short.
     pub(crate) fn send(&self, command: Command) {
-        if let Some(child) = &self.child {
+        if let Some(child) = self.child.as_ref().filter(|c| c.quit_at.is_none()) {
             child.link.send(command);
         }
     }
@@ -619,14 +615,11 @@ impl OnlineLibraries {
         self.set_visible(false);
     }
 
-    /// Tells the web view whether its page is on show, once per change. A child asked to quit
-    /// reads no more: a send it cannot take would mark it closed and cut its `QUIT_GRACE` short.
+    /// Tells the web view whether its page is on show, once per change.
     pub(crate) fn set_visible(&mut self, visible: bool) {
-        if let Some(child) = &mut self.child {
-            if child.visible != visible && child.quit_at.is_none() {
-                child.visible = visible;
-                child.link.send(Command::Visible(visible));
-            }
+        if let Some(child) = self.child.as_mut().filter(|c| c.visible != visible) {
+            child.visible = visible;
+            self.send(Command::Visible(visible));
         }
     }
 
@@ -650,8 +643,8 @@ impl OnlineLibraries {
 
     /// Asks the child to quit; `poll` kills it after `QUIT_GRACE` if it has not.
     pub(crate) fn quit_child(&mut self) {
+        self.send(Command::Quit);
         if let Some(child) = &mut self.child {
-            child.link.send(Command::Quit);
             child.quit_at.get_or_insert_with(Instant::now);
         }
     }

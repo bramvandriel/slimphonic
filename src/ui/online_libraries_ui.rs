@@ -868,6 +868,10 @@ fn draw_window_frame(
     online_cell: &Arc<Mutex<OnlineLibraries>>,
     io: &Mutex<OnlineWindowIo>,
 ) {
+    // Hidden after the root pass registered this viewport: a draw would dock the page again.
+    if !online_cell.lock_ignore_poison().show {
+        return;
+    }
     let ctx = &ui.ctx().clone();
     let destroyed_at = io.lock_ignore_poison().destroyed_at;
     let mut out = OnlineWindowOutput {
@@ -1035,6 +1039,17 @@ mod tests {
             assert_eq!(commands.try_next(), Some(Command::Visible(visible)));
             assert_eq!(commands.try_next(), None);
         }
+    }
+
+    #[test]
+    fn a_window_hidden_after_it_was_registered_draws_nothing() {
+        let online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
+        let online = Arc::new(Mutex::new(online));
+        let ctx = crate::fonts::context();
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            draw_window_frame(ui, &online, &Mutex::default());
+        });
+        assert!(out.shapes.is_empty());
     }
 
     #[test]

@@ -154,20 +154,25 @@ fn a_child_asked_to_quit_is_not_reported_as_stopped() {
 }
 
 #[test]
-fn a_quitting_childs_link_stays_open_until_its_stdout_ends() {
+fn a_quitting_child_keeps_its_grace_however_often_it_is_asked() {
     let mut f = fake("quit_open");
-    f.online.set_visible(true);
-    f.online.quit_child();
+    f.online.hide(0.0);
+    let later = ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS + 1.0;
+    f.online.destroy_if_hidden_long(later);
     // Read to its end: the writer thread is gone.
     std::io::Read::read_to_string(&mut f.commands, &mut String::new()).unwrap();
-    f.online.hide(0.0);
-    assert!(!f.online.child.as_ref().unwrap().link.is_closed());
-    drop(std::mem::replace(&mut f.events, std::io::pipe().unwrap().1));
-    f.poll_until(|o| !o.has_child());
+    // The root pass asks every frame, and polls after it.
+    for _ in 0..3 {
+        f.online.destroy_if_hidden_long(later);
+        f.online.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let child = f.online.child.as_ref().expect("its grace is not over");
+    assert!(!child.link.is_closed());
 }
 
 #[test]
-fn a_bare_links_far_side_takes_the_newest_size_and_alone_closes_it() {
+fn a_bare_links_far_side_takes_the_newest_size_and_can_close_it() {
     let (link, commands, events) = Link::pair(|| {});
     for size in [[1, 1], [2, 2]] {
         link.send(Command::Size(size));
@@ -176,8 +181,6 @@ fn a_bare_links_far_side_takes_the_newest_size_and_alone_closes_it() {
     assert_eq!(commands.try_next(), None);
     link.send(Command::Size([3, 3]));
     assert_eq!(commands.try_next(), Some(Command::Size([3, 3])));
-    drop(commands);
-    assert!(!link.is_closed());
     events.close();
     assert!(link.is_closed());
 }
