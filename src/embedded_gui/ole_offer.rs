@@ -32,10 +32,14 @@ pub(super) fn offer(companion: HWND, path: &Path) -> Option<bool> {
     let read = unsafe { GetCursorPos(&mut mouse) } != 0;
     let target = drop_target(unsafe { WindowFromPoint(mouse) }, companion).filter(|_| read);
     gui_debug!("offer: the plugin's drop target under the pointer: {target:?}");
+    // The shell parses only an absolute path with backslashes.
+    let Ok(path) = std::path::absolute(path) else {
+        return Some(false);
+    };
     match target {
-        Some(Target::Ole) => Some(drop_by_ole(path)),
+        Some(Target::Ole) => Some(drop_by_ole(&path)),
         // The message has no reply.
-        Some(Target::Message(window)) if post_file(window, path, mouse) => None,
+        Some(Target::Message(window)) if post_file(window, &path, mouse) => None,
         _ => Some(false),
     }
 }
@@ -79,7 +83,8 @@ pub(super) fn drop_target(mut window: HWND, companion: HWND) -> Option<Target> {
 }
 
 /// Posts `path` to `window` as a file dropped at the screen point `at`; whether it was posted.
-/// We do it ourselves because `DoDragDrop` is documented for OLE targets only.
+/// `DoDragDrop` simulates this message for a window that is no OLE target, but the wrapper above
+/// is one, and which of the two it would pick is unproven; a post reaches the window we chose.
 pub(super) fn post_file(window: HWND, path: &Path, mut at: POINT) -> bool {
     // A list of names, each ended by a NUL, ended by one more.
     let names: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
@@ -107,11 +112,9 @@ pub(super) fn post_file(window: HWND, path: &Path, mut at: POINT) -> bool {
 
 /// The shell's own data object for the file `path`, as a drag from Explorer carries it.
 fn file_object(path: &Path) -> ComResult<IDataObject> {
-    // The shell parses only an absolute path with backslashes.
-    let path = std::path::absolute(path)?;
     // SAFETY: plain COM calls on interfaces this block owns.
     unsafe {
-        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_path()), None)?;
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
         item.BindToHandler(None, &BHID_DataObject)
     }
 }
