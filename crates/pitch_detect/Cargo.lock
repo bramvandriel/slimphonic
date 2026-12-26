@@ -15,6 +15,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "chords"
+version = "0.1.0"
+
+[[package]]
 name = "decibel"
 version = "0.1.0"
 
@@ -23,13 +27,22 @@ name = "fft"
 version = "0.1.0"
 
 [[package]]
+name = "onsets"
+version = "0.1.0"
+dependencies = [
+ "fft",
+]
+
+[[package]]
 name = "pitch_detect"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
  "biquad",
+ "chords",
  "decibel",
  "fft",
+ "onsets",
 ]
 
 [[package]]

@@ -2587,8 +2587,10 @@ name = "pitch_detect"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "chords",
  "decibel",
  "fft",
+ "onsets",
 ]
 
 [[package]]

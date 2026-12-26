@@ -15,6 +15,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "chords"
+version = "0.1.0"
+
+[[package]]
 name = "clap_abi"
 version = "0.1.0"
 
@@ -68,12 +72,21 @@ name = "note_values"
 version = "0.1.0"
 
 [[package]]
+name = "onsets"
+version = "0.1.0"
+dependencies = [
+ "fft",
+]
+
+[[package]]
 name = "pitch_detect"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "chords",
  "decibel",
  "fft",
+ "onsets",
 ]
 
 [[package]]

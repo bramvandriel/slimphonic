@@ -2,9 +2,8 @@
 //! numbers out; the caller owns the columns, the tilt and the drawing.
 /// The two FFTs are cross-faded in power over these frequencies rather than switched at one: the
 /// long window moves four times slower and averages four times as many values per band, so a hard
-/// switch drew a visible seam in movement and height. Chosen for 8192 and 32,768 samples, where
-/// the fade starts once the short FFT can resolve a column on its own (`MIN_BAND_BINS` bins); it
-/// does not move with a plan's lengths.
+/// switch drew a visible seam in movement and height. Chosen for 8192 and 32,768 samples; it does
+/// not move with a plan's lengths.
 const CROSSOVER_LOW_HZ: f32 = 300.0;
 const CROSSOVER_HIGH_HZ: f32 = 800.0;
 /// A band is this wide around its frequency (a Pro-Q-style 1/24-octave smoothing).
@@ -119,7 +118,8 @@ fn short_fft_weight(freq_hz: f32) -> f32 {
 /// Both FFTs' band powers for one block, readable at any frequency.
 pub struct BandAnalysis {
     short: BandPowers,
-    /// Present once the buffer holds a long FFT's worth; the short one covers the bass until then.
+    /// `None` below the plan's long length and when both lengths are equal: the short one then
+    /// covers the bass too.
     long: Option<BandPowers>,
 }
 

@@ -7,8 +7,10 @@ publish = false
 
 [dependencies]
 biquad = { path = "../biquad" }
+chords = { path = "../chords" }
 decibel = { path = "../decibel" }
 fft = { path = "../fft" }
+onsets = { path = "../onsets" }
 
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }
