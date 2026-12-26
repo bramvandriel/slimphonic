@@ -685,7 +685,7 @@ const FILE_KIND_HOMES: &[&str] = &["file_kind.rs"];
 /// Every production line of `files` (`(path relative to src/, text)`) outside
 /// `FILE_KIND_HOMES` that spells an audio or MIDI extension only those lists have, as
 /// `path:line`. `"wav"`, `"flac"`, `"mp3"` and `"ogg"` are not looked for: export names its
-/// encodings with them (`sndfile.rs`, `export_pipeline.rs`, `ui/export_ui.rs`), and `"midi"`
+/// encodings with them (`encoders.rs`, `export_pipeline.rs`, `ui/export_ui.rs`), and `"midi"`
 /// is also a folder, a track kind and a signal name.
 fn file_kind_extensions_outside_their_homes(files: &[(String, String)]) -> Vec<String> {
     let needles = ["aiff", "aif", "m4a", "aac", "mid"].map(|ext| format!("\"{ext}\""));

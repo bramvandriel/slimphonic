@@ -18,3 +18,10 @@ targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 # Our own crates (publish = false) are not third-party.
 [private]
 ignore = true
+
+# LAME, for the MP3 export: the only two crates under the LGPL (Bram, 2026-12-26).
+[mp3lame-encoder]
+accepted = ["LGPL-3.0"]
+
+[mp3lame-sys]
+accepted = ["LGPL-3.0"]

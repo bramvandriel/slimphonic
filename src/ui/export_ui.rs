@@ -487,10 +487,7 @@ impl ExportChoices {
         if self.wants_stems() && self.checked_stems().next().is_none() {
             return Some("Check at least one track for the stems.".to_string());
         }
-        let rate = self.rate(info);
-        self.formats()
-            .iter()
-            .find_map(|f| f.availability(rate).err())
+        None
     }
 
     /// "Bars 1-39 · 1:11 + tail · about 24 MB".
@@ -1308,9 +1305,6 @@ fn draw_panes(
             .position(|(_, f)| *f == c.depth[i])
             .unwrap_or(0);
         let labels: Vec<&str> = options.iter().map(|(l, _)| *l).collect();
-        let unavailable: Vec<Result<(), String>> =
-            options.iter().map(|(_, f)| f.availability(rate)).collect();
-        let family_ok = c.depth[i].availability(rate);
         let on = c.lit[i];
         let lit = &mut c.lit[i];
         let depth = &mut c.depth[i];
@@ -1320,26 +1314,12 @@ fn draw_panes(
             probe,
             family.id(),
             |ui| {
-                // A lit family can always be switched off, whatever the rate.
-                match (on, &family_ok) {
-                    (false, Err(reason)) => {
-                        widget_state_scope_why(ui, WidgetState::Inactive, reason, |ui| {
-                            checkbox_ui(ui, lit, family.label());
-                        });
-                    }
-                    _ => {
-                        checkbox_ui(ui, lit, family.label());
-                    }
-                }
+                checkbox_ui(ui, lit, family.label());
             },
             |ui| {
                 widget_state_scope(ui, WidgetState::active_if(on), |ui| {
-                    if let Some(k) = pill_choices(
-                        ui,
-                        &labels,
-                        &single_lit(options.len(), current),
-                        &unavailable,
-                    ) {
+                    let current = single_lit(options.len(), current);
+                    if let Some(k) = pill_choices(ui, &labels, &current, &[]) {
                         *depth = options[k].1;
                     }
                 });

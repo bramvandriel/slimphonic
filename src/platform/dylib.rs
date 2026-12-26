@@ -2,8 +2,6 @@
 //! executable's handle are named. `Library` is the OS's own type so VST3's module entry can
 //! keep its raw-handle dance (`into_raw`/`from_raw`) without naming the OS.
 
-use super::os::Os;
-
 #[cfg(target_os = "linux")]
 pub(crate) type Library = libloading::os::unix::Library;
 #[cfg(not(target_os = "linux"))]
@@ -45,30 +43,10 @@ pub(crate) fn this() -> Library {
         .into()
 }
 
-/// The file names `base`'s shared library goes by on `os`, best first.
-pub(crate) fn file_names(os: Os, base: &str, major: u32) -> Vec<String> {
-    match os {
-        Os::Linux => vec![format!("lib{base}.so.{major}")],
-        Os::Windows => vec![format!("{base}.dll"), format!("lib{base}-{major}.dll")],
-        Os::MacOs => vec![format!("lib{base}.{major}.dylib")],
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn file_names_for_the_three_systems() {
-        assert_eq!(file_names(Os::Linux, "sndfile", 1), ["libsndfile.so.1"]);
-        assert_eq!(
-            file_names(Os::Windows, "sndfile", 1),
-            ["sndfile.dll", "libsndfile-1.dll"]
-        );
-        assert_eq!(file_names(Os::MacOs, "sndfile", 1), ["libsndfile.1.dylib"]);
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn eager_open_of_a_missing_path_is_an_error() {
         let missing = std::path::Path::new("/nonexistent/slimphonic/libnothing.so");

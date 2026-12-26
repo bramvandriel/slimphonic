@@ -32,6 +32,11 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # Verifies the signed catalogue refresh (web_catalog/refresh.rs): minisign signatures,
 # Ed25519 + BLAKE2b in one crate with no dependencies. Exact pin: a signature checker.
 minisign-verify = "=0.3.0"
+# Export's encoders (src/encoders.rs). The last two build their C sources with `cc`.
+flac-codec = "1.3.3"
+mp3lame-encoder = { version = "0.3.0", features = ["std"] }
+# No stream-serial-rng: a fixed serial keeps the encoded files reproducible.
+vorbis_rs = { version = "0.5.6", default-features = false }
 
 # Shared DSP/ABI crates under crates/. Each is a standalone Cargo project
 # referenced by path, so the bundled plugins (separate projects) can build
@@ -102,7 +107,7 @@ core-foundation-sys = "0.8.7"
 # are the audio-input capture backend (src/audio_backend/pulse_input.rs) -- plain FFI
 # bindings, no bindgen, against libpulse.so.0/libpulse-simple.so.0 (present
 # on every PulseAudio or PipeWire desktop). libjack (src/audio_backend/jack/) is
-# dlopened by hand like libsndfile, not a dependency.
+# dlopened by hand, not a dependency.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
 zbus = { version = "6.2.1", default-features = false, features = ["default-rt"] }
@@ -211,3 +216,9 @@ opt-level = 2
 # The Slim Meter Bridge's tests feed a minute of audio through the true-peak interpolator.
 [profile.dev.package.loudness]
 opt-level = 3
+
+# Export's C encoders: unoptimised, their tests are slow.
+[profile.dev.package.mp3lame-sys]
+opt-level = 2
+[profile.dev.package.aotuv_lancer_vorbis_sys]
+opt-level = 2

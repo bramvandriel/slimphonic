@@ -273,10 +273,15 @@ licenses_generate() {
             echo
             (cd "$dir" && timeout 300 cargo about generate --config "$REPO/about.toml" "$REPO/about.hbs") \
                 || { rm -f "$out.part"; return 1; }
-            # Vendored C++ is no Cargo crate, so cargo-about cannot see it: the app's file lists it.
+            # cargo-about sees crates, not vendored C++ or the C sources inside the encoder
+            # crates: the app's file lists both.
             if [[ "$dir" == "$REPO" ]]; then
                 echo
                 cat "$REPO/third_party/ableton_link/NOTICE"
+                echo
+                cat "$REPO/third_party/encoders/NOTICE"
+                echo
+                cat "$REPO/third_party/encoders/LAME-COPYING"
             fi
         } >"$out.part" || { rm -f "$out.part"; return 1; }
         mv "$out.part" "$out"

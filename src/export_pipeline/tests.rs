@@ -50,18 +50,6 @@ fn request(dir: &Path, formats: &[ExportFormat], rate: u32) -> ExportRequest {
     }
 }
 
-/// False (with a note) when this machine has no libsndfile encoder for
-/// `format`; CI may lack it.
-fn can_encode(format: ExportFormat, rate: u32) -> bool {
-    match format.availability(rate) {
-        Ok(()) => true,
-        Err(why) => {
-            eprintln!("skipped {}: {why}", format.label());
-            false
-        }
-    }
-}
-
 fn decode(path: &Path) -> (Vec<f32>, u32) {
     let d = audio_decode::decode_audio_file(path).unwrap();
     (d.samples, d.sample_rate)
@@ -138,9 +126,6 @@ fn every_format_at_every_rate_decodes_back_at_the_exact_length_and_level() {
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, FRAMES));
     for rate in [44_100u32, 48_000, 96_000] {
         for format in ALL_FORMATS {
-            if !can_encode(format, rate) {
-                continue;
-            }
             let req = request(&dir, &[format], rate);
             let result = run_export(&req, &source.clone().into());
             let file = &result.files[0];
@@ -372,9 +357,6 @@ fn tags_are_written_to_every_container() {
         ExportFormat::Mp3V2,
         ExportFormat::OggQ5,
     ] {
-        if !can_encode(format, RATE) {
-            continue;
-        }
         let result = run_export(&request(&dir, &[format], RATE), &source.clone().into());
         let path = &result.files[0].path;
         result.files[0].result.as_ref().unwrap();
@@ -420,9 +402,6 @@ fn wav32f_tags_survive_the_written_path_and_untagged_still_decodes() {
 #[test]
 fn cancelling_mid_encode_leaves_no_part_and_no_final_file() {
     let formats = [ExportFormat::Wav24, ExportFormat::Mp3Cbr320];
-    if !can_encode(ExportFormat::Mp3Cbr320, RATE) {
-        return;
-    }
     let dir = TestDir::new("export_pipeline_cancel");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 48_000 * 30));
     let req = request(&dir, &formats, RATE);
@@ -441,6 +420,7 @@ fn cancelling_mid_encode_leaves_no_part_and_no_final_file() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_write_error_removes_the_partials_and_reports_why() {
     use std::os::unix::fs::PermissionsExt;
@@ -466,46 +446,7 @@ fn a_write_error_removes_the_partials_and_reports_why() {
 }
 
 #[test]
-fn without_libsndfile_only_the_wav_formats_are_written() {
-    let dir = TestDir::new("export_pipeline_nolib");
-    let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 5000));
-    let missing = Sndfile::load(&["libsndfile-not-there.so.9".into()]);
-    for format in ALL_FORMATS {
-        let available = format.availability_with(&missing, RATE);
-        assert_eq!(available.is_ok(), format.encoding().is_none(), "{format:?}");
-        if let Err(why) = available {
-            assert!(why.contains("not installed"), "{why}");
-        }
-    }
-    let req = request(
-        &dir,
-        &[
-            ExportFormat::Wav16,
-            ExportFormat::Flac16,
-            ExportFormat::Mp3V0,
-        ],
-        RATE,
-    );
-    let result = run_with(&req, &source.clone().into(), &Control::new(), &missing);
-    assert!(result.files[0].result.is_ok());
-    assert!(result.files[1]
-        .result
-        .as_ref()
-        .unwrap_err()
-        .contains("not installed"));
-    assert!(result.files[2].result.is_err());
-    let names: Vec<_> = std::fs::read_dir(&req.out_dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert_eq!(names, vec!["song.wav".to_string()]);
-}
-
-#[test]
 fn a_hot_lossy_file_warns_and_a_normalised_one_does_not() {
-    if !can_encode(ExportFormat::Mp3V2, RATE) {
-        return;
-    }
     let dir = TestDir::new("export_pipeline_warn");
     let source = source_of(&dir, &sine(-0.5, 1000.0, RATE, 24_000));
     let mut req = request(&dir, &[ExportFormat::Mp3V2, ExportFormat::Flac16], RATE);
@@ -766,12 +707,7 @@ fn the_progress_total_counts_the_measurement_read() {
     for (formats, reads) in [(&[][..], 1), (&[ExportFormat::Wav24][..], 2)] {
         let control = Control::new();
         let inputs = source_of(&dir, &samples).into();
-        run_with(
-            &request(&dir, formats, RATE),
-            &inputs,
-            &control,
-            sndfile::library(),
-        );
+        run_with(&request(&dir, formats, RATE), &inputs, &control);
         assert_eq!(control.total.load(Ordering::Relaxed), reads * frames);
         assert_eq!(control.done.load(Ordering::Relaxed), reads * frames);
     }
@@ -785,12 +721,7 @@ fn cancel_during_the_measurement_leaves_nothing_behind() {
         let control = Control::new();
         control.cancel.store(true, Ordering::Relaxed);
         let inputs = source_of(&dir, &samples).into();
-        let result = run_with(
-            &request(&dir, formats, RATE),
-            &inputs,
-            &control,
-            sndfile::library(),
-        );
+        let result = run_with(&request(&dir, formats, RATE), &inputs, &control);
         assert!(result.cancelled && result.measured.is_none() && result.files.is_empty());
         let left = std::fs::read_dir(dir.join("out")).map_or(0, |d| d.count());
         assert_eq!(left, 0, "nothing in the output folder");

@@ -114,9 +114,10 @@ comment and its public items. "Area" is the document to read before changing it.
 | `effects/rebased_tests.rs` | Test-only: a drag on a heard picture rebases the written value. | `docs/plugin-hosting.md` |
 | `effects/stable_id_tests.rs` | Test-only: a control found by its stable id. | `docs/plugin-hosting.md` |
 | `embedded_gui.rs` | Embeds a hosted plugin's native GUI (CLAP or VST3) into a borderless companion window, on X11 and on Windows (CLAP only so far). | `src/clap_host/CLAUDE.md` |
+| `encoders.rs` | Export's FLAC, MP3 and Ogg Vorbis encoders, compiled in on every system (`flac-codec`, LAME, libvorbis), and their tags; the only file that names the three crates. | `docs/session-model.md` |
 | `env_switch.rs` | Every boolean `SLIMPHONIC_*` switch, one value table: `parse`/`read` (on unless an off spelling: `JACK_AUTO_RECONNECT`, `REALTIME`, `INHIBIT`) and `parse_off_by_default`/`read_off_by_default` (`SMOKE`, the debug switches), called once per run. | `docs/session-model.md` |
 | `env_switch/tests.rs` | Test-only: the two value tables. | `docs/session-model.md` |
-| `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |
+| `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `encoders`). | `docs/session-model.md` |
 | `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
 | `gui_wake.rs` | `wake()`, the one way any thread (the audio thread and workers included) asks the idle GUI for a frame: an atomic and a doorbell ring, a `gui-wake` thread repaints once per 50 ms at most; started from the app's set-up. | `src/audio/CLAUDE.md` |
 | `file_kind.rs` | What kind of file a path names by its extension (`FileKind::of`), each kind's extensions and its name in a sentence (`described`), and the one case-insensitive match (`has_extension`). | `docs/session-model.md` |
@@ -214,7 +215,6 @@ comment and its public items. "Area" is the document to read before changing it.
 | `slice_export.rs` | A Sampler's slices as WAV files in the project's samples folder for Send to Drum Kit: decoded by the app, the Sampler's edits applied, unstretched, reversed where set, the slice fades baked in, named `<sample stem> slice NN.wav` through `project::free_sample_path`; run on a `OneShot` worker. | `docs/session-model.md` |
 | `slice_export/tests.rs` | Test-only: the frames, reverse, fades, channels, names and suffixes, skipped slices and the clean-up after a failed write. | `docs/session-model.md` |
 | `source_audit.rs` | The audits that scan source text (`docs/guards.md`) and their helper: `production_lines` drops every `#[cfg(test)]` item, and a file that is itself a test module has no production code. | `docs/guards.md` |
-| `sndfile.rs` | The system libsndfile, dlopened: Export's FLAC, MP3 and Ogg encoder; the only file that names it. | `docs/session-model.md` |
 | `starter_pack.rs` | The starter pack of samples: its pinned address, size and SHA-256 (`PACK`), the one-thread download, check and unpack into `~/Samples`, and the state the Samples tab's button and the welcome screen (`ui/welcome_dialog.rs`) draw. | `src/web_catalog/CLAUDE.md` |
 | `starter_pack/tests.rs` | Test-only: a zip made in the test and a stand-in `curl`: placed and listed, bad downloads, cancel and resume, a folder already there. | `src/web_catalog/CLAUDE.md` |
 | `song_swing.rs` | The song's swing as the GUI last published it, the one store its readers off the GUI thread share: the audio callback (Grid assist, once per block) and the `com.slimphonic.swing` CLAP extension; withheld in a sandbox child. | `src/audio/CLAUDE.md` |

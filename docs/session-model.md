@@ -260,7 +260,7 @@ Paths are relative to `src/`.
 | `waveform_overview.rs` | A fixed-density per-channel waveform overview computed once per sample, off the GUI thread. |
 | `clip_time.rs` | `ClipTime`: where a MIDI clip's beats sit in the song through one placement, and the clip-beat/song-beat maps. |
 | `name_color.rs` | A stable OKLCH color derived purely from a name. |
-| `sndfile.rs` | The system libsndfile, dlopened, for Export's FLAC, MP3 and Ogg; the only file that names it. |
+| `encoders.rs` | Export's FLAC, MP3 and Ogg encoders, compiled in; the only file that names their crates. |
 | `automation/clip_kind_tests.rs` | Test-only: `clip_fits` (domain against owner, no Tempo Add, piano-roll lanes Absolute only) and the project spellings. |
 | `track_layout.rs` | Track heights and the one per-frame layout pass shared by the Tracks pane and the Mixer. |
 | `automation/blend.rs` | The overlap crossfade between automation clips, a submodule of `automation.rs`. |

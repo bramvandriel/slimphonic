@@ -14,7 +14,7 @@
 //! the calling thread.
 
 use crate::audio::{Overs, RenderedAudio};
-use crate::sndfile::{self, Encoding, Sndfile};
+use crate::encoders::{self, Encoding};
 use audio_decode::AudioFileDecoder;
 use dither::{NoiseShapedQuantiser, TpdfDither};
 use loudness::{LoudnessMeter, TruePeak};
@@ -46,7 +46,7 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    /// The libsndfile encoder, for everything but WAV.
+    /// The encoder, for everything but WAV.
     pub fn encoding(self) -> Option<Encoding> {
         match self {
             ExportFormat::Wav16 | ExportFormat::Wav24 | ExportFormat::Wav32f => None,
@@ -98,19 +98,6 @@ impl ExportFormat {
             ExportFormat::Mp3V2 => "MP3 V2",
             ExportFormat::OggQ8 => "Ogg Vorbis q8",
             ExportFormat::OggQ5 => "Ogg Vorbis q5",
-        }
-    }
-
-    /// Whether this format can be written at `rate`, and if not, why (a
-    /// missing libsndfile, an encoder it lacks). WAV always can.
-    pub fn availability(self, rate: u32) -> Result<(), String> {
-        self.availability_with(sndfile::library(), rate)
-    }
-
-    fn availability_with(self, lib: &Result<Sndfile, String>, rate: u32) -> Result<(), String> {
-        match self.encoding() {
-            None => Ok(()),
-            Some(encoding) => sndfile::availability(lib, encoding, self.effective_rate(rate), 2),
         }
     }
 }
@@ -439,7 +426,7 @@ impl ExportJob {
         // no settings on this thread: the export writes to the folder it is given
         let thread = std::thread::Builder::new()
             .name("export-pipeline".into())
-            .spawn(move || run_with(&request, &inputs, &worker, sndfile::library()))
+            .spawn(move || run_with(&request, &inputs, &worker))
             .expect("spawn the export thread");
         Self {
             control,
@@ -488,12 +475,18 @@ impl ExportJob {
 /// The export on the calling thread, uncancellable.
 #[cfg(test)]
 pub fn run_export(request: &ExportRequest, inputs: &ExportInputs) -> ExportResult {
-    run_with(request, inputs, &Control::new(), sndfile::library())
+    run_with(request, inputs, &Control::new())
 }
 
 enum Stop {
     Cancelled,
     Failed(String),
+}
+
+impl From<Box<dyn std::error::Error>> for Stop {
+    fn from(e: Box<dyn std::error::Error>) -> Self {
+        Stop::Failed(e.to_string())
+    }
 }
 
 impl From<std::io::Error> for Stop {
@@ -502,12 +495,7 @@ impl From<std::io::Error> for Stop {
     }
 }
 
-fn run_with(
-    request: &ExportRequest,
-    inputs: &ExportInputs,
-    control: &Control,
-    lib: &Result<Sndfile, String>,
-) -> ExportResult {
+fn run_with(request: &ExportRequest, inputs: &ExportInputs, control: &Control) -> ExportResult {
     let mut result = ExportResult {
         overs: inputs.overs,
         ..Default::default()
@@ -579,7 +567,7 @@ fn run_with(
             let part = part_path(&path);
             control.set_phase(ExportPhase::Writing(format));
             let out_rate = format.effective_rate(request.sample_rate);
-            let outcome = write_output(format, request, source, gain, &part, control, lib);
+            let outcome = write_output(format, request, source, gain, &part, control);
             let file_result = match outcome {
                 Ok(frames) => {
                     parts.push((result.files.len(), part));
@@ -741,13 +729,10 @@ enum ChannelQuantiser {
 struct Quantiser {
     bits: u32,
     channels: Vec<ChannelQuantiser>,
-    /// Left shift into the top of an i32 (FLAC through libsndfile); 0 for
-    /// WAV, which takes the plain sample value.
-    shift: u32,
 }
 
 impl Quantiser {
-    fn new(bits: u32, mode: DitherMode, channels: usize, left_justify: bool) -> Self {
+    fn new(bits: u32, mode: DitherMode, channels: usize) -> Self {
         let channels = (0..channels)
             .map(|c| {
                 let seed = 0x9E37_79B9u32.wrapping_mul(c as u32 + 1) ^ 0x5EED_1234;
@@ -761,11 +746,7 @@ impl Quantiser {
                 }
             })
             .collect();
-        Self {
-            bits,
-            channels,
-            shift: if left_justify { 32 - bits } else { 0 },
-        }
+        Self { bits, channels }
     }
 
     fn quantise(&mut self, samples: &[f32], out: &mut Vec<i32>) {
@@ -774,23 +755,22 @@ impl Quantiser {
         let scale = 2f64.powi(bits as i32 - 1);
         let n = self.channels.len();
         for (i, &x) in samples.iter().enumerate() {
-            let q = match &mut self.channels[i % n] {
+            out.push(match &mut self.channels[i % n] {
                 ChannelQuantiser::Round => {
                     (x as f64 * scale).round().clamp(-scale, scale - 1.0) as i32
                 }
                 ChannelQuantiser::Tpdf(d) => d.quantise(x, bits),
                 ChannelQuantiser::Shaped(d) => d.quantise(x, bits),
-            };
-            out.push(q << self.shift);
+            });
         }
     }
 }
 
 /// Where one output's samples go.
-enum Sink<'a> {
+enum Sink {
     WavFloat(PcmWavFile),
     WavPcm(PcmWavFile),
-    Encoder(sndfile::Writer<'a>),
+    Encoder(encoders::Writer),
 }
 
 fn write_output(
@@ -800,59 +780,49 @@ fn write_output(
     gain: f32,
     part: &Path,
     control: &Control,
-    lib: &Result<Sndfile, String>,
 ) -> Result<u64, Stop> {
     let channels = source.channels as usize;
     let out_rate = format.effective_rate(request.sample_rate);
     let expected = resampling::output_len(source.frames, source.sample_rate, out_rate);
 
-    let title = Some(request.tags.title.as_str());
-    let artist = Some(request.tags.artist.as_str());
-    let wav_tags = WavTags {
-        title,
-        artist,
+    let tags = WavTags {
+        title: Some(request.tags.title.as_str()),
+        artist: Some(request.tags.artist.as_str()),
         software: Some(SOFTWARE),
     };
 
     // Same bytes in, same bytes out: a plain copy, then the tags.
     if format == ExportFormat::Wav32f && gain == 1.0 && out_rate == source.sample_rate {
-        copy_float_wav_with_tags(&source.path, part, &wav_tags)?;
+        copy_float_wav_with_tags(&source.path, part, &tags)?;
         control.done.fetch_add(source.frames, Ordering::Relaxed);
         return Ok(source.frames);
     }
 
-    let lib_tags = sndfile::Tags {
-        title,
-        artist,
-        software: Some(SOFTWARE),
-    };
     let mut sink = match (format, format.encoding()) {
         (ExportFormat::Wav32f, _) => Sink::WavFloat(PcmWavFile::create_float(
             part,
             source.channels,
             out_rate,
-            &wav_tags,
+            &tags,
         )?),
         (_, None) => Sink::WavPcm(PcmWavFile::create(
             part,
             source.channels,
             out_rate,
             format.integer_bits().unwrap_or(24) as u16,
-            &wav_tags,
+            &tags,
         )?),
-        (_, Some(encoding)) => {
-            sndfile::availability(lib, encoding, out_rate, source.channels)
-                .map_err(Stop::Failed)?;
-            let sf = lib.as_ref().map_err(|e| Stop::Failed(e.clone()))?;
-            Sink::Encoder(
-                sf.create(part, encoding, out_rate, source.channels, &lib_tags)
-                    .map_err(Stop::Failed)?,
-            )
-        }
+        (_, Some(encoding)) => Sink::Encoder(encoders::Writer::create(
+            part,
+            encoding,
+            out_rate,
+            source.channels,
+            &tags,
+        )?),
     };
     let mut quantiser = format
         .integer_bits()
-        .map(|bits| Quantiser::new(bits, request.dither, channels, format.encoding().is_some()));
+        .map(|bits| Quantiser::new(bits, request.dither, channels));
     let mut converter = (out_rate != source.sample_rate)
         .then(|| SampleRateConverter::new(channels, source.sample_rate, out_rate));
 
@@ -872,11 +842,9 @@ fn write_output(
             Sink::Encoder(writer) => match quantiser.as_mut() {
                 Some(q) => {
                     q.quantise(samples, &mut ints);
-                    writer
-                        .write_int_left_justified(&ints)
-                        .map_err(Stop::Failed)?;
+                    writer.write_int(&ints)?;
                 }
-                None => writer.write_float(samples).map_err(Stop::Failed)?,
+                None => writer.write_float(samples)?,
             },
         }
         Ok(())
@@ -910,14 +878,11 @@ fn write_output(
     finished?;
     match sink {
         Sink::WavFloat(file) | Sink::WavPcm(file) => file.finish()?,
-        Sink::Encoder(writer) => writer.finish().map_err(Stop::Failed)?,
-    }
-    if matches!(format.encoding(), Some(e) if e.is_mp3()) {
-        sndfile::prepend_id3v2(part, &lib_tags)?;
+        Sink::Encoder(writer) => writer.finish()?,
     }
     debug_assert_eq!(frames_out, expected);
     Ok(frames_out)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests;

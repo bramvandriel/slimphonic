@@ -130,7 +130,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/mod.rs` | The one place OS calls live, and the per-platform graph constants; Linux implementations, stubs elsewhere. |
 | `platform/clock.rs` | `now_ns`: the monotonic clock every live event and block is stamped with; `clock_gettime` on Linux, `Instant` elsewhere. |
 | `platform/sleep.rs` | `until_monotonic_ns`, `set_timer_slack_ns`: the MIDI clock sender's absolute-deadline sleep and timer-slack request; `clock_nanosleep`/`prctl` on Linux, `thread::sleep` to the deadline elsewhere (high-resolution on Windows). |
-| `platform/dylib.rs` | `Library` (the OS's own type), `open` (every symbol bound now, `RTLD_NOW\|RTLD_LOCAL` on Linux), `this` (the running executable, tests), `file_names` (the per-OS shared-library file-name table). |
+| `platform/dylib.rs` | `Library` (the OS's own type), `open` (every symbol bound now, `RTLD_NOW\|RTLD_LOCAL` on Linux), `this` (the running executable, tests). |
 | `platform/fd.rs` | `poll_ready`, `Ready`, `RawFd`, the `FD_*` bits: the plugin run loop's zero-timeout poll; `poll` on Linux, a silent stub elsewhere. |
 | `platform/fs.rs` | `set_executable`, `is_executable`, `free_bytes`, `exchange` (atomic swap of two paths), `passwd_home`, `libc_version`: the web catalogue's file-system calls; `chmod`/`statvfs`/`renameat2`/`getpwuid_r` on Linux, stubs elsewhere. |
 | `platform/process.rs` | `is_alive`, `exit_signal`, `own_executable`, `kill`, `die_with_parent`: process questions for the catalogue's install locks, the probe child and the sandbox's host child; `/proc` and `prctl` on Linux. |

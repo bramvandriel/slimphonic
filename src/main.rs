@@ -110,6 +110,7 @@ mod edit_history;
 mod editor_window;
 mod effects;
 mod embedded_gui;
+mod encoders;
 mod env_switch;
 mod export_pipeline;
 mod fd_waker;
@@ -190,7 +191,6 @@ mod sections;
 mod selection;
 mod settings;
 mod slice_export;
-mod sndfile;
 mod song_swing;
 #[cfg(test)]
 mod source_audit;
