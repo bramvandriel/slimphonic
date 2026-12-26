@@ -7,7 +7,7 @@ This file is the source the F1 in-app help dialog is meant to mirror.
 It's mirrored by hand, not generated — the single source of truth is
 `SHORTCUTS` in `src/piano_roll.rs`. Whenever a shortcut is added, changed,
 or removed there, update this file to match in the same change. Rows that
-name a modifier role (selection, copy, precision) or the right-click action
+name a modifier role (selection, copy, grid) or the right-click action
 follow the Control scheme dialog (Settings menu); the in-app list shows the
 current binding, this file the Slimphonic defaults.
 
@@ -37,7 +37,7 @@ current binding, this file the Slimphonic defaults.
 | Click empty space | In Edit and Paint: clear the selection; with nothing selected, place a note (the last clicked or edited note's length and velocity); with the selection modifier held it always places one |
 | Drag empty space | In Edit: box-select notes |
 | Drag a box edge | Stretch the selected notes |
-| Precision modifier (Shift by default) while selecting with a box | The box fits the notes instead of whole bars |
+| Grid modifier (Shift by default) while selecting with a box | The box fits the notes instead of whole bars |
 | Ctrl + A | Select all notes |
 
 ## Copy & paste
@@ -62,9 +62,9 @@ current binding, this file the Slimphonic defaults.
 | Alt + U | Quick chop: split the selected notes by the grid |
 | Copy modifier + drag (Ctrl by default) | Drag the selected notes as a copy |
 | Value modifier + drag (Alt by default; Ctrl + Shift where Alt is reserved) | Up / down sets the note's velocity, left / right its pan, for the whole selection by the same amount; the lower lane switches to it; Esc cancels |
-| Velocity wheel over a note (Alt + wheel; Shift + wheel where Alt is reserved) | Its velocity, 5 per notch (1 with the precision modifier, with Alt as the key); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value |
+| Velocity wheel over a note (Alt + wheel; Shift + wheel where Alt is reserved) | Its velocity, 5 per notch (1 with Shift too, with Alt as the key); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value |
 | Right-drag in the lower lane | Draw a straight line; on release it sets the selected notes it spans (every note when none is selected) to the line's value at their start; Esc cancels |
-| Precision modifier + drag (Shift by default) | Ignore the grid while dragging |
+| Grid modifier + drag (Shift by default) | Ignore the grid while dragging |
 | Alt + V | Toggle ghost notes |
 | Alt + S | Toggle snap to grid (Option + S on a Mac) |
 | Right-click / Right-drag (or with Shift, per the Control scheme dialog) | Delete note(s), clear selection |

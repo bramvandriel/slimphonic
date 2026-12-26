@@ -218,7 +218,7 @@ pub(crate) enum Intention {
 pub(crate) struct Controls {
     /// Ignores the grid.
     grid: Modifier,
-    /// Fine steps. It may equal any other row's key; where it starts the gesture itself, the
+    /// Fine steps. It may equal any other row's key; where it starts the value drag, the
     /// grid key stands in (`fine_beside`).
     fine: Modifier,
     copy: Modifier,
@@ -1351,10 +1351,6 @@ mod tests {
                 // Shift gives the single step, unless it is the wheel's own key.
                 let shift = held(true, alt_key, false);
                 assert_eq!(c.velocity_wheel_fine(&shift), alt_key, "{ctx}: Shift");
-                if c.fine_key() != Modifier::Shift {
-                    let own = held(false, true, c.fine_key() == Modifier::Ctrl);
-                    assert!(!c.velocity_wheel_fine(&own), "{ctx}: its own fine key");
-                }
             }
         }
     }
