@@ -45,7 +45,7 @@ fn a_rebuild_that_keeps_failing_is_said_once_and_retried_with_the_back_off() {
     for (reason, said) in [
         (
             OUTPUT_DEVICE_LOST,
-            "Audio output device was lost; no output device found.",
+            "Audio output device was lost; no output device found: server gone",
         ),
         (
             "server reset",

@@ -261,9 +261,38 @@ impl AudioStream for CpalStream {
 }
 
 fn default_output_device() -> Result<cpal::Device, String> {
-    cpal::default_host()
+    let device = cpal::default_host()
         .default_output_device()
-        .ok_or_else(|| "no default output device".to_string())
+        .ok_or_else(|| "no default output device".to_string())?;
+    // cpal opens the default through an activation Windows completes on a thread of its own,
+    // which can fail with a changed thread mode after a device change; a listed device is
+    // activated on this thread. The listed one does not follow a later change of default.
+    #[cfg(windows)]
+    let device = {
+        let opens = device.default_output_config().map(drop);
+        if let Err(e) = &opens {
+            eprintln!("Audio output: the default device failed ({e}); trying it by its id");
+        }
+        let listed = || cpal::default_host().output_devices().into_iter().flatten();
+        default_or_listed(device, opens.map_err(|e| e.to_string()), listed, |d| {
+            d.id().ok()
+        })?
+    };
+    Ok(device)
+}
+
+/// `default` when it `opens`, else the listed device with its id, else why it did not open.
+#[cfg(any(windows, test))]
+fn default_or_listed<D, I: PartialEq, L: Iterator<Item = D>>(
+    default: D,
+    opens: Result<(), String>,
+    listed: impl FnOnce() -> L,
+    id: impl Fn(&D) -> Option<I>,
+) -> Result<D, String> {
+    let Err(why) = opens else { return Ok(default) };
+    id(&default)
+        .and_then(|wanted| listed().find(|d| id(d).as_ref() == Some(&wanted)))
+        .ok_or(why)
 }
 
 /// Whether a stream error means the output is gone for good, so the stream must be rebuilt
@@ -486,6 +515,21 @@ mod tests {
             Kind::ResourceExhausted,
         ] {
             assert!(!error_needs_rebuild(kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_default_that_does_not_open_gives_way_to_the_listed_device_with_its_id() {
+        let fails = || Err("thread mode".to_string());
+        let listed = [("listed", Some(1)), ("listed", Some(2)), ("listed", None)];
+        for (id, opens, picked) in [
+            (Some(2), Ok(()), Ok(("default", Some(2)))),
+            (Some(2), fails(), Ok(("listed", Some(2)))),
+            (Some(3), fails(), Err("thread mode".to_string())),
+            (None, fails(), Err("thread mode".to_string())),
+        ] {
+            let got = default_or_listed(("default", id), opens, || listed.into_iter(), |d| d.1);
+            assert_eq!(got, picked, "{id:?}");
         }
     }
 

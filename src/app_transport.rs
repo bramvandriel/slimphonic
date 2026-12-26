@@ -721,8 +721,9 @@ impl SlimphonicApp {
                         said = false;
                     }
                 } else if !std::mem::replace(&mut self.perf.output_device_lost, true) {
-                    self.status
-                        .warn("Audio output device was lost; no output device found.");
+                    self.status.warn(format!(
+                        "Audio output device was lost; no output device found: {e}"
+                    ));
                 } else {
                     said = false;
                 }
