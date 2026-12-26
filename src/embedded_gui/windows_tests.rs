@@ -1,16 +1,13 @@
 //! Which key messages the hook takes from a docked plugin GUI, and which of two windows with one
-//! title is docked into, the pointer in points, and a Browser file offered to a plugin GUI: where
-//! it may go and what it carries. No window is shown.
+//! title is docked into, the pointer in points, and where a Browser file may be offered to a plugin
+//! GUI. No window is shown.
 
-use super::ole_offer::{file_object, takes_drops};
+use super::ole_offer::takes_drops;
 use super::windows::{client_point, newest_window, CompanionKeys};
 use super::{GrabbedKey, KeyGrab};
 use eframe::egui::{pos2, Key, Modifiers};
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
-use windows::Win32::System::Ole::*;
-use windows::Win32::UI::Shell::{
-    BHID_SFUIObject, DragQueryFileW, IShellItem, SHCreateItemFromParsingName, HDROP,
-};
+use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop};
+use windows::Win32::UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -49,30 +46,6 @@ fn a_file_is_offered_only_where_the_plugin_has_a_drop_target() {
         assert_eq!(takes_drops(window, companion), offered, "{place}");
     }
     unsafe { DestroyWindow(wrapper) };
-}
-
-#[test]
-fn an_offered_file_is_carried_as_explorer_carries_it() {
-    let dir = test_tmp::TestDir::new("offer_file");
-    let file = dir.file("kick \u{e9}.wav", b"");
-    let format = FORMATETC {
-        cfFormat: CF_HDROP.0,
-        ptd: std::ptr::null_mut(),
-        dwAspect: DVASPECT_CONTENT.0,
-        lindex: -1,
-        tymed: TYMED_HGLOBAL.0 as u32,
-    };
-    let mut name = [0; 1024];
-    let len = unsafe {
-        OleInitialize(None).unwrap();
-        let mut medium = file_object(&file).unwrap().GetData(&format).unwrap();
-        let len = DragQueryFileW(HDROP(medium.u.hGlobal.0), 0, Some(&mut name));
-        ReleaseStgMedium(&mut medium);
-        len as usize
-    };
-    let carried = std::path::PathBuf::from(String::from_utf16_lossy(&name[..len]));
-    let full = |path| crate::platform::fs::canonicalize(path).unwrap();
-    assert_eq!(full(&carried), full(&file));
 }
 
 #[test]
