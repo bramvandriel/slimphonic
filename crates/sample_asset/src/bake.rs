@@ -3,7 +3,7 @@
 //! reversed read plays forward. Allocates and scans the sample: never on the audio thread.
 // LINUX-CHECK: rebuild the Sampler's .clap (and the Drum Kit's if its build changed) after S1
 
-use crate::{Measures, SampleAsset, SampleEdits};
+use crate::{SampleAsset, SampleEdits};
 use stretch::{stretch_offline, stretch_quick, StretchInput, Stretched, TimeMap};
 
 /// What to make of a source.
@@ -25,8 +25,6 @@ pub struct Baked {
     pub samples: Vec<f32>,
     /// Where the source's frames landed in `samples`; `None` when neither stretched nor tuned.
     pub map: Option<TimeMap>,
-    /// Of the whole source, before the stretch.
-    pub measures: Measures,
 }
 
 /// Prepares `source` as `request` says; the source's own edits do not count. `None` once
@@ -38,7 +36,6 @@ pub fn bake(
 ) -> Option<Baked> {
     let mut asset = source.clone();
     asset.set_edits(request.edits);
-    let measures = asset.measures();
     let (channels, sample_rate) = (asset.channels as usize, asset.sample_rate);
     let samples = if asset.edits_are_identity() {
         asset.data
@@ -47,11 +44,7 @@ pub fn bake(
     };
     let tune = request.tune_cents;
     if request.ratio == 1.0 && tune == 0 {
-        return Some(Baked {
-            samples,
-            map: None,
-            measures,
-        });
+        return Some(Baked { samples, map: None });
     }
     let input = StretchInput {
         interleaved: &samples,
@@ -85,7 +78,6 @@ pub fn bake(
     Some(Baked {
         samples: stretched.samples,
         map: Some(stretched.map),
-        measures,
     })
 }
 
@@ -139,7 +131,7 @@ mod tests {
     #[test]
     fn a_bake_edits_the_sample_first_then_stretches_and_tunes_it() {
         let data = (0..8_000).map(|i| 0.1 + (i as f32 * 0.03).sin() * i as f32 / 10_000.0);
-        let source = SampleAsset::new(2, 48_000, data.collect());
+        let mut source = SampleAsset::new(2, 48_000, data.collect());
         let edits = SampleEdits {
             reverse: true,
             remove_dc_offset: true,
@@ -161,8 +153,9 @@ mod tests {
         let then_stretched = baked(&edited, SampleEdits::default(), 1.25, 700);
         assert!(whole.samples == then_stretched.samples);
         assert_eq!(whole.samples.len(), 10_000, "the ratio's length, tuned");
-        // The measures are the source's less its DC, not the normalized result's.
-        assert!((whole.measures.mean.0 - 0.1).abs() < 0.02);
-        assert!(whole.measures.peak < 0.9 && then_stretched.measures.peak > 0.98);
+        // The measures are the source's less its DC, before Normalize.
+        source.set_edits(edits);
+        let measures = source.measures();
+        assert!((measures.mean.0 - 0.1).abs() < 0.02 && measures.peak < 0.9);
     }
 }
