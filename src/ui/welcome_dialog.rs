@@ -4,15 +4,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use super::pace::{keep_moving, Pace};
 use super::widgets::{
     checkbox_ui, dropdown, modal_window, pill_button, pill_button_enabled, pill_toggle,
     widget_state_scope, DropdownOpts, WidgetState,
 };
+use crate::app_inputs::{connect_error, silence_text, CONNECTION_LOST};
 use crate::app_project_io::shipped_songs;
 use crate::audio::AudioBuffer;
+use crate::audio_input::{AudioInputBackend, InputCapture, InputChannels, InputPick, InputSource};
 use crate::starter_pack::{megabytes, Ended, StarterPackView};
 use crate::theme::palette;
 use crate::{settings, texts, SlimphonicApp};
@@ -37,13 +41,73 @@ const STEPS: [&str; 4] = [
     "welcome.steps.finish",
 ];
 
-/// What the dialog read when it opened (and after Test), so no frame reads a disk or a device.
+/// What the dialog read when it opened (and after a Test), so no frame reads a disk or a device,
+/// and the recording test that closes with it.
 pub(crate) struct WelcomeDialog {
     pub show_at_start: bool,
     pub demo: Option<PathBuf>,
     pub templates: Vec<PathBuf>,
     /// Where the sound goes; `None` when nothing plays.
     pub sound: Option<String>,
+    /// The system's default input, `None` without one.
+    pub input: Option<InputSource>,
+    pub recording: Option<InputTest>,
+}
+
+/// How long the input's Test records, and how much later a device that gives nothing is given up.
+const TEST_SECONDS: u64 = 3;
+const TEST_GRACE: Duration = Duration::from_secs(2);
+
+/// The input's Test while it records. Dropping it closes the capture.
+pub(crate) struct InputTest {
+    capture: Arc<dyn InputCapture>,
+    device: String,
+    channels: usize,
+    give_up: Instant,
+}
+
+impl InputTest {
+    fn start(
+        backend: &dyn AudioInputBackend,
+        input: &InputSource,
+        rate: u32,
+    ) -> Result<Self, String> {
+        let channels = match input.channels {
+            1 => InputChannels::Mono(0),
+            _ => InputChannels::Stereo(0, 1),
+        };
+        let pick = InputPick {
+            source_id: input.id.clone(),
+            source_channels: input.channels,
+            channels,
+        };
+        let capture = backend.open(&pick, rate)?;
+        let start = capture.clock().frames_captured;
+        capture.begin_take(start);
+        capture.end_take(start + TEST_SECONDS * u64::from(rate));
+        Ok(Self {
+            capture,
+            device: input.display_name.clone(),
+            channels: usize::from(channels.count()),
+            give_up: Instant::now() + Duration::from_secs(TEST_SECONDS) + TEST_GRACE,
+        })
+    }
+
+    /// What it recorded, in stereo. By value: the capture is closed before anything can play,
+    /// so the speakers never feed the microphone.
+    fn finish(self) -> AudioBuffer {
+        let frames = TEST_SECONDS as usize * self.capture.sample_rate() as usize;
+        let mut take = vec![0.0; frames * self.channels];
+        let popped = self.capture.pop_take(&mut take);
+        take.truncate(popped);
+        if self.channels == 1 {
+            take = take.into_iter().flat_map(|s| [s; 2]).collect();
+        }
+        AudioBuffer {
+            frames: take.len() / 2,
+            samples: take,
+        }
+    }
 }
 
 /// What changes while it is open.
@@ -66,6 +130,7 @@ pub(crate) enum WelcomeAction {
     OpenSong(PathBuf),
     StartEmpty,
     Test,
+    TestInput,
     AudioSettings,
 }
 
@@ -190,6 +255,20 @@ fn get_ready(
         }
         if dialog.sound.is_some() && pill_button(ui, texts::text("welcome.test")).clicked() {
             *action = Some(WelcomeAction::Test);
+        }
+    });
+    let line = match &dialog.input {
+        Some(input) => texts::fill("welcome.records_from", &[("device", &input.display_name)]),
+        None => texts::text("welcome.no_input").to_string(),
+    };
+    // Part of the sound row above: no name of its own.
+    row(ui, "", &line, |ui| {
+        let test = match dialog.recording {
+            Some(_) => "welcome.recording",
+            None => "welcome.test",
+        };
+        if dialog.input.is_some() && pill_button(ui, texts::text(test)).clicked() {
+            *action = Some(WelcomeAction::TestInput);
         }
     });
     if let Some(pack) = now.pack {
@@ -474,7 +553,72 @@ impl SlimphonicApp {
             demo: shipped_songs("demo").into_iter().next(),
             templates: shipped_songs("templates"),
             sound: self.sound_name(),
+            input: self.input_backend().default_source(),
+            recording: None,
         });
+    }
+
+    /// Either Test: it ends a running recording, or else starts its own test. The open blocks
+    /// this one frame.
+    fn press_welcome_test(&mut self, input: bool) {
+        self.stop_sample_preview();
+        let running = |dialog: &mut WelcomeDialog| dialog.recording.take().is_some();
+        if self.dialogs.welcome.as_mut().is_some_and(running) {
+            return;
+        }
+        if !input {
+            if let Some(audio) = &self.audio {
+                audio.preview_play(Arc::new(test_tone(audio.sample_rate)));
+            }
+            let sound = self.sound_name();
+            if let Some(dialog) = &mut self.dialogs.welcome {
+                dialog.sound = sound;
+            }
+            return;
+        }
+        let backend = self.input_backend();
+        let Some(dialog) = &mut self.dialogs.welcome else {
+            return;
+        };
+        if let Some(source) = &dialog.input {
+            let rate = self.audio.as_ref().map_or(48_000, |a| a.sample_rate);
+            match InputTest::start(&*backend, source, rate) {
+                Ok(test) => dialog.recording = Some(test),
+                Err(e) => {
+                    self.status.error(connect_error(&source.display_name, &e));
+                    dialog.input = backend.default_source();
+                }
+            }
+        }
+    }
+
+    /// Once a frame while the screen is open: a full recording plays back once.
+    fn poll_input_test(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.dialogs.welcome else {
+            return;
+        };
+        let Some(test) = dialog.recording.take() else {
+            return;
+        };
+        let complete = test.capture.take_complete();
+        if !complete && test.capture.is_alive() && Instant::now() < test.give_up {
+            dialog.recording = Some(test);
+            keep_moving(ctx, Pace::Live);
+            return;
+        }
+        let device = test.device.clone();
+        let heard = test.finish();
+        if !complete {
+            self.status.error(connect_error(&device, CONNECTION_LOST));
+        } else if heard.samples.iter().all(|&s| s == 0.0) {
+            self.status.warn(silence_text(&device));
+        } else if let Some(audio) = &self.audio {
+            audio.preview_play(Arc::new(heard));
+        }
+        let input = self.input_backend().default_source();
+        if let Some(dialog) = &mut self.dialogs.welcome {
+            dialog.input = input;
+        }
     }
 
     fn sound_name(&self) -> Option<String> {
@@ -484,6 +628,7 @@ impl SlimphonicApp {
 
     /// Once a frame, before the install question: that one reads Escape without taking it.
     pub(crate) fn draw_welcome(&mut self, ctx: &egui::Context) {
+        self.poll_input_test(ctx);
         let Some(dialog) = &self.dialogs.welcome else {
             return;
         };
@@ -499,7 +644,7 @@ impl SlimphonicApp {
     }
 
     fn apply_welcome(&mut self, action: WelcomeAction) {
-        // These four leave the dialog open (Manage plugins is a window of its own, over it);
+        // These five leave the dialog open (Manage plugins is a window of its own, over it);
         // anything else closes it first, so it never stacks with a dialog it causes.
         match action {
             WelcomeAction::ShowAtStart(on) => {
@@ -513,17 +658,8 @@ impl SlimphonicApp {
             }
             WelcomeAction::Pack => return self.press_starter_pack(),
             WelcomeAction::FindPlugins => return self.open_plugin_manager(),
-            WelcomeAction::Test => {
-                self.stop_sample_preview();
-                if let Some(audio) = &self.audio {
-                    audio.preview_play(Arc::new(test_tone(audio.sample_rate)));
-                }
-                let sound = self.sound_name();
-                if let Some(dialog) = &mut self.dialogs.welcome {
-                    dialog.sound = sound;
-                }
-                return;
-            }
+            WelcomeAction::Test => return self.press_welcome_test(false),
+            WelcomeAction::TestInput => return self.press_welcome_test(true),
             _ => self.dialogs.welcome = None,
         }
         match action {

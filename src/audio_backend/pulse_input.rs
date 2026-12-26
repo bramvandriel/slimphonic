@@ -21,8 +21,8 @@ use pulse::sample::{Format, Spec};
 use pulse::stream::Direction;
 
 use crate::audio_input::{
-    AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick, InputSource,
-    InputSourceKind, SourceGain,
+    first_interface, AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick,
+    InputSource, InputSourceKind, SourceGain,
 };
 
 /// How long `list_sources` waits for the context to connect, or for the
@@ -59,7 +59,12 @@ impl PulseInputBackend {
 
 impl AudioInputBackend for PulseInputBackend {
     fn list_sources(&self) -> Vec<InputSource> {
-        list_sources_impl()
+        list_sources_impl().0
+    }
+
+    // LINUX-CHECK: Settings > Welcome screen… with a microphone, on both backends: its row names the system's default input, and Test plays 3 s back; with every input off in the sound settings: "No input device".
+    fn default_source(&self) -> Option<InputSource> {
+        default_source()
     }
 
     /// A tap on the source's shared capture, opening it first if no
@@ -302,21 +307,24 @@ pub(super) fn with_pulse_context<T>(
 /// an empty list rather than blocking or panicking when no server
 /// answers in time -- exercised by `audio_input::tests::
 /// listing_sources_never_panics_or_hangs_without_a_server`, which runs
-/// in CI with no Pulse server present at all.
-fn list_sources_impl() -> Vec<InputSource> {
+/// in CI with no Pulse server present at all. With them the name of the server's default source.
+fn list_sources_impl() -> (Vec<InputSource>, Option<String>) {
     with_pulse_context("SlimphonicInputList", |mainloop, context| {
         // The default sink first: it is where this app's own output plays
         // (cpal's ALSA "default" device), so its monitor is a feedback risk.
-        let default_sink: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let defaults: Rc<RefCell<(Option<String>, Option<String>)>> = Rc::default();
         let done = Rc::new(Cell::new(false));
-        let cb_default_sink = default_sink.clone();
+        let cb_defaults = defaults.clone();
         let cb_done = done.clone();
         let _op = context.introspect().get_server_info(move |info| {
-            *cb_default_sink.borrow_mut() = info.default_sink_name.as_ref().map(|n| n.to_string());
+            *cb_defaults.borrow_mut() = (
+                info.default_sink_name.as_ref().map(|n| n.to_string()),
+                info.default_source_name.as_ref().map(|n| n.to_string()),
+            );
             cb_done.set(true);
         });
         iterate_until(mainloop, &done);
-        let default_sink = default_sink.borrow().clone();
+        let (default_sink, default_source) = defaults.borrow().clone();
 
         let sources = Rc::new(RefCell::new(Vec::new()));
         let done = Rc::new(Cell::new(false));
@@ -334,11 +342,19 @@ fn list_sources_impl() -> Vec<InputSource> {
             });
         iterate_until(mainloop, &done);
 
-        Rc::try_unwrap(sources)
+        let sources = Rc::try_unwrap(sources)
             .map(|c| c.into_inner())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        (sources, default_source)
     })
     .unwrap_or_default()
+}
+
+/// The server's default source; `None` for a monitor, which it falls back on without an input.
+pub(super) fn default_source() -> Option<InputSource> {
+    let (sources, default) = list_sources_impl();
+    let is_default = |s: &InputSource| default.as_deref() == Some(s.id.as_str());
+    first_interface(sources.into_iter().filter(is_default).collect())
 }
 
 /// What the server calls the sink it plays by default ("Built-in Audio Analog Stereo").

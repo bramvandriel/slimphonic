@@ -1,6 +1,7 @@
 //! The welcome screen on a headless screen: it fits, its buttons, what closes it.
 
 use super::*;
+use crate::audio_backend::fake::{FakeBackend, FakeDriver, FakeInputBackend};
 use crate::ui::widgets::modal_tests::{key, Screen};
 use WelcomeAction::*;
 
@@ -10,6 +11,29 @@ fn full() -> WelcomeDialog {
         demo: Some("demo/First Song.slimphonic".into()),
         templates: vec!["templates/Trap.slimphonic".into()],
         sound: Some("Speakers".into()),
+        input: FakeInputBackend::new(&[("Microphone", 1)]).default_source(),
+        recording: None,
+    }
+}
+
+/// An app with the fake output and one mono microphone, the welcome screen open on `Screen`.
+fn mic_rig() -> (SlimphonicApp, FakeDriver, Arc<FakeInputBackend>, Screen) {
+    let (output, driver) = FakeBackend::new((48_000, 48_000));
+    let mic = FakeInputBackend::new(&[("Microphone", 1)]);
+    let mut app = SlimphonicApp::for_test();
+    app.audio = Some(crate::audio::AudioEngine::with_backend(Box::new(output)).unwrap());
+    app.input_state.backend_override = Some(mic.clone());
+    app.open_welcome();
+    (app, driver, mic, Screen::new())
+}
+
+/// Presses the microphone's Test and captures 3 s of `level`.
+fn record(app: &mut SlimphonicApp, mic: &FakeInputBackend, screen: &Screen, level: f32) {
+    let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
+    screen.settle(&mut draw);
+    screen.click_text(texts::text("welcome.test"), &mut draw);
+    for block in 1..=300 {
+        assert!(mic.pump("Microphone", &[level; 480], block * 10_000_000, 0));
     }
 }
 
@@ -62,9 +86,13 @@ fn it_needs_no_scroll_at_720_and_keeps_title_and_foot_at_1024_by_600() {
 #[test]
 fn each_button_gives_its_action() {
     let downloading = Some(StarterPackView::Downloading { done: 1, size: 2 });
+    let no_input = || WelcomeDialog {
+        input: None,
+        ..full()
+    };
     let silent = WelcomeDialog {
         sound: None,
-        ..full()
+        ..no_input()
     };
     let mut draw_silent = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &silent, &now(None)));
     let texts = shown(&Screen::new(), &mut draw_silent);
@@ -82,7 +110,8 @@ fn each_button_gives_its_action() {
         (full(), None, "welcome.find", FindPlugins),
         (full(), None, "welcome.open_demo", OpenSong(demo)),
         (full(), None, "welcome.start_empty", StartEmpty),
-        (full(), None, "welcome.test", Test),
+        (no_input(), None, "welcome.test", Test),
+        (full(), None, "welcome.test", TestInput),
         (full(), None, "welcome.audio", AudioSettings),
         (silent, None, "welcome.audio", AudioSettings),
         (full(), None, "welcome.show_at_start", ShowAtStart(false)),
@@ -94,6 +123,84 @@ fn each_button_gives_its_action() {
         screen.click_text(texts::text(label), &mut draw);
         assert_eq!(got, Some(expected), "{label}");
     }
+}
+
+#[test]
+fn the_recording_row_names_the_default_input_or_says_there_is_none() {
+    for (sources, line, tests) in [
+        (&[("Microphone", 1)][..], "Records from Microphone", 2),
+        (&[], "No input device", 1),
+    ] {
+        let dialog = WelcomeDialog {
+            input: FakeInputBackend::new(sources).default_source(),
+            ..full()
+        };
+        let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now(PACK)));
+        let texts = shown(&Screen::sized(egui::vec2(1280.0, 720.0)), &mut draw);
+        assert!(texts.iter().any(|t| t == line), "{texts:?}");
+        let buttons = texts.iter().filter(|t| *t == texts::text("welcome.test"));
+        assert_eq!(buttons.count(), tests, "{line}");
+    }
+}
+
+#[test]
+fn a_recording_test_closes_the_input_and_plays_what_it_captured_once() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, driver, mic, screen) = mic_rig();
+        record(&mut app, &mic, &screen, 0.25);
+        let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
+        screen.settle(&mut draw);
+        // The output has not run since the press: nothing was heard before the input closed.
+        assert!(!mic.pump("Microphone", &[0.5; 480], 0, 0), "still open");
+        let (mut heard, mut peak) = (0, 0.0f32);
+        for _ in 0..400 {
+            driver.pump_blocks(1, 480);
+            let out = driver.output();
+            heard += out.chunks(2).filter(|f| f[0] != 0.0 && f[1] != 0.0).count();
+            peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+        }
+        assert!((143_000..=144_500).contains(&heard), "3 s once: {heard}");
+        assert!((0.1..=0.26).contains(&peak), "{peak}");
+    });
+}
+
+#[test]
+fn a_silent_or_lost_input_plays_nothing_and_says_so() {
+    crate::settings::with_temp_config_home(|| {
+        for (lost, line) in [
+            (false, silence_text("Microphone")),
+            (true, connect_error("Microphone", CONNECTION_LOST)),
+        ] {
+            let (mut app, driver, mic, screen) = mic_rig();
+            if lost {
+                app.apply_welcome(TestInput);
+                mic.kill("Microphone");
+            } else {
+                record(&mut app, &mic, &screen, 0.0);
+            }
+            app.draw_welcome(&screen.ctx);
+            assert_eq!(app.status.text(), Some(line.as_str()));
+            driver.pump_blocks(10, 480);
+            assert!(driver.output().iter().all(|&s| s == 0.0), "{line}");
+        }
+    });
+}
+
+#[test]
+fn either_test_or_closing_the_screen_ends_a_recording() {
+    crate::settings::with_temp_config_home(|| {
+        for action in [Test, TestInput, Close] {
+            let (mut app, driver, mic, screen) = mic_rig();
+            app.apply_welcome(TestInput);
+            let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
+            let texts = shown(&screen, &mut draw);
+            assert!(has(&texts, "welcome.recording"), "{texts:?}");
+            app.apply_welcome(action.clone());
+            assert!(!mic.pump("Microphone", &[0.5; 480], 0, 0), "{action:?}");
+            driver.pump_blocks(10, 480);
+            assert!(driver.output().iter().all(|&s| s == 0.0), "{action:?}");
+        }
+    });
 }
 
 #[test]
@@ -251,6 +358,7 @@ fn a_button_closes_the_screen_first_except_test_the_box_the_pack_and_find() {
     crate::settings::with_temp_config_home(|| {
         for (action, stays) in [
             (Test, true),
+            (TestInput, true),
             (ShowAtStart(false), true),
             (Pack, true),
             (ShowPack, false),
@@ -261,6 +369,8 @@ fn a_button_closes_the_screen_first_except_test_the_box_the_pack_and_find() {
             (Close, false),
         ] {
             let mut app = SlimphonicApp::for_test();
+            // Never the machine's own microphone.
+            app.input_state.backend_override = Some(FakeInputBackend::new(&[("Microphone", 1)]));
             app.open_welcome();
             app.apply_welcome(action.clone());
             assert_eq!(app.dialogs.welcome.is_some(), stays, "{action:?}");

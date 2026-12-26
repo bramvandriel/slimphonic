@@ -24,10 +24,10 @@ use super::api::{
 };
 use super::client::{Client, ClientKind};
 use super::ports::ListedPort;
-use crate::audio_backend::pulse_volume;
+use crate::audio_backend::{pulse_input, pulse_volume};
 use crate::audio_input::{
-    AudioInputBackend, CaptureDevice, DeviceProducer, DeviceRegistry, InputCapture, InputPick,
-    InputSource, InputSourceKind, SourceGain,
+    first_interface, AudioInputBackend, CaptureDevice, DeviceProducer, DeviceRegistry,
+    InputCapture, InputPick, InputSource, InputSourceKind, SourceGain,
 };
 use crate::effects::MAX_BLOCK_FRAMES;
 use crate::lock::LockIgnorePoison;
@@ -522,6 +522,20 @@ impl AudioInputBackend for JackInputBackend {
         // Every listing after a port registration also settles which devices lost their source.
         self.inputs.retire_missing(&groups);
         sources_of(&groups, own.as_deref())
+    }
+
+    /// JACK has no default input: PipeWire names a device's client by its Pulse description,
+    /// so the sound server's default is found by that.
+    fn default_source(&self) -> Option<InputSource> {
+        let sources = self.list_sources();
+        let system = pulse_input::default_source();
+        let same = |s: &&InputSource| {
+            system
+                .as_ref()
+                .is_some_and(|d| d.display_name == s.display_name)
+        };
+        let found = sources.iter().find(same).cloned();
+        found.or_else(|| first_interface(sources))
     }
 
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {

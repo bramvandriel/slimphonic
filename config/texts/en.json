@@ -335,6 +335,9 @@
     "sound_goes_to": "Goes to {device}",
     "test": "Test",
     "no_sound": "No sound output",
+    "records_from": "Records from {device}",
+    "recording": "Recording…",
+    "no_input": "No input device",
     "audio": "Audio…"
   },
   "browser": {

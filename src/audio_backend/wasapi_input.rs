@@ -43,6 +43,10 @@ impl AudioInputBackend for WasapiInputBackend {
             .unwrap_or_default()
     }
 
+    fn default_source(&self) -> Option<InputSource> {
+        input_source_from(&cpal::default_host().default_input_device()?)
+    }
+
     /// A tap on the device's shared capture, opening it first if no track
     /// uses it yet.
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {

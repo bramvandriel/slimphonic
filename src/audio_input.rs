@@ -343,10 +343,19 @@ pub struct SourceGain {
     pub max_db: f32,
 }
 
+pub(crate) fn first_interface(sources: Vec<InputSource>) -> Option<InputSource> {
+    (sources.into_iter()).find(|s| s.kind == InputSourceKind::Interface)
+}
+
 /// Discovers sources and opens a capture: what a backend hands out
 /// through `audio_backend::AudioBackend::inputs`.
 pub trait AudioInputBackend: Send + Sync {
     fn list_sources(&self) -> Vec<InputSource>;
+    /// The input the system records from by default, never a monitor of an output; `None`
+    /// without an input device. A backend that knows no default names its first interface.
+    fn default_source(&self) -> Option<InputSource> {
+        first_interface(self.list_sources())
+    }
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String>;
     /// Whether the set of sources changed since this was last asked (a device plugged in
     /// or out), so the GUI lists again. Consumes the news.

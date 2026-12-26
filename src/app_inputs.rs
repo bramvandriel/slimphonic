@@ -332,6 +332,21 @@ fn channel_name_suffix(channel_label: &str) -> &str {
     channel_label.strip_prefix("In ").unwrap_or(channel_label)
 }
 
+/// Why an input that was open, or opening, gives nothing any more.
+pub(crate) const CONNECTION_LOST: &str = "the connection stopped unexpectedly";
+
+pub(crate) fn connect_error(name: &str, why: &str) -> String {
+    format!("Couldn't connect {name}: {why}")
+}
+
+/// `device` gave exact zeros. It names Windows, whose privacy switch gives silence, not an error.
+pub(crate) fn silence_text(device: &str) -> String {
+    format!(
+        "{device} gives only silence. If it is not muted, check Settings > Privacy & \
+         security > Microphone in Windows."
+    )
+}
+
 impl SlimphonicApp {
     /// Where inputs are listed and opened: the engine's current backend (it
     /// changes on a fallback), else the platform default.
@@ -918,11 +933,7 @@ impl SlimphonicApp {
                 JobPoll::Pending => continue,
                 JobPoll::Done(landing) => landing,
                 // A connect that died answers like a connect error.
-                JobPoll::Lost => (
-                    Err("the connection stopped unexpectedly".to_string()),
-                    None,
-                    String::new(),
-                ),
+                JobPoll::Lost => (Err(CONNECTION_LOST.to_string()), None, String::new()),
             };
             landed.push((i, pending.track_id));
             let track = self.tracks.iter_mut().find(|t| t.id == pending.track_id);
@@ -939,8 +950,7 @@ impl SlimphonicApp {
                     }
                 }
                 (Some(track), Err(e)) => {
-                    self.status
-                        .error(format!("Couldn't connect {}: {e}", track.name));
+                    self.status.error(connect_error(&track.name, &e));
                 }
                 (None, _) => {}
             }
@@ -1315,8 +1325,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// Says, once per opened device, what an armed track's input has to tell. The silence text
-    /// names Windows because only its backend reports this (its privacy switch gives no error).
+    /// Says, once per opened device, what an armed track's input has to tell.
     fn report_input_notices(&mut self) {
         let told = self.tracks.iter().find_map(|t| {
             let armed = t.audio_input.as_ref()?.arm != ArmState::Off;
@@ -1326,10 +1335,7 @@ impl SlimphonicApp {
             Some((notice, name.unwrap_or(id), capture.sample_rate()))
         });
         match told {
-            Some((InputNotice::Silent, device, _)) => self.status.warn(format!(
-                "{device} gives only silence. If it is not muted, check Settings > Privacy & \
-                 security > Microphone in Windows."
-            )),
+            Some((InputNotice::Silent, device, _)) => self.status.warn(silence_text(&device)),
             Some((InputNotice::Converted { device_rate }, device, rate)) => self.status.info(
                 format!("{device} runs at {device_rate} Hz; Slimphonic converts it to {rate} Hz."),
             ),

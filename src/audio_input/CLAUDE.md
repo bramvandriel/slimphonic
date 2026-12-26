@@ -16,7 +16,7 @@ robustness".
 | File | Owns |
 |---|---|
 | `app_inputs.rs` | Model glue for a Recording track's input and each take's life (`TakeStart`, `ActiveTake`); a saved source id another backend does not list is found by name there (`match_source_across_backends`); prose in `docs/session-model.md`. |
-| `audio_input.rs` | `InputSource`, `InputChannels`, feedback-risk checks: the backend-agnostic input traits and device registry. |
+| `audio_input.rs` | `InputSource`, `InputChannels`, feedback-risk checks: the backend-agnostic input traits (`AudioInputBackend::default_source`: the system's default input, for the welcome screen's recording test) and device registry. |
 | `audio_input/capture_core.rs` | `CaptureCore`, `History`: one track's tap on a capture device; monitor and take rings, loss counters, the level meter. |
 | `audio_input/capture_core/bench.rs` | Test-only, ignored: the take catch-up's worst call, old (uncapped) vs `take_budget`. |
 | `audio_input/device_capture.rs` | `CaptureDevice`, `DeviceTap`, `DeviceProducer`: one capture thread per device feeding a tap per bound track. |
