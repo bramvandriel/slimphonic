@@ -211,6 +211,13 @@ pub fn note_for_physical_key(key: Key, layout: KeyboardLayout) -> Option<u8> {
     (0..=127).contains(&note).then_some(note as u8)
 }
 
+/// Every key that plays under `layout` with its note, from `Z` up. Two keys can share a note:
+/// a row longer than the scale runs into the next row's octave.
+pub fn played_keys(layout: KeyboardLayout) -> impl Iterator<Item = (Key, u8)> {
+    let keys = ROW_LOW.into_iter().chain(ROW_MID).chain(ROW_HIGH);
+    keys.filter_map(move |key| Some((key, note_for_physical_key(key, layout)?)))
+}
+
 /// Whether `SLIMPHONIC_KEYS_DEBUG` is set: the computer-keyboard trace on
 /// stderr (every key event, every hold decision, every note sent), for
 /// hunting a hung chord. One cached read, so it costs a load when off.
@@ -341,6 +348,11 @@ impl HeldKeys {
 
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
+    }
+
+    /// The sounding notes, bit `n` for note `n`.
+    pub fn sounding(&self) -> u128 {
+        self.held.values().fold(0, |bits, note| bits | 1 << note)
     }
 }
 

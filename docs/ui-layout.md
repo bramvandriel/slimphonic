@@ -19,18 +19,23 @@ conversation, not ad hoc descriptions like "the left panel":
   session and a clean saved project leave unasked; the title's " *" means a change is not yet
   on disk. **The welcome screen** (`ui/welcome_dialog.rs`, Settings > Welcome screen…) is a modal
   without a title bar: two boxes of equal width and rows of one form and height. Get ready: Sound
-  (where it goes, with Test unless nothing plays, and Audio…; under it "Records from" the
+  (where it goes, with Test unless nothing plays; under it a line whose link opens the audio
+  settings, the same dialog as Settings > Audio…, over the screen, and "Records from" the
   system's default input, whose Test records 3 s in memory, closes the input and plays them
   back once, or "No input device" without a button; either Test ends a running recording, as
   closing the screen does), Samples (the starter pack once
-  published: its state in the row's line, one button), Plugins (Find…, where the catalogue is
-  available). Start: the first song in `assets/songs/demo`, a Choose dropdown of `templates`,
-  Start empty; the first two are inactive while their folder is empty. Under them a line, the
-  window map with four steps (the hovered step lights its area), and a foot with "Show this when
-  Slimphonic starts" (`show_welcome` in `settings.json`) and Close (Escape). The middle scrolls
+  published: its state in the row's line, one button until it is there), Plugins (Find…, where the
+  catalogue is available). Start: the first song in `assets/songs/demo`, a Choose dropdown of
+  `templates`, Start empty; the first two are inactive while their folder is empty. Under them a
+  line, the window map with four steps (the hovered step lights its area), a line, "Your keyboard
+  plays notes" (a piano with the letter keys on the notes they play in the song's scale; a letter
+  or a click sounds the Test tone at that pitch, silent while the input's Test records), and a
+  foot with "Show this when Slimphonic starts" (`show_welcome` in `settings.json`) and Close
+  (Escape), which also shows the starter pack in the Browser when it finished downloading while
+  the screen was open. The middle scrolls
   when the window is too low. It opens at start unless that box is off, a crashed session is
-  reopening, or the run is `--safe-mode`, `--self-test` or a smoke run. Every button but the Tests,
-  the box, the pack's and Find… closes it first; Manage plugins, its own window, opens over it. **About Slimphonic…**
+  reopening, or the run is `--safe-mode`, `--self-test` or a smoke run. Only Close and a song to
+  start with (demo, template, empty) close it; Manage plugins, its own window, opens over it. **About Slimphonic…**
   (`ui/about_dialog.rs`, the last entry, under Welcome screen…) is a modal: version, links to
   slimphonic.eu, GitHub and Licences (the installed doc folder, else the project's page), and
   under "Something not working?" the details line with Report a problem… (a GitHub new-issue

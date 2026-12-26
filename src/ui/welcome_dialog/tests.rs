@@ -13,6 +13,8 @@ fn full() -> WelcomeDialog {
         sound: Some("Speakers".into()),
         input: FakeInputBackend::new(&[("Microphone", 1)]).default_source(),
         recording: None,
+        pack_arrived: false,
+        keys: HeldKeys::default(),
     }
 }
 
@@ -57,6 +59,7 @@ fn now(pack: Option<StarterPackView>) -> Now {
         ended: None,
         catalogue: true,
         asking: false,
+        layout: KeyboardLayout::default(),
     }
 }
 
@@ -86,7 +89,7 @@ fn has(shown: &[String], key: &str) -> bool {
 }
 
 #[test]
-fn it_needs_no_scroll_at_720_and_keeps_title_and_foot_at_1024_by_600() {
+fn the_steps_show_without_a_scroll_at_720_and_title_and_foot_stay_at_1024_by_600() {
     let (dialog, now) = (full(), now(PACK));
     let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now));
     let texts = shown(&Screen::sized(egui::vec2(1280.0, 720.0)), &mut draw);
@@ -120,19 +123,13 @@ fn each_button_gives_its_action() {
     for (dialog, pack, label, expected) in [
         (full(), PACK, "welcome.download", Pack),
         (full(), downloading, "starter_pack.cancel", Pack),
-        (
-            full(),
-            Some(StarterPackView::Listed),
-            "welcome.show",
-            ShowPack,
-        ),
         (full(), None, "welcome.find", FindPlugins),
         (full(), None, "welcome.open_demo", OpenSong(demo)),
         (full(), None, "welcome.start_empty", StartEmpty),
         (no_input(), None, "welcome.test", Test),
         (full(), None, "welcome.test", TestInput),
-        (full(), None, "welcome.audio", AudioSettings),
-        (silent, None, "welcome.audio", AudioSettings),
+        (full(), None, "welcome.audio_settings", AudioSettings),
+        (silent, None, "welcome.audio_settings", AudioSettings),
         (full(), None, "welcome.show_at_start", ShowAtStart(false)),
         (full(), None, "welcome.close", Close),
     ] {
@@ -363,18 +360,18 @@ fn the_demo_and_template_buttons_are_inactive_without_files() {
 }
 
 #[test]
-fn a_button_closes_the_screen_first_except_test_the_box_the_pack_and_find() {
+fn only_close_and_a_song_to_start_with_close_the_screen() {
     crate::settings::with_temp_config_home(|| {
         for (action, stays) in [
             (Test, true),
             (TestInput, true),
             (ShowAtStart(false), true),
             (Pack, true),
-            (ShowPack, false),
             (FindPlugins, true),
             (OpenSong("nowhere.slimphonic".into()), false),
             (StartEmpty, false),
-            (AudioSettings, false),
+            (AudioSettings, true),
+            (Play(60), true),
             (Close, false),
         ] {
             let mut app = SlimphonicApp::for_test();
@@ -399,7 +396,7 @@ fn a_button_closes_the_screen_first_except_test_the_box_the_pack_and_find() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_pack_downloads_with_the_screen_open_and_then_shows_in_the_browser() {
+fn a_finished_download_leaves_the_screen_open_for_close_to_show_the_pack() {
     crate::settings::with_temp_config_home(|| {
         use crate::starter_pack::tests::{good, Rig, SERVE};
         let mut rig = Rig::new(&good(), SERVE);
@@ -409,18 +406,125 @@ fn the_pack_downloads_with_the_screen_open_and_then_shows_in_the_browser() {
         screen.settle(&mut draw);
         screen.click_text(texts::text("welcome.download"), &mut draw);
         rig.finish();
-        rig.app.left_tab = crate::ui::LeftTab::Effects;
-        let mut draw = |ui: &mut egui::Ui| rig.app.draw_welcome(ui.ctx());
-        screen.settle(&mut draw);
-        screen.click_text(texts::text("welcome.show"), &mut draw);
-        assert!(rig.app.dialogs.welcome.is_none());
-        assert!(rig.app.left_tab == crate::ui::LeftTab::Samples);
+        let open = rig.app.dialogs.welcome.as_ref();
+        assert!(open.is_some_and(|d| d.pack_arrived));
     });
 }
 
 #[test]
+fn close_shows_the_pack_only_when_it_arrived_while_the_screen_was_open() {
+    use crate::ui::LeftTab;
+    crate::settings::with_temp_config_home(|| {
+        for (arrived, tab) in [(true, LeftTab::Samples), (false, LeftTab::Effects)] {
+            let samples = test_tmp::TestDir::new("welcome_pack");
+            std::fs::create_dir(samples.join(crate::starter_pack::NAME)).unwrap();
+            let mut app = SlimphonicApp::for_test();
+            app.starter_pack.samples = samples.join("");
+            app.left_tab = LeftTab::Effects;
+            app.open_welcome();
+            app.dialogs.welcome.as_mut().unwrap().pack_arrived = arrived;
+            app.apply_welcome(Close);
+            assert!(app.dialogs.welcome.is_none());
+            assert!(app.left_tab == tab, "arrived: {arrived}");
+        }
+    });
+}
+
+#[test]
+fn the_link_opens_the_audio_settings_over_the_screen_and_escape_closes_them_first() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, _driver, _mic, screen) = mic_rig();
+        let mut draw = |ui: &mut egui::Ui| {
+            app.draw_welcome(ui.ctx());
+            let open = &app.dialogs;
+            ui.data_mut(|d| {
+                let state = (open.audio_settings_popup_open, open.welcome.is_some());
+                d.insert_temp(egui::Id::NULL, state);
+            });
+        };
+        let open = || {
+            screen
+                .ctx
+                .data(|d| d.get_temp::<(bool, bool)>(egui::Id::NULL))
+        };
+        screen.settle(&mut draw);
+        let link = screen.centre_of(texts::text("welcome.audio_settings"), &mut draw);
+        // The second press raises the welcome screen's window, never over the settings.
+        for _ in 0..2 {
+            screen.click(link, &mut draw);
+            assert_eq!(open(), Some((true, true)));
+        }
+        let settings = egui::Id::new(AUDIO_SETTINGS_POPUP);
+        let rect = screen.ctx.memory(|m| m.area_rect(settings)).unwrap();
+        let on_top = screen.ctx.layer_id_at(rect.center()).unwrap();
+        assert_eq!(on_top.id, settings);
+        for left in [(false, true), (false, false)] {
+            screen.frame(vec![key(egui::Key::Escape)], &mut draw);
+            assert_eq!(open(), Some(left));
+        }
+    });
+}
+
+/// How many waves the next second plays.
+fn turns(driver: &FakeDriver) -> usize {
+    let next = |_| {
+        driver.pump_blocks(1, 480);
+        driver.output().into_iter().step_by(2)
+    };
+    let left: Vec<f32> = (0..100).flat_map(next).collect();
+    left.windows(2)
+        .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+        .count()
+}
+
+#[test]
+fn a_letter_or_a_click_plays_its_note_once_and_a_repeat_or_a_recording_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, driver, _mic, _) = mic_rig();
+        let screen = Screen::sized(egui::vec2(900.0, 1200.0));
+        // Half a second of the tone, in D minor.
+        let plays = |note| {
+            let expected = (note_hz(note) / 2.0).round() as usize;
+            assert!(turns(&driver).abs_diff(expected) <= 1, "{note}");
+        };
+        let press = |app: &mut SlimphonicApp, key| {
+            let down = egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            screen.frame(vec![down], &mut |ui| app.draw_welcome(ui.ctx()));
+        };
+        press(&mut app, egui::Key::A);
+        plays(50);
+        press(&mut app, egui::Key::A);
+        assert_eq!(turns(&driver), 0, "egui flags the second press as a repeat");
+        press(&mut app, egui::Key::H);
+        plays(58);
+        screen.click_text("P", &mut |ui| app.draw_welcome(ui.ctx()));
+        plays(77);
+        app.apply_welcome(TestInput);
+        press(&mut app, egui::Key::S);
+        assert_eq!(turns(&driver), 0, "recording");
+    });
+}
+
+#[test]
+fn a_notes_pitch_is_equal_tempered_around_a4() {
+    for (note, hz) in [(69, 440.0), (57, 220.0), (60, 261.63), (38, 73.42)] {
+        assert!(
+            (note_hz(note) - hz).abs() < 0.01,
+            "{note}: {}",
+            note_hz(note)
+        );
+    }
+}
+
+#[test]
 fn the_test_tone_is_half_a_second_soft_and_faded_at_both_ends() {
-    let tone = test_tone(48_000);
+    let tone = test_tone(48_000, 440.0);
     assert_eq!((tone.frames, tone.samples.len()), (24_000, 48_000));
     assert_eq!((tone.samples[0], tone.samples[47_999]), (0.0, 0.0));
     let peak = tone.samples.iter().fold(0.0f32, |p, s| p.max(s.abs()));

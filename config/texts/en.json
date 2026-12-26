@@ -303,7 +303,6 @@
     "samples_about": "Starter pack: drums, bass, synths, loops ({size}\u00a0MB)",
     "download": "Download",
     "listed": "In the Browser, under Samples",
-    "show": "Show",
     "plugins": "Plugins",
     "plugins_about": "Free instruments and effects from other makers",
     "find": "Find…",
@@ -338,7 +337,10 @@
     "records_from": "Records from {device}",
     "recording": "Recording…",
     "no_input": "No input device",
-    "audio": "Audio…"
+    "check_audio": "No sound? Check {link} first.",
+    "audio_settings": "audio settings",
+    "keyboard": "Your keyboard plays notes",
+    "keyboard_about": "The letter keys follow the song's scale: Z to M plays one octave, A to L the next, Q to P the one above. Try them now."
   },
   "browser": {
     "hidden_by_you": "Hidden by you.",

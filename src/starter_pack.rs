@@ -247,7 +247,12 @@ impl SlimphonicApp {
         let done = run.done.load(Ordering::Relaxed);
         self.starter_pack.running = None;
         match result {
-            Ok(()) => self.list_starter_pack(),
+            Ok(()) => {
+                self.list_starter_pack();
+                if let Some(welcome) = &mut self.dialogs.welcome {
+                    welcome.pack_arrived = true;
+                }
+            }
             Err(InstallError::Cancelled) => self.starter_pack.ended = Some(Ended::Stopped(done)),
             Err(InstallError::Failed(why)) => self.starter_pack_failed(&why),
         }

@@ -1,4 +1,5 @@
-//! The welcome screen: getting ready, how to start, and the window in four steps.
+//! The welcome screen: getting ready, how to start, the window in four steps, and the computer
+//! keyboard as a piano.
 //! Shown at start (`new_with`) until switched off, and by Settings > Welcome screen…. A read-only
 //! view in, an action out.
 
@@ -8,14 +9,19 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::pace::{keep_moving, Pace};
+use super::top_bar::AUDIO_SETTINGS_POPUP;
 use super::widgets::{
-    checkbox_ui, dropdown, modal_window, pill_button, pill_button_enabled, pill_toggle,
-    widget_state_scope, DropdownOpts, WidgetState,
+    checkbox_ui, dropdown, key_colours, modal_window, piano_strip_hinted, pill_button,
+    pill_button_enabled, pill_toggle, widget_state_scope, DropdownOpts, KeyLabels, WidgetState,
+    CLICK_PLAYS, DIALOG_ORDER,
 };
 use crate::app_inputs::{connect_error, silence_text, CONNECTION_LOST};
 use crate::app_project_io::shipped_songs;
 use crate::audio::AudioBuffer;
 use crate::audio_input::{AudioInputBackend, InputCapture, InputChannels, InputPick, InputSource};
+use crate::computer_keyboard::{
+    note_for_physical_key, played_keys, HeldKeys, KeyPress, KeyboardFeed, KeyboardLayout,
+};
 use crate::starter_pack::{megabytes, Ended, StarterPackView};
 use crate::theme::palette;
 use crate::{settings, texts, SlimphonicApp};
@@ -30,6 +36,7 @@ const ROW_HEIGHT: f32 = 48.0;
 const CHROME: f32 = 160.0;
 const PILL_HEIGHT: f32 = 28.0;
 const MAP_HEIGHT: f32 = 150.0;
+const PIANO_HEIGHT: f32 = 64.0;
 /// Between the two columns of steps, and the number's circle with its gap.
 const STEP_GAP: f32 = 24.0;
 const NUMBER_ROOM: f32 = 30.0;
@@ -51,6 +58,10 @@ pub(crate) struct WelcomeDialog {
     /// The system's default input, `None` without one.
     pub input: Option<InputSource>,
     pub recording: Option<InputTest>,
+    /// The starter pack finished downloading while this was open: Close shows it.
+    pub pack_arrived: bool,
+    /// The letter keys held down.
+    pub keys: HeldKeys,
 }
 
 /// How long the input's Test records.
@@ -122,8 +133,9 @@ struct Now {
     pack: Option<StarterPackView>,
     ended: Option<Ended>,
     catalogue: bool,
-    /// An install question is open: Escape is the question's.
+    /// An install question or the audio settings lie over it: Escape is theirs.
     asking: bool,
+    layout: KeyboardLayout,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -132,14 +144,19 @@ pub(crate) enum WelcomeAction {
     ShowAtStart(bool),
     /// Download the starter pack, or cancel it.
     Pack,
-    ShowPack,
     FindPlugins,
     OpenSong(PathBuf),
     StartEmpty,
     Test,
     TestInput,
     AudioSettings,
+    Play(u8),
 }
+
+/// The window's id, and the one the link to the audio settings leaves its place under, for the
+/// settings to open there.
+const WINDOW: &str = "welcome";
+const AUDIO_LINK: &str = "welcome_audio_link";
 
 fn draw(ctx: &egui::Context, dialog: &WelcomeDialog, now: &Now) -> Option<WelcomeAction> {
     // An open dropdown takes Escape itself.
@@ -153,8 +170,7 @@ fn draw(ctx: &egui::Context, dialog: &WelcomeDialog, now: &Now) -> Option<Welcom
         top: 22,
         bottom: 16,
     };
-    let id = egui::Id::new("welcome");
-    modal_window(ctx, id, texts::text("welcome.title"))
+    modal_window(ctx, egui::Id::new(WINDOW), texts::text("welcome.title"))
         .title_bar(false)
         .frame(egui::Frame::window(&ctx.global_style()).inner_margin(margin))
         .show(ctx, |ui| {
@@ -167,8 +183,11 @@ fn draw(ctx: &egui::Context, dialog: &WelcomeDialog, now: &Now) -> Option<Welcom
             ui.label(heading(ui, texts::text("welcome.title"), 20.0));
             ui.label(texts::text("welcome.intro"));
             ui.add_space(18.0);
+            let height = ctx.content_rect().height() - CHROME;
             egui::ScrollArea::vertical()
-                .max_height(ctx.content_rect().height() - CHROME)
+                .max_height(height)
+                // At once, not growing over the window's first frames.
+                .min_scrolled_height(height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     panes(ui, dialog, now, &mut action);
@@ -176,6 +195,11 @@ fn draw(ctx: &egui::Context, dialog: &WelcomeDialog, now: &Now) -> Option<Welcom
                     ui.separator();
                     ui.add_space(8.0);
                     how(ui);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    let played = keyboard(ui, dialog.keys.sounding(), now.layout);
+                    action = played.or(action.take());
                 });
             ui.add_space(10.0);
             ui.separator();
@@ -256,14 +280,13 @@ fn get_ready(
         None => texts::text("welcome.no_sound").to_string(),
     };
     row(ui, texts::text("welcome.sound"), &line, |ui| {
-        // Laid out from the right, so Test stands first.
-        if pill_button(ui, texts::text("welcome.audio")).clicked() {
-            *action = Some(WelcomeAction::AudioSettings);
-        }
         if dialog.sound.is_some() && pill_button(ui, texts::text("welcome.test")).clicked() {
             *action = Some(WelcomeAction::Test);
         }
     });
+    if audio_link(ui) {
+        *action = Some(WelcomeAction::AudioSettings);
+    }
     let line = match &dialog.input {
         Some(input) => texts::fill("welcome.records_from", &[("device", &input.display_name)]),
         None => texts::text("welcome.no_input").to_string(),
@@ -291,6 +314,26 @@ fn get_ready(
             }
         });
     }
+}
+
+/// "No sound? Check audio settings first.", the middle a link: whether it was clicked.
+fn audio_link(ui: &mut egui::Ui) -> bool {
+    let sentence = texts::text("welcome.check_audio");
+    let (before, after) = sentence.split_once("{link}").unwrap_or((sentence, ""));
+    let small = |text: &str| egui::RichText::new(text).size(12.0);
+    // Not `horizontal`: that is as tall as a pill.
+    let line = egui::Layout::left_to_right(egui::Align::Min);
+    let size = egui::vec2(ui.available_width(), 0.0);
+    let shown = ui.allocate_ui_with_layout(size, line, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.label(small(before).weak());
+        let link = ui.link(small(texts::text("welcome.audio_settings")));
+        ui.label(small(after).weak());
+        link
+    });
+    let link = shown.inner;
+    ui.data_mut(|d| d.insert_temp(egui::Id::new(AUDIO_LINK), link.rect));
+    link.clicked()
 }
 
 /// The starter pack's row: its line and one button follow the download.
@@ -327,23 +370,20 @@ fn samples(
             Some("starter_pack.cancel"),
         ),
         StarterPackView::Unpacking => (texts::text("starter_pack.unpacking").into(), None),
-        StarterPackView::Listed => (texts::text("welcome.listed").into(), Some("welcome.show")),
+        StarterPackView::Listed => (texts::text("welcome.listed").into(), None),
     };
     row(ui, texts::text("welcome.samples"), &about, |ui| {
         let Some(key) = button else {
             return;
         };
-        // Getting the pack is the blue one; Cancel and Show are not.
+        // Getting the pack is the blue one; Cancel is not.
         let pressed = if matches!(key, "welcome.download" | "welcome.go_on") {
             go(ui, texts::text(key))
         } else {
             pill_button(ui, texts::text(key)).clicked()
         };
         if pressed {
-            *action = Some(match pack {
-                StarterPackView::Listed => WelcomeAction::ShowPack,
-                _ => WelcomeAction::Pack,
-            });
+            *action = Some(WelcomeAction::Pack);
         }
     });
 }
@@ -513,6 +553,40 @@ fn window_map(ui: &egui::Ui, origin: egui::Pos2, lit: usize) {
     }
 }
 
+/// The letter keys on a piano, beside what they do. A press on a drawn key plays it too.
+fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option<WelcomeAction> {
+    let ends = |(low, high): (u8, u8), (_, note)| (low.min(note), high.max(note));
+    let (low, high) = played_keys(layout).fold((127, 0), ends);
+    // The strip starts and ends on a white key.
+    let low = low - u8::from(key_colours(low).black);
+    let high = high + u8::from(key_colours(high).black);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.vertical(|ui| {
+            ui.set_width(MAP_WIDTH);
+            let title = texts::text("welcome.keyboard");
+            ui.label(heading(ui, title, crate::UI_FONT_SIZE));
+            ui.label(texts::text("welcome.keyboard_about"));
+        });
+        let pressed = ui.input(|i| i.pointer.primary_pressed());
+        let piano = piano_strip_hinted(
+            ui,
+            egui::Id::new("welcome_piano"),
+            WIDTH - MAP_WIDTH - GAP,
+            PIANO_HEIGHT,
+            low..=high,
+            None,
+            false,
+            &|_| None,
+            sounding,
+            CLICK_PLAYS,
+            KeyLabels::ComputerKeys(layout),
+        );
+        piano.held.filter(|_| pressed).map(WelcomeAction::Play)
+    })
+    .inner
+}
+
 /// "Show this when Slimphonic starts" left, Close right.
 fn foot(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAction>) {
     ui.horizontal(|ui| {
@@ -539,14 +613,22 @@ fn foot(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAc
     });
 }
 
-/// Half a second of a soft 440 Hz sine, faded in and out.
-fn test_tone(rate: u32) -> AudioBuffer {
+/// The Test button's pitch, 440 Hz.
+const A4: u8 = 69;
+
+/// In equal temperament.
+fn note_hz(note: u8) -> f32 {
+    440.0 * ((f32::from(note) - f32::from(A4)) / 12.0).exp2()
+}
+
+/// Half a second of a soft sine at `hz`, faded in and out.
+fn test_tone(rate: u32, hz: f32) -> AudioBuffer {
     let frames = rate as usize / 2;
     let fade = rate as f32 * 0.02;
     let samples = (0..frames)
         .flat_map(|i| {
             let gain = (i.min(frames - 1 - i) as f32 / fade).min(1.0);
-            let turns = i as f32 * 440.0 / rate as f32;
+            let turns = i as f32 * hz / rate as f32;
             [0.2 * gain * (std::f32::consts::TAU * turns).sin(); 2]
         })
         .collect();
@@ -562,7 +644,52 @@ impl SlimphonicApp {
             sound: self.sound_name(),
             input: self.input_backend().default_source(),
             recording: None,
+            pack_arrived: false,
+            keys: HeldKeys::default(),
         });
+    }
+
+    /// Silent while the input's Test records: the speakers would feed the microphone.
+    fn play_test_tone(&self, note: u8) {
+        let dialog = self.dialogs.welcome.as_ref();
+        let quiet = dialog.is_some_and(|d| d.recording.is_some());
+        if let Some(audio) = self.audio.as_ref().filter(|_| !quiet) {
+            audio.preview_play(Arc::new(test_tone(audio.sample_rate, note_hz(note))));
+        }
+    }
+
+    fn refresh_sound(&mut self) {
+        let sound = self.sound_name();
+        if let Some(dialog) = &mut self.dialogs.welcome {
+            dialog.sound = sound;
+        }
+    }
+
+    /// Once a frame while the screen is open: the letter keys play the piano. The main window's
+    /// own keys rest under a modal, so no track hears them.
+    fn play_welcome_keys(&mut self, ctx: &egui::Context) {
+        let layout = self.keyboard_layout();
+        let Some(dialog) = &mut self.dialogs.welcome else {
+            return;
+        };
+        let mut feed = KeyboardFeed::default();
+        feed.feed(ctx, true, ctx.input(|i| i.focused));
+        if !feed.eligible {
+            dialog.keys.release_all();
+        }
+        let mut play = None;
+        for fed in &feed.events {
+            if !fed.pressed {
+                dialog.keys.release(fed.key, feed.time);
+            } else if !fed.repeat && !fed.chord {
+                let note = note_for_physical_key(fed.key, layout);
+                if let KeyPress::Start(note) = dialog.keys.press(fed.key, note) {
+                    play = Some(note);
+                }
+            }
+        }
+        dialog.keys.due_offs(feed.time);
+        play.into_iter().for_each(|note| self.play_test_tone(note));
     }
 
     /// Either Test: it ends a running recording, or else starts its own test. The open blocks
@@ -574,14 +701,8 @@ impl SlimphonicApp {
             return;
         }
         if !input {
-            if let Some(audio) = &self.audio {
-                audio.preview_play(Arc::new(test_tone(audio.sample_rate)));
-            }
-            let sound = self.sound_name();
-            if let Some(dialog) = &mut self.dialogs.welcome {
-                dialog.sound = sound;
-            }
-            return;
+            self.play_test_tone(A4);
+            return self.refresh_sound();
         }
         let backend = self.input_backend();
         let Some(dialog) = &mut self.dialogs.welcome else {
@@ -636,6 +757,7 @@ impl SlimphonicApp {
     /// Once a frame, before the install question: that one reads Escape without taking it.
     pub(crate) fn draw_welcome(&mut self, ctx: &egui::Context) {
         self.poll_input_test(ctx);
+        self.play_welcome_keys(ctx);
         let Some(dialog) = &self.dialogs.welcome else {
             return;
         };
@@ -643,15 +765,39 @@ impl SlimphonicApp {
             pack: self.starter_pack_view(),
             ended: self.starter_pack.ended.clone(),
             catalogue: crate::web_catalog::available_here(),
-            asking: self.web_tab.pending_download.is_some(),
+            asking: self.web_tab.pending_download.is_some()
+                || self.dialogs.audio_settings_popup_open,
+            layout: self.keyboard_layout(),
         };
-        if let Some(action) = draw(ctx, dialog, &now) {
+        let action = draw(ctx, dialog, &now);
+        // Before the action, so a click outside the settings closes them whatever it does.
+        self.draw_audio_over_welcome(ctx);
+        if let Some(action) = action {
             self.apply_welcome(action);
         }
     }
 
+    /// The Audio settings, opened by the link, under it and over the screen.
+    fn draw_audio_over_welcome(&mut self, ctx: &egui::Context) {
+        if !self.dialogs.audio_settings_popup_open {
+            return;
+        }
+        let id = egui::Id::new(AUDIO_LINK);
+        let link = ctx.data(|d| d.get_temp(id)).unwrap_or(egui::Rect::ZERO);
+        let mut ui = egui::Ui::new(ctx.clone(), id, egui::UiBuilder::new());
+        let anchor = ui.interact(link, id.with("anchor"), egui::Sense::hover());
+        self.draw_audio_settings_dialog(&mut ui, &anchor);
+        // A press on the screen raises its window; the settings stay above it.
+        let layer = |name: &str| egui::LayerId::new(DIALOG_ORDER, egui::Id::new(name));
+        ctx.set_sublayer(layer(WINDOW), layer(AUDIO_SETTINGS_POPUP));
+        if !self.dialogs.audio_settings_popup_open {
+            // Another output, or a first one: the line and its Test follow.
+            self.refresh_sound();
+        }
+    }
+
     fn apply_welcome(&mut self, action: WelcomeAction) {
-        // These five leave the dialog open (Manage plugins is a window of its own, over it);
+        // These leave the dialog open (Manage plugins is a window of its own, over it);
         // anything else closes it first, so it never stacks with a dialog it causes.
         match action {
             WelcomeAction::ShowAtStart(on) => {
@@ -667,16 +813,21 @@ impl SlimphonicApp {
             WelcomeAction::FindPlugins => return self.open_plugin_manager(),
             WelcomeAction::Test => return self.press_welcome_test(false),
             WelcomeAction::TestInput => return self.press_welcome_test(true),
-            _ => self.dialogs.welcome = None,
-        }
-        match action {
-            WelcomeAction::ShowPack => self.press_starter_pack(),
-            WelcomeAction::OpenSong(song) => self.request_open_project(song),
-            WelcomeAction::StartEmpty => self.file_new(),
+            WelcomeAction::Play(note) => return self.play_test_tone(note),
             WelcomeAction::AudioSettings => {
                 self.dialogs.audio_settings_popup_open = true;
                 self.dialogs.audio_output_text = None;
+                return;
             }
+            _ => {}
+        }
+        let closed = self.dialogs.welcome.take();
+        match action {
+            WelcomeAction::Close if closed.is_some_and(|d| d.pack_arrived) => {
+                self.press_starter_pack();
+            }
+            WelcomeAction::OpenSong(song) => self.request_open_project(song),
+            WelcomeAction::StartEmpty => self.file_new(),
             _ => {}
         }
     }

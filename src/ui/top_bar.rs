@@ -140,7 +140,7 @@ const OUTSIDE_NOTE: &str =
 const EXPORT_STOPPING: &str = "An export is still stopping; try again in a moment.";
 
 /// The Audio Settings popup's area id.
-const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
+pub(super) const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
 
 /// Why the Audio popup's Buffer and Sample Rate can't change now: a rebuild of the stream
 /// would break the take that records through it. A change the server takes itself (JACK's
@@ -799,7 +799,10 @@ impl SlimphonicApp {
         });
         self.draw_control_scheme_dialog(ui, &button);
         self.draw_play_helpers_dialog(ui, &button);
-        self.draw_audio_settings_dialog(ui, &button);
+        // Under the welcome screen it would be out of reach: that one draws it over itself.
+        if self.dialogs.welcome.is_none() {
+            self.draw_audio_settings_dialog(ui, &button);
+        }
     }
 
     /// File > Save As…, greyed with the reason on hover while a take records.
@@ -1329,8 +1332,13 @@ impl SlimphonicApp {
         self.dialogs.midi_devices_popup_open = open;
     }
 
-    /// The Audio dialog (Settings > Audio…) while it is open, under the Settings pill.
-    fn draw_audio_settings_dialog(&mut self, ui: &mut egui::Ui, button: &egui::Response) {
+    /// The Audio dialog while it is open, under `button`: the Settings pill (Settings > Audio…)
+    /// or the welcome screen's link.
+    pub(super) fn draw_audio_settings_dialog(
+        &mut self,
+        ui: &mut egui::Ui,
+        button: &egui::Response,
+    ) {
         let mut open = self.dialogs.audio_settings_popup_open && !button.clicked();
         let id = egui::Id::new(AUDIO_SETTINGS_POPUP);
         // No dialog-width standard exists (the confirm modal's 380 is its own); this one is

@@ -9,6 +9,8 @@ use std::ops::RangeInclusive;
 
 use eframe::egui;
 
+use crate::computer_keyboard::{played_keys, KeyboardLayout};
+
 pub(crate) const WHITE_KEY: egui::Color32 = egui::Color32::from_gray(232);
 pub(crate) const BLACK_KEY: egui::Color32 = egui::Color32::from_gray(28);
 
@@ -18,6 +20,8 @@ const BLACK_WIDTH_SHARE: f32 = 0.6;
 const BLACK_HEIGHT_SHARE: f32 = 0.62;
 /// Tint of everything on a dimmed strip.
 const DIMMED_SHARE: f32 = 0.45;
+/// The hover text of a strip that only plays.
+pub(crate) const CLICK_PLAYS: &str = "Click: play";
 
 pub(crate) fn is_black_key(note: u8) -> bool {
     matches!(note % 12, 1 | 3 | 6 | 8 | 10)
@@ -57,11 +61,13 @@ pub(crate) fn row_background(pitch: u8, visuals: &egui::Visuals) -> egui::Color3
     }
 }
 
-/// How a labelled key is named: "C4", or "C" for a strip that is one octave of pitch classes.
+/// How a labelled key is named: "C4", "C" for a strip that is one octave of pitch classes, or
+/// the letters of the computer keys that play it (one under the other when two do).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum KeyLabels {
     WithOctave,
     PitchClass,
+    ComputerKeys(KeyboardLayout),
 }
 
 impl KeyLabels {
@@ -69,7 +75,17 @@ impl KeyLabels {
         match self {
             KeyLabels::WithOctave => crate::midi_clip::note_name_in_key(note, None),
             KeyLabels::PitchClass => crate::midi_clip::pitch_class_name_in_key(note, None),
+            KeyLabels::ComputerKeys(layout) => {
+                let letters = played_keys(layout).filter(|(_, played)| *played == note);
+                let letters: Vec<_> = letters.map(|(key, _)| key.name()).collect();
+                letters.join("\n")
+            }
         }
+    }
+
+    /// Note names stand on every C; a computer key's letter wherever it plays.
+    fn on_key(self, note: u8) -> bool {
+        matches!(self, KeyLabels::ComputerKeys(_)) || note.is_multiple_of(12)
     }
 }
 
@@ -144,7 +160,7 @@ pub(crate) fn piano_strip(
     let hint = if root.is_some() {
         "Click: play \u{b7} right-click: set root"
     } else {
-        "Click: play"
+        CLICK_PLAYS
     };
     let labels = KeyLabels::WithOctave;
     piano_strip_hinted(
@@ -230,7 +246,9 @@ pub(crate) fn piano_strip_hinted(
     let draw_key = |note: u8| {
         let (a, b) = key_x_span(note, &range, width);
         let KeyColours {
-            black, fill: plain, ..
+            black,
+            fill: plain,
+            label,
         } = key_colours(note);
         let bottom = if black {
             rect.top() + height * BLACK_HEIGHT_SHARE
@@ -258,21 +276,19 @@ pub(crate) fn piano_strip_hinted(
             egui::Stroke::new(1.0_f32, tint(BLACK_KEY)),
             egui::StrokeKind::Inside,
         );
-        if Some(note) == root {
+        let is_root = Some(note) == root;
+        if is_root || labels.on_key(note) {
+            let color = match (is_root, black) {
+                (true, _) => tint(egui::Color32::WHITE),
+                (false, true) => tint(label),
+                (false, false) => label_color,
+            };
             painter.text(
                 egui::pos2(key.center().x, key.bottom() - 2.0),
                 egui::Align2::CENTER_BOTTOM,
                 labels.name(note),
                 font.clone(),
-                tint(egui::Color32::WHITE),
-            );
-        } else if note.is_multiple_of(12) {
-            painter.text(
-                egui::pos2(key.center().x, key.bottom() - 2.0),
-                egui::Align2::CENTER_BOTTOM,
-                labels.name(note),
-                font.clone(),
-                label_color,
+                color,
             );
         }
     };
