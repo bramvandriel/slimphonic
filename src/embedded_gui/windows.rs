@@ -14,13 +14,13 @@
 
 use super::{dock_decision, wrapper_app_id, Dock, GrabbedKey, KeyGrab};
 use crate::lock::LockIgnorePoison as _;
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Key, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetStockObject, InvalidateRect, PtInRect, WindowFromDC, BLACK_BRUSH,
+    GetStockObject, InvalidateRect, PtInRect, ScreenToClient, WindowFromDC, BLACK_BRUSH,
 };
 use windows_sys::Win32::Graphics::OpenGL::wglGetCurrentDC;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -30,11 +30,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumThreadWindows, GetAncestor,
-    GetCursorPos, GetWindowRect, GetWindowTextW, IsChild, IsWindow, LoadCursorW, RegisterClassW,
-    SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, GA_PARENT, GA_ROOT,
-    GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
+    GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextW, IsChild, IsWindow, LoadCursorW,
+    RegisterClassW, SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    GA_PARENT, GA_ROOT, GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP,
+    WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// The main window, recorded once at startup.
@@ -218,6 +219,25 @@ pub fn mouse_is_over(companion: isize) -> bool {
             && GetCursorPos(&mut mouse) != 0
             && PtInRect(&rect, mouse) != 0
     }
+}
+
+/// The pointer in the main window's egui points, `None` outside its client area: winit gets no
+/// pointer moves during a file drag.
+pub fn main_window_pointer(pixels_per_point: f32) -> Option<Pos2> {
+    let window = *MAIN_WINDOW.get()? as HWND;
+    let (mut client, mut mouse) = (RECT::default(), POINT::default());
+    let read = unsafe {
+        GetClientRect(window, &mut client) != 0
+            && GetCursorPos(&mut mouse) != 0
+            && ScreenToClient(window, &mut mouse) != 0
+    };
+    client_point(&client, mouse, pixels_per_point).filter(|_| read)
+}
+
+/// `mouse`, in client pixels, as egui points; `None` outside `client`.
+pub(super) fn client_point(client: &RECT, mouse: POINT, pixels_per_point: f32) -> Option<Pos2> {
+    let inside = unsafe { PtInRect(client, mouse) } != 0;
+    inside.then(|| Pos2::new(mouse.x as f32, mouse.y as f32) / pixels_per_point)
 }
 
 /// The modifiers held down, as of the message this thread handles now.

@@ -299,8 +299,9 @@ mod windows;
 mod windows_tests;
 #[cfg(windows)]
 pub use windows::{
-    focus_wrapper_of, modifiers_down, mouse_is_over, queue_key, remember_main_window,
-    remember_titled_window, remember_wrapper_window, set_transient_for_main, EmbeddedPluginGui,
+    focus_wrapper_of, main_window_pointer, modifiers_down, mouse_is_over, queue_key,
+    remember_main_window, remember_titled_window, remember_wrapper_window, set_transient_for_main,
+    EmbeddedPluginGui,
 };
 
 #[cfg(target_os = "linux")]
@@ -1253,9 +1254,8 @@ pub use linux::{
     main_window_pointer, map_main_window_without_focus, set_transient_for_main, EmbeddedPluginGui,
 };
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn main_window_pointer(_pixels_per_point: f32) -> Option<eframe::egui::Pos2> {
-    // WINDOWS: GetCursorPos + ScreenToClient on the main window, divided by the scale.
     // macOS: NSWindow mouseLocationOutsideOfEventStream, flipped to the top-left origin.
     None
 }

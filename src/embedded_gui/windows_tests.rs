@@ -1,9 +1,10 @@
 //! Which key messages the hook takes from a docked plugin GUI, and which of two windows with one
-//! title is docked into; no window is opened.
+//! title is docked into, and the pointer in points; no window is opened.
 
-use super::windows::{newest_window, CompanionKeys};
+use super::windows::{client_point, newest_window, CompanionKeys};
 use super::{GrabbedKey, KeyGrab};
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{pos2, Key, Modifiers};
+use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[test]
@@ -17,6 +18,20 @@ fn a_reopened_window_is_told_from_the_dying_one_with_its_title() {
         (&[], None),
     ] {
         assert_eq!(newest_window(&mut seen, found), newest, "{found:?}");
+    }
+}
+
+#[test]
+fn the_pointer_is_in_points_and_none_outside_the_client_area() {
+    let mut client = RECT::default();
+    (client.right, client.bottom) = (900, 600);
+    for (x, y, scale, point) in [
+        (300, 150, 1.0, Some(pos2(300.0, 150.0))),
+        (300, 150, 1.5, Some(pos2(200.0, 100.0))),
+        (900, 150, 1.5, None),
+        (300, -1, 1.0, None),
+    ] {
+        assert_eq!(client_point(&client, POINT { x, y }, scale), point);
     }
 }
 

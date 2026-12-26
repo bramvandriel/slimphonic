@@ -123,8 +123,23 @@ pub(crate) fn host_name() -> String {
         .unwrap_or_else(|| "this computer".to_string())
 }
 
-// WINDOWS: `GetComputerNameExW`.
-#[cfg(not(target_os = "linux"))]
+/// The DNS host name: in full, where the NetBIOS name stops at 15 characters.
+#[cfg(windows)]
+pub(crate) fn host_name() -> String {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNameDnsHostname, GetComputerNameExW,
+    };
+    let mut name = [0u16; 256];
+    let mut len = name.len() as u32;
+    // SAFETY: `len` is the buffer's size; on success it is the name's length.
+    let read = unsafe { GetComputerNameExW(ComputerNameDnsHostname, name.as_mut_ptr(), &mut len) };
+    if read == 0 || len == 0 {
+        return "this computer".to_string();
+    }
+    String::from_utf16_lossy(&name[..len as usize])
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn host_name() -> String {
     "this computer".to_string()
 }
@@ -213,9 +228,10 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    fn current_os_is_windows_here() {
+    fn the_os_is_windows_and_the_host_name_the_computers_own_here() {
         assert_eq!(Os::CURRENT, Os::Windows);
         assert_eq!(Os::CURRENT.to_string(), "windows");
+        assert!(!["", "this computer"].contains(&host_name().as_str()));
     }
 
     #[test]

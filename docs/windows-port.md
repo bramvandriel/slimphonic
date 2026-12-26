@@ -288,7 +288,7 @@ first day:
 | `platform/fs.rs` | `exchange` | `ReplaceFileW` or a `MoveFileExW` pair through a scratch name |
 | `platform/fs.rs` | `passwd_home` | none: `dirs::home_dir` already serves |
 | `platform/fs.rs` | `write_atomic` (every project file: temp beside, rename over) | `std::fs::rename` already replaces on Windows (`MoveFileExW` with replace); `Durability::Synced` uses `sync_all`, nothing to fill |
-| `embedded_gui.rs` | `main_window_pointer` (X11 `QueryPointer` on the main window; `None` elsewhere: a file drag then has no position) | `GetCursorPos` + `ScreenToClient`, divided by the scale |
+| `embedded_gui.rs` | `main_window_pointer` (X11 `QueryPointer` on the main window; `None` on macOS: a file drag then has no position) | filled in (`embedded_gui/windows.rs`): `GetCursorPos` + `ScreenToClient`, divided by the scale, `None` outside the client area |
 | `platform/os.rs` | `boot_id` (`/proc/sys/kernel/random/boot_id`) | boot time from `GetTickCount64`, or leave the fixed string |
 | `platform/os.rs` | `machine_id` (`/etc/machine-id`, empty when unreadable: the saved collaborator id is then kept) | the registry's `MachineGuid` |
 | `platform/os.rs` | `login_name` (`$USER`, else `$USERNAME`) | `GetUserNameW`, or leave `%USERNAME%` |
