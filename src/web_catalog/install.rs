@@ -21,7 +21,7 @@ use super::download::{self, Download};
 use super::manifest::{Catalog, Entry, Install, InstallKind, InstallTo, Validated};
 use super::probe::{self, ProbeResult};
 use super::tools::{self, Tool, ToolCtx};
-use crate::platform::fs::{exchange, free_bytes, set_executable};
+use crate::platform::fs::{exchange, free_bytes, rename_when_free, set_executable};
 use crate::platform::os::Os;
 use crate::platform::process;
 use crate::plugin_format::{PluginFormat, StagedLibrary};
@@ -786,14 +786,14 @@ pub(super) fn swap_in(new: &Path, to: &Path) -> std::io::Result<()> {
         Err(_) => false,
     };
     if !steps_aside {
-        return std::fs::rename(new, to);
+        return rename_when_free(new, to);
     }
     // Only the stub (no atomic swap) reports Unsupported; Linux's failures stay errors.
     match exchange(new, to) {
         Ok(()) => remove_path(new),
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
             let old = set_aside(to)?;
-            if let Err(e) = std::fs::rename(new, to) {
+            if let Err(e) = rename_when_free(new, to) {
                 let _ = std::fs::rename(&old, to);
                 return Err(e);
             }

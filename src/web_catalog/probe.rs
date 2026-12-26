@@ -148,17 +148,42 @@ fn child_args() -> Vec<&'static str> {
     }
 }
 
+/// Where a plugin looks for its folders on Windows as it loads; without them it may refuse to.
+#[cfg(windows)]
+const WINDOWS_FOLDERS: [&str; 9] = [
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "CommonProgramFiles",
+];
+
+/// The child that checks `path`.
+pub(super) fn invocation(exe: PathBuf, path: &Path) -> Invocation {
+    let mut invocation = Invocation::for_program(exe, child_args())
+        .env(PROBE_ENV, path.as_os_str())
+        .with_timeout(PROBE_TIMEOUT);
+    invocation.stdout_cap = STDOUT_CAP;
+    #[cfg(windows)]
+    for name in WINDOWS_FOLDERS {
+        if let Some(value) = std::env::var_os(name) {
+            invocation = invocation.env(name, value);
+        }
+    }
+    invocation
+}
+
 /// Checks `path` in a child process.
 pub(crate) fn probe(path: &Path) -> ProbeResult {
     let exe = match crate::platform::process::own_executable() {
         Ok(exe) => exe,
         Err(e) => return ProbeResult::Unusable(format!("cannot find own executable: {e}")),
     };
-    let mut invocation = Invocation::for_program(exe, child_args())
-        .env(PROBE_ENV, path.as_os_str())
-        .with_timeout(PROBE_TIMEOUT);
-    invocation.stdout_cap = STDOUT_CAP;
-    match tools::run_raw(invocation) {
+    match tools::run_raw(invocation(exe, path)) {
         Ok(out) if out.status.success() => parse_child_output(&out.stdout),
         Ok(out) => ProbeResult::Crashed {
             signal_or_code: crate::platform::process::exit_signal(&out.status)

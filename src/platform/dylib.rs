@@ -21,11 +21,23 @@ pub(crate) unsafe fn open(path: &std::path::Path) -> Result<Library, libloading:
     )
 }
 
+/// Finds the DLLs a plugin ships beside its own file, which Windows' default search does not.
+/// Those flags take only an absolute path. Lazy binding does not exist on Windows.
+///
 /// # Safety
 /// Running the library's initialisers must be sound.
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 pub(crate) unsafe fn open(path: &std::path::Path) -> Result<Library, libloading::Error> {
-    // WINDOWS: LoadLibraryExW flags; lazy binding does not exist on Windows
+    use libloading::os::windows as win;
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let flags = win::LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | win::LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+    win::Library::load_with_flags(path, flags).map(Library::from)
+}
+
+/// # Safety
+/// Running the library's initialisers must be sound.
+#[cfg(not(any(target_os = "linux", windows)))]
+pub(crate) unsafe fn open(path: &std::path::Path) -> Result<Library, libloading::Error> {
     Library::new(path)
 }
 

@@ -13,7 +13,7 @@ use super::install::{
 };
 use super::manifest::InstallTo;
 use crate::platform::fs::{
-    passwd_home, set_executable, write_atomic, write_atomic_with, Durability,
+    passwd_home, rename_when_free, set_executable, write_atomic, write_atomic_with, Durability,
 };
 
 /// The folder a data-folder target places into: `~/.u-he`, or for `XdgData` the data home
@@ -309,7 +309,7 @@ fn place_new_data(p: &Placement, marker: &DataMarker) -> std::io::Result<()> {
     let result = (|| {
         copy_tree(&p.from, &tmp)?;
         write_marker(&tmp, marker)?;
-        std::fs::rename(&tmp, &p.to)
+        rename_when_free(&tmp, &p.to)
     })();
     if result.is_err() {
         let _ = remove_path(&tmp);

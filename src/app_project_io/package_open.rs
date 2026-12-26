@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::app_state::ProjectHome;
 use crate::load_safety::LoadWarnings;
-use crate::platform::fs::{canonicalize, free_bytes};
+use crate::platform::fs::{canonicalize, free_bytes, rename_when_free};
 use crate::project::pieces::{self, SONG_FILE, WORKING_SUFFIX};
 use crate::SlimphonicApp;
 
@@ -295,7 +295,7 @@ fn unpack_beside(
             if replacing.is_some() {
                 std::fs::remove_dir_all(&working).map_err(|e| e.to_string())?;
             }
-            std::fs::rename(&partial, &working).map_err(|e| e.to_string())?;
+            rename_when_free(&partial, &working).map_err(|e| e.to_string())?;
             Ok(report)
         });
     match unpacked {

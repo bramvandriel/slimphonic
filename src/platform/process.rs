@@ -149,7 +149,8 @@ mod windows {
     pub(super) fn open(pid: u32) -> Option<Handle> {
         // SAFETY: a plain call; a null handle is checked.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        (!handle.is_null()).then_some(Handle(handle))
+        // Lazy: dropping a null `Handle` would overwrite the error `is_alive` reads.
+        (!handle.is_null()).then(|| Handle(handle))
     }
 
     /// A process that exited with code 259 itself reads as running: the API's own caveat, and
@@ -314,6 +315,13 @@ mod tests {
     fn a_pid_that_was_never_used_is_not_alive() {
         // Only `web_catalog::tools` may spawn a child, so no finished child here.
         assert!(!is_alive(u32::MAX - 1));
+    }
+
+    /// Pid 4 is the kernel's own process on every Windows.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_refuses_us_is_alive() {
+        assert!(is_alive(4));
     }
 
     #[cfg(target_os = "linux")]

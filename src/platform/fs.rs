@@ -196,12 +196,9 @@ pub(crate) fn write_atomic_with<T>(
     let done = (|| {
         let value = write(&tmp)?;
         if durability == Durability::Synced {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(&tmp)?
-                .sync_all()?;
+            sync_file(&tmp)?;
         }
-        std::fs::rename(&tmp, path)?;
+        rename_when_free(&tmp, path)?;
         if durability == Durability::Synced {
             sync_parent(path);
         }
@@ -241,7 +238,8 @@ pub(crate) fn copy_atomic(from: &Path, to: &Path, durability: Durability) -> io:
 /// `std::fs::rename`, tried again for about 3 s while Windows refuses it because a virus scanner
 /// or the search indexer has the path (error 32), or a file inside it (error 5), open. Elsewhere
 /// a refusal is permanent and returns at once. May sleep those 3 s on Windows: never on the audio
-/// thread, and on the GUI thread only where that is accepted (`unpack_zip`, `Downloads::finish`).
+/// thread. The GUI thread meets it in every atomic write, accepted because the alternative is a
+/// failed save.
 pub(crate) fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
     for _ in 0..15 {
         match std::fs::rename(from, to) {
@@ -462,17 +460,25 @@ mod tests {
             "no .tmp is left"
         );
     }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
 
     #[test]
-    fn copy_atomic_never_leaves_a_partial_target() {
-        let d = Dir::new("copy");
-        let (from, to) = (d.0.join("from.wav"), d.0.join("to.wav"));
+    fn copy_atomic_takes_a_read_only_source_and_never_leaves_a_partial_target() {
+        let d = test_tmp::TestDir::new("copy_atomic");
+        let (from, to) = (d.join("from.wav"), d.join("to.wav"));
         assert!(copy_atomic(&from, &to, Durability::Synced).is_err());
-        assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
         std::fs::write(&from, b"abc").unwrap();
+        let mut mode = std::fs::metadata(&from).unwrap().permissions();
+        mode.set_readonly(true);
+        std::fs::set_permissions(&from, mode).unwrap();
         assert_eq!(copy_atomic(&from, &to, Durability::Synced).unwrap(), 3);
         assert_eq!(std::fs::read(&to).unwrap(), b"abc");
-        assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2);
     }
 }
 

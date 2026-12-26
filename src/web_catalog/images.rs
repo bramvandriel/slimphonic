@@ -108,7 +108,8 @@ pub(crate) fn fetch(
     let image = decode_file(&part).inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })?;
-    std::fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::platform::fs::rename_when_free(&part, &path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     evict(dir, &path);
     Ok(image)
 }

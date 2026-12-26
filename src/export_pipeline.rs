@@ -605,7 +605,7 @@ fn run_with(request: &ExportRequest, inputs: &ExportInputs, control: &Control) -
     }
     for (index, part) in parts {
         let outcome = &mut result.files[index];
-        if let Err(e) = std::fs::rename(&part, &outcome.path) {
+        if let Err(e) = crate::platform::fs::rename_when_free(&part, &outcome.path) {
             let _ = std::fs::remove_file(&part);
             outcome.result = Err(format!("cannot move the finished file into place: {e}"));
         }

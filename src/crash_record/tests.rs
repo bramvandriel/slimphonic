@@ -547,6 +547,7 @@ fn the_log_block_of_an_exit_record_says_exit_record_and_gives_the_status() {
 
 /// The real app on the fake backend: an instance loaded before the crash is reported runs in
 /// process, the next load of that plugin (as a reopened project's would) runs in a host child.
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn after_a_reported_crash_the_next_load_of_that_plugin_is_sandboxed() {
     crate::settings::with_temp_config_home(|| {

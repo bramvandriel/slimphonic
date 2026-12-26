@@ -53,6 +53,16 @@ fn every_bundled_clap_probes_ok_in_process() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn the_probe_child_is_told_the_usual_windows_folders() {
+    let child = invocation("slimphonic.exe".into(), Path::new("a.clap"));
+    for name in ["TEMP", "APPDATA", "ProgramFiles(x86)"] {
+        let passed = child.env.iter().find(|(key, _)| key == name);
+        assert_eq!(passed.map(|(_, v)| v.clone()), std::env::var_os(name));
+    }
+}
+
 #[test]
 fn a_non_library_is_rejected_with_a_reason() {
     let dir = TestDir::new("probe_notlib");
