@@ -1019,7 +1019,7 @@ pub(crate) fn stored_choice<T: StoredId>(key: &str, id: Option<&str>, default: T
 }
 
 /// The complaints a load collected (bad keys), for `LoadWarnings` at start-up.
-fn take_startup_notices() -> Vec<String> {
+pub(crate) fn take_startup_notices() -> Vec<String> {
     with_notices(|n| std::mem::take(&mut n.startup))
 }
 

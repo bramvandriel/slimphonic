@@ -103,7 +103,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl + Up / Down", "Move the selection one octave (on the Scale tab the scale's own notes: 5 to 8 rows)"),
             ("{copy}", "Drag the selected notes as a copy"),
             ("{value_drag}", "Drag a note up / down to set its velocity, left / right its pan (the whole selection by the same amount); Esc cancels"),
-            ("{velocity_wheel} over a note", "Its velocity, 5 per notch (1 with the fine steps key, with Alt as the key); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
+            ("{velocity_wheel} over a note", "Its velocity, 5 per notch (1 with Shift too); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
             ("Right-drag in the lower lane", "Draw a straight line; on release it sets the selected notes it spans (every note when none is selected) to the line's value at their start; Esc cancels"),
             ("{snap}", "Ignore the grid while dragging"),
             ("Alt + S", "Toggle snap to grid; the same Snap as the Tracks pane"),

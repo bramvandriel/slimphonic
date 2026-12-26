@@ -15,7 +15,7 @@
 
 use crate::time_signature::TimeSignature;
 
-/// The fine nudge with the precision modifier: a 192nd note, the finest
+/// The fine nudge with the grid modifier: a 192nd note, the finest
 /// step that divides every grid option (1, 2, 3, 4, 6, 8, 12 per beat),
 /// about 10 ms at 120 BPM, independent of the grid.
 pub(crate) const FINE_NUDGE_BEATS: f64 = 1.0 / 48.0;

@@ -656,10 +656,10 @@ impl Controls {
         key.is_some_and(|m| m.held(mods))
     }
 
-    /// Whether a velocity-wheel notch is one unit (`fine_beside`); never while Shift is the
-    /// wheel's own key.
+    /// Whether a velocity-wheel notch is one unit: Shift, in every scheme (Ctrl + wheel zooms);
+    /// never while Shift is the wheel's own key.
     pub(crate) fn velocity_wheel_fine(&self, mods: &egui::Modifiers) -> bool {
-        self.alt_press_usable() && self.fine_beside(Modifier::Alt, mods)
+        self.alt_press_usable() && mods.shift
     }
 
     /// Whether a value drag runs in fine steps (`fine_beside`). The Ctrl+Shift chord holds the
@@ -1092,13 +1092,17 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_file_without_the_newer_rows_keeps_the_scheme() {
+    fn a_settings_file_without_the_newer_rows_keeps_the_scheme_silently() {
         let json = r#"{"preset":"ableton","precision":"alt","copy":"ctrl","select":"ctrl",
             "rmb":"menu","rename":"double-click","alt_mouse_ok":true}"#;
         let parsed: ControlsSetting = serde_json::from_str(json).unwrap();
-        let c = Controls::from_setting(&parsed);
+        let (c, notices) = crate::settings::with_temp_config_home(|| {
+            let c = Controls::from_setting(&parsed);
+            (c, crate::settings::take_startup_notices())
+        });
         assert_eq!(c, Controls::preset_with(Preset::Ableton, true));
         assert_eq!(c.preset_of(), Preset::Ableton);
+        assert_eq!(notices, Vec::<String>::new());
     }
 
     #[test]
@@ -1344,16 +1348,15 @@ mod tests {
                     c.velocity_wheel_key(),
                     if alt_key { "Alt" } else { "Shift" }
                 );
-                if !alt_key {
-                    assert!(!c.velocity_wheel_fine(&held(true, false, false)), "{ctx}");
+                // Shift gives the single step, unless it is the wheel's own key.
+                let shift = held(true, alt_key, false);
+                assert_eq!(c.velocity_wheel_fine(&shift), alt_key, "{ctx}: Shift");
+                if c.fine_key() != Modifier::Shift {
+                    let own = held(false, true, c.fine_key() == Modifier::Ctrl);
+                    assert!(!c.velocity_wheel_fine(&own), "{ctx}: its own fine key");
                 }
             }
         }
-        // Alt as the fine key too: the wheel's own key alone stays coarse, the grid key is fine.
-        let mut c = Controls::preset_with(Preset::Slimphonic, true);
-        c.set_fine(Modifier::Alt);
-        assert!(!c.velocity_wheel_fine(&held(false, true, false)));
-        assert!(c.velocity_wheel_fine(&held(true, true, false)));
     }
 
     #[test]

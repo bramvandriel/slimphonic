@@ -2042,7 +2042,7 @@ pub(crate) fn value_scroll(i: &egui::InputState) -> egui::Vec2 {
 }
 
 /// The wheel's vertical travel this frame. egui turns a wheel into a horizontal one while Shift
-/// is held, and Shift is the precision key in several schemes, so x counts when y is zero.
+/// is held, and Shift is the fine key in several schemes, so x counts when y is zero.
 pub(crate) fn wheel_delta(i: &egui::InputState) -> f32 {
     let d = value_scroll(i);
     if d.y == 0.0 && i.modifiers.shift {
