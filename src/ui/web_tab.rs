@@ -180,7 +180,7 @@ pub(crate) fn format_size(bytes: u64) -> String {
 /// The weak words after a name: a huge download, an alpha release.
 pub(crate) fn name_suffix(entry: &Entry) -> String {
     let mut parts = Vec::new();
-    if let Some(bytes) = entry.linux_install().and_then(|i| i.size_bytes) {
+    if let Some(bytes) = entry.host_install().and_then(|i| i.size_bytes) {
         if bytes >= CONFIRM_BYTES {
             parts.push(format_size(bytes));
         }
@@ -526,7 +526,7 @@ pub(super) fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, acti
         if homepage {
             Some(entry.homepage.clone())
         } else {
-            entry.linux_install()?.link_url.clone()
+            entry.host_install()?.link_url.clone()
         }
     };
     match action {
@@ -655,7 +655,7 @@ impl SlimphonicApp {
 #[cfg(all(test, target_os = "linux"))]
 mod licence_tests;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::Record;
@@ -899,6 +899,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn sizes_and_suffixes() {
         assert_eq!(format_size(1181116006), "1.1 GB");
         assert_eq!(format_size(250 * 1024 * 1024), "250 MB");
@@ -917,6 +918,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_filter_matches_name_vendor_and_description() {
         let plugins = embedded().plugins.clone();
         assert_eq!(listed(&plugins, "").len(), plugins.len());

@@ -31,7 +31,10 @@ impl FakeTools {
     }
 
     pub(crate) fn script(self, tool: Tool, body: &str) -> Self {
-        let path = self.dir.path().join(tool.program());
+        // On Windows this is no program, but it is found before the real tool: a test that gets
+        // here fails to start it and never reaches the network.
+        let name = candidate_names(Os::CURRENT, tool.program()).remove(0);
+        let path = self.dir.path().join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         #[cfg(target_os = "linux")]
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();

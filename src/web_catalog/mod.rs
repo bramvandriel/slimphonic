@@ -16,17 +16,18 @@ pub(crate) mod refresh;
 pub(crate) mod tools;
 pub(crate) mod worker;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod archive_tests;
 #[cfg(test)]
 mod availability_tests;
+// Linux only, as every catalogue test gated below: the fake `curl` is a shell script.
 #[cfg(all(test, target_os = "linux"))]
 mod github_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod image_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(crate) mod install_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod probe_tests;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod refresh_tests;
@@ -35,14 +36,36 @@ pub(crate) mod tools_tests;
 
 use crate::platform::os::Os;
 
-/// Whether the catalogue exists on `os`: only a Linux manifest ships. A table over `Os`, so
-/// both answers are tested on Linux.
-// WINDOWS: windows.json, decision 5.
-pub(crate) fn available_on(os: Os) -> bool {
+/// One system's catalogue.
+pub(crate) struct SystemCatalogue {
+    /// The key of its builds in an entry's `install` map.
+    pub platform: &'static str,
+    /// Its manifest's name in the catalogue repo and in the cache.
+    pub file: &'static str,
+    /// The copy shipped in the binary.
+    pub embedded: &'static str,
+}
+
+/// `os`'s catalogue, `None` where none ships.
+pub(crate) fn catalogue_on(os: Os) -> Option<SystemCatalogue> {
     match os {
-        Os::Linux => true,
-        Os::Windows | Os::MacOs => false,
+        Os::Linux => Some(SystemCatalogue {
+            platform: "linux-x86_64",
+            file: "linux.json",
+            embedded: include_str!("../../catalog/linux.json"),
+        }),
+        Os::Windows => Some(SystemCatalogue {
+            platform: "windows-x86_64",
+            file: "windows.json",
+            embedded: include_str!("../../catalog/windows.json"),
+        }),
+        Os::MacOs => None,
     }
+}
+
+/// Whether the catalogue exists on `os`.
+pub(crate) fn available_on(os: Os) -> bool {
+    catalogue_on(os).is_some()
 }
 
 /// `available_on` for the system this build runs on; the Browser's "From web" rows and the

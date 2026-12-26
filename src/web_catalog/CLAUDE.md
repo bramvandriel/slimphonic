@@ -11,6 +11,7 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | File | Owns |
 |---|---|
 | `catalog/linux.json` | The vendored catalogue manifest, generated in the catalogue repo; never hand-edited. |
+| `catalog/windows.json` | The same for Windows; no entries yet. |
 | `src/app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; the only writer of install records. |
 | `src/app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`, a temporary settings folder and plugin folder. |
 | `src/ui/web_inspector.rs` | One entry's details in its own OS window, acting through `web_tab::apply`; also in `src/ui/CLAUDE.md`. |
@@ -30,7 +31,7 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | `src/web_catalog/manifest.rs` | The manifest's serde types, `validate`, `glob_match` and `FormatAliases` (VST3 to CLAP id map). |
 | `src/web_catalog/mod.rs` | The module root of the Web catalogue; declares the submodules. |
 | `src/web_catalog/probe.rs` | Probing a downloaded plugin library in a child process (`SLIMPHONIC_PROBE`) so a crash only kills the child. |
-| `src/web_catalog/availability_tests.rs` | Test-only: `available_on` per OS. |
+| `src/web_catalog/availability_tests.rs` | Test-only: `catalogue_on` per OS, the shipped file loading. |
 | `src/web_catalog/probe_tests.rs` | Test-only: `probe.rs` (no `//!` head). |
 | `src/web_catalog/refresh.rs` | The signed catalogue refresh: fetch `linux.json` + `.minisig`, verify against Bram's key, validate, cache, re-verify the cache at start. |
 | `src/web_catalog/refresh_tests.rs` | Test-only: `refresh.rs` against a fake `curl` and fixtures signed once by a throwaway key (`testdata/catalog_refresh/`). |
@@ -61,9 +62,10 @@ checks it; no egui anywhere in it, each file one concern:
   tab whose From web lists it (a `midi-effect` the Effects tab's), and a `midi-effect` entry's
   plugin and class ids become `PluginPrefs`'s curated kinds, so a VST3 (which has no MIDI
   effect class: LibreArp scans as an instrument) lists and drops as a MIDI effect;
-  embeds `catalog/linux.json` through `include_str!`.
+  loads the host's embedded file and reads the host's builds (`Entry::host_install`).
 - `tools` — the only spawner of external programs, plus the pure
-  listing parsers; `MAX_LIST_ENTRIES` is 100 000 (Cardinal lists 57 220). A zip made on
+  listing parsers; Windows looks in `%SystemRoot%\System32` before `$PATH`, whose `tar` may be
+  Git's (no ZIP), and decodes a tool's output from the code page (`platform::process::tool_text`); `MAX_LIST_ENTRIES` is 100 000 (Cardinal lists 57 220). A zip made on
   Windows lists DOS attributes (`-rw----`, host `fat`/`ntf`): files or folders, never links.
 - `probe` — the `SLIMPHONIC_PROBE=<path>` child mode (run first in
   `main`, like `SLIMPHONIC_SMOKE`: no window, no audio, no settings;
@@ -94,7 +96,8 @@ checks it; no egui anywhere in it, each file one concern:
   format with globs is installed, so CLAP whenever the entry has it.
 - `archive` — list, then `safe_members` (pure: regular files only, no
   `..`, no absolute paths, no `\` anywhere: `unzip` reads one as a
-  separator in a Windows-made zip), extract only those, then `verify_extracted`
+  separator in a Windows-made zip; on Windows no `:`, a drive or a hidden stream; there `tar`
+  reads a ZIP, `read_as`), extract only those, then `verify_extracted`
   (no symlinks landed). The declared expansion is capped at 64 times the
   archive (xz over unstripped binaries: Dragonfly 25, DPF 12.6) and 4 GB.
 - `download` — curl with a size kill-switch (the part file is measured,
@@ -183,7 +186,7 @@ only, the one `gitlab-asset`)), synced from the catalogue repo (see the root `CL
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
 is the second child mode beside `SLIMPHONIC_SMOKE`.
 
-- `available_on(Os)` (`mod.rs`): the catalogue exists on Linux only; off Linux the Browser draws no "From web" section and no Manage plugins button (`windows.json`, decision 5).
+- `catalogue_on(Os)` (`mod.rs`): a system's platform key (`linux-x86_64`, `windows-x86_64`), file name (embedded, fetched and cached under it: "linux.json" above is `windows.json` there) and embedded copy; `None` on macOS, where the Browser draws no "From web" section and no Manage plugins button (`available_on`).
 
 ## Testing
 

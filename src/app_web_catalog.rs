@@ -704,7 +704,7 @@ impl WebCatalog {
     pub(crate) fn needs_confirmation(&self, catalog_id: &str) -> Option<InstallAsk> {
         let entry = self.catalog.entry(catalog_id)?;
         let bytes = entry
-            .linux_install()
+            .host_install()
             .and_then(|i| i.size_bytes)
             .filter(|b| *b > CONFIRM_BYTES);
         let licence_url = (entry.license.kind == LicenseKind::FreeClosedSource
@@ -1222,7 +1222,7 @@ pub(crate) fn adopt_unrecorded(
     let mut adopted = Vec::new();
     for entry in entries {
         let manual = entry
-            .linux_install()
+            .host_install()
             .is_some_and(|i| i.kind == InstallKind::ManualLink);
         if manual || records.iter().any(|r| r.catalog_id == entry.catalog_id) {
             continue;
@@ -1285,7 +1285,7 @@ fn placed_in(format: PluginFormat, dir: &Path, scanned: &Path) -> Option<PathBuf
 /// The entry's data folder (`~/.u-he/<Name>`, `<data home>/<under>/<Name>`) when it exists as
 /// a real folder: where an install of the entry would have placed it.
 fn data_folder_of(entry: &Entry, roots: &[(InstallTo, PathBuf)]) -> Option<PathBuf> {
-    let data = entry.linux_install()?.data.as_ref()?;
+    let data = entry.host_install()?.data.as_ref()?;
     let (_, root) = roots.iter().find(|(to, _)| *to == data.install_to)?;
     let root = match (data.install_to, &data.under) {
         (InstallTo::XdgData, Some(under)) => root.join(under),
@@ -1323,7 +1323,7 @@ pub(crate) fn derive_status<'a>(input: &StatusInputs<'a>) -> EntryStatus<'a> {
     if let Some(job) = input.job.filter(|j| j.is_active()) {
         return EntryStatus::Busy(job);
     }
-    let install = entry.linux_install();
+    let install = entry.host_install();
     if let Some(install) = install.filter(|i| i.kind == InstallKind::ManualLink) {
         // Installed by hand (Vital from its own page): the scan knows its id, so the
         // row reads as installed and the page button has nothing left to do.
@@ -1515,5 +1515,6 @@ impl SlimphonicApp {
     }
 }
 
+// Linux only: most run a fake `curl`, a shell script, or name entries of Linux's catalogue.
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

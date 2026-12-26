@@ -1,7 +1,8 @@
-//! The signed catalogue refresh: a newer `linux.json` from the public catalogue repo, taken
-//! only when its minisign signature verifies against the key below and it passes the same
-//! `validate` as the embedded one. Anything else keeps the catalogue in use. The verified
-//! bytes and their signature are cached, and the cache is verified again on every start.
+//! The signed catalogue refresh: a newer manifest for this system (`linux.json`,
+//! `windows.json`) from the public catalogue repo, taken only when its minisign signature
+//! verifies against the key below and it passes the same `validate` as the embedded one.
+//! Anything else keeps the catalogue in use. The verified bytes and their signature are
+//! cached, and the cache is verified again on every start.
 //! Imports no egui; the worker runs `fetch_and_check`, the GUI side only applies the result.
 //!
 //! `plans/done/20261009.WebPluginCatalog.md`, decision 6 and C13.
@@ -17,15 +18,15 @@ use super::manifest::{self, Catalog, Validated};
 use super::tools::{self, CurlApiGet, ToolCtx};
 use crate::load_safety::load_guarded;
 use crate::platform::fs::{write_atomic, Durability};
+use crate::platform::os::Os;
 
 /// Bram's catalogue signing key (id 97C258F2D52E3872). The secret half is offline with Bram;
 /// a manifest it did not sign is never used.
 pub(crate) const PUBLIC_KEY: &str = "RWRyOC7V8ljCl6LjPEZvukjQk44YosUwsiTvHoJGaD8xVPvOJPII78/b";
 
-pub(crate) const MANIFEST_URL: &str =
-    "https://raw.githubusercontent.com/bramvandriel/slimphonic-catalog/main/linux.json";
-pub(crate) const SIGNATURE_URL: &str =
-    "https://raw.githubusercontent.com/bramvandriel/slimphonic-catalog/main/linux.json.minisig";
+/// The public catalogue repo's files, one manifest and signature per system.
+pub(crate) const REPO_URL: &str =
+    "https://raw.githubusercontent.com/bramvandriel/slimphonic-catalog/main/";
 
 /// The real manifest is about 200 KB; ten times that is still a manifest.
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
@@ -34,8 +35,6 @@ pub(crate) const MAX_SIGNATURE_BYTES: u64 = 1024;
 /// At most one check a day, across runs (the stamp file's time).
 pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 
-const MANIFEST_FILE: &str = "linux.json";
-const SIGNATURE_FILE: &str = "linux.json.minisig";
 /// Touched after every answered check, so the next run knows when the last one was.
 const STAMP_FILE: &str = "last-check";
 
@@ -46,14 +45,22 @@ pub(crate) struct RefreshSource {
     pub dir: PathBuf,
     /// The minisign public key, base64.
     pub key: String,
-    pub manifest_url: String,
-    pub signature_url: String,
+    /// The folder the two files are fetched from, ending in `/`.
+    pub base_url: String,
+    /// The manifest's name there and in the cache.
+    pub file: &'static str,
     /// A `$PATH` for curl, replacing the real one (tests put a fake there).
     pub tool_path: Option<OsString>,
 }
 
 impl RefreshSource {
-    /// The public repo and Bram's key; `None` when the machine has no cache folder.
+    /// The manifest's signature, beside it.
+    fn signature_file(&self) -> String {
+        format!("{}.minisig", self.file)
+    }
+
+    /// The public repo and Bram's key; `None` when the machine has no cache folder or the
+    /// system no catalogue.
     pub(crate) fn production() -> Option<Self> {
         Some(RefreshSource {
             dir: dirs::cache_dir()?
@@ -61,8 +68,8 @@ impl RefreshSource {
                 .join("web")
                 .join("catalog"),
             key: PUBLIC_KEY.to_string(),
-            manifest_url: MANIFEST_URL.to_string(),
-            signature_url: SIGNATURE_URL.to_string(),
+            base_url: REPO_URL.to_string(),
+            file: super::catalogue_on(Os::CURRENT)?.file,
             tool_path: None,
         })
     }
@@ -150,13 +157,16 @@ pub(crate) fn load_cached(
     current_generated_at: &str,
     app_version: &str,
 ) -> Result<Option<Validated<Catalog>>, String> {
-    let manifest_path = source.dir.join(MANIFEST_FILE);
+    let manifest_path = source.dir.join(source.file);
     if !manifest_path.exists() {
         return Ok(None);
     }
     let key = public_key(&source.key)?;
     let manifest = read_bounded(&manifest_path, MAX_MANIFEST_BYTES)?;
-    let signature = read_bounded(&source.dir.join(SIGNATURE_FILE), MAX_SIGNATURE_BYTES)?;
+    let signature = read_bounded(
+        &source.dir.join(source.signature_file()),
+        MAX_SIGNATURE_BYTES,
+    )?;
     match check(
         &manifest,
         &signature,
@@ -200,13 +210,15 @@ pub(crate) fn fetch_and_check(
         return Outcome::Unreachable(format!("{}: {e}", work.display()));
     }
     let outcome = (|| {
-        let signature = get(ctx, &work, &source.signature_url, MAX_SIGNATURE_BYTES)?;
+        let signature_url = format!("{}{}", source.base_url, source.signature_file());
+        let signature = get(ctx, &work, &signature_url, MAX_SIGNATURE_BYTES)?;
         match signature.status {
             200 => {}
             404 => return Ok(Outcome::Unsigned),
             other => return Err(format!("the server answered {other} for the signature")),
         }
-        let manifest = get(ctx, &work, &source.manifest_url, MAX_MANIFEST_BYTES)?;
+        let manifest_url = format!("{}{}", source.base_url, source.file);
+        let manifest = get(ctx, &work, &manifest_url, MAX_MANIFEST_BYTES)?;
         if manifest.status != 200 {
             return Err(format!(
                 "the server answered {} for the catalogue",
@@ -221,7 +233,7 @@ pub(crate) fn fetch_and_check(
                 current_generated_at,
                 app_version,
             ) {
-                Ok(_) => match store(&source.dir, &manifest.body, &signature.body) {
+                Ok(_) => match store(source, &manifest.body, &signature.body) {
                     // `check` passed, so the bytes are UTF-8.
                     Ok(()) => Outcome::Updated(String::from_utf8_lossy(&manifest.body).into()),
                     Err(why) => Outcome::Unreachable(why),
@@ -241,13 +253,13 @@ pub(crate) fn fetch_and_check(
 
 /// Writes both files beside each other and renames them in; a crash between the two renames
 /// leaves a pair that fails verification on the next start, which falls back to embedded.
-fn store(dir: &Path, manifest: &[u8], signature: &[u8]) -> Result<(), String> {
+fn store(source: &RefreshSource, manifest: &[u8], signature: &[u8]) -> Result<(), String> {
     let put = |name: &str, bytes: &[u8]| -> Result<(), String> {
-        write_atomic(&dir.join(name), bytes, Durability::Unsynced)
+        write_atomic(&source.dir.join(name), bytes, Durability::Unsynced)
             .map_err(|e| format!("couldn't cache the catalogue: {e}"))
     };
-    put(SIGNATURE_FILE, signature)?;
-    put(MANIFEST_FILE, manifest)
+    put(&source.signature_file(), signature)?;
+    put(source.file, manifest)
 }
 
 struct Response {

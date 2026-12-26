@@ -35,6 +35,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::platform::os::Os;
+use crate::platform::process::tool_text;
 
 /// Entries past this are ignored by every listing parser; callers refuse such archives.
 /// Real releases are big: Cardinal 26.02 lists 57 220 members, DPF-Plugins 1.7 lists 17 193,
@@ -119,9 +120,23 @@ impl fmt::Display for Tool {
     }
 }
 
-/// Finds `tool` on `$PATH` (no shell).
+/// Finds `tool` on the search path (no shell).
 pub(crate) fn which(tool: Tool) -> Option<PathBuf> {
-    which_in(tool, &std::env::var_os("PATH")?)
+    which_in(tool, &search_path())
+}
+
+/// `$PATH`, on Windows behind the system's own folder: a Git Bash `tar` found first cannot
+/// read a ZIP.
+fn search_path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+        Some(root) => {
+            let system = Path::new(&root).join("System32");
+            let dirs = std::iter::once(system).chain(std::env::split_paths(&path));
+            std::env::join_paths(dirs).unwrap_or(path)
+        }
+        None => path,
+    }
 }
 
 fn which_in(tool: Tool, path: &OsStr) -> Option<PathBuf> {
@@ -441,7 +456,7 @@ pub(crate) fn run_raw(inv: Invocation) -> Result<Output, ToolError> {
     let tool = inv.tool;
     let path = match &inv.path {
         Some(p) => p.clone(),
-        None => std::env::var_os("PATH").unwrap_or_default(),
+        None => search_path(),
     };
     let program = match &inv.program {
         Some(p) => p.clone(),
@@ -527,8 +542,8 @@ pub(crate) fn run_raw(inv: Invocation) -> Result<Output, ToolError> {
     let err = join(stderr);
     Ok(Output {
         status,
-        stdout: String::from_utf8_lossy(&out.bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&err.bytes).into_owned(),
+        stdout: tool_text(&out.bytes),
+        stderr: tool_text(&err.bytes),
         stdout_truncated: out.truncated,
     })
 }

@@ -28,9 +28,18 @@ pub(crate) struct ArchiveRef<'a> {
     pub scratch: &'a Path,
 }
 
+/// The kind whose tool reads `kind` here: stock Windows has no `unzip`, and its own `tar`
+/// (bsdtar) reads a ZIP as it does a tarball.
+fn read_as(kind: Archive) -> Archive {
+    match kind {
+        Archive::Zip if cfg!(windows) => Archive::TarGz,
+        _ => kind,
+    }
+}
+
 /// Lists every member through the tool that matches `archive.kind`.
 pub(crate) fn list_members(ctx: &ToolCtx, archive: &ArchiveRef) -> Result<Vec<Member>, String> {
-    let (inv, parse): (_, fn(&str) -> Vec<Member>) = match archive.kind {
+    let (inv, parse): (_, fn(&str) -> Vec<Member>) = match read_as(archive.kind) {
         Archive::TarGz | Archive::TarXz | Archive::Tgz => {
             (tools::tar_list(archive.path), tools::parse_tar_list)
         }
@@ -284,8 +293,12 @@ fn check_listing(members: &[Member], archive_size: u64) -> Result<(), String> {
     }
     // A `\` is refused outright: `unzip` turns it into a separator for an archive made on
     // Windows, so `..\x` would otherwise pass as one harmless name here and land as `../x`.
+    // On Windows a `:` names a drive or a file's hidden stream.
     if let Some(m) = members.iter().find(|m| {
-        m.path.starts_with('/') || m.path.contains('\\') || m.path.split('/').any(|c| c == "..")
+        m.path.starts_with('/')
+            || m.path.contains('\\')
+            || (cfg!(windows) && m.path.contains(':'))
+            || m.path.split('/').any(|c| c == "..")
     }) {
         // Without a UTF-8 locale `tar` lists `é` as `\303\251`; say so instead of blaming the pack.
         let hint = if has_octal_escape(&m.path) {
@@ -350,7 +363,7 @@ pub(crate) fn extract_whole(
     members: &[SafeMember],
     dest: &Path,
 ) -> Result<(), String> {
-    let inv = match archive.kind {
+    let inv = match read_as(archive.kind) {
         Archive::TarGz | Archive::TarXz | Archive::Tgz => {
             tools::tar_extract_all(archive.path, dest)
         }
@@ -371,7 +384,7 @@ pub(crate) fn extract_members(
     dest: &Path,
 ) -> Result<(), String> {
     let (files, dirs) = extraction_names(members);
-    let inv = match archive.kind {
+    let inv = match read_as(archive.kind) {
         Archive::TarGz | Archive::TarXz | Archive::Tgz => {
             tools::tar_extract(archive.path, &files, &dirs, dest)
         }
@@ -470,7 +483,7 @@ pub(crate) fn verify_extracted(dest: &Path, members: &[SafeMember]) -> Result<()
 
 /// Which tools reading `kind` needs.
 pub(crate) fn tools_needed(kind: Archive) -> Vec<Tool> {
-    match kind {
+    match read_as(kind) {
         Archive::TarGz | Archive::TarXz | Archive::Tgz => vec![Tool::Tar],
         Archive::Zip => vec![Tool::Unzip],
         Archive::SevenZ => vec![Tool::SevenZ],

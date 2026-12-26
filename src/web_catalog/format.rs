@@ -73,27 +73,26 @@ impl PluginFormat {
 /// wins over `~/.clap`, which the scan always reads); a folder inside this checkout's bundled
 /// plugins is skipped (the scan lists those before `~/.clap` in a source tree).
 pub(crate) fn clap_target_dir() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or("no home directory found")?;
-    Ok(clap_target_in(
-        &(PluginFormat::Clap.spec().scan_roots)(),
-        &home,
-        &crate::plugin_library::bundled_plugins_root(),
-    ))
+    target_dir_in(&(PluginFormat::Clap.spec().scan_roots)(), ".clap")
 }
 
-/// VST3's install folder: `~/.vst3`, which the scan always reads.
+/// VST3's install folder: the user folder every scan reads (`~/.vst3` on Linux), whatever
+/// `$VST3_PATH` adds.
 pub(crate) fn vst3_target_dir() -> Result<PathBuf, String> {
-    Ok(dirs::home_dir()
-        .ok_or("no home directory found")?
-        .join(".vst3"))
+    target_dir_in(&crate::vst3_host::scan_roots_with(None), ".vst3")
 }
 
-fn clap_target_in(roots: &[PathBuf], home: &Path, bundled: &Path) -> PathBuf {
+fn target_dir_in(roots: &[PathBuf], fallback: &str) -> Result<PathBuf, String> {
+    let home = dirs::home_dir().ok_or("no home directory found")?;
+    let bundled = crate::plugin_library::bundled_plugins_root();
+    Ok(first_user_root(roots, &home, &bundled).unwrap_or_else(|| home.join(fallback)))
+}
+
+fn first_user_root(roots: &[PathBuf], home: &Path, bundled: &Path) -> Option<PathBuf> {
     roots
         .iter()
         .find(|r| r.starts_with(home) && !r.starts_with(bundled))
         .cloned()
-        .unwrap_or_else(|| home.join(".clap"))
 }
 
 #[cfg(test)]
@@ -107,16 +106,25 @@ mod tests {
     #[test]
     fn clap_installs_into_the_first_root_under_home() {
         let roots = paths(&["/usr/lib/clap", "/home/u/plug", "/home/u/.clap"]);
-        let target = clap_target_in(&roots, Path::new("/home/u"), Path::new("/src/plugins"));
-        assert_eq!(target, Path::new("/home/u/plug"));
+        let target = first_user_root(&roots, Path::new("/home/u"), Path::new("/src/plugins"));
+        assert_eq!(target.unwrap(), Path::new("/home/u/plug"));
     }
 
     #[test]
     fn clap_skips_this_checkouts_bundled_plugin_folders() {
         let roots = paths(&["/usr/lib/clap", "/home/u/src/plugins/a", "/home/u/.clap"]);
         let bundled = Path::new("/home/u/src/plugins");
-        let target = clap_target_in(&roots, Path::new("/home/u"), bundled);
-        assert_eq!(target, Path::new("/home/u/.clap"));
+        let target = first_user_root(&roots, Path::new("/home/u"), bundled);
+        assert_eq!(target.unwrap(), Path::new("/home/u/.clap"));
+    }
+
+    #[test]
+    fn every_format_installs_into_a_folder_its_scan_reads() {
+        for format in PluginFormat::catalogue_formats() {
+            let target = format.target_dir().unwrap();
+            let roots = (format.spec().scan_roots)();
+            assert!(roots.contains(&target), "{target:?} is not in {roots:?}");
+        }
     }
 
     #[test]

@@ -249,7 +249,7 @@ impl SlimphonicApp {
             Some(MissingPluginsAction::Install(id)) => apply(ctx, self, &id, RowAction::Install),
             Some(MissingPluginsAction::Website(id)) => {
                 let entry = self.web_catalog.catalog.entry(&id);
-                let link = entry.and_then(|e| e.linux_install()?.link_url.as_ref());
+                let link = entry.and_then(|e| e.host_install()?.link_url.as_ref());
                 let action = link.map_or(RowAction::OpenHomepage, |_| RowAction::OpenLink);
                 apply(ctx, self, &id, action);
             }

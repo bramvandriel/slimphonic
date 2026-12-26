@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use test_tmp::TestDir;
 
 use super::probe::*;
-use super::tools::Invocation;
 
 /// The child half of the end-to-end tests. `probe()` re-executes the running executable, which
 /// here is the test binary, with `SLIMPHONIC_PROBE` set and this test as its only filter (see
@@ -103,6 +102,7 @@ static const void *get_factory(const char *id) { (void)id; return 0; }
 const entry_t clap_entry = { {1, 2, 0}, init, deinit, get_factory };
 "#;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_plugin_that_aborts_in_init_is_reported_crashed_and_we_survive() {
     let dir = TestDir::new("probe_crash");
@@ -113,7 +113,7 @@ fn a_plugin_that_aborts_in_init_is_reported_crashed_and_we_survive() {
         .map(|d| d.join("cc"))
         .find(|c| c.is_file())
         .expect("a C compiler (`cc`) is required for the crash-fixture test");
-    let build = Invocation::for_program(
+    let build = super::tools::Invocation::for_program(
         cc,
         [
             "-shared".as_ref(),

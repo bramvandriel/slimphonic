@@ -2,6 +2,7 @@
 //! `PATH` that copies a local fixture to the `-o` file. The archives are real tarballs built
 //! with the real `tar`; the plugin inside is a copy of a bundled `.clap`, probed in a child
 //! process like a downloaded one.
+#![cfg_attr(windows, allow(unused_imports))]
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -20,6 +21,7 @@ use super::manifest::{self, Catalog, Validated, GITHUB_ASSET_HOSTS, VENDOR_ASSET
 use super::tools::{self, Invocation, Tool, ToolCtx};
 use super::tools_tests::FakeTools;
 use crate::platform::fs::passwd_home;
+use crate::platform::os::Os;
 use crate::plugin_format::PluginFormat;
 use test_tmp::TestDir;
 
@@ -65,7 +67,7 @@ fn catalog_with(edit: impl FnOnce(&mut Value)) -> Validated<Catalog> {
             "vst3": null},
         "content": null,
         "rolling_tag": false,
-        "install": {"linux-x86_64": {
+        "install": {(host_platform()): {
             "kind": "github-release-asset", "version": "1.0",
             "url": URL, "sha256": "a".repeat(64), "size_bytes": 1000, "archive": "tar.gz",
             "companions": [], "min_glibc": null, "distro_hint": null,
@@ -77,8 +79,13 @@ fn catalog_with(edit: impl FnOnce(&mut Value)) -> Validated<Catalog> {
     manifest::validate(&doc.to_string()).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
+/// The fixtures' one build is for the system the tests run on.
+pub(crate) fn host_platform() -> &'static str {
+    super::catalogue_on(Os::CURRENT).unwrap().platform
+}
+
 fn set_install(e: &mut Value, key: &str, value: Value) {
-    e["install"]["linux-x86_64"][key] = value;
+    e["install"][host_platform()][key] = value;
 }
 
 /// A scratch machine: a fixture tarball, a fake curl serving it, a target and a cache dir.
@@ -168,7 +175,14 @@ impl Rig {
         catalog: &Validated<Catalog>,
         installed: &[Record],
     ) -> PlannedInstall {
-        plan_install_in(&self.env(), catalog, "fake", installed, &HashMap::new()).unwrap()
+        let plan =
+            plan_install_in(&self.env(), catalog, "fake", installed, &HashMap::new()).unwrap();
+        if cfg!(windows) {
+            // The fake curl is a shell script; a verified copy in the cache needs no download.
+            std::fs::create_dir_all(&plan.work_dir).unwrap();
+            std::fs::copy(&self.archive, plan.work_dir.join("fake.tar.gz")).unwrap();
+        }
+        plan
     }
 
     /// Installs and, like the app once it has saved the record, clears the data marker.
@@ -238,10 +252,8 @@ fn installs_a_clap_and_its_companion_and_the_scan_finds_it() {
         })
         .collect();
     order.dedup();
-    assert_eq!(
-        order,
-        ["download", "verify", "list", "extract", "probe", "place"]
-    );
+    let steps = ["download", "verify", "list", "extract", "probe", "place"];
+    assert_eq!(order, steps[if cfg!(windows) { 2 } else { 0 }..]);
 
     // Clean afterwards: no scratch, no lock, the verified archive kept for an offline re-install.
     let work = rig.cache.join("fake");
@@ -426,6 +438,7 @@ fn a_live_lock_refuses_a_second_install_and_a_dead_one_is_taken_over() {
 // ---- download and checksum ------------------------------------------------------------
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_checksum_mismatch_deletes_the_file_and_names_the_cause() {
     let rig = Rig::with_plugin();
     let wrong = "0".repeat(64);
@@ -466,6 +479,7 @@ fn verify_sha256_accepts_the_right_hash_and_keeps_the_file() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn cancelling_mid_download_ends_cancelled_and_places_nothing() {
     let rig = Rig::with_curl(
         |pre| std::fs::write(pre.join("Fake.clap"), b"x").unwrap(),
@@ -495,6 +509,7 @@ fn cancelling_mid_download_ends_cancelled_and_places_nothing() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_download_past_the_size_limit_is_killed_and_removed() {
     let dir = TestDir::new("slim-tools");
     let fakes = FakeTools::new().script(
@@ -529,6 +544,7 @@ fn a_download_past_the_size_limit_is_killed_and_removed() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_resume_the_server_cannot_continue_deletes_the_partial_so_the_next_try_starts_over() {
     let dir = TestDir::new("slim-tools");
     let fakes = FakeTools::new().script(Tool::Curl, "exit 33");
@@ -550,6 +566,7 @@ fn a_resume_the_server_cannot_continue_deletes_the_partial_so_the_next_try_start
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn progress_reports_the_growing_file() {
     let dir = TestDir::new("slim-tools");
     let fakes = FakeTools::new().script(
@@ -581,6 +598,7 @@ fn progress_reports_the_growing_file() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_redirect_to_another_host_is_refused() {
     let dir = TestDir::new("slim-tools");
     let fakes = FakeTools::new().script(
@@ -632,6 +650,7 @@ fn ends_on(end: &str, hosts: &[&str]) -> bool {
 /// The hosts are per install kind: a GitHub release asset may not end on a vendor's host,
 /// nor a vendor download on GitHub's; each ends fine on its own.
 #[test]
+#[cfg(target_os = "linux")]
 fn a_redirect_must_end_on_the_install_kinds_own_hosts() {
     assert!(!ends_on("dl.u-he.com", &GITHUB_ASSET_HOSTS));
     assert!(!ends_on(
@@ -649,6 +668,7 @@ fn a_redirect_must_end_on_the_install_kinds_own_hosts() {
 /// we pin straight from there); anywhere else, GitLab's pages and GitHub's storage included,
 /// is refused.
 #[test]
+#[cfg(target_os = "linux")]
 fn a_gitlab_download_must_end_on_gitlab_com() {
     let hosts = manifest::InstallKind::GitlabAsset.asset_hosts();
     assert!(ends_on("gitlab.com", hosts));
@@ -695,7 +715,7 @@ fn a_manual_link_entry_is_link_only() {
     let rig = Rig::with_plugin();
     let catalog = catalog_with(|e| {
         e["formats"]["clap"]["paths"] = json!([]);
-        e["install"]["linux-x86_64"] = json!({
+        e["install"][host_platform()] = json!({
             "kind": "manual-link", "version": null, "url": null, "sha256": null,
             "size_bytes": null, "archive": "none", "companions": [], "min_glibc": null,
             "distro_hint": null, "post_install_notes": null,
@@ -1007,6 +1027,8 @@ fn xdg_catalog(rig: &Rig) -> Validated<Catalog> {
     })
 }
 
+// Linux only: the scan loads the library, and Windows will not delete a loaded one.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_library_beside_its_data_folder_is_placed_under_its_own_name() {
     let rig = xdg_rig();
@@ -1100,6 +1122,7 @@ fn tree(dir: &Path) -> Vec<String> {
 const DEAD_PID: u32 = 0x7fff_fff0;
 
 #[test]
+#[cfg(target_os = "linux")]
 fn the_record_lists_every_file_the_download_placed() {
     let rig = uhe_rig();
     let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
@@ -1520,6 +1543,7 @@ fn a_download_carrying_the_marker_name_is_refused() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn the_data_folder_follows_the_passwd_home_not_home() {
     let passwd = PathBuf::from("/home/real");
     let env = PathBuf::from("/tmp/redirected");
@@ -1909,6 +1933,7 @@ fn bundle_layout(pre: &Path) {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_bundle_directory_hit_is_extracted_by_its_directory_name_alone() {
     let log_dir = TestDir::new("slim-tools");
     let log = log_dir.path().join("log");
@@ -1936,8 +1961,35 @@ fn a_symlink_inside_a_bundle_directory_still_refuses_the_install() {
     assert!(names_in(&rig.target).is_empty());
 }
 
+/// A ZIP goes through this system's own tool (`unzip`, Windows' `tar`) to an installed plugin.
+#[test]
+fn a_zip_installs_its_plugin_and_nothing_beside_it() {
+    let rig = Rig::new(|_| {});
+    let clap = std::fs::read(bundled_clap()).unwrap();
+    let zip = super::tools_tests::zip_bytes(&[
+        ("pre/Fake.clap/Fake.clap", &clap, 0o100755),
+        ("pre/Fake.clap/res/a [b] é.milk", b"preset", 0o100644),
+        ("pre/readme.txt", b"no", 0o100644),
+    ]);
+    let archive = rig.cache.join("fake/fake.zip");
+    std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    std::fs::write(&archive, &zip).unwrap();
+    let catalog = rig.catalog(|e| {
+        set_install(e, "url", json!(URL.replace(".tar.gz", ".zip")));
+        set_install(e, "archive", json!("zip"));
+        set_install(e, "sha256", json!(sha_of(&archive)));
+        set_install(e, "size_bytes", json!(zip.len()));
+    });
+    rig.run(&rig.plan(&catalog, &[])).unwrap();
+    assert_eq!(names_in(&rig.target), ["Fake.clap"]);
+    let bundle = rig.target.join("Fake.clap");
+    assert_eq!(std::fs::read(bundle.join("Fake.clap")).unwrap(), clap);
+    assert_eq!(names_in(&bundle.join("res")), ["a [b] é.milk"]);
+}
+
 /// A bundle with its binary in `Contents/x86_64-linux/` (Firefly Synth 2's layout) is probed
 /// through that binary, installed whole, and found by the scan.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_bundle_with_its_binary_under_contents_installs_and_scans() {
     let rig = Rig::new(|pre| {
@@ -2019,7 +2071,7 @@ fn live_every_catalogue_archive_lists_safely() {
     let ctx = ToolCtx::new(Arc::new(AtomicBool::new(false)));
     let mut problems = Vec::new();
     for entry in &catalog.plugins {
-        let Some(install) = entry.linux_install() else {
+        let Some(install) = entry.host_install() else {
             continue;
         };
         let (Some(url), Some(sha256), Some(size)) =

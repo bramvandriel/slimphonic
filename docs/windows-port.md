@@ -82,7 +82,7 @@ Link shim's compile and `tools/piano_set_builder` on MSVC.
   prefix where the plain path names the same file, so canonical paths match picked ones.
 - `platform::process` is filled in (liveness, the creation time for the session marker).
 - The Crash protection sandbox is off on Windows (`plugin_sandbox::AVAILABLE`); its tests, the
-  wastebasket's and the catalogue's are gated to Linux.
+  wastebasket's and the catalogue's that need a fake `curl` or Linux's entries are gated to Linux.
 - The intermittent access violation in the plugin tests (since 2026-11-25) was a test whose
   two fake plugins shared one `FakeState`, so the first dropped read the other's freed host
   (`effect_notes_tests.rs`); glibc's heap hid it on Linux. A vectored exception handler that
@@ -140,7 +140,7 @@ Done on day 1: the `x86-64-v2` target for `windows-msvc`; the fifteen plugins bu
 `platform::memory` (working set), `platform::stdout` (stdout/stderr pipe redirect: the standard handle and
 the C runtime's fd 1; local time); VST3 on Windows (`InitDll`, the single-file `.vst3`
 layout, the COM `TUID` layout and HRESULT result codes in `vst3_abi`, class ids written and
-read in their canonical text form everywhere); the embedded catalogue is empty off Linux.
+read in their canonical text form everywhere); each system embeds its own catalogue (Windows' has no entries yet).
 Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the bundle folder
 `Contents/x86_64-win`, moduleinfo class ids against the factory's, and `platform::dylib::this`.
 
@@ -154,7 +154,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 3. LADSPA is absent on Windows; the format registry lists it on Linux only.
 4. Online libraries: WebView2 in our own process on Windows (`online_libraries/win/`); any other
    non-Linux system answers "not available on this system yet".
-5. The web plugin catalogue is absent until a `windows.json` exists in the catalogue repo.
+5. The web plugin catalogue on Windows reads its own `windows.json` and installs plugins shipped as a ZIP.
 6. Bundled `.clap` plugins live in `plugins/<crate>/<target>/x.clap`, the folder chosen by
    `platform::Os::target_folder`; the Windows session adds `x86_64-pc-windows-msvc/`.
    A plugin may also carry data beside its target folders: the Slim Piano reads
@@ -199,7 +199,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | VST3 bundle binary (`plugin_library::bundle_binary`) | `Contents/x86_64-linux`, `.so` | confirm `Contents/x86_64-win`, `.vst3` (from memory) | `bundle_binary_per_os`, `the_vst3_bundle_subdir_is_one_literal` |
 | Online libraries (`online_libraries/child/mod.rs`) | the WebKitGTK child (`ffi`, `view`, `bench`, `check` gated to Linux) | WebView2 in our own process (`online_libraries/win/`): pages dock, resize, hide and quit, with the bar's commands, preloading, downloads, the sign-in steps, the compact view and the notice of a page that stopped; when the whole browser process ends the web view stops, as a dead child does on Linux; still missing: the online check and the page benchmark. `child::run` answers `NOT_AVAILABLE` where neither exists | `online_libraries/win/tests.rs`, `the_non_linux_child_answers_check_libs_with_not_available`; no test opens a page |
 | LADSPA (`plugin_format::formats`) | `[LADSPA, CLAP, VST3]` | `[CLAP, VST3]`: LADSPA stays absent (decision 3); a LADSPA key in a loaded project is an unlisted prefix | `the_registry_lists_ladspa_on_linux_only`, `a_ladspa_key_off_linux_is_an_error_naming_the_format` |
-| Web plugin catalogue (`web_catalog::available_on`) | `catalog/linux.json`, the "From web" rows, the Manage plugins button | absent until a `windows.json` exists (decision 5) | `the_catalogue_is_available_on_linux_only`, `no_from_web_section_and_no_manage_button_off_linux` |
+| Web plugin catalogue (`web_catalog::catalogue_on`) | `catalog/linux.json`, the "From web" rows, the Manage plugins button | the same over `catalog/windows.json`, ZIP archives only, through `%SystemRoot%\System32\tar.exe` (decision 5); open: the uninstall of a library the app has loaded fails ("Access is denied") | `each_system_has_its_own_builds_and_file_and_macos_has_none`, `no_from_web_section_and_no_manage_button_without_a_catalogue`, `a_zip_installs_its_plugin_and_nothing_beside_it` |
 | `web_catalog/tools.rs` | `curl`, `tar`, `unzip`, `ar`, `7z` by argv, found on `PATH` through the per-OS `candidate_names` | `.exe` and `PATHEXT`; Windows 10+ ships `curl` and `tar` only | `tools::candidate_names` test |
 | `platform::suspend` | `org.gnome.SessionManager.Inhibit` (flag 4, suspend only), logind's `sleep` lock as the fallback, on the inhibitor's worker thread | filled in: `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` on that worker thread while held, `ES_CONTINUOUS` to release; the screen may blank | `platform::suspend` tests (fake lock, and the real call on Windows), `keep_awake_tests` |
 | `platform::sleep` | `clock_nanosleep` + `prctl` | filled in: `thread::sleep` in a loop to the deadline (std waits on a high-resolution timer itself since Rust 1.75); the slack request is declined | `platform::sleep` tests, `midi_sync` timing tests |
@@ -304,7 +304,7 @@ first day:
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |
 | `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` when exported, `ExitDll` never (no unload) |
 | `plugin_format.rs` | `formats` | LADSPA stays absent (decision 3); nothing to fill in |
-| `web_catalog/mod.rs` | `available_on` | `windows.json` in the catalogue repo (decision 5) |
+| `web_catalog/mod.rs` | `catalogue_on` | entries in `catalog/windows.json`, and the signed file in the catalogue repo (decision 5) |
 
 The non-Linux arms of `audio_backend` and `fd_waker` carry no marker: they are the features
 themselves (WASAPI, an event waker).

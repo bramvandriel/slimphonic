@@ -99,7 +99,7 @@ pub(super) fn closed_source_line(entry: &Entry) -> Option<String> {
         return None;
     }
     let link_only = entry
-        .linux_install()
+        .host_install()
         .is_some_and(|i| i.kind == crate::web_catalog::manifest::InstallKind::ManualLink);
     let verb = if link_only {
         "download it from"
@@ -131,7 +131,7 @@ pub(super) fn version_line(entry: &Entry, status: &EntryStatus) -> Option<String
         EntryStatus::Installed(r) | EntryStatus::RestartToLoad(r) => {
             Some(format!("installed {}", r.version))
         }
-        _ => entry.linux_install().and_then(|i| i.version.clone()),
+        _ => entry.host_install().and_then(|i| i.version.clone()),
     }
 }
 
@@ -170,7 +170,7 @@ pub(super) fn warnings(entry: &Entry, status: &EntryStatus) -> Vec<String> {
                 .to_string(),
         );
     }
-    if let Some(install) = entry.linux_install() {
+    if let Some(install) = entry.host_install() {
         out.extend(install.distro_hint.clone());
         out.extend(install.post_install_notes.clone());
     }
@@ -320,7 +320,7 @@ pub(super) fn draw_content(
         });
     }
     field(ui, "Formats", formats_line(entry));
-    if let Some(install) = entry.linux_install() {
+    if let Some(install) = entry.host_install() {
         let mut parts = Vec::new();
         if let Some(bytes) = install.size_bytes {
             parts.push(format_size(bytes));
@@ -424,7 +424,7 @@ pub(super) fn draw_buttons(
         for &button in buttons {
             let label = match button {
                 InspectorButton::OpenLink => entry
-                    .linux_install()
+                    .host_install()
                     .and_then(|i| i.link_label.clone())
                     .unwrap_or_else(|| button.label().to_string()),
                 _ => button.label().to_string(),
@@ -677,7 +677,7 @@ mod tests {
         );
         assert_eq!(
             version_line(&entry, &EntryStatus::NotInstalled),
-            entry.linux_install().unwrap().version
+            entry.host_install().unwrap().version
         );
     }
 

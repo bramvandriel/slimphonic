@@ -12,10 +12,15 @@ use std::borrow::Cow;
 /// `$VST3_PATH` (colon-separated) first, then the user folder and the system folders; each
 /// folder once. Installs go to the user folder.
 pub fn scan_roots() -> Vec<PathBuf> {
+    scan_roots_with(std::env::var_os("VST3_PATH").as_deref())
+}
+
+/// `scan_roots` with `$VST3_PATH` passed in: with `None`, the folders every scan reads.
+pub(crate) fn scan_roots_with(vst3_path: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
     let path_of = |name| std::env::var_os(name).map(PathBuf::from);
     roots_for(
         Os::CURRENT,
-        std::env::var_os("VST3_PATH").as_deref(),
+        vst3_path,
         &UserDirs {
             home: path_of("HOME").as_deref(),
             common_program_files: path_of("COMMONPROGRAMFILES").as_deref(),

@@ -214,7 +214,7 @@ pub(crate) fn plan_install_in(
     scanned_paths_by_id: &HashMap<String, PathBuf>,
 ) -> Result<PlannedInstall, Refusal> {
     let entry = catalog.entry(catalog_id).ok_or(Refusal::UnknownEntry)?;
-    let install = entry.linux_install().ok_or(Refusal::NoBuildForThisSystem)?;
+    let install = entry.host_install().ok_or(Refusal::NoBuildForThisSystem)?;
     if install.kind == InstallKind::ManualLink {
         return Err(Refusal::LinkOnly(
             install.link_url.clone().unwrap_or_default(),
@@ -395,7 +395,7 @@ pub(crate) fn install(
 ) -> Result<Record, InstallError> {
     let entry: &Entry = &plan.entry;
     let install: &Install = entry
-        .linux_install()
+        .host_install()
         .ok_or_else(|| InstallError::Failed("no build for this system".into()))?;
     let url = required(&install.url, "download URL")?;
     let sha256 = required(&install.sha256, "checksum")?;

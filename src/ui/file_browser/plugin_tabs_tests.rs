@@ -1,6 +1,7 @@
 //! Test-only: the Instruments and Effects tabs through the real Browser: visibility tiers, grouping, From web, selection.
 
 use super::*;
+use crate::platform::os::Os;
 use crate::plugin_format::PluginFormat;
 use crate::settings::with_temp_config_home;
 use crate::web_catalog::install::Record;
@@ -824,8 +825,6 @@ fn the_effects_tab_has_no_browse_for_more() {
 
 /// Both plugin tabs end in the "Manage plugins" button, which opens the dialog.
 #[test]
-// Linux only: the catalogue exists on Linux only (docs/windows-port.md, decision 5).
-#[cfg(target_os = "linux")]
 fn the_manage_plugins_button_opens_the_dialog_from_either_tab() {
     with_temp_config_home(|| {
         for tab in [LeftTab::Instruments, LeftTab::Effects] {
@@ -838,23 +837,23 @@ fn the_manage_plugins_button_opens_the_dialog_from_either_tab() {
     });
 }
 
-/// Off Linux the catalogue is absent: no "From web" section and no Manage plugins button.
+/// Where no catalogue ships: no "From web" section and no Manage plugins button.
 #[test]
-fn no_from_web_section_and_no_manage_button_off_linux() {
+fn no_from_web_section_and_no_manage_button_without_a_catalogue() {
     with_temp_config_home(|| {
         for tab in [LeftTab::Instruments, LeftTab::Effects] {
             let mut app = app();
             app.left_tab = tab;
             let ctx = crate::fonts::context();
-            let on_linux = {
-                let _linux = crate::web_catalog::PretendOs::new(crate::platform::os::Os::Linux);
-                frame(&mut app, &ctx, Vec::new())
-            };
-            assert!(
-                on_linux.iter().any(|(t, _)| t == "Manage plugins"),
-                "{tab:?} shows the button on Linux"
-            );
-            let _off = crate::web_catalog::PretendOs::new(crate::platform::os::Os::Windows);
+            for os in [Os::Linux, Os::Windows] {
+                let _here = crate::web_catalog::PretendOs::new(os);
+                let texts = frame(&mut app, &ctx, Vec::new());
+                assert!(
+                    texts.iter().any(|(t, _)| t == "Manage plugins"),
+                    "{tab:?} shows the button on {os:?}"
+                );
+            }
+            let _off = crate::web_catalog::PretendOs::new(Os::MacOs);
             let texts = frame(&mut app, &ctx, Vec::new());
             for gone in ["Manage plugins", "From web"] {
                 assert!(
@@ -1808,7 +1807,7 @@ mod from_web {
                 .map(|e| {
                     (
                         e.catalog_id.clone(),
-                        e.linux_install().and_then(|i| i.version.clone()),
+                        e.host_install().and_then(|i| i.version.clone()),
                     )
                 })
                 .collect();
@@ -1828,7 +1827,7 @@ mod from_web {
 
             let version_of = |app: &SlimphonicApp, id: &str| {
                 let e = app.web_catalog.catalog.entry(id).unwrap();
-                (e.clone(), e.linux_install().and_then(|i| i.version.clone()))
+                (e.clone(), e.host_install().and_then(|i| i.version.clone()))
             };
             let (cur_entry, cur_version) = version_of(&app, &current);
             let (stale_entry, _) = version_of(&app, &stale);
@@ -1928,9 +1927,9 @@ mod from_web {
             let mut app = catalog_app(Vec::new(), Vec::new());
             let small = entry(&app, |e| {
                 e.kind == PluginKind::Instrument
-                    && e.linux_install()
+                    && e.host_install()
                         .is_some_and(|i| i.size_bytes.unwrap_or(0) < 1_000_000)
-                    && e.linux_install().is_some_and(|i| {
+                    && e.host_install().is_some_and(|i| {
                         i.kind != crate::web_catalog::manifest::InstallKind::ManualLink
                     })
                     && !e.is_closed_source()

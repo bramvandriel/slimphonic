@@ -330,6 +330,7 @@ fn an_unexpected_file_or_link_fails_verification() {
 
 // ---- through the tools ----------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_extraction_that_yields_a_symlink_is_rejected_afterwards() {
     // The listing says "regular file"; the extraction makes a symlink anyway.
@@ -374,7 +375,8 @@ fn a_none_archive_cannot_be_read() {
 #[test]
 fn tools_needed_per_archive_kind() {
     assert_eq!(tools_needed(Archive::TarXz), [Tool::Tar]);
-    assert_eq!(tools_needed(Archive::Zip), [Tool::Unzip]);
+    let zip = [Tool::Unzip, Tool::Tar][usize::from(cfg!(windows))];
+    assert_eq!(tools_needed(Archive::Zip), [zip]);
     assert_eq!(tools_needed(Archive::SevenZ), [Tool::SevenZ]);
     assert_eq!(tools_needed(Archive::Deb), [Tool::Ar, Tool::Tar]);
     assert!(tools_needed(Archive::None).is_empty());
@@ -430,6 +432,7 @@ fn logging_unzip(log: &Path) -> FakeTools {
     )
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_zip_bundle_is_extracted_with_the_real_unzip_as_dir_slash_star() {
     let work = TestDir::new("slim-tools");
@@ -469,27 +472,34 @@ fn a_zip_bundle_is_extracted_with_the_real_unzip_as_dir_slash_star() {
 }
 
 #[test]
-fn a_symlink_inside_a_zip_bundle_still_refuses_the_archive() {
-    let work = TestDir::new("slim-tools");
-    let zip = work.path().join("a.zip");
-    std::fs::write(
-        &zip,
-        zip_bytes(&[
+fn a_zip_holding_a_link_or_a_name_outside_the_folder_is_refused() {
+    let mut cases = vec![
+        ("B.clap/res/evil", 0o120777, "link or device"),
+        ("B.clap/../../evil.clap", 0o100644, "unsafe member name"),
+    ];
+    if cfg!(windows) {
+        cases.push(("C:/evil.clap", 0o100644, "unsafe member name"));
+        cases.push(("B.clap/B.clap:hidden", 0o100644, "unsafe member name"));
+    }
+    for (name, mode, expected) in cases {
+        let work = TestDir::new("slim-tools");
+        let zip = work.path().join("a.zip");
+        let bytes = zip_bytes(&[
             ("B.clap/B.clap", b"CLAP", 0o100755),
-            ("B.clap/res/evil", b"/etc/hostname", 0o120777),
-        ]),
-    )
-    .unwrap();
-    let ctx = ToolCtx::new(Arc::new(AtomicBool::new(false)));
-    let archive = ArchiveRef {
-        path: &zip,
-        kind: Archive::Zip,
-        scratch: work.path(),
-    };
-    let members = list_members(&ctx, &archive).unwrap();
-    let plugins = globs(&["B.clap"]);
-    let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
-    assert!(why.contains("link or device"), "{why}");
+            (name, b"/etc/hostname", mode),
+        ]);
+        std::fs::write(&zip, bytes).unwrap();
+        let ctx = ToolCtx::new(Arc::new(AtomicBool::new(false)));
+        let archive = ArchiveRef {
+            path: &zip,
+            kind: Archive::Zip,
+            scratch: work.path(),
+        };
+        let members = list_members(&ctx, &archive).unwrap();
+        let plugins = globs(&["B.clap"]);
+        let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+        assert!(why.contains(expected), "{name}: {why}");
+    }
 }
 
 // ---- non-ASCII member names, through the real tools ---------------------------------------
@@ -522,6 +532,8 @@ fn tar_with_accent() -> Vec<u8> {
     super::tools_tests::tar_bytes(&[(ACCENTED, b"CLAP")])
 }
 
+// A tarball does not say its names are UTF-8, so Windows' tar reads them in the code page.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_tarball_with_an_accented_member_lists_and_extracts() {
     if super::tools::which(Tool::Tar).is_none() {
@@ -535,7 +547,7 @@ fn a_tarball_with_an_accented_member_lists_and_extracts() {
 
 #[test]
 fn a_zip_with_an_accented_member_lists_and_extracts() {
-    if super::tools::which(Tool::Unzip).is_none() {
+    if super::tools::which(tools_needed(Archive::Zip)[0]).is_none() {
         return;
     }
     let work = TestDir::new("slim-tools");

@@ -9,7 +9,9 @@ use std::ops::Deref;
 
 use serde::Deserialize;
 
+use super::catalogue_on;
 use crate::load_safety::{load_guarded, LoadWarnings};
+use crate::platform::os::Os;
 use crate::plugin_category::PluginCategory;
 use crate::plugin_format::PluginFormat;
 use crate::plugin_key::PluginKey;
@@ -54,8 +56,6 @@ pub(crate) const VENDOR_ASSET_HOSTS: [&str; 6] = [
     "www.auburnsounds.com",
     "blaukraut.info",
 ];
-
-const EMBEDDED: &str = include_str!("../../catalog/linux.json");
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,7 +128,7 @@ pub(crate) struct Entry {
     pub score: Score,
     pub formats: Formats,
     pub content: Option<Content>,
-    /// Keyed by platform (`linux-x86_64`).
+    /// Keyed by platform (`SystemCatalogue::platform`).
     pub install: BTreeMap<String, Install>,
 }
 
@@ -381,13 +381,13 @@ impl Catalog {
 
     /// The catalogue shipped in the binary. A bad file (a build mistake, not user input)
     /// is reported through `warnings` and yields an empty catalogue, never a panic.
-    /// Empty, with no warning, on a system the catalogue does not exist on: the shipped file
-    /// is Linux's, and its LADSPA keys are not plugin keys anywhere else.
+    /// Empty, with no warning, on a system no catalogue ships for: another system's file is no
+    /// stand-in (Linux's LADSPA keys are not plugin keys anywhere else).
     pub(crate) fn embedded(warnings: &mut LoadWarnings) -> Validated<Catalog> {
-        if !super::available_on(crate::platform::os::Os::CURRENT) {
-            return Validated(Catalog::empty());
+        match catalogue_on(Os::CURRENT) {
+            Some(shipped) => Self::load(shipped.embedded, warnings),
+            None => Validated(Catalog::empty()),
         }
-        Self::load(EMBEDDED, warnings)
     }
 
     fn load(text: &str, warnings: &mut LoadWarnings) -> Validated<Catalog> {
@@ -406,7 +406,8 @@ impl Catalog {
     /// The shipped catalogue with the entry `catalog_id` filed as a `midi-effect`, validated
     /// as a refresh would be.
     pub(crate) fn embedded_with_midi_effect(catalog_id: &str) -> Validated<Catalog> {
-        let mut json: serde_json::Value = serde_json::from_str(EMBEDDED).unwrap();
+        let shipped = catalogue_on(Os::CURRENT).unwrap().embedded;
+        let mut json: serde_json::Value = serde_json::from_str(shipped).unwrap();
         let entry = json["plugins"]
             .as_array_mut()
             .unwrap()
@@ -419,8 +420,9 @@ impl Catalog {
 }
 
 impl Entry {
-    pub(crate) fn linux_install(&self) -> Option<&Install> {
-        self.install.get("linux-x86_64")
+    /// Its build for the system this app runs on.
+    pub(crate) fn host_install(&self) -> Option<&Install> {
+        self.install.get(catalogue_on(Os::CURRENT)?.platform)
     }
 
     pub(crate) fn is_closed_source(&self) -> bool {
@@ -430,7 +432,7 @@ impl Entry {
     /// Where the download comes from, for "downloaded from ...": the host of the install URL,
     /// or of the download page for a link-only entry.
     pub(crate) fn download_host(&self) -> Option<&str> {
-        let install = self.linux_install()?;
+        let install = self.host_install()?;
         let url = install.url.as_deref().or(install.link_url.as_deref())?;
         url.strip_prefix("https://")?.split(['/', '?', '#']).next()
     }
@@ -1122,7 +1124,7 @@ impl FormatAliases {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
@@ -1164,6 +1166,8 @@ mod tests {
     fn check(edit: impl FnOnce(&mut Value)) -> Result<Validated<Catalog>, Vec<String>> {
         let mut e = entry("test");
         edit(&mut e);
+        let host = catalogue_on(Os::CURRENT).unwrap().platform;
+        e["install"][host] = e["install"]["linux-x86_64"].clone();
         validate(&doc(vec![e]).to_string())
     }
 
@@ -1175,6 +1179,8 @@ mod tests {
         );
     }
 
+    // Linux only, as the vendored-catalogue tests below: LADSPA keys and Linux's entries.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_hidden_list_is_checked() {
         let with = |hidden: Value| {
@@ -1223,6 +1229,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_vendored_catalogue_files_every_bundled_instrument() {
         let mut warnings = LoadWarnings::default();
         let catalog = Catalog::embedded(&mut warnings);
@@ -1312,6 +1319,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_vendored_catalogue_validates_with_no_warnings() {
         let mut warnings = LoadWarnings::default();
         let catalog = Catalog::embedded(&mut warnings);
@@ -1338,7 +1346,7 @@ mod tests {
             .collect();
         assert_eq!(experimental, ["shortcircuit-xt", "spectmorph"]);
         let vital = catalog.entry("vital").unwrap();
-        let link = vital.linux_install().unwrap();
+        let link = vital.host_install().unwrap();
         assert_eq!(link.kind, InstallKind::ManualLink);
         assert_eq!(link.link_url.as_deref(), Some("https://vital.audio"));
         assert_eq!(link.link_label.as_deref(), Some("Open vital.audio"));
@@ -1366,6 +1374,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_vendored_closed_source_entries_are_marked_and_the_u_he_ones_carry_their_data() {
         let catalog = Catalog::embedded(&mut LoadWarnings::default());
         let closed: Vec<_> = catalog
@@ -1398,7 +1407,7 @@ mod tests {
         );
         for e in catalog.plugins.iter().filter(|e| e.is_closed_source()) {
             assert!(e.source.is_none() && e.github.is_none(), "{}", e.catalog_id);
-            let install = e.linux_install().unwrap();
+            let install = e.host_install().unwrap();
             // Links: sforzando's installer needs root (Bram's pick for full SFZ), Audio Damage
             // ships installer programs, Moon Echo's download needs an account, JellyComet publishes
             // no source and ships from GitHub.
@@ -1431,9 +1440,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_vendored_catalogue_matches_the_seed_facts() {
         let catalog = Catalog::embedded(&mut LoadWarnings::default());
-        let surge = catalog.entry("surge-xt").unwrap().linux_install().unwrap();
+        let surge = catalog.entry("surge-xt").unwrap().host_install().unwrap();
         assert_eq!(surge.size_bytes, Some(97294804));
         assert_eq!(
             surge.sha256.as_deref(),
@@ -1667,10 +1677,7 @@ mod tests {
         ] {
             let catalog = check(|e| gitlab(e, url)).unwrap();
             let entry = &catalog.plugins[0];
-            assert_eq!(
-                entry.linux_install().unwrap().kind,
-                InstallKind::GitlabAsset
-            );
+            assert_eq!(entry.host_install().unwrap().kind, InstallKind::GitlabAsset);
             assert_eq!(entry.download_host(), Some("gitlab.com"));
         }
         rejected(
@@ -1747,7 +1754,7 @@ mod tests {
     fn a_data_folder_entry_names_one_library_inside_it() {
         let catalog = check(uhe).unwrap();
         let data = catalog.plugins[0]
-            .linux_install()
+            .host_install()
             .unwrap()
             .data
             .clone()
@@ -1814,7 +1821,7 @@ mod tests {
     fn an_xdg_data_entry_names_its_folder_and_a_plain_library_beside_it() {
         let catalog = check(xdg).unwrap();
         let data = catalog.plugins[0]
-            .linux_install()
+            .host_install()
             .unwrap()
             .data
             .clone()
@@ -2070,6 +2077,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn format_aliases_from_the_vendored_file_map_the_observed_surge_pair() {
         let catalog = Catalog::embedded(&mut LoadWarnings::default());
         let aliases = FormatAliases::from_catalog(&catalog);

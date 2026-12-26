@@ -127,6 +127,7 @@ egui-winit = { version = "0.34", default-features = false, features = ["wayland"
 windows-sys = { version = "0.61", features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_OpenGL",
     "Win32_Security",

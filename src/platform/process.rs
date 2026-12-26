@@ -37,6 +37,22 @@ pub(crate) fn no_system_error_boxes() {
     }
 }
 
+/// What a command-line tool printed, as text. Windows' own tools write the system code page
+/// (`tar` lists `é` as one byte), so there bytes that are not UTF-8 are read as that.
+pub(crate) fn tool_text(bytes: &[u8]) -> String {
+    #[cfg(windows)]
+    if let (Err(_), Ok(len)) = (std::str::from_utf8(bytes), i32::try_from(bytes.len())) {
+        use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
+        // No code page makes more UTF-16 units than it has bytes.
+        let mut wide = vec![0u16; bytes.len()];
+        // SAFETY: both buffers are live and `len` long.
+        let n =
+            unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), len) };
+        return String::from_utf16_lossy(&wide[..n.max(0) as usize]);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// Whether a process with this id exists (a lock owner, an install's leftovers).
 #[cfg(target_os = "linux")]
 pub(crate) fn is_alive(pid: u32) -> bool {

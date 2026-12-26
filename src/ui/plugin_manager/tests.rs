@@ -58,7 +58,7 @@ fn fixture() -> Fixture {
             .clap
             .as_ref()
             .is_some_and(|c| !c.plugin_ids.is_empty())
-            && e.linux_install().is_some_and(|i| i.link_url.is_none())
+            && e.host_install().is_some_and(|i| i.link_url.is_none())
     });
     let managed = downloadable.next().unwrap().clone();
     let system = downloadable.next().unwrap().clone();
@@ -417,7 +417,7 @@ fn the_arrow_keys_fold_the_tree_and_enter_installs_the_selected_entry() {
             matches!(
                 row_status(&f.app.web_catalog, &e.catalog_id),
                 EntryStatus::NotInstalled
-            ) && e.linux_install().is_some_and(|i| i.link_url.is_none())
+            ) && e.host_install().is_some_and(|i| i.link_url.is_none())
         };
         let id = f
             .app

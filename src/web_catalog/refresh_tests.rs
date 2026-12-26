@@ -68,9 +68,8 @@ pub(crate) fn source(dir: &Path, fakes: &FakeTools) -> RefreshSource {
     RefreshSource {
         dir: dir.to_path_buf(),
         key: test_key_base64(),
-        manifest_url: "https://raw.githubusercontent.com/test/catalog/main/linux.json".into(),
-        signature_url: "https://raw.githubusercontent.com/test/catalog/main/linux.json.minisig"
-            .into(),
+        base_url: "https://raw.githubusercontent.com/test/catalog/main/".into(),
+        file: "linux.json",
         tool_path: Some(fakes.path_env()),
     }
 }
@@ -112,8 +111,7 @@ fn the_production_key_parses_as_a_minisign_public_key() {
 
 #[test]
 fn the_production_source_reads_from_the_public_catalogue_repo() {
-    assert!(MANIFEST_URL.starts_with("https://raw.githubusercontent.com/"));
-    assert_eq!(SIGNATURE_URL, format!("{MANIFEST_URL}.minisig"));
+    assert!(REPO_URL.starts_with("https://raw.githubusercontent.com/"));
 }
 
 #[test]
@@ -270,6 +268,7 @@ fn cache_source(dir: &Path) -> RefreshSource {
     RefreshSource {
         dir: dir.to_path_buf(),
         key: test_key_base64(),
+        file: "linux.json",
         ..RefreshSource::production().unwrap()
     }
 }
