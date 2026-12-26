@@ -40,7 +40,7 @@ fn request(dir: &Path, formats: &[ExportFormat], rate: u32) -> ExportRequest {
         dither: DitherMode::Tpdf,
         normalise: Normalise::Off,
         tags: ExportTags {
-            title: "Short Title".into(),
+            title: "é漢".into(),
             artist: "Some Artist".into(),
         },
         out_dir: dir.join("out"),
@@ -363,8 +363,7 @@ fn tags_are_written_to_every_container() {
         let tags = read_tags(path);
         println!("{format:?}: {tags:?}");
         assert!(
-            tags.iter()
-                .any(|t| t.trim_end_matches('\0') == "Short Title"),
+            tags.iter().any(|t| t.trim_end_matches('\0') == "é漢"),
             "{format:?}: {tags:?}"
         );
         assert!(
@@ -386,7 +385,7 @@ fn wav32f_tags_survive_the_written_path_and_untagged_still_decodes() {
         let result = run_export(&req, &source.clone().into());
         result.files[0].result.as_ref().unwrap();
         let tags = read_tags(&result.files[0].path);
-        for want in ["Short Title", "Some Artist"] {
+        for want in ["é漢", "Some Artist"] {
             assert!(
                 tags.iter().any(|t| t.trim_end_matches('\0') == want),
                 "{want}: {tags:?}"

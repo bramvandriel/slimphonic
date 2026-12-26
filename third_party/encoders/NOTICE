@@ -6,6 +6,47 @@ sources are in the crate archives named below, which Cargo.lock pins.
 
 This program uses LAME, https://lame.sourceforge.io/
 
+Copyright (c) 1999 Mark Taylor
+Copyright (c) 1999-2000 Mark Taylor
+Copyright (c) 2000 Mark Taylor
+Copyright (c) 1999 A.L. Faber
+Copyright (c) 1999 Albert L Faber
+Copyright (c) 1999 Takehiro TOMINAGA
+Copyright (c) 1999-2000 Takehiro Tominaga
+Copyright (c) 1999-2002 Takehiro Tominaga
+Copyright (c) 1999-2003 Takehiro Tominaga
+Copyright (c) 1999-2005 Takehiro TOMINAGA
+Copyright (c) 2000-2002 Takehiro Tominaga
+Copyright (c) 2000-2003 Takehiro Tominaga
+Copyright (c) 2000-2005 Takehiro Tominaga
+Copyright (c) 2000-2011 Robert Hegemann
+Copyright (c) 2000-2012 Robert Hegemann
+Copyright (c) 2000-2019 Robert Hegemann
+Copyright (c) 2007-2012 Robert Hegemann
+Copyright (c) 2008 Robert Hegemann
+Copyright (C) 2011-2017 Robert Hegemann
+Copyright (c) 2000-2005 Gabriel Bouvigne
+Copyright (c) 2001 Gabriel Bouvigne
+Copyright (c) 2001-2005 Gabriel Bouvigne
+Copyright (c) 2002-2005 Gabriel Bouvigne
+Copyright (c) 2002-2008 Gabriel Bouvigne
+Copyright (C) 2003 Gabriel Bouvigne / Lame project
+Copyright (c) 2005-2006 Gabriel Bouvigne
+Copyright (c) 2006 Gabriel Bouvigne
+Copyright (c) 2000-2004 Alexander Leidinger
+Copyright (c) 2000-2005 Alexander Leidinger
+Copyright (c) 2001-2005 Alexander Leidinger
+Copyright (C) 2000 Don Melton
+Copyright (c) 2001 Naoki Shibata
+Copyright (c) 2001-2002 Naoki Shibata
+Copyright (c) 2001 John Dahlstrom
+Copyright (c) 2001 Jonathan Dee
+Copyright (C) 2001 David Robinson and Glen Sawyer
+Copyright (c) 2003 Olcios
+Copyright (c) 2018 Robert Kausch
+Copyright (c) 2026 The LAME project
+Copyright 1988, 1993; Ron Mayer
+
 Licence: LGPL-2.0-or-later (GNU Library General Public License, version 2 or, at your option,
 any later version). The full text follows this notice (third_party/encoders/LAME-COPYING).
 Source: the folder `lame` of the crate mp3lame-sys 0.2.1,
@@ -13,9 +54,10 @@ https://crates.io/crates/mp3lame-sys/0.2.1, reached through mp3lame-encoder 0.3.
 https://crates.io/crates/mp3lame-encoder/0.3.0. Both crates are LGPL-3.0; that text and the
 GPL-3.0 it extends are listed with the crates above and in LICENSE.
 
-LAME is linked statically. Slimphonic's own source, GPL-3.0-or-later, is at the address in the
-About dialog, so the app can be rebuilt with a changed LAME. The two crates do not say "or
-later", so the program as a whole is distributed under version 3 of the GNU GPL.
+LAME is linked statically. The source is at the address in the About dialog, so the app can be
+rebuilt with a changed LAME. The two crates do not say "or later". Slimphonic's own source
+is GPL-3.0-or-later; the binary as distributed, which combines it with these libraries, is
+under GPL version 3.
 
 == libvorbis with the aoTuV and Lancer patches (Ogg Vorbis)
 

@@ -8,8 +8,9 @@ https://github.com/Ableton/link
 Licence: GPL-2.0-or-later (GNU General Public License, version 2 or, at your option, any
 later version; the full text is GNU-GPL-v2.0.md and LICENSE.md beside this file). Link is
 dual licensed with a proprietary licence; Slimphonic does not use that one. It takes Link
-under GPL-3.0-or-later, as the "or any later version" clause allows, and the app as a whole
-is GPL-3.0-or-later. The files are vendored unmodified.
+under GPL-3.0-or-later, as the "or any later version" clause allows. Slimphonic's own source
+is GPL-3.0-or-later; the binary as distributed, which combines it with these libraries, is
+under GPL version 3. The files are vendored unmodified.
 
 Ableton and Link are trademarks of Ableton AG.
 
