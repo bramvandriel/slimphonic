@@ -4339,7 +4339,7 @@
       "source": null,
       "github": null,
       "score": {
-        "editors_pick": true,
+        "editors_pick": false,
         "note": "Loudness meter; free edition of a paid plugin.",
         "tested_with": null
       },

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-21",
+  "generated_at": "2026-12-26",
   "min_app_version": "0.7.2",
   "plugins": [
     {
@@ -435,7 +435,7 @@
         }
       },
       "score": {
-        "editors_pick": true,
+        "editors_pick": false,
         "note": "Fifteen plugins from one download.",
         "tested_with": null
       },

@@ -1332,11 +1332,16 @@ mod tests {
             .iter()
             .filter(|e| e.score.editors_pick)
             .count();
+        // LINUX-CHECK: the catalogue repo's branch picks-28 holds this linux.json unsigned: merge
+        // it there, have Bram sign it (minisign -Sm linux.json), verify with the public key in
+        // refresh.rs, and push linux.json and linux.json.minisig to main in one push; until then
+        // the published catalogue still lists DPF-Plugins as a pick.
         assert_eq!(
-            picks, 29,
-            "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
-             BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the four u-he \
-             freeware synths, sforzando, KR-106, Charlatan 3, TeAr, LibreArp and TAL-Vocoder"
+            picks, 28,
+            "the 12 of decision 1 less master_me, JC-303 and DPF-Plugins, plus Vital, Aeolus, \
+             RipplerX, ChowKick, Terrain, BYOD, Chow Multi Tool, Chow Tape Model, Sunset \
+             Circuits, the four u-he freeware synths, sforzando, KR-106, Charlatan 3, TeAr, \
+             LibreArp and TAL-Vocoder"
         );
         let experimental: Vec<_> = catalog
             .plugins
