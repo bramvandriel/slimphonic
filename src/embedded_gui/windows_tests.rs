@@ -2,27 +2,51 @@
 //! title is docked into, the pointer in points, and where a Browser file may be offered to a plugin
 //! GUI. No window is shown.
 
-use super::ole_offer::takes_drops;
+use super::ole_offer::{drop_target, post_file, Target};
 use super::windows::{client_point, newest_window, CompanionKeys};
 use super::{GrabbedKey, KeyGrab};
 use eframe::egui::{pos2, Key, Modifiers};
 use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop};
-use windows::Win32::UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName};
+use windows::Win32::UI::Shell::*;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+/// A window nobody sees, at (40, 30) of its parent or of the screen.
+#[rustfmt::skip] // One argument per line otherwise.
+fn hidden(parent: HWND, ex_style: u32) -> HWND {
+    let (class, none) = (windows_sys::core::w!("STATIC"), std::ptr::null_mut());
+    let style = if parent.is_null() { WS_POPUP } else { WS_CHILD };
+    unsafe { CreateWindowExW(ex_style, class, class, style, 40, 30, 9, 9, parent, none, none, none) }
+}
+
+#[test]
+fn a_posted_file_arrives_with_its_path_and_the_point_in_the_window() {
+    let window = hidden(std::ptr::null_mut(), WS_EX_ACCEPTFILES);
+    let path = r"C:\kits\kick é.wav";
+    assert!(post_file(window, path.as_ref(), POINT { x: 45, y: 37 }));
+    let (mut msg, mut name) = (MSG::default(), [0; 64]);
+    let mut at = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        assert!(PeekMessageW(&mut msg, window, WM_DROPFILES, WM_DROPFILES, PM_REMOVE) != 0);
+        let files = HDROP(msg.wParam as _);
+        assert_eq!(DragQueryFileW(files, u32::MAX, None), 1);
+        let len = DragQueryFileW(files, 0, Some(&mut name)) as usize;
+        assert_eq!(String::from_utf16_lossy(&name[..len]), path);
+        assert!(DragQueryPoint(files, &mut at).as_bool());
+        DragFinish(files);
+        DestroyWindow(window);
+    }
+    assert_eq!((at.x, at.y), (5, 7));
+}
+
 #[test]
 fn a_file_is_offered_only_where_the_plugin_has_a_drop_target() {
-    #[rustfmt::skip] // One argument per line otherwise.
-    let hidden = |parent: HWND| unsafe {
-        let (class, none) = (windows_sys::core::w!("STATIC"), std::ptr::null_mut());
-        let style = if parent.is_null() { 0 } else { WS_CHILD };
-        CreateWindowExW(0, class, class, style, 0, 0, 9, 9, parent, none, none, none)
-    };
-    let wrapper = hidden(std::ptr::null_mut());
-    let companion = hidden(wrapper);
-    let (deaf, plugin) = (hidden(companion), hidden(companion));
-    let knob = hidden(plugin);
+    let wrapper = hidden(std::ptr::null_mut(), WS_EX_ACCEPTFILES);
+    let companion = hidden(wrapper, 0);
+    let (deaf, plugin) = (hidden(companion, 0), hidden(companion, 0));
+    let knob = hidden(plugin, WS_EX_ACCEPTFILES);
+    let older = hidden(companion, WS_EX_ACCEPTFILES);
+    let older_knob = hidden(older, 0);
     let dir = test_tmp::TestDir::new("offer_target");
     unsafe {
         OleInitialize(None).unwrap();
@@ -36,14 +60,20 @@ fn a_file_is_offered_only_where_the_plugin_has_a_drop_target() {
         }
     }
     for (place, window, offered) in [
-        ("the plugin", plugin, true),
-        ("a window in the plugin", knob, true),
-        ("a plugin window without a target", deaf, false),
-        ("the companion", companion, false),
-        ("the wrapper's bar", wrapper, false),
-        ("no window", std::ptr::null_mut(), false),
+        ("the plugin", plugin, Some(Target::Ole)),
+        ("a window in the plugin", knob, Some(Target::Ole)),
+        ("an older plugin", older, Some(Target::Message(older))),
+        (
+            "in an older plugin",
+            older_knob,
+            Some(Target::Message(older)),
+        ),
+        ("a plugin window without a target", deaf, None),
+        ("the companion", companion, None),
+        ("the wrapper's bar", wrapper, None),
+        ("no window", std::ptr::null_mut(), None),
     ] {
-        assert_eq!(takes_drops(window, companion), offered, "{place}");
+        assert_eq!(drop_target(window, companion), offered, "{place}");
     }
     unsafe { DestroyWindow(wrapper) };
 }

@@ -367,11 +367,12 @@ impl EmbeddedPluginGui {
     /// outcome comes through `take_offer_result`.
     pub fn offer_path(&mut self, path: PathBuf) -> bool {
         let taken = super::ole_offer::offer(self.window as HWND, &path);
-        self.offer_done = Some((path, taken));
+        self.offer_done = taken.map(|taken| (path, taken));
         true
     }
 
-    /// The file of the last `offer_path` and whether the plugin took it, once.
+    /// The file of the last `offer_path` and whether the plugin took it, once; none for a plugin
+    /// that takes files by a message, which has no reply.
     pub fn take_offer_result(&mut self) -> Option<(PathBuf, bool)> {
         self.offer_done.take()
     }
