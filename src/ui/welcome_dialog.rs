@@ -191,12 +191,12 @@ const AUDIO_LINK: &str = "welcome_audio_link";
 const PRACTICE_KNOB: &str = "welcome_practice_knob";
 
 fn draw(ctx: &egui::Context, dialog: &mut WelcomeDialog, now: &Now) -> Option<WelcomeAction> {
-    // An open dropdown, the practice knob's value box and a note being dragged take Escape
-    // themselves.
+    // An open dropdown, the practice knob's value box and a drag take Escape themselves; egui
+    // has already ended the drag here.
     let escape = !now.asking
         && !egui::Popup::is_any_open(ctx)
         && !knob_popup_open(ctx, egui::Id::new(PRACTICE_KNOB))
-        && ctx.dragged_id().is_none()
+        && ctx.drag_stopped_id().is_none()
         && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut action = escape.then_some(WelcomeAction::Close);
     let margin = egui::Margin {
@@ -598,7 +598,8 @@ fn window_map(ui: &egui::Ui, origin: egui::Pos2, lit: usize) {
     }
 }
 
-/// The letter keys on a piano, beside what they do. A press on a drawn key plays it too.
+/// The notes the letter keys play on a piano, beside what they do; a held one lights. A press on
+/// a drawn key plays it too.
 fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option<WelcomeAction> {
     let ends = |(low, high): (u8, u8), (_, note)| (low.min(note), high.max(note));
     let (low, high) = played_keys(layout).fold((127, 0), ends);
@@ -625,7 +626,8 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
             &|_| None,
             sounding,
             CLICK_PLAYS,
-            KeyLabels::ComputerKeys(layout),
+            // No letters: on another keyboard layout the keycaps differ.
+            KeyLabels::Blank,
         );
         piano.held.filter(|_| pressed).map(WelcomeAction::Play)
     })
@@ -634,6 +636,8 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
 
 /// A knob and a few notes to try the mouse on, silent, each with how it works.
 fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
+    let scheme = crate::controls::current();
+    let precision = scheme.precision().label();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         ui.vertical(|ui| {
@@ -657,13 +661,20 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
                 Some(palette().daw_accent),
             );
             ui.add_space(8.0);
-            ui.label(texts::text("welcome.practice_knob"));
+            ui.label(texts::fill(
+                "welcome.practice_knob",
+                &[("precision", &precision)],
+            ));
         });
         ui.vertical(|ui| {
             let size = egui::vec2(WIDTH - MAP_WIDTH - GAP, PRACTICE_HEIGHT);
             ui.set_width(size.x);
-            draw_practice_grid(ui, &mut practice.clip, true, PRACTICE_TOP, size);
-            ui.label(texts::text("welcome.practice_notes"));
+            draw_practice_grid(ui, &mut practice.clip, PRACTICE_TOP, size);
+            ui.label(texts::fill(
+                "welcome.practice_notes",
+                &[("copy", &scheme.copy().label()), ("precision", &precision)],
+            ));
+            ui.label(texts::text("welcome.practice_clips"));
         });
     });
 }

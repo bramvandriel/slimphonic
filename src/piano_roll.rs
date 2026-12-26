@@ -3477,13 +3477,7 @@ fn initial_bottom_note(notes_empty: bool, named: &[u8], root_octave: u8) -> Opti
 /// The bare note grid over two bars of `clip`, silent and without the panel around it: the
 /// welcome screen's practice area. `size` holds the key column and the rows from `top_pitch`
 /// down. The notes stay inside: the panel scrolls after one that leaves, this does not.
-pub fn draw_practice_grid(
-    ui: &mut egui::Ui,
-    clip: &mut MidiClip,
-    mut snap: bool,
-    top_pitch: u8,
-    size: egui::Vec2,
-) {
+pub fn draw_practice_grid(ui: &mut egui::Ui, clip: &mut MidiClip, top_pitch: u8, size: egui::Vec2) {
     const BARS: u32 = 2;
     let meter = TimeSignature::COMMON;
     let beats = BARS as f32 * meter.bar_beats();
@@ -3491,6 +3485,9 @@ pub fn draw_practice_grid(
     let axis = PitchAxis::for_view(PitchView::Piano, project_key);
     let top = axis.span(top_pitch).0;
     let now = ui.input(|i| i.time);
+    let revision = crate::edit_history::edit_revision();
+    // reads every note: whichever a drag moves
+    let starts: Vec<(u64, f32)> = clip.notes.iter().map(|n| (n.id, n.start_beat)).collect();
     egui::ScrollArea::vertical()
         .id_salt("practice_grid")
         .max_height(size.y)
@@ -3515,7 +3512,7 @@ pub fn draw_practice_grid(
                     played: None,
                     loop_start: 0.0,
                     loop_end: beats,
-                    snap_enabled: &mut snap,
+                    snap_enabled: &mut true,
                     mode: EditTool::Edit,
                     lower_lane: &mut clip.lower_lane,
                     content_width: size.x,
@@ -3540,10 +3537,15 @@ pub fn draw_practice_grid(
                 },
             );
         });
+    // The undo steps made here are no edits of the song.
+    crate::edit_history::wind_back(revision);
     let lowest = axis.pitch_at_y(top + size.y - 1.0);
     let keep = |n: &mut MidiNote| {
         n.note = n.note.clamp(lowest, top_pitch);
-        n.length_beats = n.length_beats.min(beats);
+        // A note stretched past the end is cut there; one moved past it is held back.
+        let stayed = starts.contains(&(n.id, n.start_beat));
+        let room = if stayed { beats - n.start_beat } else { beats };
+        n.length_beats = n.length_beats.min(room);
         n.start_beat = n.start_beat.min(beats - n.length_beats);
     };
     // reads every note: whichever a drag moved

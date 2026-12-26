@@ -12,7 +12,7 @@ pub(crate) struct Screen {
 /// Beside every centred dialog, on the backdrop.
 pub(crate) const OUTSIDE: egui::Pos2 = egui::pos2(6.0, 6.0);
 
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+pub(crate) fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,

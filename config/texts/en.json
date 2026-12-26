@@ -340,10 +340,11 @@
     "check_audio": "No sound? Check {link} first.",
     "audio_settings": "audio settings",
     "keyboard": "Your keyboard plays notes",
-    "keyboard_about": "The letter keys follow the song's scale: Z to M plays one octave, A to L the next, Q to P the one above. Try them now.",
+    "keyboard_about": "The three letter rows play notes in the song's scale. Try it now, e.g. by typing your name!",
     "practice": "Try it here",
-    "practice_knob": "Drag up or down to turn. Hold Shift for fine steps. Double-click to reset. Right-click to type a value.",
-    "practice_notes": "Drag a note to move it. Hold Shift to ignore the grid. Clips on a track work the same way; Ctrl+D repeats the selected clips."
+    "practice_knob": "Drag up or down to turn. Hold {precision} for fine steps. Double-click to reset. Right-click to type a value.",
+    "practice_notes": "Drag a note to move it. Hold {copy} and drag to copy. Hold {precision} to ignore the grid.",
+    "practice_clips": "Clips on a track work the same way; Ctrl+D repeats the selected clips."
   },
   "browser": {
     "hidden_by_you": "Hidden by you.",

@@ -9,8 +9,6 @@ use std::ops::RangeInclusive;
 
 use eframe::egui;
 
-use crate::computer_keyboard::{played_keys, KeyboardLayout};
-
 pub(crate) const WHITE_KEY: egui::Color32 = egui::Color32::from_gray(232);
 pub(crate) const BLACK_KEY: egui::Color32 = egui::Color32::from_gray(28);
 
@@ -62,12 +60,12 @@ pub(crate) fn row_background(pitch: u8, visuals: &egui::Visuals) -> egui::Color3
 }
 
 /// How a labelled key is named: "C4", "C" for a strip that is one octave of pitch classes, or
-/// the letters of the computer keys that play it (one under the other when two do).
+/// not at all.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum KeyLabels {
     WithOctave,
     PitchClass,
-    ComputerKeys(KeyboardLayout),
+    Blank,
 }
 
 impl KeyLabels {
@@ -75,17 +73,8 @@ impl KeyLabels {
         match self {
             KeyLabels::WithOctave => crate::midi_clip::note_name_in_key(note, None),
             KeyLabels::PitchClass => crate::midi_clip::pitch_class_name_in_key(note, None),
-            KeyLabels::ComputerKeys(layout) => {
-                let letters = played_keys(layout).filter(|(_, played)| *played == note);
-                let letters: Vec<_> = letters.map(|(key, _)| key.name()).collect();
-                letters.join("\n")
-            }
+            KeyLabels::Blank => String::new(),
         }
-    }
-
-    /// Note names stand on every C; a computer key's letter wherever it plays.
-    fn on_key(self, note: u8) -> bool {
-        matches!(self, KeyLabels::ComputerKeys(_)) || note.is_multiple_of(12)
     }
 }
 
@@ -246,9 +235,7 @@ pub(crate) fn piano_strip_hinted(
     let draw_key = |note: u8| {
         let (a, b) = key_x_span(note, &range, width);
         let KeyColours {
-            black,
-            fill: plain,
-            label,
+            black, fill: plain, ..
         } = key_colours(note);
         let bottom = if black {
             rect.top() + height * BLACK_HEIGHT_SHARE
@@ -276,19 +263,21 @@ pub(crate) fn piano_strip_hinted(
             egui::Stroke::new(1.0_f32, tint(BLACK_KEY)),
             egui::StrokeKind::Inside,
         );
-        let is_root = Some(note) == root;
-        if is_root || labels.on_key(note) {
-            let color = match (is_root, black) {
-                (true, _) => tint(egui::Color32::WHITE),
-                (false, true) => tint(label),
-                (false, false) => label_color,
-            };
+        if Some(note) == root {
             painter.text(
                 egui::pos2(key.center().x, key.bottom() - 2.0),
                 egui::Align2::CENTER_BOTTOM,
                 labels.name(note),
                 font.clone(),
-                color,
+                tint(egui::Color32::WHITE),
+            );
+        } else if note.is_multiple_of(12) {
+            painter.text(
+                egui::pos2(key.center().x, key.bottom() - 2.0),
+                egui::Align2::CENTER_BOTTOM,
+                labels.name(note),
+                font.clone(),
+                label_color,
             );
         }
     };

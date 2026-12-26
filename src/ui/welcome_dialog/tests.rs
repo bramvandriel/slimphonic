@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::audio_backend::fake::{FakeBackend, FakeDriver, FakeInputBackend};
-use crate::ui::widgets::modal_tests::{key, Screen};
+use crate::controls::{with_scheme, Controls, Preset};
+use crate::ui::widgets::modal_tests::{button, key, Screen};
 use WelcomeAction::*;
 
 fn full() -> WelcomeDialog {
@@ -247,11 +248,17 @@ fn without_an_engine_the_practice_area_draws_and_its_value_box_takes_escape_firs
     app.open_welcome();
     let screen = Screen::sized(egui::vec2(900.0, 1400.0));
     let knob = egui::Id::new(PRACTICE_KNOB);
+    // Its texts name the control scheme's keys.
+    let cubase = Controls::preset_with(Preset::Cubase, true);
+    let (precision, copy) = (cubase.precision().label(), cubase.copy().label());
     {
         let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
-        let texts = shown(&screen, &mut draw);
-        for key in ["practice", "practice_knob", "practice_notes"] {
-            assert!(has(&texts, &format!("welcome.{key}")), "{texts:?}");
+        let texts = with_scheme(cubase, || shown(&screen, &mut draw)).join("\n");
+        for sentence in [
+            format!("Hold {precision} for fine steps."),
+            format!("Hold {copy} and drag to copy. Hold {precision} to ignore the grid."),
+        ] {
+            assert!(texts.contains(&sentence), "{sentence}: {texts}");
         }
         screen
             .ctx
@@ -264,6 +271,31 @@ fn without_an_engine_the_practice_area_draws_and_its_value_box_takes_escape_firs
         app.draw_welcome(ui.ctx())
     });
     assert!(app.dialogs.welcome.is_none());
+}
+
+#[test]
+fn escape_during_a_practice_drag_leaves_the_screen_open() {
+    let (mut dialog, now) = (full(), now(None));
+    let screen = Screen::sized(egui::vec2(900.0, 1400.0));
+    // What it gave, and where the first note starts.
+    let mut frame = |events| {
+        let mut got = None;
+        screen.frame(events, &mut |ui| got = draw(ui.ctx(), &mut dialog, &now));
+        (got, dialog.practice.clip.notes[0].start_beat)
+    };
+    (0..3).for_each(|_| drop(frame(Vec::new())));
+    let geometry = crate::ui::test_geometry::Geometry::new("performance_pane");
+    let grid = geometry.get(&screen.ctx, "note_grid");
+    // The first note, D4, the grid's rows running from C0 to G9.
+    let y = (127.5 - 62.0) * grid.height() / 116.0;
+    let from = grid.min + egui::vec2(grid.width() / 16.0, y);
+    let to = from + egui::vec2(grid.width() / 4.0, 0.0);
+    let moved = egui::Event::PointerMoved;
+    frame(vec![moved(from), button(from, true)]);
+    assert_eq!(frame(vec![moved(to)]), (None, 2.0));
+    assert_eq!(frame(vec![key(egui::Key::Escape)]).0, None);
+    frame(vec![button(to, false)]);
+    assert_eq!(frame(vec![key(egui::Key::Escape)]).0, Some(Close));
 }
 
 #[test]
@@ -539,7 +571,10 @@ fn a_letter_or_a_click_plays_its_note_once_and_a_repeat_or_a_recording_nothing()
         assert_eq!(turns(&driver), 0, "egui flags the second press as a repeat");
         press(&mut app, egui::Key::H);
         plays(58);
-        screen.click_text("P", &mut |ui| app.draw_welcome(ui.ctx()));
+        // The last drawn key, the highest a letter plays.
+        let piano = screen.ctx.read_response(egui::Id::new("welcome_piano"));
+        let last = piano.unwrap().rect.right_bottom() - egui::vec2(3.0, 3.0);
+        screen.click(last, &mut |ui| app.draw_welcome(ui.ctx()));
         plays(77);
         app.apply_welcome(TestInput);
         press(&mut app, egui::Key::S);

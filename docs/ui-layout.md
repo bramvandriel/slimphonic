@@ -28,10 +28,11 @@ conversation, not ad hoc descriptions like "the left panel":
   catalogue is available). Start: the first song in `assets/songs/demo`, a Choose dropdown of
   `templates`, Start empty; the first two are inactive while their folder is empty. Under them a
   line, the window map with four steps (the hovered step lights its area), a line, "Your keyboard
-  plays notes" (a piano with the letter keys on the notes they play in the song's scale; a letter
+  plays notes" (a piano without labels over the notes the letter keys play in the song's scale; a letter
   or a click sounds the Test tone at that pitch, silent while the input's Test records), a
   line, "Try it here" (a knob bound to nothing and two bars of the piano roll's own note grid,
-  `piano_roll::draw_practice_grid`, silent), and a foot with "Show this when Slimphonic starts" (`show_welcome` in `settings.json`) and Close
+  `piano_roll::draw_practice_grid`, silent, never marking the song changed; the texts name the
+  control scheme's keys), and a foot with "Show this when Slimphonic starts" (`show_welcome` in `settings.json`) and Close
   (Escape), which also shows the starter pack in the Browser when it finished downloading while
   the screen was open. The middle scrolls
   when the window is too low. It opens at start unless that box is off, a crashed session is
