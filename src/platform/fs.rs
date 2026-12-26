@@ -105,7 +105,7 @@ pub(crate) fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     }
 }
 
-/// The caller falls back to remove + rename.
+/// The caller falls back to two renames (`web_catalog::install::swap_in`).
 // WINDOWS: `ReplaceFileW` or a `MoveFileExW` pair through a scratch name.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn exchange(_a: &Path, _b: &Path) -> io::Result<()> {

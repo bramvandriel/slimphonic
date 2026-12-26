@@ -387,6 +387,46 @@ fn a_bundle_directory_is_exchanged_over_a_recorded_one_and_leaves_no_old_files()
 }
 
 #[test]
+fn a_replacement_that_cannot_be_renamed_in_leaves_the_old_plugin_in_place() {
+    let dir = TestDir::new("slim-tools");
+    let (file, bundle) = (dir.path().join("A.clap"), dir.path().join("B.clap"));
+    std::fs::write(&file, b"old").unwrap();
+    std::fs::create_dir(&bundle).unwrap();
+    std::fs::write(bundle.join("B.clap"), b"old").unwrap();
+    for old in [&file, &bundle] {
+        swap_in(&dir.path().join("missing"), old).unwrap_err();
+    }
+    assert_eq!(names_in(dir.path()), ["A.clap", "B.clap"]);
+    assert_eq!(std::fs::read(&file).unwrap(), b"old");
+    assert_eq!(std::fs::read(bundle.join("B.clap")).unwrap(), b"old");
+}
+
+/// Windows renames a loaded library but does not delete it: its bundle stays aside, unseen by
+/// the scan, until the start-up sweep.
+#[test]
+fn a_loaded_bundle_updates_and_uninstalls_and_the_sweep_takes_what_stayed() {
+    let rig = Rig::new(|pre| {
+        std::fs::create_dir_all(pre.join("Fake.clap")).unwrap();
+        std::fs::copy(bundled_clap(), pre.join("Fake.clap/Fake.clap")).unwrap();
+    });
+    let catalog = rig.catalog(|_| {});
+    let library = rig.target.join("Fake.clap/Fake.clap");
+    let first = rig.run(&rig.plan(&catalog, &[])).unwrap();
+    // SAFETY: our own bundled plugin; its entry is never called.
+    let held = unsafe { libloading::Library::new(&library) }.unwrap();
+    // The uninstall's own aside name must pass by the update's, which is still held.
+    let record = rig.run(&rig.plan(&catalog, &[first])).unwrap();
+    uninstall_in(&record, &[], |_, _| true, &dirs_for(&rig.target), &[]).unwrap();
+
+    let aside = names_in(&rig.target);
+    assert_eq!(aside.len(), usize::from(cfg!(windows)), "{aside:?}");
+    assert!(crate::plugin_library::plugins_under(&rig.target, "clap").is_empty());
+    drop(held);
+    sweep_leftovers(std::slice::from_ref(&rig.target), &[]);
+    assert!(names_in(&rig.target).is_empty());
+}
+
+#[test]
 fn a_new_bundle_directory_is_renamed_into_place() {
     let rig = Rig::new(|pre| {
         std::fs::create_dir_all(pre.join("Fake.clap")).unwrap();

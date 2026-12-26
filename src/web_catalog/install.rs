@@ -757,37 +757,69 @@ pub(super) fn temp_sibling(to: &Path) -> PathBuf {
 
 /// Copies to `<name>.<pid>.tmp` beside the destination, then renames it into place: a rename
 /// never changes the inode a running process has mapped, where overwriting in place can crash
-/// it. A directory replacing a directory is swapped atomically (`RENAME_EXCHANGE`: a plain
-/// rename onto a non-empty directory fails) and the old tree removed.
+/// it.
 fn place(p: &Placement) -> std::io::Result<()> {
     let tmp = temp_sibling(&p.to);
     let _ = remove_path(&tmp);
     let result = (|| {
         if p.is_dir {
             copy_tree(&p.from, &tmp)?;
-            if std::fs::symlink_metadata(&p.to).is_ok() {
-                // Only the stub (no atomic swap) reports Unsupported; Linux's failures stay errors.
-                match exchange(&tmp, &p.to) {
-                    Ok(()) => remove_path(&tmp),
-                    Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-                        remove_path(&p.to)?;
-                        std::fs::rename(&tmp, &p.to)
-                    }
-                    Err(e) => Err(e),
-                }
-            } else {
-                std::fs::rename(&tmp, &p.to)
-            }
         } else {
             std::fs::copy(&p.from, &tmp)?;
             set_executable(&tmp)?;
-            std::fs::rename(&tmp, &p.to)
         }
+        swap_in(&tmp, &p.to)
     })();
     if result.is_err() {
         let _ = remove_path(&tmp);
     }
     result
+}
+
+/// Renames `new` to `to`; a failure leaves the old `to` in place. A directory replacing a
+/// directory is swapped atomically (`RENAME_EXCHANGE`: a plain rename onto a non-empty directory
+/// fails) and the old tree removed. Windows has no such swap and refuses a rename onto a loaded
+/// library, so there the old one steps aside first.
+pub(super) fn swap_in(new: &Path, to: &Path) -> std::io::Result<()> {
+    let steps_aside = match std::fs::symlink_metadata(to) {
+        Ok(old) => old.is_dir() || cfg!(windows),
+        Err(_) => false,
+    };
+    if !steps_aside {
+        return std::fs::rename(new, to);
+    }
+    // Only the stub (no atomic swap) reports Unsupported; Linux's failures stay errors.
+    match exchange(new, to) {
+        Ok(()) => remove_path(new),
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            let old = set_aside(to)?;
+            if let Err(e) = std::fs::rename(new, to) {
+                let _ = std::fs::rename(&old, to);
+                return Err(e);
+            }
+            let _ = remove_path(&old);
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Renames `path` to a free `<name>.<n>.<pid>.tmp` beside it, which no scan reads and
+/// `sweep_leftovers` removes. Windows renames a loaded library but does not delete it, so an
+/// earlier one may still be there; `place`'s own temp name is never taken.
+fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let mut n = 0;
+    let aside = loop {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{n}"));
+        let free = temp_sibling(&path.with_file_name(name));
+        if std::fs::symlink_metadata(&free).is_err() {
+            break free;
+        }
+        n += 1;
+    };
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
 }
 
 pub(super) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -813,6 +845,15 @@ pub(super) fn remove_path(path: &Path) -> std::io::Result<()> {
         Ok(_) => std::fs::remove_file(path),
         Err(_) => Ok(()),
     }
+}
+
+/// `remove_path` for an installed plugin: gone from its place at once, and what the system will
+/// not delete yet (a loaded library on Windows) is left aside for the next start's sweep.
+fn remove_installed(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        let _ = remove_path(&set_aside(path)?);
+    }
+    Ok(())
 }
 
 // ---- archive cache --------------------------------------------------------------------
@@ -964,7 +1005,7 @@ pub(crate) fn uninstall_in(
     };
     for (format, path) in &record.files {
         outcome.unloads_at_restart |= loaded(*format, path);
-        remove_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        remove_installed(path).map_err(|e| format!("{}: {e}", path.display()))?;
         outcome.removed.push(path.clone());
     }
     // After the plugin, so a plugin is never left without its data.

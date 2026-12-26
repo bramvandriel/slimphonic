@@ -41,22 +41,15 @@ impl FakeTools {
         self
     }
 
-    /// `inv` with the fake directory in front of the real `PATH` (the scripts still need
-    /// `sleep`, `env` and friends); a fake always shadows the real tool of its name.
     fn inv(&self, inv: Invocation) -> Invocation {
-        let mut dirs = vec![self.dir.path().to_path_buf()];
-        dirs.extend(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ));
-        inv.with_path(std::env::join_paths(dirs).unwrap())
+        inv.with_path(self.path_env())
     }
 
-    /// A `$PATH` with the fakes in front of the real one.
+    /// The real search path (the scripts still need `sleep`, `env` and friends) behind the fake
+    /// directory; a fake always shadows the real tool of its name.
     pub(crate) fn path_env(&self) -> std::ffi::OsString {
         let mut dirs = vec![self.dir.path().to_path_buf()];
-        dirs.extend(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ));
+        dirs.extend(std::env::split_paths(&search_path()));
         std::env::join_paths(dirs).unwrap()
     }
 

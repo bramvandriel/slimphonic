@@ -25,8 +25,7 @@ use crate::platform::os::Os;
 pub(crate) const PUBLIC_KEY: &str = "RWRyOC7V8ljCl6LjPEZvukjQk44YosUwsiTvHoJGaD8xVPvOJPII78/b";
 
 /// The public catalogue repo's files, one manifest and signature per system.
-pub(crate) const REPO_URL: &str =
-    "https://raw.githubusercontent.com/bramvandriel/slimphonic-catalog/main/";
+const REPO_URL: &str = "https://raw.githubusercontent.com/bramvandriel/slimphonic-catalog/main/";
 
 /// The real manifest is about 200 KB; ten times that is still a manifest.
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;

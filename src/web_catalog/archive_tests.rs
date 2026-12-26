@@ -480,6 +480,8 @@ fn a_zip_holding_a_link_or_a_name_outside_the_folder_is_refused() {
     if cfg!(windows) {
         cases.push(("C:/evil.clap", 0o100644, "unsafe member name"));
         cases.push(("B.clap/B.clap:hidden", 0o100644, "unsafe member name"));
+        // No regional code page holds an emoji.
+        cases.push(("B.clap/🎹", 0o100644, "unpacker cannot read"));
     }
     for (name, mode, expected) in cases {
         let work = TestDir::new("slim-tools");
@@ -495,9 +497,10 @@ fn a_zip_holding_a_link_or_a_name_outside_the_folder_is_refused() {
             kind: Archive::Zip,
             scratch: work.path(),
         };
-        let members = list_members(&ctx, &archive).unwrap();
         let plugins = globs(&["B.clap"]);
-        let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+        let why = list_members(&ctx, &archive)
+            .and_then(|members| safe_members(&members, &wanted(&plugins, &[])))
+            .unwrap_err();
         assert!(why.contains(expected), "{name}: {why}");
     }
 }

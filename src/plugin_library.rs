@@ -578,7 +578,8 @@ const SCAN_DEPTH: usize = 3;
 /// Every file and bundle directory named `*.ext` in the scan root `root` and its plain
 /// subfolders, the nearest to the root first. A bundle is not walked, and neither is a link to
 /// a folder (it can lead back up the tree, or into a plugin's data): with `SCAN_DEPTH` that
-/// keeps the start-up walk finite and cheap.
+/// keeps the start-up walk finite and cheap. Nor is a folder the catalogue's installer left
+/// aside: it holds a replaced or uninstalled plugin.
 pub(crate) fn plugins_under(root: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
     let mut folders = vec![root.to_path_buf()];
@@ -591,9 +592,12 @@ pub(crate) fn plugins_under(root: &std::path::Path, ext: &str) -> Vec<std::path:
             .flatten()
         {
             let path = entry.path();
+            let name = entry.file_name();
             if path.extension().and_then(|e| e.to_str()) == Some(ext) {
                 found.push(path);
-            } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            } else if entry.file_type().is_ok_and(|t| t.is_dir())
+                && crate::web_catalog::install::leftover_pid(&name.to_string_lossy()).is_none()
+            {
                 deeper.push(path);
             }
         }

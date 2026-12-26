@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::manifest::{glob_match, Archive};
-use super::tools::{self, Member, MemberKind, Tool, ToolCtx};
+use super::tools::{self, Member, MemberKind, Tool, ToolCtx, ToolError};
 
 /// More listed members than this is not a plugin archive. The parsers stop at the same count,
 /// so a listing that reaches it may have been cut short and is refused too.
@@ -51,7 +51,15 @@ pub(crate) fn list_members(ctx: &ToolCtx, archive: &ArchiveRef) -> Result<Vec<Me
         }
         Archive::None => return Err("this entry has no archive to read".into()),
     };
-    let out = ctx.run(inv).map_err(|e| e.to_string())?;
+    let out = ctx.run(inv).map_err(|e| match &e {
+        // What bsdtar says of a name the Windows code page cannot hold.
+        ToolError::Failed { stderr_tail, .. }
+            if stderr_tail.contains("empty or unreadable filename") =>
+        {
+            "it holds file names this system's unpacker cannot read".into()
+        }
+        _ => e.to_string(),
+    })?;
     if out.stdout_truncated {
         return Err("the archive has too many entries".into());
     }
@@ -293,7 +301,8 @@ fn check_listing(members: &[Member], archive_size: u64) -> Result<(), String> {
     }
     // A `\` is refused outright: `unzip` turns it into a separator for an archive made on
     // Windows, so `..\x` would otherwise pass as one harmless name here and land as `../x`.
-    // On Windows a `:` names a drive or a file's hidden stream.
+    // Windows' `tar` lists such a name with `/` already, and extracts it so (a name that also
+    // holds a `/` keeps its `\`). On Windows a `:` names a drive or a file's hidden stream.
     if let Some(m) = members.iter().find(|m| {
         m.path.starts_with('/')
             || m.path.contains('\\')

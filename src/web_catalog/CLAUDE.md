@@ -108,7 +108,9 @@ checks it; no egui anywhere in it, each file one concern:
   verify, extract, probe each hit in a child, place), uninstall, and the
   `Record` stored in settings. Never replaces a path the entry's record
   does not list; files are renamed into place, a bundle directory is
-  swapped with `renameat2(RENAME_EXCHANGE)`; a plugin whose ids the
+  swapped with `renameat2(RENAME_EXCHANGE)`, on Windows by renaming the old one aside first
+  (`swap_in`; an uninstall sets aside too: a loaded library cannot be deleted there, so
+  `<name>.<n>.<pid>.tmp` waits for `sweep_leftovers`, and `plugins_under` skips it); a plugin whose ids the
   system already provides refuses with "installed by your system". A data-folder entry
   (u-he) places the folder as `~/.u-he/<Name>` before the probe and copies its `.so` to
   `<Name>.clap` or into a `<Name>.vst3` bundle; the folder itself is `data_folder`'s.

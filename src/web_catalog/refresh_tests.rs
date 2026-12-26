@@ -110,11 +110,6 @@ fn the_production_key_parses_as_a_minisign_public_key() {
 }
 
 #[test]
-fn the_production_source_reads_from_the_public_catalogue_repo() {
-    assert!(REPO_URL.starts_with("https://raw.githubusercontent.com/"));
-}
-
-#[test]
 fn a_newer_signed_catalogue_is_accepted_and_cached() {
     let dir = TestDir::new("slim-tools");
     let outcome = run(

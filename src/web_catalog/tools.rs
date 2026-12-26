@@ -127,7 +127,7 @@ pub(crate) fn which(tool: Tool) -> Option<PathBuf> {
 
 /// `$PATH`, on Windows behind the system's own folder: a Git Bash `tar` found first cannot
 /// read a ZIP.
-fn search_path() -> OsString {
+pub(crate) fn search_path() -> OsString {
     let path = std::env::var_os("PATH").unwrap_or_default();
     match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
         Some(root) => {

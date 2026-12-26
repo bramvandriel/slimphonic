@@ -85,7 +85,10 @@ pub(crate) fn vst3_target_dir() -> Result<PathBuf, String> {
 fn target_dir_in(roots: &[PathBuf], fallback: &str) -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or("no home directory found")?;
     let bundled = crate::plugin_library::bundled_plugins_root();
-    Ok(first_user_root(roots, &home, &bundled).unwrap_or_else(|| home.join(fallback)))
+    // Linux's scans always read the fallback; Windows' never do, so a plugin there is lost.
+    first_user_root(roots, &home, &bundled)
+        .or_else(|| (!cfg!(windows)).then(|| home.join(fallback)))
+        .ok_or_else(|| "no plugin folder of yours is scanned on this system".into())
 }
 
 fn first_user_root(roots: &[PathBuf], home: &Path, bundled: &Path) -> Option<PathBuf> {
@@ -125,6 +128,7 @@ mod tests {
             let roots = (format.spec().scan_roots)();
             assert!(roots.contains(&target), "{target:?} is not in {roots:?}");
         }
+        assert_eq!(target_dir_in(&[], ".vst3").is_err(), cfg!(windows));
     }
 
     #[test]
