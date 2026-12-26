@@ -24,7 +24,8 @@ use super::widgets::{
     knob_control_ui_in_range, labeled_knob_control_sized, pill_row, pill_width_padded,
     pill_width_tight, widget_state_scope, KnobFormat, KnobSize, WidgetState, BLOCK_GAP,
 };
-use crate::spectrum::{BandAnalysis, SPECTRUM_LOW_FFT_SIZE};
+use crate::spectrum::{band_plan, SPECTRUM_LOW_FFT_SIZE};
+use fft::BandAnalysis;
 
 pub(crate) const BAND_COUNT: usize = 7;
 pub(crate) const SLOT_TYPE: usize = 0;
@@ -133,7 +134,7 @@ impl GraphStyle {
     }
 }
 
-/// The analyzer reads `BandAnalysis` (`spectrum.rs`: a short and a long FFT, cross-faded)
+/// The analyzer reads `BandAnalysis` (`crates/fft`: a short and a long FFT, cross-faded)
 /// at `DISPLAY_COLUMNS` log-spaced frequencies, which is what every display mode draws.
 /// Log-spaced display columns across the graph, the analyzer's own
 /// resolution: one every ~1.5 px at the panel width.
@@ -546,7 +547,7 @@ fn column_value_at(columns: &[f32], freq_hz: f32) -> f32 {
 /// One frame's display spectrum from the first `n` of `samples`: `BandAnalysis` at each column,
 /// tilted (`analyzer_display_db`). `None` until a short FFT's worth has arrived.
 fn compute_display_spectrum(samples: &[f32], n: usize, sample_rate: f32) -> Option<Vec<f32>> {
-    let analysis = BandAnalysis::new(samples, n, sample_rate)?;
+    let analysis = BandAnalysis::new(band_plan(), samples, n, sample_rate)?;
     Some(
         (0..DISPLAY_COLUMNS)
             .map(|i| {

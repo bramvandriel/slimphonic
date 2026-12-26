@@ -3,7 +3,8 @@
 //! per hop of one short FFT on a mono mix of the side; a hop's powers are kept for 3 s and
 //! averaged when read. Powers are as measured: no level matching, no tilt (the panel adds that).
 
-use crate::spectrum::{BandAnalysis, SPECTRUM_FFT_SIZE, SPECTRUM_LOW_FFT_SIZE};
+use crate::spectrum::{band_plan, SPECTRUM_FFT_SIZE, SPECTRUM_LOW_FFT_SIZE};
+use fft::BandAnalysis;
 use std::collections::VecDeque;
 
 /// Third-octave bands (ten per decade) and twelfth-octave bands (forty per decade), centred on
@@ -137,7 +138,7 @@ impl Side {
             scratch.extend_from_slice(newer);
         }
         scratch.extend_from_slice(older);
-        let Some(analysis) = BandAnalysis::new(scratch, valid, rate as f32) else {
+        let Some(analysis) = BandAnalysis::new(band_plan(), scratch, valid, rate as f32) else {
             return;
         };
         let mut hop = [0.0; HOP_VALUES];

@@ -1,7 +1,11 @@
 //! A minimal iterative radix-2 Cooley-Tukey FFT, hand-rolled for the
 //! same minimal-dependency reason as the plugin hosts. Used by the EQ's
-//! spectrum analyzer (GUI thread) and by the EQ's Linear Phase
-//! block-convolution engine (audio thread: pre-size every buffer).
+//! Linear Phase block-convolution engine (audio thread: pre-size every
+//! buffer) and, through [`BandAnalysis`] (it allocates per call: never on
+//! the audio thread), by the EQ's spectrum analyzer and the Meter Bridge.
+
+mod bands;
+pub use bands::{BandAnalysis, BandPlan};
 
 /// The twiddle table for an FFT of size `n`, `(cos, sin)` of
 /// `-TAU*k/n` for `k in 0..n/2`; every smaller stage reads it at a
