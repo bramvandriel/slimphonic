@@ -108,6 +108,29 @@ fn the_f1_list_names_every_command_key_the_menu_shows() {
 }
 
 #[test]
+fn the_shortcuts_help_file_has_the_f1_lists_groups_and_functions() {
+    let groups = crate::actions::help_groups(
+        &egui::Context::default(),
+        SHORTCUTS,
+        crate::actions::Window::Roll,
+    );
+    let shown = groups.into_iter().flat_map(|(group, rows)| {
+        std::iter::once(format!("## {group}")).chain(rows.into_iter().map(|r| r.1))
+    });
+    let mut file = include_str!("../../help/PianoRollShortcuts.md")
+        .lines()
+        .filter(|l| !l.starts_with("| Shortcut |") && !l.starts_with("| ---"))
+        .filter_map(|l| match l.strip_prefix("| ") {
+            Some(row) => Some(row.strip_suffix(" |")?.split_once(" | ")?.1),
+            None => l.starts_with("## ").then_some(l),
+        });
+    for line in shown {
+        assert_eq!(file.next(), Some(line.as_str()));
+    }
+    assert_eq!(file.next(), None, "a row the F1 list does not have");
+}
+
+#[test]
 fn clicking_a_command_does_what_its_key_does_in_one_undo_step_and_closes_the_menu() {
     let keys = [
         (Tool::Quantize, egui::Modifiers::ALT, egui::Key::Q),
