@@ -317,8 +317,8 @@
     "start_empty": "Start empty",
     "steps": {
       "find": "Find samples, instruments and effects in the Browser on the left.",
-      "drag": "Drag sounds onto Tracks, and effects onto the Effects row.",
-      "clips": "Double-click in the right part to make a clip, a piece of music, and draw its notes.",
+      "drag": "Drag an instrument or a sample to the empty space below the tracks: it gets its own track.",
+      "clips": "Double-click to the right of an instrument to make a clip, a piece of music, and draw its notes.",
       "effects": "Drag effects onto the Effects row. Each track has its own.",
       "mix": "Mix in the Mixer: volume, left and right, and cables.",
       "finish": "Finish on Master, then File > Export… saves your song as audio."

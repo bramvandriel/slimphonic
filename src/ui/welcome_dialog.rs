@@ -586,7 +586,7 @@ fn window_map(ui: &egui::Ui, origin: egui::Pos2, lit: usize) {
         (1, 4.0, 18.0, 48.0, 128.0, "welcome.map.browser", 78.0),
         // Tracks: its two parts touch.
         (2, 56.0, 18.0, 48.0, 84.0, "welcome.map.instruments", 56.0),
-        (3, 103.0, 18.0, 125.0, 84.0, "welcome.map.clips", 56.0),
+        (3, 104.0, 18.0, 124.0, 84.0, "welcome.map.clips", 56.0),
         (4, 56.0, 106.0, 172.0, 40.0, "welcome.map.effects", 119.0),
         (5, 232.0, 18.0, 40.0, 84.0, "welcome.map.mixer", 56.0),
         (6, 232.0, 106.0, 40.0, 40.0, "welcome.map.master", 121.0),
