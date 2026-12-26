@@ -1,4 +1,4 @@
-//! The Windows crash recorder: a vectored exception handler that writes the record. A fault may
+//! The Windows crash recorder: an unhandled-exception filter that writes the record. A fault may
 //! have struck inside the heap or on a nearly full stack, so the handler works in statics,
 //! allocates nothing itself and calls only the system.
 
@@ -6,13 +6,15 @@ use super::*;
 use std::io::{Cursor, Write as _};
 use std::ptr::{from_ref, null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::OnceLock;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationThread, ThreadNameInformation};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, DeleteFileW, WriteFile, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+    CreateFileW, WriteFile, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, EXCEPTION_RECORD,
+    AddVectoredExceptionHandler, SetUnhandledExceptionFilter, EXCEPTION_CONTINUE_SEARCH,
+    EXCEPTION_POINTERS, EXCEPTION_RECORD, LPTOP_LEVEL_EXCEPTION_FILTER,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32EnumProcessModules, K32GetModuleFileNameExW, K32GetModuleInformation, MODULEINFO,
@@ -33,17 +35,17 @@ static MODULE_PATH: Slot<[u16; PATH_UNITS]> = Slot(UnsafeCell::new([0; PATH_UNIT
 static THREAD_NAME: Slot<[u64; 128]> = Slot(UnsafeCell::new([0; 128]));
 static LINE: Slot<[u8; LINE_BYTES]> = Slot(UnsafeCell::new([0; LINE_BYTES]));
 
-/// The id of the thread that claimed the one record of this process: 0 before any fault,
-/// `RUN_ENDED` (no thread id) once the run is over.
+/// The id of the thread that claimed the one record of this process, 0 before.
 static WRITER: AtomicU32 = AtomicU32::new(0);
-const RUN_ENDED: u32 = u32::MAX;
 static WRITTEN: AtomicBool = AtomicBool::new(false);
 const WAIT_FOR_RECORD_MS: u32 = 2000;
+/// The filter that was there before ours (the C runtime's), which still has the last word.
+static PREVIOUS: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
 
-/// Records where the process died: the first fatal exception writes one record to `file` and is
-/// then handed on, so the process ends as it would have. Windows also shows the handler faults
-/// that a plugin goes on to handle, so `forget_record` deletes the record of a run that ends
-/// well. Installed once; the folder of `file` is made here.
+/// Records where the process died: an exception nothing handled writes one record to `file` and
+/// is then handed on, so the process ends as it would have. A plugin that installs a crash
+/// reporter of its own replaces the filter, and that crash may go unrecorded. Installed once; the
+/// folder of `file` is made here.
 pub(crate) fn install_crash_recorder(file: &std::path::Path) {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
@@ -51,8 +53,11 @@ pub(crate) fn install_crash_recorder(file: &std::path::Path) {
             let _ = std::fs::create_dir_all(dir);
         }
         if store_path(file) {
-            // SAFETY: a plain function that lives as long as the process.
-            unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
+            // SAFETY: plain functions that live as long as the process.
+            unsafe {
+                let _ = PREVIOUS.set(SetUnhandledExceptionFilter(Some(filter)));
+                AddVectoredExceptionHandler(1, Some(heap_corruption_handler));
+            }
         }
     });
 }
@@ -73,51 +78,38 @@ fn store_path(file: &std::path::Path) -> bool {
     true
 }
 
-/// The run ended well: deletes this process's record, if a handled fault left one, and lets no
-/// later fault write another (Windows swallows those raised while the process unloads).
-pub(super) fn forget_record() {
-    WRITER.store(RUN_ENDED, Ordering::Release);
-    WRITTEN.store(true, Ordering::Release);
-    // SAFETY: `PATH` is NUL-terminated (empty when never stored, so the call fails harmlessly).
-    unsafe { DeleteFileW((*PATH.0.get()).as_ptr()) };
+/// Called for an exception nothing handled, whatever its code: the process is about to die.
+unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+    record_death(info);
+    match PREVIOUS.get() {
+        Some(Some(previous)) => previous(info),
+        _ => EXCEPTION_CONTINUE_SEARCH,
+    }
 }
 
-/// What ends a process unless something handles it. Left out: C++ and CLR exceptions,
-/// breakpoints and debugger output, which are ordinary traffic.
-fn is_fatal(code: NTSTATUS) -> bool {
-    matches!(
-        code,
-        EXCEPTION_ACCESS_VIOLATION
-            | EXCEPTION_IN_PAGE_ERROR
-            | EXCEPTION_ILLEGAL_INSTRUCTION
-            | EXCEPTION_PRIV_INSTRUCTION
-            | EXCEPTION_STACK_OVERFLOW
-            | STATUS_STACK_BUFFER_OVERRUN
-            // Array bounds, the seven floating-point codes, integer division and overflow.
-            | EXCEPTION_ARRAY_BOUNDS_EXCEEDED..=EXCEPTION_INT_OVERFLOW
-    )
-}
-
-unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
-    // SAFETY: the system passes valid records; the last error is restored for a fault that the
-    // interrupted code handles.
-    let exception = &*(*info).ExceptionRecord;
-    if is_fatal(exception.ExceptionCode) {
-        let last_error = GetLastError();
-        let thread = GetCurrentThreadId();
-        match WRITER.compare_exchange(0, thread, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => {
-                write_record(exception, (*(*info).ContextRecord).Rsp);
-                WRITTEN.store(true, Ordering::Release);
-            }
-            // This thread's own death must not cut the record short.
-            Err(writer) if writer != thread => wait_for_record(),
-            // A fault while writing: nobody would finish the record.
-            Err(_) => {}
-        }
-        SetLastError(last_error);
+/// Sees every exception first, handled or not, so it records only the one that is always fatal
+/// and never reaches `filter`.
+unsafe extern "system" fn heap_corruption_handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    if (*(*info).ExceptionRecord).ExceptionCode == STATUS_HEAP_CORRUPTION {
+        record_death(info);
     }
     EXCEPTION_CONTINUE_SEARCH
+}
+
+/// # Safety
+/// `info` holds the valid records the system passed.
+unsafe fn record_death(info: *const EXCEPTION_POINTERS) {
+    let thread = GetCurrentThreadId();
+    match WRITER.compare_exchange(0, thread, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => {
+            write_record(&*(*info).ExceptionRecord, (*(*info).ContextRecord).Rsp);
+            WRITTEN.store(true, Ordering::Release);
+        }
+        // This thread's own death must not cut the record short.
+        Err(writer) if writer != thread => wait_for_record(),
+        // A fault while writing: nobody would finish the record.
+        Err(_) => {}
+    }
 }
 
 unsafe fn wait_for_record() {

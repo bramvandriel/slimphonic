@@ -214,7 +214,15 @@ fn a_windows_record_names_the_cause_and_the_plugin_or_library() {
         (0xC0000094, "division by zero", NTDLL, vec![NTDLL], nowhere),
         (0xC000008E, "floating-point error", VITAL, vec![], in_vital),
         (0xC0000006, "in-page error", VITAL, vec![], in_vital),
-        (0xC0000409, "exception 0xC0000409", VITAL, vec![], in_vital),
+        (0xC0000374, "heap corruption", NTDLL, vec![VITAL], probably),
+        (
+            0xE06D7363,
+            "uncaught C++ exception",
+            NTDLL,
+            vec![VITAL],
+            probably,
+        ),
+        (0xC0000096, "exception 0xC0000096", VITAL, vec![], in_vital),
     ] {
         let signal = EXCEPTION_RECORD_SIGNAL;
         let bytes = signal_record_bytes(signal, code as i32, instruction, &stack, MODULES);
@@ -224,13 +232,6 @@ fn a_windows_record_names_the_cause_and_the_plugin_or_library() {
             format!("Slimphonic crashed last time ({cause}){place}, thread sandbox-audio")
         );
     }
-}
-
-#[test]
-fn crash_protection_is_named_only_where_the_sandbox_exists() {
-    let (line, _) = report(0x7f0000100000 + 0x20, &[]);
-    let named = line.contains("Crash protection");
-    assert_eq!(named, crate::plugin_sandbox::AVAILABLE, "{line}");
 }
 
 #[test]

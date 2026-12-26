@@ -135,23 +135,19 @@ pub(crate) fn mark_run_closing() {
     );
 }
 
-/// The run is over on purpose: the coming `exit` is the app's own, and on Windows a record can
-/// only be of a fault that was handled, so it goes.
+/// The run is over on purpose: the coming `exit` is the app's own.
 pub(crate) fn mark_run_ended() {
     RUN_STATE.store(run_state::ENDED, std::sync::atomic::Ordering::SeqCst);
-    #[cfg(windows)]
-    win::forget_record();
 }
 
 /// Held in `main`: a panic unwinding out of it ends through `exit(101)`, which is a panic, not
-/// an exit behind the app's back, so it is left to end as before. Not `mark_run_ended`: a panic
-/// is no good end, so a record stays.
+/// an exit behind the app's back, so it is left to end as before.
 pub(crate) struct RunEndsOnUnwind;
 
 impl Drop for RunEndsOnUnwind {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            RUN_STATE.store(run_state::ENDED, std::sync::atomic::Ordering::SeqCst);
+            mark_run_ended();
         }
     }
 }

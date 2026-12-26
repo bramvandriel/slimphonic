@@ -441,6 +441,8 @@ fn cause(signal: i32, code: i32) -> String {
         0xC000_008D..=0xC000_0093 => "floating-point error".into(),
         0xC000_0094 => "division by zero".into(),
         0xC000_00FD => "stack overflow".into(),
+        0xC000_0374 => "heap corruption".into(),
+        0xE06D_7363 => "uncaught C++ exception".into(),
         other => format!("exception 0x{other:08X}"),
     }
 }
