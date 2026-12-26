@@ -92,7 +92,7 @@ Each is also a `Known, accepted (2026-11-13):` comment at its site.
   `FakeDriver::set_freewheeling`; `synth_track`), `failure_tests.rs` (`Rig::new(name)`: the real
   app with a temp copy of the probe; `Rig::with_synth(name)` with a temp copy of the Triadic Synth
   as the instrument; `Rig::with_drum_kit(name)` with a temp copy of the Drum Kit (note names, a
-  preset bar whose presets carry the state); `StoppedChild` guard for SIGSTOP/SIGCONT; `control`
+  preset bar whose presets carry the state); `StoppedChild` guard for SIGSTOP/SIGCONT (Windows: `NtSuspendProcess`); `control`
   and `find` are `pub(super)`, `Rig` is `pub(crate)` as `plugin_sandbox::Rig` for the preset bar's
   test in `ui/preset_ui.rs`), `sync_tests.rs` (requests that wait, note names, not responding),
   `frame_tests.rs` (the per-frame rows; `no_stream`, a `RestartContext` for a plugin nothing else

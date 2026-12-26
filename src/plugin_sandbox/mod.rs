@@ -19,28 +19,27 @@ mod link;
 mod proxy;
 pub(crate) mod wire;
 
-// Protected plugins run on Linux only (`AVAILABLE`), so the tests of a hosted plugin do too.
 #[cfg(all(test, any(target_os = "linux", windows)))]
 mod bench;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod crash_protection_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod engine_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 pub(crate) mod failure_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod frame_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod gui_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod instrument_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod midi_effect_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod param_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod proxy_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod sync_tests;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 pub(crate) mod tests;
@@ -59,7 +58,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wire::Wire;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 pub(crate) use failure_tests::Rig;
 #[cfg(test)]
 pub(crate) use gui::SandboxedGui;
@@ -101,9 +100,9 @@ pub(crate) enum Hosting {
 
 /// Whether this system has the host child. Only Linux does: on Windows it can run, but a
 /// plugin's window has no home yet, so elsewhere every plugin runs in-process whatever the pref
-/// says, and the Generic tab offers no checkbox.
+/// says, and the Generic tab offers no checkbox. The tests on Windows run as if it were there.
 // WINDOWS: true once the child shows a plugin's window.
-pub(crate) const AVAILABLE: bool = cfg!(target_os = "linux");
+pub(crate) const AVAILABLE: bool = cfg!(any(target_os = "linux", all(windows, test)));
 
 /// How `hosting_for` reads the world: tests force what the user's pref and the bundled rule
 /// would never allow.

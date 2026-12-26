@@ -32,7 +32,7 @@ use crate::lock::AudioMutex;
 use crate::note_input::NOTE_EVENT_ROOM;
 use crate::note_log::{NoteList, TapEvent};
 use crate::param_mirror::gesture_edges;
-use crate::platform::channel::Channel;
+use crate::platform::{channel::Channel, gui_thread};
 use crate::plugin_gui::NativeGui;
 use crate::plugin_readouts::{PluginReadouts, ATTENTION_RESTART};
 use crate::plugin_sleep::HeldNotes;
@@ -150,6 +150,7 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
     if !crate::platform::process::die_with_parent(parent) {
         return 1;
     }
+    gui_thread::prepare();
     let mut channel = Channel::from_stdin();
     let wire = match Wire::receive(&channel, memory_len) {
         Ok(wire) => Arc::new(wire),
@@ -165,6 +166,9 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
     let spawned = std::thread::Builder::new()
         .name("sandbox-audio".to_string())
         .spawn(move || {
+            if crate::rt_priority::realtime_disabled().is_none() {
+                crate::platform::rt::raise_self_before_handover();
+            }
             crate::rt_priority::enable_flush_denormals();
             crate::lock::as_audio_thread(|| job_loop(&audio_wire, &for_audio))
         });
@@ -181,6 +185,7 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
         let Ok(readable) = channel.wait_readable(tick) else {
             break;
         };
+        gui_thread::drain_messages();
         if readable {
             let Ok((id, request)) = link::recv::<(u64, Request)>(&mut channel) else {
                 break;
@@ -297,7 +302,7 @@ fn serve(
             std::thread::sleep(Duration::from_millis(millis));
             return None;
         }
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(test, any(target_os = "linux", windows)))]
         Request::FakeGui(act) => Reply::FakeGui(super::gui_tests::fake_gui(act)),
     })
 }
@@ -395,7 +400,7 @@ fn instantiate_effect(
     state: Option<&SavedPluginState>,
     role: crate::effects::EffectRole,
 ) -> Result<Instantiated<Box<dyn Effect>>, String> {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     if let Some(fake) = super::gui_tests::fake_with_gui(source)
         .or_else(|| super::midi_effect_tests::fake_midi_effect(source))
     {

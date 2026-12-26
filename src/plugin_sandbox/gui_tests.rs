@@ -42,6 +42,9 @@ pub(crate) enum FakeGuiAct {
     MarkDirty,
     /// From now on the plugin also marks its state changed inside each state load.
     MarkDirtyInLoads,
+    /// The plugin makes a hidden window, on a thread that must be ready for one.
+    #[cfg(windows)]
+    HiddenWindow,
 }
 
 /// The fake's window calls since the last report.
@@ -54,6 +57,8 @@ pub(crate) struct FakeGuiSeen {
     parent: u64,
     /// Preset-discovery providers created in the child so far.
     discovery_creates: usize,
+    /// `FakeGuiAct::HiddenWindow`'s window, else 0.
+    hidden_window: u64,
 }
 
 /// In the child: the fake with an embeddable, resizable window, for `source` at
@@ -92,7 +97,11 @@ pub(super) fn fake_with_gui(source: &PluginSource) -> Option<Instantiated<Box<dy
 /// In the child: `act`, then what the fake saw since the last report.
 pub(super) fn fake_gui(act: FakeGuiAct) -> FakeGuiSeen {
     let state = FAKE.get().expect("the fake is hosted");
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut hidden_window = 0;
     match act {
+        #[cfg(windows)]
+        FakeGuiAct::HiddenWindow => hidden_window = make_hidden_window(),
         FakeGuiAct::Nothing => {}
         FakeGuiAct::AskResize(width, height) => state.request_gui_resize(width, height),
         FakeGuiAct::Close => state.close_gui(false),
@@ -105,6 +114,41 @@ pub(super) fn fake_gui(act: FakeGuiAct) -> FakeGuiSeen {
         scales: std::mem::take(&mut *state.gui_scales.lock_ignore_poison()),
         parent: state.gui_parent.load(Ordering::Relaxed),
         discovery_creates: state.discovery_creates.load(Ordering::Relaxed),
+        hidden_window,
+    }
+}
+
+/// In the child: a window nobody sees, once the thread is found ready for a plugin's.
+#[cfg(windows)]
+fn make_hidden_window() -> u64 {
+    use windows_sys::Win32::{System::Com, UI::HiDpi as dpi};
+    let window = crate::embedded_gui::windows_tests::hidden(std::ptr::null_mut(), 0);
+    let (mut apartment, mut qualifier) = (Com::APTTYPE_MTA, 0);
+    // SAFETY: a live window of this thread and two live out pointers.
+    unsafe {
+        let aware = dpi::GetWindowDpiAwarenessContext(window);
+        let wanted = dpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+        assert_ne!(dpi::AreDpiAwarenessContextsEqual(aware, wanted), 0);
+        Com::CoGetApartmentType(&mut apartment, &mut qualifier);
+    }
+    // The apartment OLE makes.
+    assert!([Com::APTTYPE_STA, Com::APTTYPE_MAINSTA].contains(&apartment));
+    window as u64
+}
+
+#[cfg(windows)]
+#[test]
+fn a_message_posted_to_a_plugins_hidden_window_is_handled_with_no_editor_open() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW, WM_CLOSE};
+    let mut loaded = sandboxed_fake();
+    let gui = sandboxed(loaded.native_gui.as_deref_mut().unwrap());
+    let window = ask_fake(gui, FakeGuiAct::HiddenWindow).hidden_window as *mut _;
+    assert!(!gui.gui_created());
+    // SAFETY: the child's window, which the message closes, or a number that is none.
+    unsafe {
+        assert_ne!(IsWindow(window), 0);
+        assert_ne!(PostMessageW(window, WM_CLOSE, 0, 0), 0);
+        tick_until(gui, |_| (IsWindow(window) == 0).then_some(()));
     }
 }
 

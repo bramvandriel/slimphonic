@@ -57,7 +57,7 @@ pub(crate) enum Request {
     SleepMainThread(u64),
     /// Tests: what the fake plugin with a window does or saw in the child; answered by
     /// `Reply::FakeGui`.
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     FakeGui(super::gui_tests::FakeGuiAct),
 }
 
@@ -123,7 +123,7 @@ pub(crate) enum Reply {
     /// Sent unasked: the plugin marked its state changed (`PluginReadouts::state_dirty_epoch`
     /// moved), once per tick at most; the app marks the slot unsaved.
     StateDirty,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     FakeGui(super::gui_tests::FakeGuiSeen),
 }
 

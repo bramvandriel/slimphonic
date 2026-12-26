@@ -13,7 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// A window nobody sees, at (40, 30) of its parent or of the screen.
 #[rustfmt::skip] // One argument per line otherwise.
-fn hidden(parent: HWND, ex_style: u32) -> HWND {
+pub(crate) fn hidden(parent: HWND, ex_style: u32) -> HWND {
     let (class, none) = (windows_sys::core::w!("STATIC"), std::ptr::null_mut());
     let style = if parent.is_null() { WS_POPUP } else { WS_CHILD };
     unsafe { CreateWindowExW(ex_style, class, class, style, 40, 30, 9, 9, parent, none, none, none) }

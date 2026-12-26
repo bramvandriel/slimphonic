@@ -599,16 +599,23 @@ fn a_sandboxed_note_port_plugin_plays_the_notes_set_notes_handed_it_exactly() {
     assert!(expected.iter().any(|x| *x != 0.0), "the notes sound");
 }
 
-/// The host child behind a main-thread half, stopped (SIGSTOP) until this drops: it finishes
-/// nothing meanwhile, as a child the scheduler starves.
-#[cfg(target_os = "linux")]
-pub(super) struct StoppedChild(pub i32);
+/// The host child behind a main-thread half, stopped (SIGSTOP, on Windows suspended) until this
+/// drops: it finishes nothing meanwhile, as a child the scheduler starves.
+pub(super) struct StoppedChild(u32);
 
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtSuspendProcess(process: std::os::windows::io::RawHandle) -> i32;
+    fn NtResumeProcess(process: std::os::windows::io::RawHandle) -> i32;
+}
+
 impl StoppedChild {
     /// Returns once the child has stopped: `kill` returns before it does, and under load it
     /// could still finish a job.
-    pub(super) fn stop(pid: i32) -> Self {
+    #[cfg(target_os = "linux")]
+    pub(super) fn stop(id: u32) -> Self {
+        let pid = id as i32;
         // SAFETY: a signal to our own child.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
         let mut status = 0;
@@ -618,7 +625,28 @@ impl StoppedChild {
             pid
         );
         assert!(libc::WIFSTOPPED(status));
-        Self(pid)
+        Self(id)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn stop(id: u32) -> Self {
+        assert_eq!(Self::call(id, NtSuspendProcess), 0);
+        Self(id)
+    }
+
+    #[cfg(windows)]
+    fn call(
+        id: u32,
+        call: unsafe extern "system" fn(std::os::windows::io::RawHandle) -> i32,
+    ) -> i32 {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+        // SAFETY: our own child; a null handle (one that is gone) makes the call fail.
+        unsafe {
+            let process = OpenProcess(PROCESS_SUSPEND_RESUME, 0, id);
+            let status = call(process);
+            windows_sys::Win32::Foundation::CloseHandle(process);
+            status
+        }
     }
 
     pub(super) fn of<P>(loaded: &mut Instantiated<P>) -> Self {
@@ -626,15 +654,20 @@ impl StoppedChild {
             .native_gui
             .as_deref_mut()
             .expect("a main-thread half");
-        Self::stop(gui.as_sandboxed_mut().unwrap().host().id() as i32)
+        Self::stop(gui.as_sandboxed_mut().unwrap().host().id())
     }
 }
 
-#[cfg(target_os = "linux")]
+/// A child killed meanwhile ignores it.
 impl Drop for StoppedChild {
     fn drop(&mut self) {
-        // SAFETY: as in `stop`; a child killed meanwhile ignores it.
-        unsafe { libc::kill(self.0, libc::SIGCONT) };
+        // SAFETY: as in `stop`.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::kill(self.0 as i32, libc::SIGCONT)
+        };
+        #[cfg(windows)]
+        Self::call(self.0, NtResumeProcess);
     }
 }
 
@@ -654,7 +687,6 @@ fn note(kind: TapKind, key: u8) -> TapEvent {
 /// The Triadic Synth (loaded as an effect, as above) holds a note whose note-off falls in calls
 /// the full rings refused while its child was stopped. Once the child runs again, the next job
 /// ends the note and resets the plugin, so the first frames it makes after the gap are silent.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_note_on_stalled_across_its_note_off_is_silent_one_block_after_the_child_recovers() {
     const DELAY: usize = 256;
@@ -710,7 +742,6 @@ fn a_note_on_stalled_across_its_note_off_is_silent_one_block_after_the_child_rec
 
 /// Calls refused while the child is stopped, then the job carrying the gap once it runs again:
 /// the audio half allocates, frees and waits on nothing through either.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_discontinuity_allocates_frees_and_waits_on_nothing_on_the_audio_thread() {
     const FRAMES: usize = 256;

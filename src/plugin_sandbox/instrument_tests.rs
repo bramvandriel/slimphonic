@@ -5,9 +5,7 @@
 //! child is this test binary re-run (`tests::host_child_entry`).
 
 use super::proxy::{Pipeline, SandboxedInstrument};
-#[cfg(target_os = "linux")]
-use super::proxy_tests::StoppedChild;
-use super::proxy_tests::{bundled, transport_at, RAGGED, RATE};
+use super::proxy_tests::{bundled, transport_at, StoppedChild, RAGGED, RATE};
 use super::tests::prefs_with_sandbox_on;
 use super::wire::CHANNELS;
 use super::{hosting_for, instantiate_instrument, Hosting, Policy};
@@ -214,7 +212,6 @@ fn a_sandboxed_triadic_synth_plays_the_in_process_output_one_pipeline_delay_late
 /// A note whose note-off falls in calls the full rings refused while the child was stopped:
 /// once the child runs again, the next job ends the note and resets the synth, so the first
 /// frames it makes after the gap are silent.
-#[cfg(target_os = "linux")]
 #[test]
 fn an_instruments_note_on_stalled_across_its_note_off_is_silent_one_block_after_the_child_recovers()
 {

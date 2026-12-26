@@ -28,7 +28,8 @@ pub(crate) fn wake() {
     // The load first: while one is pending, a lit track on every worker only reads the word.
     if !PENDING.load(Ordering::Relaxed) && arm(&PENDING) {
         // Before `start` nobody sleeps: the thread finds `PENDING` when it begins.
-        // LINUX-CHECK: play a song, then stop it: the meters move, and an idle app stays idle.
+        // LINUX-CHECK: play a song, then stop it: the meters move, and once the app is idle
+        // `top` shows it near 0 % CPU.
         if let Some(sleeper) = SLEEPER.get() {
             BELL.ring(sleeper);
         }

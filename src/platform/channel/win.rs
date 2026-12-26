@@ -18,6 +18,9 @@ use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_INPUT_
 use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT,
+};
 
 /// What the pipe holds each way before a write waits for the other end to read.
 const PIPE_BYTES: u32 = 64 * 1024;
@@ -65,7 +68,6 @@ impl Transfer {
     /// The bytes the started call moved, or `None` when it is still pending after `timeout`.
     fn finish(&mut self, timeout: Option<Duration>) -> Result<Option<usize>> {
         let ms = timeout.map_or(INFINITE, |t| t.as_millis().min(INFINITE as u128 - 1) as u32);
-        // The child's wake-up for window messages belongs here (`MsgWaitForMultipleObjectsEx`).
         // SAFETY: a live event.
         match unsafe { WaitForSingleObject(self.done.as_raw_handle(), ms) } {
             WAIT_OBJECT_0 => {}
@@ -180,9 +182,17 @@ impl Channel {
         Ok(())
     }
 
-    /// Waits at most `timeout` for something to read, or the other end closing.
+    /// Waits at most `timeout` for something to read, or the other end closing. A message for
+    /// one of the calling thread's windows ends the wait early, for the child's loop to handle.
     pub(crate) fn wait_readable(&self, timeout: Duration) -> Result<bool> {
-        self.readable(Some(timeout))
+        if self.readable(Some(Duration::ZERO))? {
+            return Ok(true);
+        }
+        let done = self.read.borrow().done.as_raw_handle();
+        let (ms, any) = (timeout.as_millis() as u32, QS_ALLINPUT);
+        // SAFETY: a live event.
+        unsafe { MsgWaitForMultipleObjectsEx(1, &done, ms, any, MWMO_INPUTAVAILABLE) };
+        self.readable(Some(Duration::ZERO))
     }
 
     fn readable(&self, timeout: Option<Duration>) -> Result<bool> {

@@ -81,7 +81,7 @@ Link shim's compile and `tools/piano_set_builder` on MSVC.
 - `platform::fs::canonicalize` is the only canonicalize in `src/` (`every_canonical_path_comes_from_platform_fs`): on Windows it drops the `\\?\`
   prefix where the plain path names the same file, so canonical paths match picked ones.
 - `platform::process` is filled in (liveness, the creation time for the session marker).
-- The Crash protection sandbox is off on Windows (`plugin_sandbox::AVAILABLE`); its tests, the
+- The Crash protection sandbox is off on Windows (`plugin_sandbox::AVAILABLE`), its tests run; the
   wastebasket's and the catalogue's that need a fake `curl` or Linux's entries are gated to Linux.
 - The intermittent access violation in the plugin tests (since 2026-11-25) was a test whose
   two fake plugins shared one `FakeState`, so the first dropped read the other's freed host
@@ -212,9 +212,10 @@ layout (a folder beside the `.exe`, an app bundle's `Resources`) changes that on
 
 ### Real-time priority on Windows
 
-The cpal callback (in its first block) and each pool worker (as it joins) register themselves with
-MMCSS as "Pro Audio"; a worker the mixer no longer wants, or a thread that ends, gives its slot back.
-The Audio popup reads "RT (MMCSS)". There is no runaway guard. Proven by experiment (2026-12-23):
+The cpal callback (in its first block), each pool worker (as it joins) and a plugin host child's
+audio thread (before its first job) register themselves with MMCSS as "Pro Audio"; a worker the
+mixer no longer wants, or a thread that ends, gives its slot back. The Audio popup reads
+"RT (MMCSS)". There is no runaway guard. Proven by experiment (2026-12-23):
 
 - `AvSetMmThreadCharacteristicsW("Pro Audio", &mut index)` acts on the calling thread only and
   returns a handle; `AvRevertMmThreadCharacteristics(handle)` undoes it.
@@ -299,7 +300,8 @@ first day:
 | `platform/doorbell.rs` | `Doorbell` (futex wake and wait on a shared word) | done: an auto-reset Event beside the word (`Sleeper`, empty on Linux), duplicated into the child (`WaitOnAddress` is in-process only) |
 | `platform/shm.rs` | `SharedMemory` (memfd, populate, touch, `mlock`) | done: `CreateFileMappingW` + `MapViewOfFile`, touched but not locked; the fd is a handle, duplicated into the child |
 | `platform/channel.rs` | `Channel` (socketpair as the child's fd 0, `SCM_RIGHTS`) | done (`platform/channel/win.rs`): a named pipe with overlapped I/O as the child's stdin; the memory handle is duplicated into the child and its value sent over the pipe |
-| `plugin_sandbox/mod.rs` | `AVAILABLE` (`false` off Linux: every plugin in-process, no Generic-tab checkbox, a crash turns no protection on) | `true` once the child shows a plugin's window; then lift the sandbox tests' remaining `target_os = "linux"` gates |
+| `plugin_sandbox/mod.rs` | `AVAILABLE` (`false` off Linux: every plugin in-process, no Generic-tab checkbox, a crash turns no protection on) | `true` once the child shows a plugin's window; the tests on Windows run as if it were there already |
+| `platform/gui_thread.rs` | the child's main thread before and between a plugin's windows; nothing on Linux | done: per-monitor-v2 DPI awareness and `OleInitialize` before the load, the message queue drained on every pass of the child's loop |
 | `platform/dylib.rs` | `open` (non-Linux arm) | `LoadLibraryExW` flags; lazy binding does not exist on Windows |
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |
 | `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` when exported, `ExitDll` never (no unload) |

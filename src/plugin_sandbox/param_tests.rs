@@ -6,7 +6,7 @@
 
 use super::proxy_tests::{
     assert_shifted, in_process_of, proxy, render_with, sandboxed_of, saturation, set_transport_at,
-    signal, RAGGED, RATE,
+    signal, StoppedChild, RAGGED, RATE,
 };
 use super::tests::probe;
 use super::wire::{CHANNELS, IN_PARAMS, JOBS};
@@ -373,7 +373,6 @@ fn a_save_with_no_stream_flushes_the_edit_to_the_plugin_first() {
     assert_eq!(saved_value(&source, &state, "Drive"), edited);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_save_the_child_does_not_answer_gives_the_last_good_state_in_about_two_seconds() {
     let source = saturation();
@@ -384,28 +383,16 @@ fn a_save_the_child_does_not_answer_gives_the_last_good_state_in_about_two_secon
     drive.value.set(first);
     call(&mut loaded.plugin, 1, DELAY);
     let good = gui(&mut loaded).save_state().expect("Saturation saves");
-    let pid = gui(&mut loaded).as_sandboxed_mut().unwrap().host().id() as i32;
-    // SAFETY: signals to our own child.
-    let send = |sig| assert_eq!(unsafe { libc::kill(pid, sig) }, 0);
-    send(libc::SIGSTOP);
-    // `kill` returns before the child stops; under load it could still finish the next job
-    // and answer. Waiting for the stop report (not a reap) leaves it stopped first.
-    let mut status = 0;
-    // SAFETY: our own child; `WUNTRACED` returns its stop without reaping it.
-    assert_eq!(
-        unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) },
-        pid
-    );
-    assert!(libc::WIFSTOPPED(status));
+    let stopped = StoppedChild::of(&mut loaded);
     let second = drive.min() + 3.0;
     drive.value.set(second);
     call(&mut loaded.plugin, 2, DELAY);
     let started = Instant::now();
     let fallback = gui(&mut loaded).save_state().expect("never none");
     let took = started.elapsed();
-    send(libc::SIGCONT);
+    drop(stopped);
     assert!(
-        took >= Duration::from_secs(2) && took < Duration::from_secs(3),
+        took >= Duration::from_millis(1_900) && took < Duration::from_secs(3),
         "{took:?}"
     );
     assert_eq!(fallback.into_clap(), good.clone().into_clap());

@@ -298,7 +298,7 @@ mod ole_offer;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(test, windows))]
-mod windows_tests;
+pub(crate) mod windows_tests;
 #[cfg(windows)]
 pub use windows::{
     focus_wrapper_of, main_window_pointer, modifiers_down, mouse_is_over, queue_key,

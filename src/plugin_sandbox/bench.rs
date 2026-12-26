@@ -172,10 +172,10 @@ fn parent_call() {
     }
 }
 
-/// A job with no work, posted to a sleeping child and spun on: wake, copy, publish. Meanwhile
-/// the `hogs` threads keep the cores busy.
-fn child_overhead(hogs: Vec<std::thread::JoinHandle<()>>) {
-    let mut lane = Lane::start();
+/// A job with no work, posted to `lane`'s sleeping child and spun on: wake, copy, publish.
+/// Meanwhile the `hogs` threads keep the cores busy.
+fn child_overhead(lane: &mut Lane, hogs: Vec<std::thread::JoinHandle<()>>) {
+    lane.drain();
     let input = ramp(64);
     let mut samples = Vec::new();
     let mut deadline = now_ns();
@@ -285,7 +285,7 @@ fn loaded(lanes: &mut [Lane]) {
     };
     use crate::thread_pool::{pool_size_for, ThreadPool};
 
-    // Before the raise: a thread started after it is real-time too on Linux.
+    // Before the raise, as `lanes`: what is started after it is real-time too on Linux.
     let end = now_ns() + 5_000_000_000;
     let hogs = (0..std::thread::available_parallelism().map_or(1, usize::from))
         .map(|_| std::thread::spawn(move || while now_ns() < end {}))
@@ -293,7 +293,7 @@ fn loaded(lanes: &mut [Lane]) {
     allow_realtime_in_this_test_run();
     let rt = raise_current_thread_priority(RtRole::AudioCallback, None);
     eprintln!("sandbox bench: callback thread: {:?}", rt.outcome());
-    child_overhead(hogs);
+    child_overhead(&mut lanes[0], hogs);
     let workers = pool_size_for(crate::platform::cpu::performance_cores());
     let pool = ThreadPool::with_workers(workers);
     pool.set_worker_context(WorkerContext::new(
@@ -329,7 +329,7 @@ fn loaded(lanes: &mut [Lane]) {
 pub(super) fn run() {
     header();
     parent_call();
-    child_overhead(Vec::new());
+    child_overhead(&mut Lane::start(), Vec::new());
     println!(
         "[sandbox-bench] doorbell rounds=10000000 lost={}",
         doorbell_rounds(10_000_000)

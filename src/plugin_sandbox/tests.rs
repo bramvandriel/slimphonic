@@ -1,6 +1,5 @@
 use super::wire::{Replay, Wire, WireEvent, CHANNELS, JOBS, RING_FRAMES};
 use super::{bench, Host};
-#[cfg(target_os = "linux")]
 use super::{hosting_for, Hosting, Policy};
 use crate::platform::doorbell::{Doorbell, Sleeper, Wait};
 use crate::platform::shm::SharedMemory;
@@ -15,6 +14,9 @@ fn host_child_entry() {
     if std::env::var_os(super::HOST_ENV).is_some() {
         // The probe's Crash trigger kills test children on purpose: no core dump for them.
         crate::platform::process::no_core_dumps();
+        // As the real child: only RealtimeKit has an allowance to use up.
+        #[cfg(windows)]
+        crate::rt_priority::allow_realtime_in_this_test_run();
     }
     if let Some(code) = super::child_mode_entry() {
         std::process::exit(code);
@@ -253,49 +255,44 @@ fn a_job_takes_at_least_its_spin() {
     assert!(started.elapsed() >= Duration::from_millis(20));
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn a_child_dies_when_the_thread_that_started_it_ends() {
-    let mut host = std::thread::spawn(|| Host::start().unwrap())
-        .join()
-        .unwrap();
+/// Waits until the child is gone, which must be a kill and not an exit of its own.
+fn assert_killed(mut host: Host) {
     let until = Instant::now() + Duration::from_secs(5);
     let status = loop {
         if let Some(status) = host.exited() {
             break status;
         }
-        assert!(Instant::now() < until, "the child outlived its spawner");
+        assert!(Instant::now() < until, "the child was never killed");
         std::thread::sleep(Duration::from_millis(5));
     };
+    #[cfg(target_os = "linux")]
     assert_eq!(
         crate::platform::process::exit_signal(&status),
         Some(libc::SIGKILL)
     );
+    // `TerminateProcess`'s code, which the child never exits with itself.
+    #[cfg(windows)]
+    assert_eq!(status.code(), Some(1));
 }
 
+/// Linux only: `PR_SET_PDEATHSIG` follows the thread, the job on Windows the app's process.
 #[cfg(target_os = "linux")]
+#[test]
+fn a_child_dies_when_the_thread_that_started_it_ends() {
+    let host = std::thread::spawn(|| Host::start().unwrap());
+    assert_killed(host.join().unwrap());
+}
+
 #[test]
 fn kill_ends_a_child_with_sigkill() {
     let mut host = Host::start().unwrap();
     assert!(host.exited().is_none());
     host.kill();
-    let until = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = host.exited() {
-            break status;
-        }
-        assert!(Instant::now() < until, "the child survived SIGKILL");
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    assert_eq!(
-        crate::platform::process::exit_signal(&status),
-        Some(libc::SIGKILL)
-    );
+    assert_killed(host);
 }
 
 /// A child whose link broke is killed and reported crashed: its main thread sleeps, so it cannot
 /// have left by itself when the request fails on the replaced socket.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_child_that_closed_its_socket_is_killed_and_reported_crashed() {
     let mut host = Host::start().unwrap();
@@ -308,23 +305,11 @@ fn a_child_that_closed_its_socket_is_killed_and_reported_crashed() {
     let reply = host.request(&super::link::Request::Ping, Duration::from_secs(1));
     assert!(reply.is_err());
     assert!(host.wire.is_dead());
-    let until = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = host.exited() {
-            break status;
-        }
-        assert!(Instant::now() < until, "the child was never killed");
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    assert_eq!(
-        crate::platform::process::exit_signal(&status),
-        Some(libc::SIGKILL)
-    );
+    assert_killed(host);
 }
 
 /// A frame the host cannot decode, arriving outside any request, marks the plugin dead and
 /// kills the child just as a failed request does.
-#[cfg(target_os = "linux")]
 #[test]
 fn an_undecodable_message_outside_a_request_is_reported_crashed() {
     use std::io::Write;
@@ -378,7 +363,6 @@ fn bench_sandbox() {
 
 /// Run alone: `cargo test --release bench_smoke_song_sandboxed -- --ignored --nocapture
 /// --test-threads=1`.
-#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "benchmark: run alone, in release"]
 fn bench_smoke_song_sandboxed() {
@@ -400,8 +384,6 @@ pub(crate) fn prefs_with_sandbox_on(
     prefs
 }
 
-// The two rules below need `AVAILABLE`.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_bundled_plugin_stays_in_process_even_with_the_pref_set_and_the_test_policy_forces_it_out() {
     let bundled = crate::plugin_source::PluginSource::clap(
@@ -419,7 +401,6 @@ fn a_bundled_plugin_stays_in_process_even_with_the_pref_set_and_the_test_policy_
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_third_party_plugin_is_sandboxed_only_when_its_pref_is_set() {
     let other = crate::plugin_source::PluginSource::clap(

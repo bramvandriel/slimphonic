@@ -14,7 +14,6 @@ use crate::plugin_gui::{NativeGui, PluginFailure};
 use crate::plugin_source::Instantiated;
 use crate::{AnyPluginInfo, SlimphonicApp};
 use eframe::egui;
-#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -486,7 +485,6 @@ fn a_crashed_slot_shows_counts_refuses_freezing_and_restarts_from_its_last_good_
 /// save waits for its state: that save still writes the bytes of the first, and removing the
 /// effect (an undo step that captures its state, the child gone) and undoing brings the
 /// plugin back with them, not with the values the controls showed.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_child_killed_in_the_middle_of_a_save_leaves_the_previous_state_in_the_project_and_undo() {
     crate::settings::with_temp_config_home(|| {
@@ -516,12 +514,11 @@ fn a_child_killed_in_the_middle_of_a_save_leaves_the_previous_state_in_the_proje
         }
         let pid = slot
             .with_native_gui_mut(|gui| gui.as_sandboxed_mut().unwrap().host().id())
-            .unwrap() as i32;
+            .unwrap();
         let stopped = super::proxy_tests::StoppedChild::stop(pid);
         let killer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
-            // SAFETY: a signal to our own child.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            crate::platform::process::kill(pid);
         });
         let started = Instant::now();
         let saved = rig.app.save_project(crate::app_state::SaveTier::Manual);

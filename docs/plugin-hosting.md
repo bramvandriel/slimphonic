@@ -908,8 +908,9 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   scale fallback are the app's, `show`, `hide`, `set_focus` and `destroy` are sent on a change
   without a reply (a `destroy` the full socket refused goes on a later frame, before any new
   `create`). The plugin's timers and fds run in the child: its loop pumps a shown window every
-  tick, the tick then `GUI_TICK` (16 ms, the timers' shortest period) instead of 20 ms, and a
-  hidden one every 250 ms, as the wrapper services an in-process one; a size the plugin asks for
+  tick, the tick then `GUI_TICK` (16 ms, the timers' shortest period) instead of 20 ms (on
+  Windows every pass, editor or not, also handles the messages for the plugin's windows, and a
+  message wakes the loop: `platform/gui_thread.rs`), and a hidden one every 250 ms, as the wrapper services an in-process one; a size the plugin asks for
   (or a fixed window's own new size) and its closing go to the app unasked (`GuiResize`,
   `GuiClosed`), which `take_pending_resize` and `was_closed` hand over once; the app's `pump` is
   a no-op, and the app's idle 100 ms service frame picks them up. Keys reach the plugin's window

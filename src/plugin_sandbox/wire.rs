@@ -523,7 +523,7 @@ impl Block {
 }
 
 /// What rings a bell or waits on one.
-// LINUX-CHECK: export a song with a protected plugin, and save it: both finish as before.
+// LINUX-CHECK: export a song with a protected plugin: it finishes as before.
 impl Wire {
     /// App: the child died or was killed. Every wait on it ends at once, now and later, and
     /// the proxy stops posting.

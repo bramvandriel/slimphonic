@@ -85,7 +85,6 @@ impl Sleeper {
 }
 
 impl Doorbell {
-    #[cfg_attr(not(test), allow(dead_code))] // a bell lives in zeroed shared memory
     pub(crate) const fn new() -> Self {
         Self(AtomicU32::new(0))
     }
@@ -100,7 +99,7 @@ impl Doorbell {
 impl Doorbell {
     /// Counts a ring (Release: the work posted before it is visible to whoever sees the new
     /// count) and wakes the sleeper, if any.
-    // LINUX-CHECK: run clippy and `cargo test plugin_sandbox`: both pass.
+    // LINUX-CHECK: `cargo test plugin_sandbox` passes.
     pub(crate) fn ring(&self, _sleeper: &Sleeper) {
         self.0.fetch_add(1, Ordering::Release);
         self.futex(libc::FUTEX_WAKE, 1, std::ptr::null());

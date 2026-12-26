@@ -325,7 +325,6 @@ fn the_proxy_allocates_nothing_with_notes_going_in_and_coming_back() {
 
 /// The transposer's note 72 held, its child then stopped: the first call that gets no frames
 /// back ends it at its first frame, and nothing else comes.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_stalled_child_ends_the_note_it_was_holding_at_the_first_frame_that_comes_back_late() {
     use super::proxy_tests::{proxy, StoppedChild};
