@@ -1,5 +1,7 @@
 //! Which instance, edge or empty lane a pointer press lands on: lane clicks, edge grabs, press classification and the box-select finish.
 
+use super::lane_gestures::LaneClips;
+use super::segment_rows::CutRow;
 use super::*;
 use crate::lane_owner::LaneOwner;
 
@@ -177,7 +179,7 @@ pub(super) fn finish_box_select(
 pub(super) struct CutOverlay<'a> {
     pub cutting: bool,
     pub lanes_area: egui::Rect,
-    pub rows: &'a [(u64, egui::Rect)],
+    pub rows: &'a [CutRow],
     pub view: TimelineView,
     pub snap: bool,
     pub grid: crate::span_edit::SnapGrid,
@@ -191,19 +193,19 @@ pub(super) struct CutOverlay<'a> {
 pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneActions) {
     let ctx = ui.ctx();
     let line = crate::ui::CutLine::new(ui.id().with("tracks_cut_line"));
-    let rows: Vec<(u64, egui::Rect)> = o
+    let rows: Vec<CutRow> = o
         .rows
         .iter()
-        .filter(|(_, r)| r.intersects(o.lanes_area))
+        .filter(|(.., r)| r.intersects(o.lanes_area))
         .copied()
         .collect();
     if !o.cutting || rows.is_empty() {
         line.cancel(ctx);
         return;
     }
-    let span = |rows: &[(u64, egui::Rect)]| {
+    let span = |rows: &[CutRow]| {
         rows.iter()
-            .fold(egui::Rect::NOTHING, |all, (_, r)| all.union(*r))
+            .fold(egui::Rect::NOTHING, |all, (.., r)| all.union(*r))
     };
     let area = egui::Rect::from_x_y_ranges(o.lanes_area.x_range(), span(&rows).y_range())
         .intersect(o.lanes_area);
@@ -218,10 +220,12 @@ pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneA
         let snap = crate::controls::current().cut_snap(o.snap, &mods);
         crate::ui::CutLine::cut_beat(o.view, lane_x, x, snap, o.grid)
     };
-    let spanned = |y0: f32, y1: f32| -> Vec<(u64, egui::Rect)> {
+    // The overlay takes a press on an unfolded track's empty lane, the line never spans it.
+    let spanned = |y0: f32, y1: f32| -> Vec<CutRow> {
         let (lo, hi) = (y0.min(y1), y0.max(y1));
         rows.iter()
-            .filter(|(_, r)| r.top() <= hi && r.bottom() >= lo)
+            .filter(|(_, lane, _)| *lane != LaneClips::Empty)
+            .filter(|(.., r)| r.top() <= hi && r.bottom() >= lo)
             .copied()
             .collect()
     };
@@ -252,10 +256,7 @@ pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneA
         );
         if let Some(end) = line.release(ctx, at) {
             actions.cut = Some(super::actions::CutAction {
-                track_ids: spanned(end.anchor.y, end.at.y)
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .collect(),
+                rows: spanned(end.anchor.y, end.at.y),
                 beat: beat_at(end.at.x),
                 drop_shorter: end.drop_shorter,
                 repeat: crate::controls::current().cut_repeats(&mods),

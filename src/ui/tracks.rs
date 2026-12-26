@@ -994,7 +994,7 @@ impl SlimphonicApp {
                                     on_screen.y_range(),
                                 )
                                 .intersect(on_screen),
-                                rows: &row_rects,
+                                rows: &drawn.cut_rows,
                                 view,
                                 snap: self.snap_enabled,
                                 grid: snap_grid,
@@ -1015,7 +1015,7 @@ impl SlimphonicApp {
                             strip_rect.y_range(),
                         )
                         .intersect(ui.clip_rect()),
-                        rows: &strip_rows.row_rects,
+                        rows: &strip_rows.cut_rows,
                         view,
                         snap: self.snap_enabled,
                         grid: snap_grid,

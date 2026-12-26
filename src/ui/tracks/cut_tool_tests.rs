@@ -303,6 +303,51 @@ fn a_collapsed_track_is_cut_by_a_line_dragged_across_it() {
 }
 
 #[test]
+fn on_an_unfolded_track_the_line_cuts_only_the_layer_rows_it_crosses() {
+    use super::central_panel_smoke_tests::layers::{on_row, unfolded};
+    // Under beat 2 a clip on row 0 (from 0.5) and one on row 1 (from 1). From and to are layer
+    // rows, `None` the lane above them; then whether row 0's and row 1's clip are cut.
+    for (folded, from, to, cut) in [
+        (false, Some(1), Some(1), [false, true]),
+        (false, Some(0), Some(1), [true, true]),
+        (false, None, None, [false, false]),
+        (false, None, Some(0), [true, false]),
+        (true, None, None, [true, true]),
+    ] {
+        let name = format!("folded {folded}, {from:?} to {to:?}");
+        let (mut app, ctx, path) = unfolded();
+        let _wav = TempFile(path);
+        if folded {
+            app.toggle_layers(app.tracks[2].id);
+        }
+        app.tracks_view.tool = EditTool::Cut;
+        layout_at(&mut app, &ctx, 1200.0);
+        let view = view_of(&app);
+        let mut at = |row: Option<usize>| match row {
+            Some(k) => on_row(&mut app, &ctx, k, 2.0, 20.0),
+            None => point(view, &ctx, 2, 2.0),
+        };
+        let line = (at(from), at(to));
+        let ids = [1, 0].map(|i| app.tracks[2].sample_instances[i].id);
+        // Whether row 0's and row 1's clip now end at the line.
+        let ends_there = |app: &SlimphonicApp| {
+            let libs = app.clip_libraries();
+            ids.map(|id| {
+                let span = libs.span(&app.tracks[2], ClipKind::Sample, id);
+                span.is_some_and(|(start, len)| (start + len - 2.0).abs() < 1e-3)
+            })
+        };
+        press_drag(&mut app, &ctx, line, LEFT, egui::Modifiers::NONE);
+        assert_eq!(ends_there(&app), cut, "{name}");
+        if cut != [false, false] {
+            app.undo();
+        }
+        assert_eq!(ends_there(&app), [false, false], "{name}: one undo step");
+        assert_eq!(app.tracks[2].sample_instances.len(), 4, "{name}");
+    }
+}
+
+#[test]
 fn right_drag_cut_drops_shorter() {
     let none = egui::Modifiers::NONE;
     let (mut app, ctx, _) = rig(&[(0, 0.0)]);

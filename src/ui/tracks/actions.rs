@@ -7,6 +7,8 @@
 use crate::lane_owner::LaneOwner;
 use eframe::egui;
 
+use super::lane_gestures::LaneClips;
+use super::segment_rows::CutRow;
 use super::{AutomationPointEdit, ColorPick, EraserHit, NewTrackDrop, PickedInstrument};
 use crate::app_clips::ClipInstanceCopy;
 use crate::audio_input::{InputChannels, InputSource};
@@ -52,8 +54,8 @@ pub(super) struct BoxSelection {
 
 /// A finished Cut-tool gesture on the lanes.
 pub(super) struct CutAction {
-    /// The tracks the line spans (a click: the one it landed on).
-    pub track_ids: Vec<u64>,
+    /// The rows the line spans (a click: the one it landed on).
+    pub rows: Vec<CutRow>,
     /// Where the cut falls, snapped when the snap rules say so.
     pub beat: f32,
     /// The right button: each cut clip loses its shorter part.
@@ -298,16 +300,27 @@ impl SlimphonicApp {
         }
     }
 
-    /// The Cut tool's line: every clip the beat is inside on the spanned tracks. Frozen tracks
-    /// are left alone, the first one named on the Status bar; `cut_clips` skips the Lanes
-    /// another installation holds. By beats, so an unfolded track's line cuts its clips on
-    /// every layer row (rule 13).
+    /// The Cut tool's line: every clip the beat is inside on the spanned rows, an unfolded
+    /// track's layer rows each their own. Frozen tracks are left alone, the first one named on
+    /// the Status bar; `cut_clips` skips the Lanes another installation holds.
     fn cut_on_lanes(&mut self, cut: CutAction) {
-        let frozen = |t: &crate::Track| t.is_frozen() && cut.track_ids.contains(&t.id);
+        let track_ids: Vec<u64> = cut.rows.iter().map(|(id, ..)| *id).collect();
+        let frozen = |t: &crate::Track| t.is_frozen() && track_ids.contains(&t.id);
         if let Some(idx) = self.tracks.iter().position(frozen) {
             self.refuse_lane_edit(idx);
         }
-        let hit = self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat);
+        let mut hit = self.clips_in_beats(&track_ids, false, cut.beat, cut.beat);
+        hit.retain(|sel| {
+            let track = self.tracks.iter().find(|t| sel.track_id() == Some(t.id));
+            track.is_some_and(|t| {
+                cut.rows.iter().any(|&(id, lane, _)| match lane {
+                    _ if id != t.id => false,
+                    LaneClips::Layer(k) => t.view.layer_rows.contains(&(sel.instance_id, k)),
+                    LaneClips::Heard => true,
+                    LaneClips::Empty => false,
+                })
+            })
+        });
         let (grid, libs) = (self.snap_grid(), self.clip_libraries());
         let targets: Vec<_> = hit
             .into_iter()

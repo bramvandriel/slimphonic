@@ -352,7 +352,7 @@ fn layer_row_rect(row: &RowCtx<'_>, lane_part: egui::Rect, k: usize, height: f32
 }
 
 /// The unfolded layer rows of a track under its lane part: `(k, rect)`, none while folded.
-fn open_layer_rows(
+pub(super) fn open_layer_rows(
     track: &Track,
     lane_part: egui::Rect,
     row: &RowCtx<'_>,

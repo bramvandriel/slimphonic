@@ -9,12 +9,18 @@ use crate::track_layout::{HeightState, Segment, TrackLayout};
 use crate::Track;
 use eframe::egui;
 
+/// A row the Cut tool sees, with its track's id: `Heard` is the whole track, silent clips too,
+/// `Layer` one layer row, `Empty` an unfolded track's lane, where there is nothing to cut.
+pub(super) type CutRow = (u64, LaneClips, egui::Rect);
+
 /// What drawing a segment leaves for the rest of the pane.
 #[derive(Default)]
 pub(super) struct SegmentRows {
     /// Every row in its drawn state, on screen or not: the drop indicator finds its slots
     /// among them and the rubber band the rows it spans.
     pub row_rects: Vec<(u64, egui::Rect)>,
+    /// What the Cut tool's line crosses, per drawn row.
+    pub cut_rows: Vec<CutRow>,
     /// Collapsed rows' click bands, `(track index, band)`, handled after every row.
     pub collapsed_bands: Vec<(usize, egui::Rect)>,
     /// `(row_rect, lane_rect)` per drawn row, for tests.
@@ -62,6 +68,19 @@ pub(super) fn draw_segment_rows(
         } else {
             LaneClips::Heard
         };
+        let mut cut_row = |lane, rect| out.cut_rows.push((track.id, lane, rect));
+        if row.lane_clips == LaneClips::Empty {
+            cut_row(LaneClips::Empty, lane_part);
+            // Within the track's row, as they are drawn while the layers' height eases.
+            for (k, layer) in row::open_layer_rows(track, lane_part, row) {
+                let layer = layer.intersect(rect);
+                if layer.is_positive() {
+                    cut_row(LaneClips::Layer(k), layer);
+                }
+            }
+        } else {
+            cut_row(row.lane_clips, rect);
+        }
         let builder = egui::UiBuilder::new()
             .id_salt(("track_row", track.id))
             .max_rect(rect);

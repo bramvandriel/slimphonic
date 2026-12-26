@@ -304,7 +304,7 @@ fn the_triangle_folds_layers_without_an_undo_step() {
 /// `layered()` with its Samples track (index 2) unfolded and a third clip at beat 6: the clips
 /// are `sample_instances[0]` (1..3, row 1), `[1]` (0.5..2.5, row 0), `[2]` (6.., row 0) and
 /// `[3]`, the silent one.
-fn unfolded() -> (SlimphonicApp, egui::Context, std::path::PathBuf) {
+pub(in crate::ui::tracks) fn unfolded() -> (SlimphonicApp, egui::Context, std::path::PathBuf) {
     let (mut app, ctx, path) = layered();
     app.create_sample_instance(2, &path, 6.0);
     app.tracks[2].sample_instances.swap(2, 3);
@@ -314,7 +314,13 @@ fn unfolded() -> (SlimphonicApp, egui::Context, std::path::PathBuf) {
 }
 
 /// A point on layer row `k` of track 2, `y` points from its top, at `beat` plus `nudge` points.
-fn on_row(app: &mut SlimphonicApp, ctx: &egui::Context, k: usize, beat: f32, y: f32) -> egui::Pos2 {
+pub(in crate::ui::tracks) fn on_row(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    k: usize,
+    beat: f32,
+    y: f32,
+) -> egui::Pos2 {
     let lane = layout_at(app, ctx, 1200.0).rows[2].1;
     let c = &app.tracks_view.track_layout_config;
     let top = lane.bottom() + c.track_spacing + k as f32 * (c.standard_height + c.track_spacing);

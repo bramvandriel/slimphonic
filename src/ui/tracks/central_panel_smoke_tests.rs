@@ -7,7 +7,7 @@ mod clip_selection_and_rename;
 mod freeze_links_and_expanded_rows;
 mod gui_frame_bench;
 mod lane_clicks_and_fades;
-mod layers;
+pub(super) mod layers;
 mod layout_drops_and_row_drag;
 mod os_file_drop;
 mod placements_and_menus;
