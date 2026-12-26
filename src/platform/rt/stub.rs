@@ -37,7 +37,7 @@ pub(crate) fn already_realtime(_tid: i32) -> Option<RtOutcome> {
     None
 }
 
-// Tests never request real time, so only the product calls these two.
+// In a test build only the plugin host child calls this one, and nothing the next.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn current_thread_is_realtime() -> bool {
     false

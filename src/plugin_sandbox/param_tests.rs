@@ -391,9 +391,8 @@ fn a_save_the_child_does_not_answer_gives_the_last_good_state_in_about_two_secon
     let fallback = gui(&mut loaded).save_state().expect("never none");
     let took = started.elapsed();
     drop(stopped);
-    // Windows ends a timed wait up to a millisecond early.
-    let least = Duration::from_millis(if cfg!(windows) { 1_990 } else { 2_000 });
-    assert!(took >= least && took < Duration::from_secs(3), "{took:?}");
+    let secs = took.as_secs_f64();
+    assert!((2.0..3.0).contains(&secs), "{took:?}");
     assert_eq!(fallback.into_clap(), good.clone().into_clap());
     // Not responding until a ping comes back; the late reply is read past meanwhile.
     let started = Instant::now();

@@ -11,7 +11,7 @@ use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::{Child, Stdio};
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_INPUT_HANDLE};
@@ -67,15 +67,21 @@ impl Transfer {
 
     /// The bytes the started call moved, or `None` when it is still pending after `timeout`.
     fn finish(&mut self, timeout: Option<Duration>) -> Result<Option<usize>> {
-        let ms = timeout.map_or(INFINITE, |t| {
-            let rounded_up = t.as_nanos().div_ceil(1_000_000);
-            rounded_up.min(INFINITE as u128 - 1) as u32
-        });
-        // SAFETY: a live event.
-        match unsafe { WaitForSingleObject(self.done.as_raw_handle(), ms) } {
-            WAIT_OBJECT_0 => {}
-            WAIT_TIMEOUT => return Ok(None),
-            _ => return Err(Error::last_os_error()),
+        let until = timeout.map(|t| Instant::now() + t);
+        loop {
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            let ms = left.map_or(INFINITE, |left| {
+                let rounded_up = left.as_nanos().div_ceil(1_000_000);
+                rounded_up.min(INFINITE as u128 - 1) as u32
+            });
+            // SAFETY: a live event.
+            match unsafe { WaitForSingleObject(self.done.as_raw_handle(), ms) } {
+                WAIT_OBJECT_0 => break,
+                // Windows may end a wait up to a timer tick early.
+                WAIT_TIMEOUT if ms > 0 => {}
+                WAIT_TIMEOUT => return Ok(None),
+                _ => return Err(Error::last_os_error()),
+            }
         }
         self.pending = false;
         let mut moved = 0;
