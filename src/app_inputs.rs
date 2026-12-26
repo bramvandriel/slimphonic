@@ -339,12 +339,14 @@ pub(crate) fn connect_error(name: &str, why: &str) -> String {
     format!("Couldn't connect {name}: {why}")
 }
 
-/// `device` gave exact zeros. It names Windows, whose privacy switch gives silence, not an error.
+/// `device` gave exact zeros, which is also what Windows' privacy switch gives.
 pub(crate) fn silence_text(device: &str) -> String {
-    format!(
-        "{device} gives only silence. If it is not muted, check Settings > Privacy & \
-         security > Microphone in Windows."
-    )
+    let check = if cfg!(windows) {
+        " If it is not muted, check Settings > Privacy & security > Microphone in Windows."
+    } else {
+        ""
+    };
+    format!("{device} gives only silence.{check}")
 }
 
 impl SlimphonicApp {
@@ -3374,10 +3376,7 @@ pub(crate) mod take_tests {
         );
         assert_eq!(
             told(ArmState::WithDaw).as_deref(),
-            Some(
-                "fake gives only silence. If it is not muted, check Settings > Privacy & \
-                 security > Microphone in Windows."
-            )
+            Some(silence_text("fake").as_str())
         );
         assert_eq!(told(ArmState::WithDaw), None, "said once");
     }

@@ -27,13 +27,27 @@ fn mic_rig() -> (SlimphonicApp, FakeDriver, Arc<FakeInputBackend>, Screen) {
     (app, driver, mic, Screen::new())
 }
 
-/// Presses the microphone's Test and captures 3 s of `level`.
-fn record(app: &mut SlimphonicApp, mic: &FakeInputBackend, screen: &Screen, level: f32) {
+/// Presses the microphone's Test and captures its first block and 3 s of `level`, the device on
+/// the output's clock (as JACK's) when `first_frame` is given.
+fn record(
+    app: &mut SlimphonicApp,
+    mic: &FakeInputBackend,
+    screen: &Screen,
+    level: f32,
+    first_frame: Option<u64>,
+) {
     let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
     screen.settle(&mut draw);
     screen.click_text(texts::text("welcome.test"), &mut draw);
-    for block in 1..=300 {
-        assert!(mic.pump("Microphone", &[level; 480], block * 10_000_000, 0));
+    for block in 0..=300 {
+        let raw = [level; 480];
+        assert!(match first_frame {
+            Some(first) => mic.pump_on_output_clock("Microphone", &raw, first + block * 480),
+            None => mic.pump("Microphone", &raw, block * 10_000_000, 0),
+        });
+        if block == 0 {
+            screen.frame(Vec::new(), &mut draw);
+        }
     }
 }
 
@@ -94,9 +108,14 @@ fn each_button_gives_its_action() {
         sound: None,
         ..no_input()
     };
-    let mut draw_silent = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &silent, &now(None)));
-    let texts = shown(&Screen::new(), &mut draw_silent);
+    let texts_of = |dialog: &WelcomeDialog| {
+        let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), dialog, &now(None)));
+        shown(&Screen::new(), &mut draw)
+    };
+    let texts = texts_of(&silent);
     assert!(!has(&texts, "welcome.test"), "nothing to test: {texts:?}");
+    assert!(has(&texts, "welcome.no_input"), "{texts:?}");
+    assert!(texts_of(&full()).contains(&"Records from Microphone".to_string()));
     let demo = full().demo.unwrap();
     for (dialog, pack, label, expected) in [
         (full(), PACK, "welcome.download", Pack),
@@ -126,41 +145,31 @@ fn each_button_gives_its_action() {
 }
 
 #[test]
-fn the_recording_row_names_the_default_input_or_says_there_is_none() {
-    for (sources, line, tests) in [
-        (&[("Microphone", 1)][..], "Records from Microphone", 2),
-        (&[], "No input device", 1),
-    ] {
-        let dialog = WelcomeDialog {
-            input: FakeInputBackend::new(sources).default_source(),
-            ..full()
-        };
-        let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now(PACK)));
-        let texts = shown(&Screen::sized(egui::vec2(1280.0, 720.0)), &mut draw);
-        assert!(texts.iter().any(|t| t == line), "{texts:?}");
-        let buttons = texts.iter().filter(|t| *t == texts::text("welcome.test"));
-        assert_eq!(buttons.count(), tests, "{line}");
-    }
-}
-
-#[test]
 fn a_recording_test_closes_the_input_and_plays_what_it_captured_once() {
     crate::settings::with_temp_config_home(|| {
-        let (mut app, driver, mic, screen) = mic_rig();
-        record(&mut app, &mic, &screen, 0.25);
-        let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
-        screen.settle(&mut draw);
-        // The output has not run since the press: nothing was heard before the input closed.
-        assert!(!mic.pump("Microphone", &[0.5; 480], 0, 0), "still open");
-        let (mut heard, mut peak) = (0, 0.0f32);
-        for _ in 0..400 {
-            driver.pump_blocks(1, 480);
-            let out = driver.output();
-            heard += out.chunks(2).filter(|f| f[0] != 0.0 && f[1] != 0.0).count();
-            peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+        for first_frame in [None, Some(480_000)] {
+            let (mut app, driver, mic, screen) = mic_rig();
+            if first_frame.is_some() {
+                mic.set_output_clock("Microphone", 0);
+            }
+            record(&mut app, &mic, &screen, 0.25, first_frame);
+            let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
+            screen.settle(&mut draw);
+            // The output has not run since the press: nothing was heard before the input closed.
+            assert!(!mic.pump("Microphone", &[0.5; 480], 0, 0), "still open");
+            let (mut heard, mut peak) = (0, 0.0f32);
+            for _ in 0..400 {
+                driver.pump_blocks(1, 480);
+                let out = driver.output();
+                heard += out.chunks(2).filter(|f| f[0] != 0.0 && f[1] != 0.0).count();
+                peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+            }
+            assert!(
+                (143_000..=144_500).contains(&heard),
+                "{first_frame:?}: {heard}"
+            );
+            assert!((0.1..=0.26).contains(&peak), "{peak}");
         }
-        assert!((143_000..=144_500).contains(&heard), "3 s once: {heard}");
-        assert!((0.1..=0.26).contains(&peak), "{peak}");
     });
 }
 
@@ -176,7 +185,7 @@ fn a_silent_or_lost_input_plays_nothing_and_says_so() {
                 app.apply_welcome(TestInput);
                 mic.kill("Microphone");
             } else {
-                record(&mut app, &mic, &screen, 0.0);
+                record(&mut app, &mic, &screen, 0.0, None);
             }
             app.draw_welcome(&screen.ctx);
             assert_eq!(app.status.text(), Some(line.as_str()));

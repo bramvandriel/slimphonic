@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -54,16 +53,15 @@ pub(crate) struct WelcomeDialog {
     pub recording: Option<InputTest>,
 }
 
-/// How long the input's Test records, and how much later a device that gives nothing is given up.
+/// How long the input's Test records.
 const TEST_SECONDS: u64 = 3;
-const TEST_GRACE: Duration = Duration::from_secs(2);
 
 /// The input's Test while it records. Dropping it closes the capture.
 pub(crate) struct InputTest {
     capture: Arc<dyn InputCapture>,
     device: String,
     channels: usize,
-    give_up: Instant,
+    begun: bool,
 }
 
 impl InputTest {
@@ -81,16 +79,25 @@ impl InputTest {
             source_channels: input.channels,
             channels,
         };
-        let capture = backend.open(&pick, rate)?;
-        let start = capture.clock().frames_captured;
-        capture.begin_take(start);
-        capture.end_take(start + TEST_SECONDS * u64::from(rate));
         Ok(Self {
-            capture,
+            capture: backend.open(&pick, rate)?,
             device: input.display_name.clone(),
             channels: usize::from(channels.count()),
-            give_up: Instant::now() + Duration::from_secs(TEST_SECONDS) + TEST_GRACE,
+            begun: false,
         })
+    }
+
+    /// Whether the whole recording is in. It begins once the device has given a block: only
+    /// then is its frame count known (JACK's first block carries the engine's running count).
+    fn poll(&mut self) -> bool {
+        let start = self.capture.clock().frames_captured;
+        if !self.begun && start > 0 {
+            let frames = TEST_SECONDS * u64::from(self.capture.sample_rate());
+            self.capture.begin_take(start);
+            self.capture.end_take(start + frames);
+            self.begun = true;
+        }
+        self.capture.take_complete()
     }
 
     /// What it recorded, in stereo. By value: the capture is closed before anything can play,
@@ -597,11 +604,11 @@ impl SlimphonicApp {
         let Some(dialog) = &mut self.dialogs.welcome else {
             return;
         };
-        let Some(test) = dialog.recording.take() else {
+        let Some(mut test) = dialog.recording.take() else {
             return;
         };
-        let complete = test.capture.take_complete();
-        if !complete && test.capture.is_alive() && Instant::now() < test.give_up {
+        let complete = test.poll();
+        if !complete && test.capture.is_alive() {
             dialog.recording = Some(test);
             keep_moving(ctx, Pace::Live);
             return;

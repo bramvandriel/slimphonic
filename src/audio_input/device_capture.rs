@@ -420,8 +420,8 @@ impl DeviceRegistry {
     /// is one at `rate` with the same channel count, else on a new one
     /// `open` starts (`max_block_frames` per read). Held under the
     /// registry's lock, so two connects to one source share a device
-    /// rather than racing to open two. Connect workers only, never the
-    /// audio or a capture thread.
+    /// rather than racing to open two. Connect workers only (and the GUI
+    /// for the welcome screen's Test), never the audio or a capture thread.
     pub(crate) fn tap(
         &self,
         pick: &InputPick,

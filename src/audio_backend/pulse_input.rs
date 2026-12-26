@@ -28,8 +28,8 @@ use crate::audio_input::{
 /// How long `list_sources` waits for the context to connect, or for the
 /// source list to finish, before giving up quietly. Short: a missing
 /// Pulse server fails the connection attempt almost immediately, and the
-/// GUI thread that calls this (via a worker, never directly -- see the
-/// module doc) shouldn't be able to hang on a very slow one either.
+/// GUI thread that calls this (via a worker, directly only for the welcome
+/// screen) shouldn't be able to hang on a very slow one either.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
 
 /// One captured block's frame count; small enough to keep the monitor
