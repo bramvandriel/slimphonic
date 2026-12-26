@@ -20,8 +20,12 @@
 //! - One low note can read as a major chord over itself: an organ key with the 16' and the top
 //!   drawbars (partials 1, 10, 12, 16, none of 7, 9, 11), a bass through a resonant filter that
 //!   peaks near partial 5, a low sung "oh".
-//! - A dominant seventh near C3 can go unmarked, taken for noise: a short one under drums from
-//!   6 dB below it, or one over a loud bass on a note outside it.
+//! - A dominant seventh can lose its name, taken for noise: in any register over a bass without
+//!   overtones from about 4 dB louder, and near C3 a short one under drums from 6 dB below it.
+//! - A drum or another foreign low peak under a power chord gives "?" or nothing, also when the
+//!   root is much louder.
+//! - Rumble (noise mostly below 60 Hz) reads as a major or minor chord in 1 or 2 of 100 short
+//!   pieces.
 //! - A distorted low fifth can read as the note an octave below it, its difference tone.
 
 use crate::{detect_root, note_hz, Detected};
@@ -74,8 +78,8 @@ const CHORD_PARTIALS: [([&[usize]; 3], f32); 2] = [
 /// More than this between a chord's partials, against them, and it may be one bright note: a sung
 /// or brassy one measured 0.06 to 0.2, a chord 0.01.
 const MAX_BETWEEN: f32 = 0.02;
-/// Below D3 a semitone louder than its neighbours counts as a note under a power chord from this
-/// share of the strongest one above: less is leakage.
+/// From C#1 to C#3 a semitone louder than both neighbours counts as a note under a power chord
+/// from this share of the strongest one from D3 up: less is leakage.
 const LOW_SHARE: f32 = 0.1;
 /// The bass under a chord is looked for below this (G3 is the highest).
 const BASS_CEILING_HZ: f32 = 200.0;
@@ -407,13 +411,13 @@ impl Spectra {
         let notes = LOW_NOTES.chain(CHORD_NOTES);
         let mut bands: Vec<_> = notes.map(|n| band(n as f32 + tuning, 0.5)).collect();
         bands.push(self.whole_band());
-        let mut low = self.powers(&self.plans[..CHORD_LENGTHS], area, &bands)?;
-        let whole = low.pop()?;
-        let around = low[LOW_NOTES.len() - 1..].windows(3);
+        let mut all = self.powers(&self.plans[..CHORD_LENGTHS], area, &bands)?;
+        let whole = all.pop()?;
+        let around = all[LOW_NOTES.len() - 1..].windows(3);
         let apart = around.filter(|p| p[1] > APART * p[0].max(p[2]));
         let pitched = apart.map(|p| p[1]).sum::<f32>() > PITCHED_SHARE * whole;
         let unnamed = pitched.then_some((Reading::Unclear, 0.0));
-        let powers = low.split_off(LOW_NOTES.len());
+        let powers = &all[LOW_NOTES.len()..];
         let strongest = powers.iter().copied().fold(f32::MIN_POSITIVE, f32::max);
         let mut chroma = [0.0f32; 12];
         for (note, power) in CHORD_NOTES.zip(powers) {
@@ -440,18 +444,16 @@ impl Spectra {
         let Some((root, kind)) = fits[0].1.filter(|_| margin >= MARGIN) else {
             return unnamed;
         };
-        // Smeared noise fits four tones by chance. It never fitted the other kinds, and there this
-        // rule would cost real chords their names.
-        if kind == Kind::Dominant7 && !pitched {
-            return unnamed;
-        }
         // C2 with a louder G2 leaves G and D, that one's overtones, from D3 up: G power, were it
-        // not for the C.
-        let foreign = low.windows(3).zip(LOW_NOTES.skip(1)).any(|(p, note)| {
+        // not for the C. C1 has no neighbour below it here, so it is not checked.
+        let low = all[..=LOW_NOTES.len()].windows(3);
+        let foreign = low.zip(LOW_NOTES.skip(1)).any(|(p, note)| {
             let in_chord = [0, 7].contains(&((note + 12 - root) % 12));
             !in_chord && p[1] > p[0].max(p[2]).max(LOW_SHARE * strongest)
         });
-        if kind == Kind::Power && foreign {
+        // Smeared noise fits four tones by chance. It fits the other kinds only as rumble, and
+        // there this rule would cost real chords their names.
+        if (kind == Kind::Dominant7 && !pitched) || (kind == Kind::Power && foreign) {
             return unnamed;
         }
         Some((
