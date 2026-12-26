@@ -846,7 +846,7 @@ pub(crate) fn grid_snap_controls(
         "piano_roll.snap",
         &[
             ("shortcut", &snap_shortcut_label()),
-            ("key", &crate::controls::current().precision().label()),
+            ("key", &crate::controls::current().grid().label()),
         ],
     ));
 }

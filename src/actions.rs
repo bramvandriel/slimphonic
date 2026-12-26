@@ -280,7 +280,7 @@ pub(crate) fn pressed(ctx: &egui::Context, action: Action) -> bool {
 }
 
 /// What the start-position keys ask this frame, in beats (negative: left): one bar, or one grid
-/// step (`1 / grid_division` beat) when they arrive with the scheme's precision modifier too. A
+/// step (`1 / grid_division` beat) when they arrive with a key that ignores the grid too. A
 /// chord matches on the physical key, so Shift works on every layout (Shift+Comma is `<` on a US
 /// one) and a note key that types a comma (AZERTY's M) does not. A held key repeats only while
 /// `repeats`.
@@ -291,7 +291,7 @@ pub(crate) fn start_step(
     grid_division: u32,
 ) -> Option<f32> {
     let keymap = keymap(ctx);
-    let precision = crate::controls::current().precision();
+    let scheme = crate::controls::current();
     ctx.input(|i| {
         i.events.iter().find_map(|event| {
             let egui::Event::Key {
@@ -311,14 +311,18 @@ pub(crate) fn start_step(
             let held = |m: &egui::Modifiers, c: &Chord| {
                 c.key == key && (m.command, m.shift, m.alt) == (c.command, c.shift, c.alt)
             };
-            let plain = precision.without(modifiers);
+            let grid_step = |c: &Chord| {
+                scheme
+                    .grid_keys()
+                    .any(|k| k.held(modifiers) && held(&k.without(modifiers), c))
+            };
             [(Action::StartLeft, -1.0), (Action::StartRight, 1.0)]
                 .into_iter()
                 .find_map(|(action, sign)| {
                     let chords = keymap.chords(action);
                     let step = if chords.iter().any(|c| held(modifiers, c)) {
                         bar_beats
-                    } else if precision.held(modifiers) && chords.iter().any(|c| held(&plain, c)) {
+                    } else if chords.iter().any(grid_step) {
                         1.0 / grid_division as f32
                     } else {
                         return None;
@@ -369,11 +373,11 @@ pub(crate) fn help_groups(
             .and_then(|id| ROWS.iter().find(|r| r.id == id))
             .map_or(k.to_owned(), |r| shown(r.action))
     };
-    let precision = crate::controls::current().precision().label();
+    let grid = crate::controls::current().grid().label();
     let rows_of = |group: S| {
         let mut rows: Vec<(String, String)> = Vec::new();
         for &(_, action, text) in table.iter().filter(|r| r.0 == group) {
-            let name = crate::texts::fill(text, &[("precision", &precision)]);
+            let name = crate::texts::fill(text, &[("grid", &grid)]);
             match rows.last_mut() {
                 Some((keys, last)) if *last == name => {
                     keys.push_str(&format!(" / {}", shown(action)))

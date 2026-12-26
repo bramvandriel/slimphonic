@@ -1,16 +1,16 @@
 //! The control scheme (`plans/20261019.ControlSchemes.md`): which modifier
-//! bypasses snap, which one copies on a drag, which one adds to the
-//! selection, what a right-click on a placed item does, and how a name is
-//! renamed with the mouse and whether a double-click deletes a note. Six choices; everything
+//! ignores the grid, which one gives fine steps, which one copies on a drag, which one adds to
+//! the selection, what a right-click on a placed item does, and how a name is
+//! renamed with the mouse and whether a double-click deletes a note. Seven choices; everything
 //! else a pane needs is a query on them (`snap`, `copy_drag`, `click_mods`, `rmb_on_item`, ...), so
 //! no call site reads `modifiers.alt` itself and a preset changes every
 //! gesture at once. Read everywhere through [`current`], the way the theme's
 //! palette is, so widgets without app access follow the scheme too.
 //!
-//! The model keeps itself valid: the precision and copy modifiers both act
+//! The model keeps itself valid: the grid and copy modifiers both act
 //! during a drag, so they differ; Shift+click can rename or toggle a
 //! selection, never both; on Linux the desktop reserves Alt with the mouse,
-//! so Alt is not offered for any role (precision, copy, select) until the
+//! so Alt is not offered for any role (grid, fine, copy, select) until the
 //! user says it works here. A setter that would break a rule repairs the
 //! other side instead of refusing, so a dialog never shows an invalid state.
 
@@ -212,11 +212,14 @@ pub(crate) enum Intention {
     CutRepeat,
 }
 
-/// The six choices. Always valid: see the module doc for the rules the
+/// The seven choices. Always valid: see the module doc for the rules the
 /// setters keep.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Controls {
-    precision: Modifier,
+    /// Ignores the grid.
+    grid: Modifier,
+    /// Fine steps. It may equal any other row's key: it is read where none of them applies.
+    fine: Modifier,
     copy: Modifier,
     select: Modifier,
     rmb: RmbAction,
@@ -255,10 +258,13 @@ impl Controls {
         c
     }
 
-    /// The column as the table spells it, Alt where the product uses it.
+    /// The column as the table spells it, Alt where the product uses it. The fine key of
+    /// Ableton, FL Studio and Cubase is not the product's own (Shift, Ctrl, Shift): that is the
+    /// key that starts the value drag there, so every such drag would run in fine steps.
     fn preset_unrepaired(preset: Preset) -> Controls {
-        let (precision, copy, select, rmb, rename, note_double_click) = match preset {
+        let (grid, fine, copy, select, rmb, rename, note_double_click) = match preset {
             Preset::Slimphonic | Preset::Custom => (
+                Modifier::Shift,
                 Modifier::Shift,
                 Modifier::Ctrl,
                 Modifier::Ctrl,
@@ -271,6 +277,7 @@ impl Controls {
             // deletes a note.
             Preset::Ableton => (
                 Modifier::Alt,
+                Modifier::Alt,
                 Modifier::Ctrl,
                 Modifier::Ctrl,
                 RmbAction::Menu,
@@ -280,6 +287,7 @@ impl Controls {
             // FL: Alt = snap off, Shift+drag clones, Ctrl+click selects,
             // right-click deletes.
             Preset::FlStudio => (
+                Modifier::Alt,
                 Modifier::Alt,
                 Modifier::Shift,
                 Modifier::Ctrl,
@@ -291,6 +299,7 @@ impl Controls {
             // Ctrl+click toggles, right-click is the menu.
             Preset::Bitwig => (
                 Modifier::Shift,
+                Modifier::Shift,
                 Modifier::Ctrl,
                 Modifier::Ctrl,
                 RmbAction::Menu,
@@ -300,6 +309,7 @@ impl Controls {
             // Cubase: Ctrl disables snap, Alt+drag copies, Shift+click adds.
             Preset::Cubase => (
                 Modifier::Ctrl,
+                Modifier::Ctrl,
                 Modifier::Alt,
                 Modifier::Shift,
                 RmbAction::Menu,
@@ -308,7 +318,8 @@ impl Controls {
             ),
         };
         Controls {
-            precision,
+            grid,
+            fine,
             copy,
             select,
             rmb,
@@ -348,7 +359,7 @@ impl Controls {
         let raw = Controls::preset_unrepaired(preset);
         let built = Controls::preset(preset);
         [
-            (raw.precision, built.precision),
+            (raw.grid, built.grid),
             (raw.copy, built.copy),
             (raw.select, built.select),
         ]
@@ -356,8 +367,16 @@ impl Controls {
         .find_map(|(asked, got)| (asked == Modifier::Alt).then_some(got))
     }
 
-    pub(crate) fn precision(&self) -> Modifier {
-        self.precision
+    pub(crate) fn grid(&self) -> Modifier {
+        self.grid
+    }
+    pub(crate) fn fine_key(&self) -> Modifier {
+        self.fine
+    }
+    /// The second key for ignoring the grid and for fine steps: Alt in the Slimphonic scheme,
+    /// where Alt reaches the app. Not a row: another scheme or an edited one has none.
+    pub(crate) fn also(&self) -> Option<Modifier> {
+        (self.alt_press_usable() && self.preset_of() == Preset::Slimphonic).then_some(Modifier::Alt)
     }
     pub(crate) fn copy(&self) -> Modifier {
         self.copy
@@ -378,15 +397,15 @@ impl Controls {
         self.alt_mouse_ok
     }
 
-    /// Whether Alt may be chosen for a modifier role (precision, copy,
-    /// select): not on a reserving desktop without the user's say. Precision
+    /// Whether Alt may be chosen for a modifier role (grid, fine, copy,
+    /// select): not on a reserving desktop without the user's say. Grid and fine
     /// would technically work, being read mid-drag, but the dialog treats
-    /// the three rows alike (Bram, 2026-10-24).
+    /// the four rows alike (Bram, 2026-10-24).
     pub(crate) fn alt_press_usable(&self) -> bool {
         !ALT_MOUSE_RESERVED_HERE || self.alt_mouse_ok
     }
 
-    /// Whether `m` is offered for the precision, copy and select rows.
+    /// Whether `m` is offered for the four modifier rows.
     pub(crate) fn press_modifier_available(&self, m: Modifier) -> bool {
         m != Modifier::Alt || self.alt_press_usable()
     }
@@ -396,19 +415,25 @@ impl Controls {
         self.select != Modifier::Shift
     }
 
-    /// The precision modifier. It must differ from the copy modifier, which
+    /// The modifier that ignores the grid. It must differ from the copy modifier, which
     /// the copy row then gives up.
-    pub(crate) fn set_precision(&mut self, m: Modifier) {
+    pub(crate) fn set_grid(&mut self, m: Modifier) {
         if !self.press_modifier_available(m) {
             return;
         }
         self.edited(|c| {
             if c.copy == m {
-                c.copy = c.precision;
+                c.copy = c.grid;
             }
-            c.precision = m;
+            c.grid = m;
             c.repair();
         });
+    }
+
+    pub(crate) fn set_fine(&mut self, m: Modifier) {
+        if self.press_modifier_available(m) {
+            self.edited(|c| c.fine = m);
+        }
     }
 
     pub(crate) fn set_copy(&mut self, m: Modifier) {
@@ -416,8 +441,8 @@ impl Controls {
             return;
         }
         self.edited(|c| {
-            if c.precision == m {
-                c.precision = c.copy;
+            if c.grid == m {
+                c.grid = c.copy;
             }
             c.copy = m;
             c.repair();
@@ -481,12 +506,14 @@ impl Controls {
         Modifier,
         Modifier,
         Modifier,
+        Modifier,
         RmbAction,
         RenameGesture,
         NoteDoubleClick,
     ) {
         (
-            self.precision,
+            self.grid,
+            self.fine,
             self.copy,
             self.select,
             self.rmb,
@@ -495,32 +522,35 @@ impl Controls {
         )
     }
 
-    /// Re-establishes every rule after a change: precision and copy differ;
+    /// Re-establishes every rule after a change: grid and copy differ;
     /// Alt leaves every role on a reserving desktop; Shift+click
     /// cannot both rename and toggle.
     fn repair(&mut self) {
         if !self.alt_press_usable() {
-            if self.precision == Modifier::Alt {
-                self.precision = [Modifier::Shift, Modifier::Ctrl]
+            if self.grid == Modifier::Alt {
+                self.grid = [Modifier::Shift, Modifier::Ctrl]
                     .into_iter()
                     .find(|m| *m != self.copy)
                     .unwrap_or(Modifier::Shift);
             }
+            if self.fine == Modifier::Alt {
+                self.fine = self.grid;
+            }
             if self.copy == Modifier::Alt {
                 self.copy = [Modifier::Ctrl, Modifier::Shift]
                     .into_iter()
-                    .find(|m| *m != self.precision)
+                    .find(|m| *m != self.grid)
                     .unwrap_or(Modifier::Ctrl);
             }
             if self.select == Modifier::Alt {
                 self.select = Modifier::Ctrl;
             }
         }
-        if self.copy == self.precision {
+        if self.copy == self.grid {
             self.copy = Modifier::ALL
                 .iter()
                 .copied()
-                .filter(|m| *m != self.precision)
+                .filter(|m| *m != self.grid)
                 .find(|m| self.press_modifier_available(*m))
                 .unwrap_or(Modifier::Ctrl);
         }
@@ -531,11 +561,30 @@ impl Controls {
 
     // ---- queries: the only thing a pane or widget asks ----
 
-    /// Whether a drag snaps: the setting, unless the precision modifier is
+    /// The keys that work for a row: its own and the second one.
+    fn keys_for(&self, row: Modifier) -> impl Iterator<Item = Modifier> {
+        [Some(row), self.also()].into_iter().flatten()
+    }
+
+    fn held_for(&self, row: Modifier, mods: &egui::Modifiers) -> bool {
+        self.keys_for(row).any(|m| m.held(mods))
+    }
+
+    /// The keys that ignore the grid, for a shortcut that adds one of them to its chord.
+    pub(crate) fn grid_keys(&self) -> impl Iterator<Item = Modifier> {
+        self.keys_for(self.grid)
+    }
+
+    /// Whether a key that ignores the grid is held.
+    pub(crate) fn grid_held(&self, mods: &egui::Modifiers) -> bool {
+        self.held_for(self.grid, mods)
+    }
+
+    /// Whether a drag snaps: the setting, unless a key that ignores the grid is
     /// held. Alt also bypasses on a reserving desktop (pressed mid-drag it
     /// reaches the app), so a user who kept the old habit is not surprised.
     pub(crate) fn snap(&self, snap_on: bool, mods: &egui::Modifiers) -> bool {
-        snap_on && !self.precision.held(mods) && !(ALT_MOUSE_RESERVED_HERE && mods.alt)
+        snap_on && !self.grid_held(mods) && !(ALT_MOUSE_RESERVED_HERE && mods.alt)
     }
 
     /// Whether a cut (piano roll or Tracks) snaps: as `snap`, with the copy modifier (which repeats a cut) left
@@ -546,7 +595,7 @@ impl Controls {
 
     /// A knob or slider in fine steps.
     pub(crate) fn fine(&self, mods: &egui::Modifiers) -> bool {
-        self.precision.held(mods)
+        self.held_for(self.fine, mods)
     }
 
     /// A drag that starts on an item leaves the original and moves a copy.
@@ -555,13 +604,13 @@ impl Controls {
     }
 
     /// The single modifier of the velocity / pan drag on a note: the one that is neither
-    /// precision nor copy. `None` is the Ctrl+Shift chord, which stands in for Alt where Alt
+    /// grid nor copy. `None` is the Ctrl+Shift chord, which stands in for Alt where Alt
     /// with the mouse is reserved (Ctrl+Shift is Cubase's own velocity-drag key).
     fn value_modifier(&self) -> Option<Modifier> {
         let spare = Modifier::ALL
             .iter()
             .copied()
-            .find(|m| *m != self.precision && *m != self.copy)?;
+            .find(|m| *m != self.grid && *m != self.copy)?;
         (spare != Modifier::Alt || self.alt_press_usable()).then_some(spare)
     }
 
@@ -598,18 +647,19 @@ impl Controls {
         }
     }
 
-    /// Whether a velocity-wheel notch is one unit: the precision modifier, unless Shift is the
-    /// wheel's own key.
+    /// Whether a velocity-wheel notch is one unit: the fine key, unless Shift is the
+    /// wheel's own key. The second key does not count: Alt is the wheel's own.
     pub(crate) fn velocity_wheel_fine(&self, mods: &egui::Modifiers) -> bool {
-        self.alt_press_usable() && self.precision.held(mods)
+        self.alt_press_usable() && self.fine.held(mods)
     }
 
-    /// Whether a value drag runs in fine steps: the precision modifier, which the Ctrl+Shift
-    /// chord already holds, so there only Alt pressed mid-drag counts (as `snap` allows it).
+    /// Whether a value drag runs in fine steps: the fine key, which the Ctrl+Shift
+    /// chord may already hold, so there only Alt pressed mid-drag counts (as `snap` allows it).
+    /// The second key does not count: Alt is the drag's own.
     pub(crate) fn value_drag_fine(&self, mods: &egui::Modifiers) -> bool {
         let value = self.value_modifier();
         let alt_mid_drag = ALT_MOUSE_RESERVED_HERE && mods.alt && value != Some(Modifier::Alt);
-        alt_mid_drag || (value.is_some() && self.precision.held(mods))
+        alt_mid_drag || (value.is_some() && self.fine.held(mods))
     }
 
     /// How a click modifies the selection. Shift alone ranges unless Shift
@@ -699,7 +749,7 @@ impl Controls {
             RmbAction::Menu => ("Shift+right-click", "right-click"),
         };
         let phrase = match intention {
-            Intention::SnapBypass => format!("hold {} while dragging", self.precision.label()),
+            Intention::SnapBypass => format!("hold {} while dragging", self.grid.label()),
             Intention::CopyDrag => format!("{}-drag", self.copy.label()),
             Intention::ValueDrag => format!("{}-drag", self.value_keys()),
             Intention::ToggleSelect => format!("{}+click", self.select.label()),
@@ -752,8 +802,8 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
         "{menu}" => capitalized(&scheme.describe(Intention::ItemMenu)),
         "{paint_long}" => capitalized(&scheme.describe(Intention::PaintLong)),
         "{cut_repeat}" => capitalized(&scheme.describe(Intention::CutRepeat)),
-        "{precision}" => scheme.precision().label().to_string(),
-        "{fine_nudge}" => format!("{} + Left / Right", scheme.precision().label()),
+        "{grid}" => scheme.grid().label().to_string(),
+        "{fine_nudge}" => format!("{} + Left / Right", scheme.grid().label()),
         other => Os::CURRENT.key_names(other),
     }
 }
@@ -769,7 +819,8 @@ pub(crate) fn capitalized(text: &str) -> String {
 }
 
 static CURRENT: RwLock<Controls> = RwLock::new(Controls {
-    precision: Modifier::Shift,
+    grid: Modifier::Shift,
+    fine: Modifier::Shift,
     copy: Modifier::Ctrl,
     select: Modifier::Ctrl,
     rmb: RmbAction::Delete,
@@ -795,7 +846,8 @@ pub(crate) fn with_scheme<R>(scheme: Controls, f: impl FnOnce() -> R) -> R {
 }
 
 /// Every preset's scheme with each modifier held alone, and whether that key frees a drag from
-/// the snap: the scheme's precision key, and Alt where the desktop may reserve Alt-drag.
+/// the snap: the scheme's grid key and its second key, and Alt where the desktop may reserve
+/// Alt-drag.
 #[cfg(test)]
 pub(crate) fn snap_bypass_cases() -> Vec<(Preset, Controls, Modifier, egui::Modifiers, bool)> {
     let presets = [
@@ -815,8 +867,9 @@ pub(crate) fn snap_bypass_cases() -> Vec<(Preset, Controls, Modifier, egui::Modi
         .flat_map(|preset| {
             let scheme = Controls::preset(preset);
             [Modifier::Shift, Modifier::Ctrl, Modifier::Alt].map(|m| {
-                let frees =
-                    m == scheme.precision() || (ALT_MOUSE_RESERVED_HERE && m == Modifier::Alt);
+                let frees = m == scheme.grid()
+                    || (m == Modifier::Alt
+                        && (ALT_MOUSE_RESERVED_HERE || preset == Preset::Slimphonic));
                 (preset, scheme, m, held(m), frees)
             })
         })
@@ -843,7 +896,11 @@ pub(crate) fn set_current(controls: Controls) {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ControlsSetting {
     pub preset: String,
-    pub precision: String,
+    /// Empty when absent, so the row is reported and takes the saved preset's own value.
+    #[serde(default)]
+    pub grid: String,
+    #[serde(default)]
+    pub fine: String,
     pub copy: String,
     pub select: String,
     pub rmb: String,
@@ -859,7 +916,8 @@ impl Controls {
     pub(crate) fn to_setting(self) -> ControlsSetting {
         ControlsSetting {
             preset: self.preset_of().id().to_string(),
-            precision: self.precision.id().to_string(),
+            grid: self.grid.id().to_string(),
+            fine: self.fine.id().to_string(),
             copy: self.copy.id().to_string(),
             select: self.select.id().to_string(),
             rmb: self.rmb.id().to_string(),
@@ -875,8 +933,10 @@ impl Controls {
     pub(crate) fn from_setting(s: &ControlsSetting) -> Controls {
         let base = Controls::default();
         let picked = stored_choice("controls.preset", Some(&s.preset), Preset::Custom);
+        let column = Controls::preset_unrepaired(picked);
         let mut c = Controls {
-            precision: stored_choice("controls.precision", Some(&s.precision), base.precision),
+            grid: stored_choice("controls.grid", Some(&s.grid), column.grid),
+            fine: stored_choice("controls.fine", Some(&s.fine), column.fine),
             copy: stored_choice("controls.copy", Some(&s.copy), base.copy),
             select: stored_choice("controls.select", Some(&s.select), base.select),
             rmb: stored_choice("controls.rmb", Some(&s.rmb), base.rmb),
@@ -884,7 +944,7 @@ impl Controls {
             note_double_click: stored_choice(
                 "controls.note_double_click",
                 s.note_double_click.as_deref(),
-                Controls::preset_unrepaired(picked).note_double_click,
+                column.note_double_click,
             ),
             alt_mouse_ok: s.alt_mouse_ok,
             picked,
@@ -917,17 +977,13 @@ mod tests {
     }
 
     fn valid(c: &Controls) -> Result<(), String> {
-        if c.precision == c.copy {
-            return Err(format!("precision and copy share {:?}", c.copy));
+        if c.grid == c.copy {
+            return Err(format!("grid and copy share {:?}", c.copy));
         }
         if c.rename == RenameGesture::ShiftClick && c.select == Modifier::Shift {
             return Err("Shift+click both renames and toggles".to_string());
         }
-        if !c.alt_press_usable()
-            && (c.precision == Modifier::Alt
-                || c.copy == Modifier::Alt
-                || c.select == Modifier::Alt)
-        {
+        if !c.alt_press_usable() && [c.grid, c.fine, c.copy, c.select].contains(&Modifier::Alt) {
             return Err("Alt offered for a role on a reserving desktop".to_string());
         }
         Ok(())
@@ -949,7 +1005,8 @@ mod tests {
                                 {
                                     let mut c = start;
                                     c.set_alt_mouse_ok(alt_ok);
-                                    c.set_precision(a);
+                                    c.set_grid(a);
+                                    c.set_fine(b);
                                     valid(&c).unwrap();
                                     c.set_copy(b);
                                     valid(&c).unwrap();
@@ -963,7 +1020,8 @@ mod tests {
                                     c.set_rename(rename);
                                     c.set_select(d);
                                     c.set_copy(b);
-                                    c.set_precision(a);
+                                    c.set_grid(a);
+                                    c.set_fine(b);
                                     c.set_alt_mouse_ok(alt_ok);
                                     valid(&c).unwrap();
                                 }
@@ -1012,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_file_without_the_row_keeps_the_scheme() {
+    fn a_settings_file_without_the_newer_rows_keeps_the_scheme() {
         let json = r#"{"preset":"ableton","precision":"alt","copy":"ctrl","select":"ctrl",
             "rmb":"menu","rename":"double-click","alt_mouse_ok":true}"#;
         let parsed: ControlsSetting = serde_json::from_str(json).unwrap();
@@ -1050,14 +1108,53 @@ mod tests {
     }
 
     #[test]
-    fn precision_and_copy_swap_rather_than_clash() {
-        let mut c = Controls::default(); // precision Shift, copy Ctrl
-        c.set_precision(Modifier::Ctrl);
-        assert_eq!(c.precision(), Modifier::Ctrl);
+    fn grid_and_copy_swap_rather_than_clash_and_fine_may_share_the_copy_key() {
+        let mut c = Controls::default(); // grid Shift, copy Ctrl
+        c.set_grid(Modifier::Ctrl);
+        assert_eq!(c.grid(), Modifier::Ctrl);
         assert_eq!(c.copy(), Modifier::Shift, "the copy row took the freed key");
         c.set_copy(Modifier::Ctrl);
         assert_eq!(c.copy(), Modifier::Ctrl);
-        assert_eq!(c.precision(), Modifier::Shift);
+        assert_eq!(c.grid(), Modifier::Shift);
+        c.set_fine(Modifier::Ctrl);
+        assert_eq!((c.fine_key(), c.copy()), (Modifier::Ctrl, Modifier::Ctrl));
+        let ctrl = holding(Modifier::Ctrl);
+        assert!(c.fine(&ctrl) && c.snap(true, &ctrl), "each row its own key");
+    }
+
+    /// The scheme table's grid and fine keys, and the second key: Alt, in the Slimphonic scheme
+    /// alone and only where it reaches the app.
+    #[test]
+    fn each_presets_grid_and_fine_keys_and_the_second_key_of_the_default() {
+        use Modifier::{Alt, Ctrl, Shift};
+        for (preset, grid, fine, also) in [
+            (Preset::Slimphonic, Shift, Shift, Some(Alt)),
+            (Preset::Ableton, Alt, Alt, None),
+            (Preset::FlStudio, Alt, Alt, None),
+            (Preset::Bitwig, Shift, Shift, None),
+            (Preset::Cubase, Ctrl, Ctrl, None),
+        ] {
+            let c = Controls::preset_with(preset, true);
+            assert_eq!(c.also(), also, "{preset:?}");
+            for &m in Modifier::ALL {
+                let (mods, second) = (holding(m), also == Some(m));
+                let unsnaps = m == grid || second || (ALT_MOUSE_RESERVED_HERE && m == Alt);
+                assert_eq!(!c.snap(true, &mods), unsnaps, "{preset:?} {m:?}");
+                assert_eq!(c.grid_held(&mods), m == grid || second, "{preset:?} {m:?}");
+                assert_eq!(c.fine(&mods), m == fine || second, "{preset:?} {m:?}");
+            }
+        }
+        // Alt keeps its own jobs on a note: the value drag and the wheel, neither of them fine.
+        let mut c = Controls::preset_with(Preset::Slimphonic, true);
+        let alt = holding(Alt);
+        assert!(c.value_drag(&alt) && !c.value_drag_fine(&alt));
+        assert!(c.velocity_wheel(&alt) && !c.velocity_wheel_fine(&alt));
+        c.set_rmb(RmbAction::Menu);
+        assert_eq!(c.also(), None, "an edited scheme has no second key");
+        assert_eq!(
+            Controls::default().also().is_some(),
+            !ALT_MOUSE_RESERVED_HERE
+        );
     }
 
     #[test]
@@ -1084,17 +1181,14 @@ mod tests {
         c.set_select(Modifier::Alt);
         if ALT_MOUSE_RESERVED_HERE {
             assert_eq!(c, before, "ignored without the user's say");
-            c.set_precision(Modifier::Alt);
-            assert_eq!(c, before, "precision is held to the same rule");
+            c.set_grid(Modifier::Alt);
+            c.set_fine(Modifier::Alt);
+            assert_eq!(c, before, "grid and fine are held to the same rule");
             c.set_alt_mouse_ok(true);
-            c.set_precision(Modifier::Alt);
+            c.set_grid(Modifier::Alt);
             c.set_copy(Modifier::Alt);
             assert_eq!(c.copy(), Modifier::Alt);
-            assert_eq!(
-                c.precision(),
-                Modifier::Ctrl,
-                "precision took the key copy gave up"
-            );
+            assert_eq!(c.grid(), Modifier::Ctrl, "grid took the key copy gave up");
             c.set_alt_mouse_ok(false);
             assert_ne!(
                 c.copy(),
@@ -1109,21 +1203,21 @@ mod tests {
     }
 
     #[test]
-    fn presets_holding_alt_precision_get_a_substitute_on_a_reserving_desktop() {
+    fn presets_holding_alt_for_the_grid_get_a_substitute_on_a_reserving_desktop() {
         if !ALT_MOUSE_RESERVED_HERE {
             return;
         }
         let ableton = Controls::preset(Preset::Ableton);
-        assert_eq!(ableton.precision(), Modifier::Shift, "copy holds Ctrl");
+        assert_eq!(ableton.grid(), Modifier::Shift, "copy holds Ctrl");
         valid(&ableton).unwrap();
         let fl = Controls::preset(Preset::FlStudio);
-        assert_eq!(fl.precision(), Modifier::Ctrl, "copy holds Shift");
+        assert_eq!(fl.grid(), Modifier::Ctrl, "copy holds Shift");
         valid(&fl).unwrap();
         let mut ok = Controls::preset(Preset::Ableton);
         ok.set_alt_mouse_ok(true);
-        ok.set_precision(Modifier::Alt);
+        ok.set_grid(Modifier::Alt);
         ok.set_alt_mouse_ok(false);
-        assert_ne!(ok.precision(), Modifier::Alt, "withdrawn say repairs it");
+        assert_ne!(ok.grid(), Modifier::Alt, "withdrawn say repairs it");
         valid(&ok).unwrap();
     }
 
@@ -1154,7 +1248,7 @@ mod tests {
     }
 
     #[test]
-    fn snap_bypass_follows_the_precision_modifier() {
+    fn snap_bypass_follows_the_grid_modifier() {
         let c = Controls::default(); // Shift
         assert!(c.snap(true, &mods(false, false, false)));
         assert!(!c.snap(true, &mods(true, false, false)));
@@ -1229,7 +1323,7 @@ mod tests {
 
     #[test]
     fn value_drag_per_preset_and_alt_state() {
-        // Plan section 3: the one modifier that is neither precision nor copy; Ctrl+Shift where
+        // Plan section 3: the one modifier that is neither grid nor copy; Ctrl+Shift where
         // that is Alt and Alt with the mouse is reserved.
         let cells = [
             (Preset::Slimphonic, "Alt"),
@@ -1255,10 +1349,7 @@ mod tests {
                 assert!(!c.value_drag(&egui::Modifiers::NONE));
                 if reserved {
                     let chord = held("Ctrl+Shift");
-                    assert!(
-                        !c.value_drag_fine(&chord),
-                        "the chord holds precision already"
-                    );
+                    assert!(!c.value_drag_fine(&chord), "the chord holds fine already");
                     assert!(c.value_drag_fine(&egui::Modifiers { alt: true, ..chord }));
                 }
             }
@@ -1315,7 +1406,8 @@ mod tests {
         }
         let bad = ControlsSetting {
             preset: "nope".into(),
-            precision: "ctrl".into(),
+            grid: "ctrl".into(),
+            fine: "nope".into(),
             copy: "ctrl".into(),
             select: "shift".into(),
             rmb: "delete".into(),
@@ -1325,7 +1417,7 @@ mod tests {
         };
         let c = Controls::from_setting(&bad);
         valid(&c).unwrap();
-        assert_eq!(c.precision(), Modifier::Ctrl);
+        assert_eq!((c.grid(), c.fine_key()), (Modifier::Ctrl, Modifier::Shift));
         assert_ne!(c.copy(), Modifier::Ctrl);
         assert_eq!(c.rename(), RenameGesture::DoubleClick);
         let json = serde_json::to_string(&Controls::default().to_setting()).unwrap();
@@ -1345,7 +1437,7 @@ mod tests {
                 c.cut_snap(true, &holding(c.copy())),
                 "{p:?} alt_ok {alt_ok}"
             );
-            assert!(!c.cut_snap(true, &holding(c.precision())), "{p:?}");
+            assert!(!c.cut_snap(true, &holding(c.grid())), "{p:?}");
             assert!(!c.cut_snap(false, &egui::Modifiers::NONE));
         }
     }

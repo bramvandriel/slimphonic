@@ -1,5 +1,5 @@
-//! The shared numeric field under every control scheme: the precision key slows the drag, Shift
-//! alone does not unless it is the precision key, and a double-click resets.
+//! The shared numeric field under every control scheme: the fine key slows the drag, Shift
+//! alone does not unless it is the fine key, and a double-click resets.
 
 use eframe::egui;
 
@@ -76,9 +76,9 @@ fn a_drag_moves_the_value_by_the_travel_times_the_speed_in_every_scheme() {
 }
 
 #[test]
-fn the_schemes_precision_key_slows_the_drag_by_the_fine_factor() {
+fn the_schemes_fine_key_slows_the_drag_by_the_fine_factor() {
     for (preset, scheme, key, held, _) in controls::snap_bypass_cases() {
-        if key != scheme.precision() {
+        if key != scheme.fine_key() && Some(key) != scheme.also() {
             continue;
         }
         let (plain, fine) = controls::with_scheme(scheme, || {
@@ -93,7 +93,7 @@ fn the_schemes_precision_key_slows_the_drag_by_the_fine_factor() {
 }
 
 #[test]
-fn shift_alone_does_not_slow_the_drag_unless_it_is_the_precision_key() {
+fn shift_alone_does_not_slow_the_drag_unless_it_is_the_fine_key() {
     for (preset, scheme, _, _, _) in controls::snap_bypass_cases() {
         let (plain, shifted) = controls::with_scheme(scheme, || {
             (
@@ -101,7 +101,7 @@ fn shift_alone_does_not_slow_the_drag_unless_it_is_the_precision_key() {
                 drag_with(egui::Modifiers::SHIFT),
             )
         });
-        if scheme.precision() == Modifier::Shift {
+        if scheme.fine_key() == Modifier::Shift {
             assert!(
                 shifted < plain * 0.2,
                 "{preset:?}: {shifted} against {plain}"
@@ -116,7 +116,7 @@ fn shift_alone_does_not_slow_the_drag_unless_it_is_the_precision_key() {
 }
 
 #[test]
-fn the_precision_key_slows_the_drag_and_shift_stays_plain_when_the_key_is_another() {
+fn the_fine_key_slows_the_drag_and_shift_stays_plain_when_the_key_is_another() {
     let scheme = [
         controls::Preset::Slimphonic,
         controls::Preset::Ableton,
@@ -126,9 +126,9 @@ fn the_precision_key_slows_the_drag_and_shift_stays_plain_when_the_key_is_anothe
     ]
     .map(controls::Controls::preset)
     .into_iter()
-    .find(|s| s.precision() != Modifier::Shift)
-    .expect("a preset whose precision key is not Shift");
-    let key = scheme.precision();
+    .find(|s| s.fine_key() != Modifier::Shift)
+    .expect("a preset whose fine key is not Shift");
+    let key = scheme.fine_key();
     let (plain, fine, shifted) = controls::with_scheme(scheme, || {
         (
             drag_with(egui::Modifiers::NONE),
@@ -296,19 +296,19 @@ fn knob_wheel_with(held: egui::Modifiers) -> f32 {
     value - 0.5
 }
 
-/// A scheme whose precision key is `key`.
-fn scheme_with_precision(key: Modifier) -> controls::Controls {
+/// A scheme whose fine key is `key`.
+fn scheme_with_fine(key: Modifier) -> controls::Controls {
     controls::snap_bypass_cases()
         .into_iter()
         .map(|c| c.1)
-        .find(|s| s.precision() == key)
-        .unwrap_or_else(|| panic!("a preset whose precision key is {key:?}"))
+        .find(|s| s.fine_key() == key)
+        .unwrap_or_else(|| panic!("a preset whose fine key is {key:?}"))
 }
 
 #[test]
-fn fine_scale_is_a_tenth_with_the_precision_key_held_and_one_without() {
+fn fine_scale_is_a_tenth_with_the_fine_key_held_and_one_without() {
     for key in [Modifier::Shift, Modifier::Ctrl] {
-        let scheme = scheme_with_precision(key);
+        let scheme = scheme_with_fine(key);
         let ctx = crate::fonts::context();
         let scale = |held| {
             let mut out = 0.0;
@@ -327,9 +327,9 @@ fn fine_scale_is_a_tenth_with_the_precision_key_held_and_one_without() {
 }
 
 #[test]
-fn a_knob_dragged_with_the_precision_key_moves_a_tenth_as_far() {
+fn a_knob_dragged_with_the_fine_key_moves_a_tenth_as_far() {
     for key in [Modifier::Shift, Modifier::Ctrl] {
-        let scheme = scheme_with_precision(key);
+        let scheme = scheme_with_fine(key);
         let (plain, fine) = controls::with_scheme(scheme, || {
             (
                 knob_drag_with(egui::Modifiers::NONE),
@@ -345,9 +345,9 @@ fn a_knob_dragged_with_the_precision_key_moves_a_tenth_as_far() {
 }
 
 #[test]
-fn a_wheel_notch_over_a_knob_with_the_precision_key_moves_a_tenth_as_far() {
+fn a_wheel_notch_over_a_knob_with_the_fine_key_moves_a_tenth_as_far() {
     for key in [Modifier::Shift, Modifier::Ctrl] {
-        let scheme = scheme_with_precision(key);
+        let scheme = scheme_with_fine(key);
         let (plain, fine) = controls::with_scheme(scheme, || {
             (
                 knob_wheel_with(egui::Modifiers::NONE),

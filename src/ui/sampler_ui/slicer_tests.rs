@@ -1558,7 +1558,7 @@ fn the_snap_bypass_key_of_every_scheme_frees_a_slice_drag_and_no_other_key_does(
 fn a_slice_line_hover_names_the_schemes_snap_bypass_key() {
     for (preset, scheme, ..) in crate::controls::snap_bypass_cases() {
         let hover = super::slice_pane::line_hover(2, &scheme);
-        let key = scheme.precision().label();
+        let key = scheme.grid().label();
         assert!(
             hover.contains(&format!("hold {key} while dragging")),
             "{preset:?}: {hover}"

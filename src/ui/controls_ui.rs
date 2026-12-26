@@ -1,7 +1,7 @@
 //! The Control scheme dialog (`plans/20261019.ControlSchemes.md`, C5):
 //! Settings > Control scheme in the Top menu opens the preset row and
-//! the six choices, in the user's order. Every pick goes through the
-//! model's setters (`controls.rs`), which keep the rules (precision and copy
+//! the seven choices, in the user's order. Every pick goes through the
+//! model's setters (`controls.rs`), which keep the rules (grid and copy
 //! differ, Shift+click never both renames and toggles, Alt stays off the
 //! press-time roles on a reserving desktop), then becomes the current scheme
 //! and is saved; a dialog can never save a clash.
@@ -57,7 +57,7 @@ impl SlimphonicApp {
     }
 }
 
-/// The dialog's rows on `scheme`: the preset row, then the six choices.
+/// The dialog's rows on `scheme`: the preset row, then the seven choices.
 /// Returns whether anything changed.
 pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> bool {
     let before = *scheme;
@@ -182,11 +182,20 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
             modifier_row(
                 ui,
                 scheme,
-                "Precision modifier (bypass snap, fine knobs)",
-                texts::text("controls.precision"),
+                "Ignore the grid",
+                texts::text("controls.grid"),
                 option_width,
-                |s| s.precision(),
-                |s, m| s.set_precision(m),
+                |s| s.grid(),
+                |s, m| s.set_grid(m),
+            );
+            modifier_row(
+                ui,
+                scheme,
+                "Fine steps",
+                texts::text("controls.fine"),
+                option_width,
+                |s| s.fine_key(),
+                |s, m| s.set_fine(m),
             );
         });
 
@@ -200,6 +209,10 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
         }
     }
     ui.add_space(4.0);
+    // Straight under the two rows it speaks of.
+    if let Some(key) = scheme.also() {
+        ui.weak(format!("{} also works for both.", key.label()));
+    }
     ui.weak(format!("Velocity / pan drag: {}", scheme.value_keys()))
         .on_hover_text(texts::text("controls.value_drag"));
     ui.weak(format!("Velocity wheel: {}", scheme.velocity_wheel_key()))
@@ -345,13 +358,17 @@ mod tests {
         let ctx = crate::fonts::context();
         let mut scheme = Controls::default();
         let drawn = frame(&ctx, &mut scheme, Vec::new());
-        let labels = [
+        let mut labels = vec![
             "Delete clips, notes and automation quickly",
             "Rename",
             "Drag-to-copy modifier",
             "Selection modifier (add or remove one item)",
-            "Precision modifier (bypass snap, fine knobs)",
+            "Ignore the grid",
+            "Fine steps",
         ];
+        if !ALT_MOUSE_RESERVED_HERE {
+            labels.push("Alt also works for both.");
+        }
         let ys: Vec<f32> = labels
             .iter()
             .map(|l| {
@@ -410,7 +427,7 @@ mod tests {
         click_text(&ctx, &mut scheme, "Ableton");
         assert_eq!(scheme.preset_of(), Preset::Ableton);
         if ALT_MOUSE_RESERVED_HERE {
-            assert_eq!(scheme.precision(), Modifier::Shift, "Alt was replaced");
+            assert_eq!(scheme.grid(), Modifier::Shift, "Alt was replaced");
         }
     }
 
@@ -443,14 +460,14 @@ mod tests {
     fn shift_click_rename_is_inactive_while_shift_selects() {
         let ctx = crate::fonts::context();
         let mut scheme = Controls::default();
-        // The three Shift pills: copy, select, precision; the select
+        // The four Shift pills: copy, select, grid, fine; the select
         // row is the second modifier row.
         let shifts: Vec<egui::Pos2> = frame(&ctx, &mut scheme, Vec::new())
             .into_iter()
             .filter(|(t, _)| t == "Shift")
             .map(|(_, p)| p)
             .collect();
-        assert_eq!(shifts.len(), 3, "one Shift pill per modifier row");
+        assert_eq!(shifts.len(), 4, "one Shift pill per modifier row");
         let pos = shifts[1] + egui::vec2(4.0, 4.0);
         let button = |pressed| egui::Event::PointerButton {
             pos,
@@ -541,7 +558,7 @@ mod tests {
         });
     }
 
-    /// Where the desktop reserves Alt all six Alt pills are inert and say
+    /// Where the desktop reserves Alt every Alt pill is inert and say
     /// why; ticking the checkbox makes them active.
     #[test]
     fn every_alt_pill_is_inactive_while_alt_is_reserved() {
@@ -558,7 +575,7 @@ mod tests {
                 .collect()
         };
         let positions = alts(&ctx, &mut scheme);
-        assert_eq!(positions.len(), 3);
+        assert_eq!(positions.len(), 4);
         for alt in positions.iter() {
             let pos = *alt + egui::vec2(4.0, 4.0);
             // One move, then rest: a move every frame never lets the hover delay pass, and the
@@ -601,7 +618,12 @@ mod tests {
             frame(&ctx, &mut scheme, vec![egui::Event::PointerMoved(pos)]);
             frame(&ctx, &mut scheme, vec![button(true)]);
             frame(&ctx, &mut scheme, vec![button(false)]);
-            let got = [scheme.copy(), scheme.select(), scheme.precision()][row];
+            let got = [
+                scheme.copy(),
+                scheme.select(),
+                scheme.grid(),
+                scheme.fine_key(),
+            ][row];
             assert_eq!(got, Modifier::Alt, "row {row} active once ticked");
         }
     }

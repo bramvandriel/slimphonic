@@ -201,7 +201,7 @@ Paths are relative to `src/`.
 | `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 2, and `spelling`: Plain sharps by default or ByKey, all set in the picker; root and scale are the project's key, octave and spelling saved in settings, composed by `SlimphonicApp::keyboard_layout()`; `note_key()` is the one place note names read it) and held-key tracking; `KeyboardScale::steps(root)` is the one builder of a `scale_steps::Scale` (membership, pitch-class mask, degree steps), which every scale question of the app asks (`crates/scale_steps`; `source_audit` keeps `.intervals()` out of the rest). |
 | `keyboard_chord_tests.rs` | Test-only: the computer keyboard's chord path end to end, egui key events in, live events on the target track out. |
-| `controls.rs` | The control scheme (see "Controls"): eight choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
+| `controls.rs` | The control scheme (see "Controls"): seven choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
 | `clip_mix.rs` | `resolve_clips`: the one rule for what each Sample or Recording clip plays (audible span, fades, crossfade law, declick, covered clips); the Tracks lane and the engine both read it. |
 | `decoded_audio.rs` | `DecodedAudioCache` (device-rate buffers shared by freeze and the clip player) and `ClipDecodeWorker`. |
 | `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor; `GestureEdge` (`Instant`, `Begin`, `Continue`); a plugin window's two lanes (`UndoLanes`, `take_window_step`), so its Ctrl+Z undoes the newest of its knob edits and its app steps (a Groovebox's pattern, a Sampler's slice table). |
@@ -1734,8 +1734,8 @@ bottom; there is no Relink), and Ctrl+L links the pair at once. A linked knob ca
 ## Controls
 
 The mouse gestures are one scheme, `controls::Controls`
-(`plans/20261019.ControlSchemes.md`): the *precision* modifier (bypass snap
-while dragging; a tenth of the travel on every knob, the Mixer gain needle, the EQ band tokens, the transfer-curve handles and the step and note-selector drags, all through `widgets::fine_scale`), the *copy* modifier (a drag starting on a
+(`plans/20261019.ControlSchemes.md`): the *grid* modifier (ignore the grid
+while dragging), the *fine* modifier (a tenth of the travel on every knob, the Mixer gain needle, the EQ band tokens, the transfer-curve handles and the step and note-selector drags, all through `widgets::fine_scale`), the *copy* modifier (a drag starting on a
 clip or note moves a copy), the *selection* modifier (a click toggles one
 item; held when a box starts on empty space, the box adds), the right-click
 action on a placed item (*delete* or *menu*; Shift+right-click does the
@@ -1745,15 +1745,20 @@ Ctrl+R rename in every scheme, as does an item's menu) and *double-click a note*
 `list_click` so both clicks hit the same note, and only a note that existed before
 the first press). The *copy* modifier also acts at a press: held at a piano roll Paint press the drag resizes one new note (`paint_longs`), held on a Cut click, in the piano roll or the Tracks, it cuts on every grid line to the end (`cut_repeats`; a cut's
 snap leaves it out, `cut_snap`). Presets spell the
-habits of Slimphonic (the default: Shift, Ctrl, Ctrl, delete, Shift+click),
-Ableton, FL Studio, Bitwig and Cubase; any edited row is Custom. The setters
-keep the rules: precision and copy differ (picking a taken key swaps), Shift
+habits of Slimphonic (the default: Shift for grid and fine, Ctrl, Ctrl, delete, Shift+click),
+Ableton, FL Studio, Bitwig and Cubase; any edited row is Custom. The Slimphonic preset alone has
+a second key for grid and fine, Alt (`Controls::also`, derived, not saved, only where Alt reaches
+the app); Alt keeps its own jobs on a note, so the value drag and the velocity wheel ignore it.
+The setters
+keep the rules: grid and copy differ (picking a taken key swaps; fine may share any key), Shift
 never both renames and toggles (Shift+click rename gives way to double-click
-while Shift selects), and on Linux Alt stays off all three
-modifier rows (precision, copy, select; a preset's Alt precision gets the
-permutation substitute) until the user ticks "Alt with the mouse works on this
-desktop", because the desktop's window-move grab eats Alt+press. The
-precision modifier also picks the fine nudge: Left/Right move selected
+while Shift selects), and on Linux Alt stays off all four
+modifier rows (grid, fine, copy, select; a preset's Alt grid gets the
+permutation substitute, and an Alt fine follows it) until the user ticks "Alt with the mouse works
+on this desktop", because the desktop's window-move grab eats Alt+press. The fine key of Ableton,
+FL Studio and Cubase equals their grid key: those products' own (Shift, Ctrl, Shift) starts the
+value drag here, which would then always run in fine steps. The
+grid modifier also picks the fine nudge: Left/Right move selected
 clips or notes by `span_edit::FINE_NUDGE_BEATS` (1/48 beat, unsnapped)
 instead of a grid step.
 

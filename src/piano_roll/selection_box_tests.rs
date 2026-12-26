@@ -64,7 +64,7 @@ fn only_a_box_released_with_precision_is_tight_and_new_ids_round_it_again() {
     let (from, to) = (egui::pos2(450.0, 180.0), egui::pos2(600.0, 280.0));
     press_move_release(&mut h, &mut clip, from, to);
     assert_eq!(clip.tight_box, None, "a plain box is bar-rounded");
-    h.modifiers = holding(crate::controls::current().precision());
+    h.modifiers = holding(crate::controls::current().grid());
     press_move_release(&mut h, &mut clip, from, to);
     h.modifiers = egui::Modifiers::NONE;
     assert_eq!(clip.selected_notes.len(), 2, "the box caught both notes");
@@ -107,7 +107,7 @@ fn spans(clip: &MidiClip) -> Vec<(f32, f32)> {
 fn a_border_strip_stretches_the_selection_and_a_click_or_a_press_beside_it_does_not() {
     let mut h = Harness::new();
     let none = egui::Modifiers::NONE;
-    let fine = holding(crate::controls::current().precision());
+    let fine = holding(crate::controls::current().grid());
     // (held, note length, press beat, px right of it, release beat, (start, length) after,
     // notes still selected)
     let table = [

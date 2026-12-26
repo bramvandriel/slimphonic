@@ -83,7 +83,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Click empty space", "In Edit and Paint: clear the selection; with nothing selected, place a note (the last clicked or edited note's length and velocity); with the selection modifier held it always places one"),
             ("Drag empty space", "In Edit: box-select every note whose start falls inside"),
             ("Drag a box edge", "Stretch the selected notes"),
-            ("{precision} while selecting with a box", "The box fits the notes instead of whole bars"),
+            ("{grid} while selecting with a box", "The box fits the notes instead of whole bars"),
         ],
     ),
     (
@@ -480,7 +480,7 @@ impl PaintDrag {
 /// Velocity moves one step per this many pixels, fine ones slower by `FINE_DIVISOR`.
 const PIXELS_PER_VELOCITY: f32 = 2.0;
 const PAN_STEP: f32 = 0.05;
-/// What the precision modifier divides a value drag's rate by.
+/// What the fine key divides a value drag's rate by.
 const FINE_DIVISOR: f32 = 4.0;
 
 /// Everything `draw_panel` can't apply itself (it only borrows the
@@ -779,7 +779,7 @@ fn handle_edit_shortcuts(
                 i.key_pressed(egui::Key::ArrowRight),
                 ctrl && i.key_pressed(egui::Key::ArrowUp),
                 ctrl && i.key_pressed(egui::Key::ArrowDown),
-                crate::controls::current().precision().held(&i.modifiers),
+                crate::controls::current().grid_held(&i.modifiers),
             )
         });
 
@@ -881,7 +881,7 @@ fn handle_edit_shortcuts(
         }
     }
     if (left_pressed || right_pressed) && !selected_notes.is_empty() {
-        // The precision modifier swaps the grid step for a fine one, unsnapped.
+        // The grid modifier swaps the grid step for a fine one, unsnapped.
         let step = if fine {
             crate::span_edit::FINE_NUDGE_BEATS as f32
         } else {
@@ -1350,7 +1350,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     let snap_grid = SnapGrid::new(*grid_division, meter);
     let snap_setting = *snap_enabled;
     // Where a Cut at `x` falls: the pointer's beat, on the nearest grid line unless the
-    // precision modifier is held or Snap is off (`Controls::cut_snap`).
+    // grid modifier is held or Snap is off (`Controls::cut_snap`).
     let cut_beat_at = |x: f32, mods: &egui::Modifiers| {
         let snap_on = crate::controls::current().cut_snap(snap_setting, mods);
         crate::ui::CutLine::cut_beat(view, grid_rect, x, snap_on, snap_grid)
@@ -1928,7 +1928,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                 ui.input(|i| i.pointer.interact_pos()),
             ) {
                 let delta = cur - press;
-                // The precision modifier bypasses snapping for the drag, read
+                // The grid modifier bypasses snapping for the drag, read
                 // every frame so it works mid-drag.
                 let effective_snap =
                     ui.input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers));
@@ -1964,7 +1964,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                         ref mut handle,
                         limits,
                     } => {
-                        // The pointer's beat on the grid unless precision is held; the border's
+                        // The pointer's beat on the grid unless its modifier is held; the border's
                         // own start also counts as a grid line, to return to it.
                         let beat = view.x_to_beat(grid_rect, cur.x);
                         let start = if edge == ResizeEdge::Left {
@@ -2233,8 +2233,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                         selected_notes.extend(hit_ids);
                     }
                     // The one writer: the box is tight while the selection stays these ids.
-                    let precision = crate::controls::current().precision().held(&mods);
-                    *tight_box = precision.then(|| selected_notes.clone());
+                    let tight = crate::controls::current().grid_held(&mods);
+                    *tight_box = tight.then(|| selected_notes.clone());
                 }
                 None => select_box.cancel(ui.ctx()),
             }
@@ -2465,7 +2465,7 @@ struct LowerLaneCtx<'a> {
 }
 
 /// The change one wheel frame makes to `lane`'s value: `VELOCITY_SCROLL_STEP` notches of the
-/// lane's 1/127th (one with the precision modifier), up for a positive `scroll`.
+/// lane's 1/127th (one with the fine key), up for a positive `scroll`.
 fn wheel_step(lane: LowerLane, precise: bool, scroll: f32) -> f32 {
     let (lo, hi) = lane_range(lane);
     let notches = if precise { 1 } else { VELOCITY_SCROLL_STEP };
@@ -2848,12 +2848,15 @@ fn draw_note_value_lane(
     }
 
     let gesture_id = ui.id().with("note_value_lane_gesture");
-    let (pos, pressed, held, precise, scroll, now) = ui.input(|i| {
+    let (pos, pressed, held, precise, precise_wheel, scroll, now) = ui.input(|i| {
+        let scheme = crate::controls::current();
         (
             i.pointer.interact_pos(),
             i.pointer.button_pressed(egui::PointerButton::Primary),
             i.pointer.button_down(egui::PointerButton::Primary),
-            crate::controls::current().precision().held(&i.modifiers),
+            scheme.fine(&i.modifiers),
+            // Alt + wheel is the coarse velocity step, here as over a note.
+            scheme.fine_key().held(&i.modifiers),
             crate::ui::widgets::wheel_delta(i),
             i.time,
         )
@@ -2995,7 +2998,7 @@ fn draw_note_value_lane(
                 beat_at(pos.x),
                 bar_beats(),
             );
-            let step = wheel_step(lane, precise, scroll);
+            let step = wheel_step(lane, precise_wheel, scroll);
             nudge_by_wheel(
                 lane,
                 &targets,

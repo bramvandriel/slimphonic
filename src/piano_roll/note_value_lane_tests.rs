@@ -133,10 +133,10 @@ impl Lane {
     }
 }
 
-/// Whichever modifier the control scheme gives the precision role.
-fn precision_mods() -> egui::Modifiers {
+/// Whichever modifier the control scheme gives fine steps.
+fn fine_mods() -> egui::Modifiers {
     use crate::controls::Modifier;
-    let held = crate::controls::current().precision();
+    let held = crate::controls::current().fine_key();
     egui::Modifiers {
         shift: held == Modifier::Shift,
         command: held == Modifier::Ctrl,
@@ -161,9 +161,9 @@ fn a_pan_drag_snaps_to_twentieths_in_one_undo_step() {
 }
 
 #[test]
-fn the_precision_modifier_frees_the_pan_drag() {
+fn the_fine_modifier_frees_the_pan_drag() {
     let mut l = Lane::new(PAN);
-    l.mods = precision_mods();
+    l.mods = fine_mods();
     l.drag(150.0, 150.0, 118.0);
     assert_eq!(l.notes[0].expression(NoteExpressionKind::Pan), 0.4375);
 }
@@ -271,12 +271,12 @@ fn the_wheel_nudges_pan_by_the_same_share_of_its_range() {
 }
 
 #[test]
-fn tuning_snaps_to_whole_semitones_and_cents_with_the_precision_modifier() {
+fn tuning_snaps_to_whole_semitones_and_cents_with_the_fine_modifier() {
     let mut l = Lane::new(TUNING);
     // 4 px above the centre: 4 / 32 * 12 = 1.5 st, rounds to 2.
     l.drag(150.0, 150.0, 128.0);
     assert_eq!(l.notes[0].expression(NoteExpressionKind::Tuning), 2.0);
-    l.mods = precision_mods();
+    l.mods = fine_mods();
     l.drag(150.0, 150.0, 129.0);
     let cents = l.notes[0].expression(NoteExpressionKind::Tuning);
     assert!((cents - 1.125).abs() < 0.0051, "{cents}");
@@ -541,28 +541,24 @@ fn a_right_click_without_a_drag_does_nothing() {
 }
 
 #[test]
-fn alt_shift_wheel_with_the_delta_swapped_to_x_still_steps_finely() {
-    let mut l = Lane::new(LowerLane::Velocity);
-    l.mods = egui::Modifiers {
-        alt: true,
-        shift: true,
-        ..Default::default()
-    };
-    let precise = crate::controls::current().precision().held(&l.mods);
-    l.frame(Vec::new());
-    l.frame(vec![egui::Event::PointerMoved(egui::pos2(150.0, 120.0))]);
-    l.frame(vec![egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        phase: egui::TouchPhase::Move,
-        delta: egui::vec2(0.0, 1.0),
-        modifiers: l.mods,
-    }]);
-    let step = if precise {
-        1
-    } else {
-        VELOCITY_SCROLL_STEP as u8
-    };
-    assert_eq!(l.notes[0].velocity, 100 + step);
+fn alt_shift_wheel_with_the_delta_swapped_to_x_still_steps_finely_and_alt_alone_coarsely() {
+    for (shift, step) in [(true, 1), (false, VELOCITY_SCROLL_STEP as u8)] {
+        let mut l = Lane::new(LowerLane::Velocity);
+        l.mods = egui::Modifiers {
+            alt: true,
+            shift,
+            ..Default::default()
+        };
+        l.frame(Vec::new());
+        l.frame(vec![egui::Event::PointerMoved(egui::pos2(150.0, 120.0))]);
+        l.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: l.mods,
+        }]);
+        assert_eq!(l.notes[0].velocity, 100 + step, "shift {shift}");
+    }
 }
 
 #[test]

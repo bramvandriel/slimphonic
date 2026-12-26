@@ -194,7 +194,7 @@ impl SlimphonicApp {
             }
             // The Browser reads the arrows itself while it has the keyboard.
             if !self.browser_active && !popup_open && !self.clip_selection.is_empty() {
-                let fine = crate::controls::current().precision().held(&mods);
+                let fine = crate::controls::current().grid_held(&mods);
                 let step = if fine {
                     crate::span_edit::FINE_NUDGE_BEATS as f32
                 } else {
@@ -629,10 +629,10 @@ mod tests {
     }
 
     #[test]
-    fn the_precision_modifier_with_right_moves_the_clips_by_a_fine_step() {
+    fn the_grid_modifier_with_right_moves_the_clips_by_a_fine_step() {
         use crate::controls::Modifier;
         let (mut app, ctx, [a, b]) = two_selected_clips([4.0, 6.0]);
-        let mods = match crate::controls::current().precision() {
+        let mods = match crate::controls::current().grid() {
             Modifier::Shift => egui::Modifiers::SHIFT,
             Modifier::Ctrl => egui::Modifiers::COMMAND,
             Modifier::Alt => egui::Modifiers::ALT,
@@ -990,14 +990,21 @@ mod tests {
     }
 
     #[test]
-    fn comma_and_period_move_the_start_position_a_bar_or_with_precision_a_grid_step() {
+    fn comma_and_period_move_the_start_position_a_bar_or_with_the_grid_key_a_grid_step() {
         let (mut app, ctx) = app();
-        let precision = crate::controls::current().precision();
-        let with_precision = egui::Modifiers {
-            shift: precision.held(&egui::Modifiers::SHIFT),
-            alt: precision.held(&egui::Modifiers::ALT),
-            command: precision.held(&egui::Modifiers::COMMAND),
+        let grid = crate::controls::current().grid();
+        let with_grid = egui::Modifiers {
+            shift: grid.held(&egui::Modifiers::SHIFT),
+            alt: grid.held(&egui::Modifiers::ALT),
+            command: grid.held(&egui::Modifiers::COMMAND),
             ..Default::default()
+        };
+        // The default scheme's second key, where Alt reaches the app.
+        let alt = egui::Modifiers::ALT;
+        let alt_from_2 = if crate::controls::ALT_MOUSE_RESERVED_HERE {
+            2.0
+        } else {
+            2.25
         };
         app.grid_division = 4;
         // (meter, start, key, modifiers, expected)
@@ -1006,8 +1013,9 @@ mod tests {
             ((4, 4), 5.0, egui::Key::Period, egui::Modifiers::NONE, 9.0),
             ((4, 4), 2.0, egui::Key::Comma, egui::Modifiers::NONE, 0.0),
             ((4, 4), 2.0, egui::Key::Period, egui::Modifiers::NONE, 6.0),
-            ((4, 4), 2.0, egui::Key::Period, with_precision, 2.25),
-            ((4, 4), 2.0, egui::Key::Comma, with_precision, 1.75),
+            ((4, 4), 2.0, egui::Key::Period, with_grid, 2.25),
+            ((4, 4), 2.0, egui::Key::Comma, with_grid, 1.75),
+            ((4, 4), 2.0, egui::Key::Period, alt, alt_from_2),
             ((7, 8), 5.0, egui::Key::Period, egui::Modifiers::NONE, 8.5),
         ] {
             app.set_time_signature(meter.0, meter.1);

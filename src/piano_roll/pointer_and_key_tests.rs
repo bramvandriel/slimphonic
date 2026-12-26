@@ -468,7 +468,7 @@ mod editor_ruler {
 
     #[test]
     fn comma_and_period_move_the_editor_playhead_a_bar_or_with_precision_a_grid_step() {
-        let precision = holding(crate::controls::current().precision());
+        let precision = holding(crate::controls::current().grid());
         let none = egui::Modifiers::NONE;
         // (start, key, modifiers, expected): 4/4, grid 1/4; the table is the main window's.
         for (start, key, mods, expected) in [
@@ -932,7 +932,7 @@ fn arrow_up_rings_a_lone_selected_note_but_not_a_group() {
 }
 
 #[test]
-fn the_precision_modifier_nudges_notes_by_a_fine_step_and_plain_by_the_grid() {
+fn the_grid_modifier_nudges_notes_by_a_fine_step_and_plain_by_the_grid() {
     let mut h = Harness::new();
     let mut clip = two_clicked_notes(&mut h);
     clip.selected_notes = [clip.notes[0].id].into_iter().collect();
@@ -942,7 +942,7 @@ fn the_precision_modifier_nudges_notes_by_a_fine_step_and_plain_by_the_grid() {
     assert!((clip.notes[0].start_beat - (start + grid)).abs() < 1e-5);
 
     let start = clip.notes[0].start_beat;
-    h.modifiers = holding(crate::controls::current().precision());
+    h.modifiers = holding(crate::controls::current().grid());
     h.frame(&mut clip, vec![key(egui::Key::ArrowRight)]);
     let fine = crate::span_edit::FINE_NUDGE_BEATS as f32;
     assert!((clip.notes[0].start_beat - (start + fine)).abs() < 1e-5);

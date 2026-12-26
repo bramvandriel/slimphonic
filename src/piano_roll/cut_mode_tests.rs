@@ -103,10 +103,10 @@ fn in_cut_a_click_on_a_note_splits_it_at_the_snapped_beat_in_one_undo_step() {
 }
 
 #[test]
-fn the_precision_modifier_unsnaps_a_cut() {
+fn the_grid_modifier_unsnaps_a_cut() {
     let mut h = Harness::new();
     let mut clip = cutting(&mut h);
-    h.modifiers = holding(crate::controls::current().precision());
+    h.modifiers = holding(crate::controls::current().grid());
     let p = at(&h, &clip, 1.3, 64);
     click(&mut h, &mut clip, p);
     let cut = spans(&clip, 64)[1].0;

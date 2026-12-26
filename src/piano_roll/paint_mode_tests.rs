@@ -630,15 +630,15 @@ fn a_paint_click_and_a_paint_drag_place_the_first_note_on_the_same_beat_with_sna
 }
 
 #[test]
-fn the_precision_modifier_at_a_paint_press_keeps_the_first_note_snapped() {
+fn the_grid_modifier_at_a_paint_press_keeps_the_first_note_snapped() {
     let mut h = Harness::new();
     let mut clip = painting(&mut h);
-    let precision = crate::controls::current().precision();
+    let grid = crate::controls::current().grid();
     h.modifiers = egui::Modifiers {
-        shift: precision == crate::controls::Modifier::Shift,
-        ctrl: precision == crate::controls::Modifier::Ctrl,
-        command: precision == crate::controls::Modifier::Ctrl,
-        alt: precision == crate::controls::Modifier::Alt,
+        shift: grid == crate::controls::Modifier::Shift,
+        ctrl: grid == crate::controls::Modifier::Ctrl,
+        command: grid == crate::controls::Modifier::Ctrl,
+        alt: grid == crate::controls::Modifier::Alt,
         ..Default::default()
     };
     let path = [at(&h, &clip, 2.05, 66), at(&h, &clip, 2.3, 66)];

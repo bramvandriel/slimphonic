@@ -1,5 +1,5 @@
 //! The one numeric drag field: a typed-or-dragged number whose slow drag follows the control
-//! scheme's precision key, not egui's built-in Shift rule. `egui::DragValue::new` is built here
+//! scheme's fine key, not egui's built-in Shift rule. `egui::DragValue::new` is built here
 //! and nowhere else (`drag_value_is_built_only_by_the_shared_drag_field`).
 
 use std::ops::RangeInclusive;
@@ -7,12 +7,12 @@ use std::ops::RangeInclusive;
 use eframe::egui;
 use egui::emath::Numeric;
 
-/// How much slower a drag runs while the scheme's precision key is held (egui's own Shift
+/// How much slower a drag runs while the scheme's fine key is held (egui's own Shift
 /// factor, which this replaces).
 pub(crate) const FINE_DRAG_DIVISOR: f64 = 10.0;
 
 /// The factor every drag site multiplies its travel by: [`FINE_DRAG_DIVISOR`] slower while the
-/// scheme's precision key is held, else 1. Read outside any egui closure.
+/// scheme's fine key is held, else 1. Read outside any egui closure.
 pub(crate) fn fine_scale(ui: &egui::Ui) -> f32 {
     let modifiers = ui.input(|i| i.modifiers);
     if crate::controls::current().fine(&modifiers) {
@@ -26,9 +26,9 @@ type Formatter<'a> = Box<dyn Fn(f64, RangeInclusive<usize>) -> String + 'a>;
 type Parser<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
 
 /// The speed to hand egui's `DragValue` so the drag runs at `speed`, or `speed` over
-/// [`FINE_DRAG_DIVISOR`] when the scheme's precision key is held. `egui_slows` is egui's own
+/// [`FINE_DRAG_DIVISOR`] when the scheme's fine key is held. `egui_slows` is egui's own
 /// rule (Shift alone, while dragging): it divides by the same factor again, so the speed is
-/// multiplied back up first; the result is the wanted speed whichever key is the precision key.
+/// multiplied back up first; the result is the wanted speed whichever key is the fine key.
 pub(crate) fn egui_speed(speed: f64, fine: bool, egui_slows: bool) -> f64 {
     let wanted = if fine {
         speed / FINE_DRAG_DIVISOR

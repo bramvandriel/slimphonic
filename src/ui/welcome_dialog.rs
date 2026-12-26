@@ -649,7 +649,6 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
 /// A knob and a few notes to try the mouse on, silent, each with how it works.
 fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
     let scheme = crate::controls::current();
-    let precision = scheme.precision().label();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         ui.vertical(|ui| {
@@ -675,7 +674,7 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
             ui.add_space(8.0);
             ui.label(texts::fill(
                 "welcome.practice_knob",
-                &[("precision", &precision)],
+                &[("fine", &scheme.fine_key().label())],
             ));
         });
         ui.vertical(|ui| {
@@ -684,7 +683,10 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
             draw_practice_grid(ui, &mut practice.clip, PRACTICE_TOP, size);
             ui.label(texts::fill(
                 "welcome.practice_notes",
-                &[("copy", &scheme.copy().label()), ("precision", &precision)],
+                &[
+                    ("copy", &scheme.copy().label()),
+                    ("grid", &scheme.grid().label()),
+                ],
             ));
             let duplicate = chord_texts(ui.ctx(), Action::Duplicate).join(" / ");
             ui.label(texts::fill(
