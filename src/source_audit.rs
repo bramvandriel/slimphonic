@@ -511,7 +511,8 @@ fn every_windows_marker_is_in_the_handbook() {
             "{rel} has a marker the handbook omits"
         );
     }
-    assert!(found >= 8, "the markers were found ({found})");
+    // Only that the scan finds markers at all: stubs get finished, so the count falls.
+    assert!(found >= 1, "the markers were found ({found})");
 }
 
 /// The files that may reach past `NativeGui` to a CLAP plugin's own main-thread half

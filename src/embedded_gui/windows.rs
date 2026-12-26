@@ -14,6 +14,7 @@
 
 use super::{dock_decision, wrapper_app_id, Dock, GrabbedKey, KeyGrab};
 use crate::lock::LockIgnorePoison as _;
+use crate::plugin_gui::NativeGui;
 use eframe::egui::{Key, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -26,17 +27,20 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Graphics::OpenGL::wglGetCurrentDC;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumThreadWindows, GetAncestor,
-    GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextW, IsChild, IsWindow, LoadCursorW,
-    RegisterClassW, SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
-    GA_PARENT, GA_ROOT, GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP,
-    WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsChild,
+    IsWindow, LoadCursorW, RegisterClassW, SetForegroundWindow, SetParent, SetWindowLongPtrW,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, CW_USEDEFAULT, GA_PARENT, GA_ROOT,
+    GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WH_GETMESSAGE, WM_CLOSE, WM_KEYDOWN,
+    WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// The main window, recorded once at startup.
@@ -280,6 +284,112 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
+thread_local! {
+    /// The user closed an `EditorWindow` of this thread and `service` has not said so yet.
+    static CLOSE_ASKED: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "system" fn window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // Never closed by itself: the plugin's window inside would go with it.
+    if message == WM_CLOSE {
+        CLOSE_ASKED.set(true);
+        return 0;
+    }
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// The desktop window a plugin host child puts its plugin's editor in. It has no owner in the
+/// app: that would tie the two programs' input together, and a stuck plugin would stop the app.
+pub struct EditorWindow {
+    window: EmbeddedPluginGui,
+    /// The size the plugin was last given, in physical pixels.
+    size: (u32, u32),
+}
+
+impl EditorWindow {
+    /// Hidden, for a plugin window of `size`.
+    pub fn new(title: &str, size: (u32, u32), can_resize: bool) -> Option<Self> {
+        let sizing = if can_resize {
+            WS_THICKFRAME | WS_MAXIMIZEBOX
+        } else {
+            0
+        };
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | sizing;
+        let window = EmbeddedPluginGui::create(title, 0, style, CW_USEDEFAULT)
+            .inspect_err(|e| eprintln!("sandbox child: no editor window: {e}"))
+            .ok()?;
+        let mut editor = Self { window, size };
+        editor.fit(size);
+        Some(editor)
+    }
+
+    pub fn window_id(&self) -> u64 {
+        self.window.window_id()
+    }
+
+    /// Shows the window in front of the others, or hides it. A test's stays hidden.
+    pub fn show(&self, show: bool) {
+        let window = self.window.window as HWND;
+        unsafe {
+            if !show {
+                ShowWindow(window, SW_HIDE);
+            } else if !cfg!(test) {
+                ShowWindow(window, SW_SHOWNORMAL);
+                SetForegroundWindow(window);
+            }
+        }
+    }
+
+    /// Gives the client area `size`.
+    fn fit(&mut self, size: (u32, u32)) {
+        let window = self.window.window as HWND;
+        let mut rect = RECT {
+            right: size.0 as i32,
+            bottom: size.1 as i32,
+            ..Default::default()
+        };
+        unsafe {
+            let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
+            AdjustWindowRectExForDpi(&mut rect, style, 0, 0, GetDpiForWindow(window));
+            let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(window, HWND_TOP, 0, 0, width, height, flags);
+        }
+        self.size = size;
+    }
+
+    pub fn set_key_grab(&mut self, grab: KeyGrab) {
+        self.window.set_key_grab(grab);
+    }
+
+    /// Every tick: the size follows the plugin's wish and the user's drag, the plugin hears of
+    /// the focus and is offered the taken keys. The keys left for the DAW, and whether the user
+    /// closed the window, which the app then hides.
+    pub fn service(&mut self, gui: &mut dyn NativeGui) -> (super::RoutedKeys, bool) {
+        if let Some(size) = gui.take_pending_resize() {
+            self.fit(size);
+        }
+        let mut client = RECT::default();
+        unsafe { GetClientRect(self.window.window as HWND, &mut client) };
+        let client = (client.right as u32, client.bottom as u32);
+        // Empty while minimised.
+        if client != self.size && client.0 > 0 && client.1 > 0 {
+            self.size = client;
+            if let Some(size) = gui.set_size(client.0, client.1).filter(|&s| s != client) {
+                self.fit(size);
+            }
+        }
+        gui.set_focus(self.window.has_input_focus());
+        let keys = self.window.route_keys(|key| gui.key_event(key));
+        (keys, CLOSE_ASKED.take())
+    }
+}
+
 pub struct EmbeddedPluginGui {
     window: isize,
     router: super::KeyRouter,
@@ -302,11 +412,19 @@ impl EmbeddedPluginGui {
         if cfg!(test) {
             return Err("a test opens no window".to_string());
         }
+        Self::create("", WS_EX_TOOLWINDOW, WS_POPUP, 0)
+    }
+
+    /// A hidden window of 1 by 1 whose keys the hook takes; at the system's choice of place for
+    /// `CW_USEDEFAULT` as `at`.
+    fn create(title: &str, ex_style: u32, style: u32, at: i32) -> Result<Self, String> {
         let class: Vec<u16> = "SlimphonicPluginGui\0".encode_utf16().collect();
+        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        // None in a plugin host child, which has no main window.
         let owner = MAIN_WINDOW.get().copied().unwrap_or_default() as HWND;
         let window = unsafe {
             let class_info = WNDCLASSW {
-                lpfnWndProc: Some(DefWindowProcW),
+                lpfnWndProc: Some(window_proc),
                 hInstance: GetModuleHandleW(std::ptr::null()),
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
                 hbrBackground: GetStockObject(BLACK_BRUSH),
@@ -316,11 +434,11 @@ impl EmbeddedPluginGui {
             // Fails harmlessly from the second companion on: the class exists.
             RegisterClassW(&class_info);
             CreateWindowExW(
-                WS_EX_TOOLWINDOW,
+                ex_style,
                 class.as_ptr(),
-                std::ptr::null(),
-                WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0,
+                title.as_ptr(),
+                style | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                at,
                 0,
                 1,
                 1,

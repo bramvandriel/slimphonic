@@ -22,6 +22,11 @@
 //! plugin asks for and its closing come unasked. Keys reach the plugin's window only while it
 //! has the X focus (`key_event` stays the trait's `false`), and a floating-only window is not
 //! offered (the Generic tab).
+//!
+//! On Windows the plugin's window sits in one of the child's own (`own_window`): parented across
+//! processes, a plugin stuck in its window would freeze the app. The wrapper treats it as any
+//! plugin's own window (`external_window`), open from the start; the keys pressed there that
+//! are the DAW's come unasked (`external_window_keys`).
 
 use super::link::{GuiCall, GuiCreated, Reply, Request, TrackInfo};
 use super::proxy::{ParamLink, Shared};
@@ -30,7 +35,9 @@ use super::{Host, SYNC_TIMEOUT};
 use crate::audio::DropsSeen;
 use crate::clap_host::ClapNoteNameEntry;
 use crate::effects::EffectControl;
+use crate::embedded_gui::{KeyGrab, RoutedKeys};
 use crate::param_mirror::{adopt_plugin_edit, adopt_plugin_param_value};
+use crate::platform::gui_thread;
 use crate::plugin_gui::{
     ChildNews, FileLoad, NativeGui, OwnedTrackInfo, ParamTextCache, PluginFailure, PluginTrackInfo,
     RenderSwitch, RestartContext, RestartReport,
@@ -87,6 +94,8 @@ pub(crate) struct SandboxedGui {
     /// The "keep awake" the child was last told (it starts out letting the plugin sleep).
     told_keep_awake: bool,
     window: ChildWindow,
+    /// The plugin's window is in one of the child's own, not docked in the wrapper.
+    pub(super) own_window: bool,
     /// The plugin loads a file it is handed (`PluginFacts::loads_files`).
     pub(super) loads_files: bool,
 }
@@ -110,6 +119,10 @@ struct ChildWindow {
     focused: Option<bool>,
     /// A `destroy` the full socket refused: sent before anything else.
     destroy_owed: bool,
+    /// The user closed the child's own window; until then it comes with the wrapper.
+    closed: bool,
+    /// The key grab last told for the child's own window.
+    grab: Option<KeyGrab>,
 }
 
 impl SandboxedGui {
@@ -145,6 +158,7 @@ impl SandboxedGui {
             stale_edits: 0,
             told_keep_awake: false,
             window: ChildWindow::default(),
+            own_window: cfg!(windows),
             loads_files: false,
         };
         gui.reported = gui.latency();
@@ -225,6 +239,17 @@ impl SandboxedGui {
         self.host.request(&Request::Gui(call), SYNC_TIMEOUT).ok()
     }
 
+    /// Whether the plugin has a window that can sit in another. Asked of the child once it
+    /// answers; a child that does not answer gives `false`.
+    fn embeddable(&mut self) -> bool {
+        if self.window.supported.is_none() {
+            if let Some(Reply::GuiSupported(supported)) = self.ask_gui(GuiCall::Supported) {
+                self.window.supported = Some(supported);
+            }
+        }
+        self.window.supported.unwrap_or(false)
+    }
+
     /// A `destroy` the socket refused, sent now if it has room; whether none is owed.
     fn destroy_if_owed(&mut self) -> bool {
         if self.window.destroy_owed {
@@ -245,14 +270,58 @@ impl SandboxedGui {
 }
 
 impl NativeGui for SandboxedGui {
-    /// Asked of the child once it answers; a child that does not answer gives `false`.
     fn supported(&mut self) -> bool {
-        if self.window.supported.is_none() {
-            if let Some(Reply::GuiSupported(supported)) = self.ask_gui(GuiCall::Supported) {
-                self.window.supported = Some(supported);
+        !self.own_window && self.embeddable()
+    }
+
+    fn external_window(&mut self) -> bool {
+        self.own_window && self.embeddable()
+    }
+
+    /// Open until the user closes it. A child that does not answer in time is asked again once
+    /// it does; one that cannot make the window leaves it closed.
+    fn set_external_window_visible(&mut self, visible: bool, title: &str, scale: f32) -> bool {
+        self.window.closed = !visible;
+        if !visible {
+            self.hide();
+        } else if !self.window.shown {
+            gui_thread::let_in_front(self.host.id());
+            if self.window.created.is_some() {
+                self.show();
+            } else if self.destroy_if_owed() {
+                match self.ask_gui(GuiCall::OwnWindow(title.to_string(), scale)) {
+                    Some(Reply::GuiCreated(Some(created))) => {
+                        self.window.created = Some((scale, created));
+                        self.window.shown = true;
+                    }
+                    Some(_) => self.window.closed = true,
+                    None => {}
+                }
             }
         }
-        self.window.supported.unwrap_or(false)
+        !self.window.closed
+    }
+
+    fn external_window_visible(&mut self) -> bool {
+        if self.own_window && self.was_closed() {
+            self.window.closed = true;
+            self.hide();
+        }
+        self.external_window() && !self.window.closed
+    }
+
+    fn external_window_keys(
+        &mut self,
+        grab_for: &mut dyn FnMut(bool) -> KeyGrab,
+    ) -> Option<RoutedKeys> {
+        if !self.own_window || !self.window.shown {
+            return None;
+        }
+        let grab = grab_for(gui_thread::in_front(self.host.id()));
+        if self.window.grab != Some(grab) && self.tell_gui(GuiCall::KeyGrab(grab)) {
+            self.window.grab = Some(grab);
+        }
+        Some(std::mem::take(&mut self.host.unasked.gui_keys))
     }
 
     /// Asked of the child for a new window or a new scale; the wrapper's every-frame call
@@ -339,9 +408,11 @@ impl NativeGui for SandboxedGui {
         }
     }
 
-    /// The window's timers and fds run in the child.
+    /// The window's timers and fds run in the child. While the user works in the child's own
+    /// window its keys are looked for often enough to play notes.
     fn pump(&mut self) -> Option<Duration> {
-        None
+        (self.own_window && gui_thread::in_front(self.host.id()))
+            .then_some(crate::plugin_run_loop::MIN_TIMER_PERIOD)
     }
 
     /// The size the plugin asked for, once; it is also the size `create` answers from now on,
@@ -371,6 +442,7 @@ impl NativeGui for SandboxedGui {
         };
         self.host.unasked.gui_resize = None;
         self.host.unasked.gui_closed = false;
+        self.host.unasked.gui_keys = RoutedKeys::default();
         self.destroy_if_owed();
     }
     fn query_latency(&mut self) -> u32 {

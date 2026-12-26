@@ -81,7 +81,8 @@ Link shim's compile and `tools/piano_set_builder` on MSVC.
 - `platform::fs::canonicalize` is the only canonicalize in `src/` (`every_canonical_path_comes_from_platform_fs`): on Windows it drops the `\\?\`
   prefix where the plain path names the same file, so canonical paths match picked ones.
 - `platform::process` is filled in (liveness, the creation time for the session marker).
-- The Crash protection sandbox is off on Windows (`plugin_sandbox::AVAILABLE`), its tests run; the
+- The Crash protection sandbox runs on Windows, a protected plugin's editor in a window of its
+  child's own (`docs/plugin-hosting.md`, "The plugin's window"). The tests of the
   wastebasket's and the catalogue's that need a fake `curl` or Linux's entries are gated to Linux.
 - The intermittent access violation in the plugin tests (since 2026-11-25) was a test whose
   two fake plugins shared one `FakeState`, so the first dropped read the other's freed host
@@ -271,6 +272,15 @@ Known flaws with two monitors of different scaling:
   `SLIMPHONIC_GUI_DEBUG=1` logs each change of a wrapper's scale and each size it is sent; a scale
   that flips back and forth during the drag is the loop we suspect.
 
+Known limits of a protected plugin's editor (a window of its host child's own, `EditorWindow`):
+- It can go behind Slimphonic when a Slimphonic window is clicked: it has no owner in the app.
+- Windows picks its place, not beside the wrapper; its title is the plugin's name only.
+- While the user drags its title bar or border the child answers no request (they time out after
+  2 s), and a resize reaches the plugin on release.
+- A move to a monitor with another scale is not followed, and it has no GUI scale control.
+- The 60 s hidden-window rule does not free it.
+- A plugin that destroys its own window may reopen blank: [X] and the button only hide and show.
+
 ## Every `// WINDOWS:` marker
 
 Each stub arm and each table cell the Windows session fills in carries a `// WINDOWS:` comment
@@ -301,7 +311,7 @@ first day:
 | `platform/doorbell.rs` | `Doorbell` (futex wake and wait on a shared word) | done: an auto-reset Event beside the word (`Sleeper`, empty on Linux), duplicated into the child (`WaitOnAddress` is in-process only) |
 | `platform/shm.rs` | `SharedMemory` (memfd, populate, touch, `mlock`) | done: `CreateFileMappingW` + `MapViewOfFile`, touched but not locked; the fd is a handle, duplicated into the child |
 | `platform/channel.rs` | `Channel` (socketpair as the child's fd 0, `SCM_RIGHTS`) | done (`platform/channel/win.rs`): a named pipe with overlapped I/O as the child's stdin; the memory handle is duplicated into the child and its value sent over the pipe |
-| `plugin_sandbox/mod.rs` | `AVAILABLE` (`false` off Linux: every plugin in-process, no Generic-tab checkbox, a crash turns no protection on) | `true` once the child shows a plugin's window; the tests on Windows run as if it were there already |
+| `plugin_sandbox/mod.rs` | `AVAILABLE` (`false` off Linux: every plugin in-process, no Generic-tab checkbox, a crash turns no protection on) | done: `true` |
 | `platform/gui_thread.rs` | the child's main thread before and between a plugin's windows; nothing on Linux | done: per-monitor-v2 DPI awareness and `OleInitialize` before the load, the message queue drained on every pass of the child's loop |
 | `platform/dylib.rs` | `open` | done: `LoadLibraryExW` with `LOAD_WITH_ALTERED_SEARCH_PATH` (the plugin's own folder, then the standard order with PATH); lazy binding does not exist on Windows |
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |

@@ -131,7 +131,8 @@ pub(super) fn draw_effect_editor_window(
     } else {
         None
     };
-    let bar_floor = effect_bar_floor(slot, owner, gui_supported);
+    let takes_keys = gui_supported || access.in_childs_window();
+    let bar_floor = effect_bar_floor(slot, owner, takes_keys);
     let dedicated = bundled.map(|kind| dedicated_effect_window_size(kind, bar_floor));
     let size = if let Some(native_size) = native_size_hint {
         let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
@@ -249,8 +250,7 @@ pub(super) fn draw_effect_editor_window(
                     size_fallback,
                 )
                 .and_then(|pill| pill.picked);
-                if let Some(pill) = keyboard_pill(ui, gui_supported, layer, keys.to_plugin, accent)
-                {
+                if let Some(pill) = keyboard_pill(ui, takes_keys, layer, keys.to_plugin, accent) {
                     if pill.clicked() {
                         bar.keys_to_plugin_picked = Some(!keys.to_plugin);
                     }
@@ -465,25 +465,17 @@ pub(super) fn draw_effect_editor_window(
                     bar.could_not_show = Some(slot.display_name.clone());
                     ctx.request_repaint();
                 }
-                // Keys grabbed by the embedded GUI arrive on its own X11 event
-                // queue (drained by `pump()`), never via `ctx.input`. With its
-                // keys to the DAW the letters play notes, which the caller sends
-                // where the computer keyboard plays (`play_effect_wrapper_keys`).
-                if let Some(gui) = embedded_gui.as_mut() {
+                // With the plugin's keys to the DAW the letters play notes, which the caller
+                // sends where the computer keyboard plays (`play_effect_wrapper_keys`).
+                let routed = route_editor_keys(&**slot, embedded_gui.as_mut(), |gui_focused| {
                     // As the instrument wrapper: once the app has lost the
                     // focus a held note's release never reaches the grab.
-                    let own_app_focused = keys.main_window_focused
-                        || ctx.input(|i| i.focused)
-                        || gui.has_input_focus();
+                    let own_app_focused =
+                        keys.main_window_focused || ctx.input(|i| i.focused) || gui_focused;
                     playing_keys = keys.keyboard_as_midi && own_app_focused && !keys.to_plugin;
-                    gui.set_key_grab(crate::embedded_gui::KeyGrab::for_wrapper(
-                        keys.to_plugin,
-                        playing_keys,
-                    ));
-                    let routed = gui.route_keys(|key| {
-                        slot.with_native_gui_mut(|g| g.key_event(key))
-                            .unwrap_or(false)
-                    });
+                    crate::embedded_gui::KeyGrab::for_wrapper(keys.to_plugin, playing_keys)
+                });
+                if let Some(routed) = routed {
                     bar.space_toggled |= routed.transport;
                     if playing_keys {
                         notes = routed.notes;

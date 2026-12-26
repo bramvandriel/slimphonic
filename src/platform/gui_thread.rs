@@ -23,6 +23,29 @@ pub(crate) fn prepare() {
     }
 }
 
+/// Lets the process `pid` put its window in front of ours, which Windows refuses it otherwise.
+pub(crate) fn let_in_front(_pid: u32) {
+    #[cfg(windows)]
+    // SAFETY: a plain call; a refusal leaves the window behind ours.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(_pid)
+    };
+}
+
+/// Whether the window the user works in is one of the process `pid`'s.
+pub(crate) fn in_front(_pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let mut owner = 0;
+        // SAFETY: a window, or none, which leaves `owner` at 0; a live out pointer.
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut owner) };
+        owner == _pid
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Handles the messages waiting for this thread's windows. A plugin may keep a hidden window for
 /// its own asynchronous work from the moment it loads, editor or not.
 pub(crate) fn drain_messages() {

@@ -62,7 +62,9 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
 - The plugin's window: the wrapper's `ui/effects_ui/native_gui_service.rs`
   (`draw_native_gui_or_fallback`, unchanged) calls `SandboxedGui`'s GUI rows every frame; they
   answer from `ChildWindow` and wait on the child only for a new window, scale or size. The 60 s
-  rule is `app_tracks.rs` `destroy_long_hidden_editors` → `close_editor` → `destroy`.
+  rule is `app_tracks.rs` `destroy_long_hidden_editors` → `close_editor` → `destroy`. On Windows
+  the window is the child's own (`own_window`), driven by the wrapper bar's
+  `external_window_button`, its keys by `route_editor_keys`.
 - Saves: `EffectSlot::save_state`, `plugin_host.rs` `save_state`, `app_project_io.rs` `source_to_data`.
 - The failure look reuses the missing-plugin UI (`ui/missing_plugin_ui.rs` `failed_notice`,
   `MissingAction::Restart`): the slot, the wrapper bars, an instrument's name pill

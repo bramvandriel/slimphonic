@@ -201,7 +201,8 @@ fn draw_instrument_window(
         None
     };
     // An instrument's bar has no Mix knob and no source picker.
-    let floor = bar_floor(gui_supported, false, 0);
+    let takes_keys = gui_supported || NativeGuiAccess(&*track.track, None).in_childs_window();
+    let floor = bar_floor(takes_keys, false, 0);
     // The bundled panel's own size and fact, when the instrument has one.
     let dedicated: Option<PanelWindow> = match (&track.slot, bundled_kind) {
         (InstrumentSlot::Plugin(handle), Some(kind)) => {
@@ -544,8 +545,7 @@ fn draw_instrument_window(
                     size_fallback,
                 )
                 .and_then(|pill| pill.picked);
-                if let Some(pill) = keyboard_pill(ui, gui_supported, layer, keys_to_plugin, accent)
-                {
+                if let Some(pill) = keyboard_pill(ui, takes_keys, layer, keys_to_plugin, accent) {
                     if pill.clicked() {
                         bar.keys_to_plugin_picked = Some(!keys_to_plugin);
                     }
@@ -722,50 +722,41 @@ fn draw_instrument_window(
                 bar.space_toggled = true;
             }
         }
+        if let Some(gui) = embedded_gui.as_mut() {
+            if let Some(path) = native_offer.clone() {
+                if !gui.offer_path(path.clone()) {
+                    handed = Some((path, false));
+                }
+            }
+            if handed.is_none() {
+                handed = gui.take_offer_result();
+            }
+        }
         // Computer-keyboard-as-MIDI wrapper passthrough. An egui wrapper's
         // own key events feed the app's one driver (the `feed` above); the
-        // grab below exists only while a docked native GUI is embedded,
+        // grab below exists only while the plugin's native GUI shows,
         // and also requires the global feature to be on -- otherwise keys
         // would be grabbed away from the plugin for a feature that isn't
         // even active.
-        match embedded_gui.as_mut() {
-            Some(gui) => {
-                if let Some(path) = native_offer.clone() {
-                    if !gui.offer_path(path.clone()) {
-                        handed = Some((path, false));
-                    }
-                }
-                if handed.is_none() {
-                    handed = gui.take_offer_result();
-                }
-                // Same signal `draw_native_gui_or_fallback` uses to
-                // decide whether the companion window should even
-                // stay mapped: has this app's own OS focus
-                // genuinely left to another application (not just
-                // moved to a different one of our own windows)?
-                // Without it, a note held while the user switches to
-                // another application never gets its key-up (it no
-                // longer reaches this window's X11 grab) and rings on.
-                let own_app_focused =
-                    main_window_focused || ctx.input(|i| i.focused) || gui.has_input_focus();
-                // Only while the computer keyboard reaches this track (the
-                // pool or a claim); the router sends the notes there.
-                let reached = keyboard
-                    .targets()
-                    .iter()
-                    .any(|h| Arc::ptr_eq(h, track_handle));
-                let playing_keys = keyboard_as_midi_enabled && own_app_focused && reached;
-                gui.set_key_grab(crate::embedded_gui::KeyGrab::for_wrapper(
-                    keys_to_plugin,
-                    playing_keys,
-                ));
-                // Grabbed keys arrive on the GUI's own X11 event queue, never
-                // via `ctx.input`; the plugin gets the first say (VST3).
-                let routed = gui.route_keys(|key| {
-                    track_handle
-                        .with_native_gui_mut(|g| g.key_event(key))
-                        .unwrap_or(false)
-                });
+        let mut playing_keys = false;
+        let routed = route_editor_keys(&**track_handle, embedded_gui.as_mut(), |gui_focused| {
+            // Has this app's own OS focus genuinely left to another
+            // application (not just moved to a different one of our own
+            // windows)? Without it, a note held while the user switches to
+            // another application never gets its key-up (it no longer
+            // reaches the grab) and rings on.
+            let own_app_focused = main_window_focused || ctx.input(|i| i.focused) || gui_focused;
+            // Only while the computer keyboard reaches this track (the
+            // pool or a claim); the router sends the notes there.
+            let reached = keyboard
+                .targets()
+                .iter()
+                .any(|h| Arc::ptr_eq(h, track_handle));
+            playing_keys = keyboard_as_midi_enabled && own_app_focused && reached;
+            crate::embedded_gui::KeyGrab::for_wrapper(keys_to_plugin, playing_keys)
+        });
+        match routed {
+            Some(routed) => {
                 bar.space_toggled |= routed.transport;
                 if playing_keys {
                     play_grabbed_keys(

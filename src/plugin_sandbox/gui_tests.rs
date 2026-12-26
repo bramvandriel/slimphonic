@@ -152,6 +152,59 @@ fn a_message_posted_to_a_plugins_hidden_window_is_handled_with_no_editor_open() 
     }
 }
 
+/// The child's own window: the plugin parented into it, the DAW's keys pressed there coming back
+/// under the grab the app told, and the user's [X] hiding it until it is asked for again.
+#[cfg(windows)]
+#[test]
+fn the_childs_own_window_holds_the_plugin_gives_the_daw_its_keys_and_closes() {
+    use crate::embedded_gui::KeyGrab;
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    let mut loaded = sandboxed_fake();
+    let gui = sandboxed(loaded.native_gui.as_deref_mut().unwrap());
+    assert!(!gui.supported() && gui.external_window());
+    assert!(gui.set_external_window_visible(true, "Fake", 1.0));
+    let seen = ask_fake(gui, FakeGuiAct::Nothing);
+    assert_eq!(
+        seen.calls,
+        ["create embedded", "scale", "set_parent", "show"]
+    );
+    let window = seen.parent as *mut _;
+    // SAFETY: the child's window, alive until its plugin goes.
+    let post = |message, key| unsafe { assert_ne!(wm::PostMessageW(window, message, key, 1), 0) };
+
+    let (space, a) = (0x20, 0x41);
+    let note = vec![(egui::Key::A, true), (egui::Key::A, false)];
+    for (to_plugin, playing, key, transport, notes) in [
+        (false, true, space, true, vec![]),
+        (false, true, a, false, note),
+        (false, false, a, false, vec![]),
+        (true, true, space, false, vec![]),
+        (true, true, a, false, vec![]),
+    ] {
+        let mut grab = |_| KeyGrab::for_wrapper(to_plugin, playing);
+        gui.external_window_keys(&mut grab).expect("shown");
+        ask_fake(gui, FakeGuiAct::Nothing);
+        post(wm::WM_KEYDOWN, key);
+        post(wm::WM_KEYUP, key);
+        // The child sends the keys at the latest between two answers.
+        ask_fake(gui, FakeGuiAct::Nothing);
+        ask_fake(gui, FakeGuiAct::Nothing);
+        let routed = gui.external_window_keys(&mut grab).expect("shown");
+        let case = (to_plugin, playing, key);
+        assert_eq!(
+            (routed.transport, routed.notes),
+            (transport, notes),
+            "{case:?}"
+        );
+    }
+
+    post(wm::WM_CLOSE, 0);
+    tick_until(gui, |gui| (!gui.external_window_visible()).then_some(()));
+    assert!(gui.set_external_window_visible(true, "Fake", 1.0));
+    let seen = ask_fake(gui, FakeGuiAct::Nothing);
+    assert_eq!(seen.calls, ["hide", "show"], "the same window");
+}
+
 fn fake_source() -> PluginSource {
     PluginSource::clap(Path::new(FAKE_GUI_PATH), "com.slimphonic.fake")
 }
@@ -222,6 +275,7 @@ fn fake_slot_on_bus(app: &mut crate::SlimphonicApp) -> Arc<EffectSlot> {
 fn each_window_row_reaches_the_plugin_in_the_child_and_its_answer_is_kept_for_every_frame() {
     let mut loaded = sandboxed_fake();
     let gui = sandboxed(loaded.native_gui.as_deref_mut().unwrap());
+    gui.own_window = false;
     let sent = |gui: &SandboxedGui| gui.host().messages_sent();
 
     assert!(gui.supported());
@@ -299,7 +353,9 @@ fn a_window_the_child_does_not_make_in_2_s_falls_back_with_no_companion_and_the_
         crate::headless_frame::draw_viewports_in_the_frame(&ctx);
         let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
         let slot = fake_slot_on_bus(&mut app);
-        assert_eq!(slot.with_native_gui_mut(|gui| gui.supported()), Some(true));
+        // Asked while the child still answers.
+        let shows = slot.with_native_gui_mut(|gui| gui.supported() || gui.external_window());
+        assert_eq!(shows, Some(true));
         slot.with_native_gui_mut(|gui| {
             let asleep = Request::SleepMainThread(4_000);
             assert!(sandboxed(gui).host_mut().tell(&asleep).unwrap());
@@ -349,6 +405,7 @@ fn the_hidden_window_rule_destroys_the_window_in_the_child() {
         let mut app = crate::SlimphonicApp::for_test();
         let slot = fake_slot_on_bus(&mut app);
         slot.with_native_gui_mut(|gui| {
+            sandboxed(gui).own_window = false;
             assert!(gui.supported());
             assert!(gui.create(1.0).is_some());
             assert!(gui.embed(7));

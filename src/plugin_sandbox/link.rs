@@ -62,7 +62,7 @@ pub(crate) enum Request {
 }
 
 /// The `NativeGui` calls on the plugin's window, which lives in the child.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub(crate) enum GuiCall {
     /// Answered by `Reply::GuiSupported`.
     Supported,
@@ -70,6 +70,11 @@ pub(crate) enum GuiCall {
     Create(f32),
     /// Parent the window into this X11 window and show it; answered by `Reply::GuiEmbedded`.
     Embed(u64),
+    /// Windows: `create` at this scale, shown in a window of the child's own with this title;
+    /// answered by `Reply::GuiCreated`.
+    OwnWindow(String, f32),
+    /// The keys the DAW takes from the child's own window; no reply.
+    KeyGrab(crate::embedded_gui::KeyGrab),
     /// Answered by `Reply::GuiSize`.
     SetSize(u32, u32),
     /// `show` (true) or `hide`; no reply.
@@ -118,8 +123,15 @@ pub(crate) enum Reply {
     /// Sent unasked: the plugin asked for this size of its window
     /// (`NativeGui::take_pending_resize`).
     GuiResize(u32, u32),
-    /// Sent unasked: the plugin closed its window (`NativeGui::was_closed`).
+    /// Sent unasked: the plugin closed its window (`NativeGui::was_closed`), or the user the
+    /// child's own.
     GuiClosed,
+    /// Sent unasked: what the DAW does with the keys pressed in the child's own window
+    /// (`RoutedKeys`), each note key by its egui name.
+    GuiKey {
+        transport: bool,
+        notes: Vec<(String, bool)>,
+    },
     /// Sent unasked: the plugin marked its state changed (`PluginReadouts::state_dirty_epoch`
     /// moved), once per tick at most; the app marks the slot unsaved.
     StateDirty,
@@ -128,7 +140,7 @@ pub(crate) enum Reply {
 }
 
 /// The number of a message the child sends unasked (`Reply::NoteNames`, `GuiResize`,
-/// `GuiClosed`, `StateDirty`); requests count from 1.
+/// `GuiClosed`, `GuiKey`, `StateDirty`); requests count from 1.
 pub(crate) const UNASKED: u64 = 0;
 
 /// What the child hosts the plugin as: the trait its jobs are replayed on.

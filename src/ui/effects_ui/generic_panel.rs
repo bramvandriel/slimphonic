@@ -757,6 +757,13 @@ pub(super) fn draw_generic_panel(
             }
             if let Some(running) = facts.sandboxed {
                 head.crash_protection = crash_protection_row(ui, running);
+                let mut own_window = false;
+                if let Some(call) = call_main.filter(|_| running) {
+                    call(&mut |gui| own_window = gui.external_window());
+                }
+                if own_window {
+                    ui.weak(texts::text("wrapper.protected_own_window"));
+                }
             }
             if let Some(extra_head) = extra_head {
                 ui.horizontal(|ui| extra_head(ui));

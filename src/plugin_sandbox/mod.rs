@@ -53,6 +53,7 @@ use crate::plugin_gui::PluginFailure;
 use crate::plugin_prefs::PluginPrefs;
 use crate::plugin_source::{Instantiated, PluginSource, SavedPluginState};
 use crate::web_catalog::tools::{self, PluginHostChild};
+use eframe::egui;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -98,11 +99,9 @@ pub(crate) enum Hosting {
     Sandboxed,
 }
 
-/// Whether this system has the host child. Only Linux does: on Windows it can run, but a
-/// plugin's window has no home yet, so elsewhere every plugin runs in-process whatever the pref
-/// says, and the Generic tab offers no checkbox. The tests on Windows run as if it were there.
-// WINDOWS: true once the child shows a plugin's window.
-pub(crate) const AVAILABLE: bool = cfg!(any(target_os = "linux", all(windows, test)));
+/// Whether this system has the host child: elsewhere every plugin runs in-process whatever the
+/// pref says, and the Generic tab offers no checkbox.
+pub(crate) const AVAILABLE: bool = cfg!(any(target_os = "linux", windows));
 
 /// How `hosting_for` reads the world: tests force what the user's pref and the bundled rule
 /// would never allow.
@@ -201,6 +200,8 @@ pub(crate) struct Unasked {
     pub gui_resize: Option<(u32, u32)>,
     /// The plugin closed its window.
     pub gui_closed: bool,
+    /// The keys pressed in the child's own window that are the DAW's.
+    pub gui_keys: crate::embedded_gui::RoutedKeys,
     /// The plugin marked its state changed.
     pub state_dirty: bool,
 }
@@ -384,6 +385,14 @@ impl Host {
                 self.unasked.gui_resize = Some((width, height));
             }
             link::Reply::GuiClosed if id == link::UNASKED => self.unasked.gui_closed = true,
+            link::Reply::GuiKey { transport, notes } if id == link::UNASKED => {
+                let keys = &mut self.unasked.gui_keys;
+                keys.transport |= transport;
+                let notes = notes.iter();
+                keys.notes.extend(
+                    notes.filter_map(|(key, down)| Some((egui::Key::from_name(key)?, *down))),
+                );
+            }
             link::Reply::StateDirty if id == link::UNASKED => self.unasked.state_dirty = true,
             link::Reply::Pong if self.ping == Some(id) => {
                 self.ping = None;
@@ -440,7 +449,6 @@ impl Host {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
     }

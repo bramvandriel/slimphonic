@@ -184,7 +184,7 @@ pub(crate) fn wm_class_is(value: &[u8], class: &str) -> bool {
 /// grabbed key reaches the DAW, not the plugin's own toolkit (which reads
 /// keys over raw X11, never through egui); an ungrabbed one reaches the
 /// plugin while it has the focus.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeyGrab {
     /// Bare Space (any lock-key state): the transport.
     pub space: bool,
@@ -303,8 +303,28 @@ pub(crate) mod windows_tests;
 pub use windows::{
     focus_wrapper_of, main_window_pointer, modifiers_down, mouse_is_over, queue_key,
     remember_main_window, remember_titled_window, remember_wrapper_window, set_transient_for_main,
-    EmbeddedPluginGui,
+    EditorWindow, EmbeddedPluginGui,
 };
+
+/// Elsewhere a host child docks its plugin in the app's own window (`GuiCall::Embed`), so there
+/// is never one of these.
+#[cfg(not(windows))]
+pub enum EditorWindow {}
+
+#[cfg(not(windows))]
+impl EditorWindow {
+    pub fn new(_title: &str, _size: (u32, u32), _can_resize: bool) -> Option<Self> {
+        None
+    }
+    pub fn window_id(&self) -> u64 {
+        match *self {}
+    }
+    pub fn show(&self, _show: bool) {}
+    pub fn set_key_grab(&mut self, _grab: KeyGrab) {}
+    pub fn service(&mut self, _gui: &mut dyn crate::plugin_gui::NativeGui) -> (RoutedKeys, bool) {
+        match *self {}
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod linux {

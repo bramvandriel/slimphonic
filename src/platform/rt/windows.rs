@@ -155,7 +155,7 @@ pub(crate) fn current_thread_is_realtime() -> bool {
 }
 
 /// Gives the calling thread's MMCSS slot back.
-// Tests never request real time, so only the product calls it.
+// In a test build nothing calls it.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn demote_current_thread_os() {
     REGISTRATION.take();

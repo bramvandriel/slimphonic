@@ -150,6 +150,15 @@ pub(crate) trait NativeGui: Send {
     fn external_window_visible(&mut self) -> bool {
         false
     }
+    /// The keys pressed in the plugin's own window that are the DAW's, the plugin asked first,
+    /// under the grab `grab_for` picks once it is told whether that window has the focus. `None`
+    /// with no such window shown, or one whose keys the DAW never sees (CLAP floating).
+    fn external_window_keys(
+        &mut self,
+        _grab_for: &mut dyn FnMut(bool) -> crate::embedded_gui::KeyGrab,
+    ) -> Option<crate::embedded_gui::RoutedKeys> {
+        None
+    }
     /// Frees the GUI's resources; safe if never created.
     fn destroy(&mut self);
 

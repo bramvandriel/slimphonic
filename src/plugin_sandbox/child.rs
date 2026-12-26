@@ -13,7 +13,8 @@
 //! readouts go back stamped with the job's last frame. The plugin's window is made, parented
 //! into the app's companion window and sized here on the app's requests, and pumped (its timers,
 //! its fds) as the app's wrapper pumps it in-process; a size it asks for and its closing go to
-//! the app unasked.
+//! the app unasked. On Windows it sits in a desktop window of the child's own (`EditorWindow`)
+//! instead, and the DAW's keys pressed there go to the app unasked too.
 
 use super::link::{
     self, ControlSpec, GuiCall, GuiCreated, Load, Loaded, PluginKind, Reply, Request,
@@ -27,6 +28,7 @@ use super::wire::{
 use crate::atomic_value::AtomicF32;
 use crate::clap_host::ClapNoteNameEntry;
 use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
+use crate::embedded_gui::{EditorWindow, RoutedKeys};
 use crate::instrument::Instrument;
 use crate::lock::AudioMutex;
 use crate::note_input::NOTE_EVENT_ROOM;
@@ -125,6 +127,9 @@ struct Kept {
     /// To read a state the app sends back (`PluginSource::decode_state`).
     source: PluginSource,
     native_gui: Option<Box<dyn NativeGui>>,
+    /// The window around the plugin's where the app has none for it (`GuiCall::OwnWindow`).
+    /// After the plugin, whose window goes first.
+    editor: Option<EditorWindow>,
     readouts: Arc<PluginReadouts>,
     controls: Arc<SharedControls>,
     /// The next control the slow sweep reads back.
@@ -201,9 +206,9 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
         if let Some(kept) = kept.as_mut() {
             kept.tick(&wire, &audio_half);
             let names = kept.changed_note_names().map(Reply::NoteNames);
-            let [resize, closed] = kept.pump_gui();
+            let [resize, closed, keys] = kept.pump_gui();
             let dirty = kept.changed_state().then_some(Reply::StateDirty);
-            for unasked in [names, resize, closed, dirty].into_iter().flatten() {
+            for unasked in [names, resize, closed, keys, dirty].into_iter().flatten() {
                 if link::send(&mut channel, &(link::UNASKED, unasked)).is_err() {
                     return 0;
                 }
@@ -375,6 +380,7 @@ fn instantiate(
     *kept = Some(Kept {
         source: load.source,
         native_gui,
+        editor: None,
         readouts: readouts.clone(),
         controls,
         sweep: 0,
@@ -473,13 +479,31 @@ impl Kept {
         let gui = self.native_gui.as_deref_mut();
         Some(match call {
             GuiCall::Supported => Reply::GuiSupported(gui.is_some_and(|gui| gui.supported())),
-            GuiCall::Create(scale) => Reply::GuiCreated(gui.and_then(|gui| {
-                Some(GuiCreated {
-                    size: gui.create(scale)?,
-                    can_resize: gui.can_resize(),
-                    scale_fallback_applied: gui.scale_fallback_applied(),
-                })
-            })),
+            GuiCall::Create(scale) => Reply::GuiCreated(gui.and_then(|gui| created(gui, scale))),
+            GuiCall::OwnWindow(title, scale) => {
+                let made = gui.and_then(|gui| {
+                    let made = created(gui, scale)?;
+                    // Asked again when the first answer came too late for the app.
+                    if self.editor.is_none() {
+                        let editor = EditorWindow::new(&title, made.size, made.can_resize)?;
+                        if !gui.embed(editor.window_id()) {
+                            gui.destroy();
+                            return None;
+                        }
+                        editor.show(true);
+                        self.editor = Some(editor);
+                    }
+                    Some(made)
+                });
+                self.gui_shown |= made.is_some();
+                Reply::GuiCreated(made)
+            }
+            GuiCall::KeyGrab(grab) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.set_key_grab(grab);
+                }
+                return None;
+            }
             GuiCall::Embed(x11_window) => {
                 let embedded = gui.is_some_and(|gui| gui.embed(x11_window));
                 self.gui_shown |= embedded;
@@ -497,6 +521,9 @@ impl Kept {
                     }
                     self.gui_shown = show && gui.gui_created();
                 }
+                if let Some(editor) = &self.editor {
+                    editor.show(show);
+                }
                 return None;
             }
             GuiCall::Focus(focused) => {
@@ -509,6 +536,7 @@ impl Kept {
                 if let Some(gui) = gui {
                     gui.destroy();
                 }
+                self.editor = None;
                 self.gui_shown = false;
                 return None;
             }
@@ -518,22 +546,32 @@ impl Kept {
     /// Pumps the plugin's window (its timers, its fds, a fixed window's own new size) every
     /// tick while it shows and every `HIDDEN_GUI_PUMP` while hidden, as the app's wrapper pumps
     /// an in-process one; returns what goes to the app unasked: a size the plugin asked for,
-    /// and that it closed its window.
-    fn pump_gui(&mut self) -> [Option<Reply>; 2] {
+    /// that it closed its window (or the user did), and the DAW's keys pressed in it.
+    fn pump_gui(&mut self) -> [Option<Reply>; 3] {
         let Some(gui) = self.native_gui.as_mut() else {
-            return [None, None];
+            return [None, None, None];
         };
         if !gui.gui_created() {
-            return [None, None];
+            return [None, None, None];
         }
         if self.gui_shown || self.gui_pumped_at.elapsed() >= HIDDEN_GUI_PUMP {
             gui.pump();
             self.gui_pumped_at = Instant::now();
         }
+        let editor = self.editor.as_mut();
+        let (keys, closed) = editor.map_or_else(Default::default, |e| e.service(gui.as_mut()));
         [
             gui.take_pending_resize()
                 .map(|(width, height)| Reply::GuiResize(width, height)),
-            gui.was_closed().then_some(Reply::GuiClosed),
+            (gui.was_closed() || closed).then_some(Reply::GuiClosed),
+            (keys != RoutedKeys::default()).then(|| Reply::GuiKey {
+                transport: keys.transport,
+                notes: keys
+                    .notes
+                    .iter()
+                    .map(|(key, down)| (key.name().to_string(), *down))
+                    .collect(),
+            }),
         ]
     }
 
@@ -625,6 +663,15 @@ impl Kept {
         }
         self.controls.report(block);
     }
+}
+
+/// The plugin's window made at `scale`, with what the app keeps of it.
+fn created(gui: &mut dyn NativeGui, scale: f32) -> Option<GuiCreated> {
+    Some(GuiCreated {
+        size: gui.create(scale)?,
+        can_resize: gui.can_resize(),
+        scale_fallback_applied: gui.scale_fallback_applied(),
+    })
 }
 
 impl SharedControls {

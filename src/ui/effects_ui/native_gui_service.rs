@@ -87,6 +87,33 @@ impl<O: NativeGuiOwner> NativeGuiAccess<'_, O> {
     fn mark(&self) -> Option<crate::web_catalog::probe::Guard> {
         self.1.and_then(crate::web_catalog::editor_marks::arm)
     }
+    /// Whether the plugin's window is one of its host child's own, whose keys the DAW takes.
+    pub(super) fn in_childs_window(&self) -> bool {
+        self.0
+            .with_native_gui(|gui| gui.sandboxed() && gui.external_window())
+            .unwrap_or(false)
+    }
+}
+
+/// The keys pressed in `owner`'s plugin window that are the DAW's, the plugin asked first: from
+/// the docked companion (its own event queue, never `ctx.input`) or from a window of a host
+/// child. `grab_for` picks what is taken from the plugin, told whether that window has the
+/// focus. `None` with no such window.
+// LINUX-CHECK: with a native editor open, Space plays and stops, letters play notes with the
+// computer keyboard on, and a held letter's note ends when another program gets the focus.
+pub(super) fn route_editor_keys(
+    owner: &impl NativeGuiOwner,
+    embedded_gui: Option<&mut crate::embedded_gui::EmbeddedPluginGui>,
+    mut grab_for: impl FnMut(bool) -> crate::embedded_gui::KeyGrab,
+) -> Option<crate::embedded_gui::RoutedKeys> {
+    let Some(gui) = embedded_gui else {
+        return owner
+            .with_native_gui(|g| g.external_window_keys(&mut grab_for))
+            .flatten();
+    };
+    let grab = grab_for(gui.has_input_focus());
+    gui.set_key_grab(grab);
+    Some(gui.route_keys(|key| owner.with_native_gui(|g| g.key_event(key)).unwrap_or(false)))
 }
 
 impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {

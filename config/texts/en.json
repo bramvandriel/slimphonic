@@ -412,6 +412,7 @@
     "pin": "Keep this window open",
     "plugin_window_close": "Close the plugin's own window",
     "plugin_window_open": "Open the plugin's own window: it can't be shown inside this one",
+    "protected_own_window": "Protected: the editor is in its own window.",
     "retry_editor": "The editor crashed while opening last time. Click to try again."
   },
   "plugin": {
