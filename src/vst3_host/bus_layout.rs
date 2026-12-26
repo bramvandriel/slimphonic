@@ -17,7 +17,9 @@ use super::*;
 
 /// At most this many audio buses of a direction, and this many channels
 /// per bus; a plugin declaring more is refused at load (untrusted counts).
-pub(super) const MAX_BUSES: usize = 16;
+/// 64 buses, the CLAP host's `MAX_AUDIO_PORTS`: a multi-output instrument
+/// declares many output buses.
+pub(super) const MAX_BUSES: usize = 64;
 pub(super) const MAX_CHANNELS: usize = 32;
 
 /// What the host settled on for one plugin, after `setBusArrangements`
