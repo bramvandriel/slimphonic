@@ -1,15 +1,23 @@
 //! The pipe between the app and a plugin host child: a connected pair of local sockets, the
 //! child's end becoming its fd 0, over which bytes and open file descriptors (the shared
-//! memory, `shm.rs`) travel.
+//! memory, `shm.rs`) travel. On Windows a named pipe (`channel/win.rs`).
 
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub(crate) use win::Channel;
+
+#[cfg(not(windows))]
 use super::fd::RawFd;
+#[cfg(not(windows))]
 use std::io::{Read, Write};
-use std::process::Stdio;
+#[cfg(not(windows))]
+use std::process::{Child, Stdio};
 
 #[cfg(target_os = "linux")]
 pub(crate) struct Channel(std::os::unix::net::UnixStream);
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) struct Channel;
 
 #[cfg(target_os = "linux")]
@@ -74,7 +82,9 @@ impl Channel {
     }
 
     /// Sends one byte with `fd` attached (`SCM_RIGHTS`); the receiver gets its own descriptor.
-    pub(crate) fn send_fd(&self, byte: u8, fd: RawFd) -> std::io::Result<()> {
+    /// `_child` is the receiver, which Windows has to be told.
+    // LINUX-CHECK: turn on Crash protection for a plugin: it loads and plays as before.
+    pub(crate) fn send_fd(&self, byte: u8, fd: RawFd, _child: &Child) -> std::io::Result<()> {
         let mut data = [byte];
         let mut iov = libc::iovec {
             iov_base: data.as_mut_ptr().cast(),
@@ -160,6 +170,7 @@ impl Channel {
     }
 }
 
+#[cfg(not(windows))]
 impl Read for Channel {
     #[cfg(target_os = "linux")]
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -172,6 +183,7 @@ impl Read for Channel {
     }
 }
 
+#[cfg(not(windows))]
 impl Write for Channel {
     #[cfg(target_os = "linux")]
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -189,10 +201,7 @@ impl Write for Channel {
 }
 
 /// No channel yet: `pair` fails, so a sandboxed load reports why.
-// WINDOWS: a pair of inherited anonymous pipes (one per direction) with the child's handle
-// numbers in its config; a shared-memory handle is duplicated into the child instead of
-// travelling as `SCM_RIGHTS`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Channel {
     pub(crate) fn pair() -> std::io::Result<(Channel, Channel)> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -221,7 +230,7 @@ impl Channel {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    pub(crate) fn send_fd(&self, _byte: u8, _fd: RawFd) -> std::io::Result<()> {
+    pub(crate) fn send_fd(&self, _byte: u8, _fd: RawFd, _child: &Child) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

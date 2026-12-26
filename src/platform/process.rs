@@ -126,9 +126,12 @@ pub(crate) fn start_time(_pid: u32) -> Option<u64> {
 /// The process-handle calls behind `is_alive`, `is_alive_since` and `start_time`.
 #[cfg(windows)]
 mod windows {
+    use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+    use windows_sys::Win32::System::JobObjects::*;
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     };
 
     /// `GetExitCodeProcess`'s answer while the process runs.
@@ -170,6 +173,48 @@ mod windows {
         (ok != 0)
             .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
+
+    pub(crate) fn kill(pid: u32) {
+        // SAFETY: a null handle (a process that is gone, or not ours) makes the second call
+        // fail; the handle is closed once.
+        unsafe {
+            let handle = Handle(OpenProcess(PROCESS_TERMINATE, 0, pid));
+            TerminateProcess(handle.0, 1);
+        }
+    }
+
+    /// Puts `process` in the job that ends with this one: its only handle is never closed, so
+    /// the system closes it, and ends the job's processes, when the app is gone however it
+    /// went. What a member starts itself is left out (a browser, a licence manager).
+    pub(super) fn join_job(process: HANDLE) -> std::io::Result<()> {
+        static JOB: OnceLock<usize> = OnceLock::new();
+        let job = *JOB.get_or_init(|| {
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+            // SAFETY: an unnamed job that no child inherits, and a live struct of the size
+            // given. A job that could not be made is null, and joining it fails.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                let set = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    size_of_val(&limits) as u32,
+                );
+                if set == 0 {
+                    let error = std::io::Error::last_os_error();
+                    eprintln!("sandbox: a plugin's process may outlive the app: {error}");
+                }
+                job as usize
+            }
+        });
+        // SAFETY: the job's handle is never closed; the process handle is the caller's.
+        match unsafe { AssignProcessToJobObject(job as HANDLE, process) } {
+            0 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The signal that killed a child, when one did.
@@ -207,7 +252,6 @@ pub(crate) fn own_executable() -> std::io::Result<PathBuf> {
 
 /// Ends the process `pid` at once (SIGKILL): a plugin host child that stopped answering. A
 /// process that is gone, or not ours, is ignored.
-// WINDOWS: `TerminateProcess` on the child's handle.
 #[cfg(target_os = "linux")]
 pub(crate) fn kill(pid: u32) {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
@@ -217,14 +261,24 @@ pub(crate) fn kill(pid: u32) {
     unsafe { libc::kill(pid, libc::SIGKILL) };
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub(crate) use windows::kill;
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn kill(_pid: u32) {}
+
+/// The spawner's half of `die_with_parent`, before the child is sent anything: on Windows it
+/// joins the job that ends with this process. Linux needs none.
+pub(crate) fn end_with_this_process(_child: &std::process::Child) -> std::io::Result<()> {
+    #[cfg(windows)]
+    windows::join_job(std::os::windows::io::AsRawHandle::as_raw_handle(_child))?;
+    Ok(())
+}
 
 /// Asks the kernel to SIGKILL this process when the thread that spawned it ends, and reports
 /// whether `parent` (the spawner's pid, which the spawner passes along) is still its parent:
 /// a parent that died before the request has already been replaced, so the signal would never
 /// come. A host child that gets `false` exits at once.
-// WINDOWS: the parent puts the child in a Job object with `KILL_ON_JOB_CLOSE`; this returns true.
 #[cfg(target_os = "linux")]
 pub(crate) fn die_with_parent(parent: u32) -> bool {
     // SAFETY: `prctl` with a valid option and signal number; `getppid` has no preconditions.
@@ -234,8 +288,16 @@ pub(crate) fn die_with_parent(parent: u32) -> bool {
     }
 }
 
+/// The parent has seen to it (`end_with_this_process`). The child makes its own crash end it at
+/// once: held alive by Windows Error Reporting it would read as "stopped responding".
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn die_with_parent(_parent: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Diagnostics::Debug as debug;
+        // SAFETY: both take and return plain flags of this process.
+        unsafe { debug::SetErrorMode(debug::GetErrorMode() | debug::SEM_NOGPFAULTERRORBOX) };
+    }
     true
 }
 

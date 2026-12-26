@@ -6,6 +6,7 @@
 use super::link::{self, ControlSpec};
 use super::proxy::{Pipeline, SandboxedEffect};
 use super::tests::prefs_with_sandbox_on;
+pub(super) use super::tests::{bundled, saturation};
 use super::wire::CHANNELS;
 use super::{hosting_for, instantiate_effect, Hosting, Policy};
 use crate::audio::test_signal;
@@ -19,18 +20,6 @@ pub(super) const RATE: u32 = 48_000;
 
 /// Ragged call sizes, as a stream with a changing quantum gives them.
 pub(super) const RAGGED: [usize; 5] = [64, 256, 37, 256, 200];
-
-pub(super) fn bundled(dir: &str, file: &str, id: &str) -> PluginSource {
-    PluginSource::clap(&crate::plugin_library::bundled_clap(dir, file), id)
-}
-
-pub(super) fn saturation() -> PluginSource {
-    bundled(
-        "slimphonic_saturation",
-        "saturation.clap",
-        crate::BUNDLED_SATURATION_ID,
-    )
-}
 
 pub(super) fn in_process_of(
     source: &PluginSource,

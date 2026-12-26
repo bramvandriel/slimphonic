@@ -19,7 +19,7 @@ mod link;
 mod proxy;
 pub(crate) mod wire;
 
-// The host child runs on Linux only (`AVAILABLE`), so its tests do too.
+// The host child runs on Linux only (`AVAILABLE`), so the tests of a hosted plugin do too.
 #[cfg(all(test, target_os = "linux"))]
 mod bench;
 #[cfg(all(test, target_os = "linux"))]
@@ -42,7 +42,7 @@ mod param_tests;
 mod proxy_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod sync_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 pub(crate) mod tests;
 
 use crate::audio::AudioBuffer;
@@ -99,10 +99,10 @@ pub(crate) enum Hosting {
     Sandboxed,
 }
 
-/// Whether this system has the host child. Only Linux does: elsewhere the shared memory, the
-/// doorbell and the channel are stubs (`platform/shm.rs`, `doorbell.rs`, `channel.rs`), so every
-/// plugin runs in-process whatever the pref says, and the Generic tab offers no checkbox.
-// WINDOWS: true once those three seams and `process::die_with_parent` are filled.
+/// Whether this system has the host child. Only Linux does: on Windows it can start, but its
+/// doorbell polls and a plugin's window has no home yet, so elsewhere every plugin runs
+/// in-process whatever the pref says, and the Generic tab offers no checkbox.
+// WINDOWS: true once `platform/doorbell.rs` is filled and the child shows a plugin's window.
 pub(crate) const AVAILABLE: bool = cfg!(target_os = "linux");
 
 /// How `hosting_for` reads the world: tests force what the user's pref and the bundled rule

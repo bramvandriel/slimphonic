@@ -173,7 +173,7 @@ fn a_track_info_request_tells_the_hosted_plugin_and_has_no_reply() {
     let load = Load {
         kind: PluginKind::Effect,
         role: crate::effects::EffectRole::Audio,
-        source: crate::plugin_sandbox::proxy_tests::saturation(),
+        source: crate::plugin_sandbox::tests::saturation(),
         display_name: "Saturation".to_string(),
         sample_rate: 48_000,
         max_frames: MAX_BLOCK_FRAMES as u32,
@@ -204,7 +204,7 @@ fn a_track_info_request_tells_the_hosted_plugin_and_has_no_reply() {
 #[test]
 fn a_plugin_s_note_names_go_with_its_load_and_again_once_after_it_says_they_changed() {
     use crate::plugin_sandbox::link::{Load, PluginKind, Reply, Request};
-    let kit = crate::plugin_sandbox::proxy_tests::bundled(
+    let kit = crate::plugin_sandbox::tests::bundled(
         "slimphonic_drumkit",
         "drumkit.clap",
         crate::BUNDLED_DRUMKIT_ID,
@@ -266,7 +266,7 @@ fn a_tick_reports_the_value_the_plugin_s_edits_end_on_and_nothing_when_they_end_
     let load = Load {
         kind: PluginKind::Effect,
         role: crate::effects::EffectRole::Audio,
-        source: crate::plugin_sandbox::param_tests::probe(),
+        source: crate::plugin_sandbox::tests::probe(),
         display_name: "Probe".to_string(),
         sample_rate: 48_000,
         max_frames: MAX_BLOCK_FRAMES as u32,

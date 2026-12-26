@@ -5,9 +5,10 @@
 //! re-run (`tests::host_child_entry`).
 
 use super::proxy_tests::{
-    assert_shifted, bundled, in_process_of, proxy, render_with, sandboxed_of, saturation,
-    set_transport_at, signal, RAGGED, RATE,
+    assert_shifted, in_process_of, proxy, render_with, sandboxed_of, saturation, set_transport_at,
+    signal, RAGGED, RATE,
 };
+use super::tests::probe;
 use super::wire::{CHANNELS, IN_PARAMS, JOBS};
 use crate::atomic_value::LANE_ADJUST;
 use crate::effects::{Effect, EffectControl};
@@ -18,11 +19,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const DELAY: usize = 256;
-
-pub(super) fn probe() -> PluginSource {
-    let info = crate::clap_host::test_probe_tests::probe_info();
-    bundled("slimphonic_test_probe", "test_probe.clap", &info.plugin_id)
-}
 
 fn index_of(controls: &[EffectControl], name: &str) -> usize {
     controls

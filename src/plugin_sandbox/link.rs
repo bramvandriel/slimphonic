@@ -262,15 +262,18 @@ impl TrackInfo {
     }
 }
 
-/// Writes one message.
+/// Writes one message, length and body in one write: on Windows a write that times out sends
+/// nothing, so no message is ever left half sent.
 /// A message that cannot be framed fails as `InvalidInput` before any byte reaches the socket,
 /// so the caller can tell it from a broken link.
+// LINUX-CHECK: save and reopen a song with a protected plugin: its settings come back.
 pub(crate) fn send(channel: &mut impl Write, message: &impl Serialize) -> std::io::Result<()> {
-    let body = serde_json::to_vec(message)
+    let mut framed = vec![0; 4];
+    serde_json::to_writer(&mut framed, message)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let len = frame_len(body.len())?;
-    channel.write_all(&len.to_le_bytes())?;
-    channel.write_all(&body)
+    let len = frame_len(framed.len() - 4)?;
+    framed[..4].copy_from_slice(&len.to_le_bytes());
+    channel.write_all(&framed)
 }
 
 pub(super) fn frame_len(body: usize) -> std::io::Result<u32> {

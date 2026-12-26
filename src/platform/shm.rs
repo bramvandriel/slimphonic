@@ -1,18 +1,28 @@
-//! Memory two processes share without a file name: an anonymous `memfd` the parent creates and
-//! hands to the child over a socket (`channel.rs`), and the child maps by `from_fd`.
+//! Memory two processes share without a file name: an anonymous `memfd` (on Windows a mapping
+//! of the paging file) the parent creates and hands to the child over a socket (`channel.rs`),
+//! and the child maps by `from_fd`.
 //!
 //! Every page is populated and touched, then locked, before anyone relies on it, so the audio
-//! thread never takes a page fault on the block. A refused `mlock` (the memlock limit) is
-//! logged and the block still works.
+//! thread never takes a page fault on the block. A refused lock (the memlock limit, on Windows
+//! the working set's) is logged and the block still works.
 
-use super::fd::RawFd;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+#[cfg(windows)]
+use windows_sys::Win32::System::Memory::*;
+
+/// What names the block within one process: an fd, on Windows a handle.
+#[cfg(not(windows))]
+pub(crate) type MemoryHandle = super::fd::RawFd;
+#[cfg(windows)]
+pub(crate) type MemoryHandle = std::os::windows::io::RawHandle;
 
 /// A shared mapping that unmaps itself and closes its fd on drop. Reads and writes through
 /// `as_ptr` follow whatever protocol the two sides agree on; this type only owns the pages.
 pub(crate) struct SharedMemory {
     base: *mut u8,
     len: usize,
-    fd: RawFd,
+    fd: MemoryHandle,
 }
 
 // SAFETY: the mapping is plain memory; who reads or writes it when is the users' protocol.
@@ -29,8 +39,22 @@ impl SharedMemory {
     }
 
     /// The fd to pass to the other process.
-    pub(crate) fn fd(&self) -> RawFd {
+    pub(crate) fn fd(&self) -> MemoryHandle {
         self.fd
+    }
+}
+
+/// Faults in, writable, every page of the live mapping of `len` bytes at `base`.
+#[cfg(any(target_os = "linux", windows))]
+unsafe fn touch(base: *mut u8, len: usize, page: usize) {
+    for offset in (0..len).step_by(page) {
+        // An atomic read-modify-write faults the page in writable and cannot undo a
+        // store the other process makes meanwhile.
+        // SAFETY: `offset < len`, inside the mapping; a byte is always aligned.
+        unsafe {
+            (*base.add(offset).cast::<std::sync::atomic::AtomicU8>())
+                .fetch_or(0, std::sync::atomic::Ordering::Relaxed)
+        };
     }
 }
 
@@ -54,11 +78,11 @@ impl SharedMemory {
     }
 
     /// Maps a block another process created, taking over `fd` (received by `Channel::recv_fd`).
-    pub(crate) fn from_fd(fd: RawFd, len: usize) -> std::io::Result<Self> {
+    pub(crate) fn from_fd(fd: MemoryHandle, len: usize) -> std::io::Result<Self> {
         Self::map(fd, len)
     }
 
-    fn map(fd: RawFd, len: usize) -> std::io::Result<Self> {
+    fn map(fd: MemoryHandle, len: usize) -> std::io::Result<Self> {
         // SAFETY: a fresh shared mapping of an fd we own; the result is checked.
         let base = unsafe {
             libc::mmap(
@@ -79,15 +103,9 @@ impl SharedMemory {
         let base = base.cast::<u8>();
         // SAFETY: the sysconf query has no preconditions.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize;
-        for offset in (0..len).step_by(page) {
-            // An atomic read-modify-write faults the page in writable and cannot undo a
-            // store the other process makes meanwhile.
-            // SAFETY: `offset < len`, inside the mapping; a byte is always aligned.
-            unsafe {
-                (*base.add(offset).cast::<std::sync::atomic::AtomicU8>())
-                    .fetch_or(0, std::sync::atomic::Ordering::Relaxed)
-            };
-        }
+        // LINUX-CHECK: turn on Crash protection for a plugin: it plays without a dropout.
+        // SAFETY: the mapping just made.
+        unsafe { touch(base, len, page) };
         // SAFETY: locking the mapping just made.
         if unsafe { libc::mlock(base.cast(), len) } != 0 {
             eprintln!(
@@ -107,19 +125,62 @@ impl Drop for SharedMemory {
             libc::munmap(self.base.cast(), self.len);
             libc::close(self.fd);
         }
+        #[cfg(windows)]
+        // SAFETY: as above.
+        unsafe {
+            let view = self.base.cast();
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view });
+            CloseHandle(self.fd);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl SharedMemory {
+    /// A new zero-filled block of `len` bytes, which no child process inherits.
+    pub(crate) fn create(len: usize) -> std::io::Result<Self> {
+        let (no_file, none) = (INVALID_HANDLE_VALUE, std::ptr::null());
+        let (high, low) = ((len as u64 >> 32) as u32, len as u32);
+        // SAFETY: no file, no attributes and no name; a null handle is checked.
+        let handle =
+            unsafe { CreateFileMappingW(no_file, none, PAGE_READWRITE, high, low, none.cast()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Self::from_fd(handle, len)
+    }
+
+    /// Maps a block, taking over the handle `fd` (a new one, or `Channel::recv_fd`'s).
+    pub(crate) fn from_fd(fd: MemoryHandle, len: usize) -> std::io::Result<Self> {
+        // SAFETY: a fresh view of a handle we own; the result is checked.
+        let view = unsafe { MapViewOfFile(fd, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, len) };
+        let base = view.Value.cast::<u8>();
+        // Its drop closes the handle when there is no view.
+        let block = Self { base, len, fd };
+        if base.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the mapping just made; 4096 is the page size of every Windows we build for.
+        unsafe { touch(base, len, 4096) };
+        // SAFETY: locking the mapping just made.
+        if unsafe { VirtualLock(view.Value, len) } == 0 {
+            eprintln!(
+                "sandbox: could not lock {len} bytes of shared memory: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(block)
     }
 }
 
 /// No shared memory yet: a load that needs it reports why.
-// WINDOWS: `CreateFileMappingW` and `MapViewOfFile`; the fd becomes an inherited handle
-// (`DuplicateHandle` into the child), `from_fd` takes that handle.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl SharedMemory {
     pub(crate) fn create(_len: usize) -> std::io::Result<Self> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    pub(crate) fn from_fd(_fd: RawFd, _len: usize) -> std::io::Result<Self> {
+    pub(crate) fn from_fd(_fd: MemoryHandle, _len: usize) -> std::io::Result<Self> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 }

@@ -910,6 +910,6 @@ pub(super) fn spin_for(ns: u32) {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 #[path = "child_tests.rs"]
 mod tests;

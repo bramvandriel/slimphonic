@@ -1264,7 +1264,7 @@ pub(crate) fn spawn_plugin_host(
     program: &Path,
     args: &[&str],
     config: (&str, &str),
-    memory_fd: crate::platform::fd::RawFd,
+    memory_fd: crate::platform::shm::MemoryHandle,
 ) -> std::io::Result<PluginHostChild> {
     let (ours, theirs) = crate::platform::channel::Channel::pair()?;
     let child = Command::new(program)
@@ -1277,6 +1277,7 @@ pub(crate) fn spawn_plugin_host(
         child,
         channel: ours,
     };
-    host.channel.send_fd(b'M', memory_fd)?;
+    crate::platform::process::end_with_this_process(&host.child)?;
+    host.channel.send_fd(b'M', memory_fd, &host.child)?;
     Ok(host)
 }

@@ -1,9 +1,14 @@
 use super::wire::{Block, Replay, Wire, WireEvent, CHANNELS, JOBS, RING_FRAMES};
-use super::{bench, Host};
-use super::{hosting_for, Hosting, Policy};
+use super::Host;
+#[cfg(target_os = "linux")]
+use super::{bench, hosting_for, Hosting, Policy};
+#[cfg(target_os = "linux")]
 use crate::platform::doorbell::{Doorbell, Wait};
 use crate::platform::shm::SharedMemory;
-use std::time::{Duration, Instant};
+use crate::plugin_source::PluginSource;
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 /// The child half of the end-to-end tests: `Host::start` re-executes this test binary with
 /// `SLIMPHONIC_PLUGIN_HOST` set and this test as the only filter. With the variable unset
@@ -31,13 +36,35 @@ fn ramp(frames: usize, from: f32) -> Vec<f32> {
     (0..frames * CHANNELS).map(|i| from + i as f32).collect()
 }
 
-#[cfg(target_os = "linux")]
+pub(super) fn bundled(dir: &str, file: &str, id: &str) -> PluginSource {
+    PluginSource::clap(&crate::plugin_library::bundled_clap(dir, file), id)
+}
+
+pub(super) fn saturation() -> PluginSource {
+    bundled(
+        "slimphonic_saturation",
+        "saturation.clap",
+        crate::BUNDLED_SATURATION_ID,
+    )
+}
+
+pub(super) fn probe() -> PluginSource {
+    let info = crate::clap_host::test_probe_tests::probe_info();
+    bundled("slimphonic_test_probe", "test_probe.clap", &info.plugin_id)
+}
+
 #[test]
 fn the_same_memory_mapped_twice_shows_each_sides_writes_to_the_other() {
     let first = SharedMemory::create(3 * 4096).unwrap();
     // SAFETY: duplicating the fd for a second owner.
+    #[cfg(target_os = "linux")]
     let duplicate = unsafe { libc::dup(first.fd()) };
-    assert!(duplicate >= 0);
+    // SAFETY: the handle lives as long as `first`; the copy goes to the second owner.
+    #[cfg(windows)]
+    let duplicate = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(first.fd()) }
+        .try_clone_to_owned()
+        .map(std::os::windows::io::IntoRawHandle::into_raw_handle)
+        .unwrap();
     let second = SharedMemory::from_fd(duplicate, first.len()).unwrap();
     assert_ne!(first.as_ptr(), second.as_ptr());
     // SAFETY: both mappings are `len` bytes and nothing else uses them.
@@ -49,6 +76,7 @@ fn the_same_memory_mapped_twice_shows_each_sides_writes_to_the_other() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_ring_rung_after_the_value_was_read_ends_the_wait_at_once() {
     let bell = Doorbell::new();
@@ -59,6 +87,7 @@ fn a_ring_rung_after_the_value_was_read_ends_the_wait_at_once() {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_wait_nobody_rings_ends_within_twice_its_bound() {
     let bell = Doorbell::new();
@@ -69,6 +98,7 @@ fn a_wait_nobody_rings_ends_within_twice_its_bound() {
     assert!(took >= bound && took < bound * 2, "{took:?}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_million_doorbell_rounds_with_yields_between_the_steps_lose_nothing() {
     assert_eq!(bench::doorbell_rounds(1_000_000, true), 0);
@@ -177,6 +207,20 @@ fn every_kind_of_note_event_crosses_the_block_unchanged_with_its_live_flag_acros
 }
 
 #[test]
+fn a_killed_child_ends_its_own_channel_and_leaves_the_other_child_answering() {
+    use std::io::Read;
+    let [mut first, mut second] = [(); 2].map(|()| Host::start().unwrap());
+    first.kill();
+    let wait = Duration::from_secs(5);
+    assert!(first.child.channel.wait_readable(wait).unwrap());
+    assert_eq!(first.child.channel.read(&mut [0]).unwrap(), 0);
+    let pong = second.request(&super::link::Request::Ping, wait);
+    assert!(matches!(pong, Ok(super::link::Reply::Pong)));
+    assert!(second.exited().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn the_child_echoes_what_is_posted_including_across_the_rings_end() {
     let host = Host::start().unwrap();
     let block = &host.wire;
@@ -191,6 +235,7 @@ fn the_child_echoes_what_is_posted_including_across_the_rings_end() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_job_takes_at_least_its_spin() {
     let host = Host::start().unwrap();
@@ -320,6 +365,7 @@ fn a_message_too_long_to_send_fails_the_request_and_leaves_the_child_alive() {
 }
 
 /// Run alone: `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "benchmark: run alone, in release"]
 fn bench_sandbox() {
@@ -328,6 +374,7 @@ fn bench_sandbox() {
 
 /// Run alone: `cargo test --release bench_smoke_song_sandboxed -- --ignored --nocapture
 /// --test-threads=1`.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "benchmark: run alone, in release"]
 fn bench_smoke_song_sandboxed() {
@@ -349,6 +396,8 @@ pub(crate) fn prefs_with_sandbox_on(
     prefs
 }
 
+// The two rules below need `AVAILABLE`.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_bundled_plugin_stays_in_process_even_with_the_pref_set_and_the_test_policy_forces_it_out() {
     let bundled = crate::plugin_source::PluginSource::clap(
@@ -366,6 +415,7 @@ fn a_bundled_plugin_stays_in_process_even_with_the_pref_set_and_the_test_policy_
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_third_party_plugin_is_sandboxed_only_when_its_pref_is_set() {
     let other = crate::plugin_source::PluginSource::clap(
