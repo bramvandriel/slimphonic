@@ -45,7 +45,7 @@ fn a_rebuild_that_keeps_failing_is_said_once_and_retried_with_the_back_off() {
     for (reason, said) in [
         (
             OUTPUT_DEVICE_LOST,
-            "Audio output device was lost; no output device found: server gone",
+            "Audio output device was lost; no output could be opened: server gone",
         ),
         (
             "server reset",
@@ -80,6 +80,21 @@ fn a_rebuild_that_keeps_failing_is_said_once_and_retried_with_the_back_off() {
                 Some("Audio output device was lost; reconnected to Fake device.")
             );
         }
+    }
+}
+
+#[test]
+fn a_stream_the_default_output_moved_away_from_is_rebuilt_once() {
+    for (moved, rebuilds) in [(true, 1), (false, 0)] {
+        let (mut app, driver) = app();
+        let opens = driver.requests().len();
+        driver.set_default_moved_away(moved);
+        for at in [0.1, 0.2, 1.3, 1.4] {
+            app.ui_time = at;
+            app.check_output_links();
+            frame_at(&mut app, at);
+        }
+        assert_eq!(driver.requests().len() - opens, rebuilds, "moved {moved}");
     }
 }
 

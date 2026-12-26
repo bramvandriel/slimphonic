@@ -66,7 +66,7 @@ impl AudioBackend for CpalBackend {
 
     /// Only the default output device: that's the one `open` uses.
     fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
-        let device = default_output_device()?;
+        let (device, _) = default_output_device()?;
         let ranges = rate_ranges(&output_configs(&device)?);
         Ok(vec![DeviceInfo {
             name: device
@@ -84,7 +84,7 @@ impl AudioBackend for CpalBackend {
         request: StreamRequest,
         callbacks: StreamCallbacks,
     ) -> Result<Box<dyn AudioStream>, String> {
-        let device = default_output_device()?;
+        let (device, taken_by_id) = default_output_device()?;
         let configs = output_configs(&device)?;
         let supported = output_config(&configs, request.sample_rate);
         let mut config: cpal::StreamConfig = supported.config();
@@ -208,6 +208,7 @@ impl AudioBackend for CpalBackend {
             stream,
             format,
             worker_context: WorkerContext::new(next_generation(), WorkerContextKind::realtime()),
+            taken_by_id,
         }))
     }
 
@@ -227,9 +228,20 @@ struct CpalStream {
     stream: cpal::Stream,
     format: StreamFormat,
     worker_context: WorkerContext,
+    /// See `default_output_device`.
+    taken_by_id: Option<cpal::DeviceId>,
 }
 
 impl AudioStream for CpalStream {
+    fn default_moved_away(&self) -> bool {
+        self.taken_by_id.as_ref().is_some_and(|taken| {
+            let default = cpal::default_host().default_output_device();
+            default
+                .and_then(|d| d.id().ok())
+                .is_some_and(|id| id != *taken)
+        })
+    }
+
     fn worker_context(&self) -> WorkerContext {
         self.worker_context.clone()
     }
@@ -260,39 +272,24 @@ impl AudioStream for CpalStream {
     }
 }
 
-fn default_output_device() -> Result<cpal::Device, String> {
-    let device = cpal::default_host()
+/// The default output, and its id when it had to be taken by id: a stream on that one hears
+/// nothing of a later change of default (`AudioStream::default_moved_away`).
+fn default_output_device() -> Result<(cpal::Device, Option<cpal::DeviceId>), String> {
+    let host = cpal::default_host();
+    let device = host
         .default_output_device()
         .ok_or_else(|| "no default output device".to_string())?;
     // cpal opens the default through an activation Windows completes on a thread of its own,
-    // which can fail with a changed thread mode after a device change; a listed device is
-    // activated on this thread. The listed one does not follow a later change of default.
+    // which can fail with a changed thread mode after a device change; a device taken by its
+    // id is activated on this thread.
     #[cfg(windows)]
-    let device = {
-        let opens = device.default_output_config().map(drop);
-        if let Err(e) = &opens {
-            eprintln!("Audio output: the default device failed ({e}); trying it by its id");
-        }
-        let listed = || cpal::default_host().output_devices().into_iter().flatten();
-        default_or_listed(device, opens.map_err(|e| e.to_string()), listed, |d| {
-            d.id().ok()
-        })?
-    };
-    Ok(device)
-}
-
-/// `default` when it `opens`, else the listed device with its id, else why it did not open.
-#[cfg(any(windows, test))]
-fn default_or_listed<D, I: PartialEq, L: Iterator<Item = D>>(
-    default: D,
-    opens: Result<(), String>,
-    listed: impl FnOnce() -> L,
-    id: impl Fn(&D) -> Option<I>,
-) -> Result<D, String> {
-    let Err(why) = opens else { return Ok(default) };
-    id(&default)
-        .and_then(|wanted| listed().find(|d| id(d).as_ref() == Some(&wanted)))
-        .ok_or(why)
+    if let Err(e) = device.default_output_config() {
+        eprintln!("Audio output: the default device failed ({e}); trying it by its id");
+        let id = device.id().ok();
+        let by_id = id.as_ref().and_then(|id| host.device_by_id(id));
+        return by_id.map(|d| (d, id)).ok_or_else(|| e.to_string());
+    }
+    Ok((device, None))
 }
 
 /// Whether a stream error means the output is gone for good, so the stream must be rebuilt
@@ -515,21 +512,6 @@ mod tests {
             Kind::ResourceExhausted,
         ] {
             assert!(!error_needs_rebuild(kind), "{kind:?}");
-        }
-    }
-
-    #[test]
-    fn a_default_that_does_not_open_gives_way_to_the_listed_device_with_its_id() {
-        let fails = || Err("thread mode".to_string());
-        let listed = [("listed", Some(1)), ("listed", Some(2)), ("listed", None)];
-        for (id, opens, picked) in [
-            (Some(2), Ok(()), Ok(("default", Some(2)))),
-            (Some(2), fails(), Ok(("listed", Some(2)))),
-            (Some(3), fails(), Err("thread mode".to_string())),
-            (None, fails(), Err("thread mode".to_string())),
-        ] {
-            let got = default_or_listed(("default", id), opens, || listed.into_iter(), |d| d.1);
-            assert_eq!(got, picked, "{id:?}");
         }
     }
 

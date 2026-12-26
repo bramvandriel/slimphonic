@@ -456,10 +456,12 @@ and recording robustness"); none of JACK's own claims about real time is trusted
   `StreamInvalidated` and `HostUnavailable` call `reset_requested(OUTPUT_DEVICE_LOST)` besides the
   count and the log; every other kind is counted and logged only. The rebuild re-queries the
   current default device (`CpalBackend::open` never remembers one); on Windows a default that does
-  not open is opened by its id (`cpal::default_or_listed`), and that stream does not follow a later
-  change of default. The Status bar says "Audio output device was lost; reconnected to <device>."
-  or, when nothing opens, "Audio output device was lost; no output device found: <why>" once
-  (`PerfReadouts::output_device_lost`); the retries follow the watchdog's back-off (`watchdog_wait_secs`, doubling to 30 s) without repeating it.
+  not open is taken by its id. cpal reports no change of default to that stream, so
+  `check_output_links` asks it once a second (`AudioStream::default_moved_away`) and requests the
+  same rebuild. The Status bar says "Audio output device was lost; reconnected to <device>." or,
+  when nothing opens, "Audio output device was lost; no output could be opened: <why>" once
+  (`PerfReadouts::output_device_lost`); the retries follow the watchdog's back-off
+  (`watchdog_wait_secs`, doubling to 30 s) without repeating it.
 - **Lost low-latency driver (Windows).** After a stall or a failed reopen the watchdog keeps the
   driver selected (`AudioBackend::stay_on_driver`) and opens it again once a second, in silence,
   for 4 s (`PerfReadouts::driver_lost_at`); only a block says it is back, else it falls back. A

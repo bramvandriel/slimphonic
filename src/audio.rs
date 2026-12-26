@@ -1298,6 +1298,15 @@ impl AudioEngine {
             })
     }
 
+    /// Asks the watchdog for a rebuild when the default output moved away from the stream's
+    /// device (`AudioStream::default_moved_away`).
+    pub fn follow_default_output(&self) {
+        if self.stream.as_ref().is_some_and(|s| s.default_moved_away()) {
+            self.shared
+                .reset_requested(crate::audio_backend::OUTPUT_DEVICE_LOST);
+        }
+    }
+
     /// Links the main outputs again (`AudioStream::relink_outputs`).
     pub fn relink_outputs(&self, wait: std::time::Duration) -> crate::audio_backend::Relink {
         self.stream

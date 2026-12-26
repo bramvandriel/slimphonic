@@ -507,6 +507,11 @@ pub trait AudioStream {
     fn output_links(&self) -> OutputLinks {
         OutputLinks::Unchecked
     }
+    /// Whether the system's default output is now another device than this stream's, and nothing
+    /// else will report it. The GUI asks about once a second, never the callback.
+    fn default_moved_away(&self) -> bool {
+        false
+    }
     /// The hardware the main outputs are linked to as "<device>: <port>, <port>"; `None` when
     /// the backend has no links to read (it then names its device). GUI thread.
     fn output_hardware(&self) -> Option<String> {

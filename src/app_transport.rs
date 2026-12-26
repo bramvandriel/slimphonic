@@ -722,7 +722,7 @@ impl SlimphonicApp {
                     }
                 } else if !std::mem::replace(&mut self.perf.output_device_lost, true) {
                     self.status.warn(format!(
-                        "Audio output device was lost; no output device found: {e}"
+                        "Audio output device was lost; no output could be opened: {e}"
                     ));
                 } else {
                     said = false;
@@ -787,6 +787,7 @@ impl SlimphonicApp {
         }
         self.perf.output_links_checked_at = self.ui_time;
         let Some(audio) = &self.audio else { return };
+        audio.follow_default_output();
         if audio.output_links() != OutputLinks::Lost {
             if std::mem::take(&mut self.perf.output_loss_reported) {
                 eprintln!("[{}] JACK: audio output is linked again", timestamp_str());

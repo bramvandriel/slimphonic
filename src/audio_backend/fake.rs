@@ -89,6 +89,8 @@ struct FakeDevice {
     on_open: Option<Box<dyn FnMut() + Send>>,
     /// The size streams take for any that is asked.
     only_size: Option<u32>,
+    /// What the open stream reports as `default_moved_away`, until the next `open`.
+    default_moved_away: bool,
 }
 
 struct OpenStream {
@@ -132,6 +134,7 @@ impl FakeBackend {
             relinks: Vec::new(),
             on_open: None,
             only_size: None,
+            default_moved_away: false,
         }));
         (
             Self {
@@ -218,6 +221,7 @@ impl AudioBackend for FakeBackend {
             request.sample_rate = 0;
         }
         device.requests.push(request);
+        device.default_moved_away = false;
         if own_rate {
             request.sample_rate = 48_000;
         }
@@ -372,6 +376,10 @@ impl AudioStream for FakeStream {
             )));
         }
         Ok(())
+    }
+
+    fn default_moved_away(&self) -> bool {
+        self.device.lock_ignore_poison().default_moved_away
     }
 
     fn output_links(&self) -> OutputLinks {
@@ -568,6 +576,11 @@ impl FakeDriver {
     /// Every buffer request the streams received, in order.
     pub fn buffer_requests(&self) -> Vec<Option<u32>> {
         self.device.lock_ignore_poison().buffer_requests.clone()
+    }
+
+    /// The default output is another device than the open stream's, or not.
+    pub fn set_default_moved_away(&self, moved: bool) {
+        self.device.lock_ignore_poison().default_moved_away = moved;
     }
 
     /// What every fake stream reports as its main outputs' links.
