@@ -48,7 +48,7 @@ pub(crate) const STEP_SHORTCUTS: (&str, &[(&str, &str)]) = (
         ("Drag up / down", "A step's velocity"),
         (
             "{velocity_wheel}",
-            "A lit step's velocity, 5 per notch (1 with Shift too)",
+            "A lit step's velocity, 5 per notch (1 with Shift too, with Alt as the key)",
         ),
         (
             "Shift + drag up / down",
