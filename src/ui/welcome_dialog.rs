@@ -1,5 +1,5 @@
-//! The welcome screen: getting ready, how to start, the window in four steps, and the computer
-//! keyboard as a piano.
+//! The welcome screen: getting ready, how to start, the window in four steps, the computer
+//! keyboard as a piano, and a knob and notes to practise on.
 //! Shown at start (`new_with`) until switched off, and by Settings > Welcome screen…. A read-only
 //! view in, an action out.
 
@@ -11,9 +11,9 @@ use eframe::egui;
 use super::pace::{keep_moving, Pace};
 use super::top_bar::AUDIO_SETTINGS_POPUP;
 use super::widgets::{
-    checkbox_ui, dropdown, key_colours, modal_window, piano_strip_hinted, pill_button,
-    pill_button_enabled, pill_toggle, widget_state_scope, DropdownOpts, KeyLabels, WidgetState,
-    CLICK_PLAYS, DIALOG_ORDER,
+    checkbox_ui, dropdown, key_colours, knob_popup_open, knob_ui, modal_window, piano_strip_hinted,
+    pill_button, pill_button_enabled, pill_toggle, widget_state_scope, DropdownOpts, KeyLabels,
+    KnobFormat, KnobSize, WidgetState, CLICK_PLAYS, DIALOG_ORDER,
 };
 use crate::app_inputs::{connect_error, silence_text, CONNECTION_LOST};
 use crate::app_project_io::shipped_songs;
@@ -22,6 +22,8 @@ use crate::audio_input::{AudioInputBackend, InputCapture, InputChannels, InputPi
 use crate::computer_keyboard::{
     note_for_physical_key, played_keys, HeldKeys, KeyPress, KeyboardFeed, KeyboardLayout,
 };
+use crate::midi_clip::{MidiClip, MidiNote, DEFAULT_RELEASE_VELOCITY};
+use crate::piano_roll::draw_practice_grid;
 use crate::starter_pack::{megabytes, Ended, StarterPackView};
 use crate::theme::palette;
 use crate::{settings, texts, SlimphonicApp};
@@ -37,6 +39,9 @@ const CHROME: f32 = 160.0;
 const PILL_HEIGHT: f32 = 28.0;
 const MAP_HEIGHT: f32 = 150.0;
 const PIANO_HEIGHT: f32 = 64.0;
+/// The practice notes' octave, from the B down.
+const PRACTICE_HEIGHT: f32 = 168.0;
+const PRACTICE_TOP: u8 = 71;
 /// Between the two columns of steps, and the number's circle with its gap.
 const STEP_GAP: f32 = 24.0;
 const NUMBER_ROOM: f32 = 30.0;
@@ -62,6 +67,32 @@ pub(crate) struct WelcomeDialog {
     pub pack_arrived: bool,
     /// The letter keys held down.
     pub keys: HeldKeys,
+    pub practice: Practice,
+}
+
+/// The practice area's knob and notes, connected to nothing.
+pub(crate) struct Practice {
+    knob: f32,
+    clip: MidiClip,
+}
+
+impl Default for Practice {
+    fn default() -> Self {
+        let mut clip = MidiClip::new(0, String::new());
+        for (note, start_beat) in [(62, 0.0), (65, 2.0), (69, 4.0)] {
+            clip.notes.push(MidiNote {
+                id: clip.next_note_id,
+                note,
+                start_beat,
+                length_beats: 1.0,
+                velocity: clip.default_velocity,
+                release_velocity: DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
+            });
+            clip.next_note_id += 1;
+        }
+        Self { knob: 50.0, clip }
+    }
 }
 
 /// How long the input's Test records.
@@ -133,7 +164,7 @@ struct Now {
     pack: Option<StarterPackView>,
     ended: Option<Ended>,
     catalogue: bool,
-    /// An install question or the audio settings lie over it: Escape is theirs.
+    /// An install question or the audio settings lie over it: Escape and clicks are theirs.
     asking: bool,
     layout: KeyboardLayout,
 }
@@ -157,11 +188,15 @@ pub(crate) enum WelcomeAction {
 /// settings to open there.
 const WINDOW: &str = "welcome";
 const AUDIO_LINK: &str = "welcome_audio_link";
+const PRACTICE_KNOB: &str = "welcome_practice_knob";
 
-fn draw(ctx: &egui::Context, dialog: &WelcomeDialog, now: &Now) -> Option<WelcomeAction> {
-    // An open dropdown takes Escape itself.
+fn draw(ctx: &egui::Context, dialog: &mut WelcomeDialog, now: &Now) -> Option<WelcomeAction> {
+    // An open dropdown, the practice knob's value box and a note being dragged take Escape
+    // themselves.
     let escape = !now.asking
         && !egui::Popup::is_any_open(ctx)
+        && !knob_popup_open(ctx, egui::Id::new(PRACTICE_KNOB))
+        && ctx.dragged_id().is_none()
         && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut action = escape.then_some(WelcomeAction::Close);
     let margin = egui::Margin {
@@ -174,6 +209,11 @@ fn draw(ctx: &egui::Context, dialog: &WelcomeDialog, now: &Now) -> Option<Welcom
         .title_bar(false)
         .frame(egui::Frame::window(&ctx.global_style()).inner_margin(margin))
         .show(ctx, |ui| {
+            if now.asking {
+                // The click beside the settings that closes them does nothing here; no greying.
+                ui.visuals_mut().disabled_alpha = 1.0;
+                ui.disable();
+            }
             ui.set_width(WIDTH);
             ui.spacing_mut().interact_size.y = PILL_HEIGHT;
             ui.spacing_mut().button_padding = egui::vec2(12.0, 4.0);
@@ -191,15 +231,13 @@ fn draw(ctx: &egui::Context, dialog: &WelcomeDialog, now: &Now) -> Option<Welcom
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     panes(ui, dialog, now, &mut action);
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(8.0);
+                    rule(ui);
                     how(ui);
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(8.0);
+                    rule(ui);
                     let played = keyboard(ui, dialog.keys.sounding(), now.layout);
                     action = played.or(action.take());
+                    rule(ui);
+                    practice(ui, &mut dialog.practice);
                 });
             ui.add_space(10.0);
             ui.separator();
@@ -207,6 +245,13 @@ fn draw(ctx: &egui::Context, dialog: &WelcomeDialog, now: &Now) -> Option<Welcom
             foot(ui, dialog, &mut action);
         });
     action
+}
+
+/// The line between two sections.
+fn rule(ui: &mut egui::Ui) {
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(8.0);
 }
 
 fn heading(ui: &egui::Ui, text: &str, size: f32) -> egui::RichText {
@@ -587,6 +632,42 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
     .inner
 }
 
+/// A knob and a few notes to try the mouse on, silent, each with how it works.
+fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.vertical(|ui| {
+            ui.set_width(MAP_WIDTH);
+            let title = texts::text("welcome.practice");
+            ui.label(heading(ui, title, crate::UI_FONT_SIZE));
+            ui.add_space(8.0);
+            let percent = KnobFormat::Percent {
+                hundred_percent_at: 100.0,
+            };
+            knob_ui(
+                ui,
+                egui::Id::new(PRACTICE_KNOB),
+                &mut practice.knob,
+                0.0,
+                100.0,
+                KnobSize::L,
+                50.0,
+                percent,
+                None,
+                Some(palette().daw_accent),
+            );
+            ui.add_space(8.0);
+            ui.label(texts::text("welcome.practice_knob"));
+        });
+        ui.vertical(|ui| {
+            let size = egui::vec2(WIDTH - MAP_WIDTH - GAP, PRACTICE_HEIGHT);
+            ui.set_width(size.x);
+            draw_practice_grid(ui, &mut practice.clip, true, PRACTICE_TOP, size);
+            ui.label(texts::text("welcome.practice_notes"));
+        });
+    });
+}
+
 /// "Show this when Slimphonic starts" left, Close right.
 fn foot(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAction>) {
     ui.horizontal(|ui| {
@@ -616,11 +697,6 @@ fn foot(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAc
 /// The Test button's pitch, 440 Hz.
 const A4: u8 = 69;
 
-/// In equal temperament.
-fn note_hz(note: u8) -> f32 {
-    440.0 * ((f32::from(note) - f32::from(A4)) / 12.0).exp2()
-}
-
 /// Half a second of a soft sine at `hz`, faded in and out.
 fn test_tone(rate: u32, hz: f32) -> AudioBuffer {
     let frames = rate as usize / 2;
@@ -646,15 +722,21 @@ impl SlimphonicApp {
             recording: None,
             pack_arrived: false,
             keys: HeldKeys::default(),
+            practice: Practice::default(),
         });
     }
 
     /// Silent while the input's Test records: the speakers would feed the microphone.
-    fn play_test_tone(&self, note: u8) {
+    fn play_test_tone(&mut self, note: u8) {
         let dialog = self.dialogs.welcome.as_ref();
-        let quiet = dialog.is_some_and(|d| d.recording.is_some());
-        if let Some(audio) = self.audio.as_ref().filter(|_| !quiet) {
-            audio.preview_play(Arc::new(test_tone(audio.sample_rate, note_hz(note))));
+        if dialog.is_some_and(|d| d.recording.is_some()) {
+            return;
+        }
+        // One still decoding would replace the tone.
+        self.stop_sample_preview();
+        if let Some(audio) = &self.audio {
+            let hz = pitch_detect::note_hz(i32::from(note));
+            audio.preview_play(Arc::new(test_tone(audio.sample_rate, hz)));
         }
     }
 
@@ -758,9 +840,6 @@ impl SlimphonicApp {
     pub(crate) fn draw_welcome(&mut self, ctx: &egui::Context) {
         self.poll_input_test(ctx);
         self.play_welcome_keys(ctx);
-        let Some(dialog) = &self.dialogs.welcome else {
-            return;
-        };
         let now = Now {
             pack: self.starter_pack_view(),
             ended: self.starter_pack.ended.clone(),
@@ -768,6 +847,9 @@ impl SlimphonicApp {
             asking: self.web_tab.pending_download.is_some()
                 || self.dialogs.audio_settings_popup_open,
             layout: self.keyboard_layout(),
+        };
+        let Some(dialog) = &mut self.dialogs.welcome else {
+            return;
         };
         let action = draw(ctx, dialog, &now);
         // Before the action, so a click outside the settings closes them whatever it does.

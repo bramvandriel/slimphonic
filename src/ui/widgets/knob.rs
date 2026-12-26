@@ -1338,6 +1338,12 @@ mod adsr_time_curve_tests {
     }
 }
 
+/// Whether the value box or the menu of the knob `id` is open: Escape closes that first.
+pub(crate) fn knob_popup_open(ctx: &egui::Context, id: egui::Id) -> bool {
+    let open = |name| ctx.data(|d| d.get_temp(id.with(name)).unwrap_or(false));
+    open("editing") || open("menu")
+}
+
 /// A hand-drawn knob: drag or scroll to adjust (with a live value popup),
 /// double-click to reset to `default`, right-click to type a value, Shift+right-click for the menu.
 /// `fill`: `None` leaves the face transparent (the pane background shows

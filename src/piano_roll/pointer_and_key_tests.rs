@@ -2005,3 +2005,48 @@ fn the_note_edge_a_press_would_resize_lights_a_short_line_inside_the_note() {
     }
     assert_eq!(lines(&h).len(), 1, "lit while dragged");
 }
+
+/// Two beats right and two rows down, or far off the lower right corner.
+#[test]
+fn a_practice_note_moves_copies_with_ctrl_and_stays_inside() {
+    let (none, ctrl) = (
+        egui::Modifiers::NONE,
+        holding(crate::controls::Modifier::Ctrl),
+    );
+    for (modifiers, by, expected) in [
+        (none, egui::vec2(2.0, 28.0), vec![(67, 3.0)]),
+        (ctrl, egui::vec2(2.0, 28.0), vec![(69, 1.0), (67, 3.0)]),
+        (none, egui::vec2(20.0, 400.0), vec![(60, 7.0)]),
+    ] {
+        let ctx = egui::Context::default();
+        let mut clip = MidiClip::new(1, String::new());
+        clip.notes.push(note(1, 69, 1.0, 1.0));
+        clip.next_note_id = 2;
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                events,
+                modifiers,
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input, |ui| {
+                draw_practice_grid(ui, &mut clip, true, 71, egui::vec2(500.0, 168.0));
+            });
+        };
+        frame(Vec::new());
+        let grid = super::performance_pane::GEOMETRY.get(&ctx, "note_grid");
+        let beat = grid.width() / 8.0;
+        let row = PitchAxis::Piano.span(69);
+        let from = grid.min + egui::vec2(1.5 * beat, (row.0 + row.1) / 2.0);
+        let to = from + egui::vec2(by.x * beat, by.y);
+        frame(vec![egui::Event::PointerMoved(from), button(true, from)]);
+        frame(vec![egui::Event::PointerMoved(from + (to - from) * 0.5)]);
+        frame(vec![egui::Event::PointerMoved(to)]);
+        frame(vec![button(false, to)]);
+        let placed: Vec<_> = clip.notes.iter().map(|n| (n.note, n.start_beat)).collect();
+        assert_eq!(placed, expected);
+    }
+}

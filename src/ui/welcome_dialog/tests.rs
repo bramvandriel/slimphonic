@@ -15,6 +15,7 @@ fn full() -> WelcomeDialog {
         recording: None,
         pack_arrived: false,
         keys: HeldKeys::default(),
+        practice: Practice::default(),
     }
 }
 
@@ -90,8 +91,8 @@ fn has(shown: &[String], key: &str) -> bool {
 
 #[test]
 fn the_steps_show_without_a_scroll_at_720_and_title_and_foot_stay_at_1024_by_600() {
-    let (dialog, now) = (full(), now(PACK));
-    let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now));
+    let (mut dialog, now) = (full(), now(PACK));
+    let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now));
     let texts = shown(&Screen::sized(egui::vec2(1280.0, 720.0)), &mut draw);
     assert!(has(&texts, "welcome.title") && has(&texts, "welcome.close"));
     assert!(STEPS.iter().all(|key| has(&texts, key)), "{texts:?}");
@@ -107,20 +108,20 @@ fn each_button_gives_its_action() {
         input: None,
         ..full()
     };
-    let silent = WelcomeDialog {
+    let mut silent = WelcomeDialog {
         sound: None,
         ..no_input()
     };
-    let texts_of = |dialog: &WelcomeDialog| {
+    let texts_of = |dialog: &mut WelcomeDialog| {
         let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), dialog, &now(None)));
         shown(&Screen::new(), &mut draw)
     };
-    let texts = texts_of(&silent);
+    let texts = texts_of(&mut silent);
     assert!(!has(&texts, "welcome.test"), "nothing to test: {texts:?}");
     assert!(has(&texts, "welcome.no_input"), "{texts:?}");
-    assert!(texts_of(&full()).contains(&"Records from Microphone".to_string()));
+    assert!(texts_of(&mut full()).contains(&"Records from Microphone".to_string()));
     let demo = full().demo.unwrap();
-    for (dialog, pack, label, expected) in [
+    for (mut dialog, pack, label, expected) in [
         (full(), PACK, "welcome.download", Pack),
         (full(), downloading, "starter_pack.cancel", Pack),
         (full(), None, "welcome.find", FindPlugins),
@@ -134,7 +135,7 @@ fn each_button_gives_its_action() {
         (full(), None, "welcome.close", Close),
     ] {
         let (screen, now, mut got) = (Screen::new(), now(pack), None);
-        let mut draw = |ui: &mut egui::Ui| got = draw(ui.ctx(), &dialog, &now).or(got.take());
+        let mut draw = |ui: &mut egui::Ui| got = draw(ui.ctx(), &mut dialog, &now).or(got.take());
         screen.settle(&mut draw);
         screen.click_text(texts::text(label), &mut draw);
         assert_eq!(got, Some(expected), "{label}");
@@ -211,9 +212,9 @@ fn either_test_or_closing_the_screen_ends_a_recording() {
 
 #[test]
 fn a_template_is_chosen_from_the_dropdown_and_escape_closes_that_first() {
-    let (dialog, now, screen) = (full(), now(None), Screen::new());
+    let (mut dialog, now, screen) = (full(), now(None), Screen::new());
     let mut got = Vec::new();
-    let mut draw = |ui: &mut egui::Ui| got.extend(draw(ui.ctx(), &dialog, &now));
+    let mut draw = |ui: &mut egui::Ui| got.extend(draw(ui.ctx(), &mut dialog, &now));
     screen.settle(&mut draw);
     screen.click_text(texts::text("welcome.choose"), &mut draw);
     screen.frame(vec![key(egui::Key::Escape)], &mut draw);
@@ -226,17 +227,43 @@ fn a_template_is_chosen_from_the_dropdown_and_escape_closes_that_first() {
 #[test]
 fn escape_closes_it_unless_an_install_question_is_open() {
     for (asking, expected) in [(false, Some(Close)), (true, None)] {
-        let (dialog, screen) = (full(), Screen::new());
+        let (mut dialog, screen) = (full(), Screen::new());
         let now = Now {
             asking,
             ..now(None)
         };
         let mut got = None;
-        let mut draw = |ui: &mut egui::Ui| got = draw(ui.ctx(), &dialog, &now).or(got.take());
+        let mut draw = |ui: &mut egui::Ui| got = draw(ui.ctx(), &mut dialog, &now).or(got.take());
         screen.settle(&mut draw);
         screen.frame(vec![key(egui::Key::Escape)], &mut draw);
         assert_eq!(got, expected);
     }
+}
+
+#[test]
+fn without_an_engine_the_practice_area_draws_and_its_value_box_takes_escape_first() {
+    let mut app = SlimphonicApp::for_test();
+    app.input_state.backend_override = Some(FakeInputBackend::new(&[]));
+    app.open_welcome();
+    let screen = Screen::sized(egui::vec2(900.0, 1400.0));
+    let knob = egui::Id::new(PRACTICE_KNOB);
+    {
+        let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
+        let texts = shown(&screen, &mut draw);
+        for key in ["practice", "practice_knob", "practice_notes"] {
+            assert!(has(&texts, &format!("welcome.{key}")), "{texts:?}");
+        }
+        screen
+            .ctx
+            .data_mut(|d| d.insert_temp(knob.with("editing"), true));
+        screen.frame(vec![key(egui::Key::Escape)], &mut draw);
+    }
+    assert!(!knob_popup_open(&screen.ctx, knob));
+    assert!(app.dialogs.welcome.is_some());
+    screen.frame(vec![key(egui::Key::Escape)], &mut |ui| {
+        app.draw_welcome(ui.ctx())
+    });
+    assert!(app.dialogs.welcome.is_none());
 }
 
 #[test]
@@ -253,13 +280,13 @@ fn a_download_that_ended_short_says_so_beside_its_button() {
             "welcome.go_on",
         ),
     ] {
-        let (dialog, screen) = (full(), Screen::new());
+        let (mut dialog, screen) = (full(), Screen::new());
         let now = Now {
             ended: Some(ended),
             ..now(PACK)
         };
         let mut got = None;
-        let mut draw = |ui: &mut egui::Ui| got = draw(ui.ctx(), &dialog, &now).or(got.take());
+        let mut draw = |ui: &mut egui::Ui| got = draw(ui.ctx(), &mut dialog, &now).or(got.take());
         assert!(
             shown(&screen, &mut draw).iter().any(|t| t == line),
             "{line}"
@@ -285,9 +312,9 @@ fn the_packs_name_and_the_row_under_it_stay_put_in_every_state() {
         (Some(StarterPackView::Listed), None),
     ]
     .map(|(pack, ended)| {
-        let (dialog, screen) = (full(), Screen::new());
+        let (mut dialog, screen) = (full(), Screen::new());
         let now = Now { ended, ..now(pack) };
-        let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now));
+        let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now));
         screen.settle(&mut draw);
         ["welcome.samples", "welcome.find"].map(|key| screen.centre_of(texts::text(key), &mut draw))
     });
@@ -297,12 +324,12 @@ fn the_packs_name_and_the_row_under_it_stay_put_in_every_state() {
 #[test]
 fn a_long_failure_reason_takes_two_lines_left_of_its_button() {
     let long = "curl: (6) Could not resolve host: ".repeat(8);
-    let (dialog, screen) = (full(), Screen::new());
+    let (mut dialog, screen) = (full(), Screen::new());
     let now = Now {
         ended: Some(Ended::Failed(long.clone())),
         ..now(PACK)
     };
-    let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now));
+    let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now));
     screen.settle(&mut draw);
     let button = screen.centre_of(texts::text("welcome.download"), &mut draw);
     let mut line = None;
@@ -332,12 +359,12 @@ fn the_sound_line_names_the_servers_default_sink_where_it_is_known() {
 
 #[test]
 fn without_a_pack_or_catalogue_their_buttons_are_not_drawn() {
-    let (dialog, screen) = (full(), Screen::new());
+    let (mut dialog, screen) = (full(), Screen::new());
     let now = Now {
         catalogue: false,
         ..now(None)
     };
-    let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &dialog, &now));
+    let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now));
     let texts = shown(&screen, &mut draw);
     assert!(!has(&texts, "welcome.download") && !has(&texts, "welcome.find"));
 }
@@ -345,13 +372,13 @@ fn without_a_pack_or_catalogue_their_buttons_are_not_drawn() {
 /// The dropdown's own test is its action above; here neither button answers without files.
 #[test]
 fn the_demo_and_template_buttons_are_inactive_without_files() {
-    let dialog = WelcomeDialog {
+    let mut dialog = WelcomeDialog {
         demo: None,
         templates: Vec::new(),
         ..full()
     };
     let (screen, now, mut got) = (Screen::new(), now(None), Vec::new());
-    let mut draw = |ui: &mut egui::Ui| got.extend(draw(ui.ctx(), &dialog, &now));
+    let mut draw = |ui: &mut egui::Ui| got.extend(draw(ui.ctx(), &mut dialog, &now));
     screen.settle(&mut draw);
     screen.click_text(texts::text("welcome.open_demo"), &mut draw);
     screen.click_text(texts::text("welcome.choose"), &mut draw);
@@ -458,6 +485,15 @@ fn the_link_opens_the_audio_settings_over_the_screen_and_escape_closes_them_firs
         let rect = screen.ctx.memory(|m| m.area_rect(settings)).unwrap();
         let on_top = screen.ctx.layer_id_at(rect.center()).unwrap();
         assert_eq!(on_top.id, settings);
+        // A click beside them closes them and nothing under it answers.
+        for under in ["welcome.close", "welcome.choose"] {
+            let at = screen.centre_of(texts::text(under), &mut draw);
+            assert!(!rect.contains(at), "{under}");
+            screen.click(at, &mut draw);
+            assert_eq!(open(), Some((false, true)), "{under}");
+            assert!(!egui::Popup::is_any_open(&screen.ctx), "{under}");
+            screen.click(link, &mut draw);
+        }
         for left in [(false, true), (false, false)] {
             screen.frame(vec![key(egui::Key::Escape)], &mut draw);
             assert_eq!(open(), Some(left));
@@ -484,7 +520,7 @@ fn a_letter_or_a_click_plays_its_note_once_and_a_repeat_or_a_recording_nothing()
         let screen = Screen::sized(egui::vec2(900.0, 1200.0));
         // Half a second of the tone, in D minor.
         let plays = |note| {
-            let expected = (note_hz(note) / 2.0).round() as usize;
+            let expected = (pitch_detect::note_hz(note) / 2.0).round() as usize;
             assert!(turns(&driver).abs_diff(expected) <= 1, "{note}");
         };
         let press = |app: &mut SlimphonicApp, key| {
@@ -509,17 +545,6 @@ fn a_letter_or_a_click_plays_its_note_once_and_a_repeat_or_a_recording_nothing()
         press(&mut app, egui::Key::S);
         assert_eq!(turns(&driver), 0, "recording");
     });
-}
-
-#[test]
-fn a_notes_pitch_is_equal_tempered_around_a4() {
-    for (note, hz) in [(69, 440.0), (57, 220.0), (60, 261.63), (38, 73.42)] {
-        assert!(
-            (note_hz(note) - hz).abs() < 0.01,
-            "{note}: {}",
-            note_hz(note)
-        );
-    }
 }
 
 #[test]

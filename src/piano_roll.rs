@@ -3474,6 +3474,83 @@ fn initial_bottom_note(notes_empty: bool, named: &[u8], root_octave: u8) -> Opti
     Some(c.max(LOW_NOTE))
 }
 
+/// The bare note grid over two bars of `clip`, silent and without the panel around it: the
+/// welcome screen's practice area. `size` holds the key column and the rows from `top_pitch`
+/// down. The notes stay inside: the panel scrolls after one that leaves, this does not.
+pub fn draw_practice_grid(
+    ui: &mut egui::Ui,
+    clip: &mut MidiClip,
+    mut snap: bool,
+    top_pitch: u8,
+    size: egui::Vec2,
+) {
+    const BARS: u32 = 2;
+    let meter = TimeSignature::COMMON;
+    let beats = BARS as f32 * meter.bar_beats();
+    let project_key = crate::computer_keyboard::DEFAULT_KEY;
+    let axis = PitchAxis::for_view(PitchView::Piano, project_key);
+    let top = axis.span(top_pitch).0;
+    let now = ui.input(|i| i.time);
+    egui::ScrollArea::vertical()
+        .id_salt("practice_grid")
+        .max_height(size.y)
+        .min_scrolled_height(size.y)
+        .vertical_scroll_offset(top)
+        .scroll_source(egui::scroll_area::ScrollSource::NONE)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            draw_note_grid(
+                ui,
+                NoteGridCtx {
+                    axis,
+                    notes: &mut clip.notes,
+                    selected_notes: &mut clip.selected_notes,
+                    tight_box: &mut clip.tight_box,
+                    history: &mut clip.history,
+                    default_length: &mut clip.default_length,
+                    default_velocity: &mut clip.default_velocity,
+                    grid_division: &mut clip.grid_division,
+                    next_note_id: &mut clip.next_note_id,
+                    ghost_notes: &mut clip.ghost_notes,
+                    played: None,
+                    loop_start: 0.0,
+                    loop_end: beats,
+                    snap_enabled: &mut snap,
+                    mode: EditTool::Edit,
+                    lower_lane: &mut clip.lower_lane,
+                    content_width: size.x,
+                    view: TimelineView::new(BARS as f32, 0.0, meter.bar_beats()),
+                    grid_bars: BARS,
+                    meter,
+                    loop_color: crate::theme::palette().loop_point,
+                    ghost_clips: &[],
+                    playhead_beat: None,
+                    editor_playhead: 0.0,
+                    audible: None,
+                    note_name_overrides: &[],
+                    note_key: None,
+                    project_key,
+                    is_note_active: &|_| false,
+                    preview_note_on: &mut |_, _| {},
+                    preview_note_off: &mut |_| {},
+                    now,
+                    sounding: &mut Vec::new(),
+                    release_at: &mut 0.0,
+                    transport_playing: false,
+                },
+            );
+        });
+    let lowest = axis.pitch_at_y(top + size.y - 1.0);
+    let keep = |n: &mut MidiNote| {
+        n.note = n.note.clamp(lowest, top_pitch);
+        n.length_beats = n.length_beats.min(beats);
+        n.start_beat = n.start_beat.min(beats - n.length_beats);
+    };
+    // reads every note: whichever a drag moved
+    let ids: Vec<u64> = clip.notes.iter().map(|n| n.id).collect();
+    edit_notes_if_changed(&mut clip.notes, ids.into_iter().map(|id| (id, keep)));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_panel(
     ui: &mut egui::Ui,
