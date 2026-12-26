@@ -181,7 +181,8 @@ pub const IN_SCALE_SHARE: f32 = 0.8;
 const MIN_AREAS_JUDGED: usize = 8;
 
 /// Whether note and chord names are spelt by the key: `secs` is how long each pitch class sounds
-/// in `areas` named areas, `scale` the key's pitch classes (bit 0 is C).
+/// in `areas` named areas (one without a certain name is in neither), `scale` the key's pitch
+/// classes (bit 0 is C).
 pub fn names_follow_key(secs: &[f32; 12], areas: usize, scale: Mask) -> bool {
     let inside = (0..12).filter(|pc| scale >> pc & 1 == 1);
     let inside: f32 = inside.map(|pc| secs[pc]).sum();

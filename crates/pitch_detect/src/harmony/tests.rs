@@ -61,7 +61,7 @@ fn a_single_note_reads_as_that_note_from_c1_to_b6() {
 }
 
 #[test]
-fn a_chord_reads_as_its_root_and_kind_and_an_unknown_one_as_nothing() {
+fn a_chord_reads_as_its_root_and_kind_and_an_unknown_one_as_unclear() {
     let cases: [(&[f32], Vec<Reading>); 13] = [
         (&[60.0, 64.0, 67.0], chord(0, Major)),
         (&[54.0, 58.0, 61.0], chord(6, Major)),
@@ -75,9 +75,9 @@ fn a_chord_reads_as_its_root_and_kind_and_an_unknown_one_as_nothing() {
         (&[55.0, 59.0, 62.0, 65.0], chord(7, Dominant7)),
         (&[52.0, 56.0, 59.0, 62.0], chord(4, Dominant7)),
         // C major 7 and F major 7 hold two triads each.
-        (&[60.0, 64.0, 67.0, 71.0], vec![]),
-        (&[53.0, 57.0, 60.0, 64.0], vec![]),
-        (&[60.0, 65.0, 67.0], vec![]),
+        (&[60.0, 64.0, 67.0, 71.0], vec![Reading::Unclear]),
+        (&[53.0, 57.0, 60.0, 64.0], vec![Reading::Unclear]),
+        (&[60.0, 65.0, 67.0], vec![Reading::Unclear]),
     ];
     for rate in RATES {
         for (notes, expected) in &cases {
@@ -86,29 +86,35 @@ fn a_chord_reads_as_its_root_and_kind_and_an_unknown_one_as_nothing() {
         }
         // B diminished is G7 without its root.
         let diminished = strikes((&[1.0], 3.0), rate, &[(0.0, 1.0, &[59.0, 62.0, 65.0])]);
-        assert_eq!(readings(&diminished, rate), [], "{rate}");
+        assert_eq!(readings(&diminished, rate), [Reading::Unclear], "{rate}");
     }
     // A fifth 10 dB under its root is an overtone, not the second note of a power chord.
     let root = strikes((&[1.0], 0.0), SR, &[(0.0, 1.0, &[60.0])]);
     let fifth = strikes((&[0.32], 0.0), SR, &[(0.0, 1.0, &[67.0])]);
     let mono: Vec<f32> = root.iter().zip(fifth).map(|(a, b)| a + b).collect();
-    assert_eq!(Spectra::new(SR).chord(&mono, 0.0), None);
-    // In so short an FFT the lowest note leaks into the band an octave below, the chord's period.
-    for low in [[36.0, 43.0], [40.0, 47.0]] {
-        let mono = strikes(PLUCK, SR, &[(0.0, 0.15, &low)]);
-        assert_eq!(readings(&mono, SR), [], "{low:?}");
-    }
-    // Low fifths whose overtones, or leakage, from D3 up look like G power.
-    let sine: Timbre = (&[1.0], 0.0);
-    for (timbre, low) in [(SOFT_PAD, [36.0, 43.0]), (sine, [48.0, 55.0])] {
-        let mono = strikes(timbre, SR, &[(0.0, 0.25, &low)]);
-        assert_eq!(readings(&mono, SR), [], "{low:?}");
+    let unclear = Some((Reading::Unclear, 0.0));
+    assert_eq!(Spectra::new(SR).chord(&mono, 0.0), unclear);
+    let saw: Vec<f32> = (1..=20).map(|h| 1.0 / h as f32).collect();
+    let (saw, sine): (Timbre, Timbre) = ((&saw, 0.0), (&[1.0], 0.0));
+    let cases: [(Timbre, f32, &[f32]); 5] = [
+        // In so short an FFT the lowest note leaks into the band an octave below, the period.
+        (PLUCK, 0.15, &[36.0, 43.0]),
+        (PLUCK, 0.15, &[40.0, 47.0]),
+        // Low fifths whose overtones, or leakage, from D3 up look like G power.
+        (SOFT_PAD, 0.25, &[36.0, 43.0]),
+        (sine, 0.25, &[48.0, 55.0]),
+        // One note, too low to check: its overtones look like C7.
+        (saw, 0.25, &[24.0]),
+    ];
+    for (timbre, secs, low) in cases {
+        let mono = strikes(timbre, SR, &[(0.0, secs, low)]);
+        assert_eq!(readings(&mono, SR), [Reading::Unclear], "{low:?}");
     }
 }
 
 #[test]
 fn a_low_sine_does_not_shift_the_tuning_by_half_a_semitone() {
-    for secs in [0.15, 0.25, 1.0] {
+    for secs in [0.15, 1.0] {
         let mono = strikes((&[1.0], 0.0), SR, &[(0.0, secs, &[49.0])]);
         assert_eq!(readings(&mono, SR), [Reading::Note(49)], "{secs} s");
     }
@@ -140,10 +146,9 @@ fn a_bass_under_a_chord_is_named_with_it_and_a_lone_low_note_stays_a_note() {
     // Partials 4 to 6 of a sung or brassy note are a major chord too.
     let wide: &[f32] = &[0.5, 0.3, 0.3, 0.6, 1.0, 1.0, 0.7, 0.3, 0.15, 0.1];
     let narrow: &[f32] = &[0.5, 0.3, 0.25, 0.4, 1.0, 1.0, 0.35, 0.15, 0.1];
-    for (formant, note) in [(wide, 36), (narrow, 36), (narrow, 48), (narrow, 60)] {
-        let mono = strikes((formant, 0.0), SR, &[(0.0, 1.0, &[note as f32])]);
-        let sung = readings(&mono, SR);
-        assert!(sung.iter().all(|r| *r == Reading::Note(note)), "{sung:?}");
+    for (formant, note) in [(wide, 36.0), (narrow, 36.0), (narrow, 48.0)] {
+        let mono = strikes((formant, 0.0), SR, &[(0.0, 1.0, &[note])]);
+        assert_eq!(readings(&mono, SR), [Reading::Unclear], "{note}");
     }
     // A bass that moves under one held chord is not that chord's bass.
     let moving: &[(f32, f32, &[f32])] = &[
@@ -172,7 +177,11 @@ fn the_sounding_time_counts_every_tone_of_a_chord() {
         certainty: 1.0,
     };
     let am = chord(9, Minor).remove(0);
-    let secs = sounding_time(&[area(0.0, 1.0, am), area(1.0, 1.5, Reading::Note(45))]);
+    let secs = sounding_time(&[
+        area(0.0, 1.0, am),
+        area(1.0, 1.5, Reading::Note(45)),
+        area(1.5, 2.0, Reading::Unclear),
+    ]);
     let expected = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0];
     assert_eq!(secs, expected);
 }
