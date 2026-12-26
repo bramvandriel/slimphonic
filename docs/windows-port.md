@@ -303,7 +303,7 @@ first day:
 | `platform/channel.rs` | `Channel` (socketpair as the child's fd 0, `SCM_RIGHTS`) | done (`platform/channel/win.rs`): a named pipe with overlapped I/O as the child's stdin; the memory handle is duplicated into the child and its value sent over the pipe |
 | `plugin_sandbox/mod.rs` | `AVAILABLE` (`false` off Linux: every plugin in-process, no Generic-tab checkbox, a crash turns no protection on) | `true` once the child shows a plugin's window; the tests on Windows run as if it were there already |
 | `platform/gui_thread.rs` | the child's main thread before and between a plugin's windows; nothing on Linux | done: per-monitor-v2 DPI awareness and `OleInitialize` before the load, the message queue drained on every pass of the child's loop |
-| `platform/dylib.rs` | `open` | done: `LoadLibraryExW` with the flags that find the DLLs beside the plugin; lazy binding does not exist on Windows |
+| `platform/dylib.rs` | `open` | done: `LoadLibraryExW` with `LOAD_WITH_ALTERED_SEARCH_PATH` (the plugin's own folder, then the standard order with PATH); lazy binding does not exist on Windows |
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |
 | `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` when exported, `ExitDll` never (no unload) |
 | `plugin_format.rs` | `formats` | LADSPA stays absent (decision 3); nothing to fill in |

@@ -794,7 +794,7 @@ pub(super) fn swap_in(new: &Path, to: &Path) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
             let old = set_aside(to)?;
             if let Err(e) = rename_when_free(new, to) {
-                let _ = std::fs::rename(&old, to);
+                let _ = rename_when_free(&old, to);
                 return Err(e);
             }
             let _ = remove_path(&old);
