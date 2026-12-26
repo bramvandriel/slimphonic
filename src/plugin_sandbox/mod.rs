@@ -20,7 +20,7 @@ mod proxy;
 pub(crate) mod wire;
 
 // Protected plugins run on Linux only (`AVAILABLE`), so the tests of a hosted plugin do too.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod bench;
 #[cfg(all(test, target_os = "linux"))]
 mod crash_protection_tests;
@@ -99,10 +99,10 @@ pub(crate) enum Hosting {
     Sandboxed,
 }
 
-/// Whether this system has the host child. Only Linux does: on Windows it can start, but its
-/// doorbell polls and a plugin's window has no home yet, so elsewhere every plugin runs
-/// in-process whatever the pref says, and the Generic tab offers no checkbox.
-// WINDOWS: true once `platform/doorbell.rs` is filled and the child shows a plugin's window.
+/// Whether this system has the host child. Only Linux does: on Windows it can run, but a
+/// plugin's window has no home yet, so elsewhere every plugin runs in-process whatever the pref
+/// says, and the Generic tab offers no checkbox.
+// WINDOWS: true once the child shows a plugin's window.
 pub(crate) const AVAILABLE: bool = cfg!(target_os = "linux");
 
 /// How `hosting_for` reads the world: tests force what the user's pref and the bundled rule
@@ -241,20 +241,20 @@ fn breaks_link(kind: std::io::ErrorKind) -> bool {
 impl Host {
     /// Creates the block, starts a child and returns once it has mapped the block.
     pub(crate) fn start() -> std::io::Result<Self> {
-        let memory = SharedMemory::create(Wire::BYTES)?;
+        // LINUX-CHECK: turn on Crash protection for a plugin: it loads and plays as before.
+        let wire = Wire::new(SharedMemory::create(Wire::BYTES)?)?;
         let config = serde_json::json!({
             "parent": std::process::id(),
-            "memory_len": memory.len(),
+            "memory_len": Wire::BYTES,
         })
         .to_string();
         let exe = crate::platform::process::own_executable()?;
-        let mut child =
-            tools::spawn_plugin_host(&exe, &host_args(), (HOST_ENV, &config), memory.fd())?;
+        let mut child = tools::spawn_plugin_host(&exe, &host_args(), (HOST_ENV, &config), &wire)?;
         child.channel.set_read_timeout(Some(READY_TIMEOUT))?;
         child.channel.read_exact(&mut [0u8])?;
         Ok(Self {
             child,
-            wire: Arc::new(Wire::new(memory)?),
+            wire: Arc::new(wire),
             last_request: 0,
             watch: Watch::new(),
             unresponsive: false,

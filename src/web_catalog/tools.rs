@@ -1258,13 +1258,13 @@ impl Drop for PluginHostChild {
 
 /// Starts `program` with `args` as a plugin host: environment and stdout/stderr inherited
 /// (a plugin needs the user's environment), `config` in the variable `config.0`, a socket as
-/// fd 0, and `memory_fd` sent over it. On std's `posix_spawn` path: no `pre_exec`, so the
+/// fd 0, and `wire` sent over it. On std's `posix_spawn` path: no `pre_exec`, so the
 /// spawn does not stall on the app's address space.
 pub(crate) fn spawn_plugin_host(
     program: &Path,
     args: &[&str],
     config: (&str, &str),
-    memory_fd: crate::platform::shm::MemoryHandle,
+    wire: &crate::plugin_sandbox::wire::Wire,
 ) -> std::io::Result<PluginHostChild> {
     let (ours, theirs) = crate::platform::channel::Channel::pair()?;
     let child = Command::new(program)
@@ -1278,6 +1278,6 @@ pub(crate) fn spawn_plugin_host(
         channel: ours,
     };
     crate::platform::process::end_with_this_process(&host.child)?;
-    host.channel.send_fd(b'M', memory_fd, &host.child)?;
+    wire.send(&host.channel, &host.child)?;
     Ok(host)
 }

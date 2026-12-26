@@ -33,7 +33,6 @@ use crate::note_input::NOTE_EVENT_ROOM;
 use crate::note_log::{NoteList, TapEvent};
 use crate::param_mirror::gesture_edges;
 use crate::platform::channel::Channel;
-use crate::platform::shm::SharedMemory;
 use crate::plugin_gui::NativeGui;
 use crate::plugin_readouts::{PluginReadouts, ATTENTION_RESTART};
 use crate::plugin_sleep::HeldNotes;
@@ -152,10 +151,7 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
         return 1;
     }
     let mut channel = Channel::from_stdin();
-    let Ok((_, fd)) = channel.recv_fd() else {
-        return 2;
-    };
-    let wire = match SharedMemory::from_fd(fd, memory_len).and_then(Wire::new) {
+    let wire = match Wire::receive(&channel, memory_len) {
         Ok(wire) => Arc::new(wire),
         Err(error) => {
             eprintln!("sandbox child: cannot map the shared block: {error}");
@@ -217,7 +213,7 @@ fn serve(
     audio_half: &AudioMutex<Option<Hosted>>,
     kept: &mut Option<Kept>,
 ) -> Option<Reply> {
-    let block: &Block = wire;
+    let block: &Wire = wire;
     Some(match request {
         Request::Instantiate(load) => {
             Reply::Instantiated(instantiate(load, wire, audio_half, kept))
@@ -752,7 +748,7 @@ impl Scratch {
 
 /// Runs jobs as they are posted, sleeping on the doorbell between them. Reading the ring count
 /// before looking for work is what makes a post made in between wake the wait at once.
-fn job_loop(block: &Block, audio_half: &AudioMutex<Option<Hosted>>) {
+fn job_loop(block: &Wire, audio_half: &AudioMutex<Option<Hosted>>) {
     let mut scratch = Scratch::new();
     loop {
         let seen = block.bell.value();
@@ -760,7 +756,7 @@ fn job_loop(block: &Block, audio_half: &AudioMutex<Option<Hosted>>) {
             run_job(block, audio_half, &job, &mut scratch);
             block.finish(&job);
         }
-        block.bell.wait(seen, IDLE_WAIT);
+        block.bell.wait(seen, IDLE_WAIT, &block.bell_sleeper);
     }
 }
 

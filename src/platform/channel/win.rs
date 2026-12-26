@@ -272,7 +272,7 @@ impl Channel {
     /// Receives one byte and the handle sent with it; the caller owns it.
     pub(crate) fn recv_fd(&self) -> Result<(u8, MemoryHandle)> {
         let mut message = [0; 9];
-        // Sent in one write into an empty pipe, so it arrives in one read.
+        // Sent in one write the pipe's buffer has room for, so it arrives in one read.
         if self.receive(&mut message)? != message.len() {
             return Err(ErrorKind::UnexpectedEof.into());
         }
@@ -363,11 +363,13 @@ mod tests {
     }
 
     #[test]
-    fn neither_the_mapping_nor_a_pipe_end_is_inherited_by_other_children() {
+    fn no_mapping_bell_event_or_pipe_end_is_inherited_by_other_children() {
         let memory = SharedMemory::create(4096).unwrap();
+        let sleeper = crate::platform::doorbell::Sleeper::new().unwrap();
         let (ours, theirs) = Channel::pair().unwrap();
         for handle in [
             memory.fd(),
+            sleeper.0.as_raw_handle(),
             ours.read.borrow().pipe,
             theirs.read.borrow().pipe,
         ] {

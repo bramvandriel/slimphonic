@@ -2,7 +2,7 @@
 //! whatever happens off the GUI thread (a plugin's request, a lit meter, a finished job, a
 //! backend asking for a rebuild) rings this bell instead of waiting for a poll.
 //!
-//! `wake()` is an atomic swap and, only when none is pending, a futex wake
+//! `wake()` is an atomic swap and, only when none is pending, one ring of a bell
 //! (`platform::doorbell`, the same one the sandbox rings from the audio thread). The
 //! `gui-wake` thread asks egui for one repaint and sleeps `MIN_GAP`, so a signal that lights
 //! every block still costs at most 20 frames a second.
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::platform::doorbell::Doorbell;
+use crate::platform::doorbell::{Doorbell, Sleeper};
 
 /// The shortest gap between two repaints the thread asks for.
 const MIN_GAP: Duration = Duration::from_millis(50);
@@ -19,14 +19,19 @@ const MIN_GAP: Duration = Duration::from_millis(50);
 static BELL: Doorbell = Doorbell::new();
 /// A ring is pending: set by `wake`, cleared by the thread before it repaints.
 static PENDING: AtomicBool = AtomicBool::new(false);
-static STARTED: OnceLock<()> = OnceLock::new();
+/// What the thread sleeps on, set once by `start`.
+static SLEEPER: OnceLock<Sleeper> = OnceLock::new();
 
 /// Asks for one repaint. Wait-free, no allocation: safe on the audio thread and the workers.
 /// Does nothing visible before `start`, and in tests that never start it.
 pub(crate) fn wake() {
     // The load first: while one is pending, a lit track on every worker only reads the word.
     if !PENDING.load(Ordering::Relaxed) && arm(&PENDING) {
-        BELL.ring();
+        // Before `start` nobody sleeps: the thread finds `PENDING` when it begins.
+        // LINUX-CHECK: play a song, then stop it: the meters move, and an idle app stays idle.
+        if let Some(sleeper) = SLEEPER.get() {
+            BELL.ring(sleeper);
+        }
     }
 }
 
@@ -37,7 +42,12 @@ fn arm(pending: &AtomicBool) -> bool {
 
 /// Starts the waker once, from the app's set-up.
 pub(crate) fn start(ctx: eframe::egui::Context) {
-    if STARTED.set(()).is_err() {
+    let mut first = false;
+    let sleeper = SLEEPER.get_or_init(|| {
+        first = true;
+        Sleeper::new().expect("the system can create an event")
+    });
+    if !first {
         return;
     }
     // no settings on this thread: it only waits for the bell and repaints
@@ -54,7 +64,7 @@ pub(crate) fn start(ctx: eframe::egui::Context) {
                 );
                 std::thread::sleep(MIN_GAP);
             } else {
-                BELL.wait(seen, Duration::from_secs(3600));
+                BELL.wait(seen, Duration::from_secs(3600), sleeper);
             }
         });
     if let Err(e) = spawned {

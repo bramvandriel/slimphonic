@@ -10,11 +10,13 @@
 use crate::instrument::TransportInfo;
 use crate::midi_clip::NoteExpressionKind;
 use crate::note_log::{TapEvent, TapKind};
-use crate::platform::doorbell::Doorbell;
+use crate::platform::channel::Channel;
+use crate::platform::doorbell::{Doorbell, Sleeper};
 use crate::platform::shm::SharedMemory;
 use crate::plugin_gui::RestartReport;
 use crate::plugin_readouts::PluginReadouts;
 use std::cell::UnsafeCell;
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -515,15 +517,18 @@ impl Block {
         self.posted.load(Ordering::Acquire)
     }
 
+    pub(crate) fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Acquire)
+    }
+}
+
+/// What rings a bell or waits on one.
+impl Wire {
     /// App: the child died or was killed. Every wait on it ends at once, now and later, and
     /// the proxy stops posting.
     pub(crate) fn mark_dead(&self) {
         self.dead.store(true, Ordering::Release);
-        self.result_bell.ring();
-    }
-
-    pub(crate) fn is_dead(&self) -> bool {
-        self.dead.load(Ordering::Acquire)
+        self.result_bell.ring(&self.result_sleeper);
     }
 
     /// Waits, at most `timeout`, until the child has finished job `seq`; whether it has.
@@ -553,8 +558,8 @@ impl Block {
             if left.is_zero() {
                 return false;
             }
-            self.result_bell
-                .wait(seen, left.min(Duration::from_millis(10)));
+            let slice = left.min(Duration::from_millis(10));
+            self.result_bell.wait(seen, slice, &self.result_sleeper);
         }
     }
 
@@ -633,10 +638,24 @@ impl Block {
             };
         }
         self.posted.store(seq, Ordering::Release);
-        self.bell.ring();
+        self.bell.ring(&self.bell_sleeper);
         Some(seq)
     }
 
+    /// Child: publishes `job` as finished (after its output is in the ring).
+    pub(crate) fn finish(&self, job: &Job) {
+        self.done_end
+            .store(job.start + job.frames as u64, Ordering::Release);
+        self.in_events
+            .finish_to(job.events_start + u64::from(job.events));
+        self.in_params
+            .finish_to(job.params_start + u64::from(job.params));
+        self.done_seq.store(job.seq, Ordering::Release);
+        self.result_bell.ring(&self.result_sleeper);
+    }
+}
+
+impl Block {
     /// App: copies output frames `[start, start + out.len() / CHANNELS)` into `out`. The caller
     /// has seen `done_end` pass them.
     pub(crate) fn read_output(&self, start: u64, out: &mut [f32]) {
@@ -846,22 +865,15 @@ impl Block {
             );
         }
     }
-
-    /// Child: publishes `job` as finished (after its output is in the ring).
-    pub(crate) fn finish(&self, job: &Job) {
-        self.done_end
-            .store(job.start + job.frames as u64, Ordering::Release);
-        self.in_events
-            .finish_to(job.events_start + u64::from(job.events));
-        self.in_params
-            .finish_to(job.params_start + u64::from(job.params));
-        self.done_seq.store(job.seq, Ordering::Release);
-        self.result_bell.ring();
-    }
 }
 
-/// A mapped `Block`.
-pub(crate) struct Wire(SharedMemory);
+/// A mapped `Block` and what its two bells' waiters sleep on, which has no place in shared
+/// memory: each process has its own handles.
+pub(crate) struct Wire {
+    memory: SharedMemory,
+    pub bell_sleeper: Sleeper,
+    result_sleeper: Sleeper,
+}
 
 // SAFETY: every shared field of `Block` is an atomic or follows the post/finish protocol above
 // between the one app thread that posts and the one child thread that finishes.
@@ -873,13 +885,43 @@ impl Wire {
     pub(crate) const BYTES: usize = size_of::<Block>();
 
     pub(crate) fn new(memory: SharedMemory) -> std::io::Result<Self> {
+        Self::over(memory, Sleeper::new()?, Sleeper::new()?)
+    }
+
+    /// App: gives `child`, at the other end of `channel`, the block and the sleepers.
+    pub(crate) fn send(&self, channel: &Channel, child: &Child) -> std::io::Result<()> {
+        channel.send_fd(b'M', self.memory.fd(), child)?;
+        self.bell_sleeper.send(channel, child)?;
+        self.result_sleeper.send(channel, child)
+    }
+
+    /// Child: what `send` sent, a block of `len` bytes.
+    pub(crate) fn receive(channel: &Channel, len: usize) -> std::io::Result<Self> {
+        let (_, fd) = channel.recv_fd()?;
+        let memory = SharedMemory::from_fd(fd, len)?;
+        Self::over(
+            memory,
+            Sleeper::receive(channel)?,
+            Sleeper::receive(channel)?,
+        )
+    }
+
+    fn over(
+        memory: SharedMemory,
+        bell_sleeper: Sleeper,
+        result_sleeper: Sleeper,
+    ) -> std::io::Result<Self> {
         if memory.len() < Self::BYTES {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "the shared block is smaller than the wire format",
             ));
         }
-        Ok(Self(memory))
+        Ok(Self {
+            memory,
+            bell_sleeper,
+            result_sleeper,
+        })
     }
 }
 
@@ -888,6 +930,6 @@ impl std::ops::Deref for Wire {
 
     fn deref(&self) -> &Block {
         // SAFETY: the mapping is page-aligned, at least `BYTES` long and all-zero or valid.
-        unsafe { &*self.0.as_ptr().cast::<Block>() }
+        unsafe { &*self.memory.as_ptr().cast::<Block>() }
     }
 }

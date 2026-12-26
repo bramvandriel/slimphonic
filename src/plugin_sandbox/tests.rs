@@ -1,14 +1,11 @@
-use super::wire::{Block, Replay, Wire, WireEvent, CHANNELS, JOBS, RING_FRAMES};
-use super::Host;
+use super::wire::{Replay, Wire, WireEvent, CHANNELS, JOBS, RING_FRAMES};
+use super::{bench, Host};
 #[cfg(target_os = "linux")]
-use super::{bench, hosting_for, Hosting, Policy};
-#[cfg(target_os = "linux")]
-use crate::platform::doorbell::{Doorbell, Wait};
+use super::{hosting_for, Hosting, Policy};
+use crate::platform::doorbell::{Doorbell, Sleeper, Wait};
 use crate::platform::shm::SharedMemory;
 use crate::plugin_source::PluginSource;
-use std::time::Duration;
-#[cfg(target_os = "linux")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The child half of the end-to-end tests: `Host::start` re-executes this test binary with
 /// `SLIMPHONIC_PLUGIN_HOST` set and this test as the only filter. With the variable unset
@@ -25,7 +22,7 @@ fn host_child_entry() {
 }
 
 /// Waits until the child has finished job `seq`.
-fn wait_done(block: &Block, seq: u64) {
+fn wait_done(block: &Wire, seq: u64) {
     assert!(
         block.wait_done(seq, Duration::from_secs(5)),
         "the child never finished job {seq}"
@@ -76,32 +73,44 @@ fn the_same_memory_mapped_twice_shows_each_sides_writes_to_the_other() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_ring_rung_after_the_value_was_read_ends_the_wait_at_once() {
-    let bell = Doorbell::new();
+    let (bell, sleeper) = (Doorbell::new(), Sleeper::new().unwrap());
     let seen = bell.value();
-    bell.ring();
+    bell.ring(&sleeper);
     let started = Instant::now();
-    assert_eq!(bell.wait(seen, Duration::from_secs(5)), Wait::Woken);
+    let wait = bell.wait(seen, Duration::from_secs(5), &sleeper);
+    assert_eq!(wait, Wait::Woken);
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_wait_nobody_rings_ends_within_twice_its_bound() {
-    let bell = Doorbell::new();
+    let (bell, sleeper) = (Doorbell::new(), Sleeper::new().unwrap());
     let bound = Duration::from_millis(100);
     let started = Instant::now();
-    assert_eq!(bell.wait(bell.value(), bound), Wait::TimedOut);
+    assert_eq!(bell.wait(bell.value(), bound, &sleeper), Wait::TimedOut);
     let took = started.elapsed();
     assert!(took >= bound && took < bound * 2, "{took:?}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_million_doorbell_rounds_with_yields_between_the_steps_lose_nothing() {
     assert_eq!(bench::doorbell_rounds(1_000_000, true), 0);
+}
+
+/// Each thread rings only once it was woken, so no later ring makes up for a lost one.
+#[test]
+fn two_threads_that_wake_each_other_in_turn_never_miss_a_ring() {
+    let bells = [(); 2].map(|()| (Doorbell::new(), Sleeper::new().unwrap()));
+    let ring = |i: usize| bells[i].0.ring(&bells[i].1);
+    let woken =
+        |i: usize, seen| bells[i].0.wait(seen, Duration::from_secs(2), &bells[i].1) == Wait::Woken;
+    std::thread::scope(|scope| {
+        scope.spawn(|| (0..100_000).all(|n| woken(0, n).then(|| ring(1)).is_some()));
+        ring(0);
+        assert!((0..100_000).all(|n| woken(1, n).then(|| ring(0)).is_some()));
+    });
 }
 
 #[test]
@@ -219,12 +228,12 @@ fn a_killed_child_ends_its_own_channel_and_leaves_the_other_child_answering() {
     assert!(second.exited().is_none());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn the_child_echoes_what_is_posted_including_across_the_rings_end() {
     let host = Host::start().unwrap();
     let block = &host.wire;
-    for start in [0u64, 4_000, (RING_FRAMES - 100) as u64] {
+    let started = Instant::now();
+    for start in (0..30).map(|i| i * 1_000).chain([RING_FRAMES as u64 - 100]) {
         let input = ramp(256, start as f32);
         let seq = block.post(start, &input, 0, &Replay::default()).unwrap();
         wait_done(block, seq);
@@ -233,9 +242,10 @@ fn the_child_echoes_what_is_posted_including_across_the_rings_end() {
         block.read_output(start, &mut out);
         assert_eq!(out, input);
     }
+    // A child the bell does not reach finds each job only when its idle wait ends.
+    assert!(started.elapsed() < Duration::from_secs(1));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_job_takes_at_least_its_spin() {
     let host = Host::start().unwrap();
@@ -365,7 +375,6 @@ fn a_message_too_long_to_send_fails_the_request_and_leaves_the_child_alive() {
 }
 
 /// Run alone: `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`.
-#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "benchmark: run alone, in release"]
 fn bench_sandbox() {

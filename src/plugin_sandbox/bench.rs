@@ -8,7 +8,7 @@ use super::child::spin_for;
 use super::wire::{Replay, CHANNELS};
 use super::Host;
 use crate::platform::clock::now_ns;
-use crate::platform::doorbell::{Doorbell, Wait};
+use crate::platform::doorbell::{Doorbell, Sleeper, Wait};
 use crate::platform::sleep::until_monotonic_ns;
 use clap_abi::ClapPlugin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -43,6 +43,7 @@ fn median_p99(samples: &mut [f64]) -> (f64, f64) {
 pub(super) fn doorbell_rounds(rounds: u64, yields: bool) -> u64 {
     struct Shared {
         bell: Doorbell,
+        sleeper: Sleeper,
         posted: AtomicU64,
     }
     fn maybe_yield(yields: bool, rng: &mut u64) {
@@ -55,20 +56,21 @@ pub(super) fn doorbell_rounds(rounds: u64, yields: bool) -> u64 {
     }
     let shared = Arc::new(Shared {
         bell: Doorbell::new(),
+        sleeper: Sleeper::new().unwrap(),
         posted: AtomicU64::new(0),
     });
     let sleeper = {
         let shared = shared.clone();
         std::thread::spawn(move || {
             let (mut rng, mut done, mut lost) = (0x9E37_79B9_7F4A_7C15u64, 0, 0);
+            let (bell, limit) = (&shared.bell, Duration::from_secs(1));
             while done < rounds {
                 let seen = shared.bell.value();
                 maybe_yield(yields, &mut rng);
                 while done < shared.posted.load(Ordering::Acquire) {
                     done += 1;
                 }
-                if done < rounds && shared.bell.wait(seen, Duration::from_secs(1)) == Wait::TimedOut
-                {
+                if done < rounds && bell.wait(seen, limit, &shared.sleeper) == Wait::TimedOut {
                     lost += 1;
                 }
             }
@@ -79,7 +81,7 @@ pub(super) fn doorbell_rounds(rounds: u64, yields: bool) -> u64 {
     for round in 1..=rounds {
         shared.posted.store(round, Ordering::Release);
         maybe_yield(yields, &mut rng);
-        shared.bell.ring();
+        shared.bell.ring(&shared.sleeper);
     }
     sleeper.join().unwrap()
 }
@@ -183,8 +185,13 @@ fn parent_call() {
     }
 }
 
-/// A job with no work, posted to a sleeping child and spun on: wake, copy, publish.
-fn child_overhead() {
+/// A job with no work, posted to a sleeping child and spun on: wake, copy, publish. Meanwhile
+/// `hogs` threads keep the cores busy.
+fn child_overhead(hogs: usize) {
+    let end = now_ns() + 5_000_000_000;
+    let busy: Vec<_> = (0..hogs)
+        .map(|_| std::thread::spawn(move || while now_ns() < end {}))
+        .collect();
     let mut lane = Lane::start();
     let input = ramp(64);
     let mut samples = Vec::new();
@@ -209,7 +216,13 @@ fn child_overhead() {
         }
     }
     let (median, p99) = median_p99(&mut samples);
-    println!("[sandbox-bench] child_overhead median_us={median:.2} p99_us={p99:.2}");
+    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+    let worst = percentile(&samples, 1.0);
+    println!(
+        "[sandbox-bench] child_overhead hogs={hogs} median_us={median:.2} p99_us={p99:.2} \
+         mean_us={mean:.2} worst_us={worst:.2}"
+    );
+    busy.into_iter().for_each(|hog| hog.join().unwrap());
 }
 
 fn spawn_cost() {
@@ -291,6 +304,7 @@ fn loaded(lanes: &mut [Lane]) {
     allow_realtime_in_this_test_run();
     let rt = raise_current_thread_priority(RtRole::AudioCallback, None);
     eprintln!("sandbox bench: callback thread: {:?}", rt.outcome());
+    child_overhead(std::thread::available_parallelism().map_or(1, usize::from));
     let workers = pool_size_for(crate::platform::cpu::performance_cores());
     let pool = ThreadPool::with_workers(workers);
     pool.set_worker_context(WorkerContext::new(
@@ -326,7 +340,7 @@ fn loaded(lanes: &mut [Lane]) {
 pub(super) fn run() {
     header();
     parent_call();
-    child_overhead();
+    child_overhead(0);
     println!(
         "[sandbox-bench] doorbell rounds=10000000 lost={}",
         doorbell_rounds(10_000_000, false)
@@ -418,7 +432,7 @@ pub(super) fn smoke_song() {
     let mut slots = Vec::new();
     for i in 0..SMOKE_EFFECTS {
         let (dir, file, id) = BUNDLED_EFFECTS[i % BUNDLED_EFFECTS.len()];
-        let source = super::proxy_tests::bundled(dir, file, id);
+        let source = super::tests::bundled(dir, file, id);
         let loaded = super::instantiate_effect(
             &source,
             file,

@@ -134,7 +134,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/fd.rs` | `poll_ready`, `Ready`, `RawFd`, the `FD_*` bits: the plugin run loop's zero-timeout poll; `poll` on Linux, a silent stub elsewhere. |
 | `platform/fs.rs` | `set_executable`, `is_executable`, `free_bytes`, `exchange` (atomic swap of two paths), `passwd_home`, `libc_version`: the web catalogue's file-system calls; `chmod`/`statvfs`/`renameat2`/`getpwuid_r` on Linux, stubs elsewhere. |
 | `platform/process.rs` | `is_alive`, `exit_signal`, `own_executable`, `kill`, `die_with_parent`: process questions for the catalogue's install locks, the probe child and the sandbox's host child; `/proc` and `prctl` on Linux, process handles and a job object that ends with the app on Windows (`end_with_this_process`). |
-| `platform/doorbell.rs` | `Doorbell`: an eventcount over a non-private futex (`ring`, `value`, `wait(seen, timeout)`), for a word in shared memory; the plugin sandbox's wake-up. |
+| `platform/doorbell.rs` | `Doorbell`: an eventcount over a non-private futex, on Windows over an event (`Sleeper`, passed to `ring` and `wait`), for a word in shared memory; the wake-up of the plugin sandbox and of `gui_wake`. |
 | `platform/shm.rs` | `SharedMemory`: a memfd mapped populated, touched and `mlock`ed (`create`, `from_fd`), shared with a child; on Windows a mapping of the paging file, touched but not locked. |
 | `platform/channel.rs` | `Channel`: a socketpair whose far end becomes a child's fd 0, bytes and file descriptors (`SCM_RIGHTS`) over it. |
 | `platform/channel/win.rs` | `Channel` on Windows: a named pipe with overlapped I/O as the child's stdin. A write is copied and returns at once; the next one waits for it, on the app's end 2 s at most; a pending write is cancelled only on drop. Handles are duplicated into the child, never inherited. |
@@ -268,7 +268,7 @@ graph" below):
   publishes after each `process`).
 - A sandboxed effect's audio half (`plugin_sandbox::proxy::SandboxedEffect`) sits in the
   same `AudioMutex` and touches only the shared block: its atomics, `copy_nonoverlapping`
-  into and out of the rings, and the doorbell's `FUTEX_WAKE`. It never waits for the child:
+  into and out of the rings, and the doorbell's `FUTEX_WAKE` (Windows: `SetEvent`). It never waits for the child:
   frames not back in time play the input (`docs/plugin-hosting.md`, "Sandbox"), except in a
   block with no deadline (`TransportInfo::offline`: a render, JACK freewheel), where it waits
   up to 2 s and a render fails naming the plugin (`render::note_stalled_plugin`). Its latency
