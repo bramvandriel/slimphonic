@@ -98,6 +98,20 @@ fn a_chord_reads_as_its_root_and_kind_and_an_unknown_one_as_nothing() {
         let mono = strikes(PLUCK, SR, &[(0.0, 0.15, &low)]);
         assert_eq!(readings(&mono, SR), [], "{low:?}");
     }
+    // Low fifths whose overtones, or leakage, from D3 up look like G power.
+    let sine: Timbre = (&[1.0], 0.0);
+    for (timbre, low) in [(SOFT_PAD, [36.0, 43.0]), (sine, [48.0, 55.0])] {
+        let mono = strikes(timbre, SR, &[(0.0, 0.25, &low)]);
+        assert_eq!(readings(&mono, SR), [], "{low:?}");
+    }
+}
+
+#[test]
+fn a_low_sine_does_not_shift_the_tuning_by_half_a_semitone() {
+    for secs in [0.15, 0.25, 1.0] {
+        let mono = strikes((&[1.0], 0.0), SR, &[(0.0, secs, &[49.0])]);
+        assert_eq!(readings(&mono, SR), [Reading::Note(49)], "{secs} s");
+    }
 }
 
 #[test]
@@ -115,11 +129,29 @@ fn a_bass_under_a_chord_is_named_with_it_and_a_lone_low_note_stays_a_note() {
     for timbre in [SOFT_PAD, saw, PLUCK, weak_fundamental, sine, hollow] {
         let read = |notes: &[f32]| readings(&strikes(timbre, SR, &[(0.0, 1.0, notes)]), SR);
         assert_eq!(read(&[36.0]), [Reading::Note(36)], "{timbre:?}");
-        assert_eq!(read(&[36.0, 60.0, 64.0, 67.0]), over(Some(0)), "{timbre:?}");
+        for low_c in [36.0, 24.0] {
+            let read = read(&[low_c, 60.0, 64.0, 67.0]);
+            assert_eq!(read, over(Some(0)), "{low_c} {timbre:?}");
+        }
         assert_eq!(read(c_major), over(None), "{timbre:?}");
     }
     let over_a = strikes(PLUCK, SR, &[(0.0, 1.0, &[45.0, 60.0, 64.0, 67.0])]);
     assert_eq!(readings(&over_a, SR), over(Some(9)));
+    // Partials 4 to 6 of a sung or brassy note are a major chord too.
+    let wide: &[f32] = &[0.5, 0.3, 0.3, 0.6, 1.0, 1.0, 0.7, 0.3, 0.15, 0.1];
+    let narrow: &[f32] = &[0.5, 0.3, 0.25, 0.4, 1.0, 1.0, 0.35, 0.15, 0.1];
+    for (formant, note) in [(wide, 36), (narrow, 36), (narrow, 48), (narrow, 60)] {
+        let mono = strikes((formant, 0.0), SR, &[(0.0, 1.0, &[note as f32])]);
+        let sung = readings(&mono, SR);
+        assert!(sung.iter().all(|r| *r == Reading::Note(note)), "{sung:?}");
+    }
+    // A bass that moves under one held chord is not that chord's bass.
+    let moving: &[(f32, f32, &[f32])] = &[
+        (0.0, 4.0, c_major),
+        (0.0, 2.5, &[36.0]),
+        (2.5, 1.5, &[45.0]),
+    ];
+    assert_eq!(readings(&strikes(SOFT_PAD, SR, moving), SR), over(None));
     // A kick is no bass note: 60 Hz falling to 30 over 80 ms.
     let mut kicked = strikes(PLUCK, SR, &[(0.0, 1.0, c_major)]);
     let len = 0.08 * SR as f32;
@@ -140,9 +172,9 @@ fn the_sounding_time_counts_every_tone_of_a_chord() {
         certainty: 1.0,
     };
     let am = chord(9, Minor).remove(0);
-    let (secs, areas) = sounding_time(&[area(0.0, 1.0, am), area(1.0, 1.5, Reading::Note(45))]);
+    let secs = sounding_time(&[area(0.0, 1.0, am), area(1.0, 1.5, Reading::Note(45))]);
     let expected = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0];
-    assert_eq!((secs, areas), (expected, 2));
+    assert_eq!(secs, expected);
 }
 
 #[test]

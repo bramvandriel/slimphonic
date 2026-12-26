@@ -428,13 +428,12 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   fundamental must sound, or a chord would read as the low note its period suggests) or as a chord
   by `fft::BandAnalysis` per semitone from D3 to B6 folded onto the pitch classes, off-pitch
   samples included, and merges equal neighbours with no silence between them. A chord over its own
-  root two octaves down repeats like that low note: partials 4 to 6 far above 2 and 3 tell them
-  apart. A chord's `bass` is a second `detect_root` on the area low-passed at 200 Hz, its first
-  0.1 s (a kick) left out. Positions are in seconds. `sounding_time` folds the areas into seconds
-  per pitch class for `chords::names_follow_key`. Known limits: a change with no attack (a legato
-  pad or line) is placed only to within a piece; with the octave between that low root and the
-  chord sounding too it may still read as the low note; a very bright lone low note could read as
-  a chord. Raise
+  root two or three octaves down repeats like that low note: strong partials 4 to 6, or 8, 10 and
+  12, with nothing between them tell them apart (with something between, a bright lone note, it
+  names nothing). A chord's `bass` is a second `detect_root` on each piece low-passed at 200 Hz,
+  its first 0.1 s (a kick) left out, kept when all certain pieces agree. Positions are in seconds.
+  `sounding_time` folds the areas into seconds per pitch class for `chords::names_follow_key`.
+  The known limits are in the module doc. Raise
   `DETECTOR_VERSION` with every change that can alter a result.
 - `psola` — the Fast shifter, TD-PSOLA (`lib.rs`: `Shifter`, `Config`, `latency_frames`;
   `marks.rs`: the pitch marks, the next one at the last plus the period and snapped (+-0.25 period)

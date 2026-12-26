@@ -2,17 +2,30 @@
 //! onsets; YIN names a cut that holds one pitch, otherwise the energy per semitone, folded onto
 //! the twelve pitch classes, is matched against four chord shapes. A cut neither is sure of gives
 //! nothing: a wrong name is worse than none.
+//!
+//! Known limits:
+//! - At 48 kHz a lone note at C2 or below needs 0.17 s, C1 0.34 s, and a bass at C2 or below a
+//!   piece of 0.27 s.
+//! - A change without an attack inside a cut under 0.8 s is not split.
+//! - A hollow triad (odd partials only) below D3 can read as the chord a third up: C3 E3 G3 as
+//!   E minor.
+//! - A bass whose third partial is foreign to the chord can pull the name: E2 under C major as
+//!   E minor.
+//! - A chord two or three octaves above its own root, 6 to 10 dB or more below that bass, or with
+//!   the octave between them sounding too, can read as the bass note alone.
+//! - Notes with a strong formant, sounding together, can read as their overtones' chord: E2 B2 E3
+//!   as E major.
 
 use crate::{detect_root, note_hz, Detected};
 use biquad::{BiquadCascade, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
 use fft::{BandAnalysis, BandPlan};
 
 /// Raised with every change that can alter a result, so a saved one is known to be stale.
-pub const DETECTOR_VERSION: u32 = 2;
+pub const DETECTOR_VERSION: u32 = 3;
 
 /// Closer onsets make one area: YIN needs 100 ms at 44.1 kHz (95 at 48) and `ONSET_LEAD_SECS`
-/// comes off, while longer would join the sixteenths at 120 bpm.
-const MIN_AREA_SECS: f32 = 0.125;
+/// comes off, while longer would join sixteenths at 120 bpm (0.125 s) found a little early.
+const MIN_AREA_SECS: f32 = 0.121;
 /// A longer cut is read in pieces of at least this, or a change without an attack (a legato pad)
 /// would go by unseen: shorter pieces find it closer, but leave less to tell semitones apart.
 const PIECE_SECS: f32 = 0.4;
@@ -29,6 +42,8 @@ const FFT_LENGTHS: [usize; 3] = [16_384, 8192, 4096];
 const CHORD_LENGTHS: usize = 2;
 /// The semitones a chord is read from, D3 to B6: below, one runs into the next.
 const CHORD_NOTES: std::ops::RangeInclusive<u8> = 50..=95;
+/// The semitones below those, from C1.
+const LOW_NOTES: std::ops::Range<u8> = 24..50;
 /// Half the band, in semitones, the tuning is judged by: narrow enough that energy between two
 /// semitones is missed.
 const TUNING_HALF_BAND: f32 = 0.2;
@@ -40,9 +55,20 @@ const FUNDAMENTAL_SHARE: f32 = 1e-4;
 /// A fundamental lower than this many FFT bins cannot be checked: a tone an octave up leaks more
 /// than `FUNDAMENTAL_SHARE` into its band, so a short low power chord would read as a note.
 const MIN_FUNDAMENTAL_BINS: f32 = 5.5;
-/// The most power one note's partials 4 to 6 hold against its partials 2 and 3. Measured: a lone
-/// note 0.05 to 0.4 and a very bright one 2.3; with a chord on those partials 4 to 25.
-const MAX_UPPER_PARTIALS: f32 = 3.0;
+/// Where a major chord sits on the partials of its own low root, two octaves up and three: its
+/// partials, those below, those between that it leaves empty, and the most power one note holds
+/// in the first against the second. Measured: a lone note 0.05 to 0.4 and up to 0.07, with a
+/// chord as loud as it 4 to 28 and 3 to 20.
+const CHORD_PARTIALS: [([&[usize]; 3], f32); 2] = [
+    ([&[4, 5, 6], &[2, 3], &[7]], 3.0),
+    ([&[8, 10, 12], &[2, 3, 4, 5, 6], &[7, 9, 11]], 1.0),
+];
+/// More than this between a chord's partials, against them, and it may be one bright note: a sung
+/// or brassy one measured 0.06 to 0.2, a chord 0.01.
+const MAX_BETWEEN: f32 = 0.02;
+/// Below D3 the strongest semitone counts as a power chord's bass from this share of the strongest
+/// one above: less is leakage.
+const LOW_SHARE: f32 = 0.1;
 /// The bass under a chord is looked for below this (G3 is the highest).
 const BASS_CEILING_HZ: f32 = 200.0;
 /// Not looked at for the bass: a kick there would pass for the fundamental of the low note the
@@ -75,8 +101,8 @@ pub struct Area {
 pub enum Reading {
     /// A MIDI note (60 is middle C).
     Note(u8),
-    /// `root` and `bass` are pitch classes, 0 for C. `bass` is `None` unless a single bass note
-    /// is certain, which it seldom is when the chord itself reaches below G3.
+    /// `root` and `bass` are pitch classes, 0 for C. `bass` is `None` unless one bass note is
+    /// certain and stays, which it seldom is when the chord itself reaches below G3.
     Chord {
         root: u8,
         kind: Kind,
@@ -112,38 +138,49 @@ pub fn analyse(mono: &[f32], sample_rate: u32) -> Vec<Area> {
     let spectra = Spectra::new(sample_rate);
     let tuning = spectra.tuning(mono);
 
-    let mut areas: Vec<Area> = Vec::new();
+    // Each with the pitch classes its pieces have in the bass.
+    let mut areas: Vec<(Area, chords::Mask)> = Vec::new();
     for (from, to) in pieces(mono, sample_rate, shortest, quiet) {
-        let Some((reading, certainty)) = spectra.read(&mono[from..to], tuning) else {
+        let piece = &mono[from..to];
+        let Some((reading, certainty)) = spectra.read(piece, tuning) else {
             continue;
+        };
+        let bass = match reading {
+            Reading::Note(_) => 0,
+            Reading::Chord { .. } => spectra.bass(piece, tuning).map_or(0, |bass| 1 << bass),
         };
         let secs = |frame: usize| frame as f64 / sample_rate as f64;
         let (from, to) = (secs(from), secs(to));
         match areas.last_mut() {
-            Some(last) if last.reading == reading && from - last.to < f64::from(MIN_AREA_SECS) => {
+            Some((last, basses))
+                if last.reading == reading && from - last.to < f64::from(MIN_AREA_SECS) =>
+            {
                 last.to = to;
                 last.certainty = last.certainty.min(certainty);
+                *basses |= bass;
             }
-            _ => areas.push(Area {
-                from,
-                to,
-                reading,
-                certainty,
-            }),
+            _ => {
+                let area = Area {
+                    from,
+                    to,
+                    reading,
+                    certainty,
+                };
+                areas.push((area, bass));
+            }
         }
     }
-    for area in &mut areas {
+    for (area, basses) in &mut areas {
         if let Reading::Chord { bass, .. } = &mut area.reading {
-            let frame = |secs: f64| (secs * sample_rate as f64).round() as usize;
-            *bass = spectra.bass(&mono[frame(area.from)..frame(area.to)], tuning);
+            *bass = (basses.count_ones() == 1).then(|| basses.trailing_zeros() as u8);
         }
     }
-    areas
+    areas.into_iter().map(|(area, _)| area).collect()
 }
 
 /// How long each pitch class sounds in `areas`, in seconds (a chord counts for each of its
-/// tones), and how many areas there are: what `chords::names_follow_key` judges.
-pub fn sounding_time(areas: &[Area]) -> ([f32; 12], usize) {
+/// tones): what `chords::names_follow_key` judges.
+pub fn sounding_time(areas: &[Area]) -> [f32; 12] {
     let mut secs = [0.0; 12];
     for area in areas {
         let (root, tones) = match area.reading {
@@ -157,7 +194,7 @@ pub fn sounding_time(areas: &[Area]) -> ([f32; 12], usize) {
             secs[(root as usize + step) % 12] += (area.to - area.from) as f32;
         }
     }
-    (secs, areas.len())
+    secs
 }
 
 /// The stretches to read: the sample cut at its onsets, none closer than `shortest` to the one
@@ -195,6 +232,14 @@ fn sounding(mono: &[f32], from: usize, to: usize, quiet: f32) -> Option<(usize, 
 fn band(note: f32, half: f32) -> (f32, f32) {
     let hz = |note: f32| 440.0 * ((note - 69.0) / 12.0).exp2();
     (hz(note - half), hz(note + half))
+}
+
+/// What sounds above a low note, on its partials.
+enum Above {
+    Nothing,
+    Chord,
+    /// A chord, or the note's own bright partials.
+    Unclear,
 }
 
 /// The FFT plans of one sample rate, longest first.
@@ -239,16 +284,17 @@ impl Spectra {
         (note_hz(12), self.sample_rate as f32 / 2.0)
     }
 
-    /// How far the sample sits from A = 440 Hz, in semitones (-0.5 to 0.5): the offset, in steps
-    /// of 10 cents, at which narrow bands on the semitones catch the most energy.
+    /// How far the sample sits from A = 440 Hz, in semitones (-0.4 to 0.5): the offset, in steps
+    /// of 10 cents, at which narrow bands on the semitones catch the most energy. 0 for a sample
+    /// too short for the longest FFT.
     fn tuning(&self, mono: &[f32]) -> f32 {
         // The nearest to 0 first, so it wins a tie.
-        let offsets = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5].map(|step| step as f32 / 10.0);
+        let offsets = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5].map(|step| step as f32 / 10.0);
         let mut bands = vec![self.whole_band()];
         for offset in offsets {
             bands.extend(CHORD_NOTES.map(|n| band(n as f32 + offset, TUNING_HALF_BAND)));
         }
-        let Some(powers) = self.powers(&self.plans, mono, &bands) else {
+        let Some(powers) = self.powers(&self.plans[..1], mono, &bands) else {
             return 0.0;
         };
         let mut best = (0.0, powers[0] * TUNING_SHARE);
@@ -263,20 +309,21 @@ impl Spectra {
 
     fn read(&self, area: &[f32], tuning: f32) -> Option<(Reading, f32)> {
         match self.note(area, tuning) {
-            Some((note, certainty, true)) => Some((Reading::Note(note), certainty)),
-            _ => self.chord(area, tuning),
+            Some((note, certainty, Above::Nothing)) => Some((Reading::Note(note), certainty)),
+            Some((_, _, Above::Unclear)) => None,
+            Some((_, _, Above::Chord)) | None => self.chord(area, tuning),
         }
     }
 
-    /// The MIDI note at whose period `area` repeats, how certain it is, and whether it sounds
-    /// alone. A chord repeats too, at a pitch below its notes that nobody plays (C4 with G4 at
-    /// C3's period, C4 E4 G4 at C2's), but a real note sounds its fundamental. When C2 does sound
-    /// under that chord, its partials 4 to 6 are stronger than one note's.
-    fn note(&self, area: &[f32], tuning: f32) -> Option<(u8, f32, bool)> {
+    /// The MIDI note at whose period `area` repeats, how certain it is, and what sounds above it.
+    /// A chord repeats too, at a pitch below its notes that nobody plays (C4 with G4 at C3's
+    /// period, C4 E4 G4 at C2's), but a real note sounds its fundamental. When C2 does sound
+    /// under that chord, the chord shows in `CHORD_PARTIALS`.
+    fn note(&self, area: &[f32], tuning: f32) -> Option<(u8, f32, Above)> {
         let found = detect_root(area, self.sample_rate).filter(Detected::is_certain)?;
         let pitch = found.note as f32 + found.cents / 100.0;
         let mut bands = vec![self.whole_band()];
-        bands.extend((1..=6).map(|k| band(pitch + 12.0 * (k as f32).log2(), 0.5)));
+        bands.extend((1..=12).map(|k| band(pitch + 12.0 * (k as f32).log2(), 0.5)));
         let (len, _) = self.plans.iter().find(|(len, _)| *len <= area.len())?;
         let p = self.powers(&self.plans, area, &bands)?;
         let least = FUNDAMENTAL_SHARE * p[0];
@@ -284,14 +331,24 @@ impl Spectra {
         if bands[1].0 < lowest || p[1] < least {
             return None;
         }
-        // `least` on the right too: a sine's upper partials are rounding noise.
-        let alone = p[4] + p[5] + p[6] <= MAX_UPPER_PARTIALS * (p[2] + p[3]) + least;
+        let sum = |partials: &[usize]| partials.iter().map(|k| p[*k]).sum::<f32>();
+        let mut above = Above::Nothing;
+        for ([chord, below, between], most) in CHORD_PARTIALS {
+            // `least` on the right too: a sine's upper partials are rounding noise.
+            if sum(chord) > most * sum(below) + least {
+                if sum(between) > MAX_BETWEEN * sum(chord) {
+                    above = Above::Unclear;
+                    break;
+                }
+                above = Above::Chord;
+            }
+        }
         let note = (pitch - tuning).round() as u8;
-        Some((note, found.confidence * found.agreement, alone))
+        Some((note, found.confidence * found.agreement, above))
     }
 
-    /// The pitch class of a certain bass note under a chord, judged by its first 2 s: YIN again,
-    /// on what is left below the chord.
+    /// The pitch class of a certain bass note under a chord: YIN again, on what is left below the
+    /// chord.
     fn bass(&self, area: &[f32], tuning: f32) -> Option<u8> {
         let params = FilterParams {
             kind: FilterKind::LowPass,
@@ -310,8 +367,10 @@ impl Spectra {
     /// The best of the four kinds on the twelve roots, when it clearly beats every other one and
     /// one pitch class alone, which is no chord.
     fn chord(&self, area: &[f32], tuning: f32) -> Option<(Reading, f32)> {
-        let bands: Vec<_> = CHORD_NOTES.map(|n| band(n as f32 + tuning, 0.5)).collect();
-        let powers = self.powers(&self.plans[..CHORD_LENGTHS], area, &bands)?;
+        let notes = LOW_NOTES.chain(CHORD_NOTES);
+        let bands: Vec<_> = notes.map(|n| band(n as f32 + tuning, 0.5)).collect();
+        let mut low = self.powers(&self.plans[..CHORD_LENGTHS], area, &bands)?;
+        let powers = low.split_off(LOW_NOTES.len());
         let strongest = powers.iter().copied().fold(f32::MIN_POSITIVE, f32::max);
         let mut chroma = [0.0f32; 12];
         for (note, power) in CHORD_NOTES.zip(powers) {
@@ -336,8 +395,19 @@ impl Spectra {
         fits.sort_by(|a, b| b.0.total_cmp(&a.0));
         let margin = fits[0].0 - fits[1].0;
         let (root, kind) = fits[0].1.filter(|_| margin >= MARGIN)?;
-        let bass = None;
-        Some((Reading::Chord { root, kind, bass }, margin))
+        // C2 with G2 leaves G and D, its overtones, from D3 up: G power, were it not for the C.
+        let (note, level) = LOW_NOTES.zip(low).max_by(|a, b| a.1.total_cmp(&b.1))?;
+        if kind == Kind::Power && level > LOW_SHARE * strongest && note % 12 != root {
+            return None;
+        }
+        Some((
+            Reading::Chord {
+                root,
+                kind,
+                bass: None,
+            },
+            margin,
+        ))
     }
 }
 

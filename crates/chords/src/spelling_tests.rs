@@ -31,7 +31,7 @@ fn names_follow_the_key_with_few_areas_or_four_fifths_of_the_time_in_the_scale()
         (0.0, 5.0, 8, false),
         (8.0, 2.0, 8, true),
         (7.9, 2.1, 8, false),
-        (0.0, 0.0, 0, true),
+        (0.0, 0.0, 8, true),
     ] {
         let mut secs = [0.0; 12];
         (secs[2], secs[1]) = (inside, outside);
